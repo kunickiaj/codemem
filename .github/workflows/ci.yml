@@ -456,6 +456,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: Coordinator-Free Sync
+            script: e2e:coordinator-free
+            artifact: coordinator-free
           - name: Legacy Team Migration
             script: e2e:legacy-team-migration
             artifact: legacy-team-migration

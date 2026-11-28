@@ -121,7 +121,7 @@ Contributor-aware retrieval layers on top of this baseline without changing the 
 - workspace filters: `include_workspace_ids`, `exclude_workspace_ids`, `include_workspace_kinds`, `exclude_workspace_kinds`
 - `personal_first`: enabled by default, adding a ranking bonus for memories authored by the local actor
 
-New memories default to `visibility=shared`. Private memories (`visibility=private`) remain part of the same retrieval corpus but never replicate. A shared memory replicates only to a peer that is a member of the memory's Sharing domain, and those memberships come from a coordinator. A memory in the local default scope, or in a scope this device created locally, never crosses a peer boundary, so without a coordinator no memory replicates.
+New memories default to `visibility=shared`. Private memories (`visibility=private`) remain part of the same retrieval corpus but never replicate. A shared memory replicates only to a peer that is a member of the memory's Sharing domain, and those memberships come from a coordinator. A memory in a scope this device created locally never crosses a peer boundary. A memory in the local default scope crosses only one: sync without a coordinator, between two explicitly paired devices that never used one, over the encrypted direct sync channel, and only for shared memories the sending device wrote. The sync listener answers that path, but no sync pass starts it yet, so no memory replicates without a coordinator until a later release does. See ADR 0007, Amendment 1.
 
 `trust_state` is intentionally lightweight in MVP:
 

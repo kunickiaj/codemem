@@ -352,6 +352,40 @@ model deciding who receives a Project.
   other devices. Because Teams are the main unit of sharing under this ADR,
   this is the first follow-up.
 
+## Amendment 1: sync without a coordinator between paired devices
+
+**Date:** 2026-11-28
+
+Decision 2 makes the Project the sharing boundary and leaves its enforcement to
+coordinator membership, so without a coordinator no memory moves. This
+amendment adds one narrow path for a person's own devices that never used a
+coordinator. It does not add a second way to decide who receives a Project:
+Teams, verified Identities and the binding of a device to a person still need a
+coordinator.
+
+- **Who.** Two devices paired explicitly with `codemem sync pair`, each with an
+  unchanged pinned key and no coordinator provenance. Each device decides from
+  its own state alone. It takes part only while no coordinator is configured,
+  its store is attested as never having been managed by a coordinator, and the
+  peer has no coordinator history. Joining a coordinator ends this path for the
+  device's key for good, which is why the join asks for confirmation.
+- **What.** Only shared memories in the local default scope that the sending
+  device created, and their deletions. Private memories never move. The sending
+  device decides each operation with the same outbound decision as every other
+  sync path, building the body from the memory as stored at send time, and the
+  receiving device accepts only full memories from their author, and deletions
+  that carry no content.
+- **How.** Only over the encrypted direct sync channel, whose handshake proves
+  the peer's pinned key. Plain HTTP never carries it. Encrypted direct sync is
+  on, and the sync listener answers this path, but no sync pass starts it
+  until a later release schedules it.
+- **History.** There is no snapshot. A memory reaches the other device through
+  the operation for its current revision. When either device has pruned history
+  the other never received, the exchange records that recovery is unavailable
+  and moves nothing. Pairing again does not change that, because the pruned
+  history is gone; recovering it needs a snapshot, which this path does not
+  have.
+
 ## Consequences
 
 ### Positive
