@@ -214,6 +214,29 @@ it("records that recovery is unavailable when the peer pruned history before the
 	expect(titles(client)).toEqual([]);
 });
 
+it("sends nothing and records that recovery is unavailable when this device pruned history the peer never received", async () => {
+	const server = device("server");
+	const client = device("client");
+	pair(server, client);
+	remember(client, "pruned before the first push", "shared");
+	setSyncResetState(client.store.db, { retained_floor_cursor: "2000-01-01T00:00:00Z|a" });
+
+	const result = await exchange(server, client);
+
+	expect(result).toMatchObject({ ok: false, error: "coordinator_free_recovery_unavailable" });
+	expect(titles(server)).toEqual([]);
+	expect(getReplicationCursor(client.store.db, server.deviceId, CURSOR_SCOPE)).toEqual([
+		null,
+		null,
+	]);
+	expect(
+		client.store.db
+			.prepare("SELECT error FROM sync_attempts WHERE peer_device_id = ?")
+			.pluck()
+			.all(server.deviceId),
+	).toEqual(["coordinator_free_recovery_unavailable"]);
+});
+
 it("carries nothing over plain HTTP, even between explicitly paired devices", async () => {
 	const server = device("server");
 	const client = device("client");

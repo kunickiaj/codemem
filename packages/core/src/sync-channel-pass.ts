@@ -46,6 +46,7 @@ import {
 	extractReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
 	getReplicationCursor,
+	getSyncResetState,
 	opsStillSendableToPeer,
 	setReplicationCursor,
 } from "./sync-replication.js";
@@ -693,6 +694,22 @@ async function pullLane(
 	return applied.applied;
 }
 
+/**
+ * Whether this device can still send the peer everything after its lane push cursor. Once it has
+ * pruned history the peer hasn't acknowledged, a push would carry only the surviving ops and then
+ * advance the cursor as if the peer had them all.
+ */
+function laneHistoryRetained(context: Context): boolean {
+	const floor = getSyncResetState(context.db).retained_floor_cursor;
+	if (floor == null) return true;
+	const [, acked] = getReplicationCursor(
+		context.db,
+		context.peerDeviceId,
+		COORDINATOR_FREE_CURSOR_SCOPE,
+	);
+	return acked != null && acked >= floor;
+}
+
 async function pushLane(context: Context, execute: RequestJsonExecutor): Promise<number> {
 	const cursor = getReplicationCursor(
 		context.db,
@@ -755,7 +772,8 @@ export async function syncCoordinatorFreeChannelOnce(
 		const execute = channelExecutor(context);
 		const boundary = await fetchLaneStatus(context, execute);
 		if (!boundary) return { ...result, ok: true };
-		const opsIn = await pullLane(context, execute, boundary);
+		// Checked before anything moves, so every cursor stays where it was.
+		const opsIn = laneHistoryRetained(context) ? await pullLane(context, execute, boundary) : null;
 		if (opsIn === null) {
 			recordSyncAttempt(context.db, context.peerDeviceId, {
 				ok: false,
