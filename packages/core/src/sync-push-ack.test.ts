@@ -1137,14 +1137,19 @@ it("sends other Projects' ops beyond a full page that starts with a held op, onc
 	const others = ["2", "3", "4", "5", "6"].map((index) => `paged-memory-${index}`);
 
 	// Act and assert: one pass delivers every other op, and the ACK stays before the held one.
-	expect((await pass()).ok).toBe(true);
+	const first = await pass();
+	expect(first.ok).toBe(true);
+	// The held op is not counted as sent.
+	expect(first.opsOut).toBe(5);
 	expect(memoryKeys()).toEqual(others);
 	expect(getReplicationCursor(source, peerId)[1]).toBe(baseline);
 
 	// Act and assert: a later pass sends none of them again.
 	sent.length = 0;
 	scopedOp(7, unrelatedScopeId);
-	expect((await pass()).ok).toBe(true);
+	const second = await pass();
+	expect(second.ok).toBe(true);
+	expect(second.opsOut).toBe(1);
 	expect(sent).toEqual(["paged-op-7"]);
 
 	// Act and assert: once the receiver's window opens, the held op goes out and the ACK moves on.

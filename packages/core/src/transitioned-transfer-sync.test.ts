@@ -15,7 +15,7 @@ import {
 	getReplicationCursor,
 	setReplicationCursor,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, insertTestSession } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -417,10 +417,39 @@ describe("a window that closes while a transfer is in flight", () => {
 
 	it("applies nothing from the snapshot and keeps the scope's baseline", async () => {
 		const before = getReplicationCursor(db, PEER, SHARED);
-		await pull({ snapshotItems: [snapshotItem], duringSnapshot: () => elapse(HOUR + 60_000) });
+		const { result } = await pull({
+			snapshotItems: [snapshotItem],
+			duringSnapshot: () => elapse(HOUR + 60_000),
+		});
 
 		expect(memories()).toEqual([]);
 		expect(getReplicationCursor(db, PEER, SHARED)).toEqual(before);
+		// The write's refusal is the scope's pause, which does not fail the pass.
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(result.perScopeResults?.find((scope) => scope.scope_id === SHARED)).toMatchObject({
+			paused: true,
+		});
+	});
+
+	it("merges nothing into a scope it already holds rows in, and pauses it", async () => {
+		db.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ? AND scope_id = ?").run(
+			PEER,
+			SHARED,
+		);
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, confidence, active,
+			created_at, updated_at, metadata_json, rev, visibility, scope_id, import_key)
+			VALUES (?, 'discovery', 'Local memory', 'Local body', 1, 1, ?, ?, '{}', 1, 'shared', ?,
+			'local-key')`).run(insertTestSession(db), T, T, SHARED);
+		const { result } = await pull({
+			snapshotItems: [snapshotItem],
+			duringSnapshot: () => elapse(HOUR + 60_000),
+		});
+
+		expect(memories()).toEqual(["Local memory"]);
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(result.perScopeResults?.find((scope) => scope.scope_id === SHARED)).toMatchObject({
+			paused: true,
+		});
 	});
 
 	it("applies no operations that arrived after it closed", () => {

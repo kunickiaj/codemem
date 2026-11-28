@@ -1040,7 +1040,10 @@ function mergeScopeSnapshot(
 	scanner: SecretScanner | undefined,
 ) {
 	const application = scopedSnapshotApplication(db, access);
-	return mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application);
+	return pausedOnRefusal(
+		mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
+		access,
+	);
 }
 
 function applyScopeSnapshot(
@@ -1051,7 +1054,23 @@ function applyScopeSnapshot(
 	scanner: SecretScanner | undefined,
 ) {
 	const application = scopedSnapshotApplication(db, access);
-	return applyBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application);
+	return pausedOnRefusal(
+		applyBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
+		access,
+	);
+}
+
+/**
+ * A write refused because the window closed during the download is the scope's
+ * pause, as when it closes before a page request. Nothing was applied.
+ */
+function pausedOnRefusal<T extends { ok: boolean; error?: string }>(
+	result: T,
+	access: ScopedSnapshotAccess,
+): T {
+	if (!result.ok && result.error === TRANSFER_PAUSED_ERROR)
+		throw new TransferPausedError(access.scopeId);
+	return result;
 }
 
 interface ScopedPeerPullOptions {
@@ -2353,25 +2372,28 @@ function heldPushScans(db: Database): Map<string, HeldPushScan> {
 	return made;
 }
 
+/** The default stream's push. Every op the peer acknowledges is added to `acknowledged`. */
 function defaultPushRequest(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
+	acknowledged: ReplicationOp[],
 ): PushRequest {
 	return {
 		postUrl: `${peer.baseUrl}/v1/ops`,
 		deviceId: context.deviceId,
 		recipientId: context.peerDeviceId,
 		requestExecutor: context.requestExecutor,
-		onAcknowledged: (acknowledged) => {
+		onAcknowledged: (ops) => {
 			context.db.transaction(() => {
 				recordSyncTransferReceipts(
 					context.db,
 					context.peerDeviceId,
 					"send",
-					acknowledged.map((op) => op.op_id),
+					ops.map((op) => op.op_id),
 				);
 				recordSyncTransferObservation(context.db, context.peerDeviceId, "send");
 			})();
+			acknowledged.push(...ops);
 		},
 		stillSendable: (ops) => {
 			const sendable = withoutWithdrawnScopeOps(context.db, ops);
@@ -2390,7 +2412,6 @@ interface PushedDefaultPage {
 	/** How far this page may acknowledge when nothing in it is held. */
 	end: string | null;
 	full: boolean;
-	attempted: ReplicationOp[];
 	skipped: FilterReplicationSkipped | null | undefined;
 }
 
@@ -2442,7 +2463,6 @@ async function pushDefaultPage(
 		cursor,
 		end: filteredCursor ?? cursor,
 		full: window.length >= context.limit,
-		attempted,
 		skipped,
 	};
 }
@@ -2486,9 +2506,10 @@ async function pushDefaultScope(
 	const scans = heldPushScans(context.db);
 	const previous = scans.get(context.peerDeviceId);
 	const scanned = previous?.from === lastAcked ? previous : undefined;
-	const push = defaultPushRequest(context, peer);
-	const held = new Set<string>();
+	// Only what the peer acknowledged counts as sent. Held ops wait for a later pass.
 	const outboundOps: ReplicationOp[] = [];
+	const push = defaultPushRequest(context, peer, outboundOps);
+	const held = new Set<string>();
 	let skippedOutbound: FilterReplicationSkipped | null | undefined;
 	let opsSkipped = 0;
 	let from = lastAcked;
@@ -2497,7 +2518,6 @@ async function pushDefaultScope(
 	let scanEnd = scanned?.through ?? null;
 	for (let first = true; ; first = false) {
 		const page = await pushDefaultPage(context, peer, push, { from, scanned, held, first });
-		outboundOps.push(...page.attempted);
 		skippedOutbound ??= page.skipped;
 		opsSkipped += page.skipped?.skipped_count ?? 0;
 		// Once an op is held, the acknowledgement stays before it.
