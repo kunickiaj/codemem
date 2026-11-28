@@ -282,6 +282,20 @@ describe("requestJson admin redirect policy", () => {
 		expect(headers).toEqual(originalHeaders);
 	});
 
+	it.each(["X-Codemem-Recipient", "x-codemem-recipient"])(
+		"rejects redirects for a direct peer sync request, named by %s",
+		async (name) => {
+			const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
+			globalThis.fetch = fetchMock;
+
+			await requestJson("GET", "https://peer.example.test/v1/status", {
+				headers: { [name]: "peer-b", "X-Codemem-Signature": "v3:synthetic-signature" },
+			});
+
+			expect(fetchMock.mock.calls[0][1].redirect).toBe("error");
+		},
+	);
+
 	it("uses header presence even when the admin credential is empty", async () => {
 		// Arrange
 		const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
@@ -300,19 +314,21 @@ describe("requestJson admin redirect policy", () => {
 		{},
 		{ "X-Codemem-Coordinator-Admin-Actor": "synthetic-audit-actor" },
 		{ "X-Opencode-Signature": "v2:synthetic-signature" },
-		{ "X-Codemem-Recipient": "peer-b", "X-Codemem-Signature": "v3:synthetic-signature" },
 		{ Authorization: "Bearer synthetic-legacy-token" },
-	])("keeps legacy redirect following without the admin header: %j", async (headers) => {
-		// Arrange
-		const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
-		globalThis.fetch = fetchMock;
+	])(
+		"keeps legacy redirect following without the admin header or a direct peer recipient: %j",
+		async (headers) => {
+			// Arrange
+			const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
+			globalThis.fetch = fetchMock;
 
-		// Act
-		await requestJson("GET", "http://localhost:8080/status", { headers });
+			// Act
+			await requestJson("GET", "http://localhost:8080/status", { headers });
 
-		// Assert: absent redirect uses fetch's existing follow default.
-		expect([undefined, "follow"]).toContain(fetchMock.mock.calls[0][1].redirect);
-	});
+			// Assert: absent redirect uses fetch's existing follow default.
+			expect([undefined, "follow"]).toContain(fetchMock.mock.calls[0][1].redirect);
+		},
+	);
 });
 
 describe("requestJson response limits and timeouts", () => {

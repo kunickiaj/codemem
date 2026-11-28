@@ -1,5 +1,6 @@
 import {
 	type Database,
+	httpsAddressMessage,
 	legacyPlaintextAllowed,
 	peerAddressPath,
 	peerAddressPathMessage,
@@ -29,8 +30,12 @@ function peerIssues(db: Database, row: PeerRow, allowLegacy: boolean): string[] 
 		issues.push(
 			`peer ${label} has no saved public key. Import its pairing payload again with \`codemem sync pair --accept-file\`.`,
 		);
-	for (const address of savedAddresses(row))
+	for (const address of savedAddresses(row)) {
 		if (peerAddressPath(address)) issues.push(`peer ${label}: ${peerAddressPathMessage(address)}`);
+		// Sync to an https:// address isn't Noise, so it runs only with the fallback on.
+		else if (!allowLegacy && address.startsWith("https://"))
+			issues.push(`peer ${label}: ${httpsAddressMessage(address)}`);
+	}
 	if (!allowLegacy && readPeerTransportPolicy(db, row.peer_device_id) === "legacy_plaintext")
 		issues.push(
 			`peer ${label} hasn't synced over an encrypted connection yet. If it runs an older codemem, update it. Until then, it can sync only through a relay.`,

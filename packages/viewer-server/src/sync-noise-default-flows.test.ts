@@ -254,3 +254,18 @@ it("reports a peer that no longer trusts this device as a trust failure, and sen
 	expect(result.error).toContain("401: unauthorized");
 	expect(f.plaintext).toEqual([]);
 });
+
+it("keeps sync over Noise when sync_allow_legacy_plaintext is on", async () => {
+	const f = await defaultsFixture();
+	f.seed("remote", "fallback-on-item");
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
+
+	expect(await f.sync()).toMatchObject({ ok: true });
+
+	expect(f.bodies("client")).toContainEqual({
+		title: "fallback-on-item",
+		body_text: "Shared memory",
+	});
+	expect(channel.requests).toContain("GET /v1/status 200");
+	expect(f.plaintext.filter((path) => path !== "/v1/noise")).toEqual([]);
+});

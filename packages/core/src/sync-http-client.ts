@@ -143,14 +143,19 @@ function isolateDirectPeerConnection(headers: Record<string, string>): Record<st
 	};
 }
 
+/**
+ * Requests that carry the coordinator admin secret, and direct peer sync
+ * requests, never follow a redirect: following one could carry the secret or
+ * signed sync data to another endpoint, such as from https:// to http://.
+ */
 function requestRedirectPolicy(
 	headers: Record<string, string>,
 	redirect?: "error",
 ): "error" | "follow" {
-	const carriesAdminCredential = Object.keys(headers).some(
-		(name) => name.toLowerCase() === "x-codemem-coordinator-admin",
+	const neverRedirect = Object.keys(headers).some((name) =>
+		["x-codemem-coordinator-admin", "x-codemem-recipient"].includes(name.toLowerCase()),
 	);
-	if (carriesAdminCredential) return "error";
+	if (neverRedirect) return "error";
 	return redirect ?? "follow";
 }
 

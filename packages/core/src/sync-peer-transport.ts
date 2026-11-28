@@ -93,9 +93,10 @@ export const BUSY_RETRY: BusyRetry = Object.freeze({
 });
 
 /**
- * Whether a legacy_plaintext peer whose listener answers the upgrade with a
- * complete 404 may continue in plaintext, when nothing configures it. Off: a
- * peer without direct Noise syncs through the relay until it updates. The
+ * Whether direct sync without Noise may run when nothing configures it: to a
+ * legacy_plaintext peer whose listener answers the upgrade with a complete
+ * 404, or to an https:// address. Off: a peer without direct Noise syncs
+ * through the relay until it updates. The
  * sync_allow_legacy_plaintext setting turns it back on for one device, and
  * PeerTransportOptions.allowLegacy overrides both.
  */
@@ -201,18 +202,31 @@ function endpointOf(url: URL) {
 
 /**
  * Direct Noise runs only over http:// addresses, because it upgrades the raw
- * HTTP/1.1 connection. An https:// address is the one named exception: TLS
- * already encrypts it, so a legacy peer keeps using it as before, while a
- * noise_required peer is refused there and needs an http:// address or the
- * relay. Any other scheme is refused.
+ * HTTP/1.1 connection. Sync to an https:// address isn't Noise, so like any
+ * other direct sync without Noise it needs the plaintext fallback setting, and
+ * a noise_required peer is refused there. Any other scheme is refused.
  */
-type AddressScheme = "http" | "https-legacy-exception" | "unsupported";
+type AddressScheme = "http" | "https" | "unsupported";
 
 function addressScheme(url: string): AddressScheme {
 	const protocol = new URL(url).protocol;
 	if (protocol === "http:") return "http";
-	if (protocol === "https:") return "https-legacy-exception";
+	if (protocol === "https:") return "https";
 	return "unsupported";
+}
+
+/** Why sync without Noise doesn't go to an https:// address. Shared with sync doctor. */
+export function httpsAddressMessage(address: string): string {
+	return `Peer address ${address} uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or turn on sync_allow_legacy_plaintext.`;
+}
+
+/**
+ * Direct sync never follows a redirect. A peer's listener never sends one, and
+ * following it could carry signed sync data to another endpoint, such as from
+ * https:// to http://.
+ */
+function withoutRedirects(options: RequestJsonOptions = {}): RequestJsonOptions {
+	return { ...options, redirect: "error" };
 }
 
 /** A request's route, which the executor has checked against its operation. */
@@ -312,7 +326,7 @@ class PeerTransport {
 		const scheme = addressScheme(request[1]);
 		if (scheme === "unsupported")
 			throw new PeerTransportRefused(`unsupported_address: ${new URL(request[1]).protocol}`);
-		if (scheme === "https-legacy-exception") return this.overHttps(state, request, snapshot);
+		if (scheme === "https") return this.overHttps(state, request, snapshot);
 		if (state.mode === "plaintext" && this.policy() !== "noise_required")
 			return this.sendPlaintext(state, request, snapshot);
 		const statusPin = snapshot ? this.requireStatusFor(state, "noise") : null;
@@ -398,15 +412,18 @@ class PeerTransport {
 	}
 
 	/**
-	 * The https:// exception. It isn't a fallback from Noise, so the plain
-	 * fallback switch doesn't apply, and sendPlaintext still refuses a
-	 * noise_required peer just before sending.
+	 * An https:// address can't carry Noise, so it is sync without Noise: sent
+	 * only while the fallback setting allows it, and never to a noise_required
+	 * peer. sendPlaintext checks the policy again just before sending.
 	 */
 	private overHttps(state: AddressState, request: ExecutorArgs, snapshot: boolean): Promise<Sent> {
+		const origin = new URL(request[1]).origin;
 		if (this.policy() === "noise_required")
 			throw new PeerTransportRefused(
-				"noise_required_https: this peer requires direct Noise, which an https:// address can't carry; use an http:// address or the relay",
+				`noise_required_https: Peer address ${origin} uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.`,
 			);
+		if (!(this.options.allowLegacy ?? ALLOW_LEGACY_FALLBACK))
+			throw new PeerTransportRefused(`https_not_allowed: ${httpsAddressMessage(origin)}`);
 		return this.sendPlaintext(state, request, snapshot);
 	}
 
@@ -419,7 +436,9 @@ class PeerTransport {
 		if (this.policy() === "noise_required")
 			throw new PeerTransportRefused("noise_required: plaintext refused");
 		if (snapshot) this.requireStatusFor(state, "plaintext");
-		return { result: await this.plaintextExecutor(...request), transport: "plaintext", pin: null };
+		const [method, url, options] = request;
+		const result = await this.plaintextExecutor(method, url, withoutRedirects(options));
+		return { result, transport: "plaintext", pin: null };
 	}
 
 	private async pinWithGrant(state: AddressState, request: ExecutorArgs): Promise<void> {
@@ -482,7 +501,11 @@ class PeerTransport {
 }
 
 export function peerTransportExecutor(options: PeerTransportOptions): RequestJsonExecutor {
-	if (!(options.active ?? DIRECT_NOISE_ACTIVE)) return options.plaintext ?? requestJson;
+	if (!(options.active ?? DIRECT_NOISE_ACTIVE)) {
+		const plaintext = options.plaintext ?? requestJson;
+		return (method, url, requestOptions) =>
+			plaintext(method, url, withoutRedirects(requestOptions));
+	}
 	const allowLegacy = options.allowLegacy ?? legacyPlaintextAllowed();
 	const transport = new PeerTransport({ ...options, allowLegacy });
 	return (method, url, requestOptions) => transport.execute(method, url, requestOptions);

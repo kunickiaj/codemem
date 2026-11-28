@@ -256,7 +256,7 @@ it("refuses a request whose operation is missing or does not match its method", 
 
 it("refuses a snapshot before status at an HTTPS address", async () => {
 	const plaintext = recordingPlaintext();
-	const p = pinned("key-a", { plaintext });
+	const p = pinned("key-a", { plaintext, allowLegacy: true });
 
 	await expect(
 		p.execute("GET", "https://peer.invalid/v1/snapshot?limit=1", { operation: "snapshot" }),
@@ -609,9 +609,22 @@ it("lets ordinary traffic run past the budget once an exchange succeeds", async 
 	expect(status).toBe(200);
 });
 
-it("keeps a legacy peer at an https:// address on HTTPS, even with plain fallback off", async () => {
+it("refuses a legacy peer at an https:// address while plaintext fallback is off, and sends nothing", async () => {
 	const plaintext = recordingPlaintext();
 	const p = pinned("key-a", { plaintext, allowLegacy: false });
+
+	await expect(
+		p.execute("GET", "https://peer.invalid/v1/status", { operation: "status" }),
+	).rejects.toThrow(
+		"https_not_allowed: Peer address https://peer.invalid uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or turn on sync_allow_legacy_plaintext.",
+	);
+	expect(plaintext).not.toHaveBeenCalled();
+	expect(stream.opened).toBe(0);
+});
+
+it("sends to an https:// address only with fallback on, and never follows a redirect", async () => {
+	const plaintext = recordingPlaintext();
+	const p = pinned("key-a", { plaintext, allowLegacy: true });
 
 	const [status] = await p.execute("GET", "https://peer.invalid/v1/status", {
 		operation: "status",
@@ -621,9 +634,57 @@ it("keeps a legacy peer at an https:// address on HTTPS, even with plain fallbac
 	expect(plaintext).toHaveBeenCalledWith(
 		"GET",
 		"https://peer.invalid/v1/status",
-		expect.anything(),
+		expect.objectContaining({ redirect: "error" }),
 	);
 	expect(stream.opened).toBe(0);
+});
+
+it("sends nothing to the http:// endpoint that an https:// peer redirects to, with fallback on", async () => {
+	// A fetch that redirects the https:// peer to http://, following it as fetch does by default.
+	const reached: string[] = [];
+	const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		const url = String(input);
+		reached.push(url);
+		if (!url.startsWith("https://")) return new Response("{}");
+		if (init?.redirect === "error") throw new TypeError("fetch failed: redirect refused");
+		return globalThis.fetch("http://downgrade.invalid/v1/status", init);
+	});
+	try {
+		const p = pinned("key-a", { allowLegacy: true });
+
+		await expect(
+			p.execute("GET", "https://peer.invalid/v1/status", { operation: "status" }),
+		).rejects.toThrow(/redirect refused/);
+
+		expect(reached).toEqual(["https://peer.invalid/v1/status"]);
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
+it("never follows a redirect on plaintext fallback over http://, or with Noise switched off", async () => {
+	stream.answer = () => {
+		throw new DirectNoiseNotOffered("status 404");
+	};
+	const fallback = recordingPlaintext();
+	await pinned("key-a", { plaintext: fallback, allowLegacy: true }).execute(
+		"GET",
+		"http://127.0.0.1:7/v1/status",
+		{ operation: "status" },
+	);
+	const dark = recordingPlaintext();
+	await pinned("key-a", { plaintext: dark, active: false }).execute(
+		"GET",
+		"http://127.0.0.1:7/v1/status",
+		{ operation: "status" },
+	);
+
+	for (const plaintext of [fallback, dark])
+		expect(plaintext).toHaveBeenCalledWith(
+			"GET",
+			"http://127.0.0.1:7/v1/status",
+			expect.objectContaining({ redirect: "error" }),
+		);
 });
 
 it("refuses a noise_required peer at an https:// address by name", async () => {
@@ -633,7 +694,9 @@ it("refuses a noise_required peer at an https:// address by name", async () => {
 
 	await expect(
 		p.execute("GET", "https://peer.invalid/v1/status", { operation: "status" }),
-	).rejects.toThrow(/^noise_required_https: /);
+	).rejects.toThrow(
+		"noise_required_https: Peer address https://peer.invalid uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.",
+	);
 	expect(plaintext).not.toHaveBeenCalled();
 });
 

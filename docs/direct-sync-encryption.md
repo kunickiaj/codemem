@@ -22,15 +22,21 @@ Run `codemem sync doctor` after updating. Its **Direct sync** lines name each pe
 |---|---|
 | `peer … has no saved public key` | On that device, run `codemem sync pair --payload-only` and save the output. Then run `codemem sync pair --accept-file <file>` here. The payload's public key must match the pinned fingerprint. Older versions could pin a peer by fingerprint alone, and the encrypted connection needs the key. |
 | `peer …: Peer address … has a path` | Pair the device again with an address that has no path, such as `http://host:7337`. codemem's sync listener serves sync at the root of its address, so neither transport can reach it through a path. |
+| `peer …: Peer address https://… uses https://` | Encrypted direct sync upgrades a plain HTTP connection, so it needs an `http://` address. Pair the device again with its `http://` address, such as `http://host:7337`, or turn on `sync_allow_legacy_plaintext` to keep syncing over HTTPS. |
 | `peer … hasn't synced over an encrypted connection yet` | Update codemem on that device. Peers you accepted with an older CLI, which dropped the `noise1` transport from the pairing payload, are recorded once they connect over the encrypted connection, or once you accept their pairing payload again. |
+
+Direct sync to an `https://` address doesn't use the encrypted connection, so it counts as sync without encryption. With `sync_allow_legacy_plaintext` off, codemem sends nothing to such an address and reports "Peer address … uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or turn on sync_allow_legacy_plaintext." A peer recorded as using encrypted direct sync is never synced over HTTPS. Direct sync never follows a redirect, over either transport, so a peer can't send sync data on to another address.
 
 codemem now refuses to save a peer address that has a path, in `codemem sync pair` and in **Devices → Pair a device**, with the message "Peer address … has a path. codemem needs the address without a path, such as http://host:7337."
 
 ## Turning plaintext fallback back on
 
-If you need direct sync with a device that can't update yet, set `sync_allow_legacy_plaintext` to `true` in the codemem config, or `CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT=1`, and run `codemem service restart`. The listener reads the setting when it starts, and each sync pass reads it when it starts. With it on, this device:
+If you need direct sync with a device that can't update yet, set `sync_allow_legacy_plaintext` to `true` in the codemem config, or `CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT=1`, and run `codemem service restart`. With it on, this device:
 
 - sends plaintext to a peer that answers the encrypted connection with a complete `404`, as a listener without encrypted sync does, unless the peer is already recorded as using encrypted direct sync
+- syncs with a peer saved at an `https://` address over HTTPS, as before, unless the peer is recorded as using encrypted direct sync
 - serves plaintext sync to devices not recorded as using encrypted direct sync
 
 Peers recorded as using encrypted direct sync stay encrypted either way. Turn the setting off again once the other device updates, because plaintext sync can be read and changed by anyone on the network path.
+
+The two directions pick up a change at different times. This device reads the setting at the start of each sync pass, so it stops sending plaintext from the next pass after you turn the setting off. The sync listener reads it only when it starts, so it keeps serving plaintext until you run `codemem service restart`, or restart the Viewer if it runs the sync listener.

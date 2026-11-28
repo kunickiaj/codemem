@@ -4,6 +4,7 @@ import {
 	mergeAddresses,
 	mergeCoordinatorPeerAddresses,
 	normalizeAddress,
+	peerAddressPath,
 } from "./address-utils.js";
 import {
 	markCoordinatorManaged,
@@ -454,8 +455,11 @@ function refreshCoordinatorPeerRow(
 	const deviceId = clean(row.peer_device_id);
 	const fingerprint = clean(row.pinned_fingerprint);
 	if (!deviceId || !fingerprint) return false;
-	const discovered = discoveredAddressesByPinnedPeer.get(`${deviceId}:${fingerprint}`);
-	if (!discovered?.length) return false;
+	// No transport reaches a sync listener through a path, so such a candidate is never merged.
+	const discovered = (
+		discoveredAddressesByPinnedPeer.get(`${deviceId}:${fingerprint}`) ?? []
+	).filter((address) => peerAddressPath(address) === "");
+	if (!discovered.length) return false;
 	const existing = mergeAddresses(parseAddressCache(row.addresses_json), []);
 	const manual =
 		row.manual_addresses_json == null ? existing : parseAddressCache(row.manual_addresses_json);

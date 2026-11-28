@@ -120,6 +120,20 @@ describe("requestJson admin redirect wire policy", () => {
 		},
 	);
 
+	it("sends a direct peer sync request nowhere but its own address when the peer redirects", async () => {
+		await withOrigins({ status: 302 }, async ({ url, sourceRequests, sinkRequests }) => {
+			const failure = await requestJson("GET", url, {
+				headers: { "X-Codemem-Recipient": "peer-b", "X-Codemem-Signature": "v3:synthetic" },
+			}).catch((error: unknown) => error);
+
+			expect(sourceRequests).toHaveLength(1);
+			// Direct peer requests still close their connection after each exchange.
+			expect(sourceRequests[0].connection).toBe("close");
+			expect(sinkRequests).toEqual([]);
+			expect(failure).toBeInstanceOf(TypeError);
+		});
+	});
+
 	it("rejects same-origin redirects rather than using an origin allowlist", async () => {
 		// Arrange
 		await withOrigins(
@@ -160,23 +174,21 @@ describe("requestJson admin redirect wire policy", () => {
 		{},
 		{ "X-Codemem-Coordinator-Admin-Actor": "synthetic-audit-actor" },
 		{ "X-Opencode-Signature": "v2:synthetic-signature" },
-		{ "X-Codemem-Recipient": "peer-b", "X-Codemem-Signature": "v3:synthetic-signature" },
 		{ Authorization: "Bearer synthetic-legacy-token" },
-	])("still follows non-admin redirects with headers %j", async (headers) => {
-		// Arrange
-		await withOrigins({ status: 307 }, async ({ url, sourceRequests, sinkRequests }) => {
-			// Act
-			const result = await requestJson("POST", url, { headers, body: { action: "sample" } });
+	])(
+		"still follows redirects that carry no admin secret and no direct peer recipient, with headers %j",
+		async (headers) => {
+			// Arrange
+			await withOrigins({ status: 307 }, async ({ url, sourceRequests, sinkRequests }) => {
+				// Act
+				const result = await requestJson("POST", url, { headers, body: { action: "sample" } });
 
-			// Assert: real fetch preserves POST for 307 and direct-peer isolation.
-			expect(result).toEqual([200, { ok: true }]);
-			expect(sourceRequests).toHaveLength(1);
-			expect(sinkRequests).toHaveLength(1);
-			expect(sinkRequests[0]).toMatchObject({ method: "POST", admin: undefined });
-			if ("X-Codemem-Recipient" in headers) {
-				expect(sourceRequests[0].connection).toBe("close");
-				expect(sinkRequests[0].connection).toBe("close");
-			}
-		});
-	});
+				// Assert: real fetch preserves POST for 307.
+				expect(result).toEqual([200, { ok: true }]);
+				expect(sourceRequests).toHaveLength(1);
+				expect(sinkRequests).toHaveLength(1);
+				expect(sinkRequests[0]).toMatchObject({ method: "POST", admin: undefined });
+			});
+		},
+	);
 });

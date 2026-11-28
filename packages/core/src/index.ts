@@ -1720,6 +1720,7 @@ export {
 	syncPassPreflight,
 } from "./sync-pass.js";
 export {
+	httpsAddressMessage,
 	legacyPlaintextAllowed,
 	PEER_KEY_MISSING_MESSAGE,
 	type PeerTransportOptions,
