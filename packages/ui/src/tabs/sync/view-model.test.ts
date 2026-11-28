@@ -810,6 +810,87 @@ describe("derivePeerUiStatus", () => {
 	});
 });
 
+describe("peers this device won't sync with directly", () => {
+	// Errors as a sync pass records them after this device refused the direct connection.
+	// The server reports such a peer as offline, because nothing has synced lately.
+	const refused = (error: string) => ({
+		has_error: true,
+		last_error: `all addresses failed | http://10.0.0.5:7337: ${error}`,
+		status: { peer_state: "offline" },
+	});
+	it.each([
+		[
+			"peer_key_missing: No public key is saved for this peer, so it can't be reached over an encrypted connection.",
+			"needs-repairing",
+			"Needs re-pairing",
+			"Pair again using a pairing code from the other device.",
+		],
+		[
+			"legacy_not_allowed: peer did not accept an encrypted connection (status 404)",
+			"needs-review",
+			"Needs update",
+			"Update codemem on the other device.",
+		],
+		[
+			"noise_required: peer did not accept an encrypted connection (status 404); plaintext refused",
+			"needs-review",
+			"Encrypted sync failed",
+			"Check that the other device runs a current codemem.",
+		],
+		[
+			"address_has_path: Peer address http://10.0.0.5:7337/codemem has a path.",
+			"needs-review",
+			"Fix address",
+			"Pair again using the address without the path.",
+		],
+		[
+			"https_not_allowed: Peer address https://peer.example.test uses https://.",
+			"needs-review",
+			"Fix address",
+			"or turn on sync_allow_legacy_plaintext",
+		],
+		[
+			"noise_required_https: Peer address https://peer.example.test uses https://, and this peer uses encrypted direct sync.",
+			"needs-review",
+			"Fix address",
+			"or sync through a relay.",
+		],
+	])("shows %s with its next step, not Offline", (error, state, badgeLabel, nextStep) => {
+		const peer = refused(error);
+
+		expect(derivePeerUiStatus(peer)).toBe("needs-repair");
+		const summary = derivePeerTrustSummary(peer);
+		expect(summary).toMatchObject({ state, badgeLabel, isWarning: true });
+		expect(summary.description).toContain(nextStep);
+	});
+
+	it("names the refusal when another address was unreachable", () => {
+		const peer = refused(
+			"peer unreachable (connect ECONNREFUSED 10.0.0.5:7337) || http://10.0.0.6:7337: legacy_not_allowed: peer did not accept an encrypted connection (status 404)",
+		);
+
+		expect(derivePeerUiStatus(peer)).toBe("needs-repair");
+		expect(derivePeerTrustSummary(peer).badgeLabel).toBe("Needs update");
+	});
+
+	it("keeps a peer that couldn't be reached at all Offline", () => {
+		const peer = refused("peer unreachable (connect ECONNREFUSED 10.0.0.5:7337)");
+
+		expect(derivePeerUiStatus(peer)).toBe("offline");
+		expect(derivePeerTrustSummary(peer).badgeLabel).toBe("Offline");
+	});
+
+	it("ignores a refusal once the last sync succeeded", () => {
+		const peer = {
+			has_error: false,
+			last_error: "legacy_not_allowed: old",
+			status: { peer_state: "online", sync_status: "ok" },
+		};
+
+		expect(derivePeerUiStatus(peer)).toBe("connected");
+	});
+});
+
 describe("derivePeerTrustSummary", () => {
 	it("prioritizes current offline state over stale unauthorized history", () => {
 		expect(

@@ -25,6 +25,17 @@ Run `codemem sync doctor` after updating. Its **Direct sync** lines name each pe
 | `peer …: Peer address https://… uses https://` | Encrypted direct sync upgrades a plain HTTP connection, so it needs an `http://` address. Pair the device again with its `http://` address, such as `http://host:7337`, or turn on `sync_allow_legacy_plaintext` to keep syncing over HTTPS. A peer that already uses encrypted direct sync is listed even with the setting on, because it is never synced over HTTPS: save its `http://` address, or let the relay carry it. |
 | `peer … hasn't synced over an encrypted connection yet` | Update codemem on that device. Peers you accepted with an older CLI, which dropped the `noise1` transport from the pairing payload, are recorded once they connect over the encrypted connection, or once you accept their pairing payload again. |
 
+**Devices** in the Viewer shows the same problems on each device's card, in place of **Offline**:
+
+| Badge | Cause | What to do |
+|---|---|---|
+| **Needs re-pairing** | No public key is saved for the device. | Pair again using a pairing code from the other device. |
+| **Needs update** | The device doesn't offer encrypted sync. | Update codemem on it. Until then, it can sync only through a relay. |
+| **Encrypted sync failed** | The device used encrypted sync before and didn't offer it this time. | Check that it runs a current codemem. If it does, something on the network may be blocking the encrypted connection. |
+| **Fix address** | A saved address has a path or uses `https://`. | Pair again using the device's `http://` address without a path. |
+
+A device shows **Offline** only when none of its addresses could be reached.
+
 Direct sync to an `https://` address doesn't use the encrypted connection, so it counts as sync without encryption. With `sync_allow_legacy_plaintext` off, codemem sends nothing to such an address and reports "Peer address … uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or turn on sync_allow_legacy_plaintext." A peer recorded as using encrypted direct sync is never synced over HTTPS. Direct sync never follows a redirect, over either transport, so a peer can't send sync data on to another address.
 
 codemem now refuses to save a peer address that has a path, in `codemem sync pair` and in **Devices → Pair a device**, with the message "Peer address … has a path. codemem needs the address without a path, such as http://host:7337."

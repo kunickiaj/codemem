@@ -5,6 +5,8 @@
 
 import {
 	cleanText,
+	type DirectSyncRefusal,
+	directSyncRefusal,
 	isConnectivityPeerError,
 	isUnauthorizedPeerError,
 	peerErrorText,
@@ -32,6 +34,8 @@ export function derivePeerDirection(peer: PeerLike): PeerDirection {
 
 export function derivePeerUiStatus(peer: PeerLike): UiSyncStatus {
 	if (explicitPairingRefusal(peer)) return "needs-repair";
+	// A peer this device won't sync with directly is reachable, so it isn't offline.
+	if (directSyncRefusalSummary(peer)) return "needs-repair";
 	const peerState = cleanText(peer?.status?.peer_state);
 	if (peerState === "offline" || peerState === "stale") return "offline";
 	const lastError = peerErrorText(peer);
@@ -63,6 +67,60 @@ function explicitPairingRefusal(peer: PeerLike): UiPeerTrustSummary | null {
 	return null;
 }
 
+const FIX_ADDRESS = "Fix address";
+
+/** What each direct sync refusal means for the person, and what to do. Matches `codemem sync doctor`. */
+const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummary> = {
+	peer_key_missing: {
+		state: "needs-repairing",
+		badgeLabel: "Needs re-pairing",
+		description:
+			"This device has no saved key for the other device, so it can't sync with it over an encrypted connection. Pair again using a pairing code from the other device.",
+		isWarning: true,
+	},
+	legacy_not_allowed: {
+		state: "needs-review",
+		badgeLabel: "Needs update",
+		description:
+			"The other device doesn't offer encrypted sync, so this device won't sync with it directly. Update codemem on the other device. Until then, it can sync only through a relay.",
+		isWarning: true,
+	},
+	noise_required: {
+		state: "needs-review",
+		badgeLabel: "Encrypted sync failed",
+		description:
+			"The other device used encrypted sync before but didn't offer it this time, so this device sent nothing. Check that the other device runs a current codemem. If it does, something on the network may be blocking the encrypted connection.",
+		isWarning: true,
+	},
+	address_has_path: {
+		state: "needs-review",
+		badgeLabel: FIX_ADDRESS,
+		description:
+			"A saved address for the other device has a path, and codemem needs the address without one, such as http://host:7337. Pair again using the address without the path.",
+		isWarning: true,
+	},
+	https_not_allowed: {
+		state: "needs-review",
+		badgeLabel: FIX_ADDRESS,
+		description:
+			"A saved address for the other device uses https://, and encrypted sync needs its http:// address. Pair again using the http:// address, or turn on sync_allow_legacy_plaintext to keep syncing over HTTPS.",
+		isWarning: true,
+	},
+	noise_required_https: {
+		state: "needs-review",
+		badgeLabel: FIX_ADDRESS,
+		description:
+			"A saved address for the other device uses https://, and this device syncs with it only over an encrypted connection, which needs its http:// address. Pair again using the http:// address, or sync through a relay.",
+		isWarning: true,
+	},
+};
+
+function directSyncRefusalSummary(peer: PeerLike): UiPeerTrustSummary | null {
+	if (!peer?.has_error) return null;
+	const refusal = directSyncRefusal(peerErrorText(peer));
+	return refusal ? DIRECT_SYNC_REFUSAL_SUMMARIES[refusal] : null;
+}
+
 function unverifiedPeerTrust(peer: PeerLike): UiPeerTrustSummary {
 	if (peer.pairing_saved_at)
 		return {
@@ -81,7 +139,7 @@ function unverifiedPeerTrust(peer: PeerLike): UiPeerTrustSummary {
 }
 
 export function derivePeerTrustSummary(peer: PeerLike): UiPeerTrustSummary {
-	const refusal = explicitPairingRefusal(peer);
+	const refusal = explicitPairingRefusal(peer) ?? directSyncRefusalSummary(peer);
 	if (refusal) return refusal;
 	const peerStatus = peer?.status || {};
 	const peerState = cleanText(peerStatus.peer_state);
