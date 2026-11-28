@@ -9,6 +9,7 @@ This directory holds the first local Docker/Compose-based E2E harness for sync s
 - smoke scenario for stack bring-up and coordinator reachability
 - fleet spec and Compose fleet-smoke proving scenario
 - coordinator invite/join/approval/discovery scenario
+- coordinator-free scenario: two peers paired with `codemem sync pair` and no coordinator exchange shared memories and forgets over direct Noise, which the scenario's own listener turns on (`pnpm run e2e:coordinator-free`)
 - direct peer sync scenario with data-plane assertions
 - project-sharing scenario covering exact-project replication and recipient-policy promotion gates
 - project-withdrawal scenario covering stopping and resuming a received Project on one device (`pnpm run e2e:project-withdrawal`)

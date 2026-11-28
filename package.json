@@ -13,6 +13,7 @@
     "load:sync-listener": "pnpm exec tsx --conditions source packages/viewer-server/scripts/sync-listener-load.ts",
     "e2e:bootstrap": "pnpm exec tsx e2e/bin/run-local.ts bootstrap",
     "e2e:coordinator": "pnpm exec tsx e2e/bin/run-local.ts coordinator",
+    "e2e:coordinator-free": "pnpm exec tsx e2e/bin/run-local.ts coordinatorFree",
     "e2e:direct-sync": "pnpm exec tsx e2e/bin/run-local.ts directSync",
     "e2e:fleet-cleanup": "pnpm exec tsx e2e/bin/run-local.ts fleetCleanup",
     "e2e:fleet-ready": "pnpm exec tsx e2e/bin/run-local.ts fleetReady",

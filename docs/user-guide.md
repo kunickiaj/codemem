@@ -1234,7 +1234,19 @@ status before you start again.
 
 Use manual pairing for same-person devices, existing integrations, or compatibility—not normal teammate sharing.
 
-A pairing authenticates the two devices to each other. It moves only memories of a Sharing domain both devices belong to, and those memberships come from a coordinator. Without a coordinator, a pairing completes and the devices can reach each other, but no memories move between them: every memory stays in the local default scope, which never leaves its device.
+A pairing authenticates the two devices to each other. With a coordinator, it moves only memories of a Sharing domain both devices belong to, and those memberships come from the coordinator. Without a coordinator, a pairing completes and the devices can reach each other, but no memories move between them yet. Sync without a coordinator, described below, is not running yet: no sync pass starts it until a later release.
+
+#### Sync without a coordinator
+
+Once a release starts it, two of your devices that never used a coordinator will sync with each other after you pair them with `codemem sync pair`:
+
+- Only shared memories that a device wrote itself move, and so do their deletions: a memory you forget on one device is forgotten on the other. Private memories never leave their device.
+- They move only over the encrypted direct connection. Plain HTTP carries none of them.
+- Both devices must have no coordinator configured. Joining a coordinator on either device ends this for that device's key permanently, which is why the join asks you to confirm.
+- Project filters on the pairing still apply.
+- Memories last changed before 0.50.0-beta.5 reach the other device only after they are next edited, because their sync records do not name the stored copy they came from. If either device has pruned sync history that the other never received, sync between them reports that recovery is unavailable and moves nothing. Pairing them again does not change that.
+
+Teams, people and sharing a Project with someone else still need a coordinator.
 
 1. In **Devices**, choose **Pair a device** and copy the displayed `codemem sync pair --payload-only` command.
 2. On the device you want to connect, run `codemem sync enable` and `codemem service restart` before running the copied command. Both devices need sync enabled to exchange memories of the Sharing domains they share.
