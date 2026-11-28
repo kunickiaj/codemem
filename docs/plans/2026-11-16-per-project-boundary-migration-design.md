@@ -49,6 +49,17 @@ the coordinator's host: Cloudflare in front of the Worker, or the TLS terminator
 a self-hosted coordinator runs behind, is inside the trust boundary. Signed
 answers are not part of this change.
 
+Whether a group has transitioned is keyed by its group ID, never by the
+coordinator URL. Changing the URL, for example with
+`CODEMEM_SYNC_COORDINATOR_URL`, therefore cannot make a transitioned group look
+untransitioned: a plain HTTP URL is refused before any request. A refresh never
+rewrites the coordinator a transitioned group's scopes record. An answer for a
+scope recorded under another coordinator fails the refresh and leaves the cache
+unchanged, and the window opens only for the coordinator the scope records. A
+group that never transitioned still moves rows recorded under the server's
+coordinator ID, from stores older than URL-keyed refreshes, to the configured
+URL.
+
 The hour runs on the process's monotonic clock, so moving the wall clock does
 not reopen it. A process that starts has no window until its own verified
 refresh succeeds. The sync daemon refreshes on every tick, and the Viewer's

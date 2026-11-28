@@ -22,7 +22,11 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { initTestSchema } from "./test-utils.js";
-import { forgetTransitionedTransferWindows } from "./transitioned-transfer-window.js";
+import {
+	forgetTransitionedTransferWindows,
+	isTransitionedScope,
+	transitionedTransferAllowed,
+} from "./transitioned-transfer-window.js";
 
 vi.mock("./sync-http-client.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./sync-http-client.js")>()),
@@ -254,5 +258,78 @@ describe("a transitioned group's refresh over plain HTTP", () => {
 		expect(result.groups[0]?.error).toContain("HTTPS");
 		expect(request).not.toHaveBeenCalled();
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
+	});
+});
+
+describe("a transitioned group under a coordinator URL override", () => {
+	const recordedAuthorities = () => ({
+		scope: db
+			.prepare("SELECT coordinator_id, group_id FROM replication_scopes WHERE scope_id = ?")
+			.get(scope.scope_id),
+		members: db
+			.prepare("SELECT DISTINCT coordinator_id, group_id FROM scope_memberships WHERE scope_id = ?")
+			.all(scope.scope_id),
+	});
+	const peer = { deviceId: "peer-a", expectedPublicKey: CANONICAL_PUBLIC_KEY };
+
+	beforeEach(() => {
+		prepareScopeServingStore(
+			db,
+			{ coordinatorId, groupId: "group-a", generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62" },
+			[],
+		);
+		forgetTransitionedTransferWindows();
+		// Every answer names the scope's original authority and echoes the request's nonce.
+		request.mockImplementation(async (_method, url, options) => {
+			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
+			const body = url.includes("/members?") ? snapshot : { version: 1, items: [scope] };
+			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
+		});
+	});
+
+	it.each([
+		["a plain HTTP URL", "http://coord.example.test"],
+		["the same host over plain HTTP with a path", "http://coord.example.test/v1"],
+	])("refuses %s before fetching and leaves the scope's authority alone", async (_label, url) => {
+		const before = recordedAuthorities();
+
+		const result = await refreshConfiguredScopeMembershipCache(
+			db,
+			{ ...config, syncCoordinatorUrl: url },
+			{ keysDir, dbPath },
+		);
+
+		expect(result.status).toBe("stale");
+		expect(result.groups[0]?.error).toContain("HTTPS");
+		expect(request).not.toHaveBeenCalled();
+		expect(recordedAuthorities()).toEqual(before);
+		expect(recordedAuthorities().scope).toEqual({
+			coordinator_id: coordinatorId,
+			group_id: "group-a",
+		});
+		expect(isTransitionedScope(db, { ...scope, coordinator_id: url })).toBe(true);
+		expect(transitionedTransferAllowed(db, scope.scope_id, peer)).toBe(false);
+	});
+
+	it("refuses an HTTPS override whose answers name the recorded authority, and stores nothing", async () => {
+		const before = recordedAuthorities();
+
+		const result = await refreshConfiguredScopeMembershipCache(
+			db,
+			{ ...config, syncCoordinatorUrl: "https://other.example.test" },
+			{ keysDir, dbPath },
+		);
+
+		expect(request).toHaveBeenCalled();
+		expect(result.status).toBe("stale");
+		expect(recordedAuthorities()).toEqual(before);
+		expect(transitionedTransferAllowed(db, scope.scope_id, peer)).toBe(false);
+	});
+
+	it("still renews the window from the recorded HTTPS coordinator", async () => {
+		const result = await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
+
+		expect(result.status, JSON.stringify(result)).toBe("refreshed");
+		expect(transitionedTransferAllowed(db, scope.scope_id, peer)).toBe(true);
 	});
 });

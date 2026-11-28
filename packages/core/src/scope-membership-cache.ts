@@ -333,7 +333,8 @@ function reconcileScopeMembershipSnapshot(
 	authority: ScopeMembershipCacheAuthority,
 	timestamp: string,
 ): void {
-	const { scope, memberships, sourceCoordinatorId } = batch;
+	const { scope, memberships } = batch;
+	const sourceCoordinatorId = legacySourceAlias(db, batch);
 	// The authorized scope-members endpoint returns the complete membership list
 	// that is active at the current epoch, so absence is fail-closed here.
 	const deviceIds = memberships.map((membership) => membership.device_id);
@@ -656,24 +657,42 @@ async function gatherCurrentSnapshots(
 	return { batches, generation, bound };
 }
 
+/**
+ * The other coordinator ID a refresh may move cached rows from. Stores from
+ * before refreshes recorded the configured URL kept the server's coordinator
+ * ID, which the answer names, so a group that never transitioned still moves
+ * those rows to the configured authority. A transitioned group's recorded
+ * authority is never rewritten: transition state is keyed by group ID, and a
+ * coordinator URL override must not move its scopes under another authority.
+ */
+function legacySourceAlias(db: Database, batch: CurrentScopeBatch): string | null {
+	const groupId = batch.scope.group_id;
+	if (!groupId || isTransitionedGroup(db, { groupId })) return batch.scope.coordinator_id;
+	return batch.sourceCoordinatorId;
+}
+
+/** Whether a cached row may take this refresh's answer. A mismatch refuses the refresh. */
 function matchesSnapshotSource(
 	row: { coordinator_id: string | null; group_id: string | null },
 	batch: CurrentScopeBatch,
+	alias: string | null,
 ): boolean {
 	return (
 		(row.group_id === null || row.group_id === batch.scope.group_id) &&
 		(row.coordinator_id === null ||
 			row.coordinator_id === batch.scope.coordinator_id ||
-			row.coordinator_id === batch.sourceCoordinatorId)
+			row.coordinator_id === alias)
 	);
 }
 
 function requireUnsupersededSnapshot(db: Database, batch: CurrentScopeBatch): boolean {
 	const { scope, memberships } = batch;
+	const alias = legacySourceAlias(db, batch);
 	const stored = loadCachedScope(db, scope.scope_id);
 	if (
 		stored &&
-		(stored.membership_epoch > scope.membership_epoch || !matchesSnapshotSource(stored, batch))
+		(stored.membership_epoch > scope.membership_epoch ||
+			!matchesSnapshotSource(stored, batch, alias))
 	)
 		throw new Error("Current scope snapshot conflicts with cached authority or epoch.");
 	const rows = db
@@ -688,7 +707,7 @@ function requireUnsupersededSnapshot(db: Database, batch: CurrentScopeBatch): bo
 		// Current omissions remove access even when the member advanced beyond the scope epoch.
 		if (
 			(member && row.membership_epoch > member.membership_epoch) ||
-			!matchesSnapshotSource(row, batch)
+			!matchesSnapshotSource(row, batch, alias)
 		)
 			throw new Error("Current scope snapshot superseded by cached membership.");
 		if (member && row.status === "revoked" && row.membership_epoch === member.membership_epoch)
@@ -710,7 +729,7 @@ function migrateSnapshotMembershipAuthority(db: Database, batch: CurrentScopeBat
 		batch.scope.group_id,
 		batch.scope.coordinator_id,
 		batch.scope.coordinator_id,
-		batch.sourceCoordinatorId,
+		legacySourceAlias(db, batch),
 	);
 }
 

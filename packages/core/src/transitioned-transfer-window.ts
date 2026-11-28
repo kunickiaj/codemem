@@ -75,10 +75,13 @@ const authorityKey = (authority: ScopeMembershipCacheAuthority) =>
 const monotonicNow = () => performance.now();
 
 /** Whether this store has prepared the group for per-Project serving. */
-export function isTransitionedGroup(
-	db: Database,
-	authority: ScopeMembershipCacheAuthority,
-): boolean {
+/**
+ * Whether this store has ever prepared the group for per-Project serving.
+ * Transition state is keyed by group ID, never by the coordinator URL: a
+ * different coordinator URL, such as an override, cannot make a transitioned
+ * group look untransitioned. Preparations are never deleted.
+ */
+export function isTransitionedGroup(db: Database, group: { groupId: string }): boolean {
 	if (
 		!db
 			.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -86,8 +89,8 @@ export function isTransitionedGroup(
 	)
 		return false;
 	return !!db
-		.prepare("SELECT 1 FROM scope_serving_preparations WHERE coordinator_id = ? AND group_id = ?")
-		.get(authority.coordinatorId, authority.groupId);
+		.prepare("SELECT 1 FROM scope_serving_preparations WHERE group_id = ?")
+		.get(group.groupId);
 }
 
 /** Whether any group of this store has transitioned. */
@@ -101,17 +104,16 @@ export function hasTransitionedGroup(db: Database): boolean {
 	return !!db.prepare("SELECT 1 FROM scope_serving_preparations LIMIT 1").get();
 }
 
-function scopeAuthority(scope: CoordinatorScope | null): ScopeMembershipCacheAuthority | null {
-	const coordinatorId = scope?.coordinator_id?.trim();
+function scopeGroup(scope: CoordinatorScope | null): { groupId: string } | null {
 	const groupId = scope?.group_id?.trim();
-	if (scope?.authority_type !== "coordinator" || !coordinatorId || !groupId) return null;
-	return { coordinatorId, groupId };
+	if (scope?.authority_type !== "coordinator" || !groupId) return null;
+	return { groupId };
 }
 
 /** Whether the scope belongs to a transitioned group, so its transfers depend on the window. */
 export function isTransitionedScope(db: Database, scope: CoordinatorScope | null): boolean {
-	const authority = scopeAuthority(scope);
-	return authority !== null && isTransitionedGroup(db, authority);
+	const group = scopeGroup(scope);
+	return group !== null && isTransitionedGroup(db, group);
 }
 
 /**
@@ -171,9 +173,13 @@ export function transitionedTransferAllowed(
 				)
 				.get(scopeId) as CoordinatorScope | undefined)
 		: undefined;
-	const authority = scopeAuthority(scope ?? null);
-	if (!authority || !isTransitionedGroup(db, authority)) return true;
-	if (!transitionedWindowOpen(db, authority) || !peer.deviceId) return false;
+	const group = scopeGroup(scope ?? null);
+	if (!group || !isTransitionedGroup(db, group)) return true;
+	// The window comes from a refresh by the coordinator the scope records, which no
+	// refresh can rewrite. A scope with no recorded coordinator has no window.
+	const coordinatorId = scope?.coordinator_id?.trim();
+	if (!coordinatorId || !peer.deviceId) return false;
+	if (!transitionedWindowOpen(db, { coordinatorId, groupId: group.groupId })) return false;
 	const local = db.prepare("SELECT device_id, public_key FROM sync_device LIMIT 1").get() as
 		| { device_id: string; public_key: string | null }
 		| undefined;
