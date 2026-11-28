@@ -1504,6 +1504,8 @@ export {
 	listCachedScopesForDevice,
 	refreshConfiguredScopeMembershipCache,
 	refreshScopeMembershipCache,
+	TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS,
+	transitionedProofExpired,
 	upsertCachedScopeMemberships,
 } from "./scope-membership-cache.js";
 export type {

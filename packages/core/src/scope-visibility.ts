@@ -61,10 +61,12 @@ export function resolveVisibleScopeIds(
 		}
 		if (row.authority_type !== "coordinator") continue;
 		if (!expectedPublicKey?.trim()) continue;
+		// Local history stays readable after a transitioned group's proofs expire.
 		const authorization = getEffectiveCachedScopeAuthorization(db, {
 			deviceId,
 			scopeId: row.scope_id,
 			expectedPublicKey,
+			skipProofExpiry: true,
 		});
 		if (!authorization.authorized) continue;
 		visible.add(row.scope_id);

@@ -46,6 +46,8 @@ export {
 	type ScopeMembershipCacheFreshness,
 	type ScopeMembershipCacheState,
 	scopeAuthorityAllowsPeers,
+	TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS,
+	transitionedProofExpired,
 } from "./scope-membership-cache-read.js";
 
 export interface ScopeMembershipCacheFetchers {

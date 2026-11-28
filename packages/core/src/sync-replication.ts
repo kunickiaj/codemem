@@ -5264,10 +5264,13 @@ function inboundSenderScopeFailure(
 ): InboundScopeRejectionReason | null {
 	if (scopeId === DEFAULT_SYNC_SCOPE_ID) return null;
 	if (!scopeId) return "missing_scope";
+	// These operations already arrived in a session both sides admitted. Rejecting
+	// them because the proof window ended meanwhile would skip them for good.
 	const authorization = getEffectiveCachedScopeAuthorization(db, {
 		deviceId: sender.deviceId,
 		scopeId,
 		...sender.binding,
+		skipProofExpiry: true,
 	});
 	const authority = authorization.scope?.authority_type;
 	if (authority === "local") return null;

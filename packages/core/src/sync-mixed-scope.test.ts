@@ -16,8 +16,12 @@ import { toJson } from "./db.js";
 import { recordOpCopy } from "./memory-copy-provenance.js";
 import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { putRecipientPolicyDenyOverlay } from "./recipient-policy-reconciliation.js";
-import { getCachedScopeAuthorization } from "./scope-membership-cache.js";
+import {
+	getCachedScopeAuthorization,
+	getEffectiveCachedScopeAuthorization,
+} from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "./scope-serving-proof-store.js";
 import {
 	applyReplicationOps,
 	DEFAULT_SYNC_SCOPE_ID,
@@ -605,6 +609,57 @@ describe("mixed personal/work/OSS sync — boundary enforcement", () => {
 		// The default scope for the work peer is also independent — moving its
 		// scoped cursor must not bleed into its default cursor.
 		expect(getReplicationCursor(fixture.db, PEER_ACME, DEFAULT_SYNC_SCOPE_ID)[0]).toBeNull();
+	});
+});
+
+describe("a transitioned group after its proof window ended", () => {
+	let fixture: MixedFixture;
+
+	beforeEach(async () => {
+		fixture = await setupMixedFixture();
+	});
+
+	afterEach(() => {
+		fixture.db.close();
+	});
+
+	it("applies operations that arrived after a transitioned group's proof window ended", async () => {
+		prepareScopeServingStore(
+			fixture.db,
+			{
+				coordinatorId: "coordinator-1",
+				groupId: "group-1",
+				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+			},
+			[],
+		);
+		await refreshTestScopeRows(fixture.db, {}, { now: new Date(Date.now() - 61 * 60_000) });
+		// The window has ended, so a new exchange for the scope would not start.
+		expect(
+			getEffectiveCachedScopeAuthorization(fixture.db, {
+				deviceId: PEER_ACME,
+				scopeId: ACME_SCOPE,
+				expectedPublicKey: CANONICAL_PUBLIC_KEY,
+			}),
+		).toMatchObject({ authorized: false, transferPaused: true });
+		const op: ReplicationOp = {
+			...makeOp({
+				opId: "inbound-after-window",
+				entityId: "key:inbound-after-window",
+				scopeId: ACME_SCOPE,
+				createdAt: "2026-05-03T00:00:06Z",
+				payload: { project: "acme/internal", visibility: "shared", scope_id: ACME_SCOPE },
+			}),
+			clock_device_id: PEER_ACME,
+			device_id: PEER_ACME,
+		};
+
+		const result = applyReplicationOps(fixture.db, [op], LOCAL_DEVICE, undefined, {
+			inboundScopeValidation: { peerDeviceId: PEER_ACME },
+		});
+
+		// Rejecting it would skip it for good once the cursor moves past it.
+		expect(result).toMatchObject({ applied: 1, rejected: 0 });
 	});
 });
 

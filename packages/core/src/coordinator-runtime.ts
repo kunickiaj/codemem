@@ -38,7 +38,10 @@ import {
 	readPeerRemovalCheckState,
 	storeAppliedRemovalSeq,
 } from "./peer-removal-check-state.js";
-import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.js";
+import {
+	type EffectiveCachedScopeAuthorization,
+	getEffectiveCachedScopeAuthorization,
+} from "./scope-membership-cache.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES } from "./sync-capability.js";
@@ -598,14 +601,23 @@ export function sharedManagedScopes(
 			authority,
 			expectedPublicKey: peerPublicKey,
 		});
-		if (!localAuthorization.authorized || !peerAuthorization.authorized) continue;
-		if (localAuthorization.freshness !== "fresh" || peerAuthorization.freshness !== "fresh") {
-			indeterminate = true;
-			continue;
-		}
-		scopes.push({ scopeId, groupId });
+		const decision = sharedScopeDecision(localAuthorization, peerAuthorization);
+		if (decision === "indeterminate") indeterminate = true;
+		if (decision === "shared") scopes.push({ scopeId, groupId });
 	}
 	return { scopes, indeterminate };
+}
+
+function sharedScopeDecision(
+	local: EffectiveCachedScopeAuthorization,
+	peer: EffectiveCachedScopeAuthorization,
+): "shared" | "indeterminate" | "not_shared" {
+	// Expired transitioned proofs pause relay transfers, but are not a revocation:
+	// the pairing must survive until a refresh says otherwise.
+	if (local.transferPaused || peer.transferPaused) return "indeterminate";
+	if (!local.authorized || !peer.authorized) return "not_shared";
+	if (local.freshness !== "fresh" || peer.freshness !== "fresh") return "indeterminate";
+	return "shared";
 }
 
 function sharedManagedScopeState(

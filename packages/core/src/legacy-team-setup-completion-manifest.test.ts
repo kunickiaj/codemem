@@ -40,6 +40,7 @@ import {
 } from "./recipient-policy-identifiers.js";
 import { renameRecipientPolicyTeam } from "./recipient-policy-team-metadata.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "./scope-serving-proof-store.js";
 import { resolveSessionScopeId } from "./scope-stamping.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { getSyncResetState, loadMemorySnapshotPageForPeer } from "./sync-replication.js";
@@ -2874,6 +2875,29 @@ describe("legacy Team setup completion manifests with cached scope access after 
 			expect(db.prepare("SELECT status FROM project_recipients").pluck().get()).toBe("revoked");
 		},
 	);
+
+	it("quarantines when the removed device is cached in a transitioned group whose proofs expired offline", async () => {
+		// Arrange: the other group transitioned and its last successful refresh is
+		// more than an hour old. Transfers wait, but the next refresh can restore them.
+		const { reconcile } = await completeTeamThenRemoveLaptop(db);
+		await cacheScopeMembers(db, [["scope-other-group", "device-a"]]);
+		prepareScopeServingStore(
+			db,
+			{
+				coordinatorId: COORDINATOR_ID,
+				groupId: "other-group",
+				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+			},
+			[],
+		);
+		await refreshTestScopeRows(db, {}, { now: new Date(Date.now() - 61 * 60_000) });
+
+		// Act and assert: an expired proof is not a local denial.
+		await expect(reconcile({ status: "unavailable" })).rejects.toThrow(
+			"team_setup_completion_invalid",
+		);
+		expect(db.prepare("SELECT status FROM policy_teams").pluck().get()).toBe("inactive");
+	});
 
 	it("refuses the removed device a scope of another group that a Team Project was remapped to", async () => {
 		// Arrange: after setup an admin moves the Project, and its memories, to

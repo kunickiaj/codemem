@@ -1112,7 +1112,13 @@ function exactInstalledCompletionResult(
  * a bootstrap grant can present a key this machine no longer pins.
  */
 function isCachedScopeMember(db: Database, deviceId: string, scopeId: string): boolean {
-	const authorization = getEffectiveCachedScopeAuthorization(db, { deviceId, scopeId });
+	// A proof that expired offline still gives the device a way back after the next
+	// refresh, so it counts here.
+	const authorization = getEffectiveCachedScopeAuthorization(db, {
+		deviceId,
+		scopeId,
+		skipProofExpiry: true,
+	});
 	return scopeAuthorizationFailureReason(authorization) === null;
 }
 

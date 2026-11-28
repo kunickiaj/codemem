@@ -22,6 +22,7 @@ import {
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
+	refreshConfiguredScopeMembershipCache,
 	rememberPeerProjectFilterManagement,
 	removePeerFromThisDevice,
 	resolveDbPath,
@@ -270,6 +271,66 @@ addDeprecatedLifecycleCommand("restart");
 
 // ---- sync once ----
 
+/**
+ * Refresh coordinator memberships before a one-shot sync, as the daemon and the
+ * Viewer's manual sync do. A transitioned group's proofs authorize transfers for
+ * one hour after the last successful refresh. When the coordinator cannot be
+ * reached the sync still runs and that window decides.
+ */
+async function refreshBeforeSyncOnce(
+	store: MemoryStore,
+	keysDir: string | undefined,
+	options: { json: boolean },
+): Promise<void> {
+	try {
+		await refreshConfiguredScopeMembershipCache(store.db, undefined, {
+			keysDir,
+			dbPath: store.dbPath,
+			onlyIfStale: true,
+		});
+	} catch (error) {
+		if (!options.json)
+			p.log.warn(
+				`Could not refresh coordinator memberships before syncing: ${error instanceof Error ? error.message : String(error)}`,
+			);
+	}
+}
+
+/** The peers `sync once` targets: the named peer by device ID or unique name, or all of them. */
+function selectSyncOncePeers(
+	store: MemoryStore,
+	opts: { peer?: string; json?: boolean },
+): Array<{ peer_device_id: string }> {
+	const d = drizzle(store.db, { schema });
+	if (!opts.peer) {
+		return d
+			.select({ peer_device_id: schema.syncPeers.peer_device_id })
+			.from(schema.syncPeers)
+			.all();
+	}
+	const deviceMatches = d
+		.select({ peer_device_id: schema.syncPeers.peer_device_id })
+		.from(schema.syncPeers)
+		.where(eq(schema.syncPeers.peer_device_id, opts.peer))
+		.all();
+	if (deviceMatches.length > 0) return deviceMatches;
+	const nameMatches = d
+		.select({ peer_device_id: schema.syncPeers.peer_device_id })
+		.from(schema.syncPeers)
+		.where(eq(schema.syncPeers.name, opts.peer))
+		.all();
+	if (nameMatches.length > 1) {
+		if (opts.json) {
+			emitJsonError("ambiguous_peer", `Peer name is ambiguous: ${opts.peer}`);
+			return [];
+		}
+		p.log.error(`Peer name is ambiguous: ${opts.peer}`);
+		process.exitCode = 1;
+		return [];
+	}
+	return nameMatches;
+}
+
 const onceCmd = new Command("once")
 	.configureHelp(helpStyle)
 	.description("Run a single sync pass")
@@ -281,32 +342,7 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 	try {
 		const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
 		syncPassPreflight(store.db);
-		const d = drizzle(store.db, { schema });
-		const rows = opts.peer
-			? (() => {
-					const deviceMatches = d
-						.select({ peer_device_id: schema.syncPeers.peer_device_id })
-						.from(schema.syncPeers)
-						.where(eq(schema.syncPeers.peer_device_id, opts.peer))
-						.all();
-					if (deviceMatches.length > 0) return deviceMatches;
-					const nameMatches = d
-						.select({ peer_device_id: schema.syncPeers.peer_device_id })
-						.from(schema.syncPeers)
-						.where(eq(schema.syncPeers.name, opts.peer))
-						.all();
-					if (nameMatches.length > 1) {
-						if (opts.json) {
-							emitJsonError("ambiguous_peer", `Peer name is ambiguous: ${opts.peer}`);
-							return [];
-						}
-						p.log.error(`Peer name is ambiguous: ${opts.peer}`);
-						process.exitCode = 1;
-						return [];
-					}
-					return nameMatches;
-				})()
-			: d.select({ peer_device_id: schema.syncPeers.peer_device_id }).from(schema.syncPeers).all();
+		const rows = selectSyncOncePeers(store, opts);
 
 		if (rows.length === 0) {
 			if (process.exitCode) return; // already set by ambiguous peer
@@ -319,6 +355,7 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 			return;
 		}
 
+		await refreshBeforeSyncOnce(store, keysDir, { json: opts.json === true });
 		let hadFailure = false;
 		const results: Array<{
 			peer_device_id: string;

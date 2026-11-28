@@ -62,6 +62,8 @@ export interface CachedScopeAuthorization {
 
 export interface EffectiveCachedScopeAuthorization extends CachedScopeAuthorization {
 	keyId: string | null;
+	/** The group's proofs expired without a successful refresh; transfers wait for one. */
+	transferPaused?: true;
 }
 
 interface ScopeMembershipCacheLookupOptions {
@@ -318,9 +320,54 @@ export function pinnedKeyBinding(
 	return fingerprint ? { expectedFingerprint: fingerprint } : null;
 }
 
+/**
+ * How long a transitioned group's proofs authorize transfers after its last
+ * successful coordinator refresh. Sync refreshes them while the coordinator is
+ * reachable. Once this much time has passed without a successful refresh,
+ * direct and relay transfers for the group pause until one succeeds. Reading
+ * local history does not depend on it.
+ */
+export const TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS = 60 * 60 * 1000;
+
+function isTransitionedGroup(db: Database, authority: ScopeMembershipCacheAuthority): boolean {
+	if (
+		!db
+			.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+			.get("scope_serving_preparations")
+	)
+		return false;
+	return !!db
+		.prepare("SELECT 1 FROM scope_serving_preparations WHERE coordinator_id = ? AND group_id = ?")
+		.get(authority.coordinatorId, authority.groupId);
+}
+
+/**
+ * Whether a transitioned group's proofs no longer authorize transfers. Each
+ * device judges by its own clock and its own last successful refresh. A refresh
+ * time in the future, as after the clock moved back, does not count as fresh.
+ */
+export function transitionedProofExpired(
+	db: Database,
+	scope: CoordinatorScope | null,
+	now: Date = new Date(),
+): boolean {
+	const coordinatorId = clean(scope?.coordinator_id);
+	const groupId = clean(scope?.group_id);
+	if (scope?.authority_type !== "coordinator" || !coordinatorId || !groupId) return false;
+	const authority = { coordinatorId, groupId };
+	if (!isTransitionedGroup(db, authority)) return false;
+	const refreshedAt = Date.parse(loadCacheStates(db, authority)[0]?.last_success_at ?? "");
+	const age = now.getTime() - refreshedAt;
+	return !(Number.isFinite(age) && age >= 0 && age <= TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS);
+}
+
 /** Managed access needs a current-refresh proof, not merely historical cache rows,
  * and scopes whose authority cannot authorize peers are never authorized here.
- * This read neither creates evidence nor refreshes permissions or adds an expiry. */
+ * This read neither creates evidence nor refreshes permissions. For a
+ * transitioned group, a proof older than TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS
+ * denies like a missing one, so every transfer check pauses. Pass
+ * `skipProofExpiry` only where no bytes leave this device: reading its own
+ * history, or applying operations that already arrived in an admitted session. */
 export function getEffectiveCachedScopeAuthorization(
 	db: Database,
 	input: {
@@ -328,6 +375,7 @@ export function getEffectiveCachedScopeAuthorization(
 		scopeId: string;
 		expectedPublicKey?: string;
 		expectedFingerprint?: string;
+		skipProofExpiry?: boolean;
 	} & ScopeMembershipCacheLookupOptions,
 ): EffectiveCachedScopeAuthorization {
 	const cached = withoutUnprovableAuthority(readCachedScopeAuthorization(db, input));
@@ -343,6 +391,14 @@ export function getEffectiveCachedScopeAuthorization(
 			input.expectedFingerprint,
 		);
 	if (!keyId) return { ...cached, authorized: false, state: "not_authorized", keyId: null };
+	if (!input.skipProofExpiry && transitionedProofExpired(db, cached.scope, input.now))
+		return {
+			...cached,
+			authorized: false,
+			state: "not_authorized",
+			keyId: null,
+			transferPaused: true,
+		};
 	return { ...cached, keyId };
 }
 

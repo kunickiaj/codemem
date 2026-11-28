@@ -31,6 +31,27 @@ new storage format can recall bytes a process has already read. Install the
 format change and prepare the proofs in the same exclusive transaction. If the
 store is busy, leave it unchanged and reschedule the transition.
 
+### Proof freshness for transitioned groups
+
+After a group transitions, its proofs authorize transfers for
+`TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS` (one hour) after the device's last
+successful coordinator refresh. Sync refreshes them while the coordinator is
+reachable: the sync daemon on every tick, and the Viewer's manual sync and
+`codemem sync once` whenever the cache is more than a minute old. A failed
+refresh does not extend the window. Once it ends, the device stops requesting,
+advertising, serving and pushing the group's scopes on direct and relay paths
+until a refresh succeeds. Each device judges by its own clock and its own last
+successful refresh. A refresh time in the future counts as expired.
+
+Local history stays readable after the window ends, and an expired window is
+not a revocation: coordinator pairings stay, removal checks still count the
+device's way back, and operations that already arrived in an admitted session
+still apply. Groups that have not transitioned keep their current behavior.
+
+A device whose window ended can still be sent a push by a peer whose own proofs
+are fresh, because the push carries its operations in the request. It refuses
+to store them and answers with a scope reset until its own refresh succeeds.
+
 ### What the storage format change does and does not do
 
 The transition moves every table that holds or can rebuild memory content to a
