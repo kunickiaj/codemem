@@ -135,7 +135,11 @@ interface PeerAnswers {
 	statusResetScope?: string;
 	/** The default pull answers with a reset to this scoped boundary. */
 	defaultResetScope?: string;
+	/** The peer's own window closes: it pauses SHARED's scoped ops, or a snapshot's second page. */
+	peerPauses?: "scoped-ops" | "second-page";
 }
+
+const PAUSED_REPLY: Reply = [503, { error: "transfer_paused" }];
 
 type Reply = Awaited<ReturnType<RequestJsonExecutor>>;
 
@@ -214,8 +218,12 @@ function peer(answers: PeerAnswers, requests: string[]): RequestJsonExecutor {
 		requests.push(`${method} ${pathname}${scopeId ? `?scope_id=${scopeId}` : ""}`);
 		if (pathname === "/v1/status") return statusReply(answers);
 		if (method === "POST") return [200, { applied: 0, skipped: 0, errors: [] }];
-		if (pathname === "/v1/snapshot")
+		if (pathname === "/v1/snapshot") {
+			if (answers.peerPauses === "second-page" && searchParams.get("page_token"))
+				return PAUSED_REPLY;
 			return snapshotReply(answers, scopeId, searchParams.get("page_token"));
+		}
+		if (answers.peerPauses === "scoped-ops" && scopeId === SHARED) return PAUSED_REPLY;
 		return opsReply(answers, scopeId);
 	};
 }
@@ -517,5 +525,69 @@ describe("one paused Project among others in a pass", () => {
 		// The default cursor stays before the held op, and the paused scope keeps its cursor.
 		expect(getReplicationCursor(db, PEER)[0]).toBe(BASELINE);
 		expect(getReplicationCursor(db, PEER, SHARED)).toEqual([BASELINE, BASELINE]);
+	});
+});
+
+describe("a peer whose own window closed", () => {
+	const snapshotItem = {
+		entity_id: "peer-paused-key",
+		op_type: "upsert",
+		payload_json: JSON.stringify({
+			kind: "discovery",
+			title: "Peer paused memory",
+			body_text: "Peer paused body",
+			active: 1,
+			created_at: T,
+			updated_at: T,
+			scope_id: SHARED,
+			visibility: "shared",
+		}),
+		clock_rev: 1,
+		clock_updated_at: T,
+		clock_device_id: PEER,
+	};
+	const sharedResult = (result: Awaited<ReturnType<typeof pull>>["result"]) =>
+		result.perScopeResults?.find((scope) => scope.scope_id === SHARED);
+
+	it("pauses the scope's pull without failing the pass, and keeps its cursor", async () => {
+		setReplicationCursor(db, PEER, { lastApplied: BASELINE, lastAcked: BASELINE }, SHARED);
+
+		const { result } = await pull({ scopedOps: [peerOp("unused")], peerPauses: "scoped-ops" });
+
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(result.error).toBeUndefined();
+		expect(sharedResult(result)).toMatchObject({ paused: true, error: "transfer_paused" });
+		expect(getReplicationCursor(db, PEER, SHARED)).toEqual([BASELINE, BASELINE]);
+	});
+
+	it("pauses a scope's snapshot between pages without failing the pass", async () => {
+		const before = getReplicationCursor(db, PEER, SHARED);
+
+		const { result } = await pull({
+			snapshotItems: [snapshotItem],
+			twoPages: true,
+			peerPauses: "second-page",
+		});
+
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(sharedResult(result)).toMatchObject({ paused: true });
+		expect(memories()).toEqual([]);
+		expect(getReplicationCursor(db, PEER, SHARED)).toEqual(before);
+	});
+
+	it("pauses a direct bootstrap between pages and changes nothing", async () => {
+		for (const table of ["replication_cursors", "replication_cursors_v2"])
+			db.prepare(`DELETE FROM ${table} WHERE peer_device_id = ?`).run(PEER);
+
+		const { result } = await pull({
+			statusResetScope: SHARED,
+			snapshotItems: [snapshotItem],
+			twoPages: true,
+			peerPauses: "second-page",
+		});
+
+		expect(result.error).toBe("transfer_paused");
+		expect(memories()).toEqual([]);
+		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
 	});
 });

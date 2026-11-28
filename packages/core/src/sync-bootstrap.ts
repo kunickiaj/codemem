@@ -40,11 +40,13 @@ import {
 	setReplicationCursor,
 	setSyncResetState,
 } from "./sync-replication.js";
+import { isTransferPausedReply } from "./sync-scope-protocol.js";
 import {
 	recordSyncTransferObservation,
 	recordSyncTransferReceipts,
 } from "./sync-transfer-activity.js";
 import { DIRECT_NOISE_ACTIVE } from "./sync-transport-policy.js";
+import { TransferPausedError } from "./transitioned-transfer-window.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { queueVectorBackfillForSyncBootstrap } from "./vector-migration.js";
 
@@ -173,7 +175,14 @@ function snapshotRequestExecutor(options?: BootstrapOptions): RequestJsonExecuto
 }
 
 /** A refused snapshot page: the checked size refusal when there is one, else the detail. */
-function snapshotPageFailure(status: number, payload: Record<string, unknown> | null): Error {
+function snapshotPageFailure(
+	status: number,
+	payload: Record<string, unknown> | null,
+	resetInfo: SyncResetRequired,
+): Error {
+	// The peer's window closed between pages. It is a pause, which changes nothing.
+	if (isTransferPausedReply(status, payload))
+		return new TransferPausedError(resetInfo.scope_id ?? "");
 	const tooLarge = parseSyncEntryTooLarge(payload);
 	if (tooLarge) return new SyncEntryTooLargeReply(tooLarge, "snapshot fetch failed");
 	return new Error(`snapshot fetch failed: ${snapshotFailureDetail(status, payload)}`);
@@ -246,7 +255,7 @@ export async function fetchAllSnapshotPages(
 			timeoutS,
 			redirect: "error",
 		});
-		if (status !== 200 || !payload) throw snapshotPageFailure(status, payload);
+		if (status !== 200 || !payload) throw snapshotPageFailure(status, payload, resetInfo);
 
 		const page = payload as unknown as SnapshotPageResponse;
 		if (!Array.isArray(page.items) || page.generation == null) {

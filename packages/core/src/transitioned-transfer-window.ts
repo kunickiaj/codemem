@@ -54,7 +54,8 @@ type Deadlines = Map<string, number>;
 const byPath = new Map<string, Deadlines>();
 let byHandle = new WeakMap<Database, Deadlines>();
 
-function deadlines(db: Database, create: boolean): Deadlines | undefined {
+/** This process's windows for the store. `create` makes the map when there is none yet. */
+function deadlines(db: Database, { create }: { create: boolean }): Deadlines | undefined {
 	if (db.memory) {
 		const existing = byHandle.get(db);
 		if (existing || !create) return existing;
@@ -126,7 +127,7 @@ export function recordRequestBoundRefresh(
 	db: Database,
 	authority: ScopeMembershipCacheAuthority,
 ): void {
-	deadlines(db, true)?.set(
+	deadlines(db, { create: true })?.set(
 		authorityKey(authority),
 		monotonicNow() + TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS,
 	);
@@ -137,7 +138,7 @@ export function transitionedWindowOpen(
 	db: Database,
 	authority: ScopeMembershipCacheAuthority,
 ): boolean {
-	const deadline = deadlines(db, false)?.get(authorityKey(authority));
+	const deadline = deadlines(db, { create: false })?.get(authorityKey(authority));
 	return deadline !== undefined && monotonicNow() < deadline;
 }
 

@@ -46,6 +46,14 @@ export type SyncScopeRefusalReason = SyncScopeResetReason | "transfer_paused";
 export const TRANSFER_PAUSED_ERROR = "transfer_paused";
 export const TRANSFER_PAUSED_STATUS = 503;
 
+/** Whether a peer answered that its transfer window is closed. */
+export function isTransferPausedReply(
+	status: number,
+	payload: Record<string, unknown> | null | undefined,
+): boolean {
+	return status === TRANSFER_PAUSED_STATUS && payload?.error === TRANSFER_PAUSED_ERROR;
+}
+
 export interface SyncScopeRequestError {
 	ok: false;
 	reason: SyncScopeRefusalReason;

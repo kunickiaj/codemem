@@ -1090,6 +1090,72 @@ it("sends nothing for a transitioned group once its window closes, then resumes 
 	expect(sent).toEqual([[op.op_id]]);
 });
 
+it("sends other Projects' ops beyond a full page that starts with a held op, once", async () => {
+	// Arrange: the paused Project's op comes first, then more than a page of another Project's.
+	const scopedOp = (index: number, scope: string): ReplicationOp => {
+		const time = `2026-01-01T00:00:${String(index).padStart(2, "0")}Z`;
+		const op: ReplicationOp = {
+			op_id: `paged-op-${index}`,
+			entity_type: "memory_item",
+			entity_id: `paged-memory-${index}`,
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: "Fixture memory",
+				body_text: "private fixture content",
+				visibility: "shared",
+				scope_id: scope,
+			}),
+			clock_rev: 1,
+			clock_updated_at: time,
+			clock_device_id: localId,
+			device_id: localId,
+			created_at: time,
+			scope_id: scope,
+		};
+		source
+			.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
+			payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			VALUES (@op_id, @entity_type, @entity_id, @op_type, @payload_json, @clock_rev,
+			@clock_updated_at, @clock_device_id, @device_id, @created_at, @scope_id)`)
+			.run(op);
+		insertTestMemoryForOp(source, op);
+		return op;
+	};
+	const paused = scopedOp(1, scopeId);
+	for (const index of [2, 3, 4, 5, 6]) scopedOp(index, unrelatedScopeId);
+	let receiverPaused = true;
+	const sent: string[] = [];
+	const executor = executorFor(async (batch) => {
+		if (receiverPaused && batch.some((op) => op.scope_id === scopeId))
+			return [503, { error: "transfer_paused", scope_id: scopeId }];
+		sent.push(...batch.map((op) => op.op_id));
+		return [200, receiverPayload(batch)];
+	});
+	const pass = () =>
+		syncOnce(source, peerId, [baseUrl], { requestExecutor: executor, scanner, limit: 2 });
+	const others = ["2", "3", "4", "5", "6"].map((index) => `paged-memory-${index}`);
+
+	// Act and assert: one pass delivers every other op, and the ACK stays before the held one.
+	expect((await pass()).ok).toBe(true);
+	expect(memoryKeys()).toEqual(others);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(baseline);
+
+	// Act and assert: a later pass sends none of them again.
+	sent.length = 0;
+	scopedOp(7, unrelatedScopeId);
+	expect((await pass()).ok).toBe(true);
+	expect(sent).toEqual(["paged-op-7"]);
+
+	// Act and assert: once the receiver's window opens, the held op goes out and the ACK moves on.
+	receiverPaused = false;
+	sent.length = 0;
+	await pass();
+	expect(sent).toEqual(["paged-op-1"]);
+	expect(memoryKeys()).toContain(paused.entity_id);
+	expect(getReplicationCursor(source, peerId)[1]).toBe("2026-01-01T00:00:07Z|paged-op-7");
+});
+
 it("holds a paused Project's ops across repeated pauses while another Project catches up", async () => {
 	// Arrange: ops in the paused Project and in another one, oldest first.
 	const scopedOp = (index: number, scope: string): ReplicationOp => {

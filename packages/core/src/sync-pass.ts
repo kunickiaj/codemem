@@ -82,6 +82,7 @@ import {
 	withoutWithdrawnScopeOps,
 } from "./sync-replication.js";
 import {
+	isTransferPausedReply,
 	scopeAuthorizationFailureReason,
 	TRANSFER_PAUSED_ERROR,
 	TRANSFER_PAUSED_STATUS,
@@ -640,14 +641,14 @@ function pausedPushScope(
 
 /**
  * Pushes every batch, holding back the ops of each scope whose transfer window
- * is closed on either side. Returns the held scopes. Their ops stay unacknowledged
- * for a later pass, and the other scopes' ops still go out.
+ * is closed on either side, and adds each such scope to `held`. Their ops stay
+ * unacknowledged for a later pass, and the other scopes' ops still go out.
  */
 async function pushHoldingPausedScopes(
 	push: PushRequest,
 	batches: ReplicationOp[][],
-): Promise<Set<string>> {
-	const held = new Set<string>();
+	held: Set<string>,
+): Promise<void> {
 	for (const batch of batches) {
 		for (;;) {
 			const remaining = batch.filter((op) => !opInHeldScope(op, held));
@@ -661,7 +662,6 @@ async function pushHoldingPausedScopes(
 			}
 		}
 	}
-	return held;
 }
 
 function opInHeldScope(op: ReplicationOp, held: ReadonlySet<string>): boolean {
@@ -1435,6 +1435,8 @@ async function syncOneScope(
 			};
 		}
 
+		// The peer's window is closed for this scope. It is a pause, which changes nothing.
+		if (isTransferPausedReply(status, payload)) return pausedScopeResult(scope);
 		if (status !== 200 || payload == null) {
 			const detail = errorDetail(payload);
 			const suffix = detail ? ` (${status}: ${detail})` : ` (${status})`;
@@ -2325,29 +2327,37 @@ interface PushedDefaultOps {
 	lastAcked: string | null;
 }
 
-async function pushDefaultScope(
+/**
+ * How far a push that held back paused scopes has scanned past its acknowledged
+ * cursor, per store and peer. From `from` through `through`, the peer has
+ * acknowledged every op outside `held`, so a later pass resends only the held
+ * scopes' ops in that range and scans on past it. Without it, a held op at the
+ * front of a full page would keep later pages, and other Projects' ops, from
+ * ever being sent. It lives in memory: after a restart the range is sent once
+ * more, and the peer applies it again without effect.
+ */
+interface HeldPushScan {
+	from: string | null;
+	through: string;
+	held: ReadonlySet<string>;
+}
+const heldScansByPath = new Map<string, Map<string, HeldPushScan>>();
+const heldScansByHandle = new WeakMap<Database, Map<string, HeldPushScan>>();
+
+function heldPushScans(db: Database): Map<string, HeldPushScan> {
+	const existing = db.memory ? heldScansByHandle.get(db) : heldScansByPath.get(db.name);
+	if (existing) return existing;
+	const made = new Map<string, HeldPushScan>();
+	if (db.memory) heldScansByHandle.set(db, made);
+	else heldScansByPath.set(db.name, made);
+	return made;
+}
+
+function defaultPushRequest(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
-	lastAcked: string | null,
-): Promise<PushedDefaultOps> {
-	const [outboundWindow, outboundCursor] = loadLocalOpsSince(
-		context.db,
-		lastAcked,
-		context.deviceId,
-		context.limit,
-	);
-	const [allowedOps, filteredOutboundCursor, skippedOutbound] =
-		filterReplicationOpsForSyncWithStatus(context.db, outboundWindow, context.peerDeviceId, {
-			localDeviceId: context.deviceId,
-			supportsReassignScope: supportsSyncFeature(
-				peer.statusPayload.sync_features,
-				"reassign_scope",
-			),
-		});
-	const outboundOps = withoutOpsPeerAlreadyHolds(context, peer, allowedOps);
-	// An idle sender still verifies the signed POST path without claiming any transfer.
-	const batches = outboundOps.length > 0 ? chunkOpsBySize(outboundOps, MAX_SYNC_BODY_BYTES) : [[]];
-	const push: PushRequest = {
+): PushRequest {
+	return {
 		postUrl: `${peer.baseUrl}/v1/ops`,
 		deviceId: context.deviceId,
 		recipientId: context.peerDeviceId,
@@ -2371,11 +2381,134 @@ async function pushDefaultScope(
 		keysDir: context.keysDir,
 		dbPath: context.dbPath,
 	};
-	const held = await pushHoldingPausedScopes(push, batches);
-	const ackCursor = cursorBeforeHeldOps(outboundWindow, held, {
-		lastAcked,
-		windowEnd: filteredOutboundCursor ?? outboundCursor,
-	});
+}
+
+interface PushedDefaultPage {
+	window: ReplicationOp[];
+	/** Where the next page starts. */
+	cursor: string | null;
+	/** How far this page may acknowledge when nothing in it is held. */
+	end: string | null;
+	full: boolean;
+	attempted: ReplicationOp[];
+	skipped: FilterReplicationSkipped | null | undefined;
+}
+
+/** Loads one page of local ops after `from` and pushes it, adding each paused scope to `held`. */
+async function pushDefaultPage(
+	context: SyncExchangeContext,
+	peer: NegotiatedPeerExchange,
+	push: PushRequest,
+	page: {
+		from: string | null;
+		scanned: HeldPushScan | undefined;
+		held: Set<string>;
+		first: boolean;
+	},
+): Promise<PushedDefaultPage> {
+	const [window, cursor] = loadLocalOpsSince(
+		context.db,
+		page.from,
+		context.deviceId,
+		context.limit,
+	);
+	const [allowedOps, filteredCursor, skipped] = filterReplicationOpsForSyncWithStatus(
+		context.db,
+		window,
+		context.peerDeviceId,
+		{
+			localDeviceId: context.deviceId,
+			supportsReassignScope: supportsSyncFeature(
+				peer.statusPayload.sync_features,
+				"reassign_scope",
+			),
+		},
+	);
+	const { scanned } = page;
+	// Ops the peer acknowledged on an earlier pass are not sent again.
+	const attempted = withoutOpsPeerAlreadyHolds(context, peer, allowedOps).filter(
+		(op) =>
+			!scanned ||
+			`${op.created_at}|${op.op_id}` > scanned.through ||
+			opInHeldScope(op, scanned.held),
+	);
+	// An idle sender still verifies the signed POST path without claiming any transfer.
+	let batches: ReplicationOp[][] = [];
+	if (attempted.length > 0) batches = chunkOpsBySize(attempted, MAX_SYNC_BODY_BYTES);
+	else if (page.first) batches = [[]];
+	await pushHoldingPausedScopes(push, batches, page.held);
+	return {
+		window,
+		cursor,
+		end: filteredCursor ?? cursor,
+		full: window.length >= context.limit,
+		attempted,
+		skipped,
+	};
+}
+
+function laterCursor(current: string | null, next: string | null): string | null {
+	if (!current) return next;
+	if (!next) return current;
+	return next > current ? next : current;
+}
+
+/** A full page goes on to the next while an op is held, or while an earlier scan covers it. */
+function scanContinues(
+	page: PushedDefaultPage,
+	held: ReadonlySet<string>,
+	scanned: HeldPushScan | undefined,
+): boolean {
+	if (!page.full || !page.cursor) return false;
+	return held.size > 0 || (scanned !== undefined && page.cursor < scanned.through);
+}
+
+function rememberHeldScan(
+	scans: Map<string, HeldPushScan>,
+	peerDeviceId: string,
+	scan: { from: string | null; through: string | null; held: ReadonlySet<string> },
+): void {
+	if (scan.held.size > 0 && scan.through)
+		scans.set(peerDeviceId, { from: scan.from, through: scan.through, held: scan.held });
+	else scans.delete(peerDeviceId);
+}
+
+/**
+ * Pushes this device's default stream after `lastAcked`. When a paused scope's
+ * ops are held, it scans on past them so other scopes' ops still go out, and
+ * acknowledges only up to the op before the first held one.
+ */
+async function pushDefaultScope(
+	context: SyncExchangeContext,
+	peer: NegotiatedPeerExchange,
+	lastAcked: string | null,
+): Promise<PushedDefaultOps> {
+	const scans = heldPushScans(context.db);
+	const previous = scans.get(context.peerDeviceId);
+	const scanned = previous?.from === lastAcked ? previous : undefined;
+	const push = defaultPushRequest(context, peer);
+	const held = new Set<string>();
+	const outboundOps: ReplicationOp[] = [];
+	let skippedOutbound: FilterReplicationSkipped | null | undefined;
+	let opsSkipped = 0;
+	let from = lastAcked;
+	let ackCursor: string | null = lastAcked;
+	let ackStopped = false;
+	let scanEnd = scanned?.through ?? null;
+	for (let first = true; ; first = false) {
+		const page = await pushDefaultPage(context, peer, push, { from, scanned, held, first });
+		outboundOps.push(...page.attempted);
+		skippedOutbound ??= page.skipped;
+		opsSkipped += page.skipped?.skipped_count ?? 0;
+		// Once an op is held, the acknowledgement stays before it.
+		if (!ackStopped) {
+			ackCursor = cursorBeforeHeldOps(page.window, held, { lastAcked: from, windowEnd: page.end });
+			ackStopped = held.size > 0;
+		}
+		scanEnd = laterCursor(scanEnd, page.cursor);
+		if (!page.cursor || !scanContinues(page, held, scanned)) break;
+		from = page.cursor;
+	}
 	let nextLastAcked = lastAcked;
 	if (ackCursor && cursorAdvances(lastAcked, ackCursor)) {
 		setReplicationCursor(context.db, context.peerDeviceId, {
@@ -2384,12 +2517,8 @@ async function pushDefaultScope(
 		});
 		nextLastAcked = ackCursor;
 	}
-	return {
-		outboundOps,
-		skippedOutbound,
-		opsSkipped: skippedOutbound?.skipped_count ?? 0,
-		lastAcked: nextLastAcked,
-	};
+	rememberHeldScan(scans, context.peerDeviceId, { from: nextLastAcked, through: scanEnd, held });
+	return { outboundOps, skippedOutbound, opsSkipped, lastAcked: nextLastAcked };
 }
 
 function incrementalReceiveErrors(
