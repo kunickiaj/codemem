@@ -307,6 +307,21 @@ extraction replay` must reach the stub with the canary. After the transition it
 must exit with an error before sending any request, and the current build must
 still replay the batch to the stub.
 
+To check a transitioned group's transfer window in real processes, run:
+
+```
+pnpm exec tsx e2e/scripts/serving-proof-freshness.ts
+```
+
+The script needs `openssl`. It runs an HTTPS stub coordinator with a self-signed
+certificate that the peer processes trust, and it echoes each request's nonce.
+Two current-build peers transition, then exchange with `codemem sync once`. Each
+peer opens its window only with a refresh in its own process. Memories must move
+both ways after both refresh, and nothing may be stored or served while the
+receiver runs again without a refresh, or while the coordinator replays earlier
+answers. Once the coordinator answers normally again, every held memory must
+arrive. The sender's cursors must not move while work is held.
+
 To check the maintenance window separately, run:
 
 ```

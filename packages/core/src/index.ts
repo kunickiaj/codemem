@@ -1775,6 +1775,7 @@ export {
 	getReplicationCursor,
 	getSyncResetState,
 	hasUnsyncedSharedMemoryChanges,
+	holdPausedOps,
 	isNewerClock,
 	listInboundScopeRejections,
 	loadMemorySnapshotPageForPeer,
@@ -1894,6 +1895,8 @@ export type { MixedScopeFixture } from "./test-utils.js";
 export { initTestSchema, insertTestSession, seedMixedScopeFixture } from "./test-utils.js";
 export {
 	hasTransitionedGroup,
+	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
+	transitionedCoordinatorNeedsHttps,
 	transitionedTransferAllowed,
 } from "./transitioned-transfer-window.js";
 export type {

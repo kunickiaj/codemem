@@ -7,7 +7,10 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { connect } from "./db.js";
 import { relayPeerScopes } from "./relay-peer-reachability.js";
-import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
+import {
+	refreshConfiguredScopeMembershipCache,
+	refreshScopeMembershipCache,
+} from "./scope-membership-cache.js";
 import {
 	cacheMember,
 	cacheScope,
@@ -222,6 +225,34 @@ describe("on-demand refresh of a transitioned group", () => {
 		);
 		const result = await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
 		expect(result.status).toBe("stale");
+		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
+	});
+});
+
+describe("a transitioned group's refresh over plain HTTP", () => {
+	it("is refused even when a stale answer echoes the matching nonce", async () => {
+		prepareScopeServingStore(
+			db,
+			{ coordinatorId, groupId: "group-a", generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62" },
+			[],
+		);
+		forgetTransitionedTransferWindows();
+		// Anyone on the path can copy the request's nonce into an earlier answer.
+		request.mockImplementation(async (_method, url, options) => {
+			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
+			const body = url.includes("/members?") ? snapshot : { version: 1, items: [scope] };
+			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
+		});
+		const result = await refreshScopeMembershipCache(db, {
+			coordinatorId,
+			groupIds: ["group-a"],
+			remoteUrl: "http://coord.example.test",
+			keysDir,
+			dbPath,
+		});
+		expect(result).toMatchObject({ status: "stale" });
+		expect(result.groups[0]?.error).toContain("HTTPS");
+		expect(request).not.toHaveBeenCalled();
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
 	});
 });

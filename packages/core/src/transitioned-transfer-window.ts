@@ -24,6 +24,22 @@ import {
 
 export const TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS = 60 * 60 * 1000;
 
+/** Why a transitioned group cannot renew its window from a plain HTTP coordinator. */
+export const TRANSITIONED_COORDINATOR_NEEDS_HTTPS =
+	"Transitioned groups need an HTTPS coordinator URL. Their transfers stay paused until it uses HTTPS.";
+
+export const isHttpsCoordinator = (url: string) => url.trim().toLowerCase().startsWith("https://");
+
+/**
+ * Whether this store has a transitioned group and the configured coordinator
+ * URL cannot renew its window, because it is not HTTPS. `sync doctor` reports it.
+ */
+export function transitionedCoordinatorNeedsHttps(db: Database, coordinatorUrl: string): boolean {
+	return (
+		coordinatorUrl.trim() !== "" && !isHttpsCoordinator(coordinatorUrl) && hasTransitionedGroup(db)
+	);
+}
+
 /** A transfer of a transitioned scope waited for a verified refresh. Nothing was changed. */
 export class TransferPausedError extends Error {
 	constructor(readonly scopeId: string) {

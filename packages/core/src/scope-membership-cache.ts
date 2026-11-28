@@ -50,8 +50,10 @@ export {
 } from "./scope-membership-cache-read.js";
 
 import {
+	isHttpsCoordinator,
 	isTransitionedGroup,
 	recordRequestBoundRefresh,
+	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
 	transitionedWindowOpen,
 } from "./transitioned-transfer-window.js";
 
@@ -226,27 +228,19 @@ function authenticatedFetchers(
 	opts: RefreshScopeMembershipCacheOptions,
 ): ScopeMembershipCacheFetchers {
 	const baseUrl = coordinatorUrl(opts);
+	const get = (url: string, request: ScopeMembershipRequest) =>
+		signedCoordinatorGet(db, url, request, opts.keysDir, opts.dbPath);
 	return {
-		listScopes: async (groupId, request) => {
-			const url = `${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`;
-			return (await signedCoordinatorGet(
-				db,
-				url,
+		listScopes: async (groupId, request) =>
+			(await get(
+				`${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`,
 				request,
-				opts.keysDir,
-				opts.dbPath,
-			)) as unknown as ScopeMembershipCatalog;
-		},
-		getScopeSnapshot: async (groupId, scopeId, request) => {
-			const url = `${baseUrl}/v1/scopes/${encodeURIComponent(scopeId)}/members?group_id=${encodeURIComponent(groupId)}`;
-			return (await signedCoordinatorGet(
-				db,
-				url,
+			)) as unknown as ScopeMembershipCatalog,
+		getScopeSnapshot: async (groupId, scopeId, request) =>
+			(await get(
+				`${baseUrl}/v1/scopes/${encodeURIComponent(scopeId)}/members?group_id=${encodeURIComponent(groupId)}`,
 				request,
-				opts.keysDir,
-				opts.dbPath,
-			)) as unknown as ScopeMembershipSnapshot;
-		},
+			)) as unknown as ScopeMembershipSnapshot,
 	};
 }
 
@@ -255,18 +249,21 @@ function defaultFetchers(
 	opts: RefreshScopeMembershipCacheOptions,
 ): ScopeMembershipCacheFetchers {
 	if (clean(opts.remoteUrl)) return authenticatedFetchers(db, opts);
+	// A coordinator file read in this process has no transport, so its answers are this request's.
 	return {
-		listScopes: (groupId) =>
+		listScopes: (groupId, request) =>
 			withLocalCoordinator(opts, async (store) => ({
 				version: 1,
 				items: await store.listScopes({ groupId }),
+				request_nonce: request.nonce,
 			})),
-		getScopeSnapshot: (groupId, scopeId) =>
+		getScopeSnapshot: (groupId, scopeId, request) =>
 			withLocalCoordinator(opts, async (store) => {
 				const decision = await store.getScopeAuthorization({ groupId, scopeId });
 				if (decision.kind !== "authorized") throw new Error(decision.error);
 				return {
 					authorization_version: decision.authorizationVersion,
+					request_nonce: request.nonce,
 					scope: decision.scope,
 					items: decision.members.map(({ membership, enrollment, keyId }) => ({
 						membership,
@@ -535,6 +532,7 @@ export async function refreshScopeMembershipCache(
 				revision: expectedRevision,
 				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
 			};
+			requireTransitionedTransport(db, authority, opts);
 			const snapshot = await gatherCurrentSnapshots(fetchers, authority, { observesGeneration });
 			const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
 			const membershipCount = snapshot.batches.reduce(
@@ -571,6 +569,22 @@ export async function refreshScopeMembershipCache(
  * request, so a replayed or cached answer cannot restore what a later answer
  * removed, or renew the window.
  */
+/**
+ * A transitioned group renews its window only from a coordinator reached over
+ * HTTPS. The coordinator's host, including a TLS terminator in front of it, is
+ * trusted to echo the nonce. Over plain HTTP the echo is not asked for at all.
+ */
+function requireTransitionedTransport(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+	opts: RefreshScopeMembershipCacheOptions,
+): void {
+	const remote = clean(opts.remoteUrl);
+	if (opts.fetchers || !remote || !isTransitionedGroup(db, authority)) return;
+	if (!isHttpsCoordinator(coordinatorUrl(opts)))
+		throw new Error(TRANSITIONED_COORDINATOR_NEEDS_HTTPS);
+}
+
 function persistBoundSnapshots(
 	db: Database,
 	snapshot: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,

@@ -5610,19 +5610,26 @@ function readPeerScopeDiagnostics(store: MemoryStore, showDiag: boolean) {
 	}));
 }
 
-/** The pause answer when a scope of an authorized batch has a closed transfer window, or null. */
+/**
+ * The pause answer when a scope of an authorized batch has a closed transfer
+ * window, or null. It names the scope only when the peer named it, so the peer
+ * can hold back that scope's ops and send the rest.
+ */
 function pausedInboundBatch(
 	c: Context,
 	scopeIds: ReadonlySet<string>,
+	named: ReadonlySet<string | null>,
 	context: ReturnType<typeof syncScopeAuthorizationContext>,
 ): Response | null {
 	const peer = {
 		deviceId: context.peerDeviceId,
 		expectedPublicKey: context.authenticatedPeerSigningKey.trim(),
 	};
-	for (const scopeId of scopeIds)
-		if (!transitionedTransferAllowed(context.db, scopeId, peer))
-			return c.json({ error: TRANSFER_PAUSED_ERROR }, TRANSFER_PAUSED_STATUS);
+	for (const scopeId of scopeIds) {
+		if (transitionedTransferAllowed(context.db, scopeId, peer)) continue;
+		const answer = named.has(scopeId) ? { scope_id: scopeId } : {};
+		return c.json({ error: TRANSFER_PAUSED_ERROR, ...answer }, TRANSFER_PAUSED_STATUS);
+	}
 	return null;
 }
 
@@ -5707,13 +5714,13 @@ function rejectUnauthorizedInboundBatch(
 	// Raw membership can reject a batch, but cannot authorize managed content by itself.
 	const scopeIds = inboundWriteScopeIds(context.db, ops, context.peerDeviceId);
 	const failure = validateManagedScopes(scopeIds, context);
-	// An authorized batch can still wait for a closed transfer window. That is a pause,
-	// so nothing is recorded as a refusal.
-	if (!failure) return pausedInboundBatch(c, scopeIds, context);
-	recordInboundScopeFailure(context);
-	const reason = peerFacingScopeResetReason(failure.reason);
 	// The failing scope may be where a stored copy lives. Name it only if the peer did.
 	const named = new Set([options.scopeId, ...ops.map(cleanOpScopeId)]);
+	// An authorized batch can still wait for a closed transfer window. That is a pause,
+	// so nothing is recorded as a refusal.
+	if (!failure) return pausedInboundBatch(c, scopeIds, named, context);
+	recordInboundScopeFailure(context);
+	const reason = peerFacingScopeResetReason(failure.reason);
 	const scopeId = named.has(failure.scopeId) ? failure.scopeId : options.scopeId;
 	if (reason !== failure.reason || scopeId !== failure.scopeId)
 		logWithheldScopeDenial(failure.reason, failure.scopeId);

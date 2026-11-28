@@ -30,6 +30,8 @@ import {
 	runSyncPass,
 	schema,
 	syncPassPreflight,
+	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
+	transitionedCoordinatorNeedsHttps,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
@@ -410,6 +412,21 @@ function doctorMdnsLabel(source: "env" | "config" | null): string {
 	return source === "env" ? "enabled (env)" : "enabled (config)";
 }
 
+/**
+ * A transitioned group renews its transfer window only from an HTTPS coordinator.
+ * Records an issue when the configured URL is not HTTPS.
+ */
+function checkCoordinatorTransport(
+	db: MemoryStore["db"],
+	config: Record<string, unknown>,
+	issues: string[],
+): "ok" | "https_required" {
+	const url = readCoordinatorSyncConfig(config).syncCoordinatorUrl;
+	if (!transitionedCoordinatorNeedsHttps(db, url)) return "ok";
+	issues.push("transitioned groups need an HTTPS coordinator");
+	return "https_required";
+}
+
 const doctorCmd = new Command("doctor")
 	.configureHelp(helpStyle)
 	.description("Check sync configuration and connectivity");
@@ -475,6 +492,7 @@ doctorCmd.action(
 			const transportIssues = directSyncPeerIssues(store.db, config);
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
+			const coordinatorTransport = checkCoordinatorTransport(store.db, config, issues);
 
 			const peerDetails: Array<{
 				peer_device_id: string;
@@ -520,6 +538,7 @@ doctorCmd.action(
 						identity_error: identityError,
 						daemon_error: daemonState?.last_error ?? null,
 						peers: peerDetails,
+						coordinator_transport: coordinatorTransport,
 						issues: [...new Set(issues)],
 						ok: issues.length === 0,
 					}),
@@ -561,6 +580,9 @@ doctorCmd.action(
 			}
 
 			for (const issue of transportIssues) console.log(`- Direct sync: ${issue}`);
+			if (coordinatorTransport !== "ok")
+				console.log(`- Coordinator: ${TRANSITIONED_COORDINATOR_NEEDS_HTTPS}`);
+
 			if (issues.length > 0) {
 				console.log(`WARN: ${[...new Set(issues)].slice(0, 3).join(", ")}`);
 			} else {

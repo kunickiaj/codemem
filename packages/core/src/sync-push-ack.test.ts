@@ -1089,3 +1089,63 @@ it("sends nothing for a transitioned group once its window closes, then resumes 
 	await runSync(executor);
 	expect(sent).toEqual([[op.op_id]]);
 });
+
+it("holds a paused Project's ops across repeated pauses while another Project catches up", async () => {
+	// Arrange: ops in the paused Project and in another one, oldest first.
+	const scopedOp = (index: number, scope: string): ReplicationOp => {
+		const time = `2026-01-01T00:00:${String(index).padStart(2, "0")}Z`;
+		const op: ReplicationOp = {
+			op_id: `mixed-op-${index}`,
+			entity_type: "memory_item",
+			entity_id: `mixed-memory-${index}`,
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: "Fixture memory",
+				body_text: "private fixture content",
+				visibility: "shared",
+				scope_id: scope,
+			}),
+			clock_rev: 1,
+			clock_updated_at: time,
+			clock_device_id: localId,
+			device_id: localId,
+			created_at: time,
+			scope_id: scope,
+		};
+		source
+			.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
+			payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			VALUES (@op_id, @entity_type, @entity_id, @op_type, @payload_json, @clock_rev,
+			@clock_updated_at, @clock_device_id, @device_id, @created_at, @scope_id)`)
+			.run(op);
+		insertTestMemoryForOp(source, op);
+		return op;
+	};
+	const paused = scopedOp(1, scopeId);
+	scopedOp(2, unrelatedScopeId);
+	let receiverPaused = true;
+	const executor = executorFor(async (batch) => {
+		// The receiver's window for scopeId is closed. It names the scope the push named.
+		if (receiverPaused && batch.some((op) => op.scope_id === scopeId))
+			return [503, { error: "transfer_paused", scope_id: scopeId }];
+		return [200, receiverPayload(batch)];
+	});
+
+	// Act and assert: every pass delivers the other Project and keeps the paused op pending.
+	for (const index of [3, 4]) {
+		const result = await runSync(executor);
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(memoryKeys()).not.toContain(paused.entity_id);
+		expect(getReplicationCursor(source, peerId)[1]).toBe(baseline);
+		scopedOp(index, unrelatedScopeId);
+	}
+	await runSync(executor);
+	expect(memoryKeys()).toEqual(["mixed-memory-2", "mixed-memory-3", "mixed-memory-4"]);
+
+	// Act and assert: once the receiver's window opens, the held op goes out and the ACK moves on.
+	receiverPaused = false;
+	await runSync(executor);
+	expect(memoryKeys()).toContain(paused.entity_id);
+	expect(getReplicationCursor(source, peerId)[1]).toBe("2026-01-01T00:00:04Z|mixed-op-4");
+});

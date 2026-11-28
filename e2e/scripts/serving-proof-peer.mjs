@@ -79,7 +79,18 @@ if (action === "inspect-cache") {
 		db.close();
 	}
 } else {
-	assert.ok(action === "serve" || action === "serve-lazy");
+	assert.ok(action === "serve" || action === "serve-lazy" || action === "refresh-then-serve");
+	// A verified refresh in this process opens a transitioned group's transfer window.
+	let refresh = null;
+	if (action === "refresh-then-serve") {
+		const result = await core.refreshScopeMembershipCache(getStore().db, {
+			groupIds: ["fixture-group"],
+			remoteUrl: coordinator,
+			keysDir: process.env.CODEMEM_KEYS_DIR,
+			dbPath: process.env.CODEMEM_DB,
+		});
+		refresh = result.status;
+	}
 	if (action === "serve") getStore();
 	const { createSyncApp } = await load("viewer-server");
 	const require = createRequire(join(root, "packages/viewer-server/package.json"));
@@ -100,7 +111,7 @@ if (action === "inspect-cache") {
 			hostname: "127.0.0.1",
 			port: 0,
 		},
-		({ port }) => process.send({ port }),
+		({ port }) => process.send({ port, refresh }),
 	);
 	process.on("disconnect", () => server.close(() => opened?.close()));
 }

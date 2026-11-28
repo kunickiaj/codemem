@@ -96,7 +96,7 @@ afterEach(() => {
 	db.close();
 });
 
-function peerOp(id: string): ReplicationOp {
+function peerOp(id: string, scopeId = SHARED, createdAt = "2026-01-02T00:00:00Z"): ReplicationOp {
 	return {
 		op_id: id,
 		entity_type: "memory_item",
@@ -107,14 +107,14 @@ function peerOp(id: string): ReplicationOp {
 			title: `Peer ${id}`,
 			body_text: "Peer content",
 			visibility: "shared",
-			scope_id: SHARED,
+			scope_id: scopeId,
 		}),
 		clock_rev: 5,
-		clock_updated_at: "2026-01-02T00:00:00Z",
+		clock_updated_at: createdAt,
 		clock_device_id: PEER,
 		device_id: PEER,
-		created_at: "2026-01-02T00:00:00Z",
-		scope_id: SHARED,
+		created_at: createdAt,
+		scope_id: scopeId,
 	};
 }
 
@@ -122,9 +122,88 @@ interface PeerAnswers {
 	/** The scopes the peer lists. Defaults to SHARED. */
 	scopes?: string[];
 	scopedOps?: ReplicationOp[];
+	/** Scoped ops for scopes other than SHARED. */
+	opsByScope?: Record<string, ReplicationOp[]>;
+	/** Ops of the peer's default stream, which can carry any scope. */
+	defaultOps?: ReplicationOp[];
+	/** Serve the snapshot in two pages. */
+	twoPages?: boolean;
 	snapshotItems?: unknown[];
 	/** Runs while the peer serves a snapshot page, before anything is applied. */
 	duringSnapshot?: () => void;
+	/** The scoped boundary the peer's status names for an initial bootstrap. */
+	statusResetScope?: string;
+	/** The default pull answers with a reset to this scoped boundary. */
+	defaultResetScope?: string;
+}
+
+type Reply = Awaited<ReturnType<RequestJsonExecutor>>;
+
+function statusReply(answers: PeerAnswers): Reply {
+	return [
+		200,
+		{
+			fingerprint: FINGERPRINT,
+			protocol_version: "2",
+			sync_capability: "scoped",
+			sync_reset: { ...BOUNDARY, scope_id: answers.statusResetScope ?? null },
+			authorized_scopes: (answers.scopes ?? [SHARED]).map((id) => ({
+				scope_id: id,
+				label: id,
+				authority_type: "coordinator",
+				membership_epoch: 1,
+				sync_reset: { ...BOUNDARY, scope_id: id },
+			})),
+		},
+	];
+}
+
+function snapshotReply(
+	answers: PeerAnswers,
+	scopeId: string | null,
+	pageToken: string | null,
+): Reply {
+	answers.duringSnapshot?.();
+	const first = answers.twoPages === true && !pageToken;
+	return [
+		200,
+		{
+			...BOUNDARY,
+			scope_id: scopeId,
+			reset_required: false,
+			skipped: 0,
+			items: answers.snapshotItems ?? [],
+			has_more: first,
+			next_page_token: first ? "page-2" : null,
+		},
+	];
+}
+
+function opsReply(answers: PeerAnswers, scopeId: string | null): Reply {
+	if (answers.defaultResetScope && !scopeId)
+		return [
+			409,
+			{
+				...BOUNDARY,
+				reset_required: true,
+				reason: "stale_cursor",
+				scope_id: answers.defaultResetScope,
+			},
+		];
+	const scoped = scopeId === SHARED ? answers.scopedOps : answers.opsByScope?.[scopeId ?? ""];
+	const ops = (scopeId ? scoped : answers.defaultOps) ?? [];
+	const last = ops.at(-1);
+	return [
+		200,
+		{
+			...BOUNDARY,
+			scope_id: scopeId,
+			reset_required: false,
+			skipped: 0,
+			ops,
+			next_cursor: last ? `${last.created_at}|${last.op_id}` : null,
+		},
+	];
 }
 
 /** A peer whose own window is open: it lists the scope and serves it. */
@@ -133,32 +212,11 @@ function peer(answers: PeerAnswers, requests: string[]): RequestJsonExecutor {
 		const { pathname, searchParams } = new URL(url);
 		const scopeId = searchParams.get("scope_id");
 		requests.push(`${method} ${pathname}${scopeId ? `?scope_id=${scopeId}` : ""}`);
-		if (pathname === "/v1/status")
-			return [
-				200,
-				{
-					fingerprint: FINGERPRINT,
-					protocol_version: "2",
-					sync_capability: "scoped",
-					sync_reset: { ...BOUNDARY, scope_id: null },
-					authorized_scopes: (answers.scopes ?? [SHARED]).map((id) => ({
-						scope_id: id,
-						label: id,
-						authority_type: "coordinator",
-						membership_epoch: 1,
-						sync_reset: { ...BOUNDARY, scope_id: id },
-					})),
-				},
-			];
+		if (pathname === "/v1/status") return statusReply(answers);
 		if (method === "POST") return [200, { applied: 0, skipped: 0, errors: [] }];
-		const page = { ...BOUNDARY, scope_id: scopeId, reset_required: false, skipped: 0 };
-		if (pathname === "/v1/snapshot") {
-			answers.duringSnapshot?.();
-			return [200, { ...page, items: answers.snapshotItems ?? [], has_more: false }];
-		}
-		const ops = (scopeId ? answers.scopedOps : []) ?? [];
-		const last = ops.at(-1);
-		return [200, { ...page, ops, next_cursor: last ? `${last.created_at}|${last.op_id}` : null }];
+		if (pathname === "/v1/snapshot")
+			return snapshotReply(answers, scopeId, searchParams.get("page_token"));
+		return opsReply(answers, scopeId);
 	};
 }
 
@@ -229,6 +287,98 @@ describe("a receiver with no progress in the scope", () => {
 
 		expect(scopedRequests(requests)).toEqual([]);
 		expect(memories()).toEqual([]);
+	});
+});
+
+describe("a snapshot whose scoped boundary the peer names in a direct reply", () => {
+	const item = {
+		entity_id: "named-key",
+		op_type: "upsert",
+		payload_json: JSON.stringify({
+			kind: "discovery",
+			title: "Named memory",
+			body_text: "Named body",
+			active: 1,
+			created_at: T,
+			updated_at: T,
+			scope_id: SHARED,
+			visibility: "shared",
+		}),
+		clock_rev: 1,
+		clock_updated_at: T,
+		clock_device_id: PEER,
+	};
+	const snapshotRequests = (requests: string[]) =>
+		requests.filter((request) => request.startsWith("GET /v1/snapshot"));
+
+	it("starts no initial bootstrap of it while this device's window is closed", async () => {
+		for (const table of ["replication_cursors", "replication_cursors_v2"])
+			db.prepare(`DELETE FROM ${table} WHERE peer_device_id = ?`).run(PEER);
+		elapse(HOUR + 60_000);
+		const { requests } = await pull({ statusResetScope: SHARED, snapshotItems: [item] });
+
+		expect(snapshotRequests(requests)).toEqual([]);
+		expect(memories()).toEqual([]);
+		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
+	});
+
+	it("starts no reset bootstrap of it while this device's window is closed", async () => {
+		elapse(HOUR + 60_000);
+		const { requests } = await pull({ defaultResetScope: SHARED, snapshotItems: [item] });
+
+		expect(snapshotRequests(requests)).toEqual([]);
+		expect(memories()).toEqual([]);
+		expect(getReplicationCursor(db, PEER)).toEqual([BASELINE, BASELINE]);
+	});
+
+	it("requests no further page and applies nothing once the window closes mid-download", async () => {
+		db.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?").run(PEER);
+		db.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ?").run(PEER);
+		const { result, requests } = await pull({
+			statusResetScope: SHARED,
+			snapshotItems: [item],
+			twoPages: true,
+			duringSnapshot: () => elapse(HOUR + 60_000),
+		});
+
+		expect(snapshotRequests(requests)).toHaveLength(1);
+		expect(result.error).toBe("transfer_paused");
+		expect(memories()).toEqual([]);
+	});
+
+	it("requests no further page of a reset snapshot once the window closes mid-download", async () => {
+		const { result, requests } = await pull({
+			defaultResetScope: SHARED,
+			snapshotItems: [item],
+			twoPages: true,
+			duringSnapshot: () => elapse(HOUR + 60_000),
+		});
+
+		expect(snapshotRequests(requests)).toHaveLength(1);
+		expect(result.error).toBe("transfer_paused");
+		expect(memories()).toEqual([]);
+		expect(getReplicationCursor(db, PEER)).toEqual([BASELINE, BASELINE]);
+	});
+
+	it("applies nothing from a one-page snapshot when the window closes during it", async () => {
+		db.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?").run(PEER);
+		db.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ?").run(PEER);
+		await pull({
+			statusResetScope: SHARED,
+			snapshotItems: [item],
+			duringSnapshot: () => elapse(HOUR + 60_000),
+		});
+
+		expect(memories()).toEqual([]);
+		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
+	});
+
+	it("bootstraps it once a verified refresh opens the window", async () => {
+		for (const table of ["replication_cursors", "replication_cursors_v2"])
+			db.prepare(`DELETE FROM ${table} WHERE peer_device_id = ?`).run(PEER);
+		await pull({ statusResetScope: SHARED, snapshotItems: [item] });
+
+		expect(memories()).toEqual(["Named memory"]);
 	});
 });
 
@@ -331,5 +481,41 @@ describe("a snapshot of a scope whose group has not transitioned", () => {
 		expect(
 			db.prepare("SELECT title, scope_id FROM memory_items WHERE import_key = 'moved-key'").all(),
 		).toEqual([{ title: "Moved memory", scope_id: NEW }]);
+	});
+});
+
+describe("one paused Project among others in a pass", () => {
+	const NEW = "window-new";
+
+	it("applies the other Projects, holds the paused one, and does not fail the pass", async () => {
+		grant(NEW, "group-2");
+		await refreshTestScopeRows(db, {}, { now: new Date() });
+		setReplicationCursor(db, PEER, { lastApplied: BASELINE, lastAcked: BASELINE }, SHARED);
+		setReplicationCursor(db, PEER, { lastApplied: BASELINE, lastAcked: BASELINE }, NEW);
+		elapse(HOUR + 60_000);
+
+		const { result } = await pull({
+			scopes: [SHARED, NEW],
+			// The default stream carries the paused Project's op ahead of the other's.
+			defaultOps: [
+				peerOp("default-paused", SHARED, "2026-01-02T00:00:01Z"),
+				peerOp("default-other", NEW, "2026-01-02T00:00:02Z"),
+			],
+			scopedOps: [peerOp("scoped-paused")],
+			opsByScope: { [NEW]: [peerOp("scoped-other", NEW)] },
+		});
+
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(result.error).toBeUndefined();
+		expect(
+			db
+				.prepare("SELECT title FROM memory_items WHERE scope_id = ? ORDER BY title")
+				.pluck()
+				.all(NEW),
+		).toEqual(["Peer default-other", "Peer scoped-other"]);
+		expect(memories()).toEqual([]);
+		// The default cursor stays before the held op, and the paused scope keeps its cursor.
+		expect(getReplicationCursor(db, PEER)[0]).toBe(BASELINE);
+		expect(getReplicationCursor(db, PEER, SHARED)).toEqual([BASELINE, BASELINE]);
 	});
 });

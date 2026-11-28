@@ -1138,8 +1138,15 @@ describe("pushes that include a Project this device withdrew from", () => {
 });
 
 describe("a transitioned group whose transfer window closed", () => {
-	async function closedWindow() {
-		let monotonic = 1_000_000;
+	let monotonic = 1_000_000;
+	const closeWindow = () => {
+		const elapsed = 61 * 60_000;
+		vi.setSystemTime(new Date(Date.now() + elapsed));
+		monotonic += elapsed;
+	};
+
+	async function closedWindow(options: { close?: boolean } = {}) {
+		monotonic = 1_000_000;
 		vi.spyOn(performance, "now").mockImplementation(() => monotonic);
 		prepareScopeServingStore(
 			root.store.db,
@@ -1151,9 +1158,7 @@ describe("a transitioned group whose transfer window closed", () => {
 			[],
 		);
 		await root.refresh();
-		const elapsed = 61 * 60_000;
-		vi.setSystemTime(new Date(Date.now() + elapsed));
-		monotonic += elapsed;
+		if (options.close !== false) closeWindow();
 	}
 
 	it("answers a scoped pull with a pause, not a reset", async () => {
@@ -1171,7 +1176,8 @@ describe("a transitioned group whose transfer window closed", () => {
 			body: { sync_capability: "scoped", ops: [memoryOp("managed-work", "paused-push")] },
 		});
 		expect(response.status).toBe(503);
-		expect(await response.json()).toEqual({ error: "transfer_paused" });
+		// The push named the scope, so the answer names it and the peer holds back only it.
+		expect(await response.json()).toEqual({ error: "transfer_paused", scope_id: "managed-work" });
 		expect(contentState()).toEqual(before);
 	});
 });

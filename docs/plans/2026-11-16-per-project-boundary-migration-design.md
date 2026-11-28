@@ -42,6 +42,13 @@ nonce or none, so it cannot renew the window, and for a transitioned group it
 is not stored at all. A coordinator without the echo can still refresh groups
 that have not transitioned. It cannot renew a transitioned one.
 
+The echo is a field in the answer, so it is only as trustworthy as the
+connection. A transitioned group renews its window only from an HTTPS
+coordinator URL, and `codemem sync doctor` reports a plain HTTP one. TLS ends at
+the coordinator's host: Cloudflare in front of the Worker, or the TLS terminator
+a self-hosted coordinator runs behind, is inside the trust boundary. Signed
+answers are not part of this change.
+
 The hour runs on the process's monotonic clock, so moving the wall clock does
 not reopen it. A process that starts has no window until its own verified
 refresh succeeds. The sync daemon refreshes on every tick, and the Viewer's
@@ -58,9 +65,12 @@ relay paths until a verified refresh succeeds.
 
 A closed window is a pause. A device answers a scoped request with 503
 `transfer_paused` rather than a reset, and keeps its cursors, snapshot
-baselines and coordinator pairings. Local history stays readable, and removal
-checks still count the device's way back. Groups that have not transitioned
-keep their current behavior.
+baselines and coordinator pairings. The pause covers only the paused group's
+scopes. In a mixed push or a default-stream pull, their ops are held back and
+the other scopes' ops still move, and the cursor stops before the first held op
+so the held ops come again later. A paused scope does not fail the pass. Local
+history stays readable, and removal checks still count the device's way back.
+Groups that have not transitioned keep their current behavior.
 
 A device whose window ended can still be sent push bytes by a peer whose own
 window is open, because the peer judges by its own refresh. The receiver

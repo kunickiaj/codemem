@@ -173,6 +173,13 @@ docker exec coordinator codemem coordinator group create my-team --db-path /data
 
 If your teammates are not on the same LAN, you need to make the coordinator reachable. Two recommended options:
 
+Clients must reach the coordinator over HTTPS once a group has moved its Projects
+to their own boundaries. Devices in such a group renew their transfer window only
+from an HTTPS coordinator URL, and `codemem sync doctor` reports one that is not.
+Whatever terminates TLS in front of the coordinator, such as Tailscale Funnel,
+Cloudflare Tunnel or a reverse proxy, is trusted as much as the coordinator: it
+can rewrite membership answers, so run it on infrastructure you control.
+
 ### Tailscale Funnel
 
 Tailscale Funnel exposes a local port to the internet via your Tailscale network with automatic TLS.
