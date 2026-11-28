@@ -46,6 +46,7 @@ import {
 import { buildCoordinatorCommand } from "./coordinator.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
+import { buildSyncDuplicatesCommand } from "./sync-duplicates.js";
 import {
 	buildServeLifecycleArgs,
 	formatSyncAttempt,
@@ -541,6 +542,7 @@ doctorCmd.action(
 	},
 );
 syncCommand.addCommand(doctorCmd);
+syncCommand.addCommand(buildSyncDuplicatesCommand());
 
 // ---- sync peer diagnostics ----
 
