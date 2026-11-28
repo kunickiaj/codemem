@@ -1,3 +1,5 @@
+import { peerAddressPath, peerAddressPathMessage } from "./address-utils.js";
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import {
 	currentPeerPin,
@@ -92,10 +94,21 @@ export const BUSY_RETRY: BusyRetry = Object.freeze({
 
 /**
  * Whether a legacy_plaintext peer whose listener answers the upgrade with a
- * complete 404 may continue in plaintext. PeerTransportOptions.allowLegacy
- * overrides it. Turning plain fallback off by default changes only this line.
+ * complete 404 may continue in plaintext, when nothing configures it. Off: a
+ * peer without direct Noise syncs through the relay until it updates. The
+ * sync_allow_legacy_plaintext setting turns it back on for one device, and
+ * PeerTransportOptions.allowLegacy overrides both.
  */
-export const ALLOW_LEGACY_FALLBACK = true;
+export const ALLOW_LEGACY_FALLBACK = false;
+
+/** The configured plaintext fallback, read once per executor, so once per sync pass. */
+export function legacyPlaintextAllowed(): boolean {
+	try {
+		return readCoordinatorSyncConfig().syncAllowLegacyPlaintext || ALLOW_LEGACY_FALLBACK;
+	} catch {
+		return ALLOW_LEGACY_FALLBACK;
+	}
+}
 
 /** A random wait up to baseMs doubled per attempt, never more than maxMs. */
 function busyJitterMs(retry: BusyRetry, attempt: number): number {
@@ -202,6 +215,9 @@ function addressScheme(url: string): AddressScheme {
 	return "unsupported";
 }
 
+/** A request's route, which the executor has checked against its operation. */
+const ROUTE_SUFFIX = /\/v1\/(?:status|snapshot|ops)$/;
+
 type ExecutorArgs = Parameters<RequestJsonExecutor>;
 type ExecutorResult = Awaited<ReturnType<RequestJsonExecutor>>;
 type Sent = { result: ExecutorResult; transport: Transport; pin: string | null };
@@ -233,6 +249,9 @@ class PeerTransport {
 			active: true,
 		});
 		if (blocker) throw new PeerTransportRefused(blocker);
+		const base = url.slice(0, url.length - new URL(url).search.length).replace(ROUTE_SUFFIX, "");
+		if (peerAddressPath(base))
+			throw new PeerTransportRefused(`address_has_path: ${peerAddressPathMessage(base)}`);
 		const state = this.stateFor(new URL(url).origin);
 		const request: ExecutorArgs = [method, url, forwarded];
 		const sent = await this.attempt(state, request, operation === "snapshot");
@@ -304,7 +323,7 @@ class PeerTransport {
 			return sent;
 		} catch (error) {
 			if (!(error instanceof DirectNoiseNotOffered)) throw error;
-			if (state.mode === "noise")
+			if (state.mode === "noise" || this.policy() === "noise_required")
 				throw new PeerTransportRefused(`noise_required: ${error.message}; plaintext refused`);
 			if (!(this.options.allowLegacy ?? ALLOW_LEGACY_FALLBACK))
 				throw new PeerTransportRefused(`legacy_not_allowed: ${error.message}`);
@@ -464,7 +483,8 @@ class PeerTransport {
 
 export function peerTransportExecutor(options: PeerTransportOptions): RequestJsonExecutor {
 	if (!(options.active ?? DIRECT_NOISE_ACTIVE)) return options.plaintext ?? requestJson;
-	const transport = new PeerTransport(options);
+	const allowLegacy = options.allowLegacy ?? legacyPlaintextAllowed();
+	const transport = new PeerTransport({ ...options, allowLegacy });
 	return (method, url, requestOptions) => transport.execute(method, url, requestOptions);
 }
 

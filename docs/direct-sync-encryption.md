@@ -1,0 +1,36 @@
+# Encrypted direct sync
+
+Direct sync between two devices now runs over an encrypted, authenticated connection: the same Noise channel the relay uses, set up on the sync listener's port. Each side proves the key the other has pinned, so a device on the network path can't read or change what the devices exchange.
+
+Devices that haven't updated can't direct-sync with updated ones, in either direction, until they update. They still sync through the relay when both devices share a coordinator that runs one.
+
+## What changes when you update
+
+- An updated device first tries the encrypted connection with each peer. When the peer answers over it, the device records that the peer uses encrypted direct sync and never sends it plaintext again, even if the connection is later refused.
+- An updated device no longer falls back to plaintext with a peer that doesn't offer the encrypted connection. The sync error says the peer refused the encrypted connection, and the device keeps syncing with that peer through the relay when one is available.
+- The sync listener no longer serves sync data in plaintext. A device that hasn't updated gets `401 unauthorized` from it.
+- Pairing payloads now list the `noise1` transport, and devices publish a signed statement of it to their coordinator. A peer that receives either one records the device as using encrypted direct sync before they first connect.
+- The sync listener caps sockets at 256 in total and 16 per address, and each address may start 600 requests a minute. See `SYNC_LISTENER_CAPS` in the viewer server for how these were measured.
+
+## Before and after you update
+
+Update every device you pair with directly. Until a peer updates, direct sync with it stops, and the relay carries it if both devices use one.
+
+Run `codemem sync doctor` after updating. Its **Direct sync** lines name each peer that needs attention:
+
+| Doctor line | What to do |
+|---|---|
+| `peer … has no saved public key` | On that device, run `codemem sync pair --payload-only` and save the output. Then run `codemem sync pair --accept-file <file>` here. The payload's public key must match the pinned fingerprint. Older versions could pin a peer by fingerprint alone, and the encrypted connection needs the key. |
+| `peer …: Peer address … has a path` | Pair the device again with an address that has no path, such as `http://host:7337`. codemem's sync listener serves sync at the root of its address, so neither transport can reach it through a path. |
+| `peer … hasn't synced over an encrypted connection yet` | Update codemem on that device. Peers you accepted with an older CLI, which dropped the `noise1` transport from the pairing payload, are recorded once they connect over the encrypted connection, or once you accept their pairing payload again. |
+
+codemem now refuses to save a peer address that has a path, in `codemem sync pair` and in **Devices → Pair a device**, with the message "Peer address … has a path. codemem needs the address without a path, such as http://host:7337."
+
+## Turning plaintext fallback back on
+
+If you need direct sync with a device that can't update yet, set `sync_allow_legacy_plaintext` to `true` in the codemem config, or `CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT=1`, and run `codemem service restart`. The listener reads the setting when it starts, and each sync pass reads it when it starts. With it on, this device:
+
+- sends plaintext to a peer that answers the encrypted connection with a complete `404`, as a listener without encrypted sync does, unless the peer is already recorded as using encrypted direct sync
+- serves plaintext sync to devices not recorded as using encrypted direct sync
+
+Peers recorded as using encrypted direct sync stay encrypted either way. Turn the setting off again once the other device updates, because plaintext sync can be read and changed by anyone on the network path.

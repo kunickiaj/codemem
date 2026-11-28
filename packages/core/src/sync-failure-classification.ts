@@ -10,6 +10,8 @@ const SYNC_FAILURE_PHRASES: Array<[SyncFailureCategory, string[]]> = [
 		"connectivity",
 		[
 			"no dialable peer addresses",
+			// A direct Noise connection that never opened: the peer is offline or the address is wrong.
+			"peer unreachable",
 			"fetch failed",
 			"connection refused",
 			"network",

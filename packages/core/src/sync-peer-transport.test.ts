@@ -254,12 +254,12 @@ it("refuses a request whose operation is missing or does not match its method", 
 	expect(plaintext).not.toHaveBeenCalled();
 });
 
-it("refuses a snapshot before status at a prefixed HTTPS address on the legacy fallback", async () => {
+it("refuses a snapshot before status at an HTTPS address", async () => {
 	const plaintext = recordingPlaintext();
 	const p = pinned("key-a", { plaintext });
 
 	await expect(
-		p.execute("GET", "https://peer.invalid/base/v1/snapshot?limit=1", { operation: "snapshot" }),
+		p.execute("GET", "https://peer.invalid/v1/snapshot?limit=1", { operation: "snapshot" }),
 	).rejects.toThrow(/status_first/);
 
 	expect(plaintext).not.toHaveBeenCalled();
@@ -293,17 +293,25 @@ it("checks the saved key before sending a bootstrap grant's pin-only status", as
 	expect(plaintext).not.toHaveBeenCalled();
 });
 
-it("counts a status at a prefixed address, so it promotes and unlocks the snapshot there", async () => {
-	const p = pinned("key-a");
-	stream.pin = "key-a";
-	stream.answer = statusNaming("key-a");
+it.each([
+	["status", "GET", "http://127.0.0.1:7/base/v1/status"],
+	["ops", "GET", "http://127.0.0.1:7/base/v1/ops?limit=1"],
+	["push", "POST", "http://127.0.0.1:7/a/b/v1/ops"],
+	["snapshot", "GET", "https://peer.invalid/base/v1/snapshot?limit=1"],
+] as const)(
+	"refuses a %s request at an address with a path, before sending anything",
+	async (operation, method, url) => {
+		const plaintext = recordingPlaintext();
+		const p = pinned("key-a", { plaintext, allowLegacy: true });
 
-	await p.execute("GET", "http://127.0.0.1:7/base/v1/status", { operation: "status" });
-	await p.execute("GET", "http://127.0.0.1:7/base/v1/snapshot?limit=1", { operation: "snapshot" });
+		await expect(p.execute(method, url, { operation })).rejects.toThrow(
+			/^address_has_path: Peer address .* has a path\. codemem needs the address without a path, such as /,
+		);
 
-	expect(readPeerTransportPolicy(p.db, "peer")).toBe("noise_required");
-	expect(stream.opened).toBe(2);
-});
+		expect(plaintext).not.toHaveBeenCalled();
+		expect(stream.opened).toBe(0);
+	},
+);
 
 it.each([
 	["status", "https://peer.invalid/base/v1/snapshot?limit=1"],
@@ -321,11 +329,11 @@ it.each([
 	expect(stream.opened).toBe(0);
 });
 
-it("accepts each operation on its own route under a base path", async () => {
+it("accepts each operation on its own route", async () => {
 	const p = pinned("key-a");
 	stream.pin = "key-a";
 	stream.answer = statusNaming("key-a");
-	const base = "http://127.0.0.1:7/a/b";
+	const base = "http://127.0.0.1:7";
 
 	await p.execute("GET", `${base}/v1/status`, { operation: "status" });
 	await p.execute("GET", `${base}/v1/ops?limit=1`, { operation: "ops" });
@@ -638,3 +646,46 @@ it("refuses an address with any other scheme", async () => {
 	).rejects.toThrow("unsupported_address: ftp:");
 	expect(plaintext).not.toHaveBeenCalled();
 });
+
+it.each([
+	["unset", undefined, false],
+	["on", "1", true],
+	["off", "0", false],
+] as const)(
+	"falls back to plaintext on a complete 404 only when sync_allow_legacy_plaintext is %s",
+	async (_label, value, fallsBack) => {
+		vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", value);
+		try {
+			const plaintext = recordingPlaintext();
+			const db = new Database(":memory:");
+			databases.push(db);
+			initTestSchema(db);
+			db.prepare(
+				"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES ('peer', ?, 'key-a', '2026-01-01T00:00:00Z')",
+			).run(fingerprintPublicKey("key-a"));
+			// No allowLegacy here: the executor reads the setting.
+			const execute = peerTransportExecutor({
+				db,
+				peerDeviceId: "peer",
+				localDeviceId: "local",
+				active: true,
+				plaintext,
+			});
+			stream.answer = () => {
+				throw new DirectNoiseNotOffered("status 404");
+			};
+
+			const outcome = await execute("GET", "http://127.0.0.1:7/v1/status", {
+				operation: "status",
+			}).then(
+				() => "sent",
+				(error: unknown) => String(error),
+			);
+
+			expect(plaintext.mock.calls.length > 0).toBe(fallsBack);
+			if (!fallsBack) expect(outcome).toContain("legacy_not_allowed");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	},
+);

@@ -177,3 +177,34 @@ export function mergeCoordinatorPeerAddresses(
 	const withFallbacks = mergeAddresses(withManual, existing, { maxAddresses: MAX_PEER_ADDRESSES });
 	return mergeAddresses(withFallbacks, freshCandidates, { maxAddresses: MAX_PEER_ADDRESSES });
 }
+
+/**
+ * The path a peer address carries after its host and port, or "" for none.
+ * The sync listener serves its routes at the root, and a request's signature
+ * covers its path, so no transport can reach a listener through a path.
+ */
+export function peerAddressPath(address: string): string {
+	const normalized = normalizeAddress(address);
+	if (!normalized) return "";
+	try {
+		const { pathname } = new URL(normalized);
+		return pathname === "/" ? "" : pathname;
+	} catch {
+		return "";
+	}
+}
+
+/** The error for a peer address with a path, naming the address codemem needs instead. */
+export function peerAddressPathMessage(address: string): string {
+	const normalized = normalizeAddress(address) || address.trim();
+	let root = normalized;
+	try {
+		root = new URL(normalized).origin;
+	} catch {}
+	return `Peer address ${normalized} has a path. codemem needs the address without a path, such as ${root}.`;
+}
+
+/** The first address in the list that has a path, or null when none does. */
+export function firstPeerAddressWithPath(addresses: readonly string[]): string | null {
+	return addresses.find((address) => peerAddressPath(address) !== "") ?? null;
+}

@@ -15,6 +15,13 @@ import {
 } from "./sync-peer-addresses.js";
 import { initTestSchema } from "./test-utils.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("./sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("./sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 afterEach(() => vi.restoreAllMocks());
 
 it("adds manual address provenance to an already upgraded peer database", () => {

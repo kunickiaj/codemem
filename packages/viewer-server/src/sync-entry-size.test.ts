@@ -93,7 +93,11 @@ it("names the op in a channel's 409 while the plain listener still sends it", as
 		.get(op.entity_id) as number;
 	recordOpCopy(f.store.db, op.op_id, memoryId);
 	const options = { storeFactory: f.storeFactory, maxEntryBytes: LIMIT };
-	const plainApp = createSyncApp({ storeFactory: f.storeFactory });
+	// The plain listener serves this peer in plaintext only with fallback on.
+	const plainApp = createSyncApp({
+		storeFactory: f.storeFactory,
+		mode: { kind: "plain-direct", allowLegacyPlaintext: true },
+	});
 	const plain = async (dto: SyncChannelRequest) => {
 		const headers = new Headers(dto.headers);
 		for (const name of ["host", "content-length", "connection"]) headers.delete(name);

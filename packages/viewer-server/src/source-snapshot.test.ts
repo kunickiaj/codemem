@@ -13,9 +13,16 @@ import {
 	setSyncResetState,
 } from "@codemem/core";
 import Database from "better-sqlite3";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { syncProtocolRoutes } from "./routes/sync.js";
+
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
 
 it("serves only its own qualified snapshot rows and rejects requests to assert another source", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "codemem-source-snapshot-"));

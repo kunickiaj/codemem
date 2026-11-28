@@ -4,7 +4,7 @@ import { performance } from "node:perf_hooks";
 import { duplexPair } from "node:stream";
 import { finished } from "node:stream/promises";
 import type { Database } from "./db.js";
-import { DirectNoiseRejected, SwitchReader, type SwitchReading } from "./direct-noise-switch.js";
+import { DirectNoiseUnreachable, SwitchReader, type SwitchReading } from "./direct-noise-switch.js";
 import {
 	DIRECT_NOISE_LOGICAL_ORIGIN,
 	DIRECT_NOISE_TRANSPORT_LABEL,
@@ -21,6 +21,7 @@ export {
 	DirectNoiseBusy,
 	DirectNoiseNotOffered,
 	DirectNoiseRejected,
+	DirectNoiseUnreachable,
 } from "./direct-noise-switch.js";
 
 export interface DirectNoiseEndpoint {
@@ -63,14 +64,16 @@ function connect(endpoint: DirectNoiseEndpoint, signal: AbortSignal): Promise<ne
 		const fail = (error: Error) => {
 			socket.destroy();
 			// No reply at all is not a 404, so it never leads to plaintext.
-			reject(new DirectNoiseRejected(`connect: ${error.message}`));
+			reject(new DirectNoiseUnreachable(error.message));
 		};
 		socket.once("connect", () => {
 			socket.off("error", fail);
 			resolve(socket);
 		});
 		socket.once("error", fail);
-		signal.addEventListener("abort", () => fail(new Error("cancelled")), { once: true });
+		signal.addEventListener("abort", () => fail(new Error("connect timed out or was cancelled")), {
+			once: true,
+		});
 	});
 }
 

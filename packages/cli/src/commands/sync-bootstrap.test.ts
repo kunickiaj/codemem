@@ -28,7 +28,7 @@ afterEach(async () => {
  * The default stream's snapshot is empty, so these tests check where the
  * requests went, not what they carried.
  */
-async function seedAndWorker(options: { gate: boolean }) {
+async function seedAndWorker(options: { gate: boolean; legacy?: boolean }) {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	const plainPaths: string[] = [];
@@ -36,7 +36,11 @@ async function seedAndWorker(options: { gate: boolean }) {
 	// Both switches follow the gate: the plain app's grant handling and the upgrade gate.
 	const app = createSyncApp({
 		storeFactory: f.storeFactory,
-		mode: { kind: "plain-direct", noiseActive: options.gate },
+		mode: {
+			kind: "plain-direct",
+			noiseActive: options.gate,
+			allowLegacyPlaintext: options.legacy ?? false,
+		},
 	});
 	const fetch = async (request: Request) => {
 		const url = new URL(request.url);
@@ -91,7 +95,7 @@ async function seedAndWorker(options: { gate: boolean }) {
 				json: true,
 				...extra,
 			},
-			{ directNoise: { active: true } },
+			{ directNoise: { active: true, allowLegacy: options.legacy ?? false } },
 		);
 	const result = () => JSON.parse(output.at(-1) ?? "{}") as Record<string, unknown>;
 	const policy = () => readPeerTransportPolicy(worker.db, f.localDeviceId);
@@ -130,8 +134,8 @@ it("sends no plaintext to a noise_required seed whose Upgrade is refused", async
 	expect(process.exitCode).toBe(1);
 });
 
-it("falls back to plaintext once for a legacy seed that does not offer Noise", async () => {
-	const s = await seedAndWorker({ gate: false });
+it("falls back to plaintext once for a legacy seed that does not offer Noise, when fallback is on", async () => {
+	const s = await seedAndWorker({ gate: false, legacy: true });
 
 	await s.bootstrap();
 
@@ -207,9 +211,8 @@ it("pins with the grant in plaintext, then bootstraps over Noise", async () => {
 	expect(s.policy()).toBe("noise_required");
 });
 
-it("keeps today's plaintext requests while direct Noise is off, even for a noise_required seed", async () => {
+it("bootstraps over Noise with this build's defaults", async () => {
 	const s = await seedAndWorker({ gate: true });
-	promotePeerToNoiseRequired(s.worker.db, s.localDeviceId, "pairing_payload");
 
 	await runSyncBootstrap(s.localDeviceId, {
 		pageSize: "100",
@@ -220,7 +223,18 @@ it("keeps today's plaintext requests while direct Noise is off, even for a noise
 	});
 
 	expect(s.result()).toMatchObject({ ok: true, applied: 0 });
-	expect(s.plainPaths).toEqual(["/v1/status", "/v1/snapshot"]);
+	expect(s.plainPaths).toEqual([]);
+	expect(s.policy()).toBe("noise_required");
+});
+
+it("refuses plaintext to a legacy seed that does not offer Noise, by default", async () => {
+	const s = await seedAndWorker({ gate: false });
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: false });
+	expect(String(s.result().error)).toContain("legacy_not_allowed");
+	expect(syncPaths(s.plainPaths)).toEqual([]);
 });
 
 it("stops before any request when the seed has no saved public key, and says how to fix it", async () => {

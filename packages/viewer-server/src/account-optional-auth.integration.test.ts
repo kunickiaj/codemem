@@ -15,6 +15,13 @@ import { loadMemoriesPage } from "../../ui/src/lib/api/memories.js";
 import { createAccountLinkRegistry } from "./account/link-registry.js";
 import { createApp, createSyncApp } from "./index.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 // Complements the UI/real-HTTP synthetic E2E: exercise actual application mounting,
 // persistent memory writes/reads, and device-signed direct-sync routes together.
 // No Google identity, coordinator request, default profile, or network is needed.

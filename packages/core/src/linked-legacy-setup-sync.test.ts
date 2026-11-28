@@ -40,6 +40,18 @@ import { verifySignature } from "./sync-auth.js";
 import { LOCAL_SYNC_FEATURES } from "./sync-capability.js";
 import { syncOnce } from "./sync-pass.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("./sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("./sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+// The Viewer routes these tests load read the switch through the package export.
+vi.mock("@codemem/core/internal/relay-runtime", async (original) => ({
+	...(await original<typeof import("@codemem/core/internal/relay-runtime")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 // The peer router imports the maintained Core package. Resolve that package to
 // current source so this test exercises the same revision as the binding code.
 vi.mock("@codemem/core", async () => import("./index.js"));

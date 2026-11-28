@@ -45,6 +45,7 @@ import {
 } from "../shared-options.js";
 import { buildCoordinatorCommand } from "./coordinator.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
+import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 import {
 	buildServeLifecycleArgs,
 	formatSyncAttempt,
@@ -358,6 +359,17 @@ syncCommand.addCommand(buildSyncPairCommand());
 
 // ---- sync doctor ----
 
+/** Where sync doctor reads the mDNS setting from: the environment wins over the config. */
+function doctorMdnsSource(config: Record<string, unknown>): "env" | "config" | null {
+	if (process.env.CODEMEM_SYNC_MDNS) return "env";
+	return config.sync_mdns ? "config" : null;
+}
+
+function doctorMdnsLabel(source: "env" | "config" | null): string {
+	if (!mdnsEnabled()) return "disabled";
+	return source === "env" ? "enabled (env)" : "enabled (config)";
+}
+
 const doctorCmd = new Command("doctor")
 	.configureHelp(helpStyle)
 	.description("Check sync configuration and connectivity");
@@ -420,6 +432,8 @@ doctorCmd.action(
 				issues.push("daemon error");
 			}
 			if (peers.length === 0) issues.push("no peers");
+			const transportIssues = directSyncPeerIssues(store.db);
+			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
 
 			const peerDetails: Array<{
@@ -451,13 +465,8 @@ doctorCmd.action(
 				if (!pinned || !hasKey) issues.push(`peer ${peer.peer_device_id} not pinned`);
 			}
 
-			const mdnsActive = mdnsEnabled();
-			const mdnsSource = process.env.CODEMEM_SYNC_MDNS ? "env" : config.sync_mdns ? "config" : null;
-			const mdnsLabel = mdnsActive
-				? mdnsSource === "env"
-					? "enabled (env)"
-					: "enabled (config)"
-				: "disabled";
+			const mdnsSource = doctorMdnsSource(config);
+			const mdnsLabel = doctorMdnsLabel(mdnsSource);
 
 			if (opts.json) {
 				console.log(
@@ -511,6 +520,7 @@ doctorCmd.action(
 				}
 			}
 
+			for (const issue of transportIssues) console.log(`- Direct sync: ${issue}`);
 			if (issues.length > 0) {
 				console.log(`WARN: ${[...new Set(issues)].slice(0, 3).join(", ")}`);
 			} else {

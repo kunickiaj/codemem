@@ -110,6 +110,7 @@ import {
 	type FilterReplicationSkipped,
 	filterReplicationOpsForSyncWithStatus,
 	fingerprintPublicKey,
+	firstPeerAddressWithPath,
 	formatHostPort,
 	friendlyDeviceName,
 	getCoordinatorGroupPreference,
@@ -161,6 +162,7 @@ import {
 	parseReassignScopePayload,
 	parseRecipientPolicyEdgeCommitRequest,
 	parseSyncScopeRequest,
+	peerAddressPathMessage,
 	peerFacingScopeResetReason,
 	peerTransportExecutor,
 	persistShareOperation,
@@ -255,6 +257,7 @@ import {
 	PLAIN_DIRECT_MODE,
 	requiresScope,
 	type SyncServerMode,
+	servesLegacyPlaintext,
 } from "../sync-server-mode.js";
 
 export type {
@@ -436,6 +439,22 @@ const SYNC_PROTOCOL_VERSION = "2";
 const LEGACY_SYNC_ACTOR_DISPLAY_NAME = "Legacy synced peer";
 const LEGACY_SHARED_WORKSPACE_ID = "shared:legacy";
 
+/** Why a decoded pairing payload can't be saved, or null when it can. */
+function pairingPayloadProblem(payload: {
+	deviceId: string;
+	fingerprint: string;
+	publicKey: string;
+	addresses: string[];
+}): string | null {
+	const { deviceId, fingerprint, publicKey, addresses } = payload;
+	if (!deviceId || !fingerprint || !publicKey || addresses.length === 0)
+		return "Pairing payload missing device_id, fingerprint, public_key, or addresses";
+	if (fingerprintPublicKey(publicKey) !== fingerprint)
+		return "Pairing payload fingerprint mismatch";
+	const withPath = firstPeerAddressWithPath(addresses);
+	return withPath ? peerAddressPathMessage(withPath) : null;
+}
+
 /**
  * Attempt to decode a pasted string as a device-pairing payload.
  *
@@ -494,15 +513,8 @@ function tryParsePairingPayload(value: string):
 	const addresses = rawAddresses
 		.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
 		.map((item) => item.trim());
-	if (!deviceId || !fingerprint || !publicKey || addresses.length === 0) {
-		return {
-			kind: "invalid-pair",
-			error: "Pairing payload missing device_id, fingerprint, public_key, or addresses",
-		};
-	}
-	if (fingerprintPublicKey(publicKey) !== fingerprint) {
-		return { kind: "invalid-pair", error: "Pairing payload fingerprint mismatch" };
-	}
+	const problem = pairingPayloadProblem({ deviceId, fingerprint, publicKey, addresses });
+	if (problem) return { kind: "invalid-pair", error: problem };
 	return {
 		kind: "pair",
 		device_id: deviceId,
@@ -3367,9 +3379,9 @@ function checkedCurrentPeerKey(
 }
 
 /**
- * Returns true when the plain listener must refuse a verified device because
- * the device is recorded as noise_required. Only exists while direct Noise is
- * on. Auth checks it after the signature verifies and before any nonce or pin
+ * Returns true when the plain listener must refuse a verified device: every
+ * device unless sync_allow_legacy_plaintext is on, and otherwise a device
+ * recorded as noise_required. Only exists while direct Noise is on. Auth checks it after the signature verifies and before any nonce or pin
  * is recorded, so only the device itself can learn of the refusal, and it gets
  * the same 401 as every other auth failure.
  */
@@ -3381,9 +3393,13 @@ type PlaintextTransportGate = (
 
 function plaintextTransportGate(mode: SyncServerMode): PlaintextTransportGate | undefined {
 	if (!noiseActive(mode)) return undefined;
-	return (store, deviceId, request) =>
-		!marksNoiseStatusTarget(request) &&
-		readPeerTransportPolicy(store.db, deviceId) === "noise_required";
+	// Unless the setting allows it, no device gets sync data in plaintext once Noise is on.
+	const servesLegacy = servesLegacyPlaintext(mode);
+	return (store, deviceId, request) => {
+		if (marksNoiseStatusTarget(request)) return false;
+		if (!servesLegacy) return true;
+		return readPeerTransportPolicy(store.db, deviceId) === "noise_required";
+	};
 }
 
 /**
@@ -7355,19 +7371,21 @@ function storeNewPairing(
 		.immediate();
 }
 
+function manualPairingAddresses(body: Record<string, unknown>): string[] {
+	const addresses = Array.isArray(body.peer_addresses) ? body.peer_addresses : [];
+	return addresses.map((item) => String(item ?? "").trim()).filter(Boolean);
+}
+
 function manualPairingRow(body: Record<string, unknown>) {
 	const publicKey = String(body.peer_public_key ?? "").trim();
 	const fingerprint = String(body.fingerprint ?? "").trim() || fingerprintPublicKey(publicKey);
-	const addresses = Array.isArray(body.peer_addresses) ? body.peer_addresses : [];
 	const now = new Date().toISOString();
 	return {
 		peer_device_id: String(body.peer_device_id ?? "").trim(),
 		name: String(body.name ?? "").trim() || null,
 		public_key: publicKey,
 		pinned_fingerprint: fingerprint,
-		addresses_json: JSON.stringify(
-			mergeAddresses([], addresses.map((item) => String(item ?? "").trim()).filter(Boolean)),
-		),
+		addresses_json: JSON.stringify(mergeAddresses([], manualPairingAddresses(body))),
 		projects_include_json: manualPairingFilterList(body.projects_include),
 		projects_exclude_json: manualPairingFilterList(body.projects_exclude),
 		created_at: now,
@@ -7389,6 +7407,9 @@ function acceptManualPairing(
 	if (fingerprintPublicKey(row.public_key) !== row.pinned_fingerprint) {
 		return c.json({ error: "fingerprint_mismatch" }, 400);
 	}
+	const withPath = firstPeerAddressWithPath(manualPairingAddresses(body));
+	if (withPath)
+		return c.json({ error: "address_has_path", message: peerAddressPathMessage(withPath) }, 400);
 	let created: ReturnType<typeof storeNewPairing>;
 	try {
 		created = storeNewPairing(store, row);

@@ -6,9 +6,11 @@ import {
 	DeviceIdentityError,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
+	firstPeerAddressWithPath,
 	loadPublicKey,
 	MemoryStore,
 	type PeerProjectFilterLists,
+	peerAddressPathMessage,
 	peerProjectFilterChangeOnlyNarrows,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
@@ -165,6 +167,8 @@ function parsePayload(opts: SyncPairOptions, text: string) {
 		);
 	if (fingerprintPublicKey(publicKey) !== fingerprint)
 		throw new PairRefusal("fingerprint_mismatch", "Pairing payload fingerprint mismatch");
+	const withPath = firstPeerAddressWithPath(addresses);
+	if (withPath) throw new PairRefusal("address_has_path", peerAddressPathMessage(withPath));
 	return { payload, deviceId, fingerprint, publicKey, addresses };
 }
 

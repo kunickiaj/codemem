@@ -47,6 +47,13 @@ import {
 	type SettleableReconciliation,
 } from "./routes/team-setup-test-fixtures.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const TOKEN_PROVENANCE_BASE = {
 	token_unit: "tokens",
 	measured_count: 0,

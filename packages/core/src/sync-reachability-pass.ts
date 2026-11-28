@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import type { Database } from "./db.js";
+import { DirectNoiseUnreachable } from "./direct-noise-switch.js";
 import { PeerHttpExchangeError } from "./peer-http-policy.js";
 import { isRelayPeerClient, type RelayPeerClient } from "./relay-peer-client.js";
 import { isStableReleaseVersion } from "./release-discovery.js";
@@ -104,6 +105,7 @@ function noiseExchangeUnreachable(error: unknown): boolean {
 function fallbackAllowed(error: unknown): boolean {
 	return (
 		networkFailure(error) ||
+		error instanceof DirectNoiseUnreachable ||
 		noiseExchangeUnreachable(error) ||
 		error instanceof PeerTransportRefused
 	);

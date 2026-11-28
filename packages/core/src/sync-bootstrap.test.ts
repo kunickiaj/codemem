@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
 import {
@@ -22,6 +22,13 @@ import {
 import { initTestSchema, initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
+
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("./sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("./sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
 
 function makeResetInfo(overrides?: Partial<SyncResetRequired>): SyncResetRequired {
 	return {

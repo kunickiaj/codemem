@@ -59,6 +59,11 @@ export interface CoordinatorSyncConfig {
 	 * callers can treat an explicit `false` as authoritative over legacy knobs. */
 	rawEventsRetentionConfigured: boolean;
 	rawEventsRetentionMaxAgeDays: number;
+	/**
+	 * `sync_allow_legacy_plaintext`, default false. True lets direct sync with a
+	 * peer that has no direct Noise fall back to plaintext, in both directions.
+	 */
+	syncAllowLegacyPlaintext: boolean;
 	syncProjectsInclude: string[];
 	syncProjectsExclude: string[];
 	syncOpsLimit: number;
@@ -132,6 +137,7 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 			1,
 			parseIntOr(raw.raw_events_retention_max_age_days, 90),
 		),
+		syncAllowLegacyPlaintext: parseBoolOr(raw.sync_allow_legacy_plaintext, false),
 		syncProjectsInclude: parseStringList(raw.sync_projects_include),
 		syncProjectsExclude: parseStringList(raw.sync_projects_exclude),
 		syncOpsLimit: Math.max(1, Math.min(1000, parseIntOr(raw.sync_ops_limit, 500))),

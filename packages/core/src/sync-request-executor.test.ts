@@ -17,6 +17,13 @@ import { getReplicationCursor, setReplicationCursor } from "./sync-replication.j
 import { initTestSchema, insertTestMemoryForOp, insertTestSession } from "./test-utils.js";
 import type { SyncResetRequired } from "./types.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("./sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("./sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const localId = "executor-local";
 const peerId = "executor-peer";
 const scopeId = "executor-scope";

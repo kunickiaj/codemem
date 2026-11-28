@@ -16,6 +16,13 @@ import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, createSyncApp } from "./index.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const BINDINGS = "/api/sync/recipient-policy/v1/device-bindings";
 const LEGACY = "/api/sync/peers/identity";
 const NOW = "2026-11-27T12:00:00.000Z";

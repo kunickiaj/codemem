@@ -68,6 +68,7 @@ export {
 	type RelayWebSocketRuntimeHandle,
 	type RelayWebSocketRuntimeOptions,
 } from "../relay-websocket-runtime.js";
+export { legacyPlaintextAllowed } from "../sync-peer-transport.js";
 export type {
 	SyncPeerReachabilityResolver,
 	SyncReachabilityOptions,

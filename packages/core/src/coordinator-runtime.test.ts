@@ -46,6 +46,8 @@ const EXPECTED_PRESENCE_CAPABILITIES = {
 	sync_features: ["peer_removal_check", "reassign_scope", "relay_aware"],
 	// No lookup has run, so this device has applied no removal yet.
 	applied_removal_seq: 0,
+	// With direct Noise on, presence carries this device's signed statement that it offers it.
+	transport_statement: { payload: expect.any(String), signature: expect.any(String) },
 };
 
 describe("readCoordinatorSyncConfig.syncOpsLimit", () => {
