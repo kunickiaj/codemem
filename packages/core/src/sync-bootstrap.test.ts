@@ -822,6 +822,46 @@ it("preserves v2 auth for public callers that omit recipientId", async () => {
 	}
 });
 
+it("never follows a redirect on any snapshot page, even without a recipient", async () => {
+	const db = new Database(":memory:");
+	initTestSchema(db);
+	const keysDir = mkdtempSync(join(tmpdir(), "codemem-bootstrap-keys-"));
+	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
+	const prevFetch = globalThis.fetch;
+	const redirects: unknown[] = [];
+	try {
+		globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+			redirects.push(init?.redirect);
+			const first = redirects.length === 1;
+			return new Response(
+				JSON.stringify({
+					generation: 2,
+					snapshot_id: "snap-2",
+					baseline_cursor: null,
+					retained_floor_cursor: null,
+					items: [],
+					next_page_token: first ? "page-2" : null,
+					has_more: first,
+				}),
+				{ status: 200 },
+			);
+		}) as typeof fetch;
+
+		await fetchAllSnapshotPages(
+			"http://peer.example.test:47337",
+			makeResetInfo({ baseline_cursor: null }),
+			deviceId,
+			{ keysDir },
+		);
+
+		expect(redirects).toEqual(["error", "error"]);
+	} finally {
+		globalThis.fetch = prevFetch;
+		db.close();
+		rmSync(keysDir, { recursive: true, force: true });
+	}
+});
+
 it("uses recipient-bound v3 auth for the upgraded call shape", async () => {
 	const db = new Database(":memory:");
 	initTestSchemaWithPeers(db, ["peer-1"]);

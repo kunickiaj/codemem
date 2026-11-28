@@ -2,6 +2,7 @@ import {
 	type Database,
 	httpsAddressMessage,
 	legacyPlaintextAllowed,
+	noiseRequiredHttpsMessage,
 	peerAddressPath,
 	peerAddressPathMessage,
 	peerTransportBlocker,
@@ -23,20 +24,32 @@ function savedAddresses(row: PeerRow): string[] {
 	}
 }
 
+/**
+ * Why direct sync won't use an https:// address, or null when it will. A peer
+ * that uses encrypted direct sync is never synced there, even with the
+ * fallback on. Any other peer is synced there only with the fallback on.
+ */
+function httpsAddressIssue(address: string, noiseRequired: boolean, allowLegacy: boolean) {
+	if (!address.startsWith("https://")) return null;
+	if (noiseRequired) return noiseRequiredHttpsMessage(address);
+	return allowLegacy ? null : httpsAddressMessage(address);
+}
+
 function peerIssues(db: Database, row: PeerRow, allowLegacy: boolean): string[] {
 	const label = row.name || row.peer_device_id;
 	const issues: string[] = [];
+	const policy = readPeerTransportPolicy(db, row.peer_device_id);
 	if (peerTransportBlocker(db, row.peer_device_id))
 		issues.push(
 			`peer ${label} has no saved public key. Import its pairing payload again with \`codemem sync pair --accept-file\`.`,
 		);
 	for (const address of savedAddresses(row)) {
-		if (peerAddressPath(address)) issues.push(`peer ${label}: ${peerAddressPathMessage(address)}`);
-		// Sync to an https:// address isn't Noise, so it runs only with the fallback on.
-		else if (!allowLegacy && address.startsWith("https://"))
-			issues.push(`peer ${label}: ${httpsAddressMessage(address)}`);
+		const issue = peerAddressPath(address)
+			? peerAddressPathMessage(address)
+			: httpsAddressIssue(address, policy === "noise_required", allowLegacy);
+		if (issue) issues.push(`peer ${label}: ${issue}`);
 	}
-	if (!allowLegacy && readPeerTransportPolicy(db, row.peer_device_id) === "legacy_plaintext")
+	if (!allowLegacy && policy === "legacy_plaintext")
 		issues.push(
 			`peer ${label} hasn't synced over an encrypted connection yet. If it runs an older codemem, update it. Until then, it can sync only through a relay.`,
 		);

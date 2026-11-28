@@ -215,6 +215,11 @@ function addressScheme(url: string): AddressScheme {
 	return "unsupported";
 }
 
+/** Why a peer that uses encrypted direct sync is never synced at an https:// address. Shared with sync doctor. */
+export function noiseRequiredHttpsMessage(address: string): string {
+	return `Peer address ${address} uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.`;
+}
+
 /** Why sync without Noise doesn't go to an https:// address. Shared with sync doctor. */
 export function httpsAddressMessage(address: string): string {
 	return `Peer address ${address} uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or turn on sync_allow_legacy_plaintext.`;
@@ -419,9 +424,7 @@ class PeerTransport {
 	private overHttps(state: AddressState, request: ExecutorArgs, snapshot: boolean): Promise<Sent> {
 		const origin = new URL(request[1]).origin;
 		if (this.policy() === "noise_required")
-			throw new PeerTransportRefused(
-				`noise_required_https: Peer address ${origin} uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.`,
-			);
+			throw new PeerTransportRefused(`noise_required_https: ${noiseRequiredHttpsMessage(origin)}`);
 		if (!(this.options.allowLegacy ?? ALLOW_LEGACY_FALLBACK))
 			throw new PeerTransportRefused(`https_not_allowed: ${httpsAddressMessage(origin)}`);
 		return this.sendPlaintext(state, request, snapshot);
