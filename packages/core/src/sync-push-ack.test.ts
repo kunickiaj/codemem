@@ -1090,6 +1090,52 @@ it("sends nothing for a transitioned group once its window closes, then resumes 
 	expect(sent).toEqual([[op.op_id]]);
 });
 
+it("holds a transitioned group's move retraction once its window closes, then sends it after a verified refresh", async () => {
+	// Arrange: the group transitions, and the receiver already holds the memory.
+	let monotonic = 1_000_000;
+	vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+	prepareScopeServingStore(
+		source,
+		{
+			coordinatorId: "coordinator-1",
+			groupId: "group-1",
+			generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+		},
+		[],
+	);
+	await refreshTestScopeRows(source, {}, { now: new Date() });
+	const [upsert] = seedOps(1);
+	if (!upsert) throw new Error("missing_fixture_op");
+	const sent: string[][] = [];
+	const executor = executorFor(
+		async (batch) => {
+			sent.push(batch.map((item) => item.op_id));
+			return [200, receiverPayload(batch)];
+		},
+		{ features: ["reassign_scope"] },
+	);
+	await runSync(executor);
+	expect(sent).toEqual([[upsert.op_id]]);
+
+	// Act: the window closes, then this device retracts the memory from the scope.
+	const elapsed = 61 * 60_000;
+	vi.setSystemTime(new Date(Date.now() + elapsed));
+	monotonic += elapsed;
+	const retraction = seedRetraction(upsert.entity_id, 2);
+	await runSync(executor);
+
+	// Assert: the retraction waits, the receiver keeps its copy and the ACK stays put.
+	expect(sent).toEqual([[upsert.op_id]]);
+	expect(receiver.prepare("SELECT active FROM memory_items").pluck().all()).toEqual([1]);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(cursorOf(upsert));
+
+	// Act and assert: a verified refresh opens the window again and the retraction goes out.
+	await refreshTestScopeRows(source, {}, { now: new Date() });
+	await runSync(executor);
+	expect(sent.at(-1)).toEqual([retraction.op_id]);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(cursorOf(retraction));
+});
+
 it("sends other Projects' ops beyond a full page that starts with a held op, once", async () => {
 	// Arrange: the paused Project's op comes first, then more than a page of another Project's.
 	const scopedOp = (index: number, scope: string): ReplicationOp => {

@@ -2290,7 +2290,8 @@ function retractedScope(op: ReplicationOp): string | null {
  * use, with retained proofs and deny overlays, must still allow every carried
  * scope for both the peer and this device under its current signing key.
  * This device must also still have access to every managed scope a move
- * retraction in the batch removes copies from.
+ * retraction in the batch removes copies from, and every scope an op touches,
+ * carried or retracted, must be allowed to transfer now.
  * The pass start filtered with raw membership, and a push spans network waits.
  */
 function requirePeerStillAuthorized(context: SyncExchangeContext, ops: ReplicationOp[]): void {
@@ -2318,10 +2319,6 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 		});
 		if (scopeAuthorizationFailureReason(authorization))
 			throw new Error("peer access ended during push");
-		requireTransitionedTransfer(context.db, scopeId, {
-			deviceId: context.peerDeviceId,
-			...binding,
-		});
 	}
 	const localPublicKey = context.db
 		.prepare("SELECT public_key FROM sync_device WHERE device_id = ?")
@@ -2337,6 +2334,13 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 		if (scopeAuthorizationFailureReason(localAuthorization))
 			throw new Error("this device's access ended during push");
 	}
+	// A retraction changes the peer's copies, so every scope an op touches waits
+	// while its transfer window is closed, as the receiving side checks them.
+	for (const scopeId of localScopeIds)
+		requireTransitionedTransfer(context.db, scopeId, {
+			deviceId: context.peerDeviceId,
+			...binding,
+		});
 }
 
 interface PushedDefaultOps {

@@ -620,3 +620,60 @@ describe("a peer whose own window closed", () => {
 		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
 	});
 });
+
+describe("a peer's move retraction from a paused scope", () => {
+	const NEW = "window-new";
+	const KEY = "retracted-key";
+	const retraction: ReplicationOp = {
+		op_id: "retraction-1",
+		entity_type: "memory_item",
+		entity_id: KEY,
+		op_type: "reassign_scope",
+		payload_json: JSON.stringify({
+			operation_id: "move-1",
+			memory_id: KEY,
+			old_scope_id: SHARED,
+			new_scope_id: NEW,
+			side: "old",
+			revision: 2,
+		}),
+		clock_rev: 2,
+		clock_updated_at: "2026-01-02T00:00:00Z",
+		clock_device_id: PEER,
+		device_id: PEER,
+		created_at: "2026-01-02T00:00:00Z",
+		scope_id: SHARED,
+	};
+	const held = () =>
+		db.prepare("SELECT scope_id, active FROM memory_items WHERE import_key = ?").all(KEY);
+
+	beforeEach(async () => {
+		grant(NEW, "group-2");
+		await refreshTestScopeRows(db, {}, { now: new Date() });
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, confidence, active,
+			created_at, updated_at, metadata_json, rev, visibility, scope_id, import_key, origin_device_id)
+			VALUES (?, 'discovery', 'Peer memory', 'Peer body', 1, 1, ?, ?, '{}', 1, 'shared', ?, ?, ?)`).run(
+			insertTestSession(db),
+			T,
+			T,
+			SHARED,
+			KEY,
+			PEER,
+		);
+	});
+
+	it("removes this device's copy while the window is open", async () => {
+		await pull({ defaultOps: [retraction] });
+
+		expect(held()).toEqual([{ scope_id: SHARED, active: 0 }]);
+	});
+
+	it("keeps this device's copy and the cursor while the window is closed", async () => {
+		elapse(HOUR + 60_000);
+		const { result } = await pull({ defaultOps: [retraction] });
+
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(held()).toEqual([{ scope_id: SHARED, active: 1 }]);
+		expect(getReplicationCursor(db, PEER)[0]).toBe(BASELINE);
+	});
+});
