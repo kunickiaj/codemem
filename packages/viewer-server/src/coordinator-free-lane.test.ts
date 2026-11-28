@@ -238,32 +238,43 @@ it("sends nothing and records that recovery is unavailable when this device prun
 	).toEqual(["coordinator_free_recovery_unavailable"]);
 });
 
-it("carries nothing over plain HTTP, even between explicitly paired devices", async () => {
-	const server = device("server");
-	const client = device("client");
-	pair(server, client);
-	remember(server, "server shared", "shared");
-	vi.stubEnv("CODEMEM_KEYS_DIR", server.keysDir);
-	const url = await new Promise<string>((resolve) => {
-		const listener = serve(
-			{
-				fetch: createSyncApp({ storeFactory: () => server.store }).fetch,
-				hostname: "127.0.0.1",
-				port: 0,
-			},
-			(info) => resolve(`http://127.0.0.1:${info.port}`),
-		);
-		cleanups.push(() => new Promise<void>((done) => listener.close(() => done())));
-	});
+it.each([
+	["refuses", false],
+	["allows", true],
+] as const)(
+	"carries nothing over plain HTTP between explicitly paired devices, when the plaintext fallback %s it",
+	async (_label, fallback) => {
+		const server = device("server");
+		const client = device("client");
+		pair(server, client);
+		remember(server, "server shared", "shared");
+		vi.stubEnv("CODEMEM_KEYS_DIR", server.keysDir);
+		// The setting turns plaintext on for both sides: the client's fallback and the listener.
+		vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", fallback ? "1" : "0");
+		const url = await new Promise<string>((resolve) => {
+			const listener = serve(
+				{
+					fetch: createSyncApp({ storeFactory: () => server.store }).fetch,
+					hostname: "127.0.0.1",
+					port: 0,
+				},
+				(info) => resolve(`http://127.0.0.1:${info.port}`),
+			);
+			cleanups.push(() => new Promise<void>((done) => listener.close(() => done())));
+		});
 
-	const result = await syncOnce(client.store.db, server.deviceId, [url], {
-		keysDir: client.keysDir,
-		scanner: client.store.scanner,
-	});
+		const result = await syncOnce(client.store.db, server.deviceId, [url], {
+			keysDir: client.keysDir,
+			scanner: client.store.scanner,
+		});
 
-	expect(result).toMatchObject({ ok: true });
-	expect(titles(client)).toEqual([]);
-});
+		// This listener offers no encrypted connection. With the fallback off nothing is sent,
+		// and with it on the plaintext exchange runs but carries no paired-device content.
+		if (fallback) expect(result).toMatchObject({ ok: true });
+		else expect(result.error).toContain("legacy_not_allowed");
+		expect(titles(client)).toEqual([]);
+	},
+);
 
 /** One request from `client` as the server's channel dispatcher receives it. */
 async function laneRequest(
