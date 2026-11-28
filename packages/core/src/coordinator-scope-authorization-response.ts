@@ -6,7 +6,13 @@ import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-stor
 export async function scopeAuthorizationResponse(
 	c: Context,
 	store: CoordinatorStore,
-	input: { groupId: string; scopeId: string; requester: CoordinatorEnrollment },
+	input: {
+		groupId: string;
+		scopeId: string;
+		requester: CoordinatorEnrollment;
+		/** The nonce the verified request signed, echoed so the client can match the answer. */
+		requestNonce: string;
+	},
 ): Promise<Response> {
 	try {
 		const result = await store.getScopeAuthorization({
@@ -48,6 +54,7 @@ export async function scopeAuthorizationResponse(
 		if (!authorized) return c.json({ error: "scope_membership_required" }, 403);
 		return c.json({
 			authorization_version: 1,
+			request_nonce: input.requestNonce,
 			scope: result.scope,
 			items: result.members.map(({ membership, enrollment, keyId }) => ({
 				membership,

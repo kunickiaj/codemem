@@ -1,0 +1,181 @@
+import type { CoordinatorScope } from "./coordinator-store-contract.js";
+import type { Database } from "./db.js";
+import {
+	getEffectiveCachedScopeAuthorization,
+	type ScopeMembershipCacheAuthority,
+} from "./scope-membership-cache-read.js";
+
+/*
+ * When a transitioned group's devices may transfer its scopes.
+ *
+ * After a group transitions, its proofs authorize transfers for one hour after
+ * a refresh that this process verified: every coordinator response of that
+ * refresh echoed the nonce this process signed into its request, so a cached or
+ * replayed response cannot renew it. The hour is measured on this process's
+ * monotonic clock. Moving the wall clock does not reopen it, and a process that
+ * starts has no window until its own verified refresh succeeds.
+ *
+ * `transitionedTransferAllowed` is the only decision. Every transfer gate calls
+ * it immediately before a scoped request, before serving or advertising a
+ * scope, and before applying what arrived. A closed window pauses transfers:
+ * cursors, baselines and pairings stay as they are, and local history stays
+ * readable. Groups that have not transitioned never pause here.
+ */
+
+export const TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS = 60 * 60 * 1000;
+
+/** A transfer of a transitioned scope waited for a verified refresh. Nothing was changed. */
+export class TransferPausedError extends Error {
+	constructor(readonly scopeId: string) {
+		super("transfer_paused");
+		this.name = "TransferPausedError";
+	}
+}
+
+type Deadlines = Map<string, number>;
+// File stores are keyed by path, so every handle this process opens on one store
+// shares its window. An in-memory store has only its own handle.
+const byPath = new Map<string, Deadlines>();
+let byHandle = new WeakMap<Database, Deadlines>();
+
+function deadlines(db: Database, create: boolean): Deadlines | undefined {
+	if (db.memory) {
+		const existing = byHandle.get(db);
+		if (existing || !create) return existing;
+		const made: Deadlines = new Map();
+		byHandle.set(db, made);
+		return made;
+	}
+	const existing = byPath.get(db.name);
+	if (existing || !create) return existing;
+	const made: Deadlines = new Map();
+	byPath.set(db.name, made);
+	return made;
+}
+
+const authorityKey = (authority: ScopeMembershipCacheAuthority) =>
+	JSON.stringify([authority.coordinatorId, authority.groupId]);
+
+const monotonicNow = () => performance.now();
+
+/** Whether this store has prepared the group for per-Project serving. */
+export function isTransitionedGroup(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+): boolean {
+	if (
+		!db
+			.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+			.get("scope_serving_preparations")
+	)
+		return false;
+	return !!db
+		.prepare("SELECT 1 FROM scope_serving_preparations WHERE coordinator_id = ? AND group_id = ?")
+		.get(authority.coordinatorId, authority.groupId);
+}
+
+/** Whether any group of this store has transitioned. */
+export function hasTransitionedGroup(db: Database): boolean {
+	if (
+		!db
+			.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+			.get("scope_serving_preparations")
+	)
+		return false;
+	return !!db.prepare("SELECT 1 FROM scope_serving_preparations LIMIT 1").get();
+}
+
+function scopeAuthority(scope: CoordinatorScope | null): ScopeMembershipCacheAuthority | null {
+	const coordinatorId = scope?.coordinator_id?.trim();
+	const groupId = scope?.group_id?.trim();
+	if (scope?.authority_type !== "coordinator" || !coordinatorId || !groupId) return null;
+	return { coordinatorId, groupId };
+}
+
+/** Whether the scope belongs to a transitioned group, so its transfers depend on the window. */
+export function isTransitionedScope(db: Database, scope: CoordinatorScope | null): boolean {
+	const authority = scopeAuthority(scope);
+	return authority !== null && isTransitionedGroup(db, authority);
+}
+
+/**
+ * Opens the window after a successful refresh. For a transitioned group the
+ * refresh only succeeds when every response echoed this process's nonce. A
+ * group that transitions later loses its proofs in the transition and needs
+ * such a refresh before it can transfer.
+ */
+export function recordRequestBoundRefresh(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+): void {
+	deadlines(db, true)?.set(
+		authorityKey(authority),
+		monotonicNow() + TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS,
+	);
+}
+
+/** Whether this process has an open window for the group. */
+export function transitionedWindowOpen(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+): boolean {
+	const deadline = deadlines(db, false)?.get(authorityKey(authority));
+	return deadline !== undefined && monotonicNow() < deadline;
+}
+
+/** Forgets every window, as a process restart does. */
+export function forgetTransitionedTransferWindows(): void {
+	byPath.clear();
+	byHandle = new WeakMap();
+}
+
+export interface TransferPeer {
+	deviceId: string;
+	expectedPublicKey?: string;
+	expectedFingerprint?: string;
+}
+
+/**
+ * Whether a transfer of `scopeId` with `peer` may run now. For a transitioned
+ * group it requires an open window and current cached authorization for both
+ * this device and the peer. Other groups are always allowed here, and their
+ * gates keep their own authorization checks.
+ */
+export function transitionedTransferAllowed(
+	db: Database,
+	scopeId: string,
+	peer: TransferPeer,
+): boolean {
+	// A store that never transitioned has nothing to decide here.
+	if (!scopeId || !hasTransitionedGroup(db)) return true;
+	const scope = scopeId
+		? (db
+				.prepare(
+					"SELECT authority_type, coordinator_id, group_id FROM replication_scopes WHERE scope_id = ?",
+				)
+				.get(scopeId) as CoordinatorScope | undefined)
+		: undefined;
+	const authority = scopeAuthority(scope ?? null);
+	if (!authority || !isTransitionedGroup(db, authority)) return true;
+	if (!transitionedWindowOpen(db, authority) || !peer.deviceId) return false;
+	const local = db.prepare("SELECT device_id, public_key FROM sync_device LIMIT 1").get() as
+		| { device_id: string; public_key: string | null }
+		| undefined;
+	if (!local?.device_id) return false;
+	const localAuthorization = getEffectiveCachedScopeAuthorization(db, {
+		deviceId: local.device_id,
+		scopeId,
+		expectedPublicKey: local.public_key ?? "",
+	});
+	if (!localAuthorization.authorized) return false;
+	return getEffectiveCachedScopeAuthorization(db, { scopeId, ...peer }).authorized;
+}
+
+/** Throws TransferPausedError when `transitionedTransferAllowed` says no. */
+export function requireTransitionedTransfer(
+	db: Database,
+	scopeId: string,
+	peer: TransferPeer,
+): void {
+	if (!transitionedTransferAllowed(db, scopeId, peer)) throw new TransferPausedError(scopeId);
+}

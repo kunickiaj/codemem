@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { isBoundaryReadinessGeneration } from "./boundary-readiness-generation.js";
 import { markCoordinatorManaged } from "./coordinator-free-attestation.js";
 import { ensureCoordinatorHistorySchema } from "./coordinator-history.js";
@@ -46,13 +47,29 @@ export {
 	type ScopeMembershipCacheFreshness,
 	type ScopeMembershipCacheState,
 	scopeAuthorityAllowsPeers,
-	TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS,
-	transitionedProofExpired,
 } from "./scope-membership-cache-read.js";
 
+import {
+	isTransitionedGroup,
+	recordRequestBoundRefresh,
+	transitionedWindowOpen,
+} from "./transitioned-transfer-window.js";
+
+/**
+ * The nonce a fetcher signs into its coordinator request. A current coordinator
+ * echoes it as `request_nonce`, so a response can be matched to this request.
+ */
+export interface ScopeMembershipRequest {
+	nonce: string;
+}
+
 export interface ScopeMembershipCacheFetchers {
-	listScopes(groupId: string): Promise<ScopeMembershipCatalog>;
-	getScopeSnapshot(groupId: string, scopeId: string): Promise<ScopeMembershipSnapshot>;
+	listScopes(groupId: string, request: ScopeMembershipRequest): Promise<ScopeMembershipCatalog>;
+	getScopeSnapshot(
+		groupId: string,
+		scopeId: string,
+		request: ScopeMembershipRequest,
+	): Promise<ScopeMembershipSnapshot>;
 }
 
 export interface RefreshScopeMembershipCacheOptions {
@@ -178,6 +195,7 @@ function coordinatorUrl(opts: RefreshScopeMembershipCacheOptions): string {
 function signedCoordinatorGet(
 	db: Database,
 	url: string,
+	request: ScopeMembershipRequest,
 	keysDir?: string | null,
 	dbPath?: string,
 ): Promise<Record<string, unknown> | null> {
@@ -190,6 +208,7 @@ function signedCoordinatorGet(
 		bodyBytes,
 		keysDir: keysDir ?? undefined,
 		dbPath,
+		nonce: request.nonce,
 	});
 	return requestJson("GET", url, {
 		headers,
@@ -208,20 +227,22 @@ function authenticatedFetchers(
 ): ScopeMembershipCacheFetchers {
 	const baseUrl = coordinatorUrl(opts);
 	return {
-		listScopes: async (groupId) => {
+		listScopes: async (groupId, request) => {
 			const url = `${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`;
 			return (await signedCoordinatorGet(
 				db,
 				url,
+				request,
 				opts.keysDir,
 				opts.dbPath,
 			)) as unknown as ScopeMembershipCatalog;
 		},
-		getScopeSnapshot: async (groupId, scopeId) => {
+		getScopeSnapshot: async (groupId, scopeId, request) => {
 			const url = `${baseUrl}/v1/scopes/${encodeURIComponent(scopeId)}/members?group_id=${encodeURIComponent(groupId)}`;
 			return (await signedCoordinatorGet(
 				db,
 				url,
+				request,
 				opts.keysDir,
 				opts.dbPath,
 			)) as unknown as ScopeMembershipSnapshot;
@@ -515,7 +536,7 @@ export async function refreshScopeMembershipCache(
 				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
 			};
 			const snapshot = await gatherCurrentSnapshots(fetchers, authority, { observesGeneration });
-			const error = persistCurrentSnapshots(db, snapshot, authority, timestamp, expected);
+			const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
 			const membershipCount = snapshot.batches.reduce(
 				(count, batch) => count + batch.memberships.length,
 				0,
@@ -544,6 +565,26 @@ export async function refreshScopeMembershipCache(
 	return { status, coordinatorId, groups: results };
 }
 
+/**
+ * Stores a group's answers and, when that succeeds, opens its transfer window.
+ * A transitioned group's answers are stored only when every one echoed its
+ * request, so a replayed or cached answer cannot restore what a later answer
+ * removed, or renew the window.
+ */
+function persistBoundSnapshots(
+	db: Database,
+	snapshot: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
+	authority: ScopeMembershipCacheAuthority,
+	timestamp: string,
+	expected: Parameters<typeof persistCurrentSnapshots>[4],
+): string | null {
+	if (!snapshot.bound && isTransitionedGroup(db, authority))
+		throw new Error("Coordinator responses are not bound to this refresh.");
+	const error = persistCurrentSnapshots(db, snapshot, authority, timestamp, expected);
+	if (error === null) recordRequestBoundRefresh(db, authority);
+	return error;
+}
+
 type CurrentScopeBatch = ReturnType<typeof normalizeScopeSnapshot>;
 
 function isGenerationAuthority(
@@ -560,12 +601,29 @@ function isGenerationAuthority(
 	);
 }
 
+/**
+ * Whether a response answers this request. A response that echoes another
+ * nonce is a replay and fails the refresh. One that echoes none came from a
+ * coordinator without the echo: it can refresh a group that has not
+ * transitioned, and cannot renew a transitioned group's window.
+ */
+function requestBound(response: unknown, request: ScopeMembershipRequest): boolean {
+	const echoed = (response as { request_nonce?: unknown } | null)?.request_nonce;
+	if (echoed === undefined) return false;
+	if (echoed !== request.nonce) throw new Error("Coordinator response answers another request.");
+	return true;
+}
+
+const newRequest = (): ScopeMembershipRequest => ({ nonce: randomBytes(16).toString("hex") });
+
 async function gatherCurrentSnapshots(
 	fetchers: ScopeMembershipCacheFetchers,
 	authority: ScopeMembershipCacheAuthority,
 	{ observesGeneration }: { observesGeneration: boolean },
 ) {
-	const response = await fetchers.listScopes(authority.groupId);
+	const catalogRequest = newRequest();
+	const response = await fetchers.listScopes(authority.groupId, catalogRequest);
+	let bound = requestBound(response, catalogRequest);
 	const catalog = normalizeScopeCatalog(response, authority.groupId);
 	let generation =
 		observesGeneration && isBoundaryReadinessGeneration(response.group_generation)
@@ -573,13 +631,15 @@ async function gatherCurrentSnapshots(
 			: null;
 	const batches: CurrentScopeBatch[] = [];
 	for (const scope of catalog) {
-		const snapshot = await fetchers.getScopeSnapshot(authority.groupId, scope.scope_id);
+		const request = newRequest();
+		const snapshot = await fetchers.getScopeSnapshot(authority.groupId, scope.scope_id, request);
+		if (!requestBound(snapshot, request)) bound = false;
 		if (snapshot?.group_generation !== generation) generation = null;
 		batches.push(
 			normalizeScopeSnapshot(snapshot, scope, authority.groupId, authority.coordinatorId),
 		);
 	}
-	return { batches, generation };
+	return { batches, generation, bound };
 }
 
 function matchesSnapshotSource(
@@ -697,11 +757,12 @@ function configuredScopeCacheNeedsRefresh(db: Database, config: CoordinatorSyncC
 	// An on-demand read must not initialize a new signing identity.
 	if (!local?.device_id) return false;
 	const coordinatorId = authorityId(config.syncCoordinatorUrl);
-	return groupIds(config.syncCoordinatorGroups).some(
-		(groupId) =>
-			listCachedScopesForDevice(db, local.device_id, { authority: { coordinatorId, groupId } })
-				.freshness !== "fresh",
-	);
+	return groupIds(config.syncCoordinatorGroups).some((groupId) => {
+		const authority = { coordinatorId, groupId };
+		// A transitioned group needs this process's own verified refresh, however recent the cache.
+		if (isTransitionedGroup(db, authority) && !transitionedWindowOpen(db, authority)) return true;
+		return listCachedScopesForDevice(db, local.device_id, { authority }).freshness !== "fresh";
+	});
 }
 
 export async function refreshConfiguredScopeMembershipCache(

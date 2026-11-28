@@ -5,6 +5,7 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "./scope-serving-proof-store.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
@@ -1049,4 +1050,42 @@ it("holds the ACK when this device loses access before a retraction batch, then 
 		{ import_key: upsert.entity_id, active: 0 },
 	]);
 	expect(getReplicationCursor(source, peerId)[1]).toBe(cursorOf(retraction));
+});
+
+it("sends nothing for a transitioned group once its window closes, then resumes after a verified refresh", async () => {
+	// Arrange: the group transitions and this process verifies a refresh.
+	let monotonic = 1_000_000;
+	vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+	prepareScopeServingStore(
+		source,
+		{
+			coordinatorId: "coordinator-1",
+			groupId: "group-1",
+			generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+		},
+		[],
+	);
+	await refreshTestScopeRows(source, {}, { now: new Date() });
+	const [op] = seedOps(1);
+	if (!op) throw new Error("missing_fixture_op");
+	const sent: string[][] = [];
+	const executor = executorFor(async (batch) => {
+		sent.push(batch.map((item) => item.op_id));
+		return [200, receiverPayload(batch)];
+	});
+
+	// Act: the window closes before the pass.
+	const elapsed = 61 * 60_000;
+	vi.setSystemTime(new Date(Date.now() + elapsed));
+	monotonic += elapsed;
+	await runSync(executor);
+
+	// Assert: nothing went out and the ACK stayed where it was.
+	expect(sent).toEqual([]);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(baseline);
+
+	// Act and assert: a verified refresh opens the window again and the op goes out.
+	await refreshTestScopeRows(source, {}, { now: new Date() });
+	await runSync(executor);
+	expect(sent).toEqual([[op.op_id]]);
 });

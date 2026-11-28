@@ -80,12 +80,16 @@ import {
 	setReplicationCursor,
 	withoutWithdrawnScopeOps,
 } from "./sync-replication.js";
-import { scopeAuthorizationFailureReason } from "./sync-scope-protocol.js";
+import { scopeAuthorizationFailureReason, TRANSFER_PAUSED_ERROR } from "./sync-scope-protocol.js";
 import {
 	recordSyncTransferObservation,
 	recordSyncTransferReceipts,
 	type SyncTransferErrorCode,
 } from "./sync-transfer-activity.js";
+import {
+	requireTransitionedTransfer,
+	TransferPausedError,
+} from "./transitioned-transfer-window.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 import { bestEffortMaintainVectorsForSyncFallback } from "./vectors.js";
@@ -1005,8 +1009,60 @@ function scopedNullBaselineIsCurrent(options: {
 	return (options.completed ?? options.marker) && options.baseline == null;
 }
 
-function scopedBootstrapOptions(options: ScopedPeerPullOptions) {
+/**
+ * Throws TransferPausedError when the scope's transfer window is closed for this
+ * device or the peer. Called immediately before every scoped request and apply.
+ */
+function requireScopeTransfer(db: Database, options: ScopedPeerPullOptions): void {
+	const pin = db
+		.prepare("SELECT pinned_fingerprint, public_key FROM sync_peers WHERE peer_device_id = ?")
+		.get(options.peerDeviceId) as
+		| { pinned_fingerprint: string | null; public_key: string | null }
+		| undefined;
+	requireTransitionedTransfer(db, options.scope.scope_id, {
+		deviceId: options.peerDeviceId,
+		...(pinnedKeyBinding(pin) ?? { expectedPublicKey: "" }),
+	});
+}
+
+/** A scope whose transfer waited for a verified refresh. No cursor or baseline changed. */
+function pausedScopeResult(scope: ScopedPeerPullOptions["scope"]): SyncScopeResult {
 	return {
+		scope_id: scope.scope_id,
+		label: scope.label,
+		ok: false,
+		failureCategory: "other",
+		opsIn: 0,
+		opsOut: 0,
+		error: TRANSFER_PAUSED_ERROR,
+		bootstrapped: false,
+	};
+}
+
+/** The result of a scoped exchange that threw. A closed window is a pause, which changes nothing. */
+function scopeExchangeFailure(
+	scope: ScopedPeerPullOptions["scope"],
+	err: unknown,
+	context: { stage: string; bootstrapped: boolean },
+): SyncScopeResult {
+	if (err instanceof TransferPausedError) return pausedScopeResult(scope);
+	const detail = err instanceof Error ? err.message.trim() || err.constructor.name : "unknown";
+	const error = `${context.stage}: ${detail}`;
+	return {
+		scope_id: scope.scope_id,
+		label: scope.label,
+		ok: false,
+		failureCategory: scopeFailureCategory(error),
+		opsIn: 0,
+		opsOut: 0,
+		...scopeError(error, entryTooLargeOf(err)),
+		bootstrapped: context.bootstrapped,
+	};
+}
+
+function scopedBootstrapOptions(db: Database, options: ScopedPeerPullOptions) {
+	return {
+		beforeRequest: () => requireScopeTransfer(db, options),
 		requestExecutor: options.requestExecutor,
 		keysDir: options.keysDir,
 		dbPath: options.dbPath,
@@ -1055,8 +1111,13 @@ async function syncOneScope(
 	options: ScopedPeerPullOptions,
 ): Promise<SyncScopeResult> {
 	const { peerDeviceId, baseUrl, deviceId, scope, keysDir, dbPath, scanner, limit } = options;
-	const bootstrapOptions = scopedBootstrapOptions(options);
+	const bootstrapOptions = scopedBootstrapOptions(db, options);
 	const scopeId = scope.scope_id;
+	const checkCurrent = () => {
+		requireScopeTransfer(db, options);
+		options.validateCurrentAuthorization?.();
+	};
+
 	const access = scopedSnapshotAccess(options);
 	const [lastApplied, lastAcked] = getReplicationCursor(db, peerDeviceId, scopeId);
 	const hasNullBaselineBootstrapMarker = lastAcked === SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER;
@@ -1113,7 +1174,7 @@ async function syncOneScope(
 				reason: "initial_bootstrap" as SyncResetRequired["reason"],
 			};
 			const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, deviceId, bootstrapOptions);
-			options.validateCurrentAuthorization?.();
+			checkCurrent();
 			const mergeResult = mergeScopeSnapshot(db, access, items, resetInfo, scanner);
 			if (!mergeResult.ok) {
 				const error = "scoped merge bootstrap apply failed";
@@ -1137,18 +1198,10 @@ async function syncOneScope(
 				bootstrapped: true,
 			};
 		} catch (err) {
-			const detail = err instanceof Error ? err.message.trim() || err.constructor.name : "unknown";
-			const error = `scoped merge bootstrap failed: ${detail}`;
-			return {
-				scope_id: scopeId,
-				label: scope.label,
-				ok: false,
-				failureCategory: scopeFailureCategory(error),
-				opsIn: 0,
-				opsOut: 0,
-				...scopeError(error, entryTooLargeOf(err)),
+			return scopeExchangeFailure(scope, err, {
+				stage: "scoped merge bootstrap failed",
 				bootstrapped: true,
-			};
+			});
 		}
 	}
 
@@ -1167,7 +1220,7 @@ async function syncOneScope(
 				reason: "initial_bootstrap" as SyncResetRequired["reason"],
 			};
 			const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, deviceId, bootstrapOptions);
-			options.validateCurrentAuthorization?.();
+			checkCurrent();
 			// TOCTOU re-check: another process (CLI write, plugin, concurrent
 			// sync pass) could have created shared memories in this scope while
 			// the snapshot was downloading. applyBootstrapSnapshot wipes all
@@ -1211,18 +1264,10 @@ async function syncOneScope(
 				bootstrapped: true,
 			};
 		} catch (err) {
-			const detail = err instanceof Error ? err.message.trim() || err.constructor.name : "unknown";
-			const error = `scoped bootstrap failed: ${detail}`;
-			return {
-				scope_id: scopeId,
-				label: scope.label,
-				ok: false,
-				failureCategory: scopeFailureCategory(error),
-				opsIn: 0,
-				opsOut: 0,
-				...scopeError(error, entryTooLargeOf(err)),
+			return scopeExchangeFailure(scope, err, {
+				stage: "scoped bootstrap failed",
 				bootstrapped: true,
-			};
+			});
 		}
 	}
 
@@ -1239,6 +1284,7 @@ async function syncOneScope(
 			queryParams.set("baseline_cursor", scope.sync_reset.baseline_cursor);
 		}
 		const url = `${baseUrl}/v1/ops?${queryParams.toString()}`;
+		requireScopeTransfer(db, options);
 		const headers = {
 			...buildDirectPeerAuthHeaders({
 				deviceId,
@@ -1252,7 +1298,7 @@ async function syncOneScope(
 			...capabilityHeader(),
 		};
 		const [status, payload] = await pullOps(options.requestExecutor, url, headers);
-		options.validateCurrentAuthorization?.();
+		checkCurrent();
 
 		if (status === 409 && payload?.reset_required === true) {
 			// Per-scope reset requested. Clear the stale scoped cursor so the
@@ -1390,7 +1436,7 @@ async function syncOneScope(
 			}
 		}
 
-		options.validateCurrentAuthorization?.();
+		checkCurrent();
 		const inboundCursorCandidate = asOptionalCursor(payload.next_cursor);
 		// Never advance the inbound cursor past a pass that had apply errors: a
 		// failed op that was not durably recorded would otherwise be skipped
@@ -1431,18 +1477,10 @@ async function syncOneScope(
 			bootstrapped: hasNullBaselineBootstrapMarker,
 		};
 	} catch (err) {
-		const detail = err instanceof Error ? err.message.trim() || err.constructor.name : "unknown";
-		const error = `scoped incremental failed: ${detail}`;
-		return {
-			scope_id: scopeId,
-			label: scope.label,
-			ok: false,
-			failureCategory: scopeFailureCategory(error),
-			opsIn: 0,
-			opsOut: 0,
-			...scopeError(error, entryTooLargeOf(err)),
+		return scopeExchangeFailure(scope, err, {
+			stage: "scoped incremental failed",
 			bootstrapped: false,
-		};
+		});
 	}
 }
 
@@ -2123,6 +2161,10 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 		});
 		if (scopeAuthorizationFailureReason(authorization))
 			throw new Error("peer access ended during push");
+		requireTransitionedTransfer(context.db, scopeId, {
+			deviceId: context.peerDeviceId,
+			...binding,
+		});
 	}
 	const localPublicKey = context.db
 		.prepare("SELECT public_key FROM sync_device WHERE device_id = ?")

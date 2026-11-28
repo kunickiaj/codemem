@@ -90,6 +90,8 @@ interface ExistingSnapshotRow {
 
 export interface BootstrapOptions {
 	requestExecutor?: RequestJsonExecutor;
+	/** Runs immediately before each page request. It throws to stop the fetch. */
+	beforeRequest?: () => void;
 	/** Source-only snapshots require recipient-bound transport and additive application. */
 	sourceDeviceId?: string;
 	keysDir?: string;
@@ -215,6 +217,7 @@ export async function fetchAllSnapshotPages(
 		null;
 
 	for (;;) {
+		options?.beforeRequest?.();
 		const params = snapshotPageParams(resetInfo, pageSize, pageToken, sourceDeviceId);
 
 		const url = `${baseUrl}/v1/snapshot?${params.toString()}`;

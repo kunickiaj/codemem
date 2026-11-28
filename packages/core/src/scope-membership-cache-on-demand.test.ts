@@ -14,10 +14,12 @@ import {
 	cacheTime,
 	cacheWireSnapshot,
 } from "./scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "./scope-serving-proof-store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { initTestSchema } from "./test-utils.js";
+import { forgetTransitionedTransferWindows } from "./transitioned-transfer-window.js";
 
 vi.mock("./sync-http-client.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./sync-http-client.js")>()),
@@ -167,6 +169,59 @@ describe("on-demand scope authorization", () => {
 			onlyIfStale: true,
 		});
 		expect(refreshed.status).toBe("stale");
+		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
+	});
+});
+
+describe("on-demand refresh of a transitioned group", () => {
+	/** A coordinator that echoes the nonce each signed request carries. */
+	function echoingCoordinator() {
+		request.mockImplementation(async (_method, url, options) => {
+			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
+			const body = url.includes("/members?") ? snapshot : { version: 1, items: [scope] };
+			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
+		});
+	}
+
+	beforeEach(() => {
+		prepareScopeServingStore(
+			db,
+			{ coordinatorId, groupId: "group-a", generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62" },
+			[],
+		);
+		forgetTransitionedTransferWindows();
+		echoingCoordinator();
+	});
+
+	it("refreshes a fresh cache when this process has no window yet", async () => {
+		vi.setSystemTime(new Date(Date.parse(cacheTime) + 59_000));
+		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
+		const result = await refreshConfiguredScopeMembershipCache(db, config, {
+			keysDir,
+			dbPath,
+			onlyIfStale: true,
+		});
+		expect(result.status).toBe("refreshed");
+		expect(request).toHaveBeenCalledTimes(2);
+		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(1);
+		request.mockClear();
+		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath, onlyIfStale: true });
+		expect(request).not.toHaveBeenCalled();
+	});
+
+	it("does not open the window from answers that echo another request's nonce", async () => {
+		request.mockImplementation(
+			async (_method, url) =>
+				[
+					200,
+					{
+						...(url.includes("/members?") ? snapshot : { version: 1, items: [scope] }),
+						request_nonce: "a-cached-nonce",
+					},
+				] as Awaited<ReturnType<typeof requestJson>>,
+		);
+		const result = await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
+		expect(result.status).toBe("stale");
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
 	});
 });

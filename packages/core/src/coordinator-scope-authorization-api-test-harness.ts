@@ -128,7 +128,12 @@ function registerCatalog(test: Test) {
 			const response = await appFor(f).request(path, { headers: headers(f, path) });
 			// Assert
 			expect(response.status).toBe(200);
-			expect(await response.json()).toEqual({ version: 1, items: mode === "own" ? [scope] : [] });
+			expect(response.headers.get("Cache-Control")).toBe("no-store");
+			expect(await response.json()).toEqual({
+				version: 1,
+				items: mode === "own" ? [scope] : [],
+				request_nonce: "scope-api-nonce",
+			});
 			expect(getter).not.toHaveBeenCalled();
 		},
 	);
@@ -185,8 +190,10 @@ function registerMembers(test: Test) {
 		);
 		// Assert
 		expect(response.status).toBe(200);
+		expect(response.headers.get("Cache-Control")).toBe("no-store");
 		expect(await response.json()).toEqual({
 			authorization_version: 1,
+			request_nonce: "scope-api-nonce",
 			scope: snapshot.scope,
 			items: snapshot.members.map(({ membership, enrollment, keyId }) => ({
 				membership,

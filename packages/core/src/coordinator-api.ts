@@ -986,11 +986,21 @@ function activeCurrentMembership(
 	return membership.status === "active" && membership.membership_epoch >= scope.membership_epoch;
 }
 
+/**
+ * Membership reads renew a transitioned group's transfer window, so no cache
+ * may keep one, and each answer echoes the nonce its verified request signed.
+ */
+function membershipReadNonce(c: Context): string {
+	c.header("Cache-Control", "no-store");
+	return c.req.header("X-Opencode-Nonce") ?? "";
+}
+
 async function scopeCatalogueResponse(
 	c: Context,
 	opts: CreateCoordinatorAppOptions,
 	rateLimit: ScopeReadRateLimit,
 ): Promise<Response> {
+	const nonce = membershipReadNonce(c);
 	const groupId = (c.req.query("group_id") ?? "").trim();
 	if (!groupId) return c.json({ error: "group_id_required" }, 400);
 	const store = opts.storeFactory();
@@ -1013,7 +1023,7 @@ async function scopeCatalogueResponse(
 			return Boolean(membership && activeCurrentMembership(membership, scope));
 		});
 		// Catalogue version describes discovery format only, never member/key authority.
-		return c.json({ version: 1, items });
+		return c.json({ version: 1, items, request_nonce: nonce });
 	} finally {
 		await store.close();
 	}
@@ -1024,6 +1034,7 @@ async function scopeMemberResponse(
 	opts: CreateCoordinatorAppOptions,
 	rateLimit: ScopeReadRateLimit,
 ): Promise<Response> {
+	const nonce = membershipReadNonce(c);
 	const groupId = (c.req.query("group_id") ?? "").trim();
 	const scopeId = String(c.req.param("scope_id") ?? "").trim();
 	if (!groupId) return c.json({ error: "group_id_required" }, 400);
@@ -1037,6 +1048,7 @@ async function scopeMemberResponse(
 			groupId,
 			scopeId,
 			requester: auth.enrollment,
+			requestNonce: nonce,
 		});
 	} finally {
 		await store.close();

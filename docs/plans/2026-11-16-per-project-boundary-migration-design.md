@@ -33,24 +33,38 @@ store is busy, leave it unchanged and reschedule the transition.
 
 ### Proof freshness for transitioned groups
 
-After a group transitions, its proofs authorize transfers for
-`TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS` (one hour) after the device's last
-successful coordinator refresh. Sync refreshes them while the coordinator is
-reachable: the sync daemon on every tick, and the Viewer's manual sync and
-`codemem sync once` whenever the cache is more than a minute old. A failed
-refresh does not extend the window. Once it ends, the device stops requesting,
-advertising, serving and pushing the group's scopes on direct and relay paths
-until a refresh succeeds. Each device judges by its own clock and its own last
-successful refresh. A refresh time in the future counts as expired.
+After a group transitions, its proofs authorize transfers for one hour
+(`TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS`) after a refresh that the same
+process verified. Every coordinator answer of that refresh must echo the nonce
+the process signed into its request, and the coordinator sends those answers
+with `Cache-Control: no-store`. A cached or replayed answer echoes another
+nonce or none, so it cannot renew the window, and for a transitioned group it
+is not stored at all. A coordinator without the echo can still refresh groups
+that have not transitioned. It cannot renew a transitioned one.
 
-Local history stays readable after the window ends, and an expired window is
-not a revocation: coordinator pairings stay, removal checks still count the
-device's way back, and operations that already arrived in an admitted session
-still apply. Groups that have not transitioned keep their current behavior.
+The hour runs on the process's monotonic clock, so moving the wall clock does
+not reopen it. A process that starts has no window until its own verified
+refresh succeeds. The sync daemon refreshes on every tick, and the Viewer's
+manual sync and `codemem sync once` refresh first when a transitioned group has
+no open window in that process.
 
-A device whose window ended can still be sent a push by a peer whose own proofs
-are fresh, because the push carries its operations in the request. It refuses
-to store them and answers with a scope reset until its own refresh succeeds.
+One check, `transitionedTransferAllowed`, decides. It runs immediately before
+every scoped request and snapshot page, before serving, advertising or pushing
+a scope, before relay selection, and before applying what arrived, on both
+sides of an exchange. It needs an open window and current cached authorization
+for both devices. Once the window closes, the device stops requesting,
+advertising, serving, pushing and applying the group's scopes on direct and
+relay paths until a verified refresh succeeds.
+
+A closed window is a pause. A device answers a scoped request with 503
+`transfer_paused` rather than a reset, and keeps its cursors, snapshot
+baselines and coordinator pairings. Local history stays readable, and removal
+checks still count the device's way back. Groups that have not transitioned
+keep their current behavior.
+
+A device whose window ended can still be sent push bytes by a peer whose own
+window is open, because the peer judges by its own refresh. The receiver
+answers with the pause and stores nothing.
 
 ### What the storage format change does and does not do
 

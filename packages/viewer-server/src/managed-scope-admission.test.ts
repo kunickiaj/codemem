@@ -17,6 +17,7 @@ import {
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "../../core/src/scope-serving-proof-store.js";
 import { initTestSchema } from "../../core/src/test-utils.js";
 import { syncProtocolRoutes } from "./routes/sync.js";
 
@@ -133,6 +134,7 @@ afterEach(() => {
 	root.close();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
 function memoryOp(scopeId: string, opId: string) {
@@ -1132,5 +1134,44 @@ describe("pushes that include a Project this device withdrew from", () => {
 				.prepare("SELECT op_id FROM replication_ops WHERE op_id = 'withdrawn-push'")
 				.get(),
 		).toBeUndefined();
+	});
+});
+
+describe("a transitioned group whose transfer window closed", () => {
+	async function closedWindow() {
+		let monotonic = 1_000_000;
+		vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+		prepareScopeServingStore(
+			root.store.db,
+			{
+				coordinatorId: "coordinator-1",
+				groupId: "group-1",
+				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+			},
+			[],
+		);
+		await root.refresh();
+		const elapsed = 61 * 60_000;
+		vi.setSystemTime(new Date(Date.now() + elapsed));
+		monotonic += elapsed;
+	}
+
+	it("answers a scoped pull with a pause, not a reset", async () => {
+		await closedWindow();
+		const response = await root.request(scopedOpsPath);
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ error: "transfer_paused" });
+	});
+
+	it("answers a push with a pause and applies nothing", async () => {
+		await closedWindow();
+		const before = contentState();
+		const response = await root.request("/v1/ops", root.peer.keysDir, {
+			method: "POST",
+			body: { sync_capability: "scoped", ops: [memoryOp("managed-work", "paused-push")] },
+		});
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ error: "transfer_paused" });
+		expect(contentState()).toEqual(before);
 	});
 });

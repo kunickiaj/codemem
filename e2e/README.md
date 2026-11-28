@@ -307,20 +307,6 @@ extraction replay` must reach the stub with the canary. After the transition it
 must exit with an error before sending any request, and the current build must
 still replay the batch to the stub.
 
-To check the one-hour proof window with the current build on both sides of a
-direct exchange, run:
-
-```
-pnpm exec tsx e2e/scripts/serving-proof-freshness.ts
-```
-
-Both peers transition with the coordinator unreachable, and the script records
-a successful refresh at a chosen age. Memories must move in both directions
-when both refreshes are 10 minutes old and after a new refresh. Nothing may
-arrive, in either direction, when either refresh is 61 minutes old. When only
-the sender is fresh it still pushes and the receiver refuses to store the
-operations. The sender's local history must stay readable throughout.
-
 To check the maintenance window separately, run:
 
 ```

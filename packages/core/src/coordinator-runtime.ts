@@ -38,10 +38,7 @@ import {
 	readPeerRemovalCheckState,
 	storeAppliedRemovalSeq,
 } from "./peer-removal-check-state.js";
-import {
-	type EffectiveCachedScopeAuthorization,
-	getEffectiveCachedScopeAuthorization,
-} from "./scope-membership-cache.js";
+import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES } from "./sync-capability.js";
@@ -61,6 +58,11 @@ export {
 	coordinatorEnabled,
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
+
+import {
+	isTransitionedScope,
+	transitionedTransferAllowed,
+} from "./transitioned-transfer-window.js";
 
 type PresenceStoreLike = Pick<MemoryStore, "db" | "dbPath">;
 
@@ -601,23 +603,41 @@ export function sharedManagedScopes(
 			authority,
 			expectedPublicKey: peerPublicKey,
 		});
-		const decision = sharedScopeDecision(localAuthorization, peerAuthorization);
-		if (decision === "indeterminate") indeterminate = true;
-		if (decision === "shared") scopes.push({ scopeId, groupId });
+		if (!localAuthorization.authorized || !peerAuthorization.authorized) continue;
+		const current = relayScopeCurrent(db, scopeId, {
+			local: localAuthorization,
+			peer: peerAuthorization,
+			peerDeviceId,
+			peerPublicKey,
+		});
+		if (current) scopes.push({ scopeId, groupId });
+		else indeterminate = true;
 	}
 	return { scopes, indeterminate };
 }
 
-function sharedScopeDecision(
-	local: EffectiveCachedScopeAuthorization,
-	peer: EffectiveCachedScopeAuthorization,
-): "shared" | "indeterminate" | "not_shared" {
-	// Expired transitioned proofs pause relay transfers, but are not a revocation:
-	// the pairing must survive until a refresh says otherwise.
-	if (local.transferPaused || peer.transferPaused) return "indeterminate";
-	if (!local.authorized || !peer.authorized) return "not_shared";
-	if (local.freshness !== "fresh" || peer.freshness !== "fresh") return "indeterminate";
-	return "shared";
+/**
+ * Whether relay may carry a scope both devices are authorized in. A transitioned
+ * group is decided by its transfer window, not by how recent the cache is, and
+ * a closed window pauses relay without ending the pairing. Other groups need a
+ * fresh cache for both devices.
+ */
+function relayScopeCurrent(
+	db: Database,
+	scopeId: string,
+	input: {
+		local: ReturnType<typeof getEffectiveCachedScopeAuthorization>;
+		peer: ReturnType<typeof getEffectiveCachedScopeAuthorization>;
+		peerDeviceId: string;
+		peerPublicKey: string;
+	},
+): boolean {
+	if (isTransitionedScope(db, input.local.scope))
+		return transitionedTransferAllowed(db, scopeId, {
+			deviceId: input.peerDeviceId,
+			expectedPublicKey: input.peerPublicKey,
+		});
+	return input.local.freshness === "fresh" && input.peer.freshness === "fresh";
 }
 
 function sharedManagedScopeState(

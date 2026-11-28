@@ -12,6 +12,7 @@ import {
 	ensureDeviceIdentity,
 	expandUserPath,
 	getCodememConfigPath,
+	hasTransitionedGroup,
 	listPerPeerScopeSyncState,
 	loadRuntimeSigningPublicKey,
 	MemoryStore,
@@ -272,16 +273,18 @@ addDeprecatedLifecycleCommand("restart");
 // ---- sync once ----
 
 /**
- * Refresh coordinator memberships before a one-shot sync, as the daemon and the
- * Viewer's manual sync do. A transitioned group's proofs authorize transfers for
- * one hour after the last successful refresh. When the coordinator cannot be
- * reached the sync still runs and that window decides.
+ * A one-shot sync is a new process, and a transitioned group transfers only
+ * within a window that this process's own verified refresh opens. So `sync
+ * once` refreshes first when the store has a transitioned group. Other groups
+ * keep their behavior and are not refreshed here. When the coordinator cannot
+ * be reached the sync still runs, and transitioned scopes wait.
  */
 async function refreshBeforeSyncOnce(
 	store: MemoryStore,
 	keysDir: string | undefined,
 	options: { json: boolean },
 ): Promise<void> {
+	if (!hasTransitionedGroup(store.db)) return;
 	try {
 		await refreshConfiguredScopeMembershipCache(store.db, undefined, {
 			keysDir,

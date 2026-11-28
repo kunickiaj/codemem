@@ -39,6 +39,7 @@ import type {
 	ShareOperationPlan,
 	SharePersonIntent,
 	ShareProjectIntent,
+	SyncScopeRefusalReason,
 	SyncScopeResetReason,
 	UpsertProjectScopeMappingInput,
 } from "@codemem/core";
@@ -221,8 +222,11 @@ import {
 	setPeerProjectFilterChecked,
 	summarizeInboundScopeRejections,
 	supportsSyncFeature,
+	TRANSFER_PAUSED_ERROR,
+	TRANSFER_PAUSED_STATUS,
 	teamIdsForBindingRead,
 	teamInvitationGroup,
+	transitionedTransferAllowed,
 	updatePeerAddresses,
 	upsertCoordinatorGroupPreference,
 	upsertProjectScopeSettingsMappings,
@@ -5606,6 +5610,22 @@ function readPeerScopeDiagnostics(store: MemoryStore, showDiag: boolean) {
 	}));
 }
 
+/** The pause answer when a scope of an authorized batch has a closed transfer window, or null. */
+function pausedInboundBatch(
+	c: Context,
+	scopeIds: ReadonlySet<string>,
+	context: ReturnType<typeof syncScopeAuthorizationContext>,
+): Response | null {
+	const peer = {
+		deviceId: context.peerDeviceId,
+		expectedPublicKey: context.authenticatedPeerSigningKey.trim(),
+	};
+	for (const scopeId of scopeIds)
+		if (!transitionedTransferAllowed(context.db, scopeId, peer))
+			return c.json({ error: TRANSFER_PAUSED_ERROR }, TRANSFER_PAUSED_STATUS);
+	return null;
+}
+
 // Default-lane batches omit body.scope_id; validate all signed operation scopes,
 // including filtered-out rows, before applying any batch, regardless of capability.
 function validateManagedScopes(
@@ -5687,7 +5707,9 @@ function rejectUnauthorizedInboundBatch(
 	// Raw membership can reject a batch, but cannot authorize managed content by itself.
 	const scopeIds = inboundWriteScopeIds(context.db, ops, context.peerDeviceId);
 	const failure = validateManagedScopes(scopeIds, context);
-	if (!failure) return null;
+	// An authorized batch can still wait for a closed transfer window. That is a pause,
+	// so nothing is recorded as a refusal.
+	if (!failure) return pausedInboundBatch(c, scopeIds, context);
 	recordInboundScopeFailure(context);
 	const reason = peerFacingScopeResetReason(failure.reason);
 	// The failing scope may be where a stored copy lives. Name it only if the peer did.
@@ -5901,11 +5923,24 @@ function syncScopeProvided(provided: boolean, requireScope: boolean | undefined)
  * boundary: the default stream's is not the peer's to see, and a refused scope has
  * none it may use. Resets after authorization carry their own scope's boundary.
  */
-function syncScopeResetResponse(c: Context, preciseReason: SyncScopeResetReason): Response {
+function syncScopeResetResponse(c: Context, preciseReason: SyncScopeRefusalReason): Response {
+	// A closed transfer window is a pause, not a reset: the peer keeps its cursors.
+	if (preciseReason === "transfer_paused")
+		return c.json({ error: TRANSFER_PAUSED_ERROR }, TRANSFER_PAUSED_STATUS);
 	const reason = peerFacingScopeResetReason(preciseReason);
 	if (reason !== preciseReason)
 		logWithheldScopeDenial(preciseReason, c.req.query(SYNC_SCOPE_QUERY_PARAM) ?? null);
 	return c.json(peerFacingScopeReset(reason, null), 409);
+}
+
+/** Refuses a push's named scope. A pause is answered without recording a refusal. */
+function refuseInboundScope(
+	c: Context,
+	context: ReturnType<typeof syncScopeAuthorizationContext>,
+	reason: SyncScopeRefusalReason,
+): Response {
+	if (reason !== "transfer_paused") recordInboundScopeFailure(context);
+	return syncScopeResetResponse(c, reason);
 }
 
 /**
@@ -6250,8 +6285,7 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			requireScope: requiresScope(mode),
 		});
 		if (!scopeRequest.ok) {
-			recordInboundScopeFailure(scopeContext);
-			return syncScopeResetResponse(c, scopeRequest.reason);
+			return refuseInboundScope(c, scopeContext, scopeRequest.reason);
 		}
 		if (!Array.isArray(body.ops)) {
 			return c.json({ error: "invalid_ops" }, 400);
