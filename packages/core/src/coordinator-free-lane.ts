@@ -8,7 +8,7 @@ import {
 	type CoordinatorSyncConfig,
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
-import type { SecretScanner } from "./secret-scanner.js";
+import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	type ApplyResult,
@@ -22,6 +22,7 @@ import {
 	syncVisibilityAllowed,
 } from "./sync-replication.js";
 import type { ReplicationOp } from "./types.js";
+import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 
 /*
  * Sync without a coordinator between devices paired with `sync pair`. It carries only memories
@@ -201,6 +202,11 @@ const FULL_UPSERT_FIELDS = [
 	"metadata_json",
 	"created_at",
 	"updated_at",
+	"confidence",
+	"actor_display_name",
+	"origin_source",
+	"trust_state",
+	"project",
 ] as const;
 
 /** An upsert that replaces the whole memory: every body field named, and the text present. */
@@ -332,6 +338,8 @@ export function applyCoordinatorFreeOps(
 			if (rejections.length > 0) return { applied: 0, skipped: 0, rejections, result: null };
 			const { result, written } = applyEach(db, ops, context);
 			recordProvenance(db, written, context);
+			// Embeddings follow the rows written, in the same transaction as the writes.
+			queueVectorBackfillForIncrementalSync(db, result.vectorWork);
 			return { applied: result.applied, skipped: result.skipped, rejections: [], result };
 		})
 		.immediate();
@@ -390,9 +398,45 @@ function applyEach(
 		total.vectorWork.deleteMemoryIds.push(...result.vectorWork.deleteMemoryIds);
 		if (result.applied === 0) continue;
 		const id = rowOf.pluck().get(op.entity_id, context.peerDeviceId, DEFAULT_SYNC_SCOPE_ID);
-		if (typeof id === "number") written.push(id);
+		if (typeof id !== "number") continue;
+		if (op.op_type === "upsert") replaceRetainedFields(db, id, op, context.scanner);
+		written.push(id);
 	}
 	return { result: total, written };
+}
+
+/**
+ * Sets the fields that apply keeps from the stored row when an update leaves them empty, so a
+ * lane upsert replaces the whole memory and its row can't keep content the peer didn't send.
+ * They are scanned for secrets as apply scans them.
+ */
+function replaceRetainedFields(
+	db: Database,
+	memoryId: number,
+	op: ReplicationOp,
+	scanner: SecretScanner = new SecretScanner(),
+): void {
+	const sent = redactMemoryFields({ ...(parsePayload(op) ?? {}) }, scanner).target as Record<
+		string,
+		unknown
+	>;
+	const text = (value: unknown) => (typeof value === "string" ? value : null);
+	db.prepare(
+		`UPDATE memory_items SET confidence = ?, tags_text = ?, actor_id = ?, actor_display_name = ?,
+		 workspace_id = ?, workspace_kind = ?, origin_source = ?, trust_state = ?, project = ?
+		 WHERE id = ?`,
+	).run(
+		typeof sent.confidence === "number" ? sent.confidence : null,
+		text(sent.tags_text)?.trim() ?? "",
+		text(sent.actor_id),
+		text(sent.actor_display_name),
+		text(sent.workspace_id),
+		text(sent.workspace_kind),
+		text(sent.origin_source),
+		text(sent.trust_state),
+		text(sent.project)?.trim() || null,
+		memoryId,
+	);
 }
 
 /** Rolls the batch back; the caller holds its cursor. */

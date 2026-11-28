@@ -11,12 +11,14 @@ import {
 	coordinatorFreeOutboundOps,
 } from "./coordinator-free-lane.js";
 import { reconcileStalePeerReceivedRows, setPeerProjectFilter } from "./index.js";
+import { getMaintenanceJob } from "./maintenance-jobs.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 import { updatePeerAddresses } from "./sync-peer-addresses.js";
 import { initTestSchema } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
 const PEER = "peer-device";
 const PEER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPeerFixtureKeyNotARealKey000000000000000";
@@ -96,6 +98,10 @@ function peerOp(entityId: string, overrides: Record<string, unknown> = {}, paylo
 			active: 1,
 			deleted_at: null,
 			visibility: "shared",
+			confidence: 0.5,
+			actor_display_name: null,
+			origin_source: null,
+			trust_state: null,
 			workspace_id: null,
 			workspace_kind: null,
 			actor_id: null,
@@ -470,5 +476,55 @@ describe("a memory this device forgot stays forgotten", () => {
 				.pluck()
 				.get(),
 		).toBe(0);
+	});
+});
+
+describe("a lane upsert replaces the whole memory", () => {
+	it("clears fields a newer update sends empty, instead of keeping a leaked row's values", () => {
+		const session = store.startSession({ cwd: directory, project: "lane" });
+		store.db
+			.prepare(
+				`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				 import_key, origin_device_id, visibility, scope_id, active, rev, tags_text,
+				 workspace_id, workspace_kind, actor_display_name, origin_source)
+				 VALUES (?, 'discovery', 'leaked', 'leaked body', 'now', '2026-11-27T00:00:00.000Z',
+				 'retained-key', ?, 'shared', 'local-default', 1, 1, 'leaked-tag', 'ws-leaked',
+				 'leaked-kind', 'Leaked Name', 'leaked-source')`,
+			)
+			.run(session, PEER);
+		const op = peerOp(
+			"retained-key",
+			{ clock_rev: 2, clock_updated_at: "2026-11-28T00:00:00.000Z" },
+			{ confidence: 0.5, actor_display_name: null, origin_source: null, trust_state: null },
+		);
+
+		expect(apply([op])).toMatchObject({ applied: 1, rejections: [] });
+
+		expect(
+			store.db
+				.prepare(
+					`SELECT tags_text, workspace_id, workspace_kind, actor_display_name, origin_source
+					 FROM memory_items WHERE import_key = 'retained-key'`,
+				)
+				.get(),
+		).toEqual({
+			tags_text: "",
+			workspace_id: null,
+			workspace_kind: null,
+			actor_display_name: null,
+			origin_source: null,
+		});
+	});
+
+	it("queues embeddings for the rows it writes", () => {
+		apply([peerOp("embedded")]);
+		const id = store.db
+			.prepare("SELECT id FROM memory_items WHERE import_key = 'embedded'")
+			.pluck()
+			.get();
+
+		expect(getMaintenanceJob(store.db, VECTOR_MODEL_MIGRATION_JOB)?.metadata).toMatchObject({
+			pending_upsert_memory_ids: [id],
+		});
 	});
 });
