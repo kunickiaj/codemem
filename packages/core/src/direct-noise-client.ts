@@ -99,7 +99,10 @@ function readSwitch(socket: net.Socket, signal: AbortSignal): Promise<void> {
 		const onData = (chunk: Buffer) => settle(reader.push(chunk));
 		const onClose = () => settle(reader.close());
 		// A listener that never answers must not hold the socket past the exchange's deadline.
-		const onAbort = () => finish(new Error("Direct Noise upgrade got no answer in time"));
+		// No answer is no evidence about Noise, so it reads as unreachable: never plaintext,
+		// and the reachability pass may still try the relay.
+		const onAbort = () =>
+			finish(new DirectNoiseUnreachable("the encrypted connection upgrade got no answer in time"));
 		if (signal.aborted) return onAbort();
 		socket.on("data", onData);
 		socket.once("close", onClose);

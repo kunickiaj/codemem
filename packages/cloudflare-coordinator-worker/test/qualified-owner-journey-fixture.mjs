@@ -284,7 +284,11 @@ export async function journeyFixture(t) {
 			return store;
 		},
 		serveProfile: async (store, paths) => {
-			const app = h.createSyncApp({ storeFactory: () => store });
+			// These fixtures check the plaintext sync wire, so both sides run it with direct Noise off.
+			const app = h.createSyncApp({
+				storeFactory: () => store,
+				mode: { kind: "plain-direct", noiseActive: false },
+			});
 			const wires = [];
 			let url;
 			const listener = createServer(async (incoming, response) => {

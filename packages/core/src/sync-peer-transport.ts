@@ -102,10 +102,14 @@ export const BUSY_RETRY: BusyRetry = Object.freeze({
  */
 export const ALLOW_LEGACY_FALLBACK = false;
 
-/** The configured plaintext fallback, read once per executor, so once per sync pass. */
-export function legacyPlaintextAllowed(): boolean {
+/**
+ * The configured plaintext fallback, read once per executor, so once per sync
+ * pass. `config` is a config file the caller already loaded, such as one named
+ * with --config. Environment overrides apply either way.
+ */
+export function legacyPlaintextAllowed(config?: Record<string, unknown>): boolean {
 	try {
-		return readCoordinatorSyncConfig().syncAllowLegacyPlaintext || ALLOW_LEGACY_FALLBACK;
+		return readCoordinatorSyncConfig(config).syncAllowLegacyPlaintext || ALLOW_LEGACY_FALLBACK;
 	} catch {
 		return ALLOW_LEGACY_FALLBACK;
 	}

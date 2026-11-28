@@ -1,4 +1,4 @@
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { serve } from "@hono/node-server";
@@ -284,6 +284,40 @@ it("keeps the replication cursor and records relay_frame_invalid for a truncated
 	expect(titles(f, "client")).toEqual(["truncated-client-item"]);
 	expect(titles(f, "remote")).toEqual(["truncated-remote-item"]);
 	expect(f.factory.open).toHaveBeenCalledTimes(1);
+}, 30000);
+
+it("selects the relay when the direct listener accepts the connection but never answers the upgrade", async () => {
+	// Arrange: a listener that accepts TCP and then says nothing, as a stuck or filtered peer does.
+	const f = await fixture();
+	const sockets: Socket[] = [];
+	const silent = createServer((socket) => sockets.push(socket));
+	await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+	cleanups.push(async () => {
+		for (const socket of sockets) socket.destroy();
+		await new Promise((resolve) => silent.close(resolve));
+	});
+	const { port } = silent.address() as { port: number };
+	f.client.db
+		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
+		.run(JSON.stringify([`http://127.0.0.1:${port}`]), f.remote.localDeviceId);
+	f.seed("remote", "silent-direct-item");
+	await f.target.connect(new AbortController().signal, relayDeadline());
+	// Act
+	const result = await runSyncPass(f.client.db, f.remote.localDeviceId, {
+		keysDir: f.remote.peerKeysDir,
+		dbPath: f.options.dbPath,
+		scanner: f.client.scanner,
+		reachability: {
+			scopeId: SCOPE,
+			logicalOrigin: ORIGIN,
+			relay: f.source,
+			deadlineMs: performance.now() + 30000,
+		},
+	});
+	// Assert: the timed-out upgrade counts as unreachable, so the relay carries the pull.
+	expect(result).toMatchObject({ ok: true, transport: "relay", opsIn: 1 });
+	expect(result.addressErrors?.[0]?.error).toContain("peer unreachable");
+	expect(titles(f, "client")).toEqual(["silent-direct-item"]);
 }, 30000);
 
 it("selects the actual relay after a persisted direct address fails and completes authorized Space sync", async () => {

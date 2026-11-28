@@ -464,9 +464,14 @@ it("refuses plaintext for a legacy peer when the upgrade reply is malformed or p
 /** Busy after `slowMs`, or when the attempt's deadline passes first. */
 const slowBusy =
 	(slowMs: number, retryAfterS?: number) => async (_url: string, deadlineMs?: number) => {
+		const cut = deadlineMs !== undefined && deadlineMs - performance.now() <= slowMs;
 		const waitMs = Math.min(slowMs, (deadlineMs ?? Infinity) - performance.now());
 		await new Promise((resolve) => setTimeout(resolve, Math.max(0, waitMs)));
-		if (deadlineMs !== undefined && performance.now() >= deadlineMs) throw new Error("deadline");
+		// A timer can fire a fraction of a millisecond early. A real exchange cut by its
+		// deadline ends only once the deadline has passed, so wait out the rest.
+		while (cut && performance.now() < (deadlineMs ?? 0))
+			await new Promise((resolve) => setTimeout(resolve, 1));
+		if (cut) throw new Error("deadline");
 		throw new DirectNoiseBusy(503, retryAfterS);
 	};
 

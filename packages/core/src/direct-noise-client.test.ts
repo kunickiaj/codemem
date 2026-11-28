@@ -8,6 +8,7 @@ import {
 	DirectNoiseBusy,
 	DirectNoiseNotOffered,
 	DirectNoiseRejected,
+	DirectNoiseUnreachable,
 	directNoiseConnectionFactory,
 } from "./direct-noise-client.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -97,7 +98,11 @@ it("closes the socket when a listener never answers the upgrade before the deadl
 	});
 	setTimeout(() => controller.abort(), 50);
 
-	await expect(opening).rejects.toThrow("Direct Noise upgrade got no answer in time");
+	// No answer reads as unreachable, which the reachability pass may follow with the relay.
+	await expect(opening).rejects.toBeInstanceOf(DirectNoiseUnreachable);
+	await expect(opening).rejects.toThrow(
+		"peer unreachable (the encrypted connection upgrade got no answer in time)",
+	);
 	await clientClosed;
 });
 

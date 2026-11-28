@@ -56,11 +56,14 @@ function peerIssues(db: Database, row: PeerRow, allowLegacy: boolean): string[] 
 	return issues;
 }
 
-/** Peers direct sync can't reach as saved, and what to do about each. */
-export function directSyncPeerIssues(db: Database): string[] {
+/**
+ * Peers direct sync can't reach as saved, and what to do about each. `config`
+ * is the config sync doctor loaded, so --config decides the fallback setting.
+ */
+export function directSyncPeerIssues(db: Database, config: Record<string, unknown>): string[] {
 	const rows = db
 		.prepare("SELECT peer_device_id, name, addresses_json FROM sync_peers ORDER BY peer_device_id")
 		.all() as PeerRow[];
-	const allowLegacy = legacyPlaintextAllowed();
+	const allowLegacy = legacyPlaintextAllowed(config);
 	return rows.flatMap((row) => peerIssues(db, row, allowLegacy));
 }
