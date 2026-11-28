@@ -197,6 +197,23 @@ it("records that recovery is unavailable and keeps its cursor when the peer can'
 	).toEqual(["coordinator_free_recovery_unavailable"]);
 });
 
+it("records that recovery is unavailable when the peer pruned history before the first pull", async () => {
+	const server = device("server");
+	const client = device("client");
+	pair(server, client);
+	remember(server, "kept", "shared");
+	setSyncResetState(server.store.db, { retained_floor_cursor: "2000-01-01T00:00:00Z|a" });
+
+	const result = await exchange(server, client);
+
+	expect(result).toMatchObject({ ok: false, error: "coordinator_free_recovery_unavailable" });
+	expect(getReplicationCursor(client.store.db, server.deviceId, CURSOR_SCOPE)).toEqual([
+		null,
+		null,
+	]);
+	expect(titles(client)).toEqual([]);
+});
+
 it("carries nothing over plain HTTP, even between explicitly paired devices", async () => {
 	const server = device("server");
 	const client = device("client");
@@ -287,6 +304,10 @@ function upsert(from: Device, entityId: string, payload: Record<string, unknown>
 			tags_text: "",
 			active: 1,
 			deleted_at: null,
+			confidence: 0.5,
+			actor_display_name: null,
+			origin_source: null,
+			trust_state: null,
 			workspace_id: null,
 			workspace_kind: null,
 			actor_id: null,

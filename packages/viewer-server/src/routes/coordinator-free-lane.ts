@@ -52,7 +52,28 @@ function status(c: Context, input: CoordinatorFreeRequest, consent: boolean): Re
 	});
 }
 
+/**
+ * A first pull starts from the beginning of history, so it can't be served once this device has
+ * pruned any of it: the peer would miss the pruned memories and still advance its cursor.
+ */
+function prunedBeforeFirstPull(c: Context, input: CoordinatorFreeRequest): Response | null {
+	if (c.req.query("since")) return null;
+	const boundary = getSyncResetState(input.store.db);
+	if (boundary.retained_floor_cursor == null) return null;
+	return c.json(
+		{
+			error: "reset_required",
+			reason: "stale_cursor",
+			...boundary,
+			scope_id: DEFAULT_SYNC_SCOPE_ID,
+		},
+		409,
+	);
+}
+
 function pull(c: Context, input: CoordinatorFreeRequest): Response {
+	const pruned = prunedBeforeFirstPull(c, input);
+	if (pruned) return pruned;
 	const query = (name: string) => c.req.query(name) ?? null;
 	const rawLimit = Number.parseInt(query("limit") ?? "200", 10);
 	const generation = Number.parseInt(query("generation") ?? "", 10);
