@@ -1,6 +1,7 @@
 import {
 	applyCoordinatorFreeOps,
 	COORDINATOR_FREE_LANE,
+	COORDINATOR_FREE_SNAPSHOT,
 	coordinatorFreeEligibility,
 	coordinatorFreeOutboundOps,
 	DEFAULT_SYNC_SCOPE_ID,
@@ -11,6 +12,8 @@ import {
 	LaneApplyError,
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
+	latestLocalOpCursor,
+	loadCoordinatorFreeSnapshotPage,
 	loadReplicationOpsForPeer,
 	type MemoryStore,
 	SyncEntryTooLargeError,
@@ -47,7 +50,12 @@ function status(c: Context, input: CoordinatorFreeRequest, consent: boolean): Re
 		sync_capability: LOCAL_SYNC_CAPABILITY,
 		sync_features: LOCAL_SYNC_FEATURES,
 		coordinator_free: consent
-			? { lane: COORDINATOR_FREE_LANE, consent: true, sync_reset: laneBoundary(input.store) }
+			? {
+					lane: COORDINATOR_FREE_LANE,
+					consent: true,
+					sync_reset: laneBoundary(input.store),
+					snapshot: COORDINATOR_FREE_SNAPSHOT,
+				}
 			: { lane: COORDINATOR_FREE_LANE, consent: false },
 	});
 }
@@ -149,6 +157,43 @@ function push(c: Context, input: CoordinatorFreeRequest): Response {
 	}
 }
 
+/**
+ * One page of this device's current shared state for the peer. Eligibility was checked again
+ * for this request, and every item is decided as it is read. A page names the boundary it was
+ * read under, and the first page names the op cursor the peer continues from afterwards.
+ */
+function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
+	const boundary = laneBoundary(input.store);
+	const generation = Number.parseInt(c.req.query("generation") ?? "", 10);
+	if (
+		generation !== boundary.generation ||
+		(c.req.query("snapshot_id") ?? null) !== boundary.snapshot_id
+	)
+		return c.json({ error: "reset_required", reason: "boundary_mismatch", ...boundary }, 409);
+	const pageToken = c.req.query("page_token") ?? null;
+	const rawLimit = Number.parseInt(c.req.query("limit") ?? "200", 10);
+	try {
+		const page = loadCoordinatorFreeSnapshotPage(input.store.db, {
+			localDeviceId: input.localDeviceId,
+			peerDeviceId: input.peerDeviceId,
+			pageToken,
+			limit: Number.isFinite(rawLimit) ? rawLimit : 200,
+			maxEntryBytes: input.maxEntryBytes,
+		});
+		return c.json({
+			scope_id: DEFAULT_SYNC_SCOPE_ID,
+			generation: boundary.generation,
+			snapshot_id: boundary.snapshot_id,
+			items: page.items,
+			next_page_token: page.nextPageToken,
+			resume_cursor: pageToken ? null : latestLocalOpCursor(input.store.db, input.localDeviceId),
+		});
+	} catch (error) {
+		if (error instanceof SyncEntryTooLargeError) return c.json(error.toResponseBody(), 409);
+		throw error;
+	}
+}
+
 export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest): Response {
 	const eligibility = coordinatorFreeEligibility(input.store.db, {
 		peerDeviceId: input.peerDeviceId,
@@ -160,5 +205,6 @@ export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest):
 	if (!eligibility.eligible) return c.json({ error: "coordinator_free_not_allowed" }, 403);
 	if (path === "/v1/ops" && c.req.method === "GET") return pull(c, input);
 	if (path === "/v1/ops" && c.req.method === "POST") return push(c, input);
+	if (path === "/v1/snapshot" && c.req.method === "GET") return snapshot(c, input);
 	return c.json({ error: "not found" }, 404);
 }

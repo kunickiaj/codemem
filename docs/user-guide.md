@@ -1244,7 +1244,8 @@ Once a release starts it, two of your devices that never used a coordinator will
 - They move only over the encrypted direct connection. Plain HTTP carries none of them.
 - Both devices must have no coordinator configured. Joining a coordinator on either device ends this for that device's key permanently, which is why the join asks you to confirm.
 - Project filters on the pairing still apply.
-- Memories last changed before 0.50.0-beta.5 reach the other device only after they are next edited, because their sync records do not name the stored copy they came from. If either device has pruned sync history that the other never received, sync between them reports that recovery is unavailable and moves nothing. Pairing them again does not change that.
+- The first exchange copies each device's current shared memories to the other, including ones written before this version. After that only changes move. A device that pruned sync history the other never received sends a fresh copy of its current state instead, and a copy that stops partway resumes where it stopped.
+- A copy only adds and updates. It never deletes a memory the other device no longer has, and it never brings back a memory you forgot.
 
 Teams, people and sharing a Project with someone else still need a coordinator.
 

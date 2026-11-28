@@ -16,12 +16,13 @@ import {
 	type CoordinatorFreeOutboundRules,
 	DEFAULT_SYNC_SCOPE_ID,
 	filterReplicationOpsForSyncWithStatus,
+	getSyncResetState,
 	opsStillSendableToPeer,
 	replicationOpRequiresPersonalScopeAuthorization,
 	syncProjectAllowed,
 	syncVisibilityAllowed,
 } from "./sync-replication.js";
-import type { ReplicationOp } from "./types.js";
+import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 
 /*
@@ -36,6 +37,110 @@ export const COORDINATOR_FREE_LANE = "coordinator_free_v1";
 /** The pull and push cursors' key in replication_cursors_v2, apart from the default stream. */
 export const COORDINATOR_FREE_CURSOR_SCOPE = "coordinator-free-lane";
 export const COORDINATOR_FREE_RECOVERY_UNAVAILABLE = "coordinator_free_recovery_unavailable";
+/** Names the current-state snapshot in lane status. Both devices must offer it to use it. */
+export const COORDINATOR_FREE_SNAPSHOT = "coordinator_free_snapshot_v1";
+
+export type CoordinatorFreeSnapshotDirection = "pull" | "push";
+
+/** A snapshot this device is taking from, or giving to, one peer, and where it got to. */
+export interface CoordinatorFreeSnapshotState {
+	generation: number;
+	snapshot_id: string;
+	page_token: string | null;
+	/** The op cursor the snapshot covers up to, where ops continue once it completes. */
+	resume_cursor: string | null;
+	completed_at: string | null;
+}
+
+const SNAPSHOT_STATE_SQL = `CREATE TABLE IF NOT EXISTS coordinator_free_snapshots (
+	peer_device_id TEXT NOT NULL,
+	direction TEXT NOT NULL CHECK (direction IN ('pull', 'push')),
+	generation INTEGER NOT NULL,
+	snapshot_id TEXT NOT NULL,
+	page_token TEXT,
+	resume_cursor TEXT,
+	completed_at TEXT,
+	PRIMARY KEY (peer_device_id, direction)
+)`;
+
+export function readCoordinatorFreeSnapshot(
+	db: Database,
+	peerDeviceId: string,
+	direction: CoordinatorFreeSnapshotDirection,
+): CoordinatorFreeSnapshotState | null {
+	db.exec(SNAPSHOT_STATE_SQL);
+	const row = db
+		.prepare(`SELECT generation, snapshot_id, page_token, resume_cursor, completed_at
+			FROM coordinator_free_snapshots WHERE peer_device_id = ? AND direction = ?`)
+		.get(peerDeviceId, direction) as CoordinatorFreeSnapshotState | undefined;
+	return row ?? null;
+}
+
+export function saveCoordinatorFreeSnapshot(
+	db: Database,
+	peerDeviceId: string,
+	direction: CoordinatorFreeSnapshotDirection,
+	state: CoordinatorFreeSnapshotState | null,
+): void {
+	db.exec(SNAPSHOT_STATE_SQL);
+	if (!state) {
+		db.prepare(
+			"DELETE FROM coordinator_free_snapshots WHERE peer_device_id = ? AND direction = ?",
+		).run(peerDeviceId, direction);
+		return;
+	}
+	db.prepare(`INSERT INTO coordinator_free_snapshots(peer_device_id, direction, generation,
+		snapshot_id, page_token, resume_cursor, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(peer_device_id, direction) DO UPDATE SET generation = excluded.generation,
+		snapshot_id = excluded.snapshot_id, page_token = excluded.page_token,
+		resume_cursor = excluded.resume_cursor, completed_at = excluded.completed_at`).run(
+		peerDeviceId,
+		direction,
+		state.generation,
+		state.snapshot_id,
+		state.page_token,
+		state.resume_cursor,
+		state.completed_at,
+	);
+}
+
+/**
+ * Where a snapshot of this device's current state leaves off: its newest op, or the retained
+ * floor when every op was pruned, so ops continue from a position the device still serves.
+ */
+export function latestLocalOpCursor(db: Database, localDeviceId: string): string | null {
+	const cursor = db
+		.prepare(`SELECT created_at || '|' || op_id FROM replication_ops WHERE device_id = ?
+			ORDER BY created_at DESC, op_id DESC LIMIT 1`)
+		.pluck()
+		.get(localDeviceId);
+	if (typeof cursor === "string") return cursor;
+	return getSyncResetState(db).retained_floor_cursor;
+}
+
+/**
+ * A snapshot item as the op its author would send. Its ID names the snapshot, key and revision,
+ * so applying the same item twice is skipped, and a deletion carries no content.
+ */
+export function coordinatorFreeSnapshotOp(
+	item: SyncMemorySnapshotItem,
+	author: string,
+	snapshotId: string,
+): ReplicationOp {
+	return {
+		op_id: `cfs:${snapshotId}:${item.entity_id}:${item.clock_rev}`,
+		entity_type: "memory_item",
+		entity_id: item.entity_id,
+		op_type: item.op_type,
+		payload_json: item.op_type === "delete" ? null : item.payload_json,
+		clock_rev: item.clock_rev,
+		clock_updated_at: item.clock_updated_at,
+		clock_device_id: item.clock_device_id,
+		device_id: author,
+		created_at: item.clock_updated_at,
+		scope_id: DEFAULT_SYNC_SCOPE_ID,
+	};
+}
 
 export type CoordinatorFreeIneligibility =
 	| "channel_not_authenticated"

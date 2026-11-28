@@ -379,12 +379,15 @@ coordinator.
   the peer's pinned key. Plain HTTP never carries it. Encrypted direct sync is
   on, and the sync listener answers this path, but no sync pass starts it
   until a later release schedules it.
-- **History.** There is no snapshot. A memory reaches the other device through
-  the operation for its current revision. When either device has pruned history
-  the other never received, the exchange records that recovery is unavailable
-  and moves nothing. Pairing again does not change that, because the pruned
-  history is gone; recovering it needs a snapshot, which this path does not
-  have.
+- **History.** A pair's first exchange, and any exchange where one device has
+  pruned history the other never received, starts with a snapshot: the
+  serving device's current eligible rows, each decided by the same rules and
+  built from the stored copy, with forgotten rows as deletions without
+  content. Pages only add and update, never delete, and never bring back a
+  memory forgotten on the receiving device. The receiver saves its position
+  after each page and resumes there; a changed boundary starts the snapshot
+  over. Ops continue from where the snapshot left off. Only a lane peer from
+  before snapshots still gets `coordinator_free_recovery_unavailable`.
 
 ## Consequences
 

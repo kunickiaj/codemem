@@ -1650,6 +1650,145 @@ function snapshotItemForPeer(
 	};
 }
 
+export interface CoordinatorFreeSnapshotPageOptions {
+	localDeviceId: string;
+	peerDeviceId: string;
+	pageToken?: string | null;
+	limit?: number;
+	maxBytes?: number;
+	/** Largest single item the transport can carry. A larger one throws SyncEntryTooLargeError. */
+	maxEntryBytes?: number;
+}
+
+const COORDINATOR_FREE_SNAPSHOT_ROWS = `SELECT memory.*, session.project AS session_project
+	FROM memory_items AS memory JOIN sessions AS session ON session.id = memory.session_id
+	WHERE memory.scope_id = ? AND memory.origin_device_id = ? AND memory.visibility = 'shared'
+	AND memory.import_key IS NOT NULL`;
+
+function coordinatorFreeSnapshotRows(
+	db: Database,
+	localDeviceId: string,
+	where: { after: { importKey: string; id: number } | null; limit: number } | { keys: string[] },
+): SnapshotRow[] {
+	const params: unknown[] = [DEFAULT_SYNC_SCOPE_ID, localDeviceId];
+	let sql = COORDINATOR_FREE_SNAPSHOT_ROWS;
+	if ("keys" in where) {
+		sql += ` AND memory.import_key IN (${where.keys.map(() => "?").join(", ")})`;
+		params.push(...where.keys);
+	} else if (where.after) {
+		sql += " AND (memory.import_key > ? OR (memory.import_key = ? AND memory.id > ?))";
+		params.push(where.after.importKey, where.after.importKey, where.after.id);
+	}
+	sql += " ORDER BY memory.import_key, memory.id";
+	if (!("keys" in where)) {
+		sql += " LIMIT ?";
+		params.push(where.limit);
+	}
+	const rows = db.prepare(sql).all(...params) as Array<
+		MemoryItemRow & { session_project: string | null }
+	>;
+	return rows.map(({ session_project, ...memory }) => ({
+		memory: memory as MemoryItemRow,
+		sessionProject: cleanText(session_project),
+	}));
+}
+
+/**
+ * The snapshot item for one of this device's rows, under every rule a lane op follows: the
+ * peer may read the copy by its visibility and Project, the copy is this device's own, says
+ * `shared` and is the only row for its key, and its clock names this device. A live copy goes
+ * as its full current body, a forgotten one as a deletion without content.
+ */
+function coordinatorFreeSnapshotItem(
+	db: Database,
+	row: SnapshotRow,
+	options: CoordinatorFreeSnapshotPageOptions,
+	duplicated: ReadonlySet<string>,
+): SyncMemorySnapshotItem | null {
+	const importKey = String(row.memory.import_key ?? "").trim();
+	if (!importKey) return null;
+	if (coordinatorFreeRowRefusal(db, options.localDeviceId, row.memory)) return null;
+	const item = snapshotItemForPeer(db, row, importKey, options, duplicated);
+	return item?.clock_device_id === options.localDeviceId ? item : null;
+}
+
+/**
+ * One page of this device's current state for sync without a coordinator, in import-key order.
+ * Each call reads the store as it is then. An item too large for the transport throws, so the
+ * caller keeps its page token.
+ */
+function snapshotTokenAfter(row: { importKey: string; id: number } | null): string | null {
+	return row ? makeSnapshotPageToken(row.importKey, row.id) : null;
+}
+
+export function loadCoordinatorFreeSnapshotPage(
+	db: Database,
+	options: CoordinatorFreeSnapshotPageOptions,
+): { items: SyncMemorySnapshotItem[]; nextPageToken: string | null } {
+	const page: SnapshotPageFill = {
+		items: [],
+		bytes: 0,
+		limit: Math.max(1, Math.min(options.limit ?? 200, 1000)),
+		maxBytes: options.maxBytes ?? SYNC_PAGE_MAX_BYTES,
+		after: parseSnapshotPageToken(options.pageToken),
+	};
+	for (;;) {
+		const rows = coordinatorFreeSnapshotRows(db, options.localDeviceId, {
+			after: page.after,
+			limit: page.limit,
+		});
+		if (fillSnapshotPage(db, rows, options, page))
+			return { items: page.items, nextPageToken: snapshotTokenAfter(page.after) };
+		if (rows.length < page.limit) return { items: page.items, nextPageToken: null };
+	}
+}
+
+interface SnapshotPageFill {
+	items: SyncMemorySnapshotItem[];
+	bytes: number;
+	limit: number;
+	maxBytes: number;
+	/** The last row this page covers, where the next page starts after. */
+	after: { importKey: string; id: number } | null;
+}
+
+/**
+ * Adds the rows' items to the page in order. True when the page is full, which it is before an
+ * item that would not fit, so that item starts the next page and is sized there on its own.
+ */
+function fillSnapshotPage(
+	db: Database,
+	rows: SnapshotRow[],
+	options: CoordinatorFreeSnapshotPageOptions,
+	page: SnapshotPageFill,
+): boolean {
+	const duplicated = duplicatedCopyKeys(db, rows.map(snapshotRowMemory));
+	for (const row of rows) {
+		const item = coordinatorFreeSnapshotItem(db, row, options, duplicated);
+		if (item) {
+			if (page.items.length >= page.limit) return true;
+			const size = snapshotItemBytes(item, item.entity_id, options.maxEntryBytes);
+			if (page.items.length > 0 && page.bytes + size > page.maxBytes) return true;
+			page.items.push(item);
+			page.bytes += size;
+		}
+		page.after = { importKey: String(row.memory.import_key), id: Number(row.memory.id) };
+	}
+	return false;
+}
+
+/** The current snapshot items for these keys, decided again right before a push request. */
+export function coordinatorFreeSnapshotItemsForKeys(
+	db: Database,
+	keys: string[],
+	options: Omit<CoordinatorFreeSnapshotPageOptions, "pageToken" | "limit" | "maxBytes">,
+): SyncMemorySnapshotItem[] {
+	if (keys.length === 0) return [];
+	const rows = coordinatorFreeSnapshotRows(db, options.localDeviceId, { keys });
+	const duplicated = duplicatedCopyKeys(db, rows.map(snapshotRowMemory));
+	return rows.flatMap((row) => coordinatorFreeSnapshotItem(db, row, options, duplicated) ?? []);
+}
+
 export function loadMemorySnapshotPageForPeer(
 	db: Database,
 	options: LoadMemorySnapshotPageForPeerOptions,
@@ -2476,8 +2615,17 @@ function coordinatorFreeCopyRefusal(
 	row: MemoryItemRow,
 ): OutboundRefusal | null {
 	if (!page.coordinatorFree) return null;
+	return coordinatorFreeRowRefusal(db, page.localDeviceId, row);
+}
+
+/** The lane's copy rules for one stored row, shared by op windows and snapshot pages. */
+function coordinatorFreeRowRefusal(
+	db: Database,
+	localDeviceId: string | null,
+	row: MemoryItemRow,
+): OutboundRefusal | null {
 	const scopeRefusal: OutboundRefusal = { reason: "scope_filter", scope_id: row.scope_id };
-	if (row.origin_device_id !== page.localDeviceId) return scopeRefusal;
+	if (!localDeviceId || row.origin_device_id !== localDeviceId) return scopeRefusal;
 	if (row.visibility !== "shared")
 		return { reason: "visibility_filter", visibility: row.visibility };
 	const copies = db
