@@ -398,6 +398,12 @@ const EXEMPT_WRITERS: Array<{ file: string; snippet: string; reason: string }> =
 			"Joins sessions of one stream and one Project, so the Project an op sends is unchanged; peers keep their own sessions.",
 	},
 	{
+		file: "core/src/coordinator-free-lane.ts",
+		snippet: "SET confidence = ?",
+		reason:
+			"Finishes applying a peer's upsert of a copy that device wrote, at the peer's revision and in the same transaction; copies another device wrote take no revision here.",
+	},
+	{
 		file: "core/src/db.ts",
 		snippet: "SET project = (",
 		reason: "Copies the session's Project onto rows without one; ops already send that Project.",

@@ -34,6 +34,9 @@ export default defineConfig({
 			"src/coordinator-legacy-owner-resolution-commit-equivalence.test.ts",
 			"src/coordinator-account-historical-revoke-equivalence.test.ts",
 			"src/coordinator-legacy-completion-owner-proof-equivalence.test.ts",
+			// Sync without a coordinator runs only a device's own store SQL, never coordinator SQL.
+			"src/coordinator-free-lane.test.ts",
+			"src/coordinator-free-outbound.test.ts",
 		],
 		// The root config's worker cap does not apply to this standalone config. Unlike the
 		// root config, capture uses all 4 vCPUs of a standard runner: on a 4-CPU Linux
