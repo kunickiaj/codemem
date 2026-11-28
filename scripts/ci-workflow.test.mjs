@@ -177,6 +177,7 @@ function getExpectedConcurrency(prefix) {
 }
 
 const specializedScenarios = [
+	{ name: "Coordinator-Free Sync", script: "e2e:coordinator-free" },
 	{ name: "Legacy Team Migration", script: "e2e:legacy-team-migration" },
 	{ name: "Project Sharing", script: "e2e:project-sharing" },
 	{ name: "Sharing Domains", script: "e2e:sharing-domains" },
