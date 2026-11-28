@@ -1,5 +1,5 @@
 import { CHANNEL_MAX_ENTRY_BYTES } from "@codemem/core";
-import { DIRECT_NOISE_ACTIVE } from "@codemem/core/internal/relay-runtime";
+import { DIRECT_NOISE_ACTIVE, legacyPlaintextAllowed } from "@codemem/core/internal/relay-runtime";
 
 /**
  * How a sync request reached this device. Each mode states its own rules, and
@@ -16,6 +16,11 @@ export type SyncServerMode =
 			readonly kind: "plain-direct";
 			/** Whether direct Noise is on for this listener. Defaults to DIRECT_NOISE_ACTIVE. */
 			readonly noiseActive?: boolean;
+			/**
+			 * Whether this listener still serves sync to devices without direct Noise
+			 * in plaintext. Defaults to the sync_allow_legacy_plaintext setting.
+			 */
+			readonly allowLegacyPlaintext?: boolean;
 	  }
 	| {
 			readonly kind: "relay";
@@ -110,4 +115,14 @@ export function channelRouteAllowed(mode: SyncServerMode, method: string, path: 
  */
 export function noiseActive(mode: SyncServerMode): boolean {
 	return mode.kind === "plain-direct" && (mode.noiseActive ?? DIRECT_NOISE_ACTIVE);
+}
+
+/**
+ * Whether the plain listener, with direct Noise on, still serves sync in
+ * plaintext to devices not recorded as noise_required. Read when the routes
+ * are built, so a change to the setting takes effect at the next restart.
+ */
+export function servesLegacyPlaintext(mode: SyncServerMode): boolean {
+	if (mode.kind !== "plain-direct") return false;
+	return mode.allowLegacyPlaintext ?? legacyPlaintextAllowed();
 }

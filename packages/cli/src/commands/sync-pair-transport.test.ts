@@ -68,7 +68,7 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-it("emits the shared pairing payload, without transports while Noise is off", async () => {
+it("emits the shared pairing payload, listing the noise1 transport", async () => {
 	const payload = await pair("--payload-only", "--address", "127.0.0.1:7337");
 	const publicKey = loadPublicKey(join(dir, "keys"));
 	expect(publicKey).toBeTruthy();
@@ -80,7 +80,7 @@ it("emits the shared pairing payload, without transports while Noise is off", as
 			addresses: payload.addresses as string[],
 		}),
 	);
-	expect(payload).not.toHaveProperty("transports");
+	expect(payload.transports).toEqual(["noise1"]);
 });
 
 const accept = (payload: Record<string, unknown>, ...flags: string[]) =>
@@ -130,4 +130,15 @@ it.each([
 	[["--accept", JSON.stringify({ ...BASE, fingerprint: "wrong" })], "fingerprint_mismatch"],
 ])("keeps the JSON error code for %o", async (args, code) => {
 	expect(await pair(...args)).toMatchObject({ error: code });
+});
+
+it("refuses a pairing payload whose address has a path, and saves nothing", async () => {
+	const result = await accept({ ...BASE, addresses: ["http://10.0.0.2:7337/codemem"] });
+
+	expect(result).toEqual({
+		error: "address_has_path",
+		message:
+			"Peer address http://10.0.0.2:7337/codemem has a path. codemem needs the address without a path, such as http://10.0.0.2:7337.",
+	});
+	expect(process.exitCode).toBe(1);
 });

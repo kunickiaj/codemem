@@ -42,6 +42,18 @@ export class DirectNoiseRejected extends Error {
 	}
 }
 
+/**
+ * No connection to the listener at all: refused, unresolved, unreachable or
+ * past its deadline. The device is offline or the address is wrong, so sync
+ * reports a connectivity failure. Nothing answered, so it never leads to plaintext.
+ */
+export class DirectNoiseUnreachable extends Error {
+	constructor(readonly detail: string) {
+		super(`peer unreachable (${detail})`);
+		this.name = "DirectNoiseUnreachable";
+	}
+}
+
 /** Head and body together. A listener without Noise sends a short 404. */
 export const MAX_SWITCH_RESPONSE_BYTES = 16 * 1024;
 
@@ -130,6 +142,8 @@ function readNonSwitch(
 ) {
 	if (status === "429" || status === "503")
 		return refused(new DirectNoiseBusy(status === "429" ? 429 : 503, retryAfterS(headers)));
+	// A 401 names the same trust failure the plaintext routes report, so sync classifies it alike.
+	if (status === "401") return refused(new DirectNoiseRejected("status 401: unauthorized"));
 	if (status !== "404") return refused(new DirectNoiseRejected(`status ${status}`));
 	const state = bodyState(headers, body);
 	if (state === "complete") return refused(new DirectNoiseNotOffered("status 404"));

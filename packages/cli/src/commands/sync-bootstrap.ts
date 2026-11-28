@@ -33,7 +33,7 @@ export interface SyncBootstrapOptions {
 
 /** Direct Noise activation. Defaults to the shared switch; tests turn it on. */
 export interface SyncBootstrapTransport {
-	directNoise?: { active?: boolean };
+	directNoise?: { active?: boolean; allowLegacy?: boolean };
 }
 
 type Boundary = { generation: number; snapshot_id: string; baseline_cursor: string | null };

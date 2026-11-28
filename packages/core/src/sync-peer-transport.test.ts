@@ -254,12 +254,12 @@ it("refuses a request whose operation is missing or does not match its method", 
 	expect(plaintext).not.toHaveBeenCalled();
 });
 
-it("refuses a snapshot before status at a prefixed HTTPS address on the legacy fallback", async () => {
+it("refuses a snapshot before status at an HTTPS address", async () => {
 	const plaintext = recordingPlaintext();
-	const p = pinned("key-a", { plaintext });
+	const p = pinned("key-a", { plaintext, allowLegacy: true });
 
 	await expect(
-		p.execute("GET", "https://peer.invalid/base/v1/snapshot?limit=1", { operation: "snapshot" }),
+		p.execute("GET", "https://peer.invalid/v1/snapshot?limit=1", { operation: "snapshot" }),
 	).rejects.toThrow(/status_first/);
 
 	expect(plaintext).not.toHaveBeenCalled();
@@ -293,17 +293,25 @@ it("checks the saved key before sending a bootstrap grant's pin-only status", as
 	expect(plaintext).not.toHaveBeenCalled();
 });
 
-it("counts a status at a prefixed address, so it promotes and unlocks the snapshot there", async () => {
-	const p = pinned("key-a");
-	stream.pin = "key-a";
-	stream.answer = statusNaming("key-a");
+it.each([
+	["status", "GET", "http://127.0.0.1:7/base/v1/status"],
+	["ops", "GET", "http://127.0.0.1:7/base/v1/ops?limit=1"],
+	["push", "POST", "http://127.0.0.1:7/a/b/v1/ops"],
+	["snapshot", "GET", "https://peer.invalid/base/v1/snapshot?limit=1"],
+] as const)(
+	"refuses a %s request at an address with a path, before sending anything",
+	async (operation, method, url) => {
+		const plaintext = recordingPlaintext();
+		const p = pinned("key-a", { plaintext, allowLegacy: true });
 
-	await p.execute("GET", "http://127.0.0.1:7/base/v1/status", { operation: "status" });
-	await p.execute("GET", "http://127.0.0.1:7/base/v1/snapshot?limit=1", { operation: "snapshot" });
+		await expect(p.execute(method, url, { operation })).rejects.toThrow(
+			/^address_has_path: Peer address .* has a path\. codemem needs the address without a path, such as /,
+		);
 
-	expect(readPeerTransportPolicy(p.db, "peer")).toBe("noise_required");
-	expect(stream.opened).toBe(2);
-});
+		expect(plaintext).not.toHaveBeenCalled();
+		expect(stream.opened).toBe(0);
+	},
+);
 
 it.each([
 	["status", "https://peer.invalid/base/v1/snapshot?limit=1"],
@@ -321,11 +329,11 @@ it.each([
 	expect(stream.opened).toBe(0);
 });
 
-it("accepts each operation on its own route under a base path", async () => {
+it("accepts each operation on its own route", async () => {
 	const p = pinned("key-a");
 	stream.pin = "key-a";
 	stream.answer = statusNaming("key-a");
-	const base = "http://127.0.0.1:7/a/b";
+	const base = "http://127.0.0.1:7";
 
 	await p.execute("GET", `${base}/v1/status`, { operation: "status" });
 	await p.execute("GET", `${base}/v1/ops?limit=1`, { operation: "ops" });
@@ -456,9 +464,14 @@ it("refuses plaintext for a legacy peer when the upgrade reply is malformed or p
 /** Busy after `slowMs`, or when the attempt's deadline passes first. */
 const slowBusy =
 	(slowMs: number, retryAfterS?: number) => async (_url: string, deadlineMs?: number) => {
+		const cut = deadlineMs !== undefined && deadlineMs - performance.now() <= slowMs;
 		const waitMs = Math.min(slowMs, (deadlineMs ?? Infinity) - performance.now());
 		await new Promise((resolve) => setTimeout(resolve, Math.max(0, waitMs)));
-		if (deadlineMs !== undefined && performance.now() >= deadlineMs) throw new Error("deadline");
+		// A timer can fire a fraction of a millisecond early. A real exchange cut by its
+		// deadline ends only once the deadline has passed, so wait out the rest.
+		while (cut && performance.now() < (deadlineMs ?? 0))
+			await new Promise((resolve) => setTimeout(resolve, 1));
+		if (cut) throw new Error("deadline");
 		throw new DirectNoiseBusy(503, retryAfterS);
 	};
 
@@ -601,9 +614,22 @@ it("lets ordinary traffic run past the budget once an exchange succeeds", async 
 	expect(status).toBe(200);
 });
 
-it("keeps a legacy peer at an https:// address on HTTPS, even with plain fallback off", async () => {
+it("refuses a legacy peer at an https:// address while plaintext fallback is off, and sends nothing", async () => {
 	const plaintext = recordingPlaintext();
 	const p = pinned("key-a", { plaintext, allowLegacy: false });
+
+	await expect(
+		p.execute("GET", "https://peer.invalid/v1/status", { operation: "status" }),
+	).rejects.toThrow(
+		"https_not_allowed: Peer address https://peer.invalid uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or turn on sync_allow_legacy_plaintext.",
+	);
+	expect(plaintext).not.toHaveBeenCalled();
+	expect(stream.opened).toBe(0);
+});
+
+it("sends to an https:// address only with fallback on, and never follows a redirect", async () => {
+	const plaintext = recordingPlaintext();
+	const p = pinned("key-a", { plaintext, allowLegacy: true });
 
 	const [status] = await p.execute("GET", "https://peer.invalid/v1/status", {
 		operation: "status",
@@ -613,9 +639,57 @@ it("keeps a legacy peer at an https:// address on HTTPS, even with plain fallbac
 	expect(plaintext).toHaveBeenCalledWith(
 		"GET",
 		"https://peer.invalid/v1/status",
-		expect.anything(),
+		expect.objectContaining({ redirect: "error" }),
 	);
 	expect(stream.opened).toBe(0);
+});
+
+it("sends nothing to the http:// endpoint that an https:// peer redirects to, with fallback on", async () => {
+	// A fetch that redirects the https:// peer to http://, following it as fetch does by default.
+	const reached: string[] = [];
+	const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		const url = String(input);
+		reached.push(url);
+		if (!url.startsWith("https://")) return new Response("{}");
+		if (init?.redirect === "error") throw new TypeError("fetch failed: redirect refused");
+		return globalThis.fetch("http://downgrade.invalid/v1/status", init);
+	});
+	try {
+		const p = pinned("key-a", { allowLegacy: true });
+
+		await expect(
+			p.execute("GET", "https://peer.invalid/v1/status", { operation: "status" }),
+		).rejects.toThrow(/redirect refused/);
+
+		expect(reached).toEqual(["https://peer.invalid/v1/status"]);
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
+it("never follows a redirect on plaintext fallback over http://, or with Noise switched off", async () => {
+	stream.answer = () => {
+		throw new DirectNoiseNotOffered("status 404");
+	};
+	const fallback = recordingPlaintext();
+	await pinned("key-a", { plaintext: fallback, allowLegacy: true }).execute(
+		"GET",
+		"http://127.0.0.1:7/v1/status",
+		{ operation: "status" },
+	);
+	const dark = recordingPlaintext();
+	await pinned("key-a", { plaintext: dark, active: false }).execute(
+		"GET",
+		"http://127.0.0.1:7/v1/status",
+		{ operation: "status" },
+	);
+
+	for (const plaintext of [fallback, dark])
+		expect(plaintext).toHaveBeenCalledWith(
+			"GET",
+			"http://127.0.0.1:7/v1/status",
+			expect.objectContaining({ redirect: "error" }),
+		);
 });
 
 it("refuses a noise_required peer at an https:// address by name", async () => {
@@ -625,7 +699,9 @@ it("refuses a noise_required peer at an https:// address by name", async () => {
 
 	await expect(
 		p.execute("GET", "https://peer.invalid/v1/status", { operation: "status" }),
-	).rejects.toThrow(/^noise_required_https: /);
+	).rejects.toThrow(
+		"noise_required_https: Peer address https://peer.invalid uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.",
+	);
 	expect(plaintext).not.toHaveBeenCalled();
 });
 
@@ -638,3 +714,46 @@ it("refuses an address with any other scheme", async () => {
 	).rejects.toThrow("unsupported_address: ftp:");
 	expect(plaintext).not.toHaveBeenCalled();
 });
+
+it.each([
+	["unset", undefined, false],
+	["on", "1", true],
+	["off", "0", false],
+] as const)(
+	"falls back to plaintext on a complete 404 only when sync_allow_legacy_plaintext is %s",
+	async (_label, value, fallsBack) => {
+		vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", value);
+		try {
+			const plaintext = recordingPlaintext();
+			const db = new Database(":memory:");
+			databases.push(db);
+			initTestSchema(db);
+			db.prepare(
+				"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES ('peer', ?, 'key-a', '2026-01-01T00:00:00Z')",
+			).run(fingerprintPublicKey("key-a"));
+			// No allowLegacy here: the executor reads the setting.
+			const execute = peerTransportExecutor({
+				db,
+				peerDeviceId: "peer",
+				localDeviceId: "local",
+				active: true,
+				plaintext,
+			});
+			stream.answer = () => {
+				throw new DirectNoiseNotOffered("status 404");
+			};
+
+			const outcome = await execute("GET", "http://127.0.0.1:7/v1/status", {
+				operation: "status",
+			}).then(
+				() => "sent",
+				(error: unknown) => String(error),
+			);
+
+			expect(plaintext.mock.calls.length > 0).toBe(fallsBack);
+			if (!fallsBack) expect(outcome).toContain("legacy_not_allowed");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	},
+);

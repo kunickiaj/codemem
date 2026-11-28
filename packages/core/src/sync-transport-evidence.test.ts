@@ -65,9 +65,9 @@ function pin(db: Database.Database, device: { deviceId: string; publicKey: strin
 }
 
 describe("pairing payload transports", () => {
-	it("advertises nothing while direct Noise is switched off", () => {
+	it("advertises Noise now that direct Noise is on, and nothing when switched off", () => {
 		const a = runtimeDevice();
-		expect(DIRECT_NOISE_ACTIVE).toBe(false);
+		expect(DIRECT_NOISE_ACTIVE).toBe(true);
 		const payload = buildPairingPayload({ ...a, addresses: ["http://10.0.0.2:7337"] });
 		expect(payload).toEqual({
 			device_id: a.deviceId,
@@ -75,11 +75,16 @@ describe("pairing payload transports", () => {
 			public_key: a.publicKey,
 			address: "http://10.0.0.2:7337",
 			addresses: ["http://10.0.0.2:7337"],
+			transports: ["noise1"],
 		});
+		expect(
+			buildPairingPayload({ ...a, addresses: [], advertiseNoise: false }).transports,
+		).toBeUndefined();
 		expect(
 			localTransportStatementCapability({
 				deviceId: a.deviceId,
 				fingerprint: a.fingerprint,
+				active: false,
 				privateKey: () => {
 					throw new Error("must not load a key while switched off");
 				},
@@ -93,7 +98,11 @@ describe("pairing payload transports", () => {
 	it("promotes on a payload that lists Noise and never downgrades on one that does not", () => {
 		const db = testDb();
 		const a = runtimeDevice();
-		const legacy = buildPairingPayload({ ...a, addresses: ["http://10.0.0.2:7337"] });
+		const legacy = buildPairingPayload({
+			...a,
+			addresses: ["http://10.0.0.2:7337"],
+			advertiseNoise: false,
+		});
 		pin(db, a);
 		expect(recordPairingTransportEvidence(db, a.deviceId, { ...legacy })).toBe(false);
 		expect(readPeerTransportPolicy(db, a.deviceId)).toBe("legacy_plaintext");

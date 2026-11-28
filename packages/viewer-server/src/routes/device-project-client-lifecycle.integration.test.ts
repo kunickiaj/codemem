@@ -42,6 +42,13 @@ import { createSyncApp } from "../sync-app.js";
 import { deviceRemovalCommitRoutes } from "./device-removal-commit.js";
 import { deviceRemovalReviewRoutes } from "./device-removal-review.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("../../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 /** Invitations here are accepted by a user who confirmed joining the coordinator. */
 const coordinatorImportInviteAction: typeof importInviteAction = (opts) =>
 	importInviteAction({ confirmCoordinatorJoin: true, ...opts });

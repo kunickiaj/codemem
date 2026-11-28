@@ -17,6 +17,13 @@ import { getReplicationCursor, setReplicationCursor } from "./sync-replication.j
 import { initTestSchema, insertTestMemoryForOp, insertTestSession } from "./test-utils.js";
 import type { SyncResetRequired } from "./types.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("./sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("./sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const localId = "executor-local";
 const peerId = "executor-peer";
 const scopeId = "executor-scope";
@@ -340,6 +347,7 @@ it.each(["initial", "reset", "scoped bootstrap", "scoped merge"] as const)(
 					[SYNC_CAPABILITY_HEADER]: "scoped",
 				}),
 				timeoutS: 60,
+				redirect: "error",
 			});
 		}
 		if (flow === "scoped merge") {
@@ -407,7 +415,12 @@ it.each([undefined, peerId])(
 		});
 		expect(executor).toHaveBeenCalledOnce();
 		const options = executor.mock.calls[0]?.[2];
-		expect(options).toEqual({ operation: "snapshot", headers: expect.any(Object), timeoutS: 10 });
+		expect(options).toEqual({
+			operation: "snapshot",
+			headers: expect.any(Object),
+			timeoutS: 10,
+			redirect: "error",
+		});
 		if (recipientId) {
 			expect(options?.headers).toMatchObject({
 				"X-Codemem-Recipient": recipientId,
@@ -504,5 +517,6 @@ it("uses default HTTP for snapshots when the executor option is omitted", async 
 		operation: "snapshot",
 		headers: expect.any(Object),
 		timeoutS: 10,
+		redirect: "error",
 	});
 });

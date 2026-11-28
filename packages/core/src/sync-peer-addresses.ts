@@ -4,6 +4,7 @@ import {
 	MAX_PEER_ADDRESSES,
 	mergeAddresses,
 	mergeCoordinatorPeerAddresses,
+	peerAddressPath,
 } from "./address-utils.js";
 import type { Database } from "./db.js";
 import * as schema from "./schema.js";
@@ -74,9 +75,11 @@ function explicitPairingEvidence(addresses: string[], now: string, options?: Pee
 export function updatePeerAddresses(
 	db: Database,
 	peerDeviceId: string,
-	addresses: string[],
+	incomingAddresses: string[],
 	options?: PeerAddressOptions,
 ): string[] {
+	// No transport reaches a sync listener through a path, so such an address is never saved.
+	const addresses = incomingAddresses.filter((address) => peerAddressPath(address) === "");
 	const existingAddresses = loadPeerAddresses(db, peerDeviceId);
 	const storedManual = loadManualPeerAddresses(db, peerDeviceId);
 	const legacyManual = storedManual == null ? existingAddresses : storedManual;

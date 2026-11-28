@@ -20,6 +20,13 @@ import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test
 import { initTestSchema } from "../../core/src/test-utils.js";
 import { syncProtocolRoutes } from "./routes/sync.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const scopedOpsPath = "/v1/ops?scope_id=managed-work&generation=1&snapshot_id=admission-fixture";
 
 function createSigningKeyRoot() {

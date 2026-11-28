@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
 import {
@@ -22,6 +22,13 @@ import {
 import { initTestSchema, initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
+
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("./sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("./sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
 
 function makeResetInfo(overrides?: Partial<SyncResetRequired>): SyncResetRequired {
 	return {
@@ -808,6 +815,46 @@ it("preserves v2 auth for public callers that omit recipientId", async () => {
 		);
 
 		expect(result.snapshot_id).toBe("snap-2");
+	} finally {
+		globalThis.fetch = prevFetch;
+		db.close();
+		rmSync(keysDir, { recursive: true, force: true });
+	}
+});
+
+it("never follows a redirect on any snapshot page, even without a recipient", async () => {
+	const db = new Database(":memory:");
+	initTestSchema(db);
+	const keysDir = mkdtempSync(join(tmpdir(), "codemem-bootstrap-keys-"));
+	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
+	const prevFetch = globalThis.fetch;
+	const redirects: unknown[] = [];
+	try {
+		globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+			redirects.push(init?.redirect);
+			const first = redirects.length === 1;
+			return new Response(
+				JSON.stringify({
+					generation: 2,
+					snapshot_id: "snap-2",
+					baseline_cursor: null,
+					retained_floor_cursor: null,
+					items: [],
+					next_page_token: first ? "page-2" : null,
+					has_more: first,
+				}),
+				{ status: 200 },
+			);
+		}) as typeof fetch;
+
+		await fetchAllSnapshotPages(
+			"http://peer.example.test:47337",
+			makeResetInfo({ baseline_cursor: null }),
+			deviceId,
+			{ keysDir },
+		);
+
+		expect(redirects).toEqual(["error", "error"]);
 	} finally {
 		globalThis.fetch = prevFetch;
 		db.close();

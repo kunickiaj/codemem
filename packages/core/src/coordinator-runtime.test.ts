@@ -46,6 +46,8 @@ const EXPECTED_PRESENCE_CAPABILITIES = {
 	sync_features: ["peer_removal_check", "reassign_scope", "relay_aware"],
 	// No lookup has run, so this device has applied no removal yet.
 	applied_removal_seq: 0,
+	// With direct Noise on, presence carries this device's signed statement that it offers it.
+	transport_statement: { payload: expect.any(String), signature: expect.any(String) },
 };
 
 describe("readCoordinatorSyncConfig.syncOpsLimit", () => {
@@ -1357,6 +1359,46 @@ describe("fetchCoordinatorStalePeers", () => {
 	});
 });
 
+describe("refreshStoredCoordinatorPeerAddresses with an address that has a path", () => {
+	let db: InstanceType<typeof Database>;
+
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+	});
+
+	afterEach(() => {
+		db.close();
+	});
+
+	it("merges no discovered address that has a path", () => {
+		db.prepare(
+			"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, addresses_json, created_at) VALUES (?, ?, ?, ?)",
+		).run("peer-1", "fp-1", JSON.stringify(["http://old.example:7337"]), new Date().toISOString());
+
+		const pathOnly = refreshStoredCoordinatorPeerAddresses(db, [
+			{ device_id: "peer-1", fingerprint: "fp-1", addresses: ["http://10.0.0.5:7337/codemem"] },
+		]);
+		const mixed = refreshStoredCoordinatorPeerAddresses(db, [
+			{
+				device_id: "peer-1",
+				fingerprint: "fp-1",
+				addresses: ["https://peer.example.test/codemem", "http://10.0.0.6:7337"],
+			},
+		]);
+
+		expect(pathOnly).toBe(0);
+		expect(mixed).toBe(1);
+		const row = db
+			.prepare("SELECT addresses_json FROM sync_peers WHERE peer_device_id = ?")
+			.get("peer-1") as { addresses_json: string };
+		expect(JSON.parse(row.addresses_json)).toEqual([
+			"http://10.0.0.6:7337",
+			"http://old.example:7337",
+		]);
+	});
+});
+
 describe("refreshStoredCoordinatorPeerAddresses", () => {
 	let db: InstanceType<typeof Database>;
 
@@ -1939,6 +1981,31 @@ function setRotationDiscoveryAddresses(fixture: RotationFixture, addresses: stri
 		return new Response(JSON.stringify(payload), { status: 200 });
 	});
 }
+
+describe("key rotation with a discovered address that has a path", () => {
+	it("merges only the addresses without a path", async () => {
+		const fixture = await createRotationFixture();
+		try {
+			setRotationDiscoveryAddresses(fixture, [
+				"http://new-peer.example:7337/codemem",
+				"http://new-peer.example:7337",
+			]);
+			await prepareRotation(fixture, "refresh", "proven");
+
+			await refreshAuthorizedCoordinatorPeerTrust(fixture.store, fixture.config, {
+				keysDir: fixture.keysDir,
+			});
+
+			assertRotation(fixture, "proven");
+			const row = fixture.db
+				.prepare("SELECT addresses_json FROM sync_peers WHERE peer_device_id = ?")
+				.get(fixture.peerDeviceId) as { addresses_json: string };
+			expect(JSON.parse(row.addresses_json)).not.toContain("http://new-peer.example:7337/codemem");
+		} finally {
+			fixture.close();
+		}
+	});
+});
 
 describe("key rotation retains the address archive's source classification", () => {
 	const callers: RotationCaller[] = ["refresh", "status", "cached status"];

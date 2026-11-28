@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerCoordinatorPresence } from "./coordinator-runtime.js";
@@ -16,6 +17,10 @@ beforeEach(() => {
 	vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue(["dev-local", "fp-local"]);
 	vi.spyOn(syncIdentity, "loadPublicKey").mockReturnValue("ed25519 AAAA");
 	vi.spyOn(syncAuth, "buildAuthHeaders").mockReturnValue({});
+	// Presence signs a transport statement with the device key while direct Noise is on.
+	vi.spyOn(syncIdentity, "loadPrivateKey").mockReturnValue(
+		Buffer.from(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" })),
+	);
 });
 
 afterEach(() => {

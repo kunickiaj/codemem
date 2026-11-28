@@ -361,7 +361,11 @@ it.each(["missing", "throws"] as const)(
 			storeFactory: f.storeFactory,
 			mode: { kind: "relay", peerPin: reader },
 		});
-		const ordinaryApp = createSyncApp({ storeFactory: f.storeFactory });
+		// The ordinary listener serves plaintext, as sync_allow_legacy_plaintext allows.
+		const ordinaryApp = createSyncApp({
+			storeFactory: f.storeFactory,
+			mode: { kind: "plain-direct", allowLegacyPlaintext: true },
+		});
 		const clone = original.clone();
 		// Act
 		const denied = await channelApp.fetch(clone);

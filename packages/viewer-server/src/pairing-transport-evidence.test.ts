@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	buildPairingPayload,
 	ensureDeviceIdentity,
@@ -50,7 +50,7 @@ function fixture() {
 	return { store, app, importPayload, keysDir: join(directory, "keys") };
 }
 
-it("serves the shared pairing payload, without transports while Noise is off", async () => {
+it("serves the shared pairing payload, listing the noise1 transport", async () => {
 	const f = fixture();
 	const [deviceId, fingerprint] = ensureDeviceIdentity(f.store.db, { keysDir: f.keysDir });
 	const response = await f.app.request("/api/sync/pairing");
@@ -68,7 +68,7 @@ it("serves the shared pairing payload, without transports while Noise is off", a
 			addresses: ["http://127.0.0.1:7337"],
 		}),
 	);
-	expect(payload).not.toHaveProperty("transports");
+	expect(payload.transports).toEqual(["noise1"]);
 });
 
 it("records Noise from an imported payload that lists it, and never downgrades", async () => {
@@ -83,4 +83,61 @@ it("records an imported payload without transports as legacy plaintext", async (
 	const f = fixture();
 	expect((await f.importPayload(base)).status).toBe(200);
 	expect(readPeerTransportPolicy(f.store.db, peerId)).toBe("legacy_plaintext");
+});
+
+it("refuses an imported pairing payload whose address has a path", async () => {
+	const f = fixture();
+	const response = await f.importPayload({
+		device_id: "peer-with-path",
+		fingerprint: fingerprintPublicKey(CANONICAL_PUBLIC_KEY),
+		public_key: CANONICAL_PUBLIC_KEY,
+		addresses: ["http://10.0.0.2:7337/codemem"],
+	});
+
+	expect(response.status).toBe(400);
+	expect(await response.json()).toEqual({
+		error:
+			"Peer address http://10.0.0.2:7337/codemem has a path. codemem needs the address without a path, such as http://10.0.0.2:7337.",
+	});
+	expect(
+		f.store.db
+			.prepare("SELECT COUNT(*) FROM sync_peers WHERE peer_device_id = 'peer-with-path'")
+			.pluck()
+			.get(),
+	).toBe(0);
+});
+
+it("refuses a manual pairing address that has a path", async () => {
+	const f = fixture();
+	const config = join(dirname(f.keysDir), "config.json");
+	writeFileSync(
+		config,
+		JSON.stringify({
+			sync_coordinator_url: "https://coord.example.test",
+			sync_coordinator_group: "team-a",
+		}),
+	);
+	const response = await f.app.request("/api/coordinator/admin/groups/team-a/enroll-peer", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			mode: "manual",
+			peer_device_id: "peer-with-path",
+			peer_public_key: CANONICAL_PUBLIC_KEY,
+			peer_addresses: ["http://10.0.0.2:7337/codemem"],
+		}),
+	});
+
+	expect(response.status).toBe(400);
+	expect(await response.json()).toEqual({
+		error: "address_has_path",
+		message:
+			"Peer address http://10.0.0.2:7337/codemem has a path. codemem needs the address without a path, such as http://10.0.0.2:7337.",
+	});
+	expect(
+		f.store.db
+			.prepare("SELECT COUNT(*) FROM sync_peers WHERE peer_device_id = 'peer-with-path'")
+			.pluck()
+			.get(),
+	).toBe(0);
 });

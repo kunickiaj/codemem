@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Direct sync between devices is now encrypted and authenticated. It runs over the same Noise channel the relay uses, on the sync listener's port, and each side proves the key the other pinned, so a device on the network path can no longer read or change what two devices exchange. **Devices that haven't updated can't direct-sync with updated ones, in either direction, until they update.** They keep syncing through the relay when both devices use one. An updated device no longer falls back to plaintext with a peer that doesn't offer encryption, and its sync listener no longer serves sync data in plaintext. To direct-sync with a device that can't update yet, set `sync_allow_legacy_plaintext` to `true` (or `CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT=1`) and run `codemem service restart`. Turn it off again once the device updates. Sending stops at the next sync pass after you turn it off, and the sync listener stops serving plaintext once you restart the service. Sync to a peer saved at an `https://` address also needs this setting, because the encrypted connection needs an `http://` address. Direct sync no longer follows redirects. Pairing payloads now list the `noise1` transport, and devices publish a signed statement of it to their coordinator. A peer saved with an older version that has no public key, only a fingerprint, can't be reached until you accept its pairing payload again with `codemem sync pair --accept-file`. codemem now refuses to save or use a peer address with a path, such as `http://host:7337/codemem`, because the sync listener serves sync only at the root of its address. With encryption on, the sync listener caps sockets at 256 in total and 16 per address, and each address may start 600 requests a minute. `codemem sync doctor` lists each peer that needs attention. See [Encrypted direct sync](docs/direct-sync-encryption.md).
+
 ## [0.50.0-beta.5] - 2026-11-28
 
 ### Added

@@ -19,6 +19,11 @@ export {
 	AccountOwnerAssociationDirectoryError,
 	type AccountOwnerAssociationDirectoryProblem,
 } from "./account-owner-association-directory.js";
+export {
+	firstPeerAddressWithPath,
+	peerAddressPath,
+	peerAddressPathMessage,
+} from "./address-utils.js";
 export * as Api from "./api-types.js";
 export { extractApplyPatchPaths, MUTATING_TOOL_NAMES } from "./apply-patch.js";
 export * from "./attribution-assessment.js";
@@ -1728,6 +1733,9 @@ export {
 	syncPassPreflight,
 } from "./sync-pass.js";
 export {
+	httpsAddressMessage,
+	legacyPlaintextAllowed,
+	noiseRequiredHttpsMessage,
 	PEER_KEY_MISSING_MESSAGE,
 	type PeerTransportOptions,
 	PeerTransportRefused,

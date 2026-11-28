@@ -717,6 +717,8 @@ Legacy pairing and legacy coordinator invitations do not grant project access by
 
 For cross-network setups where peer addresses change frequently or mDNS does not cross VPN/network boundaries, codemem also supports optional coordinator-backed discovery with a self-hosted coordinator. The preferred deployment path is the built-in `codemem coordinator` service; see [docs/coordinator-discovery.md](docs/coordinator-discovery.md).
 
+Direct sync between devices is encrypted and authenticated over the same Noise channel the relay uses. Devices that haven't updated can't direct-sync with updated ones until they update, and they keep syncing through the relay. `sync_allow_legacy_plaintext` turns plaintext fallback back on for one device, and sync to a peer saved at an `https://` address needs it too. See [Encrypted direct sync](docs/direct-sync-encryption.md).
+
 When a coordinator's operator turns on relay, the local service also syncs with a peer through that coordinator's relay when direct sync fails and the two devices share a coordinator-managed Project. Relay is live only and end-to-end encrypted: both devices must be online, and the relay stores nothing and grants no access. Each device pins the relay key per coordinator group and pauses relay for a group when the key changes. `codemem sync relay-keys` lists the pins, and `codemem sync approve-relay-key <group> --key <candidate>` approves a change. Set `sync_relay_enabled` to `false` to turn relay off, then run `codemem service restart`, because the service reads the setting at startup. See [Relay](docs/relay.md) for status messages, privacy limits, and operator switches.
 
 ## Semantic recall

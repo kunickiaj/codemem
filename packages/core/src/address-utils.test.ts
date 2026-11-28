@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { MAX_PEER_ADDRESSES, mergeCoordinatorPeerAddresses } from "./address-utils.js";
+import {
+	firstPeerAddressWithPath,
+	MAX_PEER_ADDRESSES,
+	mergeCoordinatorPeerAddresses,
+	peerAddressPath,
+	peerAddressPathMessage,
+} from "./address-utils.js";
 
 const manualArchive = Array.from(
 	{ length: 160 },
@@ -206,5 +212,26 @@ describe("coordinator address normalization and explicit pairing", () => {
 				successfulAddress,
 			}),
 		).toEqual([...freshAddresses.slice(0, 7), successfulAddress]);
+	});
+});
+
+describe("peer address paths", () => {
+	it.each([
+		["http://10.0.0.2:7337", ""],
+		["http://10.0.0.2:7337/", ""],
+		["10.0.0.2:7337", ""],
+		["https://peer.example.test", ""],
+		["http://10.0.0.2:7337/codemem", "/codemem"],
+		["https://peer.example.test/a/b/", "/a/b"],
+	])("reads the path of %s as %j", (address, path) => {
+		expect(peerAddressPath(address)).toBe(path);
+	});
+
+	it("names the address codemem needs instead", () => {
+		expect(peerAddressPathMessage("https://peer.example.test:8443/codemem/")).toBe(
+			"Peer address https://peer.example.test:8443/codemem has a path. codemem needs the address without a path, such as https://peer.example.test:8443.",
+		);
+		expect(firstPeerAddressWithPath(["10.0.0.2:7337", "http://h/x"])).toBe("http://h/x");
+		expect(firstPeerAddressWithPath(["10.0.0.2:7337"])).toBeNull();
 	});
 });

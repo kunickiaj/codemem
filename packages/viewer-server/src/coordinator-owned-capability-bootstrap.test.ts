@@ -12,6 +12,13 @@ import {
 import { MemoryStore } from "../../core/src/store.js";
 import { createRecipientPolicyReconcilerEffects } from "./routes/sync.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 vi.mock("@codemem/core", async () => import("../../core/src/index.js"));
 
 const ORIGIN = "https://coordinator.example.test";

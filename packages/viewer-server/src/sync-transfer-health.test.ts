@@ -17,6 +17,13 @@ import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test
 import type { PeerSyncHealth } from "./application/sync-health.js";
 import { syncProtocolRoutes, syncRoutes } from "./routes/sync.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const now = new Date("2026-11-02T12:00:00.000Z");
 const recent = new Date("2026-11-02T11:59:00.000Z");
 const endpoints = ["/api/sync/status", "/api/sync/peers"] as const;

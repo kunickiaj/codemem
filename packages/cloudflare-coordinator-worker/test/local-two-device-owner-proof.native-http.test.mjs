@@ -424,7 +424,11 @@ function replicate(f, ops) {
 }
 
 async function syncServer(f) {
-	const app = f.h.createSyncApp({ storeFactory: () => f.b.store });
+	// These fixtures check the plaintext sync wire, so both sides run it with direct Noise off.
+	const app = f.h.createSyncApp({
+		storeFactory: () => f.b.store,
+		mode: { kind: "plain-direct", noiseActive: false },
+	});
 	const requests = [];
 	let url;
 	const server = createServer(async (incoming, response) => {
@@ -861,7 +865,7 @@ async function scopedCaptureAcceptance(f) {
 	// Arrange/Act: owner enrollment alone cannot authenticate signed A-to-B HTTP sync.
 	const server = await syncServer(f);
 	const denied = await f.h.syncOnce(f.a.store.db, f.b.deviceId, [server.url], {
-		keysDir: f.a.keysDir, scanner: f.a.store.scanner,
+		keysDir: f.a.keysDir, scanner: f.a.store.scanner, directNoise: { active: false },
 	});
 	// syncOnce refuses a missing local pin; separately prove the receiver denies signed HTTP.
 	const statusUrl = `${server.url}/v1/status`;
@@ -890,7 +894,7 @@ async function scopedCaptureAcceptance(f) {
 	f.b.store.db.prepare("UPDATE scope_memberships SET status='active' WHERE device_id=?").run(f.b.deviceId);
 	await assert.rejects(globalThis.fetch("https://example.test/not-owned"), /External network forbidden/);
 	const result = await f.h.syncOnce(f.a.store.db, f.b.deviceId, [server.url], {
-		keysDir: f.a.keysDir, scanner: f.a.store.scanner,
+		keysDir: f.a.keysDir, scanner: f.a.store.scanner, directNoise: { active: false },
 	});
 	// Assert: portable fields survive; local session context never crosses the replication wire.
 	assert.equal(result.ok, true, JSON.stringify(result));

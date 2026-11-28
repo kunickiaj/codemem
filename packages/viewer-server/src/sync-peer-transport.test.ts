@@ -47,11 +47,16 @@ async function pair(options: {
 	onGate?: () => void;
 	gateLimits?: Partial<DirectNoiseGateLimits>;
 	listenerLimits?: Partial<SyncListenerLimits>;
+	/** Plaintext fallback, on both sides, as sync_allow_legacy_plaintext turns on. Off by default. */
+	legacy?: boolean;
 }) {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	const plainPaths: string[] = [];
-	const app = createSyncApp({ storeFactory: f.storeFactory });
+	const app = createSyncApp({
+		storeFactory: f.storeFactory,
+		mode: { kind: "plain-direct", allowLegacyPlaintext: options.legacy ?? false },
+	});
 	const fetch = (request: Request) => {
 		const path = new URL(request.url).pathname;
 		plainPaths.push(path);
@@ -113,7 +118,7 @@ async function pair(options: {
 			keysDir: f.peerKeysDir,
 			dbPath: client.dbPath,
 			scanner: client.scanner,
-			directNoise: { active: true },
+			directNoise: { active: true, allowLegacy: options.legacy ?? false },
 		});
 	const policy = () => readPeerTransportPolicy(client.db, f.localDeviceId);
 	return { ...f, client, address, sync, policy, plainPaths };
@@ -151,8 +156,8 @@ it("refuses plaintext to a noise_required peer whose Upgrade is stripped", async
 	expect(syncPaths(p.plainPaths)).toEqual([]);
 });
 
-it("falls back to plaintext once for a legacy peer that does not offer Noise, without promoting it", async () => {
-	const p = await pair({ gate: false });
+it("falls back to plaintext once for a legacy peer that does not offer Noise, when fallback is on", async () => {
+	const p = await pair({ gate: false, legacy: true });
 
 	const result = await p.sync();
 
@@ -309,13 +314,14 @@ it("refuses plaintext when the peer is promoted while its upgrade is pending", a
 });
 
 it("does not let a plaintext status unlock a snapshot over Noise", async () => {
-	const p = await pair({ gate: false });
+	const p = await pair({ gate: false, legacy: true });
 	const execute = peerTransportExecutor({
 		db: p.client.db,
 		peerDeviceId: p.localDeviceId,
 		localDeviceId: p.peerDeviceId,
 		keysDir: p.peerKeysDir,
 		active: true,
+		allowLegacy: true,
 	});
 	const statusUrl = `http://${p.address}/v1/status`;
 	const headers = buildDirectPeerAuthHeaders({
@@ -518,5 +524,16 @@ it("sends no plaintext for a legacy peer when the listener's socket cap closes i
 		"noise_busy: peer still busy (closed with no answer) after 3 attempts; try again later",
 	);
 	expect(p.plainPaths).toEqual([]);
+	expect(p.policy()).toBe("legacy_plaintext");
+});
+
+it("refuses plaintext to a legacy peer that does not offer Noise, by default", async () => {
+	const p = await pair({ gate: false });
+
+	const result = await p.sync();
+
+	expect(result.ok).toBe(false);
+	expect(result.error).toContain("legacy_not_allowed");
+	expect(syncPaths(p.plainPaths)).toEqual([]);
 	expect(p.policy()).toBe("legacy_plaintext");
 });

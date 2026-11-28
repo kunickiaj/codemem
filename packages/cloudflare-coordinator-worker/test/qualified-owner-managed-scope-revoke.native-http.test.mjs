@@ -6,6 +6,10 @@ import test from "node:test";
 import { ownerHttpRequest } from "./owner-handoff-fixture.mjs";
 import { cookie, fields, groupId, journeyFixture, origin, recordFixtureHttpFailure, teamId } from "./qualified-owner-journey-fixture.mjs";
 
+// The profile listeners here serve the plaintext sync wire, as an older build does. The
+// recipient-policy capability probe uses the default transport, so it needs the fallback.
+process.env.CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT = "1";
+
 const reviewedIntent = {
 	version: 1, journey: "team",
 	team: { teamId, displayName: "Synthetic journey Team", futureProjectsInherit: true },
@@ -370,7 +374,7 @@ async function syncManagedAToB({ f, source, recipient }) {
 	const portableId = a.store.remember(sessionA, "discovery", "Portable managed memory", "A authored this shared fact before revocation.", 0.8, [],
 		{ visibility: "shared", workspace_id: scopeId, workspace_kind: "shared", origin_source: "manual" });
 	const portable = a.store.db.prepare("SELECT * FROM memory_items WHERE id=?").get(portableId);
-	const synced = await f.h.syncOnce(a.store.db, b.deviceId, [bServer.url], { keysDir: f.keysDir, dbPath: f.dbPath, scanner: a.store.scanner });
+	const synced = await f.h.syncOnce(a.store.db, b.deviceId, [bServer.url], { keysDir: f.keysDir, dbPath: f.dbPath, scanner: a.store.scanner, directNoise: { active: false } });
 	assert.equal(synced.ok, true, JSON.stringify(synced));
 	const imported = bStore.db.prepare("SELECT * FROM memory_items WHERE import_key=?").get(portable.import_key);
 	assert.ok(imported);
@@ -478,7 +482,7 @@ async function verifyCurrentManagedDenials(state, third, { independentTrust }) {
 	const deniedCacheA = await f.h.refreshScopeMembershipCache(a.store.db, { groupIds: [groupId], remoteUrl: origin, keysDir: f.keysDir, dbPath: f.dbPath });
 	assert.equal(deniedCacheA.status, "stale");
 	await assert.rejects(f.h.refreshAuthorizedCoordinatorPeerTrust(a.store, config, { keysDir: f.keysDir }), /403: device_revoked/);
-	const deniedSync = await f.h.syncOnce(a.store.db, b.deviceId, [bServer.url], { keysDir: f.keysDir, dbPath: f.dbPath, scanner: a.store.scanner });
+	const deniedSync = await f.h.syncOnce(a.store.db, b.deviceId, [bServer.url], { keysDir: f.keysDir, dbPath: f.dbPath, scanner: a.store.scanner, directNoise: { active: false } });
 	assert.equal(deniedSync.ok, false, JSON.stringify(deniedSync));
 	assert.equal((await requestManagedOps(state, recipient)).status, 401);
 	await refreshManagedProfile(f, third);
@@ -497,7 +501,7 @@ async function continueManagedBToC({ f, recipient }, third) {
 	const continuedId = bStore.remember(sessionB, "discovery", "B continues after A revocation", "B and C retain current policy access.", 0.8, [],
 		{ visibility: "shared", workspace_id: scopeId, workspace_kind: "shared", origin_source: "manual" });
 	const continued = bStore.db.prepare("SELECT * FROM memory_items WHERE id=?").get(continuedId);
-	const continuedSync = await f.h.syncOnce(bStore.db, c.deviceId, [cServer.url], { keysDir: b.keysDir, dbPath: b.dbPath, scanner: bStore.scanner });
+	const continuedSync = await f.h.syncOnce(bStore.db, c.deviceId, [cServer.url], { keysDir: b.keysDir, dbPath: b.dbPath, scanner: bStore.scanner, directNoise: { active: false } });
 	assert.equal(continuedSync.ok, true, JSON.stringify(continuedSync));
 	assert.equal(cStore.db.prepare("SELECT actor_id FROM memory_items WHERE import_key=?").get(continued.import_key).actor_id, continued.actor_id);
 }

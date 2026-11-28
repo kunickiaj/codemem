@@ -23,7 +23,11 @@ async function fixture() {
 	cleanups.push(f.cleanup);
 	const relay = createSyncChannelDispatcher({ storeFactory: f.storeFactory });
 	const noise = createSyncChannelDispatcher({ storeFactory: f.storeFactory, mode: "noise-direct" });
-	const plainApp = createSyncApp({ storeFactory: f.storeFactory });
+	// The reference listener serves plaintext, as sync_allow_legacy_plaintext allows.
+	const plainApp = createSyncApp({
+		storeFactory: f.storeFactory,
+		mode: { kind: "plain-direct", allowLegacyPlaintext: true },
+	});
 	const plain = async (dto: SyncChannelRequest) => {
 		const headers = new Headers(dto.headers);
 		for (const name of ["host", "content-length", "connection"]) headers.delete(name);
@@ -125,7 +129,7 @@ it("refuses a relay request whose channel proved another key", async () => {
 });
 
 it.each(["/v1/status", "/v1/snapshot"])(
-	"never tries bootstrap-grant auth for %s over a channel, unlike the plain listener",
+	"never tries bootstrap-grant auth for %s over a channel, unlike the plain listener's status",
 	async (target) => {
 		const f = await fixture();
 		const config = join(dirname(f.store.dbPath), "config.json");
@@ -157,6 +161,7 @@ it.each(["/v1/status", "/v1/snapshot"])(
 		expect(relay.status).toBe(401);
 		expect(noise.status).toBe(401);
 		expect(plain.status).toBe(401);
-		expect(fetch).toHaveBeenCalled();
+		// With Noise on, the plain listener checks a grant only on status, which pins the worker.
+		expect(fetch.mock.calls.length > 0).toBe(target === "/v1/status");
 	},
 );

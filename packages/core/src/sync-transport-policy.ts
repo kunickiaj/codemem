@@ -6,7 +6,7 @@ import type { Database } from "better-sqlite3";
  * evidence from peers that do advertise it is safe because nothing enforces it
  * yet. Every Noise behavior turns on together when this flips.
  */
-export const DIRECT_NOISE_ACTIVE = false;
+export const DIRECT_NOISE_ACTIVE = true;
 
 /** Sync feature a device lists in its signed transport statement. */
 export const DIRECT_NOISE_FEATURE = "direct_noise_v1";

@@ -38,6 +38,13 @@ import * as vectorMigration from "./vector-migration.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 import * as vectors from "./vectors.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise
+// off, as every build did before activation. Noise behavior has its own tests.
+vi.mock("./sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("./sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 beforeEach(() => {
 	vi.spyOn(syncAuth, "buildDirectPeerAuthHeaders").mockReturnValue({});
 	vi.spyOn(syncHttpClient, "requestJson").mockImplementation(async () => {

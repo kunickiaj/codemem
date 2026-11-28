@@ -1,4 +1,4 @@
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { serve } from "@hono/node-server";
@@ -24,6 +24,7 @@ import {
 	titles,
 } from "./relay-sync-test-fixtures.js";
 import { ORIGIN, SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
+import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
 const cleanups = relaySyncCleanups;
 afterEach(async () => {
@@ -56,14 +57,32 @@ function persistedAddresses(f: Awaited<ReturnType<typeof fixture>>) {
 		.get(f.remote.localDeviceId);
 }
 
-async function ordinarySyncServer(f: Awaited<ReturnType<typeof fixture>>) {
-	const app = createSyncApp({ storeFactory: f.remote.storeFactory });
+/**
+ * The peer's own sync listener at a direct address. `noise` attaches the upgrade gate a
+ * current build serves. Without it the listener is an older build's, which offers only
+ * plaintext. `legacy` serves plaintext as sync_allow_legacy_plaintext does.
+ */
+async function ordinarySyncServer(
+	f: Awaited<ReturnType<typeof fixture>>,
+	options: { noise: boolean; legacy?: boolean },
+) {
+	const serverKeysDir = join(dirname(f.remote.peerKeysDir), "local-keys");
+	const app = createSyncApp({
+		storeFactory: f.remote.storeFactory,
+		...(options.legacy ? { mode: { kind: "plain-direct", allowLegacyPlaintext: true } } : {}),
+	});
 	const requests: Request[] = [];
+	const createServer = options.noise
+		? createGuardedSyncServer({
+				directNoise: { storeFactory: f.remote.storeFactory, keysDir: serverKeysDir },
+			})
+		: undefined;
 	const url = await new Promise<string>((resolve) => {
 		const server = serve(
 			{
 				hostname: "127.0.0.1",
 				port: 0,
+				...(createServer ? { createServer } : {}),
 				fetch: (request) => {
 					vi.stubEnv("CODEMEM_KEYS_DIR", join(dirname(f.remote.peerKeysDir), "local-keys"));
 					requests.push(request);
@@ -267,6 +286,40 @@ it("keeps the replication cursor and records relay_frame_invalid for a truncated
 	expect(f.factory.open).toHaveBeenCalledTimes(1);
 }, 30000);
 
+it("selects the relay when the direct listener accepts the connection but never answers the upgrade", async () => {
+	// Arrange: a listener that accepts TCP and then says nothing, as a stuck or filtered peer does.
+	const f = await fixture();
+	const sockets: Socket[] = [];
+	const silent = createServer((socket) => sockets.push(socket));
+	await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+	cleanups.push(async () => {
+		for (const socket of sockets) socket.destroy();
+		await new Promise((resolve) => silent.close(resolve));
+	});
+	const { port } = silent.address() as { port: number };
+	f.client.db
+		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
+		.run(JSON.stringify([`http://127.0.0.1:${port}`]), f.remote.localDeviceId);
+	f.seed("remote", "silent-direct-item");
+	await f.target.connect(new AbortController().signal, relayDeadline());
+	// Act
+	const result = await runSyncPass(f.client.db, f.remote.localDeviceId, {
+		keysDir: f.remote.peerKeysDir,
+		dbPath: f.options.dbPath,
+		scanner: f.client.scanner,
+		reachability: {
+			scopeId: SCOPE,
+			logicalOrigin: ORIGIN,
+			relay: f.source,
+			deadlineMs: performance.now() + 30000,
+		},
+	});
+	// Assert: the timed-out upgrade counts as unreachable, so the relay carries the pull.
+	expect(result).toMatchObject({ ok: true, transport: "relay", opsIn: 1 });
+	expect(result.addressErrors?.[0]?.error).toContain("peer unreachable");
+	expect(titles(f, "client")).toEqual(["silent-direct-item"]);
+}, 30000);
+
 it("selects the actual relay after a persisted direct address fails and completes authorized Space sync", async () => {
 	// Arrange: a closed, owned loopback port produces an actual pre-authentication network failure.
 	const f = await fixture();
@@ -360,14 +413,73 @@ it("reports failed relay selection without saving an ACK or replaying payload wh
 	});
 }, 10000);
 
-it("selects healthy ordinary HTTP for an authorized Space pull without contacting the available relay", async () => {
+it("selects direct Noise for an authorized Space pull without contacting the available relay", async () => {
+	// Arrange: the peer's listener and the registered relay target are both available.
+	const f = await fixture();
+	f.seed("remote", "direct-noise-item");
+	await f.target.connect(new AbortController().signal, relayDeadline());
+	const beforeChecks = f.relay.checks.length;
+	const relayWrites = observeRelayWrites();
+	const direct = await ordinarySyncServer(f, { noise: true });
+	// Act: use the public selector and its default executor.
+	const result = await runSyncPass(f.client.db, f.remote.localDeviceId, {
+		keysDir: f.remote.peerKeysDir,
+		dbPath: f.options.dbPath,
+		scanner: f.client.scanner,
+		reachability: {
+			scopeId: SCOPE,
+			logicalOrigin: ORIGIN,
+			relay: f.source,
+			deadlineMs: relayDeadline(),
+		},
+	});
+	// Assert: the pull ran inside the encrypted channel, and nothing reached the relay.
+	expect(result).toMatchObject({ ok: true, transport: "direct", opsIn: 1 });
+	expect(titles(f, "client")).toEqual(["direct-noise-item"]);
+	expect(direct.requests.map((request) => new URL(request.url).pathname)).toEqual([]);
+	expect(f.relay.checks).toHaveLength(beforeChecks);
+	expect(relayWrites()).toBe(0);
+	expect(persistedAddresses(f)).toMatchObject({
+		addresses_json: JSON.stringify([direct.url]),
+		last_success_address: direct.url,
+	});
+}, 10000);
+
+it("carries an authorized Space pull over the relay when the direct peer offers no Noise", async () => {
+	// Arrange: the direct address answers as an older build, with plaintext only.
+	const f = await fixture();
+	f.seed("remote", "older-peer-item");
+	await f.target.connect(new AbortController().signal, relayDeadline());
+	const direct = await ordinarySyncServer(f, { noise: false });
+	// Act
+	const result = await runSyncPass(f.client.db, f.remote.localDeviceId, {
+		keysDir: f.remote.peerKeysDir,
+		dbPath: f.options.dbPath,
+		scanner: f.client.scanner,
+		reachability: {
+			scopeId: SCOPE,
+			logicalOrigin: ORIGIN,
+			relay: f.source,
+			deadlineMs: relayDeadline(),
+		},
+	});
+	// Assert: no plaintext sync request went to the direct address, and the relay carried the pull.
+	expect(result).toMatchObject({ ok: true, transport: "relay", opsIn: 1 });
+	expect(titles(f, "client")).toEqual(["older-peer-item"]);
+	expect(
+		direct.requests.filter((request) => new URL(request.url).pathname !== "/v1/noise"),
+	).toEqual([]);
+}, 10000);
+
+it("selects plaintext ordinary HTTP for an older peer when sync_allow_legacy_plaintext is on", async () => {
 	// Arrange: ordinary HTTP and the registered relay target are both available with real identities.
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
 	const f = await fixture();
 	f.seed("remote", "ordinary-direct-item");
 	await f.target.connect(new AbortController().signal, relayDeadline());
 	const beforeChecks = f.relay.checks.length;
 	const relayWrites = observeRelayWrites();
-	const direct = await ordinarySyncServer(f);
+	const direct = await ordinarySyncServer(f, { noise: false, legacy: true });
 	// Act: use the public selector and its normal HTTP executor without replacing any capability.
 	const result = await runSyncPass(f.client.db, f.remote.localDeviceId, {
 		keysDir: f.remote.peerKeysDir,
@@ -386,7 +498,9 @@ it("selects healthy ordinary HTTP for an authorized Space pull without contactin
 	expect(direct.requests.some((request) => new URL(request.url).pathname === "/v1/status")).toBe(
 		true,
 	);
-	for (const request of direct.requests) {
+	for (const request of direct.requests.filter(
+		(request) => new URL(request.url).pathname !== "/v1/noise",
+	)) {
 		expect(request.headers.get("x-opencode-signature")).toBeTruthy();
 		expect(request.headers.get("x-codemem-signature")).toBeTruthy();
 		expect(request.headers.get("x-codemem-recipient")).toBe(f.remote.localDeviceId);

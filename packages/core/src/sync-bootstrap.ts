@@ -236,10 +236,12 @@ export async function fetchAllSnapshotPages(
 			[SYNC_CAPABILITY_HEADER]: LOCAL_SYNC_CAPABILITY,
 		};
 
+		// A snapshot page never follows a redirect, even without a recipient header.
 		const [status, payload] = await requestExecutor("GET", url, {
 			operation: "snapshot",
 			headers,
 			timeoutS,
+			redirect: "error",
 		});
 		if (status !== 200 || !payload) throw snapshotPageFailure(status, payload);
 
