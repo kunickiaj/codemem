@@ -4519,12 +4519,45 @@ function skipOwnRetiredOrAppliedOp(
 	if (opInWithdrawnScope(db, op)) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (opTargetsAmbiguousCopies(db, op)) return true;
+	if (recreatesDeletedMemory(db, op)) return true;
 	return (
 		d
 			.select({ one: sql<number>`1` })
 			.from(schema.replicationOps)
 			.where(eq(schema.replicationOps.op_id, op.op_id))
 			.get() !== undefined
+	);
+}
+
+/**
+ * Whether an op would create a memory this device stores no copy of, though a
+ * deletion recorded for its key is at least as new. A delete for a memory this
+ * device lacks leaves only that op as a tombstone, so an older upsert arriving
+ * later would bring the memory back. The clocks compare as they do against a
+ * stored row: the op applies only when it is newer.
+ */
+function recreatesDeletedMemory(db: Database, op: ReplicationOp): boolean {
+	if (op.entity_type !== "memory_item") return false;
+	if (op.op_type !== "upsert" && op.op_type !== REASSIGN_SCOPE_OP_TYPE) return false;
+	if (db.prepare("SELECT 1 FROM memory_items WHERE import_key = ? LIMIT 1").get(op.entity_id))
+		return false;
+	const tombstones = db
+		.prepare(
+			`SELECT clock_rev, clock_updated_at, clock_device_id FROM replication_ops
+			 WHERE entity_type = 'memory_item' AND entity_id = ? AND op_type = 'delete'`,
+		)
+		.all(op.entity_id) as Array<{
+		clock_rev: number;
+		clock_updated_at: string;
+		clock_device_id: string;
+	}>;
+	const opClock = clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id);
+	return tombstones.some(
+		(tombstone) =>
+			!isNewerClock(
+				opClock,
+				clockTuple(tombstone.clock_rev, tombstone.clock_updated_at, tombstone.clock_device_id),
+			),
 	);
 }
 
