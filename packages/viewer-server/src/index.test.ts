@@ -21142,8 +21142,7 @@ describe("viewer-server", () => {
 
 					expect(res.status).toBe(200);
 					expect(await res.json()).toMatchObject({
-						default_space_membership: null,
-						setup_warning: null,
+						request: { status: "approved" },
 					});
 					expect(fetchMock).toHaveBeenCalledTimes(1);
 				} finally {
@@ -21156,7 +21155,7 @@ describe("viewer-server", () => {
 			}
 		});
 
-		it("does not auto-grant when the canonical default Space is missing or wrong kind", async () => {
+		it("does not look up Spaces on approval even when legacy settings request an auto-grant", async () => {
 			const configPath = join(mkdtempSync(join(tmpdir(), "codemem-config-test-")), "config.json");
 			const prevConfig = process.env.CODEMEM_CONFIG;
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -21207,6 +21206,9 @@ describe("viewer-server", () => {
 						}),
 					});
 					expect(saved.status).toBe(200);
+					expect((await saved.json()).preferences).not.toHaveProperty(
+						"auto_grant_default_space_on_join",
+					);
 
 					const res = await app.request("/api/coordinator/admin/join-requests/req-1/approve", {
 						method: "POST",
@@ -21214,10 +21216,9 @@ describe("viewer-server", () => {
 
 					expect(res.status).toBe(200);
 					expect(await res.json()).toMatchObject({
-						default_space_membership: null,
-						setup_warning: null,
+						request: { status: "approved" },
 					});
-					expect(fetchMock).toHaveBeenCalledTimes(2);
+					expect(fetchMock).toHaveBeenCalledTimes(1);
 				} finally {
 					cleanup();
 				}
@@ -21382,7 +21383,7 @@ describe("viewer-server", () => {
 			try {
 				process.env.CODEMEM_CONFIG = configPath;
 				// No admin secret: the defaults stay readable, but they seed new pairings'
-				// Project filters and default grants, so only the admin device saves them.
+				// Project filters, so only the admin device saves them.
 				delete process.env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET;
 				writeFileSync(
 					configPath,
@@ -21401,7 +21402,6 @@ describe("viewer-server", () => {
 							group_id: "team-a",
 							auto_seed_scope: true,
 							default_space_scope_id: null,
-							auto_grant_default_space_on_join: false,
 							updated_at: null,
 						},
 					});

@@ -12,12 +12,10 @@ describe("coordinator admin legacy group card helpers", () => {
 					displayName: "Team Alpha",
 					defaultSpaceScopeId: "team:team-alpha:default",
 					defaultSpaceLabel: "Team Alpha",
-					autoGrantDefaultSpaceOnJoin: true,
 					setupWarning: null,
 				},
 			}),
 		).toMatchObject({
-			autoGrant: "On for the default Space",
 			defaultSpace: "Team Alpha",
 		});
 	});
@@ -31,12 +29,10 @@ describe("coordinator admin legacy group card helpers", () => {
 					displayName: "Team Alpha",
 					defaultSpaceScopeId: "team:team-alpha:default",
 					defaultSpaceLabel: "Team Alpha",
-					autoGrantDefaultSpaceOnJoin: true,
 					setupWarning: null,
 				},
 			}),
 		).toMatchObject({
-			autoGrant: "Open legacy group defaults to inspect",
 			defaultSpace: "Open legacy group defaults to inspect",
 		});
 	});
@@ -50,7 +46,6 @@ describe("coordinator admin legacy group card helpers", () => {
 					projects_exclude: [],
 					auto_seed_scope: true,
 					default_space_scope_id: "",
-					auto_grant_default_space_on_join: false,
 					loaded: true,
 					loading: false,
 					availability: "fresh",
@@ -63,7 +58,6 @@ describe("coordinator admin legacy group card helpers", () => {
 				},
 			}),
 		).toMatchObject({
-			autoGrant: "Off — Space access stays explicit",
 			defaultSpace: "Not configured",
 		});
 	});
@@ -77,7 +71,6 @@ describe("coordinator admin legacy group card helpers", () => {
 					projects_exclude: [],
 					auto_seed_scope: true,
 					default_space_scope_id: "",
-					auto_grant_default_space_on_join: false,
 					loaded: true,
 					loading: false,
 					availability: "fresh",
@@ -93,12 +86,10 @@ describe("coordinator admin legacy group card helpers", () => {
 					displayName: "Team Alpha",
 					defaultSpaceScopeId: "team:team-alpha:default",
 					defaultSpaceLabel: "Team Alpha",
-					autoGrantDefaultSpaceOnJoin: true,
 					setupWarning: null,
 				},
 			}),
 		).toMatchObject({
-			autoGrant: "Off — Space access stays explicit",
 			defaultSpace: "Not configured",
 		});
 	});

@@ -93,7 +93,6 @@ export function createCoordinatorAdminActions(
 				default_space?:
 					| {
 							scope?: { scope_id?: string; label?: string | null } | null;
-							preferences?: { auto_grant_default_space_on_join?: boolean } | null;
 					  }
 					| { scope_id?: string; label?: string | null }
 					| null;
@@ -114,11 +113,6 @@ export function createCoordinatorAdminActions(
 			const defaultSpace = ((defaultSpaceContainer && "scope" in defaultSpaceContainer
 				? defaultSpaceContainer.scope
 				: defaultSpaceContainer) ?? {}) as { scope_id?: string; label?: string | null };
-			const defaultSpacePreferences = (
-				defaultSpaceContainer && "preferences" in defaultSpaceContainer
-					? defaultSpaceContainer.preferences
-					: null
-			) as { auto_grant_default_space_on_join?: boolean } | null;
 			const defaultSpaceScopeId = String(defaultSpace?.scope_id || "");
 			coordinatorAdminState.createGroupId = "";
 			coordinatorAdminState.createGroupDisplayName = "";
@@ -127,10 +121,6 @@ export function createCoordinatorAdminActions(
 				displayName: String(result.group?.display_name || requestedDisplayName || ""),
 				defaultSpaceScopeId,
 				defaultSpaceLabel: String(defaultSpace?.label || ""),
-				autoGrantDefaultSpaceOnJoin:
-					typeof defaultSpacePreferences?.auto_grant_default_space_on_join === "boolean"
-						? defaultSpacePreferences.auto_grant_default_space_on_join
-						: null,
 				setupWarning: result.setup_warning || null,
 			};
 			try {

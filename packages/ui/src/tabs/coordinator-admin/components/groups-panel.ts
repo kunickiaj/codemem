@@ -58,7 +58,6 @@ function emptyDraft(): GroupPreferencesDraft {
 		projects_exclude: [],
 		auto_seed_scope: true,
 		default_space_scope_id: "",
-		auto_grant_default_space_on_join: false,
 		loaded: false,
 		loading: false,
 		availability: "unknown",
@@ -97,7 +96,6 @@ export async function loadGroupPreferences(
 			projects_exclude: Array.isArray(prefs.projects_exclude) ? [...prefs.projects_exclude] : [],
 			auto_seed_scope: prefs.auto_seed_scope,
 			default_space_scope_id: prefs.default_space_scope_id || "",
-			auto_grant_default_space_on_join: prefs.auto_grant_default_space_on_join === true,
 			loaded: true,
 			loading: false,
 			availability: "fresh",
@@ -184,7 +182,6 @@ async function saveGroupPreferences(groupId: string, renderShell: () => void): P
 		projects_exclude: initial.projects_exclude.length > 0 ? [...initial.projects_exclude] : null,
 		auto_seed_scope: initial.auto_seed_scope,
 		default_space_scope_id: initial.default_space_scope_id || null,
-		auto_grant_default_space_on_join: initial.auto_grant_default_space_on_join,
 	};
 	coordinatorAdminState.groupPreferencesDrafts.set(groupId, {
 		...initial,
@@ -281,7 +278,6 @@ function renderGroupPreferencesEditor(
 		);
 	}
 	const autoSeedLabelId = `coord-admin-scope-autoseed-${groupId}`;
-	const autoGrantLabelId = `coord-admin-default-space-autogrant-${groupId}`;
 	const includeLabelId = `coord-admin-scope-include-${groupId}`;
 	const excludeLabelId = `coord-admin-scope-exclude-${groupId}`;
 	const mutationsFresh = ready && draft.availability === "fresh" && !draft.loading;
@@ -354,30 +350,6 @@ function renderGroupPreferencesEditor(
 					coordinatorAdminState.groupPreferencesDrafts.set(groupId, {
 						...current,
 						auto_seed_scope: checked,
-					});
-					renderShell();
-				},
-				thumbClassName: "coordinator-admin-switch-thumb",
-			}),
-		),
-		h(
-			"label",
-			{ class: "coordinator-admin-inline-filter" },
-			h(
-				"span",
-				{ class: "section-meta", id: autoGrantLabelId },
-				"Auto-grant default Space on coordinator join",
-			),
-			h(RadixSwitch, {
-				"aria-labelledby": autoGrantLabelId,
-				checked: draft.auto_grant_default_space_on_join,
-				className: "coordinator-admin-switch",
-				disabled: !mutationsFresh || draft.saving || !draft.default_space_scope_id,
-				onCheckedChange: (checked: boolean) => {
-					const current = coordinatorAdminState.groupPreferencesDrafts.get(groupId) ?? draft;
-					coordinatorAdminState.groupPreferencesDrafts.set(groupId, {
-						...current,
-						auto_grant_default_space_on_join: checked,
 					});
 					renderShell();
 				},
@@ -466,11 +438,7 @@ function renderTeamSetupGuide(renderShell: () => void): ReturnType<typeof h> {
 	const guide = coordinatorAdminState.teamSetupGuide;
 	if (!guide) return null;
 	const title = coordinatorGroupPresentationName(guide.groupId, guide.displayName);
-	const warningStepById: Record<string, string> = {
-		default_space: "default Space setup",
-		default_space_grant: "default Space access grant",
-	};
-	const warningStep = warningStepById[guide.setupWarning?.step || ""] || "default Space setup";
+	const spaceLabel = guide.defaultSpaceLabel || "Default Space";
 	return h(
 		"div",
 		{ class: "peer-meta coordinator-admin-empty-state" },
@@ -484,22 +452,25 @@ function renderTeamSetupGuide(renderShell: () => void): ReturnType<typeof h> {
 			? h(
 					"div",
 					{ class: "peer-meta coordinator-admin-inline-warning" },
-					`Legacy coordinator group created, but ${warningStep} failed. Automatic repair is not available yet; use Spaces to inspect or create transport access manually. Sharing policy is unchanged.`,
+					"Legacy coordinator group created, but default Space setup failed. Open Spaces to check or set up access.",
 				)
 			: h(
 					"div",
 					{ class: "peer-submeta" },
 					guide.defaultSpaceScopeId
-						? guide.defaultSpaceLabel
-							? `Default Space ready: ${guide.defaultSpaceLabel}. New devices can receive this Space when auto-grant is enabled.`
-							: "Default Space ready. New devices can receive this Space when auto-grant is enabled."
+						? `${spaceLabel} is ready.`
 						: "Default Space status is unknown. Check Spaces before inviting teammates.",
 				),
 		h(
 			"ol",
 			{ class: "peer-submeta" },
-			h("li", null, "Review legacy group defaults and the auto-grant default Space setting."),
+			h("li", null, "Review legacy group defaults."),
 			h("li", null, "Use legacy enrollment only when compatibility or recovery requires it."),
+			h(
+				"li",
+				null,
+				"Approval enrolls the device for discovery and pairing. It does not share Projects.",
+			),
 			h("li", null, "Open Sharing for Team membership and Project access."),
 		),
 		h(
@@ -584,6 +555,38 @@ export interface GroupsPanelDeps {
 	) => void;
 	renderShell: () => void;
 	reloadData: () => void;
+}
+
+function groupListNotice(opts: {
+	notApplicable: boolean;
+	known: boolean;
+	hasGroups: boolean;
+	ready: boolean;
+	showArchived: boolean;
+}) {
+	if (opts.notApplicable)
+		return h(
+			"div",
+			{ class: "peer-meta" },
+			"Complete legacy coordinator setup before loading coordinator groups. No group list is expected yet.",
+		);
+	const props = { class: "peer-meta coordinator-admin-empty-state" };
+	if (!opts.known)
+		return h(
+			"div",
+			props,
+			"Coordinator groups are unavailable. Retry to load current groups; no empty result is being assumed.",
+		);
+	if (opts.hasGroups) return null;
+	if (!opts.ready)
+		return h("div", props, "Coordinator group browsing will appear here once setup is complete.");
+	return h(
+		"div",
+		props,
+		opts.showArchived
+			? "No coordinator groups are available yet."
+			: "No active coordinator groups yet. Create one only for legacy discovery or recovery.",
+	);
 }
 
 export function renderGroupsPanel(deps: GroupsPanelDeps) {
@@ -723,261 +726,231 @@ export function renderGroupsPanel(deps: GroupsPanelDeps) {
 				),
 			);
 		})(),
-		groupsNotApplicable
-			? h(
-					"div",
-					{ class: "peer-meta" },
-					"Complete legacy coordinator setup before loading coordinator groups. No group list is expected yet.",
-				)
-			: !groupsKnown
-				? h(
+		groupListNotice({
+			notApplicable: groupsNotApplicable,
+			known: groupsKnown,
+			hasGroups: visibleGroups.length > 0,
+			ready: summary.readiness === "ready",
+			showArchived: coordinatorAdminState.showArchivedGroups,
+		}) ??
+			h(
+				"div",
+				{ class: "peer-list" },
+				visibleGroups.map((group) => {
+					const selected = group.group_id === selectedGroup;
+					const pending = coordinatorAdminState.groupActionPendingId === group.group_id;
+					const archived = Boolean(group.archived_at);
+					const draftName =
+						coordinatorAdminState.groupRenameDrafts.get(group.group_id) ?? group.display_name ?? "";
+					const presentationName =
+						draftName.trim() ||
+						coordinatorGroupPresentationName(group.group_id, group.display_name);
+					const scopeOpen = coordinatorAdminState.groupPreferencesOpen.has(group.group_id);
+					const domainsOpen = coordinatorAdminState.groupScopeManagementOpen.has(group.group_id);
+					const archiveActionKind = archived ? "unarchive" : "archive";
+					const archivePending =
+						pending && coordinatorAdminState.groupActionPendingKind === archiveActionKind;
+					const archiveActionLabel = archiveButtonLabel(archived, archivePending);
+					const overview = teamCardOverview({
+						groupId: group.group_id,
+						preferences: coordinatorAdminState.groupPreferencesDrafts.get(group.group_id),
+						scopeManagement: coordinatorAdminState.groupScopeManagementDrafts.get(group.group_id),
+						setupGuide: coordinatorAdminState.teamSetupGuide,
+					});
+					return h(
 						"div",
-						{ class: "peer-meta coordinator-admin-empty-state" },
-						"Coordinator groups are unavailable. Retry to load current groups; no empty result is being assumed.",
-					)
-				: !visibleGroups.length
-					? h(
+						{ class: "peer-card peer-card--padded", key: group.group_id },
+						h("div", { class: "peer-title" }, h("strong", null, presentationName)),
+						h(
 							"div",
-							{ class: "peer-meta coordinator-admin-empty-state" },
-							summary.readiness === "ready"
-								? coordinatorAdminState.showArchivedGroups
-									? "No coordinator groups are available yet."
-									: "No active coordinator groups yet. Create one only for legacy discovery or recovery."
-								: "Coordinator group browsing will appear here once setup is complete.",
-						)
-					: h(
+							{ class: "peer-submeta" },
+							archived ? "Archived coordinator group" : "Active coordinator group",
+						),
+						h(
+							"details",
+							{ class: "coordinator-admin-diagnostics" },
+							h("summary", null, "Diagnostics"),
+							h("div", { class: "peer-meta" }, `Group ID ${group.group_id}`),
+						),
+						h(
 							"div",
-							{ class: "peer-list" },
-							visibleGroups.map((group) => {
-								const selected = group.group_id === selectedGroup;
-								const pending = coordinatorAdminState.groupActionPendingId === group.group_id;
-								const archived = Boolean(group.archived_at);
-								const draftName =
-									coordinatorAdminState.groupRenameDrafts.get(group.group_id) ??
-									group.display_name ??
-									"";
-								const presentationName =
-									draftName.trim() ||
-									coordinatorGroupPresentationName(group.group_id, group.display_name);
-								const scopeOpen = coordinatorAdminState.groupPreferencesOpen.has(group.group_id);
-								const domainsOpen = coordinatorAdminState.groupScopeManagementOpen.has(
-									group.group_id,
-								);
-								const archiveActionKind = archived ? "unarchive" : "archive";
-								const archivePending =
-									pending && coordinatorAdminState.groupActionPendingKind === archiveActionKind;
-								const archiveActionLabel = archiveButtonLabel(archived, archivePending);
-								const overview = teamCardOverview({
-									groupId: group.group_id,
-									preferences: coordinatorAdminState.groupPreferencesDrafts.get(group.group_id),
-									scopeManagement: coordinatorAdminState.groupScopeManagementDrafts.get(
-										group.group_id,
-									),
-									setupGuide: coordinatorAdminState.teamSetupGuide,
-								});
-								return h(
+							{ class: "coordinator-admin-summary-grid" },
+							h(
+								"div",
+								{ class: "coordinator-admin-summary-card" },
+								h("span", { class: "section-meta" }, "Default Space"),
+								h("strong", null, overview.defaultSpace),
+							),
+							h(
+								"div",
+								{ class: "coordinator-admin-summary-card" },
+								h("span", { class: "section-meta" }, "Spaces"),
+								h("strong", null, overview.spaces),
+							),
+						),
+						configuredGroup === group.group_id
+							? h(
 									"div",
-									{ class: "peer-card peer-card--padded", key: group.group_id },
-									h("div", { class: "peer-title" }, h("strong", null, presentationName)),
-									h(
-										"div",
-										{ class: "peer-submeta" },
-										archived ? "Archived coordinator group" : "Active coordinator group",
-									),
-									h(
-										"details",
-										{ class: "coordinator-admin-diagnostics" },
-										h("summary", null, "Diagnostics"),
-										h("div", { class: "peer-meta" }, `Group ID ${group.group_id}`),
-									),
-									h(
-										"div",
-										{ class: "coordinator-admin-summary-grid" },
-										h(
-											"div",
-											{ class: "coordinator-admin-summary-card" },
-											h("span", { class: "section-meta" }, "Default Space"),
-											h("strong", null, overview.defaultSpace),
-										),
-										h(
-											"div",
-											{ class: "coordinator-admin-summary-card" },
-											h("span", { class: "section-meta" }, "Auto-grant"),
-											h("strong", null, overview.autoGrant),
-										),
-										h(
-											"div",
-											{ class: "coordinator-admin-summary-card" },
-											h("span", { class: "section-meta" }, "Spaces"),
-											h("strong", null, overview.spaces),
-										),
-									),
-									configuredGroup === group.group_id
-										? h(
-												"div",
-												{ class: "peer-submeta" },
-												"This node uses this coordinator group for discovery.",
-											)
-										: null,
-									h(
-										"label",
-										{ class: "coordinator-admin-field" },
-										h("span", null, "Legacy group display name"),
-										h(TextInput, {
-											class: "peer-scope-input",
-											disabled: !fresh || pending,
-											onInput: (event) => {
-												coordinatorAdminState.groupRenameDrafts.set(
-													group.group_id,
-													String((event.currentTarget as HTMLInputElement).value || ""),
-												);
-											},
-											type: "text",
-											value: draftName,
-										}),
-									),
-									h(
-										"div",
-										{ class: "peer-actions" },
-										h(
-											"button",
-											{
-												class: "settings-button",
-												disabled: !fresh || selected,
-												onClick: () => {
-													setAdminTargetGroup(group.group_id);
-													reloadData();
-												},
-												type: "button",
-											},
-											selected ? "Managing" : "Manage group",
-										),
-										h(
-											"button",
-											{
-												class: "settings-button",
-												disabled: !fresh || pending,
-												onClick: () => runGroup(group.group_id, draftName, "rename"),
-												type: "button",
-											},
-											pending && coordinatorAdminState.groupActionPendingKind === "rename"
-												? "Renaming…"
-												: "Rename group",
-										),
-										h(
-											"button",
-											{
-												"aria-expanded": scopeOpen,
-												"aria-controls": `coord-admin-project-defaults-drawer-${group.group_id}`,
-												class: "settings-button coordinator-admin-scope-trigger",
-												"data-state": scopeOpen ? "open" : "closed",
-												disabled: pending,
-												onClick: () => {
-													if (scopeOpen) {
-														closeGroupPreferences(group.group_id, renderShell);
-													} else {
-														void openGroupPreferences(group.group_id, renderShell);
-													}
-												},
-												type: "button",
-											},
-											h("span", null, "Legacy group defaults"),
-											h(
-												"span",
-												{ "aria-hidden": "true", class: "device-row-chevron" },
-												h(ChevronRightIcon, null),
-											),
-										),
-										h(
-											"button",
-											{
-												"aria-expanded": domainsOpen,
-												"aria-controls": `coord-admin-spaces-drawer-${group.group_id}`,
-												class: "settings-button coordinator-admin-scope-trigger",
-												"data-state": domainsOpen ? "open" : "closed",
-												disabled: pending,
-												onClick: () => {
-													if (domainsOpen) {
-														closeGroupScopeManagement(group.group_id, renderShell);
-													} else {
-														openGroupScopeManagement(group.group_id, renderShell);
-													}
-												},
-												type: "button",
-											},
-											h("span", null, "Spaces & access"),
-											h(
-												"span",
-												{ "aria-hidden": "true", class: "device-row-chevron" },
-												h(ChevronRightIcon, null),
-											),
-										),
-										h(
-											"button",
-											{
-												class: archived ? "settings-button" : "settings-button danger",
-												disabled: !fresh || pending,
-												onClick: () =>
-													runGroup(
-														group.group_id,
-														group.display_name || group.group_id,
-														archiveActionKind,
-													),
-												type: "button",
-											},
-											archiveActionLabel,
-										),
-									),
-									h(
-										Collapsible.Root,
-										{
-											open: scopeOpen,
-											onOpenChange: (open: boolean) => {
-												if (open) void openGroupPreferences(group.group_id, renderShell);
-												else closeGroupPreferences(group.group_id, renderShell);
-											},
-										},
-										h(
-											Collapsible.Content,
-											{
-												"aria-label": `Project defaults for ${presentationName}`,
-												class: "coordinator-admin-group-preferences",
-												id: `coord-admin-project-defaults-drawer-${group.group_id}`,
-											},
-											scopeOpen
-												? renderGroupPreferencesEditor(group.group_id, renderShell, fresh)
-												: null,
-										),
-									),
-									h(
-										Collapsible.Root,
-										{
-											open: domainsOpen,
-											onOpenChange: (open: boolean) => {
-												if (open) openGroupScopeManagement(group.group_id, renderShell);
-												else closeGroupScopeManagement(group.group_id, renderShell);
-											},
-										},
-										h(
-											Collapsible.Content,
-											{
-												"aria-label": `Spaces for ${presentationName}`,
-												class:
-													"coordinator-admin-group-preferences coordinator-admin-domain-management",
-												id: `coord-admin-spaces-drawer-${group.group_id}`,
-											},
-											domainsOpen
-												? renderGroupScopeManagementPanel({
-														groupId: group.group_id,
-														ready: fresh,
-														renderShell,
-														summary,
-													})
-												: null,
-										),
-									),
-								);
+									{ class: "peer-submeta" },
+									"This node uses this coordinator group for discovery.",
+								)
+							: null,
+						h(
+							"label",
+							{ class: "coordinator-admin-field" },
+							h("span", null, "Legacy group display name"),
+							h(TextInput, {
+								class: "peer-scope-input",
+								disabled: !fresh || pending,
+								onInput: (event) => {
+									coordinatorAdminState.groupRenameDrafts.set(
+										group.group_id,
+										String((event.currentTarget as HTMLInputElement).value || ""),
+									);
+								},
+								type: "text",
+								value: draftName,
 							}),
 						),
+						h(
+							"div",
+							{ class: "peer-actions" },
+							h(
+								"button",
+								{
+									class: "settings-button",
+									disabled: !fresh || selected,
+									onClick: () => {
+										setAdminTargetGroup(group.group_id);
+										reloadData();
+									},
+									type: "button",
+								},
+								selected ? "Managing" : "Manage group",
+							),
+							h(
+								"button",
+								{
+									class: "settings-button",
+									disabled: !fresh || pending,
+									onClick: () => runGroup(group.group_id, draftName, "rename"),
+									type: "button",
+								},
+								pending && coordinatorAdminState.groupActionPendingKind === "rename"
+									? "Renaming…"
+									: "Rename group",
+							),
+							h(
+								"button",
+								{
+									"aria-expanded": scopeOpen,
+									"aria-controls": `coord-admin-project-defaults-drawer-${group.group_id}`,
+									class: "settings-button coordinator-admin-scope-trigger",
+									"data-state": scopeOpen ? "open" : "closed",
+									disabled: pending,
+									onClick: () => {
+										if (scopeOpen) {
+											closeGroupPreferences(group.group_id, renderShell);
+										} else {
+											void openGroupPreferences(group.group_id, renderShell);
+										}
+									},
+									type: "button",
+								},
+								h("span", null, "Legacy group defaults"),
+								h(
+									"span",
+									{ "aria-hidden": "true", class: "device-row-chevron" },
+									h(ChevronRightIcon, null),
+								),
+							),
+							h(
+								"button",
+								{
+									"aria-expanded": domainsOpen,
+									"aria-controls": `coord-admin-spaces-drawer-${group.group_id}`,
+									class: "settings-button coordinator-admin-scope-trigger",
+									"data-state": domainsOpen ? "open" : "closed",
+									disabled: pending,
+									onClick: () => {
+										if (domainsOpen) {
+											closeGroupScopeManagement(group.group_id, renderShell);
+										} else {
+											openGroupScopeManagement(group.group_id, renderShell);
+										}
+									},
+									type: "button",
+								},
+								h("span", null, "Spaces & access"),
+								h(
+									"span",
+									{ "aria-hidden": "true", class: "device-row-chevron" },
+									h(ChevronRightIcon, null),
+								),
+							),
+							h(
+								"button",
+								{
+									class: archived ? "settings-button" : "settings-button danger",
+									disabled: !fresh || pending,
+									onClick: () =>
+										runGroup(
+											group.group_id,
+											group.display_name || group.group_id,
+											archiveActionKind,
+										),
+									type: "button",
+								},
+								archiveActionLabel,
+							),
+						),
+						h(
+							Collapsible.Root,
+							{
+								open: scopeOpen,
+								onOpenChange: (open: boolean) => {
+									if (open) void openGroupPreferences(group.group_id, renderShell);
+									else closeGroupPreferences(group.group_id, renderShell);
+								},
+							},
+							h(
+								Collapsible.Content,
+								{
+									"aria-label": `Project defaults for ${presentationName}`,
+									class: "coordinator-admin-group-preferences",
+									id: `coord-admin-project-defaults-drawer-${group.group_id}`,
+								},
+								scopeOpen ? renderGroupPreferencesEditor(group.group_id, renderShell, fresh) : null,
+							),
+						),
+						h(
+							Collapsible.Root,
+							{
+								open: domainsOpen,
+								onOpenChange: (open: boolean) => {
+									if (open) openGroupScopeManagement(group.group_id, renderShell);
+									else closeGroupScopeManagement(group.group_id, renderShell);
+								},
+							},
+							h(
+								Collapsible.Content,
+								{
+									"aria-label": `Spaces for ${presentationName}`,
+									class: "coordinator-admin-group-preferences coordinator-admin-domain-management",
+									id: `coord-admin-spaces-drawer-${group.group_id}`,
+								},
+								domainsOpen
+									? renderGroupScopeManagementPanel({
+											groupId: group.group_id,
+											ready: fresh,
+											renderShell,
+											summary,
+										})
+									: null,
+							),
+						),
+					);
+				}),
+			),
 	);
 }

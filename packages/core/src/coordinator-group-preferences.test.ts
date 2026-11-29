@@ -38,7 +38,6 @@ describe("coordinator group preferences", () => {
 			expect(row.projects_exclude).toBeNull();
 			expect(row.auto_seed_scope).toBe(true);
 			expect(row.default_space_scope_id).toBeNull();
-			expect(row.auto_grant_default_space_on_join).toBe(false);
 			expect(row.updated_at).toBeTruthy();
 		} finally {
 			db.close();
@@ -142,7 +141,6 @@ describe("coordinator group preferences", () => {
 				coordinator_id: "https://coord.example",
 				group_id: "team-a",
 				default_space_scope_id: "space-custom",
-				auto_grant_default_space_on_join: false,
 			});
 			const updated = upsertCoordinatorGroupPreference(db, {
 				coordinator_id: "https://coord.example",
@@ -150,7 +148,6 @@ describe("coordinator group preferences", () => {
 				projects_include: ["work/*"],
 			});
 			expect(updated.default_space_scope_id).toBe("space-custom");
-			expect(updated.auto_grant_default_space_on_join).toBe(false);
 		} finally {
 			db.close();
 		}

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { prepareScopeServingStore } from "../../core/src/scope-serving-proof-store.js";
 import { initTestSchema } from "../../core/src/test-utils.js";
-import { syncProtocolRoutes } from "./routes/sync.js";
+import { syncProtocolRoutes, syncRoutes } from "./routes/sync.js";
 
 // These tests cover the plaintext sync protocol, so they run with direct Noise
 // off, as every build did before activation. Noise behavior has its own tests.
@@ -93,13 +93,13 @@ function createSigningKeyRoot() {
 		request(
 			path: string,
 			signingKeys = peer.keysDir,
-			options: { method?: "GET" | "POST"; body?: Record<string, unknown> } = {},
+			options: { method?: "GET" | "POST"; body?: Record<string, unknown>; deviceId?: string } = {},
 		) {
 			const url = `http://localhost${path}`;
 			const method = options.method ?? "GET";
 			const body = options.body === undefined ? undefined : JSON.stringify(options.body);
 			const headers = buildDirectPeerAuthHeaders({
-				deviceId: peer.deviceId,
+				deviceId: options.deviceId ?? peer.deviceId,
 				recipientId: localId,
 				method,
 				url,
@@ -211,6 +211,121 @@ async function seedProtectedMemory(opId: string) {
 	expect(await response.json()).toMatchObject({ applied: 1 });
 	return op.entity_id;
 }
+
+const defaultSpace = "team:group-1:default";
+const joinPath = "/api/coordinator/admin/join-requests/request-a/approve";
+
+function approveWithLegacyPreference(admin: MemoryStore) {
+	const coordinatorId = "https://coordinator.example.invalid";
+	writeFileSync(
+		String(process.env.CODEMEM_CONFIG),
+		JSON.stringify({
+			sync_coordinator_url: coordinatorId,
+			sync_coordinator_group: "group-1",
+			sync_coordinator_admin_secret: "fixture",
+		}),
+	);
+	admin.db
+		.prepare(`INSERT INTO coordinator_group_preferences
+		(coordinator_id, group_id, default_space_scope_id, auto_grant_default_space_on_join, updated_at)
+		VALUES (?, 'group-1', ?, 1, ?)`)
+		.run(coordinatorId, defaultSpace, new Date().toISOString());
+	return syncRoutes(() => admin).request(joinPath, { method: "POST" });
+}
+
+function mockJoinCoordinator() {
+	const grant = vi.fn(() =>
+		Response.json({
+			membership: { scope_id: defaultSpace, device_id: root.other.deviceId, status: "active" },
+		}),
+	);
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: RequestInfo | URL) => {
+			const path = new URL(String(input)).pathname;
+			if (path === "/v1/admin/join-requests/approve")
+				return Response.json({
+					request: {
+						request_id: "request-a",
+						group_id: "group-1",
+						device_id: root.other.deviceId,
+						status: "approved",
+					},
+				});
+			if (path === "/v1/admin/groups/group-1/scopes")
+				return Response.json({ items: [{ scope_id: defaultSpace, kind: "team_default" }] });
+			if (path.endsWith("/members")) return grant();
+			throw new Error("Unexpected coordinator call");
+		}),
+	);
+	return grant;
+}
+
+describe("approval of a coordinator join request", () => {
+	it("enrolls the device without granting any scope, even with the old preference enabled", async () => {
+		const admin = new MemoryStore(join(root.directory, "admin.sqlite"));
+		const grant = mockJoinCoordinator();
+		try {
+			const response = await approveWithLegacyPreference(admin);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({ request: { status: "approved" } });
+			expect(grant).not.toHaveBeenCalled();
+		} finally {
+			admin.close();
+		}
+	});
+
+	it("keeps serving existing members and refuses the newly approved device on a non-admin replica", async () => {
+		await seedProtectedMemory("default-space-content");
+		const admin = new MemoryStore(join(root.directory, "admin.sqlite"));
+		const grant = mockJoinCoordinator();
+		try {
+			const response = await approveWithLegacyPreference(admin);
+			expect(response.status).toBe(200);
+		} finally {
+			admin.close();
+			writeFileSync(String(process.env.CODEMEM_CONFIG), "{}");
+		}
+		const db = root.store.db;
+		db.prepare(
+			"UPDATE replication_scopes SET scope_id = ?, kind = 'team_default' WHERE scope_id = 'managed-work'",
+		).run(defaultSpace);
+		db.prepare("UPDATE scope_memberships SET scope_id = ? WHERE scope_id = 'managed-work'").run(
+			defaultSpace,
+		);
+		db.prepare("UPDATE memory_items SET scope_id = ? WHERE scope_id = 'managed-work'").run(
+			defaultSpace,
+		);
+		if (grant.mock.calls.length > 0) {
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch, updated_at)
+			 VALUES (?, ?, 'member', 'active', 1, ?)`).run(
+				defaultSpace,
+				root.other.deviceId,
+				new Date().toISOString(),
+			);
+		}
+		await root.refresh({ [root.other.deviceId]: root.other.publicKey });
+		setSyncResetState(
+			db,
+			{ generation: 1, snapshot_id: "admission-fixture", baseline_cursor: null },
+			defaultSpace,
+		);
+		const path = `/v1/snapshot?scope_id=${encodeURIComponent(defaultSpace)}&generation=1&snapshot_id=admission-fixture`;
+		const existing = await root.request(path);
+		expect(existing.status).toBe(200);
+		expect(await existing.text()).toContain("Signed push content");
+		db.prepare(`INSERT INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, created_at)
+		 VALUES (?, ?, ?, ?)`).run(
+			root.other.deviceId,
+			root.other.publicKey,
+			fingerprintPublicKey(root.other.publicKey),
+			new Date().toISOString(),
+		);
+		const joined = await root.request(path, root.other.keysDir, { deviceId: root.other.deviceId });
+		expect(joined.status).toBe(409);
+		expect(await joined.text()).not.toContain("Signed push content");
+	});
+});
 
 function existingMemoryMutation(
 	opType: "upsert" | "delete",

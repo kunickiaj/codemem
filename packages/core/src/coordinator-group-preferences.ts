@@ -4,7 +4,7 @@
  * fetches it via `/api/coordinator/admin/groups`. What lives locally is per-
  * group UI + enrollment preferences: the default project-scope template
  * applied when a peer is enrolled through that group, default Space identity,
- * and toggles for whether to auto-seed project filters or default Space grants.
+ * and whether to auto-seed project filters.
  *
  * Design: docs/plans/2026-04-22-multi-team-coordinator-groups-design.md.
  */
@@ -21,7 +21,6 @@ export interface CoordinatorGroupPreference {
 	projects_exclude: string[] | null;
 	auto_seed_scope: boolean;
 	default_space_scope_id: string | null;
-	auto_grant_default_space_on_join: boolean;
 	updated_at: string;
 }
 
@@ -32,7 +31,6 @@ export interface UpsertCoordinatorGroupPreferenceInput {
 	projects_exclude?: string[] | null;
 	auto_seed_scope?: boolean;
 	default_space_scope_id?: string | null;
-	auto_grant_default_space_on_join?: boolean;
 }
 
 export function defaultSpaceScopeIdForGroup(groupId: string): string {
@@ -63,7 +61,6 @@ function rowToPreference(row: {
 	projects_exclude_json: string | null;
 	auto_seed_scope: number;
 	default_space_scope_id?: string | null;
-	auto_grant_default_space_on_join?: number | null;
 	updated_at: string;
 }): CoordinatorGroupPreference {
 	return {
@@ -73,10 +70,6 @@ function rowToPreference(row: {
 		projects_exclude: parseList(row.projects_exclude_json),
 		auto_seed_scope: Boolean(row.auto_seed_scope),
 		default_space_scope_id: row.default_space_scope_id ?? null,
-		auto_grant_default_space_on_join:
-			row.auto_grant_default_space_on_join == null
-				? false
-				: Boolean(row.auto_grant_default_space_on_join),
 		updated_at: row.updated_at,
 	};
 }
@@ -137,22 +130,16 @@ export function upsertCoordinatorGroupPreference(
 		input.default_space_scope_id !== undefined
 			? input.default_space_scope_id?.trim() || null
 			: (existing?.default_space_scope_id ?? null);
-	const nextAutoGrantDefaultSpace =
-		input.auto_grant_default_space_on_join !== undefined
-			? Boolean(input.auto_grant_default_space_on_join)
-			: (existing?.auto_grant_default_space_on_join ?? false);
-
 	db.prepare(
 		`INSERT INTO coordinator_group_preferences
 			(coordinator_id, group_id, projects_include_json, projects_exclude_json, auto_seed_scope,
-			 default_space_scope_id, auto_grant_default_space_on_join, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			 default_space_scope_id, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(coordinator_id, group_id) DO UPDATE SET
 			projects_include_json = excluded.projects_include_json,
 			projects_exclude_json = excluded.projects_exclude_json,
 			auto_seed_scope = excluded.auto_seed_scope,
 			default_space_scope_id = excluded.default_space_scope_id,
-			auto_grant_default_space_on_join = excluded.auto_grant_default_space_on_join,
 			updated_at = excluded.updated_at`,
 	).run(
 		coordinatorId,
@@ -161,7 +148,6 @@ export function upsertCoordinatorGroupPreference(
 		serializeList(nextExclude ?? null),
 		nextAutoSeed ? 1 : 0,
 		nextDefaultSpaceScopeId,
-		nextAutoGrantDefaultSpace ? 1 : 0,
 		now,
 	);
 

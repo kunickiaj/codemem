@@ -22,7 +22,7 @@ export interface DeviceJoinRequestsApi {
 	load: (
 		signal: AbortSignal,
 	) => Promise<{ requests: DeviceJoinRequest[]; failedGroups: number } | null>;
-	review: (requestId: string, action: "approve" | "deny") => Promise<{ setupWarning: boolean }>;
+	review: (requestId: string, action: "approve" | "deny") => Promise<void>;
 }
 
 type RawRequest = {
@@ -117,10 +117,7 @@ async function loadFromViewer(signal: AbortSignal) {
 export const defaultDeviceJoinRequestsApi: DeviceJoinRequestsApi = {
 	load: loadFromViewer,
 	review: async (requestId, action) => {
-		const result = (await reviewCoordinatorAdminJoinRequest(requestId, action)) as {
-			setup_warning?: unknown;
-		};
-		return { setupWarning: Boolean(result?.setup_warning) };
+		await reviewCoordinatorAdminJoinRequest(requestId, action);
 	},
 };
 
@@ -131,22 +128,6 @@ function isMissingRequest(error: unknown): boolean {
 
 function requestName(request: DeviceJoinRequest): string {
 	return request.displayName || "Unnamed device";
-}
-
-function reviewMessage(
-	request: DeviceJoinRequest,
-	action: "approve" | "deny",
-	outcome: { setupWarning: boolean },
-): { text: string; tone: "success" | "warning" } {
-	const name = requestName(request);
-	if (action === "deny") return { text: `Denied ${name}.`, tone: "success" };
-	if (outcome.setupWarning) {
-		return {
-			text: `Approved ${name}, but its default group access could not be set up. Check the coordinator connection.`,
-			tone: "warning",
-		};
-	}
-	return { text: `Approved ${name}.`, tone: "success" };
 }
 
 function failureMessage(request: DeviceJoinRequest, action: "approve" | "deny", error: unknown) {
@@ -211,8 +192,9 @@ function useJoinRequestReview(
 		setPendingId(request.requestId);
 		setMessage(null);
 		try {
-			const outcome = await api.review(request.requestId, action);
-			setMessage(reviewMessage(request, action, outcome));
+			await api.review(request.requestId, action);
+			const result = action === "approve" ? "Approved" : "Denied";
+			setMessage({ text: `${result} ${requestName(request)}.`, tone: "success" });
 		} catch (error) {
 			setMessage({ text: failureMessage(request, action, error), tone: "warning" });
 		} finally {

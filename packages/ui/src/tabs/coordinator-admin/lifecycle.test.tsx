@@ -83,7 +83,6 @@ function seedCoordinatorScopedDrafts(): void {
 		projects_exclude: [],
 		auto_seed_scope: false,
 		default_space_scope_id: "scope-a",
-		auto_grant_default_space_on_join: false,
 		loaded: true,
 		loading: false,
 		availability: "fresh",
