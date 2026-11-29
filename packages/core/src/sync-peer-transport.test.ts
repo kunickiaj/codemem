@@ -10,6 +10,7 @@ import {
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import {
+	directSyncRefusalCode,
 	PEER_KEY_MISSING_MESSAGE,
 	type PeerTransportOptions,
 	PeerTransportRefused,
@@ -757,3 +758,18 @@ it.each([
 		}
 	},
 );
+
+it.each([
+	["all addresses failed | http://h:7337: legacy_not_allowed: x", "legacy_not_allowed"],
+	["all addresses failed | https://h: noise_required_https: x", "noise_required_https"],
+	["all addresses failed | http://h:7337: noise_required: x; plaintext refused", "noise_required"],
+	[
+		"all addresses failed | http://a:7337: peer unreachable (connect ECONNREFUSED) || http://b:7337: https_not_allowed: x",
+		"https_not_allowed",
+	],
+	["all addresses failed | http://h:7337: peer unreachable (connect ECONNREFUSED)", null],
+	["legacy_not_allowed_soon: not a code", null],
+	[null, null],
+] as const)("reads the direct sync refusal in %j as %j", (error, code) => {
+	expect(directSyncRefusalCode(error)).toBe(code);
+});
