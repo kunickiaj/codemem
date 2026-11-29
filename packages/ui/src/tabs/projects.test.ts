@@ -447,7 +447,12 @@ describe("Projects tab", () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
 			...inventoryPage(),
 			migration_unmatched_received: [
-				{ sourceScopeId: "old", label: "Engineering", memoryCount: 3 },
+				{
+					sourceScopeId: "old",
+					label: "Engineering",
+					memoryCount: 3,
+					devices: [{ deviceId: "author", name: "Work Laptop" }],
+				},
 			],
 			migration_issues: [
 				{
@@ -480,6 +485,15 @@ describe("Projects tab", () => {
 					reason: "team_in_another_group",
 					devices: [],
 				},
+				{
+					projectIdentity: "repo:inventory",
+					projectName: "Inventory",
+					reason: "new_receivers",
+					devices: [
+						{ deviceId: "b", name: "Laptop" },
+						{ deviceId: "c", name: "Studio Mac" },
+					],
+				},
 			],
 		});
 		initProjectsTab(() => {});
@@ -499,6 +513,9 @@ describe("Projects tab", () => {
 		expect(text).toContain(
 			"Engineering: 3 memories from other devices can’t be matched to a Project yet.",
 		);
+		expect(text).toContain("Open the Project on Work Laptop so Codemem can identify it.");
+		expect(text).toContain("Laptop will start receiving this Project.");
+		expect(text).toContain("Studio Mac will start receiving this Project.");
 		expect(text).toContain(
 			"Archive: Stays in its older sharing setup because its Team belongs to another coordinator group.",
 		);

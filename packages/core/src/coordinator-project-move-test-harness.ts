@@ -627,21 +627,25 @@ export function registerProjectMoveContract(test: ProjectMoveTest): void {
 	registerRaces(test);
 }
 
-function registerProjectInventoryContract(test: ProjectMoveTest) {
-	const address = "https://git.example/org/api.git";
-	const inventory = async (fixture: ProjectMoveFixture) => {
-		const w = await world(fixture);
-		const enrollment = await w.store.getEnrollment(w.ids.group, w.ids.owner);
-		if (!enrollment) throw new Error("Missing inventory reporter");
-		const entry = { source_scope_id: w.ids.source, style: "url" as const, address };
-		const input = {
-			groupId: w.ids.group,
-			deviceId: w.ids.owner,
-			publicKey: enrollment.public_key,
-			enrollmentCreatedAt: enrollment.created_at,
-		};
-		return { w, entry, input };
+async function inventory(fixture: ProjectMoveFixture) {
+	const w = await world(fixture);
+	const enrollment = await w.store.getEnrollment(w.ids.group, w.ids.owner);
+	if (!enrollment) throw new Error("Missing inventory reporter");
+	const entry = {
+		source_scope_id: w.ids.source,
+		style: "url" as const,
+		address: "https://git.example/org/api.git",
 	};
+	const input = {
+		groupId: w.ids.group,
+		deviceId: w.ids.owner,
+		publicKey: enrollment.public_key,
+		enrollmentCreatedAt: enrollment.created_at,
+	};
+	return { w, entry, input };
+}
+
+function registerProjectInventoryContract(test: ProjectMoveTest) {
 	test("ignores a revoked reporter on read and refuses its next replacement", async ({
 		fixture,
 	}) => {
@@ -653,6 +657,22 @@ function registerProjectInventoryContract(test: ProjectMoveTest) {
 		await w.revoke("device_id", input.deviceId);
 		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
 		expect(await w.store.putProjectInventory({ ...input, projects: [] })).toBe("refused");
+	});
+
+	test("ignores a report from a still-enrolled device that lost the reported scope", async ({
+		fixture,
+	}) => {
+		const { w, entry, input } = await inventory(fixture);
+		expect(await w.store.putProjectInventory({ ...input, projects: [entry] })).toBe("stored");
+		expect(
+			await w.store.revokeScopeMembership({
+				scopeId: entry.source_scope_id,
+				deviceId: input.deviceId,
+				effectId: `${w.prefix}-withdrawn`,
+			}),
+		).toBe(true);
+		expect(await w.store.getEnrollment(input.groupId, input.deviceId)).not.toBeNull();
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
 	});
 
 	test("validates source and limits without replacing the prior list", async ({ fixture }) => {
@@ -668,7 +688,8 @@ function registerProjectInventoryContract(test: ProjectMoveTest) {
 			await write(
 				Array.from({ length: PROJECT_INVENTORY_MAX_ITEMS }, () => ({
 					...entry,
-					address: `https://git.example/org/${"a".repeat(480)}.git`,
+					address: `https://git.example/${"a".repeat(95)}/${"b".repeat(95)}.git`,
+					display_name: "Example repository",
 				})),
 			),
 		).toBe("refused");

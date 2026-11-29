@@ -1,4 +1,5 @@
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import { managedProjectScopeId } from "./managed-project-scope.js";
 import {
 	type ProjectRepositoryAddress,
 	projectRepositoryAddress,
@@ -105,13 +106,27 @@ export class ProjectInventoryOperations implements CoordinatorProjectInventorySt
 		if (!Array.isArray(input.projects) || input.projects.length > PROJECT_INVENTORY_MAX_ITEMS)
 			return "refused" as const;
 		const projects = input.projects.map(parseInventoryEntry);
-		const payload = JSON.stringify(projects);
 		if (
 			projects.includes(null) ||
-			new TextEncoder().encode(payload).length > PROJECT_INVENTORY_MAX_BYTES
+			new TextEncoder().encode(JSON.stringify(projects)).length > PROJECT_INVENTORY_MAX_BYTES
 		)
 			return "refused" as const;
 		if (!(await this.storagePresent())) return "unavailable" as const;
+		const payload = JSON.stringify(
+			projects.flatMap((entry) =>
+				entry
+					? [
+							{
+								...entry,
+								boundary_scope_id: managedProjectScopeId(
+									input.groupId,
+									projectRepositoryIdentity(entry),
+								),
+							},
+						]
+					: [],
+			),
+		);
 		// The write pins the enrollment authenticated by the route and checks every source.
 		const result = await this.backend.all({
 			sql: `INSERT INTO coordinator_project_inventory
@@ -145,6 +160,8 @@ export class ProjectInventoryOperations implements CoordinatorProjectInventorySt
 				json_each(i.projects_json) p
 				WHERE i.group_id = ? AND i.public_key = e.public_key AND i.enrollment_created_at = e.created_at
 				AND ${ACTIVE_ENROLLMENT} AND ${SOURCE_ACCESS}
+				AND NOT EXISTS (SELECT 1 FROM coordinator_project_moves moved
+					WHERE moved.group_id = i.group_id AND moved.boundary_scope_id = json_extract(p.value, '$.boundary_scope_id'))
 				ORDER BY i.device_id, p.key`,
 			values: [groupId],
 			read: true,

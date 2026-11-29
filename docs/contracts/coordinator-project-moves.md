@@ -303,8 +303,17 @@ to replace its list for a group, up to 256 Projects and 64 KiB. Each item names
 the older scope, the Git address without credentials, its address style, and an
 optional label. Local paths and workspace IDs stay on the device.
 
+Devices publish only recorded Git remotes in a supported `host/namespace/repository`
+form. File URLs, SSH home or absolute paths, query strings, fragments, and
+credentials are excluded. The fixed `git` SSH user is represented by the address
+style. A Project with an unsupported remote stays in its older setup.
+
 An admin reads `GET /v1/admin/groups/:group_id/project-inventory`. The
 coordinator checks the reporter's current enrollment and source membership on
 write and read. Migration 0059 adds the inventory on D1. Reports help the admin
 find Projects, and do not change permissions or replace the move checks.
-Different spellings of the same repository in one source wait for review.
+Both sides ignore entries for boundaries already in the group's move log.
+Different spellings of the same repository in a group wait for review, even when
+they come from different older setups. When a move from the inventory adds
+recipients' other devices, the Projects view and migration report list the
+devices that will start receiving it.

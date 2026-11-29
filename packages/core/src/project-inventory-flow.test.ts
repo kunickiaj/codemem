@@ -109,15 +109,16 @@ async function moveFromTeammate(
 ) {
 	write(author.store, author.id, project, key);
 	await author.refresh();
+	expect(await coordinator.listProjectInventory(group)).toEqual([
+		expect.objectContaining({ address: project, device_id: author.id, source_scope_id: source }),
+	]);
 	await admin.refresh();
 	await runProjectMoves(admin.store.db, config(), admin.id);
 	const boundary = managedProjectScopeId(group, project);
 	expect(await coordinator.listProjectMoves(group)).toContainEqual(
 		expect.objectContaining({ boundary_scope_id: boundary }),
 	);
-	expect(await coordinator.listProjectInventory(group)).toEqual([
-		expect.objectContaining({ address: project, device_id: author.id, source_scope_id: source }),
-	]);
+	expect(await coordinator.listProjectInventory(group)).toEqual([]);
 	await author.refresh();
 	await admin.refresh();
 	await restampLocalProjectMoves(author.store);
@@ -132,42 +133,93 @@ async function moveFromTeammate(
 		).toEqual([boundary]);
 }
 
-it("moves a teammate-only Project and one first opened on that device after the switch", async () => {
-	const root = mkdtempSync(join(tmpdir(), "project-inventory-"));
-	const coordinator = new BetterSqliteCoordinatorStore(join(root, "coordinator.sqlite"));
-	const app = createBetterSqliteCoordinatorApp({
-		dbPath: coordinator.path,
-		runtime: { adminSecret: () => secret, now: () => new Date().toISOString() },
-	});
-	const fetch = vi
-		.spyOn(globalThis, "fetch")
-		.mockImplementation((url, init) => app.request(new Request(url, init)));
-	const stores: MemoryStore[] = [];
-	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
-	try {
-		await coordinator.createGroup(group);
-		await coordinator.createScope({
-			scopeId: source,
-			groupId: group,
-			kind: "org",
-			label: "Older setup",
-			authorityType: "coordinator",
-			coordinatorId: url,
-			membershipEpoch: 1,
+it.each(["teammate-only and newly opened Projects", "a reporter excluded from a move"])(
+	"%s",
+	async (scenario) => {
+		const root = mkdtempSync(join(tmpdir(), "project-inventory-"));
+		const coordinator = new BetterSqliteCoordinatorStore(join(root, "coordinator.sqlite"));
+		const app = createBetterSqliteCoordinatorApp({
+			dbPath: coordinator.path,
+			runtime: { adminSecret: () => secret, now: () => new Date().toISOString() },
 		});
-		const admin = await device(root, "Admin", coordinator);
-		stores.push(admin.store);
-		const author = await device(root, "Teammate", coordinator);
-		stores.push(author.store);
-		bind(admin.store, admin.id, "admin");
-		bind(admin.store, author.id, "teammate");
-		await moveFromTeammate(coordinator, admin, author, "https://git.example/one/api.git", "first");
-		await moveFromTeammate(coordinator, admin, author, "https://git.example/two/api.git", "second");
-	} finally {
-		fetch.mockRestore();
-		vi.unstubAllEnvs();
-		for (const store of stores) store.close();
-		await coordinator.close();
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+		const fetch = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation((url, init) => app.request(new Request(url, init)));
+		const stores: MemoryStore[] = [];
+		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
+		try {
+			await coordinator.createGroup(group);
+			await coordinator.createScope({
+				scopeId: source,
+				groupId: group,
+				kind: "org",
+				label: "Older setup",
+				authorityType: "coordinator",
+				coordinatorId: url,
+				membershipEpoch: 1,
+			});
+			const admin = await device(root, "Admin", coordinator);
+			stores.push(admin.store);
+			const author = await device(root, "Teammate", coordinator);
+			stores.push(author.store);
+			bind(admin.store, admin.id, "admin");
+			bind(admin.store, author.id, "teammate");
+			if (scenario === "a reporter excluded from a move") {
+				await checkExcludedReporter(coordinator, admin, author);
+				return;
+			}
+			await moveFromTeammate(
+				coordinator,
+				admin,
+				author,
+				"https://git.example/one/api.git",
+				"first",
+			);
+			await moveFromTeammate(
+				coordinator,
+				admin,
+				author,
+				"https://git.example/two/api.git",
+				"second",
+			);
+		} finally {
+			fetch.mockRestore();
+			vi.unstubAllEnvs();
+			for (const store of stores) store.close();
+			await coordinator.close();
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
+
+async function checkExcludedReporter(
+	coordinator: BetterSqliteCoordinatorStore,
+	admin: Awaited<ReturnType<typeof device>>,
+	author: Awaited<ReturnType<typeof device>>,
+) {
+	const project = "https://git.example/org/api.git";
+	write(author.store, author.id, project, "excluded");
+	await author.refresh();
+	expect(await coordinator.listProjectInventory(group)).toHaveLength(1);
+	expect(
+		await coordinator.commitProjectMove({
+			groupId: group,
+			boundaryScopeId: managedProjectScopeId(group, project),
+			sourceScopeId: source,
+			deviceId: admin.id,
+			excludedDeviceIds: [author.id],
+			teamRemovalSeq: 0,
+		}),
+	).toMatchObject({ kind: "moved" });
+	expect.soft(await coordinator.listProjectInventory(group)).toEqual([]);
+	await author.refresh();
+	expect(
+		author.store.db.prepare("SELECT count(*) FROM project_boundary_migrations").pluck().get(),
+	).toBe(0);
+	expect(
+		coordinator.db
+			.prepare("SELECT projects_json FROM coordinator_project_inventory WHERE device_id = ?")
+			.pluck()
+			.get(author.id),
+	).toBe("[]");
+}

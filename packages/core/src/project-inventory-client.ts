@@ -5,7 +5,6 @@ import {
 	type ProjectInventoryEntry,
 	parseInventoryEntry,
 	type ReportedProject,
-	safeInventoryName,
 } from "./coordinator-project-inventory.js";
 import { type Database, tableExists } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
@@ -28,10 +27,27 @@ import {
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import { resolveProjectScope, type ScopeMapping } from "./scope-resolution.js";
 import { buildAuthHeaders } from "./sync-auth.js";
+import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { normalizedCoordinatorId, requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 
 type Authority = { coordinatorId: string; groupId: string };
+
+function recordedGitRemotes(db: Database): Set<string> {
+	const rows = db
+		.prepare(`SELECT DISTINCT git_remote FROM sessions
+		WHERE git_remote IS NOT NULL AND COALESCE(user, '') <> 'sync'
+		AND COALESCE(tool_version, '') <> 'sync_replication'
+		AND substr(COALESCE(cwd, ''), 1, ?) <> ?`)
+		.pluck()
+		.all(SYNC_BOOTSTRAP_CWD_PREFIX.length, SYNC_BOOTSTRAP_CWD_PREFIX) as string[];
+	return new Set(
+		rows.flatMap((raw) => {
+			const address = projectRepositoryAddress(raw.trim());
+			return address ? [projectRepositoryIdentity(address).replace(/\/$/u, "")] : [];
+		}),
+	);
+}
 
 function localMappings(db: Database) {
 	const mappings = db.prepare("SELECT * FROM project_scope_mappings").all() as ScopeMapping[];
@@ -48,11 +64,17 @@ function belongs(source: ProjectMoveCandidate["sources"][number], authority: Aut
 export function mappedProjectInventory(
 	db: Database,
 	authority: Authority,
+	loggedBoundaries: ReadonlySet<string> = new Set(),
 ): ProjectInventoryEntry[] {
+	const remotes = recordedGitRemotes(db);
 	return listProjectMoveCandidates(db).flatMap((project) => {
+		if (
+			!remotes.has(project.projectIdentity) ||
+			loggedBoundaries.has(managedProjectScopeId(authority.groupId, project.projectIdentity))
+		)
+			return [];
 		const repository = projectRepositoryAddress(project.projectIdentity);
 		if (!repository || projectRepositoryIdentity(repository) !== project.projectIdentity) return [];
-		const name = project.projectName;
 		return project.sources
 			.filter(
 				(source) => project.mappedSources?.includes(source.scope_id) && belongs(source, authority),
@@ -60,9 +82,6 @@ export function mappedProjectInventory(
 			.map((source) => ({
 				...repository,
 				source_scope_id: source.scope_id,
-				...(name !== project.projectIdentity && safeInventoryName(name)
-					? { display_name: name }
-					: {}),
 			}));
 	});
 }
@@ -70,7 +89,8 @@ export function mappedProjectInventory(
 export async function sendProjectInventory(
 	db: Database,
 	authority: Authority,
-	paths: { keysDir?: string | null; dbPath?: string },
+	paths: { keysDir?: string | null; dbPath?: string; signal?: AbortSignal },
+	loggedBoundaries: ReadonlySet<string>,
 ): Promise<void> {
 	if (!authority.coordinatorId.startsWith("https://")) return;
 	const [deviceId] = ensureDeviceIdentity(db, { keysDir: paths.keysDir ?? undefined });
@@ -79,7 +99,7 @@ export async function sendProjectInventory(
 		.pluck()
 		.get(deviceId);
 	if (typeof publicKey !== "string") return;
-	const projects = mappedProjectInventory(db, authority)
+	const projects = mappedProjectInventory(db, authority, loggedBoundaries)
 		.filter(
 			({ source_scope_id: scopeId }) =>
 				getEffectiveCachedScopeAuthorization(db, {
@@ -106,7 +126,13 @@ export async function sendProjectInventory(
 		keysDir: paths.keysDir ?? undefined,
 		dbPath: paths.dbPath,
 	});
-	await requestJson("PUT", url, { headers, bodyBytes, redirect: "error", maxResponseBytes: 4096 });
+	await requestJson("PUT", url, {
+		headers,
+		bodyBytes,
+		signal: paths.signal,
+		redirect: "error",
+		maxResponseBytes: 4096,
+	});
 }
 
 export function parseReportedProjects(value: unknown): ReportedProject[] {
@@ -172,10 +198,11 @@ export function inventoryMoveCandidates(
 	reports: GroupProjectInventory[],
 	localDeviceId?: string,
 ): ProjectMoveCandidate[] {
+	const remotes = recordedGitRemotes(db);
 	const candidates = new Map(
 		listProjectMoveCandidates(db, { includeMoved: true }).map((project) => [
 			project.projectIdentity,
-			project,
+			{ ...project, supportedRemote: remotes.has(project.projectIdentity) },
 		]),
 	);
 	const sources = new Map(olderProjectScopes(db).map((source) => [source.scope_id, source]));
@@ -202,6 +229,7 @@ function addReportedProject(
 		sources: [],
 		inventoryOnly: true,
 	};
+	project.supportedRemote = true;
 	if (project.projectName === identity && item.display_name)
 		project.projectName = item.display_name;
 	if (!project.sources.some((entry) => entry.scope_id === source.scope_id))
@@ -214,23 +242,31 @@ function addReportedProject(
 function markRepositoryConflicts(projects: ProjectMoveCandidate[], localDeviceId?: string) {
 	const aliases = new Map<string, ProjectMoveCandidate[]>();
 	for (const project of projects) {
+		if (!project.supportedRemote && !project.alreadyMoved) continue;
 		const address = projectRepositoryAddress(project.projectIdentity);
 		if (!address) continue;
 		for (const source of project.sources) {
-			const key = JSON.stringify([source.scope_id, repositoryComparisonKey(address)]);
+			const key = JSON.stringify([
+				normalizedCoordinatorId(source.coordinator_id),
+				source.group_id,
+				repositoryComparisonKey(address),
+			]);
 			const group = aliases.get(key) ?? [];
-			group.push(project);
+			if (!group.includes(project)) group.push(project);
 			aliases.set(key, group);
 		}
 	}
 	for (const group of aliases.values()) {
-		if (group.length < 2) continue;
-		const ids = group.flatMap((project) => {
-			if (project.deviceIds?.length) return project.deviceIds;
-			return localDeviceId && !project.inventoryOnly ? [localDeviceId] : [];
-		});
-		for (const project of group) project.conflictingAliases = [...new Set(ids)];
+		if (group.length > 1) markAliasGroup(group, localDeviceId);
 	}
+}
+
+function markAliasGroup(group: ProjectMoveCandidate[], localDeviceId?: string) {
+	const ids = group.flatMap((project) => {
+		if (project.deviceIds?.length) return project.deviceIds;
+		return localDeviceId && !project.inventoryOnly ? [localDeviceId] : [];
+	});
+	for (const project of group) project.conflictingAliases = [...new Set(ids)];
 }
 
 export function installInventoryMapping(
