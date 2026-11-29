@@ -16,9 +16,8 @@
  */
 
 import type { Database } from "./db.js";
+import { UNVERIFIED_TOMBSTONES_PER_SENDER } from "./memory-tombstone-limits.js";
 import { columnExists, tableExists } from "./schema-lookups.js";
-
-export const UNVERIFIED_TOMBSTONES_PER_SENDER = 50_000;
 
 export interface TombstoneRecord {
 	import_key: string;
