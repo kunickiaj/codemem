@@ -258,6 +258,16 @@ const memories = () =>
 		.pluck()
 		.all(SHARED);
 
+/** A pass whose only effect was pausing SHARED: not a failure, and SHARED reported as paused. */
+function expectPausedPass(result: Awaited<ReturnType<typeof pull>>["result"]) {
+	expect(result.ok, JSON.stringify(result)).toBe(true);
+	expect(result.error).toBeUndefined();
+	expect(result.perScopeResults?.find((scope) => scope.scope_id === SHARED)).toMatchObject({
+		paused: true,
+		error: "transfer_paused",
+	});
+}
+
 const scopedRequests = (requests: string[]) =>
 	requests.filter((request) => request.includes(`scope_id=${SHARED}`));
 
@@ -350,7 +360,7 @@ describe("a snapshot whose scoped boundary the peer names in a direct reply", ()
 		});
 
 		expect(snapshotRequests(requests)).toHaveLength(1);
-		expect(result.error).toBe("transfer_paused");
+		expectPausedPass(result);
 		expect(memories()).toEqual([]);
 	});
 
@@ -363,7 +373,7 @@ describe("a snapshot whose scoped boundary the peer names in a direct reply", ()
 		});
 
 		expect(snapshotRequests(requests)).toHaveLength(1);
-		expect(result.error).toBe("transfer_paused");
+		expectPausedPass(result);
 		expect(memories()).toEqual([]);
 		expect(getReplicationCursor(db, PEER)).toEqual([BASELINE, BASELINE]);
 	});
@@ -371,7 +381,7 @@ describe("a snapshot whose scoped boundary the peer names in a direct reply", ()
 	it("applies nothing from a one-page snapshot when the window closes during it", async () => {
 		db.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?").run(PEER);
 		db.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ?").run(PEER);
-		await pull({
+		const { result } = await pull({
 			statusResetScope: SHARED,
 			snapshotItems: [item],
 			duringSnapshot: () => elapse(HOUR + 60_000),
@@ -379,6 +389,20 @@ describe("a snapshot whose scoped boundary the peer names in a direct reply", ()
 
 		expect(memories()).toEqual([]);
 		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
+		// The write's refusal is the pause, as when the window closes before a page.
+		expectPausedPass(result);
+	});
+
+	it("applies nothing from a one-page reset snapshot when the window closes during it", async () => {
+		const { result } = await pull({
+			defaultResetScope: SHARED,
+			snapshotItems: [item],
+			duringSnapshot: () => elapse(HOUR + 60_000),
+		});
+
+		expect(memories()).toEqual([]);
+		expect(getReplicationCursor(db, PEER)).toEqual([BASELINE, BASELINE]);
+		expectPausedPass(result);
 	});
 
 	it("bootstraps it once a verified refresh opens the window", async () => {
@@ -615,7 +639,7 @@ describe("a peer whose own window closed", () => {
 			peerPauses: "second-page",
 		});
 
-		expect(result.error).toBe("transfer_paused");
+		expectPausedPass(result);
 		expect(memories()).toEqual([]);
 		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
 	});
@@ -675,5 +699,22 @@ describe("a peer's move retraction from a paused scope", () => {
 		expect(result.ok, JSON.stringify(result)).toBe(true);
 		expect(held()).toEqual([{ scope_id: SHARED, active: 1 }]);
 		expect(getReplicationCursor(db, PEER)[0]).toBe(BASELINE);
+	});
+});
+
+describe("an empty store's first sync", () => {
+	it("does not fail when a scope the peer advertises pauses after the default bootstrap", async () => {
+		// Arrange: no progress with the peer, and this device's window has closed.
+		for (const table of ["replication_cursors", "replication_cursors_v2"])
+			db.prepare(`DELETE FROM ${table} WHERE peer_device_id = ?`).run(PEER);
+		elapse(HOUR + 60_000);
+
+		// Act: the peer names the default boundary, then advertises SHARED.
+		const { result, requests } = await pull({ snapshotItems: [] });
+
+		// Assert: the default bootstrap ran, SHARED waited, and the pass is not a failure.
+		expect(requests).toContain("GET /v1/snapshot");
+		expect(scopedRequests(requests)).toEqual([]);
+		expectPausedPass(result);
 	});
 });

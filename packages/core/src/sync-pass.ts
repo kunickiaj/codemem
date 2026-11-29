@@ -884,15 +884,31 @@ function scopeResetFailureCategory(reason: SyncResetRequired["reason"]): SyncFai
 	return "other";
 }
 
-function aggregateScopeFailureCategory(
-	results: SyncScopeResult[],
-): SyncFailureCategory | undefined {
-	const failed = results.filter((result) => !result.ok);
-	if (failed.length === 0) return undefined;
+interface ScopeResultsOutcome {
+	ok: boolean;
+	error: string | undefined;
+	failureCategory: SyncFailureCategory | undefined;
+}
+
+/**
+ * How scoped results count toward a pass: whether it is ok, what goes into its
+ * error, and its failure category. A paused scope waited for a verified refresh
+ * and changed nothing, so it is neither a failure nor part of the error. Every
+ * pass result built from scoped results uses this.
+ */
+function aggregateScopeResults(results: readonly SyncScopeResult[]): ScopeResultsOutcome {
+	const failed = results.filter((result) => !result.ok && !result.paused);
+	if (failed.length === 0) return { ok: true, error: undefined, failureCategory: undefined };
 	const categories = new Set(
 		failed.map((result) => result.failureCategory ?? scopeFailureCategory(result.error)),
 	);
-	return categories.size === 1 ? Array.from(categories)[0] : "other";
+	return {
+		ok: false,
+		error: `scoped sync incomplete: ${failed
+			.map((result) => `${result.scope_id}=${result.error ?? "unknown"}`)
+			.join("; ")}`,
+		failureCategory: categories.size === 1 ? Array.from(categories)[0] : "other",
+	};
 }
 
 /**
@@ -1042,7 +1058,7 @@ function mergeScopeSnapshot(
 	const application = scopedSnapshotApplication(db, access);
 	return pausedOnRefusal(
 		mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
-		access,
+		access.scopeId,
 	);
 }
 
@@ -1056,7 +1072,7 @@ function applyScopeSnapshot(
 	const application = scopedSnapshotApplication(db, access);
 	return pausedOnRefusal(
 		applyBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
-		access,
+		access.scopeId,
 	);
 }
 
@@ -1064,12 +1080,8 @@ function applyScopeSnapshot(
  * A write refused because the window closed during the download is the scope's
  * pause, as when it closes before a page request. Nothing was applied.
  */
-function pausedOnRefusal<T extends { ok: boolean; error?: string }>(
-	result: T,
-	access: ScopedSnapshotAccess,
-): T {
-	if (!result.ok && result.error === TRANSFER_PAUSED_ERROR)
-		throw new TransferPausedError(access.scopeId);
+function pausedOnRefusal<T extends { ok: boolean; error?: string }>(result: T, scopeId: string): T {
+	if (!result.ok && result.error === TRANSFER_PAUSED_ERROR) throw new TransferPausedError(scopeId);
 	return result;
 }
 
@@ -1137,7 +1149,9 @@ function requireScopeTransfer(db: Database, options: ScopedPeerPullOptions): voi
 }
 
 /** A scope whose transfer waited for a verified refresh. No cursor or baseline changed. */
-function pausedScopeResult(scope: ScopedPeerPullOptions["scope"]): SyncScopeResult {
+function pausedScopeResult(
+	scope: Pick<ScopedPeerPullOptions["scope"], "scope_id" | "label">,
+): SyncScopeResult {
 	return {
 		scope_id: scope.scope_id,
 		label: scope.label,
@@ -1791,21 +1805,28 @@ function pairingChangedSince(context: SyncExchangeContext): "missing_scope" | nu
 function pausedDirectSnapshot(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
+	scopeId: string,
 ): SyncResult {
+	// The snapshot's scope is paused, which counts as it does among other scopes.
+	const perScopeResults = [pausedScopeResult({ scope_id: scopeId, label: scopeId })];
+	const { ok, error, failureCategory } = aggregateScopeResults(perScopeResults);
 	context.recordAttempt(context.db, context.peerDeviceId, {
-		ok: false,
-		error: "transfer_paused",
-		failureCategory: "other",
+		ok,
+		error,
+		failureCategory,
+		opsIn: 0,
+		opsOut: 0,
 		capabilities: peer.capabilities,
 	});
 	return {
-		ok: false,
+		ok,
 		address: peer.baseUrl,
-		error: "transfer_paused",
-		failureCategory: "other",
+		error,
+		failureCategory,
 		opsIn: 0,
 		opsOut: 0,
 		addressErrors: [],
+		perScopeResults,
 	};
 }
 
@@ -1850,20 +1871,32 @@ function snapshotAccessDenied(
 
 type SnapshotItems = Awaited<ReturnType<typeof fetchAllSnapshotPages>>["items"];
 
+/** Applies a snapshot the peer named directly. A refusal because the window closed is the pause. */
+function applyDirectSnapshot(
+	context: SyncExchangeContext,
+	reset: SyncResetRequired,
+	items: SnapshotItems,
+) {
+	return pausedOnRefusal(
+		applyBootstrapSnapshot(
+			context.db,
+			context.peerDeviceId,
+			items,
+			reset,
+			context.scanner,
+			directSnapshotApplication(context, reset),
+		),
+		reset.scope_id ?? "",
+	);
+}
+
 async function finishInitialBootstrap(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
 	resetInfo: SyncResetRequired,
 	items: SnapshotItems,
 ): Promise<SyncResult> {
-	const bootstrap = applyBootstrapSnapshot(
-		context.db,
-		context.peerDeviceId,
-		items,
-		resetInfo,
-		context.scanner,
-		directSnapshotApplication(context, resetInfo),
-	);
+	const bootstrap = applyDirectSnapshot(context, resetInfo, items);
 	if (!bootstrap.ok) throw new Error("initial bootstrap apply failed");
 	const scoped =
 		peer.capabilities.negotiated === "scoped"
@@ -1880,14 +1913,7 @@ async function finishInitialBootstrap(
 					pairingInstanceId: context.pairingInstanceId,
 				})
 			: { results: [], totalOpsIn: 0 };
-	const ok = scoped.results.every((result) => result.ok);
-	const error = ok
-		? undefined
-		: `scoped sync incomplete: ${scoped.results
-				.filter((result) => !result.ok)
-				.map((result) => `${result.scope_id}=${result.error ?? "unknown"}`)
-				.join("; ")}`;
-	const failureCategory = aggregateScopeFailureCategory(scoped.results);
+	const { ok, error, failureCategory } = aggregateScopeResults(scoped.results);
 	recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 	context.recordAttempt(context.db, context.peerDeviceId, {
 		ok,
@@ -1959,7 +1985,8 @@ async function tryInitialBootstrap(
 	try {
 		return await performInitialBootstrap(context, peer);
 	} catch (error) {
-		if (error instanceof TransferPausedError) return pausedDirectSnapshot(context, peer);
+		if (error instanceof TransferPausedError)
+			return pausedDirectSnapshot(context, peer, error.scopeId);
 		const detail = error instanceof Error ? error.message : String(error);
 		throw new Error(`initial bootstrap failed: ${detail}`);
 	}
@@ -2062,14 +2089,7 @@ async function performResetBootstrap(
 			});
 			return resetBlockedResult(peer.baseUrl, dirtyAfterFetch.count, resetRequired, "during");
 		}
-		const bootstrapResult = applyBootstrapSnapshot(
-			context.db,
-			context.peerDeviceId,
-			items,
-			resetRequired,
-			context.scanner,
-			directSnapshotApplication(context, resetRequired),
-		);
+		const bootstrapResult = applyDirectSnapshot(context, resetRequired, items);
 		if (!bootstrapResult.ok) throw new Error("bootstrap apply failed");
 		recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 		context.recordAttempt(context.db, context.peerDeviceId, {
@@ -2086,7 +2106,8 @@ async function performResetBootstrap(
 			addressErrors: [],
 		};
 	} catch (error) {
-		if (error instanceof TransferPausedError) return pausedDirectSnapshot(context, peer);
+		if (error instanceof TransferPausedError)
+			return pausedDirectSnapshot(context, peer, error.scopeId);
 		return failedResetBootstrap(context, peer, resetRequired, error);
 	}
 }
@@ -2547,7 +2568,7 @@ async function pushDefaultScope(
 
 function incrementalReceiveErrors(
 	applyErrors: readonly string[],
-	scopes: SyncScopeResult[],
+	scopes: ScopeResultsOutcome,
 ): string[] {
 	const errors: string[] = [];
 	if (applyErrors.length > 0) {
@@ -2555,14 +2576,7 @@ function incrementalReceiveErrors(
 			`inbound apply incomplete: ${applyErrors.length} op(s) failed; cursor held for retry`,
 		);
 	}
-	const failedScopes = scopes.filter((result) => !result.ok && !result.paused);
-	if (failedScopes.length > 0) {
-		errors.push(
-			`scoped sync incomplete: ${failedScopes
-				.map((result) => `${result.scope_id}=${result.error ?? "unknown"}`)
-				.join("; ")}`,
-		);
-	}
+	if (scopes.error) errors.push(scopes.error);
 	return errors;
 }
 
@@ -2587,14 +2601,12 @@ async function finishIncrementalExchange(
 					pairingInstanceId: context.pairingInstanceId,
 				})
 			: { results: [], totalOpsIn: 0 };
-	const allScopesOk = scoped.results.every((result) => result.ok || result.paused);
+	const scopes = aggregateScopeResults(scoped.results);
 	const inboundIncomplete = applied.errors.length > 0;
-	const errors = incrementalReceiveErrors(applied.errors, scoped.results);
-	const ok = allScopesOk && !inboundIncomplete;
+	const errors = incrementalReceiveErrors(applied.errors, scopes);
+	const ok = scopes.ok && !inboundIncomplete;
 	const error = errors.length > 0 ? errors.join("; ") : undefined;
-	const failureCategory = inboundIncomplete
-		? "other"
-		: aggregateScopeFailureCategory(scoped.results);
+	const failureCategory = inboundIncomplete ? "other" : scopes.failureCategory;
 	if (!inboundIncomplete) recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 	context.recordAttempt(context.db, context.peerDeviceId, {
 		ok,
