@@ -80,6 +80,76 @@ async function setStopped(
 	);
 }
 
+interface IntentGraph {
+	identityDevices: Array<{ identityId: string; deviceId: string; status: string }>;
+	projectRecipients: Array<{
+		canonicalProjectIdentity: string;
+		recipientKind: string;
+		identityId?: string;
+		status: string;
+	}>;
+}
+
+/**
+ * The owner stops sharing one Project with peer-b the way Projects → Update sharing does: it
+ * previews removing peer-b's Identity as a recipient of that Project, then commits the review.
+ */
+async function ownerStopsSharing(ctx: ScenarioContext, projectIdentity: string, deviceId: string): Promise<void> {
+	const intent = await request<IntentGraph>(ctx, "peer-a", "/api/sync/recipient-policy/v1/intent", "28-2-owner-intent");
+	assert(intent.status === 200, `owner recipient intent failed: ${JSON.stringify(intent.body)}`);
+	const identityId = intent.body.identityDevices.find(
+		(binding) => binding.deviceId === deviceId && binding.status === "active",
+	)?.identityId;
+	assert(identityId, "the owner has no Identity for peer-b's device");
+	assert(
+		intent.body.projectRecipients.some(
+			(item) =>
+				item.canonicalProjectIdentity === projectIdentity &&
+				item.recipientKind === "identity" &&
+				item.identityId === identityId &&
+				item.status === "active",
+		),
+		"peer-b's Identity is not a recipient of the Project the owner stops sharing",
+	);
+	const changes = [
+		{ canonicalProjectIdentity: projectIdentity, recipient: { recipientKind: "identity", identityId }, action: "remove" },
+	];
+	const preview = await request<{ reviewedPolicyDigest: string; normalizedChanges: unknown[] }>(
+		ctx,
+		"peer-a",
+		"/api/sync/recipient-policy/v1/edges/preview",
+		"28-3-owner-preview-stop-sharing",
+		{ version: 1, changes },
+	);
+	assert(preview.status === 200, `stop-sharing preview failed: ${JSON.stringify(preview.body)}`);
+	const committed = await request<{ status: string; writeCount: number }>(
+		ctx,
+		"peer-a",
+		"/api/sync/recipient-policy/v1/edges/commit",
+		"28-4-owner-commit-stop-sharing",
+		{ version: 1, changes: preview.body.normalizedChanges, reviewedPolicyDigest: preview.body.reviewedPolicyDigest },
+	);
+	assert(
+		committed.status === 200 && committed.body.status === "applied" && committed.body.writeCount > 0,
+		`stop-sharing commit failed: ${JSON.stringify(committed.body)}`,
+	);
+}
+
+async function waitForOwnerToRevoke(ctx: ScenarioContext, scopeId: string, deviceId: string, artifact: string) {
+	await waitFor(
+		async () => {
+			const owner = peerState(ctx, "peer-a", artifact);
+			assert(
+				owner.memberships.some(
+					(member) => member.scope_id === scopeId && member.device_id === deviceId && member.status === "revoked",
+				),
+				`owner has not revoked ${deviceId} from ${scopeId}`,
+			);
+		},
+		{ description: `owner revokes ${deviceId} from ${scopeId}`, timeoutMs: 180_000, intervalMs: 3_000 },
+	);
+}
+
 /** Every memory peer-b held in a Project before it stopped receiving it. */
 function heldTitles(state: PeerState, scopeId: string): string[] {
 	return state.memories.filter((memory) => memory.scope_id === scopeId).map((memory) => memory.title);
@@ -94,9 +164,9 @@ function assertStillHeld(after: PeerState, titles: string[], label: string): voi
 export async function runProjectWithdrawalScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Project withdrawal: peer-b receives two shared fixture Projects, stops one so it receives nothing more for that Project while the other keeps syncing and its local copies stay, resumes it to get what was held back, then stops the other, loses access, and resumes it without receiving anything.",
+		"Project withdrawal: peer-b receives two shared fixture Projects, stops one so it receives nothing more for that Project while the other keeps syncing and its local copies stay, and resumes it to get what was held back. The owner then stops sharing that Project with peer-b in the Viewer, so peer-b receives nothing more for it and removes its copies, while the other keeps syncing. Finally peer-b stops the other, loses access, and resumes it without receiving anything.",
 	);
-	const { peerAIdentity, peerBIdentity } = await shareFixtureProjectsWithPeerB(ctx);
+	const { peerAIdentity, peerBIdentity, fixtureProjects } = await shareFixtureProjectsWithPeerB(ctx);
 
 	// Arrange: one memory per Project from the owner tells us each boundary.
 	const alphaScope = boundaryOf(remember(ctx, "peer-a", ALPHA, "withdrawal alpha before stop", "20-owner-alpha-before"));
@@ -129,6 +199,41 @@ export async function runProjectWithdrawalScenario(ctx: ScenarioContext): Promis
 	// Act + Assert: resuming alpha delivers what was held back.
 	await setStopped(ctx, alphaScope, "resume", "27-resume-alpha");
 	await waitForTitle(ctx, "peer-b", "withdrawal alpha from owner while stopped", "28-peer-b-alpha-resumed");
+
+	// Act: ADR 0007 flow 4 from the owner's side. The owner stops sharing alpha with peer-b in
+	// the Viewer, then writes to both Projects.
+	const alphaProject = fixtureProjects.find((project) => project.workspace_identity === ALPHA.cwd);
+	assert(
+		alphaProject,
+		`alpha is not one of the shared fixture Projects: ${fixtureProjects.map((p) => p.workspace_identity).join(", ")}`,
+	);
+	const beforeOwnerStop = peerState(ctx, "peer-b", "28-1-peer-b-before-owner-stop");
+	await ownerStopsSharing(ctx, alphaProject.workspace_identity, peerBIdentity.device_id);
+	await waitForOwnerToRevoke(ctx, alphaScope, peerBIdentity.device_id, "28-5-owner-revokes-alpha");
+	remember(ctx, "peer-a", ALPHA, "withdrawal alpha after the owner stopped sharing", "28-6-owner-alpha-unshared");
+	remember(ctx, "peer-a", BETA, "withdrawal beta after the owner stopped sharing alpha", "28-6-owner-beta-control");
+	// Assert: beta still arrives, so sync ran after the alpha write. The owner sends peer-b
+	// nothing more for alpha and has it remove the alpha copies it holds, while every beta copy
+	// stays.
+	const alphaBeforeOwnerStop = heldTitles(beforeOwnerStop, alphaScope);
+	assert(alphaBeforeOwnerStop.length > 0, "peer-b held no alpha copies before the owner stopped sharing");
+	await waitFor(
+		async () => {
+			const state = peerState(ctx, "peer-b", "28-7-peer-b-after-owner-stop");
+			const titles = titlesIn(state);
+			assert(titles.has("withdrawal beta after the owner stopped sharing alpha"), "beta control has not arrived");
+			const kept = alphaBeforeOwnerStop.filter((title) => titles.has(title));
+			assert(kept.length === 0, `peer-b still holds alpha copies: ${kept.join(", ")}`);
+		},
+		{ description: "peer-b drops alpha and keeps receiving beta", timeoutMs: 120_000, intervalMs: 3_000 },
+	);
+	const afterOwnerStop = peerState(ctx, "peer-b", "28-8-peer-b-after-owner-stop");
+	assert(
+		!titlesIn(afterOwnerStop).has("withdrawal alpha after the owner stopped sharing"),
+		"peer-b received alpha data after the owner stopped sharing it",
+	);
+	assert(afterOwnerStop.memories.every((memory) => memory.scope_id !== alphaScope), "peer-b kept alpha rows");
+	assertStillHeld(afterOwnerStop, heldTitles(beforeOwnerStop, betaScope), "beta");
 
 	// Arrange: peer-b stops beta, the owner writes to it, then an admin
 	// disables peer-b's enrollment and the owner's maintenance revokes its access.

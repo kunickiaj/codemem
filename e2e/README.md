@@ -12,7 +12,7 @@ This directory holds the first local Docker/Compose-based E2E harness for sync s
 - coordinator-free scenario: two peers paired with `codemem sync pair` and no coordinator exchange shared memories and forgets over direct Noise, which the scenario's own listener turns on (`pnpm run e2e:coordinator-free`)
 - direct peer sync scenario with data-plane assertions
 - project-sharing scenario covering exact-project replication and recipient-policy promotion gates
-- project-withdrawal scenario covering stopping and resuming a received Project on one device (`pnpm run e2e:project-withdrawal`)
+- project-withdrawal scenario covering stopping and resuming a received Project on one device, and the owner stopping sharing a Project with that device in the Viewer (`pnpm run e2e:project-withdrawal`)
 - pre-sync-share scenario covering sharing memories written before sync was set up (`pnpm run e2e:pre-sync-share`)
 - sharing-domain scenario covering Personal/Work/OSS boundaries and hostile/legacy peers
 - bootstrap scenario plus dirty-local refusal validation
@@ -185,11 +185,11 @@ This scenario verifies hard sharing-domain boundaries, Project filters that only
 
 ## CI execution
 
-Normal CI runs `smoke` on pull requests, pushes to `main`, and release `workflow_call` runs. It also runs the specialized `legacy-team-migration`, `project-sharing`, and `sharing-domains` matrix on `main` and release runs, preserving all four scenarios outside pull requests.
+Normal CI runs `smoke` on pull requests, pushes to `main`, and release `workflow_call` runs. On `main` and release runs it also runs the specialized matrix: `coordinator-free`, `legacy-team-migration`, `pre-sync-share`, `project-sharing`, `project-withdrawal`, and `sharing-domains`.
 
-The dedicated `Full E2E` workflow runs all four scenarios on its daily `03:17 UTC` schedule and on manual dispatch. On pull requests it skips its duplicate smoke job and runs the three specialized scenarios only while the existing `ci:full` label is present. Opening, reopening, updating, labeling, or unlabeling a pull request reevaluates that policy; the newest run cancels older `Full E2E` runs for the same pull request so label removal cannot leave stale work running.
+The dedicated `Full E2E` workflow runs smoke and the same specialized scenarios on its daily `03:17 UTC` schedule and on manual dispatch. On pull requests it skips its duplicate smoke job and runs the specialized scenarios only while the existing `ci:full` label is present. Opening, reopening, updating, labeling, or unlabeling a pull request reevaluates that policy; the newest run cancels older `Full E2E` runs for the same pull request so label removal cannot leave stale work running.
 
-`Full E2E Legacy Team Migration`, `Full E2E Project Sharing`, and `Full E2E Sharing Domains` are advisory pull request checks and must not be configured as required checks. Normal CI keeps its regular `E2E Smoke` check and does not rerun required jobs when contributors request specialized coverage. Each E2E lane uploads its `.tmp/e2e-artifacts/` directory on failure, and the Cloudflare Worker integration job remains separate.
+The specialized `Full E2E` checks, such as `Full E2E Project Sharing`, are advisory pull request checks and must not be configured as required checks. Normal CI keeps its regular `E2E Smoke` check and does not rerun required jobs when contributors request specialized coverage. Each E2E lane uploads its `.tmp/e2e-artifacts/` directory on failure, and the Cloudflare Worker integration job remains separate.
 
 ## Run the fleet smoke scenario
 

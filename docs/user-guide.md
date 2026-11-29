@@ -990,6 +990,8 @@ The invite is single-use, expires, and is limited to the reviewed Projects. It n
 
 Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, the Projects of a person or Team in **Sharing**, and moving a Project out of local-only in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project local-only on any device.
 
+When you remove someone from a Project, their devices receive nothing more from it, and each one removes its copies of that Project's memories when it next syncs with this device. Their other Projects keep syncing.
+
 ### Accept any invitation in Sharing
 
 Open **Sharing → Invitations → Review an invite** and paste any code you received. Sharing reviews it and shows what accepting it does:
