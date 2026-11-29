@@ -10,6 +10,7 @@ import {
 	coordinatorFreeEligibility,
 	coordinatorFreeOutboundOps,
 	coordinatorFreeSendableNow,
+	coordinatorFreeSnapshotTransferId,
 	readCoordinatorFreeSnapshot,
 	saveCoordinatorFreeSnapshot,
 	snapshotResumeCursor,
@@ -1066,6 +1067,17 @@ async function pushSnapshotBatch(
 	if (status !== 200) throw new Error("channel snapshot push failed");
 	checkPushReply(payload, DEFAULT_SYNC_SCOPE_ID);
 	checkAuthorization(context);
+	// The peer acknowledged these items, so they count as sent, as a pushed op batch does.
+	context.db.transaction(() => {
+		recordSyncTransferReceipts(
+			context.db,
+			context.peerDeviceId,
+			"send",
+			items.map(coordinatorFreeSnapshotTransferId),
+			{ kind: "snapshot" },
+		);
+		recordSyncTransferObservation(context.db, context.peerDeviceId, "send");
+	})();
 	return items.length;
 }
 

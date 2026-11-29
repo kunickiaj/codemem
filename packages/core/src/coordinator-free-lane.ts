@@ -570,17 +570,33 @@ function forgetSnapshotItemOp(
 		AND kind = 'operation' AND transfer_id = ?`).run(context.peerDeviceId, op.op_id);
 	if (!outcome.applied) return;
 	recordSnapshotReceipt(db, snapshotReceipt(op, context));
-	const transferId = JSON.stringify([
-		op.scope_id,
-		op.entity_id,
-		op.op_type,
-		op.clock_rev,
-		op.clock_updated_at,
-		op.clock_device_id,
+	recordSyncTransferReceipts(
+		db,
+		context.peerDeviceId,
+		"receive",
+		[coordinatorFreeSnapshotTransferId(op)],
+		{ kind: "snapshot" },
+	);
+}
+
+/**
+ * How a snapshot item is counted in transfer activity, sent or received, in the form bootstrap
+ * uses: the same item counts once however often it is sent.
+ */
+export function coordinatorFreeSnapshotTransferId(
+	item: Pick<
+		ReplicationOp,
+		"entity_id" | "op_type" | "clock_rev" | "clock_updated_at" | "clock_device_id"
+	>,
+): string {
+	return JSON.stringify([
+		DEFAULT_SYNC_SCOPE_ID,
+		item.entity_id,
+		item.op_type,
+		item.clock_rev,
+		item.clock_updated_at,
+		item.clock_device_id,
 	]);
-	recordSyncTransferReceipts(db, context.peerDeviceId, "receive", [transferId], {
-		kind: "snapshot",
-	});
 }
 
 function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals: ApplyTotals) {

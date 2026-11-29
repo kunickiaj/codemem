@@ -3,6 +3,7 @@ import {
 	fingerprintPublicKey,
 	getReplicationCursor,
 	getSyncResetState,
+	readPeerSyncActivity,
 	removePairingState,
 	setSyncResetState,
 } from "@codemem/core";
@@ -349,4 +350,22 @@ it("backfills again when the pairing is created again by any other path", async 
 
 	expect(result).toMatchObject({ ok: true });
 	expect(laneActiveTitles(client)).toEqual(["op-less"]);
+});
+
+it("records the items a snapshot sent and received in each device's sync activity", async () => {
+	const { server, client } = pairedDevices();
+	laneRemember(server, "server old");
+	laneRemember(client, "client old");
+	laneRemember(client, "client older");
+	withoutCopyRecords(server);
+	withoutCopyRecords(client);
+
+	expect(await laneExchange(server, client)).toMatchObject({ ok: true });
+
+	const clientView = readPeerSyncActivity(client.store.db, [server.deviceId]).get(server.deviceId);
+	const serverView = readPeerSyncActivity(server.store.db, [client.deviceId]).get(client.deviceId);
+	expect(clientView?.send).toMatchObject({ snapshotItems24h: 2, errorCode: null });
+	expect(clientView?.send.lastSuccessAt).not.toBeNull();
+	expect(clientView?.receive).toMatchObject({ snapshotItems24h: 1 });
+	expect(serverView?.receive).toMatchObject({ snapshotItems24h: 2 });
 });
