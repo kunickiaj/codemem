@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -113,10 +114,10 @@ async function cli(installDir, env, args, label) {
 	return runChild(process.execPath, [cliPath(installDir), ...args], { cwd: installDir, env, label });
 }
 
-async function fixture(installDir, env, step, label) {
+async function fixture(installDir, env, step, label, extraArgs = []) {
 	const stdout = await runChild(
 		process.execPath,
-		[fileURLToPath(import.meta.url), "--installed-fixture", installDir, step],
+		[fileURLToPath(import.meta.url), "--installed-fixture", installDir, step, ...extraArgs],
 		{ cwd: installDir, env, label },
 	);
 	return JSON.parse(stdout);
@@ -158,7 +159,10 @@ async function seedPublishedStore(oldInstall, deviceA, deviceB) {
 	);
 }
 
-/** Upgrade a store written by 0.49.1 and check its memories, mappings and pairing survive. */
+/**
+ * Upgrade a store written by 0.49.1 and check its memories, mappings and pairing survive.
+ * Returns the 0.49.1 install, which smokeOlderPeerAfterRemoval reuses.
+ */
 export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, { runtimeEnv }) {
 	const oldInstall = installPublishedRelease(isolatedRoot);
 	const deviceA = deviceEnv(runtimeEnv, isolatedRoot, "device-a");
@@ -197,14 +201,219 @@ export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, 
 	process.stdout.write(
 		`Packed upgrade from ${UPGRADE_FROM_VERSION}: schema ${before.schemaVersion} -> ${after.schemaVersion}, memories, Project mappings and pairing retained\n`,
 	);
+	return oldInstall;
+}
+
+const REMOVAL_GROUP = "older-peer-group";
+const REMOVAL_SCOPE = "older-peer-domain";
+const ADMIN_SECRET = "older-peer-admin-secret";
+
+function freePort() {
+	return new Promise((resolvePromise, reject) => {
+		const server = createServer();
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			const { port } = server.address();
+			server.close(() => resolvePromise(port));
+		});
+	});
+}
+
+/** The candidate coordinator, serving one SQLite database on loopback until stopped. */
+async function startCandidateCoordinator(candidateInstall, env, dbPath) {
+	const port = await freePort();
+	const url = `http://127.0.0.1:${port}`;
+	const child = spawn(
+		process.execPath,
+		[
+			cliPath(candidateInstall),
+			"coordinator",
+			"serve",
+			"--coordinator-host",
+			"127.0.0.1",
+			"--coordinator-port",
+			String(port),
+			"--db-path",
+			dbPath,
+		],
+		{ cwd: candidateInstall, env, stdio: ["ignore", "pipe", "pipe"] },
+	);
+	let output = "";
+	child.stdout.on("data", (data) => {
+		output += data;
+	});
+	child.stderr.on("data", (data) => {
+		output += data;
+	});
+	const stop = () => {
+		if (child.exitCode === null) child.kill("SIGTERM");
+	};
+	for (let attempt = 0; attempt < 120; attempt += 1) {
+		if (child.exitCode !== null) throw new Error(`candidate coordinator exited\n${output}`);
+		try {
+			const response = await fetch(`${url}/v1/admin/devices?group_id=${REMOVAL_GROUP}`, {
+				headers: { "X-Codemem-Coordinator-Admin": ADMIN_SECRET },
+			});
+			if (response.status === 200) return { url, stop };
+		} catch {
+			// Not listening yet.
+		}
+		await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
+	}
+	stop();
+	throw new Error(`candidate coordinator did not start\n${output}`);
+}
+
+async function adminPost(url, path, body) {
+	const response = await fetch(`${url}${path}`, {
+		method: "POST",
+		headers: { "content-type": "application/json", "X-Codemem-Coordinator-Admin": ADMIN_SECRET },
+		body: JSON.stringify(body),
+	});
+	const text = await response.text();
+	assert.equal(response.status, 200, `${path} failed: ${text}`);
+	return JSON.parse(text);
+}
+
+/**
+ * Test plan L2 for Remove device: a 0.49.1 peer, which never asks the coordinator about
+ * removals, still loses a removed device from its scope membership cache at its next refresh,
+ * because the candidate coordinator stops listing it.
+ */
+export async function smokeOlderPeerAfterRemoval(candidateInstall, oldInstall, isolatedRoot, { runtimeEnv }) {
+	const olderPeer = deviceEnv(runtimeEnv, isolatedRoot, "removal-older-peer");
+	const removed = deviceEnv(runtimeEnv, isolatedRoot, "removal-removed-device");
+	const coordinatorEnv = {
+		...deviceEnv(runtimeEnv, isolatedRoot, "removal-coordinator"),
+		CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET: ADMIN_SECRET,
+	};
+	const coordinatorDb = join(isolatedRoot, "upgrade-removal-coordinator", "coordinator.sqlite");
+	const identities = [];
+	for (const [env, label] of [
+		[olderPeer, "older peer"],
+		[removed, "device to remove"],
+	]) {
+		await cli(oldInstall, env, ["sync", "enable", "--json"], `0.49.1 sync enable (${label})`);
+		identities.push(await fixture(oldInstall, env, "identity", `0.49.1 identity (${label})`));
+	}
+	const [peerIdentity, removedIdentity] = identities;
+	const admin = (args, label) => cli(candidateInstall, coordinatorEnv, [...args, "--db-path", coordinatorDb], label);
+	await admin(["coordinator", "group", "create", REMOVAL_GROUP], "candidate group create");
+	for (const identity of identities) {
+		await admin(
+			[
+				"coordinator",
+				"device",
+				"enroll",
+				REMOVAL_GROUP,
+				identity.device_id,
+				"--fingerprint",
+				identity.fingerprint,
+				"--public-key",
+				identity.public_key,
+				"--json",
+			],
+			`candidate enroll ${identity.device_id}`,
+		);
+	}
+	await admin(
+		["coordinator", "domain", "create", REMOVAL_GROUP, REMOVAL_SCOPE, "--label", "Older peer", "--json"],
+		"candidate domain create",
+	);
+	for (const identity of identities) {
+		await admin(
+			[
+				"coordinator",
+				"domain",
+				"grant",
+				REMOVAL_GROUP,
+				REMOVAL_SCOPE,
+				identity.device_id,
+				"--effect-id",
+				`older-peer-grant-${identity.device_id}`,
+				"--json",
+			],
+			`candidate domain grant ${identity.device_id}`,
+		);
+	}
+
+	const coordinator = await startCandidateCoordinator(candidateInstall, coordinatorEnv, coordinatorDb);
+	try {
+		const refresh = async (label) =>
+			fixture(oldInstall, olderPeer, "refresh-scope", label, [coordinator.url, REMOVAL_GROUP, REMOVAL_SCOPE]);
+		const before = await refresh("0.49.1 refresh before removal");
+		assert.equal(before.result.status, "refreshed", `0.49.1 refresh failed: ${JSON.stringify(before.result)}`);
+		assert.deepEqual(
+			before.activeDevices,
+			[peerIdentity.device_id, removedIdentity.device_id].toSorted(),
+			"0.49.1 peer did not cache both devices before the removal",
+		);
+
+		// The administrator removes the device, as Devices → Remove device does on the coordinator.
+		const preview = await adminPost(coordinator.url, "/v1/admin/devices/removal-preview", {
+			device_ids: [removedIdentity.device_id],
+		});
+		await adminPost(coordinator.url, "/v1/admin/devices/removal", {
+			device_ids: [removedIdentity.device_id],
+			expected_digest: preview.expected_digest,
+		});
+
+		const after = await refresh("0.49.1 refresh after removal");
+		assert.equal(after.result.status, "refreshed", `0.49.1 refresh after removal failed: ${JSON.stringify(after.result)}`);
+		assert.deepEqual(after.activeDevices, [peerIdentity.device_id], "0.49.1 peer still caches the removed device");
+	} finally {
+		coordinator.stop();
+	}
+	process.stdout.write(
+		`Packed ${UPGRADE_FROM_VERSION} peer drops a device the candidate coordinator removed at its next scope refresh\n`,
+	);
 }
 
 function selectRows(db, table, columns, orderBy) {
 	return db.prepare(`SELECT ${columns.join(", ")} FROM ${table} ORDER BY ${orderBy}`).all();
 }
 
-async function installedFixture(installDir, step) {
+/** A device's sync identity, created by the installed release if it has none yet. */
+function installedIdentity(core) {
+	const db = core.connect(process.env.CODEMEM_DB);
+	try {
+		const [deviceId, fingerprint] = core.ensureDeviceIdentity(db, { keysDir: process.env.CODEMEM_KEYS_DIR });
+		return { device_id: deviceId, fingerprint, public_key: core.loadPublicKey(process.env.CODEMEM_KEYS_DIR) };
+	} finally {
+		db.close();
+	}
+}
+
+/** One signed scope membership refresh by the installed release, and the devices it then caches. */
+async function installedScopeRefresh(core, [remoteUrl, groupId, scopeId]) {
+	const db = core.connect(process.env.CODEMEM_DB);
+	try {
+		const result = await core.refreshScopeMembershipCache(db, {
+			groupIds: [groupId],
+			remoteUrl,
+			keysDir: process.env.CODEMEM_KEYS_DIR,
+			dbPath: process.env.CODEMEM_DB,
+		});
+		const activeDevices = db
+			.prepare("SELECT device_id FROM scope_memberships WHERE scope_id = ? AND status = 'active' ORDER BY device_id")
+			.pluck()
+			.all(scopeId);
+		return { result, activeDevices };
+	} finally {
+		db.close();
+	}
+}
+
+async function installedFixture(installDir, step, extraArgs) {
 	const core = await import(pathToFileURL(join(installDir, "node_modules/@codemem/core/dist/index.js")).href);
+	if (step === "identity") {
+		process.stdout.write(JSON.stringify(installedIdentity(core)));
+		return;
+	}
+	if (step === "refresh-scope") {
+		process.stdout.write(JSON.stringify(await installedScopeRefresh(core, extraArgs)));
+		return;
+	}
 	const store = new core.MemoryStore(process.env.CODEMEM_DB);
 	try {
 		if (step === "seed") {
@@ -237,5 +446,5 @@ async function installedFixture(installDir, step) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
 	assert.equal(process.argv[2], "--installed-fixture");
-	await installedFixture(resolve(process.argv[3]), process.argv[4]);
+	await installedFixture(resolve(process.argv[3]), process.argv[4], process.argv.slice(5));
 }
