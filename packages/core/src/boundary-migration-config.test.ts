@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readBoundaryMigrationMode } from "./coordinator-sync-config.js";
+import { coordinatorPresenceSyncFeatures } from "./coordinator-runtime.js";
+import { readBoundaryMigrationMode, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { getCodememEnvOverrides } from "./observer-config.js";
 import { LOCAL_SYNC_FEATURES, supportsSyncFeature } from "./sync-capability.js";
 
@@ -50,10 +51,11 @@ describe("the boundary migration rollout mode", () => {
 		).toBe(true);
 	});
 
-	it("advertises the device move capability even when migration reporting is off", () => {
-		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
-
-		expect(readBoundaryMigrationMode({})).toBe("off");
-		expect(LOCAL_SYNC_FEATURES).toContain("project_boundary_migration_v1");
+	it("advertises supported Project moves in coordinator presence only when enabled", () => {
+		const feature = "project_boundary_migration_v1";
+		const enabled = readCoordinatorSyncConfig({ sync_boundary_migration: "on" });
+		expect(coordinatorPresenceSyncFeatures(readCoordinatorSyncConfig({}), [feature])).toEqual([]);
+		expect(coordinatorPresenceSyncFeatures(enabled, [])).toEqual([]);
+		expect(coordinatorPresenceSyncFeatures(enabled, LOCAL_SYNC_FEATURES)).toContain(feature);
 	});
 });

@@ -72,7 +72,16 @@ function migrationStatus(opts: DbOpts & ConfigOpts & JsonOpts) {
 				config.status === "valid" ? config.data : {},
 			);
 			if (opts.json) process.stdout.write(`${JSON.stringify(report)}\n`);
-			else p.log.info(reportText(report));
+			else
+				p.log.info(
+					[
+						reportText(report),
+						report.backup &&
+							`Project migration backup: ${report.backup.path} (${report.backup.size_bytes} bytes).`,
+					]
+						.filter(Boolean)
+						.join("\n"),
+				);
 		} finally {
 			db.close();
 		}

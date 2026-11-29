@@ -76,13 +76,16 @@ Backward compatibility:
 
 ### Boundary migration rollout setting
 
-`sync_boundary_migration` has the environment override
-`CODEMEM_SYNC_BOUNDARY_MIGRATION` and defaults to `off`.
+`sync_boundary_migration=on` enables Project moves and advertises support for
+them in coordinator presence. It defaults to `off` and can be overridden with
+`CODEMEM_SYNC_BOUNDARY_MIGRATION`. With migration off, the device still records
+moves so it can reconcile received copies, but it does not remap Projects or
+restamp memories it authored.
 
 | Value | `codemem sync migration status` behavior |
 | --- | --- |
 | `off` | Report that the migration is off. |
-| `report`, `on` | Read the local database and report Project candidates and filter evidence. Neither setting starts a migration. |
+| `report`, `on` | Read the local database and report Project candidates and filter evidence. The report itself never starts a move. |
 
 Use `--json` for counts or `--db-path` and `--config` to inspect a particular install.
 The report sends no requests and does not change sharing or advertise readiness. A

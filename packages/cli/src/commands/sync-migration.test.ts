@@ -74,6 +74,26 @@ it("does not create a missing database or classify a damaged config as peer-only
 	expect(process.exitCode).toBe(1);
 });
 
+it("reports the local backup path and byte size even when migration reporting is off", async () => {
+	connect(dbPath).close();
+	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
+	const backup = `${dbPath}.before-project-moves.sqlite`;
+	writeFileSync(backup, "fixture", { mode: 0o600 });
+	const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+	await status();
+	expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
+		backup: { path: backup, size_bytes: 7 },
+	});
+	await buildSyncMigrationCommand().parseAsync(
+		["status", "--db-path", dbPath, "--config", configPath],
+		{ from: "user" },
+	);
+	expect(output.mock.calls.map(([chunk]) => String(chunk)).join("")).toContain(
+		`${backup} (7 bytes)`,
+	);
+});
+
 it("tells the person in text what the storage fence does not erase and how to recover", async () => {
 	connect(dbPath).close();
 	writeFileSync(

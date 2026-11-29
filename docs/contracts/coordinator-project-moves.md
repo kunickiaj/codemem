@@ -157,16 +157,21 @@ nobody at the switch:
 
 `GET /v1/project-moves?group_id=<group>`, signed by an enrolled device of the
 group, answers `{ "moves": [ … ] }` with every logged move of the group, oldest
-first. A device maps a Project to a boundary only when a logged move names a
-scope that holds the Project's memories as `source_scope_id`, the boundary ID
-it derives for that Project equals `boundary_scope_id`, and its membership cache
-shows it authorized in the boundary. It then moves only the memories it wrote
-itself. A device that was offline during the move moves when it next refreshes.
+first. A device records moves for boundaries it can access, even when it has
+no Project mapping. Recording a move lets the device reconcile a copy it
+received in the older scope with the copy it receives in the boundary. If it
+pulled the boundary before it saw the move, it repairs an older received copy
+when the newer boundary copy has the same memory key and author.
+
+A device remaps a Project only when it still maps to the move's source scope
+and the derived boundary ID matches. It then restamps only memories it wrote
+itself. A device that was offline during the move learns of it when it next
+refreshes.
 
 Before restamping, a device saves one private SQLite backup beside its store
 as `<store>.before-project-moves.sqlite`. A backup failure leaves all source
 memories in place. codemem keeps this backup until you remove it. Run
-`codemem sync migration status` to see how many rows still carry each older
-scope on this device, including copies received from other devices.
+`codemem sync migration status` to see the backup path and size, and how many
+rows still carry each older scope on this device.
 
 The TypeScript types are in `packages/core/src/coordinator-project-moves.ts`.

@@ -21,6 +21,7 @@ import { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
+	applyReplicationOps,
 	filterReplicationOpsForSync,
 	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
@@ -44,6 +45,7 @@ const options = { groupIds: [groupId], coordinatorId };
 const signingKey = { runtimeSigningKey: { deviceId: self, publicKey: CANONICAL_PUBLIC_KEY } };
 
 beforeEach(() => {
+	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
 	dbPath = join(String(process.env.CODEMEM_KEYS_DIR), `project-moves-${++sequence}.sqlite`);
 	store = new MemoryStore(dbPath, signingKey);
 	recordTestLocalIdentity(db(), self);
@@ -58,6 +60,7 @@ beforeEach(() => {
 afterEach(() => {
 	store.close();
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 });
 
 function mapping(identity = project, scope = source) {
@@ -98,7 +101,15 @@ function memory(
 }
 
 function announce(
-	overrides: { group?: string; source?: string; boundary?: string; proof?: boolean } = {},
+	overrides: {
+		group?: string;
+		source?: string;
+		boundary?: string;
+		proof?: boolean;
+		listMoves?: () => Promise<unknown>;
+		onlyBoundary?: boolean;
+		remapProjects?: boolean;
+	} = {},
 ) {
 	const scope = cacheScope({
 		scope_id: source,
@@ -113,9 +124,10 @@ function announce(
 	});
 	return refreshScopeMembershipCache(db(), {
 		...options,
+		syncBoundaryMigrationEnabled: overrides.remapProjects ?? true,
 		fetchers: {
 			async listScopes() {
-				return { version: 1, items: [scope, target] };
+				return { version: 1, items: overrides.onlyBoundary ? [target] : [scope, target] };
 			},
 			async getScopeSnapshot(_group, id) {
 				const selected = id === source ? scope : target;
@@ -124,6 +136,7 @@ function announce(
 				return cacheWireSnapshot(selected, members);
 			},
 			async listProjectMoves() {
+				if (overrides.listMoves) return overrides.listMoves();
 				return {
 					moves: [
 						{
@@ -179,22 +192,45 @@ it("does not publish the new proof or leave a hold when the remap fails", async 
 });
 
 it.each([
-	{ source: "elsewhere" },
-	{ boundary: managedProjectScopeId(groupId, "other-project") },
-	{ group: "other-group" },
-	{ proof: false },
-])("keeps the existing mapping unless the log and retained proof match: %j", async (overrides) => {
-	mapping();
-	expect((await announce(overrides)).status).toBe("refreshed");
-	expect(mappedScope()).toBe(source);
-	expect(getProjectBoundaryMigrationHold(db(), overrides.boundary ?? boundary)).toBeNull();
-});
+	[{ source: "elsewhere" }, true],
+	[{ boundary: managedProjectScopeId(groupId, "other-project") }, true],
+	[{ group: "other-group" }, false],
+	[{ proof: false }, false],
+] as const)(
+	"keeps the existing mapping unless the log and retained proof match: %j",
+	async (overrides, records) => {
+		mapping();
+		expect((await announce(overrides)).status).toBe("refreshed");
+		expect(mappedScope()).toBe(source);
+		const hold = getProjectBoundaryMigrationHold(
+			db(),
+			"boundary" in overrides ? overrides.boundary : boundary,
+		);
+		expect(Boolean(hold)).toBe(records);
+	},
+);
 
 it("does not change a named Project without a matching current mapping", async () => {
 	memory();
 	await announce();
 	expect(mappedScope()).toBeUndefined();
-	expect(getProjectBoundaryMigrationHold(db(), boundary)).toBeNull();
+	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({ held: true });
+});
+
+it("records the move while disabled but does not remap or continue restamping", async () => {
+	mapping();
+	const id = memory();
+	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
+	await announce({ remapProjects: false });
+	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({ held: true });
+	expect(mappedScope()).toBe(source);
+
+	await announce();
+	expect(mappedScope()).toBe(boundary);
+	const backup = vi.spyOn(db(), "backup");
+	await restampLocalProjectMoves(store);
+	expect(scopeOf(id)).toBe(source);
+	expect(backup).not.toHaveBeenCalled();
 });
 
 it("does not restamp if it cannot publish a private backup", async () => {
@@ -298,17 +334,7 @@ it("moves only Unassigned rows of the older scope without a named mapping", asyn
 	expect([scopeOf(unnamed), scopeOf(named)]).toEqual([unassigned, source]);
 });
 
-it("reconciles the older copy on the first boundary snapshot", async () => {
-	mapping();
-	memory({ id: "received-copy", origin: peer });
-	await announce();
-	expect(
-		getEffectiveCachedScopeAuthorization(db(), {
-			deviceId: self,
-			scopeId: boundary,
-			expectedPublicKey: CANONICAL_PUBLIC_KEY,
-		}).authorized,
-	).toBe(true);
+function pullBoundary() {
 	const reset = {
 		...getSyncResetState(db(), boundary),
 		scope_id: boundary,
@@ -331,16 +357,130 @@ it("reconciles the older copy on the first boundary snapshot", async () => {
 					title: "Moved",
 					body_text: "Same memory",
 					visibility: "shared",
+					origin_device_id: peer,
 					created_at: now,
 				}),
 			},
 		],
 		reset,
 	);
+}
+
+it("reconciles a received copy on the first boundary snapshot without a mapping", async () => {
+	memory({ id: "received-copy", origin: peer });
+	await announce();
+	pullBoundary();
 	expect(
 		db()
 			.prepare("SELECT scope_id FROM memory_items WHERE import_key = 'received-copy'")
 			.pluck()
 			.all(),
 	).toEqual([boundary]);
+	expect(mappedScope()).toBeUndefined();
+	expect(store.get(onlyCopyId())?.body_text).toBe("Same memory");
 });
+
+function onlyCopyId(): number {
+	const ids = db()
+		.prepare("SELECT id FROM memory_items WHERE import_key = 'received-copy'")
+		.pluck()
+		.all();
+	expect(ids).toHaveLength(1);
+	return Number(ids[0]);
+}
+
+it.each([false, true])(
+	"applies the author's restamp to one readable boundary copy (early pull: %s)",
+	async (earlyPull) => {
+		memory({ id: "received-copy", origin: peer });
+		if (earlyPull) {
+			await announce({ listMoves: async () => ({ moves: [] }) });
+			pullBoundary();
+			expect(
+				db()
+					.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = 'received-copy'")
+					.pluck()
+					.get(),
+			).toBe(2);
+		}
+		await announce();
+		if (earlyPull) expect(store.get(onlyCopyId())?.body_text).toBe("Same memory");
+
+		const op: ReplicationOp = {
+			op_id: "restamp-op",
+			entity_type: "memory_item",
+			entity_id: "received-copy",
+			op_type: "upsert",
+			scope_id: boundary,
+			clock_rev: 4,
+			clock_updated_at: "2026-11-28T00:01:00.000Z",
+			clock_device_id: peer,
+			device_id: peer,
+			created_at: "2026-11-28T00:01:00.000Z",
+			payload_json: JSON.stringify({
+				scope_id: boundary,
+				kind: "discovery",
+				title: "Moved",
+				body_text: "Restamped",
+				visibility: "shared",
+				origin_device_id: peer,
+			}),
+		};
+		expect(
+			applyReplicationOps(db(), [op], self, undefined, {
+				activityPeerDeviceId: peer,
+			}),
+		).toMatchObject({ applied: 1, errors: [] });
+		expect(store.get(onlyCopyId())).toMatchObject({ scope_id: boundary, body_text: "Restamped" });
+		expect(mappedScope()).toBeUndefined();
+	},
+);
+
+it("withholds a new boundary proof until the move log arrives, even without the source in the catalogue", async () => {
+	memory({ id: "received-copy", origin: peer });
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<unknown>();
+	const refreshing = announce({
+		onlyBoundary: true,
+		listMoves: () => {
+			entered.resolve();
+			return release.promise;
+		},
+	});
+	const ready = await Promise.race([
+		entered.promise.then(() => false),
+		refreshing.then(() => true),
+	]);
+	expect(ready).toBe(false);
+	try {
+		expect(
+			getEffectiveCachedScopeAuthorization(db(), {
+				deviceId: self,
+				scopeId: boundary,
+				expectedPublicKey: CANONICAL_PUBLIC_KEY,
+			}).authorized,
+		).toBe(false);
+	} finally {
+		release.resolve({
+			moves: [
+				{ version: 1, group_id: groupId, source_scope_id: source, boundary_scope_id: boundary },
+			],
+		});
+		await refreshing;
+	}
+	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({ held: true });
+});
+
+it.each([{ origin: self }, { visibility: "private" }, { newer: true }])(
+	"keeps an older-scope copy that the boundary copy cannot replace: %j",
+	async (options) => {
+		const old = memory({ id: "received-copy", origin: peer, ...options });
+		if ("newer" in options) db().prepare("UPDATE memory_items SET rev = 4 WHERE id = ?").run(old);
+		await announce({ listMoves: async () => ({ moves: [] }) });
+		pullBoundary();
+
+		await announce();
+
+		expect(scopeOf(old)).toBe(source);
+	},
+);

@@ -78,6 +78,7 @@ export interface ScopeMembershipCacheFetchers {
 
 export interface RefreshScopeMembershipCacheOptions {
 	groupIds: string[];
+	syncBoundaryMigrationEnabled?: boolean;
 	coordinatorId?: string | null;
 	remoteUrl?: string | null;
 	adminSecret?: string | null;
@@ -525,6 +526,7 @@ export async function refreshScopeMembershipCache(
 			const expected = {
 				revision: expectedRevision,
 				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
+				remapProjects: opts.syncBoundaryMigrationEnabled === true,
 			};
 			requireTransitionedTransport(db, authority, opts);
 			const snapshot = await gatherCurrentSnapshots(fetchers, authority);
@@ -636,11 +638,7 @@ async function readMovesForSnapshot(
 	groupId: string,
 	batches: CurrentScopeBatch[],
 ) {
-	if (
-		!fetchers.listProjectMoves ||
-		!batches.some(({ scope }) => scope.kind === "managed_project") ||
-		!batches.some(({ scope }) => scope.kind !== "managed_project" && scope.kind !== "personal")
-	)
+	if (!fetchers.listProjectMoves || !batches.some(({ scope }) => scope.kind === "managed_project"))
 		return [];
 	return parseProjectMoves(await fetchers.listProjectMoves(groupId), groupId);
 }
@@ -726,7 +724,7 @@ function persistCurrentSnapshots(
 	{ batches, moves }: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
 	authority: ScopeMembershipCacheAuthority,
 	timestamp: string,
-	expected: { revision: number; removalGeneration: number },
+	expected: { revision: number; removalGeneration: number; remapProjects: boolean },
 ): string | null {
 	return db
 		.transaction(() => {
@@ -761,7 +759,8 @@ function persistCurrentSnapshots(
 			} catch {
 				throw new Error("Scope authorization evidence unavailable.");
 			}
-			if (!error) adoptProjectMoves(db, authority, moves);
+			if (!error)
+				adoptProjectMoves(db, authority, moves, { remapProjects: expected.remapProjects });
 			recordRefreshState(db, { ...authority, ok: error === null, error, now: timestamp });
 			return error;
 		})
@@ -801,6 +800,7 @@ export async function refreshConfiguredScopeMembershipCache(
 	}
 	return refreshScopeMembershipCache(db, {
 		groupIds: syncConfig.syncCoordinatorGroups,
+		syncBoundaryMigrationEnabled: syncConfig.syncBoundaryMigrationEnabled,
 		coordinatorId: authorityId(syncConfig.syncCoordinatorUrl),
 		remoteUrl: syncConfig.syncCoordinatorUrl,
 		adminSecret: syncConfig.syncCoordinatorAdminSecret,

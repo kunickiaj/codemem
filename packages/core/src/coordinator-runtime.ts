@@ -16,6 +16,7 @@ import {
 	type PeerRemovalLookup,
 	type PeerRevocationCheckStatus,
 } from "./coordinator-peer-revocation.js";
+import { PROJECT_MOVE_SYNC_FEATURE } from "./coordinator-project-moves.js";
 import {
 	clearCoordinatorDeviceRemoved,
 	recordCoordinatorDeviceRemoved,
@@ -41,7 +42,7 @@ import {
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
-import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES } from "./sync-capability.js";
+import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES, type SyncFeature } from "./sync-capability.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { buildBaseUrl, requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity, loadPrivateKey, loadPublicKey } from "./sync-identity.js";
@@ -142,6 +143,7 @@ function presenceCacheKey(store: PresenceStoreLike, config: CoordinatorSyncConfi
 		config.syncPort,
 		config.syncAdvertise,
 		config.syncCoordinatorPresenceTtlS,
+		config.syncBoundaryMigrationEnabled === true,
 	].join("|");
 }
 
@@ -263,6 +265,15 @@ export function advertisedSyncAddresses(config: CoordinatorSyncConfig): string[]
 	return [...new Set(addresses)];
 }
 
+export function coordinatorPresenceSyncFeatures(
+	config: Pick<CoordinatorSyncConfig, "syncBoundaryMigrationEnabled">,
+	features: readonly SyncFeature[] = LOCAL_SYNC_FEATURES,
+): readonly SyncFeature[] {
+	return config.syncBoundaryMigrationEnabled
+		? features
+		: features.filter((feature) => feature !== PROJECT_MOVE_SYNC_FEATURE);
+}
+
 export async function registerCoordinatorPresence(
 	store: PresenceStoreLike,
 	config: CoordinatorSyncConfig,
@@ -285,7 +296,7 @@ export async function registerCoordinatorPresence(
 		ttl_s: Math.max(1, config.syncCoordinatorPresenceTtlS),
 		capabilities: {
 			sync_capability: LOCAL_SYNC_CAPABILITY,
-			sync_features: LOCAL_SYNC_FEATURES,
+			sync_features: coordinatorPresenceSyncFeatures(config),
 			// 0 until a complete lookup has covered every pairing and binding this device has now.
 			applied_removal_seq: readAppliedRemovalSeq(store.db),
 			...localTransportStatementCapability({

@@ -86,7 +86,7 @@ beforeEach(async () => {
 	};
 	request.mockImplementation(
 		async (_method, url) =>
-			[200, url.includes("/members?") ? snapshot : { version: 1, items: [scope] }] as Awaited<
+			[200, url.includes("/members?") ? snapshot : catalogueOrMoves(url)] as Awaited<
 				ReturnType<typeof requestJson>
 			>,
 	);
@@ -94,6 +94,11 @@ beforeEach(async () => {
 	expect(seeded, JSON.stringify(seeded)).toMatchObject({ status: "refreshed" });
 	request.mockClear();
 });
+
+function catalogueOrMoves(url: string) {
+	if (url.includes("/project-moves?")) return { moves: [] };
+	return { version: 1, items: [scope] };
+}
 
 afterEach(() => {
 	db.close();
@@ -145,7 +150,7 @@ describe("on-demand scope authorization", () => {
 		vi.setSystemTime(new Date(Date.parse(cacheTime) + 61_000));
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
 		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath, onlyIfStale: true });
-		expect(request).toHaveBeenCalledTimes(2);
+		expect(request).toHaveBeenCalledTimes(3);
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(1);
 	});
 
@@ -158,7 +163,7 @@ describe("on-demand scope authorization", () => {
 
 	it("preserves the daemon's unconditional refresh behavior", async () => {
 		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
-		expect(request).toHaveBeenCalledTimes(2);
+		expect(request).toHaveBeenCalledTimes(3);
 	});
 
 	it("ignores stale cache records for authorities that are not configured", async () => {
@@ -197,7 +202,7 @@ describe("on-demand scope authorization", () => {
 			items: snapshot.items.filter((item) => item.membership.device_id !== "peer-a"),
 		};
 		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath, onlyIfStale: true });
-		expect(request).toHaveBeenCalledTimes(2);
+		expect(request).toHaveBeenCalledTimes(3);
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
 	});
 
@@ -222,7 +227,7 @@ describe("on-demand refresh of a transitioned group", () => {
 	function echoingCoordinator() {
 		request.mockImplementation(async (_method, url, options) => {
 			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
-			const body = url.includes("/members?") ? snapshot : { version: 1, items: [scope] };
+			const body = url.includes("/members?") ? snapshot : catalogueOrMoves(url);
 			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
 		});
 	}
@@ -246,7 +251,7 @@ describe("on-demand refresh of a transitioned group", () => {
 			onlyIfStale: true,
 		});
 		expect(result.status).toBe("refreshed");
-		expect(request).toHaveBeenCalledTimes(2);
+		expect(request).toHaveBeenCalledTimes(3);
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(1);
 		request.mockClear();
 		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath, onlyIfStale: true });
@@ -281,7 +286,7 @@ describe("a transitioned group's refresh over plain HTTP", () => {
 		// Anyone on the path can copy the request's nonce into an earlier answer.
 		request.mockImplementation(async (_method, url, options) => {
 			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
-			const body = url.includes("/members?") ? snapshot : { version: 1, items: [scope] };
+			const body = url.includes("/members?") ? snapshot : catalogueOrMoves(url);
 			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
 		});
 		const result = await refreshScopeMembershipCache(db, {
@@ -319,7 +324,7 @@ describe("a transitioned group under a coordinator URL override", () => {
 		// Every answer names the scope's original authority and echoes the request's nonce.
 		request.mockImplementation(async (_method, url, options) => {
 			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
-			const body = url.includes("/members?") ? snapshot : { version: 1, items: [scope] };
+			const body = url.includes("/members?") ? snapshot : catalogueOrMoves(url);
 			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
 		});
 	});

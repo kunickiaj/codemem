@@ -5,7 +5,7 @@ import {
 import { buildBoundaryReadinessInventory } from "./boundary-readiness-inventory.js";
 import { readBoundaryMigrationMode, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
-import { projectMoveSourceCounts } from "./project-move-device.js";
+import { projectMoveBackupInfo, projectMoveSourceCounts } from "./project-move-device.js";
 import { columnExists } from "./schema-lookups.js";
 
 /** These are observations on one store, never permission to migrate a Project. */
@@ -56,6 +56,12 @@ function inventory(db: Database, groups: ReturnType<typeof groupsInStore>): Loca
 }
 
 export function readLocalProjectMigrationReport(db: Database, config: Record<string, unknown>) {
+	const report = migrationReport(db, config);
+	const backup = projectMoveBackupInfo(db);
+	return { ...report, ...(backup ? { backup } : {}) };
+}
+
+function migrationReport(db: Database, config: Record<string, unknown>) {
 	const mode = readBoundaryMigrationMode(config);
 	if (mode === "off") {
 		const sources = projectMoveSourceCounts(db);
