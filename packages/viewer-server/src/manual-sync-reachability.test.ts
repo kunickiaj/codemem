@@ -18,6 +18,7 @@ vi.mock("@codemem/core", async (importOriginal) => ({
 		groups: [],
 	})),
 	refreshProjectMovesBeforeSync: vi.fn(async () => {}),
+	restampLocalProjectMoves: vi.fn(async () => {}),
 	runSyncPass: vi.fn(),
 }));
 
@@ -299,17 +300,25 @@ describe("manual sync authorization refresh", () => {
 			syncBoundaryMigrationEnabled: true,
 		});
 		const refresh = vi.mocked(core.refreshProjectMovesBeforeSync);
-		const ready = Promise.withResolvers<void>();
-		refresh.mockReturnValueOnce(ready.promise);
+		const restamp = vi.mocked(core.restampLocalProjectMoves);
+		const refreshReady = Promise.withResolvers<void>();
+		const restampReady = Promise.withResolvers<void>();
+		refresh.mockReturnValueOnce(refreshReady.promise);
+		restamp.mockReturnValueOnce(restampReady.promise);
 		const request = fixture().run();
 		try {
 			await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+			expect(restamp).not.toHaveBeenCalled();
 			expect(runSyncPass).not.toHaveBeenCalled();
-			ready.resolve();
+			refreshReady.resolve();
+			await vi.waitFor(() => expect(restamp).toHaveBeenCalledOnce());
+			expect(runSyncPass).not.toHaveBeenCalled();
+			restampReady.resolve();
 			expect((await request).status).toBe(200);
 			expect(runSyncPass).toHaveBeenCalledOnce();
 		} finally {
-			ready.resolve();
+			refreshReady.resolve();
+			restampReady.resolve();
 			await request;
 		}
 	});

@@ -121,6 +121,7 @@ import {
 	getEffectiveCachedScopeAuthorization,
 	getRecipientPolicyAuthorityState,
 	getSyncResetState,
+	hasLocalProjectMoves,
 	type InboundScopeRejectionPeerSummary,
 	inviteTokenDigest,
 	isCoordinatorAdminDevice,
@@ -219,6 +220,7 @@ import {
 	resolveRecipientPolicyReview,
 	resolveRecipientPolicyReviewBulk,
 	resolveVisibleScopeIds,
+	restampLocalProjectMoves,
 	runSyncPass,
 	SCOPE_MEMBERSHIP_REVOCATION_LIMITATION,
 	SYNC_AUTHORIZATION_REFRESH_HEADER,
@@ -321,19 +323,20 @@ interface ManualSyncOptions {
 	projectMovesChecked?: boolean;
 }
 
+async function prepareManualProjectMoves(store: MemoryStore, options: ManualSyncOptions) {
+	if (options.projectMovesChecked) return;
+	options.projectMovesChecked = true;
+	if (!options.config.syncBoundaryMigrationEnabled && !hasLocalProjectMoves(store.db)) return;
+	await options.runRefresh(async () => {
+		await refreshProjectMovesBeforeSync(store.db, options.config, {
+			keysDir: syncKeysDir(),
+			dbPath: store.dbPath,
+		});
+		await restampLocalProjectMoves(store);
+	});
+}
+
 async function refreshManualSyncAuthorization(store: MemoryStore, options: ManualSyncOptions) {
-	if (options.config.syncBoundaryMigrationEnabled) {
-		if (!options.projectMovesChecked) {
-			options.projectMovesChecked = true;
-			await options.runRefresh(() =>
-				refreshProjectMovesBeforeSync(store.db, options.config, {
-					keysDir: syncKeysDir(),
-					dbPath: store.dbPath,
-				}),
-			);
-		}
-		return;
-	}
 	if (options.refreshFailed) return;
 	const refreshed = await options
 		.runRefresh(() =>
@@ -356,11 +359,13 @@ async function manualSyncReachability(
 	options: ManualSyncOptions,
 ) {
 	const { resolver } = options;
-	if (!resolver && !options.config.syncBoundaryMigrationEnabled) return undefined;
 	let route: ReturnType<SyncPeerReachabilityResolver["forPeer"]>;
 	try {
-		await refreshManualSyncAuthorization(store, options);
-		route = resolver?.forPeer(store.db, peerId);
+		await prepareManualProjectMoves(store, options);
+		if (!resolver) return undefined;
+		if (!options.config.syncBoundaryMigrationEnabled)
+			await refreshManualSyncAuthorization(store, options);
+		route = resolver.forPeer(store.db, peerId);
 	} catch {
 		// Match daemon retries: unavailable relay routing must not block direct sync.
 		return undefined;

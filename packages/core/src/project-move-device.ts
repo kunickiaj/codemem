@@ -390,19 +390,18 @@ export function isOutgoingProjectMovePending(
 }
 
 export function hasLocalProjectMoves(db: Database): boolean {
-	return (
-		tableExists(db, "project_boundary_migrations") &&
-		pendingMoves(db).some((move) =>
-			db
-				.prepare(`SELECT 1 FROM memory_items WHERE scope_id = ? AND active = 1 AND deleted_at IS NULL
-				 AND (origin_device_id = (SELECT device_id FROM sync_device LIMIT 1)
-				  OR COALESCE(TRIM(origin_device_id), '') IN ('', 'local')) LIMIT 1`)
-				.get(move.sourceScopeId),
-		)
-	);
+	return mayHaveLocalMoveRows(db, pendingMoves(db));
 }
 
 type PendingMove = ReturnType<typeof pendingMoves>[number];
+
+function mayHaveLocalMoveRows(db: Database, moves: PendingMove[]): boolean {
+	if (moves.length === 0) return false;
+	const hasRows = db.prepare(`SELECT 1 FROM memory_items WHERE scope_id = ? AND active = 1
+		AND deleted_at IS NULL AND (origin_device_id = (SELECT device_id FROM sync_device LIMIT 1)
+		OR COALESCE(TRIM(origin_device_id), '') IN ('', 'local')) LIMIT 1`);
+	return moves.some(({ sourceScopeId }) => hasRows.get(sourceScopeId) !== undefined);
+}
 
 function needsAttention(db: Database): boolean {
 	return (
@@ -467,7 +466,7 @@ export async function restampLocalProjectMoves(
 ) {
 	const { db } = store;
 	const moves = pendingMoves(db);
-	if (!moves.length || needsAttention(db)) return;
+	if (!mayHaveLocalMoveRows(db, moves) || needsAttention(db)) return;
 	await ensureBackup(db);
 	const repos = recordedRepositories(db);
 	for (const move of moves) {

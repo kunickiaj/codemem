@@ -28,6 +28,7 @@ import {
 	rememberPeerProjectFilterManagement,
 	removePeerFromThisDevice,
 	resolveDbPath,
+	restampLocalProjectMoves,
 	runSyncPass,
 	schema,
 	syncPassPreflight,
@@ -306,6 +307,22 @@ async function refreshBeforeSyncOnce(
 	}
 }
 
+async function prepareSyncOnce(
+	store: MemoryStore,
+	keysDir: string | undefined,
+	options: { json: boolean },
+): Promise<void> {
+	await refreshBeforeSyncOnce(store, keysDir, options);
+	try {
+		await restampLocalProjectMoves(store);
+	} catch (error) {
+		if (!options.json)
+			p.log.warn(
+				`Could not finish local Project moves before syncing: ${error instanceof Error ? error.message : String(error)}`,
+			);
+	}
+}
+
 /** The peers `sync once` targets: the named peer by device ID or unique name, or all of them. */
 function selectSyncOncePeers(
 	store: MemoryStore,
@@ -365,7 +382,7 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 			return;
 		}
 
-		await refreshBeforeSyncOnce(store, keysDir, { json: opts.json === true });
+		await prepareSyncOnce(store, keysDir, { json: opts.json === true });
 		let hadFailure = false;
 		const results: Array<{
 			peer_device_id: string;

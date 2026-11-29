@@ -277,7 +277,8 @@ copies.
 A device remaps a Project only when it still maps to the move's source scope
 and the derived boundary ID matches. It then restamps only memories it wrote
 itself. A device that was offline during the move learns of it when it next
-refreshes.
+refreshes. `codemem sync once` and manual sync in the Viewer restamp adopted
+Project moves before contacting peers, including when the daemon is stopped.
 
 Before restamping, a device saves one private SQLite backup beside its store
 as `<store>.before-project-moves.sqlite` and syncs the file and its parent

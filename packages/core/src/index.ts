@@ -1160,6 +1160,7 @@ export {
 	type ProjectMoveIssue,
 	runProjectMoves,
 } from "./project-move-admin.js";
+export { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
 export {
 	listProjectMoveInventory,
 	type ProjectMoveUnmatchedReceived,
