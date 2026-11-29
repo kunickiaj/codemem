@@ -11,6 +11,14 @@ const REMOTE = "https://git.example.invalid/acme/api.git";
 const FOLDER = "/work/notes";
 /** A repository with no remote, which codemem records by its `.git` directory. */
 const NO_REMOTE = "/work/local-repo/.git";
+/** Remote-looking names that only mean something on one machine. */
+const DRIVE_RELATIVE = "C:repo";
+const DRIVE_PATH = "c:/repo";
+const NAME_WITH_COLON = "notes:draft";
+/** A real remote that reached this device only through `memory import`. */
+const IMPORTED = "https://git.example.invalid/acme/imported.git";
+/** An SSH host alias without a dot, as `~/.ssh/config` allows. */
+const SSH_ALIAS = "github:org/repo";
 const cleanups: Array<() => void> = [];
 afterEach(() => {
 	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
@@ -39,6 +47,13 @@ function adminOf(groups: string[]) {
 			"INSERT INTO sessions(started_at, cwd, project, metadata_json) VALUES (?, '/work/local-repo', 'local-repo', ?)",
 		)
 		.run(now, JSON.stringify({ codemem_repository_identity: NO_REMOTE }));
+	const insertRemoteSession = store.db.prepare(
+		"INSERT INTO sessions(started_at, project, git_remote, metadata_json) VALUES (?, 'remote', ?, ?)",
+	);
+	for (const remote of ["C:repo", "c:\\repo", NAME_WITH_COLON, SSH_ALIAS]) {
+		insertRemoteSession.run(now, remote, "{}");
+	}
+	insertRemoteSession.run(now, IMPORTED, '{"source":"export"}');
 	const config = {
 		...readCoordinatorSyncConfig({}),
 		syncCoordinatorUrl: "https://coordinator.example.test",
@@ -95,3 +110,26 @@ it.each([
 
 it("refuses a repository with no remote, in the review and the save", () =>
 	expectRefusedAtBothEndpoints(["group-a"], NO_REMOTE, "recipient_policy_project_identity_local"));
+
+it.each([
+	[DRIVE_RELATIVE, "a drive-relative path"],
+	[DRIVE_PATH, "a Windows path"],
+	[NAME_WITH_COLON, "a name that contains a colon"],
+	[IMPORTED, "a remote known only from an imported session"],
+])("refuses %s (%s), in the review and the save", (project) =>
+	expectRefusedAtBothEndpoints(["group-a"], project, "recipient_policy_project_identity_local"),
+);
+
+it("accepts an SSH host alias without a dot, in the review and the save", async () => {
+	const { app, store } = adminOf(["group-a"]);
+
+	const review = await post(app, "/api/sync/recipient-policy/v1/edges/preview", changes(SSH_ALIAS));
+	const save = await post(app, "/api/sync/recipient-policy/v1/edges/commit", {
+		...changes(SSH_ALIAS),
+		reviewedPolicyDigest: review.body.reviewedPolicyDigest,
+	});
+
+	expect(review.status).toBe(200);
+	expect(save).toMatchObject({ status: 200, body: { status: "applied", writeCount: 1 } });
+	expect(store.db.prepare("SELECT COUNT(*) FROM project_recipients").pluck().get()).toBe(1);
+});

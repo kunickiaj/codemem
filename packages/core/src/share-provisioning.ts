@@ -1014,13 +1014,18 @@ const GIT_IDENTITY_SOURCES = new Set(["git_remote", "git_remote_branch", "git_re
  */
 function isNetworkRemote(identity: string): boolean {
 	const value = identity.trim();
-	if (/^file:/iu.test(value) || /^[A-Za-z]:[\\/]/u.test(value)) return false;
-	if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(value)) return true;
-	return /^(?:[^/@:\s]+@)?[^/:\s]+:[^\s]+$/u.test(value);
+	if (/^file:/iu.test(value)) return false;
+	if (/^[a-z][a-z0-9+.-]+:\/\//iu.test(value)) return true;
+	// Git's `[user@]host:path`, where the host may be an SSH alias without a dot. A one-letter
+	// host is a Windows drive, and a path with no user, directory or `.git` suffix is more
+	// likely a name that contains a colon.
+	const scp = value.match(/^(?:([^/@:\s]+)@)?([^/:\s]+):(\S+)$/u);
+	if (!scp?.[2] || !scp[3] || scp[2].length === 1) return false;
+	return Boolean(scp[1]) || scp[3].includes("/") || scp[3].endsWith(".git");
 }
 
 /**
- * Whether a session this device started records the Project through a Git remote, so another
+ * Whether a session that started on this device records the Project through a Git remote, so another
  * device can match it. A folder path, a repository with no remote, or a workspace name such as
  * `shared:default` only means something here.
  */
@@ -1030,7 +1035,7 @@ function hasGitRemoteEvidence(
 	repositoryIdentities: ReadonlyMap<string, string>,
 ): boolean {
 	const sessions = db
-		.prepare(`SELECT cwd, project, git_remote, git_branch, metadata_json FROM sessions
+		.prepare(`SELECT cwd, project, git_remote, git_branch, metadata_json, import_key FROM sessions
 			WHERE COALESCE(TRIM(user), '') <> 'sync'
 			AND COALESCE(TRIM(tool_version), '') <> 'sync_replication'`)
 		.all() as Array<{
@@ -1039,8 +1044,16 @@ function hasGitRemoteEvidence(
 		git_remote: string | null;
 		git_branch: string | null;
 		metadata_json: string | null;
+		import_key: string | null;
 	}>;
 	return sessions.some((session) => {
+		// Only a session that started here counts: `memory import` marks the sessions it adds.
+		const imported = isImportedMemory({
+			metadataJson: null,
+			sessionImportKey: session.import_key,
+			sessionMetadataJson: session.metadata_json,
+		});
+		if (imported) return false;
 		const workspace = canonicalWorkspaceIdentity({
 			gitRemote: session.git_remote,
 			gitBranch: session.git_branch,
