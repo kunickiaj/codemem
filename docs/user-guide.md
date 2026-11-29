@@ -14,14 +14,14 @@ person or a device, rejoining after a removal, and invitation tokens encrypted a
 | --- | --- |
 | `0048_add_device_removals.sql` | Device removal records, the removal sequence each invitation was issued after, and a key ID for each enrollment. |
 | `0049_add_enrollment_removal_triggers.sql` | Triggers that apply removals to every enrollment write. After it, a Worker or CLI from before 0.50 can no longer remove a device, or enroll a device already enrolled in the group. |
-| `0050_add_boundary_readiness.sql` | Readiness records: for each device and group, the Projects it holds under an older scope. They grant nothing. |
+| `0050_add_boundary_readiness.sql` | Tables for retired Project migration readiness records. The coordinator ignores them. |
 | `0051_add_device_rejoin.sql` | Storage for a removed device that returns through Google sign-in with `codemem sync rejoin`, with an audit log. |
 | `0052_add_team_member_removals.sql` | Permanent records of a person removed from one Team. |
 | `0053_add_team_group_bindings.sql` | The coordinator group each Team belongs to. |
 | `0054_add_coordinator_metadata.sql` | A table where the Worker records its invitation token lookup version and you record the rollback floor. |
 | `0055_seal_invite_tokens.sql` | Columns for each invitation token's ciphertext and the ID of the key that sealed it. |
-| `0056_add_readiness_preparations.sql` | A readiness generation on each group, which the Worker clears when the group's devices or recipients change. It starts empty and changes no access. |
-| `0057_bind_boundary_readiness.sql` | A coordinator ID on each group, and tables for verified readiness records and per-device discard markers. Readiness records from before it do not count as verified. |
+| `0056_add_readiness_preparations.sql` | An unused group column from the retired Project migration readiness protocol. |
+| `0057_bind_boundary_readiness.sql` | An unused group column and tables from the retired Project migration readiness protocol. |
 
 Upgrade in this order. The [Cloudflare deployment guide](cloudflare-coordinator-deployment.md) has the full
 request and response of each step.

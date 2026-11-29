@@ -40,9 +40,8 @@ const identities = () =>
 type Backend = "SQLite" | "D1";
 
 function registerCommit(kind: Backend) {
-	it("rebinds one enrollment and invalidates its preparation", async () => {
+	it("reports one enrollment write when rebinding one enrollment", async () => {
 		f = await rebindFixture(kind, ["group-a"]);
-		f.db.exec("UPDATE groups SET readiness_generation='prepared' WHERE group_id='group-a'");
 		const counts: number[] = [];
 		const input = f.input();
 		expect(
@@ -52,21 +51,12 @@ function registerCommit(kind: Backend) {
 			}),
 		).toMatchObject({ kind: "committed" });
 		expect(counts).toEqual([1]);
-		expect(
-			f.db
-				.prepare("SELECT readiness_generation FROM groups WHERE group_id='group-a'")
-				.pluck()
-				.get(),
-		).toBeNull();
 	});
 	it("binds the device, moves every enrollment of its key, and records one audit event", async () => {
 		// Arrange
 		f = await rebindFixture(kind);
 		const grants = f.db.prepare("SELECT * FROM coordinator_identity_group_grants").all();
 		const counts: number[] = [];
-		f.db.exec(
-			"UPDATE groups SET readiness_generation='prepared' WHERE group_id IN (SELECT group_id FROM enrolled_devices WHERE device_id='device-work')",
-		);
 		// Act
 		const input = f.input();
 		const result = await commitDeviceRebind({
@@ -74,14 +64,6 @@ function registerCommit(kind: Backend) {
 			backend: captureEnrollmentBatch(input.backend, counts),
 		});
 		expect(counts).toEqual([GROUPS.length]);
-		expect(
-			f.db
-				.prepare(
-					"SELECT readiness_generation FROM groups WHERE group_id IN (SELECT group_id FROM enrolled_devices WHERE device_id='device-work')",
-				)
-				.pluck()
-				.all(),
-		).toEqual(GROUPS.map(() => null));
 		// Assert
 		expect(result).toMatchObject({
 			kind: "committed",

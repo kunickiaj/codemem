@@ -79,9 +79,6 @@ for (const backend of ["SQLite", "D1"] as const) {
 				Date.parse(LEGACY_SETUP.now),
 			);
 			const counts: number[] = [];
-			f.coordinator.db
-				.prepare("UPDATE groups SET readiness_generation='prepared' WHERE group_id=?")
-				.run(input.signer.groupId);
 			const result = await completeDeviceClaimBinding(
 				captureEnrollmentBatch(db, counts),
 				input,
@@ -91,12 +88,6 @@ for (const backend of ["SQLite", "D1"] as const) {
 			// Assert
 			expect(ready.kind).toBe("ready");
 			expect(counts).toEqual([1]);
-			expect(
-				f.coordinator.db
-					.prepare("SELECT readiness_generation FROM groups WHERE group_id=?")
-					.pluck()
-					.get(input.signer.groupId),
-			).toBeNull();
 			expect(result.kind).toBe("completed");
 			expect(
 				f.coordinator.db

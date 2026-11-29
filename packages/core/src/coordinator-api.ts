@@ -14,10 +14,6 @@ import {
 	assertConfiguredAuthSchema,
 	authSchemaUpgradeResponse,
 } from "./coordinator-auth-schema.js";
-import {
-	discardReadinessWithoutFeature,
-	registerCoordinatorBoundaryReadinessRoute,
-} from "./coordinator-boundary-readiness-route.js";
 import type {
 	CoordinatorBrowserAuth,
 	CoordinatorBrowserAuthClientKey,
@@ -397,12 +393,6 @@ function registerCoordinatorRuntimeRoutes(
 	registerCoordinatorTeamMemberRemovalRoutes(app, existingStoreAdmin);
 	registerCoordinatorTeamGroupBindingRoutes(app, existingStoreAdmin);
 	registerCoordinatorInviteTokenRoutes(app, existingStoreAdmin);
-	registerCoordinatorBoundaryReadinessRoute(app, {
-		...deps,
-		storeFactory: () => createStore(),
-		authorizeRequest: (store, request) =>
-			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
-	});
 	registerCoordinatorDeviceRemovalCommands(app, existingStoreAdmin);
 	registerOptionalCoordinatorAuth(app, opts, {
 		...deps,
@@ -1409,7 +1399,6 @@ export function createCoordinatorApp(
 				deviceId: String(auth.enrollment.device_id),
 				capabilities: presenceCapabilities(data.capabilities),
 			};
-			await discardReadinessWithoutFeature(store, presence);
 			const response = await store.upsertPresence({
 				...presence,
 				addresses: rawAddresses as string[],

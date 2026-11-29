@@ -19,11 +19,6 @@ import {
 	verifyOwnerEnrollmentCompletion,
 } from "./coordinator-owner-enrollment-proof.js";
 import { readNegativeOwnerConsistency } from "./coordinator-owner-negative-read-set.js";
-import {
-	hasReadinessGeneration,
-	knownReadinessGeneration,
-	readinessInvalidation,
-} from "./coordinator-readiness-invalidation.js";
 import { readOwnerLinkAuthority } from "./owner-enrollment-link-authority.js";
 import { matchesAdmissionOwner } from "./owner-enrollment-owner-pin.js";
 
@@ -320,7 +315,6 @@ async function dependentWrites(
 	const { now, grantCount } = options;
 	// The attempt already holds the canonical key ID; an older schema has no column for it.
 	const keyIdSql = enrollmentKeyIdSql(await hasDeviceRemovalSchema(backend), "a.key_id");
-	const readiness = knownReadinessGeneration(backend) || (await hasReadinessGeneration(backend));
 	const binding: AuthLinkStatement = {
 		sql: `INSERT INTO coordinator_device_ownership_bindings
    (device_id,key_id,identity_id,coordinator_id,binding_id,provenance,source_ref,bound_at)
@@ -351,12 +345,6 @@ async function dependentWrites(
 		assertWrite(winner, 1),
 		enrollment,
 		assertWrite(winner, grantCount),
-		...readinessInvalidation(readiness, {
-			sql: `UPDATE groups SET readiness_generation = NULL WHERE readiness_generation IS NOT NULL AND group_id IN
- (SELECT json_extract(p.value,'$.groupId') FROM coordinator_owner_enrollment_attempts a,
- json_each(a.grant_revisions_json) p WHERE ${WINNER})`,
-			values: winner,
-		}),
 		audit,
 		assertWrite(winner, 1),
 	];

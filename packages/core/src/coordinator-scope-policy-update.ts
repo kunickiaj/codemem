@@ -4,8 +4,7 @@ import type {
 } from "./coordinator-store-contract.js";
 import { normalizeCoordinatorUpdateScopeInput } from "./coordinator-store-input-rules.js";
 
-/** Pin the row used to normalize omitted fields. In particular, a concurrent move
- * must not overwrite a new group's policy and invalidate the old group instead. */
+/** Pin the row used to normalize omitted fields so concurrent changes are not overwritten. */
 export function scopePolicyUpdate(
 	opts: CoordinatorUpdateScopeInput,
 	old: CoordinatorScope,
@@ -35,17 +34,8 @@ export function scopePolicyUpdate(
 	const columns =
 		"kind,authority_type,coordinator_id,group_id,manifest_issuer_device_id,membership_epoch,manifest_hash,status";
 	return {
-		write: {
-			sql: `UPDATE coordinator_scopes SET (label,${columns},updated_at)=(?,?,?,?,?,?,?,?,?,?)
+		sql: `UPDATE coordinator_scopes SET (label,${columns},updated_at)=(?,?,?,?,?,?,?,?,?,?)
 WHERE scope_id=? AND (label,${columns}) IS (?,?,?,?,?,?,?,?,?)`,
-			values: [next.label, ...policy, now, next.scopeId, old.label, ...previous],
-		},
-		invalidate: policy.some((value, i) => value !== previous[i])
-			? {
-					sql: `UPDATE groups SET readiness_generation=NULL WHERE changes()=1
-AND readiness_generation IS NOT NULL AND group_id IN (?,?)`,
-					values: [old.group_id, next.groupId],
-				}
-			: null,
+		values: [next.label, ...policy, now, next.scopeId, old.label, ...previous],
 	};
 }

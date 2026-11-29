@@ -109,7 +109,6 @@ function registerFinalizeSuccess(
 				devices: "[]",
 				audit: 0,
 			});
-			await db.run("UPDATE groups SET readiness_generation='prepared' WHERE group_id='group-a'");
 			const counts: number[] = [];
 			const result = await finalizeDeviceRejoin(
 				captureEnrollmentBatch(backend(db), counts),
@@ -117,12 +116,6 @@ function registerFinalizeSuccess(
 				input,
 			);
 			expect(counts).toEqual([1]);
-			expect(
-				await db.first({
-					sql: "SELECT readiness_generation FROM groups WHERE group_id='group-a'",
-					values: [],
-				}),
-			).toEqual({ readiness_generation: null });
 			expect(result).toMatchObject({
 				kind: "finalized",
 				receipt: {

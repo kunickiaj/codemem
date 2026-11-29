@@ -1,6 +1,6 @@
 # Per-Project boundary migration design
 
-**Status:** The approved 0.50 scope below supersedes the November 16 proposal where they differ. Only the historical fixtures and local report are in the first implementation slice.
+**Status:** This document records the earlier design. The one-way migration supersedes the signed readiness, rollback, and managing-device rules below. The coordinator checks the move capability in device presence instead of collecting readiness records. The Coordinator Project moves contract (`docs/contracts/coordinator-project-moves.md`) describes the replacement.
 
 **Date:** 2026-11-16
 
@@ -256,7 +256,7 @@ The record tells the coordinator two things: this device runs code that handles 
 
 The coordinator accepts an entry only when the device is authorized in the named source scope and the boundary ID has the `managed-project:` form. A device can name a boundary for a Project it does not have. The result is an empty boundary with the source scope's own members, which no device adopts and which changes nobody's access.
 
-What the coordinator stores (`packages/core/src/coordinator-boundary-readiness.ts`, coordinator migration `0050`):
+What the retired readiness protocol stored (coordinator migration `0050`):
 
 - One record per device and group, replaced as a whole. A record replaces the stored one only when its `sequence` is higher. Otherwise the coordinator answers with the stored sequence, so a device that lost its counter can move past it.
 - A record with no Projects is valid. It says the device runs code that handles a boundary.

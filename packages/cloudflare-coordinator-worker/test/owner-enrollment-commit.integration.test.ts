@@ -170,15 +170,13 @@ const test = it.extend<{ writer: Awaited<ReturnType<typeof writerFixture>> }>({
 	},
 });
 
-it("one native D1 owner grant yields one enrollment receipt with a preparation", async () => {
+it("one native D1 owner grant yields one enrollment receipt", async () => {
 	await resetFixture();
 	try {
 		const {input} = await writerFixture(["group-a"]);
-		await exec("UPDATE groups SET readiness_generation='prepared' WHERE group_id='group-a'");
 		const counts: number[] = [];
 		expect(await commitOwnerEnrollment({...input,backend:captureEnrollmentBatch(input.backend,counts)})).toBe(true);
 		expect(counts).toEqual([1]);
-		expect(await env.COORDINATOR_DB.prepare("SELECT readiness_generation FROM groups WHERE group_id='group-a'").raw()).toEqual([[null]]);
 	} finally { await resetFixture(); }
 });
 
@@ -191,11 +189,9 @@ test("native D1 commits all pinned groups, binding, audit and receipt atomically
 	const browsers = await rows("coordinator_auth_browser_transactions");
 	const births = await rows("coordinator_auth_link_audit_log");
 	const counts: number[] = [];
-	await exec("UPDATE groups SET readiness_generation='prepared' WHERE group_id IN ('group-a','group-b')");
 	// Act
 	const committed = await commitOwnerEnrollment({...input, backend:captureEnrollmentBatch(input.backend, counts)});
 	expect(counts).toEqual([2]);
-	expect((await env.COORDINATOR_DB.prepare("SELECT readiness_generation FROM groups WHERE group_id IN ('group-a','group-b')").raw())).toEqual([[null],[null]]);
 	const receipt = await finalRow();
 	// Assert: actual D1 changes() counts drive the dependent writes.
 	expect(committed).toBe(true);
