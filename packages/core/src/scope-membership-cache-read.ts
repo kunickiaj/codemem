@@ -3,7 +3,10 @@
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
-import { getRetainedScopeAuthorizationKey } from "./scope-membership-evidence.js";
+import {
+	getRetainedScopeAuthorizationKey,
+	getRetainedScopeAuthorizationMember,
+} from "./scope-membership-evidence.js";
 import {
 	explainScopeMembershipRevocation,
 	type ScopeMembershipEpochStatus,
@@ -344,6 +347,24 @@ export function getEffectiveCachedScopeAuthorization(
 		);
 	if (!keyId) return { ...cached, authorized: false, state: "not_authorized", keyId: null };
 	return { ...cached, keyId };
+}
+
+/** The identity bound to this scope member by the coordinator's retained proof. */
+export function getVerifiedScopeEnrollmentIdentity(
+	db: Database,
+	input: { deviceId: string; scopeId: string } & Partial<PinnedKeyBinding>,
+): string | null {
+	const cached = readCachedScopeAuthorization(db, input);
+	if (!cached.authorized || cached.scope?.authority_type !== "coordinator" || !cached.membership)
+		return null;
+	const proof = getRetainedScopeAuthorizationMember(
+		db,
+		cached.scope,
+		cached.membership,
+		"expectedPublicKey" in input ? input.expectedPublicKey : undefined,
+		"expectedFingerprint" in input ? input.expectedFingerprint : undefined,
+	);
+	return proof?.enrollment.identity_id ?? null;
 }
 
 function readCachedScopeAuthorization(

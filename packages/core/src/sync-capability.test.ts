@@ -21,12 +21,14 @@ describe("additive sync features", () => {
 describe("peer_removal_check feature", () => {
 	it("is advertised locally and stays advertised, in sorted order, when another feature is toggled", () => {
 		expect(LOCAL_SYNC_FEATURES).toContain("peer_removal_check");
+		expect(LOCAL_SYNC_FEATURES).toContain("project_boundary_migration_v1");
 		expect(LOCAL_SYNC_FEATURES).toEqual([...LOCAL_SYNC_FEATURES].sort());
 
 		setLocalSyncFeature("relay", true);
 		try {
 			expect(LOCAL_SYNC_FEATURES).toEqual([
 				"peer_removal_check",
+				"project_boundary_migration_v1",
 				"reassign_scope",
 				"relay",
 				"relay_aware",
@@ -34,7 +36,12 @@ describe("peer_removal_check feature", () => {
 		} finally {
 			setLocalSyncFeature("relay", false);
 		}
-		expect(LOCAL_SYNC_FEATURES).toEqual(["peer_removal_check", "reassign_scope", "relay_aware"]);
+		expect(LOCAL_SYNC_FEATURES).toEqual([
+			"peer_removal_check",
+			"project_boundary_migration_v1",
+			"reassign_scope",
+			"relay_aware",
+		]);
 	});
 
 	it("is recognized from a peer, while a feature from a newer peer is dropped without affecting the rest", () => {

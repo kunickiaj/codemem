@@ -374,6 +374,12 @@ const EXEMPT_WRITERS: Array<{ file: string; snippet: string; reason: string }> =
 		reason: "Stamps a scope on a row without one, inside the transaction recording its op.",
 	},
 	{
+		file: "core/src/project-move-arrival.ts",
+		snippet: "SET scope_id = ?,",
+		reason:
+			"Reconciles copies of an existing revision under a recorded boundary. The winning clock stays unchanged, and receivers do not author a new revision or op for it.",
+	},
+	{
 		file: "core/src/local-origin-claim.ts",
 		snippet: "SET origin_device_id = ?",
 		reason:

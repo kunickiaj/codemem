@@ -170,10 +170,62 @@ nobody at the switch:
 
 `GET /v1/project-moves?group_id=<group>`, signed by an enrolled device of the
 group, answers `{ "moves": [ … ] }` with every logged move of the group, oldest
-first. A device maps a Project to a boundary only when a logged move names a
-scope that holds the Project's memories as `source_scope_id`, the boundary ID
-it derives for that Project equals `boundary_scope_id`, and its membership cache
-shows it authorized in the boundary. It then moves only the memories it wrote
-itself. A device that was offline during the move moves when it next refreshes.
+first. A device records moves for boundaries it can access, even when it has
+no Project mapping. Snapshots and incremental updates in either scope use the
+same rule: when the device holds one non-private copy with the same memory key
+and stored origin, it keeps the newest revision under the boundary. A recorded
+author that conflicts with the stored origin prevents this reconciliation.
+An empty origin or the legacy `local` value cannot identify an author, so
+those copies follow ordinary sync rules.
+If a legacy snapshot omits the origin, the serving device can stand in for
+the creator only when the receiver already verified that device created the
+memory. The older scope's snapshot rules otherwise apply.
+If the device pulled both copies before seeing the move, it compares them when
+it records the move. An older-scope arrival can identify its boundary only
+when the boundary already holds that memory. Ambiguous arrivals update only
+their own scope.
+`codemem sync duplicates` lists copies that still share a memory key.
+
+A live version wins a clock tie. A user deletion can replace live content
+only with a strictly newer clock. An old-side reassignment marker records
+that a memory left the older scope. It cannot remove a live copy, even when
+the live copy has an older clock. Older inactive rows without evidence of a
+deletion cannot suppress live content. That can make an older deleted memory
+reappear. A person can delete it again, while a live memory lost silently is
+harder to recover.
+
+Peers that advertise Project move support receive the reason a snapshot row
+is inactive: a proven deletion, a reassignment marker, or an unknown cause.
+The receiver keeps deletion evidence on the row even if it learns about the
+move later. It retains the deletion clock when the creator sends a delete or
+serves its own deletion. During a move, a tombstone for the same key and
+creator counts as proof only if it has that stored deletion clock or a
+matching delete op that was not part of a re-filing. An older backfill could
+record both kinds of ops as tombstones. Once the op is pruned, a backfilled
+clock alone is unknown. Ordinary sync still uses the existing tombstone rules.
+
+The move rule checks proven deletions in both authorized scopes. A proven
+deletion blocks a fresh live arrival at the same or an older clock. It removes
+stored live copies only when it is newer than every matching live version,
+and it leaves no live copy to re-file. If the same author and legacy key
+match multiple live rows without a verified memory identity, the move leaves
+those rows readable for manual repair.
+
+A delete targets an attributed copy only when the authenticated sender created
+it or the coordinator's retained proofs bind both devices to the same identity
+in the copy's scope. The ordinary delete rules still apply to unattributed
+copies.
+
+A device remaps a Project only when it still maps to the move's source scope
+and the derived boundary ID matches. It then restamps only memories it wrote
+itself. A device that was offline during the move learns of it when it next
+refreshes.
+
+Before restamping, a device saves one private SQLite backup beside its store
+as `<store>.before-project-moves.sqlite` and syncs the file and its parent
+directory to disk. A backup failure leaves all source memories in place.
+codemem keeps this backup until you remove it. Run
+`codemem sync migration status` to see the backup path and size, and how many
+rows still carry each older scope on this device.
 
 The TypeScript types are in `packages/core/src/coordinator-project-moves.ts`.

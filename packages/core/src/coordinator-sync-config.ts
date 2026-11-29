@@ -66,6 +66,7 @@ export interface CoordinatorSyncConfig {
 	syncAllowLegacyPlaintext: boolean;
 	syncProjectsInclude: string[];
 	syncProjectsExclude: string[];
+	syncBoundaryMigrationEnabled?: boolean;
 	syncOpsLimit: number;
 	syncCoordinatorUrl: string;
 	syncCoordinatorGroup: string;
@@ -102,11 +103,14 @@ export function readRelayClientSettings(config?: ConfigRecord): RelayClientSetti
 }
 
 /**
- * Selects the rollout mode without activating the migration or advertising
- * readiness. Invalid nonempty settings disable migration.
+ * Only `on` enables Project moves. Invalid settings disable migration.
  */
 export function readBoundaryMigrationMode(config?: ConfigRecord): BoundaryMigrationMode {
-	const mode = clean(readRawSyncConfig(config).sync_boundary_migration).toLowerCase();
+	return parseBoundaryMigrationMode(readRawSyncConfig(config).sync_boundary_migration);
+}
+
+function parseBoundaryMigrationMode(value: unknown): BoundaryMigrationMode {
+	const mode = clean(value).toLowerCase();
 	if (mode === "report" || mode === "on") return mode;
 	return "off";
 }
@@ -140,6 +144,7 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncAllowLegacyPlaintext: parseBoolOr(raw.sync_allow_legacy_plaintext, false),
 		syncProjectsInclude: parseStringList(raw.sync_projects_include),
 		syncProjectsExclude: parseStringList(raw.sync_projects_exclude),
+		syncBoundaryMigrationEnabled: parseBoundaryMigrationMode(raw.sync_boundary_migration) === "on",
 		syncOpsLimit: Math.max(1, Math.min(1000, parseIntOr(raw.sync_ops_limit, 500))),
 		syncCoordinatorUrl: clean(raw.sync_coordinator_url),
 		syncCoordinatorGroup,

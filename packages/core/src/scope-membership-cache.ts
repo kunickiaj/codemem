@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { markCoordinatorManaged } from "./coordinator-free-attestation.js";
 import { ensureCoordinatorHistorySchema } from "./coordinator-history.js";
+import { PROJECT_MOVES_PATH } from "./coordinator-project-moves.js";
 import { BetterSqliteCoordinatorStore, DEFAULT_COORDINATOR_DB_PATH } from "./coordinator-store.js";
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import {
@@ -9,6 +10,7 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { adoptProjectMoves, parseProjectMoves } from "./project-move-device.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
 	listCachedScopesForDevice,
@@ -66,6 +68,7 @@ export interface ScopeMembershipRequest {
 
 export interface ScopeMembershipCacheFetchers {
 	listScopes(groupId: string, request: ScopeMembershipRequest): Promise<ScopeMembershipCatalog>;
+	listProjectMoves?(groupId: string): Promise<unknown>;
 	getScopeSnapshot(
 		groupId: string,
 		scopeId: string,
@@ -75,6 +78,7 @@ export interface ScopeMembershipCacheFetchers {
 
 export interface RefreshScopeMembershipCacheOptions {
 	groupIds: string[];
+	syncBoundaryMigrationEnabled?: boolean;
 	coordinatorId?: string | null;
 	remoteUrl?: string | null;
 	adminSecret?: string | null;
@@ -185,6 +189,7 @@ function signedCoordinatorGet(
 	request: ScopeMembershipRequest,
 	keysDir?: string | null,
 	dbPath?: string,
+	options?: { allowUnavailable: boolean },
 ): Promise<Record<string, unknown> | null> {
 	const [deviceId] = ensureDeviceIdentity(db, { keysDir: keysDir ?? undefined });
 	const bodyBytes = Buffer.alloc(0);
@@ -201,6 +206,7 @@ function signedCoordinatorGet(
 		headers,
 		redirect: "error",
 	}).then(([status, payload]) => {
+		if (options?.allowUnavailable && (status === 404 || status === 503)) return { moves: [] };
 		if (status < 200 || status >= 300) {
 			throw new Error(`Coordinator membership snapshot failed (${status})`);
 		}
@@ -216,6 +222,15 @@ function authenticatedFetchers(
 	const get = (url: string, request: ScopeMembershipRequest) =>
 		signedCoordinatorGet(db, url, request, opts.keysDir, opts.dbPath);
 	return {
+		listProjectMoves: (groupId) =>
+			signedCoordinatorGet(
+				db,
+				`${baseUrl}${PROJECT_MOVES_PATH}?group_id=${encodeURIComponent(groupId)}`,
+				newRequest(),
+				opts.keysDir,
+				opts.dbPath,
+				{ allowUnavailable: true },
+			),
 		listScopes: async (groupId, request) =>
 			(await get(
 				`${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`,
@@ -236,6 +251,10 @@ function defaultFetchers(
 	if (clean(opts.remoteUrl)) return authenticatedFetchers(db, opts);
 	// A coordinator file read in this process has no transport, so its answers are this request's.
 	return {
+		listProjectMoves: (groupId) =>
+			withLocalCoordinator(opts, async (store) => ({
+				moves: (await store.listProjectMoves(groupId)) ?? [],
+			})),
 		listScopes: (groupId, request) =>
 			withLocalCoordinator(opts, async (store) => ({
 				version: 1,
@@ -507,6 +526,7 @@ export async function refreshScopeMembershipCache(
 			const expected = {
 				revision: expectedRevision,
 				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
+				remapProjects: opts.syncBoundaryMigrationEnabled === true,
 			};
 			requireTransitionedTransport(db, authority, opts);
 			const snapshot = await gatherCurrentSnapshots(fetchers, authority);
@@ -609,7 +629,18 @@ async function gatherCurrentSnapshots(
 			normalizeScopeSnapshot(snapshot, scope, authority.groupId, authority.coordinatorId),
 		);
 	}
-	return { batches, bound };
+	const moves = await readMovesForSnapshot(fetchers, authority.groupId, batches);
+	return { batches, bound, moves };
+}
+
+async function readMovesForSnapshot(
+	fetchers: ScopeMembershipCacheFetchers,
+	groupId: string,
+	batches: CurrentScopeBatch[],
+) {
+	if (!fetchers.listProjectMoves || !batches.some(({ scope }) => scope.kind === "managed_project"))
+		return [];
+	return parseProjectMoves(await fetchers.listProjectMoves(groupId), groupId);
 }
 
 /**
@@ -690,10 +721,10 @@ function migrateSnapshotMembershipAuthority(db: Database, batch: CurrentScopeBat
 
 function persistCurrentSnapshots(
 	db: Database,
-	{ batches }: { batches: CurrentScopeBatch[] },
+	{ batches, moves }: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
 	authority: ScopeMembershipCacheAuthority,
 	timestamp: string,
-	expected: { revision: number; removalGeneration: number },
+	expected: { revision: number; removalGeneration: number; remapProjects: boolean },
 ): string | null {
 	return db
 		.transaction(() => {
@@ -728,6 +759,8 @@ function persistCurrentSnapshots(
 			} catch {
 				throw new Error("Scope authorization evidence unavailable.");
 			}
+			if (!error)
+				adoptProjectMoves(db, authority, moves, { remapProjects: expected.remapProjects });
 			recordRefreshState(db, { ...authority, ok: error === null, error, now: timestamp });
 			return error;
 		})
@@ -767,6 +800,7 @@ export async function refreshConfiguredScopeMembershipCache(
 	}
 	return refreshScopeMembershipCache(db, {
 		groupIds: syncConfig.syncCoordinatorGroups,
+		syncBoundaryMigrationEnabled: syncConfig.syncBoundaryMigrationEnabled,
 		coordinatorId: authorityId(syncConfig.syncCoordinatorUrl),
 		remoteUrl: syncConfig.syncCoordinatorUrl,
 		adminSecret: syncConfig.syncCoordinatorAdminSecret,

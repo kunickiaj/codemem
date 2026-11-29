@@ -13,6 +13,8 @@
  * provenance. A sender can add unverified tombstones without limit, one per key,
  * so each sender keeps at most UNVERIFIED_TOMBSTONES_PER_SENDER of them, and the
  * oldest go first. Verified tombstones are never evicted; each needs a stored row.
+ * `person_delete_clock` is independent of the ordinary clock. Only new writes
+ * with deletion provenance populate it. Backfill may include re-filing ops.
  */
 
 import type { Database } from "./db.js";
@@ -29,6 +31,23 @@ export interface TombstoneRecord {
 	verified: boolean;
 }
 
+/** The retained delete clock for this key, scope and creator. */
+export function retainedMemoryTombstoneClock(
+	db: Database,
+	key: string,
+	scopeId: string,
+	author: string,
+): readonly [number, string, string] | null {
+	if (!tableExists(db, "memory_tombstones")) return null;
+	const row = db
+		.prepare(`SELECT clock_rev, clock_updated_at, clock_device_id FROM memory_tombstones
+		WHERE import_key = ? AND scope_id = ? AND author_device_id = ?`)
+		.get(key, scopeId, author) as
+		| Pick<TombstoneRecord, "clock_rev" | "clock_updated_at" | "clock_device_id">
+		| undefined;
+	return row ? [row.clock_rev, row.clock_updated_at, row.clock_device_id] : null;
+}
+
 /**
  * Creates the table. The transaction that creates it also records the delete ops
  * already stored, oldest first so each key keeps its newest, then applies the cap.
@@ -37,7 +56,10 @@ export interface TombstoneRecord {
  * added, and that backfill covers deletes applied meanwhile.
  */
 export function ensureMemoryTombstoneSchema(db: Database): void {
-	if (tableExists(db, "memory_tombstones")) return;
+	if (tableExists(db, "memory_tombstones")) {
+		ensurePersonDeleteClockColumn(db);
+		return;
+	}
 	const opLog = tableExists(db, "replication_ops");
 	if (opLog && !backfillColumnsPresent(db)) return;
 	db.transaction(() => {
@@ -49,6 +71,7 @@ export function ensureMemoryTombstoneSchema(db: Database): void {
 			clock_updated_at TEXT NOT NULL,
 			clock_device_id TEXT NOT NULL,
 			verified INTEGER NOT NULL DEFAULT 0,
+			person_delete_clock TEXT,
 			PRIMARY KEY (import_key, scope_id, author_device_id)
 		);
 		CREATE INDEX idx_memory_tombstones_author ON memory_tombstones(author_device_id, verified);`);
@@ -77,6 +100,16 @@ export function ensureMemoryTombstoneSchema(db: Database): void {
 				WHERE newest > ?)`,
 		).run(UNVERIFIED_TOMBSTONES_PER_SENDER);
 	})();
+}
+
+function ensurePersonDeleteClockColumn(db: Database): void {
+	if (columnExists(db, "memory_tombstones", "person_delete_clock")) return;
+	try {
+		db.exec("ALTER TABLE memory_tombstones ADD COLUMN person_delete_clock TEXT");
+	} catch (error) {
+		// Another process opening the store may have added it after our check.
+		if (!columnExists(db, "memory_tombstones", "person_delete_clock")) throw error;
+	}
 }
 
 function backfillColumnsPresent(db: Database): boolean {

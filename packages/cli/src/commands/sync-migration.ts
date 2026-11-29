@@ -19,10 +19,19 @@ import {
 	resolveDbOpt,
 } from "../shared-options.js";
 
+function sourceRowsText(rows: Array<{ source_scope_id: string; remaining_rows: number }> = []) {
+	return rows
+		.map(
+			({ source_scope_id, remaining_rows }) =>
+				`${source_scope_id}: ${remaining_rows} rows still in the older scope.`,
+		)
+		.join("\n");
+}
+
 function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>): string {
 	switch (report.state) {
 		case "off":
-			return "Project migration reporting is off.";
+			return sourceRowsText(report.adopted_sources) || "Project migration reporting is off.";
 		case "not_applicable":
 			return "This device uses basic peer sync. No Project migration is needed.";
 		case "waiting_for_coordinator":
@@ -32,7 +41,15 @@ function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>):
 			const observed = counts
 				? `Project candidates: ${counts.candidate_projects}. Projects in multiple setups: ${counts.multiple_sources}. Locally authored rows in those setups: ${counts.own_source_rows}.`
 				: "The local Project inventory is unavailable.";
-			return `${observed}\nLocal filter evidence: ${report.local_filters}. Other devices have not been checked.\n${report.maintenance_window}\n${report.storage_fence}`;
+			return [
+				observed,
+				sourceRowsText(report.adopted_sources),
+				`Local filter evidence: ${report.local_filters}. Other devices have not been checked.`,
+				report.maintenance_window,
+				report.storage_fence,
+			]
+				.filter(Boolean)
+				.join("\n");
 		}
 	}
 }
@@ -55,7 +72,16 @@ function migrationStatus(opts: DbOpts & ConfigOpts & JsonOpts) {
 				config.status === "valid" ? config.data : {},
 			);
 			if (opts.json) process.stdout.write(`${JSON.stringify(report)}\n`);
-			else p.log.info(reportText(report));
+			else
+				p.log.info(
+					[
+						reportText(report),
+						report.backup &&
+							`Project migration backup: ${report.backup.path} (${report.backup.size_bytes} bytes).`,
+					]
+						.filter(Boolean)
+						.join("\n"),
+				);
 		} finally {
 			db.close();
 		}

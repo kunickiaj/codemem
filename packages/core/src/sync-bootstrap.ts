@@ -18,6 +18,20 @@ import type { Database } from "./db.js";
 import { toJson } from "./db.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { retirementAllowsSnapshot } from "./memory-retirement-snapshot-guard.js";
+import {
+	decideProjectMoveArrival,
+	deleteMoveCopy,
+	keepMoveCopy,
+	type MoveArrival,
+	markProjectMoveDeletion,
+	markProjectMoveRetraction,
+	projectMovePairs,
+	stampMoveMetadata,
+} from "./project-move-arrival.js";
+import {
+	projectMoveDeletionEvidence,
+	retainSnapshotMoveDelete,
+} from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import * as schema from "./schema.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
@@ -25,12 +39,19 @@ import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity
 import {
 	type CrossScopeSnapshotContext,
 	crossScopeSnapshotContext,
+	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
-import { LOCAL_SYNC_CAPABILITY, SYNC_CAPABILITY_HEADER } from "./sync-capability.js";
+import {
+	LOCAL_SYNC_CAPABILITY,
+	LOCAL_SYNC_FEATURES,
+	SYNC_CAPABILITY_HEADER,
+	SYNC_FEATURES_HEADER,
+} from "./sync-capability.js";
 import { parseSyncEntryTooLarge, SyncEntryTooLargeReply } from "./sync-entry-size.js";
 import { type RequestJsonExecutor, requestJson } from "./sync-http-client.js";
+import { copiesInSyncScope, storedSyncVisibilityFields } from "./sync-memory-copies.js";
 import {
 	clearReplicationCursorLastApplied,
 	clockDeviceIdFromMetadataJson,
@@ -46,6 +67,7 @@ import {
 	recordSyncTransferReceipts,
 } from "./sync-transfer-activity.js";
 import { DIRECT_NOISE_ACTIVE } from "./sync-transport-policy.js";
+import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visibility.js";
 import { TransferPausedError } from "./transitioned-transfer-window.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { queueVectorBackfillForSyncBootstrap } from "./vector-migration.js";
@@ -213,8 +235,6 @@ export async function fetchAllSnapshotPages(
 	const pageSize = options?.pageSize ?? 200;
 	const timeoutS = options?.timeoutS ?? 10;
 	const requestExecutor = snapshotRequestExecutor(options);
-	const keysDir = options?.keysDir;
-	const dbPath = options?.dbPath;
 	const bootstrapGrantId = options?.bootstrapGrantId?.trim() || undefined;
 	const recipientId = options?.recipientId?.trim() || undefined;
 	const maxItems = options?.maxItems ?? 100_000;
@@ -236,8 +256,8 @@ export async function fetchAllSnapshotPages(
 			url,
 			bodyBytes: Buffer.alloc(0),
 			bootstrapGrantId,
-			keysDir,
-			dbPath,
+			keysDir: options?.keysDir,
+			dbPath: options?.dbPath,
 		};
 		const headers = {
 			// Public callers that omit a recipient retain the legacy v2 wire contract. All
@@ -246,6 +266,7 @@ export async function fetchAllSnapshotPages(
 				? buildAuthHeaders(authOptions)
 				: buildDirectPeerAuthHeaders({ ...authOptions, recipientId })),
 			[SYNC_CAPABILITY_HEADER]: LOCAL_SYNC_CAPABILITY,
+			[SYNC_FEATURES_HEADER]: LOCAL_SYNC_FEATURES.join(","),
 		};
 
 		// A snapshot page never follows a redirect, even without a recipient header.
@@ -411,28 +432,42 @@ function shouldReplaceExistingSnapshotRows(
 	);
 }
 
+interface SnapshotInsertResult {
+	applied: boolean;
+	embeddable: boolean;
+	deletion?: Omit<Parameters<typeof retainSnapshotMoveDelete>[1], "peer">;
+}
+
+function snapshotRevisionFields(
+	item: SyncMemorySnapshotItem,
+	payload: Record<string, unknown>,
+	isDeleted: boolean,
+) {
+	return {
+		active: isDeleted ? 0 : 1,
+		created_at: typeof payload.created_at === "string" ? payload.created_at : item.clock_updated_at,
+		updated_at: item.clock_updated_at,
+		deleted_at: isDeleted ? item.clock_updated_at : null,
+		rev: item.clock_rev,
+	};
+}
+
 function insertSnapshotItem(
-	d: ReturnType<typeof drizzle>,
+	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	bootstrapScopeId: string | null,
-	activeScanner: SecretScanner,
-): { applied: boolean; embeddable: boolean } {
+): SnapshotInsertResult {
 	const payload = parseSnapshotPayload(item);
 	if (!payload) return { applied: false, embeddable: false };
-	redactMemoryFields(payload, activeScanner);
+	const { db, d, scanner } = target;
+	redactMemoryFields(payload, scanner);
 	const scopeId = snapshotPayloadScopeId(payload, bootstrapScopeId);
 	const project =
 		typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null;
 	const sessionId = ensureSessionForBootstrap(d, new Date().toISOString(), project);
 
-	const metaRaw = payload.metadata_json;
-	const meta =
-		metaRaw && typeof metaRaw === "object" && !Array.isArray(metaRaw)
-			? (metaRaw as Record<string, unknown>)
-			: {};
-	meta.clock_device_id = item.clock_device_id;
-
 	const isDeleted = item.op_type === "delete";
+	const { metadata, deletion } = acceptedSnapshotEvidence(db, item, scopeId, payload);
 
 	d.insert(schema.memoryItems)
 		.values({
@@ -443,14 +478,9 @@ function insertSnapshotItem(
 			body_text: typeof payload.body_text === "string" ? payload.body_text : "",
 			confidence: typeof payload.confidence === "number" ? payload.confidence : 0.5,
 			tags_text: typeof payload.tags_text === "string" ? payload.tags_text : "",
-			active: isDeleted ? 0 : 1,
-			created_at:
-				typeof payload.created_at === "string" ? payload.created_at : item.clock_updated_at,
-			updated_at: item.clock_updated_at,
-			metadata_json: toJson(meta),
+			...snapshotRevisionFields(item, payload, isDeleted),
+			metadata_json: toJson(metadata),
 			import_key: item.entity_id,
-			deleted_at: isDeleted ? item.clock_updated_at : null,
-			rev: item.clock_rev,
 			actor_id: typeof payload.actor_id === "string" ? payload.actor_id : null,
 			actor_display_name:
 				typeof payload.actor_display_name === "string" ? payload.actor_display_name : null,
@@ -482,31 +512,8 @@ function insertSnapshotItem(
 		})
 		.run();
 
-	return { applied: true, embeddable: !isDeleted && isEmbeddableSnapshotPayload(payload) };
-}
-
-/** Copies of the item's memory that this device holds in the scope being merged. */
-function copiesInSnapshotScope(
-	d: ReturnType<typeof drizzle>,
-	item: SyncMemorySnapshotItem,
-	scopePredicate: SQL | undefined,
-): ExistingSnapshotRow[] {
-	return d
-		.select({
-			id: schema.memoryItems.id,
-			rev: schema.memoryItems.rev,
-			updated_at: schema.memoryItems.updated_at,
-			metadata_json: schema.memoryItems.metadata_json,
-		})
-		.from(schema.memoryItems)
-		.where(
-			and(
-				eq(schema.memoryItems.import_key, item.entity_id),
-				scopePredicate,
-				ne(sql`COALESCE(${schema.memoryItems.visibility}, '')`, "private"),
-			),
-		)
-		.all();
+	const embeddable = !isDeleted && isEmbeddableSnapshotPayload(payload);
+	return { applied: true, embeddable, deletion };
 }
 
 interface SnapshotTarget {
@@ -516,7 +523,9 @@ interface SnapshotTarget {
 	scopeId: string | null;
 	scanner: SecretScanner;
 	result: BootstrapResult;
-	crossScope: CrossScopeSnapshotContext;
+	moves: ReturnType<typeof projectMovePairs>;
+	legacyMoves: CrossScopeSnapshotContext;
+	omittedMoveOrigins: CrossScopeSnapshotContext;
 }
 
 function snapshotTarget(
@@ -533,7 +542,9 @@ function snapshotTarget(
 		scopeId,
 		scanner,
 		result,
-		crossScope: crossScopeSnapshotContext(db, peerDeviceId),
+		moves: projectMovePairs(db),
+		legacyMoves: crossScopeSnapshotContext(db, peerDeviceId),
+		omittedMoveOrigins: crossScopeSnapshotContext(db, peerDeviceId, "one-way"),
 	};
 }
 
@@ -541,16 +552,37 @@ function snapshotTarget(
  * The memories a scope holds before a first pull clears it. Read only when this
  * device has a migration record, the one case in which an item can be held back.
  */
-function keysHeldInScope(target: SnapshotTarget): Set<string> {
-	if (!target.scopeId || !target.crossScope.hasRecords) return new Set();
-	const keys = target.db
-		.prepare(
-			`SELECT DISTINCT import_key FROM memory_items
-			 WHERE scope_id = ? AND import_key IS NOT NULL AND COALESCE(visibility, '') != 'private'`,
-		)
-		.pluck()
-		.all(target.scopeId) as string[];
-	return new Set(keys);
+function hasSnapshotMoves(target: SnapshotTarget): boolean {
+	return target.moves.some(
+		({ source, boundary }) => source === target.scopeId || boundary === target.scopeId,
+	);
+}
+
+function legacyHeldKeys(target: SnapshotTarget): Set<string> {
+	if (!target.scopeId || !target.legacyMoves.hasRecords) return new Set();
+	return new Set(
+		target.db
+			.prepare(`SELECT DISTINCT import_key FROM memory_items
+	 WHERE scope_id = ? AND import_key IS NOT NULL AND COALESCE(visibility, '') != 'private'`)
+			.pluck()
+			.all(target.scopeId) as string[],
+	);
+}
+
+function applyLegacySnapshotItem(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	hadCopy: boolean,
+	existingIds: number[] = [],
+): number {
+	const plan =
+		target.scopeId && !hasSnapshotMoves(target)
+			? target.legacyMoves.decide(item, target.scopeId)
+			: null;
+	if (plan?.kind === "keep_existing" && !hadCopy) return 0;
+	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
+	target.result.deleted += deleteReplacedRows(target.db, [...replaced, ...existingIds]);
+	return addSnapshotItem(target, item, plan?.kind === "replace" ? plan.originDeviceId : null);
 }
 
 /** Keeps the creating device of a copy the item replaces, when the item does not name one. */
@@ -571,45 +603,159 @@ function addSnapshotItem(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	replacedOriginDeviceId: string | null,
+	scopeId = target.scopeId,
 ): number {
 	const inserted = insertSnapshotItem(
-		target.d,
+		target,
 		withReplacedOrigin(item, replacedOriginDeviceId),
-		target.scopeId,
-		target.scanner,
+		scopeId,
 	);
 	if (!inserted.applied) return 0;
+	if (scopeId && inserted.deletion) {
+		const origin = replacedOriginDeviceId
+			? parseSnapshotPayload(item)?.origin_device_id
+			: inserted.deletion.origin;
+		retainSnapshotMoveDelete(target.db, {
+			...inserted.deletion,
+			origin,
+			peer: target.peerDeviceId,
+		});
+	}
 	recordForeignMemoryRevision(target.db, item.entity_id, "bootstrap");
 	target.result.applied++;
 	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
 	return inserted.embeddable ? 1 : 0;
 }
 
-interface CopiesInOtherScopes {
-	/** The copy this device holds stays, and the item is not added. */
-	keepExisting: boolean;
-	deleted: number;
-	originDeviceId: string | null;
+function snapshotDeletionEvidence(
+	db: Database,
+	item: SyncMemorySnapshotItem,
+	scopeId: string | null,
+	payload: Record<string, unknown>,
+) {
+	return projectMoveDeletionEvidence(db, {
+		source: "snapshot",
+		key: item.entity_id,
+		scopeId,
+		origin: typeof payload.origin_device_id === "string" ? payload.origin_device_id : null,
+		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
+		metadata: snapshotMoveMetadata(payload.metadata_json),
+		wireKind: payload.inactive_kind,
+	});
 }
 
-/**
- * Settles copies of the item's memory that this device holds under another
- * scope. Only a migration record makes this do anything. See
- * `snapshot-cross-scope-reconcile.ts`.
- */
-function settleCopiesInOtherScopes(
+function acceptedSnapshotEvidence(
+	db: Database,
+	item: SyncMemorySnapshotItem,
+	scopeId: string | null,
+	payload: Record<string, unknown>,
+) {
+	const metadata = snapshotMoveMetadata(payload.metadata_json);
+	// Keep the classification from this item, never the peer's copy of a stored clock.
+	delete metadata.project_move_delete_clock;
+	delete metadata.project_move_retraction_clock;
+	metadata.clock_device_id = item.clock_device_id;
+	if (item.op_type !== "delete") return { metadata };
+	const evidence = snapshotDeletionEvidence(db, item, scopeId, payload);
+	if (evidence.kind === "retracted")
+		markProjectMoveRetraction(metadata, [
+			item.clock_rev,
+			item.clock_updated_at,
+			item.clock_device_id,
+		]);
+	if (evidence.kind !== "deleted") return { metadata };
+	markProjectMoveDeletion(metadata, evidence.clock);
+	const deletion = scopeId
+		? { key: item.entity_id, scopeId, origin: payload.origin_device_id, clock: evidence.clock }
+		: undefined;
+	return { metadata, deletion };
+}
+
+function snapshotMoveOrigin(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
-): CopiesInOtherScopes {
-	const untouched = { keepExisting: false, deleted: 0, originDeviceId: null };
-	if (!target.scopeId) return untouched;
-	const decision = target.crossScope.decide(item, target.scopeId);
-	if (decision.kind === "apply") return untouched;
-	if (decision.kind === "keep_existing") return { ...untouched, keepExisting: true };
+	origin: unknown,
+	shared: boolean,
+): SnapshotMoveOrigin {
+	if (shared && origin === undefined && target.scopeId)
+		return target.omittedMoveOrigins.omittedOrigin(item, target.scopeId);
+	return { kind: "apply", origin: typeof origin === "string" ? origin : null };
+}
+
+/** Null leaves a snapshot item on the ordinary snapshot path. */
+function applyMoveSnapshotItem(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+): number | "ordinary" | null {
+	if (!target.scopeId || !hasSnapshotMoves(target)) return null;
+	const payload = parseSnapshotPayload(item);
+	if (!payload) return 0;
+	const shared = syncVisibilityAllowed(payload);
+	const attribution = snapshotMoveOrigin(target, item, payload.origin_device_id, shared);
+	if (attribution.kind === "hold") return 0;
+	const { origin } = attribution;
+	const metadata = snapshotMoveMetadata(payload.metadata_json);
+	const arrival = describeMoveSnapshot(target.db, item, target.scopeId, {
+		origin,
+		shared,
+		payload,
+	});
+	const plan = decideProjectMoveArrival(target.db, arrival, target.moves);
+	if (!plan) return null;
+	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
+	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
+	if (plan.action === "move" || plan.action === "none") {
+		keepMoveCopy(target.db, plan);
+		return 0;
+	}
+	if (plan.copyId !== null) {
+		deleteMoveCopy(target.db, plan.copyId);
+		target.result.deleted++;
+	}
+	stampMoveMetadata(metadata, target.scopeId, plan.scopeId);
+	payload.metadata_json = metadata;
+	if (!shared && typeof payload.visibility !== "string") payload.visibility = "private";
+	payload.origin_device_id = origin ?? "";
+	return addSnapshotItem(target, { ...item, payload_json: toJson(payload) }, null, plan.scopeId);
+}
+
+function discardSnapshotMoveCopies(db: Database, ids: readonly number[]): number {
+	for (const id of ids) deleteMoveCopy(db, id);
+	return ids.length;
+}
+
+function snapshotMoveMetadata(raw: unknown): Record<string, unknown> {
+	return raw && typeof raw === "object" && !Array.isArray(raw)
+		? (raw as Record<string, unknown>)
+		: {};
+}
+
+function describeMoveSnapshot(
+	db: Database,
+	item: SyncMemorySnapshotItem,
+	scopeId: string,
+	{
+		origin,
+		shared,
+		payload,
+	}: {
+		origin: string | null;
+		shared: boolean;
+		payload: Record<string, unknown>;
+	},
+): MoveArrival {
+	const kind = item.op_type === "delete" ? "delete" : "upsert";
+	const evidence = kind === "delete" ? snapshotDeletionEvidence(db, item, scopeId, payload) : null;
 	return {
-		keepExisting: false,
-		deleted: deleteReplacedRows(target.db, decision.memoryIds),
-		originDeviceId: decision.originDeviceId,
+		key: item.entity_id,
+		scopeId,
+		origin,
+		shared,
+		kind,
+		reassignmentBoundary:
+			evidence?.kind === "retracted" ? evidence.marker?.new_scope_id : undefined,
+		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id] as const,
+		state: evidence?.kind ?? "live",
 	};
 }
 
@@ -640,18 +786,51 @@ function clearScopedAckedCursor(db: Database, peerDeviceId: string, scopeId: str
 function replaceSnapshotItems(
 	target: SnapshotTarget,
 	items: Iterable<SyncMemorySnapshotItem>,
-	heldInScope: Set<string>,
-	result: BootstrapResult,
+	held: Set<string>,
 ): number {
 	let embeddableApplied = 0;
 	for (const item of items) {
-		const heldElsewhere = settleCopiesInOtherScopes(target, item);
-		// A copy this scope held before it was cleared is put back. Only a first copy is held back.
-		if (heldElsewhere.keepExisting && !heldInScope.has(item.entity_id)) continue;
-		result.deleted += heldElsewhere.deleted;
-		embeddableApplied += addSnapshotItem(target, item, heldElsewhere.originDeviceId);
+		const moved = applyMoveSnapshotItem(target, item);
+		if (typeof moved === "number") {
+			embeddableApplied += moved;
+			continue;
+		}
+		// The reset held back keys covered by a move so we could check for a replay.
+		const existingIds = resetHeldSnapshotCopies(target, item, moved === "ordinary").map(
+			(row) => row.id,
+		);
+		embeddableApplied += applyLegacySnapshotItem(
+			target,
+			item,
+			held.has(item.entity_id),
+			existingIds,
+		);
 	}
 	return embeddableApplied;
+}
+
+function resetHeldSnapshotCopies(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	ordinary: boolean,
+) {
+	if (!target.scopeId || !hasSnapshotMoves(target)) return [];
+	return ordinarySnapshotCopies(
+		target,
+		item,
+		eq(schema.memoryItems.scope_id, target.scopeId),
+		ordinary,
+	);
+}
+
+function ordinarySnapshotCopies(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	scope: SQL | undefined,
+	ordinary: boolean,
+): ExistingSnapshotRow[] {
+	const rows = copiesInSyncScope(target.d, item.entity_id, scope);
+	return !ordinary && hasSnapshotMoves(target) ? rows.filter(storedSyncVisibilityAllowed) : rows;
 }
 
 /**
@@ -722,23 +901,24 @@ export function applyBootstrapSnapshot(
 		// - Only explicitly private memories are preserved; NULL visibility is
 		//   treated as sync-eligible (matching syncVisibilityAllowed semantics)
 		//   to avoid leaving stale rows that could create duplicate import_keys.
+		//   A recorded move also protects rows marked private in legacy metadata.
 		// - The dirty-local gate in sync-pass ensures we only reach here when
 		//   no unsynced shared changes exist.
 		const target = snapshotTarget(db, peerDeviceId, bootstrapScopeId, activeScanner, result);
-		const heldInScope = keysHeldInScope(target);
+		const eligible = retirementSnapshotItems(db, items, bootstrapScopeId);
+		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
-			result.deleted = deleteSyncedMemoriesInScope(db, bootstrapScopeId);
+			result.deleted = deleteSyncedMemoriesInScope(
+				db,
+				bootstrapScopeId,
+				hasSnapshotMoves(target) ? eligible.map(({ entity_id }) => entity_id) : undefined,
+			);
 		}
 
 		// 2. Insert snapshot items, grouping by project.
 		bootstrapSessionCache.clear();
 
-		const embeddableApplied = replaceSnapshotItems(
-			target,
-			retirementSnapshotItems(db, items, bootstrapScopeId),
-			heldInScope,
-			result,
-		);
+		const embeddableApplied = replaceSnapshotItems(target, eligible, held);
 
 		// 3. Update replication cursor to baseline_cursor.
 		advanceReplacedSnapshotBoundary(db, peerDeviceId, resetInfo);
@@ -762,22 +942,34 @@ export function applyBootstrapSnapshot(
 	return result;
 }
 
-function deleteSyncedMemoriesInScope(db: Database, scopeId: string): number {
+function deleteSyncedMemoriesInScope(
+	db: Database,
+	scopeId: string,
+	held: string[] | undefined,
+): number {
 	const d = drizzle(db, { schema });
-	const deletePredicate = and(
+	const candidates = and(
 		isNotNull(schema.memoryItems.import_key),
 		eq(schema.memoryItems.scope_id, scopeId),
 		ne(sql`COALESCE(${schema.memoryItems.visibility}, '')`, "private"),
+		held?.length
+			? sql`${schema.memoryItems.import_key} NOT IN (SELECT value FROM json_each(${JSON.stringify(held)}))`
+			: undefined,
 	);
-	const affectedRows = d
-		.select({ id: schema.memoryItems.id })
-		.from(schema.memoryItems)
-		.where(deletePredicate)
-		.all();
-	snapshotSessionExportKeysForMemoryIds(
-		db,
-		affectedRows.map((row) => row.id),
-	);
+	const affectedRows = held
+		? d
+				.select({ id: schema.memoryItems.id, ...storedSyncVisibilityFields })
+				.from(schema.memoryItems)
+				.where(candidates)
+				.all()
+				.filter(storedSyncVisibilityAllowed)
+		: d.select({ id: schema.memoryItems.id }).from(schema.memoryItems).where(candidates).all();
+	const ids = affectedRows.map(({ id }) => id);
+	if (!ids.length) return 0;
+	const deletePredicate = held
+		? sql`${schema.memoryItems.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`
+		: candidates;
+	snapshotSessionExportKeysForMemoryIds(db, ids);
 	return d.delete(schema.memoryItems).where(deletePredicate).run().changes;
 }
 
@@ -857,19 +1049,26 @@ export function mergeBootstrapSnapshot(
 		const target = snapshotTarget(db, peerDeviceId, bootstrapScopeId, activeScanner, result);
 		for (const item of retirementSnapshotItems(db, items, bootstrapScopeId)) {
 			if (!parseSnapshotPayload(item)) continue;
-			const existingRows = copiesInSnapshotScope(target.d, item, mergeScopePredicate);
+			const moved = applyMoveSnapshotItem(target, item);
+			if (typeof moved === "number") {
+				embeddableApplied += moved;
+				continue;
+			}
+			const existingRows = ordinarySnapshotCopies(
+				target,
+				item,
+				mergeScopePredicate,
+				moved === "ordinary",
+			);
 
 			if (!shouldReplaceExistingSnapshotRows(existingRows, item)) continue;
-			const heldElsewhere = settleCopiesInOtherScopes(target, item);
-			// A copy already in this scope is still brought up to date. Only a first copy is held back.
-			if (heldElsewhere.keepExisting && existingRows.length === 0) continue;
-			result.deleted += heldElsewhere.deleted;
 
-			result.deleted += deleteReplacedRows(
-				db,
+			embeddableApplied += applyLegacySnapshotItem(
+				target,
+				item,
+				existingRows.length > 0,
 				existingRows.map((row) => row.id),
 			);
-			embeddableApplied += addSnapshotItem(target, item, heldElsewhere.originDeviceId);
 		}
 
 		advanceMergedSnapshotBoundary(db, peerDeviceId, resetInfo, options);

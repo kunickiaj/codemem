@@ -5,7 +5,9 @@ import { tableExists as hasTable } from "./schema-lookups.js";
 
 // Actor/workspace aliases and replication clocks may change during local adoption.
 // Scope and user-facing content must still match the immutable creation snapshot.
-const CREATION_CONTENT_SQL = `json_array(memory_items.kind, memory_items.title,
+const creationContentSql = (
+	extraMetadataPaths = "",
+) => `json_array(memory_items.kind, memory_items.title,
 	memory_items.subtitle, memory_items.body_text, memory_items.confidence,
 	memory_items.tags_text, memory_items.visibility, memory_items.workspace_kind,
 	memory_items.origin_source, memory_items.trust_state, memory_items.narrative,
@@ -13,7 +15,8 @@ const CREATION_CONTENT_SQL = `json_array(memory_items.kind, memory_items.title,
 	memory_items.files_modified, memory_items.user_prompt_id, memory_items.prompt_number,
 	memory_items.project, memory_items.active, memory_items.deleted_at,
 	json_remove(CASE WHEN json_valid(memory_items.metadata_json)
-		THEN memory_items.metadata_json ELSE '{}' END, '$.clock_device_id', '$.import_key'))`;
+		THEN memory_items.metadata_json ELSE '{}' END, '$.clock_device_id', '$.import_key'${extraMetadataPaths}))`;
+const CREATION_CONTENT_SQL = creationContentSql();
 
 function ensureCreationProvenanceSchema(db: Database): void {
 	db.exec(`CREATE TABLE IF NOT EXISTS memory_local_creation_snapshots (
@@ -114,10 +117,25 @@ export function matchingLocalCreationClause(db: Database): string | null {
 			WHERE creation_device.device_id = (SELECT source_device_id FROM memory_source_bindings WHERE entity_id = creation.entity_id)
 			AND creation_device.public_key = creation.source_public_key
 			AND creation_device.fingerprint = creation.source_fingerprint))`;
+	const contentMatch =
+		hasTable(db, "project_boundary_migrations") &&
+		hasTable(db, "memory_copy_identities") &&
+		hasTable(db, "memory_copy_creations")
+			? `(creation.scope_id IS memory_items.scope_id AND creation.content_json = ${CREATION_CONTENT_SQL}
+			OR (EXISTS (SELECT 1 FROM project_boundary_migrations move
+				WHERE move.state = 'committed' AND move.source_scope_id = creation.scope_id
+				AND move.boundary_scope_id = memory_items.scope_id)
+			AND EXISTS (SELECT 1 FROM memory_copy_identities copy JOIN memory_copy_creations born USING (copy_id)
+				WHERE copy.memory_id = memory_items.id)
+			AND json_extract(CASE WHEN json_valid(memory_items.metadata_json) THEN memory_items.metadata_json END,
+				'$.last_scope_reassignment.old_scope_id') = creation.scope_id
+			AND json_extract(CASE WHEN json_valid(memory_items.metadata_json) THEN memory_items.metadata_json END,
+				'$.last_scope_reassignment.new_scope_id') = memory_items.scope_id
+			AND creation.content_json = ${creationContentSql(", '$.last_scope_reassignment'")}))`
+			: `creation.scope_id IS memory_items.scope_id AND creation.content_json = ${CREATION_CONTENT_SQL}`;
 	return `EXISTS (SELECT 1 FROM memory_local_creation_snapshots creation
 		WHERE creation.entity_id = memory_items.import_key
-		AND creation.scope_id IS memory_items.scope_id
-		AND creation.content_json = ${CREATION_CONTENT_SQL}
+		AND (${contentMatch})
 		AND ${keyMatchSql}
 		AND NOT EXISTS (SELECT 1 FROM memory_foreign_revisions foreign_revision
 			WHERE foreign_revision.entity_id = creation.entity_id))`;

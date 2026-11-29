@@ -10,6 +10,7 @@ import {
 	getEffectiveCachedScopeAuthorization,
 } from "./scope-membership-cache-read.js";
 import { clockDeviceIdFromMetadataJson, isNewerClock } from "./sync-replication.js";
+import { storedSyncVisibilityAllowed } from "./sync-visibility.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
 /*
@@ -37,7 +38,10 @@ export interface CrossScopeSnapshotContext {
 	/** False when this device holds no migration record, so no item is ever held back. */
 	readonly hasRecords: boolean;
 	decide(item: SyncMemorySnapshotItem, itemScopeId: string): CrossScopeDecision;
+	omittedOrigin(item: SyncMemorySnapshotItem, itemScopeId: string): SnapshotMoveOrigin;
 }
+
+export type SnapshotMoveOrigin = { kind: "hold" } | { kind: "apply"; origin: string | null };
 
 interface HeldCopy {
 	id: number;
@@ -46,6 +50,7 @@ interface HeldCopy {
 	updated_at: string;
 	metadata_json: string | null;
 	origin_device_id: string | null;
+	visibility: string | null;
 }
 
 interface Party {
@@ -54,7 +59,12 @@ interface Party {
 }
 
 const APPLY: CrossScopeDecision = { kind: "apply" };
-const NO_RECORDS: CrossScopeSnapshotContext = { hasRecords: false, decide: () => APPLY };
+const UNKNOWN_ORIGIN: SnapshotMoveOrigin = { kind: "apply", origin: null };
+const NO_RECORDS: CrossScopeSnapshotContext = {
+	hasRecords: false,
+	decide: () => APPLY,
+	omittedOrigin: () => UNKNOWN_ORIGIN,
+};
 /** The states in which stale-row cleanup removes what a peer sent into a scope. */
 const LEFT_SCOPE_STATES = new Set(["revoked", "scope_inactive", "stale_epoch"]);
 
@@ -120,7 +130,7 @@ class RecordedMoves implements CrossScopeSnapshotContext {
 	private coveredCopies(importKey: string, itemScopeId: string): HeldCopy[] {
 		const held = this.db
 			.prepare(
-				`SELECT id, scope_id, rev, updated_at, metadata_json, origin_device_id
+				`SELECT id, scope_id, rev, updated_at, metadata_json, origin_device_id, visibility
 				 FROM memory_items
 				 WHERE import_key = ? AND COALESCE(scope_id, '') != ?
 				   AND COALESCE(visibility, '') != 'private'
@@ -162,6 +172,18 @@ class RecordedMoves implements CrossScopeSnapshotContext {
 		return getVerifiedMemorySource(this.db, importKey)?.sourceDeviceId === this.serving.deviceId;
 	}
 
+	omittedOrigin(item: SyncMemorySnapshotItem, itemScopeId: string): SnapshotMoveOrigin {
+		if (!tableExists(this.db, "memory_source_bindings")) return UNKNOWN_ORIGIN;
+		const creator = getVerifiedMemorySource(this.db, item.entity_id)?.sourceDeviceId;
+		if (!creator) return UNKNOWN_ORIGIN;
+		if (creator === this.serving.deviceId) return { kind: "apply", origin: creator };
+		// A legacy item that omits its origin cannot bypass the source's snapshot policy.
+		const held = this.coveredCopies(item.entity_id, itemScopeId).some(
+			(copy) => storedSyncVisibilityAllowed(copy) && this.settle(item, copy) === "hold_back",
+		);
+		return held ? { kind: "hold" } : UNKNOWN_ORIGIN;
+	}
+
 	/**
 	 * What happens to one held copy when the item is applied.
 	 * - `replace`: the item is newer, and the serving peer could have rewritten the
@@ -197,7 +219,12 @@ class RecordedMoves implements CrossScopeSnapshotContext {
 export function crossScopeSnapshotContext(
 	db: Database,
 	peerDeviceId: string,
+	mode: "legacy" | "one-way" = "legacy",
 ): CrossScopeSnapshotContext {
-	const records = listProjectBoundaryMigrationRecords(db);
+	// Keep the old snapshot behavior for records left by the rollback and multi-source paths.
+	const records = listProjectBoundaryMigrationRecords(db).filter((record) => {
+		const oneWay = record.state === "committed" && record.additionalSourceScopeIds.length === 0;
+		return mode === "one-way" ? oneWay : !oneWay;
+	});
 	return records.length === 0 ? NO_RECORDS : new RecordedMoves(db, records, peerDeviceId);
 }

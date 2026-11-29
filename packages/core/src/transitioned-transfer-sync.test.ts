@@ -530,6 +530,7 @@ describe("a snapshot of a scope whose group has not transitioned", () => {
 						updated_at: "2026-01-03T00:00:00Z",
 						scope_id: NEW,
 						visibility: "shared",
+						origin_device_id: PEER,
 					}),
 					clock_rev: 2,
 					clock_updated_at: "2026-01-03T00:00:00Z",

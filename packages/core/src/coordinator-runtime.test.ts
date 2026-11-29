@@ -25,6 +25,7 @@ import {
 	readCoordinatorSyncConfig,
 	refreshAuthorizedCoordinatorPeerTrust,
 	refreshStoredCoordinatorPeerAddresses,
+	registerCoordinatorPresence,
 	revokeUnauthorizedCoordinatorPeerTrust,
 	trustCoordinatorPeersWithSharedManagedScopes,
 } from "./coordinator-runtime.js";
@@ -49,6 +50,39 @@ const EXPECTED_PRESENCE_CAPABILITIES = {
 	// With direct Noise on, presence carries this device's signed statement that it offers it.
 	transport_statement: { payload: expect.any(String), signature: expect.any(String) },
 };
+
+it.each(["off", "on"] as const)(
+	"posts the Project move feature correctly when migration is %s",
+	async (mode) => {
+		const keysDir = mkdtempSync(join(tmpdir(), "project-move-presence-"));
+		const db = new Database(":memory:");
+		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", undefined);
+		const post = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}));
+		try {
+			initTestSchema(db);
+			await registerCoordinatorPresence(
+				{ db, dbPath: ":memory:" },
+				readCoordinatorSyncConfig({
+					sync_coordinator_url: "https://coord.example.test",
+					sync_coordinator_group: "team-a",
+					sync_boundary_migration: mode,
+				}),
+				{ keysDir },
+			);
+			const request = post.mock.calls.find(([url]) => String(url).endsWith("/v1/presence"));
+			expect(request).toBeDefined();
+			const body = JSON.parse(Buffer.from(request?.[1]?.body as Uint8Array).toString("utf8"));
+			expect(body.capabilities.sync_features.includes("project_boundary_migration_v1")).toBe(
+				mode === "on",
+			);
+		} finally {
+			post.mockRestore();
+			vi.unstubAllEnvs();
+			db.close();
+			rmSync(keysDir, { recursive: true, force: true });
+		}
+	},
+);
 
 describe("readCoordinatorSyncConfig.syncOpsLimit", () => {
 	afterEach(() => {

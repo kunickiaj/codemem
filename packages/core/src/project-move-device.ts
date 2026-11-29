@@ -1,0 +1,430 @@
+import {
+	closeSync,
+	constants,
+	fsyncSync,
+	linkSync,
+	lstatSync,
+	mkdtempSync,
+	openSync,
+	rmSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import { type Database, tableExists } from "./db.js";
+import { claimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
+import { managedProjectScopeId } from "./managed-project-scope.js";
+import {
+	listProjectBoundaryMigrationRecords,
+	recordProjectBoundaryMigration,
+} from "./project-boundary-migration-records.js";
+import { reconcilePreviouslyPulledProjectMove } from "./project-move-arrival.js";
+import {
+	canonicalRepositoryProjectIdentity,
+	readRepositoryIdentitySnapshot,
+	repositoryIdentitiesByWorkspace,
+	repositoryIdentityForWorkspace,
+	withRepositoryMappingAliasesFromIdentities,
+} from "./repository-mapping-aliases.js";
+import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
+import { resolveProjectScope } from "./scope-resolution.js";
+import type { MemoryStore } from "./store.js";
+import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
+import { canonicalWorkspaceIdentity } from "./workspace-identity.js";
+
+type Move = { source_scope_id: string; boundary_scope_id: string };
+type Authority = { groupId: string; coordinatorId: string };
+type ProjectMapping = {
+	id: number;
+	workspace_identity: string | null;
+	project_pattern: string;
+	scope_id: string;
+	source: string;
+	priority: number;
+	updated_at: string;
+};
+type MemoryEvidence = {
+	id: number;
+	cwd: string | null;
+	project: string | null;
+	git_remote: string | null;
+	metadata_json: string | null;
+	workspace_id: string | null;
+	origin_device_id: string | null;
+};
+const MOVE_MAPPING = "project_boundary_migration";
+const BATCH_SIZE = 200;
+
+export function parseProjectMoves(body: unknown, groupId: string): Move[] {
+	const moves = (body as { moves?: unknown } | null)?.moves;
+	if (!Array.isArray(moves)) throw new Error("Coordinator Project moves response invalid.");
+	return moves.flatMap((move) => {
+		if (move?.version !== 1 || move.group_id !== groupId) return [];
+		const { source_scope_id, boundary_scope_id } = move;
+		if (
+			typeof source_scope_id !== "string" ||
+			!source_scope_id ||
+			source_scope_id.trim() !== source_scope_id ||
+			typeof boundary_scope_id !== "string" ||
+			!/^managed-project:[a-f0-9]{64}$/u.test(boundary_scope_id)
+		)
+			return [];
+		return [{ source_scope_id, boundary_scope_id }];
+	});
+}
+
+function recordedRepositories(db: Database) {
+	return repositoryIdentitiesByWorkspace(db, {
+		repositoryIdentitySnapshot: { ...readRepositoryIdentitySnapshot(db), workspaces: [] },
+	});
+}
+
+const MEMORY_EVIDENCE = `SELECT m.id, s.cwd, COALESCE(m.project, s.project) AS project, s.git_remote,
+ s.metadata_json, m.workspace_id, m.origin_device_id
+ FROM memory_items m LEFT JOIN sessions s ON m.session_id = s.id
+ WHERE m.scope_id = ? AND m.active = 1 AND m.deleted_at IS NULL`;
+
+function localProject(row: MemoryEvidence, repos: ReadonlyMap<string, string>, source: string) {
+	const cwd = row.cwd?.startsWith(SYNC_BOOTSTRAP_CWD_PREFIX) ? null : row.cwd;
+	const identity = canonicalWorkspaceIdentity({
+		cwd,
+		project: row.project,
+		gitRemote: row.git_remote,
+		repositoryIdentity: repositoryIdentityForWorkspace(repos, {
+			cwd,
+			gitRemote: row.git_remote,
+			metadataJson: row.metadata_json,
+		}),
+		workspaceId: row.workspace_id === "shared:default" ? null : row.workspace_id,
+	});
+	if (identity.source !== "unmapped")
+		return canonicalRepositoryProjectIdentity(repos, identity.value);
+	return row.project?.trim() ? null : unassignedProjectIdentity(source);
+}
+
+function authorizedBoundary(db: Database, scopeId: string, authority?: Authority) {
+	const self = db.prepare("SELECT device_id, public_key FROM sync_device").get() as
+		| { device_id: string; public_key: string }
+		| undefined;
+	if (!self) return null;
+	const proof = getEffectiveCachedScopeAuthorization(db, {
+		scopeId,
+		deviceId: self.device_id,
+		expectedPublicKey: self.public_key,
+		authority,
+	});
+	if (
+		!proof.authorized ||
+		proof.scope?.kind !== "managed_project" ||
+		proof.scope.authority_type !== "coordinator"
+	)
+		return null;
+	if (
+		authority &&
+		(proof.scope.group_id !== authority.groupId ||
+			proof.scope.coordinator_id !== authority.coordinatorId)
+	)
+		return null;
+	return self.device_id;
+}
+
+function isOlderScope(db: Database, source: string, authority: Authority) {
+	return (
+		db
+			.prepare(`SELECT 1 FROM replication_scopes WHERE scope_id = ? AND coordinator_id = ?
+	 AND group_id = ? AND authority_type = 'coordinator' AND status = 'active'
+		 AND kind NOT IN ('managed_project', 'personal')
+		 AND scope_id NOT IN ('local-default', 'legacy-shared-review')
+	 AND scope_id NOT LIKE 'personal:%' AND scope_id NOT LIKE 'managed-project:%'`)
+			.get(source, authority.coordinatorId, authority.groupId) !== undefined
+	);
+}
+
+function matchingProject(
+	db: Database,
+	move: Move,
+	groupId: string,
+	mappings: ProjectMapping[],
+	repos: ReadonlyMap<string, string>,
+) {
+	const source = move.source_scope_id;
+	const matches = (project: string) =>
+		managedProjectScopeId(groupId, project) === move.boundary_scope_id;
+	const projects = new Set(
+		mappings.flatMap(({ workspace_identity }) =>
+			workspace_identity ? canonicalRepositoryProjectIdentity(repos, workspace_identity) : [],
+		),
+	);
+	const project = [...projects].find(matches);
+	if (project) return project;
+	for (const row of db.prepare(MEMORY_EVIDENCE).iterate(source) as Iterable<MemoryEvidence>) {
+		const identity = localProject(row, repos, source);
+		if (identity && matches(identity)) return identity;
+	}
+	// An empty older scope can have an Unassigned boundary, but has no local history to move.
+	return null;
+}
+
+/** Called in the cache write transaction before peers can use a newly issued boundary proof. */
+export function adoptProjectMoves(
+	db: Database,
+	authority: Authority,
+	moves: readonly Move[],
+	{ remapProjects }: { remapProjects: boolean },
+) {
+	if (!moves.length) return;
+	const previous = new Map(
+		listProjectBoundaryMigrationRecords(db).map((row) => [row.boundaryScopeId, row]),
+	);
+	const eligible = moves.filter(({ boundary_scope_id: id }) =>
+		authorizedBoundary(db, id, authority),
+	);
+	if (!eligible.length) return;
+	const repos = remapProjects ? recordedRepositories(db) : null;
+	const allMappings = () =>
+		db
+			.prepare(
+				`SELECT id, workspace_identity, project_pattern, scope_id, source, priority, updated_at
+		 FROM project_scope_mappings ORDER BY id`,
+			)
+			.all() as ProjectMapping[];
+	for (const move of eligible) {
+		const { source_scope_id: source, boundary_scope_id: boundary } = move;
+		const existing = previous.get(boundary);
+		if (existing && (existing.state !== "committed" || existing.sourceScopeId !== source))
+			throw new Error("Local Project move conflicts with an existing record.");
+		// Record receive-only moves too. The cache transaction also publishes the
+		// proof, so a peer cannot pull a new boundary before this record is visible.
+		if (!existing) {
+			previous.set(boundary, recordLocalMove(db, source, boundary));
+			reconcilePreviouslyPulledProjectMove(db, source, boundary);
+		}
+		if (!repos || !isOlderScope(db, source, authority)) continue;
+		remapProject(db, move, authority.groupId, allMappings(), repos);
+	}
+}
+
+function remapProject(
+	db: Database,
+	move: Move,
+	groupId: string,
+	mappings: ProjectMapping[],
+	repos: ReadonlyMap<string, string>,
+) {
+	const source = move.source_scope_id;
+	const project = matchingProject(db, move, groupId, mappings, repos);
+	if (!project) return;
+	const aliases = mappings.filter(
+		(row) =>
+			row.workspace_identity &&
+			canonicalRepositoryProjectIdentity(repos, row.workspace_identity) === project,
+	);
+	if (aliases.some((row) => row.scope_id !== source)) return;
+	const current = resolveProjectScope({
+		repositoryIdentity: project,
+		mappings: withRepositoryMappingAliasesFromIdentities(mappings, repos),
+	});
+	if (project !== unassignedProjectIdentity(source) && current.scopeId !== source) return;
+	replaceProjectMapping(db, move.boundary_scope_id, project, aliases);
+}
+
+function recordLocalMove(db: Database, source: string, boundary: string) {
+	// This committed local record is also the recipient reconciler hold until
+	// the admin's recipient transaction clears it.
+	const record = {
+		sourceScopeId: source,
+		boundaryScopeId: boundary,
+		state: "committed" as const,
+		generation: 1,
+		additionalSourceScopeIds: [],
+	};
+	if (!recordProjectBoundaryMigration(db, record))
+		throw new Error("Local Project move conflicts with an existing record.");
+	return record;
+}
+
+function replaceProjectMapping(
+	db: Database,
+	boundary: string,
+	project: string,
+	replaced: ProjectMapping[],
+) {
+	const remove = db.prepare("DELETE FROM project_scope_mappings WHERE id = ?");
+	for (const row of replaced) remove.run(row.id);
+	const now = new Date().toISOString();
+	db.prepare(`INSERT INTO project_scope_mappings
+	 (workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at)
+	 VALUES (?, ?, ?, 0, ?, ?, ?)`).run(project, project, boundary, MOVE_MAPPING, now, now);
+}
+
+export function projectMoveSourceCounts(db: Database) {
+	const sources = new Set(
+		listProjectBoundaryMigrationRecords(db)
+			.filter((move) => move.state === "committed")
+			.map((move) => move.sourceScopeId),
+	);
+	if (!sources.size) return [];
+	const count = db.prepare("SELECT count(*) FROM memory_items WHERE scope_id = ?").pluck();
+	return [...sources].sort().map((source_scope_id) => ({
+		source_scope_id,
+		remaining_rows: Number(count.get(source_scope_id)),
+	}));
+}
+
+export function projectMoveBackupInfo(db: Database) {
+	if (db.memory || !db.name) return null;
+	const path = `${db.name}.before-project-moves.sqlite`;
+	const info = lstatSync(path, { throwIfNoEntry: false });
+	return info?.isFile() ? { path, size_bytes: info.size } : null;
+}
+
+function safeExistingBackup(path: string): boolean {
+	const info = lstatSync(path, { throwIfNoEntry: false });
+	if (!info) return false;
+	if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.size === 0)
+		throw new Error("Project move backup is not a private, regular file.");
+	return true;
+}
+
+async function ensureBackup(db: Database) {
+	if (db.memory || !db.name) throw new Error("Project moves require a file-backed database.");
+	const backup = `${db.name}.before-project-moves.sqlite`;
+	if (safeExistingBackup(backup)) {
+		syncBackupPath(dirname(backup));
+		return;
+	}
+	const directory = mkdtempSync(join(dirname(db.name), ".project-move-backup-"));
+	const temporary = join(directory, "store.sqlite");
+	try {
+		closeSync(openSync(temporary, "wx", 0o600));
+		await db.backup(temporary);
+		syncBackupPath(temporary);
+		try {
+			linkSync(temporary, backup);
+		} catch (error) {
+			if (
+				!(
+					error instanceof Error &&
+					"code" in error &&
+					error.code === "EEXIST" &&
+					safeExistingBackup(backup)
+				)
+			)
+				throw error;
+		}
+		syncBackupPath(dirname(backup));
+	} finally {
+		rmSync(directory, { recursive: true });
+	}
+}
+
+function syncBackupPath(path: string): void {
+	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+	try {
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function pendingMoves(db: Database) {
+	return listProjectBoundaryMigrationRecords(db).flatMap((move) => {
+		if (move.state !== "committed") return [];
+		const project = db
+			.prepare(`SELECT workspace_identity FROM project_scope_mappings
+		 WHERE scope_id = ? AND source = ? LIMIT 1`)
+			.pluck()
+			.get(move.boundaryScopeId, MOVE_MAPPING);
+		return typeof project === "string" ? [{ ...move, project }] : [];
+	});
+}
+
+export function hasLocalProjectMoves(db: Database): boolean {
+	return (
+		tableExists(db, "project_boundary_migrations") &&
+		pendingMoves(db).some((move) =>
+			db
+				.prepare(`SELECT 1 FROM memory_items WHERE scope_id = ? AND active = 1 AND deleted_at IS NULL
+				 AND (origin_device_id = (SELECT device_id FROM sync_device LIMIT 1)
+				  OR COALESCE(TRIM(origin_device_id), '') IN ('', 'local')) LIMIT 1`)
+				.get(move.sourceScopeId),
+		)
+	);
+}
+
+type PendingMove = ReturnType<typeof pendingMoves>[number];
+
+function needsAttention(db: Database): boolean {
+	return (
+		db.prepare("SELECT phase FROM sync_daemon_state WHERE id = 1").pluck().get() ===
+		"needs_attention"
+	);
+}
+
+function authoredBy(store: MemoryStore, row: MemoryEvidence): boolean {
+	return (
+		row.origin_device_id === store.deviceId ||
+		(hasUnattributedOrigin(row.origin_device_id) &&
+			claimLocalOrigin(store.db, row.id, store.deviceId))
+	);
+}
+
+function canContinue(store: MemoryStore, move: PendingMove) {
+	const { db } = store;
+	if (needsAttention(db) || authorizedBoundary(db, move.boundaryScopeId) !== store.deviceId)
+		return false;
+	return (
+		db
+			.prepare(`SELECT 1 FROM project_scope_mappings
+	 WHERE workspace_identity = ? AND scope_id = ? AND source = ?`)
+			.get(move.project, move.boundaryScopeId, MOVE_MAPPING) !== undefined
+	);
+}
+
+function moveBatch(
+	store: MemoryStore,
+	move: PendingMove,
+	repos: ReadonlyMap<string, string>,
+	after: number,
+) {
+	const { db } = store;
+	return db
+		.transaction(() => {
+			if (!canContinue(store, move)) return null;
+			const rows = db
+				.prepare(`${MEMORY_EVIDENCE}
+		 AND m.id > ? AND (m.origin_device_id = ? OR COALESCE(TRIM(m.origin_device_id), '') IN ('', 'local'))
+		 ORDER BY m.id LIMIT ?`)
+				.all(move.sourceScopeId, after, store.deviceId, BATCH_SIZE) as MemoryEvidence[];
+			for (const row of rows) {
+				if (localProject(row, repos, move.sourceScopeId) !== move.project) continue;
+				if (!authoredBy(store, row)) continue;
+				store.reassignMemoryScope(row.id, move.boundaryScopeId);
+			}
+			return rows.length === BATCH_SIZE ? (rows.at(-1)?.id ?? null) : null;
+		})
+		.immediate();
+}
+
+/** Restarting scans what still carries the source; a completed row needs no progress cursor. */
+export async function restampLocalProjectMoves(
+	store: MemoryStore,
+	yieldBatch: () => Promise<void> = setImmediate,
+) {
+	if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
+	const { db } = store;
+	const moves = pendingMoves(db);
+	if (!moves.length || needsAttention(db)) return;
+	await ensureBackup(db);
+	if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
+	const repos = recordedRepositories(db);
+	for (const move of moves) {
+		let after = moveBatch(store, move, repos, 0);
+		while (after !== null) {
+			await yieldBatch();
+			if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
+			after = moveBatch(store, move, repos, after);
+		}
+	}
+}

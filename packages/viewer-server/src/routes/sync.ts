@@ -5823,6 +5823,10 @@ function serveAuthorizedSnapshot(
 			...pageRequest,
 			maxEntryBytes: options.maxEntryBytes,
 			peerDeviceId,
+			projectMoveEvidence: supportsSyncFeature(
+				c.req.header(SYNC_FEATURES_HEADER),
+				"project_boundary_migration_v1",
+			),
 			scopeId: scopeRequest.mode === "scoped" ? scopeRequest.scope_id : undefined,
 		});
 		return c.json({
