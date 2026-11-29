@@ -35,6 +35,10 @@ import {
 	INVITE_TOKEN_SEAL_MIGRATION_NAME,
 	INVITE_TOKEN_SEAL_STORAGE_PRESENT_SQL,
 } from "./coordinator-invite-token-seal.js";
+import {
+	PROJECT_MOVES_MIGRATION_NAME,
+	PROJECT_MOVES_STORAGE_PRESENT_SQL,
+} from "./coordinator-project-moves.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import {
 	TEAM_MEMBER_REMOVAL_MIGRATION_NAME,
@@ -133,6 +137,7 @@ const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Obj
 		EXISTS (SELECT 1 FROM pragma_table_info('groups') WHERE name='readiness_coordinator_id')
 		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_readiness_bindings')
 		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_readiness_discards'))`,
+	[PROJECT_MOVES_MIGRATION_NAME]: PROJECT_MOVES_STORAGE_PRESENT_SQL,
 });
 
 /**

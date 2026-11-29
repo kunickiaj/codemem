@@ -317,6 +317,10 @@ import {
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
 import { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
 import {
+	PROJECT_MOVES_SCHEMA_SQL,
+	PROJECT_MOVES_STORAGE_PRESENT_SQL,
+} from "./coordinator-project-moves.js";
+import {
 	readRecipientOwnerConsistency,
 	validateRecipientOwnerInput,
 } from "./coordinator-recipient-owner-consistency.js";
@@ -1185,6 +1189,8 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(TEAM_MEMBER_REMOVAL_SCHEMA_SQL)).immediate();
 	if (db.prepare(TEAM_GROUP_BINDING_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(TEAM_GROUP_BINDING_MIGRATION_SQL)).immediate();
+	if (db.prepare(PROJECT_MOVES_STORAGE_PRESENT_SQL).pluck().get() !== 1)
+		db.transaction(() => db.exec(PROJECT_MOVES_SCHEMA_SQL)).immediate();
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }
