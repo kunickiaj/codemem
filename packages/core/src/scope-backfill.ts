@@ -405,9 +405,10 @@ function selectReplicationOpScopeCandidates(
 }
 
 /**
- * Sets the scope of each unscoped op to its memory's. An unscoped op was already in the default
- * scope's stream. In another scope's stream it would sit behind peers' cursors, so this
- * device's own op is also sent there again (reissueOwnOpInScope).
+ * Sets the scope of each unscoped op to its memory's. Peers are served no unscoped op, so a
+ * placed op becomes eligible at its old position, behind the cursor of a peer that already read
+ * past it. This device's own op is therefore sent again in a scope other than the default
+ * (reissueOwnOpInScope). The default scope has the same gap, and its ops aren't sent again yet.
  */
 function placeOpsInScopes(
 	db: SqliteDatabase,
