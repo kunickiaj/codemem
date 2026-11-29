@@ -667,16 +667,13 @@ describe("MemoryStore", () => {
 				.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.op_id.localeCompare(b.op_id));
 			expect(reassignmentStreamOps).toHaveLength(2);
 			expect(reassignmentStreamOps.map((op) => op.op_type)).toEqual(["delete", "upsert"]);
-			const [deleteStreamOp, upsertStreamOp] = reassignmentStreamOps;
-			if (!deleteStreamOp || !upsertStreamOp) throw new Error("expected reassignment pair");
-			expect(deleteStreamOp.created_at).toBe(upsertStreamOp.created_at);
-			expect(deleteStreamOp.op_id < upsertStreamOp.op_id).toBe(true);
-			const [sameTimestampOps] = loadReplicationOpsSince(
+			// A reader at the op before the move gets the tombstone first, then the new copy.
+			const [afterBefore] = loadReplicationOpsSince(
 				store.db,
-				`${deleteStreamOp.created_at}|zzzzzzzz`,
+				`${ops[0]?.created_at}|${ops[0]?.op_id}`,
 				10,
 			);
-			expect(sameTimestampOps.map((op) => op.op_type)).toEqual(["delete", "upsert"]);
+			expect(afterBefore.map((op) => op.op_type)).toEqual(["delete", "upsert"]);
 		});
 
 		it("generates an import_key when not provided", () => {

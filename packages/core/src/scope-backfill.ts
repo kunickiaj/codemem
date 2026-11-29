@@ -18,6 +18,7 @@ import {
 } from "./maintenance-jobs.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
+import { localReplicationDeviceId, reissueOwnOpInScope } from "./sync-replication.js";
 
 // Re-exported from its single source of truth (scope-resolution.ts) so existing
 // importers of this symbol from scope-backfill keep working.
@@ -403,6 +404,34 @@ function selectReplicationOpScopeCandidates(
 		.all(limit) as ReplicationOpScopeCandidateRow[];
 }
 
+/**
+ * Sets the scope of each unscoped op to its memory's. Peers are served no unscoped op, so a
+ * placed op becomes eligible at its old position, behind the cursor of a peer that already read
+ * past it. This device's own op is therefore sent again in a scope other than the default
+ * (reissueOwnOpInScope). The default scope has the same gap, and its ops aren't sent again yet.
+ */
+function placeOpsInScopes(
+	db: SqliteDatabase,
+	rows: ReplicationOpScopeCandidateRow[],
+	updateOpScope: { run(scopeId: string, opId: string): { changes: number } },
+	now: string | undefined,
+): { updated: number; skipped: number } {
+	const totals = { updated: 0, skipped: 0 };
+	const localDeviceId = rows.length > 0 ? localReplicationDeviceId(db) : "";
+	for (const row of rows) {
+		const scopeId = clean(row.scope_id);
+		if (!scopeId) {
+			totals.skipped += 1;
+			continue;
+		}
+		const moved = Number(updateOpScope.run(scopeId, row.op_id).changes ?? 0);
+		totals.updated += moved;
+		if (moved > 0 && scopeId !== LOCAL_DEFAULT_SCOPE_ID)
+			reissueOwnOpInScope(db, row.op_id, localDeviceId, now);
+	}
+	return totals;
+}
+
 export function backfillScopeIds(
 	db: SqliteDatabase,
 	options: ScopeBackfillOptions = {},
@@ -412,7 +441,7 @@ export function backfillScopeIds(
 	const seededScopes = ensureScopeBackfillScopes(db, options.now);
 	const memoryRows = selectMemoryScopeCandidates(db, memoryLimit);
 
-	const updateOpScope = db.prepare(
+	const updateOpScope = db.prepare<[string, string]>(
 		`UPDATE replication_ops
 		 SET scope_id = ?
 		 WHERE op_id = ?
@@ -452,14 +481,9 @@ export function backfillScopeIds(
 		const opRows = memoryBatchFilled
 			? []
 			: selectReplicationOpScopeCandidates(db, replicationOpLimit);
-		for (const row of opRows) {
-			const scopeId = clean(row.scope_id);
-			if (!scopeId) {
-				skippedReplicationOps += 1;
-				continue;
-			}
-			updatedReplicationOps += Number(updateOpScope.run(scopeId, row.op_id).changes ?? 0);
-		}
+		const placed = placeOpsInScopes(db, opRows, updateOpScope, options.now);
+		updatedReplicationOps += placed.updated;
+		skippedReplicationOps += placed.skipped;
 
 		return {
 			checkedReplicationOps: opRows.length,

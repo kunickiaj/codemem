@@ -37,6 +37,7 @@ import { projectBasename } from "./project.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
+import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
 import * as schema from "./schema.js";
 import { tableExists } from "./schema-lookups.js";
 import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
@@ -1082,9 +1083,11 @@ export function recordReplicationOp(
 	db: Database,
 	opts: Parameters<typeof insertReplicationOp>[1],
 ): string {
-	const opId = insertReplicationOp(db, opts);
-	recordOpCopy(db, opId, opts.memoryId);
-	return opId;
+	return withOwnOpWriteLock(db, () => {
+		const opId = insertReplicationOp(db, opts);
+		recordOpCopy(db, opId, opts.memoryId);
+		return opId;
+	});
 }
 
 /** Inserts the op row; recordReplicationOp also records the copy it was built from. */
@@ -1105,6 +1108,7 @@ function insertReplicationOp(
 ): string {
 	const d = drizzle(db, { schema });
 	const opId = opts.opId ?? randomUUID();
+	// Real time, for the memory's clock. The op's place in the stream is stamped at insert.
 	const now = opts.createdAt ?? new Date().toISOString();
 
 	// Read the full memory row — typed via Drizzle schema
@@ -1162,7 +1166,7 @@ function insertReplicationOp(
 			clock_updated_at: updatedAt,
 			clock_device_id: clockDeviceId,
 			device_id: opts.deviceId,
-			created_at: now,
+			created_at: nextOwnOpStamp(db, opts.deviceId, now),
 			scope_id: scopeId,
 		})
 		.run();
@@ -1340,7 +1344,7 @@ export function recordScopeReassignment(
 				createdAt,
 				deviceId,
 				deviceId,
-				createdAt,
+				nextOwnOpStamp(db, deviceId, createdAt),
 				scopeId,
 			);
 			recordOpCopy(db, opId, opts.memoryId);
@@ -1348,6 +1352,53 @@ export function recordScopeReassignment(
 	});
 	writeUnretiredReassignment(db, memoryId, newScopeId, write);
 	return { revision, oldOpId, newOpId };
+}
+
+/**
+ * Gives one of this device's ops a fresh place at the end of its stream, for a scope it was
+ * just placed in. An op moved into a scope's stream keeps its old position there, which a peer
+ * that already read past it never returns to. The copy has the op's content, scope and conflict
+ * clock under a new ID and stamp, and names the stored copy the op names, so it moves as the op
+ * would. A peer that has the op skips the copy by its clock. Ops from other devices are never
+ * served by this one, and legacy `local` ops, which name no device, are left as they are.
+ * Returns the copy's op ID, or null when nothing was written.
+ */
+export function reissueOwnOpInScope(
+	db: Database,
+	opId: string,
+	localDeviceId: string,
+	now = new Date().toISOString(),
+): string | null {
+	const op = db.prepare("SELECT * FROM replication_ops WHERE op_id = ?").get(opId) as
+		| ReplicationOp
+		| undefined;
+	if (!op || !localDeviceId) return null;
+	if (op.device_id !== localDeviceId || op.clock_device_id !== localDeviceId) return null;
+	const reissuedId = `rescoped:${op.op_id}`;
+	return withOwnOpWriteLock(db, () => {
+		const inserted = db
+			.prepare(`INSERT OR IGNORE INTO replication_ops(op_id, entity_type, entity_id, op_type,
+				payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			.run(
+				reissuedId,
+				op.entity_type,
+				op.entity_id,
+				op.op_type,
+				op.payload_json,
+				op.clock_rev,
+				op.clock_updated_at,
+				op.clock_device_id,
+				op.device_id,
+				nextOwnOpStamp(db, localDeviceId, now),
+				op.scope_id,
+			);
+		if (inserted.changes === 0) return null;
+		if (tableExists(db, "replication_op_copies"))
+			db.prepare(`INSERT OR IGNORE INTO replication_op_copies(op_id, copy_id)
+				SELECT ?, copy_id FROM replication_op_copies WHERE op_id = ?`).run(reissuedId, op.op_id);
+		return reissuedId;
+	});
 }
 
 export function recordAccessCleanupOp(
@@ -1375,21 +1426,24 @@ export function recordAccessCleanupOp(
 			? { target_peer_device_id: cleanText(opts.targetPeerDeviceId) }
 			: {}),
 	};
-	d.insert(schema.replicationOps)
-		.values({
-			op_id: opId,
-			entity_type: "memory_item",
-			entity_id: opts.importKey,
-			op_type: ACCESS_CLEANUP_OP_TYPE,
-			payload_json: toJson(payload),
-			clock_rev: opts.clockRev,
-			clock_updated_at: opts.clockUpdatedAt,
-			clock_device_id: opts.clockDeviceId ?? opts.deviceId,
-			device_id: opts.deviceId,
-			created_at: now,
-			scope_id: DEFAULT_SYNC_SCOPE_ID,
-		})
-		.run();
+	withOwnOpWriteLock(db, () =>
+		d
+			.insert(schema.replicationOps)
+			.values({
+				op_id: opId,
+				entity_type: "memory_item",
+				entity_id: opts.importKey,
+				op_type: ACCESS_CLEANUP_OP_TYPE,
+				payload_json: toJson(payload),
+				clock_rev: opts.clockRev,
+				clock_updated_at: opts.clockUpdatedAt,
+				clock_device_id: opts.clockDeviceId ?? opts.deviceId,
+				device_id: opts.deviceId,
+				created_at: nextOwnOpStamp(db, opts.deviceId, now),
+				scope_id: DEFAULT_SYNC_SCOPE_ID,
+			})
+			.run(),
+	);
 	return opId;
 }
 
@@ -1949,10 +2003,42 @@ export function hasUnsyncedSharedMemoryChanges(db: Database, limit = 25): SyncDi
 /**
  * After ops were pruned: move the scope's retained floor, and have the backfill check every
  * memory again, because a memory whose current op was pruned needs a new one.
+ *
+ * The floor only moves forward. An op received after a prune can sort before the floor, and
+ * pruning it later must not move the floor back below ops already pruned: a peer between the
+ * two positions would then not be told it missed them, and this device would stamp its next op
+ * after the lower floor (replication-op-stamp.ts). Call inside the prune's transaction.
  */
 function recordPrunedFloor(db: Database, floorCursor: string, scopeId: string): void {
-	setSyncResetState(db, { retained_floor_cursor: floorCursor }, scopeId);
+	const current = getSyncResetState(db, scopeId).retained_floor_cursor;
+	if (current == null || floorCursor > current)
+		setSyncResetState(db, { retained_floor_cursor: floorCursor }, scopeId);
 	requestReplicationBackfillRecheck(db);
+}
+
+/**
+ * Deletes a scope's ops up to and including (createdAt, opId) in stream order, and moves its
+ * floor there in the same transaction. Returns how many ops it deleted.
+ */
+function deleteScopeOpsThrough(
+	db: Database,
+	scopeId: string,
+	createdAt: string,
+	opId: string,
+): number {
+	const scopeMatch =
+		scopeId === DEFAULT_SYNC_SCOPE_ID ? "(scope_id IS NULL OR scope_id = ?)" : "scope_id = ?";
+	return db
+		.transaction(() => {
+			const result = db
+				.prepare(`DELETE FROM replication_ops WHERE ${scopeMatch}
+					AND (created_at < ? OR (created_at = ? AND op_id <= ?))`)
+				.run(scopeId, createdAt, createdAt, opId);
+			const changes = result.changes ?? 0;
+			if (changes > 0) recordPrunedFloor(db, computeCursor(createdAt, opId), scopeId);
+			return changes;
+		})
+		.immediate();
 }
 
 export function pruneReplicationOps(
@@ -1974,33 +2060,8 @@ export function pruneReplicationOps(
 	const cutoff = new Date(Date.now() - maxAgeDays * 24 * 60 * 60 * 1000).toISOString();
 	const startedAt = Date.now();
 	let deleted = 0;
-	let lastDeletedCursor: string | null = null;
-	const deleteThroughCursor = (createdAt: string, opId: string): number => {
-		const floorCursor = computeCursor(createdAt, opId);
-		return db
-			.transaction(() => {
-				const result =
-					scopeId === DEFAULT_SYNC_SCOPE_ID
-						? (db
-								.prepare(
-									`DELETE FROM replication_ops
-									 WHERE (scope_id IS NULL OR scope_id = ?)
-									   AND (created_at < ? OR (created_at = ? AND op_id <= ?))`,
-								)
-								.run(scopeId, createdAt, createdAt, opId) as { changes?: number })
-						: (db
-								.prepare(
-									`DELETE FROM replication_ops
-									 WHERE scope_id = ?
-									   AND (created_at < ? OR (created_at = ? AND op_id <= ?))`,
-								)
-								.run(scopeId, createdAt, createdAt, opId) as { changes?: number });
-				const changes = result.changes ?? 0;
-				if (changes > 0) recordPrunedFloor(db, floorCursor, scopeId);
-				return changes;
-			})
-			.immediate();
-	};
+	const deleteThroughCursor = (createdAt: string, opId: string): number =>
+		deleteScopeOpsThrough(db, scopeId, createdAt, opId);
 	const estimatedBytesBefore = estimateReplicationOpsScopeBytes(db, scopeId);
 	if (estimatedBytesBefore == null) {
 		throw new Error("replication_ops_size_unavailable");
@@ -2038,7 +2099,6 @@ export function pruneReplicationOps(
 		if (ageCandidates.length === 0) break;
 		const boundary = ageCandidates[ageCandidates.length - 1];
 		if (!boundary) break;
-		lastDeletedCursor = computeCursor(String(boundary.created_at), String(boundary.op_id));
 		deleted += deleteThroughCursor(String(boundary.created_at), String(boundary.op_id));
 		if (budgetExceeded()) {
 			stoppedByBudget = true;
@@ -2071,7 +2131,6 @@ export function pruneReplicationOps(
 			.all();
 		const boundary = oldestChunk[oldestChunk.length - 1];
 		if (!boundary) break;
-		lastDeletedCursor = computeCursor(String(boundary.created_at), String(boundary.op_id));
 		deleted += deleteThroughCursor(String(boundary.created_at), String(boundary.op_id));
 		const nextEstimatedSize = estimateReplicationOpsScopeBytes(db, scopeId);
 		if (nextEstimatedSize == null) {
@@ -2080,9 +2139,8 @@ export function pruneReplicationOps(
 		estimatedSizeBytes = nextEstimatedSize;
 	}
 
-	const currentBoundary = getSyncResetState(db, scopeId);
-	const retainedFloorCursor =
-		deleted > 0 ? lastDeletedCursor : currentBoundary.retained_floor_cursor;
+	// The stored floor, which never moves back below an earlier prune.
+	const retainedFloorCursor = getSyncResetState(db, scopeId).retained_floor_cursor;
 	return {
 		deleted,
 		retained_floor_cursor: retainedFloorCursor,
@@ -2194,34 +2252,13 @@ export function bulkPruneReplicationOpsByAgeCutoff(
 			stopped_by_budget: false,
 		};
 	}
-	const retainedFloorCursor = computeCursor(String(boundary.created_at), String(boundary.op_id));
-	const deleted = db
-		.transaction(() => {
-			const result =
-				scopeId === DEFAULT_SYNC_SCOPE_ID
-					? (db
-							.prepare(
-								`DELETE FROM replication_ops
-								 WHERE (scope_id IS NULL OR scope_id = ?)
-								   AND (created_at < ? OR (created_at = ? AND op_id <= ?))`,
-							)
-							.run(scopeId, boundary.created_at, boundary.created_at, boundary.op_id) as {
-							changes?: number;
-						})
-					: (db
-							.prepare(
-								`DELETE FROM replication_ops
-								 WHERE scope_id = ?
-								   AND (created_at < ? OR (created_at = ? AND op_id <= ?))`,
-							)
-							.run(scopeId, boundary.created_at, boundary.created_at, boundary.op_id) as {
-							changes?: number;
-						});
-			const changes = result.changes ?? 0;
-			if (changes > 0) recordPrunedFloor(db, retainedFloorCursor, scopeId);
-			return changes;
-		})
-		.immediate();
+	const deleted = deleteScopeOpsThrough(
+		db,
+		scopeId,
+		String(boundary.created_at),
+		String(boundary.op_id),
+	);
+	const retainedFloorCursor = getSyncResetState(db, scopeId).retained_floor_cursor;
 	const estimatedBytesAfter = estimateReplicationOpsScopeBytes(db, scopeId);
 	if (estimatedBytesAfter == null) {
 		throw new Error("replication_ops_size_unavailable");
@@ -4458,23 +4495,25 @@ export function insertBackfillReplicationOp(
 	const scopeId = ensureMemoryScopeId(db, rowId);
 	const payload = buildPayloadFromMemoryRow({ ...row, scope_id: scopeId });
 
-	d.insert(schema.replicationOps)
-		.values({
-			op_id: opId,
-			entity_type: "memory_item",
-			entity_id: importKey,
-			op_type: opType,
-			payload_json: toJson(payload),
-			clock_rev: rev,
-			clock_updated_at: String(row.updated_at ?? now),
-			clock_device_id: originDeviceId,
-			device_id: originDeviceId,
-			created_at: now,
-			scope_id: scopeId,
-		})
-		.onConflictDoNothing()
-		.run();
-	recordOpCopy(db, opId, rowId);
+	withOwnOpWriteLock(db, () => {
+		d.insert(schema.replicationOps)
+			.values({
+				op_id: opId,
+				entity_type: "memory_item",
+				entity_id: importKey,
+				op_type: opType,
+				payload_json: toJson(payload),
+				clock_rev: rev,
+				clock_updated_at: String(row.updated_at ?? now),
+				clock_device_id: originDeviceId,
+				device_id: originDeviceId,
+				created_at: nextOwnOpStamp(db, originDeviceId, now),
+				scope_id: scopeId,
+			})
+			.onConflictDoNothing()
+			.run();
+		recordOpCopy(db, opId, rowId);
+	});
 	return true;
 }
 

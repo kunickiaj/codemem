@@ -161,13 +161,14 @@ it("stops starting its snapshot over after a few restarts in one pass", async ()
 	const intercept = (request: SyncChannelRequest) => {
 		if (request.method !== "POST" || !isSnapshot(request)) return null;
 		posts += 1;
-		// Every page sent, the client writes again and prunes past where its snapshot leaves off.
-		// The new memory sorts before every page, so each snapshot is two pages more than the
-		// one before: 2, 4 and 8 pages, 14 in all, before the third start fails the pass.
+		// Every page sent, the client writes again and prunes that write, so its history then
+		// starts past where the snapshot leaves off. The new memory sorts before every page, so
+		// each snapshot is two pages more than the one before: 2, 4 and 8 pages, 14 in all,
+		// before the third start fails the pass.
 		laneRemember(client, `written ${posts}`, { importKey: `0-written-${9000 - posts}` });
-		setSyncResetState(client.store.db, {
-			retained_floor_cursor: `9999-12-31T00:00:00Z|z${String(posts).padStart(4, "0")}`,
-		});
+		const op = newestOp(client);
+		client.store.db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(op.op_id);
+		setSyncResetState(client.store.db, { retained_floor_cursor: `${op.created_at}|${op.op_id}` });
 		return null;
 	};
 
