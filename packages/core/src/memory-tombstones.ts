@@ -30,6 +30,23 @@ export interface TombstoneRecord {
 	verified: boolean;
 }
 
+/** The retained delete clock for this key, scope and creator. */
+export function retainedMemoryTombstoneClock(
+	db: Database,
+	key: string,
+	scopeId: string,
+	author: string,
+): readonly [number, string, string] | null {
+	if (!tableExists(db, "memory_tombstones")) return null;
+	const row = db
+		.prepare(`SELECT clock_rev, clock_updated_at, clock_device_id FROM memory_tombstones
+		WHERE import_key = ? AND scope_id = ? AND author_device_id = ?`)
+		.get(key, scopeId, author) as
+		| Pick<TombstoneRecord, "clock_rev" | "clock_updated_at" | "clock_device_id">
+		| undefined;
+	return row ? [row.clock_rev, row.clock_updated_at, row.clock_device_id] : null;
+}
+
 /**
  * Creates the table. The transaction that creates it also records the delete ops
  * already stored, oldest first so each key keeps its newest, then applies the cap.

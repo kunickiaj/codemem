@@ -29,7 +29,7 @@ import {
 	isMemoryScopeRetired,
 } from "./memory-scope-retirement.js";
 import { memorySourceNamespace } from "./memory-source-identity.js";
-import { storeTombstone } from "./memory-tombstones.js";
+import { retainedMemoryTombstoneClock, storeTombstone } from "./memory-tombstones.js";
 import { readCodememConfigFile } from "./observer-config.js";
 import { pairingStillExists } from "./pairing-instance.js";
 import { readRetainedPeerProjectFilters } from "./peer-project-filter-retention.js";
@@ -40,7 +40,7 @@ import {
 	keepMoveCopy,
 	type MoveArrivalPlan,
 	markProjectMoveDeletion,
-	oldReassignmentMarker,
+	snapshotInactiveMoveEvidence,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
@@ -183,6 +183,8 @@ export interface LoadMemorySnapshotPageForPeerOptions {
 	maxEntryBytes?: number;
 	pageToken?: string | null;
 	peerDeviceId?: string | null;
+	/** The receiver advertised Project boundary migration. */
+	projectMoveEvidence?: boolean;
 	scopeId?: string | null;
 	generation?: number | null;
 	snapshotId?: string | null;
@@ -1622,25 +1624,34 @@ function snapshotUpsertPayload(payload: MemoryPayload, row: SnapshotRow): Record
  * was deleted, and none of its content. The item's clock fields carry its revision.
  */
 function snapshotDeletionPayload(
+	db: Database,
 	payload: MemoryPayload,
-	importKey: string,
-	revision: number,
+	options: {
+		importKey: string;
+		clock: readonly [number, string, string];
+		projectMoveEvidence?: boolean;
+	},
 ): Record<string, unknown> {
-	const retraction =
-		payload.scope_id &&
-		oldReassignmentMarker(
-			payload.metadata_json.last_scope_reassignment,
-			importKey,
-			payload.scope_id,
-			revision,
-		);
-	return {
+	const base = {
 		scope_id: payload.scope_id,
 		origin_device_id: payload.origin_device_id,
 		active: 0,
 		deleted_at: payload.deleted_at,
 		has_deleted_at: payload.deleted_at != null,
-		...(retraction ? { metadata_json: { last_scope_reassignment: retraction } } : {}),
+	};
+	if (!options.projectMoveEvidence) return base;
+	const { kind, marker } = snapshotInactiveMoveEvidence(
+		db,
+		options.importKey,
+		payload.scope_id,
+		payload.origin_device_id,
+		payload.metadata_json,
+		options.clock,
+	);
+	return {
+		...base,
+		inactive_kind: kind,
+		...(marker ? { metadata_json: { last_scope_reassignment: marker } } : {}),
 	};
 }
 
@@ -1661,19 +1672,26 @@ function snapshotItemForPeer(
 	};
 	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated)) return null;
 	const deleted = Boolean(row.memory.deleted_at) || row.memory.active === 0;
+	const clock = [
+		Number(row.memory.rev ?? 0),
+		String(row.memory.updated_at ?? row.memory.created_at ?? new Date().toISOString()),
+		snapshotClockDeviceId(payload, row.memory),
+	] as const;
 	return {
 		entity_id: importKey,
 		op_type: deleted ? "delete" : "upsert",
 		payload_json: toJson(
 			deleted
-				? snapshotDeletionPayload(payload, importKey, Number(row.memory.rev ?? 0))
+				? snapshotDeletionPayload(db, payload, {
+						importKey,
+						clock,
+						projectMoveEvidence: options.projectMoveEvidence,
+					})
 				: snapshotUpsertPayload(payload, row),
 		),
-		clock_rev: Number(row.memory.rev ?? 0),
-		clock_updated_at: String(
-			row.memory.updated_at ?? row.memory.created_at ?? new Date().toISOString(),
-		),
-		clock_device_id: snapshotClockDeviceId(payload, row.memory),
+		clock_rev: clock[0],
+		clock_updated_at: clock[1],
+		clock_device_id: clock[2],
 	};
 }
 
@@ -4673,11 +4691,9 @@ function skipOwnRetiredOrAppliedOp(
 	if (move?.action === "none" && move.copyId === null) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (!move && opTargetsAmbiguousCopies(db, op)) return true;
-	if (
-		opCreatesContent(op) &&
-		newerTombstoneSuppresses(db, op, { strictlyNewer: move?.restoreLive })
-	)
-		return true;
+	// The move planner already compared author evidence across the authorized
+	// pair. The ordinary single-scope check is keyed to the op's writer.
+	if (!move && opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
 	const applied =
 		d
 			.select({ one: sql<number>`1` })
@@ -4831,30 +4847,15 @@ interface TombstoneMatch {
  * new side. Snapshot
  * items do not, because their authorship is what the serving peer says it is.
  */
-export function newerTombstoneSuppresses(
-	db: Database,
-	upsert: TombstoneMatch,
-	{ strictlyNewer }: { strictlyNewer?: boolean } = {},
-): boolean {
+export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): boolean {
 	const scopeId = cleanText(upsert.scope_id);
 	const author = cleanText(upsert.clock_device_id);
-	if (!scopeId || !author || !tableExists(db, "memory_tombstones")) return false;
-	const tombstone = db
-		.prepare(
-			`SELECT clock_rev, clock_updated_at, clock_device_id FROM memory_tombstones
-			 WHERE import_key = ? AND scope_id = ? AND author_device_id = ?`,
-		)
-		.get(upsert.entity_id, scopeId, author) as
-		| { clock_rev: number; clock_updated_at: string; clock_device_id: string }
-		| undefined;
+	if (!scopeId || !author) return false;
+	const tombstone = retainedMemoryTombstoneClock(db, upsert.entity_id, scopeId, author);
 	if (!tombstone) return false;
 	const live = clockTuple(upsert.clock_rev, upsert.clock_updated_at, upsert.clock_device_id);
-	const deleted = clockTuple(
-		tombstone.clock_rev,
-		tombstone.clock_updated_at,
-		tombstone.clock_device_id,
-	);
-	return strictlyNewer ? isNewerClock(deleted, live) : !isNewerClock(live, deleted);
+	const deleted = clockTuple(...tombstone);
+	return !isNewerClock(live, deleted);
 }
 
 function nextReplicatedActivity(

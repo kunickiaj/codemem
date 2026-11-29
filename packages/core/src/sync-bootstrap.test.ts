@@ -10,7 +10,7 @@ import {
 	fetchAllSnapshotPages,
 	mergeBootstrapSnapshot,
 } from "./sync-bootstrap.js";
-import { SYNC_CAPABILITY_HEADER } from "./sync-capability.js";
+import { SYNC_CAPABILITY_HEADER, SYNC_FEATURES_HEADER } from "./sync-capability.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import {
 	getReplicationCursor,
@@ -944,6 +944,7 @@ it("forwards bootstrap grant id as an auth header", async () => {
 				"X-Codemem-Recipient": "peer-1",
 				"X-Codemem-Signature": expect.stringMatching(/^v3:/),
 				[SYNC_CAPABILITY_HEADER]: "scoped",
+				[SYNC_FEATURES_HEADER]: expect.stringContaining("project_boundary_migration_v1"),
 				"X-Opencode-Device": deviceId,
 			});
 			return new Response(

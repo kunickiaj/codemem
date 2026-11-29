@@ -2,8 +2,10 @@ import { type Database, fromJson } from "./db.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { isMemoryScopeRetired } from "./memory-scope-retirement.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
+import { retainedMemoryTombstoneClock, storeTombstone } from "./memory-tombstones.js";
 import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
 import {
+	compareMoveClock,
 	type HeldMoveVersion,
 	type MoveClock,
 	type MoveFacts,
@@ -44,6 +46,7 @@ export interface MoveArrivalPlan {
 	copyScopeId: string | null;
 	restoreLive?: boolean;
 	heldDeleteClock?: MoveClock;
+	discardStoredArrival?: true;
 }
 
 export function projectMovePairs(db: Database) {
@@ -132,13 +135,15 @@ function planStoredMove(
 			deleteAuthorized: deletion && canDeleteMoveCopy(db, deletion.sender, row, verifiedOrigin),
 		}),
 	);
+	const authorized = authorizedMovePairs(db, item, related);
 	const outcome = planProjectMove({
 		incoming: item,
 		held,
 		verifiedOrigin,
+		durableDeletion: retainedMoveDeletion(db, item, held, authorized, verifiedOrigin),
 		authorizeDelete: !!deletion,
 		cleanup: item.storedId !== undefined,
-		pairs: authorizedMovePairs(db, item, related),
+		pairs: authorized,
 	});
 	return storedOutcome(item, outcome);
 }
@@ -159,7 +164,43 @@ function storedOutcome(item: MoveArrival, outcome: MoveOutcome): MoveArrivalPlan
 		copyScopeId: outcome.copy?.scopeId ?? null,
 		restoreLive: item.state === "live" && !!outcome.copy && outcome.copy.state !== "live",
 		heldDeleteClock: outcome.copy?.state === "deleted" ? outcome.copy.clock : undefined,
+		discardStoredArrival: outcome.discardStoredArrival,
 	};
+}
+
+function deletionEvidenceScopes(
+	item: MoveArrival,
+	held: readonly HeldMoveVersion[],
+	pairs: MoveFacts["pairs"],
+): string[] {
+	const eligible = pairs.filter(({ canUseBoundary }) => canUseBoundary);
+	const anchored = eligible.filter(
+		({ boundary }) =>
+			item.scopeId === boundary ||
+			item.reassignmentBoundary === boundary ||
+			held.some((row) => row.scopeId === boundary && row.shared && row.origin === item.origin),
+	);
+	const [anchor, other] = anchored;
+	const pair = other ? undefined : (anchor ?? (pairs.length === 1 && eligible[0]));
+	return pair ? [pair.source, pair.boundary] : [item.scopeId];
+}
+
+function retainedMoveDeletion(
+	db: Database,
+	item: MoveArrival,
+	held: readonly HeldMoveVersion[],
+	pairs: MoveFacts["pairs"],
+	verifiedOrigin: string | null,
+): MoveClock | null {
+	const origin = item.origin;
+	if (item.state !== "live" || !origin || hasUnattributedOrigin(origin)) return null;
+	if (verifiedOrigin && verifiedOrigin !== origin) return null;
+	let newest: MoveClock | null = null;
+	for (const scope of deletionEvidenceScopes(item, held, pairs)) {
+		const clock = retainedMemoryTombstoneClock(db, item.key, scope, origin);
+		if (clock && (!newest || compareMoveClock(clock, newest) > 0)) newest = clock;
+	}
+	return newest;
 }
 
 const COPY_COLUMNS =
@@ -220,6 +261,51 @@ export function markProjectMoveDeletion(metadata: Record<string, unknown>, clock
 	metadata.project_move_delete_clock = clock;
 }
 
+export function markProjectMoveRetraction(
+	metadata: Record<string, unknown>,
+	clock: MoveClock,
+): void {
+	metadata.project_move_retraction_clock = clock;
+}
+
+/** A forwarded snapshot can preserve row evidence, but only the writer's own delete is retained. */
+export function retainProjectMoveSnapshotDeletion(
+	db: Database,
+	{
+		key,
+		scopeId,
+		origin,
+		peer,
+		clock,
+	}: { key: string; scopeId: string; origin: unknown; peer: string; clock: MoveClock },
+): void {
+	if (
+		typeof origin !== "string" ||
+		hasUnattributedOrigin(origin) ||
+		origin !== peer ||
+		clock[2] !== peer
+	)
+		return;
+	if (!tableExists(db, "memory_tombstones")) return;
+	const creator = tableExists(db, "memory_source_bindings") && getVerifiedMemorySource(db, key);
+	if (creator && creator.sourceDeviceId !== peer) return;
+	const stored = retainedMemoryTombstoneClock(db, key, scopeId, origin);
+	if (stored && compareMoveClock(stored, clock) >= 0) return;
+	storeTombstone(
+		db,
+		{
+			import_key: key,
+			scope_id: scopeId,
+			author_device_id: origin,
+			clock_rev: clock[0],
+			clock_updated_at: clock[1],
+			clock_device_id: clock[2],
+			verified: Boolean(creator),
+		},
+		{ replaceClock: true },
+	);
+}
+
 /** The old-side op leaves its exact revision and scope pair in the row's metadata. */
 export function oldReassignmentMarker(
 	value: unknown,
@@ -247,15 +333,16 @@ export function oldReassignmentMarker(
 	};
 }
 
-function storedMoveState(
+function storedInactiveMoveState(
 	db: Database,
 	key: string,
-	row: Copy,
+	row: Pick<Copy, "scope_id" | "origin_device_id">,
 	metadata: Record<string, unknown>,
 	clock: MoveClock,
-): MoveState {
-	if (row.active !== 0 && row.deleted_at === null) return "live";
+): Exclude<MoveState, "live"> {
 	if (oldReassignmentMarker(metadata.last_scope_reassignment, key, row.scope_id, clock[0]))
+		return "retracted";
+	if (JSON.stringify(metadata.project_move_retraction_clock) === JSON.stringify(clock))
 		return "retracted";
 	if (JSON.stringify(metadata.project_move_delete_clock) === JSON.stringify(clock))
 		return "deleted";
@@ -265,8 +352,36 @@ function storedMoveState(
 		AND clock_rev = ? AND clock_updated_at = ? AND clock_device_id = ? LIMIT 1`)
 		.pluck()
 		.get(key, row.scope_id, ...clock);
-	if (typeof opId !== "string") return "inactive";
-	return opId.startsWith("~scope-reassign:") ? "retracted" : "deleted";
+	if (typeof opId === "string")
+		return opId.startsWith("~scope-reassign:") ? "retracted" : "deleted";
+	const durable =
+		row.origin_device_id &&
+		retainedMemoryTombstoneClock(db, key, row.scope_id, row.origin_device_id);
+	return durable && compareMoveClock(durable, clock) === 0 ? "deleted" : "inactive";
+}
+
+export function snapshotInactiveMoveEvidence(
+	db: Database,
+	key: string,
+	scopeId: string | null,
+	origin: string | null,
+	metadata: Record<string, unknown>,
+	clock: MoveClock,
+) {
+	const kind = scopeId
+		? storedInactiveMoveState(
+				db,
+				key,
+				{ scope_id: scopeId, origin_device_id: origin },
+				metadata,
+				clock,
+			)
+		: "inactive";
+	const marker =
+		scopeId && kind === "retracted"
+			? oldReassignmentMarker(metadata.last_scope_reassignment, key, scopeId, clock[0])
+			: undefined;
+	return { kind, marker };
 }
 
 function storedMoveVersion(db: Database, key: string, row: Copy): HeldMoveVersion {
@@ -278,7 +393,10 @@ function storedMoveVersion(db: Database, key: string, row: Copy): HeldMoveVersio
 		scopeId: row.scope_id,
 		origin: row.origin_device_id,
 		shared: storedSyncVisibilityAllowed(row),
-		state: storedMoveState(db, key, row, metadata, clock),
+		state:
+			row.active !== 0 && row.deleted_at === null
+				? "live"
+				: storedInactiveMoveState(db, key, row, metadata, clock),
 		clock,
 	};
 }
@@ -316,11 +434,21 @@ export function reconcilePreviouslyPulledProjectMove(
 	source: string,
 	boundary: string,
 ) {
+	const retained = tableExists(db, "memory_tombstones");
+	const retainedCandidates = retained
+		? `OR EXISTS (
+		SELECT 1 FROM memory_tombstones t WHERE t.import_key = b.import_key
+		AND t.author_device_id = b.origin_device_id AND t.scope_id IN (?, ?))`
+		: "";
 	const current = db
 		.prepare(`SELECT ${COPY_COLUMNS}, import_key FROM memory_items b
-		WHERE scope_id = ? AND import_key IS NOT NULL AND EXISTS (SELECT 1 FROM memory_items s
-		 WHERE s.scope_id = ? AND s.import_key = b.import_key AND s.origin_device_id = b.origin_device_id)`)
-		.all(boundary, source) as Array<Copy & { import_key: string }>;
+		WHERE scope_id = ? AND import_key IS NOT NULL AND (
+		 EXISTS (SELECT 1 FROM memory_items s WHERE s.scope_id = ?
+		 AND s.import_key = b.import_key AND s.origin_device_id = b.origin_device_id)
+		 ${retainedCandidates})`)
+		.all(boundary, source, ...(retained ? [source, boundary] : [])) as Array<
+		Copy & { import_key: string }
+	>;
 	for (const row of current) {
 		const version = storedMoveVersion(db, row.import_key, row);
 		const plan = decideProjectMoveArrival(
@@ -333,6 +461,10 @@ export function reconcilePreviouslyPulledProjectMove(
 			},
 			[{ source, boundary }],
 		);
+		if (plan?.discardStoredArrival) {
+			deleteMoveCopy(db, row.id);
+			continue;
+		}
 		if (plan?.copyId == null) continue;
 		if (plan.action === "move" || plan.action === "none") {
 			keepMoveCopy(db, plan);

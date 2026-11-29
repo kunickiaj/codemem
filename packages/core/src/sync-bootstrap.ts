@@ -24,8 +24,10 @@ import {
 	keepMoveCopy,
 	type MoveArrival,
 	markProjectMoveDeletion,
+	markProjectMoveRetraction,
 	oldReassignmentMarker,
 	projectMovePairs,
+	retainProjectMoveSnapshotDeletion,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
@@ -39,7 +41,12 @@ import {
 } from "./snapshot-cross-scope-reconcile.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
-import { LOCAL_SYNC_CAPABILITY, SYNC_CAPABILITY_HEADER } from "./sync-capability.js";
+import {
+	LOCAL_SYNC_CAPABILITY,
+	LOCAL_SYNC_FEATURES,
+	SYNC_CAPABILITY_HEADER,
+	SYNC_FEATURES_HEADER,
+} from "./sync-capability.js";
 import { parseSyncEntryTooLarge, SyncEntryTooLargeReply } from "./sync-entry-size.js";
 import { type RequestJsonExecutor, requestJson } from "./sync-http-client.js";
 import { copiesInSyncScope, storedSyncVisibilityFields } from "./sync-memory-copies.js";
@@ -226,8 +233,6 @@ export async function fetchAllSnapshotPages(
 	const pageSize = options?.pageSize ?? 200;
 	const timeoutS = options?.timeoutS ?? 10;
 	const requestExecutor = snapshotRequestExecutor(options);
-	const keysDir = options?.keysDir;
-	const dbPath = options?.dbPath;
 	const bootstrapGrantId = options?.bootstrapGrantId?.trim() || undefined;
 	const recipientId = options?.recipientId?.trim() || undefined;
 	const maxItems = options?.maxItems ?? 100_000;
@@ -249,8 +254,8 @@ export async function fetchAllSnapshotPages(
 			url,
 			bodyBytes: Buffer.alloc(0),
 			bootstrapGrantId,
-			keysDir,
-			dbPath,
+			keysDir: options?.keysDir,
+			dbPath: options?.dbPath,
 		};
 		const headers = {
 			// Public callers that omit a recipient retain the legacy v2 wire contract. All
@@ -259,6 +264,7 @@ export async function fetchAllSnapshotPages(
 				? buildAuthHeaders(authOptions)
 				: buildDirectPeerAuthHeaders({ ...authOptions, recipientId })),
 			[SYNC_CAPABILITY_HEADER]: LOCAL_SYNC_CAPABILITY,
+			[SYNC_FEATURES_HEADER]: LOCAL_SYNC_FEATURES.join(","),
 		};
 
 		// A snapshot page never follows a redirect, even without a recipient header.
@@ -438,14 +444,8 @@ function insertSnapshotItem(
 		typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null;
 	const sessionId = ensureSessionForBootstrap(d, new Date().toISOString(), project);
 
-	const metaRaw = payload.metadata_json;
-	const meta =
-		metaRaw && typeof metaRaw === "object" && !Array.isArray(metaRaw)
-			? (metaRaw as Record<string, unknown>)
-			: {};
-	meta.clock_device_id = item.clock_device_id;
-
 	const isDeleted = item.op_type === "delete";
+	const meta = snapshotStoredMetadata(item, payload, scopeId);
 
 	d.insert(schema.memoryItems)
 		.values({
@@ -594,10 +594,35 @@ function addSnapshotItem(
 		target.scanner,
 	);
 	if (!inserted.applied) return 0;
+	if (scopeId && item.op_type === "delete") retainSnapshotDeletion(target, item, scopeId);
 	recordForeignMemoryRevision(target.db, item.entity_id, "bootstrap");
 	target.result.applied++;
 	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
 	return inserted.embeddable ? 1 : 0;
+}
+
+function retainSnapshotDeletion(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	scopeId: string,
+): void {
+	const payload = parseSnapshotPayload(item);
+	if (!payload) return;
+	const metadata = snapshotMoveMetadata(payload.metadata_json);
+	const retraction = oldReassignmentMarker(
+		metadata.last_scope_reassignment,
+		item.entity_id,
+		scopeId,
+		item.clock_rev,
+	);
+	if (snapshotInactiveKind(payload, Boolean(retraction)) !== "deleted") return;
+	retainProjectMoveSnapshotDeletion(target.db, {
+		key: item.entity_id,
+		scopeId,
+		origin: payload.origin_device_id,
+		peer: target.peerDeviceId,
+		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
+	});
 }
 
 function snapshotMoveOrigin(
@@ -624,7 +649,7 @@ function applyMoveSnapshotItem(
 	if (attribution.kind === "hold") return 0;
 	const { origin } = attribution;
 	const metadata = snapshotMoveMetadata(payload.metadata_json);
-	const arrival = describeMoveSnapshot(item, target.scopeId, { origin, shared, metadata });
+	const arrival = describeMoveSnapshot(item, target.scopeId, { origin, shared, metadata, payload });
 	const plan = decideProjectMoveArrival(target.db, arrival, target.moves);
 	if (!plan) return null;
 	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
@@ -637,7 +662,6 @@ function applyMoveSnapshotItem(
 		target.result.deleted++;
 	}
 	stampMoveMetadata(metadata, target.scopeId, plan.scopeId);
-	if (arrival.state === "deleted") markProjectMoveDeletion(metadata, arrival.clock);
 	payload.metadata_json = metadata;
 	if (!shared && typeof payload.visibility !== "string") payload.visibility = "private";
 	payload.origin_device_id = origin ?? "";
@@ -650,6 +674,37 @@ function snapshotMoveMetadata(raw: unknown): Record<string, unknown> {
 		: {};
 }
 
+function snapshotInactiveKind(payload: Record<string, unknown>, retracted: boolean) {
+	if (retracted || payload.inactive_kind === "retracted") return "retracted";
+	return payload.inactive_kind === "deleted" ? "deleted" : "inactive";
+}
+
+function snapshotStoredMetadata(
+	item: SyncMemorySnapshotItem,
+	payload: Record<string, unknown>,
+	scopeId: string | null,
+): Record<string, unknown> {
+	const metadata = snapshotMoveMetadata(payload.metadata_json);
+	metadata.clock_device_id = item.clock_device_id;
+	if (item.op_type !== "delete") return metadata;
+	// Store evidence from the accepted item, not a restatement of the peer's row metadata.
+	delete metadata.project_move_delete_clock;
+	delete metadata.project_move_retraction_clock;
+	const marker =
+		scopeId &&
+		oldReassignmentMarker(
+			metadata.last_scope_reassignment,
+			item.entity_id,
+			scopeId,
+			item.clock_rev,
+		);
+	const state = snapshotInactiveKind(payload, Boolean(marker));
+	const clock = [item.clock_rev, item.clock_updated_at, item.clock_device_id] as const;
+	if (state === "deleted") markProjectMoveDeletion(metadata, clock);
+	if (state === "retracted") markProjectMoveRetraction(metadata, clock);
+	return metadata;
+}
+
 function describeMoveSnapshot(
 	item: SyncMemorySnapshotItem,
 	scopeId: string,
@@ -657,7 +712,13 @@ function describeMoveSnapshot(
 		origin,
 		shared,
 		metadata,
-	}: { origin: string | null; shared: boolean; metadata: Record<string, unknown> },
+		payload,
+	}: {
+		origin: string | null;
+		shared: boolean;
+		metadata: Record<string, unknown>;
+		payload: Record<string, unknown>;
+	},
 ): MoveArrival {
 	const reassignmentBoundary = oldReassignmentMarker(
 		metadata.last_scope_reassignment,
@@ -666,7 +727,7 @@ function describeMoveSnapshot(
 		item.clock_rev,
 	)?.new_scope_id;
 	const kind = item.op_type === "delete" ? "delete" : "upsert";
-	const inactive = reassignmentBoundary ? "retracted" : "deleted";
+	const inactive = snapshotInactiveKind(payload, Boolean(reassignmentBoundary));
 	return {
 		key: item.entity_id,
 		scopeId,

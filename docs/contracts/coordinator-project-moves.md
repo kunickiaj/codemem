@@ -177,7 +177,18 @@ A live version wins a clock tie. A user deletion can replace live content
 only with a strictly newer clock. An old-side reassignment marker records
 that a memory left the older scope. It cannot remove a live copy, even when
 the live copy has an older clock. Older inactive rows without evidence of a
-deletion cannot suppress live content.
+deletion cannot suppress live content. That can make an older deleted memory
+reappear. A person can delete it again, while a live memory lost silently is
+harder to recover.
+
+Peers that advertise Project move support receive the reason a snapshot row
+is inactive: a proven deletion, a reassignment marker, or an unknown cause.
+The receiver keeps deletion evidence on the row even if it learns about the
+move later. It retains a durable tombstone when the creator serves its own
+deletion. During a move it also checks retained tombstones for the same key
+and creator in either scope. A retained deletion prevents a live arrival at
+the same clock or an older one from reviving the memory. Replaying cleanup
+does not remove an equal-clock live winner already stored in the boundary.
 
 A delete targets an attributed copy only when the authenticated sender created
 it or the coordinator's retained proofs bind both devices to the same identity
