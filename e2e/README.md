@@ -14,6 +14,7 @@ This directory holds the first local Docker/Compose-based E2E harness for sync s
 - project-sharing scenario covering exact-project replication and recipient-policy promotion gates
 - project-withdrawal scenario covering stopping and resuming a received Project on one device, and the owner stopping sharing a Project with that device in the Viewer (`pnpm run e2e:project-withdrawal`)
 - pre-sync-share scenario covering sharing memories written before sync was set up (`pnpm run e2e:pre-sync-share`)
+- project-moves scenario covering the move of every Project in an older Team scope to its own boundary on four devices: the report and the version gate, a device offline during the move, a person removed from the Team, a Project created after the move, memories without a Project, and a store upgraded from 0.49.1 (`pnpm run e2e:project-moves`)
 - sharing-domain scenario covering Personal/Work/OSS boundaries and hostile/legacy peers
 - viewer-onboarding scenario covering ADR 0007 flows 1, 2 and 5 through the Viewer: sharing a Project with a teammate, adding a second device, and a teammate joining a Team on a new machine, plus a device approved from an older code receiving nothing (`pnpm run e2e:viewer-onboarding`)
 - bootstrap scenario plus dirty-local refusal validation
