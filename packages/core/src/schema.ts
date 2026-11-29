@@ -1005,6 +1005,7 @@ export const coordinatorGroupPreferences = sqliteTable(
 		projects_exclude_json: text("projects_exclude_json"),
 		auto_seed_scope: integer("auto_seed_scope").notNull().default(1),
 		default_space_scope_id: text("default_space_scope_id"),
+		// Retained for older readers. Join approval no longer uses this preference.
 		auto_grant_default_space_on_join: integer("auto_grant_default_space_on_join")
 			.notNull()
 			.default(0),

@@ -100,7 +100,6 @@ describe("coordinator admin actions", () => {
 			default_space: {
 				scope: { scope_id: "team:team-alpha:default", label: "Team Alpha" },
 				membership: { device_id: "dev-a" },
-				preferences: { auto_grant_default_space_on_join: true },
 			},
 		});
 		coordinatorAdminState.createGroupId = "team-alpha";
@@ -116,7 +115,6 @@ describe("coordinator admin actions", () => {
 			displayName: "Team Alpha",
 			defaultSpaceScopeId: "team:team-alpha:default",
 			defaultSpaceLabel: "Team Alpha",
-			autoGrantDefaultSpaceOnJoin: true,
 			setupWarning: null,
 		});
 		expect(mocks.showGlobalNotice).toHaveBeenCalledWith(
@@ -174,7 +172,6 @@ describe("coordinator admin actions", () => {
 			group: { group_id: "team-new", display_name: "Team New" },
 			default_space: {
 				scope: { scope_id: "team:team-new:default", label: "Team New" },
-				preferences: { auto_grant_default_space_on_join: true },
 			},
 		});
 		state.coordinatorAdminTargetGroup = "team-old";

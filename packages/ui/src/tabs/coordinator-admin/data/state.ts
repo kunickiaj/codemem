@@ -23,7 +23,6 @@ export interface GroupPreferencesDraft {
 	projects_exclude: string[];
 	auto_seed_scope: boolean;
 	default_space_scope_id: string;
-	auto_grant_default_space_on_join: boolean;
 	loaded: boolean;
 	loading: boolean;
 	availability: "unknown" | "fresh" | "stale" | "unavailable";
@@ -63,7 +62,6 @@ export interface TeamSetupGuideState {
 	displayName: string;
 	defaultSpaceScopeId: string;
 	defaultSpaceLabel: string;
-	autoGrantDefaultSpaceOnJoin: boolean | null;
 	setupWarning: { step?: string; error?: string } | null;
 }
 

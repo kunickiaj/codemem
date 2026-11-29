@@ -48,7 +48,7 @@ function fakeApi(
 ): DeviceJoinRequestsApi {
 	return {
 		load: vi.fn(async () => ({ requests, failedGroups: 0 })),
-		review: vi.fn(async () => ({ setupWarning: false })),
+		review: vi.fn(async () => undefined),
 		...overrides,
 	};
 }
@@ -149,9 +149,12 @@ describe("Devices join request review", () => {
 		expect(mount.querySelector('[role="status"]')?.textContent).toBe("Denied Travel laptop.");
 	});
 
-	it("says when approval left the default group access unset", async () => {
+	it("reports approval as successful even if the server sends a retired setup warning", async () => {
+		mocks.reviewCoordinatorAdminJoinRequest.mockResolvedValue({
+			setup_warning: { step: "default_space_grant" },
+		});
 		const api = fakeApi([joinRequest()], {
-			review: vi.fn(async () => ({ setupWarning: true })),
+			review: defaultDeviceJoinRequestsApi.review,
 		});
 		await show(api);
 
@@ -159,10 +162,8 @@ describe("Devices join request review", () => {
 		await act(async () => {});
 
 		const status = mount.querySelector<HTMLElement>('[role="status"]');
-		expect(status?.textContent).toBe(
-			"Approved Travel laptop, but its default group access could not be set up. Check the coordinator connection.",
-		);
-		expect(status?.dataset.tone).toBe("warning");
+		expect(status?.textContent).toBe("Approved Travel laptop.");
+		expect(status?.dataset.tone).toBe("success");
 	});
 
 	it.each([
@@ -205,13 +206,13 @@ describe("Devices join request review", () => {
 	});
 
 	it("disables every row while one review is running", async () => {
-		let finish: (value: { setupWarning: boolean }) => void = () => {};
+		let finish: () => void = () => {};
 		const api = fakeApi(
 			[joinRequest(), joinRequest({ requestId: "request-b", displayName: "Desktop" })],
 			{
 				review: vi.fn(
 					() =>
-						new Promise<{ setupWarning: boolean }>((resolve) => {
+						new Promise<void>((resolve) => {
 							finish = resolve;
 						}),
 				),
@@ -224,13 +225,13 @@ describe("Devices join request review", () => {
 		expect(button("Approve join request from Desktop").disabled).toBe(true);
 		expect(button("Deny join request from Travel laptop").disabled).toBe(true);
 		await act(async () => {
-			finish({ setupWarning: false });
+			finish();
 		});
 	});
 });
 
 describe("Devices join request reload failure", () => {
-	it("keeps the approval result and its access warning when the reload fails", async () => {
+	it("keeps the approval result when the reload fails", async () => {
 		const requests = [joinRequest()];
 		const api = fakeApi(requests, {
 			load: vi
@@ -238,7 +239,6 @@ describe("Devices join request reload failure", () => {
 				.mockResolvedValueOnce({ requests, failedGroups: 0 })
 				.mockRejectedValueOnce(new Error("coordinator down"))
 				.mockResolvedValue({ requests: [], failedGroups: 0 }),
-			review: vi.fn(async () => ({ setupWarning: true })),
 		});
 		await show(api);
 
@@ -246,10 +246,8 @@ describe("Devices join request reload failure", () => {
 		await act(async () => {});
 
 		const statuses = [...mount.querySelectorAll<HTMLElement>('[role="status"]')];
-		expect(statuses[0]?.textContent).toBe(
-			"Approved Travel laptop, but its default group access could not be set up. Check the coordinator connection.",
-		);
-		expect(statuses[0]?.dataset.tone).toBe("warning");
+		expect(statuses[0]?.textContent).toBe("Approved Travel laptop.");
+		expect(statuses[0]?.dataset.tone).toBe("success");
 		expect(statuses[1]?.textContent).toBe(
 			"Could not reload join requests after this review. Check the coordinator connection, then select Retry.",
 		);
@@ -470,16 +468,5 @@ describe("default join request source", () => {
 		mocks.loadCoordinatorAdminJoinRequests.mockRejectedValue(new Error("coordinator down"));
 
 		await expect(defaultDeviceJoinRequestsApi.load(signal)).rejects.toThrow();
-	});
-
-	it("reports whether approval left default access unset", async () => {
-		mocks.reviewCoordinatorAdminJoinRequest.mockResolvedValue({
-			setup_warning: { step: "default_space_grant" },
-		});
-
-		await expect(defaultDeviceJoinRequestsApi.review("request-a", "approve")).resolves.toEqual({
-			setupWarning: true,
-		});
-		expect(mocks.reviewCoordinatorAdminJoinRequest).toHaveBeenCalledWith("request-a", "approve");
 	});
 });

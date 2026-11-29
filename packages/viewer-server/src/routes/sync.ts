@@ -656,44 +656,8 @@ async function ensureDefaultSpaceForTeam(opts: {
 		coordinator_id: coordinatorId,
 		group_id: opts.groupId,
 		default_space_scope_id: scopeId,
-		auto_grant_default_space_on_join: true,
 	});
 	return { scope, membership, preferences };
-}
-
-async function maybeGrantDefaultSpaceOnJoin(opts: {
-	store: MemoryStore;
-	config: ReturnType<typeof readCoordinatorSyncConfig>;
-	groupId: string;
-	requestId: string;
-	deviceId: string;
-}): Promise<CoordinatorScopeMembership | null> {
-	const coordinatorId = opts.config.syncCoordinatorUrl || null;
-	if (!coordinatorId) return null;
-	const preferences = getCoordinatorGroupPreference(opts.store.db, coordinatorId, opts.groupId);
-	if (!preferences?.auto_grant_default_space_on_join) return null;
-	const scopeId = preferences.default_space_scope_id?.trim();
-	if (!scopeId) return null;
-	if (scopeId !== defaultSpaceScopeIdForGroup(opts.groupId)) return null;
-	const scopes = await coordinatorListScopesAction({
-		groupId: opts.groupId,
-		includeInactive: false,
-		remoteUrl: opts.config.syncCoordinatorUrl || null,
-		adminSecret: opts.config.syncCoordinatorAdminSecret || null,
-	});
-	const defaultScope = scopes.find((scope) => scope.scope_id === scopeId) ?? null;
-	if (defaultScope?.kind !== "team_default") return null;
-	return await coordinatorGrantScopeMembershipAction({
-		effectId: `team-default-join:${opts.requestId}:${scopeId}:${opts.deviceId}:1`,
-		groupId: opts.groupId,
-		scopeId,
-		deviceId: opts.deviceId,
-		role: "member",
-		membershipEpoch: 1,
-		coordinatorId,
-		remoteUrl: opts.config.syncCoordinatorUrl || null,
-		adminSecret: opts.config.syncCoordinatorAdminSecret || null,
-	});
 }
 
 function configuredGroups(config: Record<string, unknown>): string[] {
@@ -748,19 +712,15 @@ function optionalBoolean(value: unknown): boolean | undefined {
 
 /** Reads a coordinator group preferences save the way its route always has. */
 function parseGroupPreferenceInput(body: Record<string, unknown>) {
-	const autoGrantDefaultSpace = optionalBoolean(body.auto_grant_default_space_on_join);
 	const defaultSpaceScopeId =
 		body.default_space_scope_id === undefined
 			? undefined
 			: optionalViewerString(body, "default_space_scope_id");
-	if (autoGrantDefaultSpace === true && !defaultSpaceScopeId)
-		return { error: "default_space_scope_id_required_for_auto_grant" } as const;
 	return {
 		projects_include: normalizePreferenceList(body.projects_include),
 		projects_exclude: normalizePreferenceList(body.projects_exclude),
 		auto_seed_scope: optionalBoolean(body.auto_seed_scope),
 		default_space_scope_id: defaultSpaceScopeId,
-		auto_grant_default_space_on_join: autoGrantDefaultSpace,
 	};
 }
 
@@ -10146,29 +10106,7 @@ export function syncRoutes(
 				adminSecret: config.syncCoordinatorAdminSecret || null,
 			});
 			if (!result) return c.json({ error: "join request not found", status }, 404);
-			let defaultSpaceMembership = null;
-			let setupWarning = null;
-			try {
-				defaultSpaceMembership = await maybeGrantDefaultSpaceOnJoin({
-					store: getStore(),
-					config,
-					groupId: result.group_id,
-					requestId,
-					deviceId: result.device_id,
-				});
-			} catch (grantError) {
-				setupWarning = {
-					step: "default_space_grant",
-					error: grantError instanceof Error ? grantError.message : String(grantError),
-				};
-			}
-			return c.json({
-				ok: true,
-				request: result,
-				default_space_membership: defaultSpaceMembership,
-				setup_warning: setupWarning,
-				status,
-			});
+			return c.json({ ok: true, request: result, status });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return c.json(
@@ -10369,7 +10307,6 @@ export function syncRoutes(
 				projects_exclude: null,
 				auto_seed_scope: true,
 				default_space_scope_id: null,
-				auto_grant_default_space_on_join: false,
 				updated_at: null,
 			},
 			status,
@@ -10379,7 +10316,7 @@ export function syncRoutes(
 	app.put("/api/coordinator/admin/groups/:group_id/preferences", async (c) => {
 		const config = readCoordinatorSyncConfig();
 		const status = coordinatorAdminStatusPayload(config);
-		// These defaults seed new pairings' Project filters and default grants, so
+		// These defaults seed new pairings' Project filters, so
 		// only the device with the admin secret saves them. Reading stays open.
 		const unavailable = coordinatorAdminUnavailable(status);
 		if (unavailable) return c.json(unavailable.body, unavailable.httpStatus);
@@ -10394,7 +10331,6 @@ export function syncRoutes(
 			return c.json({ error: "invalid_json", status }, 400);
 		}
 		const input = parseGroupPreferenceInput(body);
-		if ("error" in input) return c.json({ error: input.error, status }, 400);
 		// Reading the body waited; check again right before the synchronous write.
 		if (!sameAdminCoordinator(coordinatorId))
 			return c.json({ error: "coordinator_admin_secret_missing", status }, 400);

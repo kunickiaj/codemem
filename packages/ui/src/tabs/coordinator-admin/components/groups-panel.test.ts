@@ -104,7 +104,6 @@ describe("legacy group-default recovery", () => {
 			projects_exclude: [],
 			auto_seed_scope: false,
 			default_space_scope_id: "space-known",
-			auto_grant_default_space_on_join: true,
 		});
 		await loadGroupPreferences("group-a", vi.fn());
 		mocks.loadCoordinatorGroupPreferences.mockRejectedValueOnce(new Error("refresh failed"));
@@ -116,7 +115,6 @@ describe("legacy group-default recovery", () => {
 		expect(draft?.projects_include).toEqual(["known-project"]);
 		expect(draft?.auto_seed_scope).toBe(false);
 		expect(draft?.default_space_scope_id).toBe("space-known");
-		expect(draft?.auto_grant_default_space_on_join).toBe(true);
 	});
 
 	it("announces retry start and repeated failure, then restores retry focus", async () => {
@@ -125,7 +123,6 @@ describe("legacy group-default recovery", () => {
 			projects_exclude: [],
 			auto_seed_scope: false,
 			default_space_scope_id: "",
-			auto_grant_default_space_on_join: false,
 		});
 		await loadGroupPreferences("group-a", vi.fn());
 		mocks.loadCoordinatorGroupPreferences.mockRejectedValueOnce(new Error("refresh unavailable"));

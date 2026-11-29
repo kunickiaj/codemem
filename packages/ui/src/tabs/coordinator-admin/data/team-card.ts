@@ -6,7 +6,6 @@ import type {
 
 export interface TeamCardOverview {
 	defaultSpace: string;
-	autoGrant: string;
 	spaces: string;
 }
 
@@ -26,20 +25,6 @@ function defaultSpaceSummary(
 	if (preferences?.loaded) return "Not configured";
 	if (setupGuide?.defaultSpaceLabel) return setupGuide.defaultSpaceLabel;
 	if (setupGuide?.defaultSpaceScopeId) return "Configured";
-	return "Open legacy group defaults to inspect";
-}
-
-function autoGrantSummary(
-	preferences: GroupPreferencesDraft | undefined,
-	setupGuide: TeamSetupGuideState | null,
-): string {
-	if (preferences?.loaded) {
-		return preferences.auto_grant_default_space_on_join
-			? "On for the default Space"
-			: "Off — Space access stays explicit";
-	}
-	if (setupGuide?.autoGrantDefaultSpaceOnJoin === true) return "On for the default Space";
-	if (setupGuide?.autoGrantDefaultSpaceOnJoin === false) return "Off — Space access stays explicit";
 	return "Open legacy group defaults to inspect";
 }
 
@@ -63,7 +48,6 @@ export function teamCardOverview(opts: {
 }): TeamCardOverview {
 	const setupGuide = matchingSetupGuide(opts.groupId, opts.setupGuide);
 	return {
-		autoGrant: autoGrantSummary(opts.preferences, setupGuide),
 		defaultSpace: defaultSpaceSummary(opts.preferences, setupGuide),
 		spaces: spacesSummary(opts.scopeManagement),
 	};

@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Approving a coordinator join request enrolls the device for discovery and pairing without sharing Projects. Existing devices keep their access, and newly approved devices need a separate grant for the group's default access until the group moves to per-Project sharing.
 - A deleted memory no longer comes back when its author's older version of it arrives through sync after the deletion. A device that never stored the memory kept only the delete op, which retention later pruned, so an older version created the memory again. A delete received from the memory's own author is now kept as a tombstone for that memory, scope and author, and so is forgetting a memory this device created. A later version from the same author applies only when it is newer. A delete from another device or for another scope suppresses nothing, and each device keeps at most 50,000 tombstones for memories this device never stored, dropping its oldest first. Snapshots are not checked yet.
 
 ## [0.50.0-beta.5] - 2026-11-28

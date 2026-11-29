@@ -18,4 +18,6 @@ You do not need to choose a Space to use the normal Project sharing flow. Spaces
 
 Grouped rows count **Project entries**. Entries can include a repository, recorded workspace paths, and Projects received from other devices. The count does not tell you how many worktrees currently exist on disk. The **N entries** button under the group's name expands them directly below the Project header. The arrow at the end of the row opens **Advanced Space assignment**. If you see **Project match needs review**, choose **Review entries**, check the remote or recorded path, and use the individual entry's Space controls. **Project matches needing review** lists the checks for each entry. This review concerns Project attribution and is separate from Identity enrollment. Received entries remain read-only on this device.
 
+Approving a coordinator join request enrolls the device for discovery and pairing. Until the group moves to per-Project sharing, newly approved devices receive no memories from the group's default sharing setup unless separately granted access. Existing devices keep their access.
+
 For setup recovery and advanced compatibility details, see the [user guide](user-guide.md#projects-sharing-devices-and-health).
