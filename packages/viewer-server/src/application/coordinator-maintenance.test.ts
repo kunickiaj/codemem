@@ -1,6 +1,7 @@
 import { initTestSchema, type RecipientPolicyReconcilerEffects } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { recordProjectBoundaryMigration } from "../../../core/src/project-boundary-migration-records.js";
 import type { MemoryStore } from "../store.js";
 import {
 	advancePendingProjectSharesOperation,
@@ -40,6 +41,80 @@ describe("recipient-policy maintenance pacing", () => {
 	});
 
 	afterEach(() => db.close());
+
+	it("reaches unrelated Project work within two passes when held moves exceed the limit", async () => {
+		const insertScope = db.prepare(`INSERT INTO replication_scopes
+			(scope_id,label,kind,authority_type,coordinator_id,group_id,status,created_at,updated_at)
+			VALUES (?, ?, 'managed_project','coordinator','coordinator-a','group-a','active',?,?)`);
+		const map = db.prepare(`INSERT INTO project_scope_mappings
+			(workspace_identity,project_pattern,scope_id,created_at,updated_at) VALUES (?,?,?,?,?)`);
+		const insertAuthority = db.prepare(`INSERT INTO recipient_policy_authority_states
+			(canonical_project_identity,authority_state,generation,state_changed_at,created_at,updated_at)
+			VALUES (?, 'eligible', 1, ?, ?, ?)`);
+		for (const project of ["git:a", "git:b", "git:c", "git:unrelated"]) {
+			const scopeId = `managed-project:${project}`;
+			map.run(project, project, scopeId, NOW, NOW);
+			insertScope.run(scopeId, scopeId, NOW, NOW);
+			if (project !== "git:unrelated") {
+				insertAuthority.run(project, NOW, NOW, NOW);
+				recordProjectBoundaryMigration(db, {
+					sourceScopeId: "older",
+					boundaryScopeId: scopeId,
+					state: "committed",
+					generation: 1,
+				});
+			}
+		}
+		db.prepare(`INSERT INTO project_recipients(
+			canonical_project_identity, recipient_kind, recipient_id, status, provenance,
+			policy_revision, migration_state, idempotency_key, created_at, updated_at)
+			VALUES ('git:unrelated','identity','person-unrelated','revoked','test','1','native','unrelated',?,?)`).run(
+			NOW,
+			NOW,
+		);
+		const effects = unusedEffects();
+		const maintain = () =>
+			reconcileRecipientPolicyProjectsOperation(store, {
+				now: new Date(NOW),
+				limit: 2,
+				effects: {
+					...effects,
+					snapshot: async ({ scopeId }) => ({
+						authoritative: true,
+						scopeId,
+						memberships: [],
+						observedAt: NOW,
+						fingerprint: "empty",
+					}),
+					listBoundaryEnrollments: async () => [],
+				},
+			});
+
+		const first = await maintain();
+		expect(first.items).toEqual(
+			["git:a", "git:b"].map((canonicalProjectIdentity) => ({
+				canonicalProjectIdentity,
+				status: "waiting",
+				safeErrorCode: "project_move_recipients_pending",
+			})),
+		);
+		expect(
+			db
+				.prepare(`SELECT attempt_count, last_attempt_at, safe_error_code
+			FROM recipient_policy_authority_states WHERE canonical_project_identity = 'git:a'`)
+				.get(),
+		).toEqual({
+			attempt_count: 1,
+			last_attempt_at: NOW,
+			safe_error_code: "project_move_recipients_pending",
+		});
+		const second = await maintain();
+		expect(second.items).toContainEqual({
+			canonicalProjectIdentity: "git:unrelated",
+			status: "parity_pending",
+			safeErrorCode: null,
+		});
+	});
 
 	it("paces active policy checks to preserve coordinator read capacity", async () => {
 		db.prepare(

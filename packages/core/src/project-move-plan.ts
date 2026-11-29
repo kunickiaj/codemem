@@ -21,6 +21,7 @@ import {
 	removedTeamMemberIdentityIds,
 	teamCoordinatorLinkState,
 } from "./team-member-removal-lookup.js";
+import { readEffectiveTeamDeviceDecisions } from "./team-recovery-exclusions.js";
 import { canonicalWorkspaceIdentity } from "./workspace-identity.js";
 
 export interface ProjectMoveSource {
@@ -219,8 +220,16 @@ function withdrawnProjectMoveDevices(
 	scopeId: string,
 	authorized: readonly string[],
 	teamIds: string[],
+	exclusionTeamIds = teamIds,
 ): Set<string> {
 	const removed = new Set(teamIds.flatMap((id) => [...removedTeamMemberIdentityIds(db, id)]));
+	const excluded = new Set(
+		readEffectiveTeamDeviceDecisions(db)
+			.filter(
+				({ team_id, decision }) => decision === "excluded" && exclusionTeamIds.includes(team_id),
+			)
+			.map(({ device_id }) => device_id),
+	);
 	const binding = db.prepare(
 		`SELECT person.actor_id, person.status FROM identity_devices AS binding
 		 JOIN actors AS person ON person.actor_id = binding.identity_id
@@ -228,6 +237,7 @@ function withdrawnProjectMoveDevices(
 	);
 	return new Set(
 		authorized.filter((deviceId) => {
+			if (excluded.has(deviceId)) return true;
 			const person = binding.get(deviceId) as { actor_id: string; status: string } | undefined;
 			// The planned Team might not have a Project recipient row for scope admission to read yet.
 			if (person && (person.status === "deactivated" || removed.has(person.actor_id))) return true;

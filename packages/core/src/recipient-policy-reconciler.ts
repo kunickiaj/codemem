@@ -135,7 +135,9 @@ interface Lease {
 const DEFAULT_LEASE_DURATION_MS = 60_000;
 const DELIVERED_COPY_WARNING = true as const;
 const CONTROL_CHARACTER = /\p{Cc}/u;
+const PROJECT_MOVE_RECIPIENTS_PENDING = "project_move_recipients_pending";
 const RETRYABLE_ACTIVE_AUTHORITY_ERRORS = new Set([
+	PROJECT_MOVE_RECIPIENTS_PENDING,
 	"recipient_policy_capability_undetermined",
 	"recipient_policy_parity_incomplete",
 	"recipient_policy_snapshot_not_fresh",
@@ -1825,13 +1827,14 @@ async function prepareInitialReconciliation(
 		canonicalProjectIdentity: run.projectId,
 	});
 	if (getProjectBoundaryMigrationHold(run.db, managedBoundary.scopeId)?.held) {
+		authority(run, { safeErrorCode: PROJECT_MOVE_RECIPIENTS_PENDING, now: startedAt });
 		return {
 			kind: "complete",
 			result: result(
 				run.projectId,
 				"waiting",
 				run.activeGeneration,
-				"project_move_recipients_pending",
+				PROJECT_MOVE_RECIPIENTS_PENDING,
 			),
 		};
 	}

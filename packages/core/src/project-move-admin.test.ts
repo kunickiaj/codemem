@@ -208,6 +208,44 @@ function report() {
 	return result.project_moves;
 }
 
+it.each([false, true])(
+	"preserves a Team device exclusion unless the Project is shared directly (%s)",
+	async (direct) => {
+		const [project] = PROJECTS;
+		const extra = "a-laptop";
+		const authorized = [...TEAM_DEVICES, extra];
+		mapProject(project);
+		bind(extra, "person-a");
+		member(extra);
+		db.prepare(`INSERT INTO policy_team_device_decisions(
+		team_id, device_id, decision, assignment_version, provenance, revision, created_at, updated_at
+		) VALUES ('team', ?, 'excluded', 0, 'test', '1', ?, ?)`).run(extra, NOW, NOW);
+		if (direct)
+			db.prepare(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id, status,
+			provenance, policy_revision, migration_state, idempotency_key, created_at, updated_at)
+			VALUES (?,'identity','person-a','active','user','1','native','direct',?,?)`).run(
+				project,
+				NOW,
+				NOW,
+			);
+
+		const remote = coordinator(authorized);
+		expect(report()?.[0]?.plan?.excludedDevices.map(({ deviceId }) => deviceId)).toEqual(
+			direct ? [] : [extra],
+		);
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(remote.move).toHaveBeenCalledWith(
+			expect.objectContaining({
+				excludedDeviceIds: direct ? [] : [extra],
+			}),
+		);
+		expect(recipients().filter((row) => (row as { kind: string }).kind === "identity")).toEqual(
+			direct ? [{ project, kind: "identity", recipient: "person-a" }] : [],
+		);
+		await expectReconciled(project, remote, direct ? authorized : TEAM_DEVICES);
+	},
+);
+
 it("moves three Projects to their own boundaries without changing the Team's devices", async () => {
 	for (const project of PROJECTS) mapProject(project);
 	const remote = coordinator();
