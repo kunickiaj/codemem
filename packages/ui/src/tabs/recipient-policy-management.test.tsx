@@ -1608,3 +1608,42 @@ describe("recipient access on a device without the admin secret", () => {
 		);
 	});
 });
+
+describe("a Project that can't be given a recipient", () => {
+	const NO_REMOTE =
+		"This Project needs a Git remote to be shared this way. Add a Git remote to the Project's repository, then try again. Nothing changed.";
+	const OTHER_SPACE =
+		"This Project is assigned to a different Space. Remove that assignment in Projects, then share it again. Nothing changed.";
+
+	async function addExampleCo() {
+		mount();
+		act(() => {
+			openRecipientPolicyManagement({ mode: "project-add", projectIds: ["git:api"] });
+		});
+		act(() => checkbox("ExampleCo").click());
+		await reviewSelection();
+	}
+
+	it("explains a review refused for a Project with no Git remote", async () => {
+		vi.mocked(api.previewRecipientPolicyEdges).mockRejectedValueOnce(
+			new Error("recipient_policy_project_identity_local"),
+		);
+
+		await addExampleCo();
+
+		expect(document.body.textContent).toContain(NO_REMOTE);
+		expect(api.commitRecipientPolicyEdges).not.toHaveBeenCalled();
+	});
+
+	it("explains a save refused for a Project assigned to another Space", async () => {
+		vi.mocked(api.commitRecipientPolicyEdges).mockRejectedValueOnce(
+			new Error("recipient_policy_project_mapping_conflict"),
+		);
+		await addExampleCo();
+
+		await confirmChanges();
+
+		expect(document.body.textContent).toContain(OTHER_SPACE);
+		expect(document.body.textContent).not.toContain("Technical details");
+	});
+});

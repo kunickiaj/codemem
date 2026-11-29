@@ -1857,6 +1857,36 @@ function validateOrWriteRow(db: Database, row: IntentRow): boolean {
 	return true;
 }
 
+/**
+ * The owner's rows that a direct share writes: this device on the owner's local Identity, and
+ * that Identity as a recipient of each Project. Giving a Project its boundary through recipient
+ * policy writes the same rows, so the owner's devices stay in the boundary.
+ */
+export function bindProjectOwnerInTransaction(
+	db: Database,
+	input: {
+		identityId: string;
+		deviceId: string;
+		deviceDisplayName: string;
+		projectIds: string[];
+		now: string;
+	},
+): number {
+	if (!db.inTransaction) throw new Error("owner_binding_transaction_required");
+	assertActiveLocalIdentity(db, input.identityId);
+	const { identityId, now } = input;
+	const rows = [
+		inviterDeviceRow({
+			identityId,
+			deviceId: input.deviceId,
+			displayName: input.deviceDisplayName,
+			now,
+		}),
+		...input.projectIds.map((projectId) => inviterProjectRow({ identityId, projectId, now })),
+	];
+	return rows.filter((row) => validateOrWriteRow(db, row)).length;
+}
+
 export function commitDirectProjectSharePolicyInTransaction(
 	db: Database,
 	input: DirectProjectSharePolicyCommitInput,

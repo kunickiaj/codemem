@@ -4,9 +4,9 @@ import { MemoryStore } from "../../packages/core/src/index.ts";
 /**
  * Synthetic helpers for the Project withdrawal scenario.
  *
- * - `remember --cwd <dir> --project <name> --title <title>` stores a shared
- *   memory through the normal write path, so scope resolution picks its
- *   boundary, and prints its scope.
+ * - `remember --cwd <dir> --project <name> --title <title> [--git-remote <url>]`
+ *   stores a shared memory through the normal write path, so scope resolution
+ *   picks its boundary, and prints its scope.
  * - `state` prints active memory titles with their scope, managed Project
  *   memberships, and this device's withdrawals. It only reads.
  */
@@ -19,6 +19,11 @@ function arg(name: string): string {
 	return value;
 }
 
+function optionalArg(name: string): string | null {
+	const index = process.argv.indexOf(`--${name}`);
+	return index > 0 ? (process.argv[index + 1] ?? null) : null;
+}
+
 function remember(): void {
 	process.env.CODEMEM_EMBEDDING_DISABLED = "1";
 	const store = new MemoryStore(DB_PATH);
@@ -26,6 +31,7 @@ function remember(): void {
 		const sessionId = store.startSession({
 			cwd: arg("cwd"),
 			project: arg("project"),
+			gitRemote: optionalArg("git-remote"),
 			user: "e2e",
 			toolVersion: "project-withdrawal-e2e",
 		});

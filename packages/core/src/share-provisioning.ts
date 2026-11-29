@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import { type Database, fromJson } from "./db.js";
 import { claimLocalOrigin, hasUnattributedOrigin, isImportedMemory } from "./local-origin-claim.js";
+import { managedProjectScopeId } from "./managed-project-scope.js";
 import { assertLegacyShareGrantAllowed } from "./recipient-policy-reconciler.js";
 import { serializeRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
 import {
@@ -507,6 +508,33 @@ function reassignmentSourceDevices(
 	].toSorted();
 }
 
+function ids(rows: MemoryCandidateRow[]): number[] {
+	return rows.map((row) => row.id).toSorted((a, b) => a - b);
+}
+
+/** This device's shareable memories of one Project, split by whether they ever replicated. */
+function selectProjectMemories(
+	db: Database,
+	input: {
+		candidates: MemoryCandidateRow[];
+		repositoryIdentities: ReadonlyMap<string, string>;
+		canonicalIdentity: string;
+		initiatingDeviceId: string;
+	},
+) {
+	const matched = input.candidates.filter(
+		(row) =>
+			shareableForManagedProject(row) &&
+			isInitiatingDeviceMemory(row, input.initiatingDeviceId) &&
+			memoryCandidateIdentity(row, input.repositoryIdentities) === input.canonicalIdentity,
+	);
+	return {
+		matched,
+		localOnlyRows: matched.filter((row) => neverReplicationEligible(db, row)),
+		reassignedRows: matched.filter((row) => !neverReplicationEligible(db, row)),
+	};
+}
+
 function buildManagedProjectPlan(
 	db: Database,
 	project: ProjectRow,
@@ -518,12 +546,12 @@ function buildManagedProjectPlan(
 		repositoryIdentities,
 		project.canonical_project_identity,
 	);
-	const matched = candidates.filter(
-		(row) =>
-			shareableForManagedProject(row) &&
-			isInitiatingDeviceMemory(row, context.initiatingDeviceId) &&
-			memoryCandidateIdentity(row, repositoryIdentities) === canonicalProjectIdentity,
-	);
+	const { matched, localOnlyRows, reassignedRows } = selectProjectMemories(db, {
+		candidates,
+		repositoryIdentities,
+		canonicalIdentity: canonicalProjectIdentity,
+		initiatingDeviceId: context.initiatingDeviceId,
+	});
 	const sourceScopeIds = [
 		...new Set(matched.map((row) => clean(row.scope_id) ?? "local-default")),
 	].toSorted();
@@ -546,8 +574,6 @@ function buildManagedProjectPlan(
 			context.operation.operation_id,
 			`managed_boundary:${project.canonical_project_identity}`,
 		) as string;
-	const localOnlyRows = matched.filter((row) => neverReplicationEligible(db, row));
-	const reassignedRows = matched.filter((row) => !neverReplicationEligible(db, row));
 	return {
 		canonicalIdentity: canonicalProjectIdentity,
 		...(canonicalProjectIdentity === project.canonical_project_identity
@@ -555,9 +581,9 @@ function buildManagedProjectPlan(
 			: { operationIdentity: project.canonical_project_identity }),
 		displayName: project.display_name,
 		boundaryId,
-		memoryIds: matched.map((row) => row.id).toSorted((a, b) => a - b),
-		localOnlyMemoryIds: localOnlyRows.map((row) => row.id).toSorted((a, b) => a - b),
-		reassignedMemoryIds: reassignedRows.map((row) => row.id).toSorted((a, b) => a - b),
+		memoryIds: ids(matched),
+		localOnlyMemoryIds: ids(localOnlyRows),
+		reassignedMemoryIds: ids(reassignedRows),
 		memberDeviceIds: [...new Set(memberDeviceIds)].toSorted(),
 		reassignmentSourceDeviceIds: reassignmentSourceDevices(db, reassignedRows, boundaryId),
 	};
@@ -814,7 +840,7 @@ function moveProjectMemories(
 }
 
 function assertCompatibleEffectiveMapping(
-	project: ManagedProjectPlan,
+	project: Pick<ManagedProjectPlan, "canonicalIdentity" | "boundaryId">,
 	evidence: ProvisioningMappingEvidence,
 ): boolean {
 	const repositoryScopes = mappedScopeIdsForRepository(
@@ -848,6 +874,149 @@ function exactMapping(db: Database, project: ManagedProjectPlan): void {
 		now,
 		now,
 	);
+}
+
+/** Runs `work` once under `stepKey` and records it, so a retry skips a completed step. */
+export type ManagedBoundaryStepRunner = (
+	stepKey: string,
+	effectId: string,
+	work: () => Promise<void> | void,
+) => Promise<void>;
+
+export function assertGrantedMembership(
+	membership: CoordinatorScopeMembership,
+	scopeId: string,
+	deviceId: string,
+	role: "admin" | "member",
+): void {
+	if (
+		membership.scope_id !== scopeId ||
+		membership.device_id !== deviceId ||
+		membership.role !== role ||
+		membership.status !== "active"
+	) {
+		throw new Error("managed_grant_conflict");
+	}
+}
+
+/**
+ * Gives one Project its managed boundary: creates the coordinator scope, runs `grantMembers`,
+ * moves this device's own memories of the Project into the scope, and maps the Project to it.
+ * Share exact Projects and recipient-policy provisioning both call this, each with its own
+ * step record, so a retry after a crash repeats no completed step.
+ */
+export async function provisionManagedBoundary(
+	db: Database,
+	input: {
+		project: ManagedProjectPlan;
+		groupId: string;
+		operationId: string;
+		initiatingDeviceId: string;
+		stepIdentity: string;
+	},
+	effects: {
+		createOrGetBoundary: ShareProvisioningDependencies["createOrGetBoundary"];
+		grantMembers(): Promise<void>;
+	},
+	runStep: ManagedBoundaryStepRunner,
+): Promise<void> {
+	const { project, groupId, operationId, stepIdentity } = input;
+	await runStep(`managed_boundary:${stepIdentity}`, project.boundaryId, async () => {
+		const scope = await effects.createOrGetBoundary(project, groupId);
+		if (
+			scope.scope_id !== project.boundaryId ||
+			scope.group_id !== groupId ||
+			scope.kind !== "managed_project" ||
+			scope.authority_type !== "coordinator" ||
+			scope.status !== "active"
+		) {
+			throw new Error("managed_boundary_conflict");
+		}
+	});
+	await effects.grantMembers();
+	await runStep(
+		`memory_reassignment:${stepIdentity}`,
+		`memory-reassignment:${operationId}:${stepIdentity}`,
+		() => moveProjectMemories(db, project, operationId, input.initiatingDeviceId),
+	);
+	await runStep(`project_assignment:${stepIdentity}`, project.boundaryId, () =>
+		exactMapping(db, project),
+	);
+}
+
+/**
+ * An identity that only means something on this machine: a folder path, used when the
+ * Project has no Git remote, or a digest of what little the session recorded.
+ */
+function isLocalProjectIdentity(identity: string): boolean {
+	const value = identity.trim().replaceAll("\\", "/");
+	return (
+		value.startsWith("/") ||
+		value.startsWith("~") ||
+		value.startsWith("file:") ||
+		value.startsWith("unmapped:") ||
+		/^[A-Za-z]:\//u.test(value)
+	);
+}
+
+export type ManagedBoundaryRefusal = "project_mapping_conflict" | "project_identity_local";
+
+/**
+ * Why this Project can't be given the boundary `boundaryId`, or null when it can or already
+ * maps there. A mapping that sends it anywhere else, or two exact mappings, is a conflict.
+ */
+export function managedBoundaryRefusal(
+	db: Database,
+	input: { canonicalIdentity: string; boundaryId: string },
+): ManagedBoundaryRefusal | null {
+	const evidence = loadProvisioningMappingEvidence(db);
+	const canonicalIdentity = canonicalRepositoryProjectIdentity(
+		evidence.repositoryIdentities,
+		input.canonicalIdentity,
+	);
+	try {
+		const target = { canonicalIdentity, boundaryId: input.boundaryId };
+		if (assertCompatibleEffectiveMapping(target, evidence)) return null;
+	} catch (error) {
+		if (error instanceof Error && error.message === "project_mapping_conflict")
+			return "project_mapping_conflict";
+		throw error;
+	}
+	return isLocalProjectIdentity(canonicalIdentity) ? "project_identity_local" : null;
+}
+
+/** One Project's boundary plan for recipient-policy provisioning by the admin device. */
+export function planRecipientPolicyBoundary(
+	db: Database,
+	input: { canonicalIdentity: string; groupId: string; initiatingDeviceId: string },
+): { project: ManagedProjectPlan; requiredCapabilityDeviceIds: string[] } {
+	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
+	const canonicalIdentity = canonicalRepositoryProjectIdentity(
+		repositoryIdentities,
+		input.canonicalIdentity,
+	);
+	const boundaryId = managedProjectScopeId(input.groupId, canonicalIdentity);
+	const { matched, localOnlyRows, reassignedRows } = selectProjectMemories(db, {
+		candidates: memoryCandidates(db),
+		repositoryIdentities,
+		canonicalIdentity,
+		initiatingDeviceId: input.initiatingDeviceId,
+	});
+	const reassignmentSourceDeviceIds = reassignmentSourceDevices(db, reassignedRows, boundaryId);
+	const displayName = matched.map((row) => clean(row.project)).find(Boolean) ?? canonicalIdentity;
+	return {
+		project: {
+			canonicalIdentity,
+			displayName,
+			boundaryId,
+			memoryIds: ids(matched),
+			localOnlyMemoryIds: ids(localOnlyRows),
+			reassignedMemoryIds: ids(reassignedRows),
+			memberDeviceIds: [input.initiatingDeviceId],
+			reassignmentSourceDeviceIds,
+		},
+		requiredCapabilityDeviceIds: reassignedRows.length > 0 ? reassignmentSourceDeviceIds : [],
+	};
 }
 
 async function executeShareProvisioningWithStableMappings(
@@ -890,53 +1059,40 @@ async function executeShareProvisioningWithStableMappings(
 	).run(new Date().toISOString(), plan.operationId);
 	for (const project of plan.projects) {
 		const stepIdentity = provisioningStepIdentity(project);
-		await executeStep(`managed_boundary:${stepIdentity}`, project.boundaryId, async () => {
-			const scope = await dependencies.createOrGetBoundary(project, plan.groupId);
-			if (
-				scope.scope_id !== project.boundaryId ||
-				scope.group_id !== plan.groupId ||
-				scope.kind !== "managed_project" ||
-				scope.authority_type !== "coordinator" ||
-				scope.status !== "active"
-			) {
-				throw new Error("managed_boundary_conflict");
-			}
-		});
-		for (const deviceId of project.memberDeviceIds) {
-			const stepKey = `space_grant:${stepIdentity}:${deviceId}`;
-			const expectedRole = deviceId === input.initiatingDeviceId ? "admin" : "member";
-			const effectId = persistedEffectId(
-				db,
-				plan.operationId,
-				stepKey,
-				`space-grant:${project.boundaryId}:${deviceId}:1`,
-			);
-			await executeStep(stepKey, effectId, async () => {
-				assertLegacyShareGrantForProject(db, project, deviceId);
-				const membership = await dependencies.grantMembership({
-					effectId,
-					groupId: plan.groupId,
-					scopeId: project.boundaryId,
-					deviceId,
-					role: expectedRole,
+		const grantMembers = async () => {
+			for (const deviceId of project.memberDeviceIds) {
+				const stepKey = `space_grant:${stepIdentity}:${deviceId}`;
+				const expectedRole = deviceId === input.initiatingDeviceId ? "admin" : "member";
+				const effectId = persistedEffectId(
+					db,
+					plan.operationId,
+					stepKey,
+					`space-grant:${project.boundaryId}:${deviceId}:1`,
+				);
+				await executeStep(stepKey, effectId, async () => {
+					assertLegacyShareGrantForProject(db, project, deviceId);
+					const membership = await dependencies.grantMembership({
+						effectId,
+						groupId: plan.groupId,
+						scopeId: project.boundaryId,
+						deviceId,
+						role: expectedRole,
+					});
+					assertGrantedMembership(membership, project.boundaryId, deviceId, expectedRole);
 				});
-				if (
-					membership.scope_id !== project.boundaryId ||
-					membership.device_id !== deviceId ||
-					membership.role !== expectedRole ||
-					membership.status !== "active"
-				) {
-					throw new Error("managed_grant_conflict");
-				}
-			});
-		}
-		await executeStep(
-			`memory_reassignment:${stepIdentity}`,
-			`memory-reassignment:${plan.operationId}:${stepIdentity}`,
-			() => moveProjectMemories(db, project, plan.operationId, input.initiatingDeviceId),
-		);
-		await executeStep(`project_assignment:${stepIdentity}`, project.boundaryId, () =>
-			exactMapping(db, project),
+			}
+		};
+		await provisionManagedBoundary(
+			db,
+			{
+				project,
+				groupId: plan.groupId,
+				operationId: plan.operationId,
+				initiatingDeviceId: input.initiatingDeviceId,
+				stepIdentity,
+			},
+			{ createOrGetBoundary: dependencies.createOrGetBoundary, grantMembers },
+			executeStep,
 		);
 	}
 	await executeStep("authorization_refresh", `refresh:${plan.operationId}`, () =>

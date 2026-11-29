@@ -1208,6 +1208,14 @@ export {
 } from "./raw-event-flush.js";
 export * from "./raw-event-ingest.js";
 export { RawEventSweeper } from "./raw-event-sweeper.js";
+export {
+	provisionRecipientPolicyBoundary,
+	RECIPIENT_POLICY_OWNER_IDENTITY_REQUIRED,
+	RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL,
+	RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT,
+	type RecipientPolicyBoundaryDependencies,
+	recipientPolicyBoundaryRefusal,
+} from "./recipient-policy-boundary-provisioning.js";
 export type {
 	LegacyTeamSetupAccessDeltaV1,
 	LegacyTeamSetupActivationChangeV1,

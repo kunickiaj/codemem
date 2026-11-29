@@ -84,6 +84,14 @@ export interface RecipientPolicyReconcilerEffects {
 		role: "member";
 	}): Promise<RecipientPolicyCoordinatorEffectReceipt>;
 	refresh(input: { canonicalProjectIdentity: string; scopeId: string }): Promise<void>;
+	/**
+	 * Gives a Project that a user gave recipients its managed boundary, recording each step
+	 * with `runStep`. Only the admin device's effects provide it.
+	 */
+	provisionBoundary?(input: {
+		canonicalProjectIdentity: string;
+		runStep: (stepKey: string, effectId: string, work: () => Promise<void> | void) => Promise<void>;
+	}): Promise<void>;
 }
 
 export type RecipientPolicyReconcileStatus =
@@ -143,8 +151,11 @@ const SAFE_RECONCILIATION_ERRORS = new Set([
 	"recipient_policy_generation_conflict",
 	"recipient_policy_generation_stale",
 	"recipient_policy_lease_lost",
+	"recipient_policy_owner_identity_required",
 	"recipient_policy_parity_evidence_conflict",
 	"recipient_policy_parity_evidence_invalid",
+	"recipient_policy_project_identity_local",
+	"recipient_policy_project_mapping_conflict",
 	"recipient_policy_reconciliation_step_conflict",
 	"recipient_policy_snapshot_invalid",
 	"recipient_policy_snapshot_not_fresh",
@@ -378,6 +389,58 @@ function boundary(db: Database, projectId: string): ManagedProjectBoundary {
 	const checked = checkBoundary(db, readBoundaryInputs(db), projectId);
 	if ("blocked" in checked) throw new Error(checked.blocked);
 	return checked;
+}
+
+/** Whether a user gave this Project a recipient, which a boundary-less Project needs to get one. */
+function hasActiveUserRecipient(db: Database, projectId: string): boolean {
+	return Boolean(
+		db
+			.prepare(
+				`SELECT 1 FROM project_recipients WHERE canonical_project_identity = ?
+				 AND status = 'active' AND provenance = 'user' LIMIT 1`,
+			)
+			.get(projectId),
+	);
+}
+
+/**
+ * The Project's managed boundary. A Project that a user gave recipients while it had no
+ * boundary or mapping at all gets one first, through the steps of generation 0.
+ */
+async function ensureBoundary(
+	run: RecipientPolicyReconciliationRun,
+): Promise<ManagedProjectBoundary> {
+	const checked = checkBoundary(run.db, readBoundaryInputs(run.db), run.projectId);
+	if (!("blocked" in checked)) return checked;
+	const provision = run.effects.provisionBoundary;
+	if (
+		checked.blocked !== "recipient_policy_exact_mapping_required" ||
+		!provision ||
+		!hasActiveUserRecipient(run.db, run.projectId)
+	) {
+		throw new Error(checked.blocked);
+	}
+	await provision({
+		canonicalProjectIdentity: run.projectId,
+		runStep: async (stepKey, effectId, work) => {
+			await step(
+				run.db,
+				{
+					projectId: run.projectId,
+					generation: 0,
+					stepKey: `boundary-provisioning-v1:${stepKey}`,
+					payload: { effectId },
+					leaseOwner: run.leaseOwner,
+					lease: run.lease,
+					now: run.effects.now,
+				},
+				async () => {
+					await work();
+				},
+			);
+		},
+	});
+	return boundary(run.db, run.projectId);
 }
 
 /**
@@ -1705,7 +1768,7 @@ async function prepareInitialReconciliation(
 	pruneRecipientPolicyReconciliationSteps(run.db, {
 		canonicalProjectIdentity: run.projectId,
 	});
-	const managedBoundary = boundary(run.db, run.projectId);
+	const managedBoundary = await ensureBoundary(run);
 	const desired = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
 	if (desired.status !== "eligible") {
 		return {

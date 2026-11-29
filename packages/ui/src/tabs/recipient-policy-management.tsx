@@ -143,7 +143,21 @@ const READ_ONLY_ACCESS =
 const READ_ONLY_ADDITIONS =
 	"Only a device that holds the coordinator admin secret can change who receives Projects. Make changes on that device.";
 
+/** Why a Project can't gain a recipient, by the code the review or the save refused with. */
+const ADDITION_REFUSALS: Readonly<Record<string, string>> = {
+	recipient_policy_project_identity_local:
+		"This Project needs a Git remote to be shared this way. Add a Git remote to the Project's repository, then try again. Nothing changed.",
+	recipient_policy_project_mapping_conflict:
+		"This Project is assigned to a different Space. Remove that assignment in Projects, then share it again. Nothing changed.",
+};
+
+function additionRefusal(code: string | null | undefined): string | null {
+	return code && Object.hasOwn(ADDITION_REFUSALS, code) ? (ADDITION_REFUSALS[code] ?? null) : null;
+}
+
 function safeError(cause: unknown, fallback: string): string {
+	const refusal = cause instanceof Error ? additionRefusal(cause.message) : null;
+	if (refusal) return refusal;
 	if (cause instanceof Error && cause.message === "access_change_needs_admin_device") {
 		return "Only a device that holds the coordinator admin secret can change who receives Projects. Nothing changed. Make changes on that device.";
 	}
