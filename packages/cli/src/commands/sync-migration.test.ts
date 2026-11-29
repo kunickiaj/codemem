@@ -268,7 +268,8 @@ it("prints one line each for the devices that would start and stop receiving a P
 	db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
 		VALUES ('old','Older setup','team','coordinator','https://coordinator.example','test','now','now');
 		INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
-		VALUES ('repo:journal','repo:journal','old','now','now');
+		VALUES ('git@git.example:org/journal.git','git@git.example:org/journal.git','old','now','now');
+		INSERT INTO sessions(id,started_at,git_remote) VALUES (9000,'now','git@git.example:org/journal.git');
 		INSERT INTO scope_memberships(scope_id,device_id,updated_at) VALUES ('old','desktop','now'), ('old','tablet','now');
 		INSERT INTO actors(actor_id,display_name,status,created_at,updated_at)
 		VALUES ('pat','Pat','active','now','now'), ('lee','Lee','deactivated','now','now'),
@@ -304,7 +305,7 @@ it("prints one line each for the devices that would start and stop receiving a P
 		{ from: "user" },
 	);
 	const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
-	expect(text).toContain("repo:journal: Pat");
+	expect(text).toContain("git@git.example:org/journal.git: Pat");
 	expect(text).toContain(
 		"Example Team is not a recipient because some Team members do not receive this Project.",
 	);
@@ -336,7 +337,8 @@ it("reports the latest waiting device after reopening the store and drops it aft
 		db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
 			VALUES ('old','Older setup','team','coordinator','https://coordinator.example','test','now','now');
 			INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
-			VALUES ('repo:journal','repo:journal','old','now','now');
+			VALUES ('https://git.example/org/journal.git','https://git.example/org/journal.git','old','now','now');
+			INSERT INTO sessions(started_at,git_remote) VALUES ('now','https://git.example/org/journal.git');
 			INSERT INTO actors(actor_id,display_name,status,created_at,updated_at) VALUES ('pat','Pat','active','now','now');
 			INSERT INTO identity_devices(device_id,identity_id,display_name,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
 			VALUES ('desktop','pat','Desktop','active','test','1','native','desktop','now','now'),

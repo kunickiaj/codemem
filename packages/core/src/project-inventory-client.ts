@@ -8,8 +8,6 @@ import {
 } from "./coordinator-project-inventory.js";
 import { type Database, tableExists } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
-import { getProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
-import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
 import {
 	projectRepositoryAddress,
 	projectRepositoryIdentity,
@@ -165,34 +163,6 @@ export function readSavedProjectInventory(db: Database): GroupProjectInventory[]
 	return typeof value === "string" ? (JSON.parse(value) as GroupProjectInventory[]) : [];
 }
 
-/** Receipt recovery can still need the identity after the reporter has adopted the move. */
-export function retainPendingProjectIdentities(db: Database, fresh: GroupProjectInventory[]) {
-	const pending = new Map(
-		listProjectBoundaryMigrationRecords(db).flatMap((record) =>
-			record.state === "committed" &&
-			getProjectBoundaryMigrationHold(db, record.boundaryScopeId)?.held
-				? [[record.boundaryScopeId, record.sourceScopeId] as const]
-				: [],
-		),
-	);
-	const reports = readSavedProjectInventory(db);
-	for (const current of fresh) {
-		const prior = reports.find((report) => belongsToSameGroup(report, current));
-		for (const entry of prior?.projects ?? []) {
-			const id = managedProjectScopeId(current.groupId, projectRepositoryIdentity(entry));
-			if (
-				pending.get(id) === entry.source_scope_id &&
-				!current.projects.some((project) => JSON.stringify(project) === JSON.stringify(entry))
-			)
-				current.projects.push(entry);
-		}
-	}
-}
-
-function belongsToSameGroup(a: Authority, b: Authority) {
-	return a.groupId === b.groupId && a.coordinatorId === b.coordinatorId;
-}
-
 export function inventoryMoveCandidates(
 	db: Database,
 	reports: GroupProjectInventory[],
@@ -230,6 +200,7 @@ function addReportedProject(
 		inventoryOnly: true,
 	};
 	project.supportedRemote = true;
+	delete project.identityUnavailable;
 	if (project.projectName === identity && item.display_name)
 		project.projectName = item.display_name;
 	if (!project.sources.some((entry) => entry.scope_id === source.scope_id))
@@ -267,29 +238,6 @@ function markAliasGroup(group: ProjectMoveCandidate[], localDeviceId?: string) {
 		return localDeviceId && !project.inventoryOnly ? [localDeviceId] : [];
 	});
 	for (const project of group) project.conflictingAliases = [...new Set(ids)];
-}
-
-export function installInventoryMapping(
-	db: Database,
-	project: string,
-	source: string,
-	boundary: string,
-	now: string,
-) {
-	const mappings = localMappings(db);
-	if (!inventoryMappingAllowed(project, source, boundary, mappings))
-		throw new Error("project_move_mapping_conflict");
-	if (mappings.some((row) => row.workspace_identity === project && row.scope_id === boundary))
-		return;
-	db.prepare(`INSERT INTO project_scope_mappings
-		(workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at)
-		VALUES (?, ?, ?, 0, 'project_boundary_migration', ?, ?)`).run(
-		project,
-		project,
-		boundary,
-		now,
-		now,
-	);
 }
 
 export function inventoryMappingAllowed(

@@ -1,3 +1,4 @@
+import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Chip } from "../../components/primitives/chip";
 import { NativeSelect } from "../../components/primitives/native-select";
@@ -487,5 +488,3 @@ export function ProjectClusterRow(props: ProjectClusterRowProps) {
 		</tbody>
 	);
 }
-
-import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";

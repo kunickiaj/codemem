@@ -5,6 +5,9 @@ import {
 import { readBoundaryMigrationMode, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
+import { inventoryMoveCandidates, readSavedProjectInventory } from "./project-inventory-client.js";
+import { displayProjectRemote } from "./project-inventory-repository.js";
+import { listInventoryReceiverChanges, projectInventoryIssue } from "./project-move-admin.js";
 import {
 	planProjectRemap,
 	projectMoveBackupInfo,
@@ -85,11 +88,13 @@ function inventory(
 export function readLocalProjectMigrationReport(db: Database, config: Record<string, unknown>) {
 	const report = migrationReport(db, config);
 	const backup = projectMoveBackupInfo(db);
-	const waiting = listProjectMoveWaitIssues(db);
+	const waiting = listProjectMoveWaitIssues(db).map(displayReportProject);
+	const receiverChanges = listInventoryReceiverChanges(db).map(displayReportProject);
 	return {
 		...report,
 		...(backup ? { backup } : {}),
 		...(waiting.length ? { waiting_for_devices: waiting } : {}),
+		...(receiverChanges.length ? { recipient_changes: receiverChanges } : {}),
 		...(report.mode === "on" && coordinatorRefreshIncomplete(db)
 			? { coordinator_refresh_incomplete: true as const }
 			: {}),
@@ -157,7 +162,13 @@ function readProjectPlans(db: Database): {
 	unmatched_received?: ProjectMoveUnmatchedReceived[];
 } {
 	try {
-		const { projects, unmatchedReceived } = listProjectMoveInventory(db);
+		const { unmatchedReceived } = listProjectMoveInventory(db);
+		const device = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
+		const projects = inventoryMoveCandidates(
+			db,
+			readSavedProjectInventory(db),
+			typeof device === "string" ? device : undefined,
+		);
 		const plans = reportProjectMoves(db, projects);
 		return {
 			projects: plans ? inventory(db, plans) : null,
@@ -170,15 +181,26 @@ function readProjectPlans(db: Database): {
 	}
 }
 
+function displayReportProject<T extends { projectIdentity: string; projectName: string }>(
+	project: T,
+): T {
+	return {
+		...project,
+		projectIdentity: displayProjectRemote(project.projectIdentity),
+		projectName: displayProjectRemote(project.projectName),
+	};
+}
+
 function reportProjectMoves(db: Database, candidates: ProjectMoveCandidate[]) {
 	if (!tableExists(db, "project_recipients")) return null;
 	if (!candidates.length) return [];
 	const repositories = recordedRepositories(db);
 	return candidates.map((project) => {
-		const { projectIdentity, projectName, sources, identityUnavailable } = project;
+		const { projectIdentity, projectName, sources } = project;
 		const source = sources[0];
+		const issue = source ? projectInventoryIssue(db, project, source) : null;
 		const plan =
-			source && sources.length === 1 && !identityUnavailable
+			source && sources.length === 1 && !issue
 				? planProjectMove(db, projectIdentity, source, cachedProjectMoveMembers(db, source))
 				: null;
 		const mappingConflict =
@@ -194,12 +216,13 @@ function reportProjectMoves(db: Database, candidates: ProjectMoveCandidate[]) {
 				repositories,
 				projectIdentity,
 			);
-		return {
-			projectIdentity,
-			projectName,
+		return displayReportProject({
+			projectIdentity: issue?.projectIdentity ?? projectIdentity,
+			projectName: issue?.projectName ?? projectName,
 			multipleSources: sources.length > 1,
 			plan,
+			issue: issue ? displayReportProject(issue) : null,
 			...(mappingConflict ? { mappingConflict } : {}),
-		};
+		});
 	});
 }

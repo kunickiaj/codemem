@@ -15,6 +15,7 @@ import {
 	repositoryIdentityForWorkspace,
 } from "./repository-mapping-aliases.js";
 import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
+import { resolveProjectScope, type ScopeMapping } from "./scope-resolution.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
 import { teamMemberRemovalRefusesScope } from "./team-member-removal-admission.js";
@@ -35,6 +36,12 @@ export interface ProjectMoveCandidate {
 	projectName: string;
 	sources: ProjectMoveSource[];
 	identityUnavailable?: boolean;
+	mappedSources?: string[];
+	deviceIds?: string[];
+	supportedRemote?: boolean;
+	inventoryOnly?: boolean;
+	conflictingAliases?: string[];
+	alreadyMoved?: boolean;
 }
 
 export interface ProjectMoveDevice {
@@ -46,6 +53,7 @@ export interface ProjectMoveUnmatchedReceived {
 	sourceScopeId: string;
 	label: string;
 	memoryCount: number;
+	devices?: ProjectMoveDevice[];
 }
 
 export function olderSharingSetupLabel(id: string, label: unknown): string {
@@ -80,6 +88,7 @@ interface ProjectMemoryEvidence {
 	workspace_id: string | null;
 	received: number;
 	memory_count: number;
+	origin_device_id: string | null;
 }
 
 export function olderProjectScopes(db: Database): ProjectMoveSource[] {
@@ -96,112 +105,153 @@ export function olderProjectScopes(db: Database): ProjectMoveSource[] {
 
 function readMoveProgress(db: Database) {
 	const pendingSources = new Map<string, string>();
-	const finished = new Set<string>();
+	const finished = new Map<string, string>();
 	for (const { boundaryScopeId, sourceScopeId, state } of listProjectBoundaryMigrationRecords(db)) {
 		if (state !== "committed") continue;
 		const hold = getProjectBoundaryMigrationHold(db, boundaryScopeId);
 		if (hold?.held) pendingSources.set(boundaryScopeId, sourceScopeId);
-		if (hold?.clearedReason === "migration_recipients_recorded") finished.add(boundaryScopeId);
+		if (hold?.clearedReason === "migration_recipients_recorded")
+			finished.set(boundaryScopeId, sourceScopeId);
 	}
 	return { pendingSources, finished };
 }
 
 /** Read the mappings and stored copies, including copies received from other devices. */
-export function listProjectMoveCandidates(db: Database): ProjectMoveCandidate[] {
-	return listProjectMoveInventory(db).projects;
+export function listProjectMoveCandidates(db: Database, options?: { includeMoved?: boolean }) {
+	return listProjectMoveInventory(db, options).projects;
 }
 
-export function listProjectMoveInventory(db: Database) {
-	return db.transaction(() => readProjectMoveInventory(db)).deferred();
+export function listProjectMoveInventory(db: Database, { includeMoved = false } = {}) {
+	return db.transaction(() => readProjectMoveInventory(db, includeMoved)).deferred();
 }
 
-function readProjectMoveInventory(db: Database) {
+function readProjectMoveInventory(db: Database, includeMoved: boolean) {
 	const scopes = new Map(olderProjectScopes(db).map((scope) => [scope.scope_id, scope]));
-	const unmatched = new Map<string, ProjectMoveUnmatchedReceived>();
+	const unmatched = new Map<string, ProjectMoveUnmatchedReceived & { authorIds: Set<string> }>();
 	if (!scopes.size) return { projects: [], unmatchedReceived: [] };
 	const { pendingSources, finished } = readMoveProgress(db);
 	const snapshot = readRepositoryIdentitySnapshot(db);
 	const repositories = repositoryIdentitiesByWorkspace(db, {
 		repositoryIdentitySnapshot: { ...snapshot, workspaces: [] },
 	});
-	const canonical = (value: string) => canonicalRepositoryProjectIdentity(repositories, value);
 	const candidates = new Map<string, ProjectMoveCandidate>();
-	const add = (
-		identity: string,
-		scopeId: string,
-		name?: string | null,
-		identityUnavailable = false,
-	) => {
-		if (identity.startsWith("unmapped:") && !identityUnavailable) return;
-		const source = scopes.get(pendingSources.get(scopeId) ?? scopeId);
-		if (!source || finished.has(managedProjectScopeId(source.group_id, identity))) return;
-		addProjectCandidate(candidates, identity, source, name, identityUnavailable);
-	};
 	const mappings = db
-		.prepare(
-			`SELECT workspace_identity, scope_id FROM project_scope_mappings
-		 WHERE workspace_identity IS NOT NULL AND workspace_identity <> '' ORDER BY id`,
-		)
-		.all() as Array<{ workspace_identity: string; scope_id: string }>;
-	for (const mapping of mappings) add(canonical(mapping.workspace_identity), mapping.scope_id);
+		.prepare("SELECT * FROM project_scope_mappings ORDER BY id")
+		.all() as ScopeMapping[];
+	const add = (evidence: MoveEvidence) => {
+		const { identity, scopeId } = evidence;
+		if (identity.startsWith("unmapped:") && !evidence.identityUnavailable) return;
+		const source = scopes.get(pendingSources.get(scopeId) ?? finished.get(scopeId) ?? scopeId);
+		if (!source) return;
+		const alreadyMoved = finished.has(managedProjectScopeId(source.group_id, identity));
+		if (alreadyMoved && !includeMoved) return;
+		addProjectCandidate(candidates, source, evidence, alreadyMoved);
+	};
+	addMappedProjectCandidates(repositories, mappings, add);
 	for (const row of projectMoveMemoryEvidence(db, [...scopes.keys(), ...pendingSources.keys()])) {
 		const scopeId = pendingSources.get(row.scope_id) ?? row.scope_id;
-		const identity = projectMoveMemoryIdentity(row, repositories);
-		if (identity.source === "unmapped" && !row.project?.trim()) {
-			add(unassignedProjectIdentity(scopeId), scopeId, "Unassigned");
-			continue;
-		}
-		if (
-			row.received &&
-			(identity.source === "unmapped" || identity.value.startsWith("unmapped:"))
-		) {
-			countUnmatchedReceived(unmatched, scopes.get(row.scope_id), row.memory_count);
-			continue;
-		}
-		add(
-			canonical(identity.value),
-			scopeId,
-			identity.displayProject,
-			identity.source === "unmapped",
-		);
+		const evidence = readMemoryMoveEvidence(row, scopeId, repositories, mappings);
+		if (evidence) add(evidence);
+		else countUnmatchedReceived(unmatched, scopes.get(row.scope_id), row);
 	}
 	return {
 		projects: [...candidates.values()].sort((a, b) =>
 			a.projectIdentity.localeCompare(b.projectIdentity),
 		),
-		unmatchedReceived: [...unmatched.values()],
+		unmatchedReceived: [...unmatched.values()].map(({ authorIds, ...entry }) => ({
+			...entry,
+			...(authorIds.size ? { devices: projectMoveDevices(db, authorIds) } : {}),
+		})),
+	};
+}
+
+interface MoveEvidence {
+	identity: string;
+	scopeId: string;
+	name?: string | null;
+	identityUnavailable?: boolean;
+	deviceId?: string | null;
+	mapped?: boolean;
+}
+
+function addMappedProjectCandidates(
+	repositories: ReadonlyMap<string, string>,
+	mappings: ScopeMapping[],
+	add: (evidence: MoveEvidence) => void,
+) {
+	for (const { workspace_identity: workspace, scope_id: scopeId } of mappings) {
+		if (!workspace) continue;
+		const identity = canonicalRepositoryProjectIdentity(repositories, workspace);
+		const current = resolveProjectScope({ repositoryIdentity: identity, cwd: workspace, mappings });
+		add({ identity, scopeId, mapped: current.scopeId === scopeId });
+	}
+}
+
+function readMemoryMoveEvidence(
+	row: ProjectMemoryEvidence,
+	scopeId: string,
+	repositories: ReadonlyMap<string, string>,
+	mappings: ScopeMapping[],
+): MoveEvidence | null {
+	const identity = projectMoveMemoryIdentity(row, repositories);
+	const identityUnavailable = identity.source === "unmapped";
+	if (identityUnavailable && !row.project?.trim())
+		return { identity: unassignedProjectIdentity(scopeId), scopeId, name: "Unassigned" };
+	if (row.received && (identityUnavailable || identity.value.startsWith("unmapped:"))) return null;
+	const project = canonicalRepositoryProjectIdentity(repositories, identity.value);
+	const current = resolveProjectScope({
+		cwd: row.cwd?.startsWith(SYNC_BOOTSTRAP_CWD_PREFIX) ? null : row.cwd,
+		repositoryIdentity: identityUnavailable ? null : project,
+		project: row.project,
+		workspaceId: row.workspace_id === "shared:default" ? null : row.workspace_id,
+		mappings,
+	});
+	return {
+		identity: project,
+		scopeId,
+		name: identity.displayProject,
+		identityUnavailable,
+		deviceId: row.origin_device_id,
+		mapped: current.scopeId === scopeId,
 	};
 }
 
 function addProjectCandidate(
 	candidates: Map<string, ProjectMoveCandidate>,
-	identity: string,
 	source: ProjectMoveSource,
-	name: string | null | undefined,
-	identityUnavailable: boolean,
+	{ identity, name, identityUnavailable, deviceId, mapped, scopeId }: MoveEvidence,
+	alreadyMoved: boolean,
 ) {
 	const existing = candidates.get(identity) ?? {
 		projectIdentity: identity,
 		projectName: name || identity,
 		sources: [],
+		alreadyMoved,
 		...(identityUnavailable ? { identityUnavailable } : {}),
 	};
 	if (name && existing.projectName === identity) existing.projectName = name;
 	if (!existing.sources.includes(source)) existing.sources.push(source);
+	if (mapped && !alreadyMoved)
+		existing.mappedSources = [...new Set([...(existing.mappedSources ?? []), scopeId])];
+	if (deviceId && deviceId !== "local")
+		existing.deviceIds = [...new Set([...(existing.deviceIds ?? []), deviceId])];
 	candidates.set(identity, existing);
 }
 
 function countUnmatchedReceived(
-	counts: Map<string, ProjectMoveUnmatchedReceived>,
+	counts: Map<string, ProjectMoveUnmatchedReceived & { authorIds: Set<string> }>,
 	source: ProjectMoveSource | undefined,
-	memoryCount: number,
+	row: ProjectMemoryEvidence,
 ): void {
 	if (!source) return;
-	const current = counts.get(source.scope_id)?.memoryCount ?? 0;
+	const previous = counts.get(source.scope_id);
+	const authorIds = previous?.authorIds ?? new Set<string>();
+	if (row.origin_device_id && row.origin_device_id !== "local") authorIds.add(row.origin_device_id);
 	counts.set(source.scope_id, {
 		sourceScopeId: source.scope_id,
 		label: olderSharingSetupLabel(source.scope_id, source.label),
-		memoryCount: current + memoryCount,
+		memoryCount: (previous?.memoryCount ?? 0) + row.memory_count,
+		authorIds,
 	});
 }
 
@@ -209,13 +259,13 @@ function projectMoveMemoryEvidence(db: Database, scopeIds: string[]): ProjectMem
 	return db
 		.prepare(
 			`SELECT mi.scope_id, s.cwd, COALESCE(mi.project, s.project) AS project,
-		        s.git_remote, s.metadata_json, mi.workspace_id, COUNT(*) AS memory_count,
+		        s.git_remote, s.metadata_json, mi.workspace_id, mi.origin_device_id, COUNT(*) AS memory_count,
 		        (s.user = 'sync' OR s.tool_version = 'sync_replication' OR substr(s.cwd, 1, ?) = ?
 		         OR COALESCE(mi.origin_device_id, '') NOT IN ('', 'local', COALESCE((SELECT device_id FROM sync_device LIMIT 1), ''))) AS received
 		 FROM memory_items mi LEFT JOIN sessions s ON mi.session_id = s.id
 		 WHERE mi.scope_id IN (SELECT value FROM json_each(?))
 		 AND mi.active = 1 AND mi.deleted_at IS NULL
-		 GROUP BY mi.scope_id, s.cwd, COALESCE(mi.project, s.project), s.git_remote, s.metadata_json, mi.workspace_id, received
+		 GROUP BY mi.scope_id, s.cwd, COALESCE(mi.project, s.project), s.git_remote, s.metadata_json, mi.workspace_id, mi.origin_device_id, received
 		 ORDER BY mi.scope_id`,
 		)
 		.all(

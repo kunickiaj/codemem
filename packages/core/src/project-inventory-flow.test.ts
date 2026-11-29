@@ -7,7 +7,7 @@ import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.
 import { registerCoordinatorPresence } from "./coordinator-runtime.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
-import { runProjectMoves } from "./project-move-admin.js";
+import { projectMoveAdminEffects, runProjectMoves } from "./project-move-admin.js";
 import { restampLocalProjectMoves } from "./project-move-device.js";
 import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import { MemoryStore } from "./store.js";
@@ -113,12 +113,41 @@ async function moveFromTeammate(
 		expect.objectContaining({ address: project, device_id: author.id, source_scope_id: source }),
 	]);
 	await admin.refresh();
-	await runProjectMoves(admin.store.db, config(), admin.id);
 	const boundary = managedProjectScopeId(group, project);
+	const effects = projectMoveAdminEffects(config());
+	const intent = () =>
+		admin.store.db
+			.prepare(`SELECT source_scope_id, state, admin_intent_json
+				FROM project_boundary_migrations WHERE boundary_scope_id = ?`)
+			.get(boundary);
+	await runProjectMoves(admin.store.db, config(), admin.id, {
+		...effects,
+		async move(input) {
+			expect(intent()).toEqual({
+				source_scope_id: source,
+				state: "requested",
+				admin_intent_json: JSON.stringify(project),
+			});
+			expect(await effects.move(input)).toMatchObject({ kind: "moved" });
+			return { kind: "unavailable" };
+		},
+	});
+	expect(intent()).toMatchObject({
+		state: "requested",
+		admin_intent_json: JSON.stringify(project),
+	});
 	expect(await coordinator.listProjectMoves(group)).toContainEqual(
 		expect.objectContaining({ boundary_scope_id: boundary }),
 	);
 	expect(await coordinator.listProjectInventory(group)).toEqual([]);
+	await runProjectMoves(admin.store.db, config(), admin.id, {
+		...effects,
+		readMoveLog: async () => ({ moves: await coordinator.listProjectMoves(group) }),
+		move: vi.fn(async () => {
+			throw new Error("Move was already committed.");
+		}),
+	});
+	expect(intent()).toMatchObject({ state: "committed", admin_intent_json: null });
 	await author.refresh();
 	await admin.refresh();
 	await restampLocalProjectMoves(author.store);

@@ -58,6 +58,10 @@ function scope(id: string, kind = "team_default") {
 function mapProject(project: string, source = SOURCE) {
 	db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
 		VALUES (?,?,?,?,?)`).run(project, project, source, NOW, NOW);
+	if (projectRepositoryAddress(project))
+		db.prepare(
+			"INSERT INTO sessions(id,started_at,git_remote) VALUES (9000 + COALESCE((SELECT MAX(id) FROM sessions), 0),?,?)",
+		).run(NOW, project);
 }
 
 function member(id: string, source = SOURCE) {
@@ -828,13 +832,25 @@ it("moves a teammate-only Project and another Project reported on the next pass"
 		).toBe(boundary(project));
 });
 
-it("holds two spellings of one repository and names the reporting devices", async () => {
-	const { effects, move } = coordinator();
-	const readInventory = async () =>
-		[
-			{ address: "https://git.example/org/api.git", style: "url" as const, device_id: "b" },
-			{ address: "GIT.EXAMPLE:org/api/", style: "git_scp" as const, device_id: "c" },
-		].map((entry) => ({ ...entry, source_scope_id: SOURCE, display_name: "api" }));
+it("holds two spellings of one repository across older scopes in the group", async () => {
+	const other = "team:test:alias";
+	scope(other);
+	const { effects, move, memberships } = coordinator();
+	memberships.set(other, new Set(TEAM_DEVICES));
+	const readInventory = async () => [
+		{
+			address: "https://git.example/org/api.git",
+			style: "url" as const,
+			device_id: "b",
+			source_scope_id: SOURCE,
+		},
+		{
+			address: "GIT.EXAMPLE:org/api/",
+			style: "git_scp" as const,
+			device_id: "c",
+			source_scope_id: other,
+		},
+	];
 	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
 	expect(move).not.toHaveBeenCalled();
 	expect(listProjectMoveIssues(db)).toHaveLength(2);
@@ -879,25 +895,57 @@ it("holds a reported Project rather than overwriting another local mapping", asy
 	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "mapping_conflict" }]);
 });
 
-it("reports only Git identities mapped to older shared setups and strips credentials", () => {
-	mapProject(PROJECTS[0]);
-	mapProject("/private/local-project");
-	mapProject("https://git.example/org/personal.git", "personal");
-	mapProject("https://git.example/org/local.git", "local-default");
-	mapProject("https://fixture-user:fixture-token@git.example/org/unsafe.git");
-	scope("personal", "personal");
-	expect(mappedProjectInventory(db, GROUP)).toEqual([
-		{ address: PROJECTS[0], source_scope_id: SOURCE, style: "url" },
-	]);
-	expect(
-		projectRepositoryAddress(
-			"https://fixture-user:fixture-token@git.example/org/api.git?token=fixture",
-		),
-	).toEqual({
-		address: "https://git.example/org/api.git",
-		style: "url",
-	});
+it("does not report a workspace ID that happens to look like a Git address", () => {
+	const workspace = "https://git.example/org/workspace.git";
+	db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
+		VALUES (?,?,?,?,?)`).run(workspace, workspace, SOURCE, NOW, NOW);
+	expect(mappedProjectInventory(db, GROUP)).toEqual([]);
 });
+
+it("holds a recorded remote that looks secret without showing its value in the report", async () => {
+	const credential = "Q7zTy19xW4vKpR82nL6sBcE3";
+	const project = `https://git.example/org/${credential}.git`;
+	mapProject(project);
+	db.prepare("INSERT INTO sessions(started_at,git_remote) VALUES (?,?)").run(NOW, project);
+	const { effects, move } = coordinator();
+	await runProjectMoves(db, config, ADMIN, effects);
+	expect(move).not.toHaveBeenCalled();
+	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "remote_looks_secret" }]);
+	const snapshot = readLocalProjectMigrationReport(db, RAW_CONFIG);
+	expect(JSON.stringify(snapshot)).not.toContain(credential);
+	expect(snapshot).toMatchObject({ project_moves: [{ issue: { reason: "remote_looks_secret" } }] });
+});
+
+it.each(["assumed", "explicit"] as const)(
+	"applies the %s Team rule to an inventory-only Project",
+	async (link) => {
+		const [project] = PROJECTS;
+		const active = [ADMIN, "b"];
+		const remote = coordinator(active);
+		if (link === "explicit") recordExplicitSetupTarget(project);
+		const readInventory = async () => [
+			{ address: project, source_scope_id: SOURCE, style: "url" as const, device_id: "b" },
+		];
+		await runProjectMoves(db, config, ADMIN, { ...remote.effects, readInventory });
+		if (link === "assumed") {
+			expect(recipients()).toEqual([
+				{ project, kind: "identity", recipient: "person-a" },
+				{ project, kind: "identity", recipient: "person-b" },
+			]);
+			await expectReconciled(project, remote, active);
+			expect(listProjectMoveIssues(db)).toEqual([]);
+			return;
+		}
+		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
+		await expectReconciled(project, remote, TEAM_DEVICES);
+		expect(listProjectMoveIssues(db)).toMatchObject([
+			{ projectIdentity: project, reason: "new_receivers", devices: [{ name: "Device c" }] },
+		]);
+		expect(readLocalProjectMigrationReport(db, RAW_CONFIG)).toMatchObject({
+			recipient_changes: [{ projectIdentity: project, devices: [{ name: "Device c" }] }],
+		});
+	},
+);
 
 it("keeps the device outside the Team and adds only the new devices of the mapped people", async () => {
 	const project = PROJECTS[0];

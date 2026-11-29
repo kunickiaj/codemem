@@ -4,21 +4,37 @@ import {
 	coordinatorListScopeMembershipsAction,
 } from "./coordinator-actions.js";
 import {
+	ADMIN_PROJECT_INVENTORY_PATH,
+	type ReportedProject,
+} from "./coordinator-project-inventory.js";
+import {
 	type CommitProjectMoveInput,
 	MAX_PROJECT_MOVE_EXCLUSIONS,
 	PROJECT_MOVE_COMMIT_PATH,
 	type ProjectMove,
+	unassignedProjectIdentity,
 } from "./coordinator-project-moves.js";
 import { type CoordinatorSyncConfig, isCoordinatorAdminDevice } from "./coordinator-sync-config.js";
 import { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 import type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
-import type { Database } from "./db.js";
+import { type Database, tableExists } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { clearProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
+import {
+	canInstallInventoryMapping,
+	type GroupProjectInventory,
+	inventoryMoveCandidates,
+	parseReportedProjects,
+	readSavedProjectInventory,
+	saveProjectInventory,
+} from "./project-inventory-client.js";
+import {
+	displayProjectRemote,
+	projectRepositoryLooksSecret,
+} from "./project-inventory-repository.js";
 import { planProjectRemap, recordedRepositories } from "./project-move-device.js";
 import {
 	cachedProjectMoveMembers,
-	listProjectMoveCandidates,
 	olderProjectScopes,
 	type ProjectMoveCandidate,
 	type ProjectMoveDevice,
@@ -26,6 +42,7 @@ import {
 	type ProjectMoveSource,
 	planCommittedProjectMove,
 	planProjectMove,
+	projectMoveDevices,
 } from "./project-move-plan.js";
 import {
 	clearCompletedProjectMoveWaits,
@@ -48,6 +65,11 @@ export interface ProjectMoveIssue {
 		| "multiple_sources"
 		| "team_in_another_group"
 		| "git_remote_missing"
+		| "repository_alias_conflict"
+		| "remote_required"
+		| "remote_looks_secret"
+		| "identity_unavailable"
+		| "new_receivers"
 		| "mapping_conflict"
 		| "unlinked_devices"
 		| "removed_from_assumed_team"
@@ -79,7 +101,27 @@ export function listProjectMoveIssues(
 		...(lastIssues.get(db) ?? []).filter(
 			({ projectIdentity }) => !waitingProjects.has(projectIdentity),
 		),
+		...listInventoryReceiverChanges(db),
 	];
+}
+
+export function listInventoryReceiverChanges(db: Database): ProjectMoveIssue[] {
+	if (!tableExists(db, "project_move_receiver_notices")) return [];
+	const rows = db
+		.prepare("SELECT notice_json FROM project_move_receiver_notices ORDER BY rowid")
+		.pluck()
+		.all() as string[];
+	return rows.map((row) => JSON.parse(row) as ProjectMoveIssue);
+}
+
+function recordInventoryReceiverChange(db: Database, boundary: string, notice: ProjectMoveIssue) {
+	db.exec(`CREATE TABLE IF NOT EXISTS project_move_receiver_notices (
+		boundary_scope_id TEXT PRIMARY KEY, notice_json TEXT NOT NULL
+	)`);
+	db.prepare("INSERT OR IGNORE INTO project_move_receiver_notices VALUES (?, ?)").run(
+		boundary,
+		JSON.stringify(notice),
+	);
 }
 
 interface SourceAccess {
@@ -99,6 +141,7 @@ type MoveResult =
 
 export interface ProjectMoveAdminEffects {
 	readAccess(source: ProjectMoveSource): Promise<SourceAccess>;
+	readInventory?(groupId: string): Promise<ReportedProject[]>;
 	readMoveLog(db: Database, groupId: string): Promise<Record<string, unknown> | null>;
 	readTeamRemovals(source: ProjectMoveSource): Promise<CoordinatorTeamMemberRemoval[]>;
 	move(input: CommitProjectMoveInput): Promise<MoveResult>;
@@ -191,6 +234,20 @@ export function projectMoveAdminEffects(config: CoordinatorSyncConfig): ProjectM
 	const readAccess = createSourceAccessReader(config, remoteUrl);
 	return {
 		readAccess,
+		async readInventory(groupId) {
+			if (!remoteUrl.startsWith("https://")) return [];
+			const path = ADMIN_PROJECT_INVENTORY_PATH.replace(":group_id", encodeURIComponent(groupId));
+			const [status, body] = await requestJson("GET", `${remoteUrl}${path}`, {
+				headers: { "X-Codemem-Coordinator-Admin": adminSecret },
+				timeoutS: config.syncCoordinatorTimeoutS,
+				maxResponseBytes: 1024 * 1024,
+				redirect: "error",
+			});
+			if (status === 404 || (status === 503 && body?.error === "project_inventory_unavailable"))
+				return [];
+			if (status !== 200) throw new Error("project_inventory_unavailable");
+			return parseReportedProjects(body?.projects);
+		},
 		readMoveLog: (db, groupId) =>
 			fetchCoordinatorProjectMoveLog(db, remoteUrl, groupId, {
 				dbPath: db.name,
@@ -315,6 +372,9 @@ function recordRecipients(
 			) {
 				throw new Error("project_move_hold_not_cleared");
 			}
+			const added = plan.newReceivers.filter(({ deviceId }) => covered.has(deviceId));
+			if (added.length)
+				recordInventoryReceiverChange(db, boundaryScopeId, issue(project, "new_receivers", added));
 			return planIssue(project, plan);
 		})
 		.immediate();
@@ -634,14 +694,20 @@ export async function runProjectMoves(
 		lastIssues.delete(db);
 		return;
 	}
-	const canMove = isCoordinatorAdminDevice(config);
-	for (const project of listProjectMoveCandidates(db)) {
+	const coordinator = normalizedCoordinatorId(config.syncCoordinatorUrl);
+	const canMove = isCoordinatorAdminDevice(config) && coordinator !== null;
+	const reports = canMove ? await readMoveInventories(db, coordinator, config, effects) : [];
+	for (const project of inventoryMoveCandidates(
+		db,
+		reports ?? readSavedProjectInventory(db),
+		deviceId,
+	)) {
 		const source = project.sources[0];
 		if (!source || attempted.has(managedProjectScopeId(source.group_id, project.projectIdentity)))
 			continue;
 		const problem =
-			candidateIssue(project) ??
-			(canMove && canUseSource(config, source)
+			projectInventoryIssue(db, project, source) ??
+			(canMove && reports !== null && canUseSource(config, source)
 				? await moveCandidate(db, project, source, deviceId, effects).catch(() =>
 						issue(project, "access_needs_attention"),
 					)
@@ -660,8 +726,59 @@ export async function runProjectMoves(
 	if (canMove) clearCompletedProjectMoveWaits(db);
 }
 
-function candidateIssue(project: ProjectMoveCandidate) {
+async function readMoveInventories(
+	db: Database,
+	coordinatorId: string,
+	config: CoordinatorSyncConfig,
+	effects: ProjectMoveAdminEffects,
+): Promise<GroupProjectInventory[] | null> {
+	if (!effects.readInventory) return [];
+	const reports = await Promise.all(
+		config.syncCoordinatorGroups.map(async (groupId) => ({
+			coordinatorId,
+			groupId,
+			projects: (await effects.readInventory?.(groupId)) ?? [],
+		})),
+	).catch(() => null);
+	if (reports !== null) saveProjectInventory(db, reports);
+	return reports;
+}
+
+export function projectInventoryIssue(
+	db: Database,
+	project: ProjectMoveCandidate,
+	source: ProjectMoveSource,
+) {
+	if (projectRepositoryLooksSecret(project.projectIdentity))
+		return issue(
+			{
+				...project,
+				projectIdentity: managedProjectScopeId(source.group_id, project.projectIdentity),
+				projectName: displayProjectRemote(project.projectName),
+			},
+			"remote_looks_secret",
+		);
 	if (project.sources.length > 1) return issue(project, "multiple_sources");
-	if (project.identityUnavailable) return issue(project, "git_remote_missing");
+	if (project.conflictingAliases)
+		return issue(
+			project,
+			"repository_alias_conflict",
+			projectMoveDevices(db, project.conflictingAliases),
+		);
+	if (
+		project.inventoryOnly &&
+		!canInstallInventoryMapping(
+			db,
+			project.projectIdentity,
+			source.scope_id,
+			managedProjectScopeId(source.group_id, project.projectIdentity),
+		)
+	)
+		return issue(project, "mapping_conflict");
+	if (project.projectIdentity === unassignedProjectIdentity(source.scope_id)) return null;
+	if (project.identityUnavailable)
+		return issue(project, "identity_unavailable", projectMoveDevices(db, project.deviceIds ?? []));
+	if (!project.supportedRemote)
+		return issue(project, "remote_required", projectMoveDevices(db, project.deviceIds ?? []));
 	return null;
 }

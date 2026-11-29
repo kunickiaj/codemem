@@ -35,10 +35,10 @@ type ReportProject = NonNullable<
 	Extract<MigrationReport, { state: "local_report" }>["project_moves"]
 >[number];
 
-function plannedProjectLines(
-	{ projectName, plan, multipleSources, mappingConflict }: ReportProject,
-	deviceWait: boolean,
-): string[] {
+function plannedProjectLines(project: ReportProject, deviceWait: boolean): string[] {
+	const { projectName, plan, multipleSources, mappingConflict } = project;
+	const notice = inventoryIssueText(project);
+	if (notice) return [`${projectName}: ${notice}`];
 	if (multipleSources) return [`${projectName}: ${STAYS} it was found in more than one.`];
 	if (!plan) return [`${projectName}: Add a Git remote to identify this Project.`];
 	if (mappingConflict)
@@ -56,6 +56,24 @@ function plannedProjectLines(
 		...plan.newReceivers.map(({ name }) => `  ${name} will start receiving this Project.`),
 		...plan.excludedDevices.map(({ name }) => `  ${name} will stop receiving this Project.`),
 	];
+}
+
+function inventoryIssueText({ issue }: ReportProject): string | undefined {
+	const names = issue?.devices.map(({ name }) => name) ?? [];
+	switch (issue?.reason) {
+		case "repository_alias_conflict":
+			return `${STAYS} ${new Intl.ListFormat("en").format(names) || "these devices"} identify the same repository in different ways.`;
+		case "remote_required":
+			return "Add a Git remote in a supported form to move this Project.";
+		case "remote_looks_secret":
+			return `${STAYS} its Git address looks like it contains a secret. Codemem didn't send it.`;
+		case "mapping_conflict":
+			return `${STAYS} this device already shares it another way.`;
+		case "identity_unavailable":
+			return names.length
+				? `Open this Project on ${names.join(", ")} so Codemem can identify it.`
+				: "Open this Project on a device that wrote its memories so Codemem can identify it.";
+	}
 }
 
 function reportText(report: MigrationReport): string {
@@ -82,8 +100,11 @@ function reportText(report: MigrationReport): string {
 				observed,
 				sourceRowsText(report.adopted_sources),
 				...(report.unmatched_received ?? []).map(
-					({ label, memoryCount }) =>
-						`${label}: ${memoryCount} ${memoryCount === 1 ? "memory" : "memories"} from other devices can’t be matched to a Project yet.`,
+					({ label, memoryCount, devices }) =>
+						`${label}: ${memoryCount} ${memoryCount === 1 ? "memory" : "memories"} from other devices can’t be matched to a Project yet.` +
+						(devices?.length
+							? ` Open the Project on ${devices.map(({ name }) => name).join(", ")} so Codemem can identify it.`
+							: ""),
 				),
 				`Local filter evidence: ${report.local_filters}. Other devices have not been checked.`,
 				...(moves ?? []).flatMap((project) =>
@@ -127,10 +148,13 @@ function recipientNames(recipients: ReadonlyArray<{ name: string }>): string {
 function reportOutput(report: MigrationReport): string {
 	return [
 		reportText(report),
+		...(report.recipient_changes ?? []).flatMap(({ projectName, devices }) =>
+			devices.map(({ name }) => `${projectName}: ${name} will start receiving this Project.`),
+		),
 		report.mode === "off" && "Project migration is off on this device. No move request was sent.",
 		report.state === "local_report" &&
 			report.project_discovery_requires_https &&
-			"The coordinator URL uses HTTP. Codemem sends and reads Project lists only over HTTPS. Projects the admin device can only discover from those lists stay in their older sharing setups.",
+			"Use an HTTPS coordinator address so devices can list their Projects. With HTTP, Projects the admin device can find only through those lists stay in their older sharing setups.",
 		report.coordinator_refresh_incomplete && "The last coordinator refresh did not finish.",
 		report.mode === "on" &&
 			"On startup, this device gives the coordinator up to 15 seconds to check for Project moves before syncing. If the check fails, syncing starts anyway.",
