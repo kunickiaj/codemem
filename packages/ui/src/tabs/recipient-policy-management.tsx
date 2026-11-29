@@ -148,11 +148,11 @@ const ADDITION_REFUSALS: Readonly<Record<string, string>> = {
 	recipient_policy_project_identity_local:
 		"This Project needs a Git remote to be shared this way. Add a Git remote to the Project's repository, then try again. Nothing changed.",
 	recipient_policy_boundary_assigned_elsewhere:
-		"This Project's Space is already assigned to a different Project. Nothing changed.",
+		"This Project can't be shared this way because its sharing setup is already used by a different Project. Change that Project's settings in Projects, then try again. Nothing changed.",
 	recipient_policy_group_selection_required:
 		"Sharing this Project needs this device to manage exactly one coordinator group. Nothing changed.",
 	recipient_policy_project_mapping_conflict:
-		"This Project is assigned to a different Space. Remove that assignment in Projects, then share it again. Nothing changed.",
+		"This Project's settings already keep its memories somewhere else. Change them in the Project's details in Projects, then share it again. Nothing changed.",
 };
 
 function additionRefusal(code: string | null | undefined): string | null {
