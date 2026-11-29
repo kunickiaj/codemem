@@ -158,10 +158,15 @@ nobody at the switch:
 `GET /v1/project-moves?group_id=<group>`, signed by an enrolled device of the
 group, answers `{ "moves": [ … ] }` with every logged move of the group, oldest
 first. A device records moves for boundaries it can access, even when it has
-no Project mapping. Recording a move lets the device reconcile a copy it
-received in the older scope with the copy it receives in the boundary. If it
-pulled the boundary before it saw the move, it repairs an older received copy
-when the newer boundary copy has the same memory key and author.
+no Project mapping. Snapshots and incremental updates in either scope use the
+same rule: when the device holds one non-private copy with the same memory key
+and stored origin, it keeps the newest revision under the boundary. A recorded
+author that conflicts with the stored origin prevents this reconciliation.
+If the device pulled both copies before seeing the move, it compares them when
+it records the move. An older-scope arrival can identify its boundary only
+when the boundary already holds that memory. Ambiguous arrivals update only
+their own scope.
+`codemem sync duplicates` lists copies that still share a memory key.
 
 A device remaps a Project only when it still maps to the move's source scope
 and the derived boundary ID matches. It then restamps only memories it wrote
@@ -169,8 +174,9 @@ itself. A device that was offline during the move learns of it when it next
 refreshes.
 
 Before restamping, a device saves one private SQLite backup beside its store
-as `<store>.before-project-moves.sqlite`. A backup failure leaves all source
-memories in place. codemem keeps this backup until you remove it. Run
+as `<store>.before-project-moves.sqlite` and syncs the file and its parent
+directory to disk. A backup failure leaves all source memories in place.
+codemem keeps this backup until you remove it. Run
 `codemem sync migration status` to see the backup path and size, and how many
 rows still carry each older scope on this device.
 

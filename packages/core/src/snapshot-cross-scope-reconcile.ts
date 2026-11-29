@@ -198,6 +198,9 @@ export function crossScopeSnapshotContext(
 	db: Database,
 	peerDeviceId: string,
 ): CrossScopeSnapshotContext {
-	const records = listProjectBoundaryMigrationRecords(db);
+	// Keep the old snapshot behavior for records left by the rollback and multi-source paths.
+	const records = listProjectBoundaryMigrationRecords(db).filter(
+		(record) => record.state !== "committed" || record.additionalSourceScopeIds.length > 0,
+	);
 	return records.length === 0 ? NO_RECORDS : new RecordedMoves(db, records, peerDeviceId);
 }

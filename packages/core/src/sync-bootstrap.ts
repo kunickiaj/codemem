@@ -18,6 +18,14 @@ import type { Database } from "./db.js";
 import { toJson } from "./db.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { retirementAllowsSnapshot } from "./memory-retirement-snapshot-guard.js";
+import {
+	decideProjectMoveArrival,
+	deleteMoveCopy,
+	keepMoveCopy,
+	privateVisibility,
+	projectMovePairs,
+	stampMoveMetadata,
+} from "./project-move-arrival.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import * as schema from "./schema.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
@@ -516,7 +524,8 @@ interface SnapshotTarget {
 	scopeId: string | null;
 	scanner: SecretScanner;
 	result: BootstrapResult;
-	crossScope: CrossScopeSnapshotContext;
+	moves: ReturnType<typeof projectMovePairs>;
+	legacyMoves: CrossScopeSnapshotContext;
 }
 
 function snapshotTarget(
@@ -533,7 +542,8 @@ function snapshotTarget(
 		scopeId,
 		scanner,
 		result,
-		crossScope: crossScopeSnapshotContext(db, peerDeviceId),
+		moves: projectMovePairs(db),
+		legacyMoves: crossScopeSnapshotContext(db, peerDeviceId),
 	};
 }
 
@@ -541,16 +551,34 @@ function snapshotTarget(
  * The memories a scope holds before a first pull clears it. Read only when this
  * device has a migration record, the one case in which an item can be held back.
  */
-function keysHeldInScope(target: SnapshotTarget): Set<string> {
-	if (!target.scopeId || !target.crossScope.hasRecords) return new Set();
-	const keys = target.db
-		.prepare(
-			`SELECT DISTINCT import_key FROM memory_items
-			 WHERE scope_id = ? AND import_key IS NOT NULL AND COALESCE(visibility, '') != 'private'`,
-		)
-		.pluck()
-		.all(target.scopeId) as string[];
-	return new Set(keys);
+function hasSnapshotMoves(target: SnapshotTarget): boolean {
+	return target.moves.some(
+		({ source, boundary }) => source === target.scopeId || boundary === target.scopeId,
+	);
+}
+
+function legacyHeldKeys(target: SnapshotTarget): Set<string> {
+	if (!target.scopeId || !target.legacyMoves.hasRecords) return new Set();
+	return new Set(
+		target.db
+			.prepare(`SELECT DISTINCT import_key FROM memory_items
+	 WHERE scope_id = ? AND import_key IS NOT NULL AND COALESCE(visibility, '') != 'private'`)
+			.pluck()
+			.all(target.scopeId) as string[],
+	);
+}
+
+function applyLegacySnapshotItem(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	hadCopy: boolean,
+	existingIds: number[] = [],
+): number {
+	const plan = target.scopeId ? target.legacyMoves.decide(item, target.scopeId) : null;
+	if (plan?.kind === "keep_existing" && !hadCopy) return 0;
+	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
+	target.result.deleted += deleteReplacedRows(target.db, [...replaced, ...existingIds]);
+	return addSnapshotItem(target, item, plan?.kind === "replace" ? plan.originDeviceId : null);
 }
 
 /** Keeps the creating device of a copy the item replaces, when the item does not name one. */
@@ -571,11 +599,12 @@ function addSnapshotItem(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	replacedOriginDeviceId: string | null,
+	scopeId = target.scopeId,
 ): number {
 	const inserted = insertSnapshotItem(
 		target.d,
 		withReplacedOrigin(item, replacedOriginDeviceId),
-		target.scopeId,
+		scopeId,
 		target.scanner,
 	);
 	if (!inserted.applied) return 0;
@@ -585,32 +614,39 @@ function addSnapshotItem(
 	return inserted.embeddable ? 1 : 0;
 }
 
-interface CopiesInOtherScopes {
-	/** The copy this device holds stays, and the item is not added. */
-	keepExisting: boolean;
-	deleted: number;
-	originDeviceId: string | null;
-}
-
-/**
- * Settles copies of the item's memory that this device holds under another
- * scope. Only a migration record makes this do anything. See
- * `snapshot-cross-scope-reconcile.ts`.
- */
-function settleCopiesInOtherScopes(
+/** Null leaves a snapshot item on the ordinary snapshot path. */
+function applyMoveSnapshotItem(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
-): CopiesInOtherScopes {
-	const untouched = { keepExisting: false, deleted: 0, originDeviceId: null };
-	if (!target.scopeId) return untouched;
-	const decision = target.crossScope.decide(item, target.scopeId);
-	if (decision.kind === "apply") return untouched;
-	if (decision.kind === "keep_existing") return { ...untouched, keepExisting: true };
-	return {
-		keepExisting: false,
-		deleted: deleteReplacedRows(target.db, decision.memoryIds),
-		originDeviceId: decision.originDeviceId,
-	};
+): number | null {
+	if (!target.scopeId || !hasSnapshotMoves(target)) return null;
+	const payload = parseSnapshotPayload(item);
+	if (!payload) return 0;
+	const origin = typeof payload.origin_device_id === "string" ? payload.origin_device_id : null;
+	const plan = decideProjectMoveArrival(
+		target.db,
+		{
+			key: item.entity_id,
+			scopeId: target.scopeId,
+			origin: privateVisibility(payload.visibility) ? null : origin,
+			clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
+		},
+		target.moves,
+	);
+	if (!plan) return null;
+	if (plan.keep) {
+		keepMoveCopy(target.db, plan);
+		return 0;
+	}
+	if (plan.copyId !== null) {
+		deleteMoveCopy(target.db, plan.copyId);
+		target.result.deleted++;
+	}
+	const metadata = payload.metadata_json;
+	if (metadata && typeof metadata === "object" && !Array.isArray(metadata))
+		stampMoveMetadata(metadata as Record<string, unknown>, target.scopeId, plan.scopeId);
+	payload.origin_device_id = origin ?? "";
+	return addSnapshotItem(target, { ...item, payload_json: toJson(payload) }, null, plan.scopeId);
 }
 
 /** Removes rows a snapshot item is about to replace. Returns how many were removed. */
@@ -640,16 +676,13 @@ function clearScopedAckedCursor(db: Database, peerDeviceId: string, scopeId: str
 function replaceSnapshotItems(
 	target: SnapshotTarget,
 	items: Iterable<SyncMemorySnapshotItem>,
-	heldInScope: Set<string>,
-	result: BootstrapResult,
+	held: Set<string>,
 ): number {
 	let embeddableApplied = 0;
 	for (const item of items) {
-		const heldElsewhere = settleCopiesInOtherScopes(target, item);
-		// A copy this scope held before it was cleared is put back. Only a first copy is held back.
-		if (heldElsewhere.keepExisting && !heldInScope.has(item.entity_id)) continue;
-		result.deleted += heldElsewhere.deleted;
-		embeddableApplied += addSnapshotItem(target, item, heldElsewhere.originDeviceId);
+		embeddableApplied +=
+			applyMoveSnapshotItem(target, item) ??
+			applyLegacySnapshotItem(target, item, held.has(item.entity_id));
 	}
 	return embeddableApplied;
 }
@@ -725,20 +758,20 @@ export function applyBootstrapSnapshot(
 		// - The dirty-local gate in sync-pass ensures we only reach here when
 		//   no unsynced shared changes exist.
 		const target = snapshotTarget(db, peerDeviceId, bootstrapScopeId, activeScanner, result);
-		const heldInScope = keysHeldInScope(target);
+		const eligible = retirementSnapshotItems(db, items, bootstrapScopeId);
+		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
-			result.deleted = deleteSyncedMemoriesInScope(db, bootstrapScopeId);
+			result.deleted = deleteSyncedMemoriesInScope(
+				db,
+				bootstrapScopeId,
+				hasSnapshotMoves(target) ? eligible.map(({ entity_id }) => entity_id) : [],
+			);
 		}
 
 		// 2. Insert snapshot items, grouping by project.
 		bootstrapSessionCache.clear();
 
-		const embeddableApplied = replaceSnapshotItems(
-			target,
-			retirementSnapshotItems(db, items, bootstrapScopeId),
-			heldInScope,
-			result,
-		);
+		const embeddableApplied = replaceSnapshotItems(target, eligible, held);
 
 		// 3. Update replication cursor to baseline_cursor.
 		advanceReplacedSnapshotBoundary(db, peerDeviceId, resetInfo);
@@ -762,12 +795,15 @@ export function applyBootstrapSnapshot(
 	return result;
 }
 
-function deleteSyncedMemoriesInScope(db: Database, scopeId: string): number {
+function deleteSyncedMemoriesInScope(db: Database, scopeId: string, held: string[]): number {
 	const d = drizzle(db, { schema });
 	const deletePredicate = and(
 		isNotNull(schema.memoryItems.import_key),
 		eq(schema.memoryItems.scope_id, scopeId),
 		ne(sql`COALESCE(${schema.memoryItems.visibility}, '')`, "private"),
+		held.length
+			? sql`${schema.memoryItems.import_key} NOT IN (SELECT value FROM json_each(${JSON.stringify(held)}))`
+			: undefined,
 	);
 	const affectedRows = d
 		.select({ id: schema.memoryItems.id })
@@ -857,19 +893,21 @@ export function mergeBootstrapSnapshot(
 		const target = snapshotTarget(db, peerDeviceId, bootstrapScopeId, activeScanner, result);
 		for (const item of retirementSnapshotItems(db, items, bootstrapScopeId)) {
 			if (!parseSnapshotPayload(item)) continue;
+			const moved = applyMoveSnapshotItem(target, item);
+			if (moved !== null) {
+				embeddableApplied += moved;
+				continue;
+			}
 			const existingRows = copiesInSnapshotScope(target.d, item, mergeScopePredicate);
 
 			if (!shouldReplaceExistingSnapshotRows(existingRows, item)) continue;
-			const heldElsewhere = settleCopiesInOtherScopes(target, item);
-			// A copy already in this scope is still brought up to date. Only a first copy is held back.
-			if (heldElsewhere.keepExisting && existingRows.length === 0) continue;
-			result.deleted += heldElsewhere.deleted;
 
-			result.deleted += deleteReplacedRows(
-				db,
+			embeddableApplied += applyLegacySnapshotItem(
+				target,
+				item,
+				existingRows.length > 0,
 				existingRows.map((row) => row.id),
 			);
-			embeddableApplied += addSnapshotItem(target, item, heldElsewhere.originDeviceId);
 		}
 
 		advanceMergedSnapshotBoundary(db, peerDeviceId, resetInfo, options);

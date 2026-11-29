@@ -15,13 +15,11 @@ import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
 import { claimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
-import { hasRecordedLocalCreation, verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import {
 	listProjectBoundaryMigrationRecords,
 	recordProjectBoundaryMigration,
 } from "./project-boundary-migration-records.js";
-import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
-import { clearMemoryRefs } from "./ref-populate.js";
+import { reconcilePreviouslyPulledProjectMove } from "./project-move-arrival.js";
 import {
 	canonicalRepositoryProjectIdentity,
 	readRepositoryIdentitySnapshot,
@@ -31,7 +29,6 @@ import {
 } from "./repository-mapping-aliases.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import { resolveProjectScope } from "./scope-resolution.js";
-import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import type { MemoryStore } from "./store.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { canonicalWorkspaceIdentity } from "./workspace-identity.js";
@@ -247,43 +244,6 @@ function recordLocalMove(db: Database, source: string, boundary: string) {
 	return record;
 }
 
-/** Repair an early pull only when a newer received copy supersedes the older one. */
-function reconcilePreviouslyPulledProjectMove(
-	db: Database,
-	source: string,
-	boundary: string,
-): void {
-	if (isProjectScopeWithdrawn(db, boundary)) return;
-	const localDevice = db.prepare("SELECT device_id FROM sync_device").pluck().get();
-	const candidates = db
-		.prepare(
-			`SELECT old.id, old.import_key, old.origin_device_id FROM memory_items AS old
-		 JOIN memory_items AS current ON current.import_key = old.import_key
-		 WHERE old.scope_id = ? AND current.scope_id = ?
-		   AND old.origin_device_id = current.origin_device_id
-		   AND old.origin_device_id NOT IN (?, 'local', '')
-		   AND old.visibility = 'shared' AND current.visibility = 'shared'
-		   AND old.active = 1 AND current.active = 1
-		   AND old.deleted_at IS NULL AND current.deleted_at IS NULL
-		   AND current.rev > COALESCE(old.rev, 0)
-		   AND (SELECT COUNT(*) FROM memory_items WHERE import_key = old.import_key) = 2`,
-		)
-		.all(source, boundary, localDevice) as Array<{
-		id: number;
-		import_key: string;
-		origin_device_id: string;
-	}>;
-	const remove = db.prepare("DELETE FROM memory_items WHERE id = ?");
-	for (const copy of candidates) {
-		const creator = verifiedMemoryCreator(db, copy.import_key);
-		if (creator && creator !== copy.origin_device_id) continue;
-		if (hasRecordedLocalCreation(db, copy.import_key)) continue;
-		snapshotSessionExportKeysForMemoryIds(db, [copy.id]);
-		clearMemoryRefs(db, copy.id);
-		remove.run(copy.id);
-	}
-}
-
 function replaceProjectMapping(
 	db: Database,
 	boundary: string,
@@ -330,18 +290,16 @@ function safeExistingBackup(path: string): boolean {
 async function ensureBackup(db: Database) {
 	if (db.memory || !db.name) throw new Error("Project moves require a file-backed database.");
 	const backup = `${db.name}.before-project-moves.sqlite`;
-	if (safeExistingBackup(backup)) return;
+	if (safeExistingBackup(backup)) {
+		syncBackupPath(dirname(backup));
+		return;
+	}
 	const directory = mkdtempSync(join(dirname(db.name), ".project-move-backup-"));
 	const temporary = join(directory, "store.sqlite");
 	try {
 		closeSync(openSync(temporary, "wx", 0o600));
 		await db.backup(temporary);
-		const fd = openSync(temporary, constants.O_RDONLY | constants.O_NOFOLLOW);
-		try {
-			fsyncSync(fd);
-		} finally {
-			closeSync(fd);
-		}
+		syncBackupPath(temporary);
 		try {
 			linkSync(temporary, backup);
 		} catch (error) {
@@ -355,8 +313,18 @@ async function ensureBackup(db: Database) {
 			)
 				throw error;
 		}
+		syncBackupPath(dirname(backup));
 	} finally {
 		rmSync(directory, { recursive: true });
+	}
+}
+
+function syncBackupPath(path: string): void {
+	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+	try {
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
 	}
 }
 

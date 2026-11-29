@@ -1,0 +1,206 @@
+import { type Database, fromJson } from "./db.js";
+import { isMemoryScopeRetired } from "./memory-scope-retirement.js";
+import { getVerifiedMemorySource } from "./memory-source-identity.js";
+import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
+import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
+import { clearMemoryRefs } from "./ref-populate.js";
+import { tableExists } from "./schema-lookups.js";
+import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
+import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
+
+type Clock = [number, string, string];
+type Copy = {
+	id: number;
+	scope_id: string;
+	visibility: string | null;
+	rev: number;
+	updated_at: string;
+	metadata_json: string | null;
+};
+
+export interface MoveArrival {
+	key: string;
+	scopeId: string;
+	origin: string | null;
+	clock: Clock;
+	storedId?: number;
+}
+
+export interface MoveArrivalPlan {
+	scopeId: string;
+	copyId: number | null;
+	copyScopeId: string | null;
+	keep: boolean;
+}
+
+export function projectMovePairs(db: Database) {
+	return listProjectBoundaryMigrationRecords(db).flatMap((record) =>
+		record.state === "committed" && record.additionalSourceScopeIds.length === 0
+			? [{ source: record.sourceScopeId, boundary: record.boundaryScopeId }]
+			: [],
+	);
+}
+
+/** Null leaves the caller's original path untouched. A scoped plan must never use a key-only lookup. */
+export function decideProjectMoveArrival(
+	db: Database,
+	item: MoveArrival,
+	pairs = projectMovePairs(db),
+): MoveArrivalPlan | null {
+	const related = pairs.filter(
+		({ source, boundary }) => item.scopeId === source || item.scopeId === boundary,
+	);
+	if (!related.length) return null;
+	const scoped = { scopeId: item.scopeId, copyId: null, copyScopeId: null, keep: false };
+	if (!item.origin?.trim()) return scoped;
+	const copies = db
+		.prepare(`SELECT id, scope_id, visibility,
+	 COALESCE(rev, 0) AS rev, updated_at, metadata_json FROM memory_items
+	 WHERE import_key = ? AND origin_device_id = ? AND id IS NOT ?`)
+		.all(item.key, item.origin, item.storedId ?? null) as Copy[];
+	const verified =
+		tableExists(db, "memory_source_bindings") && getVerifiedMemorySource(db, item.key);
+	if (!verified || verified.sourceDeviceId === item.origin) {
+		const match = chooseMoveCopy(db, item, related, copies);
+		if (match) return match;
+	}
+	// For an ordinary arrival, a collision in another scope does not stop this
+	// scope's own unambiguous copy from receiving updates. Cleanup has no fallback.
+	if (item.storedId !== undefined) return scoped;
+	const local = singleSharedCopy(copies.filter((copy) => copy.scope_id === item.scopeId));
+	return local ? planForCopy(item, item.scopeId, local) : scoped;
+}
+
+function chooseMoveCopy(
+	db: Database,
+	item: MoveArrival,
+	pairs: ReturnType<typeof projectMovePairs>,
+	copies: Copy[],
+): MoveArrivalPlan | null {
+	// A source can hold several Projects. An S arrival identifies a particular
+	// destination only if this key and origin already exist in that boundary.
+	const destinations = new Set(
+		pairs
+			.filter(
+				({ boundary }) =>
+					boundary === item.scopeId || copies.some((copy) => copy.scope_id === boundary),
+			)
+			.map(({ boundary }) => boundary),
+	);
+	if (destinations.size !== 1) return null;
+	const [boundary] = destinations;
+	if (!boundary) return null;
+	const relevant = new Set([
+		item.scopeId,
+		boundary,
+		...pairs.filter((pair) => pair.boundary === boundary).map((pair) => pair.source),
+	]);
+	const copy = singleSharedCopy(copies.filter(({ scope_id }) => relevant.has(scope_id)));
+	if (!copy || isProjectScopeWithdrawn(db, boundary)) return null;
+	if (boundary !== item.scopeId && !canReceiveBoundary(db, item.key, boundary)) return null;
+	return planForCopy(item, boundary, copy);
+}
+
+function singleSharedCopy(copies: Copy[]): Copy | undefined {
+	const [copy] = copies;
+	if (copies.length === 1 && copy && !privateVisibility(copy.visibility)) return copy;
+}
+
+function planForCopy(item: MoveArrival, scopeId: string, copy: Copy): MoveArrivalPlan {
+	return {
+		scopeId,
+		copyId: copy.id,
+		copyScopeId: copy.scope_id,
+		keep: !incomingIsNewer(item.clock, copy),
+	};
+}
+
+function canReceiveBoundary(db: Database, key: string, scopeId: string): boolean {
+	if (isMemoryScopeRetired(db, key, scopeId)) return false;
+	const self = db.prepare("SELECT device_id, public_key FROM sync_device").get() as
+		| { device_id: string; public_key: string }
+		| undefined;
+	return (
+		self !== undefined &&
+		getEffectiveCachedScopeAuthorization(db, {
+			scopeId,
+			deviceId: self.device_id,
+			expectedPublicKey: self.public_key,
+		}).authorized
+	);
+}
+
+export function privateVisibility(visibility: unknown): boolean {
+	return (
+		typeof visibility === "string" &&
+		(visibility.toLowerCase().startsWith("private") ||
+			visibility.toLowerCase().startsWith("personal"))
+	);
+}
+
+export function stampMoveMetadata(
+	metadata: Record<string, unknown>,
+	fromScope: string | null | undefined,
+	toScope: string | null,
+): Record<string, unknown> {
+	if (toScope && toScope !== fromScope && typeof metadata.scope_id === "string")
+		metadata.scope_id = toScope;
+	return metadata;
+}
+
+function incomingIsNewer([rev, timestamp, device]: Clock, copy: Copy): boolean {
+	if (rev !== copy.rev) return rev > copy.rev;
+	if (timestamp !== copy.updated_at) return timestamp > copy.updated_at;
+	const clockDevice = fromJson(copy.metadata_json).clock_device_id;
+	return device > (typeof clockDevice === "string" ? clockDevice : "");
+}
+
+export function keepMoveCopy(db: Database, plan: MoveArrivalPlan | null): void {
+	if (!plan?.keep || plan.copyId === null) return;
+	db.prepare(`UPDATE memory_items SET scope_id = ?,
+		metadata_json = CASE WHEN json_type(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.scope_id') = 'text'
+			THEN json_set(metadata_json, '$.scope_id', ?) ELSE metadata_json END
+		WHERE id = ? AND scope_id <> ?`).run(plan.scopeId, plan.scopeId, plan.copyId, plan.scopeId);
+}
+
+export function deleteMoveCopy(db: Database, id: number): void {
+	snapshotSessionExportKeysForMemoryIds(db, [id]);
+	clearMemoryRefs(db, id);
+	db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
+}
+
+/** Treat each already-received boundary row as the arrival, without matching it to itself. */
+export function reconcilePreviouslyPulledProjectMove(
+	db: Database,
+	source: string,
+	boundary: string,
+) {
+	const current = db
+		.prepare(`SELECT id, import_key, origin_device_id, visibility,
+	 COALESCE(rev, 0) AS rev, updated_at, metadata_json FROM memory_items b
+	 WHERE scope_id = ? AND import_key IS NOT NULL AND EXISTS (SELECT 1 FROM memory_items s
+	  WHERE s.scope_id = ? AND s.import_key = b.import_key AND s.origin_device_id = b.origin_device_id)`)
+		.all(boundary, source) as Array<Copy & { import_key: string; origin_device_id: string | null }>;
+	for (const row of current) {
+		if (privateVisibility(row.visibility)) continue;
+		const clock = fromJson(row.metadata_json).clock_device_id;
+		const plan = decideProjectMoveArrival(
+			db,
+			{
+				key: row.import_key,
+				origin: row.origin_device_id,
+				scopeId: boundary,
+				storedId: row.id,
+				clock: [row.rev, row.updated_at, typeof clock === "string" ? clock : ""],
+			},
+			[{ source, boundary }],
+		);
+		if (plan?.copyId == null) continue;
+		if (plan.keep) {
+			keepMoveCopy(db, plan);
+			deleteMoveCopy(db, row.id);
+		} else {
+			deleteMoveCopy(db, plan.copyId);
+		}
+	}
+}

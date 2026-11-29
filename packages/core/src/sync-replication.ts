@@ -34,6 +34,13 @@ import { readCodememConfigFile } from "./observer-config.js";
 import { pairingStillExists } from "./pairing-instance.js";
 import { readRetainedPeerProjectFilters } from "./peer-project-filter-retention.js";
 import { projectBasename } from "./project.js";
+import {
+	decideProjectMoveArrival,
+	keepMoveCopy,
+	type MoveArrivalPlan,
+	privateVisibility,
+	stampMoveMetadata,
+} from "./project-move-arrival.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -4681,12 +4688,13 @@ function skipOwnRetiredOrAppliedOp(
 	op: ReplicationOp,
 	localDeviceId: string,
 	options: ApplyReplicationOpsOptions,
+	move: MoveArrivalPlan | null,
 ): boolean {
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
-	if (opTargetsAmbiguousCopies(db, op)) return true;
+	if (!move && opTargetsAmbiguousCopies(db, op)) return true;
 	if (opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
 	const applied =
 		d
@@ -4695,8 +4703,65 @@ function skipOwnRetiredOrAppliedOp(
 			.where(eq(schema.replicationOps.op_id, op.op_id))
 			.get() !== undefined;
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
-	if (!applied && op.op_type === "delete") recordAuthorizedTombstone(db, op, options);
+	if (!applied && op.op_type === "delete") recordAuthorizedTombstone(db, op, options, move);
 	return applied;
+}
+
+function projectMoveOpPlan(db: Database, op: ReplicationOp): MoveArrivalPlan | null {
+	const scopeId = cleanText(op.scope_id);
+	if (
+		op.entity_type !== "memory_item" ||
+		!scopeId ||
+		!MEMORY_WRITE_OP_TYPES.has(op.op_type) ||
+		op.op_type === ACCESS_CLEANUP_OP_TYPE
+	)
+		return null;
+	const payload = parsePayload(op.payload_json);
+	const origin = typeof payload?.origin_device_id === "string" ? payload.origin_device_id : null;
+	return decideProjectMoveArrival(db, {
+		key: op.entity_id,
+		scopeId,
+		origin: moveOpOrigin(op, payload, origin),
+		clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
+	});
+}
+
+function moveOpOrigin(
+	op: ReplicationOp,
+	payload: Record<string, unknown> | null,
+	origin: string | null,
+): string | null {
+	if (privateVisibility(payload?.visibility)) return null;
+	if (op.op_type === "delete" || payload?.side === "old") return cleanText(op.device_id);
+	return origin;
+}
+
+function inboundMemoryMetadata(
+	db: Database,
+	op: ReplicationOp,
+	payload: MemoryPayload,
+	move: MoveArrivalPlan | null,
+	replaced?: { metadata_json: string | null },
+): Record<string, unknown> {
+	const metadata = foreignRevisionMetadata(db, op, payload.metadata_json, replaced);
+	return move ? stampMoveMetadata(metadata, cleanText(op.scope_id), move.scopeId) : metadata;
+}
+
+function inboundCopyPredicate(op: ReplicationOp, move: MoveArrivalPlan | null) {
+	if (!move) return eq(schema.memoryItems.import_key, op.entity_id);
+	return move.copyId === null ? sql`0 = 1` : eq(schema.memoryItems.id, move.copyId);
+}
+
+function keepInboundMove(
+	db: Database,
+	d: ReturnType<typeof drizzle>,
+	op: ReplicationOp,
+	move: MoveArrivalPlan | null,
+) {
+	if (!move?.keep) return false;
+	keepMoveCopy(db, move);
+	insertReplicationOpRow(d, op);
+	return true;
 }
 
 /**
@@ -4760,6 +4825,7 @@ function recordAuthorizedTombstone(
 	db: Database,
 	op: ReplicationOp,
 	options: ApplyReplicationOpsOptions,
+	move: MoveArrivalPlan | null,
 ): void {
 	if (op.entity_type !== "memory_item") return;
 	const author = cleanText(op.clock_device_id);
@@ -4769,9 +4835,13 @@ function recordAuthorizedTombstone(
 		options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId,
 	);
 	if (sender !== author) return;
-	const stored = db
-		.prepare("SELECT origin_device_id FROM memory_items WHERE import_key = ? LIMIT 1")
-		.get(op.entity_id) as { origin_device_id: string | null } | undefined;
+	const stored = (
+		move
+			? db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").get(move.copyId)
+			: db
+					.prepare("SELECT origin_device_id FROM memory_items WHERE import_key = ? LIMIT 1")
+					.get(op.entity_id)
+	) as { origin_device_id: string | null } | undefined;
 	const creator =
 		stored && (verifiedMemoryCreator(db, op.entity_id) ?? cleanText(stored.origin_device_id));
 	if (stored && creator !== author) return;
@@ -4998,7 +5068,11 @@ function applyReplicationOpsInternal(
 			db.exec("SAVEPOINT codemem_replication_op");
 			try {
 				// Skip own, retired, and already-applied ops.
-				if (skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options)) {
+				const move = projectMoveOpPlan(db, op);
+				if (
+					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
+					keepInboundMove(db, d, op, move)
+				) {
 					result.skipped++;
 					continue;
 				}
@@ -5016,7 +5090,7 @@ function applyReplicationOpsInternal(
 							scope_id: schema.memoryItems.scope_id,
 						})
 						.from(schema.memoryItems)
-						.where(eq(schema.memoryItems.import_key, op.entity_id))
+						.where(inboundCopyPredicate(op, move))
 						.get();
 					if (
 						!current ||
@@ -5078,10 +5152,7 @@ function applyReplicationOpsInternal(
 
 				if (op.op_type === "upsert" || reassignment?.side === "new") {
 					const importKey = op.entity_id;
-					const opScopeId =
-						typeof op.scope_id === "string" && op.scope_id.trim().length > 0
-							? op.scope_id.trim()
-							: null;
+					const opScopeId = move?.scopeId ?? cleanText(op.scope_id);
 					const memRow = d
 						.select({
 							id: schema.memoryItems.id,
@@ -5095,7 +5166,7 @@ function applyReplicationOpsInternal(
 							scope_id: schema.memoryItems.scope_id,
 						})
 						.from(schema.memoryItems)
-						.where(eq(schema.memoryItems.import_key, importKey))
+						.where(inboundCopyPredicate(op, move))
 						.get();
 
 					if (memRow) {
@@ -5140,7 +5211,7 @@ function applyReplicationOpsInternal(
 							continue;
 						}
 						redactMemoryFields(payload, activeScanner);
-						const metaObj = foreignRevisionMetadata(db, op, payload.metadata_json, memRow);
+						const metaObj = inboundMemoryMetadata(db, op, payload, move, memRow);
 						const nextTitle = resolveReplicatedTextUpdate(payload.title, memRow.title);
 						const nextBodyText = resolveReplicatedTextUpdate(payload.body_text, memRow.body_text);
 						const contentChanged =
@@ -5245,7 +5316,7 @@ function applyReplicationOpsInternal(
 							op.clock_updated_at,
 							replicatedProject,
 						);
-						const metaObj = foreignRevisionMetadata(db, op, payload.metadata_json);
+						const metaObj = inboundMemoryMetadata(db, op, payload, move);
 						const insertedRows = d
 							.insert(schema.memoryItems)
 							.values({
@@ -5302,11 +5373,7 @@ function applyReplicationOpsInternal(
 						}
 					}
 				} else if (op.op_type === "delete") {
-					const importKey = op.entity_id;
-					const opScopeId =
-						typeof op.scope_id === "string" && op.scope_id.trim().length > 0
-							? op.scope_id.trim()
-							: null;
+					const opScopeId = move?.scopeId ?? cleanText(op.scope_id);
 					const existingForDelete = d
 						.select({
 							id: schema.memoryItems.id,
@@ -5315,7 +5382,7 @@ function applyReplicationOpsInternal(
 							metadata_json: schema.memoryItems.metadata_json,
 						})
 						.from(schema.memoryItems)
-						.where(eq(schema.memoryItems.import_key, importKey))
+						.where(inboundCopyPredicate(op, move))
 						.limit(1)
 						.get();
 
@@ -5477,7 +5544,8 @@ function localOnlyRowRejections(
 	sender: string,
 ): InboundScopeRejection[] {
 	const stored = db.prepare(
-		"SELECT scope_id, origin_device_id FROM memory_items WHERE import_key = ?",
+		`SELECT scope_id, origin_device_id FROM memory_items
+		 WHERE import_key = ? AND (? OR id = ?)`,
 	);
 	const applied = db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?");
 	const rejections: InboundScopeRejection[] = [];
@@ -5487,7 +5555,8 @@ function localOnlyRowRejections(
 		if (op.device_id === localDeviceId || applied.get(op.op_id)) continue;
 		if (retirementBlocksMemoryOp(db, op) || opInWithdrawnScope(db, op)) continue;
 		const deviceId = sender;
-		const rows = stored.all(op.entity_id) as Array<{
+		const move = projectMoveOpPlan(db, op);
+		const rows = stored.all(op.entity_id, Number(move === null), move?.copyId ?? null) as Array<{
 			scope_id: string | null;
 			origin_device_id: string | null;
 		}>;
@@ -5531,6 +5600,12 @@ export function scopesWrittenByInboundOp(
 	// The other scope counts only through a copy stored there, below: a device in the
 	// destination may not know the older scope, and the old side writes nothing new.
 	const scopes = new Set([cleanText(op.scope_id) ?? ""]);
+	const move = projectMoveOpPlan(db, op);
+	if (move) {
+		scopes.add(move.scopeId);
+		if (move.copyScopeId !== null) scopes.add(move.copyScopeId);
+		return [...scopes];
+	}
 	const existing = db
 		.prepare("SELECT DISTINCT scope_id FROM memory_items WHERE import_key = ?")
 		.pluck()

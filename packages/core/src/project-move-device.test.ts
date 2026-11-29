@@ -1,5 +1,5 @@
-import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import { fsyncSync, lstatSync, openSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
@@ -18,7 +18,7 @@ import {
 	recordTestLocalIdentity,
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
-import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
@@ -27,6 +27,11 @@ import {
 	loadMemorySnapshotPageForPeer,
 } from "./sync-replication.js";
 import type { ReplicationOp } from "./types.js";
+
+vi.mock("node:fs", async (original) => {
+	const fs = await original<typeof import("node:fs")>();
+	return { ...fs, fsyncSync: vi.fn(fs.fsyncSync), openSync: vi.fn(fs.openSync) };
+});
 
 const self = "device-local";
 const peer = "device-peer";
@@ -389,6 +394,267 @@ function onlyCopyId(): number {
 	return Number(ids[0]);
 }
 
+const arrivalCases = [
+	{
+		label: "newer timestamp",
+		origin: peer,
+		rev: 1,
+		time: "2026-11-28T00:00:01.000Z",
+		matches: true,
+		keeps: false,
+	},
+	{ label: "older clock", origin: peer, rev: 0, time: now, matches: true, keeps: true },
+	{
+		label: "newer device tiebreak",
+		origin: peer,
+		rev: 1,
+		time: now,
+		clockDevice: `${peer}-later`,
+		matches: true,
+		keeps: false,
+	},
+	{ label: "equal clock", origin: peer, rev: 1, time: now, matches: true, keeps: true },
+	{ label: "different author", origin: "other-author", rev: 3, time: now, matches: false },
+	{ label: "private copy", origin: peer, visibility: "private", rev: 3, time: now, matches: false },
+	{ label: "empty origin", origin: "", rev: 3, time: now, matches: false },
+	{ label: "two candidates", origin: peer, ambiguous: true, rev: 3, time: now, matches: false },
+	{
+		label: "conflicting author proof",
+		origin: peer,
+		conflictingProof: true,
+		rev: 3,
+		time: now,
+		matches: false,
+	},
+];
+
+function arrivals() {
+	return (["snapshot", "snapshot merge", "ops"] as const).flatMap((path) =>
+		[source, boundary].map((scope) => ({ path, scope, cases: arrivalCases })),
+	);
+}
+
+type ArrivalPath = ReturnType<typeof arrivals>[number]["path"];
+
+function applyTestArrival(
+	path: ArrivalPath,
+	scope: string,
+	rev: number,
+	time: string,
+	{ clock = peer, origin = peer }: { clock?: string; origin?: string } = {},
+) {
+	const item = {
+		entity_id: "received-copy",
+		op_type: "upsert" as const,
+		clock_rev: rev,
+		clock_updated_at: time,
+		clock_device_id: clock,
+		payload_json: JSON.stringify({
+			scope_id: scope,
+			kind: "discovery",
+			title: "Moved",
+			body_text: "incoming",
+			visibility: "shared",
+			origin_device_id: origin,
+			metadata_json: { scope_id: scope },
+		}),
+	};
+	if (path !== "ops") {
+		const apply = path === "snapshot" ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
+		const result = apply(db(), peer, [item], {
+			...getSyncResetState(db(), scope),
+			scope_id: scope,
+			reset_required: true,
+			reason: "generation_mismatch",
+		});
+		expect(result.ok).toBe(true);
+		return;
+	}
+	const result = applyReplicationOps(
+		db(),
+		[
+			{
+				...item,
+				op_id: `arrived:${rev}`,
+				entity_type: "memory_item",
+				device_id: peer,
+				scope_id: scope,
+				created_at: time,
+			},
+		],
+		self,
+		undefined,
+		{ activityPeerDeviceId: peer },
+	);
+	expect(result.errors).toEqual([]);
+}
+
+for (const { path, scope, cases } of arrivals()) {
+	it.each(cases)(
+		`${path} in ${scope === source ? "the source" : "the boundary"} handles $label`,
+		async (test) => {
+			await announce();
+			const held = scope === source ? boundary : source;
+			const id = memory({
+				id: "received-copy",
+				scope: held,
+				origin: test.origin,
+				visibility: test.visibility,
+			});
+			db()
+				.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+				.run(JSON.stringify({ clock_device_id: peer }), id);
+			if (test.ambiguous) memory({ id: "received-copy", scope: held, origin: peer });
+			if (test.conflictingProof)
+				db()
+					.prepare(`INSERT INTO memory_source_bindings
+		 (entity_id, source_device_id, evidence, created_at) VALUES ('received-copy', 'other-author',
+		  'authenticated_namespace', ?)`)
+					.run(now);
+			const rows = () =>
+				db()
+					.prepare(`SELECT scope_id, origin_device_id, visibility, body_text
+		 FROM memory_items WHERE import_key = 'received-copy' ORDER BY scope_id, body_text`)
+					.all();
+			const before = rows();
+			applyTestArrival(path, scope, test.rev, test.time, { clock: test.clockDevice });
+			const incoming = {
+				scope_id: scope,
+				origin_device_id: peer,
+				visibility: "shared",
+				body_text: "incoming",
+			};
+			if (test.matches) {
+				expect(rows()).toEqual([
+					{ ...incoming, scope_id: boundary, body_text: test.keeps ? "Test body" : "incoming" },
+				]);
+				if (!test.keeps)
+					expect(
+						db()
+							.prepare("SELECT json_extract(metadata_json, '$.scope_id') FROM memory_items")
+							.pluck()
+							.get(),
+					).toBe(boundary);
+				if (test.keeps && scope === source && path === "snapshot") {
+					applyTestArrival("ops", boundary, 5, now);
+					expect(rows()).toEqual([{ ...incoming, scope_id: boundary }]);
+				}
+			} else {
+				expect(rows()).toHaveLength(before.length + 1);
+				expect(rows()).toEqual(expect.arrayContaining([...before, incoming]));
+			}
+		},
+	);
+	it(`${path} updates only its own copy if both move scopes already hold the same origin (${scope === source ? "source" : "boundary"})`, async () => {
+		await announce();
+		const held = scope === source ? boundary : source;
+		const untouched = memory({ id: "received-copy", scope: held, origin: peer });
+		const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
+		const before = row.get(untouched);
+		memory({ id: "received-copy", scope, origin: peer });
+		applyTestArrival(path, scope, 3, now);
+		expect(row.get(untouched)).toEqual(before);
+		expect(
+			db()
+				.prepare(`SELECT scope_id, origin_device_id, visibility, body_text
+			FROM memory_items WHERE id <> ?`)
+				.all(untouched),
+		).toEqual([
+			{ scope_id: scope, origin_device_id: peer, visibility: "shared", body_text: "incoming" },
+		]);
+	});
+}
+
+it("keeps the author's restamped memory readable after the boundary proof is lost", async () => {
+	mapping();
+	await announce({ listMoves: async () => ({ moves: [] }) });
+	const session = store.startSession({ cwd: "/tmp/fixture", gitRemote: project });
+	const id = store.remember(session, "discovery", "Author's memory", "Local creation");
+	expect(scopeOf(id)).toBe(source);
+	await announce();
+	await restampLocalProjectMoves(store);
+	expect(scopeOf(id)).toBe(boundary);
+	db()
+		.prepare("DELETE FROM scope_membership_authorization_evidence WHERE scope_id = ?")
+		.run(boundary);
+	expect(
+		getEffectiveCachedScopeAuthorization(db(), { deviceId: self, scopeId: boundary }).authorized,
+	).toBe(false);
+	expect(store.get(id)?.body_text).toBe("Local creation");
+});
+
+it("does not change the ordinary key-only op path before recording a move", async () => {
+	await announce({ listMoves: async () => ({ moves: [] }) });
+	const id = memory({ id: "received-copy", scope: source, origin: peer });
+	applyTestArrival("ops", boundary, 3, now);
+	expect(scopeOf(id)).toBe(boundary);
+	expect(onlyCopyId()).toBe(id);
+});
+
+it("applies a boundary op without changing a same-key row in a local-only scope", async () => {
+	await announce();
+	const id = memory({ id: "received-copy", scope: "local-default", origin: self });
+	const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
+	const before = row.get(id);
+	applyTestArrival("ops", boundary, 3, now);
+	expect(row.get(id)).toEqual(before);
+	expect(
+		db().prepare("SELECT scope_id, body_text FROM memory_items WHERE id <> ?").all(id),
+	).toEqual([{ scope_id: boundary, body_text: "incoming" }]);
+});
+
+it("does not reconcile two originless copies of the same key", async () => {
+	await announce();
+	const id = memory({ id: "received-copy", scope: source, origin: "" });
+	applyTestArrival("snapshot", boundary, 3, now, { origin: "" });
+	expect(scopeOf(id)).toBe(source);
+	expect(db().prepare("SELECT scope_id FROM memory_items ORDER BY id").pluck().all()).toEqual([
+		source,
+		boundary,
+	]);
+});
+
+it("does not update a boundary copy from a source arrival after losing the boundary proof", async () => {
+	await announce();
+	const id = memory({ id: "received-copy", scope: boundary, origin: peer });
+	const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
+	const before = row.get(id);
+	db()
+		.prepare("DELETE FROM scope_membership_authorization_evidence WHERE scope_id = ?")
+		.run(boundary);
+	applyTestArrival("snapshot", source, 3, now);
+	expect(row.get(id)).toEqual(before);
+	expect(
+		db().prepare("SELECT scope_id, body_text FROM memory_items WHERE id <> ?").all(id),
+	).toEqual([{ scope_id: source, body_text: "incoming" }]);
+});
+
+it("syncs the backup directory before restamping a memory", async () => {
+	mapping();
+	memory();
+	await announce();
+	const opened = vi.mocked(openSync);
+	const synced = vi.mocked(fsyncSync);
+	opened.mockClear();
+	synced.mockClear();
+	const restamp = vi.spyOn(store, "reassignMemoryScope");
+
+	await restampLocalProjectMoves(store);
+
+	const directory = opened.mock.calls.findIndex(([path]) => path === dirname(dbPath));
+	expect(directory).toBeGreaterThanOrEqual(0);
+	const fd = opened.mock.results[directory]?.value;
+	const directoryOpen = opened.mock.invocationCallOrder[directory] ?? Infinity;
+	const directorySync = synced.mock.calls.findIndex(
+		([value], index) =>
+			value === fd && (synced.mock.invocationCallOrder[index] ?? 0) > directoryOpen,
+	);
+	expect(directorySync).toBeGreaterThanOrEqual(0);
+	expect(synced.mock.invocationCallOrder[directorySync]).toBeLessThan(
+		restamp.mock.invocationCallOrder[0] ?? 0,
+	);
+});
+
 it.each([false, true])(
 	"applies the author's restamp to one readable boundary copy (early pull: %s)",
 	async (earlyPull) => {
@@ -471,11 +737,10 @@ it("withholds a new boundary proof until the move log arrives, even without the 
 	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({ held: true });
 });
 
-it.each([{ origin: self }, { visibility: "private" }, { newer: true }])(
+it.each([{ origin: self }, { visibility: "private" }])(
 	"keeps an older-scope copy that the boundary copy cannot replace: %j",
 	async (options) => {
 		const old = memory({ id: "received-copy", origin: peer, ...options });
-		if ("newer" in options) db().prepare("UPDATE memory_items SET rev = 4 WHERE id = ?").run(old);
 		await announce({ listMoves: async () => ({ moves: [] }) });
 		pullBoundary();
 
@@ -484,3 +749,12 @@ it.each([{ origin: self }, { visibility: "private" }, { newer: true }])(
 		expect(scopeOf(old)).toBe(source);
 	},
 );
+
+it("keeps the newer source contents under the boundary when recording a move after a pull", async () => {
+	const id = memory({ id: "received-copy", origin: peer });
+	db().prepare("UPDATE memory_items SET rev = 4 WHERE id = ?").run(id);
+	await announce({ listMoves: async () => ({ moves: [] }) });
+	pullBoundary();
+	await announce();
+	expect(store.get(onlyCopyId())).toMatchObject({ scope_id: boundary, body_text: "Test body" });
+});
