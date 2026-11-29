@@ -329,6 +329,28 @@ function resolveCrossSessionDedupWindowMs(): number {
 	return Math.min(Math.floor(parsed), MAX_CROSS_SESSION_DEDUP_WINDOW_MS);
 }
 
+/** Changes whenever a Project mapping is added, removed or edited. */
+function projectScopeMappingsVersion(db: Database): string {
+	return JSON.stringify(
+		db.prepare("SELECT COUNT(*), MAX(id), MAX(updated_at) FROM project_scope_mappings").raw().get(),
+	);
+}
+
+/**
+ * The scope a new memory resolves to now, and the scope to write once the write lock is held:
+ * the same one unless a Project mapping changed in between, such as a Project getting its
+ * boundary, in which case it resolves again under the lock.
+ */
+function resolveWriteScope(db: Database, sessionId: number, workspaceId: string | null) {
+	const resolve = () => resolveSessionScopeId(db, { sessionId, workspaceId });
+	const version = projectScopeMappingsVersion(db);
+	const scopeId = resolve();
+	return {
+		scopeId,
+		underLock: () => (projectScopeMappingsVersion(db) === version ? scopeId : resolve()),
+	};
+}
+
 function isSameSessionDedupConstraintError(error: unknown): boolean {
 	const message = error instanceof Error ? error.message.toLowerCase() : "";
 	return (
@@ -1342,10 +1364,8 @@ export class MemoryStore {
 
 		// Resolve provenance fields
 		const provenance = this.resolveProvenance(metaPayload);
-		const scopeId = resolveSessionScopeId(this.db, {
-			sessionId,
-			workspaceId: provenance.workspace_id,
-		});
+		const scope = resolveWriteScope(this.db, sessionId, provenance.workspace_id);
+		const { scopeId } = scope;
 
 		// Denormalize the session's project name onto memory_items so that
 		// cross-device sync (which does not replicate sessions) can still
@@ -1411,7 +1431,7 @@ export class MemoryStore {
 						rev: 1,
 						dedup_key: dedupKey,
 						import_key: importKey,
-						scope_id: scopeId,
+						scope_id: scope.underLock(),
 						project: sessionProject,
 					});
 

@@ -103,6 +103,16 @@ function insertReceivedCopy(db: Db): number {
 	);
 }
 
+/** Another Project's mapping to the scope this Project's boundary would use. */
+function insertForeignMapping(db: Db): void {
+	const other = "https://git.example.invalid/acme/other.git";
+	db.prepare(
+		`INSERT INTO project_scope_mappings(
+		 workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+		 ) VALUES (?, ?, ?, 1000, 'share_operation', ?, ?)`,
+	).run(other, other, BOUNDARY, at(), at());
+}
+
 function scopeOf(db: Db, memoryId: number): unknown {
 	return db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId);
 }
@@ -480,6 +490,103 @@ describe("recipient-policy boundary safety", () => {
 		expect(scopeOf(db, receivedId)).toBe("local-default");
 	});
 
+	it("refuses a reused boundary that a mapping assigns to another Project", async () => {
+		const memoryId = insertNeverSharedProject(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		insertForeignMapping(db);
+		const { boundary, effects } = coordinator(db);
+
+		const outcome = await reconcile(db, effects, "worker-foreign-scope");
+
+		expect(outcome.safeErrorCode).toBe("recipient_policy_boundary_assigned_elsewhere");
+		expect(boundary.createOrGetBoundary).not.toHaveBeenCalled();
+		expect(boundary.grantMembership).not.toHaveBeenCalled();
+		expect(effects.grant).not.toHaveBeenCalled();
+		expect(scopeOf(db, memoryId)).toBe("local-default");
+	});
+});
+
+describe("recipient-policy boundary safety under change", () => {
+	it("moves nothing when a recipient is removed while the final listing is read", async () => {
+		const memoryId = insertNeverSharedProject(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		insertIdentity(db, "identity-mate", MATE_DEVICE, 0);
+		insertUserRecipient(db, "identity", "identity-mate");
+		const { effects, members } = coordinator(db);
+		const snapshot = effects.snapshot;
+		let granted = false;
+		const grant = effects.grant;
+		effects.grant = vi.fn(async (input) => {
+			granted = true;
+			return grant(input);
+		});
+		effects.snapshot = vi.fn(async (input) => {
+			// The Viewer saves the removal while reconciliation reads the final listing.
+			if (granted) {
+				granted = false;
+				db.prepare(
+					"UPDATE project_recipients SET status = 'revoked' WHERE recipient_id = 'identity-mate'",
+				).run();
+			}
+			return snapshot(input);
+		});
+		const scopeAtRevoke: unknown[] = [];
+		const revoke = effects.revoke;
+		effects.revoke = vi.fn(async (input) => {
+			scopeAtRevoke.push(scopeOf(db, memoryId));
+			return revoke(input);
+		});
+
+		const raced = await reconcile(db, effects, "worker-raced");
+		const movedAfterRace = scopeOf(db, memoryId);
+		const mappedAfterRace = mappings(db);
+		wakeRecipientPoliciesForProjectIdentities(db, [PROJECT], at(600_000));
+		const retried = await reconcile(db, effects, "worker-after-removal");
+
+		expect(raced.status).toBe("stale");
+		expect(movedAfterRace).toBe("local-default");
+		expect(mappedAfterRace).toEqual([]);
+		expect(retried.revokedDeviceIds).toEqual([MATE_DEVICE]);
+		expect(scopeAtRevoke).toEqual(["local-default"]);
+		expect([...members]).toEqual([OWNER_DEVICE]);
+		expect(scopeOf(db, memoryId)).toBe(BOUNDARY);
+	});
+
+	it("writes no mapping when a recipient is removed during a retry's final listing", async () => {
+		// Arrange: the first pass moved the memories and crashed before the mapping. The retry's
+		// pass re-checks the members, and the Viewer saves a removal while it reads the listing.
+		insertNeverSharedProject(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		insertIdentity(db, "identity-mate", MATE_DEVICE, 0);
+		insertUserRecipient(db, "identity", "identity-mate");
+		const { effects } = coordinator(db);
+		db.exec(`CREATE TRIGGER crash_before_mapping BEFORE INSERT ON project_scope_mappings
+			BEGIN SELECT RAISE(ABORT, 'crash'); END`);
+		await reconcile(db, effects, "worker-crash");
+		db.exec("DROP TRIGGER crash_before_mapping");
+		let snapshots = 0;
+		const snapshot = effects.snapshot;
+		effects.snapshot = vi.fn(async (input) => {
+			snapshots += 1;
+			// The retry's pass lists the boundary first to plan and last to verify.
+			if (snapshots === 2) {
+				db.prepare(
+					"UPDATE project_recipients SET status = 'revoked' WHERE recipient_id = 'identity-mate'",
+				).run();
+			}
+			return snapshot(input);
+		});
+		wakeRecipientPoliciesForProjectIdentities(db, [PROJECT], at(600_000));
+
+		const retried = await reconcile(db, effects, "worker-retry-raced");
+
+		expect(retried.status).toBe("stale");
+		expect(mappings(db)).toEqual([]);
+	});
+
 	it("refuses before any coordinator write when this device's owner binding ended", async () => {
 		insertNeverSharedProject(db);
 		db.prepare(
@@ -540,6 +647,13 @@ describe("recipient-policy refusals the review and the save share", () => {
 			'local-default', ?, 'shared:default')`).run(at(), at(), OWNER_DEVICE);
 
 		expectRefused("shared:default", "recipient_policy_project_identity_local");
+	});
+
+	it("refuses a Project whose boundary a mapping assigns to another Project", () => {
+		insertNeverSharedProject(db);
+		insertForeignMapping(db);
+
+		expectRefused(PROJECT, "recipient_policy_boundary_assigned_elsewhere");
 	});
 
 	it("refuses a Project with two exact mapping rows for one boundary", () => {

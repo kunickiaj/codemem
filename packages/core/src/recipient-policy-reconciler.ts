@@ -92,7 +92,7 @@ export interface RecipientPolicyReconcilerEffects {
 	provisionBoundary?(input: {
 		canonicalProjectIdentity: string;
 		runStep: (stepKey: string, effectId: string, work: () => Promise<void> | void) => Promise<void>;
-		reconcileMembers(scopeId: string): Promise<void>;
+		reconcileMembers(scopeId: string): Promise<{ assertCurrent(): void }>;
 	}): Promise<void>;
 }
 
@@ -141,6 +141,7 @@ const RETRYABLE_ACTIVE_AUTHORITY_ERRORS = new Set([
 ]);
 const SAFE_RECONCILIATION_ERRORS = new Set([
 	"recipient_policy_active_managed_scope_required",
+	"recipient_policy_boundary_assigned_elsewhere",
 	"recipient_policy_shared_scope_boundary",
 	"recipient_policy_authority_state_missing",
 	"recipient_policy_capability_undetermined",
@@ -416,6 +417,21 @@ function hasActiveUserRecipient(db: Database, projectId: string): boolean {
 const BOUNDARY_MEMBERSHIP_PENDING = "recipient_policy_boundary_membership_pending";
 
 /**
+ * Throws when the recipients derive different devices than the ones the pass verified the
+ * boundary's members against. Called inside the transaction that moves memories, so a removal
+ * committed before that transaction stops the move.
+ */
+function assertDesiredUnchanged(
+	run: RecipientPolicyReconciliationRun,
+	verifiedDigest: string | undefined,
+): void {
+	const current = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
+	if (current.status !== "eligible" || current.desiredDevicesDigest !== verifiedDigest) {
+		throw new Error("recipient_policy_generation_stale");
+	}
+}
+
+/**
  * Gives a Project that a user gave recipients while it had no boundary or mapping at all its
  * boundary, through the steps of generation 0, and returns the reconciliation pass that ran
  * inside it. Provisioning runs that pass once the boundary exists and moves memories only after
@@ -448,17 +464,31 @@ async function reconcileWithProvisionedBoundary(
 				);
 			},
 			reconcileMembers: async (scopeId) => {
-				pass.result = await reconcileMembership(run, startedAt, { scopeId });
+				const verified: { desiredDevicesDigest?: string } = {};
+				pass.result = await reconcileMembership(run, startedAt, { scopeId }, verified);
 				const { status } = pass.result;
 				if (status !== "active" && status !== "parity_pending") {
 					throw new Error(BOUNDARY_MEMBERSHIP_PENDING);
 				}
+				return { assertCurrent: () => assertDesiredUnchanged(run, verified.desiredDevicesDigest) };
 			},
 		});
 	} catch (error) {
-		// The members aren't right yet, so no memory moved. The next pass tries again.
+		// The members aren't right yet, or the recipients changed after the pass checked them,
+		// so no memory moved. The next pass tries again.
 		if (pass.result && error instanceof Error && error.message === BOUNDARY_MEMBERSHIP_PENDING) {
 			return pass.result;
+		}
+		if (error instanceof Error && error.message === "recipient_policy_generation_stale") {
+			authority(run, { safeErrorCode: error.message, now: run.effects.now() });
+			return result(
+				run.projectId,
+				"stale",
+				run.activeGeneration,
+				error.message,
+				run.revokedDeviceIds,
+				run.grantedDeviceIds,
+			);
 		}
 		throw error;
 	}
@@ -2076,10 +2106,14 @@ async function reconcileMembership(
 	run: RecipientPolicyReconciliationRun,
 	startedAt: string,
 	managedBoundary: ManagedProjectBoundary,
+	observed: { desiredDevicesDigest?: string } = {},
 ): Promise<RecipientPolicyReconcileResult> {
 	const initialStage = await prepareInitialReconciliation(run, startedAt, managedBoundary);
 	if (initialStage.kind === "complete") return initialStage.result;
 	const initial = initialStage.value;
+	if (initial.desired.status === "eligible") {
+		observed.desiredDevicesDigest = initial.desired.desiredDevicesDigest;
+	}
 	const grantStage = await prepareGrantEffects(run, initial);
 	if (grantStage.kind === "complete") return grantStage.result;
 	const prepared = grantStage.value;

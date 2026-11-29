@@ -1647,6 +1647,19 @@ describe("a Project that can't be given a recipient", () => {
 		);
 	});
 
+	it("explains a save refused because the Project's Space belongs to another Project", async () => {
+		vi.mocked(api.commitRecipientPolicyEdges).mockRejectedValueOnce(
+			new Error("recipient_policy_boundary_assigned_elsewhere"),
+		);
+		await addExampleCo();
+
+		await confirmChanges();
+
+		expect(document.body.textContent).toContain(
+			"This Project's Space is already assigned to a different Project. Nothing changed.",
+		);
+	});
+
 	it("explains a save refused for a Project assigned to another Space", async () => {
 		vi.mocked(api.commitRecipientPolicyEdges).mockRejectedValueOnce(
 			new Error("recipient_policy_project_mapping_conflict"),

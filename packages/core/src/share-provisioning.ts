@@ -231,13 +231,6 @@ function memoryCandidateIdentity(
 	row: MemoryCandidateRow,
 	repositoryIdentities: ReadonlyMap<string, string>,
 ): string {
-	return memoryCandidateWorkspace(row, repositoryIdentities).value;
-}
-
-function memoryCandidateWorkspace(
-	row: MemoryCandidateRow,
-	repositoryIdentities: ReadonlyMap<string, string>,
-) {
 	return canonicalWorkspaceIdentity({
 		gitRemote: row.git_remote,
 		gitBranch: row.git_branch,
@@ -249,7 +242,7 @@ function memoryCandidateWorkspace(
 		cwd: row.cwd,
 		project: row.project,
 		workspaceId: row.workspace_id,
-	});
+	}).value;
 }
 
 function projectShareCandidates(db: Database, canonicalIdentity: string): MemoryCandidateRow[] {
@@ -967,6 +960,8 @@ export async function provisionManagedBoundary(
 	effects: {
 		createOrGetBoundary: ShareProvisioningDependencies["createOrGetBoundary"];
 		grantMembers(): Promise<void>;
+		/** Throws to stop, inside each transaction that moves memories, before anything moves. */
+		beforeMove?(): void;
 	},
 	runStep: ManagedBoundaryStepRunner,
 ): Promise<void> {
@@ -987,7 +982,13 @@ export async function provisionManagedBoundary(
 	await runStep(
 		`memory_reassignment:${stepIdentity}`,
 		`memory-reassignment:${operationId}:${stepIdentity}`,
-		() => moveProjectMemories(db, project, operationId, input.initiatingDeviceId),
+		() =>
+			db
+				.transaction(() => {
+					effects.beforeMove?.();
+					moveProjectMemories(db, project, operationId, input.initiatingDeviceId);
+				})
+				.immediate(),
 	);
 	// A memory written after the move above, or between a crash and this retry, would stay on
 	// its old scope once the mapping exists. Moving whatever is left and mapping in one
@@ -995,6 +996,7 @@ export async function provisionManagedBoundary(
 	await runStep(`project_assignment:${stepIdentity}`, project.boundaryId, () =>
 		db
 			.transaction(() => {
+				effects.beforeMove?.();
 				const remaining = withRemainingMemories(db, project, input.initiatingDeviceId);
 				moveProjectMemories(db, remaining, operationId, input.initiatingDeviceId);
 				exactMapping(db, project);
@@ -1006,19 +1008,72 @@ export async function provisionManagedBoundary(
 const GIT_IDENTITY_SOURCES = new Set(["git_remote", "git_remote_branch", "git_repository"]);
 
 /**
- * Whether the Project's identity comes from a Git remote, so another device can match it. A
- * folder path, a workspace name such as `shared:default`, or a digest only means something here.
+ * Whether a repository identity names a network remote: a URL, or `host:path` as Git writes
+ * it. A repository without a remote is identified by its local `.git` directory, and a `file:`
+ * remote or a local path is only reachable here.
+ */
+function isNetworkRemote(identity: string): boolean {
+	const value = identity.trim();
+	if (/^file:/iu.test(value) || /^[A-Za-z]:[\\/]/u.test(value)) return false;
+	if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(value)) return true;
+	return /^(?:[^/@:\s]+@)?[^/:\s]+:[^\s]+$/u.test(value);
+}
+
+/**
+ * Whether a session this device started records the Project through a Git remote, so another
+ * device can match it. A folder path, a repository with no remote, or a workspace name such as
+ * `shared:default` only means something here.
  */
 function hasGitRemoteEvidence(
 	db: Database,
 	canonicalIdentity: string,
 	repositoryIdentities: ReadonlyMap<string, string>,
 ): boolean {
-	if ([...repositoryIdentities.values()].includes(canonicalIdentity)) return true;
-	return memoryCandidates(db).some((row) => {
-		const workspace = memoryCandidateWorkspace(row, repositoryIdentities);
-		return workspace.value === canonicalIdentity && GIT_IDENTITY_SOURCES.has(workspace.source);
+	const sessions = db
+		.prepare(`SELECT cwd, project, git_remote, git_branch, metadata_json FROM sessions
+			WHERE COALESCE(TRIM(user), '') <> 'sync'
+			AND COALESCE(TRIM(tool_version), '') <> 'sync_replication'`)
+		.all() as Array<{
+		cwd: string | null;
+		project: string | null;
+		git_remote: string | null;
+		git_branch: string | null;
+		metadata_json: string | null;
+	}>;
+	return sessions.some((session) => {
+		const workspace = canonicalWorkspaceIdentity({
+			gitRemote: session.git_remote,
+			gitBranch: session.git_branch,
+			repositoryIdentity: repositoryIdentityForWorkspace(repositoryIdentities, {
+				cwd: session.cwd,
+				gitRemote: session.git_remote,
+				metadataJson: session.metadata_json,
+			}),
+			cwd: session.cwd,
+			project: session.project,
+		});
+		return (
+			workspace.value === canonicalIdentity &&
+			GIT_IDENTITY_SOURCES.has(workspace.source) &&
+			isNetworkRemote(workspace.value)
+		);
 	});
+}
+
+/** Whether a mapping assigns one of these boundaries to a Project other than this one. */
+function boundaryAssignedElsewhere(
+	evidence: ProvisioningMappingEvidence,
+	canonicalIdentity: string,
+	boundaryIds: ReadonlySet<string>,
+): boolean {
+	return evidence.mappings.some(
+		(mapping) =>
+			boundaryIds.has(mapping.scope_id) &&
+			canonicalRepositoryProjectIdentity(
+				evidence.repositoryIdentities,
+				mapping.workspace_identity ?? mapping.project_pattern,
+			) !== canonicalIdentity,
+	);
 }
 
 /**
@@ -1043,7 +1098,10 @@ function hasDuplicateExactMappings(
 	return new Set(workspaces).size !== workspaces.length;
 }
 
-export type ManagedBoundaryRefusal = "project_mapping_conflict" | "project_identity_local";
+export type ManagedBoundaryRefusal =
+	| "boundary_assigned_elsewhere"
+	| "project_mapping_conflict"
+	| "project_identity_local";
 
 /**
  * Why this Project can't be given one of the boundaries `boundaryIds`, or null when it can or
@@ -1059,7 +1117,11 @@ export function managedBoundaryRefusal(
 		evidence.repositoryIdentities,
 		input.canonicalIdentity,
 	);
-	const fit = mappingFit(canonicalIdentity, new Set(input.boundaryIds), evidence);
+	const boundaryIds = new Set(input.boundaryIds);
+	if (boundaryAssignedElsewhere(evidence, canonicalIdentity, boundaryIds)) {
+		return "boundary_assigned_elsewhere";
+	}
+	const fit = mappingFit(canonicalIdentity, boundaryIds, evidence);
 	if (fit === "conflict" || hasDuplicateExactMappings(evidence, canonicalIdentity)) {
 		return "project_mapping_conflict";
 	}

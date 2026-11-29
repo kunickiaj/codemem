@@ -24,6 +24,8 @@ export const RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT =
 	"recipient_policy_project_mapping_conflict";
 export const RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL = "recipient_policy_project_identity_local";
 export const RECIPIENT_POLICY_OWNER_IDENTITY_REQUIRED = "recipient_policy_owner_identity_required";
+export const RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE =
+	"recipient_policy_boundary_assigned_elsewhere";
 export const RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED =
 	"recipient_policy_group_selection_required";
 
@@ -60,6 +62,8 @@ export function recipientPolicyBoundaryRefusal(
 		canonicalIdentity: projectId,
 		boundaryIds: input.groupIds.map((groupId) => managedProjectScopeId(groupId, projectId)),
 	});
+	if (refusal === "boundary_assigned_elsewhere")
+		return RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE;
 	if (refusal === "project_mapping_conflict") return RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT;
 	// Only a Project that still needs a new boundary is refused for its identity or group: one
 	// that already maps to its boundary waits for this device to cache that scope.
@@ -124,9 +128,11 @@ export function provisionRecipientPolicyBoundary(
 		runStep: ManagedBoundaryStepRunner;
 		/**
 		 * Brings the boundary's members to exactly the devices its recipients derive, revoking
-		 * any left over, and throws unless they match. No memory moves before it returns.
+		 * any left over, and throws unless they match. No memory moves before it returns. The
+		 * returned check throws when the recipients changed since, and runs inside each
+		 * transaction that moves memories.
 		 */
-		reconcileMembers(scopeId: string): Promise<void>;
+		reconcileMembers(scopeId: string): Promise<{ assertCurrent(): void }>;
 	},
 	deps: RecipientPolicyBoundaryDependencies,
 ): Promise<void> {
@@ -142,6 +148,7 @@ export function provisionRecipientPolicyBoundary(
 		await assertReassignCapability(deps, requiredCapabilityDeviceIds);
 		bindOwner(db, deps, project.canonicalIdentity);
 		const operationId = `recipient-policy-boundary:${project.boundaryId}`;
+		let reconciled: { assertCurrent(): void } | null = null;
 		const grantMembers = async () => {
 			const effectId = `space-grant:${project.boundaryId}:${initiatingDeviceId}:1`;
 			await input.runStep(`space_grant:${initiatingDeviceId}`, effectId, async () => {
@@ -162,12 +169,16 @@ export function provisionRecipientPolicyBoundary(
 			);
 			// A reused boundary can still hold a grant from an interrupted share whose recipient
 			// was removed since. Reconciliation revokes it before any memory moves.
-			await input.reconcileMembers(project.boundaryId);
+			reconciled = await input.reconcileMembers(project.boundaryId);
+		};
+		const beforeMove = () => {
+			if (!reconciled) throw new Error("recipient_policy_generation_stale");
+			reconciled.assertCurrent();
 		};
 		await provisionManagedBoundary(
 			db,
 			{ project, groupId, operationId, initiatingDeviceId, stepIdentity: "project" },
-			{ createOrGetBoundary: deps.createOrGetBoundary, grantMembers },
+			{ createOrGetBoundary: deps.createOrGetBoundary, grantMembers, beforeMove },
 			input.runStep,
 		);
 	});
