@@ -552,6 +552,34 @@ it.each([
 	},
 );
 
+it.each([
+	["ops", 3, 2],
+	["ops", 5, 2],
+	["snapshot merge", 3, 2],
+	["snapshot merge", 5, 1],
+] as const)(
+	"%s handles already-duplicated attributed copies like ordinary sync (rev %i, %i rows)",
+	async (path, rev, count) => {
+		await announce({ listMoves: async () => ({ moves: [] }) });
+		memory({ id: "received-copy", origin: peer });
+		const newer = memory({ id: "received-copy", origin: peer });
+		db().prepare("UPDATE memory_items SET rev = 4 WHERE id = ?").run(newer);
+		const receive = () =>
+			["first-update", "second-update"].map((opId) => {
+				applyTestArrival(path, source, rev, now, { opId, validateScope: true });
+				return receivedCopies();
+			});
+
+		db().exec("SAVEPOINT without_move");
+		const ordinary = receive();
+		db().exec("ROLLBACK TO without_move; RELEASE without_move");
+		await announce();
+
+		for (const rows of ordinary) expect(rows).toHaveLength(count);
+		expect(receive()).toEqual(ordinary);
+	},
+);
+
 function receivedCopies() {
 	return db()
 		.prepare(`SELECT scope_id, origin_device_id, body_text

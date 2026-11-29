@@ -88,8 +88,9 @@ function sameScopeMovePlan(
 	).filter(storedSyncVisibilityAllowed);
 	const unattributed = hasUnattributedOrigin(item.origin);
 	const attributed = unattributed ? [] : rows.filter((row) => row.origin_device_id === item.origin);
+	if (attributed.length > 1) return null;
 	const [copy] = attributed;
-	if (attributed.length === 1 && copy) return planForCopy(item, item.scopeId, copy);
+	if (copy) return planForCopy(item, item.scopeId, copy);
 
 	const candidates = unattributed
 		? rows
