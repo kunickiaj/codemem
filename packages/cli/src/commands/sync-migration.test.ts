@@ -185,6 +185,7 @@ it("reports the latest waiting device after reopening the store and drops it aft
 		const pass = (move: NonNullable<Parameters<typeof runProjectMoves>[3]>["move"]) =>
 			runProjectMoves(db, config, "desktop", {
 				readAccess: async () => access,
+				readMoveLog: async () => ({ moves: [] }),
 				readTeamRemovals: async () => [],
 				move,
 			});

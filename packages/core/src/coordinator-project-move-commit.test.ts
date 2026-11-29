@@ -87,6 +87,7 @@ it.each(["off", "on"] as const)(
 		const { store } = setupStore("SQLite", { databasePath: coordinatorPath });
 		const keysDir = join(directory, "keys");
 		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", undefined);
+		vi.stubEnv("CODEMEM_KEYS_DIR", keysDir);
 		const config = readCoordinatorSyncConfig({
 			sync_coordinator_url: "https://coordinator.example",
 			sync_coordinator_group: "g",
@@ -137,6 +138,8 @@ it.each(["off", "on"] as const)(
 			});
 			if (mode === "on") expect(move).toMatchObject({ kind: "moved", deviceIds: [deviceId] });
 			else expect(move).toEqual({ kind: "devices_not_updated", deviceIds: [deviceId] });
+			const log = await projectMoveAdminEffects(config).readMoveLog(db, "g");
+			expect(log?.moves).toHaveLength(mode === "on" ? 1 : 0);
 		} finally {
 			fetch.mockRestore();
 			vi.unstubAllEnvs();

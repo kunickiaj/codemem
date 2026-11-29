@@ -203,7 +203,7 @@ function signedCoordinatorGet(
 		nonce: request.nonce,
 	});
 	return requestJson("GET", url, {
-		headers,
+		headers: { ...headers, "Cache-Control": "no-cache" },
 		redirect: "error",
 	}).then(([status, payload]) => {
 		if (options?.allowUnavailable && (status === 404 || status === 503)) return { moves: [] };
@@ -212,6 +212,22 @@ function signedCoordinatorGet(
 		}
 		return payload;
 	});
+}
+
+export function fetchCoordinatorProjectMoveLog(
+	db: Database,
+	baseUrl: string,
+	groupId: string,
+	options: { keysDir?: string | null; dbPath?: string; allowUnavailable?: boolean },
+) {
+	return signedCoordinatorGet(
+		db,
+		`${baseUrl}${PROJECT_MOVES_PATH}?group_id=${encodeURIComponent(groupId)}`,
+		newRequest(),
+		options.keysDir,
+		options.dbPath,
+		{ allowUnavailable: options.allowUnavailable === true },
+	);
 }
 
 function authenticatedFetchers(
@@ -223,14 +239,7 @@ function authenticatedFetchers(
 		signedCoordinatorGet(db, url, request, opts.keysDir, opts.dbPath);
 	return {
 		listProjectMoves: (groupId) =>
-			signedCoordinatorGet(
-				db,
-				`${baseUrl}${PROJECT_MOVES_PATH}?group_id=${encodeURIComponent(groupId)}`,
-				newRequest(),
-				opts.keysDir,
-				opts.dbPath,
-				{ allowUnavailable: true },
-			),
+			fetchCoordinatorProjectMoveLog(db, baseUrl, groupId, { ...opts, allowUnavailable: true }),
 		listScopes: async (groupId, request) =>
 			(await get(
 				`${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`,

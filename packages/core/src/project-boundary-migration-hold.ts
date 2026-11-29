@@ -42,7 +42,7 @@ const CLEAR_REASONS: readonly MigrationHoldClearReason[] = [
 
 export interface ProjectBoundaryMigrationHold {
 	boundaryScopeId: string;
-	/** The record's generation. Null when the stored row is not a valid record, which nothing can clear. */
+	/** The completed record's generation. A request cannot be cleared before confirmation. */
 	generation: number | null;
 	held: boolean;
 	clearedReason: MigrationHoldClearReason | null;
@@ -127,7 +127,7 @@ export function getProjectBoundaryMigrationHold(
 	boundaryScopeId: string,
 ): ProjectBoundaryMigrationHold | null {
 	const row = readRow(db, boundaryScopeId);
-	return row && row.state !== "requested" ? holdFromRow(row) : null;
+	return row ? holdFromRow(row) : null;
 }
 
 /**

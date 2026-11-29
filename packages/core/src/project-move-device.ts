@@ -194,12 +194,12 @@ export function adoptProjectMoves(
 			reconcilePreviouslyPulledProjectMove(db, source, boundary);
 		}
 		if (!repos || !isOlderScope(db, source, authority)) continue;
-		remapProject(db, move, authority.groupId, repos);
+		planProjectRemap(db, move, authority.groupId, repos)?.();
 	}
 }
 
-/** Runs inside the caller's move transaction. An admin already knows the Project identity. */
-export function remapProject(
+/** Prepares the mapping write without changing the store. Apply it in the same transaction. */
+export function planProjectRemap(
 	db: Database,
 	move: Move,
 	groupId: string,
@@ -237,7 +237,7 @@ export function remapProject(
 		!recoveringMapping
 	)
 		return;
-	replaceProjectMapping(db, boundary, project, aliases);
+	return () => replaceProjectMapping(db, boundary, project, aliases);
 }
 
 function recordLocalMove(db: Database, source: string, boundary: string) {

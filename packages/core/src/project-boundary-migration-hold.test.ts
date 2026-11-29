@@ -194,9 +194,10 @@ describe("a stored row that cannot be read", () => {
 	});
 });
 
-it("does not treat a requested move as a migration record or a hold", () => {
+it("holds reconciliation without treating a request as a completed migration", () => {
 	store(1);
 	db.exec("UPDATE project_boundary_migrations SET state = 'requested'");
 	expect(listProjectBoundaryMigrationRecords(db)).toEqual([]);
-	expect(hold()).toBeNull();
+	expect(hold()?.held).toBe(true);
+	expect(clear(1)).toBe(false);
 });

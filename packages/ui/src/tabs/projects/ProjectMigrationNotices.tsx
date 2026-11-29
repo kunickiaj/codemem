@@ -15,6 +15,8 @@ function notice(issue: ProjectMoveIssue): string {
 			return "Stays in its older sharing setup because its Team belongs to another coordinator group.";
 		case "git_remote_missing":
 			return "Add a Git remote to identify this Project.";
+		case "mapping_conflict":
+			return "Stays in its older sharing setup because this device already shares it another way.";
 		case "access_needs_attention":
 			return "Stays in its older sharing setup because its current access couldn't be confirmed.";
 	}

@@ -257,6 +257,32 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 describe("migration hold before recipient-policy boundary provisioning", () => {
+	it("cannot provision a boundary after the coordinator copied members but its reply was lost", async () => {
+		insertNeverSharedProject(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { boundary, effects, members } = coordinator(db);
+		members.add(OWNER_DEVICE);
+		db.prepare(`INSERT INTO project_boundary_migrations
+			(boundary_scope_id,source_scope_id,state,generation,admin_intent_json,created_at,updated_at)
+			VALUES (?, 'older', 'requested', 1, ?, ?, ?)`).run(
+			BOUNDARY,
+			JSON.stringify(PROJECT),
+			at(),
+			at(),
+		);
+
+		expect(await reconcile(db, effects, "worker-after-lost-reply")).toMatchObject({
+			status: "waiting",
+			safeErrorCode: "project_move_recipients_pending",
+		});
+		expect(boundary.createOrGetBoundary).not.toHaveBeenCalled();
+		expect(boundary.grantMembership).not.toHaveBeenCalled();
+		expect(effects.grant).not.toHaveBeenCalled();
+		expect(effects.revoke).not.toHaveBeenCalled();
+		expect(mappings(db)).toEqual([]);
+	});
+
 	it("waits for a migration hold before provisioning an unmapped Project", async () => {
 		const memoryId = insertNeverSharedProject(db);
 		insertTeam(db, "team-research");

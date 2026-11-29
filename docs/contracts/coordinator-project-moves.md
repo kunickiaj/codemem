@@ -152,20 +152,31 @@ A move record:
 
 ## What the admin device records
 
-Before asking the coordinator to move a Project, the admin device saves its
-planned recipients and exclusions in the local move record as `requested`. That
-state does not affect sync or reconciliation. The next admin pass retries the
-request even if the device no longer has a local mapping or memory for the
-Project. An explicit refusal discards the request so the admin can plan again.
+Before asking the coordinator to move a Project, the admin device saves the
+Project identity and older setup in a local `requested` record. The request
+pauses membership reconciliation and boundary provisioning. Sync still treats
+the Project as unmoved until the coordinator confirms it. The admin checks that
+it can repoint the Project mapping and calculates exclusions and the Team
+removal sequence each time it sends the request. Before retrying, the admin
+reads the group's move log for that pass. If the log confirms the move, the
+admin uses its copied membership and skips the pre-move checks. If the log
+cannot be read, the admin keeps the request without sending or discarding it.
+Once a current log shows no move, a refusal or a plan that rules out the move
+discards the request.
 
-After the coordinator confirms a new or repeated move, the admin records the
-recipients and Project mapping, marks the move committed, and ends the
-reconciliation skip in one transaction. Until recipients exist, reconciliation
-does not grant or revoke membership. Afterwards, ordinary reconciliation
-enforces the saved recipients. A copied device they no longer cover loses
-access on its next reconciliation pass. Devices without the admin secret
-cannot reconcile coordinator access, so there is no need to clear their
-local skip.
+After the coordinator confirms a new or repeated move, the admin uses the
+copied membership and current policy to decide the recipients. A linked
+person outside the Team gets a direct share if the coordinator copied one of
+their devices. A copied device bound to nobody cannot be a recipient. The
+ordinary reconciliation pass revokes it.
+
+The admin records the recipients and mapping and ends the reconciliation skip
+in one transaction. A conflicting mapping leaves the skip in place. The device
+that requested the move can finish it without a local mapping or memory. A
+second admin device can take over only if it can identify the Project, because
+the coordinator's move log does not contain the Project identity. Devices
+without the admin secret cannot reconcile membership, so their local skip
+does not need to clear.
 
 Recipients are people and Teams, never devices:
 

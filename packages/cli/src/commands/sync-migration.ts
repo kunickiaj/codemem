@@ -28,6 +28,8 @@ function sourceRowsText(rows: Array<{ source_scope_id: string; remaining_rows: n
 		.join("\n");
 }
 
+const STAYS = "Stays in its older sharing setup because";
+
 function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>): string {
 	switch (report.state) {
 		case "not_applicable":
@@ -49,25 +51,20 @@ function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>):
 				observed,
 				sourceRowsText(report.adopted_sources),
 				`Local filter evidence: ${report.local_filters}. Other devices have not been checked.`,
-				...(moves ?? []).flatMap(({ projectName, plan, multipleSources }) => {
-					if (multipleSources)
-						return [
-							`${projectName}: Stays in its older sharing setup because it was found in more than one.`,
-						];
+				...(moves ?? []).flatMap(({ projectName, plan, multipleSources, mappingConflict }) => {
+					if (multipleSources) return [`${projectName}: ${STAYS} it was found in more than one.`];
 					if (!plan) return [`${projectName}: Add a Git remote to identify this Project.`];
+					if (mappingConflict)
+						return [`${projectName}: ${STAYS} this device already shares it another way.`];
 					if (plan.teamInAnotherGroup)
-						return [
-							`${projectName}: Stays in its older sharing setup because its Team belongs to another coordinator group.`,
-						];
+						return [`${projectName}: ${STAYS} its Team belongs to another coordinator group.`];
 					return [
-						`${projectName}: ${plan.recipients.map(({ name }) => name).join(", ") || "No recipients found"}`,
+						`${projectName}: ${recipientNames(plan.recipients)}`,
 						...plan.unlinkedDevices.map(
 							({ name }) => `  In Devices, link ${name} to a person or remove it.`,
 						),
 						...(plan.needsAttention
-							? [
-									"  Stays in its older sharing setup because its current access couldn't be confirmed.",
-								]
+							? [`  ${STAYS} its current access couldn't be confirmed.`]
 							: []),
 						...plan.newReceivers.map(({ name }) => `  ${name} will start receiving this Project.`),
 						...plan.excludedDevices.map(
@@ -82,6 +79,10 @@ function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>):
 				.join("\n");
 		}
 	}
+}
+
+function recipientNames(recipients: ReadonlyArray<{ name: string }>): string {
+	return recipients.map(({ name }) => name).join(", ") || "No recipients found";
 }
 
 function migrationStatus(opts: DbOpts & ConfigOpts & JsonOpts) {

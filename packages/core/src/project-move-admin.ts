@@ -15,10 +15,11 @@ import type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-rem
 import type { Database } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { clearProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
-import { recordedRepositories, remapProject } from "./project-move-device.js";
+import { planProjectRemap, recordedRepositories } from "./project-move-device.js";
 import {
 	cachedProjectMoveMembers,
 	listProjectMoveCandidates,
+	olderProjectScopes,
 	type ProjectMoveCandidate,
 	type ProjectMoveDevice,
 	type ProjectMovePlan,
@@ -31,6 +32,7 @@ import {
 	recordProjectMoveWait,
 } from "./project-move-waits.js";
 import { columnExists } from "./schema-lookups.js";
+import { fetchCoordinatorProjectMoveLog } from "./scope-membership-cache.js";
 import { buildBaseUrl, normalizedCoordinatorId, requestJson } from "./sync-http-client.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 
@@ -41,6 +43,7 @@ export interface ProjectMoveIssue {
 		| "multiple_sources"
 		| "team_in_another_group"
 		| "git_remote_missing"
+		| "mapping_conflict"
 		| "unlinked_devices"
 		| "devices_not_updated"
 		| "device_keys_missing"
@@ -77,15 +80,9 @@ type MoveResult =
 	| { kind: "unavailable" }
 	| { kind: "refused" };
 
-type MoveIntent = {
-	request: CommitProjectMoveInput;
-	coordinatorId: string;
-	projectIdentity: string;
-	recipients: ProjectMovePlan["recipients"];
-};
-
 export interface ProjectMoveAdminEffects {
 	readAccess(source: ProjectMoveSource): Promise<SourceAccess>;
+	readMoveLog(db: Database, groupId: string): Promise<Record<string, unknown> | null>;
 	readTeamRemovals(source: ProjectMoveSource): Promise<CoordinatorTeamMemberRemoval[]>;
 	move(input: CommitProjectMoveInput): Promise<MoveResult>;
 }
@@ -117,26 +114,48 @@ function readMoveResult(
 	body: Record<string, unknown> | null,
 	expected: CommitProjectMoveInput,
 ): MoveResult {
-	if (status === 404 || (status === 503 && body?.error === "project_moves_unavailable"))
-		return { kind: "unavailable" };
 	if (status === 409 && body?.error === "project_move_refused") return readMoveRefusal(body);
-	const move = body?.move as Partial<ProjectMove> | undefined;
+	const move = status === 200 ? readLoggedMove(body?.move, expected.groupId) : null;
 	if (
-		status === 200 &&
-		move?.version === 1 &&
-		move.group_id === expected.groupId &&
-		move.source_scope_id === expected.sourceScopeId &&
-		move.boundary_scope_id === expected.boundaryScopeId &&
-		(body?.repeated === true || move.committed_by_device_id === expected.deviceId) &&
-		typeof move.created_at === "string" &&
-		Array.isArray(move.granted_devices)
-	) {
-		const deviceIds = asDeviceIds(move.granted_devices.map((device) => device?.device_id));
-		const excludedDeviceIds = asDeviceIds(move.excluded_devices);
-		if (deviceIds?.length && excludedDeviceIds)
-			return { kind: "moved", deviceIds, excludedDeviceIds, createdAt: move.created_at };
-	}
+		move?.sourceScopeId === expected.sourceScopeId &&
+		move.boundaryScopeId === expected.boundaryScopeId &&
+		(body?.repeated === true || move.committedBy === expected.deviceId)
+	)
+		return move.result;
 	return { kind: "unavailable" };
+}
+
+function readLoggedMove(value: unknown, groupId: string) {
+	const move = value as Partial<ProjectMove> | null | undefined;
+	if (
+		move?.version !== 1 ||
+		move.group_id !== groupId ||
+		typeof move.source_scope_id !== "string" ||
+		typeof move.boundary_scope_id !== "string" ||
+		typeof move.created_at !== "string" ||
+		!Array.isArray(move.granted_devices)
+	)
+		return null;
+	const deviceIds = asDeviceIds(move.granted_devices.map((device) => device?.device_id));
+	const excludedDeviceIds = asDeviceIds(move.excluded_devices);
+	if (!deviceIds?.length || !excludedDeviceIds) return null;
+	return {
+		sourceScopeId: move.source_scope_id,
+		boundaryScopeId: move.boundary_scope_id,
+		committedBy: move.committed_by_device_id,
+		result: { kind: "moved" as const, deviceIds, excludedDeviceIds, createdAt: move.created_at },
+	};
+}
+
+function indexMoveLog(body: Record<string, unknown> | null, groupId: string) {
+	if (!Array.isArray(body?.moves)) throw new Error("project_move_log_invalid");
+	const moves = new Map<string, NonNullable<ReturnType<typeof readLoggedMove>>>();
+	for (const entry of body.moves) {
+		const move = readLoggedMove(entry, groupId);
+		if (!move || moves.has(move.boundaryScopeId)) throw new Error("project_move_log_invalid");
+		moves.set(move.boundaryScopeId, move);
+	}
+	return moves;
 }
 
 function readMoveRefusal(body: Record<string, unknown>): MoveResult {
@@ -155,6 +174,11 @@ export function projectMoveAdminEffects(config: CoordinatorSyncConfig): ProjectM
 	const readAccess = createSourceAccessReader(config, remoteUrl);
 	return {
 		readAccess,
+		readMoveLog: (db, groupId) =>
+			fetchCoordinatorProjectMoveLog(db, remoteUrl, groupId, {
+				dbPath: db.name,
+				keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
+			}),
 		readTeamRemovals: (source) =>
 			coordinatorListTeamMemberRemovalsAction({
 				groupId: source.group_id,
@@ -218,20 +242,32 @@ function createSourceAccessReader(
 	};
 }
 
-function recordRecipients(db: Database, intent: MoveIntent, now: string): void {
-	const {
-		projectIdentity,
-		recipients,
-		request: { boundaryScopeId, sourceScopeId, groupId },
-	} = intent;
+function recordRecipients(
+	db: Database,
+	projectIdentity: string,
+	source: ProjectMoveSource,
+	deviceIds: string[],
+	now: string,
+): void {
+	const boundaryScopeId = managedProjectScopeId(source.group_id, projectIdentity);
+	const intent = JSON.stringify(projectIdentity);
 	db.transaction(() => {
 		const confirmed = db
 			.prepare(`UPDATE project_boundary_migrations
 			SET state = 'committed', admin_intent_json = NULL, updated_at = ?
 			WHERE boundary_scope_id = ? AND source_scope_id = ? AND admin_intent_json = ?
 			AND generation = 1 AND state IN ('requested', 'committed')`)
-			.run(now, boundaryScopeId, sourceScopeId, JSON.stringify(intent));
+			.run(now, boundaryScopeId, source.scope_id, intent);
 		if (!confirmed.changes) return;
+		const remap = planProjectRemap(
+			db,
+			{ source_scope_id: source.scope_id, boundary_scope_id: boundaryScopeId },
+			source.group_id,
+			recordedRepositories(db),
+			projectIdentity,
+		);
+		if (!remap) throw new Error("project_move_mapping_conflict");
+		const { recipients } = planProjectMove(db, projectIdentity, source, deviceIds);
 		const insert = db.prepare(
 			`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id, status,
 			 provenance, policy_revision, migration_state, idempotency_key, created_at, updated_at)
@@ -244,13 +280,7 @@ function recordRecipients(db: Database, intent: MoveIntent, now: string): void {
 				.digest("hex");
 			insert.run(projectIdentity, recipientKind, recipientId, key, `project-move:${key}`, now, now);
 		}
-		remapProject(
-			db,
-			{ source_scope_id: sourceScopeId, boundary_scope_id: boundaryScopeId },
-			groupId,
-			recordedRepositories(db),
-			projectIdentity,
-		);
+		remap();
 		if (
 			!clearProjectBoundaryMigrationHold(db, {
 				boundaryScopeId,
@@ -264,17 +294,27 @@ function recordRecipients(db: Database, intent: MoveIntent, now: string): void {
 	}).immediate();
 }
 
-async function sendMoveIntent(db: Database, intent: MoveIntent, effects: ProjectMoveAdminEffects) {
-	const result = await effects.move(intent.request);
-	if (result.kind === "moved") recordRecipients(db, intent, result.createdAt);
-	else if (result.kind !== "unavailable") {
-		const key = [intent.request.boundaryScopeId, JSON.stringify(intent)];
-		db.prepare(`DELETE FROM project_boundary_migrations WHERE boundary_scope_id = ?
-			AND admin_intent_json = ? AND state = 'requested'`).run(...key);
-		db.prepare(`UPDATE project_boundary_migrations SET admin_intent_json = NULL
-			WHERE boundary_scope_id = ? AND admin_intent_json = ?`).run(...key);
-	}
-	return result;
+function discardMoveIntent(db: Database, boundary: string, intent: string) {
+	db.prepare(`DELETE FROM project_boundary_migrations WHERE boundary_scope_id = ?
+		AND admin_intent_json = ? AND state = 'requested'`).run(boundary, intent);
+}
+
+function completeMove(
+	db: Database,
+	projectIdentity: string,
+	source: ProjectMoveSource,
+	result: Extract<MoveResult, { kind: "moved" }>,
+) {
+	// Keep confirmation even if writing the mapping or recipients rolls back.
+	db.prepare(`UPDATE project_boundary_migrations SET state = 'committed', updated_at = ?
+		WHERE boundary_scope_id = ? AND source_scope_id = ? AND admin_intent_json = ?
+		AND generation = 1 AND state IN ('requested', 'committed')`).run(
+		result.createdAt,
+		managedProjectScopeId(source.group_id, projectIdentity),
+		source.scope_id,
+		JSON.stringify(projectIdentity),
+	);
+	recordRecipients(db, projectIdentity, source, result.deviceIds, result.createdAt);
 }
 
 function planIssue(project: ProjectMoveCandidate, plan: ProjectMovePlan): ProjectMoveIssue | null {
@@ -333,46 +373,29 @@ async function moveCandidate(
 	db: Database,
 	project: ProjectMoveCandidate,
 	source: ProjectMoveSource,
-	access: SourceAccess,
 	deviceId: string,
 	effects: ProjectMoveAdminEffects,
+	retrying = false,
 ): Promise<ProjectMoveIssue | null> {
-	const boundaryScopeId = managedProjectScopeId(source.group_id, project.projectIdentity);
-	const fallbackName = (id: string) => access.enrollments.get(id)?.name;
-	const { plan, teamRemovalSeq } = db
+	const { projectIdentity } = project;
+	const { group_id: groupId, scope_id: sourceScopeId } = source;
+	const boundaryScopeId = managedProjectScopeId(groupId, projectIdentity);
+	const intent = JSON.stringify(projectIdentity);
+	const access = await effects.readAccess(source);
+	const { problem, excluded, teamRemovalSeq } = db
 		.transaction(() => ({
-			plan: planProjectMove(db, project.projectIdentity, source, access.authorized, fallbackName),
+			...checkMovePlan(db, project, source, boundaryScopeId, access, deviceId),
 			teamRemovalSeq: highestAppliedTeamRemoval(db, source),
 		}))
 		.deferred();
-	const problem = planIssue(project, plan);
-	if (problem) return problem;
-	const excluded = new Set(plan.excludedDevices.map(({ deviceId }) => deviceId));
+	if (problem) {
+		if (retrying) discardMoveIntent(db, boundaryScopeId, intent);
+		return problem;
+	}
 	if (
-		excluded.size > MAX_PROJECT_MOVE_EXCLUSIONS ||
-		excluded.has(deviceId) ||
-		!sourceBindingsMatch(
-			db,
-			access.authorized.filter((id) => !excluded.has(id)),
-			access,
-		)
-	)
-		return issue(project, "access_needs_attention");
-	const intent: MoveIntent = {
-		coordinatorId: source.coordinator_id,
-		projectIdentity: project.projectIdentity,
-		recipients: plan.recipients,
-		request: {
-			groupId: source.group_id,
-			sourceScopeId: source.scope_id,
-			boundaryScopeId,
-			deviceId,
-			excludedDeviceIds: [...excluded],
-			teamRemovalSeq,
-		},
-	};
-	const staged = db
-		.prepare(`INSERT INTO project_boundary_migrations
+		!retrying &&
+		!db
+			.prepare(`INSERT INTO project_boundary_migrations
 			(boundary_scope_id,source_scope_id,state,generation,admin_intent_json,created_at,updated_at)
 			VALUES (?,?,'requested',1,?,datetime('now'),datetime('now'))
 			ON CONFLICT(boundary_scope_id) DO UPDATE SET admin_intent_json = excluded.admin_intent_json
@@ -380,10 +403,23 @@ async function moveCandidate(
 			AND project_boundary_migrations.source_scope_id = excluded.source_scope_id
 			AND project_boundary_migrations.hold_cleared_generation IS NULL
 			AND project_boundary_migrations.admin_intent_json IS NULL`)
-		.run(boundaryScopeId, source.scope_id, JSON.stringify(intent));
-	if (!staged.changes) return null;
-	const result = await sendMoveIntent(db, intent, effects);
-	if (result.kind === "unavailable" || result.kind === "moved") return null;
+			.run(boundaryScopeId, sourceScopeId, intent).changes
+	)
+		return null;
+	const result = await effects.move({
+		groupId,
+		sourceScopeId,
+		boundaryScopeId,
+		deviceId,
+		excludedDeviceIds: [...excluded],
+		teamRemovalSeq,
+	});
+	if (result.kind === "moved") {
+		completeMove(db, projectIdentity, source, result);
+		return null;
+	}
+	if (result.kind === "unavailable") return null;
+	discardMoveIntent(db, boundaryScopeId, intent);
 	if ("deviceIds" in result) {
 		recordProjectMoveWait(db, source.scope_id, result.kind, result.deviceIds);
 		return null;
@@ -392,10 +428,53 @@ async function moveCandidate(
 	return issue(project, "access_needs_attention");
 }
 
+function checkMovePlan(
+	db: Database,
+	project: ProjectMoveCandidate,
+	source: ProjectMoveSource,
+	boundaryScopeId: string,
+	access: SourceAccess,
+	deviceId: string,
+) {
+	const { projectIdentity } = project;
+	const plan = planProjectMove(
+		db,
+		projectIdentity,
+		source,
+		access.authorized,
+		(id) => access.enrollments.get(id)?.name,
+	);
+	const excluded = new Set(plan.excludedDevices.map(({ deviceId }) => deviceId));
+	const problem = planIssue(project, plan);
+	if (problem) return { problem, excluded };
+	if (
+		!planProjectRemap(
+			db,
+			{ source_scope_id: source.scope_id, boundary_scope_id: boundaryScopeId },
+			source.group_id,
+			recordedRepositories(db),
+			projectIdentity,
+		)
+	)
+		return { problem: issue(project, "mapping_conflict"), excluded };
+	const matches =
+		access.authorized.includes(deviceId) &&
+		excluded.size <= MAX_PROJECT_MOVE_EXCLUSIONS &&
+		!excluded.has(deviceId) &&
+		sourceBindingsMatch(
+			db,
+			access.authorized.filter((id) => !excluded.has(id)),
+			access,
+		);
+	return { problem: matches ? null : issue(project, "access_needs_attention"), excluded };
+}
+
 async function retryMoveIntents(
 	db: Database,
 	config: CoordinatorSyncConfig,
 	effects: ProjectMoveAdminEffects,
+	deviceId: string,
+	issues: ProjectMoveIssue[],
 ) {
 	const attempted = new Set<string>();
 	if (
@@ -404,32 +483,64 @@ async function retryMoveIntents(
 	)
 		return attempted;
 	const rows = db
-		.prepare(`SELECT boundary_scope_id, state, updated_at, admin_intent_json FROM project_boundary_migrations
+		.prepare(`SELECT boundary_scope_id, source_scope_id, state, admin_intent_json FROM project_boundary_migrations
 		WHERE admin_intent_json IS NOT NULL AND state IN ('requested', 'committed')`)
 		.all() as Array<{
 		boundary_scope_id: string;
+		source_scope_id: string;
 		state: string;
-		updated_at: string;
 		admin_intent_json: string;
 	}>;
+	if (!rows.length) return attempted;
+	const logs = new Map<string, Promise<ReturnType<typeof indexMoveLog>>>();
+	const sources = new Map(olderProjectScopes(db).map((source) => [source.scope_id, source]));
 	for (const row of rows) {
 		attempted.add(row.boundary_scope_id);
 		try {
-			const intent = JSON.parse(row.admin_intent_json) as MoveIntent;
-			if (
-				intent.request.boundaryScopeId !== row.boundary_scope_id ||
-				normalizedCoordinatorId(intent.coordinatorId) !==
-					normalizedCoordinatorId(config.syncCoordinatorUrl) ||
-				!config.syncCoordinatorGroups.includes(intent.request.groupId)
-			)
+			const projectIdentity: unknown = JSON.parse(row.admin_intent_json);
+			const source = sources.get(row.source_scope_id);
+			if (typeof projectIdentity !== "string" || !source || !canUseSource(config, source)) continue;
+			if (managedProjectScopeId(source.group_id, projectIdentity) !== row.boundary_scope_id)
 				continue;
-			if (row.state === "committed") recordRecipients(db, intent, row.updated_at);
-			else await sendMoveIntent(db, intent, effects);
+			const project = { projectIdentity, projectName: projectIdentity, sources: [source] };
+			const groupId = source.group_id;
+			const log =
+				logs.get(groupId) ??
+				effects.readMoveLog(db, groupId).then((body) => indexMoveLog(body, groupId));
+			logs.set(groupId, log);
+			const entry = (await log).get(row.boundary_scope_id);
+			const problem = await resumeMove(db, project, source, deviceId, effects, entry, row.state);
+			if (problem) issues.push(problem);
 		} catch {
-			// The coordinator can have committed before the response or local transaction failed.
+			// Without this pass's log, neither send nor discard a request that may have committed.
 		}
 	}
 	return attempted;
+}
+
+async function resumeMove(
+	db: Database,
+	project: ProjectMoveCandidate,
+	source: ProjectMoveSource,
+	deviceId: string,
+	effects: ProjectMoveAdminEffects,
+	logged: NonNullable<ReturnType<typeof readLoggedMove>> | undefined,
+	state: string,
+) {
+	if (!logged && state === "requested")
+		return moveCandidate(db, project, source, deviceId, effects, true);
+	if (logged?.sourceScopeId === source.scope_id)
+		completeMove(db, project.projectIdentity, source, logged.result);
+	return null;
+}
+
+function canUseSource(config: CoordinatorSyncConfig, source: ProjectMoveSource): boolean {
+	const coordinator = normalizedCoordinatorId(config.syncCoordinatorUrl);
+	return (
+		coordinator !== null &&
+		config.syncCoordinatorGroups.includes(source.group_id) &&
+		normalizedCoordinatorId(source.coordinator_id) === coordinator
+	);
 }
 
 export async function runProjectMoves(
@@ -438,67 +549,40 @@ export async function runProjectMoves(
 	deviceId: string,
 	effects = projectMoveAdminEffects(config),
 ): Promise<void> {
-	const attempted = await retryMoveIntents(db, config, effects);
+	const results: ProjectMoveIssue[] = [];
+	const attempted = await retryMoveIntents(db, config, effects, deviceId, results);
 	if (config.syncBoundaryMigrationEnabled !== true) {
 		lastIssues.delete(db);
 		return;
 	}
-	const results: ProjectMoveIssue[] = [];
-	const coordinator = normalizedCoordinatorId(config.syncCoordinatorUrl);
-	const canMove = isCoordinatorAdminDevice(config) && coordinator !== null;
-	const forSource = createSourceMover(db, deviceId, effects);
+	const canMove = isCoordinatorAdminDevice(config);
 	for (const project of listProjectMoveCandidates(db)) {
 		const source = project.sources[0];
-		if (!source) continue;
-		if (project.sources.length > 1) {
-			results.push(issue(project, "multiple_sources"));
+		if (!source || attempted.has(managedProjectScopeId(source.group_id, project.projectIdentity)))
 			continue;
-		}
-		if (project.identityUnavailable) {
-			results.push(issue(project, "git_remote_missing"));
-			continue;
-		}
-		const matchesConfig =
-			canMove &&
-			!attempted.has(managedProjectScopeId(source.group_id, project.projectIdentity)) &&
-			normalizedCoordinatorId(source.coordinator_id) === coordinator &&
-			config.syncCoordinatorGroups.includes(source.group_id);
-		const problem = matchesConfig
-			? await forSource(project, source)
-			: planIssue(
-					project,
-					planProjectMove(
-						db,
-						project.projectIdentity,
-						source,
-						cachedProjectMoveMembers(db, source),
-					),
-				);
+		const problem =
+			candidateIssue(project) ??
+			(canMove && canUseSource(config, source)
+				? await moveCandidate(db, project, source, deviceId, effects).catch(() =>
+						issue(project, "access_needs_attention"),
+					)
+				: planIssue(
+						project,
+						planProjectMove(
+							db,
+							project.projectIdentity,
+							source,
+							cachedProjectMoveMembers(db, source),
+						),
+					));
 		if (problem) results.push(problem);
 	}
 	lastIssues.set(db, results);
 	if (canMove) clearCompletedProjectMoveWaits(db);
 }
 
-function createSourceMover(db: Database, deviceId: string, effects: ProjectMoveAdminEffects) {
-	const accessBySource = new Map<string, SourceAccess>();
-	return async (
-		project: ProjectMoveCandidate,
-		source: ProjectMoveSource,
-	): Promise<ProjectMoveIssue | null> => {
-		try {
-			let access = accessBySource.get(source.scope_id);
-			if (!access) {
-				access = await effects.readAccess(source);
-				accessBySource.set(source.scope_id, access);
-			}
-			if (!access.authorized.length) return null;
-			// The existing reconciler needs the local managed mapping, and only a
-			// member can read the copied boundary from the coordinator.
-			if (!access.authorized.includes(deviceId)) return issue(project, "access_needs_attention");
-			return await moveCandidate(db, project, source, access, deviceId, effects);
-		} catch {
-			return issue(project, "access_needs_attention");
-		}
-	};
+function candidateIssue(project: ProjectMoveCandidate) {
+	if (project.sources.length > 1) return issue(project, "multiple_sources");
+	if (project.identityUnavailable) return issue(project, "git_remote_missing");
+	return null;
 }

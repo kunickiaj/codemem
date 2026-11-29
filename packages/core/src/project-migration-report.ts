@@ -4,7 +4,13 @@ import {
 } from "./boundary-filter-evidence.js";
 import { readBoundaryMigrationMode, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
-import { projectMoveBackupInfo, projectMoveSourceCounts } from "./project-move-device.js";
+import { managedProjectScopeId } from "./managed-project-scope.js";
+import {
+	planProjectRemap,
+	projectMoveBackupInfo,
+	projectMoveSourceCounts,
+	recordedRepositories,
+} from "./project-move-device.js";
 import {
 	cachedProjectMoveMembers,
 	listProjectMoveCandidates,
@@ -129,13 +135,35 @@ function migrationReport(db: Database, config: Record<string, unknown>) {
 
 function reportProjectMoves(db: Database) {
 	if (!tableExists(db, "project_recipients")) return null;
-	return listProjectMoveCandidates(db).map((project) => {
+	const candidates = listProjectMoveCandidates(db);
+	if (!candidates.length) return [];
+	const repositories = recordedRepositories(db);
+	return candidates.map((project) => {
 		const { projectIdentity, projectName, sources, identityUnavailable } = project;
 		const source = sources[0];
 		const plan =
 			source && sources.length === 1 && !identityUnavailable
 				? planProjectMove(db, projectIdentity, source, cachedProjectMoveMembers(db, source))
 				: null;
-		return { projectIdentity, projectName, multipleSources: sources.length > 1, plan };
+		const mappingConflict =
+			source &&
+			plan &&
+			!planProjectRemap(
+				db,
+				{
+					source_scope_id: source.scope_id,
+					boundary_scope_id: managedProjectScopeId(source.group_id, projectIdentity),
+				},
+				source.group_id,
+				repositories,
+				projectIdentity,
+			);
+		return {
+			projectIdentity,
+			projectName,
+			multipleSources: sources.length > 1,
+			plan,
+			...(mappingConflict ? { mappingConflict } : {}),
+		};
 	});
 }
