@@ -5,9 +5,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { opCopyId, recordOpCopy } from "./memory-copy-provenance.js";
+import { backfillScopeIds } from "./scope-backfill.js";
 import {
+	bulkPruneReplicationOpsByAgeCutoff,
+	getSyncResetState,
 	insertBackfillReplicationOp,
 	loadReplicationOpsSince,
+	pruneReplicationOps,
 	recordAccessCleanupOp,
 	recordReplicationOp,
 	recordScopeReassignment,
@@ -143,6 +148,46 @@ describe("an op recorded for a memory reaches a reader that paged past the newes
 		expect(pageFrom(cursor).opIds).toEqual(["late"]);
 	});
 
+	it.each([
+		["by age", (scopeId: string) => pruneReplicationOps(db, { maxAgeDays: 30, scopeId })],
+		[
+			"in bulk",
+			(scopeId: string) => bulkPruneReplicationOpsByAgeCutoff(db, 30, undefined, scopeId),
+		],
+	])("after pruning %s moved the floor back to an older op received later", (_how, prune) => {
+		const day = 86_400_000;
+		const prunedAt = new Date(Date.now() - 60 * day).toISOString();
+		// A peer reads this device's op, and pruning then removes it.
+		recordReplicationOp(db, {
+			memoryId: insertMemory("read"),
+			opType: "upsert",
+			deviceId: DEVICE,
+			createdAt: prunedAt,
+			opId: "read",
+		});
+		const cursor = pageFrom(null).cursor;
+		prune("scope-a");
+		// An older op arrives from another device and is pruned in turn.
+		db.prepare(
+			`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, payload_json, clock_rev,
+			 clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			 VALUES ('older', 'memory_item', 'older', 'upsert', '{}', 1, ?, 'device-b', 'device-b', ?, 'scope-a')`,
+		).run(NOW, earlier(prunedAt, 2 * day));
+		prune("scope-a");
+		expect(getSyncResetState(db, "scope-a").retained_floor_cursor).toBe(`${prunedAt}|read`);
+
+		// The clock is now behind the op the peer read, but ahead of the received one.
+		recordReplicationOp(db, {
+			memoryId: insertMemory("late"),
+			opType: "upsert",
+			deviceId: DEVICE,
+			createdAt: earlier(prunedAt, day),
+			opId: "late",
+		});
+
+		expect(pageFrom(cursor).opIds).toEqual(["late"]);
+	});
+
 	it("on a store without the status index, which reads its newest ops back instead", () => {
 		db.exec("DROP INDEX idx_replication_ops_type_device_created");
 		const cursor = readerCaughtUp();
@@ -221,6 +266,84 @@ describe("every way this device writes an op keeps it after the newest one", () 
 		insertBackfillReplicationOp(db, row, DEVICE, earlier(newestOp().created_at, 5_000));
 
 		expect(pageFrom(cursor).opIds).toEqual(["backfill:memory_item:backfilled:1:upsert"]);
+	});
+});
+
+describe("placing an unscoped op in a scope", () => {
+	/** An op recorded before ops named a scope, which the backfill later places in one. */
+	function unscopedOp(
+		opId: string,
+		memoryKey: string,
+		device: string,
+		createdAt: string,
+		opType: "delete" | "upsert" = "delete",
+	) {
+		db.prepare(
+			`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, payload_json, clock_rev,
+			 clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			 VALUES (?, 'memory_item', ?, ?, ?, 1, ?, ?, ?, ?, NULL)`,
+		).run(
+			opId,
+			memoryKey,
+			opType,
+			opType === "upsert" ? "{}" : null,
+			NOW,
+			device,
+			device,
+			createdAt,
+		);
+	}
+
+	function thisDevice() {
+		db.prepare(
+			"INSERT INTO sync_device(device_id, public_key, fingerprint, created_at) VALUES (?, 'key', 'fp', ?)",
+		).run(DEVICE, NOW);
+	}
+
+	it("sends an update again under the stored copy the original op was built from", () => {
+		thisDevice();
+		const memoryId = insertMemory("updated", "scope-x");
+		unscopedOp("update", "updated", DEVICE, earlier(NOW, 60_000), "upsert");
+		recordOpCopy(db, "update", memoryId);
+
+		backfillScopeIds(db);
+
+		expect(opCopyId(db, "rescoped:update")).toBe(opCopyId(db, "update"));
+		expect(opCopyId(db, "update")).not.toBeNull();
+	});
+
+	it("sends this device's deletion again to a peer that already read past where it lands", () => {
+		thisDevice();
+		const memoryId = insertMemory("deleted", "scope-x");
+		db.prepare("UPDATE memory_items SET active = 0, deleted_at = ? WHERE id = ?").run(
+			NOW,
+			memoryId,
+		);
+		insertMemory("from-peer", "scope-x");
+		unscopedOp("deletion", "deleted", DEVICE, earlier(NOW, 60_000));
+		unscopedOp("peer-deletion", "from-peer", "device-b", earlier(NOW, 60_000));
+		// The peer reads the scope's stream up to a newer op of this device.
+		recordReplicationOp(db, {
+			memoryId: insertMemory("newer", "scope-x"),
+			opType: "upsert",
+			deviceId: DEVICE,
+			opId: "newer",
+		});
+		const [read] = loadReplicationOpsSince(db, null, 10, DEVICE, "scope-x");
+		const cursor = `${read.at(-1)?.created_at}|${read.at(-1)?.op_id}`;
+
+		backfillScopeIds(db);
+
+		const [after] = loadReplicationOpsSince(db, cursor, 10, DEVICE, "scope-x");
+		expect(after.map((op) => [op.op_id, op.op_type, op.clock_rev])).toEqual([
+			["rescoped:deletion", "delete", 1],
+		]);
+		expect(
+			db
+				.prepare("SELECT COUNT(*) FROM replication_ops WHERE op_id LIKE 'rescoped:%'")
+				.pluck()
+				.get(),
+		).toBe(1);
 	});
 });
 

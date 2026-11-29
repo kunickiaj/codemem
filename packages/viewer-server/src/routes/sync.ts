@@ -4631,12 +4631,14 @@ function cleanupDiagnostics(
 	localDeviceId: string | null,
 	showDiag: boolean,
 ): Record<string, unknown> {
+	// latest_at is the cleanup's own clock. Its created_at is only its place in the op stream,
+	// which can run ahead of the clock (replication-op-stamp.ts).
 	const opRows = store.db
 		.prepare(
 			`SELECT
 				SUM(CASE WHEN device_id = ? THEN 1 ELSE 0 END) AS source_authored,
 				SUM(CASE WHEN device_id != ? THEN 1 ELSE 0 END) AS applied,
-				MAX(created_at) AS latest_at
+				MAX(clock_updated_at) AS latest_at
 			 FROM replication_ops
 			 WHERE op_type = ?`,
 		)

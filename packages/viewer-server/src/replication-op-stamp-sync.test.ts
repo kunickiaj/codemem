@@ -1,5 +1,6 @@
 import type { Database } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { backfillScopeIds } from "../../core/src/scope-backfill.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
 import { recordReplicationOp, setReplicationCursor } from "../../core/src/sync-replication.js";
 import {
@@ -111,6 +112,48 @@ describe("coordinator-scoped sync over a channel", () => {
 
 		expect(result).toMatchObject({ ok: true, opsOut: 1 });
 		expect(titles(f.remote.store.db)).toEqual(["memory edited"]);
+	});
+
+	it("delivers a deletion that the scope backfill places behind the peer's cursor", async () => {
+		const f = await scoped();
+		const seeded = f.seed("remote", "memory");
+		expect(await syncScopedChannelOnce(f.options)).toMatchObject({ ok: true, opsIn: 1 });
+		const db = f.remote.store.db;
+		// The memory was deleted here, and its deletion was recorded before ops named a scope,
+		// at a time before the op the client already read.
+		db.prepare(
+			"UPDATE memory_items SET active = 0, deleted_at = ?, rev = rev + 1 WHERE import_key = ?",
+		).run(new Date().toISOString(), seeded.entity_id);
+		const rev = db
+			.prepare("SELECT rev FROM memory_items WHERE import_key = ?")
+			.pluck()
+			.get(seeded.entity_id);
+		db.prepare(
+			`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, payload_json, clock_rev,
+			 clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			 VALUES ('unscoped-deletion', 'memory_item', ?, 'delete', NULL, ?, ?, ?, ?, ?, NULL)`,
+		).run(
+			seeded.entity_id,
+			rev,
+			new Date().toISOString(),
+			f.remote.localDeviceId,
+			f.remote.localDeviceId,
+			new Date(Date.parse(seeded.created_at) - 60_000).toISOString(),
+		);
+		db.prepare(
+			"INSERT INTO replication_op_copies(op_id, copy_id) SELECT 'unscoped-deletion', copy_id FROM replication_op_copies WHERE op_id = ?",
+		).run(seeded.op_id);
+
+		backfillScopeIds(db);
+		const result = await syncScopedChannelOnce(f.options);
+
+		expect(result).toMatchObject({ ok: true, opsIn: 1 });
+		expect(
+			f.client.db
+				.prepare("SELECT active FROM memory_items WHERE import_key = ?")
+				.pluck()
+				.get(seeded.entity_id),
+		).toBe(0);
 	});
 });
 
