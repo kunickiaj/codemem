@@ -245,6 +245,7 @@ export {
 } from "./coordinator-free-attestation.js";
 export {
 	applyCoordinatorFreeOps,
+	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_CURSOR_SCOPE,
 	COORDINATOR_FREE_LANE,
 	COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
@@ -257,6 +258,7 @@ export {
 	coordinatorFreeSendableNow,
 	LaneApplyError,
 	latestLocalOpCursor,
+	SnapshotItemError,
 } from "./coordinator-free-lane.js";
 export type {
 	CoordinatorGroupPreference,

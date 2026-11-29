@@ -6,6 +6,7 @@ import {
 	connect,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
+	getSyncResetState,
 	initTestSchema,
 	LOCAL_SYNC_CAPABILITY,
 	loadPublicKey,
@@ -486,3 +487,28 @@ it.each([
 		expect(active()).toEqual([0]);
 	},
 );
+
+it("doesn't let one peer reserve the ID another peer's snapshot item would use", async () => {
+	const server = device("server");
+	const author = device("author");
+	const other = device("other");
+	pair(server, author);
+	pair(server, other);
+	const id = remember(author, "author's memory", "shared");
+	author.store.db.prepare("DELETE FROM replication_op_copies").run();
+	const key = String(
+		author.store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id),
+	);
+	const snapshotId = getSyncResetState(author.store.db).snapshot_id;
+	// The other peer sends one of its own memories under the op ID the author's snapshot item
+	// for that memory would have had.
+	const reserved = await laneRequest(server, other, "POST", LANE_OPS, {
+		ops: [{ ...upsert(other, "other's memory"), op_id: `cfs:${snapshotId}:${key}:1` }],
+	});
+	expect(reserved).toMatchObject({ status: 200, body: { applied: 1 } });
+
+	const result = await exchange(server, author);
+
+	expect(result).toMatchObject({ ok: true });
+	expect(titles(server)).toContain("author's memory");
+});

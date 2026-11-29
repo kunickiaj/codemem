@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { UnexpectedPeerError } from "@libp2p/interface";
 import {
 	applyCoordinatorFreeOps,
+	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_CURSOR_SCOPE,
 	COORDINATOR_FREE_LANE,
 	COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
@@ -9,7 +10,6 @@ import {
 	coordinatorFreeEligibility,
 	coordinatorFreeOutboundOps,
 	coordinatorFreeSendableNow,
-	coordinatorFreeSnapshotOp,
 	latestLocalOpCursor,
 	readCoordinatorFreeSnapshot,
 	saveCoordinatorFreeSnapshot,
@@ -768,28 +768,38 @@ async function pushLane(context: Context, execute: RequestJsonExecutor): Promise
 }
 
 type SnapshotState = NonNullable<ReturnType<typeof readCoordinatorFreeSnapshot>>;
+type SnapshotBoundary = { generation: number; snapshot_id: string };
 
-function snapshotUnderway(
-	state: SnapshotState | null,
-	boundary: { generation: number; snapshot_id: string },
-): state is SnapshotState {
+/** Pages one pass may take or give before it stops and resumes on the next pass. */
+const SNAPSHOT_PAGES_PER_PASS = 200;
+
+function sameBoundary(state: SnapshotState | null, boundary: SnapshotBoundary): boolean {
 	return (
 		state != null &&
-		state.completed_at == null &&
 		state.generation === boundary.generation &&
 		state.snapshot_id === boundary.snapshot_id
 	);
 }
 
-function snapshotComplete(
+function snapshotUnderway(
 	state: SnapshotState | null,
-	boundary: { generation: number; snapshot_id: string },
-): boolean {
-	return (
-		state?.completed_at != null &&
-		state.generation === boundary.generation &&
-		state.snapshot_id === boundary.snapshot_id
-	);
+	boundary: SnapshotBoundary,
+): state is SnapshotState {
+	return sameBoundary(state, boundary) && state?.completed_at == null;
+}
+
+function snapshotComplete(state: SnapshotState | null, boundary: SnapshotBoundary): boolean {
+	return sameBoundary(state, boundary) && state?.completed_at != null;
+}
+
+function freshSnapshot(boundary: SnapshotBoundary, resumeCursor: string | null): SnapshotState {
+	return {
+		generation: boundary.generation,
+		snapshot_id: boundary.snapshot_id,
+		page_token: null,
+		resume_cursor: resumeCursor,
+		completed_at: null,
+	};
 }
 
 const SNAPSHOT_ITEM_FIELDS = {
@@ -800,20 +810,37 @@ const SNAPSHOT_ITEM_FIELDS = {
 	clock_device_id: "string",
 } as const;
 
-/** The page's items, or a throw for any item that isn't a well-formed snapshot item. */
-function snapshotItems(payload: Record<string, unknown>): SyncMemorySnapshotItem[] {
+function wellFormedItem(item: unknown): boolean {
+	const record = (item ?? {}) as Record<string, unknown>;
+	const typed = Object.entries(SNAPSHOT_ITEM_FIELDS).every(
+		([field, type]) => typeof record[field] === type,
+	);
+	if (!typed) return false;
+	if (record.op_type === "delete") return true;
+	return record.op_type === "upsert" && typeof record.payload_json === "string";
+}
+
+/**
+ * The page's items, after checking that the page is one this device asked for: under the same
+ * boundary, no more items than it asked for, each well formed, and a next token that moves past
+ * every token already seen in this pass.
+ */
+function checkedSnapshotPage(
+	payload: Record<string, unknown>,
+	state: SnapshotState,
+	limit: number,
+	seen: Set<string>,
+): { items: SyncMemorySnapshotItem[]; next: string | null } {
+	if (payload.generation !== state.generation || payload.snapshot_id !== state.snapshot_id)
+		throw new Error("channel snapshot answered under another boundary");
 	const items = payload.items;
-	if (!Array.isArray(items)) throw new Error("channel snapshot returned malformed items");
-	for (const item of items) {
-		const record = (item ?? {}) as Record<string, unknown>;
-		const typed = Object.entries(SNAPSHOT_ITEM_FIELDS).every(
-			([field, type]) => typeof record[field] === type,
-		);
-		const kind = record.op_type === "upsert" || record.op_type === "delete";
-		if (!typed || !kind || (record.op_type === "upsert" && typeof record.payload_json !== "string"))
-			throw new Error("channel snapshot returned malformed items");
-	}
-	return items as SyncMemorySnapshotItem[];
+	if (!Array.isArray(items) || items.length > limit || !items.every(wellFormedItem))
+		throw new Error("channel snapshot returned malformed items");
+	const next = payload.next_page_token;
+	if (next != null && (typeof next !== "string" || next === "" || seen.has(next)))
+		throw new Error("channel snapshot did not advance");
+	if (typeof next === "string") seen.add(next);
+	return { items: items as SyncMemorySnapshotItem[], next: next ?? null };
 }
 
 async function fetchSnapshotPage(
@@ -842,35 +869,25 @@ async function fetchSnapshotPage(
 }
 
 /**
- * Takes the peer's current shared state page by page. Each page is applied and its position
- * saved in one transaction, so an exchange that stops resumes at the next page. Pages only add
- * and update: a row the snapshot leaves out stays. The pull cursor moves to where the
- * snapshot leaves off only once the last page is applied.
+ * Takes the peer's current shared state page by page, up to SNAPSHOT_PAGES_PER_PASS pages.
+ * Each page is applied and its position saved in one transaction, so a pass that stops resumes
+ * at the next page. Pages only add and update. The pull cursor moves to where the snapshot
+ * leaves off only once the last page is applied. True when the snapshot completed.
  */
 async function pullSnapshot(
 	context: Context,
 	execute: RequestJsonExecutor,
-	boundary: Scope["sync_reset"],
-): Promise<number> {
+	boundary: SnapshotBoundary,
+	counts: { applied: number },
+): Promise<boolean> {
 	const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull");
-	let state: SnapshotState = snapshotUnderway(saved, boundary)
-		? saved
-		: {
-				generation: boundary.generation,
-				snapshot_id: boundary.snapshot_id,
-				page_token: null,
-				resume_cursor: null,
-				completed_at: null,
-			};
-	let applied = 0;
-	for (;;) {
+	let state = snapshotUnderway(saved, boundary) ? saved : freshSnapshot(boundary, null);
+	const seen = new Set<string>(state.page_token ? [state.page_token] : []);
+	for (let page = 0; page < SNAPSHOT_PAGES_PER_PASS; page += 1) {
 		const payload = await fetchSnapshotPage(context, execute, state);
-		const ops = snapshotItems(payload).map((item) =>
-			coordinatorFreeSnapshotOp(item, context.peerDeviceId, state.snapshot_id),
-		);
+		const { items, next } = checkedSnapshotPage(payload, state, context.limit, seen);
 		checkAuthorization(context);
 		const first = state.page_token == null;
-		const next = typeof payload.next_page_token === "string" ? payload.next_page_token : null;
 		const resume = typeof payload.resume_cursor === "string" ? payload.resume_cursor : null;
 		state = {
 			...state,
@@ -878,17 +895,23 @@ async function pullSnapshot(
 			resume_cursor: first ? resume : state.resume_cursor,
 			completed_at: next ? null : new Date().toISOString(),
 		};
-		applied += applySnapshotPage(context, ops, state);
-		if (!next) return applied;
+		counts.applied += applySnapshotPage(context, items, state);
+		if (!next) return true;
 	}
+	return false;
 }
 
-function applySnapshotPage(context: Context, ops: ReplicationOp[], state: SnapshotState): number {
+function applySnapshotPage(
+	context: Context,
+	items: SyncMemorySnapshotItem[],
+	state: SnapshotState,
+): number {
 	return context.db.transaction(() => {
-		const result = applyCoordinatorFreeOps(context.db, ops, {
+		const result = applyCoordinatorFreeSnapshot(context.db, items, {
 			localDeviceId: context.local.device_id,
 			peerDeviceId: context.peerDeviceId,
 			peerFingerprint: context.peer.pinned_fingerprint,
+			snapshotId: state.snapshot_id,
 			scanner: context.scanner,
 		});
 		if (result.rejections.length > 0) throw new Error("channel snapshot rejected");
@@ -907,18 +930,23 @@ function applySnapshotPage(context: Context, ops: ReplicationOp[], state: Snapsh
 /**
  * The peer's memories: its snapshot first when this device hasn't completed one under the
  * peer's current boundary, then its ops. When the peer can't continue from this device's op
- * cursor, the snapshot starts over instead of the exchange giving up.
+ * cursor, the snapshot starts over instead of the exchange giving up. A snapshot that doesn't
+ * finish in this pass leaves the ops for a later pass.
  */
 async function pullWithSnapshot(
 	context: Context,
 	execute: RequestJsonExecutor,
 	boundary: Scope["sync_reset"],
 ): Promise<number> {
-	let applied = 0;
+	const counts = { applied: 0 };
 	const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull");
-	if (!snapshotComplete(saved, boundary)) applied += await pullSnapshot(context, execute, boundary);
+	if (
+		!snapshotComplete(saved, boundary) &&
+		!(await pullSnapshot(context, execute, boundary, counts))
+	)
+		return counts.applied;
 	const opsIn = await pullLane(context, execute, boundary);
-	if (opsIn !== null) return applied + opsIn;
+	if (opsIn !== null) return counts.applied + opsIn;
 	saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull", null);
 	setReplicationCursor(
 		context.db,
@@ -926,64 +954,128 @@ async function pullWithSnapshot(
 		{ lastApplied: null },
 		COORDINATOR_FREE_CURSOR_SCOPE,
 	);
-	applied += await pullSnapshot(context, execute, boundary);
+	if (!(await pullSnapshot(context, execute, boundary, counts))) return counts.applied;
 	const afterSnapshot = await pullLane(context, execute, boundary);
 	if (afterSnapshot === null) throw new Error("channel pull reset after snapshot");
-	return applied + afterSnapshot;
+	return counts.applied + afterSnapshot;
 }
 
 function laneSnapshotOptions(context: Context) {
 	return { localDeviceId: context.local.device_id, peerDeviceId: context.peerDeviceId };
 }
 
-/** A snapshot push batch rebuilt from the rows as they are now, right before each request. */
-function snapshotSendableNow(snapshotId: string): DecideBatch {
-	return (context, batch) =>
-		coordinatorFreeSnapshotItemsForKeys(
-			context.db,
-			batch.map((op) => op.entity_id),
-			laneSnapshotOptions(context),
-		).map((item) => coordinatorFreeSnapshotOp(item, context.local.device_id, snapshotId));
+/**
+ * Sends one batch of this device's snapshot. The items are rebuilt from the rows as they are
+ * right before the request is signed, split retries included, so a row made private or moved
+ * since the page was read is not sent.
+ */
+async function pushSnapshotBatch(
+	context: Context,
+	execute: RequestJsonExecutor,
+	state: SnapshotState,
+	keys: string[],
+): Promise<number> {
+	const itemsNow = () =>
+		coordinatorFreeSnapshotItemsForKeys(context.db, keys, laneSnapshotOptions(context));
+	if (itemsNow().length === 0) return 0;
+	const url = `${context.logicalOrigin}/v1/snapshot?${new URLSearchParams(LANE_QUERY)}`;
+	let items: SyncMemorySnapshotItem[] = [];
+	const [status, payload] = await execute("POST", url, {
+		prepare: () => {
+			items = itemsNow();
+			const bodyBytes = Buffer.from(
+				JSON.stringify({
+					generation: state.generation,
+					snapshot_id: state.snapshot_id,
+					items,
+				}),
+			);
+			return { bodyBytes, headers: signedHeaders(context, "POST", url, bodyBytes) };
+		},
+	});
+	if (status === 413 && keys.length > 1) {
+		const middle = Math.floor(keys.length / 2);
+		const first = await pushSnapshotBatch(context, execute, state, keys.slice(0, middle));
+		return first + (await pushSnapshotBatch(context, execute, state, keys.slice(middle)));
+	}
+	if (status !== 200) throw new Error("channel snapshot push failed");
+	checkPushReply(payload, DEFAULT_SYNC_SCOPE_ID);
+	checkAuthorization(context);
+	return items.length;
 }
 
 /**
- * Gives the peer this device's current shared state, page by page, when this device hasn't
- * completed a snapshot for it under its own boundary or has pruned history the peer never
- * acknowledged. The push cursor moves past the snapshot only once the last page is sent.
+ * Whether a push snapshot still covers everything the peer would otherwise miss: this device's
+ * boundary is the one it started under, and history up to where it leaves off is retained.
  */
-async function pushSnapshot(context: Context, execute: RequestJsonExecutor): Promise<number> {
+function pushSnapshotStillValid(context: Context, state: SnapshotState): boolean {
 	const boundary = getSyncResetState(context.db);
+	if (!sameBoundary(state, boundary)) return false;
+	const floor = boundary.retained_floor_cursor;
+	return floor == null || (state.resume_cursor != null && state.resume_cursor >= floor);
+}
+
+function startPushSnapshot(context: Context): SnapshotState {
+	const boundary = getSyncResetState(context.db);
+	return freshSnapshot(boundary, latestLocalOpCursor(context.db, context.local.device_id));
+}
+
+/**
+ * Gives the peer this device's current shared state, page by page, up to
+ * SNAPSHOT_PAGES_PER_PASS pages. After the last page it checks that its boundary and retained
+ * history still match what it started under, and starts over when they don't, so history
+ * pruned while it ran is never acknowledged. The push cursor moves past the snapshot only once
+ * a last page is sent under a still-valid start. True when the snapshot completed.
+ */
+async function pushSnapshot(
+	context: Context,
+	execute: RequestJsonExecutor,
+	counts: { sent: number },
+) {
 	const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push");
-	let state: SnapshotState = snapshotUnderway(saved, boundary)
-		? saved
-		: {
-				generation: boundary.generation,
-				snapshot_id: boundary.snapshot_id,
-				page_token: null,
-				resume_cursor: latestLocalOpCursor(context.db, context.local.device_id),
-				completed_at: null,
-			};
-	let sent = 0;
-	for (;;) {
-		const page = loadCoordinatorFreeSnapshotPage(context.db, {
+	let state =
+		saved && saved.completed_at == null && pushSnapshotStillValid(context, saved)
+			? saved
+			: startPushSnapshot(context);
+	for (let page = 0; page < SNAPSHOT_PAGES_PER_PASS; page += 1) {
+		const read = loadCoordinatorFreeSnapshotPage(context.db, {
 			...laneSnapshotOptions(context),
 			pageToken: state.page_token,
 			limit: context.limit,
 		});
-		const ops = page.items.map((item) =>
-			coordinatorFreeSnapshotOp(item, context.local.device_id, state.snapshot_id),
-		);
-		for (const batch of planBatches(DEFAULT_SYNC_SCOPE_ID, ops))
-			await pushBatch(context, execute, batch, snapshotSendableNow(state.snapshot_id));
-		sent += ops.length;
-		state = {
-			...state,
-			page_token: page.nextPageToken,
-			completed_at: page.nextPageToken ? null : new Date().toISOString(),
-		};
+		for (const batch of planBatches(DEFAULT_SYNC_SCOPE_ID, read.items.map(asBatchEntry)))
+			counts.sent += await pushSnapshotBatch(
+				context,
+				execute,
+				state,
+				batch.map((op) => op.entity_id),
+			);
+		state = { ...state, page_token: read.nextPageToken };
+		if (!read.nextPageToken && pushSnapshotStillValid(context, state)) {
+			savePushSnapshot(context, { ...state, completed_at: new Date().toISOString() });
+			return true;
+		}
+		if (!read.nextPageToken) state = startPushSnapshot(context);
 		savePushSnapshot(context, state);
-		if (!page.nextPageToken) return sent;
 	}
+	return false;
+}
+
+/** planBatches sizes ops, so each item is sized as the op it stands for. */
+function asBatchEntry(item: SyncMemorySnapshotItem): ReplicationOp {
+	return {
+		op_id: item.entity_id,
+		entity_type: "memory_item",
+		entity_id: item.entity_id,
+		op_type: item.op_type,
+		payload_json: item.payload_json,
+		clock_rev: item.clock_rev,
+		clock_updated_at: item.clock_updated_at,
+		clock_device_id: item.clock_device_id,
+		device_id: "",
+		created_at: item.clock_updated_at,
+		scope_id: DEFAULT_SYNC_SCOPE_ID,
+	};
 }
 
 function savePushSnapshot(context: Context, state: SnapshotState): void {
@@ -999,16 +1091,22 @@ function savePushSnapshot(context: Context, state: SnapshotState): void {
 	})();
 }
 
-/** This device's memories: a snapshot when one is due, then the ops after it. */
+/**
+ * This device's memories: a snapshot when one is due, then the ops after it. History pruned
+ * while the snapshot ran is checked again before the ops go, and calls for a new snapshot.
+ */
 async function pushWithSnapshot(context: Context, execute: RequestJsonExecutor): Promise<number> {
-	const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push");
-	let sent = 0;
-	if (!snapshotComplete(saved, getSyncResetState(context.db)) || !laneHistoryRetained(context)) {
+	const counts = { sent: 0 };
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push");
+		const due =
+			!snapshotComplete(saved, getSyncResetState(context.db)) || !laneHistoryRetained(context);
+		if (!due) return counts.sent + (await pushLane(context, execute));
 		if (saved?.completed_at)
 			saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push", null);
-		sent += await pushSnapshot(context, execute);
+		if (!(await pushSnapshot(context, execute, counts))) return counts.sent;
 	}
-	return sent + (await pushLane(context, execute));
+	throw new Error("channel push history changed during the snapshot");
 }
 
 /**

@@ -1,5 +1,6 @@
 import {
 	applyCoordinatorFreeOps,
+	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_LANE,
 	COORDINATOR_FREE_SNAPSHOT,
 	coordinatorFreeEligibility,
@@ -16,6 +17,7 @@ import {
 	loadCoordinatorFreeSnapshotPage,
 	loadReplicationOpsForPeer,
 	type MemoryStore,
+	SnapshotItemError,
 	SyncEntryTooLargeError,
 } from "@codemem/core";
 import type { Context } from "hono";
@@ -172,24 +174,68 @@ function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
 		return c.json({ error: "reset_required", reason: "boundary_mismatch", ...boundary }, 409);
 	const pageToken = c.req.query("page_token") ?? null;
 	const rawLimit = Number.parseInt(c.req.query("limit") ?? "200", 10);
+	const db = input.store.db;
 	try {
-		const page = loadCoordinatorFreeSnapshotPage(input.store.db, {
-			localDeviceId: input.localDeviceId,
-			peerDeviceId: input.peerDeviceId,
-			pageToken,
-			limit: Number.isFinite(rawLimit) ? rawLimit : 200,
-			maxEntryBytes: input.maxEntryBytes,
-		});
+		// The first page's watermark is read before its rows, in one read transaction, so an
+		// edit lands either in the page or in the ops after the watermark, never in neither.
+		const read = db.transaction(() => ({
+			resume: pageToken ? null : latestLocalOpCursor(db, input.localDeviceId),
+			page: loadCoordinatorFreeSnapshotPage(db, {
+				localDeviceId: input.localDeviceId,
+				peerDeviceId: input.peerDeviceId,
+				pageToken,
+				limit: Number.isFinite(rawLimit) ? rawLimit : 200,
+				maxEntryBytes: input.maxEntryBytes,
+			}),
+		}))();
 		return c.json({
 			scope_id: DEFAULT_SYNC_SCOPE_ID,
 			generation: boundary.generation,
 			snapshot_id: boundary.snapshot_id,
-			items: page.items,
-			next_page_token: page.nextPageToken,
-			resume_cursor: pageToken ? null : latestLocalOpCursor(input.store.db, input.localDeviceId),
+			items: read.page.items,
+			next_page_token: read.page.nextPageToken,
+			resume_cursor: read.resume,
 		});
 	} catch (error) {
 		if (error instanceof SyncEntryTooLargeError) return c.json(error.toResponseBody(), 409);
+		throw error;
+	}
+}
+
+/**
+ * A page of the peer's own snapshot. Every item is taken as the authenticated peer's, under
+ * every rule an op from it follows, and the page carries no op IDs: receipts are keyed by the
+ * authenticated peer, the snapshot it names, and each item's key and revision.
+ */
+function receiveSnapshot(c: Context, input: CoordinatorFreeRequest): Response {
+	let body: { snapshot_id?: unknown; items?: unknown } | null;
+	try {
+		body = JSON.parse(input.bodyBytes.toString("utf8"));
+	} catch {
+		return c.json({ error: "invalid_json" }, 400);
+	}
+	const items = body?.items;
+	const snapshotId = body?.snapshot_id;
+	if (typeof snapshotId !== "string" || !snapshotId || !Array.isArray(items) || items.length > 1000)
+		return c.json({ error: "invalid_snapshot" }, 400);
+	try {
+		const applied = applyCoordinatorFreeSnapshot(input.store.db, items, {
+			localDeviceId: input.localDeviceId,
+			peerDeviceId: input.peerDeviceId,
+			peerFingerprint: fingerprintPublicKey(input.peerSigningKey),
+			snapshotId,
+			scanner: input.store.scanner,
+		});
+		return c.json({
+			scope_id: DEFAULT_SYNC_SCOPE_ID,
+			applied: applied.applied,
+			skipped: applied.skipped,
+			rejected: applied.rejections.length,
+			rejections: applied.rejections,
+		});
+	} catch (error) {
+		if (error instanceof LaneApplyError) return c.json({ error: "apply_failed" }, 500);
+		if (error instanceof SnapshotItemError) return c.json({ error: "invalid_snapshot" }, 400);
 		throw error;
 	}
 }
@@ -206,5 +252,6 @@ export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest):
 	if (path === "/v1/ops" && c.req.method === "GET") return pull(c, input);
 	if (path === "/v1/ops" && c.req.method === "POST") return push(c, input);
 	if (path === "/v1/snapshot" && c.req.method === "GET") return snapshot(c, input);
+	if (path === "/v1/snapshot" && c.req.method === "POST") return receiveSnapshot(c, input);
 	return c.json({ error: "not found" }, 404);
 }

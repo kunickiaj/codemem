@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyCoordinatorFreeOps, coordinatorFreeSnapshotOp } from "./coordinator-free-lane.js";
+import { applyCoordinatorFreeSnapshot } from "./coordinator-free-lane.js";
 import { setPeerProjectFilter } from "./index.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -113,6 +113,37 @@ describe("a snapshot page holds only rows the lane may carry", () => {
 	});
 });
 
+describe("a snapshot page reads a bounded number of rows", () => {
+	it("ends a page early with a token when most rows are filtered out", () => {
+		// These rows match the page query, and every one is then held back by the Project filter.
+		for (let index = 0; index < 12; index += 1)
+			remember(`held back ${index}`, { project: "held-back" });
+		store.db.prepare("UPDATE memory_items SET import_key = 'a-' || id").run();
+		const shared = remember("shared");
+		store.db.prepare("UPDATE memory_items SET import_key = 'z-shared' WHERE id = ?").run(shared);
+		setPeerProjectFilter(store.db, PEER, { include: null, exclude: ["held-back"] });
+		const pages: Array<{ items: number; token: string | null }> = [];
+		let token: string | null = null;
+		const titles: string[] = [];
+		do {
+			const read = loadCoordinatorFreeSnapshotPage(store.db, {
+				localDeviceId: local,
+				peerDeviceId: PEER,
+				pageToken: token,
+				maxScannedRows: 5,
+			});
+			pages.push({ items: read.items.length, token: read.nextPageToken });
+			for (const item of read.items) titles.push(JSON.parse(item.payload_json).title);
+			token = read.nextPageToken;
+		} while (token && pages.length < 10);
+
+		expect(pages.length).toBeGreaterThan(1);
+		expect(pages[0]).toMatchObject({ items: 0 });
+		expect(pages[0]?.token).not.toBeNull();
+		expect(titles).toEqual(["shared"]);
+	});
+});
+
 describe("applying a snapshot item from the peer", () => {
 	/** A snapshot item the peer serves for a memory it created, at a given revision. */
 	function peerItem(entityId: string, rev: number, title = entityId): SyncMemorySnapshotItem {
@@ -155,11 +186,12 @@ describe("applying a snapshot item from the peer", () => {
 	}
 
 	function applyItems(items: SyncMemorySnapshotItem[], snapshotId = "snap-1") {
-		return applyCoordinatorFreeOps(
-			store.db,
-			items.map((item) => coordinatorFreeSnapshotOp(item, PEER, snapshotId)),
-			{ localDeviceId: local, peerDeviceId: PEER, peerFingerprint: fingerprintPublicKey(PEER_KEY) },
-		);
+		return applyCoordinatorFreeSnapshot(store.db, items, {
+			localDeviceId: local,
+			peerDeviceId: PEER,
+			peerFingerprint: fingerprintPublicKey(PEER_KEY),
+			snapshotId,
+		});
 	}
 
 	const row = (key: string) =>
@@ -193,6 +225,22 @@ describe("applying a snapshot item from the peer", () => {
 		expect(result).toMatchObject({ applied: 0, rejections: [] });
 		expect(row("newer")).toMatchObject({ title: "newer here", rev: 5 });
 		expect(provenance()).toEqual([]);
+	});
+
+	it("leaves no op behind for a snapshot item, so no op ID is taken", () => {
+		applyItems([peerItem("no-op-left", 1)]);
+
+		expect(row("no-op-left")).toMatchObject({ title: "no-op-left" });
+		expect(store.db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBe(0);
+		expect(
+			store.db
+				.prepare(
+					"SELECT peer_device_id, snapshot_id, import_key, clock_rev FROM coordinator_free_snapshot_receipts",
+				)
+				.all(),
+		).toEqual([
+			{ peer_device_id: PEER, snapshot_id: "snap-1", import_key: "no-op-left", clock_rev: 1 },
+		]);
 	});
 
 	it("skips an item it already applied from the same snapshot", () => {

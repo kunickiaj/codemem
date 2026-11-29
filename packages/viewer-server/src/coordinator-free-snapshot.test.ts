@@ -3,6 +3,7 @@ import {
 	fingerprintPublicKey,
 	getReplicationCursor,
 	getSyncResetState,
+	removePairingState,
 	setSyncResetState,
 } from "@codemem/core";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -40,7 +41,7 @@ const isSnapshot = (request: SyncChannelRequest) => request.target.startsWith("/
 function snapshotState(d: LaneDevice, peer: LaneDevice, direction: "pull" | "push") {
 	return d.store.db
 		.prepare(
-			"SELECT page_token, completed_at FROM coordinator_free_snapshots WHERE peer_device_id = ? AND direction = ?",
+			"SELECT page_token, completed_at FROM coordinator_free_snapshot_progress WHERE peer_device_id = ? AND direction = ?",
 		)
 		.get(peer.deviceId, direction) as { page_token: string | null; completed_at: string | null };
 }
@@ -210,10 +211,142 @@ it("never deletes a row the snapshot leaves out", async () => {
 	await laneExchange(server, client);
 	// The server loses the memory without a deletion, and the client takes a fresh snapshot.
 	server.store.db.prepare("DELETE FROM memory_items").run();
-	client.store.db.prepare("DELETE FROM coordinator_free_snapshots").run();
+	client.store.db.prepare("DELETE FROM coordinator_free_snapshot_progress").run();
+	client.store.db.prepare("DELETE FROM coordinator_free_snapshot_receipts").run();
 
 	const result = await laneExchange(server, client);
 
 	expect(result).toMatchObject({ ok: true });
 	expect(laneActiveTitles(client)).toEqual(["kept on the client"]);
+});
+
+it("backfills again after the devices unpair and pair again under an unchanged boundary", async () => {
+	const { server, client } = pairedDevices();
+	laneRemember(server, "op-less");
+	withoutCopyRecords(server);
+	await laneExchange(server, client);
+	expect(laneActiveTitles(client)).toEqual(["op-less"]);
+	removePairingState(client.store.db, {
+		reason: "disconnect",
+		deviceIds: [server.deviceId],
+		localDeviceId: client.deviceId,
+	});
+	const kept = (table: string) =>
+		client.store.db
+			.prepare(`SELECT COUNT(*) FROM ${table} WHERE peer_device_id = ?`)
+			.pluck()
+			.get(server.deviceId);
+	expect(kept("coordinator_free_snapshot_progress")).toBe(0);
+	expect(kept("coordinator_free_snapshot_receipts")).toBe(0);
+	// The cleanup of rows from a device this one no longer pairs with removed the copy.
+	client.store.db.prepare("DELETE FROM memory_items").run();
+	lanePair(server, client);
+	expect(getReplicationCursor(client.store.db, server.deviceId, LANE_CURSOR_SCOPE)).toEqual([
+		null,
+		null,
+	]);
+
+	const result = await laneExchange(server, client);
+
+	expect(result).toMatchObject({ ok: true });
+	expect(laneActiveTitles(client)).toEqual(["op-less"]);
+});
+
+it("starts its own snapshot over when it prunes history while the snapshot is being sent", async () => {
+	const { server, client } = pairedDevices();
+	laneRemember(client, "a", { importKey: "a-key" });
+	laneRemember(client, "c", { importKey: "c-key" });
+	let pruned = false;
+	const intercept = (request: SyncChannelRequest) => {
+		if (pruned || request.method !== "POST" || !isSnapshot(request)) return null;
+		pruned = true;
+		// While the first page is sent, the client writes a memory that sorts before the
+		// pages already sent, then prunes every op, its new one included.
+		laneRemember(client, "late", { importKey: "0-late" });
+		client.store.db.prepare("DELETE FROM replication_ops").run();
+		setSyncResetState(client.store.db, { retained_floor_cursor: "9999-12-31T00:00:00Z|z" });
+		return null;
+	};
+
+	const result = await laneExchange(server, client, { intercept, limit: 1 });
+
+	expect(pruned).toBe(true);
+	expect(result).toMatchObject({ ok: true });
+	expect(laneActiveTitles(server)).toEqual(["a", "c", "late"]);
+});
+
+it("refuses a page whose token doesn't advance, instead of asking for it again", async () => {
+	const { server, client } = pairedDevices();
+	laneRemember(server, "a");
+	let pages = 0;
+	const boundary = () => getSyncResetState(server.store.db);
+	const intercept = (request: SyncChannelRequest) => {
+		if (!isSnapshot(request)) return null;
+		pages += 1;
+		return laneReply(200, {
+			scope_id: "local-default",
+			generation: boundary().generation,
+			snapshot_id: boundary().snapshot_id,
+			items: [],
+			next_page_token: "same|1",
+		});
+	};
+
+	const result = await laneExchange(server, client, { intercept });
+
+	expect(result).toMatchObject({ ok: false });
+	expect(pages).toBe(2);
+});
+
+it.each([
+	["another boundary", () => ({ snapshot_id: "someone-else" })],
+	[
+		"more items than it asked for",
+		(server: LaneDevice) => ({
+			// Two deletions the server may send, of memories the client never had.
+			items: ["a", "b"].map((key) => ({
+				entity_id: key,
+				op_type: "delete",
+				payload_json: null,
+				clock_rev: 1,
+				clock_updated_at: "2026-11-28T00:00:00.000Z",
+				clock_device_id: server.deviceId,
+			})),
+		}),
+	],
+])("refuses a page under %s", async (_case, change) => {
+	const { server, client } = pairedDevices();
+	const boundary = getSyncResetState(server.store.db);
+	const intercept = (request: SyncChannelRequest) =>
+		isSnapshot(request)
+			? laneReply(200, {
+					scope_id: "local-default",
+					generation: boundary.generation,
+					snapshot_id: boundary.snapshot_id,
+					items: [],
+					next_page_token: null,
+					...change(server),
+				})
+			: null;
+
+	const result = await laneExchange(server, client, { intercept, limit: 1 });
+
+	expect(result).toMatchObject({ ok: false });
+	expect(snapshotState(client, server, "pull")).toBeUndefined();
+});
+
+it("backfills again when the pairing is created again by any other path", async () => {
+	const { server, client } = pairedDevices();
+	laneRemember(server, "op-less");
+	withoutCopyRecords(server);
+	await laneExchange(server, client);
+	// The pairing row is replaced without the unpair path, so its progress rows stay.
+	client.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(server.deviceId);
+	client.store.db.prepare("DELETE FROM memory_items").run();
+	lanePair(server, client);
+
+	const result = await laneExchange(server, client);
+
+	expect(result).toMatchObject({ ok: true });
+	expect(laneActiveTitles(client)).toEqual(["op-less"]);
 });

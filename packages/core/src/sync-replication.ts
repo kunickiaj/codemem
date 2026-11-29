@@ -1658,7 +1658,11 @@ export interface CoordinatorFreeSnapshotPageOptions {
 	maxBytes?: number;
 	/** Largest single item the transport can carry. A larger one throws SyncEntryTooLargeError. */
 	maxEntryBytes?: number;
+	/** Rows one page may read. A page that reaches it ends there, short or not, with a token. */
+	maxScannedRows?: number;
 }
+
+const COORDINATOR_FREE_SNAPSHOT_SCAN_ROWS = 2000;
 
 const COORDINATOR_FREE_SNAPSHOT_ROWS = `SELECT memory.*, session.project AS session_project
 	FROM memory_items AS memory JOIN sessions AS session ON session.id = memory.session_id
@@ -1732,14 +1736,22 @@ export function loadCoordinatorFreeSnapshotPage(
 		maxBytes: options.maxBytes ?? SYNC_PAGE_MAX_BYTES,
 		after: parseSnapshotPageToken(options.pageToken),
 	};
+	const maxScanned = Math.max(1, options.maxScannedRows ?? COORDINATOR_FREE_SNAPSHOT_SCAN_ROWS);
+	let scanned = 0;
 	for (;;) {
+		const batch = Math.min(page.limit, maxScanned - scanned);
 		const rows = coordinatorFreeSnapshotRows(db, options.localDeviceId, {
 			after: page.after,
-			limit: page.limit,
+			limit: batch,
 		});
-		if (fillSnapshotPage(db, rows, options, page))
+		const full = fillSnapshotPage(db, rows, options, page);
+		scanned += rows.length;
+		const more = rows.length === batch;
+		// A page ends when it is full, when the rows run out, or when it has read its share of
+		// rows, so a store whose rows are mostly filtered out still answers each request quickly.
+		if (full || (more && scanned >= maxScanned))
 			return { items: page.items, nextPageToken: snapshotTokenAfter(page.after) };
-		if (rows.length < page.limit) return { items: page.items, nextPageToken: null };
+		if (!more) return { items: page.items, nextPageToken: null };
 	}
 }
 
