@@ -92,10 +92,12 @@ it.each([
 			{ from: "user" },
 		);
 		const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
-		expect(text.includes("Codemem sends and reads Project lists only over HTTPS.")).toBe(warn);
+		expect(
+			text.includes("Use an HTTPS coordinator address so devices can list their Projects."),
+		).toBe(warn);
 		expect(
 			text.includes(
-				"Projects the admin device can only discover from those lists stay in their older sharing setups.",
+				"With HTTP, Projects the admin device can find only through those lists stay in their older sharing setups.",
 			),
 		).toBe(warn);
 		output.mockClear();
@@ -157,10 +159,54 @@ it.each(["raw", "encoded"] as const)(
 			expect(value).not.toContain(segment);
 			expect(value).not.toContain("fixture-password");
 		}
-		expect(text).toContain("looks like it contains a secret");
+		expect(text).toContain(
+			"Stays in its older sharing setup because its Git address looks like it contains a secret. Codemem didn't send it.",
+		);
 		expect(JSON.parse(json).project_moves[0].issue.reason).toBe("remote_looks_secret");
 	},
 );
+
+it("explains why aliased or unsupported Git remotes stay in their older setup", async () => {
+	writeFileSync(
+		configPath,
+		JSON.stringify({
+			sync_coordinator_url: "https://coord.example",
+			sync_coordinator_group: "test",
+		}),
+	);
+	const db = connect(dbPath);
+	try {
+		db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
+			VALUES ('old','Older setup','team','coordinator','https://coord.example','test','now','now')`);
+		const map =
+			db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
+			VALUES (?,?,'old','now','now')`);
+		const record = db.prepare("INSERT INTO sessions(started_at,git_remote) VALUES ('now',?)");
+		for (const remote of [
+			"https://git.example/org/repo.git",
+			"git@git.example:org/repo.git",
+			"file:///work/local.git",
+		]) {
+			map.run(remote, remote);
+			record.run(remote);
+		}
+	} finally {
+		db.close();
+	}
+	const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+	await buildSyncMigrationCommand().parseAsync(
+		["status", "--db-path", dbPath, "--config", configPath],
+		{ from: "user" },
+	);
+	const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+	expect(text).toContain(
+		"git@git.example:org/repo.git: Stays in its older sharing setup because these devices identify the same repository in different ways.",
+	);
+	expect(text).toContain(
+		"file:///work/local.git: Add a Git remote in a supported form to move this Project.",
+	);
+	expect(text).not.toContain("Needs attention");
+});
 
 it("reports the local backup path and byte size even when migration is off", async () => {
 	connect(dbPath).close();

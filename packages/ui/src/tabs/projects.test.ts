@@ -547,6 +547,59 @@ describe("Projects tab", () => {
 	});
 });
 
+it.each([
+	[
+		"repository_alias_conflict",
+		[
+			{ deviceId: "a", name: "Laptop" },
+			{ deviceId: "b", name: "Studio Mac" },
+		],
+		"Stays in its older sharing setup because Laptop and Studio Mac identify the same repository in different ways.",
+	],
+	[
+		"repository_alias_conflict",
+		[],
+		"Stays in its older sharing setup because these devices identify the same repository in different ways.",
+	],
+	["remote_required", [], "Add a Git remote in a supported form to move this Project."],
+	[
+		"remote_looks_secret",
+		[],
+		"Stays in its older sharing setup because its Git address looks like it contains a secret. Codemem didn't send it.",
+	],
+	[
+		"mapping_conflict",
+		[],
+		"Stays in its older sharing setup because this device already shares it another way.",
+	],
+	[
+		"identity_unavailable",
+		[{ deviceId: "a", name: "Laptop" }],
+		"Open this Project on Laptop so Codemem can identify it.",
+	],
+	[
+		"identity_unavailable",
+		[],
+		"Open this Project on a device that wrote its memories so Codemem can identify it.",
+	],
+] as const)(
+	"explains the inventory hold %s in the Project notice",
+	async (reason, devices, message) => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
+			...inventoryPage(),
+			migration_issues: [
+				{ projectIdentity: "repo:docs", projectName: "Docs", reason, devices: [...devices] },
+			],
+		});
+		initProjectsTab(() => {});
+		await loadProjectsData();
+
+		expect(document.querySelector('[aria-label="Project sharing migration"] li')?.textContent).toBe(
+			`Docs: ${message}`,
+		);
+	},
+);
+
 function projectsRecipientPolicyReviewSurfaceTests(): void {
 	it("omits preserved continuity from mixed review and repair state", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage());
