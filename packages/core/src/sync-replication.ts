@@ -4513,52 +4513,107 @@ function skipOwnRetiredOrAppliedOp(
 	d: ReturnType<typeof drizzle>,
 	op: ReplicationOp,
 	localDeviceId: string,
+	options: ApplyReplicationOpsOptions,
 ): boolean {
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (opTargetsAmbiguousCopies(db, op)) return true;
-	if (recreatesDeletedMemory(db, op)) return true;
-	return (
+	if (opWritesContent(op) && newerTombstoneSuppresses(db, op)) return true;
+	const applied =
 		d
 			.select({ one: sql<number>`1` })
 			.from(schema.replicationOps)
 			.where(eq(schema.replicationOps.op_id, op.op_id))
-			.get() !== undefined
+			.get() !== undefined;
+	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
+	if (!applied && op.op_type === "delete") recordAuthorizedTombstone(db, op, options);
+	return applied;
+}
+
+/** Whether an op writes a memory's content: an upsert, or the new side of a scope move. */
+function opWritesContent(op: ReplicationOp): boolean {
+	if (op.entity_type !== "memory_item") return false;
+	if (op.op_type === "upsert") return true;
+	return op.op_type === REASSIGN_SCOPE_OP_TYPE && parsePayload(op.payload_json)?.side === "new";
+}
+
+/** What a tombstone is matched and ordered by: key, scope, author and clock. */
+interface TombstoneMatch {
+	entity_id: string;
+	scope_id?: string | null;
+	clock_rev: number;
+	clock_updated_at: string;
+	clock_device_id: string;
+}
+
+/**
+ * Whether an authorized delete this device recorded for the same import key and
+ * scope, from the same author, is at least as new as this upsert or snapshot item
+ * (memory-tombstones.ts). Clocks compare as they do against a stored row: only a
+ * newer version applies. Incremental apply, snapshot merge and replacement
+ * bootstrap all ask this before writing a memory's content.
+ */
+export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): boolean {
+	const scopeId = cleanText(upsert.scope_id);
+	const author = cleanText(upsert.clock_device_id);
+	if (!scopeId || !author || !tableExists(db, "memory_tombstones")) return false;
+	const tombstone = db
+		.prepare(
+			`SELECT clock_rev, clock_updated_at, clock_device_id FROM memory_tombstones
+			 WHERE import_key = ? AND scope_id = ? AND author_device_id = ?`,
+		)
+		.get(upsert.entity_id, scopeId, author) as
+		| { clock_rev: number; clock_updated_at: string; clock_device_id: string }
+		| undefined;
+	if (!tombstone) return false;
+	return !isNewerClock(
+		clockTuple(upsert.clock_rev, upsert.clock_updated_at, upsert.clock_device_id),
+		clockTuple(tombstone.clock_rev, tombstone.clock_updated_at, tombstone.clock_device_id),
 	);
 }
 
 /**
- * Whether an op would create a memory this device stores no copy of, though a
- * deletion recorded for its key is at least as new. A delete for a memory this
- * device lacks leaves only that op as a tombstone, so an older upsert arriving
- * later would bring the memory back. The clocks compare as they do against a
- * stored row: the op applies only when it is newer.
+ * Records an accepted delete as a tombstone when it is authorized: it names a
+ * scope, its batch reached apply and so passed admission (inbound scope validation
+ * on pulls, the push route's and coordinator-free lane's own checks), its sender is
+ * the device it names as its author, and that author created the memory when this
+ * device stores a copy (verifiedMemoryCreator, or the stored origin for older
+ * rows). A delete for a memory this device lacks names its author, and only that
+ * author's upserts are ever compared with it. Any other delete records nothing.
+ * A delete older than the stored row is recorded too: its author deleted the
+ * memory at that clock, so no upsert of theirs at or before it is current.
  */
-function recreatesDeletedMemory(db: Database, op: ReplicationOp): boolean {
-	if (op.entity_type !== "memory_item") return false;
-	if (op.op_type !== "upsert" && op.op_type !== REASSIGN_SCOPE_OP_TYPE) return false;
-	if (db.prepare("SELECT 1 FROM memory_items WHERE import_key = ? LIMIT 1").get(op.entity_id))
-		return false;
-	const tombstones = db
-		.prepare(
-			`SELECT clock_rev, clock_updated_at, clock_device_id FROM replication_ops
-			 WHERE entity_type = 'memory_item' AND entity_id = ? AND op_type = 'delete'`,
-		)
-		.all(op.entity_id) as Array<{
-		clock_rev: number;
-		clock_updated_at: string;
-		clock_device_id: string;
-	}>;
-	const opClock = clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id);
-	return tombstones.some(
-		(tombstone) =>
-			!isNewerClock(
-				opClock,
-				clockTuple(tombstone.clock_rev, tombstone.clock_updated_at, tombstone.clock_device_id),
-			),
+function recordAuthorizedTombstone(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+): void {
+	if (op.entity_type !== "memory_item") return;
+	const author = cleanText(op.clock_device_id);
+	const scopeId = cleanText(op.scope_id);
+	if (!author || !scopeId || cleanText(op.device_id) !== author) return;
+	const sender = cleanText(
+		options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId,
 	);
+	if (sender !== author) return;
+	const stored = db
+		.prepare("SELECT origin_device_id FROM memory_items WHERE import_key = ? LIMIT 1")
+		.get(op.entity_id) as { origin_device_id: string | null } | undefined;
+	const creator =
+		stored && (verifiedMemoryCreator(db, op.entity_id) ?? cleanText(stored.origin_device_id));
+	if (stored && creator !== author) return;
+	if (!tableExists(db, "memory_tombstones") || newerTombstoneSuppresses(db, op)) return;
+	db.prepare(
+		`INSERT INTO memory_tombstones
+		 (import_key, scope_id, author_device_id, clock_rev, clock_updated_at, clock_device_id)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(import_key, scope_id, author_device_id) DO UPDATE SET
+			clock_rev = excluded.clock_rev,
+			clock_updated_at = excluded.clock_updated_at,
+			clock_device_id = excluded.clock_device_id`,
+	).run(op.entity_id, scopeId, author, op.clock_rev, op.clock_updated_at, op.clock_device_id);
 }
 
 function rollbackReplicationOp(
@@ -4728,7 +4783,7 @@ function applyReplicationOpsInternal(
 			db.exec("SAVEPOINT codemem_replication_op");
 			try {
 				// Skip own, retired, and already-applied ops.
-				if (skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId)) {
+				if (skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options)) {
 					result.skipped++;
 					continue;
 				}

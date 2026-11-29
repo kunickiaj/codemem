@@ -36,6 +36,7 @@ import {
 	clockDeviceIdFromMetadataJson,
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
+	newerTombstoneSuppresses,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
 	setSyncResetState,
@@ -297,6 +298,11 @@ function isEmbeddableSnapshotPayload(payload: Record<string, unknown>): boolean 
 	return `${title}\n${bodyText}`.trim().length > 0;
 }
 
+/**
+ * The snapshot items merge and replacement bootstrap may write: not retired, and
+ * for an upsert, not older than or tied with an authorized delete its author sent
+ * for that key and scope (newerTombstoneSuppresses).
+ */
 function retirementSnapshotItems(
 	db: Database,
 	items: SyncMemorySnapshotItem[],
@@ -304,7 +310,11 @@ function retirementSnapshotItems(
 ): SyncMemorySnapshotItem[] {
 	return items.filter((item) => {
 		const payload = parseSnapshotPayload(item);
-		return payload && retirementAllowsSnapshot(db, item.entity_id, payload, scope);
+		if (!payload || !retirementAllowsSnapshot(db, item.entity_id, payload, scope)) return false;
+		const scopeId = snapshotPayloadScopeId(payload, scope);
+		return (
+			item.op_type !== "upsert" || !newerTombstoneSuppresses(db, { ...item, scope_id: scopeId })
+		);
 	});
 }
 

@@ -47,6 +47,8 @@ const reviewedMetadata: Record<string, string> = {
 	memory_retirement_reset_receivers: "Reset paging progress.",
 	memory_scope_retirements: "Memory IDs retired from a scope.",
 	memory_source_bindings: "Memory entity IDs and their source device.",
+	memory_tombstones:
+		"Import keys, scopes and author devices of accepted deletes, with their clocks.",
 	opencode_sessions: "Raw stream to session ID mapping.",
 	outcome_evidence: "Measured outcome values and references.",
 	peer_project_filter_management: "Migration marker.",

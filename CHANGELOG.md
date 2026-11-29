@@ -14,7 +14,7 @@
 
 ### Fixed
 
-- A deleted memory no longer comes back when a peer's older version of it arrives after the deletion. A device that never stored the memory used to keep only the deletion, and the older version then created the memory again. Now a version is applied only when it is newer than every deletion recorded for that memory.
+- A deleted memory no longer comes back when its author's older version of it arrives after the deletion, through sync or a snapshot. A device that never stored the memory kept only the delete op, which retention later pruned, so an older version created the memory again. Each accepted delete from a memory's author is now kept as a tombstone for that memory, scope and author, and a version from the same author applies only when it is newer. A delete from another device or for another scope suppresses nothing.
 
 ## [0.50.0-beta.5] - 2026-11-28
 
