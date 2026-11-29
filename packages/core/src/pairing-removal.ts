@@ -1,3 +1,4 @@
+import { deleteCoordinatorFreeSnapshotState } from "./coordinator-free-snapshot-state.js";
 import type { Database } from "./db.js";
 import { wakeRecipientPoliciesForIdentities } from "./device-identity-binding.js";
 import { retainRetirementPeerTrust } from "./memory-retirement-trust.js";
@@ -113,6 +114,7 @@ function deletePolicyPairing(db: Database, pairing: PolicyPairing): number {
 }
 
 function deleteSyncProgress(db: Database, deviceId: string) {
+	deleteCoordinatorFreeSnapshotState(db, deviceId);
 	return {
 		replicationCursors: db
 			.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?")

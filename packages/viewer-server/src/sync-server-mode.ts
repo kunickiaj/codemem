@@ -103,9 +103,19 @@ const CHANNEL_ROUTES = new Set([
 	"POST /v1/ops",
 ]);
 
+/** Sync without a coordinator also sends its own snapshot pages, on the channel only. */
+const LANE_ONLY_CHANNEL_ROUTES = new Set(["POST /v1/snapshot"]);
+
 /** Channels serve the peer protocol only. The plain listener keeps its own 404 for the rest. */
-export function channelRouteAllowed(mode: SyncServerMode, method: string, path: string): boolean {
-	return mode.kind === "plain-direct" || CHANNEL_ROUTES.has(`${method} ${path}`);
+export function channelRouteAllowed(
+	mode: SyncServerMode,
+	method: string,
+	path: string,
+	options: { lane?: boolean } = {},
+): boolean {
+	const route = `${method} ${path}`;
+	if (mode.kind === "plain-direct" || CHANNEL_ROUTES.has(route)) return true;
+	return options.lane === true && LANE_ONLY_CHANNEL_ROUTES.has(route);
 }
 
 /**

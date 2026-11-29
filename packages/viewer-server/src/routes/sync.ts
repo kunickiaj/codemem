@@ -5824,11 +5824,12 @@ interface SyncChannelReadOptions {
 function registerSyncChannelRestriction(app: Hono, options: SyncChannelReadOptions): void {
 	if (options.mode.kind === "plain-direct") return;
 	app.use("*", async (c, next) => {
-		if (!channelRouteAllowed(options.mode, c.req.method, c.req.path)) {
+		const lane = c.req.query("lane") === COORDINATOR_FREE_LANE;
+		if (!channelRouteAllowed(options.mode, c.req.method, c.req.path, { lane })) {
 			return c.json({ error: "not found" }, 404);
 		}
 		if (c.req.raw.signal.aborted) return c.json(unauthorizedPayload(), 401);
-		if (c.req.query("lane") === COORDINATOR_FREE_LANE) return serveChannelLane(c, options);
+		if (lane) return serveChannelLane(c, options);
 		if (c.req.method === "GET" && c.req.path !== "/v1/ops") return serveChannelRead(c, options);
 		await next();
 	});

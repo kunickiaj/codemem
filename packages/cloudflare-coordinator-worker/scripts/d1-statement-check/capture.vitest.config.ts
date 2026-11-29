@@ -37,6 +37,7 @@ export default defineConfig({
 			// Sync without a coordinator runs only a device's own store SQL, never coordinator SQL.
 			"src/coordinator-free-lane.test.ts",
 			"src/coordinator-free-outbound.test.ts",
+			"src/coordinator-free-snapshot.test.ts",
 		],
 		// The root config's worker cap does not apply to this standalone config. Unlike the
 		// root config, capture uses all 4 vCPUs of a standard runner: on a 4-CPU Linux

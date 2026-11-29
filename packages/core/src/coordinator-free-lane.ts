@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import {
 	attestCoordinatorFree,
@@ -16,12 +17,14 @@ import {
 	type CoordinatorFreeOutboundRules,
 	DEFAULT_SYNC_SCOPE_ID,
 	filterReplicationOpsForSyncWithStatus,
+	getSyncResetState,
 	opsStillSendableToPeer,
 	replicationOpRequiresPersonalScopeAuthorization,
 	syncProjectAllowed,
 	syncVisibilityAllowed,
 } from "./sync-replication.js";
-import type { ReplicationOp } from "./types.js";
+import { recordSyncTransferReceipts } from "./sync-transfer-activity.js";
+import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 
 /*
@@ -36,6 +39,51 @@ export const COORDINATOR_FREE_LANE = "coordinator_free_v1";
 /** The pull and push cursors' key in replication_cursors_v2, apart from the default stream. */
 export const COORDINATOR_FREE_CURSOR_SCOPE = "coordinator-free-lane";
 export const COORDINATOR_FREE_RECOVERY_UNAVAILABLE = "coordinator_free_recovery_unavailable";
+/** Names the current-state snapshot in lane status. Both devices must offer it to use it. */
+export const COORDINATOR_FREE_SNAPSHOT = "coordinator_free_snapshot_v1";
+
+import {
+	hasSnapshotReceipt,
+	keepRecentSnapshotReceipts,
+	recordSnapshotReceipt,
+} from "./coordinator-free-snapshot-state.js";
+
+export {
+	type CoordinatorFreeSnapshotDirection,
+	type CoordinatorFreeSnapshotState,
+	readCoordinatorFreeSnapshot,
+	saveCoordinatorFreeSnapshot,
+} from "./coordinator-free-snapshot-state.js";
+
+/**
+ * Where a snapshot of this device's current state leaves off: its newest op, or the retained
+ * floor when every op was pruned, so ops continue from a position the device still serves.
+ */
+export function latestLocalOpCursor(db: Database, localDeviceId: string): string | null {
+	const cursor = db
+		.prepare(`SELECT created_at || '|' || op_id FROM replication_ops WHERE device_id = ?
+			ORDER BY created_at DESC, op_id DESC LIMIT 1`)
+		.pluck()
+		.get(localDeviceId);
+	if (typeof cursor === "string") return cursor;
+	return getSyncResetState(db).retained_floor_cursor;
+}
+
+/**
+ * Where the ops continue once a snapshot of this device's state completes: the start of the
+ * millisecond of its newest op. An op ID is random, so an op committed after the snapshot was
+ * read can share that millisecond and still sort before the newest op. Ops already covered by
+ * the snapshot are sent again and skipped by the peer as ones it already has. The cursor never
+ * moves before the retained floor, which the peer couldn't continue from.
+ */
+export function snapshotResumeCursor(db: Database, localDeviceId: string): string | null {
+	const latest = latestLocalOpCursor(db, localDeviceId);
+	const separator = latest?.indexOf("|") ?? -1;
+	if (latest == null || separator < 0) return latest;
+	const bucket = latest.slice(0, separator + 1);
+	const floor = getSyncResetState(db).retained_floor_cursor;
+	return floor != null && floor > bucket ? floor : bucket;
+}
 
 export type CoordinatorFreeIneligibility =
 	| "channel_not_authenticated"
@@ -354,6 +402,14 @@ export function applyCoordinatorFreeOps(
 		scanner?: SecretScanner;
 	},
 ): CoordinatorFreeApplyResult {
+	return applyInboundBatch(db, ops, context);
+}
+
+function applyInboundBatch(
+	db: Database,
+	ops: ReplicationOp[],
+	context: ApplyContext & { peerFingerprint: string },
+): CoordinatorFreeApplyResult {
 	return db
 		.transaction((): CoordinatorFreeApplyResult => {
 			const rejections = coordinatorFreeInboundRejections(db, ops, context.peerDeviceId);
@@ -365,6 +421,62 @@ export function applyCoordinatorFreeOps(
 			return { applied: result.applied, skipped: result.skipped, rejections: [], result };
 		})
 		.immediate();
+}
+
+/**
+ * Applies a page of the peer's snapshot. Each item becomes the op its author, the device the
+ * channel authenticated, would send, under a one-off ID. Items already applied from this
+ * snapshot in this pairing are skipped by their receipt: sender, snapshot, key and revision.
+ * Every rule an op from the peer follows applies, all or nothing for the page.
+ */
+export function applyCoordinatorFreeSnapshot(
+	db: Database,
+	items: unknown[],
+	context: {
+		localDeviceId: string;
+		peerDeviceId: string;
+		peerFingerprint: string;
+		snapshotId: string;
+		scanner?: SecretScanner;
+	},
+): CoordinatorFreeApplyResult {
+	if (!items.every(wellFormedSnapshotItem)) throw new SnapshotItemError();
+	const ops = items.map((item) => snapshotItemOp(item, context.peerDeviceId));
+	return applyInboundBatch(db, ops, context);
+}
+
+/** A page that holds an item that isn't a well-formed snapshot item. Nothing is applied. */
+export class SnapshotItemError extends Error {
+	constructor() {
+		super("coordinator_free_snapshot_malformed");
+	}
+}
+
+function wellFormedSnapshotItem(item: unknown): item is SyncMemorySnapshotItem {
+	const record = (item ?? {}) as Record<string, unknown>;
+	if (typeof record.entity_id !== "string" || !record.entity_id) return false;
+	if (!Number.isInteger(record.clock_rev)) return false;
+	if (typeof record.clock_updated_at !== "string" || typeof record.clock_device_id !== "string")
+		return false;
+	if (record.op_type === "delete") return true;
+	return record.op_type === "upsert" && typeof record.payload_json === "string";
+}
+
+/** A snapshot item as an op from its sender, with a one-off ID and no content for a deletion. */
+function snapshotItemOp(item: SyncMemorySnapshotItem, sender: string): ReplicationOp {
+	return {
+		op_id: `coordinator-free-snapshot:${randomUUID()}`,
+		entity_type: "memory_item",
+		entity_id: item.entity_id,
+		op_type: item.op_type,
+		payload_json: item.op_type === "delete" ? null : item.payload_json,
+		clock_rev: item.clock_rev,
+		clock_updated_at: item.clock_updated_at,
+		clock_device_id: item.clock_device_id,
+		device_id: sender,
+		created_at: item.clock_updated_at,
+		scope_id: DEFAULT_SYNC_SCOPE_ID,
+	};
 }
 
 /** A memory this device forgot stays forgotten until deletes are carried both ways. */
@@ -395,49 +507,130 @@ function wantedNow(db: Database, op: ReplicationOp, peerDeviceId: string): boole
 	return op.op_type !== "upsert" || !forgottenHere(db, op.entity_id);
 }
 
+interface ApplyContext {
+	localDeviceId: string;
+	peerDeviceId: string;
+	scanner?: SecretScanner;
+	/** Set for a snapshot page from the peer, whose items are tracked by receipt, not op ID. */
+	snapshotId?: string;
+}
+
+interface ApplyTotals {
+	result: ApplyResult;
+	written: number[];
+}
+
 /**
  * Applies the ops one at a time, so each op's own result shows whether it wrote its row. An op
  * that loses on clock, repeats an applied op or can't be parsed writes nothing and names no row.
  */
-function applyEach(
-	db: Database,
-	ops: ReplicationOp[],
-	context: { localDeviceId: string; peerDeviceId: string; scanner?: SecretScanner },
-): { result: ApplyResult; written: number[] } {
-	const total: ApplyResult = {
-		applied: 0,
-		skipped: 0,
-		rejected: 0,
-		conflicts: 0,
-		errors: [],
-		rejections: [],
-		vectorWork: { upsertMemoryIds: [], deleteMemoryIds: [] },
+function applyEach(db: Database, ops: ReplicationOp[], context: ApplyContext): ApplyTotals {
+	const totals: ApplyTotals = {
+		result: {
+			applied: 0,
+			skipped: 0,
+			rejected: 0,
+			conflicts: 0,
+			errors: [],
+			rejections: [],
+			vectorWork: { upsertMemoryIds: [], deleteMemoryIds: [] },
+		},
+		written: [],
 	};
-	const written: number[] = [];
-	const rowOf = db.prepare(
-		"SELECT id FROM memory_items WHERE import_key = ? AND origin_device_id = ? AND scope_id = ?",
+	if (context.snapshotId != null)
+		keepRecentSnapshotReceipts(db, context.peerDeviceId, context.snapshotId);
+	for (const op of ops) applyOne(db, op, context, totals);
+	return totals;
+}
+
+function snapshotReceipt(op: ReplicationOp, context: ApplyContext) {
+	return {
+		peerDeviceId: context.peerDeviceId,
+		snapshotId: String(context.snapshotId),
+		importKey: op.entity_id,
+		clockRev: op.clock_rev,
+	};
+}
+
+/**
+ * A snapshot item is applied under a one-off op ID that nothing else can hold. Its op row and
+ * the transfer receipt apply wrote under that ID are removed again, so snapshot items never
+ * enter the op-ID namespace. An applied item is counted as a snapshot item received, as
+ * bootstrap counts one, and gets its snapshot receipt. Only an item that changed a row here is
+ * known to be applied.
+ */
+function forgetSnapshotItemOp(
+	db: Database,
+	op: ReplicationOp,
+	context: ApplyContext,
+	outcome: { applied: boolean },
+): void {
+	db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(op.op_id);
+	db.prepare(`DELETE FROM sync_transfer_receipts WHERE peer_device_id = ? AND direction = 'receive'
+		AND kind = 'operation' AND transfer_id = ?`).run(context.peerDeviceId, op.op_id);
+	if (!outcome.applied) return;
+	recordSnapshotReceipt(db, snapshotReceipt(op, context));
+	recordSyncTransferReceipts(
+		db,
+		context.peerDeviceId,
+		"receive",
+		[coordinatorFreeSnapshotTransferId(op)],
+		{ kind: "snapshot" },
 	);
-	for (const op of ops) {
-		if (!wantedNow(db, op, context.peerDeviceId)) {
-			total.skipped += 1;
-			continue;
-		}
-		const result = applyReplicationOps(db, [op], context.localDeviceId, context.scanner, {
-			activityPeerDeviceId: context.peerDeviceId,
-		});
-		if (result.rejected > 0 || result.errors.length > 0) throw new LaneApplyError(result);
-		total.applied += result.applied;
-		total.skipped += result.skipped;
-		total.conflicts += result.conflicts;
-		total.vectorWork.upsertMemoryIds.push(...result.vectorWork.upsertMemoryIds);
-		total.vectorWork.deleteMemoryIds.push(...result.vectorWork.deleteMemoryIds);
-		if (result.applied === 0) continue;
-		const id = rowOf.pluck().get(op.entity_id, context.peerDeviceId, DEFAULT_SYNC_SCOPE_ID);
-		if (typeof id !== "number") continue;
-		if (op.op_type === "upsert") replaceRetainedFields(db, id, op, context.scanner);
-		written.push(id);
+}
+
+/**
+ * How a snapshot item is counted in transfer activity, sent or received, in the form bootstrap
+ * uses: the same item counts once however often it is sent.
+ */
+export function coordinatorFreeSnapshotTransferId(
+	item: Pick<
+		ReplicationOp,
+		"entity_id" | "op_type" | "clock_rev" | "clock_updated_at" | "clock_device_id"
+	>,
+): string {
+	return JSON.stringify([
+		DEFAULT_SYNC_SCOPE_ID,
+		item.entity_id,
+		item.op_type,
+		item.clock_rev,
+		item.clock_updated_at,
+		item.clock_device_id,
+	]);
+}
+
+function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals: ApplyTotals) {
+	const total = totals.result;
+	const snapshot = context.snapshotId != null;
+	if (
+		(snapshot && hasSnapshotReceipt(db, snapshotReceipt(op, context))) ||
+		!wantedNow(db, op, context.peerDeviceId)
+	) {
+		total.skipped += 1;
+		return;
 	}
-	return { result: total, written };
+	// The authenticated sender is the author apply checks tombstones against, and records a
+	// snapshot deletion for, as it does for the sender's ops.
+	const result = applyReplicationOps(db, [op], context.localDeviceId, context.scanner, {
+		activityPeerDeviceId: context.peerDeviceId,
+	});
+	if (snapshot) forgetSnapshotItemOp(db, op, context, { applied: result.applied > 0 });
+	if (result.rejected > 0 || result.errors.length > 0) throw new LaneApplyError(result);
+	total.applied += result.applied;
+	total.skipped += result.skipped;
+	total.conflicts += result.conflicts;
+	total.vectorWork.upsertMemoryIds.push(...result.vectorWork.upsertMemoryIds);
+	total.vectorWork.deleteMemoryIds.push(...result.vectorWork.deleteMemoryIds);
+	if (result.applied === 0) return;
+	const id = db
+		.prepare(
+			"SELECT id FROM memory_items WHERE import_key = ? AND origin_device_id = ? AND scope_id = ?",
+		)
+		.pluck()
+		.get(op.entity_id, context.peerDeviceId, DEFAULT_SYNC_SCOPE_ID);
+	if (typeof id !== "number") return;
+	if (op.op_type === "upsert") replaceRetainedFields(db, id, op, context.scanner);
+	totals.written.push(id);
 }
 
 /**

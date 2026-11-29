@@ -6,14 +6,13 @@ import {
 	connect,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
-	getReplicationCursor,
+	getSyncResetState,
 	initTestSchema,
 	LOCAL_SYNC_CAPABILITY,
 	loadPublicKey,
 	MemoryStore,
 	SYNC_CAPABILITY_HEADER,
 	setPeerProjectFilter,
-	setSyncResetState,
 	syncOnce,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
@@ -31,7 +30,7 @@ import {
 import { openNoisePair } from "./sync-channel-pass-test-fixtures.js";
 
 const ORIGIN = "https://peer.invalid";
-const CURSOR_SCOPE = "coordinator-free-lane";
+const _CURSOR_SCOPE = "coordinator-free-lane";
 
 let directory: string;
 const cleanups: (() => unknown)[] = [];
@@ -144,7 +143,9 @@ it("syncs shared memories both ways over the authenticated channel, never privat
 	const first = await exchange(server, client);
 	const second = await exchange(server, client);
 
-	expect(first).toMatchObject({ ok: true, opsIn: 2, opsOut: 1 });
+	// The client's snapshot sends its memory, and the ops then resume from the start of the
+	// millisecond of its newest op, so that op goes once more and the server skips it.
+	expect(first).toMatchObject({ ok: true, opsIn: 2, opsOut: 2 });
 	expect(second).toMatchObject({ ok: true, opsIn: 0, opsOut: 0 });
 	expect(titles(client)).toEqual(["client shared", "server default", "server shared"]);
 	expect(titles(server)).toEqual([
@@ -173,69 +174,6 @@ it("moves nothing when the other device doesn't consider this one eligible", asy
 	expect(result).toMatchObject({ ok: true, opsIn: 0, opsOut: 0 });
 	expect(titles(client)).toEqual(["client shared"]);
 	expect(titles(server)).toEqual(["server shared"]);
-});
-
-it("records that recovery is unavailable and keeps its cursor when the peer can't continue", async () => {
-	const server = device("server");
-	const client = device("client");
-	pair(server, client);
-	remember(server, "before", "shared");
-	await exchange(server, client);
-	const cursor = getReplicationCursor(client.store.db, server.deviceId, CURSOR_SCOPE);
-	setSyncResetState(server.store.db, { retained_floor_cursor: "9999-12-31T00:00:00Z|z" });
-	remember(server, "after", "shared");
-
-	const result = await exchange(server, client);
-
-	expect(result).toMatchObject({ ok: false, error: "coordinator_free_recovery_unavailable" });
-	expect(getReplicationCursor(client.store.db, server.deviceId, CURSOR_SCOPE)).toEqual(cursor);
-	expect(titles(client)).toEqual(["before"]);
-	expect(
-		client.store.db
-			.prepare("SELECT error FROM sync_attempts WHERE peer_device_id = ?")
-			.pluck()
-			.all(server.deviceId),
-	).toEqual(["coordinator_free_recovery_unavailable"]);
-});
-
-it("records that recovery is unavailable when the peer pruned history before the first pull", async () => {
-	const server = device("server");
-	const client = device("client");
-	pair(server, client);
-	remember(server, "kept", "shared");
-	setSyncResetState(server.store.db, { retained_floor_cursor: "2000-01-01T00:00:00Z|a" });
-
-	const result = await exchange(server, client);
-
-	expect(result).toMatchObject({ ok: false, error: "coordinator_free_recovery_unavailable" });
-	expect(getReplicationCursor(client.store.db, server.deviceId, CURSOR_SCOPE)).toEqual([
-		null,
-		null,
-	]);
-	expect(titles(client)).toEqual([]);
-});
-
-it("sends nothing and records that recovery is unavailable when this device pruned history the peer never received", async () => {
-	const server = device("server");
-	const client = device("client");
-	pair(server, client);
-	remember(client, "pruned before the first push", "shared");
-	setSyncResetState(client.store.db, { retained_floor_cursor: "2000-01-01T00:00:00Z|a" });
-
-	const result = await exchange(server, client);
-
-	expect(result).toMatchObject({ ok: false, error: "coordinator_free_recovery_unavailable" });
-	expect(titles(server)).toEqual([]);
-	expect(getReplicationCursor(client.store.db, server.deviceId, CURSOR_SCOPE)).toEqual([
-		null,
-		null,
-	]);
-	expect(
-		client.store.db
-			.prepare("SELECT error FROM sync_attempts WHERE peer_device_id = ?")
-			.pluck()
-			.all(server.deviceId),
-	).toEqual(["coordinator_free_recovery_unavailable"]);
 });
 
 it.each([
@@ -551,3 +489,28 @@ it.each([
 		expect(active()).toEqual([0]);
 	},
 );
+
+it("doesn't let one peer reserve the ID another peer's snapshot item would use", async () => {
+	const server = device("server");
+	const author = device("author");
+	const other = device("other");
+	pair(server, author);
+	pair(server, other);
+	const id = remember(author, "author's memory", "shared");
+	author.store.db.prepare("DELETE FROM replication_op_copies").run();
+	const key = String(
+		author.store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id),
+	);
+	const snapshotId = getSyncResetState(author.store.db).snapshot_id;
+	// The other peer sends one of its own memories under the op ID the author's snapshot item
+	// for that memory would have had.
+	const reserved = await laneRequest(server, other, "POST", LANE_OPS, {
+		ops: [{ ...upsert(other, "other's memory"), op_id: `cfs:${snapshotId}:${key}:1` }],
+	});
+	expect(reserved).toMatchObject({ status: 200, body: { applied: 1 } });
+
+	const result = await exchange(server, author);
+
+	expect(result).toMatchObject({ ok: true });
+	expect(titles(server)).toContain("author's memory");
+});
