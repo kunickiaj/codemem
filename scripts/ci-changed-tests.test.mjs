@@ -65,7 +65,7 @@ describe("parseVitest", () => {
 	it("separates value flags, inline flags, and quoted file filters", () => {
 		// Act
 		const parsed = parseVitest(
-			'pnpm exec vitest run --exclude "**/heavy.test.ts" --config vitest.node.config.ts a.test.ts --maxWorkers=1',
+			'pnpm exec vitest run --exclude "**/heavy.test.ts" --config vitest.node.config.ts a.test.ts --maxWorkers=1 --testTimeout 10000',
 		);
 		// Assert
 		assert.deepEqual(parsed, {
@@ -75,6 +75,8 @@ describe("parseVitest", () => {
 				"--config",
 				"vitest.node.config.ts",
 				"--maxWorkers=1",
+				"--testTimeout",
+				"10000",
 			],
 			filters: ["a.test.ts"],
 		});

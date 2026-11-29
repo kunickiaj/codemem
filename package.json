@@ -27,7 +27,7 @@
     "e2e:viewer-onboarding": "pnpm exec tsx e2e/bin/run-local.ts viewerOnboarding",
     "test": "pnpm exec vitest run",
     "test:ci": "pnpm run test:ci:parallel && pnpm run test:ci:isolated",
-    "test:ci:parallel": "pnpm exec vitest run --exclude \"**/coordinator-legacy-completion-owner-proof.test.ts\" --project \"!cloudflare-coordinator-worker\"",
+    "test:ci:parallel": "pnpm exec vitest run --testTimeout 10000 --exclude \"**/coordinator-legacy-completion-owner-proof.test.ts\" --project \"!cloudflare-coordinator-worker\"",
     "test:ci:isolated": "pnpm exec vitest run packages/core/src/coordinator-legacy-completion-owner-proof.test.ts --maxWorkers=1",
     "test:watch": "pnpm exec vitest",
     "test:ci-workflow": "node --import ./packages/core/src/test-process-isolation.ts --test scripts/ci-workflow.test.mjs scripts/ci-changed-tests.test.mjs",

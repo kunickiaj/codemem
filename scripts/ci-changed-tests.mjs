@@ -14,7 +14,14 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const VITEST = "pnpm exec vitest run";
-const VALUE_FLAGS = new Set(["--config", "--exclude", "--project", "--dir", "--root"]);
+const VALUE_FLAGS = new Set([
+	"--config",
+	"--exclude",
+	"--project",
+	"--dir",
+	"--root",
+	"--testTimeout",
+]);
 const UNTRACED = [
 	/from\s+["'](?:node:)?child_process["']/,
 	/(?<![\w.$])import\(\s*(?!["'])/,
