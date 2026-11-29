@@ -1,6 +1,7 @@
 import type {
 	ProjectScopeGuardrailWarning,
 	ProjectScopeInventoryProject,
+	ProjectScopeInventoryResult,
 	SharingDomainScope,
 } from "../lib/api/sync";
 
@@ -59,6 +60,7 @@ export type ClusterMappingCheckState = "accepted" | "checking" | "failed" | "rev
 
 export interface ProjectsInventoryViewModel {
 	rows: Array<ProjectInventoryProjectViewModel | ProjectInventoryClusterViewModel>;
+	migrationIssues?: ProjectScopeInventoryResult["migration_issues"];
 	recipientPolicyReady: boolean;
 	shareInventoryReady: boolean;
 	scopeLabels: Record<string, string>;

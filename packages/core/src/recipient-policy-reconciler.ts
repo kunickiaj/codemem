@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
 import { isWithdrawnPolicyIdentity } from "./policy-team-device-eligibility.js";
+import { getProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 import {
 	clearRecipientPolicyDenyOverlay,
@@ -1823,6 +1824,17 @@ async function prepareInitialReconciliation(
 	pruneRecipientPolicyReconciliationSteps(run.db, {
 		canonicalProjectIdentity: run.projectId,
 	});
+	if (getProjectBoundaryMigrationHold(run.db, managedBoundary.scopeId)?.held) {
+		return {
+			kind: "complete",
+			result: result(
+				run.projectId,
+				"waiting",
+				run.activeGeneration,
+				"project_move_recipients_pending",
+			),
+		};
+	}
 	const desired = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
 	if (desired.status !== "eligible") {
 		return {

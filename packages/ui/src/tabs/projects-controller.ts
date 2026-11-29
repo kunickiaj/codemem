@@ -3,6 +3,7 @@ import type {
 	LegacyTeamSetupSummaryResponseV1,
 	ProjectScopeGuardrailWarning,
 	ProjectScopeInventoryProject,
+	ProjectScopeInventoryResult,
 	RecipientPolicyBlockedItemV1,
 	RecipientPolicyIntentGraphV1,
 	RecipientPolicyReviewListV1,
@@ -117,6 +118,7 @@ let latestInventoryResult: {
 	total: number;
 	offset: number;
 	has_more: boolean;
+	migration_issues?: ProjectScopeInventoryResult["migration_issues"];
 } = { projects: [], total: 0, offset: 0, has_more: false };
 const projectInventoryListeners = new Set<(viewModel: ProjectsInventoryViewModel) => void>();
 
@@ -948,6 +950,7 @@ function projectsInventoryViewModel(): ProjectsInventoryViewModel {
 	const selectedIds = [...selectedProjectIds].sort();
 	return {
 		rows: projectClusters(latestInventoryResult.projects).map(inventoryRowViewModel),
+		migrationIssues: latestInventoryResult.migration_issues,
 		recipientPolicyReady: recipientPolicyIntentDisplayReady,
 		shareInventoryReady: projectShareInventoryReady,
 		scopeLabels: Object.fromEntries(
@@ -1046,6 +1049,7 @@ function renderProjectInventory(result: {
 	has_more: boolean;
 	hidden_empty_count?: number;
 	hidden_unnamed_count?: number;
+	migration_issues?: ProjectScopeInventoryResult["migration_issues"];
 }) {
 	hasProjectInventoryResult = true;
 	latestInventoryResult = {
@@ -1053,6 +1057,7 @@ function renderProjectInventory(result: {
 		total: result.total,
 		offset: result.offset,
 		has_more: result.has_more,
+		migration_issues: result.migration_issues,
 	};
 	const meta = el<HTMLDivElement>("projectsInventoryMeta");
 	const list = el<HTMLDivElement>("projectsInventoryList");
@@ -1078,6 +1083,7 @@ function refreshProjectCoordinatorGroupNamesInBackground(
 		projects: ProjectScopeInventoryProject[];
 		total: number;
 		offset: number;
+		migration_issues?: ProjectScopeInventoryResult["migration_issues"];
 		has_more: boolean;
 	},
 	loadGeneration: number,

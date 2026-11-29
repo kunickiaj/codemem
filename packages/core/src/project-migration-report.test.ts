@@ -90,7 +90,7 @@ function currentStore() {
 	return db;
 }
 
-it("counts one split candidate without exporting names, content, or any readiness assertion", () => {
+it("lists and counts one split candidate without exporting memory content", () => {
 	const db = currentStore();
 	try {
 		expect(readLocalProjectMigrationReport(db, CONFIG)).toEqual({
@@ -103,8 +103,18 @@ it("counts one split candidate without exporting names, content, or any readines
 				/does not erase data.*planner statistics.*project_\* tables unchanged/,
 			),
 			projects: { candidate_projects: 1, multiple_sources: 1, own_source_rows: 1 },
+			project_moves: [
+				expect.objectContaining({
+					projectIdentity: "repository:example",
+					multipleSources: true,
+					plan: null,
+				}),
+			],
 		});
-		expect(readLocalProjectMigrationReport(db, {})).toEqual({ mode: "off", state: "off" });
+		expect(readLocalProjectMigrationReport(db, {})).toEqual({
+			mode: "off",
+			state: "waiting_for_coordinator",
+		});
 		expect(readLocalProjectMigrationReport(db, PEER_ONLY).state).toBe("waiting_for_coordinator");
 	} finally {
 		db.close();

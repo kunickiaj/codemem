@@ -23,28 +23,56 @@ function sourceRowsText(rows: Array<{ source_scope_id: string; remaining_rows: n
 	return rows
 		.map(
 			({ source_scope_id, remaining_rows }) =>
-				`${source_scope_id}: ${remaining_rows} rows still in the older scope.`,
+				`${source_scope_id}: ${remaining_rows} rows still in the older sharing setup.`,
 		)
 		.join("\n");
 }
 
 function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>): string {
 	switch (report.state) {
-		case "off":
-			return sourceRowsText(report.adopted_sources) || "Project migration reporting is off.";
 		case "not_applicable":
 			return "This device uses basic peer sync. No Project migration is needed.";
 		case "waiting_for_coordinator":
 			return "Coordinator settings are missing. Existing sharing stays in effect.";
 		case "local_report": {
 			const counts = report.projects;
+			const moves = report.project_moves;
 			const observed = counts
-				? `Project candidates: ${counts.candidate_projects}. Projects in multiple setups: ${counts.multiple_sources}. Locally authored rows in those setups: ${counts.own_source_rows}.`
+				? `Locally authored rows in older setups: ${counts.own_source_rows}.`
 				: "The local Project inventory is unavailable.";
 			return [
+				...(moves
+					? [
+							`Project candidates: ${moves.length}. Projects in multiple setups: ${moves.filter((project) => project.multipleSources).length}.`,
+						]
+					: []),
 				observed,
 				sourceRowsText(report.adopted_sources),
 				`Local filter evidence: ${report.local_filters}. Other devices have not been checked.`,
+				...(moves ?? []).flatMap(({ projectName, plan, multipleSources }) => {
+					if (multipleSources)
+						return [`${projectName}: Needs attention. Found in more than one older sharing setup.`];
+					if (!plan)
+						return [`${projectName}: Needs attention. The Project could not be identified.`];
+					if (plan.teamInAnotherGroup)
+						return [
+							`${projectName}: Needs attention. The Project and its Team use different sharing setups.`,
+						];
+					return [
+						`${projectName}: ${plan.recipients.map(({ name }) => name).join(", ") || "No recipients found"}`,
+						...plan.unlinkedDevices.map(
+							({ name }) =>
+								`  Waiting for ${name}. Link this device to a person in Devices, or remove it.`,
+						),
+						...(plan.needsAttention
+							? ["  Needs attention. Current access could not be verified."]
+							: []),
+						...plan.newReceivers.map(({ name }) => `  ${name} will start receiving this Project.`),
+						...plan.excludedDevices.map(
+							({ name }) => `  ${name} will stop receiving this Project.`,
+						),
+					];
+				}),
 				report.maintenance_window,
 				report.storage_fence,
 			]

@@ -443,6 +443,60 @@ describe("Projects tab", () => {
 		expect(document.getElementById("projectsInventorySkeleton")).toBeNull();
 	});
 
+	it("shows which Projects need a device update, a linked person, or attention", async () => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
+			...inventoryPage(),
+			migration_issues: [
+				{
+					projectIdentity: "repo:docs",
+					projectName: "Docs",
+					reason: "devices_not_updated",
+					devices: [{ deviceId: "a", name: "Office Mac" }],
+				},
+				{
+					projectIdentity: "repo:site",
+					projectName: "Site",
+					reason: "unlinked_devices",
+					devices: [{ deviceId: "b", name: "Laptop" }],
+				},
+				{
+					projectIdentity: "repo:web",
+					projectName: "Web",
+					reason: "multiple_sources",
+					devices: [],
+				},
+				{
+					projectIdentity: "repo:notes",
+					projectName: "Notes",
+					reason: "device_keys_missing",
+					devices: [{ deviceId: "c", name: "Studio Mac" }],
+				},
+				{
+					projectIdentity: "repo:archive",
+					projectName: "Archive",
+					reason: "team_in_another_group",
+					devices: [],
+				},
+			],
+		});
+		initProjectsTab(() => {});
+		await loadProjectsData();
+
+		const text = document.querySelector('[aria-label="Project sharing migration"]')?.textContent;
+		expect(text).toContain("Docs: Waiting for Codemem updates on Office Mac.");
+		expect(text).toContain(
+			"Site: Waiting for Laptop. Link each device to a person in Devices, or remove it.",
+		);
+		expect(text).toContain(
+			"Web: Needs attention. This Project belongs to more than one older sharing setup.",
+		);
+		expect(text).toContain("Notes: Waiting for device setup on Studio Mac.");
+		expect(text).toContain(
+			"Archive: Needs attention. This Project and its Team use different sharing setups, so the Project can’t move automatically. Sharing stays unchanged.",
+		);
+		expect(text).not.toMatch(/\b(space|scope)\b/i);
+	});
+
 	it("keeps Advanced recovery snapshots untouched when Project Team-name refresh fails", async () => {
 		state.lastCoordinatorAdminStatus = {
 			active_group: "retained-group",

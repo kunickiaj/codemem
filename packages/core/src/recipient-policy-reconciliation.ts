@@ -595,16 +595,53 @@ function canonicalProjectRecipientRows(
 	}));
 }
 
+export function activeProjectRecipientIds(
+	db: Database,
+	projectIdentity: string,
+	kind: "team" | "identity",
+): string[] {
+	return canonicalProjectRecipientRows(db, projectIdentity)
+		.filter((row) => row.recipient_kind === kind && row.status === "active")
+		.map((row) => row.recipient_id);
+}
+
 export function deriveRecipientPolicyEffectiveDevicesFromDatabase(
 	db: Database,
 	canonicalProjectIdentity: string,
+	options: {
+		proposedRecipients?: ReadonlyArray<{ recipientKind: string; recipientId: string }>;
+	} = {},
 ): StrictRecipientPolicyEffectiveDeviceDerivation {
 	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
 	const canonicalIdentity = canonicalRepositoryProjectIdentity(
 		repositoryIdentities,
 		canonicalProjectIdentity,
 	);
-	const projectRecipients = canonicalProjectRecipientRows(db, canonicalIdentity);
+	const projectRecipients =
+		options.proposedRecipients?.map((recipient) => ({
+			...recipient,
+			canonicalProjectIdentity: canonicalIdentity,
+			status: "active",
+		})) ??
+		canonicalProjectRecipientRows(db, canonicalIdentity).map((row) => ({
+			canonicalProjectIdentity: row.canonical_project_identity,
+			recipientKind: row.recipient_kind,
+			recipientId: row.recipient_id,
+			status: row.status,
+		}));
+	return deriveRecipientPolicyEffectiveDevices({
+		canonicalProjectIdentity: canonicalIdentity,
+		projectRecipients,
+		...readRecipientPolicyBindings(db),
+	});
+}
+
+function readRecipientPolicyBindings(
+	db: Database,
+): Omit<
+	DeriveRecipientPolicyEffectiveDevicesInput,
+	"canonicalProjectIdentity" | "projectRecipients"
+> {
 	const identities = db
 		.prepare("SELECT actor_id, status, merged_into_actor_id FROM actors ORDER BY actor_id")
 		.all() as Array<{ actor_id: string; status: string; merged_into_actor_id: string | null }>;
@@ -625,14 +662,7 @@ export function deriveRecipientPolicyEffectiveDevicesFromDatabase(
 		assignment_version: number;
 	}>;
 	const teamDeviceDecisions = readEffectiveTeamDeviceDecisions(db);
-	return deriveRecipientPolicyEffectiveDevices({
-		canonicalProjectIdentity: canonicalIdentity,
-		projectRecipients: projectRecipients.map((row) => ({
-			canonicalProjectIdentity: row.canonical_project_identity,
-			recipientKind: row.recipient_kind,
-			recipientId: row.recipient_id,
-			status: row.status,
-		})),
+	return {
 		identities: identities.map((row) => ({
 			identityId: row.actor_id,
 			status: row.status,
@@ -660,7 +690,7 @@ export function deriveRecipientPolicyEffectiveDevicesFromDatabase(
 			status: row.status,
 			assignmentVersion: row.assignment_version,
 		})),
-	});
+	};
 }
 
 function authorityRow(row: Record<string, unknown>): RecipientPolicyAuthorityStateRecord {

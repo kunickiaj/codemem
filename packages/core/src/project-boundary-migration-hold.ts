@@ -5,10 +5,9 @@ import {
 } from "./project-boundary-migration-records.js";
 
 /*
- * The hold on a migrated Project. While it is set, the recipient reconciler
- * works out what it would change and changes nothing, so a Project keeps the
- * devices the migration copied until a pass finds nothing to change or the
- * admin confirms the summary.
+ * While a Project is held, reconciliation leaves the copied devices alone.
+ * The admin device clears the hold automatically when its saved recipients
+ * derive exactly the devices planned for the Project.
  *
  * The hold is not a stored flag. A Project with a migration record is held
  * unless the hold was cleared at the record's current generation. A newer
@@ -32,13 +31,18 @@ const HOLD_COLUMNS = [
 	"hold_withdrawn_device_ids_json",
 ];
 
-/** Why a hold was cleared: nothing to change, the admin's answer, or a recipient change in Projects. */
-export type MigrationHoldClearReason = "empty_plan" | "summary_confirmed" | "recipients_changed";
+/** The reason stored when the hold was cleared. */
+export type MigrationHoldClearReason =
+	| "empty_plan"
+	| "summary_confirmed"
+	| "recipients_changed"
+	| "migration_recipients_recorded";
 
 const CLEAR_REASONS: readonly MigrationHoldClearReason[] = [
 	"empty_plan",
 	"summary_confirmed",
 	"recipients_changed",
+	"migration_recipients_recorded",
 ];
 
 export interface ProjectBoundaryMigrationHold {

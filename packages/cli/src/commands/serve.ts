@@ -20,6 +20,7 @@ import {
 	resolveCodememConfigPath,
 	resolveDbPath,
 	resolveKeyPaths,
+	runProjectMoves,
 	runSyncDaemon,
 	type SyncDaemonTickCallback,
 	VERSION,
@@ -781,11 +782,13 @@ function createServeCoordinatorMaintenanceDependencies(
 			}),
 		reconcileConfiguredCoordinatorEnrollment: server.reconcileConfiguredCoordinatorEnrollment,
 		convertLegacyPairingAssignments: server.convertLegacyPairingAssignmentsOperation,
-		reconcileRecipientPolicyProjects: (store, options) =>
-			server.reconcileRecipientPolicyProjectsOperation(store, {
+		reconcileRecipientPolicyProjects: async (store, options) => {
+			await runProjectMoves(store.db, readCoordinatorSyncConfig(), store.deviceId);
+			return server.reconcileRecipientPolicyProjectsOperation(store, {
 				...options,
 				effects: server.createRecipientPolicyReconcilerEffects(store),
-			}),
+			});
+		},
 	};
 }
 

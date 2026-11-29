@@ -139,6 +139,7 @@ import {
 	listInboundScopeRejections,
 	listLegacyRecipientPolicyProjections,
 	listPerPeerScopeSyncState,
+	listProjectMoveIssues,
 	listProjectScopeCandidates,
 	listProjectScopeInventory,
 	listProjectScopeSettingsMappings,
@@ -7206,7 +7207,11 @@ async function projectScopeInventoryRoute(c: Context, store: MemoryStore) {
 		operations,
 		repositoryIdentitySnapshot,
 	);
-	return c.json(serializeProjectScopeInventory(store, inventory, sharingByProject));
+	const migrationIssues = listProjectMoveIssues(store.db);
+	return c.json({
+		...serializeProjectScopeInventory(store, inventory, sharingByProject),
+		...(migrationIssues.length > 0 ? { migration_issues: migrationIssues } : {}),
+	});
 }
 
 /**
