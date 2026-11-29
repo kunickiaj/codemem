@@ -8,7 +8,7 @@ person or a device, rejoining after a removal, and invitation tokens encrypted a
 
 ### Cloudflare coordinator
 
-0.50.0 adds ten D1 migrations. Apply them in order, in the same window as the 0.50.0 Worker deploy:
+0.50.0 adds twelve D1 migrations. Apply them in order, in the same window as the 0.50.0 Worker deploy:
 
 | Migration | What it adds |
 | --- | --- |
@@ -22,6 +22,8 @@ person or a device, rejoining after a removal, and invitation tokens encrypted a
 | `0055_seal_invite_tokens.sql` | Columns for each invitation token's ciphertext and the ID of the key that sealed it. |
 | `0056_add_readiness_preparations.sql` | An unused group column from the retired Project migration readiness protocol. |
 | `0057_bind_boundary_readiness.sql` | An unused group column and tables from the retired Project migration readiness protocol. |
+| `0058_add_project_moves.sql` | The log of Projects moved to their own sharing boundaries. |
+| `0059_add_project_inventory.sql` | Lists that devices report so an admin can discover Projects opened on other devices. |
 
 Upgrade in this order. The [Cloudflare deployment guide](cloudflare-coordinator-deployment.md) has the full
 request and response of each step.
@@ -65,7 +67,7 @@ and accepting an invitation keeps working. After recording the floor, roll back 
 
 ### Self-hosted coordinator (SQLite)
 
-`codemem coordinator serve` adds the same storage as migrations `0048` through `0057` when it opens its database
+`codemem coordinator serve` adds the same storage as migrations `0048` through `0059` when it opens its database
 file. It also fills the enrollment key IDs and the token digests, so there is no migration command to run.
 
 1. Stop the 0.49.1 coordinator before you start 0.50.0 on the same database, and never open that database with

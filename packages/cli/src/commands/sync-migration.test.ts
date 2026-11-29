@@ -68,6 +68,45 @@ it("distinguishes a fresh peer install from a configured coordinator that cannot
 	expect(fetch).not.toHaveBeenCalled();
 });
 
+it.each([
+	["http", "on", true],
+	["https", "on", false],
+	["http", "off", false],
+	["http", "report", false],
+] as const)(
+	"reports the Project discovery limit for %s with migration %s",
+	async (scheme, mode, warn) => {
+		connect(dbPath).close();
+		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", undefined);
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				sync_boundary_migration: mode,
+				sync_coordinator_url: `${scheme}://coord.example`,
+				sync_coordinator_group: "test",
+			}),
+		);
+		const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		await buildSyncMigrationCommand().parseAsync(
+			["status", "--db-path", dbPath, "--config", configPath],
+			{ from: "user" },
+		);
+		const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+		expect(text.includes("Codemem sends and reads Project lists only over HTTPS.")).toBe(warn);
+		expect(
+			text.includes(
+				"Projects the admin device can only discover from those lists stay in their older sharing setups.",
+			),
+		).toBe(warn);
+		output.mockClear();
+		await status();
+		expect(JSON.parse(String(output.mock.calls.at(-1)?.[0])).project_discovery_requires_https).toBe(
+			warn ? true : undefined,
+		);
+		expect(fetch).not.toHaveBeenCalled();
+	},
+);
+
 it("does not create a missing database or classify a damaged config as peer-only", async () => {
 	const error = vi.spyOn(console, "log").mockImplementation(() => {});
 	await status();

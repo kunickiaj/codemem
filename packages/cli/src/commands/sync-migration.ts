@@ -128,6 +128,9 @@ function reportOutput(report: MigrationReport): string {
 	return [
 		reportText(report),
 		report.mode === "off" && "Project migration is off on this device. No move request was sent.",
+		report.state === "local_report" &&
+			report.project_discovery_requires_https &&
+			"The coordinator URL uses HTTP. Codemem sends and reads Project lists only over HTTPS. Projects the admin device can only discover from those lists stay in their older sharing setups.",
 		report.coordinator_refresh_incomplete && "The last coordinator refresh did not finish.",
 		report.mode === "on" &&
 			"On startup, this device gives the coordinator up to 15 seconds to check for Project moves before syncing. If the check fails, syncing starts anyway.",

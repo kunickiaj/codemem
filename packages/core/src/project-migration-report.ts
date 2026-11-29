@@ -23,6 +23,7 @@ import {
 import { listProjectMoveWaitIssues } from "./project-move-waits.js";
 import { columnExists } from "./schema-lookups.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
+import { buildBaseUrl } from "./sync-http-client.js";
 
 /** These are observations on one store, never permission to migrate a Project. */
 type LocalInventory = {
@@ -135,6 +136,9 @@ function migrationReport(db: Database, config: Record<string, unknown>) {
 			return {
 				mode,
 				state: "local_report",
+				...(mode === "on" && /^http:\/\//iu.test(buildBaseUrl(settings.syncCoordinatorUrl))
+					? { project_discovery_requires_https: true as const }
+					: {}),
 				local_filters: filters,
 				adopted_sources: adoptedSources,
 				...readProjectPlans(db),
