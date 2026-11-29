@@ -65,8 +65,11 @@ function displaySegment(segment: string): string {
 function displayAuthority(authority: string): string {
 	try {
 		const decoded = decodeURIComponent(authority);
-		const host = decoded.slice(decoded.lastIndexOf("@") + 1);
-		return /^[a-z0-9.:[\]-]*$/iu.test(host) ? host : REDACTED;
+		const userEnd = decoded.lastIndexOf("@");
+		const host = decoded.slice(userEnd + 1);
+		if (!/^[a-z0-9.:[\]-]*$/iu.test(host)) return REDACTED;
+		// Keep the conventional SSH user, but only if there is no password or other userinfo.
+		return authority.startsWith("git@") && userEnd === 3 ? `git@${host}` : host;
 	} catch {
 		return REDACTED;
 	}

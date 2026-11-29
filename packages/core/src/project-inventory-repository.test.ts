@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+	displayProjectRemote,
 	projectRepositoryAddress,
 	projectRepositoryIdentity,
 	repositoryComparisonKey,
@@ -28,6 +29,7 @@ it.each([
 });
 
 it.each([
+	"git@git.example:org/api.git",
 	"https://git.example/org/my-very-long-descriptive-repository-name.git",
 	"https://git.example/org/my-very-long-descriptive-repository-name-v2.10.git",
 	"ssh://git@git.example:2222/data/private.git",
@@ -41,6 +43,14 @@ it.each([
 ])("retains supported Git address %s", (identity) => {
 	const address = projectRepositoryAddress(identity);
 	expect(address && projectRepositoryIdentity(address)).toBe(identity);
+	expect(displayProjectRemote(identity)).toBe(identity);
+});
+
+it.each([
+	["ssh://git:fixture@git.example/org/api.git", "ssh://git.example/org/api.git"],
+	["fixture@git.example:org/api.git", "git.example:org/api.git"],
+])("omits sensitive userinfo from the displayed Git remote", (address, expected) => {
+	expect(displayProjectRemote(address)).toBe(expected);
 });
 
 it.each([
