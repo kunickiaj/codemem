@@ -180,6 +180,7 @@ import {
 	projectShareLifecycle,
 	projectWithdrawalStates,
 	provisionRecipientPolicyBoundary,
+	RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED,
 	RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL,
 	RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT,
 	RECIPIENT_POLICY_SHARED_SCOPE_CODE,
@@ -2896,17 +2897,16 @@ function withBoundaryProvisioner(
 	config: ReturnType<typeof readCoordinatorSyncConfig>,
 	effects: RecipientPolicyReconcilerEffects,
 ): RecipientPolicyReconcilerEffects {
-	const provisionBoundary: RecipientPolicyReconcilerEffects["provisionBoundary"] = async ({
-		canonicalProjectIdentity,
-		runStep,
-	}) => {
+	const provisionBoundary: RecipientPolicyReconcilerEffects["provisionBoundary"] = async (
+		input,
+	) => {
 		if (!config.syncCoordinatorUrl?.trim() || !config.syncCoordinatorAdminSecret?.trim()) {
 			throw new Error("recipient_policy_effect_failed");
 		}
 		const { groupId } = projectInviteStatus(config);
 		await provisionRecipientPolicyBoundary(
 			store.db,
-			{ canonicalProjectIdentity, runStep },
+			input,
 			managedBoundaryCoordinatorDependencies(store, config, groupId, runRefreshDirectly),
 		);
 	};
@@ -7261,16 +7261,12 @@ function recipientAdditionRefusal(
 	store: MemoryStore,
 	readConfig: typeof readCoordinatorSyncConfig,
 ): (canonicalProjectIdentity: string) => string | null {
-	return (canonicalProjectIdentity) => {
-		let groupId: string;
-		try {
-			groupId = projectInviteStatus(readConfig()).groupId;
-		} catch {
-			// Without a configured group this device can't change access, which the caller checks.
-			return null;
-		}
-		return recipientPolicyBoundaryRefusal(store.db, { canonicalProjectIdentity, groupId });
-	};
+	// Every configured group is checked, so a device that manages several still validates.
+	return (canonicalProjectIdentity) =>
+		recipientPolicyBoundaryRefusal(store.db, {
+			canonicalProjectIdentity,
+			groupIds: readConfig().syncCoordinatorGroups,
+		});
 }
 
 function previewEdgesForAddition(
@@ -7295,6 +7291,7 @@ function commitEdgesIfAllowed(
 }
 
 const ADDITION_REFUSAL_CODES = new Set([
+	RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED,
 	RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL,
 	RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT,
 ]);

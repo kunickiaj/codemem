@@ -3,6 +3,7 @@ import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator
 import { type Database, fromJson } from "./db.js";
 import { claimLocalOrigin, hasUnattributedOrigin, isImportedMemory } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
+import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { assertLegacyShareGrantAllowed } from "./recipient-policy-reconciler.js";
 import { serializeRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
 import {
@@ -202,20 +203,41 @@ function isUnattributedImport(row: MemoryCandidateRow): boolean {
 	);
 }
 
-function isInitiatingDeviceMemory(row: MemoryCandidateRow, initiatingDeviceId: string): boolean {
-	if (isUnattributedImport(row)) return false;
-	const originDeviceId = clean(row.origin_device_id);
-	if (!originDeviceId || originDeviceId === initiatingDeviceId) return true;
-	if (originDeviceId !== "local") return false;
+/** A copy that sync stored here. Its session is the one replication creates for received rows. */
+function isReceivedCopy(row: MemoryCandidateRow): boolean {
 	return (
-		clean(row.session_user) !== "sync" && clean(row.session_tool_version) !== "sync_replication"
+		clean(row.session_user) === "sync" || clean(row.session_tool_version) === "sync_replication"
 	);
+}
+
+/**
+ * Whether this device wrote the memory, so a share may move it as the owner's. A copy received
+ * from a peer never counts, even when it kept a blank origin. A copy with creation evidence
+ * counts. A memory from before copies recorded that evidence counts when its session started
+ * here and its origin is this device or names none.
+ */
+function isInitiatingDeviceMemory(
+	db: Database,
+	row: MemoryCandidateRow,
+	initiatingDeviceId: string,
+): boolean {
+	if (isUnattributedImport(row) || isReceivedCopy(row)) return false;
+	if (memoryWrittenHere(db, row.id, initiatingDeviceId)) return true;
+	const originDeviceId = clean(row.origin_device_id);
+	return originDeviceId === initiatingDeviceId || hasUnattributedOrigin(originDeviceId);
 }
 
 function memoryCandidateIdentity(
 	row: MemoryCandidateRow,
 	repositoryIdentities: ReadonlyMap<string, string>,
 ): string {
+	return memoryCandidateWorkspace(row, repositoryIdentities).value;
+}
+
+function memoryCandidateWorkspace(
+	row: MemoryCandidateRow,
+	repositoryIdentities: ReadonlyMap<string, string>,
+) {
 	return canonicalWorkspaceIdentity({
 		gitRemote: row.git_remote,
 		gitBranch: row.git_branch,
@@ -227,7 +249,7 @@ function memoryCandidateIdentity(
 		cwd: row.cwd,
 		project: row.project,
 		workspaceId: row.workspace_id,
-	}).value;
+	});
 }
 
 function projectShareCandidates(db: Database, canonicalIdentity: string): MemoryCandidateRow[] {
@@ -244,7 +266,7 @@ export function countShareableProjectMemories(
 	input: { canonicalIdentity: string; initiatingDeviceId: string },
 ): number {
 	return projectShareCandidates(db, input.canonicalIdentity).filter((row) =>
-		isInitiatingDeviceMemory(row, input.initiatingDeviceId),
+		isInitiatingDeviceMemory(db, row, input.initiatingDeviceId),
 	).length;
 }
 
@@ -525,7 +547,7 @@ function selectProjectMemories(
 	const matched = input.candidates.filter(
 		(row) =>
 			shareableForManagedProject(row) &&
-			isInitiatingDeviceMemory(row, input.initiatingDeviceId) &&
+			isInitiatingDeviceMemory(db, row, input.initiatingDeviceId) &&
 			memoryCandidateIdentity(row, input.repositoryIdentities) === input.canonicalIdentity,
 	);
 	return {
@@ -839,27 +861,55 @@ function moveProjectMemories(
 	}
 }
 
+/** Whether the Project's mappings send it to one of `boundaryIds`, nowhere yet, or elsewhere. */
+function mappingFit(
+	canonicalIdentity: string,
+	boundaryIds: ReadonlySet<string>,
+	evidence: ProvisioningMappingEvidence,
+): "exact" | "none" | "conflict" {
+	const repositoryScopes = mappedScopeIdsForRepository(
+		evidence.mappings,
+		evidence.repositoryIdentities,
+		canonicalIdentity,
+	);
+	if ([...repositoryScopes].some((scopeId) => !boundaryIds.has(scopeId))) return "conflict";
+	const resolution = resolveProjectScope({
+		repositoryIdentity: canonicalIdentity,
+		allowRepositoryCwdFallback: false,
+		mappings: evidence.effectiveMappings,
+	});
+	if (resolution.mapping && !boundaryIds.has(resolution.scopeId)) return "conflict";
+	return resolution.reason === "exact_mapping" ? "exact" : "none";
+}
+
 function assertCompatibleEffectiveMapping(
 	project: Pick<ManagedProjectPlan, "canonicalIdentity" | "boundaryId">,
 	evidence: ProvisioningMappingEvidence,
 ): boolean {
-	const repositoryScopes = mappedScopeIdsForRepository(
-		evidence.mappings,
-		evidence.repositoryIdentities,
-		project.canonicalIdentity,
-	);
-	if ([...repositoryScopes].some((scopeId) => scopeId !== project.boundaryId)) {
-		throw new Error("project_mapping_conflict");
-	}
-	const resolution = resolveProjectScope({
-		repositoryIdentity: project.canonicalIdentity,
-		allowRepositoryCwdFallback: false,
-		mappings: evidence.effectiveMappings,
+	const fit = mappingFit(project.canonicalIdentity, new Set([project.boundaryId]), evidence);
+	if (fit === "conflict") throw new Error("project_mapping_conflict");
+	return fit === "exact";
+}
+
+/** The Project's own memories that still sit outside its boundary, read again now. */
+function withRemainingMemories(
+	db: Database,
+	project: ManagedProjectPlan,
+	initiatingDeviceId: string,
+): ManagedProjectPlan {
+	const { localOnlyRows, reassignedRows } = selectProjectMemories(db, {
+		candidates: memoryCandidates(db).filter(
+			(row) => (clean(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID) !== project.boundaryId,
+		),
+		repositoryIdentities: loadProvisioningMappingEvidence(db).repositoryIdentities,
+		canonicalIdentity: project.canonicalIdentity,
+		initiatingDeviceId,
 	});
-	if (resolution.mapping && resolution.scopeId !== project.boundaryId) {
-		throw new Error("project_mapping_conflict");
-	}
-	return resolution.reason === "exact_mapping";
+	return {
+		...project,
+		localOnlyMemoryIds: ids(localOnlyRows),
+		reassignedMemoryIds: ids(reassignedRows),
+	};
 }
 
 function exactMapping(db: Database, project: ManagedProjectPlan): void {
@@ -939,50 +989,84 @@ export async function provisionManagedBoundary(
 		`memory-reassignment:${operationId}:${stepIdentity}`,
 		() => moveProjectMemories(db, project, operationId, input.initiatingDeviceId),
 	);
+	// A memory written after the move above, or between a crash and this retry, would stay on
+	// its old scope once the mapping exists. Moving whatever is left and mapping in one
+	// transaction leaves nothing behind.
 	await runStep(`project_assignment:${stepIdentity}`, project.boundaryId, () =>
-		exactMapping(db, project),
+		db
+			.transaction(() => {
+				const remaining = withRemainingMemories(db, project, input.initiatingDeviceId);
+				moveProjectMemories(db, remaining, operationId, input.initiatingDeviceId);
+				exactMapping(db, project);
+			})
+			.immediate(),
 	);
 }
 
+const GIT_IDENTITY_SOURCES = new Set(["git_remote", "git_remote_branch", "git_repository"]);
+
 /**
- * An identity that only means something on this machine: a folder path, used when the
- * Project has no Git remote, or a digest of what little the session recorded.
+ * Whether the Project's identity comes from a Git remote, so another device can match it. A
+ * folder path, a workspace name such as `shared:default`, or a digest only means something here.
  */
-function isLocalProjectIdentity(identity: string): boolean {
-	const value = identity.trim().replaceAll("\\", "/");
-	return (
-		value.startsWith("/") ||
-		value.startsWith("~") ||
-		value.startsWith("file:") ||
-		value.startsWith("unmapped:") ||
-		/^[A-Za-z]:\//u.test(value)
-	);
+function hasGitRemoteEvidence(
+	db: Database,
+	canonicalIdentity: string,
+	repositoryIdentities: ReadonlyMap<string, string>,
+): boolean {
+	if ([...repositoryIdentities.values()].includes(canonicalIdentity)) return true;
+	return memoryCandidates(db).some((row) => {
+		const workspace = memoryCandidateWorkspace(row, repositoryIdentities);
+		return workspace.value === canonicalIdentity && GIT_IDENTITY_SOURCES.has(workspace.source);
+	});
+}
+
+/**
+ * Whether two exact mapping rows name the same workspace of this Project. Each row counts,
+ * even when both name the same scope. Rows for different workspaces of one repository, such as
+ * linked worktrees, are not duplicates.
+ */
+function hasDuplicateExactMappings(
+	evidence: ProvisioningMappingEvidence,
+	canonicalIdentity: string,
+): boolean {
+	const canonical = (value: string) =>
+		canonicalRepositoryProjectIdentity(evidence.repositoryIdentities, value);
+	const workspaces = evidence.mappings
+		.filter(
+			(mapping) =>
+				mapping.workspace_identity != null &&
+				canonical(mapping.workspace_identity) === canonicalIdentity &&
+				canonical(mapping.project_pattern) === canonicalIdentity,
+		)
+		.map((mapping) => normalizeRepositoryWorkspaceIdentity(mapping.workspace_identity));
+	return new Set(workspaces).size !== workspaces.length;
 }
 
 export type ManagedBoundaryRefusal = "project_mapping_conflict" | "project_identity_local";
 
 /**
- * Why this Project can't be given the boundary `boundaryId`, or null when it can or already
- * maps there. A mapping that sends it anywhere else, or two exact mappings, is a conflict.
+ * Why this Project can't be given one of the boundaries `boundaryIds`, or null when it can or
+ * already maps to one. A mapping that sends it anywhere else, or more than one exact mapping
+ * row, is a conflict. A Project without a Git remote can't get a new boundary.
  */
 export function managedBoundaryRefusal(
 	db: Database,
-	input: { canonicalIdentity: string; boundaryId: string },
+	input: { canonicalIdentity: string; boundaryIds: readonly string[] },
 ): ManagedBoundaryRefusal | null {
 	const evidence = loadProvisioningMappingEvidence(db);
 	const canonicalIdentity = canonicalRepositoryProjectIdentity(
 		evidence.repositoryIdentities,
 		input.canonicalIdentity,
 	);
-	try {
-		const target = { canonicalIdentity, boundaryId: input.boundaryId };
-		if (assertCompatibleEffectiveMapping(target, evidence)) return null;
-	} catch (error) {
-		if (error instanceof Error && error.message === "project_mapping_conflict")
-			return "project_mapping_conflict";
-		throw error;
+	const fit = mappingFit(canonicalIdentity, new Set(input.boundaryIds), evidence);
+	if (fit === "conflict" || hasDuplicateExactMappings(evidence, canonicalIdentity)) {
+		return "project_mapping_conflict";
 	}
-	return isLocalProjectIdentity(canonicalIdentity) ? "project_identity_local" : null;
+	if (fit === "exact") return null;
+	return hasGitRemoteEvidence(db, canonicalIdentity, evidence.repositoryIdentities)
+		? null
+		: "project_identity_local";
 }
 
 /** One Project's boundary plan for recipient-policy provisioning by the admin device. */

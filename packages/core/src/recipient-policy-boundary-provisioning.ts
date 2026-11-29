@@ -24,6 +24,8 @@ export const RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT =
 	"recipient_policy_project_mapping_conflict";
 export const RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL = "recipient_policy_project_identity_local";
 export const RECIPIENT_POLICY_OWNER_IDENTITY_REQUIRED = "recipient_policy_owner_identity_required";
+export const RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED =
+	"recipient_policy_group_selection_required";
 
 export type RecipientPolicyBoundaryDependencies = Pick<
 	ShareProvisioningDependencies,
@@ -42,45 +44,53 @@ function canonicalProject(db: Database, projectId: string): string {
 }
 
 /**
- * Why giving this Project a recipient could never take effect here, or null when it can. A
- * Project that already has a managed boundary, or still lives in an older shared scope that the
- * Project migration moves, is never refused.
+ * Why giving this Project a recipient could never take effect here, or null when it can.
+ * `groupIds` are the coordinator groups this device manages; a new boundary needs exactly one.
+ * A Project that already has a managed boundary, or still lives in an older shared scope that
+ * the Project migration moves, is never refused.
  */
 export function recipientPolicyBoundaryRefusal(
 	db: Database,
-	input: { canonicalProjectIdentity: string; groupId: string },
+	input: { canonicalProjectIdentity: string; groupIds: readonly string[] },
 ): string | null {
 	const projectId = canonicalProject(db, input.canonicalProjectIdentity);
 	const blocked = createRecipientPolicyBoundaryInspector(db)(projectId);
 	if (blocked === null || blocked === RECIPIENT_POLICY_SHARED_SCOPE_CODE) return null;
 	const refusal = managedBoundaryRefusal(db, {
 		canonicalIdentity: projectId,
-		boundaryId: managedProjectScopeId(input.groupId, projectId),
+		boundaryIds: input.groupIds.map((groupId) => managedProjectScopeId(groupId, projectId)),
 	});
 	if (refusal === "project_mapping_conflict") return RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT;
-	// Only a Project that still needs a new boundary is refused for its identity: one that
-	// already maps to its boundary waits for this device to cache that scope.
-	if (
-		refusal === "project_identity_local" &&
-		blocked === "recipient_policy_exact_mapping_required"
-	) {
-		return RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL;
-	}
-	return null;
+	// Only a Project that still needs a new boundary is refused for its identity or group: one
+	// that already maps to its boundary waits for this device to cache that scope.
+	if (blocked !== "recipient_policy_exact_mapping_required") return null;
+	if (refusal === "project_identity_local") return RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL;
+	return input.groupIds.length === 1 ? null : RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED;
 }
 
-/** Binds this device and the Project to the owner's Identity, as a direct share does. */
+/**
+ * Binds this device and the Project to the owner's Identity, as a direct share does, and
+ * refuses unless this device ends up actively bound to that Identity. A binding that device
+ * removal ended stays ended, and without an active binding the Project would have no sender.
+ */
 function bindOwner(db: Database, deps: RecipientPolicyBoundaryDependencies, projectId: string) {
+	const { ownerIdentityId: identityId, initiatingDeviceId: deviceId } = deps;
 	try {
-		db.transaction(() =>
+		db.transaction(() => {
 			bindProjectOwnerInTransaction(db, {
-				identityId: deps.ownerIdentityId,
-				deviceId: deps.initiatingDeviceId,
-				deviceDisplayName: inviterDeviceDisplayName(db, deps.initiatingDeviceId),
+				identityId,
+				deviceId,
+				deviceDisplayName: inviterDeviceDisplayName(db, deviceId),
 				projectIds: [projectId],
 				now: new Date().toISOString(),
-			}),
-		).immediate();
+			});
+			const bound = db
+				.prepare(
+					"SELECT 1 FROM identity_devices WHERE device_id = ? AND identity_id = ? AND status = 'active'",
+				)
+				.get(deviceId, identityId);
+			if (!bound) throw new Error(RECIPIENT_POLICY_OWNER_IDENTITY_REQUIRED);
+		}).immediate();
 	} catch (error) {
 		// The device belongs to another Identity, or the owner was removed from the Project.
 		if (error instanceof Error && /_conflict$/u.test(error.message)) {
@@ -109,12 +119,20 @@ async function assertReassignCapability(
  */
 export function provisionRecipientPolicyBoundary(
 	db: Database,
-	input: { canonicalProjectIdentity: string; runStep: ManagedBoundaryStepRunner },
+	input: {
+		canonicalProjectIdentity: string;
+		runStep: ManagedBoundaryStepRunner;
+		/**
+		 * Brings the boundary's members to exactly the devices its recipients derive, revoking
+		 * any left over, and throws unless they match. No memory moves before it returns.
+		 */
+		reconcileMembers(scopeId: string): Promise<void>;
+	},
 	deps: RecipientPolicyBoundaryDependencies,
 ): Promise<void> {
 	return serializeRecipientPolicyPublicationMutation(db, async () => {
 		const { groupId, initiatingDeviceId } = deps;
-		const refusal = recipientPolicyBoundaryRefusal(db, { ...input, groupId });
+		const refusal = recipientPolicyBoundaryRefusal(db, { ...input, groupIds: [groupId] });
 		if (refusal) throw new Error(refusal);
 		const { project, requiredCapabilityDeviceIds } = planRecipientPolicyBoundary(db, {
 			canonicalIdentity: input.canonicalProjectIdentity,
@@ -142,6 +160,9 @@ export function provisionRecipientPolicyBoundary(
 			await input.runStep("authorization_refresh", `refresh:${operationId}`, () =>
 				deps.refreshAuthorization(groupId),
 			);
+			// A reused boundary can still hold a grant from an interrupted share whose recipient
+			// was removed since. Reconciliation revokes it before any memory moves.
+			await input.reconcileMembers(project.boundaryId);
 		};
 		await provisionManagedBoundary(
 			db,

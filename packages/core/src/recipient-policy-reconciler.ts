@@ -20,6 +20,7 @@ import {
 } from "./recipient-policy-reconciliation.js";
 import {
 	canonicalRepositoryProjectIdentity,
+	normalizeRepositoryWorkspaceIdentity,
 	repositoryIdentitiesByWorkspace,
 } from "./repository-mapping-aliases.js";
 import { SCOPE_MEMBERSHIP_REVOCATION_LIMITATION } from "./scope-membership-semantics.js";
@@ -91,6 +92,7 @@ export interface RecipientPolicyReconcilerEffects {
 	provisionBoundary?(input: {
 		canonicalProjectIdentity: string;
 		runStep: (stepKey: string, effectId: string, work: () => Promise<void> | void) => Promise<void>;
+		reconcileMembers(scopeId: string): Promise<void>;
 	}): Promise<void>;
 }
 
@@ -367,6 +369,14 @@ function checkBoundary(
 		coordinator_id: string | null;
 		group_id: string | null;
 	}>;
+	// Two rows for the same workspace are ambiguous even when they name the same scope. Rows for
+	// different workspaces of one repository, such as linked worktrees, are not.
+	const workspaces = matchingMappings.map((row) =>
+		normalizeRepositoryWorkspaceIdentity(row.workspace_identity),
+	);
+	if (scopes.length > 0 && new Set(workspaces).size !== workspaces.length) {
+		return { blocked: "recipient_policy_exact_mapping_required" };
+	}
 	const scopeMappings = mappings.filter((candidate) => candidate.scope_id === mapping.scope_id);
 	const mappedProjects = mappedProjectsForScope(scopeMappings, repositoryIdentities);
 	if (scopes.length === 0 && isSharedMultiProjectScope(db, mapping.scope_id, mappedProjects)) {
@@ -403,44 +413,58 @@ function hasActiveUserRecipient(db: Database, projectId: string): boolean {
 	);
 }
 
+const BOUNDARY_MEMBERSHIP_PENDING = "recipient_policy_boundary_membership_pending";
+
 /**
- * The Project's managed boundary. A Project that a user gave recipients while it had no
- * boundary or mapping at all gets one first, through the steps of generation 0.
+ * Gives a Project that a user gave recipients while it had no boundary or mapping at all its
+ * boundary, through the steps of generation 0, and returns the reconciliation pass that ran
+ * inside it. Provisioning runs that pass once the boundary exists and moves memories only after
+ * the pass verified that the boundary's members are exactly the derived devices.
  */
-async function ensureBoundary(
+async function reconcileWithProvisionedBoundary(
 	run: RecipientPolicyReconciliationRun,
-): Promise<ManagedProjectBoundary> {
-	const checked = checkBoundary(run.db, readBoundaryInputs(run.db), run.projectId);
-	if (!("blocked" in checked)) return checked;
-	const provision = run.effects.provisionBoundary;
-	if (
-		checked.blocked !== "recipient_policy_exact_mapping_required" ||
-		!provision ||
-		!hasActiveUserRecipient(run.db, run.projectId)
-	) {
-		throw new Error(checked.blocked);
+	startedAt: string,
+	provision: NonNullable<RecipientPolicyReconcilerEffects["provisionBoundary"]>,
+): Promise<RecipientPolicyReconcileResult> {
+	const pass: { result?: RecipientPolicyReconcileResult } = {};
+	try {
+		await provision({
+			canonicalProjectIdentity: run.projectId,
+			runStep: async (stepKey, effectId, work) => {
+				await step(
+					run.db,
+					{
+						projectId: run.projectId,
+						generation: 0,
+						stepKey: `boundary-provisioning-v1:${stepKey}`,
+						payload: { effectId },
+						leaseOwner: run.leaseOwner,
+						lease: run.lease,
+						now: run.effects.now,
+					},
+					async () => {
+						await work();
+					},
+				);
+			},
+			reconcileMembers: async (scopeId) => {
+				pass.result = await reconcileMembership(run, startedAt, { scopeId });
+				const { status } = pass.result;
+				if (status !== "active" && status !== "parity_pending") {
+					throw new Error(BOUNDARY_MEMBERSHIP_PENDING);
+				}
+			},
+		});
+	} catch (error) {
+		// The members aren't right yet, so no memory moved. The next pass tries again.
+		if (pass.result && error instanceof Error && error.message === BOUNDARY_MEMBERSHIP_PENDING) {
+			return pass.result;
+		}
+		throw error;
 	}
-	await provision({
-		canonicalProjectIdentity: run.projectId,
-		runStep: async (stepKey, effectId, work) => {
-			await step(
-				run.db,
-				{
-					projectId: run.projectId,
-					generation: 0,
-					stepKey: `boundary-provisioning-v1:${stepKey}`,
-					payload: { effectId },
-					leaseOwner: run.leaseOwner,
-					lease: run.lease,
-					now: run.effects.now,
-				},
-				async () => {
-					await work();
-				},
-			);
-		},
-	});
-	return boundary(run.db, run.projectId);
+	boundary(run.db, run.projectId);
+	if (!pass.result) throw new Error("recipient_policy_reconciliation_failed");
+	return pass.result;
 }
 
 /**
@@ -1764,11 +1788,11 @@ async function blockedDerivationResult(
 async function prepareInitialReconciliation(
 	run: RecipientPolicyReconciliationRun,
 	startedAt: string,
+	managedBoundary: ManagedProjectBoundary,
 ): Promise<ReconciliationStage<InitialReconciliationState>> {
 	pruneRecipientPolicyReconciliationSteps(run.db, {
 		canonicalProjectIdentity: run.projectId,
 	});
-	const managedBoundary = await ensureBoundary(run);
 	const desired = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
 	if (desired.status !== "eligible") {
 		return {
@@ -2047,39 +2071,58 @@ function fenceGrantPreparation(
 		.immediate();
 }
 
+/** One reconciliation pass of the boundary's members against the derived devices. */
+async function reconcileMembership(
+	run: RecipientPolicyReconciliationRun,
+	startedAt: string,
+	managedBoundary: ManagedProjectBoundary,
+): Promise<RecipientPolicyReconcileResult> {
+	const initialStage = await prepareInitialReconciliation(run, startedAt, managedBoundary);
+	if (initialStage.kind === "complete") return initialStage.result;
+	const initial = initialStage.value;
+	const grantStage = await prepareGrantEffects(run, initial);
+	if (grantStage.kind === "complete") return grantStage.result;
+	const prepared = grantStage.value;
+	const grantOutcome = await checkCapabilitiesAndApplyGrants(run, prepared.grantEffectInput);
+	if (grantOutcome) return grantOutcome;
+	const refreshOutcome = await revalidateGrantsAndRefresh(run, {
+		...prepared.grantEffectInput,
+		revocations: prepared.revocations,
+		replayedRevocationRefresh: initial.replayedRevocationRefresh,
+	});
+	if (refreshOutcome) return refreshOutcome;
+	const verified = await verifyMembershipParity(run, {
+		scopeId: initial.managedBoundary.scopeId,
+		expectedDeviceIds: prepared.grantEffectInput.expectedDeviceIds,
+		expectedDigest: prepared.expectedDigest,
+		grantEligibleSet: prepared.grantEligibleSet,
+	});
+	return finishParityPass(run, {
+		scopeId: initial.managedBoundary.scopeId,
+		expectedDeviceIds: prepared.grantEffectInput.expectedDeviceIds,
+		expectedDigest: prepared.expectedDigest,
+		revokeDeviceIds: initial.revokeDeviceIds,
+		grantDeviceIds: prepared.grantEffectInput.grantDeviceIds,
+		verified,
+	});
+}
+
 async function executeRecipientPolicyReconciliation(
 	run: RecipientPolicyReconciliationRun,
 	startedAt: string,
 ): Promise<RecipientPolicyReconcileResult> {
 	try {
-		const initialStage = await prepareInitialReconciliation(run, startedAt);
-		if (initialStage.kind === "complete") return initialStage.result;
-		const initial = initialStage.value;
-		const grantStage = await prepareGrantEffects(run, initial);
-		if (grantStage.kind === "complete") return grantStage.result;
-		const prepared = grantStage.value;
-		const grantOutcome = await checkCapabilitiesAndApplyGrants(run, prepared.grantEffectInput);
-		if (grantOutcome) return grantOutcome;
-		const refreshOutcome = await revalidateGrantsAndRefresh(run, {
-			...prepared.grantEffectInput,
-			revocations: prepared.revocations,
-			replayedRevocationRefresh: initial.replayedRevocationRefresh,
-		});
-		if (refreshOutcome) return refreshOutcome;
-		const verified = await verifyMembershipParity(run, {
-			scopeId: initial.managedBoundary.scopeId,
-			expectedDeviceIds: prepared.grantEffectInput.expectedDeviceIds,
-			expectedDigest: prepared.expectedDigest,
-			grantEligibleSet: prepared.grantEligibleSet,
-		});
-		return finishParityPass(run, {
-			scopeId: initial.managedBoundary.scopeId,
-			expectedDeviceIds: prepared.grantEffectInput.expectedDeviceIds,
-			expectedDigest: prepared.expectedDigest,
-			revokeDeviceIds: initial.revokeDeviceIds,
-			grantDeviceIds: prepared.grantEffectInput.grantDeviceIds,
-			verified,
-		});
+		const checked = checkBoundary(run.db, readBoundaryInputs(run.db), run.projectId);
+		if (!("blocked" in checked)) return await reconcileMembership(run, startedAt, checked);
+		const provision = run.effects.provisionBoundary;
+		if (
+			checked.blocked !== "recipient_policy_exact_mapping_required" ||
+			!provision ||
+			!hasActiveUserRecipient(run.db, run.projectId)
+		) {
+			throw new Error(checked.blocked);
+		}
+		return await reconcileWithProvisionedBoundary(run, startedAt, provision);
 	} catch (error) {
 		const safeErrorCode = safeError(error, "recipient_policy_reconciliation_failed");
 		authority(run, { safeErrorCode, now: run.effects.now() });

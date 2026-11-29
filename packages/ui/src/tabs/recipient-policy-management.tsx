@@ -147,6 +147,8 @@ const READ_ONLY_ADDITIONS =
 const ADDITION_REFUSALS: Readonly<Record<string, string>> = {
 	recipient_policy_project_identity_local:
 		"This Project needs a Git remote to be shared this way. Add a Git remote to the Project's repository, then try again. Nothing changed.",
+	recipient_policy_group_selection_required:
+		"Sharing this Project needs this device to manage exactly one coordinator group. Nothing changed.",
 	recipient_policy_project_mapping_conflict:
 		"This Project is assigned to a different Space. Remove that assignment in Projects, then share it again. Nothing changed.",
 };

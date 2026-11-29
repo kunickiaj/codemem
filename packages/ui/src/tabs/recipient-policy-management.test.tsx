@@ -1635,6 +1635,18 @@ describe("a Project that can't be given a recipient", () => {
 		expect(api.commitRecipientPolicyEdges).not.toHaveBeenCalled();
 	});
 
+	it("explains a review refused on a device that manages several coordinator groups", async () => {
+		vi.mocked(api.previewRecipientPolicyEdges).mockRejectedValueOnce(
+			new Error("recipient_policy_group_selection_required"),
+		);
+
+		await addExampleCo();
+
+		expect(document.body.textContent).toContain(
+			"Sharing this Project needs this device to manage exactly one coordinator group. Nothing changed.",
+		);
+	});
+
 	it("explains a save refused for a Project assigned to another Space", async () => {
 		vi.mocked(api.commitRecipientPolicyEdges).mockRejectedValueOnce(
 			new Error("recipient_policy_project_mapping_conflict"),

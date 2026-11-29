@@ -16,6 +16,7 @@ import {
 	type RecipientPolicyReconcilerEffects,
 	reconcileRecipientPolicyProject,
 } from "./recipient-policy-reconciler.js";
+import { countShareableProjectMemories } from "./share-provisioning.js";
 import { initTestSchema } from "./test-utils.js";
 
 const PROJECT = "https://git.example.invalid/acme/api.git";
@@ -66,6 +67,44 @@ function insertNeverSharedProject(db: Db, gitRemote = PROJECT): number {
 				'local-default', ?)`)
 			.run(sessionId, at(), at(), OWNER_DEVICE).lastInsertRowid,
 	);
+}
+
+/** Another memory in the same Project, as the owner's agent writes it later. */
+function insertLaterMemory(db: Db, title: string): number {
+	const sessionId = db.prepare("SELECT id FROM sessions WHERE cwd = '/work/api'").pluck().get();
+	return Number(
+		db
+			.prepare(`INSERT INTO memory_items(
+				session_id, kind, title, body_text, active, created_at, updated_at, metadata_json,
+				rev, visibility, scope_id, origin_device_id
+			 ) VALUES (?, 'decision', ?, 'body', 1, ?, ?, '{}', 1, 'shared', 'local-default', ?)`)
+			.run(sessionId, title, at(), at(), OWNER_DEVICE).lastInsertRowid,
+	);
+}
+
+/** A copy of a peer's memory that sync stored here with a blank origin, in this Project. */
+function insertReceivedCopy(db: Db): number {
+	const sessionId = Number(
+		db
+			.prepare(
+				`INSERT INTO sessions(started_at, project, user, tool_version, metadata_json)
+				 VALUES (?, 'api', 'sync', 'sync_replication', '{"source":"sync"}')`,
+			)
+			.run(at()).lastInsertRowid,
+	);
+	return Number(
+		db
+			.prepare(`INSERT INTO memory_items(
+				session_id, kind, title, body_text, active, created_at, updated_at, metadata_json,
+				rev, visibility, scope_id, origin_device_id, workspace_id, import_key
+			 ) VALUES (?, 'decision', 'received from a peer', 'body', 1, ?, ?, '{}', 1, 'shared',
+				'local-default', '', ?, 'peer:received')`)
+			.run(sessionId, at(), at(), PROJECT).lastInsertRowid,
+	);
+}
+
+function scopeOf(db: Db, memoryId: number): unknown {
+	return db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId);
 }
 
 function insertUserRecipient(db: Db, kind: "team" | "identity", recipientId: string): void {
@@ -271,6 +310,8 @@ describe("recipient-policy boundary provisioning", () => {
 		const crashed = await reconcile(db, effects, "worker-crash");
 		const opsAfterMove = opsFor();
 		db.exec("DROP TRIGGER crash_before_mapping");
+		// The owner's agent writes to the Project before the retry.
+		const captured = insertLaterMemory(db, "captured before the retry");
 		wakeRecipientPoliciesForProjectIdentities(db, [PROJECT], at(600_000));
 		const retried = await reconcile(db, effects, "worker-retry");
 
@@ -279,6 +320,7 @@ describe("recipient-policy boundary provisioning", () => {
 		expect(retried.safeErrorCode).toBeNull();
 		expect(mappings(db)).toEqual([{ workspace_identity: PROJECT, scope_id: BOUNDARY }]);
 		expect(opsFor()).toBe(1);
+		expect(scopeOf(db, captured)).toBe(BOUNDARY);
 		expect(boundary.createOrGetBoundary).toHaveBeenCalledTimes(1);
 		expect(boundary.grantMembership).toHaveBeenCalledTimes(1);
 		expect(boundary.refreshAuthorization).toHaveBeenCalledTimes(1);
@@ -311,7 +353,7 @@ describe("recipient-policy boundary refusals", () => {
 		insertNeverSharedProject(db);
 		insertIdentity(db, "identity-mate", MATE_DEVICE, 0);
 		const refuseAddition = (canonicalProjectIdentity: string) =>
-			recipientPolicyBoundaryRefusal(db, { canonicalProjectIdentity, groupId: GROUP });
+			recipientPolicyBoundaryRefusal(db, { canonicalProjectIdentity, groupIds: [GROUP] });
 		const request = (canonicalProjectIdentity: string) => ({
 			version: 1,
 			changes: [
@@ -379,5 +421,143 @@ describe("recipient-policy boundary refusals", () => {
 		expect(boundary.createOrGetBoundary).not.toHaveBeenCalled();
 		expect(mappings(db)).toEqual([]);
 		expect(db.prepare("SELECT COUNT(*) FROM project_recipients").pluck().get()).toBe(1);
+	});
+});
+
+describe("recipient-policy boundary safety", () => {
+	it("revokes a grant an interrupted share left behind before any memory moves", async () => {
+		// Arrange: an interrupted exact share created the boundary and granted a device, then
+		// its recipient was removed. The owner now gives the Project to someone else.
+		const memoryId = insertNeverSharedProject(db);
+		insertIdentity(db, "identity-mate", MATE_DEVICE, 0);
+		insertUserRecipient(db, "identity", "identity-mate");
+		const { effects, members } = coordinator(db);
+		members.add("removed-device");
+		const scopeAtRevoke: unknown[] = [];
+		const revoke = effects.revoke;
+		effects.revoke = vi.fn(async (input) => {
+			scopeAtRevoke.push(scopeOf(db, memoryId));
+			return revoke(input);
+		});
+
+		const outcome = await reconcile(db, effects, "worker-stale-grant");
+
+		expect(outcome.revokedDeviceIds).toEqual(["removed-device"]);
+		expect(scopeAtRevoke).toEqual(["local-default"]);
+		expect([...members].toSorted()).toEqual([MATE_DEVICE, OWNER_DEVICE]);
+		expect(scopeOf(db, memoryId)).toBe(BOUNDARY);
+	});
+
+	it("moves nothing while the boundary's members are not yet right", async () => {
+		const memoryId = insertNeverSharedProject(db);
+		insertIdentity(db, "identity-mate", MATE_DEVICE, 0);
+		insertUserRecipient(db, "identity", "identity-mate");
+		const { effects } = coordinator(db);
+		vi.mocked(effects.probeCapability).mockResolvedValue("undetermined");
+
+		const outcome = await reconcile(db, effects, "worker-undetermined");
+
+		expect(outcome.status).not.toBe("active");
+		expect(scopeOf(db, memoryId)).toBe("local-default");
+		expect(mappings(db)).toEqual([]);
+	});
+
+	it("never moves a copy received from a peer, even with a blank origin", async () => {
+		const ownId = insertNeverSharedProject(db);
+		const receivedId = insertReceivedCopy(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { effects } = coordinator(db);
+		const shareable = countShareableProjectMemories(db, {
+			canonicalIdentity: PROJECT,
+			initiatingDeviceId: OWNER_DEVICE,
+		});
+
+		await reconcile(db, effects, "worker-received");
+
+		expect(shareable).toBe(1);
+		expect(scopeOf(db, ownId)).toBe(BOUNDARY);
+		expect(scopeOf(db, receivedId)).toBe("local-default");
+	});
+
+	it("refuses before any coordinator write when this device's owner binding ended", async () => {
+		insertNeverSharedProject(db);
+		db.prepare(
+			`INSERT INTO identity_devices(
+			 device_id, identity_id, display_name, status, provenance, revision, migration_state,
+			 idempotency_key, created_at, updated_at
+			 ) VALUES (?, 'identity-owner', 'Owner Mac', 'removed', 'test', '1', 'native',
+			 'device:ended', ?, ?)`,
+		).run(OWNER_DEVICE, at(), at());
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { boundary, effects } = coordinator(db);
+
+		const outcome = await reconcile(db, effects, "worker-ended-binding");
+
+		expect(outcome.safeErrorCode).toBe("recipient_policy_owner_identity_required");
+		expect(boundary.createOrGetBoundary).not.toHaveBeenCalled();
+		expect(boundary.grantMembership).not.toHaveBeenCalled();
+	});
+});
+
+describe("recipient-policy refusals the review and the save share", () => {
+	const refuseAddition = (canonicalProjectIdentity: string) =>
+		recipientPolicyBoundaryRefusal(db, { canonicalProjectIdentity, groupIds: [GROUP] });
+	const request = (canonicalProjectIdentity: string) => ({
+		version: 1,
+		changes: [
+			{
+				canonicalProjectIdentity,
+				recipient: { recipientKind: "identity", identityId: "identity-mate" },
+				action: "add",
+			},
+		],
+	});
+	function expectRefused(canonicalProjectIdentity: string, errorCode: string): void {
+		const preview = previewRecipientPolicyEdges(db, request(canonicalProjectIdentity));
+		expect(() =>
+			previewRecipientPolicyEdges(db, request(canonicalProjectIdentity), { refuseAddition }),
+		).toThrow(new RecipientPolicyEdgeRequestError("invalid", errorCode));
+		const committed = commitRecipientPolicyEdges(
+			db,
+			{ ...request(canonicalProjectIdentity), reviewedPolicyDigest: preview.reviewedPolicyDigest },
+			{ refuseAddition },
+		);
+		expect(committed).toMatchObject({ status: "conflict", errorCode, writeCount: 0 });
+	}
+
+	beforeEach(() => insertIdentity(db, "identity-mate", MATE_DEVICE, 0));
+
+	it("refuses a Project known only by a workspace name", () => {
+		db.prepare(
+			"INSERT INTO sessions(started_at, project, metadata_json) VALUES (?, 'notes', '{}')",
+		).run(at());
+		db.prepare(`INSERT INTO memory_items(
+			session_id, kind, title, body_text, active, created_at, updated_at, metadata_json, rev,
+			visibility, scope_id, origin_device_id, workspace_id
+		 ) VALUES (last_insert_rowid(), 'decision', 'notes', 'body', 1, ?, ?, '{}', 1, 'shared',
+			'local-default', ?, 'shared:default')`).run(at(), at(), OWNER_DEVICE);
+
+		expectRefused("shared:default", "recipient_policy_project_identity_local");
+	});
+
+	it("refuses a Project with two exact mapping rows for one boundary", () => {
+		insertNeverSharedProject(db);
+		db.prepare(
+			`INSERT INTO replication_scopes(
+			 scope_id, label, kind, authority_type, coordinator_id, group_id, membership_epoch,
+			 status, created_at, updated_at
+			 ) VALUES (?, 'api', 'managed_project', 'coordinator', 'coord', ?, 1, 'active', ?, ?)`,
+		).run(BOUNDARY, GROUP, at(), at());
+		const insertMapping = db.prepare(
+			`INSERT INTO project_scope_mappings(
+			 workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+			 ) VALUES (?, ?, ?, ?, 'share_operation', ?, ?)`,
+		);
+		insertMapping.run(PROJECT, PROJECT, BOUNDARY, 1000, at(), at());
+		insertMapping.run(PROJECT, PROJECT, BOUNDARY, 900, at(), at());
+
+		expectRefused(PROJECT, "recipient_policy_project_mapping_conflict");
 	});
 });
