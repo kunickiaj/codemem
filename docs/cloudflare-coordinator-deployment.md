@@ -946,6 +946,11 @@ The Project migration readiness protocol was retired. D1 migrations `0050`,
 `0056` and `0057` still run as part of the numbered chain. The Worker ignores
 the columns and tables they add.
 
+`0058_add_project_moves.sql` adds the log of Projects moved to their own
+boundaries. Until it is applied, the move and move-log routes answer
+`project_moves_unavailable` and nothing moves. It changes no existing table and
+no access. SQLite installs the same storage on startup.
+
 Before resuming writers on D1, fill the key IDs of enrollments that predate `0048`.
 The migration leaves them null because SQL cannot compute the Ed25519 key ID.
 Device removal remains unavailable until every enrollment has a key ID. SQLite fills

@@ -86,6 +86,7 @@ import {
 	SCOPE_MEMBERSHIP_EFFECT_CONFLICT,
 } from "./coordinator-membership-effects.js";
 import { registerCoordinatorPeerRevocationCheckRoute } from "./coordinator-peer-revocation-route.js";
+import { registerCoordinatorProjectMoveRoutes } from "./coordinator-project-move-route.js";
 import {
 	type CoordinatorRelayAdmissionOptions,
 	registerCoordinatorRelayAdmissionRoute,
@@ -393,6 +394,11 @@ function registerCoordinatorRuntimeRoutes(
 	registerCoordinatorTeamMemberRemovalRoutes(app, existingStoreAdmin);
 	registerCoordinatorTeamGroupBindingRoutes(app, existingStoreAdmin);
 	registerCoordinatorInviteTokenRoutes(app, existingStoreAdmin);
+	registerCoordinatorProjectMoveRoutes(app, {
+		...existingStoreAdmin,
+		authorizeRequest: (store, request) =>
+			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
+	});
 	registerCoordinatorDeviceRemovalCommands(app, existingStoreAdmin);
 	registerOptionalCoordinatorAuth(app, opts, {
 		...deps,
