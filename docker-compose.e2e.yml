@@ -107,6 +107,48 @@ services:
       - peer-c-config:/config
       - peer-c-keys:/keys
 
+  peer-d:
+    image: codemem-e2e-peer:local
+    build:
+      context: .
+      dockerfile: e2e/images/peer.Dockerfile
+    working_dir: /workspace
+    init: true
+    command: ["sleep", "infinity"]
+    environment:
+      CODEMEM_DB: /data/mem.sqlite
+      CODEMEM_CONFIG: /config/codemem.json
+      CODEMEM_KEYS_DIR: /keys
+      CODEMEM_EMBEDDING_DISABLED: "1"
+    depends_on:
+      coordinator:
+        condition: service_healthy
+    volumes:
+      - peer-d-data:/data
+      - peer-d-config:/config
+      - peer-d-keys:/keys
+
+  peer-e:
+    image: codemem-e2e-peer:local
+    build:
+      context: .
+      dockerfile: e2e/images/peer.Dockerfile
+    working_dir: /workspace
+    init: true
+    command: ["sleep", "infinity"]
+    environment:
+      CODEMEM_DB: /data/mem.sqlite
+      CODEMEM_CONFIG: /config/codemem.json
+      CODEMEM_KEYS_DIR: /keys
+      CODEMEM_EMBEDDING_DISABLED: "1"
+    depends_on:
+      coordinator:
+        condition: service_healthy
+    volumes:
+      - peer-e-data:/data
+      - peer-e-config:/config
+      - peer-e-keys:/keys
+
 volumes:
   coordinator-data:
   coordinator-config:
@@ -120,3 +162,9 @@ volumes:
   peer-c-data:
   peer-c-config:
   peer-c-keys:
+  peer-d-data:
+  peer-d-config:
+  peer-d-keys:
+  peer-e-data:
+  peer-e-config:
+  peer-e-keys:

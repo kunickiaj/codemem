@@ -183,6 +183,7 @@ const specializedScenarios = [
 	{ name: "Project Sharing", script: "e2e:project-sharing" },
 	{ name: "Project Withdrawal", script: "e2e:project-withdrawal" },
 	{ name: "Sharing Domains", script: "e2e:sharing-domains" },
+	{ name: "Viewer Onboarding", script: "e2e:viewer-onboarding" },
 ];
 
 it("runs synthetic account acceptance separately with pinned package Chromium and built assets", () => {

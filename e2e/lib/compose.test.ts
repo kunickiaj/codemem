@@ -361,7 +361,7 @@ describe("ComposeManager", () => {
 });
 
 describe("docker-compose.e2e.yml", () => {
-	it.each(["peer-a", "peer-b", "peer-c"])(
+	it.each(["peer-a", "peer-b", "peer-c", "peer-d", "peer-e"])(
 		"uses an init process for %s rather than making sleep PID 1",
 		(service) => {
 			// Arrange
