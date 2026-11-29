@@ -5,6 +5,7 @@
 ### Added
 
 - Two of your devices that never used a coordinator can sync with each other after you pair them with `codemem sync pair`. It isn't running yet. A device's sync listener answers it over encrypted direct sync, but no sync pass starts it, so nothing moves until a later release does. Only shared memories that a device wrote itself move, with their deletions, and only over the encrypted direct connection. Private memories never move, and plain HTTP carries none of them. Each device takes part only while it has no coordinator configured and its store was never managed by one. A memory last changed before 0.50.0-beta.5 reaches the other device only after it is next edited. When either device has pruned sync history that the other never received, sync between them reports `coordinator_free_recovery_unavailable` and moves nothing, and pairing them again does not change that. ([#3060], [#3061], [#3062])
+- `codemem sync duplicates` lists the memories this device stores more than once in one scope, with the row ID of each copy, and `--json` gives the same list. Sync sends, serves and applies none of those copies until all but one are removed.
 
 ### Changed
 
