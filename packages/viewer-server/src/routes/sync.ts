@@ -25,6 +25,7 @@ import type {
 	ProjectScopeInventoryProject,
 	ProjectWithdrawalState,
 	ReassignScopeCapability,
+	RecipientPolicyBoundaryDependencies,
 	RecipientPolicyCoordinatorEffectReceipt,
 	RecipientPolicyOnboardingPreviewV1,
 	RecipientPolicyPeerCapability,
@@ -178,6 +179,11 @@ import {
 	projectScopeMappingSavesOnlyNarrow,
 	projectShareLifecycle,
 	projectWithdrawalStates,
+	provisionRecipientPolicyBoundary,
+	RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE,
+	RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED,
+	RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL,
+	RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT,
 	RECIPIENT_POLICY_SHARED_SCOPE_CODE,
 	RecipientPolicyEdgeRequestError,
 	RecipientPolicyTeamRenameError,
@@ -189,6 +195,7 @@ import {
 	readViewerPidFile,
 	reassignProjectScopeInventoryProject,
 	recipientInviteAuthoritativeIdentityId,
+	recipientPolicyBoundaryRefusal,
 	recipientReviewedIntentDigest,
 	reconcileCoordinatorEnrollmentSnapshot,
 	type reconcileRecipientPolicyProject,
@@ -1816,67 +1823,83 @@ function projectShareAuthorizationRefresh(
 	};
 }
 
+/** The coordinator calls that give a Project its managed boundary in this device's group. */
+function managedBoundaryCoordinatorDependencies(
+	store: MemoryStore,
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	groupId: string,
+	runRefresh: ManualCoordinatorRefresh,
+): RecipientPolicyBoundaryDependencies {
+	const coordinatorId = config.syncCoordinatorUrl || null;
+	if (!coordinatorId) throw new Error("coordinator_not_configured");
+	const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
+	return {
+		groupId,
+		initiatingDeviceId: localDeviceId,
+		ownerIdentityId: store.actorId,
+		createOrGetBoundary: async (project, expectedGroupId) => {
+			if (expectedGroupId !== groupId) throw new Error("operation_scope_mismatch");
+			const readExisting = async () =>
+				(
+					await coordinatorListScopesAction({
+						groupId,
+						includeInactive: true,
+						remoteUrl: config.syncCoordinatorUrl || null,
+						adminSecret: config.syncCoordinatorAdminSecret || null,
+					})
+				).find((scope) => scope.scope_id === project.boundaryId) ?? null;
+			const existing = await readExisting();
+			if (existing) return existing;
+			try {
+				return await coordinatorCreateScopeAction({
+					groupId,
+					scopeId: project.boundaryId,
+					label: project.displayName,
+					kind: "managed_project",
+					authorityType: "coordinator",
+					coordinatorId,
+					membershipEpoch: 1,
+					status: "active",
+					remoteUrl: config.syncCoordinatorUrl || null,
+					adminSecret: config.syncCoordinatorAdminSecret || null,
+				});
+			} catch (error) {
+				const reread = await readExisting();
+				if (reread) return reread;
+				throw error;
+			}
+		},
+		grantMembership: ({ effectId, groupId: expectedGroupId, scopeId, deviceId, role }) => {
+			if (expectedGroupId !== groupId) throw new Error("operation_scope_mismatch");
+			return coordinatorGrantScopeMembershipAction({
+				effectId,
+				groupId,
+				scopeId,
+				deviceId,
+				role,
+				membershipEpoch: 1,
+				coordinatorId,
+				remoteUrl: config.syncCoordinatorUrl || null,
+				adminSecret: config.syncCoordinatorAdminSecret || null,
+			});
+		},
+		supportsReassignScope: (deviceId) => peerSupportsReassignScope(store, deviceId),
+		refreshAuthorization: projectShareAuthorizationRefresh(store, config, groupId, runRefresh),
+	};
+}
+
 async function executeProjectShareProvisioning(
 	store: MemoryStore,
 	operationId: string,
 	runRefresh: ManualCoordinatorRefresh = runRefreshDirectly,
 ) {
 	const { groupId, config } = projectInviteStatus();
-	const coordinatorId = config.syncCoordinatorUrl || null;
-	if (!coordinatorId) throw new Error("coordinator_not_configured");
-	const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
+	const coordinator = managedBoundaryCoordinatorDependencies(store, config, groupId, runRefresh);
 	return executeShareProvisioning(
 		store.db,
-		{ operationId, initiatingDeviceId: localDeviceId },
+		{ operationId, initiatingDeviceId: coordinator.initiatingDeviceId },
 		{
-			createOrGetBoundary: async (project, expectedGroupId) => {
-				if (expectedGroupId !== groupId) throw new Error("operation_scope_mismatch");
-				const readExisting = async () =>
-					(
-						await coordinatorListScopesAction({
-							groupId,
-							includeInactive: true,
-							remoteUrl: config.syncCoordinatorUrl || null,
-							adminSecret: config.syncCoordinatorAdminSecret || null,
-						})
-					).find((scope) => scope.scope_id === project.boundaryId) ?? null;
-				const existing = await readExisting();
-				if (existing) return existing;
-				try {
-					return await coordinatorCreateScopeAction({
-						groupId,
-						scopeId: project.boundaryId,
-						label: project.displayName,
-						kind: "managed_project",
-						authorityType: "coordinator",
-						coordinatorId,
-						membershipEpoch: 1,
-						status: "active",
-						remoteUrl: config.syncCoordinatorUrl || null,
-						adminSecret: config.syncCoordinatorAdminSecret || null,
-					});
-				} catch (error) {
-					const reread = await readExisting();
-					if (reread) return reread;
-					throw error;
-				}
-			},
-			grantMembership: ({ effectId, groupId: expectedGroupId, scopeId, deviceId, role }) => {
-				if (expectedGroupId !== groupId) throw new Error("operation_scope_mismatch");
-				return coordinatorGrantScopeMembershipAction({
-					effectId,
-					groupId,
-					scopeId,
-					deviceId,
-					role,
-					membershipEpoch: 1,
-					coordinatorId,
-					remoteUrl: config.syncCoordinatorUrl || null,
-					adminSecret: config.syncCoordinatorAdminSecret || null,
-				});
-			},
-			supportsReassignScope: (deviceId) => peerSupportsReassignScope(store, deviceId),
-			refreshAuthorization: projectShareAuthorizationRefresh(store, config, groupId, runRefresh),
+			...coordinator,
 			runInitialSync: (recipientDeviceId) =>
 				runSyncPass(store.db, recipientDeviceId, {
 					keysDir: syncKeysDir(),
@@ -2679,7 +2702,7 @@ export function createRecipientPolicyReconcilerEffects(
 			adminSecret,
 		};
 	};
-	return {
+	return withBoundaryProvisioner(store, config, {
 		now,
 		snapshot: async ({ scopeId }) => {
 			const targetOptions = coordinatorOptions(scopeId);
@@ -2866,7 +2889,29 @@ export function createRecipientPolicyReconcilerEffects(
 			if (group?.status !== "refreshed") throw new Error("recipient_policy_effect_failed");
 			await refreshAuthorizedCoordinatorPeerTrust(store, config);
 		},
+	});
+}
+
+/** Adds boundary provisioning, which only the device holding the admin secret can run. */
+function withBoundaryProvisioner(
+	store: MemoryStore,
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	effects: RecipientPolicyReconcilerEffects,
+): RecipientPolicyReconcilerEffects {
+	const provisionBoundary: RecipientPolicyReconcilerEffects["provisionBoundary"] = async (
+		input,
+	) => {
+		if (!config.syncCoordinatorUrl?.trim() || !config.syncCoordinatorAdminSecret?.trim()) {
+			throw new Error("recipient_policy_effect_failed");
+		}
+		const { groupId } = projectInviteStatus(config);
+		await provisionRecipientPolicyBoundary(
+			store.db,
+			input,
+			managedBoundaryCoordinatorDependencies(store, config, groupId, runRefreshDirectly),
+		);
 	};
+	return { ...effects, provisionBoundary };
 }
 
 export async function reconcileRecipientPolicyProjects(
@@ -7212,6 +7257,29 @@ function resolveReviewIfAllowed(
  * may no longer change access. The gate checked on entry; the body and the Team
  * queues can outlast that.
  */
+/** Refuses a recipient for a Project that could never get a boundary in this device's group. */
+function recipientAdditionRefusal(
+	store: MemoryStore,
+	readConfig: typeof readCoordinatorSyncConfig,
+): (canonicalProjectIdentity: string) => string | null {
+	// Every configured group is checked, so a device that manages several still validates.
+	return (canonicalProjectIdentity) =>
+		recipientPolicyBoundaryRefusal(store.db, {
+			canonicalProjectIdentity,
+			groupIds: readConfig().syncCoordinatorGroups,
+		});
+}
+
+function previewEdgesForAddition(
+	store: MemoryStore,
+	body: unknown,
+	readConfig: typeof readCoordinatorSyncConfig,
+) {
+	return previewRecipientPolicyEdges(store.db, body, {
+		refuseAddition: recipientAdditionRefusal(store, readConfig),
+	});
+}
+
 function commitEdgesIfAllowed(
 	store: MemoryStore,
 	request: unknown,
@@ -7219,8 +7287,16 @@ function commitEdgesIfAllowed(
 ) {
 	return commitRecipientPolicyEdges(store.db, request, {
 		stillAllowed: () => canChangeRecipientAccess(readConfig),
+		refuseAddition: recipientAdditionRefusal(store, readConfig),
 	});
 }
+
+const ADDITION_REFUSAL_CODES = new Set([
+	RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE,
+	RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED,
+	RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL,
+	RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT,
+]);
 
 const EDGE_COMMIT_HTTP_STATUS: Partial<Record<string, 400 | 404 | 409>> = {
 	invalid: 400,
@@ -7231,6 +7307,10 @@ const EDGE_COMMIT_HTTP_STATUS: Partial<Record<string, 400 | 404 | 409>> = {
 
 function edgeCommitResponse(c: Context, result: ReturnType<typeof commitRecipientPolicyEdges>) {
 	if (result.errorCode === ACCESS_CHANGE_REFUSAL.error) return c.json(ACCESS_CHANGE_REFUSAL, 403);
+	// A refused addition reads like a refused review, so the Viewer explains it the same way.
+	if (result.errorCode && ADDITION_REFUSAL_CODES.has(result.errorCode)) {
+		return c.json({ error: result.errorCode }, 409);
+	}
 	return c.json(result, EDGE_COMMIT_HTTP_STATUS[result.status] ?? 200);
 }
 
@@ -8396,7 +8476,7 @@ export function syncRoutes(
 		const store = getStore();
 		const body = await parseViewerJsonBody(c);
 		try {
-			return c.json(previewRecipientPolicyEdges(store.db, body));
+			return c.json(previewEdgesForAddition(store, body, readCoordinatorConfig));
 		} catch (error) {
 			if (error instanceof RecipientPolicyEdgeRequestError) {
 				if (error.status === "not_found") {

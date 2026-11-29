@@ -298,132 +298,137 @@ function selectedProjectDependencies(
 	return { deps, scopeId };
 }
 
+/** The owner's devices, peers and memories for the exact share fixture. */
+function seedExactShareStore(db: InstanceType<typeof Database>): void {
+	initTestSchema(db);
+	db.prepare(`INSERT INTO actors(
+		actor_id, display_name, is_local, status, merged_into_actor_id, created_at, updated_at
+	) VALUES ('actor-owner', 'Owner', 1, 'active', NULL, ?, ?)`).run(createdAt, createdAt);
+	const sourceScope = "source-space";
+	db.prepare(`INSERT INTO replication_scopes(
+		scope_id, label, kind, authority_type, coordinator_id, group_id,
+		membership_epoch, status, created_at, updated_at
+	) VALUES (?, 'Source', 'team', 'coordinator', 'coord', 'team', 1, 'active', ?, ?)`).run(
+		sourceScope,
+		createdAt,
+		createdAt,
+	);
+	for (const deviceId of ["owner", "owner-proven", "owner-filtered", "unreviewed-source-member"]) {
+		db.prepare(`INSERT INTO scope_memberships(
+			scope_id, device_id, role, status, membership_epoch, coordinator_id, group_id, updated_at
+		) VALUES (?, ?, 'member', 'active', 1, 'coord', 'team', ?)`).run(
+			sourceScope,
+			deviceId,
+			createdAt,
+		);
+	}
+	db.prepare(`INSERT INTO sync_peers(
+		peer_device_id, projects_include_json, projects_exclude_json, created_at
+	) VALUES ('owner-proven', '["api"]', '[]', ?),
+		('owner-filtered', '["other"]', '[]', ?),
+		('unreviewed-source-member', '["api"]', '[]', ?)`).run(createdAt, createdAt, createdAt);
+	const selectedSession = Number(
+		db
+			.prepare("INSERT INTO sessions(started_at, project, git_remote) VALUES (?, 'api', ?)")
+			.run(createdAt, remote).lastInsertRowid,
+	);
+	const unrelatedSession = Number(
+		db
+			.prepare("INSERT INTO sessions(started_at, project, git_remote) VALUES (?, 'other', ?)")
+			.run(createdAt, "https://example.invalid/acme/other.git").lastInsertRowid,
+	);
+	const insertMemory = db.prepare(`INSERT INTO memory_items(
+		session_id, kind, title, body_text, confidence, tags_text, active, created_at,
+		updated_at, metadata_json, import_key, rev, visibility, scope_id
+	) VALUES (?, 'discovery', ?, 'body', 0.8, '', 1, ?, ?, '{}', ?, 1, ?, ?)`);
+	insertMemory.run(
+		selectedSession,
+		"selected-shared",
+		createdAt,
+		createdAt,
+		"selected:shared",
+		"shared",
+		sourceScope,
+	);
+	insertMemory.run(
+		selectedSession,
+		"selected-private",
+		createdAt,
+		createdAt,
+		"selected:private",
+		"private",
+		sourceScope,
+	);
+	insertMemory.run(
+		selectedSession,
+		"selected-local-shared",
+		createdAt,
+		createdAt,
+		null,
+		"shared",
+		sourceScope,
+	);
+	insertMemory.run(
+		unrelatedSession,
+		"unrelated",
+		createdAt,
+		createdAt,
+		"unrelated",
+		"shared",
+		sourceScope,
+	);
+}
+
+/** An exact share of the fixture's Project that its recipient accepted. Returns its operation. */
+function seedAcceptedExactShare(db: InstanceType<typeof Database>): string {
+	const plan = planShareOperation({
+		inviterActorId: "actor-owner",
+		inviterDeviceIds: ["owner", "owner-proven"],
+		person: { kind: "pending", displayName: "Brian" },
+		projects: [
+			{
+				canonicalIdentity: remote,
+				displayName: "api",
+				identitySource: "git_remote",
+				existingMemoryCount: 2,
+			},
+		],
+		coordinatorGroupId: "team",
+		inviteExpiresAt: "2026-07-27T12:00:00.000Z",
+		createdAt,
+	});
+	const operationId = plan.operationId;
+	persistShareOperation(db, plan, {
+		inviteId: "invite",
+		tokenDigest: inviteTokenDigest("token"),
+	});
+	const publicKey = "recipient-key";
+	reconcileShareOperationAcceptance(db, {
+		operationId,
+		localInviterActorId: "actor-owner",
+		coordinatorGroupId: "team",
+		reviewedProjectSetDigest: plan.reviewedProjectSetDigest,
+		recipientActorId: "actor-recipient",
+		recipientDisplayName: "Brian",
+		recipientDeviceId: "recipient",
+		recipientDeviceDisplayName: "Brian's MacBook",
+		recipientPublicKey: publicKey,
+		recipientFingerprint: fingerprintPublicKey(publicKey),
+		consumedAt: "2026-07-20T13:00:00.000Z",
+		trustState: "bootstrap_grant_created",
+		bootstrapGrantId: "grant",
+		projects: [{ canonical_identity: remote, display_name: "api", existing_memory_count: 2 }],
+	});
+	return operationId;
+}
+
 describe("exact project share provisioning", () => {
 	let db: InstanceType<typeof Database>;
 	let operationId: string;
 	beforeEach(() => {
 		db = new Database(":memory:");
-		initTestSchema(db);
-		db.prepare(`INSERT INTO actors(
-			actor_id, display_name, is_local, status, merged_into_actor_id, created_at, updated_at
-		) VALUES ('actor-owner', 'Owner', 1, 'active', NULL, ?, ?)`).run(createdAt, createdAt);
-		const sourceScope = "source-space";
-		db.prepare(`INSERT INTO replication_scopes(
-			scope_id, label, kind, authority_type, coordinator_id, group_id,
-			membership_epoch, status, created_at, updated_at
-		) VALUES (?, 'Source', 'team', 'coordinator', 'coord', 'team', 1, 'active', ?, ?)`).run(
-			sourceScope,
-			createdAt,
-			createdAt,
-		);
-		for (const deviceId of [
-			"owner",
-			"owner-proven",
-			"owner-filtered",
-			"unreviewed-source-member",
-		]) {
-			db.prepare(`INSERT INTO scope_memberships(
-				scope_id, device_id, role, status, membership_epoch, coordinator_id, group_id, updated_at
-			) VALUES (?, ?, 'member', 'active', 1, 'coord', 'team', ?)`).run(
-				sourceScope,
-				deviceId,
-				createdAt,
-			);
-		}
-		db.prepare(`INSERT INTO sync_peers(
-			peer_device_id, projects_include_json, projects_exclude_json, created_at
-		) VALUES ('owner-proven', '["api"]', '[]', ?),
-			('owner-filtered', '["other"]', '[]', ?),
-			('unreviewed-source-member', '["api"]', '[]', ?)`).run(createdAt, createdAt, createdAt);
-		const selectedSession = Number(
-			db
-				.prepare("INSERT INTO sessions(started_at, project, git_remote) VALUES (?, 'api', ?)")
-				.run(createdAt, remote).lastInsertRowid,
-		);
-		const unrelatedSession = Number(
-			db
-				.prepare("INSERT INTO sessions(started_at, project, git_remote) VALUES (?, 'other', ?)")
-				.run(createdAt, "https://example.invalid/acme/other.git").lastInsertRowid,
-		);
-		const insertMemory = db.prepare(`INSERT INTO memory_items(
-			session_id, kind, title, body_text, confidence, tags_text, active, created_at,
-			updated_at, metadata_json, import_key, rev, visibility, scope_id
-		) VALUES (?, 'discovery', ?, 'body', 0.8, '', 1, ?, ?, '{}', ?, 1, ?, ?)`);
-		insertMemory.run(
-			selectedSession,
-			"selected-shared",
-			createdAt,
-			createdAt,
-			"selected:shared",
-			"shared",
-			sourceScope,
-		);
-		insertMemory.run(
-			selectedSession,
-			"selected-private",
-			createdAt,
-			createdAt,
-			"selected:private",
-			"private",
-			sourceScope,
-		);
-		insertMemory.run(
-			selectedSession,
-			"selected-local-shared",
-			createdAt,
-			createdAt,
-			null,
-			"shared",
-			sourceScope,
-		);
-		insertMemory.run(
-			unrelatedSession,
-			"unrelated",
-			createdAt,
-			createdAt,
-			"unrelated",
-			"shared",
-			sourceScope,
-		);
-
-		const plan = planShareOperation({
-			inviterActorId: "actor-owner",
-			inviterDeviceIds: ["owner", "owner-proven"],
-			person: { kind: "pending", displayName: "Brian" },
-			projects: [
-				{
-					canonicalIdentity: remote,
-					displayName: "api",
-					identitySource: "git_remote",
-					existingMemoryCount: 2,
-				},
-			],
-			coordinatorGroupId: "team",
-			inviteExpiresAt: "2026-07-27T12:00:00.000Z",
-			createdAt,
-		});
-		operationId = plan.operationId;
-		persistShareOperation(db, plan, {
-			inviteId: "invite",
-			tokenDigest: inviteTokenDigest("token"),
-		});
-		const publicKey = "recipient-key";
-		reconcileShareOperationAcceptance(db, {
-			operationId,
-			localInviterActorId: "actor-owner",
-			coordinatorGroupId: "team",
-			reviewedProjectSetDigest: plan.reviewedProjectSetDigest,
-			recipientActorId: "actor-recipient",
-			recipientDisplayName: "Brian",
-			recipientDeviceId: "recipient",
-			recipientDeviceDisplayName: "Brian's MacBook",
-			recipientPublicKey: publicKey,
-			recipientFingerprint: fingerprintPublicKey(publicKey),
-			consumedAt: "2026-07-20T13:00:00.000Z",
-			trustState: "bootstrap_grant_created",
-			bootstrapGrantId: "grant",
-			projects: [{ canonical_identity: remote, display_name: "api", existing_memory_count: 2 }],
-		});
+		seedExactShareStore(db);
+		operationId = seedAcceptedExactShare(db);
 	});
 	afterEach(() => db.close());
 
@@ -1662,5 +1667,121 @@ describe("imported memories without a known author", () => {
 		// Assert: the two unattributed imports are the only difference.
 		expect(withoutImportKey - before).toBe(2);
 		expect(countUnattributedImportedProjectMemories(db, { canonicalIdentity: remote })).toBe(2);
+	});
+});
+
+describe("exact project share provisioning of this device's memories", () => {
+	let db: InstanceType<typeof Database>;
+	let operationId: string;
+	beforeEach(() => {
+		db = new Database(":memory:");
+		seedExactShareStore(db);
+		operationId = seedAcceptedExactShare(db);
+	});
+	afterEach(() => db.close());
+
+	it("leaves a copy received from a peer with a blank origin where it is", async () => {
+		const received = insertSession(db, { user: "sync", toolVersion: "sync_replication" });
+		insertPreSyncMemory(db, received, "received-blank-origin", "peer:received", "");
+		const { deps } = selectedProjectDependencies(db, operationId);
+
+		await executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps);
+
+		expect(
+			db
+				.prepare("SELECT scope_id FROM memory_items WHERE title = 'received-blank-origin'")
+				.pluck()
+				.get(),
+		).toBe("local-default");
+	});
+
+	it("checks a device that a memory captured during provisioning brings before moving it", async () => {
+		const supportsReassignScope = vi.fn(async (deviceId: string) =>
+			deviceId === "legacy-peer" ? "unsupported" : "supported",
+		);
+		const { deps } = selectedProjectDependencies(db, operationId, {
+			supportsReassignScope,
+			beforeStep: vi.fn((stepKey) => {
+				if (!stepKey.startsWith("project_assignment:")) return;
+				const session = insertSession(db, { user: "adam", toolVersion: "codemem" });
+				insertPreSyncMemory(db, session, "captured-during", "captured:during", null);
+				db.prepare(
+					`INSERT OR IGNORE INTO sync_peers(peer_device_id, projects_include_json, projects_exclude_json, created_at)
+					 VALUES ('legacy-peer', '["api"]', '[]', ?)`,
+				).run(createdAt);
+			}),
+		});
+
+		await expect(
+			executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps),
+		).rejects.toThrow("reassign_capability_required");
+
+		expect(supportsReassignScope).toHaveBeenCalledWith("legacy-peer");
+		expect(
+			db.prepare("SELECT scope_id FROM memory_items WHERE title = 'captured-during'").pluck().get(),
+		).toBe("local-default");
+	});
+
+	it("stops when another device joins the selection while the new device is checked", async () => {
+		const addPeerMemory = (title: string, peer: string) => {
+			const session = insertSession(db, { user: "adam", toolVersion: "codemem" });
+			insertPreSyncMemory(db, session, title, `captured:${title}`, null);
+			db.prepare(
+				`INSERT OR IGNORE INTO sync_peers(peer_device_id, projects_include_json, projects_exclude_json, created_at)
+				 VALUES (?, '["api"]', '[]', ?)`,
+			).run(peer, createdAt);
+		};
+		const supportsReassignScope = vi.fn(async (deviceId: string) => {
+			if (deviceId === "first-peer") addPeerMemory("second-capture", "second-peer");
+			return "supported" as const;
+		});
+		const { deps } = selectedProjectDependencies(db, operationId, {
+			supportsReassignScope,
+			beforeStep: vi.fn((stepKey) => {
+				if (stepKey.startsWith("project_assignment:")) addPeerMemory("first-capture", "first-peer");
+			}),
+		});
+
+		await expect(
+			executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps),
+		).rejects.toThrow("reassign_capability_changed");
+
+		expect(supportsReassignScope).not.toHaveBeenCalledWith("second-peer");
+		expect(
+			db
+				.prepare(
+					"SELECT scope_id FROM memory_items WHERE title IN ('first-capture', 'second-capture')",
+				)
+				.pluck()
+				.all(),
+		).toEqual(["local-default", "local-default"]);
+	});
+
+	it("moves a memory captured between a failed mapping step and the retry", async () => {
+		let failMapping = true;
+		const { deps, scopeId } = selectedProjectDependencies(db, operationId, {
+			beforeStep: vi.fn((stepKey) => {
+				if (failMapping && stepKey.startsWith("project_assignment:")) {
+					failMapping = false;
+					throw new Error("project_assignment:failed");
+				}
+			}),
+		});
+		const run = () =>
+			executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps);
+		await expect(run()).rejects.toThrow("project_assignment:failed");
+		insertPreSyncMemory(
+			db,
+			insertSession(db, { user: "adam", toolVersion: "codemem" }),
+			"captured",
+			null,
+			null,
+		);
+
+		await run();
+
+		expect(
+			db.prepare("SELECT scope_id FROM memory_items WHERE title = 'captured'").pluck().get(),
+		).toBe(scopeId);
 	});
 });

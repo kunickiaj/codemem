@@ -460,7 +460,7 @@ function validInviterDeviceDisplayName(value: unknown): string | null {
 	}
 }
 
-function inviterDeviceDisplayName(db: Database, deviceId: string): string {
+export function inviterDeviceDisplayName(db: Database, deviceId: string): string {
 	const persistedName = db
 		.prepare("SELECT display_name FROM identity_devices WHERE device_id = ?")
 		.pluck()

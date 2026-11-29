@@ -1608,3 +1608,67 @@ describe("recipient access on a device without the admin secret", () => {
 		);
 	});
 });
+
+describe("a Project that can't be given a recipient", () => {
+	const NO_REMOTE =
+		"This Project needs a Git remote to be shared this way. Add a Git remote to the Project's repository, then try again. Nothing changed.";
+	const ELSEWHERE =
+		"This Project's settings already keep its memories somewhere else. Change them in the Project's details in Projects, then share it again. Nothing changed.";
+
+	async function addExampleCo() {
+		mount();
+		act(() => {
+			openRecipientPolicyManagement({ mode: "project-add", projectIds: ["git:api"] });
+		});
+		act(() => checkbox("ExampleCo").click());
+		await reviewSelection();
+	}
+
+	it("explains a review refused for a Project with no Git remote", async () => {
+		vi.mocked(api.previewRecipientPolicyEdges).mockRejectedValueOnce(
+			new Error("recipient_policy_project_identity_local"),
+		);
+
+		await addExampleCo();
+
+		expect(document.body.textContent).toContain(NO_REMOTE);
+		expect(api.commitRecipientPolicyEdges).not.toHaveBeenCalled();
+	});
+
+	it("explains a review refused on a device that manages several coordinator groups", async () => {
+		vi.mocked(api.previewRecipientPolicyEdges).mockRejectedValueOnce(
+			new Error("recipient_policy_group_selection_required"),
+		);
+
+		await addExampleCo();
+
+		expect(document.body.textContent).toContain(
+			"Sharing this Project needs this device to manage exactly one coordinator group. Nothing changed.",
+		);
+	});
+
+	it("explains a save refused because a different Project uses this Project's sharing setup", async () => {
+		vi.mocked(api.commitRecipientPolicyEdges).mockRejectedValueOnce(
+			new Error("recipient_policy_boundary_assigned_elsewhere"),
+		);
+		await addExampleCo();
+
+		await confirmChanges();
+
+		expect(document.body.textContent).toContain(
+			"This Project can't be shared this way because its sharing setup is already used by a different Project. Change that Project's settings in Projects, then try again. Nothing changed.",
+		);
+	});
+
+	it("explains a save refused for a Project whose settings keep its memories elsewhere", async () => {
+		vi.mocked(api.commitRecipientPolicyEdges).mockRejectedValueOnce(
+			new Error("recipient_policy_project_mapping_conflict"),
+		);
+		await addExampleCo();
+
+		await confirmChanges();
+
+		expect(document.body.textContent).toContain(ELSEWHERE);
+		expect(document.body.textContent).not.toContain("Technical details");
+	});
+});

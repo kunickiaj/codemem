@@ -984,13 +984,37 @@ function buildPreview(db: Database, request: RecipientPolicyEdgePreviewRequestV1
 	};
 }
 
+/** Why a Project can't gain a recipient on this device, or null when it can. */
+export type RecipientAdditionRefusal = (canonicalProjectIdentity: string) => string | null;
+
+function additionRefusal(
+	changes: readonly RecipientPolicyEdgeChangeV1[],
+	refuse: RecipientAdditionRefusal | undefined,
+): string | null {
+	if (!refuse) return null;
+	const projects = new Set(
+		changes
+			.filter((change) => change.action === "add")
+			.map((change) => change.canonicalProjectIdentity),
+	);
+	for (const projectId of projects) {
+		const refusal = refuse(projectId);
+		if (refusal) return refusal;
+	}
+	return null;
+}
+
 export function previewRecipientPolicyEdges(
 	db: Database,
 	value: unknown,
+	options: { refuseAddition?: RecipientAdditionRefusal } = {},
 ): RecipientPolicyEdgePreviewResponseV1 {
 	const request = parseRecipientPolicyEdgePreviewRequest(value);
 	if (!request) throw new RecipientPolicyEdgeRequestError("invalid", "request_invalid");
-	return buildPreview(db, request).response;
+	const { response, changes } = buildPreview(db, request);
+	const refusal = additionRefusal(changes, options.refuseAddition);
+	if (refusal) throw new RecipientPolicyEdgeRequestError("invalid", refusal);
+	return response;
 }
 
 function emptyCommitResult(
@@ -1040,9 +1064,9 @@ function commitChangedRecipientPolicies(
 function previewOrRefusal(
 	db: Database,
 	request: RecipientPolicyEdgeCommitRequestV1,
-	stillAllowed: (() => boolean) | undefined,
+	options: { stillAllowed?: () => boolean; refuseAddition?: RecipientAdditionRefusal },
 ): { state: ReturnType<typeof buildPreview> } | { refused: RecipientPolicyEdgeCommitResultV1 } {
-	if (stillAllowed?.() === false) {
+	if (options.stillAllowed?.() === false) {
 		return {
 			refused: emptyCommitResult(
 				"conflict",
@@ -1052,6 +1076,10 @@ function previewOrRefusal(
 		};
 	}
 	const state = buildPreview(db, request);
+	const refusal = additionRefusal(state.changes, options.refuseAddition);
+	if (refusal) {
+		return { refused: emptyCommitResult("conflict", refusal, request.reviewedPolicyDigest) };
+	}
 	if (state.response.reviewedPolicyDigest === request.reviewedPolicyDigest) return { state };
 	return {
 		refused: emptyCommitResult(
@@ -1069,6 +1097,8 @@ export function commitRecipientPolicyEdges(
 		now?: () => string;
 		/** Whether the caller may still change access, checked inside the write transaction. */
 		stillAllowed?: () => boolean;
+		/** Why an added recipient could never receive a Project, checked inside the transaction. */
+		refuseAddition?: RecipientAdditionRefusal;
 	} = {},
 ): RecipientPolicyEdgeCommitResultV1 {
 	const request = parseRecipientPolicyEdgeCommitRequest(value);
@@ -1076,7 +1106,7 @@ export function commitRecipientPolicyEdges(
 	try {
 		db.exec("BEGIN IMMEDIATE");
 		try {
-			const checked = previewOrRefusal(db, request, options.stillAllowed);
+			const checked = previewOrRefusal(db, request, options);
 			if ("refused" in checked) {
 				db.exec("ROLLBACK");
 				return checked.refused;

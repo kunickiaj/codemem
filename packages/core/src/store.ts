@@ -925,6 +925,33 @@ export class MemoryStore {
 		return null;
 	}
 
+	/**
+	 * Resolves a new memory's scope while the caller holds the write lock, so no Project mapping
+	 * changes before the insert, and finds an existing duplicate in that scope. Without one, it
+	 * refuses a shared write while sync requires attention.
+	 */
+	private lockedWriteScope(
+		sessionId: number,
+		provenance: ReturnType<MemoryStore["resolveProvenance"]>,
+		memory: { kind: string; title: string; dedupKey: string | null; now: string },
+	): { scopeId: string; existingHit: DedupHit | null } {
+		const scopeId = resolveSessionScopeId(this.db, {
+			sessionId,
+			workspaceId: provenance.workspace_id,
+		});
+		const existingHit = this.findExistingDuplicateMemory(
+			sessionId,
+			memory.kind,
+			memory.title,
+			memory.dedupKey,
+			scopeId,
+			provenance,
+			memory.now,
+		);
+		if (!existingHit) this.assertSharedMutationAllowed(provenance.visibility);
+		return { scopeId, existingHit };
+	}
+
 	private logDedupHit(hit: DedupHit, kind: string, title: string): void {
 		if (process.env[CODEMEM_DEBUG_ENV] !== "1") return;
 		process.stderr.write(
@@ -1342,10 +1369,7 @@ export class MemoryStore {
 
 		// Resolve provenance fields
 		const provenance = this.resolveProvenance(metaPayload);
-		const scopeId = resolveSessionScopeId(this.db, {
-			sessionId,
-			workspaceId: provenance.workspace_id,
-		});
+		let scopeId = "";
 
 		// Denormalize the session's project name onto memory_items so that
 		// cross-device sync (which does not replicate sessions) can still
@@ -1356,28 +1380,19 @@ export class MemoryStore {
 			.where(eq(schema.sessions.id, sessionId))
 			.get()?.project ?? null) as string | null;
 
-		const existingHit = this.findExistingDuplicateMemory(
-			sessionId,
-			validKind,
-			safeTitle,
-			dedupKey,
-			scopeId,
-			provenance,
-			now,
-		);
-		if (existingHit != null) {
-			this.logDedupHit(existingHit, validKind, safeTitle);
-			return existingHit.id;
-		}
-
-		// Block shared-memory writes while sync requires attention.
-		this.assertSharedMutationAllowed(provenance.visibility);
-
-		let created: CreatedMemory;
+		let created: CreatedMemory | { existingHit: DedupHit };
 		try {
 			// Take the write lock before source-identity reads to prevent a stale snapshot at the first insert.
 			created = this.db
 				.transaction(() => {
+					const locked = this.lockedWriteScope(sessionId, provenance, {
+						kind: validKind,
+						title: safeTitle,
+						dedupKey,
+						now,
+					});
+					scopeId = locked.scopeId;
+					if (locked.existingHit) return { existingHit: locked.existingHit };
 					const importKey = this.memoryCreationImportKey(metadata, metaPayload);
 					metaPayload.import_key = importKey;
 					const id = this.insertMemoryRow({
@@ -1438,6 +1453,10 @@ export class MemoryStore {
 				return existingSameSessionHit.id;
 			}
 			throw error;
+		}
+		if ("existingHit" in created) {
+			this.logDedupHit(created.existingHit, validKind, safeTitle);
+			return created.existingHit.id;
 		}
 
 		this.scheduleRememberVectors(created, safeTitle, safeBody, options);

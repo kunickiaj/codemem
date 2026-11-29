@@ -9,7 +9,7 @@ import {
 	readPeerIdentity,
 	writePeerConfig,
 } from "../lib/coordinator.js";
-import { type InventoryProject, listInventoryProjects, shareProjectsWithTeammate } from "../lib/project-share.js";
+import { type InventoryProject, listInventoryProjects } from "../lib/project-share.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
 import { seedPeer } from "../lib/seed.js";
 import { readConfig, request, restartServer, startServer, waitForServer } from "../lib/viewer.js";
@@ -21,23 +21,30 @@ import { waitFor } from "../lib/wait.js";
  * Viewer can set up a coordinator's first owner. Everything after that goes through the
  * Viewer of the device a person would use:
  *
- * - The owner shares one Project with a teammate with Share exact Projects (flow 2).
+ * - The owner creates a Team and gives it a Project that was never shared, and a teammate joins
+ *   the Team with a Team invitation (flow 2). The Team has no other member when it gets the
+ *   Project, so the owner's device gives the Project its boundary before anyone joins.
  * - The owner adds a second device of their own with an invitation (flow 1).
- * - The owner creates a Team, gives it that Project, and a second teammate joins the Team on a
- *   new machine with a Team invitation (flows 2 and 5).
+ * - A second teammate joins the Team on a new machine (flow 5).
  * - A device approved from an older connection-only code receives nothing, because approving
  *   a join request enrolls a device for discovery and pairing and grants no Project.
  *
  * Devices receive the shared Project and never the Project the owner kept to themselves. The
- * Team is given a Project that was already shared directly. A Project given only to a Team gets
- * no Project boundary yet, so the owner's reconciliation stops at
- * recipient_policy_exact_mapping_required and nothing syncs.
+ * kept Project has no Git remote, so Projects refuses to give it to the Team.
  */
 
-const FIXTURE_PREFIX = "/workspace/e2e-fixture-";
-const SHARED = { cwd: "/workspace/e2e-fixture-0", project: "e2e-project-alpha" };
-const KEPT = { cwd: "/workspace/e2e-fixture-1", project: "e2e-project-beta" };
-type FixtureProject = typeof SHARED;
+interface FixtureProject {
+	cwd: string;
+	project: string;
+	gitRemote?: string;
+}
+
+const SHARED: FixtureProject = {
+	cwd: "/workspace/e2e-onboarding-research",
+	project: "e2e-onboarding-research",
+	gitRemote: "https://git.example.invalid/e2e/onboarding-research.git",
+};
+const KEPT: FixtureProject = { cwd: "/workspace/e2e-fixture-1", project: "e2e-project-beta" };
 
 const OWNER = "peer-a";
 const OWNER_SECOND_DEVICE = "peer-b";
@@ -63,7 +70,8 @@ function runFixture(ctx: ScenarioContext, service: string, args: string[], artif
 
 /** The owner writes a memory in a Project, as its agent would while working there. */
 function remember(ctx: ScenarioContext, project: FixtureProject, title: string, artifact: string): void {
-	runFixture(ctx, OWNER, ["remember", "--cwd", project.cwd, "--project", project.project, "--title", title], artifact);
+	const remote = project.gitRemote ? ["--git-remote", project.gitRemote] : [];
+	runFixture(ctx, OWNER, ["remember", "--cwd", project.cwd, "--project", project.project, ...remote, "--title", title], artifact);
 }
 
 /** The active memories a device holds. Reading them changes nothing. */
@@ -260,19 +268,17 @@ async function confirmDeviceIdentity(ctx: ScenarioContext, deviceId: string, ide
 	assert(committed.status === "applied", `device identity commit: ${JSON.stringify(committed)}`);
 }
 
+function teamChanges(project: InventoryProject, teamId: string) {
+	return [{ canonicalProjectIdentity: project.workspace_identity, recipient: { recipientKind: "team", teamId }, action: "add" }];
+}
+
 /** Sharing → Teams → Create Team, then Projects → Update sharing to give the Team one Project. */
 async function createTeamWithProject(ctx: ScenarioContext, project: InventoryProject): Promise<string> {
 	const team = await post<{ teamId?: string }>(ctx, OWNER, "/api/sync/recipient-policy/v1/teams", "20-create-team", {
 		displayName: "Research",
 	});
 	assert(team.teamId, `Team creation returned no Team: ${JSON.stringify(team)}`);
-	const changes = [
-		{
-			canonicalProjectIdentity: project.workspace_identity,
-			recipient: { recipientKind: "team", teamId: team.teamId },
-			action: "add",
-		},
-	];
+	const changes = teamChanges(project, team.teamId);
 	const preview = await post<{ reviewedPolicyDigest: string; normalizedChanges: unknown[] }>(
 		ctx,
 		OWNER,
@@ -287,6 +293,18 @@ async function createTeamWithProject(ctx: ScenarioContext, project: InventoryPro
 	});
 	assert(committed.status === "applied", `sharing the Project with the Team failed: ${JSON.stringify(committed)}`);
 	return team.teamId;
+}
+
+/** Projects → Update sharing refuses a Project known only by its folder, and saves nothing. */
+async function assertFolderProjectRefused(ctx: ScenarioContext, project: InventoryProject, teamId: string): Promise<void> {
+	const refused = await request<{ error?: string }>(ctx, OWNER, "/api/sync/recipient-policy/v1/edges/preview", "24-preview-kept-project", {
+		version: 1,
+		changes: teamChanges(project, teamId),
+	});
+	assert(
+		refused.status === 400 && refused.body.error === "recipient_policy_project_identity_local",
+		`giving the Team a Project with no Git remote was not refused: ${refused.status} ${JSON.stringify(refused.body)}`,
+	);
 }
 
 interface InvitePreview {
@@ -399,30 +417,30 @@ export async function runViewerOnboardingScenario(ctx: ScenarioContext): Promise
 	for (const service of [OWNER, ...JOINING_DEVICES]) startServer(ctx, service, `13-start-${service}`);
 	for (const service of [OWNER, ...JOINING_DEVICES]) await waitForServer(ctx, service, `14-ready-${service}`);
 
-	remember(ctx, SHARED, "onboarding shared before devices join", "15-owner-shared-before");
+	for (const title of ["onboarding shared before devices join", "onboarding shared decision"]) {
+		remember(ctx, SHARED, title, `15-owner-shared-${title.split(" ").at(-1)}`);
+	}
 	remember(ctx, KEPT, "onboarding kept before devices join", "15-owner-kept-before");
-	const projects = (await listInventoryProjects(ctx, OWNER, "16-owner-projects")).filter((project) =>
-		project.workspace_identity.startsWith(FIXTURE_PREFIX),
-	);
-	const shared = projects.find((project) => project.workspace_identity === SHARED.cwd);
-	assert(shared && projects.some((project) => project.workspace_identity === KEPT.cwd), `fixture Projects: ${JSON.stringify(projects)}`);
+	const projects = await listInventoryProjects(ctx, OWNER, "16-owner-projects");
+	const shared = projects.find((project) => project.workspace_identity === SHARED.gitRemote);
+	const kept = projects.find((project) => project.workspace_identity === KEPT.cwd);
+	assert(shared && kept, `fixture Projects: ${JSON.stringify(projects)}`);
 
-	// Flow 2: the owner shares one Project with a teammate, who accepts on their machine.
-	await shareProjectsWithTeammate(ctx, {
-		owner: OWNER,
-		recipient: TEAMMATE,
-		recipientDeviceId: readPeerIdentity(ctx, TEAMMATE, "20-teammate-identity").device_id,
-		projects: [shared],
-		// The fixture's 8 shared memories in the Project and the one written above. Its private
-		// memories stay on the owner's device.
-		expectedExistingMemories: 9,
-		teammateName: "Teammate",
-		deviceName: "Teammate Mac",
-		artifactPrefix: "21-share",
-	});
+	// Flow 2: the owner gives a Project that was never shared to a new Team. The owner's device
+	// gives it a boundary while the Team has no other member, and a teammate joins afterwards.
+	const teamId = await createTeamWithProject(ctx, shared);
+	await assertFolderProjectRefused(ctx, kept, teamId);
 	const sharedTitles = await ownerTitlesWith(ctx, "onboarding shared before devices join", "project", "22-owner-shared-titles");
 	const keptTitles = await ownerTitlesWith(ctx, "onboarding kept before devices join", "local", "22-owner-kept-titles");
 	assert(sharedTitles.length > 1 && keptTitles.length > 1, "the fixture Projects have no memories");
+	await inviteAndAccept(ctx, {
+		target: { kind: "team_member", policy_team_id: teamId },
+		device: TEAMMATE,
+		deviceName: "Teammate Mac",
+		recipientName: "Teammate",
+		expectedProjects: [shared.workspace_identity],
+		artifact: "23-teammate-invite",
+	});
 	await waitForTitles(ctx, TEAMMATE, sharedTitles, "23-teammate-receives");
 
 	// Flow 1: the owner adds a second device of their own, which inherits the owner's Projects.
@@ -437,9 +455,7 @@ export async function runViewerOnboardingScenario(ctx: ScenarioContext): Promise
 	await confirmDeviceIdentity(ctx, readPeerIdentity(ctx, OWNER_SECOND_DEVICE, "32-second-device").device_id, ownerIdentity);
 	await waitForTitles(ctx, OWNER_SECOND_DEVICE, sharedTitles, "36-second-device-receives");
 
-	// Flows 2 and 5: the owner creates a Team with that Project, and a second teammate joins the
-	// Team on a new machine.
-	const teamId = await createTeamWithProject(ctx, shared);
+	// Flow 5: a second teammate joins the Team on a new machine.
 	await inviteAndAccept(ctx, {
 		target: { kind: "team_member", policy_team_id: teamId },
 		device: TEAM_JOINER,
