@@ -104,6 +104,43 @@ afterEach(() => {
 });
 
 describe("on-demand scope authorization", () => {
+	it("reads the group's move log with the current device's signature", async () => {
+		const older = { ...scope, scope_id: "team:group-a:default", kind: "team_default" };
+		const sourceSnapshot = {
+			...snapshot,
+			scope: older,
+			items: snapshot.items.map((item) => ({
+				...item,
+				membership: {
+					...item.membership,
+					scope_id: older.scope_id,
+				},
+			})),
+		};
+		request.mockImplementation(async (_method, url) => {
+			if (url.includes("/v1/project-moves?")) return [200, { moves: [] }];
+			if (url.includes("/members?"))
+				return [200, url.includes(encodeURIComponent(older.scope_id)) ? sourceSnapshot : snapshot];
+			return [200, { version: 1, items: [scope, older] }];
+		});
+
+		expect(
+			(await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath })).status,
+		).toBe("refreshed");
+
+		expect(request).toHaveBeenCalledWith(
+			"GET",
+			`${coordinatorId}/v1/project-moves?group_id=group-a`,
+			expect.objectContaining({
+				redirect: "error",
+				headers: expect.objectContaining({
+					"X-Opencode-Device": db.prepare("SELECT device_id FROM sync_device").pluck().get(),
+					"X-Opencode-Signature": expect.stringMatching(/^v2:/u),
+				}),
+			}),
+		);
+	});
+
 	it("revalidates the 61-second stale cache before the next 120-second daemon tick", async () => {
 		vi.setSystemTime(new Date(Date.parse(cacheTime) + 61_000));
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);

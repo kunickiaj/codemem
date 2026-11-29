@@ -22,6 +22,7 @@ import {
 } from "./coordinator-runtime.js";
 import type { Database } from "./db.js";
 import { connect as connectDb, ensureAdditiveSchemaCompatibility, resolveDbPath } from "./db.js";
+import { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
 import * as schema from "./schema.js";
@@ -556,11 +557,23 @@ async function runCoordinatorPhase(
 		// Leave the peer snapshot empty so the stale-peer preflight can read it itself.
 	}
 	try {
+		await restampDeviceProjects(context);
 		await onAfterCoordinatorRefresh?.(context);
 		return { peers, callbackFailed: false };
 	} catch (error) {
 		reportSyncDaemonError(db, error, { prefix: "daemon tick callback failed" });
 		return { peers, callbackFailed: true };
+	}
+}
+
+async function restampDeviceProjects({ db, dbPath, keysDir }: SyncDaemonTickContext) {
+	if (getSyncDaemonPhase(db) === "needs_attention" || !hasLocalProjectMoves(db)) return;
+	const { MemoryStore } = await import("./store.js");
+	const store = new MemoryStore(dbPath, { keysDir });
+	try {
+		await restampLocalProjectMoves(store);
+	} finally {
+		store.close();
 	}
 }
 

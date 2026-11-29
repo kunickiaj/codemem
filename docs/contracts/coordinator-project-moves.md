@@ -163,4 +163,10 @@ it derives for that Project equals `boundary_scope_id`, and its membership cache
 shows it authorized in the boundary. It then moves only the memories it wrote
 itself. A device that was offline during the move moves when it next refreshes.
 
+Before restamping, a device saves one private SQLite backup beside its store
+as `<store>.before-project-moves.sqlite`. A backup failure leaves all source
+memories in place. codemem keeps this backup until you remove it. Run
+`codemem sync migration status` to see how many rows still carry each older
+scope on this device, including copies received from other devices.
+
 The TypeScript types are in `packages/core/src/coordinator-project-moves.ts`.

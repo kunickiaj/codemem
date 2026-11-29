@@ -5,6 +5,7 @@ import {
 import { buildBoundaryReadinessInventory } from "./boundary-readiness-inventory.js";
 import { readBoundaryMigrationMode, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
+import { projectMoveSourceCounts } from "./project-move-device.js";
 import { columnExists } from "./schema-lookups.js";
 
 /** These are observations on one store, never permission to migrate a Project. */
@@ -56,10 +57,14 @@ function inventory(db: Database, groups: ReturnType<typeof groupsInStore>): Loca
 
 export function readLocalProjectMigrationReport(db: Database, config: Record<string, unknown>) {
 	const mode = readBoundaryMigrationMode(config);
-	if (mode === "off") return { mode, state: "off" } as const;
+	if (mode === "off") {
+		const sources = projectMoveSourceCounts(db);
+		return { mode, state: "off", ...(sources.length ? { adopted_sources: sources } : {}) } as const;
+	}
 	const settings = readCoordinatorSyncConfig(config);
 	return db
 		.transaction(() => {
+			const adoptedSources = projectMoveSourceCounts(db);
 			const groups = groupsInStore(db);
 			if (!settings.syncCoordinatorUrl) {
 				const managed =
@@ -92,6 +97,7 @@ export function readLocalProjectMigrationReport(db: Database, config: Record<str
 				state: "local_report",
 				local_filters: filters,
 				projects,
+				adopted_sources: adoptedSources,
 				maintenance_window:
 					"Before transitioning this store, drain transfers and proof refreshes and stop every client that uses it, including current versions. Neither the exclusive lock nor the format change can recall bytes a process has already read.",
 				storage_fence:

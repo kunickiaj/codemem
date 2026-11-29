@@ -56,6 +56,7 @@ it("distinguishes a fresh peer install from a configured coordinator that cannot
 		maintenance_window: expect.stringContaining("stop every client"),
 		storage_fence: expect.stringContaining("does not erase data from disk"),
 		projects: null,
+		adopted_sources: [],
 	});
 	expect(fetch).not.toHaveBeenCalled();
 });

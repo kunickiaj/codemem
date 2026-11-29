@@ -96,6 +96,7 @@ it("counts one split candidate without exporting names, content, or any readines
 		expect(readLocalProjectMigrationReport(db, CONFIG)).toEqual({
 			mode: "report",
 			state: "local_report",
+			adopted_sources: [],
 			local_filters: "none",
 			maintenance_window: expect.stringMatching(/including current versions.*already read/),
 			storage_fence: expect.stringMatching(

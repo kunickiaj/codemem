@@ -44,13 +44,16 @@ describe("the boundary migration rollout mode", () => {
 		expect(getCodememEnvOverrides().sync_boundary_migration).toBeUndefined();
 	});
 
-	it("recognizes the move feature without advertising it before the mover exists", () => {
-		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
-
-		expect(readBoundaryMigrationMode({})).toBe("on");
+	it("recognizes Project move capability advertised by a peer", () => {
 		expect(
 			supportsSyncFeature(["project_boundary_migration_v1"], "project_boundary_migration_v1"),
 		).toBe(true);
-		expect(LOCAL_SYNC_FEATURES).not.toContain("project_boundary_migration_v1");
+	});
+
+	it("advertises the device move capability even when migration reporting is off", () => {
+		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
+
+		expect(readBoundaryMigrationMode({})).toBe("off");
+		expect(LOCAL_SYNC_FEATURES).toContain("project_boundary_migration_v1");
 	});
 });
