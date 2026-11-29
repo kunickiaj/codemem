@@ -14,7 +14,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
-import { recordOpCopy } from "./memory-copy-provenance.js";
+import { memoryWrittenHere, recordOpCopy } from "./memory-copy-provenance.js";
 import {
 	hasMatchingLocalCreation,
 	hasRecordedLocalCreation,
@@ -29,6 +29,7 @@ import {
 	isMemoryScopeRetired,
 } from "./memory-scope-retirement.js";
 import { memorySourceNamespace } from "./memory-source-identity.js";
+import { storeTombstone } from "./memory-tombstones.js";
 import { readCodememConfigFile } from "./observer-config.js";
 import { pairingStillExists } from "./pairing-instance.js";
 import { readRetainedPeerProjectFilters } from "./peer-project-filter-retention.js";
@@ -4520,7 +4521,7 @@ function skipOwnRetiredOrAppliedOp(
 	if (opInWithdrawnScope(db, op)) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (opTargetsAmbiguousCopies(db, op)) return true;
-	if (opWritesContent(op) && newerTombstoneSuppresses(db, op)) return true;
+	if (opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
 	const applied =
 		d
 			.select({ one: sql<number>`1` })
@@ -4532,8 +4533,11 @@ function skipOwnRetiredOrAppliedOp(
 	return applied;
 }
 
-/** Whether an op writes a memory's content: an upsert, or the new side of a scope move. */
-function opWritesContent(op: ReplicationOp): boolean {
+/**
+ * Whether an incremental op can create a memory's row, which is what a tombstone
+ * stops: an upsert, or the new side of a scope move.
+ */
+function opCreatesContent(op: ReplicationOp): boolean {
 	if (op.entity_type !== "memory_item") return false;
 	if (op.op_type === "upsert") return true;
 	return op.op_type === REASSIGN_SCOPE_OP_TYPE && parsePayload(op.payload_json)?.side === "new";
@@ -4552,8 +4556,9 @@ interface TombstoneMatch {
  * Whether an authorized delete this device recorded for the same import key and
  * scope, from the same author, is at least as new as this upsert or snapshot item
  * (memory-tombstones.ts). Clocks compare as they do against a stored row: only a
- * newer version applies. Incremental apply, snapshot merge and replacement
- * bootstrap all ask this before writing a memory's content.
+ * newer version applies. Incremental apply asks this before an upsert or a move's
+ * new side. Snapshot
+ * items do not, because their authorship is what the serving peer says it is.
  */
 export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): boolean {
 	const scopeId = cleanText(upsert.scope_id);
@@ -4575,15 +4580,15 @@ export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): 
 }
 
 /**
- * Records an accepted delete as a tombstone when it is authorized: it names a
- * scope, its batch reached apply and so passed admission (inbound scope validation
- * on pulls, the push route's and coordinator-free lane's own checks), its sender is
- * the device it names as its author, and that author created the memory when this
- * device stores a copy (verifiedMemoryCreator, or the stored origin for older
- * rows). A delete for a memory this device lacks names its author, and only that
- * author's upserts are ever compared with it. Any other delete records nothing.
- * A delete older than the stored row is recorded too: its author deleted the
- * memory at that clock, so no upsert of theirs at or before it is current.
+ * Records an accepted incremental delete as a tombstone when its sender is the
+ * origin it claims. Ops are an author stream, never forwarded, so the
+ * authenticated sender of a batch is the author of each op it carries. The delete
+ * must name a scope, and when this device stores the memory, its author must have
+ * created that copy (verifiedMemoryCreator, or the stored origin for older rows):
+ * that tombstone is verified. One for a memory never stored here is not, and
+ * counts toward its sender's cap. A delete older than the stored row is recorded
+ * too: its author deleted the memory at that clock, so no upsert of theirs at or
+ * before it is current.
  */
 function recordAuthorizedTombstone(
 	db: Database,
@@ -4604,16 +4609,60 @@ function recordAuthorizedTombstone(
 	const creator =
 		stored && (verifiedMemoryCreator(db, op.entity_id) ?? cleanText(stored.origin_device_id));
 	if (stored && creator !== author) return;
-	if (!tableExists(db, "memory_tombstones") || newerTombstoneSuppresses(db, op)) return;
-	db.prepare(
-		`INSERT INTO memory_tombstones
-		 (import_key, scope_id, author_device_id, clock_rev, clock_updated_at, clock_device_id)
-		 VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(import_key, scope_id, author_device_id) DO UPDATE SET
-			clock_rev = excluded.clock_rev,
-			clock_updated_at = excluded.clock_updated_at,
-			clock_device_id = excluded.clock_device_id`,
-	).run(op.entity_id, scopeId, author, op.clock_rev, op.clock_updated_at, op.clock_device_id);
+	writeTombstone(db, { ...op, scope_id: scopeId }, author, Boolean(stored));
+}
+
+/**
+ * Records that this device forgot a memory it created (memoryWrittenHere), so an
+ * older incremental upsert naming this device as author cannot bring it back once
+ * the row is gone. A forget of another device's memory records nothing.
+ */
+export function recordForgottenMemoryTombstone(
+	db: Database,
+	memoryId: number,
+	localDeviceId: string,
+): void {
+	if (!memoryWrittenHere(db, memoryId, localDeviceId)) return;
+	const row = db
+		.prepare("SELECT import_key, scope_id, rev, updated_at FROM memory_items WHERE id = ?")
+		.get(memoryId) as
+		| { import_key: string | null; scope_id: string | null; rev: number | null; updated_at: string }
+		| undefined;
+	const importKey = cleanText(row?.import_key);
+	const scopeId = cleanText(row?.scope_id);
+	if (!row || !importKey || !scopeId) return;
+	const clock = {
+		entity_id: importKey,
+		scope_id: scopeId,
+		clock_rev: Number(row.rev ?? 0),
+		clock_updated_at: row.updated_at,
+		clock_device_id: localDeviceId,
+	};
+	writeTombstone(db, clock, localDeviceId, true);
+}
+
+function writeTombstone(
+	db: Database,
+	tombstone: TombstoneMatch & { scope_id: string },
+	author: string,
+	verified: boolean,
+): void {
+	if (!tableExists(db, "memory_tombstones")) return;
+	const replaceClock = !newerTombstoneSuppresses(db, tombstone);
+	if (!replaceClock && !verified) return;
+	storeTombstone(
+		db,
+		{
+			import_key: tombstone.entity_id,
+			scope_id: tombstone.scope_id,
+			author_device_id: author,
+			clock_rev: tombstone.clock_rev,
+			clock_updated_at: tombstone.clock_updated_at,
+			clock_device_id: tombstone.clock_device_id,
+			verified,
+		},
+		{ replaceClock },
+	);
 }
 
 function rollbackReplicationOp(

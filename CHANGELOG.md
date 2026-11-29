@@ -14,7 +14,7 @@
 
 ### Fixed
 
-- A deleted memory no longer comes back when its author's older version of it arrives after the deletion, through sync or a snapshot. A device that never stored the memory kept only the delete op, which retention later pruned, so an older version created the memory again. Each accepted delete from a memory's author is now kept as a tombstone for that memory, scope and author, and a version from the same author applies only when it is newer. A delete from another device or for another scope suppresses nothing.
+- A deleted memory no longer comes back when its author's older version of it arrives through sync after the deletion. A device that never stored the memory kept only the delete op, which retention later pruned, so an older version created the memory again. A delete received from the memory's own author is now kept as a tombstone for that memory, scope and author, and so is forgetting a memory this device created. A later version from the same author applies only when it is newer. A delete from another device or for another scope suppresses nothing, and each device keeps at most 50,000 tombstones for memories this device never stored, dropping its oldest first. Snapshots are not checked yet.
 
 ## [0.50.0-beta.5] - 2026-11-28
 

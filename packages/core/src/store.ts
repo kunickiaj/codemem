@@ -117,7 +117,7 @@ import {
 } from "./semantic/semantic-worker-executor.js";
 import { summarySessionId } from "./semantic/semantic-worker-ranking.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
-import { recordReplicationOp } from "./sync-replication.js";
+import { recordForgottenMemoryTombstone, recordReplicationOp } from "./sync-replication.js";
 import type {
 	AutomaticContext,
 	ClassifiedUsageEventRow,
@@ -1717,6 +1717,7 @@ export class MemoryStore {
 				} catch {
 					// Non-fatal
 				}
+				recordForgottenMemoryTombstone(this.db, memoryId, this.deviceId);
 			})
 			.immediate();
 	}
