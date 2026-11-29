@@ -65,9 +65,15 @@ jobs:
           - name: Legacy Team Migration
             script: e2e:legacy-team-migration
             artifact: legacy-team-migration
+          - name: Pre-Sync Share
+            script: e2e:pre-sync-share
+            artifact: pre-sync-share
           - name: Project Sharing
             script: e2e:project-sharing
             artifact: project-sharing
+          - name: Project Withdrawal
+            script: e2e:project-withdrawal
+            artifact: project-withdrawal
           - name: Sharing Domains
             script: e2e:sharing-domains
             artifact: sharing-domains
