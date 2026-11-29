@@ -35,6 +35,7 @@ export interface MoveArrivalPlan {
 	copyId: number | null;
 	copyScopeId: string | null;
 	keep: boolean;
+	equalClock?: boolean;
 	deny?: true;
 }
 
@@ -165,7 +166,7 @@ function sameScopeMovePlan(
 	if (!candidates.length) return scoped;
 	// The ordinary path sees a copy in this scope and can use its normal ambiguity check.
 	// A newer clock alone cannot link two copies when either origin is unknown.
-	const replay = candidates.some((row) => sameClock(item.clock, row));
+	const replay = candidates.some((row) => compareIncomingClock(item.clock, row) === 0);
 	return replay ? { ...scoped, keep: true } : null;
 }
 
@@ -207,11 +208,13 @@ function singleSharedCopy(copies: Copy[]): Copy | undefined {
 }
 
 function planForCopy(item: MoveArrival, scopeId: string, copy: Copy): MoveArrivalPlan {
+	const order = compareIncomingClock(item.clock, copy);
 	return {
 		scopeId,
 		copyId: copy.id,
 		copyScopeId: copy.scope_id,
-		keep: !incomingIsNewer(item.clock, copy),
+		keep: order <= 0,
+		equalClock: order === 0,
 	};
 }
 
@@ -240,17 +243,13 @@ export function stampMoveMetadata(
 	return metadata;
 }
 
-function incomingIsNewer([rev, timestamp, device]: Clock, copy: Copy): boolean {
+function compareIncomingClock([rev, timestamp, device]: Clock, copy: Copy): number {
 	const existingRev = copy.rev ?? 0;
-	if (rev !== existingRev) return rev > existingRev;
-	if (timestamp !== copy.updated_at) return timestamp > copy.updated_at;
-	return device > storedClockDevice(copy);
-}
-
-function sameClock([rev, timestamp, device]: Clock, copy: Copy): boolean {
-	return (
-		rev === (copy.rev ?? 0) && timestamp === copy.updated_at && device === storedClockDevice(copy)
-	);
+	if (rev !== existingRev) return rev > existingRev ? 1 : -1;
+	if (timestamp !== copy.updated_at) return timestamp > copy.updated_at ? 1 : -1;
+	const existingDevice = storedClockDevice(copy);
+	if (device === existingDevice) return 0;
+	return device > existingDevice ? 1 : -1;
 }
 
 function storedClockDevice(copy: Copy): string {

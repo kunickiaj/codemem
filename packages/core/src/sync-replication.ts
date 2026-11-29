@@ -4747,7 +4747,7 @@ function keepInboundMove(
 	if (!move?.keep) return false;
 	// Both sides share a clock. The upsert path can restore the source row
 	// when the new side follows the old side's tombstone.
-	if (op.op_type === REASSIGN_SCOPE_OP_TYPE) {
+	if (move.equalClock && op.op_type === REASSIGN_SCOPE_OP_TYPE) {
 		const reassignment = parseReassignScopePayload(op);
 		if (reassignment.side === "new" && move.copyScopeId === reassignment.old_scope_id) return false;
 	}

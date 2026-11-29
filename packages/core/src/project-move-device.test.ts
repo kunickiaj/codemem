@@ -589,25 +589,30 @@ it.each([
 	},
 );
 
+function peerReassignment(id: number): { oldSide: ReplicationOp; newSide: ReplicationOp } {
+	// Build the author's wire operations, then restore the receiver's original row.
+	db().exec("SAVEPOINT author");
+	const { oldOpId, newOpId } = recordScopeReassignment(db(), {
+		operationId: "paired-reassignment",
+		memoryId: id,
+		oldScopeId: source,
+		newScopeId: boundary,
+		deviceId: peer,
+		createdAt: now,
+	});
+	const byId = db().prepare("SELECT * FROM replication_ops WHERE op_id = ?");
+	const oldSide = byId.get(oldOpId) as ReplicationOp;
+	const newSide = byId.get(newOpId) as ReplicationOp;
+	db().exec("ROLLBACK TO author; RELEASE author");
+	return { oldSide, newSide };
+}
+
 it.each([false, true])(
 	"keeps a paired reassignment readable after both sides arrive (old side first: %s)",
 	async (oldFirst) => {
 		await announce();
 		const id = memory({ id: "received-copy", origin: peer });
-		// Build the author's wire operations, then restore the receiver's original row.
-		db().exec("SAVEPOINT author");
-		const { oldOpId, newOpId } = recordScopeReassignment(db(), {
-			operationId: "paired-reassignment",
-			memoryId: id,
-			oldScopeId: source,
-			newScopeId: boundary,
-			deviceId: peer,
-			createdAt: now,
-		});
-		const byId = db().prepare("SELECT * FROM replication_ops WHERE op_id = ?");
-		const oldSide = byId.get(oldOpId) as ReplicationOp;
-		const newSide = byId.get(newOpId) as ReplicationOp;
-		db().exec("ROLLBACK TO author; RELEASE author");
+		const { oldSide, newSide } = peerReassignment(id);
 
 		const row = db().prepare("SELECT scope_id, active, deleted_at FROM memory_items WHERE id = ?");
 		for (const op of oldFirst ? [oldSide, newSide] : [newSide, oldSide]) {
@@ -625,6 +630,60 @@ it.each([false, true])(
 		expect(store.get(id)).toMatchObject({ scope_id: boundary, body_text: "Test body" });
 	},
 );
+
+for (const path of ["ops", "snapshot"] as const) {
+	it.each([
+		{ label: "newer revision", rev: 3, time: now, clock: peer, newer: true },
+		{
+			label: "newer timestamp",
+			rev: 2,
+			time: "2026-11-28T00:00:01.000Z",
+			clock: peer,
+			newer: true,
+		},
+		{ label: "newer clock device", rev: 2, time: now, clock: `${peer}-later`, newer: true },
+		{ label: "equal clock", rev: 2, time: now, clock: peer, newer: false },
+		{ label: "older revision", rev: 1, time: now, clock: peer, newer: false },
+	])(
+		`${path} reconciles a reassignment against a held copy with $label`,
+		async ({ rev, time, clock, newer }) => {
+			await announce();
+			const id = memory({ id: "received-copy", origin: peer });
+			const { newSide } = peerReassignment(id);
+			db()
+				.prepare(`UPDATE memory_items SET rev = ?, updated_at = ?, metadata_json = ?,
+			body_text = 'Held content' WHERE id = ?`)
+				.run(rev, time, JSON.stringify({ clock_device_id: clock }), id);
+
+			if (path === "ops") {
+				expect(
+					applyReplicationOps(db(), [newSide], self, undefined, {
+						activityPeerDeviceId: peer,
+						inboundScopeValidation: { peerDeviceId: peer },
+					}),
+				).toMatchObject({ errors: [], rejections: [] });
+			} else {
+				applyTestArrival(path, boundary, newSide.clock_rev, now, { clock: peer });
+			}
+
+			const keepsHeld = newer || (path === "snapshot" && rev === newSide.clock_rev);
+			const incomingContent = path === "ops" ? "Test body" : "incoming";
+			expect(
+				db()
+					.prepare(`SELECT scope_id, body_text, rev, updated_at,
+			json_extract(metadata_json, '$.clock_device_id') AS clock_device_id
+			FROM memory_items WHERE id = ?`)
+					.get(onlyCopyId()),
+			).toEqual({
+				scope_id: boundary,
+				body_text: keepsHeld ? "Held content" : incomingContent,
+				rev: keepsHeld ? rev : newSide.clock_rev,
+				updated_at: keepsHeld ? time : now,
+				clock_device_id: keepsHeld ? clock : peer,
+			});
+		},
+	);
+}
 
 it.each([
 	{ held: source, sent: boundary, origin: "creator-device", samePerson: true, active: 0 },
