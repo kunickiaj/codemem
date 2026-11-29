@@ -587,6 +587,38 @@ describe("recipient-policy boundary safety under change", () => {
 		expect(mappings(db)).toEqual([]);
 	});
 
+	it("checks a device that a memory captured during provisioning brings before moving it", async () => {
+		// Arrange: while provisioning waits on the coordinator, the owner's agent writes a
+		// memory that a legacy paired device also receives, and that device can't take a move.
+		insertNeverSharedProject(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { boundary, effects } = coordinator(db);
+		const refresh = boundary.refreshAuthorization;
+		let capturedId = 0;
+		boundary.refreshAuthorization = vi.fn(async (groupId) => {
+			await refresh(groupId);
+			capturedId = insertLaterMemory(db, "captured during provisioning");
+			db.prepare("UPDATE memory_items SET import_key = 'captured:during' WHERE id = ?").run(
+				capturedId,
+			);
+			db.prepare(
+				`INSERT INTO sync_peers(peer_device_id, projects_include_json, projects_exclude_json, created_at)
+				 VALUES ('legacy-peer', '["api"]', '[]', ?)`,
+			).run(at());
+		});
+		vi.mocked(boundary.supportsReassignScope).mockImplementation(async (deviceId) =>
+			deviceId === "legacy-peer" ? "unsupported" : "supported",
+		);
+
+		const outcome = await reconcile(db, effects, "worker-captured");
+
+		expect(outcome.safeErrorCode).toBe("recipient_policy_capability_unsupported");
+		expect(boundary.supportsReassignScope).toHaveBeenCalledWith("legacy-peer");
+		expect(scopeOf(db, capturedId)).toBe("local-default");
+		expect(mappings(db)).toEqual([]);
+	});
+
 	it("refuses before any coordinator write when this device's owner binding ended", async () => {
 		insertNeverSharedProject(db);
 		db.prepare(

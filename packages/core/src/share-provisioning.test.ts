@@ -1695,6 +1695,68 @@ describe("exact project share provisioning of this device's memories", () => {
 		).toBe("local-default");
 	});
 
+	it("checks a device that a memory captured during provisioning brings before moving it", async () => {
+		const supportsReassignScope = vi.fn(async (deviceId: string) =>
+			deviceId === "legacy-peer" ? "unsupported" : "supported",
+		);
+		const { deps } = selectedProjectDependencies(db, operationId, {
+			supportsReassignScope,
+			beforeStep: vi.fn((stepKey) => {
+				if (!stepKey.startsWith("project_assignment:")) return;
+				const session = insertSession(db, { user: "adam", toolVersion: "codemem" });
+				insertPreSyncMemory(db, session, "captured-during", "captured:during", null);
+				db.prepare(
+					`INSERT OR IGNORE INTO sync_peers(peer_device_id, projects_include_json, projects_exclude_json, created_at)
+					 VALUES ('legacy-peer', '["api"]', '[]', ?)`,
+				).run(createdAt);
+			}),
+		});
+
+		await expect(
+			executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps),
+		).rejects.toThrow("reassign_capability_required");
+
+		expect(supportsReassignScope).toHaveBeenCalledWith("legacy-peer");
+		expect(
+			db.prepare("SELECT scope_id FROM memory_items WHERE title = 'captured-during'").pluck().get(),
+		).toBe("local-default");
+	});
+
+	it("stops when another device joins the selection while the new device is checked", async () => {
+		const addPeerMemory = (title: string, peer: string) => {
+			const session = insertSession(db, { user: "adam", toolVersion: "codemem" });
+			insertPreSyncMemory(db, session, title, `captured:${title}`, null);
+			db.prepare(
+				`INSERT OR IGNORE INTO sync_peers(peer_device_id, projects_include_json, projects_exclude_json, created_at)
+				 VALUES (?, '["api"]', '[]', ?)`,
+			).run(peer, createdAt);
+		};
+		const supportsReassignScope = vi.fn(async (deviceId: string) => {
+			if (deviceId === "first-peer") addPeerMemory("second-capture", "second-peer");
+			return "supported" as const;
+		});
+		const { deps } = selectedProjectDependencies(db, operationId, {
+			supportsReassignScope,
+			beforeStep: vi.fn((stepKey) => {
+				if (stepKey.startsWith("project_assignment:")) addPeerMemory("first-capture", "first-peer");
+			}),
+		});
+
+		await expect(
+			executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps),
+		).rejects.toThrow("reassign_capability_changed");
+
+		expect(supportsReassignScope).not.toHaveBeenCalledWith("second-peer");
+		expect(
+			db
+				.prepare(
+					"SELECT scope_id FROM memory_items WHERE title IN ('first-capture', 'second-capture')",
+				)
+				.pluck()
+				.all(),
+		).toEqual(["local-default", "local-default"]);
+	});
+
 	it("moves a memory captured between a failed mapping step and the retry", async () => {
 		let failMapping = true;
 		const { deps, scopeId } = selectedProjectDependencies(db, operationId, {

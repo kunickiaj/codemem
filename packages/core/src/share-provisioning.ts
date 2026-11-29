@@ -604,6 +604,20 @@ function buildManagedProjectPlan(
 	};
 }
 
+/** Share's coordinator calls for a boundary, with its own errors for a device that can't move. */
+function shareBoundaryEffects(dependencies: ShareProvisioningDependencies) {
+	return {
+		createOrGetBoundary: dependencies.createOrGetBoundary,
+		assertCapable: async (deviceIds: string[]) => {
+			for (const deviceId of deviceIds) {
+				const capability = await dependencies.supportsReassignScope(deviceId);
+				if (capability === "unsupported") throw new Error("reassign_capability_required");
+				if (capability === "undetermined") throw new Error("waiting_for_device");
+			}
+		},
+	};
+}
+
 export function planShareProvisioning(
 	db: Database,
 	input: { operationId: string; initiatingDeviceId: string },
@@ -902,7 +916,14 @@ function withRemainingMemories(
 		...project,
 		localOnlyMemoryIds: ids(localOnlyRows),
 		reassignedMemoryIds: ids(reassignedRows),
+		reassignmentSourceDeviceIds: reassignmentSourceDevices(db, reassignedRows, project.boundaryId),
 	};
+}
+
+/** The devices that must handle reassignment ops before these memories move, as planning requires. */
+function reassignCapabilityDevices(project: ManagedProjectPlan): string[] {
+	if (project.reassignedMemoryIds.length === 0) return [];
+	return [...new Set([...project.memberDeviceIds, ...project.reassignmentSourceDeviceIds])];
 }
 
 function exactMapping(db: Database, project: ManagedProjectPlan): void {
@@ -960,6 +981,8 @@ export async function provisionManagedBoundary(
 	effects: {
 		createOrGetBoundary: ShareProvisioningDependencies["createOrGetBoundary"];
 		grantMembers(): Promise<void>;
+		/** Throws unless every device can handle reassignment ops, as the caller's preflight does. */
+		assertCapable(deviceIds: string[]): Promise<void>;
 		/** Throws to stop, inside each transaction that moves memories, before anything moves. */
 		beforeMove?(): void;
 	},
@@ -993,16 +1016,24 @@ export async function provisionManagedBoundary(
 	// A memory written after the move above, or between a crash and this retry, would stay on
 	// its old scope once the mapping exists. Moving whatever is left and mapping in one
 	// transaction leaves nothing behind.
-	await runStep(`project_assignment:${stepIdentity}`, project.boundaryId, () =>
-		db
-			.transaction(() => {
-				effects.beforeMove?.();
-				const remaining = withRemainingMemories(db, project, input.initiatingDeviceId);
-				moveProjectMemories(db, remaining, operationId, input.initiatingDeviceId);
-				exactMapping(db, project);
-			})
-			.immediate(),
-	);
+	// A memory captured since planning can bring a device the preflight never checked, so that
+	// device is checked first, and the transaction stops if the selection gained another since.
+	await runStep(`project_assignment:${stepIdentity}`, project.boundaryId, async () => {
+		// Planning checked these devices, and this device makes the move itself.
+		const validated = new Set([input.initiatingDeviceId, ...reassignCapabilityDevices(project)]);
+		const unchecked = (plan: ManagedProjectPlan) =>
+			reassignCapabilityDevices(plan).filter((deviceId) => !validated.has(deviceId));
+		const newlyRequired = unchecked(withRemainingMemories(db, project, input.initiatingDeviceId));
+		await effects.assertCapable(newlyRequired);
+		for (const deviceId of newlyRequired) validated.add(deviceId);
+		db.transaction(() => {
+			effects.beforeMove?.();
+			const remaining = withRemainingMemories(db, project, input.initiatingDeviceId);
+			if (unchecked(remaining).length > 0) throw new Error("reassign_capability_changed");
+			moveProjectMemories(db, remaining, operationId, input.initiatingDeviceId);
+			exactMapping(db, project);
+		}).immediate();
+	});
 }
 
 const GIT_IDENTITY_SOURCES = new Set(["git_remote", "git_remote_branch", "git_repository"]);
@@ -1250,7 +1281,7 @@ async function executeShareProvisioningWithStableMappings(
 				initiatingDeviceId: input.initiatingDeviceId,
 				stepIdentity,
 			},
-			{ createOrGetBoundary: dependencies.createOrGetBoundary, grantMembers },
+			{ ...shareBoundaryEffects(dependencies), grantMembers },
 			executeStep,
 		);
 	}

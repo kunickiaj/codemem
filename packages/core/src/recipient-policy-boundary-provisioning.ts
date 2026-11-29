@@ -177,8 +177,19 @@ export function provisionRecipientPolicyBoundary(
 		};
 		await provisionManagedBoundary(
 			db,
-			{ project, groupId, operationId, initiatingDeviceId, stepIdentity: "project" },
-			{ createOrGetBoundary: deps.createOrGetBoundary, grantMembers, beforeMove },
+			{
+				project,
+				groupId,
+				operationId,
+				initiatingDeviceId,
+				stepIdentity: "project",
+			},
+			{
+				createOrGetBoundary: deps.createOrGetBoundary,
+				grantMembers,
+				assertCapable: (deviceIds) => assertReassignCapability(deps, deviceIds),
+				beforeMove,
+			},
 			input.runStep,
 		);
 	});
