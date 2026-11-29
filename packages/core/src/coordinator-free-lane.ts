@@ -41,7 +41,11 @@ export const COORDINATOR_FREE_RECOVERY_UNAVAILABLE = "coordinator_free_recovery_
 /** Names the current-state snapshot in lane status. Both devices must offer it to use it. */
 export const COORDINATOR_FREE_SNAPSHOT = "coordinator_free_snapshot_v1";
 
-import { hasSnapshotReceipt, recordSnapshotReceipt } from "./coordinator-free-snapshot-state.js";
+import {
+	hasSnapshotReceipt,
+	keepRecentSnapshotReceipts,
+	recordSnapshotReceipt,
+} from "./coordinator-free-snapshot-state.js";
 
 export {
 	type CoordinatorFreeSnapshotDirection,
@@ -62,6 +66,22 @@ export function latestLocalOpCursor(db: Database, localDeviceId: string): string
 		.get(localDeviceId);
 	if (typeof cursor === "string") return cursor;
 	return getSyncResetState(db).retained_floor_cursor;
+}
+
+/**
+ * Where the ops continue once a snapshot of this device's state completes: the start of the
+ * millisecond of its newest op. An op ID is random, so an op committed after the snapshot was
+ * read can share that millisecond and still sort before the newest op. Ops already covered by
+ * the snapshot are sent again and skipped by the peer as ones it already has. The cursor never
+ * moves before the retained floor, which the peer couldn't continue from.
+ */
+export function snapshotResumeCursor(db: Database, localDeviceId: string): string | null {
+	const latest = latestLocalOpCursor(db, localDeviceId);
+	const separator = latest?.indexOf("|") ?? -1;
+	if (latest == null || separator < 0) return latest;
+	const bucket = latest.slice(0, separator + 1);
+	const floor = getSyncResetState(db).retained_floor_cursor;
+	return floor != null && floor > bucket ? floor : bucket;
 }
 
 export type CoordinatorFreeIneligibility =
@@ -516,6 +536,8 @@ function applyEach(db: Database, ops: ReplicationOp[], context: ApplyContext): A
 		},
 		written: [],
 	};
+	if (context.snapshotId != null)
+		keepRecentSnapshotReceipts(db, context.peerDeviceId, context.snapshotId);
 	for (const op of ops) applyOne(db, op, context, totals);
 	return totals;
 }
@@ -546,7 +568,8 @@ function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals
 	});
 	if (snapshot) {
 		db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(op.op_id);
-		recordSnapshotReceipt(db, snapshotReceipt(op, context));
+		// Only an item that changed a row here is known to be applied.
+		if (result.applied > 0) recordSnapshotReceipt(db, snapshotReceipt(op, context));
 	}
 	if (result.rejected > 0 || result.errors.length > 0) throw new LaneApplyError(result);
 	total.applied += result.applied;

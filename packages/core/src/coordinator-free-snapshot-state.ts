@@ -128,6 +128,34 @@ export function recordSnapshotReceipt(db: Database, receipt: SnapshotReceipt): v
 	);
 }
 
+/**
+ * Keeps the receipts of the snapshot being applied and of the one before it, and deletes the
+ * rest, so a peer that starts snapshot after snapshot leaves at most two snapshots' receipts.
+ */
+export function keepRecentSnapshotReceipts(
+	db: Database,
+	peerDeviceId: string,
+	snapshotId: string,
+): void {
+	const pairing = pairingOf(db, peerDeviceId);
+	if (!pairing) return;
+	db.exec(TABLES_SQL);
+	// The latest receipt names the snapshot applied most recently, or this one if it is underway.
+	const previous = db
+		.prepare(`SELECT snapshot_id FROM coordinator_free_snapshot_receipts
+			WHERE peer_device_id = ? AND pairing_instance_id = ? AND snapshot_id != ?
+			ORDER BY rowid DESC LIMIT 1`)
+		.pluck()
+		.get(peerDeviceId, pairing, snapshotId);
+	db.prepare(`DELETE FROM coordinator_free_snapshot_receipts
+		WHERE peer_device_id = ? AND pairing_instance_id = ? AND snapshot_id NOT IN (?, ?)`).run(
+		peerDeviceId,
+		pairing,
+		snapshotId,
+		typeof previous === "string" ? previous : snapshotId,
+	);
+}
+
 /** Unpairing deletes the device's snapshot progress and receipts with its other sync progress. */
 export function deleteCoordinatorFreeSnapshotState(db: Database, peerDeviceId: string): void {
 	for (const table of [

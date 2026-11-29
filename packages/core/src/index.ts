@@ -259,6 +259,7 @@ export {
 	LaneApplyError,
 	latestLocalOpCursor,
 	SnapshotItemError,
+	snapshotResumeCursor,
 } from "./coordinator-free-lane.js";
 export type {
 	CoordinatorGroupPreference,

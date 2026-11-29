@@ -143,7 +143,9 @@ it("syncs shared memories both ways over the authenticated channel, never privat
 	const first = await exchange(server, client);
 	const second = await exchange(server, client);
 
-	expect(first).toMatchObject({ ok: true, opsIn: 2, opsOut: 1 });
+	// The client's snapshot sends its memory, and the ops then resume from the start of the
+	// millisecond of its newest op, so that op goes once more and the server skips it.
+	expect(first).toMatchObject({ ok: true, opsIn: 2, opsOut: 2 });
 	expect(second).toMatchObject({ ok: true, opsIn: 0, opsOut: 0 });
 	expect(titles(client)).toEqual(["client shared", "server default", "server shared"]);
 	expect(titles(server)).toEqual([

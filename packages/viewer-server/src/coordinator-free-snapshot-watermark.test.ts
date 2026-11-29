@@ -23,11 +23,11 @@ vi.mock("@codemem/core", async (importOriginal) => {
 	const core = await importOriginal<typeof import("@codemem/core")>();
 	return {
 		...core,
-		latestLocalOpCursor: (...args: Parameters<typeof core.latestLocalOpCursor>) => {
+		snapshotResumeCursor: (...args: Parameters<typeof core.snapshotResumeCursor>) => {
 			const write = concurrent.write;
 			concurrent.write = null;
 			write?.();
-			return core.latestLocalOpCursor(...args);
+			return core.snapshotResumeCursor(...args);
 		},
 	};
 });

@@ -243,6 +243,32 @@ describe("applying a snapshot item from the peer", () => {
 		]);
 	});
 
+	const receipts = () =>
+		store.db
+			.prepare(
+				"SELECT snapshot_id, import_key, clock_rev FROM coordinator_free_snapshot_receipts ORDER BY rowid",
+			)
+			.all();
+
+	it("keeps receipts for only the current snapshot and the one before it", () => {
+		for (const [index, snapshotId] of ["snap-1", "snap-2", "snap-3", "snap-4"].entries())
+			applyItems([peerItem("kept", index + 1)], snapshotId);
+
+		expect(receipts()).toEqual([
+			{ snapshot_id: "snap-3", import_key: "kept", clock_rev: 3 },
+			{ snapshot_id: "snap-4", import_key: "kept", clock_rev: 4 },
+		]);
+	});
+
+	it("records no receipt for an item that changed nothing here", () => {
+		applyItems([peerItem("newer", 5, "newer here")]);
+
+		const result = applyItems([peerItem("newer", 3, "older in snapshot")]);
+
+		expect(result).toMatchObject({ applied: 0, rejections: [] });
+		expect(receipts()).toEqual([{ snapshot_id: "snap-1", import_key: "newer", clock_rev: 5 }]);
+	});
+
 	it("skips an item it already applied from the same snapshot", () => {
 		applyItems([peerItem("once", 1)]);
 

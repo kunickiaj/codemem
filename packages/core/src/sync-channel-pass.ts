@@ -10,9 +10,9 @@ import {
 	coordinatorFreeEligibility,
 	coordinatorFreeOutboundOps,
 	coordinatorFreeSendableNow,
-	latestLocalOpCursor,
 	readCoordinatorFreeSnapshot,
 	saveCoordinatorFreeSnapshot,
+	snapshotResumeCursor,
 } from "./coordinator-free-lane.js";
 import type { Database } from "./db.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
@@ -728,43 +728,79 @@ function laneHistoryRetained(context: Context): boolean {
 	return acked != null && acked >= floor;
 }
 
-async function pushLane(context: Context, execute: RequestJsonExecutor): Promise<number> {
-	const cursor = getReplicationCursor(
-		context.db,
-		context.peerDeviceId,
-		COORDINATOR_FREE_CURSOR_SCOPE,
-	)[1];
-	const [timestamp = "", opId = ""] = cursor
-		? [cursor.slice(0, cursor.indexOf("|")), cursor.slice(cursor.indexOf("|") + 1)]
-		: [];
-	const window = context.db
-		.prepare(`SELECT * FROM replication_ops WHERE device_id = ? AND scope_id = ?
-		AND (? IS NULL OR created_at > ? OR (created_at = ? AND op_id > ?))
-		ORDER BY created_at, op_id LIMIT ?`)
-		.all(
-			context.local.device_id,
-			DEFAULT_SYNC_SCOPE_ID,
-			cursor,
-			timestamp,
-			timestamp,
-			opId,
-			context.limit,
-		) as ReplicationOp[];
-	const { allowed, nextCursor } = coordinatorFreeOutboundOps(context.db, window, laneOf(context));
-	const save = (acked: string) =>
-		setReplicationCursor(
+interface PushWindow {
+	/** The push cursor the window starts after. */
+	start: string | null;
+	allowed: ReplicationOp[];
+	nextCursor: string | null;
+}
+
+/**
+ * The ops after the push cursor and the ones of them that may go, or null when history the
+ * peer hasn't acknowledged was pruned. The floor, the ops and the decision are read in one read
+ * transaction, so a prune that lands between them can't hide ops from the window.
+ */
+function pushWindow(context: Context): PushWindow | null {
+	return context.db.transaction((): PushWindow | null => {
+		if (!laneHistoryRetained(context)) return null;
+		const cursor = getReplicationCursor(
 			context.db,
 			context.peerDeviceId,
-			{ lastAcked: acked },
 			COORDINATOR_FREE_CURSOR_SCOPE,
-		);
-	for (const batch of planBatches(DEFAULT_SYNC_SCOPE_ID, allowed)) {
+		)[1];
+		const [timestamp = "", opId = ""] = cursor
+			? [cursor.slice(0, cursor.indexOf("|")), cursor.slice(cursor.indexOf("|") + 1)]
+			: [];
+		const window = context.db
+			.prepare(`SELECT * FROM replication_ops WHERE device_id = ? AND scope_id = ?
+		AND (? IS NULL OR created_at > ? OR (created_at = ? AND op_id > ?))
+		ORDER BY created_at, op_id LIMIT ?`)
+			.all(
+				context.local.device_id,
+				DEFAULT_SYNC_SCOPE_ID,
+				cursor,
+				timestamp,
+				timestamp,
+				opId,
+				context.limit,
+			) as ReplicationOp[];
+		return { start: cursor, ...coordinatorFreeOutboundOps(context.db, window, laneOf(context)) };
+	})();
+}
+
+/**
+ * Moves the push cursor, in one transaction with the check that no history after where the
+ * window started was pruned since. A request decides its ops again as it is sent, so an op
+ * pruned meanwhile may have been left out of it. False, and nothing saved, when one may have.
+ */
+function saveAckedIfRetained(context: Context, window: PushWindow, acked: string): boolean {
+	return context.db
+		.transaction(() => {
+			const floor = getSyncResetState(context.db).retained_floor_cursor;
+			if (floor != null && (window.start == null || floor > window.start)) return false;
+			setReplicationCursor(
+				context.db,
+				context.peerDeviceId,
+				{ lastAcked: acked },
+				COORDINATOR_FREE_CURSOR_SCOPE,
+			);
+			return true;
+		})
+		.immediate();
+}
+
+/** The ops sent, or null when this device can no longer send everything after the cursor. */
+async function pushLane(context: Context, execute: RequestJsonExecutor): Promise<number | null> {
+	const window = pushWindow(context);
+	if (window === null) return null;
+	for (const batch of planBatches(DEFAULT_SYNC_SCOPE_ID, window.allowed)) {
 		await pushBatch(context, execute, batch);
 		const last = batch.at(-1);
-		if (last) save(`${last.created_at}|${last.op_id}`);
+		if (last && !saveAckedIfRetained(context, window, `${last.created_at}|${last.op_id}`))
+			return null;
 	}
-	if (nextCursor) save(nextCursor);
-	return allowed.length;
+	if (window.nextCursor && !saveAckedIfRetained(context, window, window.nextCursor)) return null;
+	return window.allowed.length;
 }
 
 type SnapshotState = NonNullable<ReturnType<typeof readCoordinatorFreeSnapshot>>;
@@ -772,6 +808,14 @@ type SnapshotBoundary = { generation: number; snapshot_id: string };
 
 /** Pages one pass may take or give before it stops and resumes on the next pass. */
 const SNAPSHOT_PAGES_PER_PASS = 200;
+
+/** Times one pass may start its own snapshot over because its history changed under it. */
+const SNAPSHOT_RESTARTS_PER_PASS = 2;
+
+interface PushProgress {
+	sent: number;
+	restarts: number;
+}
 
 function sameBoundary(state: SnapshotState | null, boundary: SnapshotBoundary): boolean {
 	return (
@@ -1017,7 +1061,35 @@ function pushSnapshotStillValid(context: Context, state: SnapshotState): boolean
 
 function startPushSnapshot(context: Context): SnapshotState {
 	const boundary = getSyncResetState(context.db);
-	return freshSnapshot(boundary, latestLocalOpCursor(context.db, context.local.device_id));
+	return freshSnapshot(boundary, snapshotResumeCursor(context.db, context.local.device_id));
+}
+
+/** Counts a restart of the push snapshot, failing the pass once there have been too many. */
+function countPushRestart(progress: PushProgress): void {
+	progress.restarts += 1;
+	if (progress.restarts > SNAPSHOT_RESTARTS_PER_PASS)
+		throw new Error("channel push history changed during the snapshot");
+}
+
+/** Starts the push snapshot over, failing the pass once it has done so too often. */
+function restartPushSnapshot(context: Context, progress: PushProgress): SnapshotState {
+	countPushRestart(progress);
+	saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push", null);
+	return startPushSnapshot(context);
+}
+
+/**
+ * Marks the push snapshot complete and moves the push cursor to where it leaves off, in one
+ * transaction with the check that history up to there is still retained. False when it isn't.
+ */
+function completePushSnapshot(context: Context, state: SnapshotState): boolean {
+	return context.db
+		.transaction(() => {
+			if (!pushSnapshotStillValid(context, state)) return false;
+			savePushSnapshot(context, { ...state, completed_at: new Date().toISOString() });
+			return true;
+		})
+		.immediate();
 }
 
 /**
@@ -1027,11 +1099,7 @@ function startPushSnapshot(context: Context): SnapshotState {
  * pruned while it ran is never acknowledged. The push cursor moves past the snapshot only once
  * a last page is sent under a still-valid start. True when the snapshot completed.
  */
-async function pushSnapshot(
-	context: Context,
-	execute: RequestJsonExecutor,
-	counts: { sent: number },
-) {
+async function pushSnapshot(context: Context, execute: RequestJsonExecutor, counts: PushProgress) {
 	const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push");
 	let state =
 		saved && saved.completed_at == null && pushSnapshotStillValid(context, saved)
@@ -1051,11 +1119,8 @@ async function pushSnapshot(
 				batch.map((op) => op.entity_id),
 			);
 		state = { ...state, page_token: read.nextPageToken };
-		if (!read.nextPageToken && pushSnapshotStillValid(context, state)) {
-			savePushSnapshot(context, { ...state, completed_at: new Date().toISOString() });
-			return true;
-		}
-		if (!read.nextPageToken) state = startPushSnapshot(context);
+		if (!read.nextPageToken && completePushSnapshot(context, state)) return true;
+		if (!read.nextPageToken) state = restartPushSnapshot(context, counts);
 		savePushSnapshot(context, state);
 	}
 	return false;
@@ -1093,20 +1158,23 @@ function savePushSnapshot(context: Context, state: SnapshotState): void {
 
 /**
  * This device's memories: a snapshot when one is due, then the ops after it. History pruned
- * while the snapshot ran is checked again before the ops go, and calls for a new snapshot.
+ * before the ops are read calls for a new snapshot. Every start after the first counts toward
+ * SNAPSHOT_RESTARTS_PER_PASS, with the restarts inside the snapshot.
  */
 async function pushWithSnapshot(context: Context, execute: RequestJsonExecutor): Promise<number> {
-	const counts = { sent: 0 };
-	for (let attempt = 0; attempt < 2; attempt += 1) {
+	const progress: PushProgress = { sent: 0, restarts: 0 };
+	for (let snapshots = 0; ; snapshots += 1) {
 		const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push");
-		const due =
-			!snapshotComplete(saved, getSyncResetState(context.db)) || !laneHistoryRetained(context);
-		if (!due) return counts.sent + (await pushLane(context, execute));
+		if (snapshotComplete(saved, getSyncResetState(context.db))) {
+			const sent = await pushLane(context, execute);
+			if (sent !== null) return progress.sent + sent;
+		}
+		// A completed snapshot that no longer covers the ops is done with. One underway resumes.
 		if (saved?.completed_at)
 			saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push", null);
-		if (!(await pushSnapshot(context, execute, counts))) return counts.sent;
+		if (snapshots > 0) countPushRestart(progress);
+		if (!(await pushSnapshot(context, execute, progress))) return progress.sent;
 	}
-	throw new Error("channel push history changed during the snapshot");
 }
 
 /**
@@ -1149,6 +1217,13 @@ export async function syncCoordinatorFreeChannelOnce(
 			return { ...result, error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE };
 		}
 		const opsOut = await pushLane(context, execute);
+		if (opsOut === null) {
+			recordSyncAttempt(context.db, context.peerDeviceId, {
+				ok: false,
+				error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
+			});
+			return { ...result, opsIn, error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE };
+		}
 		return { ...result, ok: true, opsIn, opsOut };
 	} catch (error) {
 		const category = error instanceof ChannelNegotiationError ? error.category : undefined;

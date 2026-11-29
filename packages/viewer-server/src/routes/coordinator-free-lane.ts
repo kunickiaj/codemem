@@ -13,12 +13,12 @@ import {
 	LaneApplyError,
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
-	latestLocalOpCursor,
 	loadCoordinatorFreeSnapshotPage,
 	loadReplicationOpsForPeer,
 	type MemoryStore,
 	SnapshotItemError,
 	SyncEntryTooLargeError,
+	snapshotResumeCursor,
 } from "@codemem/core";
 import type { Context } from "hono";
 
@@ -179,7 +179,7 @@ function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
 		// The first page's watermark is read before its rows, in one read transaction, so an
 		// edit lands either in the page or in the ops after the watermark, never in neither.
 		const read = db.transaction(() => ({
-			resume: pageToken ? null : latestLocalOpCursor(db, input.localDeviceId),
+			resume: pageToken ? null : snapshotResumeCursor(db, input.localDeviceId),
 			page: loadCoordinatorFreeSnapshotPage(db, {
 				localDeviceId: input.localDeviceId,
 				peerDeviceId: input.peerDeviceId,
