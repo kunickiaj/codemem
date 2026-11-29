@@ -317,6 +317,11 @@ import {
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
 import { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
 import {
+	type ProjectMoveOperations,
+	projectMoveOperations,
+} from "./coordinator-project-move-commit.js";
+import type { CommitProjectMoveInput } from "./coordinator-project-moves.js";
+import {
 	PROJECT_MOVES_SCHEMA_SQL,
 	PROJECT_MOVES_STORAGE_PRESENT_SQL,
 } from "./coordinator-project-moves.js";
@@ -1306,6 +1311,27 @@ function rawSqliteAuthBackend(db: DatabaseType): AuthLinkBackend {
 	};
 }
 
+/** The atomic batch the ledger operations share. Every batch runs in one immediate transaction. */
+function sqliteLedgerBackend(db: () => DatabaseType): DeviceRemovalBackend {
+	return {
+		all: async (statement) => ({
+			results: db()
+				.prepare(statement.sql)
+				.all(...statement.values),
+		}),
+		batch: async (statements) =>
+			db()
+				.transaction(() =>
+					statements.map((statement) => {
+						const prepared = db().prepare(statement.sql);
+						if (statement.read) return { results: prepared.all(...statement.values) };
+						return { meta: { changes: prepared.run(...statement.values).changes } };
+					}),
+				)
+				.immediate(),
+	};
+}
+
 export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	/** The raw backend, without the auth schema wrapper. */
 	private readonly schemaBackend: AuthLinkBackend;
@@ -1320,6 +1346,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	private readonly deviceRevocations: DeviceRevocationOperations;
 	private readonly deviceRemovals: DeviceRemovalOperations;
 	private removalSchemaSeen = false;
+	private readonly projectMoves: ProjectMoveOperations;
 	private readonly teamMemberRemovals: TeamMemberRemovalOperations;
 	private readonly teamGroupBindings: TeamGroupBindingOperations;
 	private readonly inviteRevocations: InviteRevocationOperations;
@@ -1346,23 +1373,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	) {
 		this.path = path ?? DEFAULT_COORDINATOR_DB_PATH;
 		this.db = connectCoordinator(this.path, options);
-		const ledgerBackend: DeviceRemovalBackend = {
-			all: async (statement) => ({
-				results: this.db.prepare(statement.sql).all(...statement.values),
-			}),
-			batch: async (statements) =>
-				this.db
-					.transaction(() =>
-						statements.map((statement) => {
-							const prepared = this.db.prepare(statement.sql);
-							if (statement.read) return { results: prepared.all(...statement.values) };
-							return { meta: { changes: prepared.run(...statement.values).changes } };
-						}),
-					)
-					.immediate(),
-		};
+		const ledgerBackend = sqliteLedgerBackend(() => this.db);
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
+		this.projectMoves = projectMoveOperations(ledgerBackend, options.authClock);
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
@@ -2263,6 +2277,14 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 
 	async fillEnrollmentKeyIds(options?: CoordinatorFillEnrollmentKeyIdsOptions) {
 		return this.deviceRemovals.fillEnrollmentKeyIds(options);
+	}
+
+	commitProjectMove(input: CommitProjectMoveInput) {
+		return this.projectMoves.commitProjectMove(input);
+	}
+
+	listProjectMoves(groupId: string) {
+		return this.projectMoves.listProjectMoves(groupId);
 	}
 
 	async recordTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
