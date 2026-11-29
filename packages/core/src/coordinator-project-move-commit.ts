@@ -80,13 +80,11 @@ const SOURCE_SCOPE = `FROM coordinator_scopes s JOIN groups g ON g.group_id = s.
 	AND s.kind <> 'managed_project' AND g.archived_at IS NULL`;
 const SOURCE_VALID_SQL = `SELECT EXISTS (SELECT 1 ${SOURCE_SCOPE}) AS valid`;
 /*
- * The older scope's authorized members, as the coordinator authorizes scope sync:
- * an active membership at the scope's epoch whose source fields match the scope,
- * an enabled enrollment, and no revocation of the device or its key. MEMBERS
- * leaves out the key: a member whose key ID was never filled in cannot be checked
- * against key revocations, so the move waits for it. Values: scope, group.
+ * The older scope's members, as the coordinator authorizes scope sync: an active
+ * membership at the scope's epoch whose source fields match the scope, an enabled
+ * enrollment, and no revocation of the device or its key. Values: scope, group.
  */
-const MEMBERS = `FROM coordinator_scope_memberships m
+const SOURCE_MEMBERS = `FROM coordinator_scope_memberships m
 	JOIN coordinator_scopes s ON s.scope_id = m.scope_id
 	JOIN groups g ON g.group_id = s.group_id
 	JOIN enrolled_devices e ON e.group_id = s.group_id AND e.device_id = m.device_id
@@ -101,6 +99,17 @@ const MEMBERS = `FROM coordinator_scope_memberships m
 	AND NOT EXISTS (SELECT 1 FROM coordinator_device_revocations r WHERE
 		(r.subject_kind = 'device_id' AND r.subject_value = e.device_id) OR
 		(r.subject_kind = 'ed25519_key' AND r.subject_value = e.key_id))`;
+/*
+ * A key that isn't SSH Ed25519 is stored with an empty key ID. Such a device can't
+ * sign a request, and scope authorization leaves it out, so the move leaves it out
+ * too and logs it as excluded.
+ */
+const NO_ED25519_KEY = "e.key_id IS ''";
+/*
+ * The members a move waits for. One whose key ID was never filled in can't be
+ * checked against key revocations yet, so the move waits until the fill reaches it.
+ */
+const MEMBERS = `${SOURCE_MEMBERS} AND NOT ${NO_ED25519_KEY}`;
 const KEY_FILLED = "COALESCE(length(e.key_id), 0) = 64";
 const AUTHORIZED_MEMBERS = `${MEMBERS} AND ${KEY_FILLED}`;
 const TEAM_REMOVAL_SEQ_SQL = `SELECT COALESCE(MAX(removal_seq), 0) AS seq
@@ -164,12 +173,13 @@ const refused = (reason: ProjectMoveRefusal, deviceIds: string[] = []) =>
 /** Whether the asking device is enrolled, enabled and not revoked. */
 /**
  * Why the asking device may not move, or null when it may. A key ID that was
- * never filled in cannot be matched against key revocations, so it waits.
+ * never filled in cannot be matched against key revocations, so it waits. A
+ * device without an Ed25519 key can't sign requests, so it isn't enrolled here.
  */
 function askerRefusal(asker: string | null, deviceId: string): CommitProjectMoveResult | null {
 	if (!asker) return refused("device_not_enrolled");
 	const [, keyId, , revoked] = JSON.parse(asker) as [string, string | null, string | null, number];
-	if (revoked !== 0) return refused("device_not_enrolled");
+	if (revoked !== 0 || keyId === "") return refused("device_not_enrolled");
 	if (keyId?.length !== 64) return refused("device_keys_missing", [deviceId]);
 	return null;
 }
@@ -308,15 +318,17 @@ export class ProjectMoveOperations implements CoordinatorProjectMoveStore {
 					${boundaryMembers}`,
 				values: [AUDIT_ACTOR, input.deviceId, now, boundary],
 			},
-			// The log names what the copy wrote and the members the exclusions left out.
+			// The log names what the copy wrote, the members the exclusions left out, and the
+			// members without an Ed25519 key.
 			{
 				sql: `INSERT INTO coordinator_project_moves(boundary_scope_id, group_id, source_scope_id,
 					committed_by_device_id, granted_devices_json, excluded_devices_json, created_at)
 					SELECT ?, ?, ?, ?,
 					(SELECT json_group_array(json_object('device_id', device_id, 'role', role))
 						FROM (SELECT device_id, role ${boundaryMembers} ORDER BY device_id)),
-					(SELECT json_group_array(device_id) FROM (SELECT m.device_id ${AUTHORIZED_MEMBERS}
-						AND m.device_id IN (SELECT value FROM json_each(?)) ORDER BY m.device_id)),
+					(SELECT json_group_array(device_id) FROM (SELECT m.device_id ${SOURCE_MEMBERS}
+						AND ((${KEY_FILLED} AND m.device_id IN (SELECT value FROM json_each(?)))
+							OR ${NO_ED25519_KEY}) ORDER BY m.device_id)),
 					?`,
 				values: [
 					boundary,

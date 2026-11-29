@@ -26,7 +26,8 @@ deploy is the safety net.
 `coordinator_project_moves` keeps one row per boundary, keyed by
 `boundary_scope_id`: the group, the older scope, the admin device that asked,
 the devices granted as `[{ "device_id", "role" }]` sorted by device ID, the
-authorized members the request excluded, sorted, and the time. Triggers refuse
+members the request excluded and members without an SSH Ed25519 key, sorted, and
+the time. Triggers refuse
 every update and delete, so the log only grows.
 
 A coordinator without migration 0058 answers `503 project_moves_unavailable`. A
@@ -84,7 +85,8 @@ It writes only when all of these hold inside its transaction:
 
 - `device_id` has an enabled enrollment in the group and is not revoked. Its
   key ID is filled in, so its key can be checked against revocations. Otherwise
-  the move is refused with `device_keys_missing` naming that device.
+  the move is refused with `device_keys_missing` naming that device, or with
+  `device_not_enrolled` when its key isn't SSH Ed25519.
 - The group's highest Team removal sequence equals `team_removal_seq`.
 - The older scope is an active coordinator scope of the group, not itself a
   boundary, with at least one authorized member that is not excluded: an active
@@ -93,7 +95,18 @@ It writes only when all of these hold inside its transaction:
 - Every such member has a filled key ID, so its key can be checked against
   revocations. Otherwise the move is refused with `device_keys_missing` and those
   devices, and it waits like the version gate until the key IDs are filled in.
-  The copy is never partial.
+  The coordinator fills them as devices make signed revocation checks, and a
+  SQLite coordinator also fills them when it starts. The copy is never partial.
+- A member whose key isn't SSH Ed25519 has an empty key ID that no fill changes.
+  It can't sign a request, and the coordinator's scope authorization already
+  leaves it out, so the move leaves it out too, doesn't wait for it, and logs it
+  in `excluded_devices`.
+- A removal record doesn't change what the move copies. A removal deletes the
+  device's enrollment in that group only. An enrollment of the same device in
+  another group survives with its key ID and is copied like any other member, so
+  it keeps the access it has now. A member whose key ID is unfilled can't match a
+  removal record: a removal needs every key ID filled, and afterwards the
+  enrollment triggers refuse an unfilled one.
 - No scope and no membership row exists for the boundary yet. A logged move of
   the same boundary from the same group and older scope is returned with
   `"repeated": true` and nothing is written, whatever exclusions the repeat
