@@ -24,6 +24,7 @@
     "e2e:project-withdrawal": "pnpm exec tsx e2e/bin/run-local.ts projectWithdrawal",
     "e2e:sharing-domains": "pnpm exec tsx e2e/bin/run-local.ts sharingDomains",
     "e2e:smoke": "pnpm exec tsx e2e/bin/run-local.ts smoke",
+    "e2e:viewer-onboarding": "pnpm exec tsx e2e/bin/run-local.ts viewerOnboarding",
     "test": "pnpm exec vitest run",
     "test:ci": "pnpm run test:ci:parallel && pnpm run test:ci:isolated",
     "test:ci:parallel": "pnpm exec vitest run --exclude \"**/coordinator-legacy-completion-owner-proof.test.ts\" --project \"!cloudflare-coordinator-worker\"",

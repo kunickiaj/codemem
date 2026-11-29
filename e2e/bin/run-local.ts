@@ -13,6 +13,7 @@ import { runProjectSharingScenario } from "../scenarios/project-sharing.js";
 import { runProjectWithdrawalScenario } from "../scenarios/project-withdrawal.js";
 import { runSharingDomainsScenario } from "../scenarios/sharing-domains.js";
 import { runSmokeScenario } from "../scenarios/smoke.js";
+import { runViewerOnboardingScenario } from "../scenarios/viewer-onboarding.js";
 
 const scenarios = {
 	bootstrap: runBootstrapScenario,
@@ -28,6 +29,7 @@ const scenarios = {
 	projectWithdrawal: runProjectWithdrawalScenario,
 	sharingDomains: runSharingDomainsScenario,
 	smoke: runSmokeScenario,
+	viewerOnboarding: runViewerOnboardingScenario,
 } as const;
 
 const processRef = globalThis as typeof globalThis & {

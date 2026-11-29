@@ -77,6 +77,9 @@ jobs:
           - name: Sharing Domains
             script: e2e:sharing-domains
             artifact: sharing-domains
+          - name: Viewer Onboarding
+            script: e2e:viewer-onboarding
+            artifact: viewer-onboarding
 
     steps:
       - uses: actions/checkout@v6
