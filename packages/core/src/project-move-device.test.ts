@@ -219,7 +219,6 @@ it("commits the move record and hold before exposing the remapped Project or new
 	expect(mappedScope()).toBe(boundary);
 	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({
 		held: true,
-		withdrawnAtFirstPassDeviceIds: [],
 	});
 });
 

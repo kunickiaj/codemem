@@ -425,7 +425,7 @@ describe("Projects tab", () => {
 		expect(document.getElementById("projectsInventorySkeleton")).not.toBeNull();
 		expect(document.body.textContent).not.toContain("No matching projects");
 		expect(document.querySelector("option[value='needs_attention']")?.textContent).toBe(
-			"Needs attention",
+			"Sharing warnings",
 		);
 	});
 
@@ -483,16 +483,18 @@ describe("Projects tab", () => {
 		await loadProjectsData();
 
 		const text = document.querySelector('[aria-label="Project sharing migration"]')?.textContent;
-		expect(text).toContain("Docs: Waiting for Codemem updates on Office Mac.");
 		expect(text).toContain(
-			"Site: Waiting for Laptop. Link each device to a person in Devices, or remove it.",
+			"Docs: Waiting for Office Mac. Update Codemem there and turn on Project migration.",
+		);
+		expect(text).toContain("Site: In Devices, link Laptop to a person or remove it.");
+		expect(text).toContain(
+			"Web: Stays in its older sharing setup because it was found in more than one.",
 		);
 		expect(text).toContain(
-			"Web: Needs attention. This Project belongs to more than one older sharing setup.",
+			"Notes: Waiting for Studio Mac to finish setup. This clears when the device next syncs.",
 		);
-		expect(text).toContain("Notes: Waiting for device setup on Studio Mac.");
 		expect(text).toContain(
-			"Archive: Needs attention. This Project and its Team use different sharing setups, so the Project can’t move automatically. Sharing stays unchanged.",
+			"Archive: Stays in its older sharing setup because its Team belongs to another coordinator group.",
 		);
 		expect(text).not.toMatch(/\b(space|scope)\b/i);
 	});
@@ -1749,7 +1751,7 @@ describe("Projects cached recipient presentation", () => {
 			workspace_identity: "cwd:/workspace/filtered-project",
 		});
 		const status = document.getElementById("projectsStatusFilter") as HTMLSelectElement;
-		status.append(new Option("Needs attention", "needs_attention"));
+		status.append(new Option("Sharing warnings", "needs_attention"));
 		status.value = "needs_attention";
 		vi.mocked(api.loadProjectScopeInventory).mockImplementation(async (input = {}) =>
 			inventoryPage(
@@ -3846,7 +3848,7 @@ describe("Projects cached recipient presentation", () => {
 
 		expect(document.body.textContent).toContain("Suggestion: ExampleCo Work is suggested");
 		expect(document.body.textContent).toContain(
-			"Needs attention: Another project is also named api.",
+			"Sharing warnings: Another project is also named api.",
 		);
 	});
 

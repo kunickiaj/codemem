@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	clearProjectBoundaryMigrationHold,
 	getProjectBoundaryMigrationHold,
-	recordHoldWithdrawnDevices,
 } from "./project-boundary-migration-hold.js";
 import {
+	listProjectBoundaryMigrationRecords,
 	type ProjectBoundaryMigrationState,
 	recordProjectBoundaryMigration,
 } from "./project-boundary-migration-records.js";
@@ -41,14 +41,6 @@ function clear(generation: number, reason: "empty_plan" | "summary_confirmed" = 
 	});
 }
 
-function withdrawn(generation: number, deviceIds: string[]) {
-	return recordHoldWithdrawnDevices(db, {
-		boundaryScopeId: BOUNDARY,
-		generation,
-		deviceIds,
-	});
-}
-
 beforeEach(() => {
 	db = new Database(":memory:");
 	initTestSchema(db);
@@ -80,7 +72,6 @@ describe("the hold on a migrated Project", () => {
 				held: true,
 				clearedReason: null,
 				clearedAt: null,
-				withdrawnAtFirstPassDeviceIds: null,
 			});
 		},
 	);
@@ -203,94 +194,9 @@ describe("a stored row that cannot be read", () => {
 	});
 });
 
-describe("the devices already withdrawn when a hold is first seen", () => {
-	it("are unknown before the first pass", () => {
-		store(1);
-
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toBeNull();
-	});
-
-	it("are stored once, sorted and without repeats", () => {
-		store(1);
-
-		expect(withdrawn(1, ["device-b", "device-a", "device-b"])).toEqual(["device-a", "device-b"]);
-
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toEqual(["device-a", "device-b"]);
-	});
-
-	it("can be an empty list, which is different from unknown", () => {
-		store(1);
-
-		expect(withdrawn(1, [])).toEqual([]);
-
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toEqual([]);
-	});
-
-	it("are not replaced by a later pass, so a person withdrawn afterwards is not added", () => {
-		store(1);
-		withdrawn(1, ["device-a"]);
-
-		expect(withdrawn(1, ["device-a", "device-later"])).toEqual(["device-a"]);
-
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toEqual(["device-a"]);
-	});
-
-	it("survive the hold being cleared", () => {
-		store(1);
-		withdrawn(1, ["device-a"]);
-
-		clear(1);
-
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toEqual(["device-a"]);
-	});
-
-	it("are unknown again when a record with a newer generation is stored", () => {
-		store(1);
-		withdrawn(1, ["device-a"]);
-
-		store(2);
-
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toBeNull();
-		expect(withdrawn(2, ["device-c"])).toEqual(["device-c"]);
-	});
-
-	it.each([
-		{ name: "an older generation", generation: 1 },
-		{ name: "a generation the record has not reached", generation: 3 },
-	])("are not stored for $name", ({ generation }) => {
-		store(2);
-
-		expect(withdrawn(generation, ["device-a"])).toBeNull();
-
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toBeNull();
-	});
-
-	it("are not stored for a boundary with no record", () => {
-		expect(withdrawn(1, ["device-a"])).toBeNull();
-	});
-
-	it.each([
-		{ name: "not a list", stored: '{"device-a":true}' },
-		{ name: "not JSON", stored: "device-a" },
-		{ name: "a list with an entry that is not a device ID", stored: '["device-a", 7]' },
-	])("are unknown, and can be stored again, when the stored list is $name", ({ stored }) => {
-		store(1);
-		withdrawn(1, ["device-a"]);
-		db.prepare("UPDATE project_boundary_migrations SET hold_withdrawn_device_ids_json = ?").run(
-			stored,
-		);
-
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toBeNull();
-		expect(withdrawn(1, ["device-b"])).toEqual(["device-b"]);
-	});
-
-	it.each([
-		{ name: "an empty device ID", deviceIds: [""] },
-		{ name: "a device ID with surrounding spaces", deviceIds: [" device-a"] },
-	])("refuse $name", ({ deviceIds }) => {
-		store(1);
-
-		expect(() => withdrawn(1, deviceIds)).toThrow("project_boundary_migration_hold_invalid");
-		expect(hold()?.withdrawnAtFirstPassDeviceIds).toBeNull();
-	});
+it("does not treat a requested move as a migration record or a hold", () => {
+	store(1);
+	db.exec("UPDATE project_boundary_migrations SET state = 'requested'");
+	expect(listProjectBoundaryMigrationRecords(db)).toEqual([]);
+	expect(hold()).toBeNull();
 });

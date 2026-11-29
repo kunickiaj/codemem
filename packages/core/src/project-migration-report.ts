@@ -35,7 +35,8 @@ function hasCoordinatorHistory(db: Database): boolean {
 		hasHistory(db, "peer_project_filter_management") ||
 		hasHistory(db, "scope_membership_cache_state") ||
 		hasHistory(db, "coordinator_group_preferences") ||
-		hasHistory(db, "project_boundary_migrations") ||
+		(columnExists(db, "project_boundary_migrations", "state") &&
+			hasHistory(db, "project_boundary_migrations", "state != 'requested'")) ||
 		hasHistory(db, "policy_team_coordinator_links") ||
 		(columnExists(db, "sync_peers", "discovered_via_coordinator_id") &&
 			hasHistory(db, "sync_peers", "discovered_via_coordinator_id IS NOT NULL"))

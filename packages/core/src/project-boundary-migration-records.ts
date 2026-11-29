@@ -143,7 +143,10 @@ export function recordProjectBoundaryMigration(
 			  state = excluded.state,
 			  generation = excluded.generation,
 			  updated_at = excluded.updated_at
-			 WHERE excluded.generation > project_boundary_migrations.generation`,
+			 WHERE excluded.generation > project_boundary_migrations.generation
+			 OR (project_boundary_migrations.state = 'requested' AND excluded.state = 'committed'
+			     AND excluded.generation = project_boundary_migrations.generation
+			     AND excluded.source_scope_id = project_boundary_migrations.source_scope_id)`,
 		)
 		.run(
 			record.boundaryScopeId,

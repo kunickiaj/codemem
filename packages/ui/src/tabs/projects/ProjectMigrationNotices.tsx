@@ -4,17 +4,19 @@ function notice(issue: ProjectMoveIssue): string {
 	const names = issue.devices.map(({ name }) => name).join(", ");
 	switch (issue.reason) {
 		case "devices_not_updated":
-			return `Waiting for Codemem updates on ${names}.`;
+			return `Waiting for ${names}. Update Codemem there and turn on Project migration.`;
 		case "device_keys_missing":
-			return `Waiting for device setup on ${names}.`;
+			return `Waiting for ${names} to finish setup. This clears when ${issue.devices.length === 1 ? "the device next syncs" : "the devices next sync"}.`;
 		case "unlinked_devices":
-			return `Waiting for ${names}. Link each device to a person in Devices, or remove it.`;
+			return `In Devices, link ${names} to a person or remove ${issue.devices.length === 1 ? "it" : "them"}.`;
 		case "multiple_sources":
-			return "Needs attention. This Project belongs to more than one older sharing setup. Sharing stays unchanged.";
+			return "Stays in its older sharing setup because it was found in more than one.";
 		case "team_in_another_group":
-			return "Needs attention. This Project and its Team use different sharing setups, so the Project can’t move automatically. Sharing stays unchanged.";
+			return "Stays in its older sharing setup because its Team belongs to another coordinator group.";
+		case "git_remote_missing":
+			return "Add a Git remote to identify this Project.";
 		case "access_needs_attention":
-			return "Needs attention. Current access could not be verified.";
+			return "Stays in its older sharing setup because its current access couldn't be confirmed.";
 	}
 }
 

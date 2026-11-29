@@ -211,7 +211,7 @@ function ClusterHeader(props: ClusterHeaderProps) {
 					</button>
 					{summary.warningTotal > 0 ? (
 						<Chip tone="badge-offline" variant="badge">
-							Needs attention · {summary.warningTotal}
+							Warnings · {summary.warningTotal}
 						</Chip>
 					) : null}
 				</div>
@@ -340,7 +340,7 @@ function ClusterDetails(props: ClusterDetailsProps) {
 					<summary>
 						<span>Advanced Space assignment</span>
 						{summary.warningTotal > 0 ? (
-							<span className="badge badge-offline">Needs attention · {summary.warningTotal}</span>
+							<span className="badge badge-offline">Warnings · {summary.warningTotal}</span>
 						) : null}
 					</summary>
 					<div className="project-inventory-details-body">

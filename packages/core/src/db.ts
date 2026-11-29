@@ -1204,8 +1204,7 @@ const PROJECT_BOUNDARY_MIGRATION_HOLD_COLUMNS = [
 	["hold_cleared_generation", "INTEGER"],
 	["hold_cleared_reason", "TEXT"],
 	["hold_cleared_at", "TEXT"],
-	["hold_withdrawn_generation", "INTEGER"],
-	["hold_withdrawn_device_ids_json", "TEXT"],
+	["admin_intent_json", "TEXT"],
 ] as const;
 
 /**

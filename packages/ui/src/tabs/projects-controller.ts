@@ -44,7 +44,7 @@ type RefreshFn = () => void;
 
 const STATUS_OPTIONS = [
 	["", "All projects"],
-	["needs_attention", "Needs attention"],
+	["needs_attention", "Sharing warnings"],
 	["suggested", "Has suggestion"],
 	["local_only", "Stays on this device"],
 	["received", "From other devices"],

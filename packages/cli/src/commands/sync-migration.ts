@@ -51,21 +51,23 @@ function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>):
 				`Local filter evidence: ${report.local_filters}. Other devices have not been checked.`,
 				...(moves ?? []).flatMap(({ projectName, plan, multipleSources }) => {
 					if (multipleSources)
-						return [`${projectName}: Needs attention. Found in more than one older sharing setup.`];
-					if (!plan)
-						return [`${projectName}: Needs attention. The Project could not be identified.`];
+						return [
+							`${projectName}: Stays in its older sharing setup because it was found in more than one.`,
+						];
+					if (!plan) return [`${projectName}: Add a Git remote to identify this Project.`];
 					if (plan.teamInAnotherGroup)
 						return [
-							`${projectName}: Needs attention. The Project and its Team use different sharing setups.`,
+							`${projectName}: Stays in its older sharing setup because its Team belongs to another coordinator group.`,
 						];
 					return [
 						`${projectName}: ${plan.recipients.map(({ name }) => name).join(", ") || "No recipients found"}`,
 						...plan.unlinkedDevices.map(
-							({ name }) =>
-								`  Waiting for ${name}. Link this device to a person in Devices, or remove it.`,
+							({ name }) => `  In Devices, link ${name} to a person or remove it.`,
 						),
 						...(plan.needsAttention
-							? ["  Needs attention. Current access could not be verified."]
+							? [
+									"  Stays in its older sharing setup because its current access couldn't be confirmed.",
+								]
 							: []),
 						...plan.newReceivers.map(({ name }) => `  ${name} will start receiving this Project.`),
 						...plan.excludedDevices.map(
@@ -107,8 +109,10 @@ function migrationStatus(opts: DbOpts & ConfigOpts & JsonOpts) {
 						report.mode === "off" &&
 							"Project migration is off on this device. No move request was sent.",
 						...(report.waiting_for_devices ?? []).map(({ projectName, reason, devices }) => {
-							const action = reason === "devices_not_updated" ? "Codemem updates" : "device setup";
-							return `${projectName}: Waiting for ${action} on ${devices.map(({ name }) => name).join(", ")}.`;
+							const names = devices.map(({ name }) => name).join(", ");
+							if (reason === "devices_not_updated")
+								return `${projectName}: Waiting for ${names}. Update Codemem there and turn on Project migration.`;
+							return `${projectName}: Waiting for ${names} to finish setup. This clears when ${devices.length === 1 ? "the device next syncs" : "the devices next sync"}.`;
 						}),
 						report.backup &&
 							`Project migration backup: ${report.backup.path} (${report.backup.size_bytes} bytes).`,

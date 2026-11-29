@@ -72,18 +72,13 @@ roster it enforces, and the coordinator does not check it. An ID that is not an
 authorized member is ignored. Anything else answers 400
 `excluded_device_ids_invalid`.
 
-While recipient setup is on hold after a move, reconciliation makes no grants
-and leaves copied access unchanged except for people deactivated or merged
-after the hold began. It revokes those devices on the next pass. Devices of
-people already deactivated or merged when the hold began wait for it to clear.
-
 `team_removal_seq` is required: the group's highest Team removal sequence
 (`removal_seq`) the admin device had applied when it built
 `excluded_device_ids`, or 0 when the group has none. Team removals don't revoke
 the older scope's membership rows, so a removal recorded after the admin device
 read its roster could otherwise still be copied. A move whose group has a
 different highest sequence is refused with `team_removals_changed`, and the
-admin device rebuilds the list and asks again. A value that is not a
+admin device rebuilds the list on its next pass. A value that is not a
 non-negative integer answers 400 `team_removal_seq_required`.
 
 It writes only when all of these hold inside its transaction:
@@ -157,10 +152,22 @@ A move record:
 
 ## What the admin device records
 
-The coordinator only copies devices. The admin device records each moved
-Project's recipients, which are always people and Teams, never devices. It keeps
-every device the older scope authorized, so the recipient reconciler revokes
-nobody at the switch:
+Before asking the coordinator to move a Project, the admin device saves its
+planned recipients and exclusions in the local move record as `requested`. That
+state does not affect sync or reconciliation. The next admin pass retries the
+request even if the device no longer has a local mapping or memory for the
+Project. An explicit refusal discards the request so the admin can plan again.
+
+After the coordinator confirms a new or repeated move, the admin records the
+recipients and Project mapping, marks the move committed, and ends the
+reconciliation skip in one transaction. Until recipients exist, reconciliation
+does not grant or revoke membership. Afterwards, ordinary reconciliation
+enforces the saved recipients. A copied device they no longer cover loses
+access on its next reconciliation pass. Devices without the admin secret
+cannot reconcile coordinator access, so there is no need to clear their
+local skip.
+
+Recipients are people and Teams, never devices:
 
 - A scope shared with a Team gives each of its Projects that Team as recipient.
 - A device in the scope that is bound to a person outside the Team keeps access

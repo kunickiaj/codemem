@@ -208,7 +208,9 @@ it("reports the latest waiting device after reopening the store and drops it aft
 			);
 			return output.mock.calls.map(([chunk]) => String(chunk)).join("");
 		};
-		expect(await textReport()).toContain("Waiting for device setup on Office Laptop.");
+		expect(await textReport()).toContain(
+			"Waiting for Office Laptop to finish setup. This clears when the device next syncs.",
+		);
 		await pass(async () => ({
 			kind: "moved",
 			deviceIds: access.authorized,

@@ -125,7 +125,7 @@ function ProjectDetailsOverview({ model, view }: Pick<ProjectRowDetailsProps, "m
 			) : null}
 			{warnings.length > 0 ? (
 				<div className="settings-note project-attention-note">
-					Needs attention: {warnings.map((warning) => warning.message).join(" ")}
+					Sharing warnings: {warnings.map((warning) => warning.message).join(" ")}
 				</div>
 			) : null}
 			<dl className="project-detail-grid">
@@ -396,7 +396,7 @@ export function ProjectRowDetails(props: ProjectRowDetailsProps) {
 					<summary data-project-focus-key={`admin:${assignable}:${project.workspace_identity}`}>
 						<span>Details</span>
 						{warningCount(project) > 0 ? (
-							<span className="badge badge-offline">Needs attention · {warningCount(project)}</span>
+							<span className="badge badge-offline">Warnings · {warningCount(project)}</span>
 						) : null}
 					</summary>
 					<div className="project-inventory-details-body">
