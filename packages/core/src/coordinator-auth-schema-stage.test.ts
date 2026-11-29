@@ -13,7 +13,6 @@ import {
 	coordinatorD1BaselineMigrations,
 	readCoordinatorAuthSchemaStage,
 } from "./coordinator-auth-schema-stage.js";
-import { BOUNDARY_READINESS_MIGRATION_NAME } from "./coordinator-boundary-readiness.js";
 import {
 	COORDINATOR_D1_BASE_INVENTORY,
 	COORDINATOR_D1_MIGRATION_NAMES,
@@ -256,13 +255,13 @@ describe("ledger baseline of migrations after the last auth stage", () => {
 			[
 				DEVICE_REMOVAL_MIGRATION_NAME,
 				ENROLLMENT_REMOVAL_MIGRATION_NAME,
-				BOUNDARY_READINESS_MIGRATION_NAME,
+				"0050_add_boundary_readiness.sql",
 			],
 		],
 		[
 			"readiness storage installed first",
 			[
-				BOUNDARY_READINESS_MIGRATION_NAME,
+				"0050_add_boundary_readiness.sql",
 				DEVICE_REMOVAL_MIGRATION_NAME,
 				ENROLLMENT_REMOVAL_MIGRATION_NAME,
 			],

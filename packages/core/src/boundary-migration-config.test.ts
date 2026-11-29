@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readBoundaryMigrationMode } from "./coordinator-sync-config.js";
 import { getCodememEnvOverrides } from "./observer-config.js";
-import { LOCAL_SYNC_FEATURES } from "./sync-capability.js";
+import { LOCAL_SYNC_FEATURES, supportsSyncFeature } from "./sync-capability.js";
 
 beforeEach(() => vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", undefined));
 afterEach(() => vi.unstubAllEnvs());
@@ -44,10 +44,13 @@ describe("the boundary migration rollout mode", () => {
 		expect(getCodememEnvOverrides().sync_boundary_migration).toBeUndefined();
 	});
 
-	it("does not advertise migration readiness before the adoption code exists", () => {
+	it("recognizes the move feature without advertising it before the mover exists", () => {
 		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
 
 		expect(readBoundaryMigrationMode({})).toBe("on");
+		expect(
+			supportsSyncFeature(["project_boundary_migration_v1"], "project_boundary_migration_v1"),
+		).toBe(true);
 		expect(LOCAL_SYNC_FEATURES).not.toContain("project_boundary_migration_v1");
 	});
 });

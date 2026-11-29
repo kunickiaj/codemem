@@ -3,7 +3,6 @@ import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { review } from "./coordinator-auth-store-test-fixtures.js";
-import { completeDeviceClaimBinding } from "./coordinator-device-claim-binding.js";
 import type { DeviceRebindAttempt } from "./coordinator-device-rebind-proof.js";
 import { readDeviceSelfBindEligibility } from "./coordinator-device-self-bind-authority.js";
 import {
@@ -13,9 +12,7 @@ import {
 	type SelfBindLinkOrigin,
 	selfBindFixture,
 } from "./coordinator-device-self-bind-test-fixtures.js";
-import { nativeBackend } from "./coordinator-owner-enrollment-start-test-fixtures.js";
 import type { D1DatabaseLike } from "./d1-coordinator-store.js";
-import { LEGACY_SETUP, linkedLegacySetupFixture } from "./linked-legacy-setup-test-fixtures.js";
 
 const requireWorker = createRequire(
 	new URL("../../cloudflare-coordinator-worker/package.json", import.meta.url),
@@ -91,76 +88,6 @@ async function copyBackend(source: Database.Database): Promise<AuthLinkBackend> 
 		await backend.run({ sql: object.sql, values: [] });
 	return backend;
 }
-
-describe.each(["SQLite", "native D1"])("%s ownership generation", (kind) => {
-	async function preparedBackend(source: Database.Database, deviceId: string, identityId: string) {
-		source
-			.prepare("UPDATE enrolled_devices SET identity_id=? WHERE device_id=?")
-			.run(identityId, deviceId);
-		source.prepare("INSERT INTO groups(group_id,created_at) VALUES('unrelated','now')").run();
-		source.exec("UPDATE groups SET readiness_generation='prepared'");
-		const backend = kind === "SQLite" ? nativeBackend(source) : await copyBackend(source);
-		const affected = () =>
-			backend.first({
-				sql: `SELECT count(*) n FROM groups g WHERE readiness_generation IS NOT NULL AND EXISTS
-		 (SELECT 1 FROM enrolled_devices e WHERE e.group_id=g.group_id AND e.device_id=?)`,
-				values: [deviceId],
-			});
-		const neighbor = () =>
-			backend.first({
-				sql: "SELECT readiness_generation FROM groups WHERE group_id='unrelated'",
-				values: [],
-			});
-		return { backend, affected, neighbor };
-	}
-
-	it("claim invalidates all its groups even without a NULL identity", async () => {
-		const f = await linkedLegacySetupFixture("SQLite");
-		close.push(f.close);
-		const { signer, config } = f.account;
-		const { backend, affected, neighbor } = await preparedBackend(
-			f.coordinator.db,
-			signer.deviceId,
-			LEGACY_SETUP.identityId,
-		);
-		const result = await completeDeviceClaimBinding(
-			backend,
-			{ signer, currentIdentityId: LEGACY_SETUP.identityId },
-			config,
-			Date.parse(LEGACY_SETUP.now),
-		);
-		expect(result.kind).toBe("completed");
-		expect(await affected()).toEqual({ n: 0 });
-		expect(await neighbor()).toEqual({ readiness_generation: "prepared" });
-	}, 30000);
-
-	it("self-bind invalidates all its groups even without a NULL identity", async () => {
-		const f = await selfBindFixture("SQLite", "peer", undefined, { accountSchema: "v2" });
-		close.push(f.close);
-		const { backend, affected, neighbor } = await preparedBackend(
-			f.db,
-			f.signer.deviceId,
-			f.identityId,
-		);
-		const ceremony = f.makeCeremony(backend);
-		const steps = f.steps(ceremony);
-		expect(await steps.start()).toMatchObject({ kind: "started" });
-		await steps.claim();
-		await steps.verify();
-		const confirmed = await steps.confirm();
-		if (confirmed?.kind !== "confirmed") throw new Error("not confirmed");
-		const row = await backend.first<DeviceRebindAttempt>({
-			sql: "SELECT * FROM coordinator_device_rebind_attempts",
-			values: [],
-		});
-		if (!row) throw new Error("missing attempt");
-		expect(
-			await ceremony.finalize(f.finalizedInput(row, confirmed.completionSecret)),
-		).toMatchObject({ kind: "finalized" });
-		expect(await affected()).toEqual({ n: 0 });
-		expect(await neighbor()).toEqual({ readiness_generation: "prepared" });
-	}, 30000);
-});
 
 it("native D1 binds a reviewed multiple-group legacy device through the full browser ceremony", async () => {
 	const f = await nativeFixture("peer", async (f) => {

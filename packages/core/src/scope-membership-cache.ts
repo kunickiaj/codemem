@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { isBoundaryReadinessGeneration } from "./boundary-readiness-generation.js";
 import { markCoordinatorManaged } from "./coordinator-free-attestation.js";
 import { ensureCoordinatorHistorySchema } from "./coordinator-history.js";
 import { BetterSqliteCoordinatorStore, DEFAULT_COORDINATOR_DB_PATH } from "./coordinator-store.js";
@@ -10,7 +9,7 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
-import { columnExists } from "./schema-lookups.js";
+import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
 	listCachedScopesForDevice,
 	loadCachedScope,
@@ -132,10 +131,14 @@ function errorMessage(error: unknown): string {
 }
 
 export function ensureScopeMembershipCacheStateTable(db: Database): void {
-	if (hasGenerationInvalidation(db)) return;
-	// Recheck under the write lock: another process may have upgraded the cache.
+	if (
+		columnExists(db, "scope_membership_cache_state", "refresh_revision") &&
+		schemaObjectExists(db, "trigger", "coordinator_history_membership_cache_insert") &&
+		!schemaObjectExists(db, "trigger", "invalidate_scope_refresh_generation")
+	)
+		return;
+	// Another process may be upgrading the same table.
 	db.transaction(() => {
-		if (hasGenerationInvalidation(db)) return;
 		db.exec(`
 		CREATE TABLE IF NOT EXISTS scope_membership_cache_state (
 			coordinator_id TEXT NOT NULL,
@@ -154,26 +157,8 @@ export function ensureScopeMembershipCacheStateTable(db: Database): void {
 			);
 		// A table created here also needs its coordinator history trigger.
 		ensureCoordinatorHistorySchema(db);
-		if (!columnExists(db, "scope_membership_cache_state", "observed_group_generation")) {
-			db.exec("ALTER TABLE scope_membership_cache_state ADD COLUMN observed_group_generation TEXT");
-		}
-		// Older refresh writers do not know about generations. Even one writing
-		// the same timestamps/revision must clear the previous observation.
-		db.exec(`CREATE TRIGGER IF NOT EXISTS invalidate_scope_refresh_generation
-			AFTER UPDATE OF coordinator_id, group_id, last_refresh_at, last_success_at, last_error,
-				updated_at, refresh_revision ON scope_membership_cache_state
-			WHEN NEW.observed_group_generation IS NOT NULL
-			BEGIN UPDATE scope_membership_cache_state SET observed_group_generation = NULL
-				WHERE coordinator_id = NEW.coordinator_id AND group_id = NEW.group_id; END`);
+		db.exec("DROP TRIGGER IF EXISTS invalidate_scope_refresh_generation");
 	}).immediate();
-}
-
-function hasGenerationInvalidation(db: Database): boolean {
-	return !!db
-		.prepare(
-			"SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='invalidate_scope_refresh_generation'",
-		)
-		.get();
 }
 
 /** Local write ordering only; neither a membership epoch nor a permission lease. */
@@ -451,7 +436,6 @@ export function upsertCachedScopeMemberships(
 function recordRefreshState(
 	db: Database,
 	input: ScopeMembershipCacheAuthority & { ok: boolean; error?: string | null; now: string },
-	generation: string | null = null,
 ): void {
 	ensureScopeMembershipCacheStateTable(db);
 	readRefreshRevision(db, input);
@@ -477,14 +461,6 @@ function recordRefreshState(
 			input.now,
 		);
 	if (result.changes !== 1) throw new Error("Scope membership cache revision unavailable.");
-	if (input.ok && generation) {
-		db.prepare(`UPDATE scope_membership_cache_state SET observed_group_generation = ?
-			WHERE coordinator_id = ? AND group_id = ?`).run(
-			generation,
-			input.coordinatorId,
-			input.groupId,
-		);
-	}
 }
 
 function recordRefreshFailure(
@@ -519,7 +495,6 @@ export async function refreshScopeMembershipCache(
 	// Scopes and memberships are coordinator trust, so the managed mark must be durable first.
 	markCoordinatorManaged(db, { keysDir: opts.keysDir ?? undefined });
 	const fetchers = opts.fetchers ?? defaultFetchers(db, opts);
-	const observesGeneration = isGenerationAuthority(opts, coordinatorId);
 	const timestamp = nowIso(opts.now);
 	const results: RefreshScopeMembershipCacheGroupResult[] = [];
 
@@ -534,7 +509,7 @@ export async function refreshScopeMembershipCache(
 				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
 			};
 			requireTransitionedTransport(db, authority, opts);
-			const snapshot = await gatherCurrentSnapshots(fetchers, authority, { observesGeneration });
+			const snapshot = await gatherCurrentSnapshots(fetchers, authority);
 			const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
 			const membershipCount = snapshot.batches.reduce(
 				(count, batch) => count + batch.memberships.length,
@@ -602,20 +577,6 @@ function persistBoundSnapshots(
 
 type CurrentScopeBatch = ReturnType<typeof normalizeScopeSnapshot>;
 
-function isGenerationAuthority(
-	opts: RefreshScopeMembershipCacheOptions,
-	coordinatorId: string,
-): boolean {
-	// Local stores, injected fetchers, and an override naming another authority
-	// cannot attest to an HTTPS coordinator's generation.
-	return (
-		!opts.fetchers &&
-		!!opts.remoteUrl &&
-		coordinatorId.startsWith("https://") &&
-		coordinatorUrl(opts) === coordinatorId
-	);
-}
-
 /**
  * Whether a response answers this request. A response that echoes another
  * nonce is a replay and fails the refresh. One that echoes none came from a
@@ -634,27 +595,21 @@ const newRequest = (): ScopeMembershipRequest => ({ nonce: randomBytes(16).toStr
 async function gatherCurrentSnapshots(
 	fetchers: ScopeMembershipCacheFetchers,
 	authority: ScopeMembershipCacheAuthority,
-	{ observesGeneration }: { observesGeneration: boolean },
 ) {
 	const catalogRequest = newRequest();
 	const response = await fetchers.listScopes(authority.groupId, catalogRequest);
 	let bound = requestBound(response, catalogRequest);
 	const catalog = normalizeScopeCatalog(response, authority.groupId);
-	let generation =
-		observesGeneration && isBoundaryReadinessGeneration(response.group_generation)
-			? response.group_generation
-			: null;
 	const batches: CurrentScopeBatch[] = [];
 	for (const scope of catalog) {
 		const request = newRequest();
 		const snapshot = await fetchers.getScopeSnapshot(authority.groupId, scope.scope_id, request);
 		if (!requestBound(snapshot, request)) bound = false;
-		if (snapshot?.group_generation !== generation) generation = null;
 		batches.push(
 			normalizeScopeSnapshot(snapshot, scope, authority.groupId, authority.coordinatorId),
 		);
 	}
-	return { batches, generation, bound };
+	return { batches, bound };
 }
 
 /**
@@ -735,7 +690,7 @@ function migrateSnapshotMembershipAuthority(db: Database, batch: CurrentScopeBat
 
 function persistCurrentSnapshots(
 	db: Database,
-	{ batches, generation }: { batches: CurrentScopeBatch[]; generation: string | null },
+	{ batches }: { batches: CurrentScopeBatch[] },
 	authority: ScopeMembershipCacheAuthority,
 	timestamp: string,
 	expected: { revision: number; removalGeneration: number },
@@ -773,11 +728,7 @@ function persistCurrentSnapshots(
 			} catch {
 				throw new Error("Scope authorization evidence unavailable.");
 			}
-			recordRefreshState(
-				db,
-				{ ...authority, ok: error === null, error, now: timestamp },
-				generation,
-			);
+			recordRefreshState(db, { ...authority, ok: error === null, error, now: timestamp });
 			return error;
 		})
 		.immediate();

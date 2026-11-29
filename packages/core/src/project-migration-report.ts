@@ -43,8 +43,6 @@ function inventory(db: Database, groups: ReturnType<typeof groupsInStore>): Loca
 			coordinatorId: group.coordinator_id,
 			groupId: group.group_id,
 		});
-		// Reporting the returned subset as the full inventory can hide split sources.
-		if (result.omittedProjects) return null;
 		const sources = new Map<string, number>();
 		for (const entry of result.projects) {
 			sources.set(entry.boundary_scope_id, (sources.get(entry.boundary_scope_id) ?? 0) + 1);

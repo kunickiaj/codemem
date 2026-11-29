@@ -13,6 +13,55 @@ export function registerMembershipEnrollmentContract(test: RemovalTest) {
 	registerGrantPreconditions(test);
 	registerGrantReplay(test);
 	registerConflictAuthority(test);
+	registerRetiredReadinessTest(test);
+}
+
+function registerRetiredReadinessTest(test: RemovalTest) {
+	test("membership grants and revokes leave retired migration readiness untouched", async ({
+		fixture: f,
+	}) => {
+		const c = await fixture(f, {});
+		if (
+			!(
+				await f.rows(
+					"SELECT 1 FROM pragma_table_info('groups') WHERE name = 'readiness_generation'",
+				)
+			).length
+		)
+			await f.exec("ALTER TABLE groups ADD COLUMN readiness_generation TEXT");
+		await f.exec(
+			`CREATE TABLE IF NOT EXISTS coordinator_boundary_readiness (
+				group_id TEXT NOT NULL, device_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+				record_id TEXT NOT NULL, omitted_projects INTEGER NOT NULL, invalid_boundary_entries INTEGER NOT NULL,
+				unauthorized_source_scope_ids_json TEXT NOT NULL, updated_at TEXT NOT NULL,
+				PRIMARY KEY (group_id, device_id))`,
+		);
+		const { groupId, deviceId } = c.device;
+		await f.exec("UPDATE groups SET readiness_generation = 'prepared' WHERE group_id = ?", groupId);
+		await f.exec(
+			`INSERT INTO coordinator_boundary_readiness
+			VALUES (?, ?, 1, 'legacy-record', 0, 0, '[]', '2026-11-01')`,
+			groupId,
+			deviceId,
+		);
+		const snapshot = () =>
+			f.rows(
+				`SELECT g.readiness_generation, r.* FROM groups g
+			 JOIN coordinator_boundary_readiness r USING (group_id) WHERE g.group_id = ?`,
+				groupId,
+			);
+		const before = await snapshot();
+		expect(await f.store.grantScopeMembership(c.request)).toMatchObject({ status: "active" });
+		expect(await snapshot()).toEqual(before);
+		expect(
+			await f.store.revokeScopeMembership({
+				scopeId: c.scopeId,
+				deviceId,
+				effectId: `${f.prefix}-revoke`,
+			}),
+		).toBe(true);
+		expect(await snapshot()).toEqual(before);
+	});
 }
 
 async function fixture(

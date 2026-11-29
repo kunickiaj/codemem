@@ -146,13 +146,13 @@ describe("workspace-only mapped Projects", () => {
 	it("includes the mapped scope while the own row remains in local-default", () => {
 		memory(session({ identity: null, cwd: null }), "local-default", { workspaceId });
 
-		expect(inventory()).toEqual({ projects: [mapped], omittedProjects: 0 });
+		expect(inventory()).toEqual({ projects: [mapped] });
 	});
 
 	it("discovers an unstamped workspace-only Project without counting or stamping its row", () => {
 		memory(session({ identity: null, cwd: null }), null, { workspaceId });
 
-		expect(inventory()).toEqual({ projects: [mapped], omittedProjects: 0 });
+		expect(inventory()).toEqual({ projects: [mapped] });
 		expect(db.prepare("SELECT scope_id FROM memory_items").pluck().get()).toBeNull();
 	});
 
@@ -168,7 +168,6 @@ describe("workspace-only mapped Projects", () => {
 			]),
 		);
 		expect(result.projects).toHaveLength(2);
-		expect(result.omittedProjects).toBe(0);
 	});
 
 	it.each([
@@ -200,7 +199,7 @@ describe("Projects mapped to older setups", () => {
 	it("lists an exact mapping even when the device has no memories or sessions", () => {
 		mapping(PROJECT);
 
-		expect(inventory()).toEqual({ projects: [waiting], omittedProjects: 0 });
+		expect(inventory()).toEqual({ projects: [waiting] });
 	});
 
 	it("resolves pattern mappings against locally recorded Projects", () => {
@@ -252,7 +251,6 @@ describe("Projects mapped to older setups", () => {
 		for (let index = 0; index < 300; index++) mapping(`repository:org/project-${index}`);
 
 		expect(inventory().projects).toHaveLength(300);
-		expect(inventory().omittedProjects).toBe(0);
 	});
 });
 
@@ -361,7 +359,6 @@ describe("cache authority selection", () => {
 
 		expect(result).toEqual({
 			projects: [{ ...waiting, own_rows_in_source: 1 }],
-			omittedProjects: 0,
 		});
 	});
 
@@ -467,16 +464,15 @@ describe("scope boundaries and recorded adoption", () => {
 	});
 });
 
-describe("the record built for transmission", () => {
-	it("applies the store's source-scope cap and reports the left-out count", () => {
+describe("local migration inventory", () => {
+	it("lists Projects across all source scopes", () => {
 		for (let index = 0; index < 70; index++) {
 			const scopeId = `source-${index}`;
 			scope(scopeId);
 			mapping(`repository:org/project-${index}`, scopeId);
 		}
 
-		expect(inventory().projects).toHaveLength(64);
-		expect(inventory().omittedProjects).toBe(6);
+		expect(inventory().projects).toHaveLength(70);
 	});
 
 	it("is deterministic and contains no repository names or memory content", () => {

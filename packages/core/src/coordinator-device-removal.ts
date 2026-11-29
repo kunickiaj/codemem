@@ -40,12 +40,6 @@ import {
 	peerRemovalSnapshotResult,
 	peerRemovalSnapshotStatements,
 } from "./coordinator-peer-removal-query.js";
-import {
-	hasReadinessGenerationByAll,
-	INVALIDATE_FILLED_KEYS,
-	knownReadinessGeneration,
-	readinessInvalidation,
-} from "./coordinator-readiness-invalidation.js";
 
 /**
  * Removal tombstones. One row records each deleted enrollment and stays active
@@ -751,14 +745,13 @@ const SINGLE_REMOVAL_WRITES = 9;
 function singleRemovalStatements(
 	input: Required<CoordinatorRemoveEnrollmentInput>,
 	removalId: string,
-	options: { now: string; readiness: boolean },
+	now: string,
 ): RemovalStatement[] {
-	const { now } = options;
 	const target = [input.groupId, input.deviceId];
 	const own = [removalId, ...target];
 	const dependents = removalDependentStatements(
 		{ sql: SINGLE_OWN_TOMBSTONE_SQL, values: own },
-		{ actorId: input.actorId, now, readiness: options.readiness },
+		{ actorId: input.actorId, now },
 	);
 	return [
 		{
@@ -790,7 +783,6 @@ AND (requesting_device_id = ? OR requested_device_id = ?) AND ${OWN_TOMBSTONE_SQ
 		},
 		dependents.complete,
 		...singleRemovalReads(removalId, target),
-		...dependents.invalidate,
 	];
 }
 
@@ -842,7 +834,6 @@ function committedRemovalResult(
 	target: DeviceRemovalTarget,
 	removalId: string,
 ): CoordinatorRemoveDeviceEnrollmentsResult {
-	// Twelve statements, then the readiness invalidation once migration 0056 exists.
 	if (results.length !== statementCount || statementCount < 12) return incompleteResult();
 	const writes = results.slice(0, 9).map(resultChanges);
 	if (
@@ -946,13 +937,6 @@ export class DeviceRemovalOperations implements CoordinatorDeviceRemovalStore {
 		const statements: RemovalStatement[] = [
 			{ sql: ENROLLMENT_KEY_ID_FILL_SQL, values: [json, json] },
 			{ sql: ENROLLMENT_KEY_ID_BLOCKED_SQL, values: [json], read: true },
-			...readinessInvalidation(
-				knownReadinessGeneration(this.backend) || (await hasReadinessGenerationByAll(this.backend)),
-				{
-					sql: INVALIDATE_FILLED_KEYS,
-					values: [json],
-				},
-			),
 		];
 		const results = await this.backend.batch(statements).catch(removalBackendFailure);
 		if (results.length !== statements.length) return incompleteResult();
@@ -980,11 +964,11 @@ export class DeviceRemovalOperations implements CoordinatorDeviceRemovalStore {
 	): Promise<CoordinatorRemoveEnrollmentResult> {
 		const input = captureRemoval(raw);
 		const removalId = globalThis.crypto.randomUUID();
-		const statements = singleRemovalStatements(input, removalId, {
-			now: new Date(this.clock()).toISOString(),
-			readiness:
-				knownReadinessGeneration(this.backend) || (await hasReadinessGenerationByAll(this.backend)),
-		});
+		const statements = singleRemovalStatements(
+			input,
+			removalId,
+			new Date(this.clock()).toISOString(),
+		);
 		const results = await this.backend.batch(statements).catch(removalBackendFailure);
 		if (results.length !== statements.length) return incompleteResult();
 		const writes = results.slice(0, SINGLE_REMOVAL_WRITES).map(resultChanges);
@@ -1051,9 +1035,6 @@ export class DeviceRemovalOperations implements CoordinatorDeviceRemovalStore {
 				removalId,
 				actorId: input.actorId,
 				now: new Date(this.clock()).toISOString(),
-				readiness:
-					knownReadinessGeneration(this.backend) ||
-					(await hasReadinessGenerationByAll(this.backend)),
 			},
 			REMOVAL_AVAILABLE_SQL,
 		);

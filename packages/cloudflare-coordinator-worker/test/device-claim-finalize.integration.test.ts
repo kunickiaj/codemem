@@ -34,7 +34,6 @@ it("native D1 finalizes atomically, rolls back an audit fault, and retains the e
 	tables.push(...catalog.results.map(({ name }) => name).filter(name => !name.startsWith("_cf_") && !name.startsWith("coordinator_auth_") && !tables.includes(name)));
 	const snapshot = () => Promise.all(tables.map(async (name) => (await env.COORDINATOR_DB.prepare(`SELECT * FROM ${name}`).all()).results));
 	await env.COORDINATOR_DB.exec("CREATE TRIGGER finalization_fault BEFORE INSERT ON coordinator_auth_link_audit_log BEGIN SELECT RAISE(ABORT,'injected_finalization_failure'); END");
-	await env.COORDINATOR_DB.prepare("UPDATE groups SET readiness_generation='prepared' WHERE group_id='group-a'").run();
 	const before = await snapshot();
 	// Act: a failure late in the real D1 batch must undo attempt consumption, proof and link.
 	const failed = await store.finalizeAuthLinkAttempt(proof, config).then(() => null, (error: unknown) => error);
@@ -68,8 +67,7 @@ it("native D1 finalizes atomically, rolls back an audit fault, and retains the e
 		attempt_id: `device_claim:${claims?.[0]?.claim_id}`, action: "owner_device_rebound", binding_id: bindings?.[0]?.binding_id,
 		device_id: input.signer.deviceId, previous_identity_id: input.identityId, target_identity_id: input.identityId,
 		enrollment_count: 1, created_at_ms: NOW }]);
-	expect(committed.slice(8)).toEqual(before.slice(8).map((rows, i) => tables[i + 8] === "groups"
-		? rows.map(row => row.group_id === "group-a" ? { ...row, readiness_generation:null } : row) : rows));
+	expect(committed.slice(8)).toEqual(before.slice(8));
 	await checkReuse(store, counts);
 	expect(await store.getAuthLinkAttemptStatus(request.attemptId, { kind: "device", signer: input.signer }, config)).toEqual(result.kind === "applied" ? result.status : null);
 	// Act: consume the committed device link through the normal browser session API.
@@ -103,10 +101,7 @@ it("native D1 finalizes atomically, rolls back an audit fault, and retains the e
 
 async function checkReuse(store: D1CoordinatorStore, counts: number[]) {
 	const db = env.COORDINATOR_DB;
-	await db.batch([
-		db.prepare("UPDATE enrolled_devices SET identity_id=NULL WHERE device_id='device-a'"),
-		db.prepare("UPDATE groups SET readiness_generation='prepared' WHERE group_id='group-a'")
-	]);
+	await db.prepare("UPDATE enrolled_devices SET identity_id=NULL WHERE device_id='device-a'").run();
 	const backend = await store.readDeviceRebindBackend();
 	if (!backend) throw new Error("missing claim backend");
 	const plan = await prepareFirstLinkDeviceClaimBinding(backend,{signer:input.signer,currentIdentityId:input.identityId},config,NOW);
@@ -114,5 +109,4 @@ async function checkReuse(store: D1CoordinatorStore, counts: number[]) {
 	counts.length = 0;
 	await backend.batch(deviceClaimBindingStatements(plan,"unused","unused"));
 	expect(counts).toEqual([1]);
-	expect(await db.prepare("SELECT readiness_generation FROM groups WHERE group_id='group-a'").first()).toEqual({readiness_generation:null});
 }

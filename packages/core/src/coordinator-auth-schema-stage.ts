@@ -14,10 +14,6 @@ import {
 	AUTH_LINK_LEGACY_AUTHORITY_SCHEMA_SQL,
 } from "./coordinator-auth-link-authority-upgrade.js";
 import {
-	BOUNDARY_READINESS_MIGRATION_NAME,
-	BOUNDARY_READINESS_STORAGE_PRESENT_SQL,
-} from "./coordinator-boundary-readiness.js";
-import {
 	COORDINATOR_D1_BASE_INVENTORY,
 	COORDINATOR_D1_MIGRATION_NAMES,
 } from "./coordinator-d1-schema-inventory.js";
@@ -39,14 +35,6 @@ import {
 	INVITE_TOKEN_SEAL_MIGRATION_NAME,
 	INVITE_TOKEN_SEAL_STORAGE_PRESENT_SQL,
 } from "./coordinator-invite-token-seal.js";
-import {
-	READINESS_BINDING_MIGRATION,
-	READINESS_BINDING_PRESENT,
-} from "./coordinator-readiness-binding.js";
-import {
-	READINESS_GENERATION_PRESENT,
-	READINESS_PREPARATION_MIGRATION,
-} from "./coordinator-readiness-invalidation.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import {
 	TEAM_MEMBER_REMOVAL_MIGRATION_NAME,
@@ -128,13 +116,23 @@ const STAGE_LAST_MIGRATION: Readonly<Record<"v2" | "prior_extension" | "current"
 const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Object.freeze({
 	[DEVICE_REMOVAL_MIGRATION_NAME]: DEVICE_REMOVAL_SCHEMA_READINESS_SQL,
 	[ENROLLMENT_REMOVAL_MIGRATION_NAME]: ENROLLMENT_REMOVAL_TRIGGERS_READINESS_SQL,
-	[BOUNDARY_READINESS_MIGRATION_NAME]: BOUNDARY_READINESS_STORAGE_PRESENT_SQL,
+	// The readiness protocol was retired. Keep checking its historical D1 schema
+	// so baselining can distinguish installed migrations from pending ones.
+	"0050_add_boundary_readiness.sql": `SELECT (
+		EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_boundary_readiness')
+		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_boundary_readiness_projects')
+		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_coordinator_boundary_readiness_projects_boundary'))`,
 	[DEVICE_REJOIN_MIGRATION_NAME]: DEVICE_REJOIN_STORAGE_PRESENT_SQL,
 	[TEAM_MEMBER_REMOVAL_MIGRATION_NAME]: TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL,
 	[COORDINATOR_METADATA_MIGRATION_NAME]: COORDINATOR_METADATA_STORAGE_PRESENT_SQL,
 	[INVITE_TOKEN_SEAL_MIGRATION_NAME]: INVITE_TOKEN_SEAL_STORAGE_PRESENT_SQL,
-	[READINESS_PREPARATION_MIGRATION]: READINESS_GENERATION_PRESENT,
-	[READINESS_BINDING_MIGRATION]: READINESS_BINDING_PRESENT,
+	"0056_add_readiness_preparations.sql": `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('groups')
+		WHERE name='readiness_generation' AND type='TEXT' AND "notnull"=0 AND dflt_value IS NULL)`,
+	"0057_bind_boundary_readiness.sql": `SELECT (
+		EXISTS (SELECT 1 FROM pragma_table_info('groups') WHERE name='readiness_coordinator_id')
+		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_readiness_bindings')
+		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_readiness_discards'))`,
 });
 
 /**

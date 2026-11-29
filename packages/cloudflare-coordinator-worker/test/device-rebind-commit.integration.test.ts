@@ -121,12 +121,10 @@ const identities = async (device: string) =>
 
 it("a native single-enrollment rebind reports exactly one change", async () => {
 	const f = await seed("single", ["group-single"]);
-	await db.prepare("UPDATE groups SET readiness_generation='prepared' WHERE group_id='group-single'").run();
 	const counts:number[] = [];
 	const input = f.input();
 	expect(await commitDeviceRebind({...input,backend:captureEnrollmentBatch(input.backend,counts)})).toMatchObject({kind:"committed"});
 	expect(counts).toEqual([1]);
-	expect(await db.prepare("SELECT readiness_generation FROM groups WHERE group_id='group-single'").raw()).toEqual([[null]]);
 });
 
 it("native D1 commits a rebind atomically and returns the same receipt on retry", async () => {
@@ -134,11 +132,9 @@ it("native D1 commits a rebind atomically and returns the same receipt on retry"
 	const f = await seed("commit");
 	const counts: number[] = [];
 	const input = f.input();
-	await db.prepare("UPDATE groups SET readiness_generation='prepared' WHERE group_id IN ('group-a-commit','group-b-commit')").run();
 	// Act
 	const first = await commitDeviceRebind({...input, backend:captureEnrollmentBatch(input.backend, counts)});
 	expect(counts).toEqual([2]);
-	expect(await db.prepare("SELECT readiness_generation FROM groups WHERE group_id IN ('group-a-commit','group-b-commit')").raw()).toEqual([[null],[null]]);
 	const retry = await commitDeviceRebind(f.input());
 	// Assert
 	if (first.kind !== "committed") throw new Error(`expected a commit, got ${first.kind}`);

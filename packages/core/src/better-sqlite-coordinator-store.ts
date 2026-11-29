@@ -9,12 +9,6 @@ import type { CoordinatorListDeviceRemovalsInput } from "./coordinator-device-re
 import type { CoordinatorDeviceRemovalPreviewInput } from "./coordinator-device-removal-target.js";
 import { membershipGrantStatement } from "./coordinator-membership-enrollment.js";
 import type { CoordinatorPeerRemovalLookupInput } from "./coordinator-peer-removal-query.js";
-import {
-	READINESS_AUDIENCE_COLUMN,
-	READINESS_BINDING_PRESENT,
-	READINESS_BINDING_SCHEMA,
-	type ReadinessPreparation,
-} from "./coordinator-readiness-binding.js";
 import { scopePolicyUpdate } from "./coordinator-scope-policy-update.js";
 /**
  * BetterSqliteCoordinatorStore — SQLite-backed state for the coordinator relay server.
@@ -154,14 +148,6 @@ import {
 	bootstrapRawInsertValues,
 	captureBootstrapParticipantSource,
 } from "./coordinator-bootstrap-grant-issuance.js";
-import {
-	BOUNDARY_READINESS_SCHEMA_SQL,
-	BOUNDARY_READINESS_STORAGE_PRESENT_SQL,
-	type BoundaryReadinessDeviceInput,
-	BoundaryReadinessOperations,
-	boundaryReadinessScopeAccess,
-	type PutBoundaryReadinessInput,
-} from "./coordinator-boundary-readiness.js";
 import {
 	COORDINATOR_DEVICE_OWNERSHIP_SCHEMA_SQL,
 	upgradeDeviceOwnershipTriggersSql,
@@ -330,15 +316,6 @@ import {
 } from "./coordinator-peer-discovery.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
 import { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
-import {
-	hasReadinessGenerationSync,
-	INVALIDATE_CHANGED_GROUP,
-	INVALIDATE_CHANGED_SCOPE_GROUP,
-	INVALIDATE_FILLED_KEYS,
-	READINESS_GENERATION_PRESENT,
-	READINESS_PREPARATIONS_SCHEMA,
-	shareReadinessGenerationCheck,
-} from "./coordinator-readiness-invalidation.js";
 import {
 	readRecipientOwnerConsistency,
 	validateRecipientOwnerInput,
@@ -524,8 +501,6 @@ function insertMembershipAuditSync(
 		input.current.manifest_hash,
 		input.createdAt,
 	);
-	if (hasReadinessGenerationSync(db))
-		db.prepare(INVALIDATE_CHANGED_SCOPE_GROUP).run(input.current.scope_id);
 }
 
 function getMembershipEffectReceiptSync(
@@ -828,22 +803,6 @@ function namingRemovalRefusal<T>(write: () => T): T {
 	}
 }
 
-/** Readiness record storage. A database that already has it is only read. */
-function initializeBoundaryReadinessSchema(db: DatabaseType): void {
-	if (db.prepare(BOUNDARY_READINESS_STORAGE_PRESENT_SQL).pluck().get() !== 1)
-		db.exec(BOUNDARY_READINESS_SCHEMA_SQL);
-	if (db.prepare(READINESS_BINDING_PRESENT).pluck().get() === 1) return;
-	db.transaction(() => {
-		if (
-			!db
-				.prepare("SELECT 1 FROM pragma_table_info('groups') WHERE name='readiness_coordinator_id'")
-				.get()
-		)
-			db.exec(READINESS_AUDIENCE_COLUMN);
-		db.exec(READINESS_BINDING_SCHEMA);
-	}).immediate();
-}
-
 function hasDeviceRemovalSchemaSync(db: DatabaseType): boolean {
 	return db.prepare(DEVICE_REMOVAL_SCHEMA_READINESS_SQL).pluck().get() === 1;
 }
@@ -895,7 +854,6 @@ function fillEnrollmentKeyIdsSync(db: DatabaseType): void {
 					})),
 				);
 				fill.run(json, json);
-				if (hasReadinessGenerationSync(db)) db.prepare(INVALIDATE_FILLED_KEYS).run(json);
 				after = last.row_id;
 			}
 		}).immediate();
@@ -1219,14 +1177,8 @@ export function initializeBaseSchema(db: DatabaseType): void {
 
 /** Storage numbered after the last auth stage. Each piece is installed only when it is incomplete. */
 function initializePostStageStorage(db: DatabaseType): void {
-	const hasGeneration = () => db.prepare(READINESS_GENERATION_PRESENT).pluck().get() === 1;
-	if (!hasGeneration())
-		db.transaction(() => {
-			if (!hasGeneration()) db.exec(READINESS_PREPARATIONS_SCHEMA);
-		}).immediate();
 	// Every enrollment writer needs this storage, whatever the account schema state.
 	initializeDeviceRemovalSchema(db);
-	initializeBoundaryReadinessSchema(db);
 	if (db.prepare(DEVICE_REJOIN_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(DEVICE_REJOIN_SCHEMA_SQL)).immediate();
 	if (db.prepare(TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL).pluck().get() !== 1)
@@ -1362,7 +1314,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	private readonly deviceRevocations: DeviceRevocationOperations;
 	private readonly deviceRemovals: DeviceRemovalOperations;
 	private removalSchemaSeen = false;
-	private readonly boundaryReadiness: BoundaryReadinessOperations;
 	private readonly teamMemberRemovals: TeamMemberRemovalOperations;
 	private readonly teamGroupBindings: TeamGroupBindingOperations;
 	private readonly inviteRevocations: InviteRevocationOperations;
@@ -1406,11 +1357,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		};
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
-		this.boundaryReadiness = new BoundaryReadinessOperations(
-			ledgerBackend,
-			boundaryReadinessScopeAccess(this),
-			options.authClock,
-		);
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
@@ -1425,8 +1371,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		);
 		const authBackend = withCoordinatorAuthSchema(rawAuthBackend);
 		this.accountChangeBackend = withCoordinatorAuthSchema(rawAuthBackend, { connections: true });
-		for (const backend of [ledgerBackend, rawAuthBackend, authBackend, this.accountChangeBackend])
-			shareReadinessGenerationCheck(backend, this.db);
 		this.accountChangesCapability = new AccountChangeOperations(
 			this.accountChangeBackend,
 			options.authClock,
@@ -1445,15 +1389,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	 * Whether writers can store key IDs and removal sequences. A file opened only as
 	 * existing may predate that storage; once seen, it never goes away.
 	 */
-	/**
-	 * Clear the group's readiness when the immediately preceding write changed one
-	 * row. A database opened without initialization may predate migration 0056;
-	 * it has no generation to clear.
-	 */
-	private invalidateChangedGroup(groupId: string | null): void {
-		if (hasReadinessGenerationSync(this.db)) this.db.prepare(INVALIDATE_CHANGED_GROUP).run(groupId);
-	}
-
 	private hasRemovalSchema(): boolean {
 		if (!this.removalSchemaSeen) this.removalSchemaSeen = hasDeviceRemovalSchemaSync(this.db);
 		return this.removalSchemaSeen;
@@ -1815,10 +1750,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				if (assertion) statement.get(...values);
 				else changes.push(legacyDeviceWriteChanges({ meta: statement.run(...values) }));
 			}
-			if (legacyEnrollmentWritten(changes)) {
-				this.invalidateChangedGroup(groupId);
-				return;
-			}
+			if (legacyEnrollmentWritten(changes)) return;
 			const denial = legacyEnrollmentDenialStatement(enrollment);
 			const code = legacyDeviceDenial(this.db.prepare(denial.sql).get(...denial.values));
 			throw new Error(
@@ -2171,35 +2103,21 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	async archiveGroup(groupId: string, archivedAt = nowISO()): Promise<boolean> {
-		return this.writeGroupReadinessChange(
-			groupId,
-			() =>
-				this.db
-					.prepare("UPDATE groups SET archived_at = ? WHERE group_id = ? AND archived_at IS NULL")
-					.run(archivedAt, groupId).changes,
+		return (
+			this.db
+				.prepare("UPDATE groups SET archived_at = ? WHERE group_id = ? AND archived_at IS NULL")
+				.run(archivedAt, groupId).changes > 0
 		);
 	}
 
 	async unarchiveGroup(groupId: string): Promise<boolean> {
-		return this.writeGroupReadinessChange(
-			groupId,
-			() =>
-				this.db
-					.prepare(
-						"UPDATE groups SET archived_at = NULL WHERE group_id = ? AND archived_at IS NOT NULL",
-					)
-					.run(groupId).changes,
+		return (
+			this.db
+				.prepare(
+					"UPDATE groups SET archived_at = NULL WHERE group_id = ? AND archived_at IS NOT NULL",
+				)
+				.run(groupId).changes > 0
 		);
-	}
-
-	private writeGroupReadinessChange(groupId: string, write: () => number): boolean {
-		return this.db
-			.transaction(() => {
-				const changes = write();
-				if (changes > 0) this.invalidateChangedGroup(groupId);
-				return changes > 0;
-			})
-			.immediate();
 	}
 
 	async enrollDevice(
@@ -2256,13 +2174,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	async renameDevice(groupId: string, deviceId: string, displayName: string): Promise<boolean> {
-		return this.writeGroupReadinessChange(
-			groupId,
-			() =>
-				this.db
-					.prepare(`UPDATE enrolled_devices SET display_name = ?
+		return (
+			this.db
+				.prepare(`UPDATE enrolled_devices SET display_name = ?
 				 WHERE group_id = ? AND device_id = ?`)
-					.run(displayName, groupId, deviceId).changes,
+				.run(displayName, groupId, deviceId).changes > 0
 		);
 	}
 
@@ -2290,10 +2206,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 						if (publicKey !== null) {
 							const write = legacyEnableWriteStatement(input);
 							const result = this.db.prepare(write.sql).run(...write.values);
-							if (legacyDeviceWriteChanges({ meta: result }) === 1) {
-								this.invalidateChangedGroup(groupId);
-								return true;
-							}
+							if (legacyDeviceWriteChanges({ meta: result }) === 1) return true;
 						} else if (!input.storeKeyId) return false;
 						const denial = legacyEnableDenialStatement(input);
 						return legacyEnableDenied(this.db.prepare(denial.sql).get(...denial.values));
@@ -2303,13 +2216,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				legacyDeviceAuthorizationFailure(error);
 			}
 		}
-		return this.writeGroupReadinessChange(
-			groupId,
-			() =>
-				this.db
-					.prepare(`UPDATE enrolled_devices SET enabled = ?
+		return (
+			this.db
+				.prepare(`UPDATE enrolled_devices SET enabled = ?
 				 WHERE group_id = ? AND device_id = ?`)
-					.run(enabled ? 1 : 0, groupId, deviceId).changes,
+				.run(enabled ? 1 : 0, groupId, deviceId).changes > 0
 		);
 	}
 
@@ -2346,22 +2257,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 
 	async fillEnrollmentKeyIds(options?: CoordinatorFillEnrollmentKeyIdsOptions) {
 		return this.deviceRemovals.fillEnrollmentKeyIds(options);
-	}
-
-	async putBoundaryReadiness(input: PutBoundaryReadinessInput) {
-		return this.boundaryReadiness.putBoundaryReadiness(input);
-	}
-
-	getVerifiedBoundaryReadiness(input: ReadinessPreparation & { deviceId: string }) {
-		return this.boundaryReadiness.getVerifiedBoundaryReadiness(input);
-	}
-
-	async getBoundaryReadiness(input: BoundaryReadinessDeviceInput) {
-		return this.boundaryReadiness.getBoundaryReadiness(input);
-	}
-
-	async discardBoundaryReadiness(input: BoundaryReadinessDeviceInput) {
-		return this.boundaryReadiness.discardBoundaryReadiness(input);
 	}
 
 	async recordTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
@@ -2961,7 +2856,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			this.writeRecipientEnrollmentSync(groupId, opts, write),
 		);
 		if (write.lifted && changes !== 1) throw new Error("device_removed");
-		if (changes === 1) this.invalidateChangedGroup(groupId);
 	}
 
 	/** Updates the device's enrollment in the group, or inserts it when the group has none. */
@@ -3044,7 +2938,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				...authorization.values,
 			);
 		// A zero-row repair does not consume the initial owner evidence.
-		if (repaired.changes === 1) this.invalidateChangedGroup(invite.group_id);
 		return repaired.changes === 1 ? consistency.retainedGuards : consistency.guards;
 	}
 
@@ -3445,7 +3338,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				opts.fingerprint,
 				...guard.boundEligibilityValues,
 			);
-		this.invalidateChangedGroup(invite.group_id);
 	}
 
 	async listInvites(groupId: string): Promise<CoordinatorInvite[]> {
@@ -3854,7 +3746,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				now,
 				now,
 			);
-		this.invalidateChangedGroup(normalized.groupId);
 		const scope = this.getScopeSync(normalized.scopeId);
 		if (!scope) throw new Error("scope insert returned no row");
 		return scope;
@@ -3868,11 +3759,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		const scopeId = clean(opts.scopeId);
 		const existing = scopeId ? this.getScopeSync(scopeId) : null;
 		if (!existing) return null;
-		const { write, invalidate } = scopePolicyUpdate(opts, existing, nowISO());
+		const write = scopePolicyUpdate(opts, existing, nowISO());
 		if (this.db.prepare(write.sql).run(...write.values).changes !== 1)
 			throw new Error("scope_update_conflict");
-		if (invalidate && hasReadinessGenerationSync(this.db))
-			this.db.prepare(invalidate.sql).run(...invalidate.values);
 		return this.getScopeSync(existing.scope_id);
 	}
 

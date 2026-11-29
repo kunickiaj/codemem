@@ -14,10 +14,6 @@ import {
 	deleteEnrollmentWithoutTombstone,
 	seedEnrollment,
 } from "./coordinator-enrollment-test-fixtures.js";
-import {
-	INVALIDATE_FILLED_KEYS,
-	READINESS_GENERATION_PRESENT,
-} from "./coordinator-readiness-invalidation.js";
 
 export interface PeerRemovalApiFixture {
 	store: Store;
@@ -443,12 +439,7 @@ async function measureRequest(
 	if (f.freshStore) c.factory.mockImplementationOnce(f.freshStore);
 	const { response, sql } = await f.measure(() => c.post(options.body));
 	expect(response.status).toBe(200);
-	// A key fill clears readiness in its batch. A store that has not yet seen
-	// migration 0056 first checks for it, once.
-	const presence = sql.filter((query) => query === READINESS_GENERATION_PRESENT).length;
-	expect(presence).toBeLessThanOrEqual(options.oldRows);
-	expect(sql.length - presence).toBe(options.oldRows ? 11 : 8);
-	expect(sql.filter((query) => query === INVALIDATE_FILLED_KEYS)).toHaveLength(options.oldRows);
+	expect(sql).toHaveLength(options.oldRows ? 10 : 8);
 	expect(Math.max(...sql.map((query) => query.match(/\?/gu)?.length ?? 0))).toBe(6);
 	if (options.oldRows)
 		await deleteEnrollmentWithoutTombstone(f.exec, "group_id = ?", `${f.prefix}-legacy`);

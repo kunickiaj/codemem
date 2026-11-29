@@ -37,10 +37,9 @@ const test = it.extend<{ writer: CommitWriterFixture }>({
 	},
 });
 
-it("one owner grant yields one enrollment receipt with a preparation", async () => {
+it("one owner grant yields one enrollment receipt", async () => {
 	const f = await commitWriterFixture({ groups: ["group-a"] });
 	try {
-		await f.exec("UPDATE groups SET readiness_generation='prepared' WHERE group_id='group-a'");
 		const input = f.input();
 		const counts: number[] = [];
 		expect(
@@ -50,12 +49,6 @@ it("one owner grant yields one enrollment receipt with a preparation", async () 
 			}),
 		).toBe(true);
 		expect(counts).toEqual([1]);
-		expect(
-			f.db
-				.prepare("SELECT readiness_generation FROM groups WHERE group_id='group-a'")
-				.pluck()
-				.get(),
-		).toBeNull();
 	} finally {
 		f.close();
 	}
@@ -81,21 +74,12 @@ test("private confirmed writer commits ownership, every pinned group, audit and 
 	).toEqual({ attempt_state: "finalized", browser_state: "consumed", action: "link_created" });
 	const input = f.input();
 	const counts: number[] = [];
-	f.db.exec(
-		"UPDATE groups SET readiness_generation='prepared' WHERE group_id IN ('group-a','group-b')",
-	);
 	// Act
 	const committed = await commitOwnerEnrollment({
 		...input,
 		backend: captureEnrollmentBatch(input.backend, counts),
 	});
 	expect(counts).toEqual([2]);
-	expect(
-		f.db
-			.prepare("SELECT readiness_generation FROM groups WHERE group_id IN ('group-a','group-b')")
-			.pluck()
-			.all(),
-	).toEqual([null, null]);
 	const receipt = f.finalRow();
 	// Assert: a private writer receipt is not an SDK/browser verification claim.
 	expect(committed).toBe(true);

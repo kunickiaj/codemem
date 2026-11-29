@@ -55,9 +55,6 @@ for (const kind of ["SQLite", "D1"] as const) {
 			const plan = await prepareFirstLinkDeviceClaimBinding(db, input(), f.account.config, now);
 			if (!plan) throw new Error("expected first-link plan");
 			// Act
-			f.coordinator.db
-				.prepare("UPDATE groups SET readiness_generation='prepared' WHERE group_id=?")
-				.run(input().signer.groupId);
 			const counts: number[] = [];
 			await captureEnrollmentBatch(db, counts).batch(
 				deviceClaimBindingStatements(plan, "unused-binding", "unused-audit", {
@@ -74,12 +71,6 @@ for (const kind of ["SQLite", "D1"] as const) {
 			// Assert
 			expect(complete).toBe(true);
 			expect(counts).toEqual([state === "NULL" ? 1 : 0]);
-			expect(
-				f.coordinator.db
-					.prepare("SELECT readiness_generation FROM groups WHERE group_id=?")
-					.pluck()
-					.get(input().signer.groupId),
-			).toBe(state === "NULL" ? null : "prepared");
 			expect(receipt).toBeNull();
 			expect(
 				f.coordinator.db.prepare("SELECT * FROM coordinator_device_ownership_bindings").all(),

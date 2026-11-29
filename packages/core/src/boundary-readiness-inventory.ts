@@ -1,8 +1,3 @@
-import {
-	type BoundaryReadinessProject,
-	type BoundaryReadinessProjectState,
-	fitBoundaryReadinessProjects,
-} from "./coordinator-boundary-readiness.js";
 import type { Database } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import {
@@ -16,6 +11,16 @@ import {
 import { resolveProjectScope, type ScopeMapping } from "./scope-resolution.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { canonicalWorkspaceIdentity, type WorkspaceIdentityInput } from "./workspace-identity.js";
+
+type BoundaryReadinessProjectState = "waiting" | "adopted" | "rolled_back";
+
+interface BoundaryReadinessProject {
+	source_scope_id: string;
+	boundary_scope_id: string;
+	state: BoundaryReadinessProjectState;
+	own_rows_in_source: number;
+	own_rows_in_boundary: number;
+}
 
 /** Local adoption state, supplied by the caller that records adoption or rollback. */
 export interface BoundaryReadinessObservation {
@@ -245,16 +250,15 @@ function countOwnRows(memoryRows: readonly CountRow[], inventory: Inventory): vo
 }
 
 /**
- * Builds one group's record data from a consistent read snapshot. It changes
+ * Builds one group's local inventory from a consistent read snapshot. It changes
  * nothing, creates no identity or schema, and sends no request.
  *
- * Source-row identity failures throw instead of returning a complete-looking
- * list. The future sender must discard its old record on this failure.
+ * Source-row identity failures throw instead of returning a complete-looking list.
  */
 export function buildBoundaryReadinessInventory(
 	db: Database,
 	input: BoundaryReadinessInventoryInput,
-): { projects: BoundaryReadinessProject[]; omittedProjects: number } {
+): { projects: BoundaryReadinessProject[] } {
 	if (!input.coordinatorId.trim() || !input.groupId.trim() || !input.deviceId.trim()) {
 		throw new Error("boundary_readiness_inventory_invalid");
 	}
@@ -274,7 +278,7 @@ export function buildBoundaryReadinessInventory(
 						left.boundary_scope_id.localeCompare(right.boundary_scope_id) ||
 						left.source_scope_id.localeCompare(right.source_scope_id),
 				);
-			return fitBoundaryReadinessProjects(projects);
+			return { projects };
 		})
 		.deferred();
 }
