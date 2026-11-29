@@ -76,6 +76,13 @@ function writers(f: ProjectMoveFixture, ids: ReturnType<typeof worldIds>) {
 				ttlS: 180,
 				capabilities: { sync_features: features },
 			}),
+		/** The enrollment as a key that isn't SSH Ed25519 leaves it: an empty key ID. */
+		withoutEd25519Key: (deviceId: string) =>
+			f.exec(
+				"UPDATE enrolled_devices SET public_key = ?, key_id = '' WHERE device_id = ?",
+				"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ fixture",
+				deviceId,
+			),
 		removeFromTeam: (identityId: string) =>
 			store.recordTeamMemberRemoval({ groupId: ids.group, teamId: "team-x", identityId }),
 		revoke: (subjectKind: "device_id" | "ed25519_key", value: string) =>
@@ -244,6 +251,13 @@ const REFUSALS: Refusal[] = [
 			);
 			await w.revoke("ed25519_key", "b".repeat(64));
 		},
+		none,
+		() => ({ reason: "device_not_enrolled" }),
+		0,
+	],
+	[
+		"an asking device without an Ed25519 key",
+		(w) => w.withoutEd25519Key(w.ids.admin),
 		none,
 		() => ({ reason: "device_not_enrolled" }),
 		0,
@@ -482,6 +496,50 @@ function registerAuthorizedOnly(test: ProjectMoveTest) {
 		});
 }
 
+/*
+ * A key that isn't SSH Ed25519 is stored with an empty key ID. No fill ever gives
+ * it one, and the device can't sign a request, so the move must not wait for it.
+ */
+function registerKeylessMembers(test: ProjectMoveTest) {
+	test("leaves out a member without an Ed25519 key, logs it as excluded and doesn't wait for it", async ({
+		fixture,
+	}) => {
+		const w = await world(fixture);
+		await w.withoutEd25519Key(w.ids.member);
+		await w.exec("DELETE FROM presence_records WHERE device_id = ?", w.ids.member);
+
+		const result = await w.move();
+
+		expect(result).toMatchObject({ kind: "moved", move: { excluded_devices: [w.ids.member] } });
+		expect(await w.members()).toEqual([
+			{ device_id: w.ids.owner, role: "admin", status: "active" },
+		]);
+		expect(await w.logged()).toMatchObject([
+			{ excluded_devices_json: JSON.stringify([w.ids.member]) },
+		]);
+	});
+
+	test("logs a member without an Ed25519 key once when it is also excluded", async ({
+		fixture,
+	}) => {
+		const w = await world(fixture);
+		await w.withoutEd25519Key(w.ids.member);
+
+		const result = await w.move({ excludedDeviceIds: [w.ids.member] });
+
+		expect(result).toMatchObject({ kind: "moved", move: { excluded_devices: [w.ids.member] } });
+	});
+
+	test("refuses when the only members have no Ed25519 key", async ({ fixture }) => {
+		const w = await world(fixture);
+		await w.withoutEd25519Key(w.ids.member);
+		await w.withoutEd25519Key(w.ids.owner);
+
+		expect(await w.move()).toMatchObject({ kind: "refused", reason: "source_has_no_members" });
+		expect(await w.logged()).toHaveLength(0);
+	});
+}
+
 function registerExclusions(test: ProjectMoveTest) {
 	test("never copies an excluded member into any of the scope's boundaries", async ({
 		fixture,
@@ -562,6 +620,7 @@ export function registerProjectMoveContract(test: ProjectMoveTest): void {
 	registerMoving(test);
 	registerAuthorizedOnly(test);
 	registerExclusions(test);
+	registerKeylessMembers(test);
 	registerRefusals(test);
 	registerRaces(test);
 }
