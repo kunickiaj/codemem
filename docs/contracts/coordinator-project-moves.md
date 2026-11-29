@@ -295,3 +295,16 @@ again on every pull, and the peer never saves the scan position as its
 acknowledgement.
 
 The TypeScript types are in `packages/core/src/coordinator-project-moves.ts`.
+
+## Project discovery
+
+An enrolled device with migration enabled uses signed `PUT /v1/project-inventory` over HTTPS
+to replace its list for a group, up to 256 Projects and 64 KiB. Each item names
+the older scope, the Git address without credentials, its address style, and an
+optional label. Local paths and workspace IDs stay on the device.
+
+An admin reads `GET /v1/admin/groups/:group_id/project-inventory`. The
+coordinator checks the reporter's current enrollment and source membership on
+write and read. Migration 0059 adds the inventory on D1. Reports help the admin
+find Projects, and do not change permissions or replace the move checks.
+Different spellings of the same repository in one source wait for review.

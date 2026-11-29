@@ -5,6 +5,7 @@ import {
 	CANONICAL_PUBLIC_KEY,
 	EXPECTED_KEY_ID,
 } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { PROJECT_INVENTORY_MAX_ITEMS } from "./coordinator-project-inventory.js";
 import { ProjectMoveOperations } from "./coordinator-project-move-commit.js";
 import {
 	type CommitProjectMoveInput,
@@ -617,10 +618,67 @@ function registerExclusions(test: ProjectMoveTest) {
 }
 
 export function registerProjectMoveContract(test: ProjectMoveTest): void {
+	registerProjectInventoryContract(test);
 	registerMoving(test);
 	registerAuthorizedOnly(test);
 	registerExclusions(test);
 	registerKeylessMembers(test);
 	registerRefusals(test);
 	registerRaces(test);
+}
+
+function registerProjectInventoryContract(test: ProjectMoveTest) {
+	const address = "https://git.example/org/api.git";
+	const inventory = async (fixture: ProjectMoveFixture) => {
+		const w = await world(fixture);
+		const enrollment = await w.store.getEnrollment(w.ids.group, w.ids.owner);
+		if (!enrollment) throw new Error("Missing inventory reporter");
+		const entry = { source_scope_id: w.ids.source, style: "url" as const, address };
+		const input = {
+			groupId: w.ids.group,
+			deviceId: w.ids.owner,
+			publicKey: enrollment.public_key,
+			enrollmentCreatedAt: enrollment.created_at,
+		};
+		return { w, entry, input };
+	};
+	test("ignores a revoked reporter on read and refuses its next replacement", async ({
+		fixture,
+	}) => {
+		const { w, entry, input } = await inventory(fixture);
+		expect(await w.store.putProjectInventory({ ...input, projects: [entry] })).toBe("stored");
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([
+			{ ...entry, device_id: input.deviceId },
+		]);
+		await w.revoke("device_id", input.deviceId);
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
+		expect(await w.store.putProjectInventory({ ...input, projects: [] })).toBe("refused");
+	});
+
+	test("validates source and limits without replacing the prior list", async ({ fixture }) => {
+		const { w, entry, input } = await inventory(fixture);
+		const write = (projects: (typeof entry)[]) =>
+			w.store.putProjectInventory({ ...input, projects });
+		expect(await write([entry])).toBe("stored");
+		expect(await write([{ ...entry, source_scope_id: w.ids.other }])).toBe("refused");
+		expect(await write(Array.from({ length: PROJECT_INVENTORY_MAX_ITEMS + 1 }, () => entry))).toBe(
+			"refused",
+		);
+		expect(
+			await write(
+				Array.from({ length: PROJECT_INVENTORY_MAX_ITEMS }, () => ({
+					...entry,
+					address: `https://git.example/org/${"a".repeat(480)}.git`,
+				})),
+			),
+		).toBe("refused");
+		expect(
+			await write([
+				{ ...entry, address: "https://fixture-user:fixture-token@git.example/org/api.git" },
+			]),
+		).toBe("refused");
+		expect(await w.store.listProjectInventory(input.groupId)).toHaveLength(1);
+		expect(await write([])).toBe("stored");
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
+	});
 }

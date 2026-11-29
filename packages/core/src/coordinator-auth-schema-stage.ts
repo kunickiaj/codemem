@@ -36,6 +36,10 @@ import {
 	INVITE_TOKEN_SEAL_STORAGE_PRESENT_SQL,
 } from "./coordinator-invite-token-seal.js";
 import {
+	PROJECT_INVENTORY_MIGRATION,
+	PROJECT_INVENTORY_PRESENT,
+} from "./coordinator-project-inventory.js";
+import {
 	PROJECT_MOVES_MIGRATION_NAME,
 	PROJECT_MOVES_STORAGE_PRESENT_SQL,
 } from "./coordinator-project-moves.js";
@@ -138,6 +142,7 @@ const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Obj
 		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_readiness_bindings')
 		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_readiness_discards'))`,
 	[PROJECT_MOVES_MIGRATION_NAME]: PROJECT_MOVES_STORAGE_PRESENT_SQL,
+	[PROJECT_INVENTORY_MIGRATION]: PROJECT_INVENTORY_PRESENT,
 });
 
 /**

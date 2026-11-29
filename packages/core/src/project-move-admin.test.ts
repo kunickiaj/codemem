@@ -6,6 +6,8 @@ import { connect, type Database } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { getProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
+import { mappedProjectInventory } from "./project-inventory-client.js";
+import { projectRepositoryAddress } from "./project-inventory-repository.js";
 import { readLocalProjectMigrationReport } from "./project-migration-report.js";
 import {
 	listProjectMoveIssues,
@@ -33,9 +35,10 @@ import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 const NOW = "2026-11-28T10:00:00.000Z";
 const URL = "https://coordinator.example";
 const SOURCE = "team:test:default";
-const PROJECTS = ["repo:one", "repo:three", "repo:two"];
+const PROJECTS = ["one", "three", "two"].map((name) => `https://git.example/org/${name}.git`);
 const TEAM_DEVICES = ["a", "b", "c"];
 const ADMIN = TEAM_DEVICES[0];
+const GROUP = { coordinatorId: URL, groupId: "test" };
 const RAW_CONFIG = {
 	sync_coordinator_url: URL,
 	sync_coordinator_group: "test",
@@ -794,6 +797,106 @@ it("shows a stored device wait instead of an attention notice for the same Proje
 	await runProjectMoves(db, config, ADMIN, remote.effects);
 	await runProjectMoves(db, config, ADMIN, remote.effects);
 	expect(listProjectMoveIssues(db).map(({ reason }) => reason)).toEqual(["devices_not_updated"]);
+});
+
+it("moves a teammate-only Project and another Project reported on the next pass", async () => {
+	const inventory = [PROJECTS[0], PROJECTS[1]].map((project) => ({
+		source_scope_id: SOURCE,
+		style: "url" as const,
+		address: project,
+		device_id: "b",
+		display_name: "api",
+	}));
+	const { effects, move } = coordinator();
+	const readInventory = vi
+		.fn()
+		.mockResolvedValueOnce(inventory.slice(0, 1))
+		.mockResolvedValueOnce(inventory);
+	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
+	expect(move).toHaveBeenCalledTimes(1);
+	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
+	expect(move).toHaveBeenCalledTimes(2);
+	expect(recipients()).toEqual(
+		PROJECTS.slice(0, 2).map((project) => ({ project, kind: "team", recipient: "team" })),
+	);
+	for (const project of PROJECTS.slice(0, 2))
+		expect(
+			db
+				.prepare("SELECT scope_id FROM project_scope_mappings WHERE workspace_identity = ?")
+				.pluck()
+				.get(project),
+		).toBe(boundary(project));
+});
+
+it("holds two spellings of one repository and names the reporting devices", async () => {
+	const { effects, move } = coordinator();
+	const readInventory = async () =>
+		[
+			{ address: "https://git.example/org/api.git", style: "url" as const, device_id: "b" },
+			{ address: "GIT.EXAMPLE:org/api/", style: "git_scp" as const, device_id: "c" },
+		].map((entry) => ({ ...entry, source_scope_id: SOURCE, display_name: "api" }));
+	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
+	expect(move).not.toHaveBeenCalled();
+	expect(listProjectMoveIssues(db)).toHaveLength(2);
+	for (const issue of listProjectMoveIssues(db))
+		expect(issue).toMatchObject({
+			reason: "repository_alias_conflict",
+			devices: [{ name: "Device b" }, { name: "Device c" }],
+		});
+});
+
+it("holds an alias learned after the other spelling already moved", async () => {
+	const { effects, move } = coordinator();
+	const first = {
+		address: "https://git.example/org/api.git",
+		style: "url" as const,
+		device_id: "b",
+		source_scope_id: SOURCE,
+	};
+	const alias = {
+		...first,
+		address: "git.example:org/api.git",
+		style: "git_scp" as const,
+		device_id: "c",
+	};
+	const readInventory = vi.fn().mockResolvedValueOnce([first]).mockResolvedValueOnce([alias]);
+	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
+	expect(move).toHaveBeenCalledTimes(1);
+	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
+	expect(move).toHaveBeenCalledTimes(1);
+	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "repository_alias_conflict" }]);
+});
+
+it("holds a reported Project rather than overwriting another local mapping", async () => {
+	const address = PROJECTS[0];
+	mapProject(address, "local-default");
+	const { effects, move } = coordinator();
+	const readInventory = async () => [
+		{ address, style: "url" as const, source_scope_id: SOURCE, device_id: "b" },
+	];
+	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
+	expect(move).not.toHaveBeenCalled();
+	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "mapping_conflict" }]);
+});
+
+it("reports only Git identities mapped to older shared setups and strips credentials", () => {
+	mapProject(PROJECTS[0]);
+	mapProject("/private/local-project");
+	mapProject("https://git.example/org/personal.git", "personal");
+	mapProject("https://git.example/org/local.git", "local-default");
+	mapProject("https://fixture-user:fixture-token@git.example/org/unsafe.git");
+	scope("personal", "personal");
+	expect(mappedProjectInventory(db, GROUP)).toEqual([
+		{ address: PROJECTS[0], source_scope_id: SOURCE, style: "url" },
+	]);
+	expect(
+		projectRepositoryAddress(
+			"https://fixture-user:fixture-token@git.example/org/api.git?token=fixture",
+		),
+	).toEqual({
+		address: "https://git.example/org/api.git",
+		style: "url",
+	});
 });
 
 it("keeps the device outside the Team and adds only the new devices of the mapped people", async () => {

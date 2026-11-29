@@ -1,9 +1,6 @@
 import { type Database, tableExists } from "./db.js";
-import {
-	listProjectMoveCandidates,
-	type ProjectMoveCandidate,
-	projectMoveDevices,
-} from "./project-move-plan.js";
+import { inventoryMoveCandidates, readSavedProjectInventory } from "./project-inventory-client.js";
+import { type ProjectMoveCandidate, projectMoveDevices } from "./project-move-plan.js";
 
 type WaitReason = "devices_not_updated" | "device_keys_missing";
 const TABLE = "project_move_waits";
@@ -50,7 +47,7 @@ export function listProjectMoveWaitIssues(
 	const rows = waitRows(db);
 	if (!rows.length) return [];
 	const waits = new Map(rows.map((row) => [row.source_scope_id, row]));
-	return (candidates ?? listProjectMoveCandidates(db)).flatMap(
+	return (candidates ?? inventoryMoveCandidates(db, readSavedProjectInventory(db))).flatMap(
 		({ projectIdentity, projectName, sources }) => {
 			const [source] = sources;
 			const row = source && sources.length === 1 ? waits.get(source.scope_id) : undefined;
@@ -74,7 +71,9 @@ export function clearCompletedProjectMoveWaits(db: Database): void {
 	const rows = waitRows(db);
 	if (!rows.length) return;
 	const pending = new Set(
-		listProjectMoveCandidates(db).flatMap(({ sources }) => sources.map(({ scope_id }) => scope_id)),
+		inventoryMoveCandidates(db, readSavedProjectInventory(db)).flatMap(({ sources }) =>
+			sources.map(({ scope_id }) => scope_id),
+		),
 	);
 	const clear = db.prepare("DELETE FROM project_move_waits WHERE source_scope_id = ?");
 	for (const row of rows) {

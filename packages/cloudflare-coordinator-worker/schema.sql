@@ -2033,6 +2033,16 @@ CREATE TABLE IF NOT EXISTS coordinator_metadata (
   updated_at TEXT NOT NULL
 );
 
+-- migration 0059_add_project_inventory.sql
+CREATE TABLE IF NOT EXISTS coordinator_project_inventory (
+  group_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  enrollment_created_at TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  projects_json TEXT NOT NULL,
+  PRIMARY KEY (group_id, device_id)
+);
+
 -- migration 0058_add_project_moves.sql: one logged move per Project moved to its own boundary.
 CREATE TABLE IF NOT EXISTS coordinator_project_moves (
   boundary_scope_id TEXT PRIMARY KEY,

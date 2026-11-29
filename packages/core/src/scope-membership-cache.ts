@@ -10,6 +10,7 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { sendProjectInventory } from "./project-inventory-client.js";
 import { adoptProjectMoves, parseProjectMoves } from "./project-move-device.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
@@ -28,7 +29,7 @@ import {
 	type ScopeMembershipSnapshot,
 } from "./scope-membership-snapshot.js";
 import { buildAuthHeaders } from "./sync-auth.js";
-import { buildBaseUrl, requestJson } from "./sync-http-client.js";
+import { buildBaseUrl, normalizedCoordinatorId, requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 
 export {
@@ -555,6 +556,7 @@ export async function refreshScopeMembershipCache(
 			);
 			opts.signal?.throwIfAborted();
 			const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
+			await publishRefreshedInventory(db, authority, opts, error);
 			const membershipCount = snapshot.batches.reduce(
 				(count, batch) => count + batch.memberships.length,
 				0,
@@ -581,6 +583,20 @@ export async function refreshScopeMembershipCache(
 	if (refreshed === results.length) status = "refreshed";
 	else if (refreshed === 0) status = "stale";
 	return { status, coordinatorId, groups: results };
+}
+
+async function publishRefreshedInventory(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+	opts: RefreshScopeMembershipCacheOptions,
+	refreshError: string | null,
+) {
+	if (refreshError || !opts.syncBoundaryMigrationEnabled || opts.fetchers || !clean(opts.remoteUrl))
+		return;
+	const remote = coordinatorUrl(opts);
+	if (normalizedCoordinatorId(remote) !== normalizedCoordinatorId(authority.coordinatorId)) return;
+	// Discovery failure does not invalidate the authorization snapshot.
+	await sendProjectInventory(db, { ...authority, coordinatorId: remote }, opts).catch(() => {});
 }
 
 /**

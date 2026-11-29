@@ -1,6 +1,13 @@
 import type { Context, Hono } from "hono";
 import type { DeviceAuthLinkDeps } from "./coordinator-device-auth-link.js";
 import {
+	ADMIN_PROJECT_INVENTORY_PATH,
+	PROJECT_INVENTORY_MAX_BYTES,
+	PROJECT_INVENTORY_MAX_ITEMS,
+	PROJECT_INVENTORY_PATH,
+	parseInventoryEntry,
+} from "./coordinator-project-inventory.js";
+import {
 	type CommitProjectMoveInput,
 	type CommitProjectMoveResult,
 	MAX_PROJECT_MOVE_EXCLUSIONS,
@@ -107,12 +114,13 @@ async function signedCaller(
 	deps: ProjectMoveRouteDeps,
 	store: CoordinatorStore,
 	groupId: string,
+	body: Uint8Array = new Uint8Array(),
 ): Promise<Response | CoordinatorEnrollment> {
 	const auth = await deps.authorizeRequest(store, {
 		method: c.req.method,
 		url: c.req.url,
 		groupId,
-		body: new Uint8Array(),
+		body,
 		deviceId: c.req.header("X-Opencode-Device") ?? null,
 		signature: c.req.header("X-Opencode-Signature") ?? null,
 		timestamp: c.req.header("X-Opencode-Timestamp") ?? null,
@@ -154,4 +162,60 @@ async function listMoves(c: Context, deps: ProjectMoveRouteDeps): Promise<Respon
 export function registerCoordinatorProjectMoveRoutes(app: Hono, deps: ProjectMoveRouteDeps): void {
 	app.post(PROJECT_MOVE_COMMIT_PATH, (c) => adminMove(c, deps));
 	app.get(PROJECT_MOVES_PATH, (c) => listMoves(c, deps));
+	app.put(PROJECT_INVENTORY_PATH, (c) => putInventory(c, deps));
+	app.get(ADMIN_PROJECT_INVENTORY_PATH, (c) => listInventory(c, deps));
+}
+
+async function putInventory(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
+	const raw = await deps.readRequestBytes(c, PROJECT_INVENTORY_MAX_BYTES);
+	if (raw == null) return c.json({ error: "body_too_large" }, 413);
+	const data = deps.parseJsonObject(raw);
+	const groupId = data && text(data, "group_id");
+	if (
+		!groupId ||
+		!Array.isArray(data?.projects) ||
+		data.projects.length > PROJECT_INVENTORY_MAX_ITEMS
+	)
+		return c.json({ error: "project_inventory_invalid" }, 400);
+	const projects = data.projects.map(parseInventoryEntry);
+	if (projects.some((entry) => entry === null))
+		return c.json({ error: "project_inventory_invalid" }, 400);
+	const store = deps.storeFactory();
+	try {
+		const caller = await signedCaller(c, deps, store, groupId, raw);
+		if (caller instanceof Response) return caller;
+		const result = await store.putProjectInventory({
+			groupId,
+			deviceId: caller.device_id,
+			publicKey: caller.public_key,
+			enrollmentCreatedAt: caller.created_at,
+			projects: projects.filter((entry) => entry !== null),
+		});
+		if (result === "stored") return c.json({ ok: true });
+		if (result === "refused") return c.json({ error: "project_inventory_refused" }, 403);
+		return c.json({ error: "project_inventory_unavailable" }, 503);
+	} catch {
+		return c.json({ error: "project_inventory_unavailable" }, 503);
+	} finally {
+		await store.close();
+	}
+}
+
+async function listInventory(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
+	const auth = deps.authorizeAdmin(c.req.header("X-Codemem-Coordinator-Admin"));
+	const limited = deps.rateLimitedResponse(c, auth.ok ? "admin" : c.req.path, {
+		authenticated: auth.ok,
+	});
+	if (limited) return limited;
+	if (!auth.ok) return c.json({ error: auth.error }, 401);
+	const store = deps.storeFactory();
+	try {
+		const projects = await store.listProjectInventory(c.req.param("group_id") ?? "");
+		if (!projects) return c.json({ error: "project_inventory_unavailable" }, 503);
+		return c.json({ projects }, 200, { "Cache-Control": "no-store" });
+	} catch {
+		return c.json({ error: "project_inventory_unavailable" }, 503);
+	} finally {
+		await store.close();
+	}
 }

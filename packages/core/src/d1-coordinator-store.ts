@@ -243,6 +243,10 @@ import {
 } from "./coordinator-peer-discovery.js";
 import type { CoordinatorPeerRemovalLookupInput } from "./coordinator-peer-removal-query.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
+import {
+	type CoordinatorProjectInventoryStore,
+	ProjectInventoryOperations,
+} from "./coordinator-project-inventory.js";
 import { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
 import {
 	type ProjectMoveOperations,
@@ -1815,6 +1819,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly deviceRemovals: DeviceRemovalOperations;
 	private removalSchemaSeen = false;
 	private readonly projectMoves: ProjectMoveOperations;
+	private readonly projectInventory: ProjectInventoryOperations;
 	private readonly teamMemberRemovals: TeamMemberRemovalOperations;
 	private readonly teamGroupBindings: TeamGroupBindingOperations;
 	private readonly inviteRevocations: InviteRevocationOperations;
@@ -1855,6 +1860,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.projectMoves = projectMoveOperations(ledgerBackend, options.authClock);
+		this.projectInventory = new ProjectInventoryOperations(ledgerBackend);
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
@@ -2739,6 +2745,16 @@ export class D1CoordinatorStore implements CoordinatorStore {
 
 	listProjectMoves(groupId: string) {
 		return this.projectMoves.listProjectMoves(groupId);
+	}
+
+	putProjectInventory(
+		input: Parameters<CoordinatorProjectInventoryStore["putProjectInventory"]>[0],
+	) {
+		return this.projectInventory.putProjectInventory(input);
+	}
+
+	listProjectInventory(groupId: string) {
+		return this.projectInventory.listProjectInventory(groupId);
 	}
 
 	async recordTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
