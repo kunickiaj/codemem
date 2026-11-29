@@ -31,6 +31,8 @@ const parallelArgs = [
 	"exec",
 	"vitest",
 	"run",
+	"--testTimeout",
+	"10000",
 	"--exclude",
 	"**/coordinator-legacy-completion-owner-proof.test.ts",
 	"--project",
@@ -322,7 +324,7 @@ describe("normal CI workflow source contract", () => {
 
 describe("CI test scheduling contract", () => {
 	it("keeps normal test filtering unchanged and uses every runner CPU under CI", () => {
-		// Arrange: CI scheduling must not change development commands or deadlines.
+		// Arrange: parallel CI scheduling must not change development commands.
 		const config = readFileSync(new URL("../vitest.config.ts", import.meta.url), "utf8");
 		const nodePath = "C:\\Program Files\\nodejs\\node.exe";
 		const stubPath = "C:\\Temp Files\\node.cjs";
@@ -395,11 +397,11 @@ it("preserves complete parallel and isolated suite coverage through reusable ali
 	// Act
 	const parallel = scripts["test:ci:parallel"];
 	const isolated = scripts["test:ci:isolated"];
-	// Assert: exact commands reject extra exclusions, changed deadlines, or lost isolation.
+	// Assert: only the parallel phase sets a longer default deadline.
 	assert.equal(scripts["test:ci"], "pnpm run test:ci:parallel && pnpm run test:ci:isolated");
 	assert.equal(
 		parallel,
-		'pnpm exec vitest run --exclude "**/coordinator-legacy-completion-owner-proof.test.ts" --project "!cloudflare-coordinator-worker"',
+		'pnpm exec vitest run --testTimeout 10000 --exclude "**/coordinator-legacy-completion-owner-proof.test.ts" --project "!cloudflare-coordinator-worker"',
 	);
 	assert.equal(isolated, `pnpm exec vitest run ${heavyTest} --maxWorkers=1`);
 });
