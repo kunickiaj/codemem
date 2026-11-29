@@ -4540,12 +4540,47 @@ function filterOpsForPeer(
 // Peer row mapping — deduplicated helper (fix #4)
 // ---------------------------------------------------------------------------
 
-function pullCursorBeforeMoveHold(
-	filtered: ReturnType<typeof filterOpsForPeer>,
-	next: string | null,
-	since: string | null,
-): string | null {
-	return filtered.cursorBeforeHold === undefined ? next : (filtered.cursorBeforeHold ?? since);
+// Bound synchronous lookahead. The peer can continue scanning on its next pull
+// without using the scan position as its acknowledgement.
+const MAX_PROJECT_MOVE_PULL_WINDOWS = 4;
+
+function isPullScanContinuation(resume: string | undefined, firstEnd: string): resume is string {
+	return resume !== undefined && resume.length <= 512 && resume.includes("|") && resume >= firstEnd;
+}
+
+function loadPeerPullWindow(
+	store: MemoryStore,
+	options: Parameters<typeof loadReplicationOpsForPeer>[1] & { deviceId: string },
+	peer: { deviceId: string; supportsReassignScope: boolean; scanSince?: string },
+) {
+	const read = (since: string | null) => {
+		const page = loadReplicationOpsForPeer(store.db, { ...options, since });
+		if (page.reset_required) return page;
+		return {
+			...page,
+			filtered: filterOpsForPeer(store, peer.deviceId, options.deviceId, page.ops, peer),
+		};
+	};
+	const first = read(options.since);
+	if (first.reset_required) return first;
+	const before = first.filtered.cursorBeforeHold;
+	const ack = before === undefined ? first.nextCursor : (before ?? options.since);
+	if (before === undefined || !first.nextCursor) return { ...first, ack, scanCursor: null };
+
+	const resume = peer.scanSince;
+	let page = first;
+	let scanCursor: string | null = first.nextCursor;
+	const continuing = isPullScanContinuation(resume, scanCursor);
+	if (continuing) scanCursor = resume;
+	for (let windows = 1; scanCursor && windows < MAX_PROJECT_MOVE_PULL_WINDOWS; windows++) {
+		if (!continuing && page.filtered.allowed.length > 0) break;
+		const next = read(scanCursor);
+		if (next.reset_required) break;
+		page = next;
+		scanCursor = page.nextCursor;
+		if (page.filtered.allowed.length > 0) break;
+	}
+	return { ...page, ack, scanCursor };
 }
 
 function claimedLocalActorScopeStatus(
@@ -5894,6 +5929,61 @@ function opsWithinLimit(ops: ReplicationOp[], limit: number | undefined): Replic
 	return entriesWithinLimit("op", ops, (op) => op.op_id, limit);
 }
 
+function servePeerPullWindow(
+	c: Context,
+	store: MemoryStore,
+	scope: Extract<ReturnType<typeof parseSyncScopeRequest>, { ok: true }>,
+	ids: { local: string; peer: string },
+	maxEntryBytes: number | undefined,
+) {
+	const rawLimit = Number.parseInt(c.req.query("limit") ?? "200", 10);
+	const generation = Number.parseInt(c.req.query("generation") ?? "", 10);
+	const result = loadPeerPullWindow(
+		store,
+		{
+			since: c.req.query("since") ?? null,
+			limit: Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 1000)) : 200,
+			deviceId: ids.local,
+			generation: Number.isFinite(generation) ? generation : null,
+			snapshotId: c.req.query("snapshot_id") ?? null,
+			baselineCursor: c.req.query("baseline_cursor") ?? null,
+			scopeId: scope.mode === "scoped" ? scope.scope_id : undefined,
+		},
+		{
+			deviceId: ids.peer,
+			scanSince: c.req.query("scan_since"),
+			supportsReassignScope: supportsSyncFeature(
+				c.req.header(SYNC_FEATURES_HEADER),
+				"reassign_scope",
+			),
+		},
+	);
+	if (result.reset_required)
+		return c.json(
+			{
+				error: "reset_required",
+				sync_capability: LOCAL_SYNC_CAPABILITY,
+				...addSyncScopeToBoundary(result.reset, scope.scope_id),
+			},
+			409,
+		);
+	const { ack, scanCursor, boundary, filtered } = result;
+	return c.json({
+		reset_required: false,
+		sync_capability: LOCAL_SYNC_CAPABILITY,
+		scope_id: scope.scope_id,
+		generation: boundary.generation,
+		snapshot_id: boundary.snapshot_id,
+		baseline_cursor: boundary.baseline_cursor,
+		retained_floor_cursor: boundary.retained_floor_cursor,
+		ops: opsWithinLimit(filtered.allowed, maxEntryBytes),
+		next_cursor: ack,
+		...(scanCursor ? { scan_cursor: scanCursor } : {}),
+		skipped: filtered.skipped,
+		skipped_detail: filtered.skippedDetail,
+	});
+}
+
 /** Report transfer limits and windows without exposing other read failures. */
 function syncReadFailureResponse(c: Context, err: unknown): Response {
 	if (err instanceof SyncEntryTooLargeError) return c.json(err.toResponseBody(), 409);
@@ -6238,55 +6328,13 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			if (!scopeRequest.ok) {
 				return syncScopeResetResponse(c, scopeRequest.reason);
 			}
-			const since = c.req.query("since") ?? null;
-			const rawLimit = Number.parseInt(c.req.query("limit") ?? "200", 10);
-			const rawGeneration = c.req.query("generation");
-			const generation =
-				rawGeneration != null && rawGeneration.trim().length > 0
-					? Number.parseInt(rawGeneration, 10)
-					: null;
-			const snapshotId = c.req.query("snapshot_id") ?? null;
-			const baselineCursor = c.req.query("baseline_cursor") ?? null;
-			const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 1000)) : 200;
-			const result = loadReplicationOpsForPeer(store.db, {
-				since,
-				limit,
-				deviceId: localDeviceId,
-				generation: Number.isFinite(generation) ? generation : null,
-				snapshotId,
-				baselineCursor,
-				scopeId: scopeRequest.mode === "scoped" ? scopeRequest.scope_id : undefined,
-			});
-			if (result.reset_required) {
-				return c.json(
-					{
-						error: "reset_required",
-						sync_capability: LOCAL_SYNC_CAPABILITY,
-						...addSyncScopeToBoundary(result.reset, scopeRequest.scope_id),
-					},
-					409,
-				);
-			}
-			const { ops, nextCursor, boundary } = result;
-			const filtered = filterOpsForPeer(store, peerDeviceId, localDeviceId, ops, {
-				supportsReassignScope: supportsSyncFeature(
-					c.req.header(SYNC_FEATURES_HEADER),
-					"reassign_scope",
-				),
-			});
-			return c.json({
-				reset_required: false,
-				sync_capability: LOCAL_SYNC_CAPABILITY,
-				scope_id: scopeRequest.scope_id,
-				generation: boundary.generation,
-				snapshot_id: boundary.snapshot_id,
-				baseline_cursor: boundary.baseline_cursor,
-				retained_floor_cursor: boundary.retained_floor_cursor,
-				ops: opsWithinLimit(filtered.allowed, entryByteLimit(mode)),
-				next_cursor: pullCursorBeforeMoveHold(filtered, nextCursor, since),
-				skipped: filtered.skipped,
-				skipped_detail: filtered.skippedDetail,
-			});
+			return servePeerPullWindow(
+				c,
+				store,
+				scopeRequest,
+				{ local: localDeviceId, peer: peerDeviceId },
+				entryByteLimit(mode),
+			);
 		} catch (err) {
 			return syncReadFailureResponse(c, err);
 		}

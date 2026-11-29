@@ -287,4 +287,11 @@ codemem keeps this backup until you remove it. Run
 `codemem sync migration status` to see the backup path and size, and how many
 rows still carry each older scope on this device.
 
+Incremental pulls can continue delivering other memories from the older setup
+while these copies wait. The reply's `next_cursor` stops before the first held
+copy. A peer can send the reply's separate `scan_cursor` as `scan_since` on its
+next request to keep looking ahead. The serving device checks the held window
+again on every pull, and the peer never saves the scan position as its
+acknowledgement.
+
 The TypeScript types are in `packages/core/src/coordinator-project-moves.ts`.

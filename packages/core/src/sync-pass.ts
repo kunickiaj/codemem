@@ -328,6 +328,7 @@ function isValidIncrementalOpsResponse(payload: Record<string, unknown> | null):
 	retained_floor_cursor: string | null;
 	ops: unknown[];
 	next_cursor: string | null;
+	scan_cursor?: unknown;
 	skipped: number;
 } {
 	if (payload?.reset_required !== false) return false;
@@ -1115,6 +1116,83 @@ interface ScopedPeerPullOptions {
 	invalidateCompletedBoundary?: () => void;
 }
 
+// Read-ahead is a hint, separate from the durable cursor. A restart can safely
+// replay it, as op IDs make a repeated delivery idempotent.
+const scopedPullScanPositions = new Map<string, string>();
+const MAX_SCOPED_PULL_SCAN_POSITIONS = 256;
+
+function scopedPullScanKey(db: Database, options: ScopedPeerPullOptions, since: string | null) {
+	if (db.memory) return null;
+	const { scope, peerDeviceId, pairingInstanceId, pinnedFingerprint } = options;
+	return JSON.stringify([
+		db.name,
+		options.deviceId,
+		peerDeviceId,
+		pairingInstanceId,
+		pinnedFingerprint,
+		scope.scope_id,
+		scope.sync_reset,
+		since,
+	]);
+}
+
+function rememberScopedPullScan(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	input: { since: string | null; ack: string | null; scan: unknown; requested: string | undefined },
+) {
+	const previous = scopedPullScanKey(db, options, input.since);
+	if (previous) scopedPullScanPositions.delete(previous);
+	const { scan, requested, ack } = input;
+	if (typeof scan !== "string" || scan.length > 512 || !cursorAdvances(requested ?? ack, scan))
+		return;
+	const key = scopedPullScanKey(db, options, ack);
+	if (!key) return;
+	scopedPullScanPositions.set(key, scan);
+	if (scopedPullScanPositions.size <= MAX_SCOPED_PULL_SCAN_POSITIONS) return;
+	const oldest = scopedPullScanPositions.keys().next().value;
+	if (oldest !== undefined) scopedPullScanPositions.delete(oldest);
+}
+
+function scopedIncrementalPullTarget(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	since: string | null,
+) {
+	const { baseUrl, scope, limit } = options;
+	const scanKey = scopedPullScanKey(db, options, since);
+	const scanSince = scanKey === null ? undefined : scopedPullScanPositions.get(scanKey);
+	const query = new URLSearchParams({
+		scope_id: scope.scope_id,
+		since: since ?? "",
+		limit: String(limit),
+		generation: String(scope.sync_reset.generation),
+		snapshot_id: scope.sync_reset.snapshot_id,
+	});
+	if (scope.sync_reset.baseline_cursor)
+		query.set("baseline_cursor", scope.sync_reset.baseline_cursor);
+	if (scanSince) query.set("scan_since", scanSince);
+	return { url: `${baseUrl}/v1/ops?${query}`, scanSince };
+}
+
+function saveScopedIncrementalProgress(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	lastApplied: string | null,
+	payload: { next_cursor: string | null; scan_cursor?: unknown },
+	scanSince?: string,
+) {
+	const candidate = asOptionalCursor(payload.next_cursor);
+	const advanced = cursorAdvances(lastApplied, candidate);
+	if (advanced) saveInboundScopeCursor(db, options, candidate);
+	rememberScopedPullScan(db, options, {
+		since: lastApplied,
+		ack: advanced ? candidate : lastApplied,
+		scan: payload.scan_cursor,
+		requested: scanSince,
+	});
+}
+
 function resetScopedPullProgress(db: Database, options: ScopedPeerPullOptions): void {
 	// Dropping completion first prevents an interrupted reset from skipping recovery.
 	options.invalidateCompletedBoundary?.();
@@ -1244,7 +1322,7 @@ async function syncOneScope(
 	db: Database,
 	options: ScopedPeerPullOptions,
 ): Promise<SyncScopeResult> {
-	const { peerDeviceId, baseUrl, deviceId, scope, keysDir, dbPath, scanner, limit } = options;
+	const { peerDeviceId, baseUrl, deviceId, scope, keysDir, dbPath, scanner } = options;
 	const bootstrapOptions = scopedBootstrapOptions(db, options);
 	const scopeId = scope.scope_id;
 
@@ -1403,17 +1481,7 @@ async function syncOneScope(
 
 	// Incremental: pull /v1/ops?scope_id=X&since=<lastApplied>.
 	try {
-		const queryParams = new URLSearchParams({
-			scope_id: scopeId,
-			since: lastApplied ?? "",
-			limit: String(limit),
-			generation: String(scope.sync_reset.generation),
-			snapshot_id: scope.sync_reset.snapshot_id,
-		});
-		if (scope.sync_reset.baseline_cursor) {
-			queryParams.set("baseline_cursor", scope.sync_reset.baseline_cursor);
-		}
-		const url = `${baseUrl}/v1/ops?${queryParams.toString()}`;
+		const { url, scanSince } = scopedIncrementalPullTarget(db, options, lastApplied);
 		requireScopeTransfer(db, options);
 		const headers = {
 			...buildDirectPeerAuthHeaders({
@@ -1569,7 +1637,6 @@ async function syncOneScope(
 		}
 
 		options.validateCurrentAuthorization?.();
-		const inboundCursorCandidate = asOptionalCursor(payload.next_cursor);
 		// Never advance the inbound cursor past a pass that had apply errors: a
 		// failed op that was not durably recorded would otherwise be skipped
 		// forever (silent data loss). Holding the cursor retries it next pass.
@@ -1580,9 +1647,8 @@ async function syncOneScope(
 				`[codemem] sync: holding inbound cursor for scope ${scopeId} — ${applied.errors.length} op(s) failed to apply and will be retried\n`,
 			);
 		}
-		if (applied.errors.length === 0 && cursorAdvances(lastApplied, inboundCursorCandidate)) {
-			saveInboundScopeCursor(db, options, inboundCursorCandidate);
-		}
+		if (applied.errors.length === 0)
+			saveScopedIncrementalProgress(db, options, lastApplied, payload, scanSince);
 
 		if (applied.errors.length > 0) {
 			// Cursor was held (apply errors) — inbound replication for this scope
