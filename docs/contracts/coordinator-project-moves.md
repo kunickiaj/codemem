@@ -184,11 +184,19 @@ harder to recover.
 Peers that advertise Project move support receive the reason a snapshot row
 is inactive: a proven deletion, a reassignment marker, or an unknown cause.
 The receiver keeps deletion evidence on the row even if it learns about the
-move later. It retains a durable tombstone when the creator serves its own
-deletion. During a move it also checks retained tombstones for the same key
-and creator in either scope. A retained deletion prevents a live arrival at
-the same clock or an older one from reviving the memory. Replaying cleanup
-does not remove an equal-clock live winner already stored in the boundary.
+move later. It retains the deletion clock when the creator sends a delete or
+serves its own deletion. During a move, a tombstone for the same key and
+creator counts as proof only if it has that stored deletion clock or a
+matching delete op that was not part of a re-filing. An older backfill could
+record both kinds of ops as tombstones. Once the op is pruned, a backfilled
+clock alone is unknown. Ordinary sync still uses the existing tombstone rules.
+
+The move rule checks proven deletions in both authorized scopes. A proven
+deletion blocks a fresh live arrival at the same or an older clock. It removes
+stored live copies only when it is newer than every matching live version,
+and it leaves no live copy to re-file. If the same author and legacy key
+match multiple live rows without a verified memory identity, the move leaves
+those rows readable for manual repair.
 
 A delete targets an attributed copy only when the authenticated sender created
 it or the coordinator's retained proofs bind both devices to the same identity

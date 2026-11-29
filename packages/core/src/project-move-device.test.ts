@@ -6,7 +6,8 @@ import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
 import { connectReadOnly } from "./db.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
-import { storeTombstone } from "./memory-tombstones.js";
+import { verifyAuthenticatedMemorySource } from "./memory-source-identity.js";
+import { ensureMemoryTombstoneSchema } from "./memory-tombstones.js";
 import { getProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import { reconcilePreviouslyPulledProjectMove } from "./project-move-arrival.js";
@@ -16,6 +17,7 @@ import {
 	type MoveState,
 	planProjectMove,
 } from "./project-move-arrival-plan.js";
+import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import {
 	adoptProjectMoves,
 	projectMoveSourceCounts,
@@ -381,18 +383,22 @@ function producedMoveSnapshot(scopeId: string, projectMoveEvidence = true) {
 	}).items;
 }
 
-function producerInactiveCopy(evidence: "deleted" | "unknown") {
+function producerInactiveCopy(evidence: "deleted" | "unknown", key = "received-copy") {
 	db().exec("SAVEPOINT producer");
-	const id = memory({ id: "received-copy", scope: boundary, origin: peer });
-	db()
-		.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = 4, metadata_json = ?
+	try {
+		db().prepare("DELETE FROM memory_items WHERE import_key = ?").run(key);
+		const id = memory({ id: key, scope: boundary, origin: peer });
+		db()
+			.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = 4, metadata_json = ?
 		WHERE id = ?`)
-		.run(now, JSON.stringify({ clock_device_id: peer }), id);
-	if (evidence === "deleted") seedMatrixDeleteEvidence(boundary, 4, "received-copy");
-	const items = producedMoveSnapshot(boundary);
-	db().exec("ROLLBACK TO producer; RELEASE producer");
-	expect(items).toHaveLength(1);
-	return items;
+			.run(now, JSON.stringify({ clock_device_id: peer }), id);
+		if (evidence === "deleted") seedMatrixDeleteEvidence(boundary, 4, key);
+		const items = producedMoveSnapshot(boundary);
+		expect(items).toHaveLength(1);
+		return items;
+	} finally {
+		db().exec("ROLLBACK TO producer; RELEASE producer");
+	}
 }
 
 it.each(["merge", "replace"] as const)(
@@ -436,23 +442,109 @@ it("remembers a proven snapshot deletion applied before a move", async () => {
 	expect(receivedCopies()).toEqual([]);
 });
 
+it("does not export a backfilled legacy re-filing as a proven deletion after op pruning", async () => {
+	await announce({ listMoves: async () => ({ moves: [] }) });
+	db().exec("SAVEPOINT producer");
+	const id = memory({ id: "received-copy", scope: boundary, origin: peer });
+	db()
+		.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = 4, metadata_json = ?
+		WHERE id = ?`)
+		.run(now, JSON.stringify({ clock_device_id: peer }), id);
+	seedMatrixDeleteEvidence(boundary, 4, "received-copy");
+	db().exec(`UPDATE replication_ops SET op_id = '~scope-reassign:fixture:0-delete'
+		WHERE entity_id = 'received-copy'; DROP TABLE memory_tombstones;`);
+	ensureMemoryTombstoneSchema(db());
+	db().exec("DELETE FROM replication_ops WHERE entity_id = 'received-copy'");
+	const items = producedMoveSnapshot(boundary);
+	db().exec("ROLLBACK TO producer; RELEASE producer");
+	expect(items).toHaveLength(1);
+	const held = memory({ id: "received-copy", origin: peer });
+	await announce();
+	expect(mergeBootstrapSnapshot(db(), peer, items, matrixReset(boundary)).ok).toBe(true);
+	expect(store.get(held)).toMatchObject({ scope_id: boundary, active: 1, body_text: "Test body" });
+	expect(JSON.parse(items[0]?.payload_json ?? "{}")).toMatchObject({ inactive_kind: "inactive" });
+});
+
+const identifiedMoveKey = `memory-source-v1:${Buffer.from(peer).toString("base64url")}:df8ea06a-6c06-4d48-8fae-af3d220802f6`;
+
+it.each([
+	{ key: identifiedMoveKey, expectedScopes: [] },
+	{ key: "ambiguous-key", expectedScopes: [boundary, source].sort() },
+])(
+	"compares both held copies before applying a proven deletion to $key",
+	async ({ key, expectedScopes }) => {
+		await announce({ listMoves: async () => ({ moves: [] }) });
+		if (key === identifiedMoveKey) verifyMoveKey(key);
+		const items = producerInactiveCopy("deleted", key);
+		expect(applyBootstrapSnapshot(db(), peer, items, matrixReset(boundary)).ok).toBe(true);
+		db().prepare("DELETE FROM memory_items WHERE import_key = ?").run(key);
+		seedMoveLive(key, source, 2);
+		seedMoveLive(key, boundary, 3);
+		await announce();
+		expect(
+			liveMoveRows(key)
+				.map(({ scope_id }) => scope_id)
+				.sort(),
+		).toEqual(expectedScopes);
+		reconcilePreviouslyPulledProjectMove(db(), source, boundary);
+		expect(
+			liveMoveRows(key)
+				.map(({ scope_id }) => scope_id)
+				.sort(),
+		).toEqual(expectedScopes);
+	},
+);
+
+function verifyMoveKey(key: string) {
+	db().transaction(() =>
+		verifyAuthenticatedMemorySource(db(), {
+			entityId: key,
+			verifiedPeerDeviceId: peer,
+		}),
+	)();
+}
+
+function seedMoveLive(key: string, scope: string, rev: number) {
+	const id = memory({ id: key, origin: peer, scope });
+	db()
+		.prepare("UPDATE memory_items SET rev = ?, metadata_json = ? WHERE id = ?")
+		.run(rev, JSON.stringify({ clock_device_id: peer }), id);
+}
+
+function liveMoveRows(
+	key: string,
+): Array<{ id: number; scope_id: string; rev: number; body_text: string }> {
+	return db()
+		.prepare(`SELECT id, scope_id, rev, body_text FROM memory_items
+		WHERE import_key = ? AND active = 1 AND deleted_at IS NULL ORDER BY scope_id`)
+		.all(key) as ReturnType<typeof liveMoveRows>;
+}
+
+it.each(["ops", "snapshot merge", "snapshot"] as const)(
+	"applies a fresh proven %s deletion to both copies of a verified memory",
+	async (path) => {
+		await announce();
+		const key = identifiedMoveKey;
+		verifyMoveKey(key);
+		seedMoveLive(key, source, 2);
+		seedMoveLive(key, boundary, 3);
+		if (path === "ops") {
+			receiveAuthorDelete(key, boundary, 4);
+		} else {
+			const apply = path === "snapshot merge" ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
+			expect(
+				apply(db(), peer, producerInactiveCopy("deleted", key), matrixReset(boundary)).ok,
+			).toBe(true);
+		}
+		expect(liveMoveRows(key)).toEqual([]);
+	},
+);
+
 it.each(["ops", "snapshot merge", "snapshot"] as const)(
 	"blocks a stale %s arrival using the writer's durable deletion in the other move scope",
 	async (path) => {
 		await announce();
-		storeTombstone(
-			db(),
-			{
-				import_key: "received-copy",
-				scope_id: source,
-				author_device_id: peer,
-				clock_rev: 3,
-				clock_updated_at: now,
-				clock_device_id: peer,
-				verified: true,
-			},
-			{ replaceClock: true },
-		);
+		seedRetainedPersonDelete("received-copy", source, 3);
 		applyTestArrival(path, boundary, 3, now, { validateScope: true });
 		expect(
 			db()
@@ -467,19 +559,7 @@ it.each(["ops", "snapshot merge", "snapshot"] as const)(
 
 it("discards a stale boundary pull when learning the move after the deleted row was pruned", async () => {
 	await announce({ listMoves: async () => ({ moves: [] }) });
-	storeTombstone(
-		db(),
-		{
-			import_key: "received-copy",
-			scope_id: source,
-			author_device_id: peer,
-			clock_rev: 3,
-			clock_updated_at: now,
-			clock_device_id: peer,
-			verified: true,
-		},
-		{ replaceClock: true },
-	);
+	seedRetainedPersonDelete("received-copy", source, 3);
 	applyTestArrival("snapshot", boundary, 2, now);
 	expect(store.get(onlyCopyId())).toMatchObject({ scope_id: boundary, active: 1 });
 	await announce();
@@ -488,22 +568,28 @@ it("discards a stale boundary pull when learning the move after the deleted row 
 
 it("does not use a durable deletion from outside the recorded pair", async () => {
 	await announce();
-	storeTombstone(
-		db(),
-		{
-			import_key: "received-copy",
-			scope_id: "unrelated-scope",
-			author_device_id: peer,
-			clock_rev: 4,
-			clock_updated_at: now,
-			clock_device_id: peer,
-			verified: true,
-		},
-		{ replaceClock: true },
-	);
+	seedRetainedPersonDelete("received-copy", "unrelated-scope", 4);
 	applyTestArrival("snapshot", boundary, 3, now);
 	expect(store.get(onlyCopyId())).toMatchObject({ scope_id: boundary, active: 1 });
 });
+
+it.each([2, 3])(
+	"uses a proven revision 3 over a legacy revision 4 tombstone for live revision %s",
+	async (liveRev) => {
+		const key = "old-store-copy";
+		await announce({ listMoves: async () => ({ moves: [] }) });
+		seedMatrixDeleteEvidence(source, 4, key, { legacy: true });
+		db().exec("DROP TABLE memory_tombstones");
+		ensureMemoryTombstoneSchema(db());
+		db().exec("ALTER TABLE memory_tombstones DROP COLUMN person_delete_clock");
+		ensureMemoryTombstoneSchema(db());
+		receiveAuthorDelete(key, source, 3);
+		db().prepare("DELETE FROM replication_ops WHERE entity_id = ?").run(key);
+		seedMoveLive(key, boundary, liveRev);
+		await announce();
+		expect(liveMoveRows(key).map(({ rev }) => rev)).toEqual(liveRev === 3 ? [3] : []);
+	},
+);
 
 function pullBoundary() {
 	const reset = {
@@ -1431,7 +1517,11 @@ function seedMatrixHeld(input: MatrixArrival): void {
 	});
 	const live = held.state === "live";
 	const visibility = held.visibility === "private column" ? "private" : null;
-	const writer = held.state === "durable tombstone only" ? held.origin : peer;
+	const writer =
+		(held.state === "durable tombstone only" || held.state === "deleted") &&
+		!hasUnattributedOrigin(held.origin)
+			? held.origin
+			: peer;
 	const metadata = {
 		clock_device_id: writer,
 		...(held.visibility === "shared" ? { visibility: "shared" } : {}),
@@ -1446,38 +1536,35 @@ function seedMatrixHeld(input: MatrixArrival): void {
 		.prepare(`UPDATE memory_items SET rev = ?, body_text = ?, active = ?, deleted_at = ?,
 			visibility = ?, metadata_json = ? WHERE id = ?`)
 		.run(rev, body, live ? 1 : 0, live ? null : now, visibility, JSON.stringify(metadata), id);
-	if (held.state === "deleted") seedMatrixDeleteEvidence(held.scope, rev);
+	if (held.state === "deleted") seedMatrixDeleteEvidence(held.scope, rev, matrixKey, { writer });
 	if (held.state === "durable tombstone only")
-		seedMatrixRetainedDelete(held.scope, rev, held.origin, writer);
+		seedRetainedPersonDelete(matrixKey, held.scope, rev, held.origin);
 }
 
-function seedMatrixRetainedDelete(
+function seedRetainedPersonDelete(key: string, scopeId: string, rev: number, author = peer): void {
+	retainPersonMoveDelete(db(), { key, scopeId, author, clock: [rev, now, author], verified: true });
+}
+
+function seedMatrixDeleteEvidence(
 	scopeId: string,
 	rev: number,
-	origin: string,
-	writer: string,
+	key = matrixKey,
+	{ writer = peer, legacy = false }: { writer?: string; legacy?: boolean } = {},
 ): void {
-	storeTombstone(
-		db(),
-		{
-			import_key: matrixKey,
-			scope_id: scopeId,
-			author_device_id: origin,
-			clock_rev: rev,
-			clock_updated_at: now,
-			clock_device_id: writer,
-			verified: true,
-		},
-		{ replaceClock: true },
-	);
-}
-
-function seedMatrixDeleteEvidence(scopeId: string, rev: number, key = matrixKey): void {
 	db()
 		.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
 		payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
 		VALUES (?, 'memory_item', ?, 'delete', NULL, ?, ?, ?, ?, ?, ?)`)
-		.run(`existing-delete:${scopeId}`, key, rev, now, peer, peer, now, scopeId);
+		.run(
+			legacy ? `~scope-reassign:${scopeId}:0-delete` : `existing-delete:${scopeId}`,
+			key,
+			rev,
+			now,
+			writer,
+			writer,
+			now,
+			scopeId,
+		);
 }
 
 function matrixFixtureItem(input: MatrixArrival): SyncMemorySnapshotItem {
@@ -1546,7 +1633,7 @@ function seedMatrixProducer(input: MatrixArrival, fixture: SyncMemorySnapshotIte
 			id,
 		);
 	if (input.wire === "producer with retained delete")
-		seedMatrixRetainedDelete(scope, matrixRev, origin, peer);
+		seedRetainedPersonDelete(matrixKey, scope, matrixRev, origin);
 	else if (input.kind === "delete") seedMatrixDeleteEvidence(scope, matrixRev);
 }
 
@@ -1704,11 +1791,11 @@ function matrixExpected(input: MatrixArrival, held: MatrixRow | undefined) {
 	const state = input.held;
 	const liveIncoming = matrixIncomingState(input.kind) === "live";
 	const matches = state?.visibility === "shared" && state.origin === peer;
-	const keepsHeld = !!state && matches && matrixKeepsHeld(input.kind, state);
+	const keepsHeld = !!state && matches && matrixKeepsHeld(input, state);
 	const retainedBlocks =
 		state?.state === "durable tombstone only" &&
 		state.origin === input.origin &&
-		state.order !== "newer" &&
+		matrixRetainedDeleteWins(input.path, state.order) &&
 		liveIncoming;
 	const expectedLive = !retainedBlocks && (keepsHeld ? state?.state === "live" : liveIncoming);
 	const scope =
@@ -1730,10 +1817,17 @@ function matrixIncomingState(kind: MatrixArrival["kind"]): MoveState {
 	return kind === "delete" ? "deleted" : "live";
 }
 
-function matrixKeepsHeld(kind: MatrixArrival["kind"], held: MatrixHeld): boolean {
+function matrixRetainedDeleteWins(path: MatrixPath, order: MatrixHeld["order"]): boolean {
+	// An equal-clock row that is already live must survive cleanup. A fresh
+	// arrival at that clock is still a replay of a deleted version.
+	return order === "older" || (order === "equal" && path !== "record move");
+}
+
+function matrixKeepsHeld({ path, kind }: MatrixArrival, held: MatrixHeld): boolean {
 	const incomingLive = matrixIncomingState(kind) === "live";
 	const heldLive = held.state === "live";
-	if (incomingLive && held.state === "durable tombstone only") return held.order !== "newer";
+	if (incomingLive && held.state === "durable tombstone only")
+		return matrixRetainedDeleteWins(path, held.order);
 	if (heldLive && !incomingLive) return kind !== "delete" || held.order !== "newer";
 	if (incomingLive && !heldLive) return held.state === "deleted" && held.order === "older";
 	return held.order !== "newer";
@@ -1776,7 +1870,7 @@ function matrixPlanFacts(input: MatrixArrival, heldRow: MatrixRow | undefined): 
 		pairs: [{ source, boundary, canUseBoundary: true }],
 		durableDeletion:
 			held?.state === "durable tombstone only" && held.origin === input.origin
-				? [heldRevs[held.order], now, held.origin]
+				? { clock: [heldRevs[held.order], now, held.origin], scopes: pairScopes }
 				: undefined,
 		cleanup: input.path === "record move",
 		authorizeDelete: deleteOp,
@@ -1937,15 +2031,16 @@ function projectMatrixPlan(
 	const alreadyStored =
 		input.path === "record move" ? before.find((row) => row.scope_id === input.scope) : undefined;
 	const selected = plan.copy?.id;
+	const discarded = new Set(plan.discardCopyIds);
 	if (plan.action === "move" || plan.action === "none") {
 		const remove = selected || plan.discardStoredArrival ? alreadyStored?.id : undefined;
 		return before
-			.filter((row) => row.id !== remove)
+			.filter((row) => row.id !== remove && !discarded.has(row.id))
 			.map((row) =>
 				plan.action === "move" && row.id === selected ? { ...row, scope_id: plan.scopeId } : row,
 			);
 	}
-	const remaining = before.filter((row) => row.id !== selected);
+	const remaining = before.filter((row) => row.id !== selected && !discarded.has(row.id));
 	if (alreadyStored || (input.path === "incremental" && input.kind === "delete" && !selected))
 		return remaining;
 	const live = matrixIncomingState(input.kind) === "live";
@@ -2020,4 +2115,164 @@ it.each(matrixPaths)(
 		}
 	},
 	600_000,
+);
+
+const deletionHistories = [
+	{ provenance: "person", pruned: false },
+	{ provenance: "person", pruned: true },
+	{ provenance: "backfilled person", pruned: false },
+	{ provenance: "backfilled person", pruned: true },
+	{ provenance: "legacy re-filing", pruned: false },
+	{ provenance: "legacy re-filing", pruned: true },
+	{ provenance: "none", pruned: false },
+] as const;
+const heldMoveScopes = [[source], [boundary], pairScopes] as const;
+const deletionProofMatrix = deletionHistories.flatMap((history) =>
+	heldMoveScopes.flatMap((heldScopes) =>
+		[1, 2, 3, 4].flatMap((rev) =>
+			pairScopes.flatMap((scopeId) =>
+				[identifiedMoveKey, matrixKey].map((key) => ({ history, heldScopes, rev, scopeId, key })),
+			),
+		),
+	),
+);
+type DeletionProofCase = (typeof deletionProofMatrix)[number];
+
+function seedDeletionProof({ history, rev, key, scopeId }: DeletionProofCase) {
+	if (history.provenance === "none") return;
+	if (history.provenance === "person") {
+		receiveAuthorDelete(key, scopeId, rev);
+	} else {
+		seedMatrixDeleteEvidence(scopeId, rev, key, {
+			legacy: history.provenance === "legacy re-filing",
+		});
+		db().exec("DROP TABLE memory_tombstones");
+		ensureMemoryTombstoneSchema(db());
+	}
+	if (history.pruned) db().prepare("DELETE FROM replication_ops WHERE entity_id = ?").run(key);
+}
+
+function receiveAuthorDelete(key: string, scopeId: string, rev: number) {
+	const result = applyReplicationOps(
+		db(),
+		[
+			{
+				op_id: "person-deletion",
+				entity_type: "memory_item",
+				entity_id: key,
+				op_type: "delete",
+				device_id: peer,
+				clock_rev: rev,
+				clock_updated_at: now,
+				clock_device_id: peer,
+				created_at: now,
+				scope_id: scopeId,
+				payload_json: null,
+			},
+		],
+		self,
+		undefined,
+		{ inboundScopeValidation: { peerDeviceId: peer } },
+	);
+	expect(result).toMatchObject({ rejected: 0, errors: [] });
+}
+
+function checkDeletionProofProducer(input: DeletionProofCase, proven: boolean) {
+	const { key, scopeId, rev, history } = input;
+	db().exec("SAVEPOINT proof_producer");
+	try {
+		const id = memory({ id: key, scope: scopeId, origin: peer });
+		db()
+			.prepare(`UPDATE memory_items SET rev = ?, active = 0, deleted_at = ?, metadata_json = ?
+			WHERE id = ?`)
+			.run(rev, now, JSON.stringify({ clock_device_id: peer }), id);
+		const items = producedMoveSnapshot(scopeId).filter((item) => item.entity_id === key);
+		const kind =
+			history.provenance === "legacy re-filing" && !history.pruned ? "retracted" : "inactive";
+		expect(items).toHaveLength(1);
+		expect(JSON.parse(items[0]?.payload_json ?? "{}").inactive_kind).toBe(
+			proven ? "deleted" : kind,
+		);
+	} finally {
+		db().exec("ROLLBACK TO proof_producer; RELEASE proof_producer");
+	}
+}
+
+async function receiveDeletionProofCase(path: MatrixPath, key: string) {
+	if (path === "record move") {
+		recordMatrixMove();
+		return;
+	}
+	const input = {
+		path,
+		kind: "upsert",
+		scope: boundary,
+		origin: peer,
+		held: null,
+		wire: "fixture",
+	} as const;
+	const item = { ...matrixFixtureItem(input), entity_id: key, clock_rev: 1 };
+	expect(await receiveMatrixItem(input, item)).toBe(true);
+}
+
+function checkProofCopies(
+	input: DeletionProofCase,
+	proven: boolean,
+	before: ReturnType<typeof liveMoveRows>,
+	first: ReturnType<typeof liveMoveRows>,
+) {
+	const newestBefore = Math.max(...before.map((row) => row.rev));
+	if (proven && input.rev > newestBefore) {
+		if (input.key !== identifiedMoveKey && before.length > 1) expect(first).toEqual(before);
+		else expect(first).toEqual([]);
+	} else {
+		const newest = before.find((row) => row.rev === newestBefore);
+		expect(first.some((row) => row.rev === newest?.rev && row.body_text === newest.body_text)).toBe(
+			true,
+		);
+		expect(first.every((row) => store.get(row.id) !== null)).toBe(true);
+	}
+}
+
+async function checkDeletionProofCase(path: MatrixPath, input: DeletionProofCase) {
+	const { key, heldScopes, history } = input;
+	if (key === identifiedMoveKey) verifyMoveKey(key);
+	seedDeletionProof(input);
+	const proven =
+		history.provenance === "person" ||
+		(history.provenance === "backfilled person" && !history.pruned);
+	checkDeletionProofProducer(input, proven);
+	for (const scope of heldScopes) seedMoveLive(key, scope, scope === source ? 2 : 3);
+	const before = liveMoveRows(key);
+	if (path !== "record move") {
+		recordProjectBoundaryMigration(db(), {
+			sourceScopeId: source,
+			boundaryScopeId: boundary,
+			state: "committed",
+			generation: 1,
+		});
+	}
+	await receiveDeletionProofCase(path, key);
+	const first = liveMoveRows(key);
+	checkProofCopies(input, proven, before, first);
+	if (path === "record move") reconcilePreviouslyPulledProjectMove(db(), source, boundary);
+	else await receiveDeletionProofCase(path, key);
+	expect(liveMoveRows(key)).toEqual(first);
+}
+
+it.each(matrixPaths)(
+	"checks deletion provenance across the %s input matrix",
+	async (path) => {
+		await announce({ listMoves: async () => ({ moves: [] }) });
+		for (const input of deletionProofMatrix) {
+			await matrixRollback("scenario", async () => {
+				try {
+					await checkDeletionProofCase(path, input);
+				} catch (error) {
+					throw new Error(`${path}: ${JSON.stringify(input)}`, { cause: error });
+				}
+			});
+		}
+	},
+	60_000,
 );

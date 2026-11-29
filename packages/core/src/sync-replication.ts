@@ -37,12 +37,16 @@ import { projectBasename } from "./project.js";
 import {
 	decideProjectMoveArrival,
 	decideProjectMoveDelete,
+	deleteMoveCopy,
 	keepMoveCopy,
 	type MoveArrivalPlan,
 	markProjectMoveDeletion,
-	snapshotInactiveMoveEvidence,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
+import {
+	projectMoveDeletionEvidence,
+	retainPersonMoveDelete,
+} from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -1640,18 +1644,20 @@ function snapshotDeletionPayload(
 		has_deleted_at: payload.deleted_at != null,
 	};
 	if (!options.projectMoveEvidence) return base;
-	const { kind, marker } = snapshotInactiveMoveEvidence(
-		db,
-		options.importKey,
-		payload.scope_id,
-		payload.origin_device_id,
-		payload.metadata_json,
-		options.clock,
-	);
+	const evidence = projectMoveDeletionEvidence(db, {
+		source: "row",
+		key: options.importKey,
+		scopeId: payload.scope_id,
+		origin: payload.origin_device_id,
+		metadata: payload.metadata_json,
+		clock: options.clock,
+	});
 	return {
 		...base,
-		inactive_kind: kind,
-		...(marker ? { metadata_json: { last_scope_reassignment: marker } } : {}),
+		inactive_kind: evidence.kind,
+		...(evidence.kind === "retracted" && evidence.marker
+			? { metadata_json: { last_scope_reassignment: evidence.marker } }
+			: {}),
 	};
 }
 
@@ -4688,7 +4694,7 @@ function skipOwnRetiredOrAppliedOp(
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
-	if (move?.action === "none" && move.copyId === null) return true;
+	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (!move && opTargetsAmbiguousCopies(db, op)) return true;
 	// The move planner already compared author evidence across the authorized
@@ -4701,8 +4707,7 @@ function skipOwnRetiredOrAppliedOp(
 			.where(eq(schema.replicationOps.op_id, op.op_id))
 			.get() !== undefined;
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
-	if (!applied && op.op_type === "delete" && (!move || !isLegacyScopeRetraction(op)))
-		recordAuthorizedTombstone(db, op, options, move);
+	if (!applied && op.op_type === "delete") recordAuthorizedTombstone(db, op, options, move);
 	return applied;
 }
 
@@ -4726,14 +4731,10 @@ function projectMoveOpPlan(
 					scopeId,
 					clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
 					sender: moveDeleteSender(db, op, senderId),
-					retraction: isLegacyScopeRetraction(op),
+					opId: op.op_id,
 				})
 			: planProjectContentOp(db, op, scopeId);
 	return plan?.action === "ordinary" ? null : plan;
-}
-
-function isLegacyScopeRetraction(op: ReplicationOp): boolean {
-	return op.op_id.startsWith("~scope-reassign:");
 }
 
 function planProjectContentOp(
@@ -4796,6 +4797,8 @@ function inboundMemoryMetadata(
 	replaced?: { metadata_json: string | null },
 ): Record<string, unknown> {
 	const metadata = foreignRevisionMetadata(db, op, payload.metadata_json, replaced);
+	delete metadata.project_move_delete_clock;
+	delete metadata.project_move_retraction_clock;
 	return move ? stampMoveMetadata(metadata, cleanText(op.scope_id), move.scopeId) : metadata;
 }
 
@@ -4813,7 +4816,12 @@ function keepInboundMove(
 	d: ReturnType<typeof drizzle>,
 	op: ReplicationOp,
 	move: MoveArrivalPlan | null,
+	queueVectorDelete: (memoryId: number) => void,
 ) {
+	for (const id of move?.discardCopyIds ?? []) {
+		deleteMoveCopy(db, id);
+		queueVectorDelete(id);
+	}
 	if (move?.action !== "move" && move?.action !== "none") return false;
 	keepMoveCopy(db, move);
 	insertReplicationOpRow(d, op);
@@ -4909,8 +4917,14 @@ function inboundDeleteMetadata(
 	move: MoveArrivalPlan | null,
 ) {
 	const metadata = foreignRevisionMetadata(db, op, metadataJson);
-	if (moveAppliesIncoming(move))
-		markProjectMoveDeletion(metadata, [op.clock_rev, op.clock_updated_at, op.clock_device_id]);
+	if (moveAppliesIncoming(move)) {
+		const evidence = projectMoveDeletionEvidence(db, {
+			source: "incremental",
+			opId: op.op_id,
+			clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
+		});
+		if (evidence.kind === "deleted") markProjectMoveDeletion(metadata, evidence.clock);
+	}
 	return metadata;
 }
 
@@ -4949,7 +4963,20 @@ function recordAuthorizedTombstone(
 	const creator =
 		stored && (verifiedMemoryCreator(db, op.entity_id) ?? cleanText(stored.origin_device_id));
 	if (stored && creator !== author) return;
-	writeTombstone(db, { ...op, scope_id: scopeId }, author, Boolean(stored));
+	const evidence = projectMoveDeletionEvidence(db, {
+		source: "incremental",
+		opId: op.op_id,
+		clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
+	});
+	if (evidence.kind === "deleted")
+		retainPersonMoveDelete(db, {
+			key: op.entity_id,
+			scopeId,
+			author,
+			clock: evidence.clock,
+			verified: Boolean(stored),
+		});
+	else if (!move) writeTombstone(db, { ...op, scope_id: scopeId }, author, Boolean(stored));
 }
 
 /**
@@ -4971,14 +4998,13 @@ export function recordForgottenMemoryTombstone(
 	const importKey = cleanText(row?.import_key);
 	const scopeId = cleanText(row?.scope_id);
 	if (!row || !importKey || !scopeId) return;
-	const clock = {
-		entity_id: importKey,
-		scope_id: scopeId,
-		clock_rev: Number(row.rev ?? 0),
-		clock_updated_at: row.updated_at,
-		clock_device_id: localDeviceId,
-	};
-	writeTombstone(db, clock, localDeviceId, true);
+	retainPersonMoveDelete(db, {
+		key: importKey,
+		scopeId,
+		author: localDeviceId,
+		clock: [Number(row.rev ?? 0), row.updated_at, localDeviceId],
+		verified: true,
+	});
 }
 
 function writeTombstone(
@@ -5175,7 +5201,7 @@ function applyReplicationOpsInternal(
 				const move = projectMoveOpPlan(db, op, inboundMoveSender(options));
 				if (
 					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
-					keepInboundMove(db, d, op, move)
+					keepInboundMove(db, d, op, move, queueVectorDelete)
 				) {
 					result.skipped++;
 					continue;

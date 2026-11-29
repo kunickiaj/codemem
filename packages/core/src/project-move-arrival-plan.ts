@@ -27,7 +27,7 @@ export interface MoveFacts {
 	pairs: readonly { source: string; boundary: string; canUseBoundary: boolean }[];
 	/** Key-level creation evidence can veto a cross-scope match. */
 	verifiedOrigin?: string | null;
-	durableDeletion?: MoveClock | null;
+	durableDeletion?: { clock: MoveClock; scopes: readonly string[] } | null;
 	/** Incremental deletes use the authenticated writer's ownership instead of its origin. */
 	authorizeDelete?: boolean;
 	/** Both copies are already stored while recording the move. */
@@ -41,6 +41,7 @@ export type MoveOutcome =
 			scopeId: string;
 			copy?: HeldMoveVersion;
 			discardStoredArrival?: true;
+			discardCopyIds?: number[];
 	  };
 
 export function compareMoveClock(incoming: MoveClock, held: MoveClock): number {
@@ -50,13 +51,82 @@ export function compareMoveClock(incoming: MoveClock, held: MoveClock): number {
 	return incoming[2] > held[2] ? 1 : -1;
 }
 
-function suppressesArrival(facts: MoveFacts): boolean {
-	if (facts.incoming.state !== "live" || !facts.durableDeletion) return false;
-	const order = compareMoveClock(facts.durableDeletion, facts.incoming.clock);
-	// On cleanup, a lone boundary row may be the live winner of an earlier
-	// tie. A replay must not delete that already-stored equal-clock copy.
-	if (facts.cleanup && facts.held.length === 0) return order > 0;
-	return order >= 0;
+function retainedDeleteOutcome(
+	facts: MoveFacts,
+	copies: readonly HeldMoveVersion[],
+): MoveOutcome | null {
+	const { incoming, durableDeletion, cleanup, verifiedOrigin } = facts;
+	if (!durableDeletion || !incoming.shared) return null;
+	const { clock, scopes } = durableDeletion;
+	const inPair = copies.filter((copy) => scopes.includes(copy.scopeId));
+	const live = liveCopies(inPair);
+	const incomingLive = incoming.state === "live";
+	const storedCount = live.length + Number(cleanup && incomingLive);
+	const arrivalIsStale = incomingLive && !cleanup && compareMoveClock(clock, incoming.clock) >= 0;
+	const deletesStored =
+		storedCount > 0 &&
+		live.every((copy) => compareMoveClock(clock, copy.clock) > 0) &&
+		(!incomingLive || compareMoveClock(clock, incoming.clock) > 0);
+	if (!arrivalIsStale && !deletesStored) return null;
+
+	const scopeId = incoming.scopeId;
+	const ambiguous =
+		repeatsScope(inPair, cleanup ? scopeId : null) ||
+		(storedCount > 1 && verifiedOrigin !== incoming.origin);
+	if (ambiguous) return { action: "none", scopeId };
+	if (!deletesStored) return keepSurvivingCopy(facts, inPair);
+	return {
+		action: "none",
+		scopeId,
+		discardCopyIds: live.map(({ id }) => id),
+		discardStoredArrival: cleanup && incomingLive ? true : undefined,
+	};
+}
+
+function liveCopies(copies: readonly HeldMoveVersion[]) {
+	return copies.filter((copy) => copy.shared && copy.state === "live");
+}
+
+function repeatsScope(copies: readonly HeldMoveVersion[], arrivalScope: string | null): boolean {
+	const occupied = copies.map((copy) => copy.scopeId);
+	if (arrivalScope !== null) occupied.push(arrivalScope);
+	return new Set(occupied).size !== occupied.length;
+}
+
+function keepSurvivingCopy(facts: MoveFacts, copies: readonly HeldMoveVersion[]): MoveOutcome {
+	const pair = boundaryFor(facts, copies);
+	const [copy, second] = copies;
+	if (pair && !second && copy?.shared && copy.state === "live" && copy.scopeId !== pair.boundary)
+		return { action: "move", scopeId: pair.boundary, copy };
+	return { action: "none", scopeId: facts.incoming.scopeId };
+}
+
+function multiCopyDeleteOutcome(
+	facts: MoveFacts,
+	copies: readonly HeldMoveVersion[],
+): MoveOutcome | null {
+	const { incoming, verifiedOrigin } = facts;
+	if (incoming.state !== "deleted") return null;
+	const live = liveCopies(copies);
+	if (live.length < 2) return null;
+	const { scopeId } = incoming;
+	const pair = boundaryFor(facts, live);
+	const sameMemory =
+		verifiedOrigin &&
+		pair &&
+		copies.length === 2 &&
+		live.every((copy) => copy.origin === verifiedOrigin) &&
+		live.some((copy) => copy.scopeId === pair.source) &&
+		live.some((copy) => copy.scopeId === pair.boundary);
+	if (!sameMemory || live.some((copy) => compareMoveClock(incoming.clock, copy.clock) <= 0))
+		return { action: "none", scopeId };
+	const copy = facts.authorizeDelete ? live.find((row) => row.scopeId === scopeId) : undefined;
+	return {
+		action: facts.cleanup ? "none" : "apply",
+		scopeId,
+		copy,
+		discardCopyIds: live.filter((row) => row !== copy).map(({ id }) => id),
+	};
 }
 
 function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): boolean {
@@ -76,7 +146,7 @@ function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): b
 }
 
 function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: string): MoveOutcome {
-	if (!suppressesArrival(facts) && incomingWins(facts.incoming, copy)) {
+	if (incomingWins(facts.incoming, copy)) {
 		const scopeId = facts.authorizeDelete ? copy.scopeId : boundary;
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
 	}
@@ -110,43 +180,50 @@ function matchedOutcome(facts: MoveFacts, matches: readonly HeldMoveVersion[]): 
 }
 
 function independentOutcome(facts: MoveFacts): MoveOutcome {
-	const { scopeId, shared, state } = facts.incoming;
-	if (shared && suppressesArrival(facts))
-		return { action: "none", scopeId, discardStoredArrival: true };
+	const { scopeId, state } = facts.incoming;
 	return { action: facts.cleanup || state === "retracted" ? "none" : "apply", scopeId };
 }
 
 /** Reconcile one arrival. The caller supplies the scopes and authorization it already verified. */
 export function planProjectMove(facts: MoveFacts): MoveOutcome {
 	const { incoming, held } = facts;
-	const { scopeId } = incoming;
 	if (facts.pairs.length === 0) return { action: "ordinary", reason: "no-move" };
 	if (
 		hasUnattributedOrigin(incoming.origin) ||
 		held.some((copy) => hasUnattributedOrigin(copy.origin))
 	)
 		return { action: "ordinary", reason: "unattributed" };
-	const independent = independentOutcome(facts);
-	if (!incoming.shared) return independent;
-
+	if (!incoming.shared) return independentOutcome(facts);
 	if (facts.authorizeDelete) return planOwnedDelete(facts);
+	return planContentArrival(facts);
+}
+
+function planContentArrival(facts: MoveFacts): MoveOutcome {
+	const { incoming, held, verifiedOrigin } = facts;
+	const { scopeId } = incoming;
 	const copies = held.filter((copy) => copy.origin === incoming.origin);
-	if (!facts.verifiedOrigin || facts.verifiedOrigin === incoming.origin) {
-		const outcome = matchedOutcome(facts, copies);
+	if (!verifiedOrigin || verifiedOrigin === incoming.origin) {
+		const outcome =
+			retainedDeleteOutcome(facts, copies) ??
+			multiCopyDeleteOutcome(facts, copies) ??
+			matchedOutcome(facts, copies);
 		if (outcome) return outcome;
 	}
-	if (facts.cleanup) return independent;
+	if (facts.cleanup) return independentOutcome(facts);
 	const [copy, second] = copies.filter((row) => row.scopeId === scopeId && row.shared);
 	if (second)
-		return suppressesArrival(facts) ? independent : { action: "ordinary", reason: "ambiguous" };
-	return copy ? outcomeForCopy(facts, copy, scopeId) : independent;
+		return incoming.state === "live"
+			? { action: "ordinary", reason: "ambiguous" }
+			: { action: "none", scopeId };
+	return copy ? outcomeForCopy(facts, copy, scopeId) : independentOutcome(facts);
 }
 
 function planOwnedDelete(facts: MoveFacts): MoveOutcome {
 	const { incoming, held } = facts;
 	const copies = held.filter((copy) => copy.shared && copy.deleteAuthorized);
 	const [copy, second] = copies;
-	if (second) return { action: "ordinary", reason: "ambiguous" };
+	if (second)
+		return multiCopyDeleteOutcome(facts, copies) ?? { action: "ordinary", reason: "ambiguous" };
 	if (!copy)
 		return {
 			action: held.length || incoming.state === "retracted" ? "none" : "apply",
