@@ -38,7 +38,6 @@ import {
 	decideProjectMoveArrival,
 	keepMoveCopy,
 	type MoveArrivalPlan,
-	privateVisibility,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
@@ -66,6 +65,7 @@ import {
 	recordSyncTransferReceipts,
 	type SyncTransferObservationSource,
 } from "./sync-transfer-activity.js";
+import { syncVisibilityAllowed } from "./sync-visibility.js";
 import { deriveTags } from "./tags.js";
 import {
 	hasTransitionedGroup,
@@ -80,6 +80,8 @@ import type {
 	SyncDirtyLocalState,
 	SyncMemorySnapshotItem,
 } from "./types.js";
+
+export { syncVisibilityAllowed } from "./sync-visibility.js";
 
 export const DEFAULT_SYNC_SCOPE_ID = "local-default";
 export const ACCESS_CLEANUP_OP_TYPE = "access_cleanup";
@@ -2427,49 +2429,6 @@ export function syncProjectAllowedByFilters(
 	return false;
 }
 
-export function syncVisibilityAllowed(payload: Record<string, unknown> | null): boolean {
-	if (!payload) return false;
-	let visibility = String(payload.visibility ?? "")
-		.trim()
-		.toLowerCase();
-	const metadata =
-		payload.metadata_json &&
-		typeof payload.metadata_json === "object" &&
-		!Array.isArray(payload.metadata_json)
-			? (payload.metadata_json as Record<string, unknown>)
-			: {};
-	const metadataVisibility = String(metadata.visibility ?? "")
-		.trim()
-		.toLowerCase();
-	if (!visibility && metadataVisibility) {
-		visibility = metadataVisibility;
-	}
-
-	if (!visibility) {
-		let workspaceKind = String(payload.workspace_kind ?? "")
-			.trim()
-			.toLowerCase();
-		let workspaceId = String(payload.workspace_id ?? "")
-			.trim()
-			.toLowerCase();
-		if (!workspaceKind)
-			workspaceKind = String(metadata.workspace_kind ?? "")
-				.trim()
-				.toLowerCase();
-		if (!workspaceId)
-			workspaceId = String(metadata.workspace_id ?? "")
-				.trim()
-				.toLowerCase();
-		if (workspaceKind === "shared" || workspaceId.startsWith("shared:")) {
-			visibility = "shared";
-		} else {
-			return true;
-		}
-	}
-
-	return visibility === "shared";
-}
-
 function cleanText(value: unknown): string | null {
 	const trimmed = typeof value === "string" ? value.trim() : "";
 	return trimmed.length > 0 ? trimmed : null;
@@ -4722,6 +4681,7 @@ function projectMoveOpPlan(db: Database, op: ReplicationOp): MoveArrivalPlan | n
 		key: op.entity_id,
 		scopeId,
 		origin: moveOpOrigin(op, payload, origin),
+		shared: payload === null ? op.op_type === "delete" : syncVisibilityAllowed(payload),
 		clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
 	});
 }
@@ -4731,7 +4691,6 @@ function moveOpOrigin(
 	payload: Record<string, unknown> | null,
 	origin: string | null,
 ): string | null {
-	if (privateVisibility(payload?.visibility)) return null;
 	if (op.op_type === "delete" || payload?.side === "old") return cleanText(op.device_id);
 	return origin;
 }

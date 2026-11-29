@@ -441,7 +441,12 @@ function applyTestArrival(
 	scope: string,
 	rev: number,
 	time: string,
-	{ clock = peer, origin = peer }: { clock?: string; origin?: string } = {},
+	{
+		clock = peer,
+		origin = peer,
+		metadataPrivate = false,
+		opId = `arrived:${rev}`,
+	}: { clock?: string; origin?: string; metadataPrivate?: boolean; opId?: string } = {},
 ) {
 	const item = {
 		entity_id: "received-copy",
@@ -454,9 +459,9 @@ function applyTestArrival(
 			kind: "discovery",
 			title: "Moved",
 			body_text: "incoming",
-			visibility: "shared",
+			visibility: metadataPrivate ? null : "shared",
 			origin_device_id: origin,
-			metadata_json: { scope_id: scope },
+			metadata_json: { scope_id: scope, ...(metadataPrivate ? { visibility: "private" } : {}) },
 		}),
 	};
 	if (path !== "ops") {
@@ -475,7 +480,7 @@ function applyTestArrival(
 		[
 			{
 				...item,
-				op_id: `arrived:${rev}`,
+				op_id: opId,
 				entity_type: "memory_item",
 				device_id: peer,
 				scope_id: scope,
@@ -489,7 +494,71 @@ function applyTestArrival(
 	expect(result.errors).toEqual([]);
 }
 
+function receivedCopies() {
+	return db()
+		.prepare(`SELECT scope_id, origin_device_id, body_text
+		FROM memory_items WHERE import_key = 'received-copy' ORDER BY id`)
+		.all();
+}
+
+function markLegacyPrivate(id: number) {
+	db()
+		.prepare(`UPDATE memory_items SET visibility = NULL, metadata_json = '{"visibility":"private"}'
+		WHERE id = ?`)
+		.run(id);
+}
+
 for (const { path, scope, cases } of arrivals()) {
+	const otherScope = scope === source ? boundary : source;
+	const lane = `${path} in ${scope === source ? "the source" : "the boundary"}`;
+	it.each([
+		{ label: "metadata-only private origin", origin: peer, heldPrivate: true },
+		{ label: "legacy local origin", origin: "local", heldPrivate: false },
+		{ label: "incoming metadata-only private copy", origin: peer, metadataPrivate: true },
+	])(`${lane} keeps both copies with $label`, async ({ origin, heldPrivate, metadataPrivate }) => {
+		await announce();
+		const id = memory({ id: "received-copy", scope: otherScope, origin });
+		if (heldPrivate) markLegacyPrivate(id);
+		const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
+		const before = row.get(id);
+		applyTestArrival(path, scope, 3, now, { origin, metadataPrivate });
+		expect(row.get(id)).toEqual(before);
+		expect(receivedCopies()).toEqual([
+			{ scope_id: otherScope, origin_device_id: origin, body_text: "Test body" },
+			{ scope_id: scope, origin_device_id: origin, body_text: "incoming" },
+		]);
+		if (metadataPrivate && path !== "ops")
+			expect(
+				db().prepare("SELECT visibility FROM memory_items WHERE id <> ?").pluck().get(id),
+			).toBe("private");
+	});
+
+	it.each([peer, "", "local"])(`${lane} replays origin %j in place`, async (origin) => {
+		await announce();
+		for (let repeat = 0; repeat < 3; repeat++) applyTestArrival(path, scope, 1, now, { origin });
+		// The same op ID is acknowledged only once. A new ID with the same clock
+		// also has to find the copy already held in this scope.
+		if (path === "ops") applyTestArrival(path, scope, 1, now, { origin, opId: "same-clock" });
+		expect(receivedCopies()).toEqual([
+			{ scope_id: scope, origin_device_id: origin, body_text: "incoming" },
+		]);
+	});
+
+	it(`${lane} replays without touching a private sibling in the same scope`, async () => {
+		await announce();
+		const id = memory({ id: "received-copy", scope, origin: peer });
+		markLegacyPrivate(id);
+		const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
+		const before = row.get(id);
+		applyTestArrival(path, scope, 3, now);
+		applyTestArrival(path, scope, 3, now, { opId: "sibling-replay" });
+		expect(row.get(id)).toEqual(before);
+		expect(receivedCopies()).toEqual([
+			{ scope_id: scope, origin_device_id: peer, body_text: "Test body" },
+			{ scope_id: scope, origin_device_id: peer, body_text: "incoming" },
+		]);
+	});
+
 	it.each(cases)(
 		`${path} in ${scope === source ? "the source" : "the boundary"} handles $label`,
 		async (test) => {
@@ -564,6 +633,31 @@ for (const { path, scope, cases } of arrivals()) {
 		]);
 	});
 }
+
+it.each(["private-source", "private-boundary", "local"])(
+	"preserves both early copies while recording the move: %s",
+	async (kind) => {
+		const origin = kind === "local" ? "local" : peer;
+		const old = memory({ id: "received-copy", scope: source, origin });
+		const moved = memory({ id: "received-copy", scope: boundary, origin });
+		db().prepare("UPDATE memory_items SET rev = 3 WHERE id = ?").run(moved);
+		if (kind === "private-source") markLegacyPrivate(old);
+		if (kind === "private-boundary") markLegacyPrivate(moved);
+		const before = receivedCopies();
+		await announce();
+		expect(receivedCopies()).toEqual(before);
+	},
+);
+
+it("keeps metadata-only private rows absent from a reset of a recorded scope", async () => {
+	await announce();
+	const id = memory({ scope: boundary, origin: self });
+	markLegacyPrivate(id);
+	const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
+	const before = row.get(id);
+	applyTestArrival("snapshot", boundary, 3, now);
+	expect(row.get(id)).toEqual(before);
+});
 
 it("keeps the author's restamped memory readable after the boundary proof is lost", async () => {
 	mapping();

@@ -11,7 +11,7 @@
  *    bump generation
  */
 
-import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
 import type { Database } from "./db.js";
@@ -22,7 +22,6 @@ import {
 	decideProjectMoveArrival,
 	deleteMoveCopy,
 	keepMoveCopy,
-	privateVisibility,
 	projectMovePairs,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
@@ -39,6 +38,7 @@ import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { LOCAL_SYNC_CAPABILITY, SYNC_CAPABILITY_HEADER } from "./sync-capability.js";
 import { parseSyncEntryTooLarge, SyncEntryTooLargeReply } from "./sync-entry-size.js";
 import { type RequestJsonExecutor, requestJson } from "./sync-http-client.js";
+import { copiesInSyncScope, storedSyncVisibilityFields } from "./sync-memory-copies.js";
 import {
 	clearReplicationCursorLastApplied,
 	clockDeviceIdFromMetadataJson,
@@ -54,6 +54,7 @@ import {
 	recordSyncTransferReceipts,
 } from "./sync-transfer-activity.js";
 import { DIRECT_NOISE_ACTIVE } from "./sync-transport-policy.js";
+import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visibility.js";
 import { TransferPausedError } from "./transitioned-transfer-window.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { queueVectorBackfillForSyncBootstrap } from "./vector-migration.js";
@@ -493,30 +494,6 @@ function insertSnapshotItem(
 	return { applied: true, embeddable: !isDeleted && isEmbeddableSnapshotPayload(payload) };
 }
 
-/** Copies of the item's memory that this device holds in the scope being merged. */
-function copiesInSnapshotScope(
-	d: ReturnType<typeof drizzle>,
-	item: SyncMemorySnapshotItem,
-	scopePredicate: SQL | undefined,
-): ExistingSnapshotRow[] {
-	return d
-		.select({
-			id: schema.memoryItems.id,
-			rev: schema.memoryItems.rev,
-			updated_at: schema.memoryItems.updated_at,
-			metadata_json: schema.memoryItems.metadata_json,
-		})
-		.from(schema.memoryItems)
-		.where(
-			and(
-				eq(schema.memoryItems.import_key, item.entity_id),
-				scopePredicate,
-				ne(sql`COALESCE(${schema.memoryItems.visibility}, '')`, "private"),
-			),
-		)
-		.all();
-}
-
 interface SnapshotTarget {
 	db: Database;
 	d: ReturnType<typeof drizzle>;
@@ -623,12 +600,14 @@ function applyMoveSnapshotItem(
 	const payload = parseSnapshotPayload(item);
 	if (!payload) return 0;
 	const origin = typeof payload.origin_device_id === "string" ? payload.origin_device_id : null;
+	const shared = syncVisibilityAllowed(payload);
 	const plan = decideProjectMoveArrival(
 		target.db,
 		{
 			key: item.entity_id,
 			scopeId: target.scopeId,
-			origin: privateVisibility(payload.visibility) ? null : origin,
+			origin,
+			shared,
 			clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
 		},
 		target.moves,
@@ -645,6 +624,7 @@ function applyMoveSnapshotItem(
 	const metadata = payload.metadata_json;
 	if (metadata && typeof metadata === "object" && !Array.isArray(metadata))
 		stampMoveMetadata(metadata as Record<string, unknown>, target.scopeId, plan.scopeId);
+	if (!shared && typeof payload.visibility !== "string") payload.visibility = "private";
 	payload.origin_device_id = origin ?? "";
 	return addSnapshotItem(target, { ...item, payload_json: toJson(payload) }, null, plan.scopeId);
 }
@@ -755,6 +735,7 @@ export function applyBootstrapSnapshot(
 		// - Only explicitly private memories are preserved; NULL visibility is
 		//   treated as sync-eligible (matching syncVisibilityAllowed semantics)
 		//   to avoid leaving stale rows that could create duplicate import_keys.
+		//   A recorded move also protects rows marked private in legacy metadata.
 		// - The dirty-local gate in sync-pass ensures we only reach here when
 		//   no unsynced shared changes exist.
 		const target = snapshotTarget(db, peerDeviceId, bootstrapScopeId, activeScanner, result);
@@ -764,7 +745,7 @@ export function applyBootstrapSnapshot(
 			result.deleted = deleteSyncedMemoriesInScope(
 				db,
 				bootstrapScopeId,
-				hasSnapshotMoves(target) ? eligible.map(({ entity_id }) => entity_id) : [],
+				hasSnapshotMoves(target) ? eligible.map(({ entity_id }) => entity_id) : undefined,
 			);
 		}
 
@@ -795,25 +776,34 @@ export function applyBootstrapSnapshot(
 	return result;
 }
 
-function deleteSyncedMemoriesInScope(db: Database, scopeId: string, held: string[]): number {
+function deleteSyncedMemoriesInScope(
+	db: Database,
+	scopeId: string,
+	held: string[] | undefined,
+): number {
 	const d = drizzle(db, { schema });
-	const deletePredicate = and(
+	const candidates = and(
 		isNotNull(schema.memoryItems.import_key),
 		eq(schema.memoryItems.scope_id, scopeId),
 		ne(sql`COALESCE(${schema.memoryItems.visibility}, '')`, "private"),
-		held.length
+		held?.length
 			? sql`${schema.memoryItems.import_key} NOT IN (SELECT value FROM json_each(${JSON.stringify(held)}))`
 			: undefined,
 	);
-	const affectedRows = d
-		.select({ id: schema.memoryItems.id })
-		.from(schema.memoryItems)
-		.where(deletePredicate)
-		.all();
-	snapshotSessionExportKeysForMemoryIds(
-		db,
-		affectedRows.map((row) => row.id),
-	);
+	const affectedRows = held
+		? d
+				.select({ id: schema.memoryItems.id, ...storedSyncVisibilityFields })
+				.from(schema.memoryItems)
+				.where(candidates)
+				.all()
+				.filter(storedSyncVisibilityAllowed)
+		: d.select({ id: schema.memoryItems.id }).from(schema.memoryItems).where(candidates).all();
+	const ids = affectedRows.map(({ id }) => id);
+	if (!ids.length) return 0;
+	const deletePredicate = held
+		? sql`${schema.memoryItems.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`
+		: candidates;
+	snapshotSessionExportKeysForMemoryIds(db, ids);
 	return d.delete(schema.memoryItems).where(deletePredicate).run().changes;
 }
 
@@ -898,7 +888,7 @@ export function mergeBootstrapSnapshot(
 				embeddableApplied += moved;
 				continue;
 			}
-			const existingRows = copiesInSnapshotScope(target.d, item, mergeScopePredicate);
+			const existingRows = copiesInSyncScope(target.d, item.entity_id, mergeScopePredicate);
 
 			if (!shouldReplaceExistingSnapshotRows(existingRows, item)) continue;
 

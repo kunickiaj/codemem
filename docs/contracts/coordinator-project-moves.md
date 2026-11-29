@@ -162,6 +162,7 @@ no Project mapping. Snapshots and incremental updates in either scope use the
 same rule: when the device holds one non-private copy with the same memory key
 and stored origin, it keeps the newest revision under the boundary. A recorded
 author that conflicts with the stored origin prevents this reconciliation.
+An empty origin or the legacy `local` value cannot identify an author.
 If the device pulled both copies before seeing the move, it compares them when
 it records the move. An older-scope arrival can identify its boundary only
 when the boundary already holds that memory. Ambiguous arrivals update only
