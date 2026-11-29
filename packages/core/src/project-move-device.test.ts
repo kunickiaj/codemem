@@ -22,6 +22,7 @@ import {
 } from "./project-move-arrival-plan.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { projectMoveSourceCounts, restampLocalProjectMoves } from "./project-move-device.js";
+import * as repositoryEvidence from "./repository-mapping-aliases.js";
 import {
 	getEffectiveCachedScopeAuthorization,
 	refreshScopeMembershipCache,
@@ -346,7 +347,7 @@ it.each(["remapped", "remapped then disabled", "receive-only", "no move"])(
 	},
 );
 
-function outboundSnapshot(scopeId: string, database = db()) {
+function outboundSnapshot(scopeId: string, database = db(), limit?: number) {
 	const reset = getSyncResetState(database, scopeId);
 	return loadMemorySnapshotPageForPeer(database, {
 		peerDeviceId: peer,
@@ -354,6 +355,7 @@ function outboundSnapshot(scopeId: string, database = db()) {
 		snapshotId: reset.snapshot_id,
 		baselineCursor: reset.baseline_cursor,
 		generation: reset.generation,
+		limit,
 	}).items;
 }
 
@@ -362,6 +364,73 @@ function opsIn(scopeId: string) {
 		.prepare("SELECT * FROM replication_ops WHERE scope_id = ?")
 		.all(scopeId) as ReplicationOp[];
 }
+
+const movePageTransports = ["incremental pull", "snapshot", "push recheck"] as const;
+type MovePageTransport = (typeof movePageTransports)[number];
+
+function movePageKeys(transport: MovePageTransport) {
+	if (transport === "snapshot")
+		return outboundSnapshot(source, db(), 3).map(({ entity_id }) => entity_id);
+	const ops = opsIn(source);
+	const allowed =
+		transport === "push recheck"
+			? opsStillSendableToPeer(db(), ops, peer, self)
+			: filterReplicationOpsForSync(db(), ops, peer, { localDeviceId: self, scopeId: source })[0];
+	return allowed
+		.filter(({ op_type }) => op_type === "upsert")
+		.map(({ entity_id }) => entity_id)
+		.sort();
+}
+
+function recordOlderCopies(ids: number[]) {
+	for (const memoryId of ids)
+		recordReplicationOp(db(), { memoryId, opType: "upsert", deviceId: self, scopeId: source });
+}
+
+it.each(movePageTransports)(
+	"reads repository evidence once for a mixed page with 24 pending moves (%s)",
+	async (transport) => {
+		mapping();
+		const moving = Array.from({ length: 24 }, (_, index) =>
+			memory({ id: `moving-${index}`, origin: index % 2 === 0 ? self : "local" }),
+		);
+		recordOlderCopies([
+			...moving,
+			memory({ id: "received", origin: peer }),
+			memory({ id: "unrelated", project: "https://git.example.test/org/unrelated.git" }),
+		]);
+		await announce();
+		const read = vi.spyOn(repositoryEvidence, "readRepositoryIdentitySnapshot");
+
+		expect(movePageKeys(transport)).toEqual(["received", "unrelated"]);
+		expect(read).toHaveBeenCalledOnce();
+		read.mockClear();
+		db()
+			.prepare(`UPDATE sessions SET git_remote = ?
+		WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`)
+			.run("https://git.example.test/org/unrelated.git", moving[0]);
+		expect(movePageKeys(transport)).toEqual(["moving-0", "received", "unrelated"]);
+		expect(read).toHaveBeenCalledOnce();
+	},
+);
+
+it.each(movePageTransports)(
+	"skips repository evidence before adoption and after restamping (%s)",
+	async (transport) => {
+		mapping();
+		recordOlderCopies([memory({ id: "local-copy" }), memory({ id: "received", origin: peer })]);
+		await announce({ onlySource: true });
+		const read = vi.spyOn(repositoryEvidence, "readRepositoryIdentitySnapshot");
+		expect(movePageKeys(transport)).toEqual(["local-copy", "received"]);
+		expect(read).not.toHaveBeenCalled();
+
+		await announce();
+		await restampLocalProjectMoves(store);
+		read.mockClear();
+		expect(movePageKeys(transport)).toEqual(["received"]);
+		expect(read).not.toHaveBeenCalled();
+	},
+);
 
 it.each(["incremental pull", "snapshot", "push"] as const)(
 	"holds a claimable local write without stalling received copies (%s)",

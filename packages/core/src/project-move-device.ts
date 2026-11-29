@@ -354,11 +354,24 @@ function pendingMoves(db: Database) {
 	});
 }
 
+export type OutgoingProjectMoveCheck = (sourceScopeId: string, memoryId: number) => boolean;
+
+/** Share repository evidence within one window. Most windows never need it. */
+export function createOutgoingProjectMoveCheck(db: Database): OutgoingProjectMoveCheck {
+	let repositories: ReadonlyMap<string, string> | undefined;
+	return (sourceScopeId, memoryId) =>
+		isOutgoingProjectMovePending(db, sourceScopeId, memoryId, () => {
+			repositories ??= recordedRepositories(db);
+			return repositories;
+		});
+}
+
 /** A mapped local copy still needs restamping before it can leave this device. */
-export function isOutgoingProjectMovePending(
+function isOutgoingProjectMovePending(
 	db: Database,
 	sourceScopeId: string,
 	memoryId: number,
+	readRepositories: () => ReadonlyMap<string, string>,
 ): boolean {
 	if (
 		sourceScopeId === "local-default" ||
@@ -383,7 +396,7 @@ export function isOutgoingProjectMovePending(
 	const self = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
 	if (typeof self !== "string" || !restampOriginMatches(db, row, self, canClaimLocalOrigin))
 		return false;
-	const project = localProject(row, recordedRepositories(db), sourceScopeId);
+	const project = localProject(row, readRepositories(), sourceScopeId);
 	return moves.some(
 		(move) => move.project === project && authorizedBoundary(db, move.boundary) === self,
 	);
