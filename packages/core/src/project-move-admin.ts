@@ -24,6 +24,7 @@ import {
 	type ProjectMoveDevice,
 	type ProjectMovePlan,
 	type ProjectMoveSource,
+	planCommittedProjectMove,
 	planProjectMove,
 } from "./project-move-plan.js";
 import {
@@ -31,6 +32,7 @@ import {
 	listProjectMoveWaitIssues,
 	recordProjectMoveWait,
 } from "./project-move-waits.js";
+import { activeProjectRecipientIds } from "./recipient-policy-reconciliation.js";
 import { columnExists } from "./schema-lookups.js";
 import { fetchCoordinatorProjectMoveLog } from "./scope-membership-cache.js";
 import { buildBaseUrl, normalizedCoordinatorId, requestJson } from "./sync-http-client.js";
@@ -45,10 +47,12 @@ export interface ProjectMoveIssue {
 		| "git_remote_missing"
 		| "mapping_conflict"
 		| "unlinked_devices"
+		| "removed_from_assumed_team"
 		| "devices_not_updated"
 		| "device_keys_missing"
 		| "access_needs_attention";
 	devices: ProjectMoveDevice[];
+	people?: string[];
 }
 
 const lastIssues = new WeakMap<Database, ProjectMoveIssue[]>();
@@ -244,54 +248,82 @@ function createSourceAccessReader(
 
 function recordRecipients(
 	db: Database,
-	projectIdentity: string,
+	project: ProjectMoveCandidate,
 	source: ProjectMoveSource,
 	deviceIds: string[],
 	now: string,
-): void {
+): ProjectMoveIssue | null {
+	const { projectIdentity } = project;
 	const boundaryScopeId = managedProjectScopeId(source.group_id, projectIdentity);
 	const intent = JSON.stringify(projectIdentity);
-	db.transaction(() => {
-		const confirmed = db
-			.prepare(`UPDATE project_boundary_migrations
+	return db
+		.transaction(() => {
+			const confirmed = db
+				.prepare(`UPDATE project_boundary_migrations
 			SET state = 'committed', admin_intent_json = NULL, updated_at = ?
 			WHERE boundary_scope_id = ? AND source_scope_id = ? AND admin_intent_json = ?
 			AND generation = 1 AND state IN ('requested', 'committed')`)
-			.run(now, boundaryScopeId, source.scope_id, intent);
-		if (!confirmed.changes) return;
-		const remap = planProjectRemap(
-			db,
-			{ source_scope_id: source.scope_id, boundary_scope_id: boundaryScopeId },
-			source.group_id,
-			recordedRepositories(db),
-			projectIdentity,
-		);
-		if (!remap) throw new Error("project_move_mapping_conflict");
-		const { recipients } = planProjectMove(db, projectIdentity, source, deviceIds);
-		const insert = db.prepare(
-			`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id, status,
-			 provenance, policy_revision, migration_state, idempotency_key, created_at, updated_at)
-			 VALUES (?, ?, ?, 'active', 'project_boundary_migration', ?, 'applied', ?, ?, ?)
-			 ON CONFLICT(canonical_project_identity, recipient_kind, recipient_id) DO NOTHING`,
-		);
-		for (const { recipientKind, recipientId } of recipients) {
-			const key = createHash("sha256")
-				.update(JSON.stringify([boundaryScopeId, recipientKind, recipientId]))
-				.digest("hex");
-			insert.run(projectIdentity, recipientKind, recipientId, key, `project-move:${key}`, now, now);
-		}
-		remap();
-		if (
-			!clearProjectBoundaryMigrationHold(db, {
-				boundaryScopeId,
-				generation: 1,
-				reason: "migration_recipients_recorded",
-				now,
-			})
-		) {
-			throw new Error("project_move_hold_not_cleared");
-		}
-	}).immediate();
+				.run(now, boundaryScopeId, source.scope_id, intent);
+			if (!confirmed.changes) return null;
+			const remap = planProjectRemap(
+				db,
+				{ source_scope_id: source.scope_id, boundary_scope_id: boundaryScopeId },
+				source.group_id,
+				recordedRepositories(db),
+				projectIdentity,
+			);
+			if (!remap) throw new Error("project_move_mapping_conflict");
+			const { plan, recipients } = planCommittedProjectMove(db, projectIdentity, source, deviceIds);
+			writeMoveRecipientPolicy(db, projectIdentity, boundaryScopeId, recipients, now);
+			remap();
+			if (
+				!clearProjectBoundaryMigrationHold(db, {
+					boundaryScopeId,
+					generation: 1,
+					reason: "migration_recipients_recorded",
+					now,
+				})
+			) {
+				throw new Error("project_move_hold_not_cleared");
+			}
+			return planIssue(project, plan);
+		})
+		.immediate();
+}
+
+function writeMoveRecipientPolicy(
+	db: Database,
+	projectId: string,
+	boundary: string,
+	recipients: ProjectMovePlan["recipients"],
+	now: string,
+) {
+	const selectedTeams = new Set(
+		recipients.filter((row) => row.recipientKind === "team").map((row) => row.recipientId),
+	);
+	const existingDirect = new Set(activeProjectRecipientIds(db, projectId, "identity"));
+	const write =
+		db.prepare(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id, status,
+		provenance, policy_revision, migration_state, idempotency_key, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 'project_boundary_migration', ?, 'applied', ?, ?, ?)
+		ON CONFLICT(canonical_project_identity, recipient_kind, recipient_id) DO UPDATE
+		SET status = excluded.status, policy_revision = excluded.policy_revision,
+			updated_at = MAX(project_recipients.updated_at, excluded.updated_at)
+		WHERE excluded.status = 'revoked' AND project_recipients.status = 'active'`);
+	const record = (kind: "identity" | "team", id: string, status: "active" | "revoked") => {
+		const key = createHash("sha256")
+			.update(JSON.stringify([boundary, kind, id]))
+			.digest("hex");
+		write.run(projectId, kind, id, status, key, `project-move:${key}`, now, now);
+	};
+	for (const id of activeProjectRecipientIds(db, projectId, "team")) {
+		// A Team that made the plan wait must not continue granting through an existing row.
+		if (!selectedTeams.has(id)) record("team", id, "revoked");
+	}
+	for (const { recipientKind, recipientId } of recipients) {
+		if (recipientKind === "team" || !existingDirect.has(recipientId))
+			record(recipientKind, recipientId, "active");
+	}
 }
 
 function discardMoveIntent(db: Database, boundary: string, intent: string) {
@@ -299,26 +331,38 @@ function discardMoveIntent(db: Database, boundary: string, intent: string) {
 		AND admin_intent_json = ? AND state = 'requested'`).run(boundary, intent);
 }
 
-function completeMove(
+async function completeMove(
 	db: Database,
-	projectIdentity: string,
+	project: ProjectMoveCandidate,
 	source: ProjectMoveSource,
-	result: Extract<MoveResult, { kind: "moved" }>,
+	createdAt: string,
+	effects: ProjectMoveAdminEffects,
 ) {
+	const { projectIdentity } = project;
+	const boundary = managedProjectScopeId(source.group_id, projectIdentity);
 	// Keep confirmation even if writing the mapping or recipients rolls back.
 	db.prepare(`UPDATE project_boundary_migrations SET state = 'committed', updated_at = ?
 		WHERE boundary_scope_id = ? AND source_scope_id = ? AND admin_intent_json = ?
 		AND generation = 1 AND state IN ('requested', 'committed')`).run(
-		result.createdAt,
-		managedProjectScopeId(source.group_id, projectIdentity),
+		createdAt,
+		boundary,
 		source.scope_id,
 		JSON.stringify(projectIdentity),
 	);
-	recordRecipients(db, projectIdentity, source, result.deviceIds, result.createdAt);
+	await refreshTeamRemovals(db, source, effects);
+	const { authorized } = await effects.readAccess({
+		...source,
+		scope_id: boundary,
+		kind: "managed_project",
+		membership_epoch: 1,
+	});
+	return recordRecipients(db, project, source, authorized, createdAt);
 }
 
 function planIssue(project: ProjectMoveCandidate, plan: ProjectMovePlan): ProjectMoveIssue | null {
 	if (plan.teamInAnotherGroup) return issue(project, "team_in_another_group");
+	if (plan.formerTeamMembers?.length)
+		return { ...issue(project, "removed_from_assumed_team"), people: plan.formerTeamMembers };
 	if (plan.unlinkedDevices.length) return issue(project, "unlinked_devices", plan.unlinkedDevices);
 	if (plan.needsAttention) return issue(project, "access_needs_attention");
 	return null;
@@ -415,8 +459,7 @@ async function moveCandidate(
 		teamRemovalSeq,
 	});
 	if (result.kind === "moved") {
-		completeMove(db, projectIdentity, source, result);
-		return null;
+		return completeMove(db, project, source, result.createdAt, effects);
 	}
 	if (result.kind === "unavailable") return null;
 	discardMoveIntent(db, boundaryScopeId, intent);
@@ -529,8 +572,17 @@ async function resumeMove(
 ) {
 	if (!logged && state === "requested")
 		return moveCandidate(db, project, source, deviceId, effects, true);
-	if (logged?.sourceScopeId === source.scope_id)
-		completeMove(db, project.projectIdentity, source, logged.result);
+	if (!logged) return null;
+	if (logged.sourceScopeId === source.scope_id)
+		return completeMove(db, project, source, logged.result.createdAt, effects);
+	// This device did not request the logged move. Let ordinary adoption take its record.
+	db.prepare(`DELETE FROM project_boundary_migrations
+		WHERE boundary_scope_id = ? AND source_scope_id = ? AND admin_intent_json = ?
+		AND hold_cleared_generation IS NULL AND state IN ('requested', 'committed')`).run(
+		logged.boundaryScopeId,
+		source.scope_id,
+		JSON.stringify(project.projectIdentity),
+	);
 	return null;
 }
 

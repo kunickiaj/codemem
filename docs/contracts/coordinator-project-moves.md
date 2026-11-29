@@ -159,28 +159,40 @@ the Project as unmoved until the coordinator confirms it. The admin checks that
 it can repoint the Project mapping and calculates exclusions and the Team
 removal sequence each time it sends the request. Before retrying, the admin
 reads the group's move log for that pass. If the log confirms the move, the
-admin uses its copied membership and skips the pre-move checks. If the log
+admin refreshes Team removals and reads the boundary's current membership.
+It does not send another request. If the log
 cannot be read, the admin keeps the request without sending or discarding it.
 Once a current log shows no move, a refusal or a plan that rules out the move
 discards the request.
 
-After the coordinator confirms a new or repeated move, the admin uses the
-copied membership and current policy to decide the recipients. A linked
-person outside the Team gets a direct share if the coordinator copied one of
-their devices. A copied device bound to nobody cannot be a recipient. The
-ordinary reconciliation pass revokes it.
+After the coordinator confirms a new or repeated move, the admin refreshes
+Team removals before reading the boundary's current members. The same rules
+apply before the request and during finalization. An explicit Team link can
+carry over. An assumed Team link carries over only if every active member has
+an eligible device on the scope. If the current plan would have blocked the
+request, the admin finishes with direct shares for the people whose devices
+are still members. An existing Team recipient that the plan rules out does
+not carry over to the boundary. The admin does not add a direct
+share for someone removed from the linked Team or deactivated. Existing
+direct shares retain their policy. Migration-created direct shares cover
+the person's active devices except those explicitly excluded from the
+linked Team. Ordinary reconciliation removes a device that has no recipient.
 
 The admin records the recipients and mapping and ends the reconciliation skip
 in one transaction. A conflicting mapping leaves the skip in place. The device
 that requested the move can finish it without a local mapping or memory. A
 second admin device can take over only if it can identify the Project, because
-the coordinator's move log does not contain the Project identity. Devices
+the coordinator's move log does not contain the Project identity. If another
+admin requested the same boundary from a different older setup, the losing
+device discards its request. The admin that requested the logged move
+finishes it. Devices
 without the admin secret cannot reconcile membership, so their local skip
 does not need to clear.
 
 Recipients are people and Teams, never devices:
 
-- A scope shared with a Team gives each of its Projects that Team as recipient.
+- A scope explicitly shared with a Team can give each of its Projects that
+  Team as recipient. An assumed Team must already be represented on the scope.
 - A device in the scope that is bound to a person outside the Team keeps access
   through a direct share with that person.
 - A scope that authorizes a device bound to no person waits, like the version

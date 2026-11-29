@@ -60,12 +60,10 @@ function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>):
 						return [`${projectName}: ${STAYS} its Team belongs to another coordinator group.`];
 					return [
 						`${projectName}: ${recipientNames(plan.recipients)}`,
+						...teamPlanNotices(plan),
 						...plan.unlinkedDevices.map(
 							({ name }) => `  In Devices, link ${name} to a person or remove it.`,
 						),
-						...(plan.needsAttention
-							? [`  ${STAYS} its current access couldn't be confirmed.`]
-							: []),
 						...plan.newReceivers.map(({ name }) => `  ${name} will start receiving this Project.`),
 						...plan.excludedDevices.map(
 							({ name }) => `  ${name} will stop receiving this Project.`,
@@ -79,6 +77,24 @@ function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>):
 				.join("\n");
 		}
 	}
+}
+
+function teamPlanNotices(plan: {
+	skippedAssumedTeam?: string;
+	formerTeamMembers?: string[];
+	needsAttention: boolean;
+}) {
+	const lines: string[] = [];
+	if (plan.skippedAssumedTeam)
+		lines.push(
+			`  ${plan.skippedAssumedTeam} is not a recipient because some Team members do not receive this Project.`,
+		);
+	if (plan.formerTeamMembers?.length)
+		lines.push(
+			`  Share this Project directly with ${plan.formerTeamMembers.join(", ")} or deactivate them.`,
+		);
+	else if (plan.needsAttention) lines.push(`  ${STAYS} its current access couldn't be confirmed.`);
+	return lines;
 }
 
 function recipientNames(recipients: ReadonlyArray<{ name: string }>): string {

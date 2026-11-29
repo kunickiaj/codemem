@@ -9,6 +9,8 @@ function notice(issue: ProjectMoveIssue): string {
 			return `Waiting for ${names} to finish setup. This clears when ${issue.devices.length === 1 ? "the device next syncs" : "the devices next sync"}.`;
 		case "unlinked_devices":
 			return `In Devices, link ${names} to a person or remove ${issue.devices.length === 1 ? "it" : "them"}.`;
+		case "removed_from_assumed_team":
+			return `Share this Project directly with ${issue.people?.join(", ")} or deactivate them.`;
 		case "multiple_sources":
 			return "Stays in its older sharing setup because it was found in more than one.";
 		case "team_in_another_group":

@@ -3,6 +3,7 @@ import type { Database } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { getProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
 import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
+import { projectMoveTeamExclusions, projectMoveTeamLinks } from "./project-move-team-links.js";
 import {
 	activeProjectRecipientIds,
 	deriveRecipientPolicyEffectiveDevicesFromDatabase,
@@ -15,13 +16,9 @@ import {
 } from "./repository-mapping-aliases.js";
 import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
-import { normalizedCoordinatorId } from "./sync-http-client.js";
+import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
 import { teamMemberRemovalRefusesScope } from "./team-member-removal-admission.js";
-import {
-	removedTeamMemberIdentityIds,
-	teamCoordinatorLinkState,
-} from "./team-member-removal-lookup.js";
-import { readEffectiveTeamDeviceDecisions } from "./team-recovery-exclusions.js";
+import { removedTeamMemberIdentityIds } from "./team-member-removal-lookup.js";
 import { canonicalWorkspaceIdentity } from "./workspace-identity.js";
 
 export interface ProjectMoveSource {
@@ -58,6 +55,8 @@ export interface ProjectMovePlan {
 	unlinkedDevices: ProjectMoveDevice[];
 	needsAttention: boolean;
 	teamInAnotherGroup: boolean;
+	skippedAssumedTeam?: string;
+	formerTeamMembers?: string[];
 }
 
 interface ProjectMemoryEvidence {
@@ -219,17 +218,9 @@ function withdrawnProjectMoveDevices(
 	db: Database,
 	scopeId: string,
 	authorized: readonly string[],
-	teamIds: string[],
-	exclusionTeamIds = teamIds,
+	removed: ReadonlySet<string>,
+	excluded: ReadonlySet<string>,
 ): Set<string> {
-	const removed = new Set(teamIds.flatMap((id) => [...removedTeamMemberIdentityIds(db, id)]));
-	const excluded = new Set(
-		readEffectiveTeamDeviceDecisions(db)
-			.filter(
-				({ team_id, decision }) => decision === "excluded" && exclusionTeamIds.includes(team_id),
-			)
-			.map(({ device_id }) => device_id),
-	);
 	const binding = db.prepare(
 		`SELECT person.actor_id, person.status FROM identity_devices AS binding
 		 JOIN actors AS person ON person.actor_id = binding.identity_id
@@ -246,41 +237,39 @@ function withdrawnProjectMoveDevices(
 	);
 }
 
-function linkedProjectMoveTeams(db: Database, source: ProjectMoveSource, projectIdentity: string) {
-	const targeted = db
-		.prepare(
-			`SELECT DISTINCT team.team_id, team.display_name FROM policy_teams AS team
-		 JOIN legacy_team_setup_drafts AS draft ON draft.completed_team_id = team.team_id
-		 JOIN legacy_team_setup_draft_projects AS project ON project.attempt_id = draft.attempt_id
-		 WHERE project.target_scope_id = ? AND draft.state = 'completed'`,
-		)
-		.all(source.scope_id) as Array<{ team_id: string; display_name: string }>;
-	const coordinator = normalizedCoordinatorId(source.coordinator_id);
-	const location = (teamId: string) => {
-		const link = teamCoordinatorLinkState(db, teamId);
-		if (link.state !== "linked" || coordinator === null) return "unknown";
-		return link.groupId === source.group_id &&
-			normalizedCoordinatorId(link.coordinatorId) === coordinator
-			? "source"
-			: "other";
-	};
-	const teamInAnotherGroup = [
-		...targeted.map(({ team_id }) => team_id),
-		...activeProjectRecipientIds(db, projectIdentity, "team"),
-	].some((id) => location(id) === "other");
-	const matchesGroup = (team: { team_id: string }) => location(team.team_id) === "source";
-	if (targeted.length > 0)
-		return {
-			teams: targeted.filter(matchesGroup),
-			conflict: !targeted.every(matchesGroup),
-			teamInAnotherGroup,
-		};
-	if (source.kind !== "team" && source.kind !== "team_default")
-		return { teams: [], conflict: false, teamInAnotherGroup };
-	const teams = db
-		.prepare("SELECT team_id, display_name FROM policy_teams ORDER BY team_id")
-		.all() as typeof targeted;
-	return { teams: teams.filter(matchesGroup), conflict: false, teamInAnotherGroup };
+function teamMembersAlreadyReceive(db: Database, teamId: string, authorized: readonly string[]) {
+	const roster = readTeamDeviceEligibility(db, teamId);
+	if (roster?.status !== "eligible") return false;
+	const current = roster.eligibleDeviceIds.filter((id) => authorized.includes(id));
+	const people = new Set(
+		db
+			.prepare(`SELECT identity_id FROM identity_devices
+		WHERE status = 'active' AND device_id IN (SELECT value FROM json_each(?))`)
+			.pluck()
+			.all(JSON.stringify(current)),
+	);
+	return roster.activeMemberIdentityIds.every((id) => people.has(id));
+}
+
+function formerAssumedTeamMembers(
+	db: Database,
+	authorized: readonly string[],
+	removed: ReadonlySet<string>,
+	existing: ReadonlySet<string>,
+) {
+	if (!removed.size) return [];
+	const people = db
+		.prepare(`SELECT DISTINCT person.actor_id, person.display_name FROM identity_devices AS device
+		JOIN actors AS person ON person.actor_id = device.identity_id AND person.status = 'active'
+		WHERE device.status = 'active' AND device.device_id IN (SELECT value FROM json_each(?))
+		ORDER BY person.display_name, person.actor_id`)
+		.all(JSON.stringify(authorized)) as Array<{
+		actor_id: string;
+		display_name: string;
+	}>;
+	return people
+		.filter(({ actor_id }) => removed.has(actor_id) && !existing.has(actor_id))
+		.map(({ display_name }) => display_name);
 }
 
 /** Derive the exact policy the reconciler will enforce, before writing any recipient. */
@@ -291,11 +280,76 @@ export function planProjectMove(
 	authorizedDeviceIds: readonly string[],
 	fallbackName?: (deviceId: string) => string | null | undefined,
 ): ProjectMovePlan {
-	const { teams, conflict, teamInAnotherGroup } = linkedProjectMoveTeams(
+	return analyzeProjectMove(db, projectIdentity, source, authorizedDeviceIds, fallbackName).plan;
+}
+
+export function planCommittedProjectMove(
+	db: Database,
+	projectIdentity: string,
+	source: ProjectMoveSource,
+	authorized: string[],
+) {
+	const { plan, withdrawn, existing } = analyzeProjectMove(db, projectIdentity, source, authorized);
+	if (!plan.needsAttention && !plan.teamInAnotherGroup && !plan.unlinkedDevices.length)
+		return { plan, recipients: plan.recipients };
+	// A committed move cannot wait for a better Team match. Keep only the people still receiving it.
+	const { people } = directProjectMoveRecipients(db, authorized, {
+		withdrawn,
+		existing,
+		covered: new Set(),
+	});
+	return { plan, recipients: people };
+}
+
+function projectMoveInputs(
+	db: Database,
+	projectIdentity: string,
+	source: ProjectMoveSource,
+	authorizedDeviceIds: readonly string[],
+) {
+	const projectTeamIds = activeProjectRecipientIds(db, projectIdentity, "team");
+	const link = projectMoveTeamLinks(db, source, projectTeamIds);
+	const assumed = !link.explicit && link.teams.length === 1 ? link.teams[0] : undefined;
+	const skipped = assumed && !teamMembersAlreadyReceive(db, assumed.team_id, authorizedDeviceIds);
+	const teams = skipped ? [] : link.teams;
+	const removed = new Set(link.targets.flatMap((id) => [...removedTeamMemberIdentityIds(db, id)]));
+	const explicitExclusions = projectMoveTeamExclusions(db, link.targets);
+	const withdrawn = withdrawnProjectMoveDevices(
 		db,
-		source,
-		projectIdentity,
+		source.scope_id,
+		authorizedDeviceIds,
+		removed,
+		explicitExclusions,
 	);
+	const existing = new Set(activeProjectRecipientIds(db, projectIdentity, "identity"));
+	const former = assumed
+		? formerAssumedTeamMembers(db, authorizedDeviceIds, removed, existing)
+		: [];
+	const conflict =
+		(link.explicit && teams.length !== link.targets.length) ||
+		Boolean(skipped && projectTeamIds.includes(assumed.team_id)) ||
+		teams.length > 1;
+	return {
+		teams,
+		withdrawn,
+		existing,
+		former,
+		explicitExclusions,
+		conflict,
+		teamInAnotherGroup: link.teamInAnotherGroup,
+		skippedAssumedTeam: skipped ? assumed.display_name : undefined,
+	};
+}
+
+function analyzeProjectMove(
+	db: Database,
+	projectIdentity: string,
+	source: ProjectMoveSource,
+	authorizedDeviceIds: readonly string[],
+	fallbackName?: (deviceId: string) => string | null | undefined,
+) {
+	const input = projectMoveInputs(db, projectIdentity, source, authorizedDeviceIds);
+	const { teams, withdrawn, existing, former, explicitExclusions } = input;
 	const recipients: MoveRecipient[] = teams.map((team) => ({
 		recipientKind: "team",
 		recipientId: team.team_id,
@@ -304,14 +358,7 @@ export function planProjectMove(
 	const teamDevices = deriveRecipientPolicyEffectiveDevicesFromDatabase(db, projectIdentity, {
 		proposedRecipients: recipients,
 	});
-	const withdrawn = withdrawnProjectMoveDevices(
-		db,
-		source.scope_id,
-		authorizedDeviceIds,
-		teams.map(({ team_id }) => team_id),
-	);
 	const covered = new Set(teamDevices.devices.map(({ deviceId }) => deviceId));
-	const existing = new Set(activeProjectRecipientIds(db, projectIdentity, "identity"));
 	const { people, unlinked } = directProjectMoveRecipients(db, authorizedDeviceIds, {
 		covered,
 		withdrawn,
@@ -320,7 +367,11 @@ export function planProjectMove(
 	recipients.push(...people);
 	const desired = people.length
 		? deriveRecipientPolicyEffectiveDevicesFromDatabase(db, projectIdentity, {
-				proposedRecipients: recipients,
+				proposedRecipients: recipients.map((recipient) =>
+					recipient.recipientKind === "identity" && !existing.has(recipient.recipientId)
+						? { ...recipient, excludedDeviceIds: explicitExclusions }
+						: recipient,
+				),
 			})
 		: teamDevices;
 	const authorized = new Set(authorizedDeviceIds);
@@ -328,22 +379,25 @@ export function planProjectMove(
 	const planned = new Set(desiredIds);
 	const excluded = new Set([...withdrawn].filter((id) => !planned.has(id)));
 	const receivingDevices = projectMoveDevices(db, desiredIds, fallbackName);
-	return {
+	const plan: ProjectMovePlan = {
 		recipients,
 		receivingDevices,
 		newReceivers: receivingDevices.filter(({ deviceId }) => !authorized.has(deviceId)),
 		excludedDevices: projectMoveDevices(db, excluded, fallbackName),
 		unlinkedDevices: projectMoveDevices(db, unlinked, fallbackName),
-		teamInAnotherGroup,
+		teamInAnotherGroup: input.teamInAnotherGroup,
+		...(input.skippedAssumedTeam ? { skippedAssumedTeam: input.skippedAssumedTeam } : {}),
+		...(former.length ? { formerTeamMembers: former } : {}),
 		needsAttention:
-			conflict ||
-			teams.length > 1 ||
+			former.length > 0 ||
+			input.conflict ||
 			desired.status !== "eligible" ||
 			unexplainedMoveAccess(db, source.scope_id, authorizedDeviceIds, excluded, [
 				...desiredIds,
 				...unlinked,
 			]),
 	};
+	return { plan, withdrawn, existing };
 }
 
 function directProjectMoveRecipients(
