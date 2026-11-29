@@ -11,7 +11,6 @@ import {
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
-import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
 import { claimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
@@ -351,6 +350,39 @@ function pendingMoves(db: Database) {
 	});
 }
 
+/** A mapped local copy still needs restamping before it can leave this device. */
+export function isOutgoingProjectMovePending(
+	db: Database,
+	sourceScopeId: string,
+	memoryId: number,
+	originDeviceId: unknown,
+): boolean {
+	if (typeof originDeviceId !== "string" || !originDeviceId) return false;
+	if (
+		sourceScopeId === "local-default" ||
+		sourceScopeId.startsWith("personal:") ||
+		sourceScopeId.startsWith("managed-project:") ||
+		!tableExists(db, "project_boundary_migrations")
+	)
+		return false;
+	const projects = db
+		.prepare(
+			`SELECT mapping.workspace_identity FROM project_boundary_migrations AS move
+		 JOIN project_scope_mappings AS mapping ON mapping.scope_id = move.boundary_scope_id
+		 WHERE move.source_scope_id = ? AND move.state = 'committed' AND mapping.source = ?
+		 AND ? = (SELECT device_id FROM sync_device LIMIT 1)`,
+		)
+		.pluck()
+		.all(sourceScopeId, MOVE_MAPPING, originDeviceId);
+	if (!projects.length) return false;
+	const row = db.prepare(`${MEMORY_EVIDENCE} AND m.id = ?`).get(sourceScopeId, memoryId) as
+		| MemoryEvidence
+		| undefined;
+	return Boolean(
+		row && projects.includes(localProject(row, recordedRepositories(db), sourceScopeId)),
+	);
+}
+
 export function hasLocalProjectMoves(db: Database): boolean {
 	return (
 		tableExists(db, "project_boundary_migrations") &&
@@ -423,18 +455,15 @@ export async function restampLocalProjectMoves(
 	store: MemoryStore,
 	yieldBatch: () => Promise<void> = setImmediate,
 ) {
-	if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
 	const { db } = store;
 	const moves = pendingMoves(db);
 	if (!moves.length || needsAttention(db)) return;
 	await ensureBackup(db);
-	if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
 	const repos = recordedRepositories(db);
 	for (const move of moves) {
 		let after = moveBatch(store, move, repos, 0);
 		while (after !== null) {
 			await yieldBatch();
-			if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
 			after = moveBatch(store, move, repos, after);
 		}
 	}

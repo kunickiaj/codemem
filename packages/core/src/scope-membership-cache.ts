@@ -11,6 +11,7 @@ import {
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { adoptProjectMoves, parseProjectMoves } from "./project-move-device.js";
+import { recordProjectMoveStartupRefresh } from "./project-move-startup.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
 	listCachedScopesForDevice,
@@ -206,7 +207,7 @@ function signedCoordinatorGet(
 		headers: { ...headers, "Cache-Control": "no-cache" },
 		redirect: "error",
 	}).then(([status, payload]) => {
-		if (options?.allowUnavailable && (status === 404 || status === 503)) return { moves: [] };
+		if (options?.allowUnavailable && (status === 404 || status === 503)) return null;
 		if (status < 200 || status >= 300) {
 			throw new Error(`Coordinator membership snapshot failed (${status})`);
 		}
@@ -261,9 +262,10 @@ function defaultFetchers(
 	// A coordinator file read in this process has no transport, so its answers are this request's.
 	return {
 		listProjectMoves: (groupId) =>
-			withLocalCoordinator(opts, async (store) => ({
-				moves: (await store.listProjectMoves(groupId)) ?? [],
-			})),
+			withLocalCoordinator(opts, async (store) => {
+				const moves = await store.listProjectMoves(groupId);
+				return moves ? { moves } : null;
+			}),
 		listScopes: (groupId, request) =>
 			withLocalCoordinator(opts, async (store) => ({
 				version: 1,
@@ -538,7 +540,7 @@ export async function refreshScopeMembershipCache(
 				remapProjects: opts.syncBoundaryMigrationEnabled === true,
 			};
 			requireTransitionedTransport(db, authority, opts);
-			const snapshot = await gatherCurrentSnapshots(fetchers, authority);
+			const snapshot = await gatherCurrentSnapshots(fetchers, authority, expected.remapProjects);
 			const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
 			const membershipCount = snapshot.batches.reduce(
 				(count, batch) => count + batch.memberships.length,
@@ -600,7 +602,11 @@ function persistBoundSnapshots(
 	if (!snapshot.bound && isTransitionedGroup(db, authority))
 		throw new Error("Coordinator responses are not bound to this refresh.");
 	const error = persistCurrentSnapshots(db, snapshot, authority, timestamp, expected);
-	if (error === null) recordRequestBoundRefresh(db, authority);
+	if (error === null) {
+		recordRequestBoundRefresh(db, authority);
+		if (expected.remapProjects && snapshot.moves !== null)
+			recordProjectMoveStartupRefresh(db, authority);
+	}
 	return error;
 }
 
@@ -624,6 +630,7 @@ const newRequest = (): ScopeMembershipRequest => ({ nonce: randomBytes(16).toStr
 async function gatherCurrentSnapshots(
 	fetchers: ScopeMembershipCacheFetchers,
 	authority: ScopeMembershipCacheAuthority,
+	remapProjects: boolean,
 ) {
 	const catalogRequest = newRequest();
 	const response = await fetchers.listScopes(authority.groupId, catalogRequest);
@@ -638,7 +645,7 @@ async function gatherCurrentSnapshots(
 			normalizeScopeSnapshot(snapshot, scope, authority.groupId, authority.coordinatorId),
 		);
 	}
-	const moves = await readMovesForSnapshot(fetchers, authority.groupId, batches);
+	const moves = await readMovesForSnapshot(fetchers, authority.groupId, batches, remapProjects);
 	return { batches, bound, moves };
 }
 
@@ -646,10 +653,22 @@ async function readMovesForSnapshot(
 	fetchers: ScopeMembershipCacheFetchers,
 	groupId: string,
 	batches: CurrentScopeBatch[],
+	remapProjects: boolean,
 ) {
-	if (!fetchers.listProjectMoves || !batches.some(({ scope }) => scope.kind === "managed_project"))
-		return [];
-	return parseProjectMoves(await fetchers.listProjectMoves(groupId), groupId);
+	if (
+		!fetchers.listProjectMoves ||
+		(!remapProjects && !batches.some(({ scope }) => scope.kind === "managed_project"))
+	)
+		return null;
+	const response = await fetchers.listProjectMoves(groupId);
+	if (response === null) {
+		if (remapProjects) throw new Error("Coordinator Project move log unavailable.");
+		return null;
+	}
+	const moves = parseProjectMoves(response, groupId);
+	const entries = (response as { moves: unknown[] }).moves;
+	if (remapProjects && moves.length !== entries.length) return null;
+	return moves;
 }
 
 /**
@@ -735,6 +754,7 @@ function persistCurrentSnapshots(
 	timestamp: string,
 	expected: { revision: number; removalGeneration: number; remapProjects: boolean },
 ): string | null {
+	const storedMoves = moves ?? [];
 	return db
 		.transaction(() => {
 			if (readRefreshRevision(db, authority) !== expected.revision)
@@ -769,7 +789,7 @@ function persistCurrentSnapshots(
 				throw new Error("Scope authorization evidence unavailable.");
 			}
 			if (!error)
-				adoptProjectMoves(db, authority, moves, { remapProjects: expected.remapProjects });
+				adoptProjectMoves(db, authority, storedMoves, { remapProjects: expected.remapProjects });
 			recordRefreshState(db, { ...authority, ok: error === null, error, now: timestamp });
 			return error;
 		})

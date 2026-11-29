@@ -446,6 +446,9 @@ describe("Projects tab", () => {
 	it("shows which Projects need a device update, a linked person, or attention", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
 			...inventoryPage(),
+			migration_unmatched_received: [
+				{ sourceScopeId: "old", label: "Engineering", memoryCount: 3 },
+			],
 			migration_issues: [
 				{
 					projectIdentity: "repo:docs",
@@ -492,6 +495,9 @@ describe("Projects tab", () => {
 		);
 		expect(text).toContain(
 			"Notes: Waiting for Studio Mac to finish setup. This clears when the device next syncs.",
+		);
+		expect(text).toContain(
+			"Engineering: 3 memories from other devices can’t be matched to a Project yet.",
 		);
 		expect(text).toContain(
 			"Archive: Stays in its older sharing setup because its Team belongs to another coordinator group.",

@@ -1,5 +1,9 @@
 import { type Database, tableExists } from "./db.js";
-import { listProjectMoveCandidates, projectMoveDevices } from "./project-move-plan.js";
+import {
+	listProjectMoveCandidates,
+	type ProjectMoveCandidate,
+	projectMoveDevices,
+} from "./project-move-plan.js";
 
 type WaitReason = "devices_not_updated" | "device_keys_missing";
 const TABLE = "project_move_waits";
@@ -39,26 +43,31 @@ function waitRows(db: Database) {
 	}>;
 }
 
-export function listProjectMoveWaitIssues(db: Database) {
+export function listProjectMoveWaitIssues(
+	db: Database,
+	candidates?: readonly ProjectMoveCandidate[],
+) {
 	const rows = waitRows(db);
 	if (!rows.length) return [];
 	const waits = new Map(rows.map((row) => [row.source_scope_id, row]));
-	return listProjectMoveCandidates(db).flatMap(({ projectIdentity, projectName, sources }) => {
-		const [source] = sources;
-		const row = source && sources.length === 1 ? waits.get(source.scope_id) : undefined;
-		if (!row) return [];
-		const deviceIds: unknown = JSON.parse(row.device_ids_json);
-		if (!Array.isArray(deviceIds) || !deviceIds.every((id) => typeof id === "string")) return [];
-		return [
-			{
-				projectIdentity,
-				projectName,
-				reason: row.reason,
-				devices: projectMoveDevices(db, deviceIds),
-				observedAt: row.observed_at,
-			},
-		];
-	});
+	return (candidates ?? listProjectMoveCandidates(db)).flatMap(
+		({ projectIdentity, projectName, sources }) => {
+			const [source] = sources;
+			const row = source && sources.length === 1 ? waits.get(source.scope_id) : undefined;
+			if (!row) return [];
+			const deviceIds: unknown = JSON.parse(row.device_ids_json);
+			if (!Array.isArray(deviceIds) || !deviceIds.every((id) => typeof id === "string")) return [];
+			return [
+				{
+					projectIdentity,
+					projectName,
+					reason: row.reason,
+					devices: projectMoveDevices(db, deviceIds),
+					observedAt: row.observed_at,
+				},
+			];
+		},
+	);
 }
 
 export function clearCompletedProjectMoveWaits(db: Database): void {

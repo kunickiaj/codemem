@@ -139,6 +139,7 @@ import {
 	listInboundScopeRejections,
 	listLegacyRecipientPolicyProjections,
 	listPerPeerScopeSyncState,
+	listProjectMoveInventory,
 	listProjectMoveIssues,
 	listProjectScopeCandidates,
 	listProjectScopeInventory,
@@ -233,6 +234,7 @@ import {
 	supportsSyncFeature,
 	TRANSFER_PAUSED_ERROR,
 	TRANSFER_PAUSED_STATUS,
+	TransferPausedError,
 	teamIdsForBindingRead,
 	teamInvitationGroup,
 	transitionedTransferAllowed,
@@ -5843,11 +5845,10 @@ function serveAuthorizedSnapshot(
 			has_more: result.hasMore,
 		});
 	} catch (err) {
-		if (err instanceof SyncEntryTooLargeError) return c.json(err.toResponseBody(), 409);
 		const message = err instanceof Error ? err.message : "";
 		const status = snapshotErrorStatus(message);
 		if (status) return c.json({ error: message }, status);
-		return c.json({ error: "internal_error" }, 500);
+		return syncReadFailureResponse(c, err);
 	}
 }
 
@@ -5859,6 +5860,8 @@ function opsWithinLimit(ops: ReplicationOp[], limit: number | undefined): Replic
 /** A named 409 for an entry too large for the channel. Other read failures stay generic. */
 function syncReadFailureResponse(c: Context, err: unknown): Response {
 	if (err instanceof SyncEntryTooLargeError) return c.json(err.toResponseBody(), 409);
+	if (err instanceof TransferPausedError)
+		return c.json({ error: "transfer_paused", scope_id: err.scopeId }, 503);
 	return c.json({ error: "internal_error" }, 500);
 }
 
@@ -7207,10 +7210,12 @@ async function projectScopeInventoryRoute(c: Context, store: MemoryStore) {
 		operations,
 		repositoryIdentitySnapshot,
 	);
-	const migrationIssues = listProjectMoveIssues(store.db);
+	const { projects, unmatchedReceived } = listProjectMoveInventory(store.db);
+	const migrationIssues = listProjectMoveIssues(store.db, projects);
 	return c.json({
 		...serializeProjectScopeInventory(store, inventory, sharingByProject),
 		...(migrationIssues.length > 0 ? { migration_issues: migrationIssues } : {}),
+		...(unmatchedReceived.length ? { migration_unmatched_received: unmatchedReceived } : {}),
 	});
 }
 

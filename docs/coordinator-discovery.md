@@ -79,8 +79,9 @@ Backward compatibility:
 `sync_boundary_migration=on` enables Project moves and advertises support for
 them in coordinator presence. It defaults to `off` and can be overridden with
 `CODEMEM_SYNC_BOUNDARY_MIGRATION`. With migration off, the device still records
-moves so it can reconcile received copies, but it does not remap Projects or
-restamp memories it authored. The `codemem sync migration status` command works
+moves so it can reconcile received copies. It does not remap new Projects.
+Projects it already remapped continue moving their local memories to the new
+boundary. The `codemem sync migration status` command works
 at either setting and lists the planned recipients and devices that would start
 or stop receiving each Project.
 The report and Projects show which devices need an update or still need setup.

@@ -68,8 +68,18 @@ function issue(
 	return { projectIdentity, projectName, reason, devices };
 }
 
-export function listProjectMoveIssues(db: Database): ProjectMoveIssue[] {
-	return [...(lastIssues.get(db) ?? []), ...listProjectMoveWaitIssues(db)];
+export function listProjectMoveIssues(
+	db: Database,
+	candidates?: readonly ProjectMoveCandidate[],
+): ProjectMoveIssue[] {
+	const waits = listProjectMoveWaitIssues(db, candidates);
+	const waitingProjects = new Set(waits.map(({ projectIdentity }) => projectIdentity));
+	return [
+		...waits,
+		...(lastIssues.get(db) ?? []).filter(
+			({ projectIdentity }) => !waitingProjects.has(projectIdentity),
+		),
+	];
 }
 
 interface SourceAccess {

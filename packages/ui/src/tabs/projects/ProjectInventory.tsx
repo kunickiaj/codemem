@@ -22,7 +22,10 @@ export function ProjectInventory({ callbacks, error, view }: ProjectInventoryPro
 		);
 	return (
 		<>
-			<ProjectMigrationNotices issues={view.migrationIssues} />
+			<ProjectMigrationNotices
+				issues={view.migrationIssues}
+				unmatchedReceived={view.migrationUnmatchedReceived}
+			/>
 			<ProjectInventoryTable callbacks={callbacks} view={view} />
 		</>
 	);

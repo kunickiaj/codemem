@@ -567,7 +567,6 @@ async function runCoordinatorPhase(
 }
 
 async function restampDeviceProjects({ db, dbPath, keysDir }: SyncDaemonTickContext) {
-	if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
 	if (getSyncDaemonPhase(db) === "needs_attention" || !hasLocalProjectMoves(db)) return;
 	const { MemoryStore } = await import("./store.js");
 	const store = new MemoryStore(dbPath, { keysDir });

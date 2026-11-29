@@ -47,6 +47,8 @@ import {
 	projectMoveDeletionEvidence,
 	retainPersonMoveDelete,
 } from "./project-move-deletion-evidence.js";
+import { isOutgoingProjectMovePending } from "./project-move-device.js";
+import { projectMoveStartupHold } from "./project-move-startup.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -78,6 +80,7 @@ import { deriveTags } from "./tags.js";
 import {
 	hasTransitionedGroup,
 	requireTransitionedTransfer,
+	TransferPausedError,
 	type TransferPeer,
 	transitionedTransferAllowed,
 } from "./transitioned-transfer-window.js";
@@ -1722,15 +1725,18 @@ function snapshotItemForPeer(
 	importKey: string,
 	options: LoadMemorySnapshotPageForPeerOptions,
 	duplicated: ReadonlySet<string>,
+	startupHold?: ReturnType<typeof projectMoveStartupHold>,
 ): SyncMemorySnapshotItem | null {
 	const payload = unretiredSnapshotPayload(db, row.memory, options.sourceDeviceId);
 	if (!payload) return null;
 	const copy = {
+		memoryId: row.memory.id,
 		payload: payload as unknown as Record<string, unknown>,
 		project: row.sessionProject,
 		scopeId: cleanText(row.memory.scope_id),
 	};
-	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated)) return null;
+	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, startupHold))
+		return null;
 	const deleted = Boolean(row.memory.deleted_at) || row.memory.active === 0;
 	const clock = [
 		Number(row.memory.rev ?? 0),
@@ -1921,17 +1927,11 @@ export function loadMemorySnapshotPageForPeer(
 			return { boundary, items: [], nextPageToken: null, hasMore: false };
 		}
 	}
-	if (options.generation !== boundary.generation) {
-		throw new Error("generation_mismatch");
-	}
-	if (normalizeCursor(options.snapshotId) !== boundary.snapshot_id) {
-		throw new Error("boundary_mismatch");
-	}
-	if (normalizeCursor(options.baselineCursor) !== boundary.baseline_cursor) {
-		throw new Error("boundary_mismatch");
-	}
-	const peerDeviceId = cleanText(options.peerDeviceId);
-	if (scopeFilterRequested && snapshotScopeBlocked(db, effectiveScopeId, peerDeviceId)) {
+	assertSnapshotPageBoundary(options, boundary);
+	if (
+		scopeFilterRequested &&
+		snapshotScopeBlocked(db, effectiveScopeId, cleanText(options.peerDeviceId))
+	) {
 		return { boundary, items: [], nextPageToken: null, hasMore: false };
 	}
 
@@ -1972,6 +1972,7 @@ export function loadMemorySnapshotPageForPeer(
 			.all();
 
 	const items: SyncMemorySnapshotItem[] = [];
+	const startupHold = projectMoveStartupHold(db);
 	const maxBytes = options.maxBytes ?? SYNC_PAGE_MAX_BYTES;
 	let pageBytes = 0;
 	let nextScanToken = pageToken;
@@ -1991,7 +1992,7 @@ export function loadMemorySnapshotPageForPeer(
 			const tokenBeforeRow: string | null = lastScannedToken;
 			lastScannedToken = makeSnapshotPageToken(importKey, Number(row.memory.id));
 			nextScanToken = { importKey, id: Number(row.memory.id) };
-			const item = snapshotItemForPeer(db, row, importKey, options, duplicated);
+			const item = snapshotItemForPeer(db, row, importKey, options, duplicated, startupHold);
 			if (!item) continue;
 			const itemBytes = snapshotItemBytes(item, importKey, options.maxEntryBytes);
 			if (items.length > 0 && pageBytes + itemBytes > maxBytes) {
@@ -2018,6 +2019,18 @@ export function loadMemorySnapshotPageForPeer(
 		nextPageToken: hasMore ? lastScannedToken : null,
 		hasMore: hasMore && lastScannedToken != null,
 	};
+}
+
+function assertSnapshotPageBoundary(
+	options: LoadMemorySnapshotPageForPeerOptions,
+	boundary: ReturnType<typeof getSyncResetState>,
+): void {
+	if (options.generation !== boundary.generation) throw new Error("generation_mismatch");
+	if (
+		normalizeCursor(options.snapshotId) !== boundary.snapshot_id ||
+		normalizeCursor(options.baselineCursor) !== boundary.baseline_cursor
+	)
+		throw new Error("boundary_mismatch");
 }
 
 export function hasUnsyncedSharedMemoryChanges(db: Database, limit = 25): SyncDirtyLocalState {
@@ -2771,6 +2784,7 @@ function payloadContradictsOutboundScope(
 
 /** A copy of a memory this device stores, as sync judges who may read it. */
 interface StoredMemoryCopy {
+	memoryId: number;
 	payload: Record<string, unknown>;
 	project: string | null;
 	scopeId: string | null;
@@ -2789,9 +2803,15 @@ function storedCopyRefusal(
 	copy: StoredMemoryCopy,
 	peerDeviceId: string | null,
 	duplicated: ReadonlySet<string>,
+	startupHold?: ReturnType<typeof projectMoveStartupHold>,
 ): OutboundRefusal | null {
 	const scope = { scope_id: copy.scopeId };
 	if (storedCopyWithheld(copy, duplicated))
+		return { reason: "scope_filter", scope_id: copy.scopeId };
+	if (
+		copy.scopeId &&
+		isOutgoingProjectMovePending(db, copy.scopeId, copy.memoryId, copy.payload.origin_device_id)
+	)
 		return { reason: "scope_filter", scope_id: copy.scopeId };
 	if (
 		(replicationOpRequiresPersonalScopeAuthorization(scope, copy.payload) ||
@@ -2806,6 +2826,16 @@ function storedCopyRefusal(
 	}
 	if (!syncProjectAllowed(db, copy.project, peerDeviceId))
 		return { reason: "project_filter", project: copy.project };
+	// An unread move log is temporary. Retrying the page preserves its cursor
+	// and avoids giving a peer an incomplete snapshot as an authoritative one.
+	if (
+		copy.scopeId &&
+		startupHold?.scopeIds.has(copy.scopeId) &&
+		copy.payload.origin_device_id === startupHold.deviceId &&
+		copy.payload.active !== 0 &&
+		!copy.payload.deleted_at
+	)
+		throw new TransferPausedError(copy.scopeId);
 	return null;
 }
 
@@ -2922,6 +2952,7 @@ interface OutboundPage {
 	duplicated: Set<string>;
 	localDeviceId: string | null;
 	coordinatorFree: CoordinatorFreeWindow;
+	projectMoveStartupHold: ReturnType<typeof projectMoveStartupHold>;
 }
 
 function outboundPage(
@@ -2939,6 +2970,7 @@ function outboundPage(
 		duplicated: duplicatedCopyKeys(db, memories),
 		localDeviceId: options.localDeviceId ?? null,
 		coordinatorFree: lane ? { open: lane.peerEligible() } : null,
+		projectMoveStartupHold: lane ? null : projectMoveStartupHold(db),
 	};
 }
 
@@ -3026,12 +3058,13 @@ function outboundDecision(
 	const copy = currentCopyForOp(page, op);
 	if (!copy || copy.row.active === 0 || copy.row.deleted_at) return { refusal: scopeRefusal };
 	const readable = {
+		memoryId: copy.row.id,
 		payload: buildPayloadFromMemoryRow(copy.row) as unknown as Record<string, unknown>,
 		project: copy.sessionProject,
 		scopeId: cleanText(copy.row.scope_id),
 	};
 	const refusal =
-		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated) ??
+		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated, page.projectMoveStartupHold) ??
 		coordinatorFreeCopyRefusal(db, page, copy.row);
 	if (refusal) return { refusal };
 	return { op: { ...op, payload_json: toJson(currentOpPayload(op, payload, copy)) } };
