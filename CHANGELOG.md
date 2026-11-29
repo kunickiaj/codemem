@@ -4,7 +4,7 @@
 
 ### Added
 
-- Two of your devices that never used a coordinator can sync with each other after you pair them with `codemem sync pair`. It isn't running yet. A device's sync listener answers it over encrypted direct sync, but no sync pass starts it, so nothing moves until a later release does. Only shared memories that a device wrote itself move, with their deletions, and only over the encrypted direct connection. Private memories never move, and plain HTTP carries none of them. Each device takes part only while it has no coordinator configured and its store was never managed by one. The first exchange copies each device's current shared memories to the other, including ones written before this version, and after that only changes move. A device that pruned sync history the other never received sends a fresh copy of its current state instead, and an exchange that stops partway resumes where it stopped. Copies only add and update: a memory the other device no longer has is never deleted because of it, and a memory forgotten on this device is never brought back. ([#3060], [#3061], [#3062])
+- Each shared Project can move off the older shared setup to its own sharing. It's off by default in this beta. Set `sync_boundary_migration` to `on` (or `CODEMEM_SYNC_BOUNDARY_MIGRATION=on`) on every device and restart the service. The device that holds the coordinator admin secret starts each move once every eligible device that receives the Project has the setting on. The admin device can also move a Project it has never opened: each device with the setting on sends the coordinator a list of the Projects it shares through the older shared setup. The coordinator receives each eligible Project's Git remote address as Git records it, without credentials in the user part. codemem withholds addresses that look like they contain a secret or a local path. `codemem sync migration status` previews who would receive each Project. On the admin device, the **Sharing warnings** filter in **Projects** shows why Projects haven't moved. Before a device moves its memories for the first time, it writes a backup of its store next to it, `<store>.before-project-moves.sqlite`, readable only by your user. A move can't be undone. See [Move shared Projects to per-Project sharing](docs/user-guide.md#move-shared-projects-to-per-project-sharing). ([#3075], [#3076], [#3084], [#3086], [#3089], [#3090])
 - `codemem sync duplicates` lists the memories this device stores more than once in one scope, with the row ID of each copy, and `--json` gives the same list. Sync sends, serves and applies none of those copies until all but one are removed.
 
 ### Changed
@@ -18,7 +18,23 @@
 
 - A memory change no longer goes missing on a device that syncs with the one that made it. A change recorded in the same millisecond as the device's previous one, by a process that read the clock while another process was writing, or after the clock stepped back could sort before the point a peer had already read to, so the peer never received it. Each change a device records now sorts after every one it recorded before. Changes that went missing before this version reach a peer only after they are edited again, and changes made on a device that hasn't updated can still go missing.
 - Approving a coordinator join request enrolls the device for discovery and pairing without sharing Projects. Existing devices keep their access, and newly approved devices need a separate grant for the group's default access until the group moves to per-Project sharing.
+- Giving a Project you have never shared to a Team or a person in **Projects → Update sharing** now sets the Project up for sharing, as **Share exact Projects** does, on the device that holds the coordinator admin secret. Before, the recipient was saved but nothing ever synced. Projects refuses the change, and saves nothing, when the Project has no Git remote from a session started on this device, when its details already keep its memories somewhere else, when its sharing setup is already used by a different Project, or when the device manages more than one coordinator group. ([#3085])
 - A deleted memory no longer comes back when its author's older version of it arrives through sync after the deletion. A device that never stored the memory kept only the delete op, which retention later pruned, so an older version created the memory again. A delete received from the memory's own author is now kept as a tombstone for that memory, scope and author, and so is forgetting a memory this device created. A later version from the same author applies only when it is newer. A delete from another device or for another scope suppresses nothing, and each device keeps at most 50,000 tombstones for memories this device never stored, dropping its oldest first. Snapshots are not checked yet.
+
+**Upgrade notes and limitations:**
+
+- This is an opt-in beta on npm's `beta` channel. Restart the Viewer and agent hosts after upgrading.
+- Upgrade the coordinator before any device turns on per-Project sharing. Cloudflare operators apply D1 migrations `0058_add_project_moves.sql` and `0059_add_project_inventory.sql` and deploy this release's Worker. A SQLite coordinator adds the same storage when it opens its file. Against a coordinator that hasn't been upgraded, nothing moves and sync carries on as before. With the setting on, a device that starts checks the coordinator for Project moves, for up to 15 seconds, before it answers or sends to other devices. `codemem sync once` and **Sync now** move this device's memories in Projects that have moved before they contact any other device, and `codemem sync once` does that even while the service is stopped. A memory a device holds back until it has moved doesn't hold up the memories written after it.
+- Run `codemem sync migration status` on each device before you turn the setting on, and check who would receive each Project.
+- Downgrading a device or a coordinator below 0.50 after upgrading it isn't supported. An older release opens the store but can leave memories duplicated or unsynced. Upgrade again to fix it.
+- Approving a join request no longer shares anything. To give the person memories, share a Project with them or add them to a Team.
+- Known limits of per-Project sharing in this beta:
+  - A Project moves only after the admin device, or another device with the setting on, has worked in it with a Git remote that codemem can send. Devices send their lists of Projects, and the admin device reads them, only over HTTPS. Until then the Project's memories keep syncing through the older shared setup.
+  - A new memory with no Project stays on the device that wrote it. Only memories that older releases already shared without a Project move, as a Project named **Unassigned**.
+  - A person removed from a Team can still receive Projects that haven't moved, through the older shared setup, until 0.51, including a new Project's memories written before it moves. Once a Project has moved, they receive nothing new in it.
+  - Memories a device already stored more than once stay duplicated, and sync sends none of those copies until all but one are removed. `codemem sync duplicates` lists them.
+- Sync between two devices without a coordinator isn't switched on in 0.50. Two devices paired without a coordinator can reach each other but exchange no memories. ([#3060], [#3061], [#3062])
+- A change made on one device could be missed for good by a device that syncs with it. This release fixes that, but a change a device already missed before the upgrade stays missed until the memory is edited again. A device that hasn't updated can still send its own changes in the wrong order, so update every device. ([#3077])
 
 ## [0.50.0-beta.5] - 2026-11-28
 
@@ -884,6 +900,14 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 [#2998]: https://github.com/kunickiaj/codemem/pull/2998
 [#2999]: https://github.com/kunickiaj/codemem/pull/2999
 [#3060]: https://github.com/kunickiaj/codemem/pull/3060
+[#3075]: https://github.com/kunickiaj/codemem/pull/3075
+[#3077]: https://github.com/kunickiaj/codemem/pull/3077
+[#3076]: https://github.com/kunickiaj/codemem/pull/3076
+[#3084]: https://github.com/kunickiaj/codemem/pull/3084
+[#3085]: https://github.com/kunickiaj/codemem/pull/3085
+[#3086]: https://github.com/kunickiaj/codemem/pull/3086
+[#3089]: https://github.com/kunickiaj/codemem/pull/3089
+[#3090]: https://github.com/kunickiaj/codemem/pull/3090
 [#3061]: https://github.com/kunickiaj/codemem/pull/3061
 [#3062]: https://github.com/kunickiaj/codemem/pull/3062
 [#3000]: https://github.com/kunickiaj/codemem/pull/3000
