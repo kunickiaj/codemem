@@ -245,6 +245,11 @@ import type { CoordinatorPeerRemovalLookupInput } from "./coordinator-peer-remov
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
 import { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
 import {
+	type ProjectMoveOperations,
+	projectMoveOperations,
+} from "./coordinator-project-move-commit.js";
+import type { CommitProjectMoveInput } from "./coordinator-project-moves.js";
+import {
 	readRecipientOwnerConsistency,
 	validateRecipientOwnerInput,
 } from "./coordinator-recipient-owner-consistency.js";
@@ -1809,6 +1814,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly deviceRevocations: DeviceRevocationOperations;
 	private readonly deviceRemovals: DeviceRemovalOperations;
 	private removalSchemaSeen = false;
+	private readonly projectMoves: ProjectMoveOperations;
 	private readonly teamMemberRemovals: TeamMemberRemovalOperations;
 	private readonly teamGroupBindings: TeamGroupBindingOperations;
 	private readonly inviteRevocations: InviteRevocationOperations;
@@ -1848,6 +1854,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		};
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
+		this.projectMoves = projectMoveOperations(ledgerBackend, options.authClock);
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
@@ -2724,6 +2731,14 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	/** Bounded, so an operator route can call it until nothing remains. */
 	async fillEnrollmentKeyIds(options?: CoordinatorFillEnrollmentKeyIdsOptions) {
 		return this.deviceRemovals.fillEnrollmentKeyIds(options);
+	}
+
+	commitProjectMove(input: CommitProjectMoveInput) {
+		return this.projectMoves.commitProjectMove(input);
+	}
+
+	listProjectMoves(groupId: string) {
+		return this.projectMoves.listProjectMoves(groupId);
 	}
 
 	async recordTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {

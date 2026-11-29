@@ -12,6 +12,7 @@ import type {
 	CoordinatorLegacyTeamCompletionRecord,
 	CoordinatorLegacyTeamCompletionWriteResult,
 } from "./coordinator-legacy-team-completion.js";
+import type { CoordinatorProjectMoveStore } from "./coordinator-project-moves.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
 import type { RecipientReviewedIntentV1 } from "./recipient-reviewed-intent.js";
@@ -552,6 +553,7 @@ export interface CoordinatorListReciprocalApprovalsInput {
 export interface CoordinatorStore
 	extends CoordinatorDeviceRevocationStore,
 		CoordinatorDeviceRemovalStore,
+		CoordinatorProjectMoveStore,
 		CoordinatorTeamMemberRemovalStore,
 		CoordinatorTeamGroupBindingStore,
 		CoordinatorInviteRevocationStore,
