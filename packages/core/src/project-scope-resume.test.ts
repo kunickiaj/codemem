@@ -77,7 +77,7 @@ function recordOp(
 
 function opsFor(memoryKey: string) {
 	return db
-		.prepare("SELECT op_type FROM replication_ops WHERE entity_id = ? AND created_at = ?")
+		.prepare("SELECT op_type FROM replication_ops WHERE entity_id = ? AND created_at >= ?")
 		.pluck()
 		.all(memoryKey, "2026-11-18T12:00:00.000Z");
 }

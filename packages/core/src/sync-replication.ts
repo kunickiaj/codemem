@@ -37,6 +37,7 @@ import { projectBasename } from "./project.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
+import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
 import * as schema from "./schema.js";
 import { tableExists } from "./schema-lookups.js";
 import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
@@ -1082,9 +1083,11 @@ export function recordReplicationOp(
 	db: Database,
 	opts: Parameters<typeof insertReplicationOp>[1],
 ): string {
-	const opId = insertReplicationOp(db, opts);
-	recordOpCopy(db, opId, opts.memoryId);
-	return opId;
+	return withOwnOpWriteLock(db, () => {
+		const opId = insertReplicationOp(db, opts);
+		recordOpCopy(db, opId, opts.memoryId);
+		return opId;
+	});
 }
 
 /** Inserts the op row; recordReplicationOp also records the copy it was built from. */
@@ -1105,6 +1108,7 @@ function insertReplicationOp(
 ): string {
 	const d = drizzle(db, { schema });
 	const opId = opts.opId ?? randomUUID();
+	// Real time, for the memory's clock. The op's place in the stream is stamped at insert.
 	const now = opts.createdAt ?? new Date().toISOString();
 
 	// Read the full memory row — typed via Drizzle schema
@@ -1162,7 +1166,7 @@ function insertReplicationOp(
 			clock_updated_at: updatedAt,
 			clock_device_id: clockDeviceId,
 			device_id: opts.deviceId,
-			created_at: now,
+			created_at: nextOwnOpStamp(db, opts.deviceId, now),
 			scope_id: scopeId,
 		})
 		.run();
@@ -1340,7 +1344,7 @@ export function recordScopeReassignment(
 				createdAt,
 				deviceId,
 				deviceId,
-				createdAt,
+				nextOwnOpStamp(db, deviceId, createdAt),
 				scopeId,
 			);
 			recordOpCopy(db, opId, opts.memoryId);
@@ -1375,21 +1379,24 @@ export function recordAccessCleanupOp(
 			? { target_peer_device_id: cleanText(opts.targetPeerDeviceId) }
 			: {}),
 	};
-	d.insert(schema.replicationOps)
-		.values({
-			op_id: opId,
-			entity_type: "memory_item",
-			entity_id: opts.importKey,
-			op_type: ACCESS_CLEANUP_OP_TYPE,
-			payload_json: toJson(payload),
-			clock_rev: opts.clockRev,
-			clock_updated_at: opts.clockUpdatedAt,
-			clock_device_id: opts.clockDeviceId ?? opts.deviceId,
-			device_id: opts.deviceId,
-			created_at: now,
-			scope_id: DEFAULT_SYNC_SCOPE_ID,
-		})
-		.run();
+	withOwnOpWriteLock(db, () =>
+		d
+			.insert(schema.replicationOps)
+			.values({
+				op_id: opId,
+				entity_type: "memory_item",
+				entity_id: opts.importKey,
+				op_type: ACCESS_CLEANUP_OP_TYPE,
+				payload_json: toJson(payload),
+				clock_rev: opts.clockRev,
+				clock_updated_at: opts.clockUpdatedAt,
+				clock_device_id: opts.clockDeviceId ?? opts.deviceId,
+				device_id: opts.deviceId,
+				created_at: nextOwnOpStamp(db, opts.deviceId, now),
+				scope_id: DEFAULT_SYNC_SCOPE_ID,
+			})
+			.run(),
+	);
 	return opId;
 }
 
@@ -4458,23 +4465,25 @@ export function insertBackfillReplicationOp(
 	const scopeId = ensureMemoryScopeId(db, rowId);
 	const payload = buildPayloadFromMemoryRow({ ...row, scope_id: scopeId });
 
-	d.insert(schema.replicationOps)
-		.values({
-			op_id: opId,
-			entity_type: "memory_item",
-			entity_id: importKey,
-			op_type: opType,
-			payload_json: toJson(payload),
-			clock_rev: rev,
-			clock_updated_at: String(row.updated_at ?? now),
-			clock_device_id: originDeviceId,
-			device_id: originDeviceId,
-			created_at: now,
-			scope_id: scopeId,
-		})
-		.onConflictDoNothing()
-		.run();
-	recordOpCopy(db, opId, rowId);
+	withOwnOpWriteLock(db, () => {
+		d.insert(schema.replicationOps)
+			.values({
+				op_id: opId,
+				entity_type: "memory_item",
+				entity_id: importKey,
+				op_type: opType,
+				payload_json: toJson(payload),
+				clock_rev: rev,
+				clock_updated_at: String(row.updated_at ?? now),
+				clock_device_id: originDeviceId,
+				device_id: originDeviceId,
+				created_at: nextOwnOpStamp(db, originDeviceId, now),
+				scope_id: scopeId,
+			})
+			.onConflictDoNothing()
+			.run();
+		recordOpCopy(db, opId, rowId);
+	});
 	return true;
 }
 

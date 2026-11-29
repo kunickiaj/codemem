@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- A memory change no longer goes missing on a device that syncs with the one that made it. A change recorded in the same millisecond as the device's previous one, by a process that read the clock while another process was writing, or after the clock stepped back could sort before the point a peer had already read to, so the peer never received it. Each change a device records now sorts after every one it recorded before. Changes that went missing before this version reach a peer only after they are edited again, and changes made on a device that hasn't updated can still go missing.
 - Approving a coordinator join request enrolls the device for discovery and pairing without sharing Projects. Existing devices keep their access, and newly approved devices need a separate grant for the group's default access until the group moves to per-Project sharing.
 - A deleted memory no longer comes back when its author's older version of it arrives through sync after the deletion. A device that never stored the memory kept only the delete op, which retention later pruned, so an older version created the memory again. A delete received from the memory's own author is now kept as a tombstone for that memory, scope and author, and so is forgetting a memory this device created. A later version from the same author applies only when it is newer. A delete from another device or for another scope suppresses nothing, and each device keeps at most 50,000 tombstones for memories this device never stored, dropping its oldest first. Snapshots are not checked yet.
 
