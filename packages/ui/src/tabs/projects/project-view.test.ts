@@ -70,12 +70,12 @@ describe("project heading", () => {
 		expect(heading).toEqual({ title: "api", signal: "~/work/api" });
 	});
 
-	it("prefers the git remote over the path as the secondary line", () => {
+	it("prefers the Git remote over the path and omits its SSH user", () => {
 		const heading = projectHeading(
 			namedProject({ cwd: "/Users/sam/work/api", git_remote: "git@example.invalid:team/api.git" }),
 		);
 
-		expect(heading.signal).toBe("git@example.invalid:team/api.git");
+		expect(heading.signal).toBe("example.invalid:team/api.git");
 	});
 
 	it.each([
