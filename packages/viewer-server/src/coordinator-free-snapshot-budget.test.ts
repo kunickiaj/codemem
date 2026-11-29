@@ -18,6 +18,9 @@ import type { SyncChannelRequest } from "./sync-channel-dispatch.js";
  * minute after the last would. One item a page makes a small store take many requests.
  */
 
+/** Each test makes 50 to 130 encrypted requests, which can take several seconds on CI. */
+const MANY_REQUESTS_MS = 30_000;
+
 beforeEach(() => laneSetup());
 afterEach(() => laneTeardown());
 
@@ -36,42 +39,50 @@ function rememberMany(d: LaneDevice, count: number): string[] {
 
 const isSnapshot = (request: SyncChannelRequest) => request.target.startsWith("/v1/snapshot");
 
-it("takes a snapshot of more pages than the peer serves a device in a minute over several passes", async () => {
-	const { server, client } = pairedDevices();
-	const titles = rememberMany(server, 130);
-	const pagesPerPass: number[] = [];
-	const results = [];
-	for (let pass = 0; pass < 3; pass += 1) {
-		let pages = 0;
-		const intercept = (request: SyncChannelRequest) => {
-			if (request.method === "GET" && isSnapshot(request)) pages += 1;
-			return null;
-		};
-		results.push(await laneExchange(server, client, { intercept, limit: 1 }));
-		pagesPerPass.push(pages);
-	}
+it(
+	"takes a snapshot of more pages than the peer serves a device in a minute over several passes",
+	async () => {
+		const { server, client } = pairedDevices();
+		const titles = rememberMany(server, 130);
+		const pagesPerPass: number[] = [];
+		const results = [];
+		for (let pass = 0; pass < 3; pass += 1) {
+			let pages = 0;
+			const intercept = (request: SyncChannelRequest) => {
+				if (request.method === "GET" && isSnapshot(request)) pages += 1;
+				return null;
+			};
+			results.push(await laneExchange(server, client, { intercept, limit: 1 }));
+			pagesPerPass.push(pages);
+		}
 
-	expect(results).toEqual(Array(3).fill(expect.objectContaining({ ok: true })));
-	expect(pagesPerPass).toEqual([60, 60, 10]);
-	expect(laneActiveTitles(client)).toEqual(titles);
-});
+		expect(results).toEqual(Array(3).fill(expect.objectContaining({ ok: true })));
+		expect(pagesPerPass).toEqual([60, 60, 10]);
+		expect(laneActiveTitles(client)).toEqual(titles);
+	},
+	MANY_REQUESTS_MS,
+);
 
-it("gives a snapshot of more requests than the peer accepts from a device in a minute over several passes", async () => {
-	const { server, client } = pairedDevices();
-	const titles = rememberMany(client, 45);
-	const postsPerPass: number[] = [];
-	const results = [];
-	for (let pass = 0; pass < 3; pass += 1) {
-		let posts = 0;
-		const intercept = (request: SyncChannelRequest) => {
-			if (request.method === "POST" && isSnapshot(request)) posts += 1;
-			return null;
-		};
-		results.push(await laneExchange(server, client, { intercept, limit: 1 }));
-		postsPerPass.push(posts);
-	}
+it(
+	"gives a snapshot of more requests than the peer accepts from a device in a minute over several passes",
+	async () => {
+		const { server, client } = pairedDevices();
+		const titles = rememberMany(client, 45);
+		const postsPerPass: number[] = [];
+		const results = [];
+		for (let pass = 0; pass < 3; pass += 1) {
+			let posts = 0;
+			const intercept = (request: SyncChannelRequest) => {
+				if (request.method === "POST" && isSnapshot(request)) posts += 1;
+				return null;
+			};
+			results.push(await laneExchange(server, client, { intercept, limit: 1 }));
+			postsPerPass.push(posts);
+		}
 
-	expect(results).toEqual(Array(3).fill(expect.objectContaining({ ok: true })));
-	expect(postsPerPass).toEqual([20, 20, 5]);
-	expect(laneActiveTitles(server)).toEqual(titles);
-});
+		expect(results).toEqual(Array(3).fill(expect.objectContaining({ ok: true })));
+		expect(postsPerPass).toEqual([20, 20, 5]);
+		expect(laneActiveTitles(server)).toEqual(titles);
+	},
+	MANY_REQUESTS_MS,
+);
