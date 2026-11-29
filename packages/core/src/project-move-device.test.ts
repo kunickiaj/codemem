@@ -25,6 +25,7 @@ import {
 	filterReplicationOpsForSync,
 	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
+	recordScopeReassignment,
 } from "./sync-replication.js";
 import type { ReplicationOp } from "./types.js";
 
@@ -577,6 +578,43 @@ it.each([
 
 		for (const rows of ordinary) expect(rows).toHaveLength(count);
 		expect(receive()).toEqual(ordinary);
+	},
+);
+
+it.each([false, true])(
+	"keeps a paired reassignment readable after both sides arrive (old side first: %s)",
+	async (oldFirst) => {
+		await announce();
+		const id = memory({ id: "received-copy", origin: peer });
+		// Build the author's wire operations, then restore the receiver's original row.
+		db().exec("SAVEPOINT author");
+		const { oldOpId, newOpId } = recordScopeReassignment(db(), {
+			operationId: "paired-reassignment",
+			memoryId: id,
+			oldScopeId: source,
+			newScopeId: boundary,
+			deviceId: peer,
+			createdAt: now,
+		});
+		const byId = db().prepare("SELECT * FROM replication_ops WHERE op_id = ?");
+		const oldSide = byId.get(oldOpId) as ReplicationOp;
+		const newSide = byId.get(newOpId) as ReplicationOp;
+		db().exec("ROLLBACK TO author; RELEASE author");
+
+		const row = db().prepare("SELECT scope_id, active, deleted_at FROM memory_items WHERE id = ?");
+		for (const op of oldFirst ? [oldSide, newSide] : [newSide, oldSide]) {
+			const result = applyReplicationOps(db(), [op], self, undefined, {
+				activityPeerDeviceId: peer,
+				inboundScopeValidation: { peerDeviceId: peer },
+			});
+			expect(result.errors).toEqual([]);
+			expect(result.rejections).toEqual([]);
+			if (op === oldSide && oldFirst)
+				expect(row.get(id)).toEqual({ scope_id: source, active: 0, deleted_at: now });
+		}
+		expect(onlyCopyId()).toBe(id);
+		expect(row.get(id)).toEqual({ scope_id: boundary, active: 1, deleted_at: null });
+		expect(store.get(id)).toMatchObject({ scope_id: boundary, body_text: "Test body" });
 	},
 );
 
