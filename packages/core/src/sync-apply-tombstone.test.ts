@@ -2,20 +2,28 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { recordLocalCreationSnapshot } from "./memory-creation-provenance.js";
 import { allocateLocalMemorySource } from "./memory-source-identity.js";
-import {
-	ensureMemoryTombstoneSchema,
-	UNVERIFIED_TOMBSTONES_PER_SENDER,
-} from "./memory-tombstones.js";
+import { UNVERIFIED_TOMBSTONES_PER_SENDER } from "./memory-tombstone-limits.js";
+import { ensureMemoryTombstoneSchema } from "./memory-tombstones.js";
 import { MemoryStore } from "./store.js";
 import { applyReplicationOps } from "./sync-replication.js";
 import { initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const KEY = "key:unknown-here";
+
+// Keep the real apply and eviction code, with a smaller ledger to scan per delete.
+vi.mock("./memory-tombstone-limits.js", () => ({ UNVERIFIED_TOMBSTONES_PER_SENDER: 250 }));
+
+it("defaults to 50,000 unverified tombstones per sender", async () => {
+	const limits = await vi.importActual<typeof import("./memory-tombstone-limits.js")>(
+		"./memory-tombstone-limits.js",
+	);
+	expect(limits.UNVERIFIED_TOMBSTONES_PER_SENDER).toBe(50_000);
+});
 
 let db: InstanceType<typeof Database>;
 
@@ -218,23 +226,22 @@ describe("unverified tombstones", () => {
 			 clock_updated_at, clock_device_id, verified) VALUES (?, 'scope-a', ?, 1, ?, ?, ?)`,
 		);
 		db.transaction(() => {
-			// The verified ones are the oldest, so only their protection keeps them.
+			// Both protected sets are older than the entries eligible for eviction.
 			for (let i = 0; i < 5; i++) insert.run(`kept:${i}`, "peer-a", clockAt(1), "peer-a", 1);
-			for (let i = 0; i < CAP; i++) insert.run(`old:${i}`, "peer-a", clockAt(1), "peer-a", 0);
 			for (let i = 0; i < 10; i++) insert.run(`other:${i}`, "peer-b", clockAt(1), "peer-b", 0);
+			for (let i = 0; i < CAP; i++) insert.run(`old:${i}`, "peer-a", clockAt(1), "peer-a", 0);
 		})();
 	});
 
 	it("stay at the cap per sender through sustained distinct-key deletes, oldest first", () => {
-		for (let batch = 0; batch < 10; batch++)
-			fromPeer(
-				Array.from({ length: 100 }, (_, i) => op("delete", 4, { key: `new:${batch * 100 + i}` })),
-			);
+		for (let offset = 0; offset < 100; offset += 10) {
+			fromPeer(Array.from({ length: 10 }, (_, i) => op("delete", 4, { key: `new:${offset + i}` })));
+			expect(count("peer-a", 0)).toBe(CAP);
+		}
 
-		expect(count("peer-a", 0)).toBe(CAP);
-		expect(present("old:999")).toBe(false);
-		expect(present("old:1000")).toBe(true);
-		expect(present("new:999")).toBe(true);
+		expect(present("old:99")).toBe(false);
+		expect(present("old:100")).toBe(true);
+		expect(present("new:99")).toBe(true);
 		expect(count("peer-a", 1)).toBe(5);
 		expect(count("peer-b", 0)).toBe(10);
 	});
