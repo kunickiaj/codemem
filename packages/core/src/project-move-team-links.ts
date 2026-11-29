@@ -27,9 +27,17 @@ export function projectMoveTeamLinks(db: Database, source: MoveSource, projectTe
 	};
 	const matchesGroup = (team: MoveTeam) => location(team.team_id) === "source";
 	const targets = targeted.map(({ team_id }) => team_id);
-	const teamInAnotherGroup = [...targets, ...projectTeamIds].some((id) => location(id) === "other");
+	const projectTeamsInAnotherGroup = projectTeamIds.filter((id) => location(id) === "other");
+	const teamInAnotherGroup =
+		projectTeamsInAnotherGroup.length > 0 || targets.some((id) => location(id) === "other");
 	if (targeted.length)
-		return { teams: targeted.filter(matchesGroup), targets, explicit: true, teamInAnotherGroup };
+		return {
+			teams: targeted.filter(matchesGroup),
+			targets,
+			explicit: true,
+			teamInAnotherGroup,
+			projectTeamsInAnotherGroup,
+		};
 	const available =
 		source.kind === "team" || source.kind === "team_default"
 			? (db
@@ -42,6 +50,7 @@ export function projectMoveTeamLinks(db: Database, source: MoveSource, projectTe
 		targets: teams.map(({ team_id }) => team_id),
 		explicit: false,
 		teamInAnotherGroup,
+		projectTeamsInAnotherGroup,
 	};
 }
 

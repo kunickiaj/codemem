@@ -32,7 +32,10 @@ import {
 	listProjectMoveWaitIssues,
 	recordProjectMoveWait,
 } from "./project-move-waits.js";
-import { activeProjectRecipientIds } from "./recipient-policy-reconciliation.js";
+import {
+	activeProjectRecipientIds,
+	deriveRecipientPolicyEffectiveDevicesFromDatabase,
+} from "./recipient-policy-reconciliation.js";
 import { columnExists } from "./schema-lookups.js";
 import { fetchCoordinatorProjectMoveLog } from "./scope-membership-cache.js";
 import { buildBaseUrl, normalizedCoordinatorId, requestJson } from "./sync-http-client.js";
@@ -273,9 +276,25 @@ function recordRecipients(
 				projectIdentity,
 			);
 			if (!remap) throw new Error("project_move_mapping_conflict");
-			const { plan, recipients } = planCommittedProjectMove(db, projectIdentity, source, deviceIds);
-			writeMoveRecipientPolicy(db, projectIdentity, boundaryScopeId, recipients, now);
+			const { plan, recipients, teamsToRetire, requiredDeviceIds } = planCommittedProjectMove(
+				db,
+				projectIdentity,
+				source,
+				deviceIds,
+			);
+			writeMoveRecipientPolicy(
+				db,
+				projectIdentity,
+				boundaryScopeId,
+				recipients,
+				teamsToRetire,
+				now,
+			);
 			remap();
+			const { devices } = deriveRecipientPolicyEffectiveDevicesFromDatabase(db, projectIdentity);
+			const covered = new Set(devices.map(({ deviceId }) => deviceId));
+			if (requiredDeviceIds.some((id) => !covered.has(id)))
+				throw new Error("project_move_current_members_uncovered");
 			if (
 				!clearProjectBoundaryMigrationHold(db, {
 					boundaryScopeId,
@@ -296,11 +315,9 @@ function writeMoveRecipientPolicy(
 	projectId: string,
 	boundary: string,
 	recipients: ProjectMovePlan["recipients"],
+	teamsToRetire: string[],
 	now: string,
 ) {
-	const selectedTeams = new Set(
-		recipients.filter((row) => row.recipientKind === "team").map((row) => row.recipientId),
-	);
 	const existingDirect = new Set(activeProjectRecipientIds(db, projectId, "identity"));
 	const write =
 		db.prepare(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id, status,
@@ -308,18 +325,18 @@ function writeMoveRecipientPolicy(
 		VALUES (?, ?, ?, ?, 'project_boundary_migration', ?, 'applied', ?, ?, ?)
 		ON CONFLICT(canonical_project_identity, recipient_kind, recipient_id) DO UPDATE
 		SET status = excluded.status, policy_revision = excluded.policy_revision,
+			provenance = CASE WHEN excluded.recipient_kind = 'identity' THEN excluded.provenance ELSE project_recipients.provenance END,
+			migration_state = CASE WHEN excluded.recipient_kind = 'identity' THEN excluded.migration_state ELSE project_recipients.migration_state END,
 			updated_at = MAX(project_recipients.updated_at, excluded.updated_at)
-		WHERE excluded.status = 'revoked' AND project_recipients.status = 'active'`);
+		WHERE (excluded.status = 'revoked' AND project_recipients.status = 'active')
+			OR (excluded.recipient_kind = 'identity' AND excluded.status = 'active' AND project_recipients.status = 'revoked')`);
 	const record = (kind: "identity" | "team", id: string, status: "active" | "revoked") => {
 		const key = createHash("sha256")
 			.update(JSON.stringify([boundary, kind, id]))
 			.digest("hex");
 		write.run(projectId, kind, id, status, key, `project-move:${key}`, now, now);
 	};
-	for (const id of activeProjectRecipientIds(db, projectId, "team")) {
-		// A Team that made the plan wait must not continue granting through an existing row.
-		if (!selectedTeams.has(id)) record("team", id, "revoked");
-	}
+	for (const id of teamsToRetire) record("team", id, "revoked");
 	for (const { recipientKind, recipientId } of recipients) {
 		if (recipientKind === "team" || !existingDirect.has(recipientId))
 			record(recipientKind, recipientId, "active");

@@ -171,15 +171,19 @@ apply before the request and during finalization. An explicit Team link can
 carry over. An assumed Team link carries over only if every active member has
 an eligible device on the scope. If the current plan would have blocked the
 request, the admin finishes with direct shares for the people whose devices
-are still members. An existing Team recipient that the plan rules out does
-not carry over to the boundary. The admin does not add a direct
+are still members, reactivating existing direct recipient rows as needed.
+Only this fallback retires an existing Team recipient that the plan rules
+out. The admin does not add a direct
 share for someone removed from the linked Team or deactivated. Existing
 direct shares retain their policy. Migration-created direct shares cover
 the person's active devices except those explicitly excluded from the
 linked Team. Ordinary reconciliation removes a device that has no recipient.
 
 The admin records the recipients and mapping and ends the reconciliation skip
-in one transaction. A conflicting mapping leaves the skip in place. The device
+in one transaction. Before ending the skip, the admin derives access from the
+written policy and checks that it covers every eligible current member device.
+A conflicting mapping or an uncovered device rolls back the transaction and
+keeps the skip in place for the next pass. The device
 that requested the move can finish it without a local mapping or memory. A
 second admin device can take over only if it can identify the Project, because
 the coordinator's move log does not contain the Project identity. If another
@@ -188,6 +192,14 @@ device discards its request. The admin that requested the logged move
 finishes it. Devices
 without the admin secret cannot reconcile membership, so their local skip
 does not need to clear.
+
+- Ordinary reconciliation can restore a membership you revoke by hand between
+  the boundary membership read and the recipient transaction because recorded
+  recipients decide access, so stop sharing with the person, remove them from
+  the Team, or deactivate them to take away the Project.
+- Sharing with a person covers their active devices, including a device revoked
+  from the older setup, which the pre-move report lists as “will start
+  receiving” unless you remove the device in Devices to keep it out.
 
 Recipients are people and Teams, never devices:
 

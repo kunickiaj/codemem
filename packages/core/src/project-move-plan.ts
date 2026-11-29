@@ -289,16 +289,28 @@ export function planCommittedProjectMove(
 	source: ProjectMoveSource,
 	authorized: string[],
 ) {
-	const { plan, withdrawn, existing } = analyzeProjectMove(db, projectIdentity, source, authorized);
+	const { plan, withdrawn, existing, fallbackTeamIds } = analyzeProjectMove(
+		db,
+		projectIdentity,
+		source,
+		authorized,
+	);
+	const bound = db
+		.prepare(`SELECT binding.device_id FROM identity_devices AS binding
+		JOIN actors AS person ON person.actor_id = binding.identity_id
+		WHERE binding.status = 'active' AND binding.device_id IN (SELECT value FROM json_each(?))`)
+		.pluck()
+		.all(JSON.stringify(authorized)) as string[];
+	const requiredDeviceIds = bound.filter((id) => !withdrawn.has(id));
 	if (!plan.needsAttention && !plan.teamInAnotherGroup && !plan.unlinkedDevices.length)
-		return { plan, recipients: plan.recipients };
+		return { plan, recipients: plan.recipients, teamsToRetire: [], requiredDeviceIds };
 	// A committed move cannot wait for a better Team match. Keep only the people still receiving it.
 	const { people } = directProjectMoveRecipients(db, authorized, {
 		withdrawn,
 		existing,
 		covered: new Set(),
 	});
-	return { plan, recipients: people };
+	return { plan, recipients: people, teamsToRetire: fallbackTeamIds, requiredDeviceIds };
 }
 
 function projectMoveInputs(
@@ -338,6 +350,9 @@ function projectMoveInputs(
 		conflict,
 		teamInAnotherGroup: link.teamInAnotherGroup,
 		skippedAssumedTeam: skipped ? assumed.display_name : undefined,
+		fallbackTeamIds: projectTeamIds.filter(
+			(id) => link.targets.includes(id) || link.projectTeamsInAnotherGroup.includes(id),
+		),
 	};
 }
 
@@ -397,7 +412,7 @@ function analyzeProjectMove(
 				...unlinked,
 			]),
 	};
-	return { plan, withdrawn, existing };
+	return { plan, withdrawn, existing, fallbackTeamIds: input.fallbackTeamIds };
 }
 
 function directProjectMoveRecipients(

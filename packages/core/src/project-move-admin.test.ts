@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
@@ -303,6 +303,86 @@ function coordinator(authorized = TEAM_DEVICES) {
 	};
 	return { effects, memberships, move };
 }
+
+describe("finalization preserves Project access", () => {
+	function fallback(project: string) {
+		mapProject(project);
+		shareTeam(project);
+		const remote = coordinator();
+		remote.move.mockImplementationOnce(async () => {
+			remote.memberships.set(boundary(project), new Set(["a", "b"]));
+			return { kind: "moved", deviceIds: TEAM_DEVICES, excludedDeviceIds: [], createdAt: NOW };
+		});
+		return remote;
+	}
+
+	it("reactivates a revoked direct share for a current member in the fallback", async () => {
+		const [project] = PROJECTS;
+		const remote = fallback(project);
+		db.prepare(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id,
+			status, provenance, policy_revision, migration_state, idempotency_key, created_at, updated_at)
+			VALUES (?, 'identity', 'person-b', 'revoked', 'user', '1', 'native', 'existing-direct', ?, ?)`).run(
+			project,
+			NOW,
+			NOW,
+		);
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(
+			db
+				.prepare("SELECT status FROM project_recipients WHERE idempotency_key = 'existing-direct'")
+				.pluck()
+				.get(),
+		).toBe("active");
+		await expectReconciled(project, remote, ["a", "b"]);
+	});
+
+	it("leaves an unrelated Team recipient alone on the normal path", async () => {
+		const [project] = PROJECTS;
+		mapProject(project);
+		db.prepare(`INSERT INTO policy_teams(team_id,display_name,status,provenance,revision,migration_state,
+			idempotency_key,created_at,updated_at) VALUES ('unrelated','Unrelated','active','user','1','native','unrelated',?,?)`).run(
+			NOW,
+			NOW,
+		);
+		db.prepare(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id,
+			status, provenance, policy_revision, migration_state, idempotency_key, created_at, updated_at)
+			VALUES (?, 'team', 'unrelated', 'active', 'user', 'original', 'native', 'existing-team', ?, ?)`).run(
+			project,
+			NOW,
+			NOW,
+		);
+		const remote = coordinator();
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(
+			db
+				.prepare(
+					"SELECT status, policy_revision FROM project_recipients WHERE idempotency_key = 'existing-team'",
+				)
+				.get(),
+		).toEqual({ status: "active", policy_revision: "original" });
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
+	});
+
+	it("rolls the transaction back and retries if any current member is uncovered", async () => {
+		const [project] = PROJECTS;
+		const remote = fallback(project);
+		db.exec(`CREATE TRIGGER ignore_fallback_recipient BEFORE INSERT ON project_recipients
+			WHEN NEW.recipient_kind = 'identity' AND NEW.recipient_id = 'person-b'
+			BEGIN SELECT RAISE(IGNORE); END`);
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
+		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
+		expect(db.prepare("SELECT scope_id FROM project_scope_mappings").pluck().all()).toEqual([
+			SOURCE,
+		]);
+
+		db.exec("DROP TRIGGER ignore_fallback_recipient");
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(remote.move).toHaveBeenCalledOnce();
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
+		await expectReconciled(project, remote, ["a", "b"]);
+	});
+});
 
 function recordExplicitSetupTarget(project: string) {
 	db.prepare(`INSERT INTO legacy_team_setup_drafts(attempt_id,candidate_id,coordinator_id,group_id,state,
