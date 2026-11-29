@@ -14,7 +14,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
-import { recordOpCopy } from "./memory-copy-provenance.js";
+import { memoryWrittenHere, recordOpCopy } from "./memory-copy-provenance.js";
 import {
 	hasMatchingLocalCreation,
 	hasRecordedLocalCreation,
@@ -29,6 +29,7 @@ import {
 	isMemoryScopeRetired,
 } from "./memory-scope-retirement.js";
 import { memorySourceNamespace } from "./memory-source-identity.js";
+import { storeTombstone } from "./memory-tombstones.js";
 import { readCodememConfigFile } from "./observer-config.js";
 import { pairingStillExists } from "./pairing-instance.js";
 import { readRetainedPeerProjectFilters } from "./peer-project-filter-retention.js";
@@ -4519,18 +4520,154 @@ function skipOwnRetiredOrAppliedOp(
 	d: ReturnType<typeof drizzle>,
 	op: ReplicationOp,
 	localDeviceId: string,
+	options: ApplyReplicationOpsOptions,
 ): boolean {
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (opTargetsAmbiguousCopies(db, op)) return true;
-	return (
+	if (opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
+	const applied =
 		d
 			.select({ one: sql<number>`1` })
 			.from(schema.replicationOps)
 			.where(eq(schema.replicationOps.op_id, op.op_id))
-			.get() !== undefined
+			.get() !== undefined;
+	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
+	if (!applied && op.op_type === "delete") recordAuthorizedTombstone(db, op, options);
+	return applied;
+}
+
+/**
+ * Whether an incremental op can create a memory's row, which is what a tombstone
+ * stops: an upsert, or the new side of a scope move.
+ */
+function opCreatesContent(op: ReplicationOp): boolean {
+	if (op.entity_type !== "memory_item") return false;
+	if (op.op_type === "upsert") return true;
+	return op.op_type === REASSIGN_SCOPE_OP_TYPE && parsePayload(op.payload_json)?.side === "new";
+}
+
+/** What a tombstone is matched and ordered by: key, scope, author and clock. */
+interface TombstoneMatch {
+	entity_id: string;
+	scope_id?: string | null;
+	clock_rev: number;
+	clock_updated_at: string;
+	clock_device_id: string;
+}
+
+/**
+ * Whether an authorized delete this device recorded for the same import key and
+ * scope, from the same author, is at least as new as this upsert or snapshot item
+ * (memory-tombstones.ts). Clocks compare as they do against a stored row: only a
+ * newer version applies. Incremental apply asks this before an upsert or a move's
+ * new side. Snapshot
+ * items do not, because their authorship is what the serving peer says it is.
+ */
+export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): boolean {
+	const scopeId = cleanText(upsert.scope_id);
+	const author = cleanText(upsert.clock_device_id);
+	if (!scopeId || !author || !tableExists(db, "memory_tombstones")) return false;
+	const tombstone = db
+		.prepare(
+			`SELECT clock_rev, clock_updated_at, clock_device_id FROM memory_tombstones
+			 WHERE import_key = ? AND scope_id = ? AND author_device_id = ?`,
+		)
+		.get(upsert.entity_id, scopeId, author) as
+		| { clock_rev: number; clock_updated_at: string; clock_device_id: string }
+		| undefined;
+	if (!tombstone) return false;
+	return !isNewerClock(
+		clockTuple(upsert.clock_rev, upsert.clock_updated_at, upsert.clock_device_id),
+		clockTuple(tombstone.clock_rev, tombstone.clock_updated_at, tombstone.clock_device_id),
+	);
+}
+
+/**
+ * Records an accepted incremental delete as a tombstone when its sender is the
+ * origin it claims. Ops are an author stream, never forwarded, so the
+ * authenticated sender of a batch is the author of each op it carries. The delete
+ * must name a scope, and when this device stores the memory, its author must have
+ * created that copy (verifiedMemoryCreator, or the stored origin for older rows):
+ * that tombstone is verified. One for a memory never stored here is not, and
+ * counts toward its sender's cap. A delete older than the stored row is recorded
+ * too: its author deleted the memory at that clock, so no upsert of theirs at or
+ * before it is current.
+ */
+function recordAuthorizedTombstone(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+): void {
+	if (op.entity_type !== "memory_item") return;
+	const author = cleanText(op.clock_device_id);
+	const scopeId = cleanText(op.scope_id);
+	if (!author || !scopeId || cleanText(op.device_id) !== author) return;
+	const sender = cleanText(
+		options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId,
+	);
+	if (sender !== author) return;
+	const stored = db
+		.prepare("SELECT origin_device_id FROM memory_items WHERE import_key = ? LIMIT 1")
+		.get(op.entity_id) as { origin_device_id: string | null } | undefined;
+	const creator =
+		stored && (verifiedMemoryCreator(db, op.entity_id) ?? cleanText(stored.origin_device_id));
+	if (stored && creator !== author) return;
+	writeTombstone(db, { ...op, scope_id: scopeId }, author, Boolean(stored));
+}
+
+/**
+ * Records that this device forgot a memory it created (memoryWrittenHere), so an
+ * older incremental upsert naming this device as author cannot bring it back once
+ * the row is gone. A forget of another device's memory records nothing.
+ */
+export function recordForgottenMemoryTombstone(
+	db: Database,
+	memoryId: number,
+	localDeviceId: string,
+): void {
+	if (!memoryWrittenHere(db, memoryId, localDeviceId)) return;
+	const row = db
+		.prepare("SELECT import_key, scope_id, rev, updated_at FROM memory_items WHERE id = ?")
+		.get(memoryId) as
+		| { import_key: string | null; scope_id: string | null; rev: number | null; updated_at: string }
+		| undefined;
+	const importKey = cleanText(row?.import_key);
+	const scopeId = cleanText(row?.scope_id);
+	if (!row || !importKey || !scopeId) return;
+	const clock = {
+		entity_id: importKey,
+		scope_id: scopeId,
+		clock_rev: Number(row.rev ?? 0),
+		clock_updated_at: row.updated_at,
+		clock_device_id: localDeviceId,
+	};
+	writeTombstone(db, clock, localDeviceId, true);
+}
+
+function writeTombstone(
+	db: Database,
+	tombstone: TombstoneMatch & { scope_id: string },
+	author: string,
+	verified: boolean,
+): void {
+	if (!tableExists(db, "memory_tombstones")) return;
+	const replaceClock = !newerTombstoneSuppresses(db, tombstone);
+	if (!replaceClock && !verified) return;
+	storeTombstone(
+		db,
+		{
+			import_key: tombstone.entity_id,
+			scope_id: tombstone.scope_id,
+			author_device_id: author,
+			clock_rev: tombstone.clock_rev,
+			clock_updated_at: tombstone.clock_updated_at,
+			clock_device_id: tombstone.clock_device_id,
+			verified,
+		},
+		{ replaceClock },
 	);
 }
 
@@ -4701,7 +4838,7 @@ function applyReplicationOpsInternal(
 			db.exec("SAVEPOINT codemem_replication_op");
 			try {
 				// Skip own, retired, and already-applied ops.
-				if (skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId)) {
+				if (skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options)) {
 					result.skipped++;
 					continue;
 				}
