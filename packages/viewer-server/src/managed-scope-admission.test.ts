@@ -17,6 +17,7 @@ import {
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "../../core/src/scope-serving-proof-store.js";
 import { initTestSchema } from "../../core/src/test-utils.js";
 import { syncProtocolRoutes } from "./routes/sync.js";
 
@@ -133,6 +134,7 @@ afterEach(() => {
 	root.close();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
 function memoryOp(scopeId: string, opId: string) {
@@ -563,7 +565,11 @@ async function seedOtherGroupMemory(opId: string) {
 	return memoryId;
 }
 
-async function oldSideReassignment(operationId: string, memoryId: number) {
+async function oldSideReassignment(
+	operationId: string,
+	memoryId: number,
+	scopes = { oldScopeId: "other-work", newScopeId: "managed-work" },
+) {
 	// Build both mirrors on a sender copy so the receiver cannot deduplicate the POST.
 	const path = join(root.directory, `${operationId}.sqlite`);
 	await root.store.db.backup(path);
@@ -573,8 +579,7 @@ async function oldSideReassignment(operationId: string, memoryId: number) {
 		const { oldOpId } = recordScopeReassignment(sender, {
 			operationId,
 			memoryId,
-			oldScopeId: "other-work",
-			newScopeId: "managed-work",
+			...scopes,
 			deviceId: root.peer.deviceId,
 			createdAt: new Date().toISOString(),
 		});
@@ -1132,5 +1137,89 @@ describe("pushes that include a Project this device withdrew from", () => {
 				.prepare("SELECT op_id FROM replication_ops WHERE op_id = 'withdrawn-push'")
 				.get(),
 		).toBeUndefined();
+	});
+});
+
+describe("a transitioned group whose transfer window closed", () => {
+	let monotonic = 1_000_000;
+	const closeWindow = () => {
+		const elapsed = 61 * 60_000;
+		vi.setSystemTime(new Date(Date.now() + elapsed));
+		monotonic += elapsed;
+	};
+
+	async function closedWindow(options: { close?: boolean } = {}) {
+		monotonic = 1_000_000;
+		vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+		prepareScopeServingStore(
+			root.store.db,
+			{
+				coordinatorId: "coordinator-1",
+				groupId: "group-1",
+				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+			},
+			[],
+		);
+		await root.refresh();
+		if (options.close !== false) closeWindow();
+	}
+
+	it("answers a scoped pull with a pause, not a reset", async () => {
+		await closedWindow();
+		const response = await root.request(scopedOpsPath);
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ error: "transfer_paused" });
+	});
+
+	it("answers a move retraction from the paused scope with a pause and keeps the copy", async () => {
+		// Arrange: a peer memory in the transitioned scope, then the peer's old-side move of it.
+		await closedWindow({ close: false });
+		await seedOtherGroupScope();
+		const seeded = await root.request("/v1/ops", root.peer.keysDir, {
+			method: "POST",
+			body: { sync_capability: "scoped", ops: [memoryOp("managed-work", "retract-seed")] },
+		});
+		expect(seeded.status).toBe(200);
+		const memoryId = root.store.db
+			.prepare("SELECT id FROM memory_items WHERE import_key = ?")
+			.pluck()
+			.get("retract-seed-memory") as number;
+		const op = await oldSideReassignment("retract-move", memoryId, {
+			oldScopeId: "managed-work",
+			newScopeId: "other-work",
+		});
+		const copy = () =>
+			root.store.db.prepare("SELECT scope_id, active FROM memory_items WHERE id = ?").get(memoryId);
+		const push = () =>
+			root.request("/v1/ops", root.peer.keysDir, {
+				method: "POST",
+				body: { sync_capability: "scoped", sync_features: ["reassign_scope"], ops: [op] },
+			});
+
+		// Act and assert: while the window is closed the retraction is paused and changes nothing.
+		closeWindow();
+		const paused = await push();
+		expect(paused.status).toBe(503);
+		expect(await paused.json()).toEqual({ error: "transfer_paused", scope_id: "managed-work" });
+		expect(copy()).toEqual({ scope_id: "managed-work", active: 1 });
+
+		// Act and assert: after a verified refresh the same retraction applies.
+		await root.refresh();
+		const applied = await push();
+		expect(applied.status).toBe(200);
+		expect(copy()).toEqual({ scope_id: "managed-work", active: 0 });
+	});
+
+	it("answers a push with a pause and applies nothing", async () => {
+		await closedWindow();
+		const before = contentState();
+		const response = await root.request("/v1/ops", root.peer.keysDir, {
+			method: "POST",
+			body: { sync_capability: "scoped", ops: [memoryOp("managed-work", "paused-push")] },
+		});
+		expect(response.status).toBe(503);
+		// The push named the scope, so the answer names it and the peer holds back only it.
+		expect(await response.json()).toEqual({ error: "transfer_paused", scope_id: "managed-work" });
+		expect(contentState()).toEqual(before);
 	});
 });

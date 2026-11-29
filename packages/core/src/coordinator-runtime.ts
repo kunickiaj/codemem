@@ -59,6 +59,11 @@ export {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 
+import {
+	isTransitionedScope,
+	transitionedTransferAllowed,
+} from "./transitioned-transfer-window.js";
+
 type PresenceStoreLike = Pick<MemoryStore, "db" | "dbPath">;
 
 function clean(value: unknown): string {
@@ -599,13 +604,40 @@ export function sharedManagedScopes(
 			expectedPublicKey: peerPublicKey,
 		});
 		if (!localAuthorization.authorized || !peerAuthorization.authorized) continue;
-		if (localAuthorization.freshness !== "fresh" || peerAuthorization.freshness !== "fresh") {
-			indeterminate = true;
-			continue;
-		}
-		scopes.push({ scopeId, groupId });
+		const current = relayScopeCurrent(db, scopeId, {
+			local: localAuthorization,
+			peer: peerAuthorization,
+			peerDeviceId,
+			peerPublicKey,
+		});
+		if (current) scopes.push({ scopeId, groupId });
+		else indeterminate = true;
 	}
 	return { scopes, indeterminate };
+}
+
+/**
+ * Whether relay may carry a scope both devices are authorized in. A transitioned
+ * group is decided by its transfer window, not by how recent the cache is, and
+ * a closed window pauses relay without ending the pairing. Other groups need a
+ * fresh cache for both devices.
+ */
+function relayScopeCurrent(
+	db: Database,
+	scopeId: string,
+	input: {
+		local: ReturnType<typeof getEffectiveCachedScopeAuthorization>;
+		peer: ReturnType<typeof getEffectiveCachedScopeAuthorization>;
+		peerDeviceId: string;
+		peerPublicKey: string;
+	},
+): boolean {
+	if (isTransitionedScope(db, input.local.scope))
+		return transitionedTransferAllowed(db, scopeId, {
+			deviceId: input.peerDeviceId,
+			expectedPublicKey: input.peerPublicKey,
+		});
+	return input.local.freshness === "fresh" && input.peer.freshness === "fresh";
 }
 
 function sharedManagedScopeState(

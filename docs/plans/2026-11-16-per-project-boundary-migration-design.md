@@ -31,6 +31,62 @@ new storage format can recall bytes a process has already read. Install the
 format change and prepare the proofs in the same exclusive transaction. If the
 store is busy, leave it unchanged and reschedule the transition.
 
+### Proof freshness for transitioned groups
+
+After a group transitions, its proofs authorize transfers for one hour
+(`TRANSITIONED_PROOF_OFFLINE_VALIDITY_MS`) after a refresh that the same
+process verified. Every coordinator answer of that refresh must echo the nonce
+the process signed into its request, and the coordinator sends those answers
+with `Cache-Control: no-store`. A cached or replayed answer echoes another
+nonce or none, so it cannot renew the window, and for a transitioned group it
+is not stored at all. A coordinator without the echo can still refresh groups
+that have not transitioned. It cannot renew a transitioned one.
+
+The echo is a field in the answer, so it is only as trustworthy as the
+connection. A transitioned group renews its window only from an HTTPS
+coordinator URL, and `codemem sync doctor` reports a plain HTTP one. TLS ends at
+the coordinator's host: Cloudflare in front of the Worker, or the TLS terminator
+a self-hosted coordinator runs behind, is inside the trust boundary. Signed
+answers are not part of this change.
+
+Whether a group has transitioned is keyed by its group ID, never by the
+coordinator URL. Changing the URL, for example with
+`CODEMEM_SYNC_COORDINATOR_URL`, therefore cannot make a transitioned group look
+untransitioned: a plain HTTP URL is refused before any request. A refresh never
+rewrites the coordinator a transitioned group's scopes record. An answer for a
+scope recorded under another coordinator fails the refresh and leaves the cache
+unchanged, and the window opens only for the coordinator the scope records. A
+group that never transitioned still moves rows recorded under the server's
+coordinator ID, from stores older than URL-keyed refreshes, to the configured
+URL.
+
+The hour runs on the process's monotonic clock, so moving the wall clock does
+not reopen it. A process that starts has no window until its own verified
+refresh succeeds. The sync daemon refreshes on every tick, and the Viewer's
+manual sync and `codemem sync once` refresh first when a transitioned group has
+no open window in that process.
+
+One check, `transitionedTransferAllowed`, decides. It runs immediately before
+every scoped request and snapshot page, before serving, advertising or pushing
+a scope, before relay selection, and before applying what arrived, on both
+sides of an exchange. It needs an open window and current cached authorization
+for both devices. Once the window closes, the device stops requesting,
+advertising, serving, pushing and applying the group's scopes on direct and
+relay paths until a verified refresh succeeds.
+
+A closed window is a pause. A device answers a scoped request with 503
+`transfer_paused` rather than a reset, and keeps its cursors, snapshot
+baselines and coordinator pairings. The pause covers only the paused group's
+scopes. In a mixed push or a default-stream pull, their ops are held back and
+the other scopes' ops still move, and the cursor stops before the first held op
+so the held ops come again later. A paused scope does not fail the pass. Local
+history stays readable, and removal checks still count the device's way back.
+Groups that have not transitioned keep their current behavior.
+
+A device whose window ended can still be sent push bytes by a peer whose own
+window is open, because the peer judges by its own refresh. The receiver
+answers with the pause and stores nothing.
+
 ### What the storage format change does and does not do
 
 The transition moves every table that holds or can rebuild memory content to a

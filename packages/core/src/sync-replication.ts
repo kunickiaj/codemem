@@ -59,6 +59,12 @@ import {
 	type SyncTransferObservationSource,
 } from "./sync-transfer-activity.js";
 import { deriveTags } from "./tags.js";
+import {
+	hasTransitionedGroup,
+	requireTransitionedTransfer,
+	type TransferPeer,
+	transitionedTransferAllowed,
+} from "./transitioned-transfer-window.js";
 import type {
 	ReplicationOp,
 	ReplicationOpsAgePrunePlan,
@@ -5107,7 +5113,10 @@ function rejectedInboundBatch(
 	const rejected = rejectUnretiredScopeFailures(db, ops, localDeviceId, validation);
 	if (rejected) return rejected;
 	const senderRejections = inboundSenderRejections(db, ops, localDeviceId, validation);
-	return senderRejections.length > 0 ? inboundRejectionResult(db, senderRejections) : null;
+	if (senderRejections.length > 0) return inboundRejectionResult(db, senderRejections);
+	// An authorized batch can still wait for a closed transfer window.
+	requireInboundTransfersAllowed(db, ops, localDeviceId, validation);
+	return null;
 }
 
 /** Op types the apply dispatches on, all of which write memory rows. */
@@ -5291,6 +5300,56 @@ function admittedSenderKey(
 	if (!pin) return null;
 	if (pinnedFingerprint !== undefined && pin.pinned_fingerprint !== pinnedFingerprint) return null;
 	return pinnedKeyBinding(pin);
+}
+
+/**
+ * Holds back the ops of a pulled window that would change a transitioned scope
+ * whose transfer window is closed with `peer`: every scope an op would change
+ * here, as the apply checks them. The other ops still apply, and the cursor stops
+ * before the first held op, so held ops come again on a later pass.
+ */
+export function holdPausedOps(
+	db: Database,
+	window: { ops: ReplicationOp[]; nextCursor: string | null; since: string | null },
+	peer: TransferPeer,
+): { ops: ReplicationOp[]; nextCursor: string | null; held: number } {
+	if (!hasTransitionedGroup(db)) return { ...window, held: 0 };
+	const paused = window.ops.map((op) =>
+		scopesWrittenByInboundOp(db, op, peer.deviceId).some(
+			(scopeId) => !transitionedTransferAllowed(db, scopeId, peer),
+		),
+	);
+	const first = paused.indexOf(true);
+	if (first < 0) return { ...window, held: 0 };
+	const previous = first > 0 ? window.ops[first - 1] : undefined;
+	return {
+		ops: window.ops.filter((_op, index) => !paused[index]),
+		nextCursor: previous ? computeCursor(previous.created_at, previous.op_id) : window.since,
+		held: paused.filter(Boolean).length,
+	};
+}
+
+/**
+ * Throws TransferPausedError, before anything is applied, when a transitioned
+ * scope that an authorized op would change has no open transfer window. The
+ * batch is then left for a later exchange and the cursor that delivered it
+ * stays where it is.
+ */
+function requireInboundTransfersAllowed(
+	db: Database,
+	ops: ReplicationOp[],
+	localDeviceId: string,
+	options: InboundScopeValidationOptions,
+): void {
+	const expectedPeer = cleanText(options.peerDeviceId);
+	for (const op of ops) {
+		if (!expectedPeer && op.device_id === localDeviceId) continue;
+		const senderId = expectedPeer ?? cleanText(op.device_id) ?? "";
+		const key = admittedSenderKey(db, senderId, options.pinnedFingerprint);
+		if (!key) continue;
+		for (const scopeId of scopesWrittenByInboundOp(db, op, senderId))
+			requireTransitionedTransfer(db, scopeId, { deviceId: senderId, ...key });
+	}
 }
 
 /**

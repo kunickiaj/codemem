@@ -14,6 +14,7 @@ import {
 	getSyncResetState,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 } from "./sync-replication.js";
+import { transitionedTransferAllowed } from "./transitioned-transfer-window.js";
 
 export const SYNC_SCOPE_QUERY_PARAM = "scope_id";
 
@@ -35,9 +36,27 @@ export interface SyncScopeRequestOk {
 	scope_id: string | null;
 }
 
+/**
+ * `transfer_paused`: a transitioned group's transfer window is closed on this
+ * device. It is not a reset. The peer keeps its cursors and asks again later.
+ */
+export type SyncScopeRefusalReason = SyncScopeResetReason | "transfer_paused";
+
+/** The error and status a peer answers with while the transfer window is closed. */
+export const TRANSFER_PAUSED_ERROR = "transfer_paused";
+export const TRANSFER_PAUSED_STATUS = 503;
+
+/** Whether a peer answered that its transfer window is closed. */
+export function isTransferPausedReply(
+	status: number,
+	payload: Record<string, unknown> | null | undefined,
+): boolean {
+	return status === TRANSFER_PAUSED_STATUS && payload?.error === TRANSFER_PAUSED_ERROR;
+}
+
 export interface SyncScopeRequestError {
 	ok: false;
-	reason: SyncScopeResetReason;
+	reason: SyncScopeRefusalReason;
 }
 
 export type SyncScopeRequest = SyncScopeRequestOk | SyncScopeRequestError;
@@ -128,6 +147,13 @@ export function parseSyncScopeRequest(
 	if (errorReason) {
 		return { ok: false, reason: errorReason };
 	}
+	if (
+		!transitionedTransferAllowed(db, scopeId, {
+			deviceId: peerDeviceId,
+			expectedPublicKey: context.authenticatedPeerSigningKey ?? "",
+		})
+	)
+		return { ok: false, reason: "transfer_paused" };
 
 	return { ok: true, mode: "scoped", scope_id: scopeId };
 }
@@ -307,12 +333,18 @@ function listAuthorizedScopeMembershipsForPeer(
 
 		// Peer must also be an active member of the same scope, at the same
 		// or higher membership_epoch as the local row, before we advertise.
-		const peerAuth = getEffectiveCachedScopeAuthorization(db, {
+		const peer = {
 			deviceId: peerDeviceId,
-			scopeId: local.scope_id,
 			expectedPublicKey: scopeSigningKey(options.authenticatedPeerSigningKey),
-		});
-		if (!peerAuth.authorized || !peerAuth.scope || peerAuth.scope.status !== "active") continue;
+		};
+		const peerAuth = getEffectiveCachedScopeAuthorization(db, { ...peer, scopeId: local.scope_id });
+		if (
+			!peerAuth.authorized ||
+			!peerAuth.scope ||
+			peerAuth.scope.status !== "active" ||
+			!transitionedTransferAllowed(db, local.scope_id, peer)
+		)
+			continue;
 
 		entries.push({
 			scope_id: local.scope_id,

@@ -156,10 +156,11 @@ export async function refreshTestScopeRows(
 			keysDir,
 			now: options.now ?? new Date(cacheTime),
 			fetchers: {
-				async listScopes() {
-					return { version: 1, items: catalog };
+				// Answers echo each request's nonce, as a current coordinator does.
+				async listScopes(_group, request) {
+					return { version: 1, items: catalog, request_nonce: request.nonce };
 				},
-				async getScopeSnapshot(_group, scopeId) {
+				async getScopeSnapshot(_group, scopeId, request) {
 					const scope = catalog.find((item) => item.scope_id === scopeId);
 					if (!scope) throw new Error("Missing test scope");
 					const rows = db
@@ -178,7 +179,7 @@ export async function refreshTestScopeRows(
 						item.enrollment.fingerprint = fingerprintPublicKey(publicKey);
 						item.key_id = (await ed25519KeyId(publicKey)) ?? "";
 					}
-					return snapshot;
+					return { ...snapshot, request_nonce: request.nonce };
 				},
 			},
 		});

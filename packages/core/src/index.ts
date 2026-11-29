@@ -1782,6 +1782,7 @@ export {
 	getReplicationCursor,
 	getSyncResetState,
 	hasUnsyncedSharedMemoryChanges,
+	holdPausedOps,
 	isNewerClock,
 	listInboundScopeRejections,
 	loadMemorySnapshotPageForPeer,
@@ -1813,6 +1814,7 @@ export { listRetentionScopeIds, SyncRetentionRunner } from "./sync-retention-run
 export type {
 	AuthorizedScopeEntry,
 	PerPeerScopeSyncEntry,
+	SyncScopeRefusalReason,
 	SyncScopeRequest,
 	SyncScopeRequestMode,
 	SyncScopeResetReason,
@@ -1826,6 +1828,8 @@ export {
 	SYNC_SCOPE_QUERY_PARAM,
 	scopeAuthorizationFailureReason,
 	syncScopeResetRequiredPayload,
+	TRANSFER_PAUSED_ERROR,
+	TRANSFER_PAUSED_STATUS,
 } from "./sync-scope-protocol.js";
 export type {
 	PeerSyncActivity,
@@ -1896,6 +1900,12 @@ export type { TeamRecoveryProject } from "./team-recovery-projects.js";
 // Test utilities (exported for consumer packages like viewer-server)
 export type { MixedScopeFixture } from "./test-utils.js";
 export { initTestSchema, insertTestSession, seedMixedScopeFixture } from "./test-utils.js";
+export {
+	hasTransitionedGroup,
+	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
+	transitionedCoordinatorNeedsHttps,
+	transitionedTransferAllowed,
+} from "./transitioned-transfer-window.js";
 export type {
 	Actor,
 	Artifact,

@@ -5,6 +5,7 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "./scope-serving-proof-store.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
@@ -1049,4 +1050,219 @@ it("holds the ACK when this device loses access before a retraction batch, then 
 		{ import_key: upsert.entity_id, active: 0 },
 	]);
 	expect(getReplicationCursor(source, peerId)[1]).toBe(cursorOf(retraction));
+});
+
+it("sends nothing for a transitioned group once its window closes, then resumes after a verified refresh", async () => {
+	// Arrange: the group transitions and this process verifies a refresh.
+	let monotonic = 1_000_000;
+	vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+	prepareScopeServingStore(
+		source,
+		{
+			coordinatorId: "coordinator-1",
+			groupId: "group-1",
+			generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+		},
+		[],
+	);
+	await refreshTestScopeRows(source, {}, { now: new Date() });
+	const [op] = seedOps(1);
+	if (!op) throw new Error("missing_fixture_op");
+	const sent: string[][] = [];
+	const executor = executorFor(async (batch) => {
+		sent.push(batch.map((item) => item.op_id));
+		return [200, receiverPayload(batch)];
+	});
+
+	// Act: the window closes before the pass.
+	const elapsed = 61 * 60_000;
+	vi.setSystemTime(new Date(Date.now() + elapsed));
+	monotonic += elapsed;
+	await runSync(executor);
+
+	// Assert: nothing went out and the ACK stayed where it was.
+	expect(sent).toEqual([]);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(baseline);
+
+	// Act and assert: a verified refresh opens the window again and the op goes out.
+	await refreshTestScopeRows(source, {}, { now: new Date() });
+	await runSync(executor);
+	expect(sent).toEqual([[op.op_id]]);
+});
+
+it("holds a transitioned group's move retraction once its window closes, then sends it after a verified refresh", async () => {
+	// Arrange: the group transitions, and the receiver already holds the memory.
+	let monotonic = 1_000_000;
+	vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+	prepareScopeServingStore(
+		source,
+		{
+			coordinatorId: "coordinator-1",
+			groupId: "group-1",
+			generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+		},
+		[],
+	);
+	await refreshTestScopeRows(source, {}, { now: new Date() });
+	const [upsert] = seedOps(1);
+	if (!upsert) throw new Error("missing_fixture_op");
+	const sent: string[][] = [];
+	const executor = executorFor(
+		async (batch) => {
+			sent.push(batch.map((item) => item.op_id));
+			return [200, receiverPayload(batch)];
+		},
+		{ features: ["reassign_scope"] },
+	);
+	await runSync(executor);
+	expect(sent).toEqual([[upsert.op_id]]);
+
+	// Act: the window closes, then this device retracts the memory from the scope.
+	const elapsed = 61 * 60_000;
+	vi.setSystemTime(new Date(Date.now() + elapsed));
+	monotonic += elapsed;
+	const retraction = seedRetraction(upsert.entity_id, 2);
+	await runSync(executor);
+
+	// Assert: the retraction waits, the receiver keeps its copy and the ACK stays put.
+	expect(sent).toEqual([[upsert.op_id]]);
+	expect(receiver.prepare("SELECT active FROM memory_items").pluck().all()).toEqual([1]);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(cursorOf(upsert));
+
+	// Act and assert: a verified refresh opens the window again and the retraction goes out.
+	await refreshTestScopeRows(source, {}, { now: new Date() });
+	await runSync(executor);
+	expect(sent.at(-1)).toEqual([retraction.op_id]);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(cursorOf(retraction));
+});
+
+it("sends other Projects' ops beyond a full page that starts with a held op, once", async () => {
+	// Arrange: the paused Project's op comes first, then more than a page of another Project's.
+	const scopedOp = (index: number, scope: string): ReplicationOp => {
+		const time = `2026-01-01T00:00:${String(index).padStart(2, "0")}Z`;
+		const op: ReplicationOp = {
+			op_id: `paged-op-${index}`,
+			entity_type: "memory_item",
+			entity_id: `paged-memory-${index}`,
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: "Fixture memory",
+				body_text: "private fixture content",
+				visibility: "shared",
+				scope_id: scope,
+			}),
+			clock_rev: 1,
+			clock_updated_at: time,
+			clock_device_id: localId,
+			device_id: localId,
+			created_at: time,
+			scope_id: scope,
+		};
+		source
+			.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
+			payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			VALUES (@op_id, @entity_type, @entity_id, @op_type, @payload_json, @clock_rev,
+			@clock_updated_at, @clock_device_id, @device_id, @created_at, @scope_id)`)
+			.run(op);
+		insertTestMemoryForOp(source, op);
+		return op;
+	};
+	const paused = scopedOp(1, scopeId);
+	for (const index of [2, 3, 4, 5, 6]) scopedOp(index, unrelatedScopeId);
+	let receiverPaused = true;
+	const sent: string[] = [];
+	const executor = executorFor(async (batch) => {
+		if (receiverPaused && batch.some((op) => op.scope_id === scopeId))
+			return [503, { error: "transfer_paused", scope_id: scopeId }];
+		sent.push(...batch.map((op) => op.op_id));
+		return [200, receiverPayload(batch)];
+	});
+	const pass = () =>
+		syncOnce(source, peerId, [baseUrl], { requestExecutor: executor, scanner, limit: 2 });
+	const others = ["2", "3", "4", "5", "6"].map((index) => `paged-memory-${index}`);
+
+	// Act and assert: one pass delivers every other op, and the ACK stays before the held one.
+	const first = await pass();
+	expect(first.ok).toBe(true);
+	// The held op is not counted as sent.
+	expect(first.opsOut).toBe(5);
+	expect(memoryKeys()).toEqual(others);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(baseline);
+
+	// Act and assert: a later pass sends none of them again.
+	sent.length = 0;
+	scopedOp(7, unrelatedScopeId);
+	const second = await pass();
+	expect(second.ok).toBe(true);
+	expect(second.opsOut).toBe(1);
+	expect(sent).toEqual(["paged-op-7"]);
+
+	// Act and assert: once the receiver's window opens, the held op goes out and the ACK moves on.
+	receiverPaused = false;
+	sent.length = 0;
+	await pass();
+	expect(sent).toEqual(["paged-op-1"]);
+	expect(memoryKeys()).toContain(paused.entity_id);
+	expect(getReplicationCursor(source, peerId)[1]).toBe("2026-01-01T00:00:07Z|paged-op-7");
+});
+
+it("holds a paused Project's ops across repeated pauses while another Project catches up", async () => {
+	// Arrange: ops in the paused Project and in another one, oldest first.
+	const scopedOp = (index: number, scope: string): ReplicationOp => {
+		const time = `2026-01-01T00:00:${String(index).padStart(2, "0")}Z`;
+		const op: ReplicationOp = {
+			op_id: `mixed-op-${index}`,
+			entity_type: "memory_item",
+			entity_id: `mixed-memory-${index}`,
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: "Fixture memory",
+				body_text: "private fixture content",
+				visibility: "shared",
+				scope_id: scope,
+			}),
+			clock_rev: 1,
+			clock_updated_at: time,
+			clock_device_id: localId,
+			device_id: localId,
+			created_at: time,
+			scope_id: scope,
+		};
+		source
+			.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
+			payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			VALUES (@op_id, @entity_type, @entity_id, @op_type, @payload_json, @clock_rev,
+			@clock_updated_at, @clock_device_id, @device_id, @created_at, @scope_id)`)
+			.run(op);
+		insertTestMemoryForOp(source, op);
+		return op;
+	};
+	const paused = scopedOp(1, scopeId);
+	scopedOp(2, unrelatedScopeId);
+	let receiverPaused = true;
+	const executor = executorFor(async (batch) => {
+		// The receiver's window for scopeId is closed. It names the scope the push named.
+		if (receiverPaused && batch.some((op) => op.scope_id === scopeId))
+			return [503, { error: "transfer_paused", scope_id: scopeId }];
+		return [200, receiverPayload(batch)];
+	});
+
+	// Act and assert: every pass delivers the other Project and keeps the paused op pending.
+	for (const index of [3, 4]) {
+		const result = await runSync(executor);
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(memoryKeys()).not.toContain(paused.entity_id);
+		expect(getReplicationCursor(source, peerId)[1]).toBe(baseline);
+		scopedOp(index, unrelatedScopeId);
+	}
+	await runSync(executor);
+	expect(memoryKeys()).toEqual(["mixed-memory-2", "mixed-memory-3", "mixed-memory-4"]);
+
+	// Act and assert: once the receiver's window opens, the held op goes out and the ACK moves on.
+	receiverPaused = false;
+	await runSync(executor);
+	expect(memoryKeys()).toContain(paused.entity_id);
+	expect(getReplicationCursor(source, peerId)[1]).toBe("2026-01-01T00:00:04Z|mixed-op-4");
 });

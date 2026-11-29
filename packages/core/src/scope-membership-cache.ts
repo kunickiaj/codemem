@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { isBoundaryReadinessGeneration } from "./boundary-readiness-generation.js";
 import { markCoordinatorManaged } from "./coordinator-free-attestation.js";
 import { ensureCoordinatorHistorySchema } from "./coordinator-history.js";
@@ -48,9 +49,29 @@ export {
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
 
+import {
+	isHttpsCoordinator,
+	isTransitionedGroup,
+	recordRequestBoundRefresh,
+	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
+	transitionedWindowOpen,
+} from "./transitioned-transfer-window.js";
+
+/**
+ * The nonce a fetcher signs into its coordinator request. A current coordinator
+ * echoes it as `request_nonce`, so a response can be matched to this request.
+ */
+export interface ScopeMembershipRequest {
+	nonce: string;
+}
+
 export interface ScopeMembershipCacheFetchers {
-	listScopes(groupId: string): Promise<ScopeMembershipCatalog>;
-	getScopeSnapshot(groupId: string, scopeId: string): Promise<ScopeMembershipSnapshot>;
+	listScopes(groupId: string, request: ScopeMembershipRequest): Promise<ScopeMembershipCatalog>;
+	getScopeSnapshot(
+		groupId: string,
+		scopeId: string,
+		request: ScopeMembershipRequest,
+	): Promise<ScopeMembershipSnapshot>;
 }
 
 export interface RefreshScopeMembershipCacheOptions {
@@ -176,6 +197,7 @@ function coordinatorUrl(opts: RefreshScopeMembershipCacheOptions): string {
 function signedCoordinatorGet(
 	db: Database,
 	url: string,
+	request: ScopeMembershipRequest,
 	keysDir?: string | null,
 	dbPath?: string,
 ): Promise<Record<string, unknown> | null> {
@@ -188,6 +210,7 @@ function signedCoordinatorGet(
 		bodyBytes,
 		keysDir: keysDir ?? undefined,
 		dbPath,
+		nonce: request.nonce,
 	});
 	return requestJson("GET", url, {
 		headers,
@@ -205,25 +228,19 @@ function authenticatedFetchers(
 	opts: RefreshScopeMembershipCacheOptions,
 ): ScopeMembershipCacheFetchers {
 	const baseUrl = coordinatorUrl(opts);
+	const get = (url: string, request: ScopeMembershipRequest) =>
+		signedCoordinatorGet(db, url, request, opts.keysDir, opts.dbPath);
 	return {
-		listScopes: async (groupId) => {
-			const url = `${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`;
-			return (await signedCoordinatorGet(
-				db,
-				url,
-				opts.keysDir,
-				opts.dbPath,
-			)) as unknown as ScopeMembershipCatalog;
-		},
-		getScopeSnapshot: async (groupId, scopeId) => {
-			const url = `${baseUrl}/v1/scopes/${encodeURIComponent(scopeId)}/members?group_id=${encodeURIComponent(groupId)}`;
-			return (await signedCoordinatorGet(
-				db,
-				url,
-				opts.keysDir,
-				opts.dbPath,
-			)) as unknown as ScopeMembershipSnapshot;
-		},
+		listScopes: async (groupId, request) =>
+			(await get(
+				`${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`,
+				request,
+			)) as unknown as ScopeMembershipCatalog,
+		getScopeSnapshot: async (groupId, scopeId, request) =>
+			(await get(
+				`${baseUrl}/v1/scopes/${encodeURIComponent(scopeId)}/members?group_id=${encodeURIComponent(groupId)}`,
+				request,
+			)) as unknown as ScopeMembershipSnapshot,
 	};
 }
 
@@ -232,18 +249,21 @@ function defaultFetchers(
 	opts: RefreshScopeMembershipCacheOptions,
 ): ScopeMembershipCacheFetchers {
 	if (clean(opts.remoteUrl)) return authenticatedFetchers(db, opts);
+	// A coordinator file read in this process has no transport, so its answers are this request's.
 	return {
-		listScopes: (groupId) =>
+		listScopes: (groupId, request) =>
 			withLocalCoordinator(opts, async (store) => ({
 				version: 1,
 				items: await store.listScopes({ groupId }),
+				request_nonce: request.nonce,
 			})),
-		getScopeSnapshot: (groupId, scopeId) =>
+		getScopeSnapshot: (groupId, scopeId, request) =>
 			withLocalCoordinator(opts, async (store) => {
 				const decision = await store.getScopeAuthorization({ groupId, scopeId });
 				if (decision.kind !== "authorized") throw new Error(decision.error);
 				return {
 					authorization_version: decision.authorizationVersion,
+					request_nonce: request.nonce,
 					scope: decision.scope,
 					items: decision.members.map(({ membership, enrollment, keyId }) => ({
 						membership,
@@ -313,7 +333,8 @@ function reconcileScopeMembershipSnapshot(
 	authority: ScopeMembershipCacheAuthority,
 	timestamp: string,
 ): void {
-	const { scope, memberships, sourceCoordinatorId } = batch;
+	const { scope, memberships } = batch;
+	const sourceCoordinatorId = legacySourceAlias(db, batch);
 	// The authorized scope-members endpoint returns the complete membership list
 	// that is active at the current epoch, so absence is fail-closed here.
 	const deviceIds = memberships.map((membership) => membership.device_id);
@@ -512,8 +533,9 @@ export async function refreshScopeMembershipCache(
 				revision: expectedRevision,
 				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
 			};
+			requireTransitionedTransport(db, authority, opts);
 			const snapshot = await gatherCurrentSnapshots(fetchers, authority, { observesGeneration });
-			const error = persistCurrentSnapshots(db, snapshot, authority, timestamp, expected);
+			const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
 			const membershipCount = snapshot.batches.reduce(
 				(count, batch) => count + batch.memberships.length,
 				0,
@@ -542,6 +564,42 @@ export async function refreshScopeMembershipCache(
 	return { status, coordinatorId, groups: results };
 }
 
+/**
+ * Stores a group's answers and, when that succeeds, opens its transfer window.
+ * A transitioned group's answers are stored only when every one echoed its
+ * request, so a replayed or cached answer cannot restore what a later answer
+ * removed, or renew the window.
+ */
+/**
+ * A transitioned group renews its window only from a coordinator reached over
+ * HTTPS. The coordinator's host, including a TLS terminator in front of it, is
+ * trusted to echo the nonce. Over plain HTTP the echo is not asked for at all.
+ */
+function requireTransitionedTransport(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+	opts: RefreshScopeMembershipCacheOptions,
+): void {
+	const remote = clean(opts.remoteUrl);
+	if (opts.fetchers || !remote || !isTransitionedGroup(db, authority)) return;
+	if (!isHttpsCoordinator(coordinatorUrl(opts)))
+		throw new Error(TRANSITIONED_COORDINATOR_NEEDS_HTTPS);
+}
+
+function persistBoundSnapshots(
+	db: Database,
+	snapshot: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
+	authority: ScopeMembershipCacheAuthority,
+	timestamp: string,
+	expected: Parameters<typeof persistCurrentSnapshots>[4],
+): string | null {
+	if (!snapshot.bound && isTransitionedGroup(db, authority))
+		throw new Error("Coordinator responses are not bound to this refresh.");
+	const error = persistCurrentSnapshots(db, snapshot, authority, timestamp, expected);
+	if (error === null) recordRequestBoundRefresh(db, authority);
+	return error;
+}
+
 type CurrentScopeBatch = ReturnType<typeof normalizeScopeSnapshot>;
 
 function isGenerationAuthority(
@@ -558,12 +616,29 @@ function isGenerationAuthority(
 	);
 }
 
+/**
+ * Whether a response answers this request. A response that echoes another
+ * nonce is a replay and fails the refresh. One that echoes none came from a
+ * coordinator without the echo: it can refresh a group that has not
+ * transitioned, and cannot renew a transitioned group's window.
+ */
+function requestBound(response: unknown, request: ScopeMembershipRequest): boolean {
+	const echoed = (response as { request_nonce?: unknown } | null)?.request_nonce;
+	if (echoed === undefined) return false;
+	if (echoed !== request.nonce) throw new Error("Coordinator response answers another request.");
+	return true;
+}
+
+const newRequest = (): ScopeMembershipRequest => ({ nonce: randomBytes(16).toString("hex") });
+
 async function gatherCurrentSnapshots(
 	fetchers: ScopeMembershipCacheFetchers,
 	authority: ScopeMembershipCacheAuthority,
 	{ observesGeneration }: { observesGeneration: boolean },
 ) {
-	const response = await fetchers.listScopes(authority.groupId);
+	const catalogRequest = newRequest();
+	const response = await fetchers.listScopes(authority.groupId, catalogRequest);
+	let bound = requestBound(response, catalogRequest);
 	const catalog = normalizeScopeCatalog(response, authority.groupId);
 	let generation =
 		observesGeneration && isBoundaryReadinessGeneration(response.group_generation)
@@ -571,33 +646,53 @@ async function gatherCurrentSnapshots(
 			: null;
 	const batches: CurrentScopeBatch[] = [];
 	for (const scope of catalog) {
-		const snapshot = await fetchers.getScopeSnapshot(authority.groupId, scope.scope_id);
+		const request = newRequest();
+		const snapshot = await fetchers.getScopeSnapshot(authority.groupId, scope.scope_id, request);
+		if (!requestBound(snapshot, request)) bound = false;
 		if (snapshot?.group_generation !== generation) generation = null;
 		batches.push(
 			normalizeScopeSnapshot(snapshot, scope, authority.groupId, authority.coordinatorId),
 		);
 	}
-	return { batches, generation };
+	return { batches, generation, bound };
 }
 
+/**
+ * The other coordinator ID a refresh may move cached rows from. Stores from
+ * before refreshes recorded the configured URL kept the server's coordinator
+ * ID, which the answer names, so a group that never transitioned still moves
+ * those rows to the configured authority. A transitioned group's recorded
+ * authority is never rewritten: transition state is keyed by group ID, and a
+ * coordinator URL override must not move its scopes under another authority.
+ */
+function legacySourceAlias(db: Database, batch: CurrentScopeBatch): string | null {
+	const groupId = batch.scope.group_id;
+	if (!groupId || isTransitionedGroup(db, { groupId })) return batch.scope.coordinator_id;
+	return batch.sourceCoordinatorId;
+}
+
+/** Whether a cached row may take this refresh's answer. A mismatch refuses the refresh. */
 function matchesSnapshotSource(
 	row: { coordinator_id: string | null; group_id: string | null },
 	batch: CurrentScopeBatch,
+	alias: string | null,
 ): boolean {
 	return (
 		(row.group_id === null || row.group_id === batch.scope.group_id) &&
 		(row.coordinator_id === null ||
 			row.coordinator_id === batch.scope.coordinator_id ||
-			row.coordinator_id === batch.sourceCoordinatorId)
+			row.coordinator_id === alias)
 	);
 }
 
 function requireUnsupersededSnapshot(db: Database, batch: CurrentScopeBatch): boolean {
 	const { scope, memberships } = batch;
+	const alias = legacySourceAlias(db, batch);
 	const stored = loadCachedScope(db, scope.scope_id);
 	if (
 		stored &&
-		(stored.membership_epoch > scope.membership_epoch || !matchesSnapshotSource(stored, batch))
+		(stored.membership_epoch > scope.membership_epoch ||
+			!matchesSnapshotSource(stored, batch, alias))
 	)
 		throw new Error("Current scope snapshot conflicts with cached authority or epoch.");
 	const rows = db
@@ -612,7 +707,7 @@ function requireUnsupersededSnapshot(db: Database, batch: CurrentScopeBatch): bo
 		// Current omissions remove access even when the member advanced beyond the scope epoch.
 		if (
 			(member && row.membership_epoch > member.membership_epoch) ||
-			!matchesSnapshotSource(row, batch)
+			!matchesSnapshotSource(row, batch, alias)
 		)
 			throw new Error("Current scope snapshot superseded by cached membership.");
 		if (member && row.status === "revoked" && row.membership_epoch === member.membership_epoch)
@@ -634,7 +729,7 @@ function migrateSnapshotMembershipAuthority(db: Database, batch: CurrentScopeBat
 		batch.scope.group_id,
 		batch.scope.coordinator_id,
 		batch.scope.coordinator_id,
-		batch.sourceCoordinatorId,
+		legacySourceAlias(db, batch),
 	);
 }
 
@@ -695,11 +790,12 @@ function configuredScopeCacheNeedsRefresh(db: Database, config: CoordinatorSyncC
 	// An on-demand read must not initialize a new signing identity.
 	if (!local?.device_id) return false;
 	const coordinatorId = authorityId(config.syncCoordinatorUrl);
-	return groupIds(config.syncCoordinatorGroups).some(
-		(groupId) =>
-			listCachedScopesForDevice(db, local.device_id, { authority: { coordinatorId, groupId } })
-				.freshness !== "fresh",
-	);
+	return groupIds(config.syncCoordinatorGroups).some((groupId) => {
+		const authority = { coordinatorId, groupId };
+		// A transitioned group needs this process's own verified refresh, however recent the cache.
+		if (isTransitionedGroup(db, authority) && !transitionedWindowOpen(db, authority)) return true;
+		return listCachedScopesForDevice(db, local.device_id, { authority }).freshness !== "fresh";
+	});
 }
 
 export async function refreshConfiguredScopeMembershipCache(

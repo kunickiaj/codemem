@@ -17,12 +17,16 @@ import type {
 export interface ScopeMembershipCatalog {
 	version: 1;
 	group_generation?: string;
+	/** The nonce of the request this answers. A coordinator without the echo omits it. */
+	request_nonce?: string;
 	items: CoordinatorScope[];
 }
 
 export interface ScopeMembershipSnapshot {
 	authorization_version: 1;
 	group_generation?: string;
+	/** The nonce of the request this answers. A coordinator without the echo omits it. */
+	request_nonce?: string;
 	scope: CoordinatorScope;
 	items: Array<{
 		membership: CoordinatorScopeMembership;

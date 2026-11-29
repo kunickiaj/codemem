@@ -72,6 +72,7 @@ import {
 	filterReplicationOpsForSyncWithStatus,
 	getReplicationCursor,
 	hasUnsyncedSharedMemoryChanges,
+	holdPausedOps,
 	opsStillSendableToPeer,
 	parseReassignScopePayload,
 	REASSIGN_SCOPE_OP_TYPE,
@@ -80,12 +81,23 @@ import {
 	setReplicationCursor,
 	withoutWithdrawnScopeOps,
 } from "./sync-replication.js";
-import { scopeAuthorizationFailureReason } from "./sync-scope-protocol.js";
+import {
+	isTransferPausedReply,
+	scopeAuthorizationFailureReason,
+	TRANSFER_PAUSED_ERROR,
+	TRANSFER_PAUSED_STATUS,
+} from "./sync-scope-protocol.js";
 import {
 	recordSyncTransferObservation,
 	recordSyncTransferReceipts,
 	type SyncTransferErrorCode,
 } from "./sync-transfer-activity.js";
+import {
+	requireTransitionedTransfer,
+	TransferPausedError,
+	type TransferPeer,
+	transitionedTransferAllowed,
+} from "./transitioned-transfer-window.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 import { bestEffortMaintainVectorsForSyncFallback } from "./vectors.js";
@@ -200,6 +212,11 @@ export interface SyncScopeResult {
 	 * `/v1/ops` passes. Useful for diagnostics and UI progress reporting.
 	 */
 	bootstrapped: boolean;
+	/**
+	 * The scope's transfer window is closed. Its cursors and baselines are kept
+	 * for a later pass, and the pause does not fail the pass.
+	 */
+	paused?: true;
 }
 
 export interface SyncPassOptions {
@@ -606,8 +623,67 @@ async function pushOps(push: PushRequest, batch: ReplicationOp[], depth = 0): Pr
 		return;
 	}
 
+	const paused = pausedPushScope(status, detail, payload);
+	if (paused) throw new TransferPausedError(paused);
 	const suffix = detail ? ` (${status}: ${detail})` : ` (${status})`;
 	throw new Error(`peer ops push failed${suffix}`);
+}
+
+/** The scope a peer's pause names, when its window is closed for it. Only that scope's ops wait. */
+function pausedPushScope(
+	status: number,
+	detail: string | null,
+	payload: Record<string, unknown> | null,
+): string | null {
+	if (status !== TRANSFER_PAUSED_STATUS || detail !== TRANSFER_PAUSED_ERROR) return null;
+	return typeof payload?.scope_id === "string" && payload.scope_id ? payload.scope_id : null;
+}
+
+/**
+ * Pushes every batch, holding back the ops of each scope whose transfer window
+ * is closed on either side, and adds each such scope to `held`. Their ops stay
+ * unacknowledged for a later pass, and the other scopes' ops still go out.
+ */
+async function pushHoldingPausedScopes(
+	push: PushRequest,
+	batches: ReplicationOp[][],
+	held: Set<string>,
+): Promise<void> {
+	for (const batch of batches) {
+		for (;;) {
+			const remaining = batch.filter((op) => !opInHeldScope(op, held));
+			if (batch.length > 0 && remaining.length === 0) break;
+			try {
+				await pushOps(push, remaining);
+				break;
+			} catch (error) {
+				if (!(error instanceof TransferPausedError) || held.has(error.scopeId)) throw error;
+				held.add(error.scopeId);
+			}
+		}
+	}
+}
+
+function opInHeldScope(op: ReplicationOp, held: ReadonlySet<string>): boolean {
+	return [carriedScope(op), retractedScope(op)].some(
+		(scopeId) => scopeId !== null && held.has(scopeId),
+	);
+}
+
+/**
+ * How far a push with held scopes may acknowledge: up to the op before the first
+ * held one in the window, so every held op is sent again on a later pass.
+ */
+function cursorBeforeHeldOps(
+	window: readonly ReplicationOp[],
+	held: ReadonlySet<string>,
+	{ lastAcked, windowEnd }: { lastAcked: string | null; windowEnd: string | null },
+): string | null {
+	if (held.size === 0) return windowEnd;
+	const first = window.findIndex((op) => opInHeldScope(op, held));
+	const previous = first > 0 ? window[first - 1] : undefined;
+	// The cursor format of loadLocalOpsSince.
+	return previous ? `${previous.created_at}|${previous.op_id}` : lastAcked;
 }
 
 // ---------------------------------------------------------------------------
@@ -808,15 +884,31 @@ function scopeResetFailureCategory(reason: SyncResetRequired["reason"]): SyncFai
 	return "other";
 }
 
-function aggregateScopeFailureCategory(
-	results: SyncScopeResult[],
-): SyncFailureCategory | undefined {
-	const failed = results.filter((result) => !result.ok);
-	if (failed.length === 0) return undefined;
+interface ScopeResultsOutcome {
+	ok: boolean;
+	error: string | undefined;
+	failureCategory: SyncFailureCategory | undefined;
+}
+
+/**
+ * How scoped results count toward a pass: whether it is ok, what goes into its
+ * error, and its failure category. A paused scope waited for a verified refresh
+ * and changed nothing, so it is neither a failure nor part of the error. Every
+ * pass result built from scoped results uses this.
+ */
+function aggregateScopeResults(results: readonly SyncScopeResult[]): ScopeResultsOutcome {
+	const failed = results.filter((result) => !result.ok && !result.paused);
+	if (failed.length === 0) return { ok: true, error: undefined, failureCategory: undefined };
 	const categories = new Set(
 		failed.map((result) => result.failureCategory ?? scopeFailureCategory(result.error)),
 	);
-	return categories.size === 1 ? Array.from(categories)[0] : "other";
+	return {
+		ok: false,
+		error: `scoped sync incomplete: ${failed
+			.map((result) => `${result.scope_id}=${result.error ?? "unknown"}`)
+			.join("; ")}`,
+		failureCategory: categories.size === 1 ? Array.from(categories)[0] : "other",
+	};
 }
 
 /**
@@ -939,7 +1031,21 @@ function scopedSnapshotApplication(
 	db: Database,
 	access: ScopedSnapshotAccess,
 ): BootstrapApplicationOptions {
-	return { ...RECEIVE_WINDOW_OPTIONS, refusal: () => scopedSnapshotAccessFailure(db, access) };
+	return {
+		...RECEIVE_WINDOW_OPTIONS,
+		refusal: () =>
+			scopedSnapshotAccessFailure(db, access) ??
+			(snapshotTransferAllowed(db, access) ? null : "transfer_paused"),
+	};
+}
+
+/** Whether a scoped snapshot from this peer may move now. See transitionedTransferAllowed. */
+function snapshotTransferAllowed(db: Database, access: ScopedSnapshotAccess): boolean {
+	return transitionedTransferAllowed(
+		db,
+		access.scopeId,
+		pinnedTransferPeer(db, access.peerDeviceId),
+	);
 }
 
 function mergeScopeSnapshot(
@@ -950,7 +1056,10 @@ function mergeScopeSnapshot(
 	scanner: SecretScanner | undefined,
 ) {
 	const application = scopedSnapshotApplication(db, access);
-	return mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application);
+	return pausedOnRefusal(
+		mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
+		access.scopeId,
+	);
 }
 
 function applyScopeSnapshot(
@@ -961,7 +1070,19 @@ function applyScopeSnapshot(
 	scanner: SecretScanner | undefined,
 ) {
 	const application = scopedSnapshotApplication(db, access);
-	return applyBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application);
+	return pausedOnRefusal(
+		applyBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
+		access.scopeId,
+	);
+}
+
+/**
+ * A write refused because the window closed during the download is the scope's
+ * pause, as when it closes before a page request. Nothing was applied.
+ */
+function pausedOnRefusal<T extends { ok: boolean; error?: string }>(result: T, scopeId: string): T {
+	if (!result.ok && result.error === TRANSFER_PAUSED_ERROR) throw new TransferPausedError(scopeId);
+	return result;
 }
 
 interface ScopedPeerPullOptions {
@@ -1005,8 +1126,69 @@ function scopedNullBaselineIsCurrent(options: {
 	return (options.completed ?? options.marker) && options.baseline == null;
 }
 
-function scopedBootstrapOptions(options: ScopedPeerPullOptions) {
+/** The peer of a transfer, bound to the key this device pinned for it. */
+function pinnedTransferPeer(db: Database, peerDeviceId: string): TransferPeer {
+	const pin = db
+		.prepare("SELECT pinned_fingerprint, public_key FROM sync_peers WHERE peer_device_id = ?")
+		.get(peerDeviceId) as
+		| { pinned_fingerprint: string | null; public_key: string | null }
+		| undefined;
+	return { deviceId: peerDeviceId, ...(pinnedKeyBinding(pin) ?? { expectedPublicKey: "" }) };
+}
+
+/**
+ * Throws TransferPausedError when the scope's transfer window is closed for this
+ * device or the peer. Called immediately before every scoped request and apply.
+ */
+function requireScopeTransfer(db: Database, options: ScopedPeerPullOptions): void {
+	requireTransitionedTransfer(
+		db,
+		options.scope.scope_id,
+		pinnedTransferPeer(db, options.peerDeviceId),
+	);
+}
+
+/** A scope whose transfer waited for a verified refresh. No cursor or baseline changed. */
+function pausedScopeResult(
+	scope: Pick<ScopedPeerPullOptions["scope"], "scope_id" | "label">,
+): SyncScopeResult {
 	return {
+		scope_id: scope.scope_id,
+		label: scope.label,
+		ok: false,
+		failureCategory: "other",
+		opsIn: 0,
+		opsOut: 0,
+		error: TRANSFER_PAUSED_ERROR,
+		bootstrapped: false,
+		paused: true,
+	};
+}
+
+/** The result of a scoped exchange that threw. A closed window is a pause, which changes nothing. */
+function scopeExchangeFailure(
+	scope: ScopedPeerPullOptions["scope"],
+	err: unknown,
+	context: { stage: string; bootstrapped: boolean },
+): SyncScopeResult {
+	if (err instanceof TransferPausedError) return pausedScopeResult(scope);
+	const detail = err instanceof Error ? err.message.trim() || err.constructor.name : "unknown";
+	const error = `${context.stage}: ${detail}`;
+	return {
+		scope_id: scope.scope_id,
+		label: scope.label,
+		ok: false,
+		failureCategory: scopeFailureCategory(error),
+		opsIn: 0,
+		opsOut: 0,
+		...scopeError(error, entryTooLargeOf(err)),
+		bootstrapped: context.bootstrapped,
+	};
+}
+
+function scopedBootstrapOptions(db: Database, options: ScopedPeerPullOptions) {
+	return {
+		beforeRequest: () => requireScopeTransfer(db, options),
 		requestExecutor: options.requestExecutor,
 		keysDir: options.keysDir,
 		dbPath: options.dbPath,
@@ -1055,8 +1237,9 @@ async function syncOneScope(
 	options: ScopedPeerPullOptions,
 ): Promise<SyncScopeResult> {
 	const { peerDeviceId, baseUrl, deviceId, scope, keysDir, dbPath, scanner, limit } = options;
-	const bootstrapOptions = scopedBootstrapOptions(options);
+	const bootstrapOptions = scopedBootstrapOptions(db, options);
 	const scopeId = scope.scope_id;
+
 	const access = scopedSnapshotAccess(options);
 	const [lastApplied, lastAcked] = getReplicationCursor(db, peerDeviceId, scopeId);
 	const hasNullBaselineBootstrapMarker = lastAcked === SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER;
@@ -1137,18 +1320,10 @@ async function syncOneScope(
 				bootstrapped: true,
 			};
 		} catch (err) {
-			const detail = err instanceof Error ? err.message.trim() || err.constructor.name : "unknown";
-			const error = `scoped merge bootstrap failed: ${detail}`;
-			return {
-				scope_id: scopeId,
-				label: scope.label,
-				ok: false,
-				failureCategory: scopeFailureCategory(error),
-				opsIn: 0,
-				opsOut: 0,
-				...scopeError(error, entryTooLargeOf(err)),
+			return scopeExchangeFailure(scope, err, {
+				stage: "scoped merge bootstrap failed",
 				bootstrapped: true,
-			};
+			});
 		}
 	}
 
@@ -1211,18 +1386,10 @@ async function syncOneScope(
 				bootstrapped: true,
 			};
 		} catch (err) {
-			const detail = err instanceof Error ? err.message.trim() || err.constructor.name : "unknown";
-			const error = `scoped bootstrap failed: ${detail}`;
-			return {
-				scope_id: scopeId,
-				label: scope.label,
-				ok: false,
-				failureCategory: scopeFailureCategory(error),
-				opsIn: 0,
-				opsOut: 0,
-				...scopeError(error, entryTooLargeOf(err)),
+			return scopeExchangeFailure(scope, err, {
+				stage: "scoped bootstrap failed",
 				bootstrapped: true,
-			};
+			});
 		}
 	}
 
@@ -1239,6 +1406,7 @@ async function syncOneScope(
 			queryParams.set("baseline_cursor", scope.sync_reset.baseline_cursor);
 		}
 		const url = `${baseUrl}/v1/ops?${queryParams.toString()}`;
+		requireScopeTransfer(db, options);
 		const headers = {
 			...buildDirectPeerAuthHeaders({
 				deviceId,
@@ -1300,6 +1468,8 @@ async function syncOneScope(
 			};
 		}
 
+		// The peer's window is closed for this scope. It is a pause, which changes nothing.
+		if (isTransferPausedReply(status, payload)) return pausedScopeResult(scope);
 		if (status !== 200 || payload == null) {
 			const detail = errorDetail(payload);
 			const suffix = detail ? ` (${status}: ${detail})` : ` (${status})`;
@@ -1431,18 +1601,10 @@ async function syncOneScope(
 			bootstrapped: hasNullBaselineBootstrapMarker,
 		};
 	} catch (err) {
-		const detail = err instanceof Error ? err.message.trim() || err.constructor.name : "unknown";
-		const error = `scoped incremental failed: ${detail}`;
-		return {
-			scope_id: scopeId,
-			label: scope.label,
-			ok: false,
-			failureCategory: scopeFailureCategory(error),
-			opsIn: 0,
-			opsOut: 0,
-			...scopeError(error, entryTooLargeOf(err)),
+		return scopeExchangeFailure(scope, err, {
+			stage: "scoped incremental failed",
 			bootstrapped: false,
-		};
+		});
 	}
 }
 
@@ -1639,6 +1801,53 @@ function pairingChangedSince(context: SyncExchangeContext): "missing_scope" | nu
 	return pinned === context.pinnedFingerprint ? null : "missing_scope";
 }
 
+/** A scoped snapshot the peer named waits for this device's transfer window. Nothing changes. */
+function pausedDirectSnapshot(
+	context: SyncExchangeContext,
+	peer: NegotiatedPeerExchange,
+	scopeId: string,
+): SyncResult {
+	// The snapshot's scope is paused, which counts as it does among other scopes.
+	const perScopeResults = [pausedScopeResult({ scope_id: scopeId, label: scopeId })];
+	const { ok, error, failureCategory } = aggregateScopeResults(perScopeResults);
+	context.recordAttempt(context.db, context.peerDeviceId, {
+		ok,
+		error,
+		failureCategory,
+		opsIn: 0,
+		opsOut: 0,
+		capabilities: peer.capabilities,
+	});
+	return {
+		ok,
+		address: peer.baseUrl,
+		error,
+		failureCategory,
+		opsIn: 0,
+		opsOut: 0,
+		addressErrors: [],
+		perScopeResults,
+	};
+}
+
+/** Page requests of a snapshot the peer named stop when this device's window closes. */
+function directSnapshotFetchOptions(context: SyncExchangeContext, reset: SyncResetRequired) {
+	const scopeId = reset.scope_id;
+	return {
+		requestExecutor: context.requestExecutor,
+		keysDir: context.keysDir,
+		dbPath: context.dbPath,
+		recipientId: context.peerDeviceId,
+		timeoutS: BOOTSTRAP_REQUEST_TIMEOUT_S,
+		beforeRequest: scopeId
+			? () => {
+					if (!snapshotTransferAllowed(context.db, directSnapshotAccess(context, scopeId)))
+						throw new TransferPausedError(scopeId);
+				}
+			: undefined,
+	};
+}
+
 function snapshotAccessDenied(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
@@ -1662,20 +1871,32 @@ function snapshotAccessDenied(
 
 type SnapshotItems = Awaited<ReturnType<typeof fetchAllSnapshotPages>>["items"];
 
+/** Applies a snapshot the peer named directly. A refusal because the window closed is the pause. */
+function applyDirectSnapshot(
+	context: SyncExchangeContext,
+	reset: SyncResetRequired,
+	items: SnapshotItems,
+) {
+	return pausedOnRefusal(
+		applyBootstrapSnapshot(
+			context.db,
+			context.peerDeviceId,
+			items,
+			reset,
+			context.scanner,
+			directSnapshotApplication(context, reset),
+		),
+		reset.scope_id ?? "",
+	);
+}
+
 async function finishInitialBootstrap(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
 	resetInfo: SyncResetRequired,
 	items: SnapshotItems,
 ): Promise<SyncResult> {
-	const bootstrap = applyBootstrapSnapshot(
-		context.db,
-		context.peerDeviceId,
-		items,
-		resetInfo,
-		context.scanner,
-		directSnapshotApplication(context, resetInfo),
-	);
+	const bootstrap = applyDirectSnapshot(context, resetInfo, items);
 	if (!bootstrap.ok) throw new Error("initial bootstrap apply failed");
 	const scoped =
 		peer.capabilities.negotiated === "scoped"
@@ -1692,14 +1913,7 @@ async function finishInitialBootstrap(
 					pairingInstanceId: context.pairingInstanceId,
 				})
 			: { results: [], totalOpsIn: 0 };
-	const ok = scoped.results.every((result) => result.ok);
-	const error = ok
-		? undefined
-		: `scoped sync incomplete: ${scoped.results
-				.filter((result) => !result.ok)
-				.map((result) => `${result.scope_id}=${result.error ?? "unknown"}`)
-				.join("; ")}`;
-	const failureCategory = aggregateScopeFailureCategory(scoped.results);
+	const { ok, error, failureCategory } = aggregateScopeResults(scoped.results);
 	recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 	context.recordAttempt(context.db, context.peerDeviceId, {
 		ok,
@@ -1737,12 +1951,8 @@ async function performInitialBootstrap(
 	const accessDenied = snapshotAccessDenied(context, peer, resetInfo);
 	if (accessDenied) return accessDenied;
 	const { items } = await fetchAllSnapshotPages(peer.baseUrl, resetInfo, context.deviceId, {
-		requestExecutor: context.requestExecutor,
-		keysDir: context.keysDir,
-		dbPath: context.dbPath,
-		recipientId: context.peerDeviceId,
+		...directSnapshotFetchOptions(context, resetInfo),
 		pageSize: BOOTSTRAP_PAGE_SIZE,
-		timeoutS: BOOTSTRAP_REQUEST_TIMEOUT_S,
 	});
 	const postFetchSharedCount = sharedMemoryCount(context.db);
 	if (postFetchSharedCount > 0) {
@@ -1775,6 +1985,8 @@ async function tryInitialBootstrap(
 	try {
 		return await performInitialBootstrap(context, peer);
 	} catch (error) {
+		if (error instanceof TransferPausedError)
+			return pausedDirectSnapshot(context, peer, error.scopeId);
 		const detail = error instanceof Error ? error.message : String(error);
 		throw new Error(`initial bootstrap failed: ${detail}`);
 	}
@@ -1861,13 +2073,12 @@ async function performResetBootstrap(
 	try {
 		const accessDenied = snapshotAccessDenied(context, peer, resetRequired);
 		if (accessDenied) return accessDenied;
-		const { items } = await fetchAllSnapshotPages(peer.baseUrl, resetRequired, context.deviceId, {
-			requestExecutor: context.requestExecutor,
-			keysDir: context.keysDir,
-			dbPath: context.dbPath,
-			recipientId: context.peerDeviceId,
-			timeoutS: BOOTSTRAP_REQUEST_TIMEOUT_S,
-		});
+		const { items } = await fetchAllSnapshotPages(
+			peer.baseUrl,
+			resetRequired,
+			context.deviceId,
+			directSnapshotFetchOptions(context, resetRequired),
+		);
 		const dirtyAfterFetch = hasUnsyncedSharedMemoryChanges(context.db);
 		if (dirtyAfterFetch.dirty) {
 			context.recordAttempt(context.db, context.peerDeviceId, {
@@ -1878,14 +2089,7 @@ async function performResetBootstrap(
 			});
 			return resetBlockedResult(peer.baseUrl, dirtyAfterFetch.count, resetRequired, "during");
 		}
-		const bootstrapResult = applyBootstrapSnapshot(
-			context.db,
-			context.peerDeviceId,
-			items,
-			resetRequired,
-			context.scanner,
-			directSnapshotApplication(context, resetRequired),
-		);
+		const bootstrapResult = applyDirectSnapshot(context, resetRequired, items);
 		if (!bootstrapResult.ok) throw new Error("bootstrap apply failed");
 		recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 		context.recordAttempt(context.db, context.peerDeviceId, {
@@ -1902,6 +2106,8 @@ async function performResetBootstrap(
 			addressErrors: [],
 		};
 	} catch (error) {
+		if (error instanceof TransferPausedError)
+			return pausedDirectSnapshot(context, peer, error.scopeId);
 		return failedResetBootstrap(context, peer, resetRequired, error);
 	}
 }
@@ -1979,7 +2185,17 @@ async function applyPulledDefaultOps(
 	};
 	const inboundScopeValidation =
 		peer.capabilities.negotiated === "unsupported" ? { ...admitted, enabled: false } : admitted;
-	const applied = applyReplicationOps(context.db, pulled.ops, context.deviceId, context.scanner, {
+	// Ops of a paused scope wait for a later pass. The rest apply, and the cursor stops before them.
+	const window = holdPausedOps(
+		context.db,
+		{
+			ops: pulled.ops,
+			nextCursor: asOptionalCursor(pulled.payload.next_cursor),
+			since: lastApplied,
+		},
+		pinnedTransferPeer(context.db, context.peerDeviceId),
+	);
+	const applied = applyReplicationOps(context.db, window.ops, context.deviceId, context.scanner, {
 		...RECEIVE_WINDOW_OPTIONS,
 		activityPeerDeviceId: context.peerDeviceId,
 		inboundScopeValidation,
@@ -2010,7 +2226,7 @@ async function applyPulledDefaultOps(
 			);
 		}
 	}
-	const inboundCursor = asOptionalCursor(pulled.payload.next_cursor);
+	const inboundCursor = window.nextCursor;
 	if (applied.errors.length > 0) {
 		process.stderr.write(
 			`[codemem] sync: holding inbound cursor for peer ${context.peerDeviceId} — ${applied.errors.length} op(s) failed to apply and will be retried\n`,
@@ -2095,7 +2311,8 @@ function retractedScope(op: ReplicationOp): string | null {
  * use, with retained proofs and deny overlays, must still allow every carried
  * scope for both the peer and this device under its current signing key.
  * This device must also still have access to every managed scope a move
- * retraction in the batch removes copies from.
+ * retraction in the batch removes copies from, and every scope an op touches,
+ * carried or retracted, must be allowed to transfer now.
  * The pass start filtered with raw membership, and a push spans network waits.
  */
 function requirePeerStillAuthorized(context: SyncExchangeContext, ops: ReplicationOp[]): void {
@@ -2138,6 +2355,13 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 		if (scopeAuthorizationFailureReason(localAuthorization))
 			throw new Error("this device's access ended during push");
 	}
+	// A retraction changes the peer's copies, so every scope an op touches waits
+	// while its transfer window is closed, as the receiving side checks them.
+	for (const scopeId of localScopeIds)
+		requireTransitionedTransfer(context.db, scopeId, {
+			deviceId: context.peerDeviceId,
+			...binding,
+		});
 }
 
 interface PushedDefaultOps {
@@ -2147,44 +2371,54 @@ interface PushedDefaultOps {
 	lastAcked: string | null;
 }
 
-async function pushDefaultScope(
+/**
+ * How far a push that held back paused scopes has scanned past its acknowledged
+ * cursor, per store and peer. From `from` through `through`, the peer has
+ * acknowledged every op outside `held`, so a later pass resends only the held
+ * scopes' ops in that range and scans on past it. Without it, a held op at the
+ * front of a full page would keep later pages, and other Projects' ops, from
+ * ever being sent. It lives in memory: after a restart the range is sent once
+ * more, and the peer applies it again without effect.
+ */
+interface HeldPushScan {
+	from: string | null;
+	through: string;
+	held: ReadonlySet<string>;
+}
+const heldScansByPath = new Map<string, Map<string, HeldPushScan>>();
+const heldScansByHandle = new WeakMap<Database, Map<string, HeldPushScan>>();
+
+function heldPushScans(db: Database): Map<string, HeldPushScan> {
+	const existing = db.memory ? heldScansByHandle.get(db) : heldScansByPath.get(db.name);
+	if (existing) return existing;
+	const made = new Map<string, HeldPushScan>();
+	if (db.memory) heldScansByHandle.set(db, made);
+	else heldScansByPath.set(db.name, made);
+	return made;
+}
+
+/** The default stream's push. Every op the peer acknowledges is added to `acknowledged`. */
+function defaultPushRequest(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
-	lastAcked: string | null,
-): Promise<PushedDefaultOps> {
-	const [outboundWindow, outboundCursor] = loadLocalOpsSince(
-		context.db,
-		lastAcked,
-		context.deviceId,
-		context.limit,
-	);
-	const [allowedOps, filteredOutboundCursor, skippedOutbound] =
-		filterReplicationOpsForSyncWithStatus(context.db, outboundWindow, context.peerDeviceId, {
-			localDeviceId: context.deviceId,
-			supportsReassignScope: supportsSyncFeature(
-				peer.statusPayload.sync_features,
-				"reassign_scope",
-			),
-		});
-	const outboundOps = withoutOpsPeerAlreadyHolds(context, peer, allowedOps);
-	const postUrl = `${peer.baseUrl}/v1/ops`;
-	// An idle sender still verifies the signed POST path without claiming any transfer.
-	const batches = outboundOps.length > 0 ? chunkOpsBySize(outboundOps, MAX_SYNC_BODY_BYTES) : [[]];
-	const push: PushRequest = {
-		postUrl,
+	acknowledged: ReplicationOp[],
+): PushRequest {
+	return {
+		postUrl: `${peer.baseUrl}/v1/ops`,
 		deviceId: context.deviceId,
 		recipientId: context.peerDeviceId,
 		requestExecutor: context.requestExecutor,
-		onAcknowledged: (acknowledged) => {
+		onAcknowledged: (ops) => {
 			context.db.transaction(() => {
 				recordSyncTransferReceipts(
 					context.db,
 					context.peerDeviceId,
 					"send",
-					acknowledged.map((op) => op.op_id),
+					ops.map((op) => op.op_id),
 				);
 				recordSyncTransferObservation(context.db, context.peerDeviceId, "send");
 			})();
+			acknowledged.push(...ops);
 		},
 		stillSendable: (ops) => {
 			const sendable = withoutWithdrawnScopeOps(context.db, ops);
@@ -2194,10 +2428,132 @@ async function pushDefaultScope(
 		keysDir: context.keysDir,
 		dbPath: context.dbPath,
 	};
-	for (const batch of batches) {
-		await pushOps(push, batch);
+}
+
+interface PushedDefaultPage {
+	window: ReplicationOp[];
+	/** Where the next page starts. */
+	cursor: string | null;
+	/** How far this page may acknowledge when nothing in it is held. */
+	end: string | null;
+	full: boolean;
+	skipped: FilterReplicationSkipped | null | undefined;
+}
+
+/** Loads one page of local ops after `from` and pushes it, adding each paused scope to `held`. */
+async function pushDefaultPage(
+	context: SyncExchangeContext,
+	peer: NegotiatedPeerExchange,
+	push: PushRequest,
+	page: {
+		from: string | null;
+		scanned: HeldPushScan | undefined;
+		held: Set<string>;
+		first: boolean;
+	},
+): Promise<PushedDefaultPage> {
+	const [window, cursor] = loadLocalOpsSince(
+		context.db,
+		page.from,
+		context.deviceId,
+		context.limit,
+	);
+	const [allowedOps, filteredCursor, skipped] = filterReplicationOpsForSyncWithStatus(
+		context.db,
+		window,
+		context.peerDeviceId,
+		{
+			localDeviceId: context.deviceId,
+			supportsReassignScope: supportsSyncFeature(
+				peer.statusPayload.sync_features,
+				"reassign_scope",
+			),
+		},
+	);
+	const { scanned } = page;
+	// Ops the peer acknowledged on an earlier pass are not sent again.
+	const attempted = withoutOpsPeerAlreadyHolds(context, peer, allowedOps).filter(
+		(op) =>
+			!scanned ||
+			`${op.created_at}|${op.op_id}` > scanned.through ||
+			opInHeldScope(op, scanned.held),
+	);
+	// An idle sender still verifies the signed POST path without claiming any transfer.
+	let batches: ReplicationOp[][] = [];
+	if (attempted.length > 0) batches = chunkOpsBySize(attempted, MAX_SYNC_BODY_BYTES);
+	else if (page.first) batches = [[]];
+	await pushHoldingPausedScopes(push, batches, page.held);
+	return {
+		window,
+		cursor,
+		end: filteredCursor ?? cursor,
+		full: window.length >= context.limit,
+		skipped,
+	};
+}
+
+function laterCursor(current: string | null, next: string | null): string | null {
+	if (!current) return next;
+	if (!next) return current;
+	return next > current ? next : current;
+}
+
+/** A full page goes on to the next while an op is held, or while an earlier scan covers it. */
+function scanContinues(
+	page: PushedDefaultPage,
+	held: ReadonlySet<string>,
+	scanned: HeldPushScan | undefined,
+): boolean {
+	if (!page.full || !page.cursor) return false;
+	return held.size > 0 || (scanned !== undefined && page.cursor < scanned.through);
+}
+
+function rememberHeldScan(
+	scans: Map<string, HeldPushScan>,
+	peerDeviceId: string,
+	scan: { from: string | null; through: string | null; held: ReadonlySet<string> },
+): void {
+	if (scan.held.size > 0 && scan.through)
+		scans.set(peerDeviceId, { from: scan.from, through: scan.through, held: scan.held });
+	else scans.delete(peerDeviceId);
+}
+
+/**
+ * Pushes this device's default stream after `lastAcked`. When a paused scope's
+ * ops are held, it scans on past them so other scopes' ops still go out, and
+ * acknowledges only up to the op before the first held one.
+ */
+async function pushDefaultScope(
+	context: SyncExchangeContext,
+	peer: NegotiatedPeerExchange,
+	lastAcked: string | null,
+): Promise<PushedDefaultOps> {
+	const scans = heldPushScans(context.db);
+	const previous = scans.get(context.peerDeviceId);
+	const scanned = previous?.from === lastAcked ? previous : undefined;
+	// Only what the peer acknowledged counts as sent. Held ops wait for a later pass.
+	const outboundOps: ReplicationOp[] = [];
+	const push = defaultPushRequest(context, peer, outboundOps);
+	const held = new Set<string>();
+	let skippedOutbound: FilterReplicationSkipped | null | undefined;
+	let opsSkipped = 0;
+	let from = lastAcked;
+	let ackCursor: string | null = lastAcked;
+	let ackStopped = false;
+	let scanEnd = scanned?.through ?? null;
+	for (let first = true; ; first = false) {
+		const page = await pushDefaultPage(context, peer, push, { from, scanned, held, first });
+		skippedOutbound ??= page.skipped;
+		opsSkipped += page.skipped?.skipped_count ?? 0;
+		// Once an op is held, the acknowledgement stays before it.
+		if (!ackStopped) {
+			ackCursor = cursorBeforeHeldOps(page.window, held, { lastAcked: from, windowEnd: page.end });
+			ackStopped = held.size > 0;
+		}
+		scanEnd = laterCursor(scanEnd, page.cursor);
+		if (!page.cursor || !scanContinues(page, held, scanned)) break;
+		from = page.cursor;
 	}
-	const ackCursor = filteredOutboundCursor ?? outboundCursor;
 	let nextLastAcked = lastAcked;
 	if (ackCursor && cursorAdvances(lastAcked, ackCursor)) {
 		setReplicationCursor(context.db, context.peerDeviceId, {
@@ -2206,17 +2562,13 @@ async function pushDefaultScope(
 		});
 		nextLastAcked = ackCursor;
 	}
-	return {
-		outboundOps,
-		skippedOutbound,
-		opsSkipped: skippedOutbound?.skipped_count ?? 0,
-		lastAcked: nextLastAcked,
-	};
+	rememberHeldScan(scans, context.peerDeviceId, { from: nextLastAcked, through: scanEnd, held });
+	return { outboundOps, skippedOutbound, opsSkipped, lastAcked: nextLastAcked };
 }
 
 function incrementalReceiveErrors(
 	applyErrors: readonly string[],
-	scopes: SyncScopeResult[],
+	scopes: ScopeResultsOutcome,
 ): string[] {
 	const errors: string[] = [];
 	if (applyErrors.length > 0) {
@@ -2224,14 +2576,7 @@ function incrementalReceiveErrors(
 			`inbound apply incomplete: ${applyErrors.length} op(s) failed; cursor held for retry`,
 		);
 	}
-	const failedScopes = scopes.filter((result) => !result.ok);
-	if (failedScopes.length > 0) {
-		errors.push(
-			`scoped sync incomplete: ${failedScopes
-				.map((result) => `${result.scope_id}=${result.error ?? "unknown"}`)
-				.join("; ")}`,
-		);
-	}
+	if (scopes.error) errors.push(scopes.error);
 	return errors;
 }
 
@@ -2256,14 +2601,12 @@ async function finishIncrementalExchange(
 					pairingInstanceId: context.pairingInstanceId,
 				})
 			: { results: [], totalOpsIn: 0 };
-	const allScopesOk = scoped.results.every((result) => result.ok);
+	const scopes = aggregateScopeResults(scoped.results);
 	const inboundIncomplete = applied.errors.length > 0;
-	const errors = incrementalReceiveErrors(applied.errors, scoped.results);
-	const ok = allScopesOk && !inboundIncomplete;
+	const errors = incrementalReceiveErrors(applied.errors, scopes);
+	const ok = scopes.ok && !inboundIncomplete;
 	const error = errors.length > 0 ? errors.join("; ") : undefined;
-	const failureCategory = inboundIncomplete
-		? "other"
-		: aggregateScopeFailureCategory(scoped.results);
+	const failureCategory = inboundIncomplete ? "other" : scopes.failureCategory;
 	if (!inboundIncomplete) recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 	context.recordAttempt(context.db, context.peerDeviceId, {
 		ok,

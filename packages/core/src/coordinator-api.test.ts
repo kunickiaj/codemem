@@ -2943,122 +2943,6 @@ describe("createCoordinatorApp dependency injection", () => {
 		expect(store.listScopeMemberships).not.toHaveBeenCalled();
 	});
 
-	it("lets enrolled devices read non-admin Sharing domain membership snapshots", async () => {
-		// Arrange
-		const scopes: CoordinatorScope[] = [
-			{
-				scope_id: "scope-acme",
-				label: "Acme Work",
-				kind: "team",
-				authority_type: "coordinator",
-				coordinator_id: "coord-a",
-				group_id: "g1",
-				manifest_issuer_device_id: null,
-				membership_epoch: 3,
-				manifest_hash: null,
-				status: "active",
-				created_at: "2026-03-28T00:00:00Z",
-				updated_at: "2026-03-28T00:00:00Z",
-			},
-			{
-				scope_id: "scope-other",
-				label: "Other Work",
-				kind: "team",
-				authority_type: "coordinator",
-				coordinator_id: "coord-a",
-				group_id: "g1",
-				manifest_issuer_device_id: null,
-				membership_epoch: 1,
-				manifest_hash: null,
-				status: "active",
-				created_at: "2026-03-28T00:00:00Z",
-				updated_at: "2026-03-28T00:00:00Z",
-			},
-		];
-		const memberships: Record<string, CoordinatorScopeMembership[]> = {
-			"scope-acme": [
-				{
-					scope_id: "scope-acme",
-					device_id: "device-a",
-					role: "member",
-					status: "active",
-					membership_epoch: 3,
-					coordinator_id: "coord-a",
-					group_id: "g1",
-					manifest_issuer_device_id: null,
-					manifest_hash: null,
-					signed_manifest_json: null,
-					updated_at: "2026-03-28T00:00:00Z",
-				},
-				{
-					scope_id: "scope-acme",
-					device_id: "device-b",
-					role: "member",
-					status: "active",
-					membership_epoch: 3,
-					coordinator_id: "coord-a",
-					group_id: "g1",
-					manifest_issuer_device_id: null,
-					manifest_hash: null,
-					signed_manifest_json: null,
-					updated_at: "2026-03-28T00:00:00Z",
-				},
-			],
-			"scope-other": [
-				{
-					scope_id: "scope-other",
-					device_id: "device-b",
-					role: "member",
-					status: "active",
-					membership_epoch: 1,
-					coordinator_id: "coord-a",
-					group_id: "g1",
-					manifest_issuer_device_id: null,
-					manifest_hash: null,
-					signed_manifest_json: null,
-					updated_at: "2026-03-28T00:00:00Z",
-				},
-			],
-		};
-		const snapshot = scopeSnapshotFixture(scopes, memberships);
-		const store = createMockStore({
-			getGroup: vi.fn(async () => sharingGroupFixture()),
-			getEnrollment: vi.fn(async () => snapshot.enrollment),
-			listScopes: vi.fn(async () => scopes),
-			getScopeAuthorization: snapshot.getScopeAuthorization,
-			listScopeMemberships: vi.fn(async (scopeId: string) => memberships[scopeId] ?? []),
-			listDeviceScopeMemberships: vi.fn(async (deviceId: string) =>
-				Object.values(memberships)
-					.flat()
-					.filter((membership) => membership.device_id === deviceId),
-			),
-		});
-		const app = createSharingAdminApp(() => store);
-
-		// Act
-		const scopeRes = await app.request("/v1/scopes?group_id=g1", {
-			headers: authHeaders("device-a", "nonce-scopes"),
-		});
-		const memberRes = await app.request("/v1/scopes/scope-acme/members?group_id=g1", {
-			headers: authHeaders("device-a", "nonce-members"),
-		});
-		const otherRes = await app.request("/v1/scopes/scope-other/members?group_id=g1", {
-			headers: authHeaders("device-a", "nonce-other"),
-		});
-
-		// Assert
-		expect(scopeRes.status).toBe(200);
-		expect(await scopeRes.json()).toEqual({ version: 1, items: [scopes[0]] });
-		expect(memberRes.status).toBe(200);
-		expect(await memberRes.json()).toEqual({
-			authorization_version: 1,
-			scope: scopes[0],
-			items: snapshot.wireMembers("scope-acme"),
-		});
-		expect(otherRes.status).toBe(403);
-		expect(await otherRes.json()).toEqual({ error: "scope_membership_required" });
-	});
-
 	it("grants devices explicitly to a Sharing domain", async () => {
 		const scope = sharingDomainFixture({
 			scope_id: "scope-acme",
@@ -3872,5 +3756,131 @@ describe("POST /v1/peers/revocations", () => {
 
 		expect(response.status).toBe(503);
 		expect(await response.json()).toEqual({ error: "peer_revocation_unavailable" });
+	});
+});
+
+describe("signed membership reads", () => {
+	it("lets enrolled devices read non-admin Sharing domain membership snapshots", async () => {
+		// Arrange
+		const scopes: CoordinatorScope[] = [
+			{
+				scope_id: "scope-acme",
+				label: "Acme Work",
+				kind: "team",
+				authority_type: "coordinator",
+				coordinator_id: "coord-a",
+				group_id: "g1",
+				manifest_issuer_device_id: null,
+				membership_epoch: 3,
+				manifest_hash: null,
+				status: "active",
+				created_at: "2026-03-28T00:00:00Z",
+				updated_at: "2026-03-28T00:00:00Z",
+			},
+			{
+				scope_id: "scope-other",
+				label: "Other Work",
+				kind: "team",
+				authority_type: "coordinator",
+				coordinator_id: "coord-a",
+				group_id: "g1",
+				manifest_issuer_device_id: null,
+				membership_epoch: 1,
+				manifest_hash: null,
+				status: "active",
+				created_at: "2026-03-28T00:00:00Z",
+				updated_at: "2026-03-28T00:00:00Z",
+			},
+		];
+		const memberships: Record<string, CoordinatorScopeMembership[]> = {
+			"scope-acme": [
+				{
+					scope_id: "scope-acme",
+					device_id: "device-a",
+					role: "member",
+					status: "active",
+					membership_epoch: 3,
+					coordinator_id: "coord-a",
+					group_id: "g1",
+					manifest_issuer_device_id: null,
+					manifest_hash: null,
+					signed_manifest_json: null,
+					updated_at: "2026-03-28T00:00:00Z",
+				},
+				{
+					scope_id: "scope-acme",
+					device_id: "device-b",
+					role: "member",
+					status: "active",
+					membership_epoch: 3,
+					coordinator_id: "coord-a",
+					group_id: "g1",
+					manifest_issuer_device_id: null,
+					manifest_hash: null,
+					signed_manifest_json: null,
+					updated_at: "2026-03-28T00:00:00Z",
+				},
+			],
+			"scope-other": [
+				{
+					scope_id: "scope-other",
+					device_id: "device-b",
+					role: "member",
+					status: "active",
+					membership_epoch: 1,
+					coordinator_id: "coord-a",
+					group_id: "g1",
+					manifest_issuer_device_id: null,
+					manifest_hash: null,
+					signed_manifest_json: null,
+					updated_at: "2026-03-28T00:00:00Z",
+				},
+			],
+		};
+		const snapshot = scopeSnapshotFixture(scopes, memberships);
+		const store = createMockStore({
+			getGroup: vi.fn(async () => sharingGroupFixture()),
+			getEnrollment: vi.fn(async () => snapshot.enrollment),
+			listScopes: vi.fn(async () => scopes),
+			getScopeAuthorization: snapshot.getScopeAuthorization,
+			listScopeMemberships: vi.fn(async (scopeId: string) => memberships[scopeId] ?? []),
+			listDeviceScopeMemberships: vi.fn(async (deviceId: string) =>
+				Object.values(memberships)
+					.flat()
+					.filter((membership) => membership.device_id === deviceId),
+			),
+		});
+		const app = createSharingAdminApp(() => store);
+
+		// Act
+		const scopeRes = await app.request("/v1/scopes?group_id=g1", {
+			headers: authHeaders("device-a", "nonce-scopes"),
+		});
+		const memberRes = await app.request("/v1/scopes/scope-acme/members?group_id=g1", {
+			headers: authHeaders("device-a", "nonce-members"),
+		});
+		const otherRes = await app.request("/v1/scopes/scope-other/members?group_id=g1", {
+			headers: authHeaders("device-a", "nonce-other"),
+		});
+
+		// Assert
+		expect(scopeRes.status).toBe(200);
+		// Each answer echoes the nonce its request signed, and no cache may keep it.
+		expect(scopeRes.headers.get("Cache-Control")).toBe("no-store");
+		expect(await scopeRes.json()).toEqual({
+			version: 1,
+			items: [scopes[0]],
+			request_nonce: "nonce-scopes",
+		});
+		expect(memberRes.status).toBe(200);
+		expect(memberRes.headers.get("Cache-Control")).toBe("no-store");
+		expect(await memberRes.json()).toEqual({
+			authorization_version: 1,
+			request_nonce: "nonce-members",
+			scope: scopes[0],
+			items: snapshot.wireMembers("scope-acme"),
+		});
+		expect(otherRes.status).toBe(403);
+		expect(await otherRes.json()).toEqual({ error: "scope_membership_required" });
 	});
 });
