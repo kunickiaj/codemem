@@ -11,7 +11,7 @@
  *    bump generation
  */
 
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
 import type { Database } from "./db.js";
@@ -551,7 +551,10 @@ function applyLegacySnapshotItem(
 	hadCopy: boolean,
 	existingIds: number[] = [],
 ): number {
-	const plan = target.scopeId ? target.legacyMoves.decide(item, target.scopeId) : null;
+	const plan =
+		target.scopeId && !hasSnapshotMoves(target)
+			? target.legacyMoves.decide(item, target.scopeId)
+			: null;
 	if (plan?.kind === "keep_existing" && !hadCopy) return 0;
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
 	target.result.deleted += deleteReplacedRows(target.db, [...replaced, ...existingIds]);
@@ -660,11 +663,35 @@ function replaceSnapshotItems(
 ): number {
 	let embeddableApplied = 0;
 	for (const item of items) {
-		embeddableApplied +=
-			applyMoveSnapshotItem(target, item) ??
-			applyLegacySnapshotItem(target, item, held.has(item.entity_id));
+		const moved = applyMoveSnapshotItem(target, item);
+		if (moved !== null) {
+			embeddableApplied += moved;
+			continue;
+		}
+		// The reset held back keys covered by a move so we could check for a replay.
+		const existingIds = resetHeldSnapshotCopies(target, item).map((row) => row.id);
+		embeddableApplied += applyLegacySnapshotItem(
+			target,
+			item,
+			held.has(item.entity_id),
+			existingIds,
+		);
 	}
 	return embeddableApplied;
+}
+
+function resetHeldSnapshotCopies(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
+	if (!target.scopeId || !hasSnapshotMoves(target)) return [];
+	return ordinarySnapshotCopies(target, item, eq(schema.memoryItems.scope_id, target.scopeId));
+}
+
+function ordinarySnapshotCopies(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	scope: SQL | undefined,
+): ExistingSnapshotRow[] {
+	const rows = copiesInSyncScope(target.d, item.entity_id, scope);
+	return hasSnapshotMoves(target) ? rows.filter(storedSyncVisibilityAllowed) : rows;
 }
 
 /**
@@ -888,7 +915,7 @@ export function mergeBootstrapSnapshot(
 				embeddableApplied += moved;
 				continue;
 			}
-			const existingRows = copiesInSyncScope(target.d, item.entity_id, mergeScopePredicate);
+			const existingRows = ordinarySnapshotCopies(target, item, mergeScopePredicate);
 
 			if (!shouldReplaceExistingSnapshotRows(existingRows, item)) continue;
 

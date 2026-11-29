@@ -446,7 +446,14 @@ function applyTestArrival(
 		origin = peer,
 		metadataPrivate = false,
 		opId = `arrived:${rev}`,
-	}: { clock?: string; origin?: string; metadataPrivate?: boolean; opId?: string } = {},
+		validateScope = false,
+	}: {
+		clock?: string;
+		origin?: string;
+		metadataPrivate?: boolean;
+		opId?: string;
+		validateScope?: boolean;
+	} = {},
 ) {
 	const item = {
 		entity_id: "received-copy",
@@ -473,7 +480,7 @@ function applyTestArrival(
 			reason: "generation_mismatch",
 		});
 		expect(result.ok).toBe(true);
-		return;
+		return result;
 	}
 	const result = applyReplicationOps(
 		db(),
@@ -489,10 +496,61 @@ function applyTestArrival(
 		],
 		self,
 		undefined,
-		{ activityPeerDeviceId: peer },
+		{
+			activityPeerDeviceId: peer,
+			inboundScopeValidation: validateScope ? { peerDeviceId: peer } : undefined,
+		},
 	);
 	expect(result.errors).toEqual([]);
+	expect(result.rejections).toEqual([]);
+	return result;
 }
+
+it.each([
+	["ops", 3, ""],
+	["ops", 1, ""],
+	["ops", 3, peer],
+	["snapshot", 3, ""],
+	["snapshot merge", 3, ""],
+] as const)(
+	"%s handles a non-replay of an unattributed copy as it does without a recorded move (rev %i, origin %j)",
+	async (path, rev, origin) => {
+		await announce({ listMoves: async () => ({ moves: [] }) });
+		const held = memory({ id: "received-copy", scope: source, origin: "local" });
+		memory({ id: "received-copy", scope: boundary, origin: "another-author" });
+		db()
+			.prepare(`UPDATE memory_items SET metadata_json = '{"clock_device_id":"before-peer"}'
+			WHERE id = ?`)
+			.run(held);
+		if (path !== "ops") {
+			// Merge considers this newer same-key row too. A reset replaces both source rows.
+			const newer = memory({ id: "received-copy", scope: source, origin: "third-author" });
+			db().prepare("UPDATE memory_items SET rev = 4 WHERE id = ?").run(newer);
+		}
+		const before = receivedCopies();
+		const heldRow = db().prepare("SELECT * FROM memory_items WHERE id = ?");
+		const original = heldRow.get(held);
+		const receive = () => {
+			applyTestArrival(path, source, rev, now, { origin, validateScope: true });
+			return {
+				rows: receivedCopies(),
+				opRecorded:
+					db().prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(`arrived:${rev}`) !==
+					undefined,
+			};
+		};
+
+		db().exec("SAVEPOINT without_move");
+		const ordinary = receive();
+		db().exec("ROLLBACK TO without_move; RELEASE without_move");
+		await announce();
+
+		if (path !== "snapshot") expect(ordinary.rows).toEqual(before);
+		expect(ordinary.opRecorded).toBe(false);
+		expect(receive()).toEqual(ordinary);
+		if (path !== "snapshot") expect(heldRow.get(held)).toEqual(original);
+	},
+);
 
 function receivedCopies() {
 	return db()
@@ -535,10 +593,13 @@ for (const { path, scope, cases } of arrivals()) {
 
 	it.each([peer, "", "local"])(`${lane} replays origin %j in place`, async (origin) => {
 		await announce();
-		for (let repeat = 0; repeat < 3; repeat++) applyTestArrival(path, scope, 1, now, { origin });
+		expect(applyTestArrival(path, scope, 1, now, { origin }).applied).toBe(1);
+		for (let repeat = 0; repeat < 2; repeat++)
+			expect(applyTestArrival(path, scope, 1, now, { origin }).applied).toBe(0);
 		// The same op ID is acknowledged only once. A new ID with the same clock
 		// also has to find the copy already held in this scope.
-		if (path === "ops") applyTestArrival(path, scope, 1, now, { origin, opId: "same-clock" });
+		if (path === "ops")
+			expect(applyTestArrival(path, scope, 1, now, { origin, opId: "same-clock" }).applied).toBe(0);
 		expect(receivedCopies()).toEqual([
 			{ scope_id: scope, origin_device_id: origin, body_text: "incoming" },
 		]);

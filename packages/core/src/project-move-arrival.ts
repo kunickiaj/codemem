@@ -41,7 +41,7 @@ export function projectMovePairs(db: Database) {
 	);
 }
 
-/** Null leaves the caller's original path untouched. A scoped plan must never use a key-only lookup. */
+/** Null delegates to the ordinary path. A scoped plan must never use a key-only lookup. */
 export function decideProjectMoveArrival(
 	db: Database,
 	item: MoveArrival,
@@ -56,8 +56,7 @@ export function decideProjectMoveArrival(
 	const crossed = crossScopeMoveCopy(db, item, related);
 	if (crossed) return crossed;
 	if (item.storedId !== undefined) return scoped;
-	const local = sameScopeMoveCopy(db, item);
-	return local ? planForCopy(item, item.scopeId, local) : scoped;
+	return sameScopeMovePlan(db, item, scoped);
 }
 
 function crossScopeMoveCopy(
@@ -77,17 +76,29 @@ function crossScopeMoveCopy(
 	return chooseMoveCopy(db, item, pairs, copies);
 }
 
-function sameScopeMoveCopy(db: Database, item: MoveArrival): Copy | undefined {
+function sameScopeMovePlan(
+	db: Database,
+	item: MoveArrival,
+	scoped: MoveArrivalPlan,
+): MoveArrivalPlan | null {
 	const rows = copiesInSyncScope(
 		drizzle(db),
 		item.key,
 		eq(memoryItems.scope_id, item.scopeId),
 	).filter(storedSyncVisibilityAllowed);
-	// Empty and "local" can identify a replay in this scope, never a copy in the other scope.
-	const sameOrigin = hasUnattributedOrigin(item.origin)
-		? rows.filter((row) => hasUnattributedOrigin(row.origin_device_id))
-		: rows.filter((row) => row.origin_device_id === item.origin);
-	return sameOrigin.length === 1 ? sameOrigin[0] : undefined;
+	const unattributed = hasUnattributedOrigin(item.origin);
+	const attributed = unattributed ? [] : rows.filter((row) => row.origin_device_id === item.origin);
+	const [copy] = attributed;
+	if (attributed.length === 1 && copy) return planForCopy(item, item.scopeId, copy);
+
+	const candidates = unattributed
+		? rows
+		: rows.filter((row) => hasUnattributedOrigin(row.origin_device_id));
+	if (!candidates.length) return scoped;
+	// The ordinary path sees a copy in this scope and can use its normal ambiguity check.
+	// A newer clock alone cannot link two copies when either origin is unknown.
+	const replay = candidates.some((row) => sameClock(item.clock, row));
+	return replay ? { ...scoped, keep: true } : null;
 }
 
 function chooseMoveCopy(
@@ -165,8 +176,18 @@ function incomingIsNewer([rev, timestamp, device]: Clock, copy: Copy): boolean {
 	const existingRev = copy.rev ?? 0;
 	if (rev !== existingRev) return rev > existingRev;
 	if (timestamp !== copy.updated_at) return timestamp > copy.updated_at;
+	return device > storedClockDevice(copy);
+}
+
+function sameClock([rev, timestamp, device]: Clock, copy: Copy): boolean {
+	return (
+		rev === (copy.rev ?? 0) && timestamp === copy.updated_at && device === storedClockDevice(copy)
+	);
+}
+
+function storedClockDevice(copy: Copy): string {
 	const clockDevice = fromJson(copy.metadata_json).clock_device_id;
-	return device > (typeof clockDevice === "string" ? clockDevice : "");
+	return typeof clockDevice === "string" ? clockDevice : "";
 }
 
 export function keepMoveCopy(db: Database, plan: MoveArrivalPlan | null): void {
