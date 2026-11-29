@@ -19,11 +19,11 @@ import {
 	resolveDbOpt,
 } from "../shared-options.js";
 
-function sourceRowsText(rows: Array<{ source_scope_id: string; remaining_rows: number }> = []) {
+function sourceRowsText(rows: Array<{ label: string; remaining_rows: number }> = []) {
 	return rows
 		.map(
-			({ source_scope_id, remaining_rows }) =>
-				`${source_scope_id}: ${remaining_rows} rows still in the older sharing setup.`,
+			({ label, remaining_rows }) =>
+				`${label}: ${remaining_rows} ${remaining_rows === 1 ? "memory still in this older sharing setup" : "memories still in this older sharing setup"}.`,
 		)
 		.join("\n");
 }
@@ -130,7 +130,7 @@ function reportOutput(report: MigrationReport): string {
 		report.mode === "off" && "Project migration is off on this device. No move request was sent.",
 		report.coordinator_refresh_incomplete && "The last coordinator refresh did not finish.",
 		report.mode === "on" &&
-			"After startup, this device holds its own older shared memories until it can check for Project moves. If the coordinator is unreachable, the device keeps waiting.",
+			"On startup, this device gives the coordinator up to 15 seconds to check for Project moves before syncing. If the check fails, syncing starts anyway.",
 		...(report.waiting_for_devices ?? []).map(({ projectName, reason, devices }) => {
 			const names = devices.map(({ name }) => name).join(", ");
 			if (reason === "devices_not_updated")

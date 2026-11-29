@@ -677,10 +677,18 @@ function opInHeldScope(op: ReplicationOp, held: ReadonlySet<string>): boolean {
 function cursorBeforeHeldOps(
 	window: readonly ReplicationOp[],
 	held: ReadonlySet<string>,
-	{ lastAcked, windowEnd }: { lastAcked: string | null; windowEnd: string | null },
+	{
+		lastAcked,
+		windowEnd,
+		heldMoves,
+	}: {
+		lastAcked: string | null;
+		windowEnd: string | null;
+		heldMoves: ReadonlyMap<string, string>;
+	},
 ): string | null {
-	if (held.size === 0) return windowEnd;
-	const first = window.findIndex((op) => opInHeldScope(op, held));
+	if (held.size === 0 && heldMoves.size === 0) return windowEnd;
+	const first = window.findIndex((op) => opInHeldScope(op, held) || heldMoves.has(op.op_id));
 	const previous = first > 0 ? window[first - 1] : undefined;
 	// The cursor format of loadLocalOpsSince.
 	return previous ? `${previous.created_at}|${previous.op_id}` : lastAcked;
@@ -2402,6 +2410,7 @@ function defaultPushRequest(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
 	acknowledged: ReplicationOp[],
+	onProjectMoveHeld: (op: ReplicationOp) => void,
 ): PushRequest {
 	return {
 		postUrl: `${peer.baseUrl}/v1/ops`,
@@ -2423,7 +2432,9 @@ function defaultPushRequest(
 		stillSendable: (ops) => {
 			const sendable = withoutWithdrawnScopeOps(context.db, ops);
 			requirePeerStillAuthorized(context, sendable);
-			return opsStillSendableToPeer(context.db, sendable, context.peerDeviceId, context.deviceId);
+			return opsStillSendableToPeer(context.db, sendable, context.peerDeviceId, context.deviceId, {
+				onProjectMoveHeld,
+			});
 		},
 		keysDir: context.keysDir,
 		dbPath: context.dbPath,
@@ -2449,6 +2460,7 @@ async function pushDefaultPage(
 		from: string | null;
 		scanned: HeldPushScan | undefined;
 		held: Set<string>;
+		onProjectMoveHeld: (op: ReplicationOp) => void;
 		first: boolean;
 	},
 ): Promise<PushedDefaultPage> {
@@ -2464,6 +2476,7 @@ async function pushDefaultPage(
 		context.peerDeviceId,
 		{
 			localDeviceId: context.deviceId,
+			onProjectMoveHeld: page.onProjectMoveHeld,
 			supportsReassignScope: supportsSyncFeature(
 				peer.statusPayload.sync_features,
 				"reassign_scope",
@@ -2501,11 +2514,11 @@ function laterCursor(current: string | null, next: string | null): string | null
 /** A full page goes on to the next while an op is held, or while an earlier scan covers it. */
 function scanContinues(
 	page: PushedDefaultPage,
-	held: ReadonlySet<string>,
+	hasHeld: boolean,
 	scanned: HeldPushScan | undefined,
 ): boolean {
 	if (!page.full || !page.cursor) return false;
-	return held.size > 0 || (scanned !== undefined && page.cursor < scanned.through);
+	return hasHeld || (scanned !== undefined && page.cursor < scanned.through);
 }
 
 function rememberHeldScan(
@@ -2533,7 +2546,11 @@ async function pushDefaultScope(
 	const scanned = previous?.from === lastAcked ? previous : undefined;
 	// Only what the peer acknowledged counts as sent. Held ops wait for a later pass.
 	const outboundOps: ReplicationOp[] = [];
-	const push = defaultPushRequest(context, peer, outboundOps);
+	const heldMoves = new Map<string, string>();
+	const onProjectMoveHeld = (op: ReplicationOp) => {
+		if (op.scope_id) heldMoves.set(op.op_id, op.scope_id);
+	};
+	const push = defaultPushRequest(context, peer, outboundOps, onProjectMoveHeld);
 	const held = new Set<string>();
 	let skippedOutbound: FilterReplicationSkipped | null | undefined;
 	let opsSkipped = 0;
@@ -2542,16 +2559,27 @@ async function pushDefaultScope(
 	let ackStopped = false;
 	let scanEnd = scanned?.through ?? null;
 	for (let first = true; ; first = false) {
-		const page = await pushDefaultPage(context, peer, push, { from, scanned, held, first });
+		const page = await pushDefaultPage(context, peer, push, {
+			from,
+			scanned,
+			held,
+			first,
+			onProjectMoveHeld,
+		});
+		const hasHeld = held.size > 0 || heldMoves.size > 0;
 		skippedOutbound ??= page.skipped;
 		opsSkipped += page.skipped?.skipped_count ?? 0;
 		// Once an op is held, the acknowledgement stays before it.
 		if (!ackStopped) {
-			ackCursor = cursorBeforeHeldOps(page.window, held, { lastAcked: from, windowEnd: page.end });
-			ackStopped = held.size > 0;
+			ackCursor = cursorBeforeHeldOps(page.window, held, {
+				lastAcked: from,
+				windowEnd: page.end,
+				heldMoves,
+			});
+			ackStopped = hasHeld;
 		}
 		scanEnd = laterCursor(scanEnd, page.cursor);
-		if (!page.cursor || !scanContinues(page, held, scanned)) break;
+		if (!page.cursor || !scanContinues(page, hasHeld, scanned)) break;
 		from = page.cursor;
 	}
 	let nextLastAcked = lastAcked;
@@ -2562,7 +2590,11 @@ async function pushDefaultScope(
 		});
 		nextLastAcked = ackCursor;
 	}
-	rememberHeldScan(scans, context.peerDeviceId, { from: nextLastAcked, through: scanEnd, held });
+	rememberHeldScan(scans, context.peerDeviceId, {
+		from: nextLastAcked,
+		through: scanEnd,
+		held: new Set([...held, ...heldMoves.values()]),
+	});
 	return { outboundOps, skippedOutbound, opsSkipped, lastAcked: nextLastAcked };
 }
 

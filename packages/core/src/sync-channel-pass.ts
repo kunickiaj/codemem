@@ -486,27 +486,36 @@ async function pushOutbound(
 ): Promise<number> {
 	checkAuthorization(context);
 	const window = loadOutbound(context, boundary, appliedByPeer);
+	const fence = projectMoveOutboundFence(window, appliedByPeer);
 	const [ops, cursor] = filterReplicationOpsForSyncWithStatus(
 		context.db,
 		window,
 		context.peerDeviceId,
 		{
 			localDeviceId: context.local.device_id,
+			onProjectMoveHeld: fence.record,
 			supportsReassignScope: supportsSyncFeature(features, "reassign_scope"),
 		},
 	);
-	const save = (acked: string) =>
-		saveSyncChannelOutboundAck(context.db, {
-			peerDeviceId: context.peerDeviceId,
-			scopeId: context.scopeId,
-			boundary,
-			cursor: acked,
-			pairingInstanceId: context.pairingInstanceId,
-		});
+	const save = (acked: string) => {
+		const safe = fence.cap(acked);
+		if (safe)
+			saveSyncChannelOutboundAck(context.db, {
+				peerDeviceId: context.peerDeviceId,
+				scopeId: context.scopeId,
+				boundary,
+				cursor: safe,
+				pairingInstanceId: context.pairingInstanceId,
+			});
+	};
 	// Each confirmed batch saves its own ACK, so a pass that runs out of time keeps
 	// what the peer already applied instead of resending the whole window next pass.
 	for (const batch of planBatches(context.scopeId, ops)) {
-		await pushBatch(context, execute, batch);
+		await pushBatch(context, execute, batch, (ctx, pending) =>
+			opsStillSendableToPeer(ctx.db, pending, ctx.peerDeviceId, ctx.local.device_id, {
+				onProjectMoveHeld: fence.record,
+			}),
+		);
 		checkAuthorization(context);
 		const last = batch.at(-1);
 		if (last) save(`${last.created_at}|${last.op_id}`);
@@ -519,6 +528,23 @@ async function pushOutbound(
 	// A peer whose reported position is behind the saved ACK changes nothing.
 	if (reached && reached !== saved?.last_acked_cursor) save(reached);
 	return ops.length;
+}
+
+function projectMoveOutboundFence(window: ReplicationOp[], from: string | null) {
+	let first = window.length;
+	return {
+		record(op: ReplicationOp) {
+			const index = window.findIndex(({ op_id }) => op_id === op.op_id);
+			if (index >= 0) first = Math.min(index, first);
+		},
+		cap(cursor: string): string | null {
+			if (first === window.length) return cursor;
+			const before = window[first - 1];
+			const limit = before ? `${before.created_at}|${before.op_id}` : from;
+			if (!limit) return null;
+			return cursor > limit ? limit : cursor;
+		},
+	};
 }
 
 /** Appends the factory's first relay reason, if any, to the existing generic local error. */

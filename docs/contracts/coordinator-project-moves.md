@@ -156,9 +156,9 @@ A person removed from a Team stops receiving its Projects once they move, unless
 another share still gives them access. Until 0.51 retires older sharing setups,
 the person may still receive Projects that have not moved through an older setup.
 
-With migration enabled, a device waits for its first successful move-log
-refresh after startup before sending its own memories from older sharing
-setups. The daemon starts a refresh on startup and runs every 120 seconds
+With migration enabled, the device tries to read the move log before starting
+sync. The startup check has a 15-second deadline. If it fails, sync starts with
+the information this device already has. The daemon refreshes every 120 seconds
 by default (`sync_interval_s`). A memory written after a move is logged and
 before the device's next refresh can still go out through the older setup.
 

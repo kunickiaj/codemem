@@ -884,12 +884,20 @@ describe("serve relay wiring", () => {
 				throw stop;
 			});
 
-			// Act.
-			await expect(
-				startForegroundViewer(
-					resolveLegacyServeInvocation({ dbPath: store.dbPath, host: "127.0.0.1", port: "38888" }),
-				),
-			).rejects.toBe(stop);
+			const refreshStarted = Promise.withResolvers<void>();
+			const refreshFinished = Promise.withResolvers<void>();
+			vi.spyOn(core, "refreshProjectMovesBeforeSync").mockImplementation(() => {
+				refreshStarted.resolve();
+				return refreshFinished.promise;
+			});
+			const starting = startForegroundViewer(
+				resolveLegacyServeInvocation({ dbPath: store.dbPath, host: "127.0.0.1", port: "38888" }),
+			);
+			const stopped = expect(starting).rejects.toBe(stop);
+			await refreshStarted.promise;
+			expect(createApp).not.toHaveBeenCalled();
+			refreshFinished.resolve();
+			await stopped;
 
 			// Assert: production startup shares the resolver, including direct-only startup.
 			expect(createRelay).toHaveBeenCalledOnce();

@@ -15,6 +15,7 @@ import {
 	cachedProjectMoveMembers,
 	listProjectMoveInventory,
 	olderProjectScopes,
+	olderSharingSetupLabel,
 	type ProjectMoveCandidate,
 	type ProjectMoveUnmatchedReceived,
 	planProjectMove,
@@ -101,12 +102,22 @@ function coordinatorRefreshIncomplete(db: Database): boolean {
 		.get();
 }
 
+function adoptionReportRows(db: Database) {
+	const rows = projectMoveSourceCounts(db);
+	if (!rows.length) return [];
+	const label = db.prepare("SELECT label FROM replication_scopes WHERE scope_id = ?").pluck();
+	return rows.map((row) => ({
+		...row,
+		label: olderSharingSetupLabel(row.source_scope_id, label.get(row.source_scope_id)),
+	}));
+}
+
 function migrationReport(db: Database, config: Record<string, unknown>) {
 	const mode = readBoundaryMigrationMode(config);
 	const settings = readCoordinatorSyncConfig(config);
 	return db
 		.transaction(() => {
-			const adoptedSources = projectMoveSourceCounts(db);
+			const adoptedSources = adoptionReportRows(db);
 			if (!settings.syncCoordinatorUrl) {
 				const managed = settings.syncCoordinatorGroups.length > 0 || hasCoordinatorHistory(db);
 				return {

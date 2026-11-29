@@ -24,6 +24,7 @@ import {
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
 	refreshConfiguredScopeMembershipCache,
+	refreshProjectMovesBeforeSync,
 	rememberPeerProjectFilterManagement,
 	removePeerFromThisDevice,
 	resolveDbPath,
@@ -276,17 +277,20 @@ addDeprecatedLifecycleCommand("restart");
 // ---- sync once ----
 
 /**
- * A one-shot sync is a new process, and a transitioned group transfers only
- * within a window that this process's own verified refresh opens. So `sync
- * once` refreshes first when the store has a transitioned group. Other groups
- * keep their behavior and are not refreshed here. When the coordinator cannot
- * be reached the sync still runs, and transitioned scopes wait.
+ * Migration checks every configured group before sync. Otherwise, only a
+ * transitioned group needs a refresh to open this process's transfer window.
+ * Sync still runs if the coordinator cannot be reached.
  */
 async function refreshBeforeSyncOnce(
 	store: MemoryStore,
 	keysDir: string | undefined,
 	options: { json: boolean },
 ): Promise<void> {
+	const config = readCoordinatorSyncConfig();
+	if (config.syncBoundaryMigrationEnabled) {
+		await refreshProjectMovesBeforeSync(store.db, config, { keysDir, dbPath: store.dbPath });
+		return;
+	}
 	if (!hasTransitionedGroup(store.db)) return;
 	try {
 		await refreshConfiguredScopeMembershipCache(store.db, undefined, {

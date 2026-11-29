@@ -1531,6 +1531,7 @@ export {
 	getEffectiveCachedScopeAuthorization,
 	listCachedScopesForDevice,
 	refreshConfiguredScopeMembershipCache,
+	refreshProjectMovesBeforeSync,
 	refreshScopeMembershipCache,
 	upsertCachedScopeMemberships,
 } from "./scope-membership-cache.js";

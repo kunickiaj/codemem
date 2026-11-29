@@ -12,7 +12,11 @@ import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
 import { type Database, tableExists } from "./db.js";
-import { claimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
+import {
+	canClaimLocalOrigin,
+	claimLocalOrigin,
+	hasUnattributedOrigin,
+} from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import {
 	listProjectBoundaryMigrationRecords,
@@ -355,9 +359,7 @@ export function isOutgoingProjectMovePending(
 	db: Database,
 	sourceScopeId: string,
 	memoryId: number,
-	originDeviceId: unknown,
 ): boolean {
-	if (typeof originDeviceId !== "string" || !originDeviceId) return false;
 	if (
 		sourceScopeId === "local-default" ||
 		sourceScopeId.startsWith("personal:") ||
@@ -365,21 +367,25 @@ export function isOutgoingProjectMovePending(
 		!tableExists(db, "project_boundary_migrations")
 	)
 		return false;
-	const projects = db
+	const moves = db
 		.prepare(
-			`SELECT mapping.workspace_identity FROM project_boundary_migrations AS move
+			`SELECT move.boundary_scope_id AS boundary, mapping.workspace_identity AS project
+		 FROM project_boundary_migrations AS move
 		 JOIN project_scope_mappings AS mapping ON mapping.scope_id = move.boundary_scope_id
-		 WHERE move.source_scope_id = ? AND move.state = 'committed' AND mapping.source = ?
-		 AND ? = (SELECT device_id FROM sync_device LIMIT 1)`,
+		 WHERE move.source_scope_id = ? AND move.state = 'committed' AND mapping.source = ?`,
 		)
-		.pluck()
-		.all(sourceScopeId, MOVE_MAPPING, originDeviceId);
-	if (!projects.length) return false;
+		.all(sourceScopeId, MOVE_MAPPING) as Array<{ boundary: string; project: string }>;
+	if (!moves.length || needsAttention(db)) return false;
 	const row = db.prepare(`${MEMORY_EVIDENCE} AND m.id = ?`).get(sourceScopeId, memoryId) as
 		| MemoryEvidence
 		| undefined;
-	return Boolean(
-		row && projects.includes(localProject(row, recordedRepositories(db), sourceScopeId)),
+	if (!row) return false;
+	const self = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
+	if (typeof self !== "string" || !restampOriginMatches(db, row, self, canClaimLocalOrigin))
+		return false;
+	const project = localProject(row, recordedRepositories(db), sourceScopeId);
+	return moves.some(
+		(move) => move.project === project && authorizedBoundary(db, move.boundary) === self,
 	);
 }
 
@@ -405,11 +411,15 @@ function needsAttention(db: Database): boolean {
 	);
 }
 
-function authoredBy(store: MemoryStore, row: MemoryEvidence): boolean {
+function restampOriginMatches(
+	db: Database,
+	row: MemoryEvidence,
+	deviceId: string,
+	claim: (db: Database, memoryId: number, deviceId: string) => boolean,
+): boolean {
 	return (
-		row.origin_device_id === store.deviceId ||
-		(hasUnattributedOrigin(row.origin_device_id) &&
-			claimLocalOrigin(store.db, row.id, store.deviceId))
+		row.origin_device_id === deviceId ||
+		(hasUnattributedOrigin(row.origin_device_id) && claim(db, row.id, deviceId))
 	);
 }
 
@@ -442,7 +452,7 @@ function moveBatch(
 				.all(move.sourceScopeId, after, store.deviceId, BATCH_SIZE) as MemoryEvidence[];
 			for (const row of rows) {
 				if (localProject(row, repos, move.sourceScopeId) !== move.project) continue;
-				if (!authoredBy(store, row)) continue;
+				if (!restampOriginMatches(db, row, store.deviceId, claimLocalOrigin)) continue;
 				store.reassignMemoryScope(row.id, move.boundaryScopeId);
 			}
 			return rows.length === BATCH_SIZE ? (rows.at(-1)?.id ?? null) : null;

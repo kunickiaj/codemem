@@ -5,10 +5,16 @@ import { connect } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prepareScopeServingStore } from "../../../core/src/scope-serving-proof-store.js";
 
-const mocks = vi.hoisted(() => ({ calls: [] as string[], refresh: vi.fn(), pass: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	calls: [] as string[],
+	refresh: vi.fn(),
+	projectRefresh: vi.fn(),
+	pass: vi.fn(),
+}));
 vi.mock("@codemem/core", async (original) => ({
 	...(await original<typeof import("@codemem/core")>()),
 	refreshConfiguredScopeMembershipCache: mocks.refresh,
+	refreshProjectMovesBeforeSync: mocks.projectRefresh,
 	runSyncPass: mocks.pass,
 }));
 const { syncCommand } = await import("./sync.js");
@@ -18,6 +24,9 @@ let dbPath = "";
 const exitCode = process.exitCode;
 beforeEach(() => {
 	mocks.calls.length = 0;
+	mocks.projectRefresh.mockReset().mockImplementation(async () => {
+		mocks.calls.push("project-refresh");
+	});
 	mocks.refresh.mockReset().mockImplementation(async (_db, _config, options) => {
 		mocks.calls.push(`refresh:${options.onlyIfStale}`);
 		return { status: "refreshed", coordinatorId: "c", groups: [] };
@@ -38,7 +47,14 @@ beforeEach(() => {
 afterEach(() => {
 	process.exitCode = exitCode;
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	rmSync(dir, { recursive: true, force: true });
+});
+
+it("checks Project moves before a one-shot sync even with no transitioned group", async () => {
+	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
+	await once();
+	expect(mocks.calls).toEqual(["project-refresh", "pass:peer-a"]);
 });
 
 const once = () =>

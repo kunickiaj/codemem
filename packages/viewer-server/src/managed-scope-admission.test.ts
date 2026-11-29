@@ -10,12 +10,14 @@ import {
 	loadPublicKey,
 	MemoryStore,
 	recordAccessCleanupOp,
+	recordReplicationOp,
 	recordScopeReassignment,
 	SYNC_CAPABILITY_HEADER,
 	setSyncResetState,
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { recordProjectBoundaryMigration } from "../../core/src/project-boundary-migration-records.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { prepareScopeServingStore } from "../../core/src/scope-serving-proof-store.js";
 import { initTestSchema } from "../../core/src/test-utils.js";
@@ -135,6 +137,54 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 	vi.restoreAllMocks();
+});
+
+it("serves a received copy on a scoped pull without advancing past a pending Project move", async () => {
+	const { db } = root.store;
+	const source = "older-work";
+	const project = "https://git.example.test/work.git";
+	db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+		SELECT '${source}','Older work','team',authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at
+		FROM replication_scopes WHERE scope_id = 'managed-work';
+		INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+		SELECT '${source}',device_id,role,status,membership_epoch,updated_at FROM scope_memberships WHERE scope_id = 'managed-work';`);
+	db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,source,created_at,updated_at)
+		VALUES (?,?,'managed-work','project_boundary_migration','now','now')`).run(project, project);
+	recordProjectBoundaryMigration(db, {
+		sourceScopeId: source,
+		boundaryScopeId: "managed-work",
+		state: "committed",
+		generation: 1,
+	});
+	setSyncResetState(
+		db,
+		{ generation: 1, snapshot_id: "older-start", baseline_cursor: null },
+		source,
+	);
+	const sessionId = db
+		.prepare("INSERT INTO sessions(started_at,git_remote) VALUES ('now',?)")
+		.run(project).lastInsertRowid;
+	for (const [index, origin] of ["local", root.other.deviceId].entries()) {
+		const memoryId = db
+			.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,scope_id,import_key,origin_device_id,visibility,created_at,updated_at)
+			VALUES (?,'discovery','Example','Example',?,?,?,'shared','now','now')`)
+			.run(sessionId, source, `move-copy-${index}`, origin).lastInsertRowid;
+		recordReplicationOp(db, {
+			memoryId: Number(memoryId),
+			deviceId: root.localId,
+			scopeId: source,
+			opType: "upsert",
+			createdAt: `2026-10-07T00:00:0${index}.000Z`,
+		});
+	}
+	await root.refresh();
+	const response = await root.request(
+		`/v1/ops?scope_id=${source}&generation=1&snapshot_id=older-start`,
+	);
+	expect(response.status).toBe(200);
+	const page = await response.json();
+	expect(page.next_cursor).toBeNull();
+	expect(page.ops).toMatchObject([{ entity_id: "move-copy-1" }]);
 });
 
 function memoryOp(scopeId: string, opId: string) {

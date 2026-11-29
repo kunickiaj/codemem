@@ -17,6 +17,7 @@ vi.mock("@codemem/core", async (importOriginal) => ({
 		coordinatorId: null,
 		groups: [],
 	})),
+	refreshProjectMovesBeforeSync: vi.fn(async () => {}),
 	runSyncPass: vi.fn(),
 }));
 
@@ -292,6 +293,27 @@ describe("manual sync resolver failures", () => {
 });
 
 describe("manual sync authorization refresh", () => {
+	it("checks Project moves before a manual peer pass without a relay resolver", async () => {
+		vi.mocked(core.readCoordinatorSyncConfig).mockReturnValueOnce({
+			...core.readCoordinatorSyncConfig(),
+			syncBoundaryMigrationEnabled: true,
+		});
+		const refresh = vi.mocked(core.refreshProjectMovesBeforeSync);
+		const ready = Promise.withResolvers<void>();
+		refresh.mockReturnValueOnce(ready.promise);
+		const request = fixture().run();
+		try {
+			await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+			expect(runSyncPass).not.toHaveBeenCalled();
+			ready.resolve();
+			expect((await request).status).toBe(200);
+			expect(runSyncPass).toHaveBeenCalledOnce();
+		} finally {
+			ready.resolve();
+			await request;
+		}
+	});
+
 	it("runs the manual authorization refresh inside the foreground queue before choosing a route", async () => {
 		const events: string[] = [];
 		const routes = resolver();

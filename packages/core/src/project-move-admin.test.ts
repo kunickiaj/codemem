@@ -779,7 +779,7 @@ it("counts received copies without a Project identity and never requests a move 
 	const status = readLocalProjectMigrationReport(db, RAW_CONFIG);
 	expect(status).toMatchObject({
 		project_moves: [{ projectIdentity: project }],
-		unmatched_received: [{ sourceScopeId: SOURCE, label: SOURCE, memoryCount: 2 }],
+		unmatched_received: [{ sourceScopeId: SOURCE, label: "Older sharing setup", memoryCount: 2 }],
 	});
 	expect(listProjectMoveIssues(db).map(({ projectIdentity }) => projectIdentity)).toEqual([
 		project,

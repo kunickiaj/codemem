@@ -209,6 +209,7 @@ import {
 	recordSyncTransferObservation,
 	refreshAuthorizedCoordinatorPeerTrust,
 	refreshConfiguredScopeMembershipCache,
+	refreshProjectMovesBeforeSync,
 	rejectInboundScopeFailures,
 	removePeerFromThisDevice,
 	renameRecipientPolicyTeam,
@@ -317,9 +318,22 @@ interface ManualSyncOptions {
 	readonly config: ReturnType<typeof readCoordinatorSyncConfig>;
 	readonly runRefresh: ManualCoordinatorRefresh;
 	refreshFailed: boolean;
+	projectMovesChecked?: boolean;
 }
 
 async function refreshManualSyncAuthorization(store: MemoryStore, options: ManualSyncOptions) {
+	if (options.config.syncBoundaryMigrationEnabled) {
+		if (!options.projectMovesChecked) {
+			options.projectMovesChecked = true;
+			await options.runRefresh(() =>
+				refreshProjectMovesBeforeSync(store.db, options.config, {
+					keysDir: syncKeysDir(),
+					dbPath: store.dbPath,
+				}),
+			);
+		}
+		return;
+	}
 	if (options.refreshFailed) return;
 	const refreshed = await options
 		.runRefresh(() =>
@@ -342,11 +356,11 @@ async function manualSyncReachability(
 	options: ManualSyncOptions,
 ) {
 	const { resolver } = options;
-	if (!resolver) return undefined;
+	if (!resolver && !options.config.syncBoundaryMigrationEnabled) return undefined;
 	let route: ReturnType<SyncPeerReachabilityResolver["forPeer"]>;
 	try {
 		await refreshManualSyncAuthorization(store, options);
-		route = resolver.forPeer(store.db, peerId);
+		route = resolver?.forPeer(store.db, peerId);
 	} catch {
 		// Match daemon retries: unavailable relay routing must not block direct sync.
 		return undefined;
@@ -4494,22 +4508,40 @@ function filterOpsForPeer(
 	localDeviceId: string | null,
 	ops: ReplicationOp[],
 	options: { applyScopeFilter?: boolean; supportsReassignScope?: boolean } = {},
-): { allowed: ReplicationOp[]; skipped: number; skippedDetail: SafeSkippedSyncDetail | null } {
+): {
+	allowed: ReplicationOp[];
+	skipped: number;
+	skippedDetail: SafeSkippedSyncDetail | null;
+	cursorBeforeHold?: string | null;
+} {
+	let cursorBeforeHold: string | null | undefined;
 	const [allowed, , skipped] = filterReplicationOpsForSyncWithStatus(store.db, ops, peerDeviceId, {
 		localDeviceId,
 		applyScopeFilter: options.applyScopeFilter,
 		supportsReassignScope: options.supportsReassignScope,
+		onProjectMoveHeld: (_op, before) => {
+			if (cursorBeforeHold === undefined) cursorBeforeHold = before;
+		},
 	});
 	return {
 		allowed,
 		skipped: skipped?.skipped_count ?? 0,
 		skippedDetail: skipped ? safeSkippedSyncDetail(skipped) : null,
+		cursorBeforeHold,
 	};
 }
 
 // ---------------------------------------------------------------------------
 // Peer row mapping — deduplicated helper (fix #4)
 // ---------------------------------------------------------------------------
+
+function pullCursorBeforeMoveHold(
+	filtered: ReturnType<typeof filterOpsForPeer>,
+	next: string | null,
+	since: string | null,
+): string | null {
+	return filtered.cursorBeforeHold === undefined ? next : (filtered.cursorBeforeHold ?? since);
+}
 
 function claimedLocalActorScopeStatus(
 	store: MemoryStore,
@@ -5857,7 +5889,7 @@ function opsWithinLimit(ops: ReplicationOp[], limit: number | undefined): Replic
 	return entriesWithinLimit("op", ops, (op) => op.op_id, limit);
 }
 
-/** A named 409 for an entry too large for the channel. Other read failures stay generic. */
+/** Report transfer limits and windows without exposing other read failures. */
 function syncReadFailureResponse(c: Context, err: unknown): Response {
 	if (err instanceof SyncEntryTooLargeError) return c.json(err.toResponseBody(), 409);
 	if (err instanceof TransferPausedError)
@@ -6246,7 +6278,7 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 				baseline_cursor: boundary.baseline_cursor,
 				retained_floor_cursor: boundary.retained_floor_cursor,
 				ops: opsWithinLimit(filtered.allowed, entryByteLimit(mode)),
-				next_cursor: nextCursor,
+				next_cursor: pullCursorBeforeMoveHold(filtered, nextCursor, since),
 				skipped: filtered.skipped,
 				skipped_detail: filtered.skippedDetail,
 			});

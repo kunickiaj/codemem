@@ -48,6 +48,11 @@ export interface ProjectMoveUnmatchedReceived {
 	memoryCount: number;
 }
 
+export function olderSharingSetupLabel(id: string, label: unknown): string {
+	const name = typeof label === "string" ? label.trim() : "";
+	return name && name !== id ? name : "Older sharing setup";
+}
+
 interface MoveRecipient {
 	recipientKind: "identity" | "team";
 	recipientId: string;
@@ -185,7 +190,7 @@ function countUnmatchedReceived(
 	const current = counts.get(source.scope_id)?.memoryCount ?? 0;
 	counts.set(source.scope_id, {
 		sourceScopeId: source.scope_id,
-		label: source.label,
+		label: olderSharingSetupLabel(source.scope_id, source.label),
 		memoryCount: current + memoryCount,
 	});
 }

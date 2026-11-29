@@ -364,29 +364,39 @@ function opsIn(scopeId: string) {
 }
 
 it.each(["incremental pull", "snapshot", "push"] as const)(
-	"holds an offline write before the first move-log refresh (%s)",
+	"holds a claimable local write without stalling received copies (%s)",
 	async (transport) => {
 		mapping();
-		await announce({ remapProjects: false, onlySource: true });
-		const id = memory({ id: "startup-offline-write" });
-		recordReplicationOp(db(), { memoryId: id, opType: "upsert", deviceId: self, scopeId: source });
+		const id = memory({ id: "startup-offline-write", origin: "local" });
+		const received = memory({ id: "received-while-moving", origin: peer });
+		for (const [index, memoryId] of [id, received].entries())
+			recordReplicationOp(db(), {
+				memoryId,
+				opType: "upsert",
+				deviceId: self,
+				scopeId: source,
+				createdAt: `2026-11-28T00:00:0${index}.000Z`,
+			});
+		await announce();
+		const held = vi.fn();
 		const outbound = (scopeId: string) => {
 			if (transport === "snapshot") return outboundSnapshot(scopeId);
 			const ops = opsIn(scopeId);
-			if (transport === "push") return opsStillSendableToPeer(db(), ops, peer, self);
-			return filterReplicationOpsForSync(db(), ops, peer, { localDeviceId: self, scopeId })[0];
+			if (transport === "push")
+				return opsStillSendableToPeer(db(), ops, peer, self, { onProjectMoveHeld: held });
+			return filterReplicationOpsForSync(db(), ops, peer, {
+				localDeviceId: self,
+				scopeId,
+				onProjectMoveHeld: held,
+			})[0];
 		};
-		expect(() => outbound(source)).toThrow("transfer_paused");
-		const failure = await announce({
-			listMoves: async () => {
-				throw new Error("coordinator offline");
-			},
-		});
-		expect(failure.status).toBe("stale");
-		expect(() => outbound(source)).toThrow("transfer_paused");
-		await announce();
+		expect(outbound(source).map(({ entity_id }) => entity_id)).toEqual(["received-while-moving"]);
+		if (transport !== "snapshot")
+			expect(held).toHaveBeenCalledWith(
+				expect.objectContaining({ entity_id: "startup-offline-write" }),
+				null,
+			);
 		await restampLocalProjectMoves(store);
-		expect(outbound(source).filter(({ op_type }) => op_type !== "delete")).toEqual([]);
 		expect(outbound(boundary)).toHaveLength(1);
 		const [sent] = filterReplicationOpsForSync(db(), opsIn(boundary), peer, {
 			localDeviceId: self,
@@ -408,27 +418,54 @@ it.each(["incremental pull", "snapshot", "push"] as const)(
 	},
 );
 
-it("leaves received copies and disabled devices alone while the move log is unread", async () => {
+it("serves older copies when the refresh failed before adopting a move", async () => {
 	mapping();
 	await announce({ remapProjects: false, onlySource: true });
 	memory({ id: "received-at-start", origin: peer });
-	expect(outboundSnapshot(source).map(({ entity_id }) => entity_id)).toEqual(["received-at-start"]);
 	memory({ id: "own-at-start" });
-	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
+	const refresh = await announce({
+		listMoves: async () => {
+			throw new Error("coordinator offline");
+		},
+	});
+	expect(refresh.status).toBe("stale");
 	expect(outboundSnapshot(source).map(({ entity_id }) => entity_id)).toEqual([
 		"own-at-start",
 		"received-at-start",
 	]);
 });
 
+it("continues snapshot pagination past a held copy without sending it", async () => {
+	mapping();
+	memory({ id: "a-received", origin: peer });
+	memory({ id: "b-held", origin: "" });
+	memory({ id: "c-received", origin: peer });
+	await announce();
+	const reset = getSyncResetState(db(), source);
+	const options = {
+		peerDeviceId: peer,
+		scopeId: source,
+		snapshotId: reset.snapshot_id,
+		baselineCursor: reset.baseline_cursor,
+		generation: reset.generation,
+		limit: 1,
+	};
+	const first = loadMemorySnapshotPageForPeer(db(), options);
+	expect(first.items.map(({ entity_id }) => entity_id)).toEqual(["a-received"]);
+	expect(first.nextPageToken).toBeTruthy();
+	const last = loadMemorySnapshotPageForPeer(db(), { ...options, pageToken: first.nextPageToken });
+	expect(last.items.map(({ entity_id }) => entity_id)).toEqual(["c-received"]);
+	expect(last.nextPageToken).toBeNull();
+});
+
 it("releases old writes after a successful empty move-log read", async () => {
 	mapping();
 	await announce({ remapProjects: false, onlySource: true });
 	memory({ id: "still-older" });
-	expect(() => outboundSnapshot(source)).toThrow("transfer_paused");
 	const listMoves = vi.fn(async () => ({ moves: [] }));
 	await announce({ onlySource: true, listMoves });
 	expect(listMoves).toHaveBeenCalledOnce();
+	getSyncResetState(db(), source);
 	const reopened = connectReadOnly(dbPath);
 	try {
 		expect(outboundSnapshot(source, reopened).map(({ entity_id }) => entity_id)).toEqual([

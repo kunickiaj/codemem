@@ -132,7 +132,7 @@ it("explains why an incomplete coordinator refresh holds older copies at startup
 		{ from: "user" },
 	);
 	expect(output.mock.calls.map(([chunk]) => String(chunk)).join("")).toContain(
-		"this device holds its own older shared memories until it can check for Project moves.",
+		"If the check fails, syncing starts anyway.",
 	);
 });
 
@@ -157,6 +157,8 @@ it("prints one line each for the devices that would start and stop receiving a P
 		INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,scope_id)
 		VALUES (1,'note','one','body','now','now','old'),
 		       (1,'note','two','body','now','now','old');
+		INSERT INTO project_boundary_migrations(boundary_scope_id,source_scope_id,state,generation,created_at,updated_at)
+		VALUES ('managed-project:done','old','committed',1,'now','now');
 		INSERT INTO identity_devices(device_id,identity_id,display_name,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
 		VALUES ('desktop','pat','Desktop','active','test','1','native','desktop','now','now'),
 		       ('laptop','pat','Laptop','active','test','1','native','laptop','now','now'),
@@ -183,6 +185,8 @@ it("prints one line each for the devices that would start and stop receiving a P
 		"Older setup: 2 memories from other devices can’t be matched to a Project yet.",
 	);
 	expect(text).not.toContain("moves-two.git");
+	expect(text).toContain("Older setup: 2 memories still in this older sharing setup.");
+	expect(text).not.toContain("old: 2");
 	expect(text.match(/\w+ will start receiving this Project\./g)).toEqual([
 		"Laptop will start receiving this Project.",
 	]);
