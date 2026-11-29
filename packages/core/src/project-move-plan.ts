@@ -135,15 +135,7 @@ function readProjectMoveInventory(db: Database) {
 		if (identity.startsWith("unmapped:") && !identityUnavailable) return;
 		const source = scopes.get(pendingSources.get(scopeId) ?? scopeId);
 		if (!source || finished.has(managedProjectScopeId(source.group_id, identity))) return;
-		const existing = candidates.get(identity) ?? {
-			projectIdentity: identity,
-			projectName: name || identity,
-			sources: [],
-			...(identityUnavailable ? { identityUnavailable } : {}),
-		};
-		if (name && existing.projectName === identity) existing.projectName = name;
-		if (!existing.sources.includes(source)) existing.sources.push(source);
-		candidates.set(identity, existing);
+		addProjectCandidate(candidates, identity, source, name, identityUnavailable);
 	};
 	const mappings = db
 		.prepare(
@@ -179,6 +171,24 @@ function readProjectMoveInventory(db: Database) {
 		),
 		unmatchedReceived: [...unmatched.values()],
 	};
+}
+
+function addProjectCandidate(
+	candidates: Map<string, ProjectMoveCandidate>,
+	identity: string,
+	source: ProjectMoveSource,
+	name: string | null | undefined,
+	identityUnavailable: boolean,
+) {
+	const existing = candidates.get(identity) ?? {
+		projectIdentity: identity,
+		projectName: name || identity,
+		sources: [],
+		...(identityUnavailable ? { identityUnavailable } : {}),
+	};
+	if (name && existing.projectName === identity) existing.projectName = name;
+	if (!existing.sources.includes(source)) existing.sources.push(source);
+	candidates.set(identity, existing);
 }
 
 function countUnmatchedReceived(
