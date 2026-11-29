@@ -14,8 +14,10 @@ import { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-memb
 import type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 import type { Database } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
-import { clearProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
-import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
+import {
+	clearProjectBoundaryMigrationHold,
+	recordProjectMoveHold,
+} from "./project-boundary-migration-hold.js";
 import {
 	cachedProjectMoveMembers,
 	listProjectMoveCandidates,
@@ -383,7 +385,7 @@ async function moveCandidate(
 		return issue(project, "access_needs_attention");
 	}
 
-	recordProjectBoundaryMigration(db, {
+	recordProjectMoveHold(db, {
 		boundaryScopeId,
 		sourceScopeId: source.scope_id,
 		state: "committed",

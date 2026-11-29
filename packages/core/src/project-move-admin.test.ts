@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { connect, type Database } from "./db.js";
@@ -16,6 +17,15 @@ import {
 	type RecipientPolicyReconcilerEffects,
 	reconcileRecipientPolicyProject,
 } from "./recipient-policy-reconciler.js";
+import {
+	getEffectiveCachedScopeAuthorization,
+	refreshScopeMembershipCache,
+} from "./scope-membership-cache.js";
+import {
+	cacheMember,
+	cacheScope,
+	cacheWireSnapshot,
+} from "./scope-membership-cache-test-fixtures.js";
 import { teamMemberRemovalRefusesScope } from "./team-member-removal-admission.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 
@@ -307,6 +317,81 @@ function removeTeamMember() {
 		removals: [teamRemoval],
 	});
 }
+
+async function refreshReplicaBoundary(replica: Database, id: string, revoked: boolean) {
+	const scope = cacheScope({
+		scope_id: id,
+		kind: "managed_project",
+		group_id: "test",
+		coordinator_id: URL,
+		membership_epoch: revoked ? 2 : 1,
+	});
+	const memberships = TEAM_DEVICES.filter((deviceId) => !revoked || deviceId !== "b").map(
+		(deviceId) => cacheMember(scope, deviceId),
+	);
+	const refreshed = await refreshScopeMembershipCache(replica, {
+		coordinatorId: URL,
+		groupIds: ["test"],
+		fetchers: {
+			listScopes: async () => ({ version: 1, items: [scope] }),
+			getScopeSnapshot: async () => cacheWireSnapshot(scope, memberships),
+		},
+	});
+	expect(refreshed.status, JSON.stringify(refreshed)).toBe("refreshed");
+	return getEffectiveCachedScopeAuthorization(replica, {
+		deviceId: "b",
+		scopeId: id,
+		expectedPublicKey: CANONICAL_PUBLIC_KEY,
+	}).authorized;
+}
+
+it("revokes only a newly deactivated device during a held Project move", async () => {
+	const [project] = PROJECTS;
+	const id = boundary(project);
+	mapProject(project);
+	const copied = [...TEAM_DEVICES, "unlinked"];
+	const remote = coordinator();
+	const deactivate = (person: string) =>
+		db.prepare("UPDATE actors SET status = 'deactivated' WHERE actor_id = ?").run(person);
+	deactivate("person-a");
+	remote.move.mockImplementation(async () => {
+		remote.memberships.set(id, new Set(copied));
+		return { kind: "moved", deviceIds: copied, excludedDeviceIds: [], createdAt: NOW };
+	});
+	const readAccess = remote.effects.readAccess.getMockImplementation();
+	if (!readAccess) throw new Error("Expected a coordinator access fixture");
+	remote.effects.readAccess.mockImplementation(async (source) => {
+		if (source.scope_id === id) deactivate("person-b");
+		return readAccess(source);
+	});
+	await runProjectMoves(db, config, "c", remote.effects);
+	expect(getProjectBoundaryMigrationHold(db, id)?.held).toBe(true);
+	adoptBoundary(project);
+	removeTeamMember();
+
+	const replica = connect(":memory:");
+	try {
+		expect(await refreshReplicaBoundary(replica, id, false)).toBe(true);
+		const pass = reconcile(project, remote.memberships);
+		expect(await pass.result).toMatchObject({
+			status: "waiting",
+			safeErrorCode: "project_move_recipients_pending",
+			revokedDeviceIds: ["b"],
+			grantedDeviceIds: [],
+		});
+		expect(pass.revoke).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ scopeId: id, deviceId: "b" }),
+		);
+		expect(remote.memberships.get(id)).toEqual(new Set(["a", "c", "unlinked"]));
+		expect(getProjectBoundaryMigrationHold(db, id)?.withdrawnAtFirstPassDeviceIds).toEqual(["a"]);
+		expect(recipients()).toEqual([]);
+		expect(await refreshReplicaBoundary(replica, id, !remote.memberships.get(id)?.has("b"))).toBe(
+			false,
+		);
+	} finally {
+		replica.close();
+	}
+});
 
 it.each([
 	["removed Team member", removeTeamMember, true],

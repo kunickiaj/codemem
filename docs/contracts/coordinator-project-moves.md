@@ -72,6 +72,11 @@ roster it enforces, and the coordinator does not check it. An ID that is not an
 authorized member is ignored. Anything else answers 400
 `excluded_device_ids_invalid`.
 
+While recipient setup is on hold after a move, reconciliation makes no grants
+and leaves copied access unchanged except for people deactivated or merged
+after the hold began. It revokes those devices on the next pass. Devices of
+people already deactivated or merged when the hold began wait for it to clear.
+
 `team_removal_seq` is required: the group's highest Team removal sequence
 (`removal_seq`) the admin device had applied when it built
 `excluded_device_ids`, or 0 when the group has none. Team removals don't revoke

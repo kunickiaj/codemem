@@ -2,10 +2,14 @@ import { type Database, tableExists } from "./db.js";
 import {
 	type ProjectBoundaryMigrationRecordRow,
 	projectBoundaryMigrationRecordFromRow,
+	type RecordProjectBoundaryMigrationInput,
+	recordProjectBoundaryMigration,
 } from "./project-boundary-migration-records.js";
+import { withdrawnIdentityDeviceIds } from "./recipient-policy-reconciliation.js";
 
 /*
- * While a Project is held, reconciliation leaves the copied devices alone.
+ * While a Project is held, reconciliation leaves copied devices alone unless
+ * their person was withdrawn after the hold began.
  * The admin device clears the hold automatically when its saved recipients
  * derive exactly the devices planned for the Project.
  *
@@ -54,7 +58,7 @@ export interface ProjectBoundaryMigrationHold {
 	clearedAt: string | null;
 	/**
 	 * Devices that belonged to a deactivated or merged person when this hold was
-	 * first seen at the current generation. Null until a pass has stored them.
+	 * recorded at the current generation. An older hold can lack this list.
 	 */
 	withdrawnAtFirstPassDeviceIds: string[] | null;
 }
@@ -162,6 +166,25 @@ export function getProjectBoundaryMigrationHold(
 ): ProjectBoundaryMigrationHold | null {
 	const row = readRow(db, boundaryScopeId);
 	return row ? holdFromRow(row) : null;
+}
+
+/** Place the hold and capture its exceptions in the same write transaction. */
+export function recordProjectMoveHold(
+	db: Database,
+	input: RecordProjectBoundaryMigrationInput & { state: "committed" },
+): boolean {
+	return db
+		.transaction(() => {
+			const changed = recordProjectBoundaryMigration(db, input);
+			if (changed)
+				recordHoldWithdrawnDevices(db, {
+					boundaryScopeId: input.boundaryScopeId,
+					generation: input.generation,
+					deviceIds: withdrawnIdentityDeviceIds(db),
+				});
+			return changed;
+		})
+		.immediate();
 }
 
 /**

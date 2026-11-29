@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
-import { isWithdrawnPolicyIdentity } from "./policy-team-device-eligibility.js";
-import { getProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
+import {
+	getProjectBoundaryMigrationHold,
+	type ProjectBoundaryMigrationHold,
+	recordHoldWithdrawnDevices,
+} from "./project-boundary-migration-hold.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 import {
 	clearRecipientPolicyDenyOverlay,
@@ -18,6 +21,7 @@ import {
 	recordRecipientPolicyReconciliationStepState,
 	recordRecipientPolicyStableParityPass,
 	upsertRecipientPolicyAuthorityObservation,
+	withdrawnIdentityDeviceIds,
 } from "./recipient-policy-reconciliation.js";
 import {
 	canonicalRepositoryProjectIdentity,
@@ -1685,40 +1689,6 @@ function stagePolicyRevocations(
 }
 
 /**
- * Whether a device is bound to a deactivated or merged Identity. Such a device
- * never receives a Project, whatever else the policy says, so revoking it is safe
- * even while another problem blocks the rest of the Project's recipients. Devices
- * with no binding, or bound to an Identity that is merely pending or missing, are
- * left for full derivation to decide.
- */
-const WITHDRAWN_BINDING_SQL = `SELECT d.device_id, a.status, a.merged_into_actor_id
-	FROM identity_devices d JOIN actors a ON a.actor_id = d.identity_id`;
-
-type BindingRow = { device_id: string; status: string; merged_into_actor_id: string | null };
-
-function bindingWithdrawn(row: BindingRow | undefined): boolean {
-	return (
-		row !== undefined &&
-		isWithdrawnPolicyIdentity({
-			status: row.status,
-			mergedIntoIdentityId: row.merged_into_actor_id,
-		})
-	);
-}
-
-function hasWithdrawnBinding(db: Database): boolean {
-	const rows = db.prepare(WITHDRAWN_BINDING_SQL).all() as BindingRow[];
-	return rows.some(bindingWithdrawn);
-}
-
-function deviceBindingWithdrawn(db: Database, deviceId: string): boolean {
-	const row = db.prepare(`${WITHDRAWN_BINDING_SQL} WHERE d.device_id = ?`).get(deviceId) as
-		| BindingRow
-		| undefined;
-	return bindingWithdrawn(row);
-}
-
-/**
  * Stages a deny overlay for a device only if this worker still holds the lease and
  * the device is still bound to a withdrawn Identity, all in one transaction, so a
  * binding change or another worker's takeover can't slip in between.
@@ -1727,15 +1697,32 @@ function denyIfStillWithdrawn(
 	run: RecipientPolicyReconciliationRun,
 	scopeId: string,
 	deviceId: string,
+	holdGeneration?: number,
 ): boolean {
 	return run.db
 		.transaction(() => {
 			assertLease(run.db, run.projectId, run.leaseOwner, run.effects.now());
-			if (!deviceBindingWithdrawn(run.db, deviceId)) return false;
+			if (withdrawnIdentityDeviceIds(run.db, deviceId).length === 0) return false;
+			if (
+				holdGeneration !== undefined &&
+				!holdAllowsWithdrawal(run.db, scopeId, holdGeneration, deviceId)
+			)
+				return false;
 			stagePolicyRevocations(run, scopeId, [deviceId]);
 			return true;
 		})
 		.immediate();
+}
+
+/** Recheck after the coordinator read in case the hold was replaced or cleared. */
+function holdAllowsWithdrawal(db: Database, scopeId: string, generation: number, deviceId: string) {
+	const hold = getProjectBoundaryMigrationHold(db, scopeId);
+	return (
+		hold?.held &&
+		hold.generation === generation &&
+		hold.withdrawnAtFirstPassDeviceIds !== null &&
+		!hold.withdrawnAtFirstPassDeviceIds.includes(deviceId)
+	);
 }
 
 function isLeaseLost(error: unknown): boolean {
@@ -1752,12 +1739,18 @@ function isLeaseLost(error: unknown): boolean {
  */
 async function revokeWithdrawnDevices(
 	run: RecipientPolicyReconciliationRun,
-	input: { scopeId: string; snapshotStateKey: string; candidateDeviceIds: string[] },
+	input: {
+		scopeId: string;
+		snapshotStateKey: string;
+		candidateDeviceIds: string[];
+		holdGeneration?: number;
+	},
 ): Promise<void> {
 	let revokeError: unknown = null;
 	let refreshError: unknown = null;
 	for (const deviceId of input.candidateDeviceIds) {
-		if (!denyIfStillWithdrawn(run, input.scopeId, deviceId) || revokeError) continue;
+		if (!denyIfStillWithdrawn(run, input.scopeId, deviceId, input.holdGeneration) || revokeError)
+			continue;
 		try {
 			const error = await applyPolicyRevocation(run, {
 				scopeId: input.scopeId,
@@ -1782,6 +1775,38 @@ async function revokeWithdrawnDevices(
 	});
 }
 
+async function revokeWithdrawnBoundaryMembers(
+	run: RecipientPolicyReconciliationRun,
+	scopeId: string,
+	startedAt: string,
+	hold?: ProjectBoundaryMigrationHold,
+): Promise<void> {
+	const withdrawn = withdrawnIdentityDeviceIds(run.db);
+	let exempt = new Set<string>();
+	if (hold) {
+		if (hold.generation === null) return;
+		const atStart =
+			hold.withdrawnAtFirstPassDeviceIds ??
+			recordHoldWithdrawnDevices(run.db, {
+				boundaryScopeId: scopeId,
+				generation: hold.generation,
+				deviceIds: withdrawn,
+			});
+		if (!atStart) return;
+		exempt = new Set(atStart);
+	}
+	if (!withdrawn.some((deviceId) => !exempt.has(deviceId))) return;
+	const snapshot = await run.effects.snapshot({ canonicalProjectIdentity: run.projectId, scopeId });
+	await revokeWithdrawnDevices(run, {
+		scopeId,
+		snapshotStateKey: digest("recipient-policy-snapshot-state-v1", {
+			fingerprint: snapshot.fingerprint,
+		}),
+		candidateDeviceIds: activeSnapshotDevices(snapshot, scopeId, startedAt),
+		holdGeneration: hold?.generation ?? undefined,
+	});
+}
+
 /**
  * Full derivation is blocked, so nothing is granted and the blocker is reported.
  * Deactivating or merging a person still revokes their devices here (ADR 0007
@@ -1796,24 +1821,28 @@ async function blockedDerivationResult(
 		safeErrorCode: "recipient_policy_desired_state_invalid",
 		now: run.effects.now(),
 	});
-	if (hasWithdrawnBinding(run.db)) {
-		const snapshot = await run.effects.snapshot({
-			canonicalProjectIdentity: run.projectId,
-			scopeId: managedBoundary.scopeId,
-		});
-		await revokeWithdrawnDevices(run, {
-			scopeId: managedBoundary.scopeId,
-			snapshotStateKey: digest("recipient-policy-snapshot-state-v1", {
-				fingerprint: snapshot.fingerprint,
-			}),
-			candidateDeviceIds: activeSnapshotDevices(snapshot, managedBoundary.scopeId, startedAt),
-		});
-	}
+	await revokeWithdrawnBoundaryMembers(run, managedBoundary.scopeId, startedAt);
 	return result(
 		run.projectId,
 		"needs_attention",
 		run.activeGeneration,
 		"recipient_policy_desired_state_invalid",
+		run.revokedDeviceIds,
+	);
+}
+
+async function reconcileHeldProjectMove(
+	run: RecipientPolicyReconciliationRun,
+	hold: ProjectBoundaryMigrationHold,
+	startedAt: string,
+): Promise<RecipientPolicyReconcileResult> {
+	authority(run, { safeErrorCode: PROJECT_MOVE_RECIPIENTS_PENDING, now: startedAt });
+	await revokeWithdrawnBoundaryMembers(run, hold.boundaryScopeId, startedAt, hold);
+	return result(
+		run.projectId,
+		"waiting",
+		run.activeGeneration,
+		PROJECT_MOVE_RECIPIENTS_PENDING,
 		run.revokedDeviceIds,
 	);
 }
@@ -1826,16 +1855,11 @@ async function prepareInitialReconciliation(
 	pruneRecipientPolicyReconciliationSteps(run.db, {
 		canonicalProjectIdentity: run.projectId,
 	});
-	if (getProjectBoundaryMigrationHold(run.db, managedBoundary.scopeId)?.held) {
-		authority(run, { safeErrorCode: PROJECT_MOVE_RECIPIENTS_PENDING, now: startedAt });
+	const hold = getProjectBoundaryMigrationHold(run.db, managedBoundary.scopeId);
+	if (hold?.held) {
 		return {
 			kind: "complete",
-			result: result(
-				run.projectId,
-				"waiting",
-				run.activeGeneration,
-				PROJECT_MOVE_RECIPIENTS_PENDING,
-			),
+			result: await reconcileHeldProjectMove(run, hold, startedAt),
 		};
 	}
 	const desired = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);

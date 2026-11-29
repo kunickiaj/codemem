@@ -15,10 +15,8 @@ import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
 import { claimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
-import {
-	listProjectBoundaryMigrationRecords,
-	recordProjectBoundaryMigration,
-} from "./project-boundary-migration-records.js";
+import { recordProjectMoveHold } from "./project-boundary-migration-hold.js";
+import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
 import { reconcilePreviouslyPulledProjectMove } from "./project-move-arrival.js";
 import {
 	canonicalRepositoryProjectIdentity,
@@ -239,7 +237,7 @@ function recordLocalMove(db: Database, source: string, boundary: string) {
 		generation: 1,
 		additionalSourceScopeIds: [],
 	};
-	if (!recordProjectBoundaryMigration(db, record))
+	if (!recordProjectMoveHold(db, record))
 		throw new Error("Local Project move conflicts with an existing record.");
 	return record;
 }

@@ -23,6 +23,24 @@ export { isStrictRecipientPolicyId };
 
 export type RecipientPolicyAuthorityState = "legacy" | "eligible" | "active" | "rolled_back";
 
+/** Device bindings that belong to a deactivated or merged person. */
+export function withdrawnIdentityDeviceIds(db: Database, deviceId?: string): string[] {
+	const rows = db
+		.prepare(`SELECT d.device_id, a.status, a.merged_into_actor_id
+			FROM identity_devices d JOIN actors a ON a.actor_id = d.identity_id
+			${deviceId === undefined ? "" : "WHERE d.device_id = ?"}`)
+		.all(...(deviceId === undefined ? [] : [deviceId])) as Array<{
+		device_id: string;
+		status: string;
+		merged_into_actor_id: string | null;
+	}>;
+	return rows.flatMap(({ device_id, status, merged_into_actor_id }) =>
+		isWithdrawnPolicyIdentity({ status, mergedIntoIdentityId: merged_into_actor_id })
+			? [device_id]
+			: [],
+	);
+}
+
 export type RecipientPolicyDerivationBlockCode =
 	| "canonical_project_identity_invalid"
 	| "project_recipient_invalid"
