@@ -7,15 +7,25 @@ export interface ProjectRepositoryAddress {
 const HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/iu;
 const COMPONENT = /^[a-z0-9][a-z0-9_.-]{0,99}$/iu;
 const CREDENTIAL =
-	/(?:^|[_.-])(?:access[_-]?token|oauth2|token|password|secret)(?:[_.-]|$)|^(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|npm_)|^[0-9a-f]{24,}$/iu;
+	/(?:^|[_.-])(?:access[_-]?token|token|password|secret)(?:[_.-]|$)|^oauth2$|^(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|npm_)|^[0-9a-f]{24,}$/iu;
 const TOKEN_CHARACTERS = /^[a-z0-9_+/.=-]{24,}$/iu;
-const WORDS_WITH_VERSION =
-	/^[a-z]{2,}(?:[-_.][a-z]{2,})+(?:[-_.]v?[0-9]{1,4}(?:\.[0-9]{1,4}){0,2})?$/iu;
+const SHORT_NUMBERED_WORD = /^[a-z]*[0-9]{1,4}[a-z]*$/iu;
+const REDACTED = "[redacted]";
 const ALTERNATE_HOSTS: Readonly<Record<string, string>> = {
 	"ssh.github.com": "github.com",
 	"altssh.gitlab.com": "gitlab.com",
 	"altssh.bitbucket.org": "bitbucket.org",
 };
+
+function looksLikeSeparatedWords(name: string): boolean {
+	const words = name.split(/[-_.]/u);
+	return (
+		words.length > 1 &&
+		words.every(
+			(word) => /^[a-z]+$/iu.test(word) || (word.length <= 16 && SHORT_NUMBERED_WORD.test(word)),
+		)
+	);
+}
 
 function looksLikeCredential(component: string): boolean {
 	const name = component.replace(/\.git$/iu, "");
@@ -24,7 +34,7 @@ function looksLikeCredential(component: string): boolean {
 		(TOKEN_CHARACTERS.test(component) &&
 			/[a-z]/iu.test(component) &&
 			/[0-9]/u.test(component) &&
-			!WORDS_WITH_VERSION.test(name))
+			!looksLikeSeparatedWords(name))
 	);
 }
 
@@ -37,11 +47,57 @@ function supportedPath(path: string): boolean {
 		.every((component) => COMPONENT.test(component) && !looksLikeCredential(component));
 }
 
+function displaySegment(segment: string): string {
+	try {
+		const decoded = decodeURIComponent(segment);
+		if (
+			/%[0-9a-f]{2}|[\p{Cc}\p{Cf}]/iu.test(decoded) ||
+			(decoded !== segment && /[/\\?#]/u.test(decoded)) ||
+			looksLikeCredential(decoded)
+		)
+			return REDACTED;
+		return segment;
+	} catch {
+		return REDACTED;
+	}
+}
+
+function displayAuthority(authority: string): string {
+	try {
+		const decoded = decodeURIComponent(authority);
+		const host = decoded.slice(decoded.lastIndexOf("@") + 1);
+		return /^[a-z0-9.:[\]-]*$/iu.test(host) ? host : REDACTED;
+	} catch {
+		return REDACTED;
+	}
+}
+
+function remoteDisplay(value: string) {
+	if (/^managed-project:[0-9a-f]{64}$/u.test(value)) return { text: value, suspectPath: false };
+	const url = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)/iu.exec(value);
+	const scp =
+		url || /^[a-z]:[\\/]/iu.test(value)
+			? null
+			: /^((?:[^/\\]*@)?[a-z0-9.-]+):([^?#]*)/iu.exec(value);
+	const path = url?.[3] ?? scp?.[2] ?? value;
+	const original = path.split(/([/\\])/u);
+	const safe = original.map(displaySegment);
+	let prefix = "";
+	if (url) prefix = `${url[1]}${displayAuthority(url[2] ?? "")}`;
+	if (scp) prefix = `${displayAuthority(scp[1] ?? "")}:`;
+	return {
+		text: prefix + safe.join(""),
+		suspectPath: safe.some((segment, index) => segment !== original[index]),
+	};
+}
+
+/** For display only. The stored identity and the address sent on the wire use separate rules. */
+export function displayProjectRemote(value: string): string {
+	return remoteDisplay(value).text;
+}
+
 export function projectRepositoryLooksSecret(identity: string): boolean {
-	const path = identity.includes("://")
-		? /^[a-z]+:\/\/[^/]+\/([^?#]*)/iu.exec(identity)?.[1]
-		: /^[^/:]+:([^?#]*)/u.exec(identity)?.[1];
-	return path?.split("/").some(looksLikeCredential) ?? false;
+	return remoteDisplay(identity).suspectPath;
 }
 
 export function projectRepositoryAddress(identity: string): ProjectRepositoryAddress | null {

@@ -1,3 +1,5 @@
+export { displayProjectRemote } from "./project-inventory-repository.js";
+
 export const RECIPIENT_POLICY_CONTRACT_VERSION = 1 as const;
 
 export type RecipientPolicyContractVersion = typeof RECIPIENT_POLICY_CONTRACT_VERSION;

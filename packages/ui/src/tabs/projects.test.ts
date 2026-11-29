@@ -948,6 +948,44 @@ function repositoryWorktreeDetails() {
 }
 
 describe("Projects inventory provenance", () => {
+	it.each(["raw", "encoded"] as const)(
+		"redacts a %s secret in Project details and migration notices",
+		async (form) => {
+			const secret = "Q7zTy19xW4vKpR82nL6sBcE3";
+			const segment = form === "raw" ? secret : `%51${secret.slice(1)}`;
+			const remote = `https://fixture-user:fixture-password@git.example/org/${segment}.git`;
+			const selected = project({
+				project: remote,
+				display_project: remote,
+				git_remote: remote,
+				repository_identity: remote,
+				workspace_identity: remote,
+			});
+			vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
+				...inventoryPage([selected]),
+				migration_issues: [
+					{
+						projectIdentity: remote,
+						projectName: remote,
+						reason: "remote_looks_secret",
+						devices: [],
+					},
+				],
+			});
+			await loadProjectsData();
+			for (const selector of [
+				".project-inventory-details-body",
+				'[aria-label="Project sharing migration"]',
+			]) {
+				const text = document.querySelector(selector)?.textContent;
+				expect(text).toContain("https://git.example/org/[redacted]");
+				expect(text).not.toContain(secret);
+				expect(text).not.toContain(segment);
+				expect(text).not.toContain("fixture-password");
+			}
+		},
+	);
+
 	it("shows recorded provenance for unfamiliar projects without inferring their origin", async () => {
 		const unfamiliar = project({
 			display_project: "probe1",

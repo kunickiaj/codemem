@@ -1,3 +1,4 @@
+import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";
 import type { ProjectScopeInventoryProject, SharingDomainScope } from "../../lib/api/sync";
 import { collapseHome } from "../../lib/format";
 import type { ProjectsInventoryViewModel } from "../projects-inventory-model";
@@ -35,7 +36,9 @@ export function latestLabel(value: string | null): string {
 }
 
 export function projectSignal(project: ProjectScopeInventoryProject): string {
-	return project.git_remote || project.repository_identity || project.cwd || "";
+	return displayProjectRemote(
+		project.git_remote || project.repository_identity || project.cwd || "",
+	);
 }
 
 function isAbsolutePath(value: string): boolean {
@@ -55,7 +58,7 @@ export function projectHeading(project: ProjectScopeInventoryProject): {
 	title: string;
 	signal: string;
 } {
-	const name = project.display_project;
+	const name = displayProjectRemote(project.display_project);
 	const signal = collapseHome(projectSignal(project));
 	// Memories recorded without a project name carry only a generated workspace ID.
 	// The inventory search matches this title server-side (UNNAMED_PROJECT_LABEL in
@@ -63,7 +66,7 @@ export function projectHeading(project: ProjectScopeInventoryProject): {
 	const generatedIdOnly =
 		!project.project &&
 		project.identity_source === "workspace_id" &&
-		name === project.workspace_identity;
+		project.display_project === project.workspace_identity;
 	if (generatedIdOnly) return { title: "No project", signal };
 	if (!isAbsolutePath(name)) return { title: name, signal };
 	return { title: pathBasename(name) || name, signal: signal || collapseHome(name) };
@@ -192,13 +195,15 @@ export function detailFields(
 	project: ProjectScopeInventoryProject,
 	view: ProjectsInventoryViewModel,
 ): Array<[string, string | number | null | undefined]> {
+	const display = (value: string | null | undefined) =>
+		value ? displayProjectRemote(value) : value;
 	return [
-		["Workspace identity", project.workspace_identity],
-		["Repository identity", project.repository_identity],
-		["Project", project.project],
+		["Workspace identity", display(project.workspace_identity)],
+		["Repository identity", display(project.repository_identity)],
+		["Project", display(project.project)],
 		["Project match source", identitySourceLabel(project.identity_source)],
-		["Recorded workspace path", project.cwd],
-		["Git remote", project.git_remote],
+		["Recorded workspace path", display(project.cwd)],
+		["Git remote", display(project.git_remote)],
 		["Git branch", project.git_branch],
 		["Current Space", projectDomainLabel(project, view)],
 		[

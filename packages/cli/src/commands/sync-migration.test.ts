@@ -81,6 +81,48 @@ it("does not create a missing database or classify a damaged config as peer-only
 	expect(process.exitCode).toBe(1);
 });
 
+it.each(["raw", "encoded"] as const)(
+	"redacts a %s Git path secret in status text and JSON",
+	async (form) => {
+		const secret = "Q7zTy19xW4vKpR82nL6sBcE3";
+		const segment = form === "raw" ? secret : `%51${secret.slice(1)}`;
+		const remote = `https://fixture-user:fixture-password@git.example/org/${segment}.git`;
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				sync_coordinator_url: "https://coord.example",
+				sync_coordinator_group: "test",
+			}),
+		);
+		const db = connect(dbPath);
+		try {
+			db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
+			VALUES ('older','Older setup','team','coordinator','https://coord.example','test','now','now')`);
+			db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
+			VALUES (?,?,'older','now','now')`).run(remote, remote);
+		} finally {
+			db.close();
+		}
+		const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		await buildSyncMigrationCommand().parseAsync(
+			["status", "--db-path", dbPath, "--config", configPath],
+			{ from: "user" },
+		);
+		const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+		output.mockClear();
+		await status();
+		const json = String(output.mock.calls.at(-1)?.[0]);
+		for (const value of [text, json]) {
+			expect(value).toContain("https://git.example/org/[redacted]");
+			expect(value).not.toContain(secret);
+			expect(value).not.toContain(segment);
+			expect(value).not.toContain("fixture-password");
+		}
+		expect(text).toContain("looks like it contains a secret");
+		expect(JSON.parse(json).project_moves[0].issue.reason).toBe("remote_looks_secret");
+	},
+);
+
 it("reports the local backup path and byte size even when migration is off", async () => {
 	connect(dbPath).close();
 	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");

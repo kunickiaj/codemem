@@ -415,8 +415,10 @@ function ClusterEntries({
 							<ul>
 								{summary.blocking.map(({ project, warning }) => (
 									<li key={`${project.key}:${warning.code}`}>
-										<strong>Project entry: {project.project.workspace_identity}</strong> —{" "}
-										{warning.message}
+										<strong>
+											Project entry: {displayProjectRemote(project.project.workspace_identity)}
+										</strong>{" "}
+										— {warning.message}
 									</li>
 								))}
 							</ul>
@@ -485,3 +487,5 @@ export function ProjectClusterRow(props: ProjectClusterRowProps) {
 		</tbody>
 	);
 }
+
+import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";

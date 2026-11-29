@@ -19,6 +19,10 @@ it.each([
 		"ssh://git@git.example/Q7zTy19x_W4vKpR82n.L6sBcE3/api.git",
 	],
 	["long mixed namespace", "https://git.example/dJ47mPr35Qk29aZ8uL50cY6r/api.git"],
+	["GitHub token prefix", "https://git.example/org/ghp_example123.git"],
+	["GitLab token prefix", "https://git.example/org/glpat-example123.git"],
+	["long hex string", "https://git.example/org/0123456789abcdef0123456789abcdef01234567.git"],
+	["base64-like segment", "https://git.example/org/QWxhZGRpbjpvcGVuU2VzYW1lIyEyMzQ=.git"],
 ])("does not report %s", (_name, remote) => {
 	expect(projectRepositoryAddress(remote)).toBeNull();
 });
@@ -28,6 +32,12 @@ it.each([
 	"https://git.example/org/my-very-long-descriptive-repository-name-v2.10.git",
 	"ssh://git@git.example:2222/data/private.git",
 	"ssh://git@git.example/home/git/repositories/api.git",
+	"https://git.example/org/vue3-vite-typescript-starter.git",
+	"https://git.example/org/k8s-operator-controller-runtime.git",
+	"https://git.example/org/react-native-web3-wallet-app.git",
+	"https://git.example/org/python3-data-pipeline-2024.git",
+	"https://git.example/org/terraform-aws-s3-bucket-module.git",
+	"https://git.example/org/oauth2-proxy-helm-chart-values.git",
 ])("retains supported Git address %s", (identity) => {
 	const address = projectRepositoryAddress(identity);
 	expect(address && projectRepositoryIdentity(address)).toBe(identity);
