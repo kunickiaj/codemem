@@ -80,6 +80,9 @@ const SOURCE_ACCESS = `EXISTS (SELECT 1 FROM coordinator_scopes s
 	AND (m.coordinator_id IS NULL OR m.coordinator_id = s.coordinator_id)
 	AND (m.manifest_issuer_device_id IS NULL OR m.manifest_issuer_device_id = s.manifest_issuer_device_id)
 	AND (m.manifest_hash IS NULL OR m.manifest_hash = s.manifest_hash))`;
+const UNMOVED_ENTRY = `NOT EXISTS (SELECT 1 FROM coordinator_project_moves moved
+	WHERE moved.group_id = e.group_id
+	  AND moved.boundary_scope_id = json_extract(p.value, '$.boundary_scope_id'))`;
 
 function rows<T>(result: unknown): T[] {
 	const receipt = result as { success?: boolean; results?: unknown } | null;
@@ -131,11 +134,12 @@ export class ProjectInventoryOperations implements CoordinatorProjectInventorySt
 		const result = await this.backend.all({
 			sql: `INSERT INTO coordinator_project_inventory
 				(group_id, device_id, enrollment_created_at, public_key, projects_json)
-				SELECT e.group_id, e.device_id, e.created_at, e.public_key, ?
+				SELECT e.group_id, e.device_id, e.created_at, e.public_key,
+					(SELECT json_group_array(json(p.value)) FROM json_each(?) p WHERE ${UNMOVED_ENTRY})
 				FROM enrolled_devices e JOIN groups g USING (group_id)
 				WHERE e.group_id = ? AND e.device_id = ? AND e.public_key = ? AND e.created_at = ?
 				AND ${ACTIVE_ENROLLMENT}
-				AND NOT EXISTS (SELECT 1 FROM json_each(?) p WHERE NOT ${SOURCE_ACCESS})
+				AND NOT EXISTS (SELECT 1 FROM json_each(?) p WHERE ${UNMOVED_ENTRY} AND NOT ${SOURCE_ACCESS})
 				ON CONFLICT(group_id, device_id) DO UPDATE SET
 					enrollment_created_at = excluded.enrollment_created_at,
 					public_key = excluded.public_key, projects_json = excluded.projects_json
@@ -160,8 +164,7 @@ export class ProjectInventoryOperations implements CoordinatorProjectInventorySt
 				json_each(i.projects_json) p
 				WHERE i.group_id = ? AND i.public_key = e.public_key AND i.enrollment_created_at = e.created_at
 				AND ${ACTIVE_ENROLLMENT} AND ${SOURCE_ACCESS}
-				AND NOT EXISTS (SELECT 1 FROM coordinator_project_moves moved
-					WHERE moved.group_id = i.group_id AND moved.boundary_scope_id = json_extract(p.value, '$.boundary_scope_id'))
+				AND ${UNMOVED_ENTRY}
 				ORDER BY i.device_id, p.key`,
 			values: [groupId],
 			read: true,

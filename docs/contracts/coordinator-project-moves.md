@@ -303,16 +303,20 @@ to replace its list for a group, up to 256 Projects and 64 KiB. Each item names
 the older scope, the Git address without credentials, its address style, and an
 optional label. Local paths and workspace IDs stay on the device.
 
-Devices publish only recorded Git remotes in a supported `host/namespace/repository`
-form. File URLs, SSH home or absolute paths, query strings, fragments, and
-credentials are excluded. The fixed `git` SSH user is represented by the address
-style. A Project with an unsupported remote stays in its older setup.
+The coordinator receives each eligible Project’s Git remote address as Git
+records it, without credentials in the user part. Codemem withholds addresses
+that look like they contain a secret or a local path. The path in a Git server
+URL can name an absolute location on that server. File URLs, home or absolute
+paths in scp form, query strings, and fragments are excluded. The fixed `git`
+SSH user is represented by the address style.
 
 An admin reads `GET /v1/admin/groups/:group_id/project-inventory`. The
 coordinator checks the reporter's current enrollment and source membership on
-write and read. Migration 0059 adds the inventory on D1. Reports help the admin
-find Projects, and do not change permissions or replace the move checks.
-Both sides ignore entries for boundaries already in the group's move log.
+write and read. A reporter can leave after the read without changing who
+receives the Project: the move transaction copies the source’s current members
+and does not rely on the reporter. Migration 0059 adds the inventory on D1.
+The coordinator leaves out entries for logged moves when writing and reading
+an inventory, even if a reporter submitted an older list.
 Different spellings of the same repository in a group wait for review, even when
 they come from different older setups. When a move from the inventory adds
 recipients' other devices, the Projects view and migration report list the

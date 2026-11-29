@@ -6,25 +6,42 @@ export interface ProjectRepositoryAddress {
 
 const HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/iu;
 const COMPONENT = /^[a-z0-9][a-z0-9_.-]{0,99}$/iu;
-const SYSTEM_DIRECTORY =
-	/^(?:bin|dev|etc|home|mnt|media|opt|private|root|run|srv|tmp|usr|users|var|volumes)$/iu;
 const CREDENTIAL =
 	/(?:^|[_.-])(?:access[_-]?token|oauth2|token|password|secret)(?:[_.-]|$)|^(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|npm_)|^[0-9a-f]{24,}$/iu;
+const TOKEN_CHARACTERS = /^[a-z0-9_+/.=-]{24,}$/iu;
+const WORDS_WITH_VERSION =
+	/^[a-z]{2,}(?:[-_.][a-z]{2,})+(?:[-_.]v?[0-9]{1,4}(?:\.[0-9]{1,4}){0,2})?$/iu;
+const ALTERNATE_HOSTS: Readonly<Record<string, string>> = {
+	"ssh.github.com": "github.com",
+	"altssh.gitlab.com": "gitlab.com",
+	"altssh.bitbucket.org": "bitbucket.org",
+};
+
+function looksLikeCredential(component: string): boolean {
+	const name = component.replace(/\.git$/iu, "");
+	return (
+		CREDENTIAL.test(name) ||
+		(TOKEN_CHARACTERS.test(component) &&
+			/[a-z]/iu.test(component) &&
+			/[0-9]/u.test(component) &&
+			!WORDS_WITH_VERSION.test(name))
+	);
+}
 
 function supportedPath(path: string): boolean {
-	// Support hosted namespace/repository paths. An arbitrary path can contain
-	// a filesystem location or credentials instead of a repository namespace.
-	const [namespace, repository, ...rest] = path.replace(/\/$/u, "").split("/");
-	return (
-		!!namespace &&
-		!!repository &&
-		rest.length === 0 &&
-		COMPONENT.test(namespace) &&
-		COMPONENT.test(repository) &&
-		!SYSTEM_DIRECTORY.test(namespace) &&
-		!CREDENTIAL.test(namespace) &&
-		!CREDENTIAL.test(repository)
-	);
+	// The leading slash in a remote URL belongs to the server. In scp form,
+	// an absolute path starts with an empty component and is refused.
+	return path
+		.replace(/\/$/u, "")
+		.split("/")
+		.every((component) => COMPONENT.test(component) && !looksLikeCredential(component));
+}
+
+export function projectRepositoryLooksSecret(identity: string): boolean {
+	const path = identity.includes("://")
+		? /^[a-z]+:\/\/[^/]+\/([^?#]*)/iu.exec(identity)?.[1]
+		: /^[^/:]+:([^?#]*)/u.exec(identity)?.[1];
+	return path?.split("/").some(looksLikeCredential) ?? false;
 }
 
 export function projectRepositoryAddress(identity: string): ProjectRepositoryAddress | null {
@@ -66,7 +83,8 @@ export function projectRepositoryIdentity({ address, style }: ProjectRepositoryA
 export function repositoryComparisonKey({ address, style }: ProjectRepositoryAddress): string {
 	const parts = style === "scp" || style === "git_scp" ? address.split(":") : null;
 	const url = parts ? null : new URL(address);
-	const host = parts?.[0] ?? url?.hostname ?? "";
+	const host = (parts?.[0] ?? url?.hostname ?? "").toLowerCase();
 	const path = parts?.[1] ?? url?.pathname ?? "";
-	return `${host.toLowerCase()}/${path.replace(/^\/|\/$/gu, "").replace(/\.git$/u, "")}`;
+	const comparisonHost = Object.hasOwn(ALTERNATE_HOSTS, host) ? ALTERNATE_HOSTS[host] : host;
+	return `${comparisonHost}/${path.replace(/^\/|\/$/gu, "").replace(/\.git$/u, "")}`;
 }

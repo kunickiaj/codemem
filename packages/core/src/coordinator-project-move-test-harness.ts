@@ -11,6 +11,7 @@ import {
 	type CommitProjectMoveInput,
 	PROJECT_MOVE_SYNC_FEATURE,
 } from "./coordinator-project-moves.js";
+import { managedProjectScopeId } from "./managed-project-scope.js";
 
 /** A store, its raw atomic batch, and a prefix no other test uses, so tests can share one database. */
 export type ProjectMoveFixture = {
@@ -619,6 +620,7 @@ function registerExclusions(test: ProjectMoveTest) {
 
 export function registerProjectMoveContract(test: ProjectMoveTest): void {
 	registerProjectInventoryContract(test);
+	registerInventoryWriteRaces(test);
 	registerMoving(test);
 	registerAuthorizedOnly(test);
 	registerExclusions(test);
@@ -643,6 +645,35 @@ async function inventory(fixture: ProjectMoveFixture) {
 		enrollmentCreatedAt: enrollment.created_at,
 	};
 	return { w, entry, input };
+}
+
+function registerInventoryWriteRaces(test: ProjectMoveTest) {
+	test("refuses to store a Git address with a token-like path", async ({ fixture }) => {
+		const { w, entry, input } = await inventory(fixture);
+		const projects = [
+			{ ...entry, address: "https://git.example/org/Q7zTy19xW4vKpR82nL6sBcE3.git" },
+		];
+		expect(await w.store.putProjectInventory({ ...input, projects })).toBe("refused");
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
+	});
+	test("drops a boundary logged between reading the move log and replacing the inventory", async ({
+		fixture,
+	}) => {
+		const { w, entry, input } = await inventory(fixture);
+		const other = { ...entry, address: "https://git.example/org/other.git" };
+		const stale = { ...input, projects: [entry, other] };
+		expect(await w.store.listProjectMoves(input.groupId)).toEqual([]);
+		expect(
+			await w.move({ boundaryScopeId: managedProjectScopeId(input.groupId, entry.address) }),
+		).toMatchObject({ kind: "moved" });
+		expect(await w.store.putProjectInventory(stale)).toBe("stored");
+		const rows = await w.query(
+			"SELECT projects_json FROM coordinator_project_inventory WHERE group_id = ?",
+			input.groupId,
+		);
+		const visible = JSON.parse(String(rows[0]?.projects_json));
+		expect(visible).toEqual([expect.objectContaining(other)]);
+	});
 }
 
 function registerProjectInventoryContract(test: ProjectMoveTest) {
