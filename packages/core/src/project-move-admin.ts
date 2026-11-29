@@ -325,11 +325,11 @@ function writeMoveRecipientPolicy(
 		VALUES (?, ?, ?, ?, 'project_boundary_migration', ?, 'applied', ?, ?, ?)
 		ON CONFLICT(canonical_project_identity, recipient_kind, recipient_id) DO UPDATE
 		SET status = excluded.status, policy_revision = excluded.policy_revision,
-			provenance = CASE WHEN excluded.recipient_kind = 'identity' THEN excluded.provenance ELSE project_recipients.provenance END,
-			migration_state = CASE WHEN excluded.recipient_kind = 'identity' THEN excluded.migration_state ELSE project_recipients.migration_state END,
+			provenance = CASE WHEN excluded.status = 'active' THEN excluded.provenance ELSE project_recipients.provenance END,
+			migration_state = CASE WHEN excluded.status = 'active' THEN excluded.migration_state ELSE project_recipients.migration_state END,
 			updated_at = MAX(project_recipients.updated_at, excluded.updated_at)
 		WHERE (excluded.status = 'revoked' AND project_recipients.status = 'active')
-			OR (excluded.recipient_kind = 'identity' AND excluded.status = 'active' AND project_recipients.status = 'revoked')`);
+			OR (excluded.status = 'active' AND project_recipients.status = 'revoked')`);
 	const record = (kind: "identity" | "team", id: string, status: "active" | "revoked") => {
 		const key = createHash("sha256")
 			.update(JSON.stringify([boundary, kind, id]))

@@ -177,7 +177,8 @@ out. The admin does not add a direct
 share for someone removed from the linked Team or deactivated. Existing
 direct shares retain their policy. Migration-created direct shares cover
 the person's active devices except those explicitly excluded from the
-linked Team. Ordinary reconciliation removes a device that has no recipient.
+linked Team. Ordinary reconciliation removes a device bound to nobody or to
+a person who isn't active.
 
 The admin records the recipients and mapping and ends the reconciliation skip
 in one transaction. Before ending the skip, the admin derives access from the

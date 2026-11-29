@@ -298,7 +298,8 @@ export function planCommittedProjectMove(
 	const bound = db
 		.prepare(`SELECT binding.device_id FROM identity_devices AS binding
 		JOIN actors AS person ON person.actor_id = binding.identity_id
-		WHERE binding.status = 'active' AND binding.device_id IN (SELECT value FROM json_each(?))`)
+		WHERE binding.status = 'active' AND person.status = 'active'
+		AND binding.device_id IN (SELECT value FROM json_each(?))`)
 		.pluck()
 		.all(JSON.stringify(authorized)) as string[];
 	const requiredDeviceIds = bound.filter((id) => !withdrawn.has(id));

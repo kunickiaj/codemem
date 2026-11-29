@@ -305,6 +305,50 @@ function coordinator(authorized = TEAM_DEVICES) {
 }
 
 describe("finalization preserves Project access", () => {
+	it("reactivates a selected Team recipient on the normal path", async () => {
+		const [project] = PROJECTS;
+		mapProject(project);
+		shareTeam(project);
+		db.prepare(
+			"UPDATE project_recipients SET status = 'revoked' WHERE idempotency_key = 'share'",
+		).run();
+		const remote = coordinator();
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(
+			db
+				.prepare("SELECT status FROM project_recipients WHERE idempotency_key = 'share'")
+				.pluck()
+				.get(),
+		).toBe("active");
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
+		expect(db.prepare("SELECT scope_id FROM project_scope_mappings").pluck().all()).toEqual([
+			boundary(project),
+		]);
+		await expectReconciled(project, remote, TEAM_DEVICES);
+	});
+
+	it.each(["merged", "pending"])(
+		"does not require coverage for a current device still bound to a %s person",
+		async (status) => {
+			const [project] = PROJECTS;
+			mapProject(project);
+			const remote = coordinator();
+			const commit = remote.move.getMockImplementation();
+			if (!commit) throw new Error("Coordinator fixture has no commit handler");
+			remote.move.mockImplementationOnce(async (request) => {
+				const result = await commit(request);
+				db.prepare(
+					"UPDATE actors SET status = ?, merged_into_actor_id = ? WHERE actor_id = 'person-c'",
+				).run(status, status === "merged" ? "person-b" : null);
+				return result;
+			});
+			await runProjectMoves(db, config, ADMIN, remote.effects);
+			expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
+			adoptBoundary(project);
+			expect((await reconcile(project, remote.memberships).result).revokedDeviceIds).toEqual(["c"]);
+		},
+	);
+
 	function fallback(project: string) {
 		mapProject(project);
 		shareTeam(project);
