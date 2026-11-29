@@ -20,6 +20,31 @@ import {
 	legacyTeamCandidateId,
 } from "./recipient-policy-identifiers.js";
 
+const adminWrites = [
+	["archive", (store: D1CoordinatorStore) => store.archiveGroup("group")],
+	["unarchive", (store: D1CoordinatorStore) => store.unarchiveGroup("group")],
+	["rename", (store: D1CoordinatorStore) => store.renameDevice("group", "device", "New name")],
+	["disable", (store: D1CoordinatorStore) => store.setDeviceEnabled("group", "device", false)],
+] as const;
+
+describe.each(adminWrites)("D1 admin %s", (_action, write) => {
+	it.each([
+		{ success: false, meta: { changes: 1 } },
+		{ success: true, meta: {} },
+	])("rejects malformed write receipt %j", async (receipt) => {
+		const statement = {} as Pick<D1PreparedStatementLike, "bind" | "run">;
+		const prepare = vi.fn(() => statement as D1PreparedStatementLike);
+		statement.bind = vi.fn(prepare);
+		statement.run = vi.fn(async () => receipt);
+		const batch = vi.fn(async () => [receipt]);
+		const store = new D1CoordinatorStore({ prepare, batch });
+
+		await expect(write(store)).rejects.toThrow("device_ownership_authorization_unavailable");
+		expect(batch).toHaveBeenCalledExactlyOnceWith([statement]);
+		expect(statement.run).not.toHaveBeenCalled();
+	});
+});
+
 class SqliteD1Statement implements D1PreparedStatementLike {
 	private bound: unknown[] = [];
 

@@ -17,6 +17,7 @@ import {
  */
 export function registerDeviceRemovalDependentsContract(test: RemovalTest) {
 	registerMembershipRevocation(test);
+	registerMovedScopeRemoval(test);
 	registerLaterGrant(test);
 	registerMembershipRevocationRows(test);
 	registerRemovalEffectIsolation(test);
@@ -129,6 +130,49 @@ function registerMembershipRevocation(test: RemovalTest) {
 			},
 		]);
 	});
+}
+
+function registerMovedScopeRemoval(test: RemovalTest) {
+	for (const method of ["single", "expanded"] as const) {
+		test(`${method} removal revokes a membership after its scope moves to another group`, async ({
+			fixture: f,
+		}) => {
+			const device = await target(f);
+			await enroll(f, device);
+			const scopeId = await scope(f, "moved", device.groupId);
+			const destination = `${f.prefix}-destination`;
+			await f.store.createGroup(destination);
+			await grant(f, scopeId, device.deviceId);
+			// Moving the scope leaves the membership's original group on its row.
+			expect(await f.store.updateScope({ scopeId, groupId: destination })).toMatchObject({
+				group_id: destination,
+			});
+			if (method === "single") await remove(f, device);
+			else {
+				const deviceIds = [device.deviceId];
+				const preview = await f.store.previewDeviceRemoval({ deviceIds });
+				if (preview.kind !== "ready") throw new Error("Removal preview unavailable");
+				expect(
+					await f.store.removeDeviceEnrollments({
+						deviceIds,
+						expectedDigest: preview.expected_digest,
+					}),
+				).toMatchObject({ kind: "removed" });
+			}
+			expect(await membership(f, scopeId, device.deviceId)).toMatchObject({ status: "revoked" });
+			expect(await removalEffects(f, "coordinator_scope_membership_effect_receipts")).toMatchObject(
+				[
+					{
+						scope_id: scopeId,
+						device_id: device.deviceId,
+						group_id: device.groupId,
+						action: "revoke",
+						outcome_applied: 1,
+					},
+				],
+			);
+		});
+	}
 }
 
 function registerLaterGrant(test: RemovalTest) {

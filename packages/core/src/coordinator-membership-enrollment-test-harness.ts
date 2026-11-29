@@ -10,10 +10,34 @@ import {
 export function registerMembershipEnrollmentContract(test: RemovalTest) {
 	registerGrantRaces(test);
 	registerScopeRaces(test);
+	registerSuppressedScopeUpdate(test);
 	registerGrantPreconditions(test);
 	registerGrantReplay(test);
 	registerConflictAuthority(test);
 	registerRetiredReadinessTest(test);
+}
+
+function registerSuppressedScopeUpdate(test: RemovalTest) {
+	test("a skipped scope update reports a conflict and keeps the live group", async ({
+		fixture: f,
+	}) => {
+		const c = await fixture(f, {});
+		const destination = `${f.prefix}-destination`;
+		await f.store.createGroup(destination);
+		await f.exec(
+			"CREATE TRIGGER skip_scope_write BEFORE UPDATE ON coordinator_scopes BEGIN SELECT RAISE(IGNORE); END",
+		);
+		try {
+			await expect(
+				f.store.updateScope({ scopeId: c.scopeId, groupId: destination }),
+			).rejects.toThrow("scope_update_conflict");
+			expect(
+				await f.rows("SELECT group_id FROM coordinator_scopes WHERE scope_id = ?", c.scopeId),
+			).toEqual([{ group_id: c.device.groupId }]);
+		} finally {
+			await f.exec("DROP TRIGGER skip_scope_write");
+		}
+	});
 }
 
 function registerRetiredReadinessTest(test: RemovalTest) {

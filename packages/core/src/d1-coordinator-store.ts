@@ -667,6 +667,11 @@ async function enrollmentWriteBatch(db: D1DatabaseLike, statements: D1PreparedSt
 	return results;
 }
 
+async function adminWriteChanges(db: D1DatabaseLike, statement: D1PreparedStatementLike) {
+	const [result] = await enrollmentWriteBatch(db, [statement]);
+	return legacyDeviceWriteChanges(result);
+}
+
 const RECIPIENT_REVOCATION_SQL = `${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}
 	OR ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}`;
 const RECIPIENT_OWNERSHIP_SQL = DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL;
@@ -2505,7 +2510,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 
 	async archiveGroup(_groupId: string, _archivedAt = nowISO()): Promise<boolean> {
 		return (
-			(await runChanges(
+			(await adminWriteChanges(
+				this.db,
 				this.db
 					.prepare("UPDATE groups SET archived_at = ? WHERE group_id = ? AND archived_at IS NULL")
 					.bind(_archivedAt, _groupId),
@@ -2515,7 +2521,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 
 	async unarchiveGroup(_groupId: string): Promise<boolean> {
 		return (
-			(await runChanges(
+			(await adminWriteChanges(
+				this.db,
 				this.db
 					.prepare(
 						"UPDATE groups SET archived_at = NULL WHERE group_id = ? AND archived_at IS NOT NULL",
@@ -2624,7 +2631,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 
 	async renameDevice(_groupId: string, _deviceId: string, _displayName: string): Promise<boolean> {
 		return (
-			(await runChanges(
+			(await adminWriteChanges(
+				this.db,
 				this.db
 					.prepare(`UPDATE enrolled_devices SET display_name = ?
 					 WHERE group_id = ? AND device_id = ?`)
@@ -2656,10 +2664,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				};
 				if (publicKey !== null) {
 					const write = legacyEnableWriteStatement(input);
-					const [result] = await enrollmentWriteBatch(this.db, [
+					const changes = await adminWriteChanges(
+						this.db,
 						this.db.prepare(write.sql).bind(...write.values),
-					]);
-					if (legacyDeviceWriteChanges(result) === 1) return true;
+					);
+					if (changes === 1) return true;
 				} else if (!input.storeKeyId) return false;
 				const denial = legacyEnableDenialStatement(input);
 				return legacyEnableDenied(
@@ -2670,7 +2679,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			}
 		}
 		return (
-			(await runChanges(
+			(await adminWriteChanges(
+				this.db,
 				this.db
 					.prepare(`UPDATE enrolled_devices SET enabled = ?
 					 WHERE group_id = ? AND device_id = ?`)
