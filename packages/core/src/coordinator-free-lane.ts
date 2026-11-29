@@ -23,6 +23,7 @@ import {
 	syncProjectAllowed,
 	syncVisibilityAllowed,
 } from "./sync-replication.js";
+import { recordSyncTransferReceipts } from "./sync-transfer-activity.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 
@@ -551,6 +552,37 @@ function snapshotReceipt(op: ReplicationOp, context: ApplyContext) {
 	};
 }
 
+/**
+ * A snapshot item is applied under a one-off op ID that nothing else can hold. Its op row and
+ * the transfer receipt apply wrote under that ID are removed again, so snapshot items never
+ * enter the op-ID namespace. An applied item is counted as a snapshot item received, as
+ * bootstrap counts one, and gets its snapshot receipt. Only an item that changed a row here is
+ * known to be applied.
+ */
+function forgetSnapshotItemOp(
+	db: Database,
+	op: ReplicationOp,
+	context: ApplyContext,
+	outcome: { applied: boolean },
+): void {
+	db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(op.op_id);
+	db.prepare(`DELETE FROM sync_transfer_receipts WHERE peer_device_id = ? AND direction = 'receive'
+		AND kind = 'operation' AND transfer_id = ?`).run(context.peerDeviceId, op.op_id);
+	if (!outcome.applied) return;
+	recordSnapshotReceipt(db, snapshotReceipt(op, context));
+	const transferId = JSON.stringify([
+		op.scope_id,
+		op.entity_id,
+		op.op_type,
+		op.clock_rev,
+		op.clock_updated_at,
+		op.clock_device_id,
+	]);
+	recordSyncTransferReceipts(db, context.peerDeviceId, "receive", [transferId], {
+		kind: "snapshot",
+	});
+}
+
 function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals: ApplyTotals) {
 	const total = totals.result;
 	const snapshot = context.snapshotId != null;
@@ -561,16 +593,12 @@ function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals
 		total.skipped += 1;
 		return;
 	}
-	// A snapshot item is applied under a one-off op ID that nothing else can hold, and that
-	// row is removed again, so snapshot items never enter the op-ID namespace.
+	// The authenticated sender is the author apply checks tombstones against, and records a
+	// snapshot deletion for, as it does for the sender's ops.
 	const result = applyReplicationOps(db, [op], context.localDeviceId, context.scanner, {
-		activityPeerDeviceId: snapshot ? undefined : context.peerDeviceId,
+		activityPeerDeviceId: context.peerDeviceId,
 	});
-	if (snapshot) {
-		db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(op.op_id);
-		// Only an item that changed a row here is known to be applied.
-		if (result.applied > 0) recordSnapshotReceipt(db, snapshotReceipt(op, context));
-	}
+	if (snapshot) forgetSnapshotItemOp(db, op, context, { applied: result.applied > 0 });
 	if (result.rejected > 0 || result.errors.length > 0) throw new LaneApplyError(result);
 	total.applied += result.applied;
 	total.skipped += result.skipped;

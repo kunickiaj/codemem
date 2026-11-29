@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyCoordinatorFreeSnapshot } from "./coordinator-free-lane.js";
+import { applyCoordinatorFreeOps, applyCoordinatorFreeSnapshot } from "./coordinator-free-lane.js";
 import { setPeerProjectFilter } from "./index.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -11,7 +11,7 @@ import { ensureDeviceIdentity } from "./sync-identity.js";
 import { updatePeerAddresses } from "./sync-peer-addresses.js";
 import { loadCoordinatorFreeSnapshotPage } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
-import type { SyncMemorySnapshotItem } from "./types.js";
+import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 const PEER = "peer-device";
 const PEER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPeerFixtureKeyNotARealKey000000000000000";
@@ -144,56 +144,97 @@ describe("a snapshot page reads a bounded number of rows", () => {
 	});
 });
 
+/** A snapshot item the peer serves for a memory it created, at a given revision. */
+function peerItem(entityId: string, rev: number, title = entityId): SyncMemorySnapshotItem {
+	const at = `2026-11-2${rev}T00:00:00.000Z`;
+	return {
+		entity_id: entityId,
+		op_type: "upsert",
+		payload_json: JSON.stringify({
+			kind: "discovery",
+			title,
+			subtitle: null,
+			body_text: `${title} body`,
+			narrative: null,
+			facts: null,
+			concepts: null,
+			files_read: null,
+			files_modified: null,
+			tags_text: "",
+			active: 1,
+			deleted_at: null,
+			visibility: "shared",
+			workspace_id: null,
+			workspace_kind: null,
+			actor_id: null,
+			actor_display_name: null,
+			origin_source: null,
+			trust_state: null,
+			confidence: 0.5,
+			metadata_json: {},
+			created_at: at,
+			updated_at: at,
+			project: "lane",
+			scope_id: "local-default",
+			origin_device_id: PEER,
+		}),
+		clock_rev: rev,
+		clock_updated_at: at,
+		clock_device_id: PEER,
+	};
+}
+
+function applyItems(items: SyncMemorySnapshotItem[], snapshotId = "snap-1") {
+	return applyCoordinatorFreeSnapshot(store.db, items, {
+		localDeviceId: local,
+		peerDeviceId: PEER,
+		peerFingerprint: fingerprintPublicKey(PEER_KEY),
+		snapshotId,
+	});
+}
+
+function peerDelete(entityId: string, rev: number): SyncMemorySnapshotItem {
+	return {
+		entity_id: entityId,
+		op_type: "delete",
+		payload_json: null,
+		clock_rev: rev,
+		clock_updated_at: `2026-11-2${rev}T00:00:00.000Z`,
+		clock_device_id: PEER,
+	};
+}
+
+/** An op the peer sends incrementally, carrying the same content as a snapshot item. */
+function peerOp(item: SyncMemorySnapshotItem, opId: string): ReplicationOp {
+	return {
+		op_id: opId,
+		entity_type: "memory_item",
+		entity_id: item.entity_id,
+		op_type: item.op_type,
+		payload_json: item.payload_json,
+		clock_rev: item.clock_rev,
+		clock_updated_at: item.clock_updated_at,
+		clock_device_id: PEER,
+		device_id: PEER,
+		created_at: item.clock_updated_at,
+		scope_id: "local-default",
+	};
+}
+
+const applyOps = (ops: ReplicationOp[]) =>
+	applyCoordinatorFreeOps(store.db, ops, {
+		localDeviceId: local,
+		peerDeviceId: PEER,
+		peerFingerprint: fingerprintPublicKey(PEER_KEY),
+	});
+
+const live = (key: string) =>
+	store.db
+		.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ? AND active = 1")
+		.pluck()
+		.get(key);
+
 describe("applying a snapshot item from the peer", () => {
-	/** A snapshot item the peer serves for a memory it created, at a given revision. */
-	function peerItem(entityId: string, rev: number, title = entityId): SyncMemorySnapshotItem {
-		const at = `2026-11-2${rev}T00:00:00.000Z`;
-		return {
-			entity_id: entityId,
-			op_type: "upsert",
-			payload_json: JSON.stringify({
-				kind: "discovery",
-				title,
-				subtitle: null,
-				body_text: `${title} body`,
-				narrative: null,
-				facts: null,
-				concepts: null,
-				files_read: null,
-				files_modified: null,
-				tags_text: "",
-				active: 1,
-				deleted_at: null,
-				visibility: "shared",
-				workspace_id: null,
-				workspace_kind: null,
-				actor_id: null,
-				actor_display_name: null,
-				origin_source: null,
-				trust_state: null,
-				confidence: 0.5,
-				metadata_json: {},
-				created_at: at,
-				updated_at: at,
-				project: "lane",
-				scope_id: "local-default",
-				origin_device_id: PEER,
-			}),
-			clock_rev: rev,
-			clock_updated_at: at,
-			clock_device_id: PEER,
-		};
-	}
-
-	function applyItems(items: SyncMemorySnapshotItem[], snapshotId = "snap-1") {
-		return applyCoordinatorFreeSnapshot(store.db, items, {
-			localDeviceId: local,
-			peerDeviceId: PEER,
-			peerFingerprint: fingerprintPublicKey(PEER_KEY),
-			snapshotId,
-		});
-	}
-
 	const row = (key: string) =>
 		store.db
 			.prepare("SELECT title, active, rev FROM memory_items WHERE import_key = ?")
@@ -273,5 +314,41 @@ describe("applying a snapshot item from the peer", () => {
 		applyItems([peerItem("once", 1)]);
 
 		expect(applyItems([peerItem("once", 1)])).toMatchObject({ applied: 0, rejections: [] });
+	});
+});
+
+describe("tombstones and accounting for snapshot items", () => {
+	it("keeps a snapshot deletion of a memory it never had from letting an older op create it", () => {
+		applyItems([peerDelete("never-here", 5)]);
+
+		const result = applyOps([peerOp(peerItem("never-here", 3), "older-upsert")]);
+
+		expect(result).toMatchObject({ applied: 0, rejections: [] });
+		expect(live("never-here")).toBe(0);
+		expect(store.db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBe(0);
+		expect(
+			store.db
+				.prepare("SELECT import_key, author_device_id, clock_rev FROM memory_tombstones")
+				.all(),
+		).toEqual([{ import_key: "never-here", author_device_id: PEER, clock_rev: 5 }]);
+	});
+
+	it("doesn't create from a snapshot a memory its author deleted later", () => {
+		applyOps([peerOp(peerDelete("deleted-later", 5), "newer-delete")]);
+
+		const result = applyItems([peerItem("deleted-later", 3)]);
+
+		expect(result).toMatchObject({ applied: 0, rejections: [] });
+		expect(live("deleted-later")).toBe(0);
+	});
+
+	it("counts an applied item as a snapshot item received, and leaves no receipt under its op ID", () => {
+		applyItems([peerItem("counted", 1)]);
+
+		expect(
+			store.db
+				.prepare("SELECT kind, COUNT(*) AS n FROM sync_transfer_receipts GROUP BY kind")
+				.all(),
+		).toEqual([{ kind: "snapshot", n: 1 }]);
 	});
 });
