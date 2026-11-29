@@ -7,6 +7,8 @@ import {
 } from "./project-boundary-migration-records.js";
 import { withdrawnIdentityDeviceIds } from "./recipient-policy-reconciliation.js";
 
+export const PROJECT_MOVE_RECIPIENTS_PENDING = "project_move_recipients_pending";
+
 /*
  * While a Project is held, reconciliation leaves copied devices alone unless
  * their person was withdrawn after the hold began.

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
 import {
 	getProjectBoundaryMigrationHold,
+	PROJECT_MOVE_RECIPIENTS_PENDING,
 	type ProjectBoundaryMigrationHold,
 	recordHoldWithdrawnDevices,
 } from "./project-boundary-migration-hold.js";
@@ -139,7 +140,6 @@ interface Lease {
 const DEFAULT_LEASE_DURATION_MS = 60_000;
 const DELIVERED_COPY_WARNING = true as const;
 const CONTROL_CHARACTER = /\p{Cc}/u;
-const PROJECT_MOVE_RECIPIENTS_PENDING = "project_move_recipients_pending";
 const RETRYABLE_ACTIVE_AUTHORITY_ERRORS = new Set([
 	PROJECT_MOVE_RECIPIENTS_PENDING,
 	"recipient_policy_capability_undetermined",
@@ -147,6 +147,7 @@ const RETRYABLE_ACTIVE_AUTHORITY_ERRORS = new Set([
 	"recipient_policy_snapshot_not_fresh",
 ]);
 const SAFE_RECONCILIATION_ERRORS = new Set([
+	PROJECT_MOVE_RECIPIENTS_PENDING,
 	"recipient_policy_active_managed_scope_required",
 	"recipient_policy_boundary_assigned_elsewhere",
 	"recipient_policy_shared_scope_boundary",
@@ -2201,7 +2202,8 @@ async function executeRecipientPolicyReconciliation(
 		authority(run, { safeErrorCode, now: run.effects.now() });
 		const waiting =
 			safeErrorCode === "recipient_policy_snapshot_not_fresh" ||
-			safeErrorCode === RECIPIENT_POLICY_SHARED_SCOPE_CODE;
+			safeErrorCode === RECIPIENT_POLICY_SHARED_SCOPE_CODE ||
+			safeErrorCode === PROJECT_MOVE_RECIPIENTS_PENDING;
 		return result(
 			run.projectId,
 			waiting ? "waiting" : "needs_attention",
