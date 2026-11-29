@@ -23,28 +23,53 @@ function sourceRowsText(rows: Array<{ source_scope_id: string; remaining_rows: n
 	return rows
 		.map(
 			({ source_scope_id, remaining_rows }) =>
-				`${source_scope_id}: ${remaining_rows} rows still in the older scope.`,
+				`${source_scope_id}: ${remaining_rows} rows still in the older sharing setup.`,
 		)
 		.join("\n");
 }
 
+const STAYS = "Stays in its older sharing setup because";
+
 function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>): string {
 	switch (report.state) {
-		case "off":
-			return sourceRowsText(report.adopted_sources) || "Project migration reporting is off.";
 		case "not_applicable":
 			return "This device uses basic peer sync. No Project migration is needed.";
 		case "waiting_for_coordinator":
 			return "Coordinator settings are missing. Existing sharing stays in effect.";
 		case "local_report": {
 			const counts = report.projects;
+			const moves = report.project_moves;
 			const observed = counts
-				? `Project candidates: ${counts.candidate_projects}. Projects in multiple setups: ${counts.multiple_sources}. Locally authored rows in those setups: ${counts.own_source_rows}.`
+				? `Locally authored rows in older setups: ${counts.own_source_rows}.`
 				: "The local Project inventory is unavailable.";
 			return [
+				...(moves
+					? [
+							`Project candidates: ${moves.length}. Projects in multiple setups: ${moves.filter((project) => project.multipleSources).length}.`,
+						]
+					: []),
 				observed,
 				sourceRowsText(report.adopted_sources),
 				`Local filter evidence: ${report.local_filters}. Other devices have not been checked.`,
+				...(moves ?? []).flatMap(({ projectName, plan, multipleSources, mappingConflict }) => {
+					if (multipleSources) return [`${projectName}: ${STAYS} it was found in more than one.`];
+					if (!plan) return [`${projectName}: Add a Git remote to identify this Project.`];
+					if (mappingConflict)
+						return [`${projectName}: ${STAYS} this device already shares it another way.`];
+					if (plan.teamInAnotherGroup)
+						return [`${projectName}: ${STAYS} its Team belongs to another coordinator group.`];
+					return [
+						`${projectName}: ${recipientNames(plan.recipients)}`,
+						...teamPlanNotices(plan),
+						...plan.unlinkedDevices.map(
+							({ name }) => `  In Devices, link ${name} to a person or remove it.`,
+						),
+						...plan.newReceivers.map(({ name }) => `  ${name} will start receiving this Project.`),
+						...plan.excludedDevices.map(
+							({ name }) => `  ${name} will stop receiving this Project.`,
+						),
+					];
+				}),
 				report.maintenance_window,
 				report.storage_fence,
 			]
@@ -52,6 +77,28 @@ function reportText(report: ReturnType<typeof readLocalProjectMigrationReport>):
 				.join("\n");
 		}
 	}
+}
+
+function teamPlanNotices(plan: {
+	skippedAssumedTeam?: string;
+	formerTeamMembers?: string[];
+	needsAttention: boolean;
+}) {
+	const lines: string[] = [];
+	if (plan.skippedAssumedTeam)
+		lines.push(
+			`  ${plan.skippedAssumedTeam} is not a recipient because some Team members do not receive this Project.`,
+		);
+	if (plan.formerTeamMembers?.length)
+		lines.push(
+			`  Share this Project directly with ${plan.formerTeamMembers.join(", ")} or deactivate them.`,
+		);
+	else if (plan.needsAttention) lines.push(`  ${STAYS} its current access couldn't be confirmed.`);
+	return lines;
+}
+
+function recipientNames(recipients: ReadonlyArray<{ name: string }>): string {
+	return recipients.map(({ name }) => name).join(", ") || "No recipients found";
 }
 
 function migrationStatus(opts: DbOpts & ConfigOpts & JsonOpts) {
@@ -76,6 +123,14 @@ function migrationStatus(opts: DbOpts & ConfigOpts & JsonOpts) {
 				p.log.info(
 					[
 						reportText(report),
+						report.mode === "off" &&
+							"Project migration is off on this device. No move request was sent.",
+						...(report.waiting_for_devices ?? []).map(({ projectName, reason, devices }) => {
+							const names = devices.map(({ name }) => name).join(", ");
+							if (reason === "devices_not_updated")
+								return `${projectName}: Waiting for ${names}. Update Codemem there and turn on Project migration.`;
+							return `${projectName}: Waiting for ${names} to finish setup. This clears when ${devices.length === 1 ? "the device next syncs" : "the devices next sync"}.`;
+						}),
 						report.backup &&
 							`Project migration backup: ${report.backup.path} (${report.backup.size_bytes} bytes).`,
 					]

@@ -1,8 +1,9 @@
-import type { Database } from "./db.js";
+import { type Database, tableExists } from "./db.js";
 import {
 	derivePolicyTeamDeviceEligibility,
 	isWithdrawnPolicyIdentity,
 } from "./policy-team-device-eligibility.js";
+import { projectMoveTeamExclusions, projectMoveTeamLinks } from "./project-move-team-links.js";
 import { denyOverlayRow } from "./recipient-policy-deny-overlay.js";
 import {
 	isStrictRecipientPolicyId,
@@ -99,6 +100,10 @@ export interface RecipientPolicyDerivationProjectRecipient {
 	recipientId: string;
 	status: string;
 }
+
+type DatabaseProjectRecipient = RecipientPolicyDerivationProjectRecipient & {
+	excludedDeviceIds?: ReadonlySet<string>;
+};
 
 export interface RecipientPolicyEffectiveDeviceSource {
 	kind: "direct_identity" | "team_membership";
@@ -542,6 +547,7 @@ interface StoredProjectRecipientRow {
 	recipient_kind: string;
 	recipient_id: string;
 	status: string;
+	provenance: string;
 	updated_at: string;
 }
 
@@ -565,7 +571,7 @@ function canonicalProjectRecipientRows(
 	];
 	const rows = db
 		.prepare(
-			`SELECT canonical_project_identity, recipient_kind, recipient_id, status, updated_at
+			`SELECT canonical_project_identity, recipient_kind, recipient_id, status, provenance, updated_at
 			 FROM project_recipients
 			 WHERE canonical_project_identity IN (SELECT value FROM json_each(?))
 			 ORDER BY recipient_kind, recipient_id`,
@@ -595,16 +601,101 @@ function canonicalProjectRecipientRows(
 	}));
 }
 
+export function activeProjectRecipientIds(
+	db: Database,
+	projectIdentity: string,
+	kind: "team" | "identity",
+): string[] {
+	return canonicalProjectRecipientRows(db, projectIdentity)
+		.filter((row) => row.recipient_kind === kind && row.status === "active")
+		.map((row) => row.recipient_id);
+}
+
 export function deriveRecipientPolicyEffectiveDevicesFromDatabase(
 	db: Database,
 	canonicalProjectIdentity: string,
+	options: {
+		proposedRecipients?: ReadonlyArray<
+			Pick<DatabaseProjectRecipient, "recipientKind" | "recipientId" | "excludedDeviceIds">
+		>;
+	} = {},
 ): StrictRecipientPolicyEffectiveDeviceDerivation {
 	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
 	const canonicalIdentity = canonicalRepositoryProjectIdentity(
 		repositoryIdentities,
 		canonicalProjectIdentity,
 	);
-	const projectRecipients = canonicalProjectRecipientRows(db, canonicalIdentity);
+	const projectRecipients =
+		options.proposedRecipients?.map((recipient) => ({
+			...recipient,
+			canonicalProjectIdentity: canonicalIdentity,
+			status: "active",
+		})) ?? readDerivationRecipients(db, canonicalIdentity);
+	const derived = deriveRecipientPolicyEffectiveDevices({
+		canonicalProjectIdentity: canonicalIdentity,
+		projectRecipients,
+		...readRecipientPolicyBindings(db),
+	});
+	return applyMigrationDirectExclusions(derived, projectRecipients);
+}
+
+function applyMigrationDirectExclusions(
+	derived: StrictRecipientPolicyEffectiveDeviceDerivation,
+	recipients: DatabaseProjectRecipient[],
+) {
+	const excluded = new Map<string, ReadonlySet<string>>();
+	for (const row of recipients) {
+		if (row.recipientKind === "identity" && row.excludedDeviceIds?.size)
+			excluded.set(row.recipientId, row.excludedDeviceIds);
+	}
+	if (!excluded.size) return derived;
+	const devices = derived.devices.flatMap((device) => {
+		if (!excluded.get(device.identityId)?.has(device.deviceId)) return [device];
+		// The migration-created share cannot override the older setup's device exclusion.
+		const sources = device.sources.filter(({ kind }) => kind !== "direct_identity");
+		return sources.length ? [{ ...device, sources }] : [];
+	});
+	return { ...derived, devices, desiredDevicesDigest: recipientPolicyDevicesDigest(devices) };
+}
+
+function readDerivationRecipients(db: Database, projectId: string) {
+	const rows = canonicalProjectRecipientRows(db, projectId);
+	const migrated = (row: StoredProjectRecipientRow) =>
+		row.recipient_kind === "identity" &&
+		row.provenance === "project_boundary_migration" &&
+		row.status === "active";
+	const excludedDeviceIds = rows.some(migrated)
+		? migratedProjectExclusions(db, projectId)
+		: undefined;
+	return rows.map((row) => ({
+		canonicalProjectIdentity: row.canonical_project_identity,
+		recipientKind: row.recipient_kind,
+		recipientId: row.recipient_id,
+		status: row.status,
+		...(migrated(row) && excludedDeviceIds?.size ? { excludedDeviceIds } : {}),
+	}));
+}
+
+function migratedProjectExclusions(db: Database, projectId: string) {
+	if (!tableExists(db, "project_boundary_migrations")) return undefined;
+	const source = db
+		.prepare(`SELECT s.scope_id, s.group_id, s.coordinator_id, s.kind
+		FROM project_scope_mappings m JOIN project_boundary_migrations b ON b.boundary_scope_id = m.scope_id
+		JOIN replication_scopes s ON s.scope_id = b.source_scope_id
+		WHERE m.workspace_identity = ?
+		AND b.state = 'committed' AND s.authority_type = 'coordinator'
+		AND s.group_id IS NOT NULL AND s.coordinator_id IS NOT NULL LIMIT 1`)
+		.get(projectId) as Parameters<typeof projectMoveTeamLinks>[1] | undefined;
+	if (!source) return undefined;
+	return projectMoveTeamExclusions(db, projectMoveTeamLinks(db, source, []).targets);
+}
+
+function readRecipientPolicyBindings(
+	db: Database,
+): Omit<
+	DeriveRecipientPolicyEffectiveDevicesInput,
+	"canonicalProjectIdentity" | "projectRecipients"
+> {
 	const identities = db
 		.prepare("SELECT actor_id, status, merged_into_actor_id FROM actors ORDER BY actor_id")
 		.all() as Array<{ actor_id: string; status: string; merged_into_actor_id: string | null }>;
@@ -625,14 +716,7 @@ export function deriveRecipientPolicyEffectiveDevicesFromDatabase(
 		assignment_version: number;
 	}>;
 	const teamDeviceDecisions = readEffectiveTeamDeviceDecisions(db);
-	return deriveRecipientPolicyEffectiveDevices({
-		canonicalProjectIdentity: canonicalIdentity,
-		projectRecipients: projectRecipients.map((row) => ({
-			canonicalProjectIdentity: row.canonical_project_identity,
-			recipientKind: row.recipient_kind,
-			recipientId: row.recipient_id,
-			status: row.status,
-		})),
+	return {
 		identities: identities.map((row) => ({
 			identityId: row.actor_id,
 			status: row.status,
@@ -660,7 +744,7 @@ export function deriveRecipientPolicyEffectiveDevicesFromDatabase(
 			status: row.status,
 			assignmentVersion: row.assignment_version,
 		})),
-	});
+	};
 }
 
 function authorityRow(row: Record<string, unknown>): RecipientPolicyAuthorityStateRecord {

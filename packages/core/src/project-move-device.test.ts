@@ -217,7 +217,9 @@ it("commits the move record and hold before exposing the remapped Project or new
 	expect((await announce()).status).toBe("refreshed");
 
 	expect(mappedScope()).toBe(boundary);
-	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({ held: true });
+	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({
+		held: true,
+	});
 });
 
 it("does not publish the new proof or leave a hold when the remap fails", async () => {

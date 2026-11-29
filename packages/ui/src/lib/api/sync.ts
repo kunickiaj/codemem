@@ -3,6 +3,7 @@
  * the manual sync-now trigger. Every request in this file hits
  * /api/sync/* or /api/sync/run/* on the viewer. */
 
+import type { ProjectMoveIssue } from "@codemem/core";
 import {
 	RECIPIENT_POLICY_TEAM_CREATE_ERROR_CODES,
 	RECIPIENT_POLICY_TEAM_RENAME_ERROR_CODES,
@@ -635,6 +636,7 @@ export interface ShareOperationList {
 
 export interface ProjectScopeInventoryResult {
 	projects: ProjectScopeInventoryProject[];
+	migration_issues?: ProjectMoveIssue[];
 	total: number;
 	limit: number;
 	offset: number;

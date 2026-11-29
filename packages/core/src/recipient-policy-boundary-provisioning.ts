@@ -1,5 +1,9 @@
 import type { Database } from "./db.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
+import {
+	getProjectBoundaryMigrationHold,
+	PROJECT_MOVE_RECIPIENTS_PENDING,
+} from "./project-boundary-migration-hold.js";
 import { bindProjectOwnerInTransaction } from "./recipient-policy-onboarding.js";
 import {
 	createRecipientPolicyBoundaryInspector,
@@ -138,6 +142,12 @@ export function provisionRecipientPolicyBoundary(
 ): Promise<void> {
 	return serializeRecipientPolicyPublicationMutation(db, async () => {
 		const { groupId, initiatingDeviceId } = deps;
+		const boundaryId = managedProjectScopeId(
+			groupId,
+			canonicalProject(db, input.canonicalProjectIdentity),
+		);
+		if (getProjectBoundaryMigrationHold(db, boundaryId)?.held)
+			throw new Error(PROJECT_MOVE_RECIPIENTS_PENDING);
 		const refusal = recipientPolicyBoundaryRefusal(db, { ...input, groupIds: [groupId] });
 		if (refusal) throw new Error(refusal);
 		const { project, requiredCapabilityDeviceIds } = planRecipientPolicyBoundary(db, {

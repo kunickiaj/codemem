@@ -74,23 +74,22 @@ Backward compatibility:
 - when `sync_coordinator_groups` is set, the first entry becomes the legacy single-group value for compatibility with
   older surfaces
 
-### Boundary migration rollout setting
+### Project migration report
 
 `sync_boundary_migration=on` enables Project moves and advertises support for
 them in coordinator presence. It defaults to `off` and can be overridden with
 `CODEMEM_SYNC_BOUNDARY_MIGRATION`. With migration off, the device still records
 moves so it can reconcile received copies, but it does not remap Projects or
-restamp memories it authored.
-
-| Value | `codemem sync migration status` behavior |
-| --- | --- |
-| `off` | Report that the migration is off. |
-| `report`, `on` | Read the local database and report Project candidates and filter evidence. The report itself never starts a move. |
+restamp memories it authored. The `codemem sync migration status` command works
+at either setting and lists the planned recipients and devices that would start
+or stop receiving each Project.
+The report and Projects show which devices need an update or still need setup.
+The last answer from the coordinator survives a restart.
 
 Use `--json` for counts or `--db-path` and `--config` to inspect a particular install.
-The report sends no requests and does not change sharing or advertise readiness. A
-candidate is a Project found locally. It does not imply that every device would keep
-the same access. `projects: null` means the inventory is unavailable. `local_filters`
+The report sends no requests and does not change sharing. It uses the membership
+information on this device, which may be older than the coordinator's records.
+`projects: null` means the inventory is unavailable. `local_filters`
 includes restrictions on pairings, retained pairing settings, active group templates
 and effective config settings. `unknown` means the report could not classify them.
 

@@ -2,6 +2,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wakeRecipientPoliciesForProjectIdentities } from "./device-identity-binding.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
+import { clearProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
+import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import {
 	provisionRecipientPolicyBoundary,
 	type RecipientPolicyBoundaryDependencies,
@@ -253,6 +255,79 @@ beforeEach(() => {
 });
 
 afterEach(() => db.close());
+
+describe("migration hold before recipient-policy boundary provisioning", () => {
+	it("cannot provision a boundary after the coordinator copied members but its reply was lost", async () => {
+		insertNeverSharedProject(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { boundary, effects, members } = coordinator(db);
+		members.add(OWNER_DEVICE);
+		db.prepare(`INSERT INTO project_boundary_migrations
+			(boundary_scope_id,source_scope_id,state,generation,admin_intent_json,created_at,updated_at)
+			VALUES (?, 'older', 'requested', 1, ?, ?, ?)`).run(
+			BOUNDARY,
+			JSON.stringify(PROJECT),
+			at(),
+			at(),
+		);
+
+		expect(await reconcile(db, effects, "worker-after-lost-reply")).toMatchObject({
+			status: "waiting",
+			safeErrorCode: "project_move_recipients_pending",
+		});
+		expect(boundary.createOrGetBoundary).not.toHaveBeenCalled();
+		expect(boundary.grantMembership).not.toHaveBeenCalled();
+		expect(effects.grant).not.toHaveBeenCalled();
+		expect(effects.revoke).not.toHaveBeenCalled();
+		expect(mappings(db)).toEqual([]);
+	});
+
+	it("waits for a migration hold before provisioning an unmapped Project", async () => {
+		const memoryId = insertNeverSharedProject(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { boundary, effects, members } = coordinator(db);
+		recordProjectBoundaryMigration(db, {
+			boundaryScopeId: BOUNDARY,
+			sourceScopeId: "older",
+			state: "committed",
+			generation: 1,
+			now: at(),
+		});
+
+		const held = await reconcile(db, effects, "worker-held");
+		expect(held).toMatchObject({
+			status: "waiting",
+			safeErrorCode: "project_move_recipients_pending",
+		});
+		expect(boundary.createOrGetBoundary).not.toHaveBeenCalled();
+		expect(boundary.grantMembership).not.toHaveBeenCalled();
+		expect(boundary.refreshAuthorization).not.toHaveBeenCalled();
+		expect(effects.grant).not.toHaveBeenCalled();
+		expect(effects.revoke).not.toHaveBeenCalled();
+		expect(members.size).toBe(0);
+		expect(mappings(db)).toEqual([]);
+		expect(scopeOf(db, memoryId)).toBe("local-default");
+
+		expect(
+			clearProjectBoundaryMigrationHold(db, {
+				boundaryScopeId: BOUNDARY,
+				generation: 1,
+				reason: "recipients_changed",
+				now: at(),
+			}),
+		).toBe(true);
+		const released = await reconcile(db, effects, "worker-released");
+		expect(released.safeErrorCode).toBeNull();
+		expect(boundary.createOrGetBoundary).toHaveBeenCalledOnce();
+		expect(boundary.grantMembership).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ scopeId: BOUNDARY, deviceId: OWNER_DEVICE, role: "admin" }),
+		);
+		expect(mappings(db)).toEqual([{ workspace_identity: PROJECT, scope_id: BOUNDARY }]);
+		expect(scopeOf(db, memoryId)).toBe(BOUNDARY);
+	});
+});
 
 describe("recipient-policy boundary provisioning", () => {
 	it("gives a never-shared Project a boundary for a Team, and a member who joins later receives it", async () => {

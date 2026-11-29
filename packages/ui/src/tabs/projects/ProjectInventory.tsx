@@ -4,6 +4,7 @@ import type {
 	ProjectsInventoryViewModel,
 } from "../projects-inventory-model";
 import { ProjectClusterRow } from "./ProjectClusterRow";
+import { ProjectMigrationNotices } from "./ProjectMigrationNotices";
 import { ProjectRow } from "./ProjectRow";
 
 interface ProjectInventoryProps {
@@ -19,6 +20,18 @@ export function ProjectInventory({ callbacks, error, view }: ProjectInventoryPro
 				{error}
 			</div>
 		);
+	return (
+		<>
+			<ProjectMigrationNotices issues={view.migrationIssues} />
+			<ProjectInventoryTable callbacks={callbacks} view={view} />
+		</>
+	);
+}
+
+function ProjectInventoryTable({
+	callbacks,
+	view,
+}: Pick<ProjectInventoryProps, "callbacks" | "view">) {
 	if (view.rows.length === 0) return <div className="settings-note">No matching projects</div>;
 	return (
 		<table className="project-inventory-table">

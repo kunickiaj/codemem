@@ -425,7 +425,7 @@ describe("Projects tab", () => {
 		expect(document.getElementById("projectsInventorySkeleton")).not.toBeNull();
 		expect(document.body.textContent).not.toContain("No matching projects");
 		expect(document.querySelector("option[value='needs_attention']")?.textContent).toBe(
-			"Needs attention",
+			"Sharing warnings",
 		);
 	});
 
@@ -441,6 +441,62 @@ describe("Projects tab", () => {
 			expect.objectContaining({ limit: 250 }),
 		);
 		expect(document.getElementById("projectsInventorySkeleton")).toBeNull();
+	});
+
+	it("shows which Projects need a device update, a linked person, or attention", async () => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
+			...inventoryPage(),
+			migration_issues: [
+				{
+					projectIdentity: "repo:docs",
+					projectName: "Docs",
+					reason: "devices_not_updated",
+					devices: [{ deviceId: "a", name: "Office Mac" }],
+				},
+				{
+					projectIdentity: "repo:site",
+					projectName: "Site",
+					reason: "unlinked_devices",
+					devices: [{ deviceId: "b", name: "Laptop" }],
+				},
+				{
+					projectIdentity: "repo:web",
+					projectName: "Web",
+					reason: "multiple_sources",
+					devices: [],
+				},
+				{
+					projectIdentity: "repo:notes",
+					projectName: "Notes",
+					reason: "device_keys_missing",
+					devices: [{ deviceId: "c", name: "Studio Mac" }],
+				},
+				{
+					projectIdentity: "repo:archive",
+					projectName: "Archive",
+					reason: "team_in_another_group",
+					devices: [],
+				},
+			],
+		});
+		initProjectsTab(() => {});
+		await loadProjectsData();
+
+		const text = document.querySelector('[aria-label="Project sharing migration"]')?.textContent;
+		expect(text).toContain(
+			"Docs: Waiting for Office Mac. Update Codemem there and turn on Project migration.",
+		);
+		expect(text).toContain("Site: In Devices, link Laptop to a person or remove it.");
+		expect(text).toContain(
+			"Web: Stays in its older sharing setup because it was found in more than one.",
+		);
+		expect(text).toContain(
+			"Notes: Waiting for Studio Mac to finish setup. This clears when the device next syncs.",
+		);
+		expect(text).toContain(
+			"Archive: Stays in its older sharing setup because its Team belongs to another coordinator group.",
+		);
+		expect(text).not.toMatch(/\b(space|scope)\b/i);
 	});
 
 	it("keeps Advanced recovery snapshots untouched when Project Team-name refresh fails", async () => {
@@ -1695,7 +1751,7 @@ describe("Projects cached recipient presentation", () => {
 			workspace_identity: "cwd:/workspace/filtered-project",
 		});
 		const status = document.getElementById("projectsStatusFilter") as HTMLSelectElement;
-		status.append(new Option("Needs attention", "needs_attention"));
+		status.append(new Option("Sharing warnings", "needs_attention"));
 		status.value = "needs_attention";
 		vi.mocked(api.loadProjectScopeInventory).mockImplementation(async (input = {}) =>
 			inventoryPage(
@@ -3792,7 +3848,7 @@ describe("Projects cached recipient presentation", () => {
 
 		expect(document.body.textContent).toContain("Suggestion: ExampleCo Work is suggested");
 		expect(document.body.textContent).toContain(
-			"Needs attention: Another project is also named api.",
+			"Sharing warnings: Another project is also named api.",
 		);
 	});
 

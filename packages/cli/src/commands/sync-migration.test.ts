@@ -1,7 +1,13 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect } from "@codemem/core";
+import {
+	connect,
+	connectReadOnly,
+	listProjectMoveIssues,
+	readCoordinatorSyncConfig,
+	runProjectMoves,
+} from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildSyncMigrationCommand } from "./sync-migration.js";
 
@@ -57,6 +63,7 @@ it("distinguishes a fresh peer install from a configured coordinator that cannot
 		storage_fence: expect.stringContaining("does not erase data from disk"),
 		projects: null,
 		adopted_sources: [],
+		project_moves: [],
 	});
 	expect(fetch).not.toHaveBeenCalled();
 });
@@ -74,7 +81,7 @@ it("does not create a missing database or classify a damaged config as peer-only
 	expect(process.exitCode).toBe(1);
 });
 
-it("reports the local backup path and byte size even when migration reporting is off", async () => {
+it("reports the local backup path and byte size even when migration is off", async () => {
 	connect(dbPath).close();
 	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
 	const backup = `${dbPath}.before-project-moves.sqlite`;
@@ -89,9 +96,9 @@ it("reports the local backup path and byte size even when migration reporting is
 		["status", "--db-path", dbPath, "--config", configPath],
 		{ from: "user" },
 	);
-	expect(output.mock.calls.map(([chunk]) => String(chunk)).join("")).toContain(
-		`${backup} (7 bytes)`,
-	);
+	const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+	expect(text).toContain(`${backup} (7 bytes)`);
+	expect(text).toContain("Project migration is off on this device. No move request was sent.");
 });
 
 it("tells the person in text what the storage fence does not erase and how to recover", async () => {
@@ -111,4 +118,110 @@ it("tells the person in text what the storage fence does not erase and how to re
 	const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
 	expect(text).toContain("does not erase data from disk");
 	expect(text).toContain("leave the project_* tables unchanged");
+});
+
+it("prints one line each for the devices that would start and stop receiving a Project", async () => {
+	const db = connect(dbPath);
+	db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
+		VALUES ('old','Older setup','team','coordinator','https://coordinator.example','test','now','now');
+		INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
+		VALUES ('repo:journal','repo:journal','old','now','now');
+		INSERT INTO scope_memberships(scope_id,device_id,updated_at) VALUES ('old','desktop','now'), ('old','tablet','now');
+		INSERT INTO actors(actor_id,display_name,status,created_at,updated_at)
+		VALUES ('pat','Pat','active','now','now'), ('lee','Lee','deactivated','now','now');
+		INSERT INTO identity_devices(device_id,identity_id,display_name,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
+		VALUES ('desktop','pat','Desktop','active','test','1','native','desktop','now','now'),
+		       ('laptop','pat','Laptop','active','test','1','native','laptop','now','now'),
+		       ('tablet','lee','Tablet','active','test','1','native','tablet','now','now');`);
+	db.close();
+	writeFileSync(
+		configPath,
+		JSON.stringify({
+			sync_coordinator_url: "https://coordinator.example",
+			sync_coordinator_group: "test",
+		}),
+	);
+	const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+	await buildSyncMigrationCommand().parseAsync(
+		["status", "--db-path", dbPath, "--config", configPath],
+		{ from: "user" },
+	);
+	const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+	expect(text).toContain("repo:journal: Pat");
+	expect(text.match(/\w+ will start receiving this Project\./g)).toEqual([
+		"Laptop will start receiving this Project.",
+	]);
+	expect(text.match(/\w+ will stop receiving this Project\./g)).toEqual([
+		"Tablet will stop receiving this Project.",
+	]);
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+it("reports the latest waiting device after reopening the store and drops it after the move", async () => {
+	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
+	const raw = {
+		sync_coordinator_url: "https://coordinator.example",
+		sync_coordinator_group: "test",
+		sync_coordinator_admin_secret: "test-admin",
+	};
+	writeFileSync(configPath, JSON.stringify(raw));
+	const db = connect(dbPath);
+	try {
+		db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
+			VALUES ('old','Older setup','team','coordinator','https://coordinator.example','test','now','now');
+			INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
+			VALUES ('repo:journal','repo:journal','old','now','now');
+			INSERT INTO actors(actor_id,display_name,status,created_at,updated_at) VALUES ('pat','Pat','active','now','now');
+			INSERT INTO identity_devices(device_id,identity_id,display_name,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
+			VALUES ('desktop','pat','Desktop','active','test','1','native','desktop','now','now'),
+			       ('laptop','pat','Office Laptop','active','test','1','native','laptop','now','now');`);
+		const config = readCoordinatorSyncConfig(raw);
+		const access = {
+			authorized: ["desktop", "laptop"],
+			enrollments: new Map(
+				["desktop", "laptop"].map((id) => [id, { enabled: true, identityId: "pat" }]),
+			),
+		};
+		const pass = (move: NonNullable<Parameters<typeof runProjectMoves>[3]>["move"]) =>
+			runProjectMoves(db, config, "desktop", {
+				readAccess: async () => access,
+				readMoveLog: async () => ({ moves: [] }),
+				readTeamRemovals: async () => [],
+				move,
+			});
+		await pass(async () => ({ kind: "devices_not_updated", deviceIds: ["desktop"] }));
+		await pass(async () => ({ kind: "device_keys_missing", deviceIds: ["laptop"] }));
+
+		const reopened = connectReadOnly(dbPath);
+		try {
+			expect(listProjectMoveIssues(reopened)).toMatchObject([
+				{ reason: "device_keys_missing", devices: [{ deviceId: "laptop", name: "Office Laptop" }] },
+			]);
+		} finally {
+			reopened.close();
+		}
+		const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const textReport = async () => {
+			output.mockClear();
+			await buildSyncMigrationCommand().parseAsync(
+				["status", "--db-path", dbPath, "--config", configPath],
+				{ from: "user" },
+			);
+			return output.mock.calls.map(([chunk]) => String(chunk)).join("");
+		};
+		expect(await textReport()).toContain(
+			"Waiting for Office Laptop to finish setup. This clears when the device next syncs.",
+		);
+		await pass(async () => ({
+			kind: "moved",
+			deviceIds: access.authorized,
+			excludedDeviceIds: [],
+			createdAt: "2026-11-28T00:00:00Z",
+		}));
+		expect(await textReport()).not.toContain("Office Laptop");
+		expect(db.prepare("SELECT COUNT(*) FROM project_move_waits").pluck().get()).toBe(0);
+		expect(fetch).not.toHaveBeenCalled();
+	} finally {
+		db.close();
+	}
 });

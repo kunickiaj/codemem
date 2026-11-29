@@ -78,7 +78,7 @@ authorized member is ignored. Anything else answers 400
 the older scope's membership rows, so a removal recorded after the admin device
 read its roster could otherwise still be copied. A move whose group has a
 different highest sequence is refused with `team_removals_changed`, and the
-admin device rebuilds the list and asks again. A value that is not a
+admin device rebuilds the list on its next pass. A value that is not a
 non-negative integer answers 400 `team_removal_seq_required`.
 
 It writes only when all of these hold inside its transaction:
@@ -152,12 +152,60 @@ A move record:
 
 ## What the admin device records
 
-The coordinator only copies devices. The admin device records each moved
-Project's recipients, which are always people and Teams, never devices. It keeps
-every device the older scope authorized, so the recipient reconciler revokes
-nobody at the switch:
+Before asking the coordinator to move a Project, the admin device saves the
+Project identity and older setup in a local `requested` record. The request
+pauses membership reconciliation and boundary provisioning. Sync still treats
+the Project as unmoved until the coordinator confirms it. The admin checks that
+it can repoint the Project mapping and calculates exclusions and the Team
+removal sequence each time it sends the request. Before retrying, the admin
+reads the group's move log for that pass. If the log confirms the move, the
+admin refreshes Team removals and reads the boundary's current membership.
+It does not send another request. If the log
+cannot be read, the admin keeps the request without sending or discarding it.
+Once a current log shows no move, a refusal or a plan that rules out the move
+discards the request.
 
-- A scope shared with a Team gives each of its Projects that Team as recipient.
+After the coordinator confirms a new or repeated move, the admin refreshes
+Team removals before reading the boundary's current members. The same rules
+apply before the request and during finalization. An explicit Team link can
+carry over. An assumed Team link carries over only if every active member has
+an eligible device on the scope. If the current plan would have blocked the
+request, the admin finishes with direct shares for the people whose devices
+are still members, reactivating existing direct recipient rows as needed.
+Only this fallback retires an existing Team recipient that the plan rules
+out. The admin does not add a direct
+share for someone removed from the linked Team or deactivated. Existing
+direct shares retain their policy. Migration-created direct shares cover
+the person's active devices except those explicitly excluded from the
+linked Team. Ordinary reconciliation removes a device bound to nobody or to
+a person who isn't active.
+
+The admin records the recipients and mapping and ends the reconciliation skip
+in one transaction. Before ending the skip, the admin derives access from the
+written policy and checks that it covers every eligible current member device.
+A conflicting mapping or an uncovered device rolls back the transaction and
+keeps the skip in place for the next pass. The device
+that requested the move can finish it without a local mapping or memory. A
+second admin device can take over only if it can identify the Project, because
+the coordinator's move log does not contain the Project identity. If another
+admin requested the same boundary from a different older setup, the losing
+device discards its request. The admin that requested the logged move
+finishes it. Devices
+without the admin secret cannot reconcile membership, so their local skip
+does not need to clear.
+
+- Ordinary reconciliation can restore a membership you revoke by hand between
+  the boundary membership read and the recipient transaction because recorded
+  recipients decide access, so stop sharing with the person, remove them from
+  the Team, or deactivate them to take away the Project.
+- Sharing with a person covers their active devices, including a device revoked
+  from the older setup, which the pre-move report lists as “will start
+  receiving” unless you remove the device in Devices to keep it out.
+
+Recipients are people and Teams, never devices:
+
+- A scope explicitly shared with a Team can give each of its Projects that
+  Team as recipient. An assumed Team must already be represented on the scope.
 - A device in the scope that is bound to a person outside the Team keeps access
   through a direct share with that person.
 - A scope that authorizes a device bound to no person waits, like the version

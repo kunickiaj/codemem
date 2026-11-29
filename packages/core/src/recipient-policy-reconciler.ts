@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
 import { isWithdrawnPolicyIdentity } from "./policy-team-device-eligibility.js";
+import {
+	getProjectBoundaryMigrationHold,
+	PROJECT_MOVE_RECIPIENTS_PENDING,
+} from "./project-boundary-migration-hold.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 import {
 	clearRecipientPolicyDenyOverlay,
@@ -135,11 +139,13 @@ const DEFAULT_LEASE_DURATION_MS = 60_000;
 const DELIVERED_COPY_WARNING = true as const;
 const CONTROL_CHARACTER = /\p{Cc}/u;
 const RETRYABLE_ACTIVE_AUTHORITY_ERRORS = new Set([
+	PROJECT_MOVE_RECIPIENTS_PENDING,
 	"recipient_policy_capability_undetermined",
 	"recipient_policy_parity_incomplete",
 	"recipient_policy_snapshot_not_fresh",
 ]);
 const SAFE_RECONCILIATION_ERRORS = new Set([
+	PROJECT_MOVE_RECIPIENTS_PENDING,
 	"recipient_policy_active_managed_scope_required",
 	"recipient_policy_boundary_assigned_elsewhere",
 	"recipient_policy_shared_scope_boundary",
@@ -1823,6 +1829,8 @@ async function prepareInitialReconciliation(
 	pruneRecipientPolicyReconciliationSteps(run.db, {
 		canonicalProjectIdentity: run.projectId,
 	});
+	if (getProjectBoundaryMigrationHold(run.db, managedBoundary.scopeId)?.held)
+		throw new Error(PROJECT_MOVE_RECIPIENTS_PENDING);
 	const desired = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
 	if (desired.status !== "eligible") {
 		return {
@@ -2162,7 +2170,8 @@ async function executeRecipientPolicyReconciliation(
 		authority(run, { safeErrorCode, now: run.effects.now() });
 		const waiting =
 			safeErrorCode === "recipient_policy_snapshot_not_fresh" ||
-			safeErrorCode === RECIPIENT_POLICY_SHARED_SCOPE_CODE;
+			safeErrorCode === RECIPIENT_POLICY_SHARED_SCOPE_CODE ||
+			safeErrorCode === PROJECT_MOVE_RECIPIENTS_PENDING;
 		return result(
 			run.projectId,
 			waiting ? "waiting" : "needs_attention",

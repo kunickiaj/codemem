@@ -2,11 +2,24 @@ import {
 	type BoundaryFilterEvidence,
 	readBoundaryFilterEvidence,
 } from "./boundary-filter-evidence.js";
-import { buildBoundaryReadinessInventory } from "./boundary-readiness-inventory.js";
 import { readBoundaryMigrationMode, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
-import { projectMoveBackupInfo, projectMoveSourceCounts } from "./project-move-device.js";
+import { managedProjectScopeId } from "./managed-project-scope.js";
+import {
+	planProjectRemap,
+	projectMoveBackupInfo,
+	projectMoveSourceCounts,
+	recordedRepositories,
+} from "./project-move-device.js";
+import {
+	cachedProjectMoveMembers,
+	listProjectMoveCandidates,
+	olderProjectScopes,
+	planProjectMove,
+} from "./project-move-plan.js";
+import { listProjectMoveWaitIssues } from "./project-move-waits.js";
 import { columnExists } from "./schema-lookups.js";
+import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 
 /** These are observations on one store, never permission to migrate a Project. */
 type LocalInventory = {
@@ -22,81 +35,87 @@ function hasHistory(db: Database, table: string, predicate = "1"): boolean {
 	);
 }
 
-function groupsInStore(db: Database) {
-	if (!tableExists(db, "replication_scopes")) return [];
-	return db
-		.prepare(`SELECT DISTINCT coordinator_id, group_id FROM replication_scopes
-		WHERE authority_type = 'coordinator'`)
-		.all() as {
-		coordinator_id: string | null;
-		group_id: string | null;
-	}[];
+function hasCoordinatorHistory(db: Database): boolean {
+	return (
+		hasHistory(db, "replication_scopes", "authority_type = 'coordinator'") ||
+		hasHistory(db, "peer_project_filter_management") ||
+		hasHistory(db, "scope_membership_cache_state") ||
+		hasHistory(db, "coordinator_group_preferences") ||
+		(columnExists(db, "project_boundary_migrations", "state") &&
+			hasHistory(db, "project_boundary_migrations", "state != 'requested'")) ||
+		hasHistory(db, "policy_team_coordinator_links") ||
+		(columnExists(db, "sync_peers", "discovered_via_coordinator_id") &&
+			hasHistory(db, "sync_peers", "discovered_via_coordinator_id IS NOT NULL"))
+	);
 }
 
-function inventory(db: Database, groups: ReturnType<typeof groupsInStore>): LocalInventory | null {
+function inventory(
+	db: Database,
+	moves: NonNullable<ReturnType<typeof reportProjectMoves>>,
+): LocalInventory | null {
 	const device = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
-	if (typeof device !== "string" || !device.trim() || !groups.length) return null;
-	const counts: LocalInventory = { candidate_projects: 0, multiple_sources: 0, own_source_rows: 0 };
-	for (const group of groups) {
-		if (!group.coordinator_id || !group.group_id) return null;
-		const result = buildBoundaryReadinessInventory(db, {
-			deviceId: device,
-			coordinatorId: group.coordinator_id,
-			groupId: group.group_id,
-		});
-		const sources = new Map<string, number>();
-		for (const entry of result.projects) {
-			sources.set(entry.boundary_scope_id, (sources.get(entry.boundary_scope_id) ?? 0) + 1);
-			counts.own_source_rows += entry.own_rows_in_source;
-		}
-		counts.candidate_projects += sources.size;
-		counts.multiple_sources += [...sources.values()].filter((n) => n > 1).length;
-	}
-	return counts;
+	const sources = olderProjectScopes(db);
+	if (typeof device !== "string" || !device.trim() || !sources.length) return null;
+	const ownRows = db
+		.prepare(
+			`SELECT COUNT(*) FROM memory_items mi JOIN sessions s ON mi.session_id = s.id
+		 WHERE mi.scope_id IN (SELECT value FROM json_each(?))
+		 AND mi.active = 1 AND mi.deleted_at IS NULL AND COALESCE(mi.origin_device_id, '') IN ('', 'local', ?)
+		 AND COALESCE(s.user, '') <> 'sync' AND COALESCE(s.tool_version, '') <> 'sync_replication'
+		 AND substr(COALESCE(s.cwd, ''), 1, ?) <> ?`,
+		)
+		.pluck()
+		.get(
+			JSON.stringify(sources.map(({ scope_id }) => scope_id)),
+			device,
+			SYNC_BOOTSTRAP_CWD_PREFIX.length,
+			SYNC_BOOTSTRAP_CWD_PREFIX,
+		);
+	return {
+		candidate_projects: moves.length,
+		multiple_sources: moves.filter(({ multipleSources }) => multipleSources).length,
+		own_source_rows: Number(ownRows),
+	};
 }
 
 export function readLocalProjectMigrationReport(db: Database, config: Record<string, unknown>) {
 	const report = migrationReport(db, config);
 	const backup = projectMoveBackupInfo(db);
-	return { ...report, ...(backup ? { backup } : {}) };
+	const waiting = listProjectMoveWaitIssues(db);
+	return {
+		...report,
+		...(backup ? { backup } : {}),
+		...(waiting.length ? { waiting_for_devices: waiting } : {}),
+	};
 }
 
 function migrationReport(db: Database, config: Record<string, unknown>) {
 	const mode = readBoundaryMigrationMode(config);
-	if (mode === "off") {
-		const sources = projectMoveSourceCounts(db);
-		return { mode, state: "off", ...(sources.length ? { adopted_sources: sources } : {}) } as const;
-	}
 	const settings = readCoordinatorSyncConfig(config);
 	return db
 		.transaction(() => {
 			const adoptedSources = projectMoveSourceCounts(db);
-			const groups = groupsInStore(db);
 			if (!settings.syncCoordinatorUrl) {
-				const managed =
-					settings.syncCoordinatorGroups.length > 0 ||
-					groups.length > 0 ||
-					hasHistory(db, "peer_project_filter_management") ||
-					hasHistory(db, "scope_membership_cache_state") ||
-					hasHistory(db, "coordinator_group_preferences") ||
-					hasHistory(db, "project_boundary_migrations") ||
-					hasHistory(db, "policy_team_coordinator_links") ||
-					(columnExists(db, "sync_peers", "discovered_via_coordinator_id") &&
-						hasHistory(db, "sync_peers", "discovered_via_coordinator_id IS NOT NULL"));
-				if (!managed) return { mode, state: "not_applicable" } as const;
-				return { mode, state: "waiting_for_coordinator" } as const;
+				const managed = settings.syncCoordinatorGroups.length > 0 || hasCoordinatorHistory(db);
+				return {
+					mode,
+					state: managed ? "waiting_for_coordinator" : "not_applicable",
+					...(adoptedSources.length ? { adopted_sources: adoptedSources } : {}),
+				} as const;
 			}
 			let filters: BoundaryFilterEvidence = "unknown";
 			let projects: LocalInventory | null = null;
+			let projectMoves: ReturnType<typeof reportProjectMoves> | null = null;
 			try {
 				filters = readBoundaryFilterEvidence(db, config);
 			} catch {
 				// A historical table can predate the columns read by current code.
 			}
 			try {
-				projects = inventory(db, groups);
+				projectMoves = reportProjectMoves(db);
+				if (projectMoves) projects = inventory(db, projectMoves);
 			} catch {
-				// An unidentified Project or an older schema is not an empty inventory.
+				// The report can read historical stores that do not have recipient policy.
 			}
 			return {
 				mode,
@@ -104,6 +123,7 @@ function migrationReport(db: Database, config: Record<string, unknown>) {
 				local_filters: filters,
 				projects,
 				adopted_sources: adoptedSources,
+				project_moves: projectMoves,
 				maintenance_window:
 					"Before transitioning this store, drain transfers and proof refreshes and stop every client that uses it, including current versions. Neither the exclusive lock nor the format change can recall bytes a process has already read.",
 				storage_fence:
@@ -111,4 +131,39 @@ function migrationReport(db: Database, config: Record<string, unknown>) {
 			} as const;
 		})
 		.deferred();
+}
+
+function reportProjectMoves(db: Database) {
+	if (!tableExists(db, "project_recipients")) return null;
+	const candidates = listProjectMoveCandidates(db);
+	if (!candidates.length) return [];
+	const repositories = recordedRepositories(db);
+	return candidates.map((project) => {
+		const { projectIdentity, projectName, sources, identityUnavailable } = project;
+		const source = sources[0];
+		const plan =
+			source && sources.length === 1 && !identityUnavailable
+				? planProjectMove(db, projectIdentity, source, cachedProjectMoveMembers(db, source))
+				: null;
+		const mappingConflict =
+			source &&
+			plan &&
+			!planProjectRemap(
+				db,
+				{
+					source_scope_id: source.scope_id,
+					boundary_scope_id: managedProjectScopeId(source.group_id, projectIdentity),
+				},
+				source.group_id,
+				repositories,
+				projectIdentity,
+			);
+		return {
+			projectIdentity,
+			projectName,
+			multipleSources: sources.length > 1,
+			plan,
+			...(mappingConflict ? { mappingConflict } : {}),
+		};
+	});
 }

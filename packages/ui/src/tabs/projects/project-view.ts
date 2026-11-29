@@ -178,7 +178,7 @@ export function projectBadges(
 ): Array<{ label: string; tone?: string }> {
 	const badges: Array<{ label: string; tone?: string }> = [];
 	if (warningCount(project) > 0 || project.statuses.includes("needs_attention"))
-		badges.push({ label: "Needs attention", tone: "badge-offline" });
+		badges.push({ label: "Sharing warning", tone: "badge-offline" });
 	if (project.statuses.includes("suggested")) badges.push({ label: "Suggested" });
 	if (project.statuses.includes("legacy_review"))
 		badges.push({ label: "Older shared data", tone: "badge-offline" });

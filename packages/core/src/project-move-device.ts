@@ -74,7 +74,7 @@ export function parseProjectMoves(body: unknown, groupId: string): Move[] {
 	});
 }
 
-function recordedRepositories(db: Database) {
+export function recordedRepositories(db: Database) {
 	return repositoryIdentitiesByWorkspace(db, {
 		repositoryIdentitySnapshot: { ...readRepositoryIdentitySnapshot(db), workspaces: [] },
 	});
@@ -182,13 +182,6 @@ export function adoptProjectMoves(
 	);
 	if (!eligible.length) return;
 	const repos = remapProjects ? recordedRepositories(db) : null;
-	const allMappings = () =>
-		db
-			.prepare(
-				`SELECT id, workspace_identity, project_pattern, scope_id, source, priority, updated_at
-		 FROM project_scope_mappings ORDER BY id`,
-			)
-			.all() as ProjectMapping[];
 	for (const move of eligible) {
 		const { source_scope_id: source, boundary_scope_id: boundary } = move;
 		const existing = previous.get(boundary);
@@ -201,32 +194,50 @@ export function adoptProjectMoves(
 			reconcilePreviouslyPulledProjectMove(db, source, boundary);
 		}
 		if (!repos || !isOlderScope(db, source, authority)) continue;
-		remapProject(db, move, authority.groupId, allMappings(), repos);
+		planProjectRemap(db, move, authority.groupId, repos)?.();
 	}
 }
 
-function remapProject(
+/** Prepares the mapping write without changing the store. Apply it in the same transaction. */
+export function planProjectRemap(
 	db: Database,
 	move: Move,
 	groupId: string,
-	mappings: ProjectMapping[],
 	repos: ReadonlyMap<string, string>,
+	knownProject?: string,
 ) {
-	const source = move.source_scope_id;
-	const project = matchingProject(db, move, groupId, mappings, repos);
+	const { source_scope_id: source, boundary_scope_id: boundary } = move;
+	const mappings = db
+		.prepare(`SELECT id, workspace_identity, project_pattern, scope_id, source,
+		priority, updated_at FROM project_scope_mappings ORDER BY id`)
+		.all() as ProjectMapping[];
+	const project = knownProject ?? matchingProject(db, move, groupId, mappings, repos);
 	if (!project) return;
 	const aliases = mappings.filter(
 		(row) =>
 			row.workspace_identity &&
 			canonicalRepositoryProjectIdentity(repos, row.workspace_identity) === project,
 	);
-	if (aliases.some((row) => row.scope_id !== source)) return;
+	if (
+		aliases.some(
+			(row) => row.scope_id !== source && (knownProject === undefined || row.scope_id !== boundary),
+		)
+	)
+		return;
 	const current = resolveProjectScope({
 		repositoryIdentity: project,
 		mappings: withRepositoryMappingAliasesFromIdentities(mappings, repos),
 	});
-	if (project !== unassignedProjectIdentity(source) && current.scopeId !== source) return;
-	replaceProjectMapping(db, move.boundary_scope_id, project, aliases);
+	const recoveringMapping =
+		knownProject !== undefined &&
+		(current.reason === "local_default" || current.scopeId === boundary);
+	if (
+		project !== unassignedProjectIdentity(source) &&
+		current.scopeId !== source &&
+		!recoveringMapping
+	)
+		return;
+	return () => replaceProjectMapping(db, boundary, project, aliases);
 }
 
 function recordLocalMove(db: Database, source: string, boundary: string) {

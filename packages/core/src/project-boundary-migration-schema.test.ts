@@ -23,8 +23,7 @@ const HOLD_COLUMNS = [
 	"hold_cleared_generation",
 	"hold_cleared_reason",
 	"hold_cleared_at",
-	"hold_withdrawn_generation",
-	"hold_withdrawn_device_ids_json",
+	"admin_intent_json",
 ];
 let directory: string;
 let db: Database;
@@ -153,7 +152,6 @@ describe("the hold columns in the schema", () => {
 		expect(getProjectBoundaryMigrationHold(db, BOUNDARY)).toMatchObject({
 			generation: 1,
 			held: true,
-			withdrawnAtFirstPassDeviceIds: null,
 		});
 	});
 

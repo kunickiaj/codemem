@@ -1635,9 +1635,7 @@ export const projectBoundaryMigrations = sqliteTable("project_boundary_migration
 	hold_cleared_generation: integer("hold_cleared_generation"),
 	hold_cleared_reason: text("hold_cleared_reason"),
 	hold_cleared_at: text("hold_cleared_at"),
-	// Devices of deactivated or merged people when the hold was first seen at that generation.
-	hold_withdrawn_generation: integer("hold_withdrawn_generation"),
-	hold_withdrawn_device_ids_json: text("hold_withdrawn_device_ids_json"),
+	admin_intent_json: text("admin_intent_json"),
 	created_at: text("created_at").notNull(),
 	updated_at: text("updated_at").notNull(),
 });
