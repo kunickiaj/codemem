@@ -806,8 +806,18 @@ async function pushLane(context: Context, execute: RequestJsonExecutor): Promise
 type SnapshotState = NonNullable<ReturnType<typeof readCoordinatorFreeSnapshot>>;
 type SnapshotBoundary = { generation: number; snapshot_id: string };
 
-/** Pages one pass may take or give before it stops and resumes on the next pass. */
-const SNAPSHOT_PAGES_PER_PASS = 200;
+/*
+ * A snapshot spans as many passes as it needs, and each pass stops within the request limits
+ * the peer's sync app sets per authenticated device each minute (sync-app.ts): 120 reads and 30
+ * writes. Each pass also reads the peer's status and ops, and may push ops, against the same
+ * limits. A page holds at most a request body of items, so it takes one or two requests.
+ */
+
+/** Snapshot pages one pass takes from the peer before it stops and resumes on the next pass. */
+const SNAPSHOT_PULL_PAGES_PER_PASS = 60;
+
+/** Snapshot requests after which a pass gives no further page and resumes on the next pass. */
+const SNAPSHOT_PUSH_REQUESTS_PER_PASS = 20;
 
 /** Times one pass may start its own snapshot over because its history changed under it. */
 const SNAPSHOT_RESTARTS_PER_PASS = 2;
@@ -815,6 +825,14 @@ const SNAPSHOT_RESTARTS_PER_PASS = 2;
 interface PushProgress {
 	sent: number;
 	restarts: number;
+	/** Snapshot requests made this pass, split retries included. */
+	requests: number;
+}
+
+interface PullProgress {
+	applied: number;
+	/** Snapshot pages taken this pass, across every start. */
+	pages: number;
 }
 
 function sameBoundary(state: SnapshotState | null, boundary: SnapshotBoundary): boolean {
@@ -913,7 +931,8 @@ async function fetchSnapshotPage(
 }
 
 /**
- * Takes the peer's current shared state page by page, up to SNAPSHOT_PAGES_PER_PASS pages.
+ * Takes the peer's current shared state page by page, up to SNAPSHOT_PULL_PAGES_PER_PASS pages
+ * in a pass.
  * Each page is applied and its position saved in one transaction, so a pass that stops resumes
  * at the next page. Pages only add and update. The pull cursor moves to where the snapshot
  * leaves off only once the last page is applied. True when the snapshot completed.
@@ -922,12 +941,12 @@ async function pullSnapshot(
 	context: Context,
 	execute: RequestJsonExecutor,
 	boundary: SnapshotBoundary,
-	counts: { applied: number },
+	counts: PullProgress,
 ): Promise<boolean> {
 	const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull");
 	let state = snapshotUnderway(saved, boundary) ? saved : freshSnapshot(boundary, null);
 	const seen = new Set<string>(state.page_token ? [state.page_token] : []);
-	for (let page = 0; page < SNAPSHOT_PAGES_PER_PASS; page += 1) {
+	for (; counts.pages < SNAPSHOT_PULL_PAGES_PER_PASS; counts.pages += 1) {
 		const payload = await fetchSnapshotPage(context, execute, state);
 		const { items, next } = checkedSnapshotPage(payload, state, context.limit, seen);
 		checkAuthorization(context);
@@ -982,7 +1001,7 @@ async function pullWithSnapshot(
 	execute: RequestJsonExecutor,
 	boundary: Scope["sync_reset"],
 ): Promise<number> {
-	const counts = { applied: 0 };
+	const counts: PullProgress = { applied: 0, pages: 0 };
 	const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull");
 	if (
 		!snapshotComplete(saved, boundary) &&
@@ -1018,12 +1037,14 @@ async function pushSnapshotBatch(
 	execute: RequestJsonExecutor,
 	state: SnapshotState,
 	keys: string[],
+	progress: PushProgress,
 ): Promise<number> {
 	const itemsNow = () =>
 		coordinatorFreeSnapshotItemsForKeys(context.db, keys, laneSnapshotOptions(context));
 	if (itemsNow().length === 0) return 0;
 	const url = `${context.logicalOrigin}/v1/snapshot?${new URLSearchParams(LANE_QUERY)}`;
 	let items: SyncMemorySnapshotItem[] = [];
+	progress.requests += 1;
 	const [status, payload] = await execute("POST", url, {
 		prepare: () => {
 			items = itemsNow();
@@ -1039,8 +1060,8 @@ async function pushSnapshotBatch(
 	});
 	if (status === 413 && keys.length > 1) {
 		const middle = Math.floor(keys.length / 2);
-		const first = await pushSnapshotBatch(context, execute, state, keys.slice(0, middle));
-		return first + (await pushSnapshotBatch(context, execute, state, keys.slice(middle)));
+		const first = await pushSnapshotBatch(context, execute, state, keys.slice(0, middle), progress);
+		return first + (await pushSnapshotBatch(context, execute, state, keys.slice(middle), progress));
 	}
 	if (status !== 200) throw new Error("channel snapshot push failed");
 	checkPushReply(payload, DEFAULT_SYNC_SCOPE_ID);
@@ -1093,8 +1114,8 @@ function completePushSnapshot(context: Context, state: SnapshotState): boolean {
 }
 
 /**
- * Gives the peer this device's current shared state, page by page, up to
- * SNAPSHOT_PAGES_PER_PASS pages. After the last page it checks that its boundary and retained
+ * Gives the peer this device's current shared state, page by page, starting no page once the
+ * pass has made SNAPSHOT_PUSH_REQUESTS_PER_PASS snapshot requests. After the last page it checks that its boundary and retained
  * history still match what it started under, and starts over when they don't, so history
  * pruned while it ran is never acknowledged. The push cursor moves past the snapshot only once
  * a last page is sent under a still-valid start. True when the snapshot completed.
@@ -1105,7 +1126,7 @@ async function pushSnapshot(context: Context, execute: RequestJsonExecutor, coun
 		saved && saved.completed_at == null && pushSnapshotStillValid(context, saved)
 			? saved
 			: startPushSnapshot(context);
-	for (let page = 0; page < SNAPSHOT_PAGES_PER_PASS; page += 1) {
+	while (counts.requests < SNAPSHOT_PUSH_REQUESTS_PER_PASS) {
 		const read = loadCoordinatorFreeSnapshotPage(context.db, {
 			...laneSnapshotOptions(context),
 			pageToken: state.page_token,
@@ -1117,6 +1138,7 @@ async function pushSnapshot(context: Context, execute: RequestJsonExecutor, coun
 				execute,
 				state,
 				batch.map((op) => op.entity_id),
+				counts,
 			);
 		state = { ...state, page_token: read.nextPageToken };
 		if (!read.nextPageToken && completePushSnapshot(context, state)) return true;
@@ -1162,7 +1184,7 @@ function savePushSnapshot(context: Context, state: SnapshotState): void {
  * SNAPSHOT_RESTARTS_PER_PASS, with the restarts inside the snapshot.
  */
 async function pushWithSnapshot(context: Context, execute: RequestJsonExecutor): Promise<number> {
-	const progress: PushProgress = { sent: 0, restarts: 0 };
+	const progress: PushProgress = { sent: 0, restarts: 0, requests: 0 };
 	for (let snapshots = 0; ; snapshots += 1) {
 		const saved = readCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push");
 		if (snapshotComplete(saved, getSyncResetState(context.db))) {
