@@ -1,0 +1,157 @@
+import type { Context, Hono } from "hono";
+import type { DeviceAuthLinkDeps } from "./coordinator-device-auth-link.js";
+import {
+	type CommitProjectMoveInput,
+	type CommitProjectMoveResult,
+	MAX_PROJECT_MOVE_EXCLUSIONS,
+	PROJECT_MOVE_COMMIT_PATH,
+	PROJECT_MOVES_PATH,
+} from "./coordinator-project-moves.js";
+import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
+
+// Room for MAX_PROJECT_MOVE_EXCLUSIONS device IDs of ordinary length.
+const MAX_BODY_BYTES = 96 * 1024;
+
+interface SignedRequest {
+	method: string;
+	url: string;
+	groupId: string;
+	body: Uint8Array;
+	deviceId: string | null;
+	signature: string | null;
+	timestamp: string | null;
+	nonce: string | null;
+}
+
+interface ProjectMoveRouteDeps extends Pick<DeviceAuthLinkDeps, "rateLimitedResponse"> {
+	storeFactory(): CoordinatorStore;
+	authorizeAdmin(secret: string | undefined): { ok: boolean; error: string };
+	authorizeRequest(
+		store: CoordinatorStore,
+		request: SignedRequest,
+	): Promise<{ ok: boolean; error: string; enrollment: CoordinatorEnrollment | null }>;
+	authErrorStatus(error: string): 401 | 403 | 409;
+	readRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array | null>;
+	parseJsonObject(raw: Uint8Array): Record<string, unknown> | null;
+}
+
+const text = (data: Record<string, unknown>, key: string) =>
+	typeof data[key] === "string" ? data[key].trim() : "";
+
+/** The move a body asks for, or the error to answer with. */
+function parseMoveBody(
+	groupId: string,
+	data: Record<string, unknown> | null,
+): CommitProjectMoveInput | { error: string } {
+	if (!data) return { error: "invalid_json" };
+	for (const key of ["source_scope_id", "boundary_scope_id", "device_id"])
+		if (!text(data, key)) return { error: `${key}_required` };
+	if (!groupId) return { error: "group_id_required" };
+	const excluded = data.excluded_device_ids;
+	if (
+		!Array.isArray(excluded) ||
+		excluded.length > MAX_PROJECT_MOVE_EXCLUSIONS ||
+		!excluded.every((id) => typeof id === "string" && id.trim())
+	)
+		return { error: "excluded_device_ids_invalid" };
+	const seq = data.team_removal_seq;
+	if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0)
+		return { error: "team_removal_seq_required" };
+	return {
+		groupId,
+		sourceScopeId: text(data, "source_scope_id"),
+		boundaryScopeId: text(data, "boundary_scope_id"),
+		deviceId: text(data, "device_id"),
+		excludedDeviceIds: excluded as string[],
+		teamRemovalSeq: data.team_removal_seq as number,
+	};
+}
+
+function moveResponse(c: Context, result: CommitProjectMoveResult): Response {
+	if (result.kind === "moved") return c.json({ move: result.move, repeated: result.repeated });
+	if (result.kind === "refused")
+		return c.json(
+			{ error: "project_move_refused", reason: result.reason, device_ids: result.deviceIds },
+			409,
+		);
+	return c.json({ error: "project_moves_unavailable" }, 503);
+}
+
+async function adminMove(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
+	const auth = deps.authorizeAdmin(c.req.header("X-Codemem-Coordinator-Admin"));
+	if (!auth.ok)
+		return (
+			deps.rateLimitedResponse(c, c.req.path, { authenticated: false }) ??
+			c.json({ error: auth.error }, 401)
+		);
+	const limited = deps.rateLimitedResponse(c, "admin", { authenticated: true });
+	if (limited) return limited;
+	const raw = await deps.readRequestBytes(c, MAX_BODY_BYTES);
+	if (raw == null) return c.json({ error: "body_too_large" }, 413);
+	const groupId = String(c.req.param("group_id") ?? "").trim();
+	const input = parseMoveBody(groupId, deps.parseJsonObject(raw));
+	if ("error" in input) return c.json({ error: input.error }, 400);
+	const store = deps.storeFactory();
+	try {
+		return moveResponse(c, await store.commitProjectMove(input));
+	} catch {
+		return c.json({ error: "project_moves_unavailable" }, 503);
+	} finally {
+		await store.close();
+	}
+}
+
+/** The signed caller's enrollment in the group, or the denial to answer with. */
+async function signedCaller(
+	c: Context,
+	deps: ProjectMoveRouteDeps,
+	store: CoordinatorStore,
+	groupId: string,
+): Promise<Response | CoordinatorEnrollment> {
+	const auth = await deps.authorizeRequest(store, {
+		method: c.req.method,
+		url: c.req.url,
+		groupId,
+		body: new Uint8Array(),
+		deviceId: c.req.header("X-Opencode-Device") ?? null,
+		signature: c.req.header("X-Opencode-Signature") ?? null,
+		timestamp: c.req.header("X-Opencode-Timestamp") ?? null,
+		nonce: c.req.header("X-Opencode-Nonce") ?? null,
+	});
+	if (!auth.ok || !auth.enrollment)
+		return (
+			deps.rateLimitedResponse(c, c.req.path, { authenticated: false }) ??
+			c.json({ error: auth.error }, deps.authErrorStatus(auth.error))
+		);
+	const limited = deps.rateLimitedResponse(c, String(auth.enrollment.device_id), {
+		authenticated: true,
+	});
+	return limited ?? auth.enrollment;
+}
+
+async function listMoves(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
+	const groupId = (c.req.query("group_id") ?? "").trim();
+	if (!groupId) return c.json({ error: "group_id_required" }, 400);
+	const store = deps.storeFactory();
+	try {
+		const caller = await signedCaller(c, deps, store, groupId);
+		if (caller instanceof Response) return caller;
+		const moves = await store.listProjectMoves(groupId);
+		if (!moves) return c.json({ error: "project_moves_unavailable" }, 503);
+		return c.json({ moves });
+	} catch {
+		return c.json({ error: "project_moves_unavailable" }, 503);
+	} finally {
+		await store.close();
+	}
+}
+
+/**
+ * The admin route that moves one Project, and the device-signed read of every
+ * move in the caller's group. A coordinator without them answers 404, which a
+ * client reads as "nothing has moved".
+ */
+export function registerCoordinatorProjectMoveRoutes(app: Hono, deps: ProjectMoveRouteDeps): void {
+	app.post(PROJECT_MOVE_COMMIT_PATH, (c) => adminMove(c, deps));
+	app.get(PROJECT_MOVES_PATH, (c) => listMoves(c, deps));
+}
