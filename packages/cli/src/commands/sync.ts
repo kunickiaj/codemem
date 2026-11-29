@@ -427,6 +427,22 @@ function checkCoordinatorTransport(
 	return "https_required";
 }
 
+/** The last lines of the text report: transport problems, then the verdict. */
+function printDoctorVerdict(report: {
+	transportIssues: readonly string[];
+	coordinatorTransport: "ok" | "https_required";
+	issues: readonly string[];
+}): void {
+	for (const issue of report.transportIssues) console.log(`- Direct sync: ${issue}`);
+	if (report.coordinatorTransport !== "ok")
+		console.log(`- Coordinator: ${TRANSITIONED_COORDINATOR_NEEDS_HTTPS}`);
+	if (report.issues.length > 0) {
+		console.log(`WARN: ${[...new Set(report.issues)].slice(0, 3).join(", ")}`);
+	} else {
+		console.log("OK: sync looks healthy");
+	}
+}
+
 const doctorCmd = new Command("doctor")
 	.configureHelp(helpStyle)
 	.description("Check sync configuration and connectivity");
@@ -579,15 +595,7 @@ doctorCmd.action(
 				}
 			}
 
-			for (const issue of transportIssues) console.log(`- Direct sync: ${issue}`);
-			if (coordinatorTransport !== "ok")
-				console.log(`- Coordinator: ${TRANSITIONED_COORDINATOR_NEEDS_HTTPS}`);
-
-			if (issues.length > 0) {
-				console.log(`WARN: ${[...new Set(issues)].slice(0, 3).join(", ")}`);
-			} else {
-				console.log("OK: sync looks healthy");
-			}
+			printDoctorVerdict({ transportIssues, coordinatorTransport, issues });
 		} catch (error) {
 			const code = error instanceof DeviceIdentityError ? error.code : "doctor_failed";
 			const message = error instanceof Error ? error.message : "Sync diagnostics failed";

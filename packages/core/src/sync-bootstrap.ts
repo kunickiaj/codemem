@@ -271,9 +271,7 @@ export async function fetchAllSnapshotPages(
 			);
 		}
 
-		if (!page.has_more || !page.next_page_token) {
-			break;
-		}
+		if (!page.has_more || !page.next_page_token) break;
 		pageToken = page.next_page_token;
 	}
 

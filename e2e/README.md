@@ -320,7 +320,9 @@ peer opens its window only with a refresh in its own process. Memories must move
 both ways after both refresh, and nothing may be stored or served while the
 receiver runs again without a refresh, or while the coordinator replays earlier
 answers. Once the coordinator answers normally again, every held memory must
-arrive. The sender's cursors must not move while work is held.
+arrive. The sender's cursors must not move while work is held. The script counts
+memory bodies on the connection, so both peers set
+`CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT=1` and sync outside the Noise channel.
 
 To check the maintenance window separately, run:
 

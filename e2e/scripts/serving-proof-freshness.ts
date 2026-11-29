@@ -172,7 +172,12 @@ const coordinatorUrl = coordinator.state.url;
 try {
 	const a = fixture.peer(join(root, "a"), coordinatorUrl);
 	const b = fixture.peer(join(root, "b"), coordinatorUrl);
-	for (const p of [a, b]) Object.assign(p.env, { NODE_EXTRA_CA_CERTS: tls.certPath });
+	for (const p of [a, b])
+		Object.assign(p.env, {
+			NODE_EXTRA_CA_CERTS: tls.certPath,
+			// The script reads memory bodies on the wire, so direct sync runs outside Noise here.
+			CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT: "1",
+		});
 	coordinator.state.members = [a, b];
 	await fixture.prime(a, b, coordinatorUrl);
 	await fixture.prime(b, a, coordinatorUrl);
