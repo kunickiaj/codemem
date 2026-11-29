@@ -39,6 +39,8 @@ import {
 	decideProjectMoveDelete,
 	keepMoveCopy,
 	type MoveArrivalPlan,
+	markProjectMoveDeletion,
+	oldReassignmentMarker,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
@@ -1619,13 +1621,26 @@ function snapshotUpsertPayload(payload: MemoryPayload, row: SnapshotRow): Record
  * A deleted memory's snapshot item names it, its scope, its origin and when it
  * was deleted, and none of its content. The item's clock fields carry its revision.
  */
-function snapshotDeletionPayload(payload: MemoryPayload): Record<string, unknown> {
+function snapshotDeletionPayload(
+	payload: MemoryPayload,
+	importKey: string,
+	revision: number,
+): Record<string, unknown> {
+	const retraction =
+		payload.scope_id &&
+		oldReassignmentMarker(
+			payload.metadata_json.last_scope_reassignment,
+			importKey,
+			payload.scope_id,
+			revision,
+		);
 	return {
 		scope_id: payload.scope_id,
 		origin_device_id: payload.origin_device_id,
 		active: 0,
 		deleted_at: payload.deleted_at,
 		has_deleted_at: payload.deleted_at != null,
+		...(retraction ? { metadata_json: { last_scope_reassignment: retraction } } : {}),
 	};
 }
 
@@ -1650,7 +1665,9 @@ function snapshotItemForPeer(
 		entity_id: importKey,
 		op_type: deleted ? "delete" : "upsert",
 		payload_json: toJson(
-			deleted ? snapshotDeletionPayload(payload) : snapshotUpsertPayload(payload, row),
+			deleted
+				? snapshotDeletionPayload(payload, importKey, Number(row.memory.rev ?? 0))
+				: snapshotUpsertPayload(payload, row),
 		),
 		clock_rev: Number(row.memory.rev ?? 0),
 		clock_updated_at: String(
@@ -4653,10 +4670,14 @@ function skipOwnRetiredOrAppliedOp(
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
-	if (move?.deny) return true;
+	if (move?.action === "none" && move.copyId === null) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (!move && opTargetsAmbiguousCopies(db, op)) return true;
-	if (opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
+	if (
+		opCreatesContent(op) &&
+		newerTombstoneSuppresses(db, op, { strictlyNewer: move?.restoreLive })
+	)
+		return true;
 	const applied =
 		d
 			.select({ one: sql<number>`1` })
@@ -4664,7 +4685,8 @@ function skipOwnRetiredOrAppliedOp(
 			.where(eq(schema.replicationOps.op_id, op.op_id))
 			.get() !== undefined;
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
-	if (!applied && op.op_type === "delete") recordAuthorizedTombstone(db, op, options, move);
+	if (!applied && op.op_type === "delete" && (!move || !isLegacyScopeRetraction(op)))
+		recordAuthorizedTombstone(db, op, options, move);
 	return applied;
 }
 
@@ -4681,21 +4703,58 @@ function projectMoveOpPlan(
 		op.op_type === ACCESS_CLEANUP_OP_TYPE
 	)
 		return null;
-	if (op.op_type === "delete")
-		return decideProjectMoveDelete(db, {
-			key: op.entity_id,
-			scopeId,
-			sender: moveDeleteSender(db, op, senderId),
-		});
+	const plan =
+		op.op_type === "delete"
+			? decideProjectMoveDelete(db, {
+					key: op.entity_id,
+					scopeId,
+					clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
+					sender: moveDeleteSender(db, op, senderId),
+					retraction: isLegacyScopeRetraction(op),
+				})
+			: planProjectContentOp(db, op, scopeId);
+	return plan?.action === "ordinary" ? null : plan;
+}
+
+function isLegacyScopeRetraction(op: ReplicationOp): boolean {
+	return op.op_id.startsWith("~scope-reassign:");
+}
+
+function planProjectContentOp(
+	db: Database,
+	op: ReplicationOp,
+	scopeId: string,
+): MoveArrivalPlan | null {
 	const payload = parsePayload(op.payload_json);
+	const reassignment = projectReassignment(op);
+	if (op.op_type === REASSIGN_SCOPE_OP_TYPE && !reassignment) return null;
+	const retracts = reassignment?.side === "old";
 	const origin = typeof payload?.origin_device_id === "string" ? payload.origin_device_id : null;
 	return decideProjectMoveArrival(db, {
 		key: op.entity_id,
 		scopeId,
-		origin: moveOpOrigin(op, payload, origin),
+		origin: retracts ? cleanText(op.device_id) : origin,
 		shared: syncVisibilityAllowed(payload),
 		clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
+		state: retracts ? "retracted" : opPayloadState(payload),
+		kind: reassignment ? "reassignment" : "upsert",
+		reassignmentSource: reassignment?.old_scope_id,
+		reassignmentBoundary: reassignment?.new_scope_id,
 	});
+}
+
+function projectReassignment(op: ReplicationOp): ReassignScopePayload | null {
+	if (op.op_type !== REASSIGN_SCOPE_OP_TYPE) return null;
+	try {
+		return parseReassignScopePayload(op);
+	} catch {
+		// The ordinary apply path reports invalid wire fields.
+		return null;
+	}
+}
+
+function opPayloadState(payload: Record<string, unknown> | null) {
+	return !payload || payload.active === 0 || payload.deleted_at != null ? "inactive" : "live";
 }
 
 function moveDeleteSender(db: Database, op: ReplicationOp, deviceId: string | null) {
@@ -4711,15 +4770,6 @@ function moveDeleteSender(db: Database, op: ReplicationOp, deviceId: string | nu
 
 function inboundMoveSender(options: ApplyReplicationOpsOptions): string | null {
 	return cleanText(options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId);
-}
-
-function moveOpOrigin(
-	op: ReplicationOp,
-	payload: Record<string, unknown> | null,
-	origin: string | null,
-): string | null {
-	if (payload?.side === "old") return cleanText(op.device_id);
-	return origin;
 }
 
 function inboundMemoryMetadata(
@@ -4738,19 +4788,17 @@ function inboundCopyPredicate(op: ReplicationOp, move: MoveArrivalPlan | null) {
 	return move.copyId === null ? sql`0 = 1` : eq(schema.memoryItems.id, move.copyId);
 }
 
+function moveAppliesIncoming(move: MoveArrivalPlan | null): boolean {
+	return move?.action === "apply" || move?.action === "both";
+}
+
 function keepInboundMove(
 	db: Database,
 	d: ReturnType<typeof drizzle>,
 	op: ReplicationOp,
 	move: MoveArrivalPlan | null,
 ) {
-	if (!move?.keep) return false;
-	// Both sides share a clock. The upsert path can restore the source row
-	// when the new side follows the old side's tombstone.
-	if (move.equalClock && op.op_type === REASSIGN_SCOPE_OP_TYPE) {
-		const reassignment = parseReassignScopePayload(op);
-		if (reassignment.side === "new" && move.copyScopeId === reassignment.old_scope_id) return false;
-	}
+	if (move?.action !== "move" && move?.action !== "none") return false;
 	keepMoveCopy(db, move);
 	insertReplicationOpRow(d, op);
 	return true;
@@ -4783,7 +4831,11 @@ interface TombstoneMatch {
  * new side. Snapshot
  * items do not, because their authorship is what the serving peer says it is.
  */
-export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): boolean {
+export function newerTombstoneSuppresses(
+	db: Database,
+	upsert: TombstoneMatch,
+	{ strictlyNewer }: { strictlyNewer?: boolean } = {},
+): boolean {
 	const scopeId = cleanText(upsert.scope_id);
 	const author = cleanText(upsert.clock_device_id);
 	if (!scopeId || !author || !tableExists(db, "memory_tombstones")) return false;
@@ -4796,10 +4848,69 @@ export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): 
 		| { clock_rev: number; clock_updated_at: string; clock_device_id: string }
 		| undefined;
 	if (!tombstone) return false;
-	return !isNewerClock(
-		clockTuple(upsert.clock_rev, upsert.clock_updated_at, upsert.clock_device_id),
-		clockTuple(tombstone.clock_rev, tombstone.clock_updated_at, tombstone.clock_device_id),
+	const live = clockTuple(upsert.clock_rev, upsert.clock_updated_at, upsert.clock_device_id);
+	const deleted = clockTuple(
+		tombstone.clock_rev,
+		tombstone.clock_updated_at,
+		tombstone.clock_device_id,
 	);
+	return strictlyNewer ? isNewerClock(deleted, live) : !isNewerClock(live, deleted);
+}
+
+function nextReplicatedActivity(
+	payload: MemoryPayload,
+	held: { active: number | null; deleted_at: string | null },
+	move: MoveArrivalPlan | null,
+) {
+	if (move?.restoreLive) return { nextActive: 1, nextDeletedAt: null };
+	return {
+		nextActive: payload.active != null ? Number(payload.active) : Number(held.active ?? 1),
+		nextDeletedAt: payload.has_deleted_at ? payload.deleted_at : held.deleted_at,
+	};
+}
+
+function acceptsReplicatedUpsert(
+	op: ReplicationOp,
+	held: {
+		scope_id: string | null;
+		rev: number | null;
+		updated_at: string | null;
+		metadata_json: string | null;
+	},
+	reassignment: ReassignScopePayload | null,
+	move: MoveArrivalPlan | null,
+): boolean {
+	const currentScope = cleanText(held.scope_id) ?? DEFAULT_SYNC_SCOPE_ID;
+	if (
+		reassignment &&
+		![reassignment.old_scope_id, reassignment.new_scope_id].includes(currentScope)
+	)
+		throw new Error("reassign_existing_scope_mismatch");
+	if (moveAppliesIncoming(move)) return true;
+	const stored = clockTuple(
+		held.rev ?? 0,
+		held.updated_at ?? "",
+		clockDeviceIdFromMetadataJson(held.metadata_json),
+	);
+	const incoming = clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id);
+	if (isNewerClock(incoming, stored)) return true;
+	return (
+		reassignment?.side === "new" &&
+		currentScope === reassignment.old_scope_id &&
+		incoming.every((field, index) => field === stored[index])
+	);
+}
+
+function inboundDeleteMetadata(
+	db: Database,
+	op: ReplicationOp,
+	metadataJson: string | null,
+	move: MoveArrivalPlan | null,
+) {
+	const metadata = foreignRevisionMetadata(db, op, metadataJson);
+	if (moveAppliesIncoming(move))
+		markProjectMoveDeletion(metadata, [op.clock_rev, op.clock_updated_at, op.clock_device_id]);
+	return metadata;
 }
 
 /**
@@ -5162,29 +5273,7 @@ function applyReplicationOpsInternal(
 						.get();
 
 					if (memRow) {
-						const existingClockDeviceId = clockDeviceIdFromMetadataJson(memRow.metadata_json);
-						const existingClock = clockTuple(
-							memRow.rev ?? 0,
-							memRow.updated_at ?? "",
-							existingClockDeviceId,
-						);
-						const opClock = clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id);
-
-						const sameReassignmentClock =
-							reassignment?.side === "new" &&
-							opClock[0] === existingClock[0] &&
-							opClock[1] === existingClock[1] &&
-							opClock[2] === existingClock[2] &&
-							(cleanText(memRow.scope_id) ?? DEFAULT_SYNC_SCOPE_ID) === reassignment.old_scope_id;
-						if (
-							reassignment &&
-							![reassignment.old_scope_id, reassignment.new_scope_id].includes(
-								cleanText(memRow.scope_id) ?? DEFAULT_SYNC_SCOPE_ID,
-							)
-						) {
-							throw new Error("reassign_existing_scope_mismatch");
-						}
-						if (!isNewerClock(opClock, existingClock) && !sameReassignmentClock) {
+						if (!acceptsReplicatedUpsert(op, memRow, reassignment, move)) {
 							result.conflicts++;
 							// Still record the op so we don't re-process it
 							insertReplicationOpRow(d, op);
@@ -5209,11 +5298,7 @@ function applyReplicationOpsInternal(
 						const contentChanged =
 							nextTitle !== (memRow.title ?? "") || nextBodyText !== (memRow.body_text ?? "");
 						const wasInactive = Number(memRow.active ?? 1) === 0 || memRow.deleted_at != null;
-						const nextActive =
-							payload.active != null ? Number(payload.active) : Number(memRow.active ?? 1);
-						const nextDeletedAt = payload.has_deleted_at
-							? payload.deleted_at
-							: (memRow.deleted_at ?? null);
+						const { nextActive, nextDeletedAt } = nextReplicatedActivity(payload, memRow, move);
 						const becomesActive = nextActive !== 0 && nextDeletedAt == null;
 						// Keep `active` consistent with the tombstone: when the row stays
 						// (or becomes) tombstoned, force active=0 so a field-omitting
@@ -5394,7 +5479,12 @@ function applyReplicationOpsInternal(
 							continue;
 						}
 						const now = new Date().toISOString();
-						const deleteMetadata = foreignRevisionMetadata(db, op, existingForDelete.metadata_json);
+						const deleteMetadata = inboundDeleteMetadata(
+							db,
+							op,
+							existingForDelete.metadata_json,
+							move,
+						);
 						d.update(schema.memoryItems)
 							.set({
 								active: 0,

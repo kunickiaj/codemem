@@ -162,7 +162,8 @@ no Project mapping. Snapshots and incremental updates in either scope use the
 same rule: when the device holds one non-private copy with the same memory key
 and stored origin, it keeps the newest revision under the boundary. A recorded
 author that conflicts with the stored origin prevents this reconciliation.
-An empty origin or the legacy `local` value cannot identify an author.
+An empty origin or the legacy `local` value cannot identify an author, so
+those copies follow ordinary sync rules.
 If a legacy snapshot omits the origin, the serving device can stand in for
 the creator only when the receiver already verified that device created the
 memory. The older scope's snapshot rules otherwise apply.
@@ -171,6 +172,12 @@ it records the move. An older-scope arrival can identify its boundary only
 when the boundary already holds that memory. Ambiguous arrivals update only
 their own scope.
 `codemem sync duplicates` lists copies that still share a memory key.
+
+A live version wins a clock tie. A user deletion can replace live content
+only with a strictly newer clock. An old-side reassignment marker records
+that a memory left the older scope. It cannot remove a live copy, even when
+the live copy has an older clock. Older inactive rows without evidence of a
+deletion cannot suppress live content.
 
 A delete targets an attributed copy only when the authenticated sender created
 it or the coordinator's retained proofs bind both devices to the same identity

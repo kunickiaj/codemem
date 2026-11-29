@@ -4,9 +4,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
 import { connectReadOnly } from "./db.js";
+import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { getProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
-import { projectMoveSourceCounts, restampLocalProjectMoves } from "./project-move-device.js";
+import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
+import { reconcilePreviouslyPulledProjectMove } from "./project-move-arrival.js";
+import { type MoveFacts, type MoveState, planProjectMove } from "./project-move-arrival-plan.js";
+import {
+	adoptProjectMoves,
+	projectMoveSourceCounts,
+	restampLocalProjectMoves,
+} from "./project-move-device.js";
 import {
 	getEffectiveCachedScopeAuthorization,
 	refreshScopeMembershipCache,
@@ -17,17 +25,24 @@ import {
 	cacheWireSnapshot,
 	recordTestLocalIdentity,
 } from "./scope-membership-cache-test-fixtures.js";
+import { SecretScanner } from "./secret-scanner.js";
 import { MemoryStore } from "./store.js";
+import * as syncAuth from "./sync-auth.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
+import type { RequestJsonExecutor } from "./sync-http-client.js";
+import * as syncIdentity from "./sync-identity.js";
+import { syncOnce } from "./sync-pass.js";
 import {
 	applyReplicationOps,
 	filterReplicationOpsForSync,
+	getReplicationCursor,
 	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
 	recordScopeReassignment,
+	setReplicationCursor,
 } from "./sync-replication.js";
-import type { ReplicationOp } from "./types.js";
+import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 vi.mock("node:fs", async (original) => {
 	const fs = await original<typeof import("node:fs")>();
@@ -623,11 +638,49 @@ it.each([false, true])(
 			expect(result.errors).toEqual([]);
 			expect(result.rejections).toEqual([]);
 			if (op === oldSide && oldFirst)
-				expect(row.get(id)).toEqual({ scope_id: source, active: 0, deleted_at: now });
+				expect(row.get(id)).toEqual({ scope_id: boundary, active: 1, deleted_at: null });
 		}
 		expect(onlyCopyId()).toBe(id);
 		expect(row.get(id)).toEqual({ scope_id: boundary, active: 1, deleted_at: null });
 		expect(store.get(id)).toMatchObject({ scope_id: boundary, body_text: "Test body" });
+	},
+);
+
+it.each(["merge", "replace"] as const)(
+	"keeps live boundary content when a %s snapshot carries a newer old-side marker",
+	async (mode) => {
+		await announce({ listMoves: async () => ({ moves: [] }) });
+		const id = memory({ id: "received-copy", origin: peer });
+		const { oldSide } = peerReassignment(id);
+		db().exec("SAVEPOINT serving_copy");
+		expect(applyReplicationOps(db(), [oldSide], self).applied).toBe(1);
+		db()
+			.prepare(`UPDATE memory_items SET metadata_json = json_set(metadata_json,
+			'$.last_scope_reassignment.private_probe', 'not for the snapshot') WHERE id = ?`)
+			.run(id);
+		const reset = getSyncResetState(db(), source);
+		const { items } = loadMemorySnapshotPageForPeer(db(), {
+			peerDeviceId: peer,
+			scopeId: source,
+			generation: reset.generation,
+			snapshotId: reset.snapshot_id,
+			baselineCursor: reset.baseline_cursor,
+		});
+		db().exec("ROLLBACK TO serving_copy; RELEASE serving_copy");
+		expect(items).toHaveLength(1);
+		expect(items[0]?.payload_json).toContain('"side":"old"');
+		expect(items[0]?.payload_json).not.toContain("private_probe");
+		db().prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(boundary, id);
+		await announce();
+		const apply = mode === "merge" ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
+		expect(apply(db(), peer, items, matrixReset(source)).ok).toBe(true);
+		expect(onlyCopyId()).toBe(id);
+		expect(store.get(id)).toMatchObject({
+			scope_id: boundary,
+			active: 1,
+			body_text: "Test body",
+			rev: 1,
+		});
 	},
 );
 
@@ -747,13 +800,20 @@ for (const { path, scope, cases } of arrivals()) {
 		{ label: "metadata-only private origin", origin: peer, heldPrivate: true },
 		{ label: "legacy local origin", origin: "local", heldPrivate: false },
 		{ label: "incoming metadata-only private copy", origin: peer, metadataPrivate: true },
-	])(`${lane} keeps both copies with $label`, async ({ origin, heldPrivate, metadataPrivate }) => {
+	])(`${lane} handles $label`, async ({ origin, heldPrivate, metadataPrivate }) => {
 		await announce();
 		const id = memory({ id: "received-copy", scope: otherScope, origin });
 		if (heldPrivate) markLegacyPrivate(id);
 		const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
 		const before = row.get(id);
 		applyTestArrival(path, scope, 3, now, { origin, metadataPrivate });
+		if (path === "ops" && hasUnattributedOrigin(origin)) {
+			// Ordinary incremental apply updates the lone copy and stamps the op's scope.
+			expect(receivedCopies()).toEqual([
+				{ scope_id: scope, origin_device_id: origin, body_text: "incoming" },
+			]);
+			return;
+		}
 		expect(row.get(id)).toEqual(before);
 		expect(receivedCopies()).toEqual([
 			{ scope_id: otherScope, origin_device_id: origin, body_text: "Test body" },
@@ -768,8 +828,9 @@ for (const { path, scope, cases } of arrivals()) {
 	it.each([peer, "", "local"])(`${lane} replays origin %j in place`, async (origin) => {
 		await announce();
 		expect(applyTestArrival(path, scope, 1, now, { origin }).applied).toBe(1);
+		const replayWrites = path === "snapshot" && hasUnattributedOrigin(origin) ? 1 : 0;
 		for (let repeat = 0; repeat < 2; repeat++)
-			expect(applyTestArrival(path, scope, 1, now, { origin }).applied).toBe(0);
+			expect(applyTestArrival(path, scope, 1, now, { origin }).applied).toBe(replayWrites);
 		// The same op ID is acknowledged only once. A new ID with the same clock
 		// also has to find the copy already held in this scope.
 		if (path === "ops")
@@ -828,6 +889,10 @@ for (const { path, scope, cases } of arrivals()) {
 				visibility: "shared",
 				body_text: "incoming",
 			};
+			if (path === "ops" && hasUnattributedOrigin(test.origin)) {
+				expect(rows()).toEqual([incoming]);
+				return;
+			}
 			if (test.matches) {
 				expect(rows()).toEqual([
 					{ ...incoming, scope_id: boundary, body_text: test.keeps ? "Test body" : "incoming" },
@@ -1097,3 +1162,555 @@ it("keeps the newer source contents under the boundary when recording a move aft
 	).toEqual({ rev: 4, updated_at: now, clock_device_id: peer });
 	expect(db().prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBe(0);
 });
+
+const matrixPaths = ["incremental", "merge snapshot", "replace snapshot", "record move"] as const;
+const heldStates = ["live", "deleted", "old-side tombstone", "unclassified inactive"] as const;
+const heldVisibilities = ["shared", "private column", "private metadata"] as const;
+const heldOrigins = [peer, "another-origin", "", "local"] as const;
+const incomingKinds = ["upsert", "delete", "reassignment"] as const;
+const clockOrders = ["newer", "equal", "older"] as const;
+const pairScopes = [source, boundary] as const;
+
+type MatrixPath = (typeof matrixPaths)[number];
+type MatrixHeld = {
+	state: (typeof heldStates)[number];
+	scope: string;
+	visibility: (typeof heldVisibilities)[number];
+	origin: (typeof heldOrigins)[number];
+	order: (typeof clockOrders)[number];
+};
+type MatrixArrival = {
+	path: MatrixPath;
+	kind: (typeof incomingKinds)[number];
+	scope: string;
+	origin: string;
+	held: MatrixHeld | null;
+};
+
+const matrixHeldVersions = heldStates.flatMap((state) =>
+	pairScopes.flatMap((scope) =>
+		heldVisibilities.flatMap((visibility) =>
+			heldOrigins.flatMap((origin) =>
+				clockOrders.map((order) => ({ state, scope, visibility, origin, order })),
+			),
+		),
+	),
+);
+
+function matrixArrivalScopes(path: MatrixPath, kind: MatrixArrival["kind"]): readonly string[] {
+	// The new side goes only to the boundary. Snapshots represent it as an
+	// upsert with reassignment metadata. On record, the boundary item has
+	// already arrived and the only other copy cleanup considers is in the source.
+	if (kind === "reassignment" || path === "record move") return [boundary];
+	return pairScopes;
+}
+
+function moveMatrix(path: MatrixPath): MatrixArrival[] {
+	const held =
+		path === "record move"
+			? matrixHeldVersions.filter((version) => version.scope === source)
+			: matrixHeldVersions;
+	// No held copy means no held scope, visibility, origin or clock. A prior
+	// broken receive can leave an old-side tombstone even in the boundary.
+	return incomingKinds.flatMap((kind) =>
+		matrixArrivalScopes(path, kind).flatMap((scope) =>
+			matrixIncomingOrigins(path, kind).flatMap((origin) =>
+				[null, ...held].map((version) => ({ path, kind, scope, origin, held: version })),
+			),
+		),
+	);
+}
+
+function matrixIncomingOrigins(path: MatrixPath, kind: MatrixArrival["kind"]): readonly string[] {
+	// A paired new side is authored with an origin. Incremental deletes
+	// have no stored-origin field in their envelope, only the writer's ID.
+	if (kind === "reassignment" || (path === "incremental" && kind === "delete")) return [peer];
+	return [peer, "", "local"];
+}
+
+const matrixKey = "matrix-copy";
+const matrixStart = `${now}|before`;
+const matrixEnd = `${now}|matrix-arrival`;
+const matrixRev = 2;
+const matrixBody = "Incoming version";
+const heldRevs = { newer: 1, equal: 2, older: 3 };
+
+function matrixReassignment(revision: number, side: "old" | "new") {
+	return {
+		operation_id: "matrix-reassignment",
+		memory_id: matrixKey,
+		old_scope_id: source,
+		new_scope_id: boundary,
+		revision,
+		side,
+	};
+}
+
+function seedMatrixHeld(input: MatrixArrival): void {
+	const held = input.held;
+	if (!held) return;
+	const rev = heldRevs[held.order];
+	const id = memory({
+		id: matrixKey,
+		scope: held.scope,
+		origin: held.origin,
+	});
+	const live = held.state === "live";
+	const visibility = held.visibility === "private column" ? "private" : null;
+	const metadata = {
+		clock_device_id: peer,
+		...(held.visibility === "shared" ? { visibility: "shared" } : {}),
+		...(held.visibility === "private metadata" ? { visibility: "private" } : {}),
+		...(held.state === "old-side tombstone"
+			? { last_scope_reassignment: matrixReassignment(rev, "old") }
+			: {}),
+	};
+	// Two live copies with the same full clock already name the same content.
+	const body = live && held.order === "equal" ? matrixBody : "Held version";
+	db()
+		.prepare(`UPDATE memory_items SET rev = ?, body_text = ?, active = ?, deleted_at = ?,
+			visibility = ?, metadata_json = ? WHERE id = ?`)
+		.run(rev, body, live ? 1 : 0, live ? null : now, visibility, JSON.stringify(metadata), id);
+	if (held.state === "deleted") seedMatrixDeleteEvidence(held.scope, rev);
+}
+
+function seedMatrixDeleteEvidence(scopeId: string, rev: number): void {
+	db()
+		.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
+		payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+		VALUES (?, 'memory_item', ?, 'delete', NULL, ?, ?, ?, ?, ?, ?)`)
+		.run(`existing-delete:${scopeId}`, matrixKey, rev, now, peer, peer, now, scopeId);
+}
+
+function matrixItem(input: MatrixArrival): SyncMemorySnapshotItem {
+	const isDelete = input.kind === "delete";
+	return {
+		entity_id: matrixKey,
+		op_type: isDelete ? "delete" : "upsert",
+		clock_rev: matrixRev,
+		clock_updated_at: now,
+		clock_device_id: peer,
+		payload_json: JSON.stringify({
+			kind: "discovery",
+			title: "Matrix memory",
+			...(isDelete ? {} : { body_text: matrixBody }),
+			scope_id: input.scope,
+			visibility: "shared",
+			origin_device_id: input.origin,
+			active: isDelete ? 0 : 1,
+			deleted_at: isDelete ? now : null,
+			metadata_json:
+				input.kind === "reassignment"
+					? { last_scope_reassignment: matrixReassignment(matrixRev, "new") }
+					: {},
+			...(input.kind === "reassignment" ? matrixReassignment(matrixRev, "new") : {}),
+		}),
+	};
+}
+
+function matrixReset(scope: string) {
+	return {
+		...getSyncResetState(db(), scope),
+		scope_id: scope,
+		baseline_cursor: matrixEnd,
+		reset_required: true as const,
+		reason: "generation_mismatch" as const,
+	};
+}
+
+function matrixOp(input: MatrixArrival, item: SyncMemorySnapshotItem): ReplicationOp {
+	return {
+		...item,
+		op_id: "matrix-arrival",
+		entity_type: "memory_item",
+		op_type: input.kind === "reassignment" ? "reassign_scope" : item.op_type,
+		device_id: peer,
+		created_at: now,
+		scope_id: input.scope,
+		payload_json: input.kind === "delete" ? null : item.payload_json,
+	};
+}
+
+async function pullMatrixOp(input: MatrixArrival, op: ReplicationOp) {
+	const reset = matrixReset(input.scope);
+	const requestExecutor: RequestJsonExecutor = async (method, url) => {
+		const { pathname, searchParams } = new URL(url);
+		if (pathname === "/v1/status") {
+			return [
+				200,
+				{
+					fingerprint: fingerprintPublicKey(CANONICAL_PUBLIC_KEY),
+					protocol_version: "2",
+					sync_capability: "scoped",
+					sync_reset: { ...reset, scope_id: null },
+					authorized_scopes: [
+						{
+							scope_id: input.scope,
+							label: "Matrix scope",
+							authority_type: "coordinator",
+							membership_epoch: 1,
+							sync_reset: reset,
+						},
+					],
+				},
+			];
+		}
+		if (method === "POST") return [200, { applied: 0, skipped: 0, errors: [] }];
+		const scoped = searchParams.get("scope_id") === input.scope;
+		if (pathname !== "/v1/ops") throw new Error(`Unexpected matrix request: ${pathname}`);
+		return [
+			200,
+			{
+				...reset,
+				reset_required: false,
+				scope_id: scoped ? input.scope : null,
+				ops: scoped ? [op] : [],
+				next_cursor: scoped ? matrixEnd : null,
+				skipped: 0,
+			},
+		];
+	};
+	const result = await syncOnce(db(), peer, ["http://matrix.example.test:47337"], {
+		requestExecutor,
+		scanner: new SecretScanner(),
+	});
+	return result.ok;
+}
+
+function checksMatrixPullCursor(input: MatrixArrival): boolean {
+	// All rows go through authenticated incremental apply. Also exercise the
+	// real pull cursor for every version and clock in the tracked S-to-B case.
+	// Running full exchange negotiation for every fixture obscures the rule
+	// under test and makes the exhaustive matrix too slow for the core suite.
+	return (
+		input.scope === boundary &&
+		input.held?.scope === source &&
+		input.origin === peer &&
+		input.held.origin === peer &&
+		input.held.visibility === "shared"
+	);
+}
+
+async function receiveMatrixOp(input: MatrixArrival, item: SyncMemorySnapshotItem) {
+	const op = matrixOp(input, item);
+	if (checksMatrixPullCursor(input)) return pullMatrixOp(input, op);
+	const result = applyReplicationOps(db(), [op], self, undefined, {
+		activityPeerDeviceId: peer,
+		inboundScopeValidation: { peerDeviceId: peer },
+	});
+	return result.rejected === 0 && result.errors.length === 0;
+}
+
+function recordMatrixMove() {
+	adoptProjectMoves(
+		db(),
+		{ coordinatorId, groupId },
+		[{ source_scope_id: source, boundary_scope_id: boundary }],
+		{ remapProjects: false },
+	);
+}
+
+async function receiveMatrixItem(input: MatrixArrival, item: SyncMemorySnapshotItem) {
+	if (input.path === "record move") {
+		recordMatrixMove();
+		return true;
+	}
+	if (input.path === "incremental") return receiveMatrixOp(input, item);
+	const apply = input.path === "merge snapshot" ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
+	return apply(db(), peer, [item], matrixReset(input.scope)).ok;
+}
+
+interface MatrixRow {
+	id: number;
+	scope_id: string;
+	origin_device_id: string;
+	active: number;
+	deleted_at: string | null;
+	body_text: string;
+	visibility: string | null;
+	metadata_json: string;
+	rev: number;
+	updated_at: string;
+	clock_device_id: string;
+}
+
+function matrixRows(): MatrixRow[] {
+	return db()
+		.prepare(`SELECT *, json_extract(metadata_json, '$.clock_device_id') AS clock_device_id
+		FROM memory_items WHERE import_key = ? ORDER BY id`)
+		.all(matrixKey) as MatrixRow[];
+}
+
+async function matrixRollback<T>(name: "scenario" | "ordinary", run: () => Promise<T>): Promise<T> {
+	db().exec(`SAVEPOINT ${name}`);
+	try {
+		return await run();
+	} finally {
+		db().exec(`ROLLBACK TO ${name}; RELEASE ${name}`);
+	}
+}
+
+const matrixBytes = (rows: MatrixRow[]) => JSON.stringify(rows);
+const isMatrixLive = (row: MatrixRow) => row.active === 1 && row.deleted_at === null;
+
+function matrixExpected(input: MatrixArrival, held: MatrixRow | undefined) {
+	const state = input.held;
+	const liveIncoming = input.kind !== "delete";
+	const matches = state?.visibility === "shared" && state.origin === peer;
+	const keepsHeld =
+		!!state &&
+		matches &&
+		(!liveIncoming || state.state === "live" || state.state === "deleted") &&
+		(state.order === "older" || (state.order === "equal" && keepsEqualMatrixHeld(input, state)));
+	const expectedLive = keepsHeld ? state?.state === "live" : liveIncoming;
+	const scope =
+		matches && (state?.scope === boundary || input.scope === boundary) ? boundary : input.scope;
+	return {
+		matches,
+		keepsHeld,
+		expectedLive,
+		scope,
+		clock:
+			keepsHeld && held
+				? [held.rev, held.updated_at, held.clock_device_id]
+				: [matrixRev, now, peer],
+		body: keepsHeld && held ? held.body_text : matrixBody,
+	};
+}
+
+function keepsEqualMatrixHeld(input: MatrixArrival, state: MatrixHeld): boolean {
+	if (input.kind === "delete") return true;
+	return (
+		state.state === "live" &&
+		!(input.path === "incremental" && input.kind === "reassignment" && state.scope === source)
+	);
+}
+
+function matrixState(held: MatrixHeld): MoveState {
+	if (held.state === "old-side tombstone") return "retracted";
+	return held.state === "unclassified inactive" ? "inactive" : held.state;
+}
+
+function matrixPlanFacts(input: MatrixArrival): MoveFacts {
+	const { held } = input;
+	const pairedNewSide = input.kind === "reassignment" && input.path === "incremental";
+	const deleteOp = input.kind === "delete" && input.path === "incremental";
+	return {
+		incoming: {
+			scopeId: input.scope,
+			origin: input.origin,
+			shared: true,
+			state: input.kind === "delete" ? "deleted" : "live",
+			clock: [matrixRev, now, peer],
+			kind: pairedNewSide ? "reassignment" : matrixItem(input).op_type,
+			reassignmentSource: pairedNewSide ? source : undefined,
+		},
+		held: held
+			? [
+					{
+						id: 1,
+						scopeId: held.scope,
+						origin: held.origin,
+						shared: held.visibility === "shared",
+						state: matrixState(held),
+						clock: [heldRevs[held.order], now, peer],
+						deleteAuthorized: deleteOp && held.origin === peer && held.visibility === "shared",
+					},
+				]
+			: [],
+		pairs: [{ source, boundary, canUseBoundary: true }],
+		cleanup: input.path === "record move",
+		authorizeDelete: deleteOp,
+	};
+}
+
+function matrixUsesOrdinaryOrigin(input: MatrixArrival): boolean {
+	return (
+		hasUnattributedOrigin(input.origin) ||
+		(input.held !== null && hasUnattributedOrigin(input.held.origin))
+	);
+}
+
+function expectedMatrixAction(input: MatrixArrival): { action: string; scopeId?: string } {
+	if (matrixUsesOrdinaryOrigin(input)) return { action: "ordinary" };
+	const { matches, expectedLive, keepsHeld, scope } = matrixExpected(input, undefined);
+	const held = input.held;
+	const incrementalDelete = input.path === "incremental" && input.kind === "delete";
+	if (!matches || !held) {
+		const noWrite = input.path === "record move" || (incrementalDelete && held !== null);
+		return { action: noWrite ? "none" : "apply", scopeId: input.scope };
+	}
+	const scopeId = incrementalDelete && !expectedLive ? held.scope : scope;
+	if (keepsHeld) return { action: held.scope === scopeId ? "none" : "move", scopeId };
+	return { action: held.scope === scopeId ? "apply" : "both", scopeId };
+}
+
+function matchesWinner(row: MatrixRow, expected: ReturnType<typeof matrixExpected>): boolean {
+	const clock = [row.rev, row.updated_at, row.clock_device_id];
+	return (
+		JSON.stringify(clock) === JSON.stringify(expected.clock) &&
+		(!isMatrixLive(row) || row.body_text === expected.body)
+	);
+}
+
+function checkMatrixCopies(
+	input: MatrixArrival,
+	before: MatrixRow[],
+	ordinary: MatrixRow[],
+	rows: MatrixRow[],
+) {
+	const held = before.find((row) => row.scope_id === input.held?.scope);
+	const expectState = matrixExpected(input, held);
+	const issues: string[] = [];
+	const protectedCopy = held && !expectState.matches ? held : null;
+	const preserved = !!held && rows.some((row) => matrixBytes([row]) === matrixBytes([held]));
+	const followsOrdinary = matrixBytes(rows) === matrixBytes(ordinary);
+	if (protectedCopy && !preserved) {
+		// A protected row may change only by the ordinary scoped rules.
+		if (followsOrdinary) return { issues, losesLive: false };
+		issues.push("protected copy changes outside ordinary policy");
+	}
+
+	// A protected private row can share the legacy key and origin with a
+	// received shared row. It is not a candidate for this identity's winner.
+	const tracked = rows.filter(
+		(row) => row.origin_device_id === peer && row.id !== protectedCopy?.id,
+	);
+	const live = tracked.filter(isMatrixLive);
+	const readable = live.length > 0 && live.every((row) => store.get(row.id) !== null);
+	const losesLive = expectState.expectedLive && !readable;
+	if (losesLive) issues.push("live copy lost or unreadable");
+	if (tracked.length > 1 || live.length > Number(expectState.expectedLive))
+		issues.push("extra copy of the arriving origin");
+	if (expectState.matches && live.some((row) => row.scope_id !== expectState.scope))
+		issues.push("matched live copy stays outside the expected scope");
+	if (tracked.some((row) => !matchesWinner(row, expectState)))
+		issues.push("wrong winning content or clock");
+	return { issues, losesLive };
+}
+
+function observeMatrix(input: MatrixArrival) {
+	return {
+		rows: matrixRows(),
+		cursor: getReplicationCursor(db(), peer, input.scope)[0],
+	};
+}
+
+async function matrixOrdinaryResult(input: MatrixArrival, item: SyncMemorySnapshotItem) {
+	if (input.path === "record move") {
+		const before = observeMatrix(input);
+		return { first: before, replay: before };
+	}
+	return matrixRollback("ordinary", async () => {
+		await receiveMatrixItem(input, item);
+		const first = observeMatrix(input);
+		if (matrixUsesOrdinaryOrigin(input)) await receiveMatrixItem(input, item);
+		return { first, replay: observeMatrix(input) };
+	});
+}
+
+function seedMatrixArrival(input: MatrixArrival, item: SyncMemorySnapshotItem): void {
+	seedMatrixHeld(input);
+	if (input.path === "record move") {
+		applyBootstrapSnapshot(db(), peer, [item], matrixReset(input.scope));
+		if (input.kind === "delete") seedMatrixDeleteEvidence(input.scope, matrixRev);
+	}
+	for (const scope of [undefined, input.scope])
+		setReplicationCursor(db(), peer, { lastApplied: matrixStart, lastAcked: matrixStart }, scope);
+}
+
+async function checkMatrixScenario(input: MatrixArrival): Promise<string[]> {
+	return matrixRollback("scenario", async () => {
+		const item = matrixItem(input);
+		seedMatrixArrival(input, item);
+		const before = matrixRows();
+		const ordinary = await matrixOrdinaryResult(input, item);
+		if (input.path !== "record move")
+			recordProjectBoundaryMigration(db(), {
+				sourceScopeId: source,
+				boundaryScopeId: boundary,
+				state: "committed",
+				generation: 1,
+			});
+		const ok = await receiveMatrixItem(input, item);
+		const first = observeMatrix(input);
+		if (input.path === "record move") reconcilePreviouslyPulledProjectMove(db(), source, boundary);
+		else await receiveMatrixItem(input, item);
+		return checkMatrixResult(input, { before, ordinary, first, replay: observeMatrix(input), ok });
+	});
+}
+
+function checkMatrixResult(
+	input: MatrixArrival,
+	{
+		before,
+		ordinary,
+		first,
+		replay,
+		ok,
+	}: {
+		before: MatrixRow[];
+		ordinary: Awaited<ReturnType<typeof matrixOrdinaryResult>>;
+		first: ReturnType<typeof observeMatrix>;
+		replay: ReturnType<typeof observeMatrix>;
+		ok: boolean;
+	},
+): string[] {
+	if (matrixUsesOrdinaryOrigin(input))
+		return JSON.stringify({ first, replay }) === JSON.stringify(ordinary)
+			? []
+			: ["unattributed arrival differs from ordinary sync"];
+	const { issues, losesLive } = checkMatrixCopies(input, before, ordinary.first.rows, first.rows);
+	if (!ok && !losesLive) issues.push("arrival failed");
+	if (losesLive && replay.cursor === matrixEnd) issues.push("cursor advanced past lost live copy");
+	if (matrixBytes(replay.rows) !== matrixBytes(first.rows))
+		issues.push("replay changes the result");
+	return issues;
+}
+
+async function matrixIssues(input: MatrixArrival): Promise<string[]> {
+	const plan = planProjectMove(matrixPlanFacts(input));
+	const expected = expectedMatrixAction(input);
+	const issues = await checkMatrixScenario(input);
+	if (plan.action !== expected.action || ("scopeId" in plan && plan.scopeId !== expected.scopeId))
+		issues.push(`planner chose ${plan.action} instead of ${expected.action}`);
+	return issues;
+}
+
+it.each(matrixPaths)(
+	"checks move invariants across the %s input matrix",
+	async (path) => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(new Date(now));
+		try {
+			vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([self, CANONICAL_PUBLIC_KEY]);
+			vi.spyOn(syncAuth, "buildDirectPeerAuthHeaders").mockReturnValue({});
+			await announce({ listMoves: async () => ({ moves: [] }) });
+			const scenarios = [...moveMatrix(path)];
+			const failures = new Map<string, { count: number; example: string }>();
+			let failingScenarios = 0;
+			for (const input of scenarios) {
+				const issues = await matrixIssues(input);
+				if (issues.length) failingScenarios++;
+				for (const issue of issues) {
+					const state = input.held;
+					const origin = state?.origin === peer ? "same origin" : state?.origin || "empty";
+					const key = `${state?.state ?? "absent"} / ${state?.order ?? "-"} / ${origin} / ${input.kind} / ${issue}`;
+					const group = failures.get(key) ?? { count: 0, example: JSON.stringify(input) };
+					group.count++;
+					failures.set(key, group);
+				}
+			}
+			const summary = [...failures.entries()].map(
+				([key, row]) => `${row.count} ${key}: ${row.example}`,
+			);
+			expect(
+				failingScenarios,
+				`${path}: ${failingScenarios}/${scenarios.length} combinations failed\n${summary.join("\n")}`,
+			).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	},
+	600_000,
+);

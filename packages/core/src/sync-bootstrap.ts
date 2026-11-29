@@ -22,6 +22,9 @@ import {
 	decideProjectMoveArrival,
 	deleteMoveCopy,
 	keepMoveCopy,
+	type MoveArrival,
+	markProjectMoveDeletion,
+	oldReassignmentMarker,
 	projectMovePairs,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
@@ -612,7 +615,7 @@ function snapshotMoveOrigin(
 function applyMoveSnapshotItem(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
-): number | null {
+): number | "ordinary" | null {
 	if (!target.scopeId || !hasSnapshotMoves(target)) return null;
 	const payload = parseSnapshotPayload(item);
 	if (!payload) return 0;
@@ -620,19 +623,12 @@ function applyMoveSnapshotItem(
 	const attribution = snapshotMoveOrigin(target, item, payload.origin_device_id, shared);
 	if (attribution.kind === "hold") return 0;
 	const { origin } = attribution;
-	const plan = decideProjectMoveArrival(
-		target.db,
-		{
-			key: item.entity_id,
-			scopeId: target.scopeId,
-			origin,
-			shared,
-			clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
-		},
-		target.moves,
-	);
+	const metadata = snapshotMoveMetadata(payload.metadata_json);
+	const arrival = describeMoveSnapshot(item, target.scopeId, { origin, shared, metadata });
+	const plan = decideProjectMoveArrival(target.db, arrival, target.moves);
 	if (!plan) return null;
-	if (plan.keep) {
+	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
+	if (plan.action === "move" || plan.action === "none") {
 		keepMoveCopy(target.db, plan);
 		return 0;
 	}
@@ -640,12 +636,47 @@ function applyMoveSnapshotItem(
 		deleteMoveCopy(target.db, plan.copyId);
 		target.result.deleted++;
 	}
-	const metadata = payload.metadata_json;
-	if (metadata && typeof metadata === "object" && !Array.isArray(metadata))
-		stampMoveMetadata(metadata as Record<string, unknown>, target.scopeId, plan.scopeId);
+	stampMoveMetadata(metadata, target.scopeId, plan.scopeId);
+	if (arrival.state === "deleted") markProjectMoveDeletion(metadata, arrival.clock);
+	payload.metadata_json = metadata;
 	if (!shared && typeof payload.visibility !== "string") payload.visibility = "private";
 	payload.origin_device_id = origin ?? "";
 	return addSnapshotItem(target, { ...item, payload_json: toJson(payload) }, null, plan.scopeId);
+}
+
+function snapshotMoveMetadata(raw: unknown): Record<string, unknown> {
+	return raw && typeof raw === "object" && !Array.isArray(raw)
+		? (raw as Record<string, unknown>)
+		: {};
+}
+
+function describeMoveSnapshot(
+	item: SyncMemorySnapshotItem,
+	scopeId: string,
+	{
+		origin,
+		shared,
+		metadata,
+	}: { origin: string | null; shared: boolean; metadata: Record<string, unknown> },
+): MoveArrival {
+	const reassignmentBoundary = oldReassignmentMarker(
+		metadata.last_scope_reassignment,
+		item.entity_id,
+		scopeId,
+		item.clock_rev,
+	)?.new_scope_id;
+	const kind = item.op_type === "delete" ? "delete" : "upsert";
+	const inactive = reassignmentBoundary ? "retracted" : "deleted";
+	return {
+		key: item.entity_id,
+		scopeId,
+		origin,
+		shared,
+		kind,
+		reassignmentBoundary,
+		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id] as const,
+		state: kind === "upsert" ? ("live" as const) : inactive,
+	};
 }
 
 /** Removes rows a snapshot item is about to replace. Returns how many were removed. */
@@ -680,12 +711,14 @@ function replaceSnapshotItems(
 	let embeddableApplied = 0;
 	for (const item of items) {
 		const moved = applyMoveSnapshotItem(target, item);
-		if (moved !== null) {
+		if (typeof moved === "number") {
 			embeddableApplied += moved;
 			continue;
 		}
 		// The reset held back keys covered by a move so we could check for a replay.
-		const existingIds = resetHeldSnapshotCopies(target, item).map((row) => row.id);
+		const existingIds = resetHeldSnapshotCopies(target, item, moved === "ordinary").map(
+			(row) => row.id,
+		);
 		embeddableApplied += applyLegacySnapshotItem(
 			target,
 			item,
@@ -696,18 +729,28 @@ function replaceSnapshotItems(
 	return embeddableApplied;
 }
 
-function resetHeldSnapshotCopies(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
+function resetHeldSnapshotCopies(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	ordinary: boolean,
+) {
 	if (!target.scopeId || !hasSnapshotMoves(target)) return [];
-	return ordinarySnapshotCopies(target, item, eq(schema.memoryItems.scope_id, target.scopeId));
+	return ordinarySnapshotCopies(
+		target,
+		item,
+		eq(schema.memoryItems.scope_id, target.scopeId),
+		ordinary,
+	);
 }
 
 function ordinarySnapshotCopies(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	scope: SQL | undefined,
+	ordinary: boolean,
 ): ExistingSnapshotRow[] {
 	const rows = copiesInSyncScope(target.d, item.entity_id, scope);
-	return hasSnapshotMoves(target) ? rows.filter(storedSyncVisibilityAllowed) : rows;
+	return !ordinary && hasSnapshotMoves(target) ? rows.filter(storedSyncVisibilityAllowed) : rows;
 }
 
 /**
@@ -927,11 +970,16 @@ export function mergeBootstrapSnapshot(
 		for (const item of retirementSnapshotItems(db, items, bootstrapScopeId)) {
 			if (!parseSnapshotPayload(item)) continue;
 			const moved = applyMoveSnapshotItem(target, item);
-			if (moved !== null) {
+			if (typeof moved === "number") {
 				embeddableApplied += moved;
 				continue;
 			}
-			const existingRows = ordinarySnapshotCopies(target, item, mergeScopePredicate);
+			const existingRows = ordinarySnapshotCopies(
+				target,
+				item,
+				mergeScopePredicate,
+				moved === "ordinary",
+			);
 
 			if (!shouldReplaceExistingSnapshotRows(existingRows, item)) continue;
 
