@@ -219,6 +219,34 @@ function addressScheme(url: string): AddressScheme {
 	return "unsupported";
 }
 
+/**
+ * Codes this executor names when it refuses to sync with a peer directly,
+ * that a person can act on. Longer codes come first, so a code is never read
+ * as one it starts with.
+ */
+export const DIRECT_SYNC_REFUSAL_CODES = [
+	"noise_required_https",
+	"https_not_allowed",
+	"address_has_path",
+	"peer_key_missing",
+	"legacy_not_allowed",
+	"noise_required",
+] as const;
+
+export type DirectSyncRefusalCode = (typeof DIRECT_SYNC_REFUSAL_CODES)[number];
+
+/**
+ * The refusal a sync error names at any address, or null. A refusal wins over
+ * an unreachable address, because it names what to fix. The code carries no
+ * address or other detail, so the Viewer may show it with diagnostics hidden.
+ */
+export function directSyncRefusalCode(error: unknown): DirectSyncRefusalCode | null {
+	if (typeof error !== "string" || !error) return null;
+	return (
+		DIRECT_SYNC_REFUSAL_CODES.find((code) => new RegExp(`(?:^|[\\s|])${code}:`).test(error)) ?? null
+	);
+}
+
 /** Why a peer that uses encrypted direct sync is never synced at an https:// address. Shared with sync doctor. */
 export function noiseRequiredHttpsMessage(address: string): string {
 	return `Peer address ${address} uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.`;

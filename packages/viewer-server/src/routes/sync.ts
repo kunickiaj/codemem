@@ -103,6 +103,7 @@ import {
 	defaultSpaceScopeIdForGroup,
 	deleteProjectScopeSettingsMapping,
 	diagnoseStalePeerReceivedRows,
+	directSyncRefusalCode,
 	ensureDeviceIdentity,
 	entriesWithinLimit,
 	executeShareProvisioning,
@@ -4570,6 +4571,8 @@ function mapPeerRow(
 		last_sync_at: row.last_sync_at,
 		pairing_saved_at: row.pairing_saved_at,
 		last_error: showDiag ? row.last_error : null,
+		// The refusal code only, which names no address, so it is shown with diagnostics hidden.
+		direct_sync_refusal: directSyncRefusalCode(row.last_error),
 		runtime_version: row.runtime_version ?? null,
 		runtime_version_observed_at: row.runtime_version_observed_at ?? null,
 		has_error: Boolean(row.last_error),

@@ -396,28 +396,29 @@ describe("Devices sync availability", () => {
 	});
 });
 
-describe("Devices peer state presentation", () => {
-	function peerEvidence() {
-		const succeeded = {
-			state: "succeeded" as const,
-			last_success_at: "2026-11-02T18:00:00Z",
-			last_attempt_at: "2026-11-02T18:00:00Z",
-			operations_24h: 2,
-			pending_count: null,
-			reason_code: null,
-		};
-		return {
-			deviceId: "device-address-fingerprint-secret",
-			paired: true,
-			status: "ok" as const,
-			lastSyncAt: null,
-			recentIn: null,
-			recentOut: null,
-			statusAvailable: true,
-			syncHealth: { state: "needs_attention" as const, send: succeeded, receive: succeeded },
-		};
-	}
+/** A paired peer whose directions last succeeded and whose latest attempt failed. */
+function peerEvidence() {
+	const succeeded = {
+		state: "succeeded" as const,
+		last_success_at: "2026-11-02T18:00:00Z",
+		last_attempt_at: "2026-11-02T18:00:00Z",
+		operations_24h: 2,
+		pending_count: null,
+		reason_code: null,
+	};
+	return {
+		deviceId: "device-address-fingerprint-secret",
+		paired: true,
+		status: "ok" as const,
+		lastSyncAt: null,
+		recentIn: null,
+		recentOut: null,
+		statusAvailable: true,
+		syncHealth: { state: "needs_attention" as const, send: succeeded, receive: succeeded },
+	};
+}
 
+describe("Devices peer state presentation", () => {
 	it("names a failed latest attempt while preserving both historical direction successes", () => {
 		// Arrange: the peer-level result contains evidence that direction results cannot override.
 		const peer = peerEvidence();
@@ -508,6 +509,44 @@ describe("Devices peer state presentation", () => {
 			);
 		},
 	);
+});
+
+describe("Devices direct sync refusals", () => {
+	it("names a direct sync refusal beside the device and shows its next step", () => {
+		// Arrange: both directions failed because this device refused the direct connection.
+		const peer = peerEvidence();
+		const failed = { ...peer.syncHealth.send, state: "needs_attention" as const };
+		const refused = {
+			...peer,
+			directSyncRefusal: "legacy_not_allowed",
+			syncHealth: { state: "needs_attention" as const, send: failed, receive: failed },
+		};
+		// Act
+		mount(intent(), reconciliation(), { peerSyncMetadata: [refused] });
+		// Assert
+		const row = document.getElementById("device-identity-card-device-address-fingerprint-secret");
+		expect(row?.querySelector(".devices-table-device .sync-health-state")?.textContent).toContain(
+			"Sync: Needs update",
+		);
+		expect(row?.querySelector(".device-sync-refusal")?.textContent).toBe(
+			"The other device doesn't offer encrypted sync, so this device won't sync with it directly. Update codemem on the other device. Until then, it can sync only through a relay.",
+		);
+	});
+
+	it("shows no refusal step for an unknown code or unavailable status", () => {
+		const peer = { ...peerEvidence(), directSyncRefusal: "future_refusal" };
+		mount(intent(), reconciliation(), { peerSyncMetadata: [peer] });
+		const row = document.getElementById("device-identity-card-device-address-fingerprint-secret");
+		expect(row?.querySelector(".sync-health-state")?.textContent).toContain("Sync: Attempt failed");
+		expect(row?.querySelector(".device-sync-refusal")).toBeNull();
+
+		mount(intent(), reconciliation(), {
+			peerSyncMetadata: [
+				{ ...peer, directSyncRefusal: "legacy_not_allowed", statusAvailable: false },
+			],
+		});
+		expect(document.querySelector(".device-sync-refusal")).toBeNull();
+	});
 });
 
 describe("Devices sync peer identity", () => {

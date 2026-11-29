@@ -115,10 +115,15 @@ const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummar
 	},
 };
 
+/** The badge and next step for a reported refusal code, or null. Devices and the sync view share it. */
+export function directSyncRefusalView(value: unknown): UiPeerTrustSummary | null {
+	const refusal = directSyncRefusal(value);
+	return refusal ? DIRECT_SYNC_REFUSAL_SUMMARIES[refusal] : null;
+}
+
 function directSyncRefusalSummary(peer: PeerLike): UiPeerTrustSummary | null {
 	if (!peer?.has_error) return null;
-	const refusal = directSyncRefusal(peerErrorText(peer));
-	return refusal ? DIRECT_SYNC_REFUSAL_SUMMARIES[refusal] : null;
+	return directSyncRefusalView(peer.direct_sync_refusal);
 }
 
 function unverifiedPeerTrust(peer: PeerLike): UiPeerTrustSummary {

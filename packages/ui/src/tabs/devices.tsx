@@ -64,6 +64,7 @@ import { RenameDevicePanel } from "./device-rename";
 import { SyncAllDevicesButton } from "./device-sync-all";
 import type { CoordinatorAccess } from "./recipient-policy-team-create";
 import type { TeamSyncDiscoveredRow } from "./sync/team-sync/discovered-devices";
+import { directSyncRefusalView } from "./sync/view-model/peer-status";
 
 export type DeviceAvailabilityState = "available" | "offline" | "unknown";
 export type DevicesNavigationTarget =
@@ -93,6 +94,8 @@ export interface DevicePeerSyncInput {
 	recentIn: number | null;
 	recentOut: number | null;
 	statusAvailable: boolean;
+	/** Why this device refused to sync with the peer directly, as the server's code. */
+	directSyncRefusal?: string | null;
 }
 
 export interface DeviceSyncFeedback {
@@ -1765,6 +1768,9 @@ function syncHealthLabel(
 	if (statusUnavailable) return "Not verified";
 	if (!peer) return "No sync connection";
 	if (!peer.paired) return "Pairing required";
+	// A refusal names what to fix, so it comes before the failed directions it causes.
+	const refusal = directSyncRefusalView(peer.directSyncRefusal);
+	if (refusal) return refusal.badgeLabel;
 	const sendFailed = peer.syncHealth?.send.state === "needs_attention";
 	const receiveFailed = peer.syncHealth?.receive.state === "needs_attention";
 	if (sendFailed && receiveFailed) return "Send and receive failed";
@@ -1818,6 +1824,7 @@ function DeviceSyncCell({
 }) {
 	const peer = device.syncPeer;
 	const showCounts = peer?.paired && !statusUnavailable && !isLocal;
+	const refusal = showCounts ? directSyncRefusalView(peer?.directSyncRefusal) : null;
 	return (
 		<td className="devices-table-sync" data-label="Sync">
 			{busy ? (
@@ -1827,6 +1834,11 @@ function DeviceSyncCell({
 			) : null}
 			{!isLocal && peer?.paired ? (
 				<DirectionalSyncHealth health={showCounts ? peer.syncHealth : null} />
+			) : null}
+			{refusal ? (
+				<span className="small device-sync-refusal" data-tone="warning">
+					{refusal.description}
+				</span>
 			) : null}
 			{!isLocal && !peer ? (
 				<span className="small">No sync connection recorded on {localName}.</span>

@@ -25,7 +25,7 @@ Run `codemem sync doctor` after updating. Its **Direct sync** lines name each pe
 | `peer …: Peer address https://… uses https://` | Encrypted direct sync upgrades a plain HTTP connection, so it needs an `http://` address. Pair the device again with its `http://` address, such as `http://host:7337`, or turn on `sync_allow_legacy_plaintext` to keep syncing over HTTPS. A peer that already uses encrypted direct sync is listed even with the setting on, because it is never synced over HTTPS: save its `http://` address, or let the relay carry it. |
 | `peer … hasn't synced over an encrypted connection yet` | Update codemem on that device. Peers you accepted with an older CLI, which dropped the `noise1` transport from the pairing payload, are recorded once they connect over the encrypted connection, or once you accept their pairing payload again. |
 
-**Devices** in the Viewer shows the same problems on each device's card, in place of **Offline**:
+The Viewer shows the same problems. In **Devices**, each affected device's sync status names the problem, such as **Sync: Needs update**, with the next step below it. The device list in **Advanced → Sync** shows the same badge in place of **Offline**. Both show it with diagnostics hidden, because the Viewer reports only the problem, not the address:
 
 | Badge | Cause | What to do |
 |---|---|---|

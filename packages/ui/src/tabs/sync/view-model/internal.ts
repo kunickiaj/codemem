@@ -36,10 +36,9 @@ export function isConnectivityPeerError(errorText: string): boolean {
 }
 
 /**
- * Codes this device's sync names when it refuses to sync with a peer directly.
- * Each is this device's own decision at the last attempt, so it is current even
- * when nothing has synced for a while. Longer codes come first, so a code is
- * never read as one it starts with.
+ * Codes the server reports in `direct_sync_refusal` when this device refused to
+ * sync with a peer directly. Each is this device's own decision at the last
+ * attempt, so it is current even when nothing has synced for a while.
  */
 export const DIRECT_SYNC_REFUSALS = [
 	"noise_required_https",
@@ -52,9 +51,7 @@ export const DIRECT_SYNC_REFUSALS = [
 
 export type DirectSyncRefusal = (typeof DIRECT_SYNC_REFUSALS)[number];
 
-/** The refusal an error names for any address, or null. A refusal wins over an unreachable address. */
-export function directSyncRefusal(errorText: string): DirectSyncRefusal | null {
-	return (
-		DIRECT_SYNC_REFUSALS.find((code) => new RegExp(`(?:^|[\\s|])${code}:`).test(errorText)) ?? null
-	);
+/** The reported refusal code, or null for none or a code this Viewer doesn't know. */
+export function directSyncRefusal(value: unknown): DirectSyncRefusal | null {
+	return DIRECT_SYNC_REFUSALS.find((code) => code === value) ?? null;
 }

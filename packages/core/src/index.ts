@@ -1733,6 +1733,9 @@ export {
 	syncPassPreflight,
 } from "./sync-pass.js";
 export {
+	DIRECT_SYNC_REFUSAL_CODES,
+	type DirectSyncRefusalCode,
+	directSyncRefusalCode,
 	httpsAddressMessage,
 	legacyPlaintextAllowed,
 	noiseRequiredHttpsMessage,

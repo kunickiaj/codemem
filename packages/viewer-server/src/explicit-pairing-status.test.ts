@@ -109,3 +109,41 @@ it.each(["trust", "scope"] as const)(
 		expect(status?.sync_health).not.toHaveProperty("authorization_failure");
 	},
 );
+
+it("names a direct sync refusal by its code while diagnostics stay hidden", async () => {
+	const f = fixture();
+	f.store.db
+		.prepare("UPDATE sync_peers SET last_error = ? WHERE peer_device_id = ?")
+		.run(
+			"all addresses failed | http://10.0.0.5:7337: legacy_not_allowed: peer did not accept an encrypted connection (status 404)",
+			peerId,
+		);
+
+	const peer = await f.status();
+	const listed = (await (await f.app.request("/api/sync/peers")).json()) as {
+		items: Record<string, unknown>[];
+	};
+
+	expect(peer).toMatchObject({
+		has_error: true,
+		last_error: null,
+		addresses: [],
+		direct_sync_refusal: "legacy_not_allowed",
+	});
+	expect(listed.items[0]).toMatchObject({
+		last_error: null,
+		direct_sync_refusal: "legacy_not_allowed",
+	});
+});
+
+it("names no refusal for a peer that couldn't be reached", async () => {
+	const f = fixture();
+	f.store.db
+		.prepare("UPDATE sync_peers SET last_error = ? WHERE peer_device_id = ?")
+		.run(
+			"all addresses failed | http://10.0.0.5:7337: peer unreachable (connect ECONNREFUSED)",
+			peerId,
+		);
+
+	expect(await f.status()).toMatchObject({ has_error: true, direct_sync_refusal: null });
+});

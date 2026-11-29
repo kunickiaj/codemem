@@ -272,6 +272,8 @@ export interface PeerLike {
 	discovered_via_group_id?: string | null;
 	has_error?: boolean;
 	last_error?: string;
+	/** Why this device refused to sync with the peer directly, as a code. Shown with diagnostics hidden. */
+	direct_sync_refusal?: string | null;
 	fingerprint?: string;
 	actor_id?: string;
 	status?: SyncPeerStatusLike;
