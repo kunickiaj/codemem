@@ -36,6 +36,7 @@ import { readRetainedPeerProjectFilters } from "./peer-project-filter-retention.
 import { projectBasename } from "./project.js";
 import {
 	decideProjectMoveArrival,
+	decideProjectMoveDelete,
 	keepMoveCopy,
 	type MoveArrivalPlan,
 	stampMoveMetadata,
@@ -4652,6 +4653,7 @@ function skipOwnRetiredOrAppliedOp(
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
+	if (move?.deny) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (!move && opTargetsAmbiguousCopies(db, op)) return true;
 	if (opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
@@ -4666,7 +4668,11 @@ function skipOwnRetiredOrAppliedOp(
 	return applied;
 }
 
-function projectMoveOpPlan(db: Database, op: ReplicationOp): MoveArrivalPlan | null {
+function projectMoveOpPlan(
+	db: Database,
+	op: ReplicationOp,
+	senderId: string | null,
+): MoveArrivalPlan | null {
 	const scopeId = cleanText(op.scope_id);
 	if (
 		op.entity_type !== "memory_item" ||
@@ -4675,15 +4681,36 @@ function projectMoveOpPlan(db: Database, op: ReplicationOp): MoveArrivalPlan | n
 		op.op_type === ACCESS_CLEANUP_OP_TYPE
 	)
 		return null;
+	if (op.op_type === "delete")
+		return decideProjectMoveDelete(db, {
+			key: op.entity_id,
+			scopeId,
+			sender: moveDeleteSender(db, op, senderId),
+		});
 	const payload = parsePayload(op.payload_json);
 	const origin = typeof payload?.origin_device_id === "string" ? payload.origin_device_id : null;
 	return decideProjectMoveArrival(db, {
 		key: op.entity_id,
 		scopeId,
 		origin: moveOpOrigin(op, payload, origin),
-		shared: payload === null ? op.op_type === "delete" : syncVisibilityAllowed(payload),
+		shared: syncVisibilityAllowed(payload),
 		clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
 	});
+}
+
+function moveDeleteSender(db: Database, op: ReplicationOp, deviceId: string | null) {
+	if (
+		!deviceId ||
+		cleanText(op.device_id) !== deviceId ||
+		cleanText(op.clock_device_id) !== deviceId
+	)
+		return null;
+	const binding = admittedSenderKey(db, deviceId, undefined);
+	return binding ? { deviceId, binding } : null;
+}
+
+function inboundMoveSender(options: ApplyReplicationOpsOptions): string | null {
+	return cleanText(options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId);
 }
 
 function moveOpOrigin(
@@ -4691,7 +4718,7 @@ function moveOpOrigin(
 	payload: Record<string, unknown> | null,
 	origin: string | null,
 ): string | null {
-	if (op.op_type === "delete" || payload?.side === "old") return cleanText(op.device_id);
+	if (payload?.side === "old") return cleanText(op.device_id);
 	return origin;
 }
 
@@ -5033,7 +5060,7 @@ function applyReplicationOpsInternal(
 			db.exec("SAVEPOINT codemem_replication_op");
 			try {
 				// Skip own, retired, and already-applied ops.
-				const move = projectMoveOpPlan(db, op);
+				const move = projectMoveOpPlan(db, op, inboundMoveSender(options));
 				if (
 					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
 					keepInboundMove(db, d, op, move)
@@ -5520,7 +5547,7 @@ function localOnlyRowRejections(
 		if (op.device_id === localDeviceId || applied.get(op.op_id)) continue;
 		if (retirementBlocksMemoryOp(db, op) || opInWithdrawnScope(db, op)) continue;
 		const deviceId = sender;
-		const move = projectMoveOpPlan(db, op);
+		const move = projectMoveOpPlan(db, op, sender);
 		const rows = stored.all(op.entity_id, Number(move === null), move?.copyId ?? null) as Array<{
 			scope_id: string | null;
 			origin_device_id: string | null;
@@ -5565,7 +5592,7 @@ export function scopesWrittenByInboundOp(
 	// The other scope counts only through a copy stored there, below: a device in the
 	// destination may not know the older scope, and the old side writes nothing new.
 	const scopes = new Set([cleanText(op.scope_id) ?? ""]);
-	const move = projectMoveOpPlan(db, op);
+	const move = projectMoveOpPlan(db, op, senderId);
 	if (move) {
 		scopes.add(move.scopeId);
 		if (move.copyScopeId !== null) scopes.add(move.copyScopeId);

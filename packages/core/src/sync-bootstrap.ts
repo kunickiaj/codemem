@@ -32,6 +32,7 @@ import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity
 import {
 	type CrossScopeSnapshotContext,
 	crossScopeSnapshotContext,
+	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
@@ -503,6 +504,7 @@ interface SnapshotTarget {
 	result: BootstrapResult;
 	moves: ReturnType<typeof projectMovePairs>;
 	legacyMoves: CrossScopeSnapshotContext;
+	omittedMoveOrigins: CrossScopeSnapshotContext;
 }
 
 function snapshotTarget(
@@ -521,6 +523,7 @@ function snapshotTarget(
 		result,
 		moves: projectMovePairs(db),
 		legacyMoves: crossScopeSnapshotContext(db, peerDeviceId),
+		omittedMoveOrigins: crossScopeSnapshotContext(db, peerDeviceId, "one-way"),
 	};
 }
 
@@ -594,6 +597,17 @@ function addSnapshotItem(
 	return inserted.embeddable ? 1 : 0;
 }
 
+function snapshotMoveOrigin(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	origin: unknown,
+	shared: boolean,
+): SnapshotMoveOrigin {
+	if (shared && origin === undefined && target.scopeId)
+		return target.omittedMoveOrigins.omittedOrigin(item, target.scopeId);
+	return { kind: "apply", origin: typeof origin === "string" ? origin : null };
+}
+
 /** Null leaves a snapshot item on the ordinary snapshot path. */
 function applyMoveSnapshotItem(
 	target: SnapshotTarget,
@@ -602,8 +616,10 @@ function applyMoveSnapshotItem(
 	if (!target.scopeId || !hasSnapshotMoves(target)) return null;
 	const payload = parseSnapshotPayload(item);
 	if (!payload) return 0;
-	const origin = typeof payload.origin_device_id === "string" ? payload.origin_device_id : null;
 	const shared = syncVisibilityAllowed(payload);
+	const attribution = snapshotMoveOrigin(target, item, payload.origin_device_id, shared);
+	if (attribution.kind === "hold") return 0;
+	const { origin } = attribution;
 	const plan = decideProjectMoveArrival(
 		target.db,
 		{

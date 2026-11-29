@@ -9,7 +9,11 @@ import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { clearMemoryRefs } from "./ref-populate.js";
 import { memoryItems } from "./schema.js";
 import { tableExists } from "./schema-lookups.js";
-import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
+import {
+	getEffectiveCachedScopeAuthorization,
+	getVerifiedScopeEnrollmentIdentity,
+	type PinnedKeyBinding,
+} from "./scope-membership-cache-read.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { copiesInSyncScope } from "./sync-memory-copies.js";
 import { storedSyncVisibilityAllowed } from "./sync-visibility.js";
@@ -31,6 +35,7 @@ export interface MoveArrivalPlan {
 	copyId: number | null;
 	copyScopeId: string | null;
 	keep: boolean;
+	deny?: true;
 }
 
 export function projectMovePairs(db: Database) {
@@ -38,6 +43,68 @@ export function projectMovePairs(db: Database) {
 		record.state === "committed" && record.additionalSourceScopeIds.length === 0
 			? [{ source: record.sourceScopeId, boundary: record.boundaryScopeId }]
 			: [],
+	);
+}
+
+interface MoveDelete {
+	key: string;
+	scopeId: string;
+	sender: { deviceId: string; binding: PinnedKeyBinding } | null;
+}
+
+/** A delete's sender may be another device of the creator's person. */
+export function decideProjectMoveDelete(db: Database, item: MoveDelete): MoveArrivalPlan | null {
+	const scopes = new Set(
+		projectMovePairs(db)
+			.filter(({ source, boundary }) => source === item.scopeId || boundary === item.scopeId)
+			.flatMap(({ source, boundary }) => [source, boundary]),
+	);
+	if (!scopes.size) return null;
+	const scoped = { scopeId: item.scopeId, copyId: null, copyScopeId: null, keep: false };
+	const rows = db
+		.prepare(`SELECT id, scope_id, origin_device_id, visibility, metadata_json FROM memory_items
+		 WHERE import_key = ?`)
+		.all(item.key) as Array<
+		Pick<Copy, "id" | "scope_id" | "origin_device_id" | "visibility" | "metadata_json">
+	>;
+	const copies = rows.filter((row) => row.scope_id !== null && scopes.has(row.scope_id));
+	if (!copies.length) return scoped;
+	if (
+		copies.every(
+			(row) => storedSyncVisibilityAllowed(row) && hasUnattributedOrigin(row.origin_device_id),
+		)
+	)
+		return null;
+	const verified =
+		tableExists(db, "memory_source_bindings") && getVerifiedMemorySource(db, item.key);
+	const matches = copies.filter((row) =>
+		canDeleteMoveCopy(db, item.sender, row, verified ? verified.sourceDeviceId : null),
+	);
+	const [copy] = matches;
+	if (matches.length > 1) return null;
+	if (!copy?.scope_id) return { ...scoped, deny: true };
+	return { scopeId: copy.scope_id, copyId: copy.id, copyScopeId: copy.scope_id, keep: false };
+}
+
+function canDeleteMoveCopy(
+	db: Database,
+	sender: MoveDelete["sender"],
+	row: Pick<Copy, "scope_id" | "origin_device_id" | "visibility" | "metadata_json">,
+	verifiedOrigin: string | null,
+): boolean {
+	const { scope_id: scopeId, origin_device_id: origin } = row;
+	if (!sender || !scopeId || !origin || hasUnattributedOrigin(origin)) return false;
+	if (!storedSyncVisibilityAllowed(row) || isProjectScopeWithdrawn(db, scopeId)) return false;
+	if (verifiedOrigin && verifiedOrigin !== origin) return false;
+	if (origin === sender.deviceId) return true;
+	const senderIdentity = getVerifiedScopeEnrollmentIdentity(db, {
+		scopeId,
+		deviceId: sender.deviceId,
+		...sender.binding,
+	});
+	return (
+		senderIdentity !== null &&
+		senderIdentity === getVerifiedScopeEnrollmentIdentity(db, { scopeId, deviceId: origin })
 	);
 }
 

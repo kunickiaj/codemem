@@ -115,6 +115,7 @@ function announce(
 		listMoves?: () => Promise<unknown>;
 		onlyBoundary?: boolean;
 		remapProjects?: boolean;
+		enrolledPeople?: Record<string, string>;
 	} = {},
 ) {
 	const scope = cacheScope({
@@ -139,7 +140,14 @@ function announce(
 				const selected = id === source ? scope : target;
 				const members = [cacheMember(selected, peer)];
 				if (id === source || overrides.proof !== false) members.push(cacheMember(selected, self));
-				return cacheWireSnapshot(selected, members);
+				for (const device of Object.keys(overrides.enrolledPeople ?? {})) {
+					if (device !== peer && device !== self) members.push(cacheMember(selected, device));
+				}
+				const snapshot = cacheWireSnapshot(selected, members);
+				for (const item of snapshot.items)
+					item.enrollment.identity_id =
+						overrides.enrolledPeople?.[item.membership.device_id] ?? null;
+				return snapshot;
 			},
 			async listProjectMoves() {
 				if (overrides.listMoves) return overrides.listMoves();
@@ -618,6 +626,47 @@ it.each([false, true])(
 	},
 );
 
+it.each([
+	{ held: source, sent: boundary, origin: "creator-device", samePerson: true, active: 0 },
+	{ held: boundary, sent: source, origin: "creator-device", samePerson: true, active: 0 },
+	{ held: boundary, sent: boundary, origin: "creator-device", samePerson: false, active: 1 },
+	{ held: source, sent: source, origin: "local", samePerson: false, active: 0 },
+])(
+	"applies a Project move delete by verified ownership: $origin, $samePerson, $held",
+	async ({ held, sent, origin, samePerson, active }) => {
+		await announce({
+			enrolledPeople: {
+				[peer]: "sending-person",
+				"creator-device": samePerson ? "sending-person" : "different-person",
+			},
+		});
+		const id = memory({ id: "received-copy", scope: held, origin });
+		const op: ReplicationOp = {
+			op_id: "same-person-delete",
+			entity_type: "memory_item",
+			entity_id: "received-copy",
+			op_type: "delete",
+			payload_json: null,
+			clock_rev: 3,
+			clock_updated_at: now,
+			clock_device_id: peer,
+			device_id: peer,
+			created_at: now,
+			scope_id: sent,
+		};
+		const result = applyReplicationOps(db(), [op], self, undefined, {
+			activityPeerDeviceId: peer,
+			inboundScopeValidation: { peerDeviceId: peer },
+		});
+		expect(result.errors).toEqual([]);
+		expect(result.rejections).toEqual([]);
+		expect(db().prepare("SELECT active, scope_id FROM memory_items WHERE id = ?").get(id)).toEqual({
+			active,
+			scope_id: held,
+		});
+	},
+);
+
 function receivedCopies() {
 	return db()
 		.prepare(`SELECT scope_id, origin_device_id, body_text
@@ -973,9 +1022,19 @@ it.each([{ origin: self }, { visibility: "private" }])(
 
 it("keeps the newer source contents under the boundary when recording a move after a pull", async () => {
 	const id = memory({ id: "received-copy", origin: peer });
-	db().prepare("UPDATE memory_items SET rev = 4 WHERE id = ?").run(id);
+	db()
+		.prepare("UPDATE memory_items SET rev = 4, metadata_json = ? WHERE id = ?")
+		.run(JSON.stringify({ clock_device_id: peer, scope_id: source }), id);
 	await announce({ listMoves: async () => ({ moves: [] }) });
 	pullBoundary();
 	await announce();
 	expect(store.get(onlyCopyId())).toMatchObject({ scope_id: boundary, body_text: "Test body" });
+	expect(
+		db()
+			.prepare(`SELECT rev, updated_at,
+		json_extract(metadata_json, '$.clock_device_id') AS clock_device_id
+		FROM memory_items WHERE id = ?`)
+			.get(id),
+	).toEqual({ rev: 4, updated_at: now, clock_device_id: peer });
+	expect(db().prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBe(0);
 });

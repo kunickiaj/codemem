@@ -134,6 +134,7 @@ function sameProof(previous: Batch, current: Batch): boolean {
 			"group_id",
 			"device_id",
 			"fingerprint",
+			"identity_id",
 			"enabled",
 		])
 	);
@@ -222,6 +223,19 @@ export function getRetainedScopeAuthorizationKey(
 	expectedPublicKey?: string,
 	expectedFingerprint?: string,
 ): string | null {
+	return (
+		getRetainedScopeAuthorizationMember(db, scope, member, expectedPublicKey, expectedFingerprint)
+			?.key_id ?? null
+	);
+}
+
+export function getRetainedScopeAuthorizationMember(
+	db: Database,
+	scope: CoordinatorScope,
+	member: CoordinatorScopeMembership,
+	expectedPublicKey?: string,
+	expectedFingerprint?: string,
+): ScopeMembershipSnapshot["items"][number] | null {
 	try {
 		if (!scope.coordinator_id || !scope.group_id || !scopeEvidenceTableExists(db)) return null;
 		const authority = { coordinatorId: scope.coordinator_id, groupId: scope.group_id };
@@ -233,7 +247,8 @@ export function getRetainedScopeAuthorizationKey(
 			| undefined;
 		const proof = row && parseEvidence(row.evidence_json, authority);
 		if (!proof || !matchesRows(proof, scope, member)) return null;
-		const keyId = proof.evidence.items[0]?.key_id;
+		const captured = proof.evidence.items[0];
+		const keyId = captured?.key_id;
 		if (!keyId) return null;
 		if (expectedPublicKey !== undefined) {
 			const parsed = parseSshEd25519PublicKeyForRevocation(expectedPublicKey);
@@ -245,14 +260,14 @@ export function getRetainedScopeAuthorizationKey(
 		}
 		// A pin with no stored key binds the proof through the fingerprint of the enrolled key.
 		if (expectedFingerprint !== undefined) {
-			const enrolledKey = proof.evidence.items[0]?.enrollment.public_key;
+			const enrolledKey = captured.enrollment.public_key;
 			if (
 				typeof enrolledKey !== "string" ||
 				fingerprintPublicKey(enrolledKey) !== expectedFingerprint
 			)
 				return null;
 		}
-		return keyId;
+		return captured;
 	} catch {
 		return null;
 	}

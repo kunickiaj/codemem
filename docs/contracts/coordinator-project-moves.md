@@ -163,11 +163,19 @@ same rule: when the device holds one non-private copy with the same memory key
 and stored origin, it keeps the newest revision under the boundary. A recorded
 author that conflicts with the stored origin prevents this reconciliation.
 An empty origin or the legacy `local` value cannot identify an author.
+If a legacy snapshot omits the origin, the serving device can stand in for
+the creator only when the receiver already verified that device created the
+memory. The older scope's snapshot rules otherwise apply.
 If the device pulled both copies before seeing the move, it compares them when
 it records the move. An older-scope arrival can identify its boundary only
 when the boundary already holds that memory. Ambiguous arrivals update only
 their own scope.
 `codemem sync duplicates` lists copies that still share a memory key.
+
+A delete targets an attributed copy only when the authenticated sender created
+it or the coordinator's retained proofs bind both devices to the same identity
+in the copy's scope. The ordinary delete rules still apply to unattributed
+copies.
 
 A device remaps a Project only when it still maps to the move's source scope
 and the derived boundary ID matches. It then restamps only memories it wrote
