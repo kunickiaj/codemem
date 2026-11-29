@@ -83,6 +83,8 @@ moves so it can reconcile received copies, but it does not remap Projects or
 restamp memories it authored. The `codemem sync migration status` command works
 at either setting and lists the planned recipients and devices that would start
 or stop receiving each Project.
+The report and Projects show which devices need an update or still need setup.
+The last answer from the coordinator survives a restart.
 
 Use `--json` for counts or `--db-path` and `--config` to inspect a particular install.
 The report sends no requests and does not change sharing. It uses the membership

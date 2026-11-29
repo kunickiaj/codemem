@@ -64,6 +64,7 @@ const reviewedMetadata: Record<string, string> = {
 	policy_team_recovery_skipped_projects: "Project identities a recovery skipped.",
 	policy_teams: "Team names and state.",
 	project_boundary_migrations: "Per-Project migration state.",
+	project_move_waits: "Devices an older sharing setup is waiting for.",
 	project_recipients: "Project recipients.",
 	project_scope_mappings: "Workspace patterns to scope IDs.",
 	project_scope_withdrawals: "Withdrawn Project scopes.",

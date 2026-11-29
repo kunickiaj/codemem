@@ -24,7 +24,7 @@ export function ProjectMigrationNotices({ issues }: { issues?: readonly ProjectM
 		<section className="settings-note" aria-label="Project sharing migration" role="status">
 			<ul>
 				{issues.map((issue) => (
-					<li key={issue.projectIdentity}>
+					<li key={`${issue.projectIdentity}:${issue.reason}`}>
 						<strong>{issue.projectName}:</strong> {notice(issue)}
 					</li>
 				))}

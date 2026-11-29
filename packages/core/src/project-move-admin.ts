@@ -24,8 +24,12 @@ import {
 	type ProjectMovePlan,
 	type ProjectMoveSource,
 	planProjectMove,
-	projectMoveDevices,
 } from "./project-move-plan.js";
+import {
+	clearCompletedProjectMoveWaits,
+	listProjectMoveWaitIssues,
+	recordProjectMoveWait,
+} from "./project-move-waits.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
 import { buildBaseUrl, normalizedCoordinatorId, requestJson } from "./sync-http-client.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
@@ -54,7 +58,7 @@ function issue(
 }
 
 export function listProjectMoveIssues(db: Database): ProjectMoveIssue[] {
-	return lastIssues.get(db) ?? [];
+	return [...(lastIssues.get(db) ?? []), ...listProjectMoveWaitIssues(db)];
 }
 
 interface SourceAccess {
@@ -372,8 +376,10 @@ async function moveCandidate(
 	const fallbackName = (id: string) => access.enrollments.get(id)?.name;
 	if (result.kind === "unavailable") return null;
 	if (result.kind !== "moved") {
-		if ("deviceIds" in result)
-			return issue(project, result.kind, projectMoveDevices(db, result.deviceIds, fallbackName));
+		if ("deviceIds" in result) {
+			recordProjectMoveWait(db, source.scope_id, result.kind, result.deviceIds);
+			return null;
+		}
 		return issue(project, "access_needs_attention");
 	}
 
@@ -468,6 +474,7 @@ export async function runProjectMoves(
 		if (problem) results.push(problem);
 	}
 	lastIssues.set(db, results);
+	if (canMove) clearCompletedProjectMoveWaits(db);
 }
 
 function createSourceMover(db: Database, deviceId: string, effects: ProjectMoveAdminEffects) {

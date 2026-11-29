@@ -11,6 +11,7 @@ import {
 	olderProjectScopes,
 	planProjectMove,
 } from "./project-move-plan.js";
+import { listProjectMoveWaitIssues } from "./project-move-waits.js";
 import { columnExists } from "./schema-lookups.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 
@@ -73,7 +74,12 @@ function inventory(
 export function readLocalProjectMigrationReport(db: Database, config: Record<string, unknown>) {
 	const report = migrationReport(db, config);
 	const backup = projectMoveBackupInfo(db);
-	return { ...report, ...(backup ? { backup } : {}) };
+	const waiting = listProjectMoveWaitIssues(db);
+	return {
+		...report,
+		...(backup ? { backup } : {}),
+		...(waiting.length ? { waiting_for_devices: waiting } : {}),
+	};
 }
 
 function migrationReport(db: Database, config: Record<string, unknown>) {

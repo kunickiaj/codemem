@@ -104,6 +104,12 @@ function migrationStatus(opts: DbOpts & ConfigOpts & JsonOpts) {
 				p.log.info(
 					[
 						reportText(report),
+						report.mode === "off" &&
+							"Project migration is off on this device. No move request was sent.",
+						...(report.waiting_for_devices ?? []).map(({ projectName, reason, devices }) => {
+							const action = reason === "devices_not_updated" ? "Codemem updates" : "device setup";
+							return `${projectName}: Waiting for ${action} on ${devices.map(({ name }) => name).join(", ")}.`;
+						}),
 						report.backup &&
 							`Project migration backup: ${report.backup.path} (${report.backup.size_bytes} bytes).`,
 					]
