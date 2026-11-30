@@ -617,6 +617,42 @@ describe("overlapping source history refreshes", () => {
 			expect((await older).status).toBe("stale");
 			expect(historyState(fixture)).toEqual(held);
 		}));
+
+	it("keeps a newer hold when the older refresh finishes first", () =>
+		withSignedScope(async (fixture) => {
+			const olderFetched = Promise.withResolvers<void>();
+			const newerFetching = Promise.withResolvers<void>();
+			const releaseOlder = Promise.withResolvers<void>();
+			const releaseNewer = Promise.withResolvers<void>();
+			let historyReads = 0;
+			fixture.fetch.mockImplementation(async (input, init) => {
+				if (!isHistoryRequest(input)) return fixture.request(input, init);
+				if (++historyReads === 1) {
+					const response = await fixture.request(input, init);
+					olderFetched.resolve();
+					await releaseOlder.promise;
+					return response;
+				}
+				newerFetching.resolve();
+				await releaseNewer.promise;
+				return new Response(null, { status: 503 });
+			});
+			const older = optedInRefresh(fixture);
+			let newer: ReturnType<typeof optedInRefresh> | undefined;
+			try {
+				await Promise.race([olderFetched.promise, older]);
+				newer = optedInRefresh(fixture);
+				await Promise.race([newerFetching.promise, newer]);
+				releaseOlder.resolve();
+				expect((await older).status).toBe("stale");
+				expect(historyState(fixture)).toEqual(held);
+			} finally {
+				releaseOlder.resolve();
+				releaseNewer.resolve();
+				await Promise.all([older, newer]);
+			}
+			expect(historyState(fixture)).toEqual(held);
+		}));
 });
 
 it.each([

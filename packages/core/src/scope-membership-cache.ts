@@ -191,6 +191,23 @@ function readRefreshRevision(db: Database, authority: ScopeMembershipCacheAuthor
 	return revision;
 }
 
+function reserveRefreshRevision(
+	db: Database,
+	{ coordinatorId, groupId }: ScopeMembershipCacheAuthority,
+	timestamp: string,
+): void {
+	const result = db
+		.prepare(`INSERT INTO scope_membership_cache_state(
+		coordinator_id, group_id, last_refresh_at, updated_at, refresh_revision
+	) VALUES (?, ?, ?, ?, 1)
+	ON CONFLICT(coordinator_id, group_id) DO UPDATE SET
+		refresh_revision = scope_membership_cache_state.refresh_revision + 1
+	WHERE typeof(scope_membership_cache_state.refresh_revision) = 'integer'
+		AND scope_membership_cache_state.refresh_revision BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER - 2}`)
+		.run(coordinatorId, groupId, timestamp, timestamp);
+	if (result.changes !== 1) throw new Error("Scope membership cache revision unavailable.");
+}
+
 function coordinatorUrl(opts: RefreshScopeMembershipCacheOptions): string {
 	const remote = clean(opts.remoteUrl);
 	if (!remote) throw new Error("Coordinator URL required.");
@@ -627,8 +644,12 @@ async function refreshScopeGroup(
 		const legacySources = new Set(opts.legacySourcesByGroup?.get(groupId));
 		const begin = () => {
 			ensureScopeMembershipCacheStateTable(db);
+			if (legacySources.size) {
+				stageLegacySourceHistoryRefresh(db, groupId, legacySources);
+				// Older responses cannot release the holds this refresh just placed.
+				reserveRefreshRevision(db, authority, timestamp);
+			}
 			expectedRevision = readRefreshRevision(db, authority);
-			stageLegacySourceHistoryRefresh(db, groupId, legacySources);
 			return {
 				revision: expectedRevision,
 				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
