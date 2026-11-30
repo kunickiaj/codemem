@@ -43,6 +43,10 @@ import {
 	PROJECT_MOVES_MIGRATION_NAME,
 	PROJECT_MOVES_STORAGE_PRESENT_SQL,
 } from "./coordinator-project-moves.js";
+import {
+	SOURCE_ATTACHMENT_MIGRATION_NAME,
+	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
+} from "./coordinator-source-attachment-storage.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import {
 	TEAM_MEMBER_REMOVAL_MIGRATION_NAME,
@@ -143,6 +147,7 @@ const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Obj
 		AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_readiness_discards'))`,
 	[PROJECT_MOVES_MIGRATION_NAME]: PROJECT_MOVES_STORAGE_PRESENT_SQL,
 	[PROJECT_INVENTORY_MIGRATION]: PROJECT_INVENTORY_PRESENT,
+	[SOURCE_ATTACHMENT_MIGRATION_NAME]: SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 });
 
 /**
