@@ -2,7 +2,11 @@ import { env } from "cloudflare:workers";
 import type { D1Database } from "@cloudflare/workers-types";
 import { describe } from "vitest";
 import type { DeviceRemovalBackend } from "../../core/src/coordinator-device-removal.js";
-import { registerAttachmentAttemptContract } from "../../core/src/coordinator-source-attachment-attempt-test-harness.js";
+import {
+	registerAttachmentAttemptContract,
+	type WithBackend,
+} from "../../core/src/coordinator-source-attachment-attempt-test-harness.js";
+import { registerAttachmentCommitContract } from "../../core/src/coordinator-source-attachment-commit-test-harness.js";
 
 // The Worker test pool provides a disposable local database with the numbered migrations.
 const db = (env as { COORDINATOR_DB: D1Database }).COORDINATOR_DB;
@@ -13,6 +17,9 @@ const backend: DeviceRemovalBackend = {
 	batch: (statements) => db.batch(statements.map(bind)),
 };
 
-describe("local D1 source attachment attempts", () => {
-	registerAttachmentAttemptContract((test) => test(backend));
+const withBackend: WithBackend = (test) => test(backend);
+
+describe("local D1 source attachments", () => {
+	registerAttachmentAttemptContract(withBackend);
+	registerAttachmentCommitContract(withBackend);
 });

@@ -13,11 +13,11 @@ const owner = { adminDeviceId, expiresAtMs };
 const senderKeyId = "b".repeat(64);
 const refuse = (reason: string) => ({ kind: "refused", reason });
 
-type WithBackend = (test: (backend: DeviceRemovalBackend) => Promise<void>) => Promise<void>;
+export type WithBackend = (test: (backend: DeviceRemovalBackend) => Promise<void>) => Promise<void>;
 type Statement = Parameters<DeviceRemovalBackend["all"]>[0];
 const write = (sql: string, ...values: Statement["values"]): Statement => ({ sql, values });
 
-async function seed(backend: DeviceRemovalBackend, groupId: string) {
+export async function seed(backend: DeviceRemovalBackend, groupId: string) {
 	const key: AttachmentKey = {
 		groupId,
 		attemptId: `${groupId}-attempt`,
@@ -63,7 +63,7 @@ async function seed(backend: DeviceRemovalBackend, groupId: string) {
 	return { key, ops: new SourceAttachmentOperations(backend) };
 }
 
-async function preview(
+export async function preview(
 	ops: SourceAttachmentOperations,
 	key: AttachmentKey,
 ): Promise<SourceAttachmentApproval> {
