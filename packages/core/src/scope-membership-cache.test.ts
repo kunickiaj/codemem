@@ -30,6 +30,7 @@ import {
 	upsertCachedScopeMemberships,
 } from "./scope-membership-cache.js";
 import { refreshFixtureScopeMembershipCache as refreshScopeMembershipCache } from "./scope-membership-cache-test-fixtures.js";
+import { endRetainedScopeAuthorization } from "./scope-membership-evidence.js";
 import { verifySignature } from "./sync-auth.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
@@ -107,8 +108,8 @@ afterEach(() => {
 	db = null;
 });
 
-function setup(): CoreDatabase {
-	db = new Database(":memory:");
+function setup(path = ":memory:"): CoreDatabase {
+	db = new Database(path);
 	initTestSchema(db);
 	return db;
 }
@@ -202,9 +203,12 @@ interface SignedScopeFixture {
 	fetch: MockInstance<typeof globalThis.fetch>;
 }
 
-async function withSignedScope(test: (fixture: SignedScopeFixture) => Promise<void>) {
-	const local = setup();
+async function withSignedScope(
+	test: (fixture: SignedScopeFixture) => Promise<void>,
+	{ fileBacked = false } = {},
+) {
 	const keysDir = mkdtempSync(join(tmpdir(), "codemem-scope-cache-api-"));
+	const local = setup(fileBacked ? join(keysDir, "device.sqlite") : ":memory:");
 	const store = new BetterSqliteCoordinatorStore(":memory:");
 	vi.spyOn(Date, "now").mockReturnValue(Date.parse(now()));
 	try {
@@ -245,6 +249,8 @@ async function withSignedScope(test: (fixture: SignedScopeFixture) => Promise<vo
 	} finally {
 		vi.restoreAllMocks();
 		await store.close();
+		local.close();
+		db = null;
 		rmSync(keysDir, { recursive: true, force: true });
 	}
 }
@@ -276,6 +282,9 @@ it("refreshes nonempty versioned snapshots from the real signed API into the leg
 			membership: { membership_epoch: 4 },
 		});
 		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(
+			local.prepare("SELECT name FROM sqlite_master WHERE name = 'legacy_source_fences'").get(),
+		).toBeUndefined();
 	}));
 
 function readSourceHistory(
@@ -429,6 +438,184 @@ describe("explicit signed source history read", () => {
 				readSourceHistory(fixture, `${fixtureCoordinatorUrl}?group_id=wrong`),
 			).rejects.toThrow("source_history_invalid_coordinator_url");
 			expect(fixture.fetch).not.toHaveBeenCalled();
+		}));
+});
+
+function optedInRefresh(
+	{ local, keysDir }: SignedScopeFixture,
+	legacySourcesByGroup = new Map([[historyTarget.groupId, new Set([historyTarget.sourceScopeId])]]),
+) {
+	return refreshScopeMembershipCache(local, {
+		groupIds: [historyTarget.groupId],
+		coordinatorId: "coord-a",
+		remoteUrl: fixtureCoordinatorUrl,
+		keysDir,
+		legacySourcesByGroup,
+		now: new Date(now()),
+	});
+}
+
+function isHistoryRequest(input: unknown) {
+	return new URL(String(input)).searchParams.has("source_scope_id");
+}
+
+const held = { kind: "history_required" };
+const baseline = { kind: "installed", generation: 0 };
+
+function historyState(fixture: SignedScopeFixture) {
+	return readLegacySourceHistoryState(fixture.local, historyTarget.sourceScopeId);
+}
+
+describe("opted-in source history refresh", () => {
+	it("holds the exact selected group and sources before requesting installed history", () =>
+		withSignedScope(async (fixture) => {
+			const { groupId, sourceScopeId } = historyTarget;
+			const missing = "source-not-in-catalog";
+			const unrelated = "unrefreshed-group-source";
+			const selection = new Map([
+				[groupId, new Set([sourceScopeId, missing])],
+				["unrefreshed-group", new Set([unrelated])],
+			]);
+			const requested: string[] = [];
+			fixture.fetch.mockImplementation(async (input, init) => {
+				expect(historyState(fixture)).toEqual(held);
+				if (isHistoryRequest(input)) requested.push(new URL(String(input)).search);
+				return fixture.request(input, init);
+			});
+			await expect(optedInRefresh(fixture, selection)).resolves.toMatchObject({
+				status: "refreshed",
+				groups: [{ scopeCount: 1, membershipCount: 1 }],
+			});
+			expect(requested).toEqual(["?group_id=team-a&source_scope_id=scope-acme"]);
+			expect(historyState(fixture)).toEqual(baseline);
+			expect(readLegacySourceHistoryState(fixture.local, missing)).toEqual(held);
+			expect(readLegacySourceHistoryState(fixture.local, unrelated)).toEqual({ kind: "untracked" });
+		}));
+
+	it("keeps an existing source held after a failed network refresh and database reopen", () =>
+		withSignedScope(
+			async (fixture) => {
+				expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+				expect(historyState(fixture)).toEqual(baseline);
+				fixture.fetch.mockImplementationOnce(async () => {
+					expect(historyState(fixture)).toEqual(held);
+					throw new Error("fixture network unavailable");
+				});
+				expect((await optedInRefresh(fixture)).status).toBe("stale");
+				const reopened = new Database(fixture.local.name, { readonly: true, fileMustExist: true });
+				try {
+					expect(readLegacySourceHistoryState(reopened, historyTarget.sourceScopeId)).toEqual(held);
+				} finally {
+					reopened.close();
+				}
+				expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+				expect(historyState(fixture)).toEqual(baseline);
+			},
+			{ fileBacked: true },
+		));
+
+	it("does not fetch or install history from an unbound membership refresh", () =>
+		withSignedScope(async (fixture) => {
+			fixture.fetch.mockImplementationOnce(async (input, init) => {
+				const catalog = await fixture.request(input, init);
+				return Response.json({ ...(await catalog.json()), request_nonce: undefined });
+			});
+			expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+			expect(historyState(fixture)).toEqual(held);
+			expect(fixture.fetch).toHaveBeenCalledTimes(2);
+		}));
+
+	it.each([
+		[{ groupId: "wrong-group" }],
+		[{ sourceScopeId: "wrong-source" }],
+		[{ request_nonce: "previous-request" }],
+		[{ complete: false }],
+	])("keeps the hold for invalid history %o while refreshing legacy membership", (change) =>
+		withSignedScope(async (fixture) => {
+			expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+			fixture.fetch.mockImplementation(async (input, init) => {
+				const response = await fixture.request(input, init);
+				if (!isHistoryRequest(input)) return response;
+				expect(response.status).toBe(200);
+				return Response.json({ ...(await response.json()), ...change });
+			});
+			expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+			expect(historyState(fixture)).toEqual(held);
+		}),
+	);
+
+	it("does not clear a hold using lower-generation history bound to a fresh request", () =>
+		withSignedScope(async (fixture) => {
+			const empty = await readSourceHistory(fixture);
+			if (!empty) throw new Error("fixture history unavailable");
+			const key = await prepareHistoryFixture(fixture);
+			expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+			expect(historyState(fixture)).toMatchObject({
+				kind: "prepared",
+				generation: 1,
+				attemptId: key.attemptId,
+			});
+			fixture.fetch.mockImplementation(async (input, init) => {
+				const response = await fixture.request(input, init);
+				if (!isHistoryRequest(input)) return response;
+				const { request_nonce } = await response.json();
+				return Response.json({ ...empty.history, request_nonce });
+			});
+			expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+			expect(historyState(fixture)).toEqual(held);
+			fixture.fetch.mockImplementation(fixture.request);
+			expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+			expect(historyState(fixture)).toMatchObject({ kind: "prepared", generation: 1 });
+		}));
+});
+
+describe("overlapping source history refreshes", () => {
+	it("does not install history when a local removal supersedes the membership snapshot", () =>
+		withSignedScope(async (fixture) => {
+			fixture.fetch.mockImplementation(async (input, init) => {
+				const response = await fixture.request(input, init);
+				if (isHistoryRequest(input))
+					fixture.local
+						.transaction(() => endRetainedScopeAuthorization(fixture.local, [fixture.deviceId]))
+						.immediate();
+				return response;
+			});
+			await expect(optedInRefresh(fixture)).resolves.toMatchObject({
+				status: "stale",
+				groups: [{ error: "Current scope snapshot superseded by a device removal." }],
+			});
+			expect(historyState(fixture)).toEqual(held);
+		}));
+
+	it("does not let delayed history clear a hold from a newer refresh with unavailable history", () =>
+		withSignedScope(async (fixture) => {
+			const waiting = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			let historyReads = 0;
+			fixture.fetch.mockImplementation(async (input, init) => {
+				if (!isHistoryRequest(input)) return fixture.request(input, init);
+				if (++historyReads !== 1) return new Response(null, { status: 503 });
+				const response = await fixture.request(input, init);
+				waiting.resolve();
+				await release.promise;
+				return response;
+			});
+			const older = optedInRefresh(fixture);
+			try {
+				await Promise.race([
+					waiting.promise,
+					older.then(() => {
+						throw new Error("older refresh did not request history");
+					}),
+				]);
+				expect((await optedInRefresh(fixture)).status).toBe("refreshed");
+				expect(historyState(fixture)).toEqual(held);
+			} finally {
+				release.resolve();
+				await older;
+			}
+			expect((await older).status).toBe("stale");
+			expect(historyState(fixture)).toEqual(held);
 		}));
 });
 

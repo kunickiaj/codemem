@@ -15,6 +15,10 @@ import {
 	parseRequestBoundLegacySourceHistory,
 	type RequestBoundLegacySourceHistory,
 } from "./legacy-source-history.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	stageLegacySourceHistoryRefresh,
+} from "./legacy-source-history-store.js";
 import { sendProjectInventory } from "./project-inventory-client.js";
 import { adoptProjectMoves, parseProjectMoves } from "./project-move-device.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
@@ -75,6 +79,7 @@ export interface ScopeMembershipRequest {
 export interface ScopeMembershipCacheFetchers {
 	listScopes(groupId: string, request: ScopeMembershipRequest): Promise<ScopeMembershipCatalog>;
 	listProjectMoves?(groupId: string): Promise<unknown>;
+	readSourceHistory?(request: Readonly<LegacySourceHistoryRequest>): Promise<unknown>;
 	getScopeSnapshot(
 		groupId: string,
 		scopeId: string,
@@ -85,6 +90,8 @@ export interface ScopeMembershipCacheFetchers {
 export interface RefreshScopeMembershipCacheOptions {
 	groupIds: string[];
 	syncBoundaryMigrationEnabled?: boolean;
+	/** Only these declared legacy sources are held and read for this refresh. */
+	legacySourcesByGroup?: ReadonlyMap<string, ReadonlySet<string>>;
 	coordinatorId?: string | null;
 	remoteUrl?: string | null;
 	adminSecret?: string | null;
@@ -271,9 +278,20 @@ export async function fetchCoordinatorSourceHistory(
 	{ groupId, sourceScopeId }: LegacySourceHistoryTarget,
 	options: Pick<RefreshScopeMembershipCacheOptions, "keysDir" | "dbPath" | "signal"> = {},
 ): Promise<FetchedLegacySourceHistory | null> {
-	options.signal?.throwIfAborted();
 	const request = { groupId, sourceScopeId, ...newRequest() };
-	const payload = await signedCoordinatorGet(
+	const payload = await signedCoordinatorSourceHistoryGet(db, baseUrl, request, options);
+	if (payload === null) return null;
+	return { request, history: parseRequestBoundLegacySourceHistory(payload, request) };
+}
+
+function signedCoordinatorSourceHistoryGet(
+	db: Database,
+	baseUrl: string,
+	request: LegacySourceHistoryRequest,
+	options: Pick<RefreshScopeMembershipCacheOptions, "keysDir" | "dbPath" | "signal">,
+) {
+	options.signal?.throwIfAborted();
+	return signedCoordinatorGet(
 		db,
 		sourceHistoryUrl(baseUrl, request),
 		request,
@@ -281,8 +299,6 @@ export async function fetchCoordinatorSourceHistory(
 		options.dbPath,
 		{ allowUnavailable: true, signal: options.signal },
 	);
-	if (payload === null) return null;
-	return { request, history: parseRequestBoundLegacySourceHistory(payload, request) };
 }
 
 function authenticatedFetchers(
@@ -295,6 +311,7 @@ function authenticatedFetchers(
 	return {
 		listProjectMoves: (groupId) =>
 			fetchCoordinatorProjectMoveLog(db, baseUrl, groupId, { ...opts, allowUnavailable: true }),
+		readSourceHistory: (request) => signedCoordinatorSourceHistoryGet(db, baseUrl, request, opts),
 		listScopes: async (groupId, request) =>
 			(await get(
 				`${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`,
@@ -579,46 +596,9 @@ export async function refreshScopeMembershipCache(
 	const results: RefreshScopeMembershipCacheGroupResult[] = [];
 
 	for (const groupId of groups) {
-		let expectedRevision: number | undefined;
-		try {
-			const authority = { coordinatorId, groupId };
-			opts.signal?.throwIfAborted();
-			ensureScopeMembershipCacheStateTable(db);
-			expectedRevision = readRefreshRevision(db, authority);
-			const expected = {
-				revision: expectedRevision,
-				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
-				remapProjects: opts.syncBoundaryMigrationEnabled === true,
-			};
-			requireTransitionedTransport(db, authority, opts);
-			const snapshot = await gatherCurrentSnapshots(
-				fetchers,
-				authority,
-				expected.remapProjects,
-				opts.signal,
-			);
-			opts.signal?.throwIfAborted();
-			const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
-			await publishRefreshedInventory(db, authority, opts, error, snapshot.moves);
-			const membershipCount = snapshot.batches.reduce(
-				(count, batch) => count + batch.memberships.length,
-				0,
-			);
-			results.push({
-				groupId,
-				status: error ? "stale" : "refreshed",
-				scopeCount: error ? 0 : snapshot.batches.length,
-				membershipCount: error ? 0 : membershipCount,
-				error,
-			});
-		} catch (error) {
-			const message = recordRefreshFailure(
-				db,
-				{ coordinatorId, groupId, error: errorMessage(error), now: timestamp },
-				expectedRevision,
-			);
-			results.push({ groupId, status: "stale", scopeCount: 0, membershipCount: 0, error: message });
-		}
+		results.push(
+			await refreshScopeGroup(db, { coordinatorId, groupId }, { opts, fetchers, timestamp }),
+		);
 	}
 
 	const refreshed = results.filter((result) => result.status === "refreshed").length;
@@ -626,6 +606,66 @@ export async function refreshScopeMembershipCache(
 	if (refreshed === results.length) status = "refreshed";
 	else if (refreshed === 0) status = "stale";
 	return { status, coordinatorId, groups: results };
+}
+
+async function refreshScopeGroup(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+	{
+		opts,
+		fetchers,
+		timestamp,
+	}: {
+		opts: RefreshScopeMembershipCacheOptions;
+		fetchers: ScopeMembershipCacheFetchers;
+		timestamp: string;
+	},
+): Promise<RefreshScopeMembershipCacheGroupResult> {
+	const { groupId } = authority;
+	let expectedRevision: number | undefined;
+	try {
+		const legacySources = new Set(opts.legacySourcesByGroup?.get(groupId));
+		const begin = () => {
+			ensureScopeMembershipCacheStateTable(db);
+			expectedRevision = readRefreshRevision(db, authority);
+			stageLegacySourceHistoryRefresh(db, groupId, legacySources);
+			return {
+				revision: expectedRevision,
+				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
+				remapProjects: opts.syncBoundaryMigrationEnabled === true,
+			};
+		};
+		if (!legacySources.size) opts.signal?.throwIfAborted();
+		// Keep the hold and its refresh revision in the same transaction.
+		const expected = legacySources.size ? db.transaction(begin).immediate() : begin();
+		opts.signal?.throwIfAborted();
+		requireTransitionedTransport(db, authority, opts);
+		const snapshot = await gatherCurrentSnapshots(fetchers, authority, expected.remapProjects, {
+			signal: opts.signal,
+			legacySources,
+		});
+		opts.signal?.throwIfAborted();
+		const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
+		await publishRefreshedInventory(db, authority, opts, error, snapshot.moves);
+		const membershipCount = snapshot.batches.reduce(
+			(count, batch) => count + batch.memberships.length,
+			0,
+		);
+		return {
+			groupId,
+			status: error ? "stale" : "refreshed",
+			scopeCount: error ? 0 : snapshot.batches.length,
+			membershipCount: error ? 0 : membershipCount,
+			error,
+		};
+	} catch (error) {
+		const message = recordRefreshFailure(
+			db,
+			{ ...authority, error: errorMessage(error), now: timestamp },
+			expectedRevision,
+		);
+		return { groupId, status: "stale", scopeCount: 0, membershipCount: 0, error: message };
+	}
 }
 
 async function publishRefreshedInventory(
@@ -709,7 +749,7 @@ async function gatherCurrentSnapshots(
 	fetchers: ScopeMembershipCacheFetchers,
 	authority: ScopeMembershipCacheAuthority,
 	remapProjects: boolean,
-	signal?: AbortSignal,
+	{ signal, legacySources }: { signal?: AbortSignal; legacySources: ReadonlySet<string> },
 ) {
 	const catalogRequest = newRequest();
 	const response = await fetchers.listScopes(authority.groupId, catalogRequest);
@@ -727,7 +767,34 @@ async function gatherCurrentSnapshots(
 	}
 	signal?.throwIfAborted();
 	const moves = await readMovesForSnapshot(fetchers, authority.groupId, batches, remapProjects);
-	return { batches, bound, moves };
+	const histories = bound
+		? await readSelectedSourceHistories(fetchers, authority.groupId, batches, legacySources, signal)
+		: [];
+	return { batches, bound, moves, histories };
+}
+
+async function readSelectedSourceHistories(
+	fetchers: ScopeMembershipCacheFetchers,
+	groupId: string,
+	batches: CurrentScopeBatch[],
+	selected: ReadonlySet<string>,
+	signal?: AbortSignal,
+) {
+	const histories: FetchedLegacySourceHistory[] = [];
+	if (!fetchers.readSourceHistory || !selected.size) return histories;
+	for (const { scope } of batches) {
+		signal?.throwIfAborted();
+		if (scope.kind === "managed_project" || !selected.has(scope.scope_id)) continue;
+		const request = { groupId, sourceScopeId: scope.scope_id, ...newRequest() };
+		try {
+			const payload = await fetchers.readSourceHistory(request);
+			const history = parseRequestBoundLegacySourceHistory(payload, request);
+			histories.push({ request, history });
+		} catch {
+			// Leave the source held while allowing the ordinary membership refresh to finish.
+		}
+	}
+	return histories;
 }
 
 async function readMovesForSnapshot(
@@ -827,7 +894,7 @@ function migrateSnapshotMembershipAuthority(db: Database, batch: CurrentScopeBat
 
 function persistCurrentSnapshots(
 	db: Database,
-	{ batches, moves }: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
+	{ batches, moves, histories }: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
 	authority: ScopeMembershipCacheAuthority,
 	timestamp: string,
 	expected: { revision: number; removalGeneration: number; remapProjects: boolean },
@@ -866,12 +933,25 @@ function persistCurrentSnapshots(
 			} catch {
 				throw new Error("Scope authorization evidence unavailable.");
 			}
-			if (!error)
+			if (!error) {
 				adoptProjectMoves(db, authority, storedMoves, { remapProjects: expected.remapProjects });
+				installRefreshedHistories(db, histories);
+			}
 			recordRefreshState(db, { ...authority, ok: error === null, error, now: timestamp });
 			return error;
 		})
 		.immediate();
+}
+
+function installRefreshedHistories(db: Database, histories: FetchedLegacySourceHistory[]) {
+	for (const { request, history } of histories) {
+		try {
+			installAuthoritativeLegacySourceHistory(db, history, request);
+		} catch (error) {
+			// Contradictory history rolls back to its savepoint without clearing the hold.
+			if (!db.inTransaction) throw error;
+		}
+	}
 }
 
 function configuredScopeCacheNeedsRefresh(db: Database, config: CoordinatorSyncConfig): boolean {

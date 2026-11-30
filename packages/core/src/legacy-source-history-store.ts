@@ -72,6 +72,29 @@ export function stageLegacySourceWithoutHistory(db: Database, sourceScopeId: str
 		ON CONFLICT DO NOTHING`).run(sourceScopeId);
 }
 
+/** Stage every explicitly selected source in its group and hold it before any remote read. */
+export function stageLegacySourceHistoryRefresh(
+	db: Database,
+	groupId: string,
+	sources: ReadonlySet<string>,
+): void {
+	if (!sources.size) return;
+	if (!validId(groupId)) throw new Error("legacy_source_history_invalid_group");
+	db.transaction(() => {
+		db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+		const stage = db.prepare(`INSERT INTO ${FENCES}(source_scope_id, group_id, generation)
+			VALUES (?, ?, -1)
+			ON CONFLICT(source_scope_id) DO UPDATE SET group_id = excluded.group_id
+			WHERE group_id IS NULL OR group_id = excluded.group_id`);
+		for (const source of sources) {
+			requireLegacySource(source);
+			if (stage.run(source, groupId).changes !== 1)
+				throw new Error("legacy_source_history_authority_conflict");
+		}
+		holdLegacySourcesWithoutFreshHistory(db, sources);
+	}).immediate();
+}
+
 /** Retain previously installed history while waiting for a fresh authenticated read. */
 export function holdLegacySourcesWithoutFreshHistory(
 	db: Database,
