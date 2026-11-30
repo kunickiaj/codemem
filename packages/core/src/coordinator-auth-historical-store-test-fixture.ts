@@ -53,6 +53,7 @@ const callerMigrationNames = Object.freeze([
 	"0057_bind_boundary_readiness.sql",
 	"0058_add_project_moves.sql",
 	"0059_add_project_inventory.sql",
+	"0060_add_source_attachments.sql",
 ]);
 const excludedOwnerMigrationNames = [
 	"0030_add_owner_enrollment_attempts.sql",

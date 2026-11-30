@@ -348,6 +348,10 @@ import {
 	SCOPE_FIELDS,
 	scopeAuthorizationError,
 } from "./coordinator-scope-authorization.js";
+import {
+	SOURCE_ATTACHMENT_SCHEMA_STATEMENTS,
+	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
+} from "./coordinator-source-attachment-storage.js";
 import type {
 	CoordinatorBootstrapGrant,
 	CoordinatorBootstrapGrantAuthorizationInput,
@@ -1203,6 +1207,8 @@ function initializePostStageStorage(db: DatabaseType): void {
 	if (db.prepare(PROJECT_MOVES_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(PROJECT_MOVES_SCHEMA_SQL)).immediate();
 	if (db.prepare(PROJECT_INVENTORY_PRESENT).pluck().get() !== 1) db.exec(PROJECT_INVENTORY_SCHEMA);
+	if (db.prepare(SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL).pluck().get() !== 1)
+		db.transaction(() => db.exec(SOURCE_ATTACHMENT_SCHEMA_STATEMENTS.join(";\n"))).immediate();
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }

@@ -23,6 +23,10 @@ import {
 	ENROLLMENT_REMOVAL_MIGRATION_NAME,
 } from "./coordinator-device-removal.js";
 import { nativeBackend } from "./coordinator-owner-enrollment-start-test-fixtures.js";
+import {
+	SOURCE_ATTACHMENT_MIGRATION_NAME,
+	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
+} from "./coordinator-source-attachment-storage.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import { TEAM_MEMBER_REMOVAL_MIGRATION_NAME } from "./coordinator-team-member-removals.js";
 
@@ -54,6 +58,14 @@ function chainThrough(last: string): Database.Database {
 	return db;
 }
 const stage = (db: Database.Database) => readCoordinatorAuthSchemaStage(nativeBackend(db));
+const sourceAttachmentObjects = (db: Database.Database) =>
+	db
+		.prepare<[], { type: string; name: string; sql: string | null }>(
+			"SELECT type, name, sql FROM sqlite_master WHERE tbl_name GLOB 'coordinator_source_attachment*' ORDER BY name",
+		)
+		.all()
+		.map(({ sql, ...identity }) => ({ ...identity, sql: sql?.replace(/\s+/gu, " ") ?? null }));
+
 /** Every object definition and every auth row, for no-write assertions. */
 function everything(db: Database.Database) {
 	const objects = db
@@ -110,6 +122,41 @@ describe("numbered auth-stage migrations", () => {
 		const db = connectCoordinator(":memory:");
 		databases.push(db);
 		expect(await stage(db)).toBe("current");
+		expect(db.prepare(SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL).pluck().get()).toBe(1);
+	});
+
+	it("installs source attachment storage only on initializing a 0059 SQLite coordinator", () => {
+		const directory = mkdtempSync(join(tmpdir(), "source-attachment-"));
+		directories.push(directory);
+		const path = join(directory, "fixture.sqlite");
+		const old = new Database(path);
+		for (const name of numbered.filter((name) => name < SOURCE_ATTACHMENT_MIGRATION_NAME))
+			apply(old, name);
+		old.exec("INSERT INTO groups(group_id, created_at) VALUES ('existing-group', 't')");
+		const before = everything(old);
+		old.close();
+
+		const existing = connectCoordinator(path, { existingOnly: true });
+		databases.push(existing);
+		const ready = existing.prepare(SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL).pluck();
+		expect(ready.get()).toBe(0);
+		expect(everything(existing)).toEqual(before);
+		databases.push(connectCoordinator(path));
+		expect(ready.get()).toBe(1);
+		expect(existing.prepare("SELECT group_id, created_at FROM groups").all()).toEqual([
+			{ group_id: "existing-group", created_at: "t" },
+		]);
+		expect(sourceAttachmentObjects(existing)).toEqual(
+			sourceAttachmentObjects(chainThrough(SOURCE_ATTACHMENT_MIGRATION_NAME)),
+		);
+	});
+
+	it("installs the same source attachment objects from SQLite startup, Worker schema, and 0060", () => {
+		const sqlite = connectCoordinator(":memory:");
+		databases.push(sqlite);
+		const migrated = sourceAttachmentObjects(chainThrough(SOURCE_ATTACHMENT_MIGRATION_NAME));
+		expect(sourceAttachmentObjects(sqlite)).toEqual(migrated);
+		expect(sourceAttachmentObjects(fromWorkerSchema())).toEqual(migrated);
 	});
 
 	it("upgrade existing V2 history to current and keep every original row", async () => {
@@ -198,6 +245,22 @@ const qualificationObjects = (source: Database.Database) =>
 	);
 
 describe("ledger baseline of migrations after the last auth stage", () => {
+	it("does not baseline source attachment storage without the immutable assignment guard", () => {
+		const db = chainThrough("0059_add_project_inventory.sql");
+		db.exec(ledger);
+		db.exec(coordinatorAuthStageBaselineSql("current"));
+		expect(names(db)).not.toContain(SOURCE_ATTACHMENT_MIGRATION_NAME);
+
+		apply(db, SOURCE_ATTACHMENT_MIGRATION_NAME);
+		db.exec("DROP TRIGGER coordinator_source_attachment_assignment_no_delete");
+		db.exec(coordinatorAuthStageBaselineSql("current"));
+		expect(names(db)).not.toContain(SOURCE_ATTACHMENT_MIGRATION_NAME);
+
+		apply(db, SOURCE_ATTACHMENT_MIGRATION_NAME);
+		db.exec(coordinatorAuthStageBaselineSql("current"));
+		expect(names(db)).toContain(SOURCE_ATTACHMENT_MIGRATION_NAME);
+	});
+
 	it("does not baseline rejoin storage until its audit guard exists", () => {
 		const db = current();
 		db.exec("DROP TRIGGER coordinator_device_rejoin_audit_no_delete");
