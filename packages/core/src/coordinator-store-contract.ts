@@ -16,6 +16,7 @@ import type { CoordinatorProjectInventoryStore } from "./coordinator-project-inv
 import type { CoordinatorProjectMoveStore } from "./coordinator-project-moves.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
+import type { LegacySourceHistory } from "./legacy-source-history.js";
 import type { RecipientReviewedIntentV1 } from "./recipient-reviewed-intent.js";
 
 /**
@@ -561,6 +562,10 @@ export interface CoordinatorStore
 		CoordinatorInviteRevocationStore,
 		Partial<CoordinatorAuthSchemaStore> {
 	close(): Promise<void>;
+	readSourceAttachmentHistory?(
+		groupId: string,
+		sourceScopeId: string,
+	): Promise<LegacySourceHistory | null>;
 	createGroup(groupId: string, displayName?: string | null): Promise<void>;
 	getGroup(groupId: string): Promise<CoordinatorGroup | null>;
 	listGroups(includeArchived?: boolean): Promise<CoordinatorGroup[]>;
