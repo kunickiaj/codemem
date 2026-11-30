@@ -182,6 +182,7 @@ const specializedScenarios = [
 	{ name: "Coordinator-Free Sync", script: "e2e:coordinator-free" },
 	{ name: "Legacy Team Migration", script: "e2e:legacy-team-migration" },
 	{ name: "Pre-Sync Share", script: "e2e:pre-sync-share" },
+	{ name: "Project Moves", script: "e2e:project-moves" },
 	{ name: "Project Sharing", script: "e2e:project-sharing" },
 	{ name: "Project Withdrawal", script: "e2e:project-withdrawal" },
 	{ name: "Sharing Domains", script: "e2e:sharing-domains" },

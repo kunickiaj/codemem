@@ -465,6 +465,12 @@ jobs:
           - name: Pre-Sync Share
             script: e2e:pre-sync-share
             artifact: pre-sync-share
+          # Builds a store in the released 0.49.1 shape from git history. A string,
+          # because a numeric 0 is falsy in the checkout expression below.
+          - name: Project Moves
+            script: e2e:project-moves
+            artifact: project-moves
+            fetch_depth: "0"
           - name: Project Sharing
             script: e2e:project-sharing
             artifact: project-sharing
@@ -480,6 +486,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ matrix.fetch_depth || '1' }}
 
       - name: Install pnpm
         uses: pnpm/action-setup@v5
