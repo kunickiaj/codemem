@@ -605,6 +605,7 @@ async function retryMoveIntents(
 	effects: ProjectMoveAdminEffects,
 	deviceId: string,
 	issues: ProjectMoveIssue[],
+	{ allowRequests }: { allowRequests: boolean },
 ) {
 	const attempted = new Set<string>();
 	if (
@@ -639,7 +640,10 @@ async function retryMoveIntents(
 				effects.readMoveLog(db, groupId).then((body) => indexMoveLog(body, groupId));
 			logs.set(groupId, log);
 			const entry = (await log).get(row.boundary_scope_id);
-			const problem = await resumeMove(db, project, source, deviceId, effects, entry, row.state);
+			const problem = await resumeMove(db, project, source, deviceId, effects, entry, {
+				state: row.state,
+				allowRequests,
+			});
 			if (problem) issues.push(problem);
 		} catch {
 			// Without this pass's log, neither send nor discard a request that may have committed.
@@ -655,11 +659,20 @@ async function resumeMove(
 	deviceId: string,
 	effects: ProjectMoveAdminEffects,
 	logged: NonNullable<ReturnType<typeof readLoggedMove>> | undefined,
-	state: string,
+	{ state, allowRequests }: { state: string; allowRequests: boolean },
 ) {
-	if (!logged && state === "requested")
-		return moveCandidate(db, project, source, deviceId, effects, true);
-	if (!logged) return null;
+	if (!logged && state !== "requested") return null;
+	if (!logged && allowRequests) return moveCandidate(db, project, source, deviceId, effects, true);
+	if (!logged) {
+		db.prepare(`DELETE FROM project_boundary_migrations
+			WHERE boundary_scope_id = ? AND source_scope_id = ? AND admin_intent_json = ?
+			AND hold_cleared_generation IS NULL AND state = 'requested'`).run(
+			managedProjectScopeId(source.group_id, project.projectIdentity),
+			source.scope_id,
+			JSON.stringify(project.projectIdentity),
+		);
+		return null;
+	}
 	if (logged.sourceScopeId === source.scope_id)
 		return completeMove(db, project, source, logged.result.createdAt, effects);
 	// This device did not request the logged move. Let ordinary adoption take its record.
@@ -689,8 +702,11 @@ export async function runProjectMoves(
 	effects = projectMoveAdminEffects(config),
 ): Promise<void> {
 	const results: ProjectMoveIssue[] = [];
-	const attempted = await retryMoveIntents(db, config, effects, deviceId, results);
-	if (config.syncBoundaryMigrationEnabled !== true) {
+	const allowRequests = config.syncBoundaryMigrationEnabled === true;
+	const attempted = await retryMoveIntents(db, config, effects, deviceId, results, {
+		allowRequests,
+	});
+	if (!allowRequests) {
 		lastIssues.delete(db);
 		return;
 	}
