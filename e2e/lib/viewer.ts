@@ -9,6 +9,7 @@ export function startServer(
 	ctx: ScenarioContext,
 	service: string,
 	artifact: string,
+	options: { env?: readonly string[] } = {},
 ): void {
 	const staticResult = ctx.compose.exec(
 		service,
@@ -25,6 +26,7 @@ export function startServer(
 	const command = [
 		"env",
 		"CODEMEM_VIEWER_STATIC_DIR=/tmp/viewer-static",
+		...(options.env ?? []),
 		...CLI_PREFIX,
 		"service",
 		"start",
