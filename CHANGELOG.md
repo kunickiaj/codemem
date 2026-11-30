@@ -2,39 +2,38 @@
 
 ## [Unreleased]
 
+## [0.50.0-beta.6] - 2026-11-29
+
 ### Added
 
 - Each shared Project can move off the older shared setup to its own sharing. It's off by default in this beta. Set `sync_boundary_migration` to `on` (or `CODEMEM_SYNC_BOUNDARY_MIGRATION=on`) on every device and restart the service. The device that holds the coordinator admin secret starts each move once every eligible device that receives the Project has the setting on. The admin device can also move a Project it has never opened: each device with the setting on sends the coordinator a list of the Projects it shares through the older shared setup. The coordinator receives each eligible Project's Git remote address as Git records it, without credentials in the user part. codemem withholds addresses that look like they contain a secret or a local path. `codemem sync migration status` previews who would receive each Project. On the admin device, the **Sharing warnings** filter in **Projects** shows why Projects haven't moved. Before a device moves its memories for the first time, it writes a backup of its store next to it, `<store>.before-project-moves.sqlite`, readable only by your user. A move can't be undone. See [Move shared Projects to per-Project sharing](docs/user-guide.md#move-shared-projects-to-per-project-sharing). ([#3075], [#3076], [#3084], [#3086], [#3089], [#3090])
-- `codemem sync duplicates` lists the memories this device stores more than once in one scope, with the row ID of each copy, and `--json` gives the same list. Sync sends, serves and applies none of those copies until all but one are removed.
+- `codemem sync duplicates` lists the memories this device stores more than once in the same sharing setup, with the row ID of each copy. `--json` gives the same list. Sync sends, serves and applies none of those copies until all but one are removed. ([#3048])
 
 ### Changed
 
-- The coordinator no longer accepts signed Project migration readiness reports. `codemem sync migration status` still reports the local inventory without contacting the coordinator.
-
-- When this device refuses to sync with another device directly, the Viewer now says why. In **Devices**, the device's sync status reads **Needs update**, **Needs re-pairing**, **Fix address** or **Encrypted sync failed** instead of a failed attempt, with the same next step as `codemem sync doctor`. **Advanced → Sync** shows the same badge instead of **Offline**. A device shows **Offline** only when none of its addresses could be reached. `/api/sync/status` and `/api/sync/peers` report the reason as `direct_sync_refusal`, even with diagnostics hidden.
-- Direct sync between devices is now encrypted and authenticated. It runs over the same Noise channel the relay uses, on the sync listener's port, and each side proves the key the other pinned, so a device on the network path can no longer read or change what two devices exchange. **Devices that haven't updated can't direct-sync with updated ones, in either direction, until they update.** They keep syncing through the relay when both devices use one. An updated device no longer falls back to plaintext with a peer that doesn't offer encryption, and its sync listener no longer serves sync data in plaintext. To direct-sync with a device that can't update yet, set `sync_allow_legacy_plaintext` to `true` (or `CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT=1`) and run `codemem service restart`. Turn it off again once the device updates. Sending stops at the next sync pass after you turn it off, and the sync listener stops serving plaintext once you restart the service. Sync to a peer saved at an `https://` address also needs this setting, because the encrypted connection needs an `http://` address. Direct sync no longer follows redirects. Pairing payloads now list the `noise1` transport, and devices publish a signed statement of it to their coordinator. A peer saved with an older version that has no public key, only a fingerprint, can't be reached until you accept its pairing payload again with `codemem sync pair --accept-file`. codemem now refuses to save or use a peer address with a path, such as `http://host:7337/codemem`, because the sync listener serves sync only at the root of its address. With encryption on, the sync listener caps sockets at 256 in total and 16 per address, and each address may start 600 requests a minute. `codemem sync doctor` lists each peer that needs attention. See [Encrypted direct sync](docs/direct-sync-encryption.md).
+- When this device refuses to sync with another device directly, the Viewer now says why. In **Devices**, the device's sync status reads **Needs update**, **Needs re-pairing**, **Fix address** or **Encrypted sync failed** instead of a failed attempt, with the same next step as `codemem sync doctor`. **Advanced → Sync** shows the same badge instead of **Offline**. A device shows **Offline** only when none of its addresses could be reached. `/api/sync/status` and `/api/sync/peers` report the reason as `direct_sync_refusal`, even with diagnostics hidden. ([#3067])
+- Direct sync between devices is now encrypted and authenticated. It runs over the same Noise channel the relay uses, on the sync listener's port, and each side proves the key the other pinned, so a device on the network path can no longer read or change what two devices exchange. **By default, devices that haven't updated can't sync directly with updated ones in either direction.** They keep syncing through the relay when both devices use one. To sync directly with a device that can't update yet, set `sync_allow_legacy_plaintext` to `true` (or `CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT=1`) and run `codemem service restart`. Peers already recorded as using encrypted direct sync stay encrypted even with this setting on. Turn it off again once the device updates. Sending plaintext stops at the next sync pass, and the listener stops serving plaintext after you restart the service. A saved `https://` peer address needs the fallback setting and works only for peers that don't already require encrypted direct sync. Direct sync no longer follows redirects. Pairing payloads now list the `noise1` transport, and devices publish a signed statement of it to their coordinator. A peer saved with an older version that has no public key, only a fingerprint, can't be reached until you accept its pairing payload again with `codemem sync pair --accept-file`. codemem now refuses to save or use a peer address with a path, such as `http://host:7337/codemem`, because the sync listener serves sync only at the root of its address. With encryption on, the sync listener caps sockets at 256 in total and 16 per address, and each address may start 600 requests a minute. `codemem sync doctor` lists peers that need a change. See [Encrypted direct sync](docs/direct-sync-encryption.md). ([#3063])
 
 ### Fixed
 
-- A memory change no longer goes missing on a device that syncs with the one that made it. A change recorded in the same millisecond as the device's previous one, by a process that read the clock while another process was writing, or after the clock stepped back could sort before the point a peer had already read to, so the peer never received it. Each change a device records now sorts after every one it recorded before. Changes that went missing before this version reach a peer only after they are edited again, and changes made on a device that hasn't updated can still go missing.
-- Approving a coordinator join request enrolls the device for discovery and pairing without sharing Projects. Existing devices keep their access, and newly approved devices need a separate grant for the group's default access until the group moves to per-Project sharing.
+- A memory change no longer goes missing because a device recorded it out of order. A change recorded in the same millisecond as the device's previous one, by a process that read the clock while another process was writing, or after the clock stepped back could sort before the point a peer had already read to. Each change a device records now sorts after every one it recorded before. Changes that went missing before this version reach a peer only after the memory is edited again. Update every sending device, because a device that hasn't updated can still record changes out of order. ([#3077])
+- Approving a coordinator join request enrolls the device for discovery and pairing without sharing Projects. Existing devices keep their access, and newly approved devices need a separate grant for the group's default access until the group moves to per-Project sharing. ([#3070])
 - Giving a Project you have never shared to a Team or a person in **Projects → Update sharing** now sets the Project up for sharing, as **Share exact Projects** does, on the device that holds the coordinator admin secret. Before, the recipient was saved but nothing ever synced. Projects refuses the change, and saves nothing, when the Project has no Git remote from a session started on this device, when its details already keep its memories somewhere else, when its sharing setup is already used by a different Project, or when the device manages more than one coordinator group. ([#3085])
-- A deleted memory no longer comes back when its author's older version of it arrives through sync after the deletion. A device that never stored the memory kept only the delete op, which retention later pruned, so an older version created the memory again. A delete received from the memory's own author is now kept as a tombstone for that memory, scope and author, and so is forgetting a memory this device created. A later version from the same author applies only when it is newer. A delete from another device or for another scope suppresses nothing, and each device keeps at most 50,000 tombstones for memories this device never stored, dropping its oldest first. Snapshots are not checked yet.
+- A deleted memory no longer comes back when its author's older version arrives as an incremental update after the deletion. A device that never stored the memory used to keep only the delete operation, which it could later prune. It now keeps a record of the author's deletion for that memory and sharing setup. It does the same when you forget a memory this device created. A later version from the same author applies only when it's newer than the recorded deletion. Each device keeps up to 50,000 records per sender for memories it never stored, dropping the oldest first. For Projects that have moved, sync also checks proven deletions when merging snapshots. ([#3068], [#3075])
 
 **Upgrade notes and limitations:**
 
 - This is an opt-in beta on npm's `beta` channel. Restart the Viewer and agent hosts after upgrading.
-- Upgrade the coordinator before any device turns on per-Project sharing. Cloudflare operators apply D1 migrations `0058_add_project_moves.sql` and `0059_add_project_inventory.sql` and deploy this release's Worker. A SQLite coordinator adds the same storage when it opens its file. Against a coordinator that hasn't been upgraded, nothing moves and sync carries on as before. With the setting on, a device that starts checks the coordinator for Project moves, for up to 15 seconds, before it answers or sends to other devices. `codemem sync once` and **Sync now** move this device's memories in Projects that have moved before they contact any other device, and `codemem sync once` does that even while the service is stopped. A memory a device holds back until it has moved doesn't hold up the memories written after it.
-- Run `codemem sync migration status` on each device before you turn the setting on, and check who would receive each Project.
+- Upgrade the coordinator before any device turns on per-Project sharing. Cloudflare operators apply D1 migrations `0058_add_project_moves.sql` and `0059_add_project_inventory.sql` and deploy this release's Worker. A SQLite coordinator adds the same storage when it opens its file. Against a coordinator that hasn't been upgraded, nothing moves and sync carries on as before. With the setting on, a device waits up to 15 seconds at startup to check for moves before syncing. If the check fails, it syncs with the information it already has. `codemem sync once` and **Sync now** move this device's memories for Projects it knows have moved before contacting other devices. `codemem sync once` does that even while the service is stopped. Other memories in the older shared setup keep syncing while those copies wait.
+- Run `codemem sync migration status` on each device before you turn the setting on, and check who would receive each Project. It reads this device's records without contacting the coordinator.
 - Downgrading a device or a coordinator below 0.50 after upgrading it isn't supported. An older release opens the store but can leave memories duplicated or unsynced. Upgrade again to fix it.
 - Approving a join request no longer shares anything. To give the person memories, share a Project with them or add them to a Team.
 - Known limits of per-Project sharing in this beta:
   - A Project moves only after the admin device, or another device with the setting on, has worked in it with a Git remote that codemem can send. Devices send their lists of Projects, and the admin device reads them, only over HTTPS. Until then the Project's memories keep syncing through the older shared setup.
   - A new memory with no Project stays on the device that wrote it. Only memories that older releases already shared without a Project move, as a Project named **Unassigned**.
-  - A person removed from a Team can still receive Projects that haven't moved, through the older shared setup, until 0.51, including a new Project's memories written before it moves. Once a Project has moved, they receive nothing new in it.
-  - Memories a device already stored more than once stay duplicated, and sync sends none of those copies until all but one are removed. `codemem sync duplicates` lists them.
+  - A person removed from a Team can still receive Projects that haven't moved through the older shared setup, including a new Project's memories written before it moves. After a Project moves, they receive nothing new in it unless another share still gives them access.
+  - Copies already duplicated in the same sharing setup stay duplicated, and sync sends none of them until all but one are removed. `codemem sync duplicates` lists them.
 - Sync between two devices without a coordinator isn't switched on in 0.50. Two devices paired without a coordinator can reach each other but exchange no memories. ([#3060], [#3061], [#3062])
-- A change made on one device could be missed for good by a device that syncs with it. This release fixes that, but a change a device already missed before the upgrade stays missed until the memory is edited again. A device that hasn't updated can still send its own changes in the wrong order, so update every device. ([#3077])
 
 ## [0.50.0-beta.5] - 2026-11-28
 
@@ -624,7 +623,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.5...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.6...HEAD
+[0.50.0-beta.6]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.5...v0.50.0-beta.6
 [0.50.0-beta.5]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.4...v0.50.0-beta.5
 [0.50.0-beta.4]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.3...v0.50.0-beta.4
 [0.50.0-beta.3]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.2...v0.50.0-beta.3
@@ -899,17 +899,22 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 [#2997]: https://github.com/kunickiaj/codemem/pull/2997
 [#2998]: https://github.com/kunickiaj/codemem/pull/2998
 [#2999]: https://github.com/kunickiaj/codemem/pull/2999
+[#3048]: https://github.com/kunickiaj/codemem/pull/3048
 [#3060]: https://github.com/kunickiaj/codemem/pull/3060
+[#3061]: https://github.com/kunickiaj/codemem/pull/3061
+[#3062]: https://github.com/kunickiaj/codemem/pull/3062
+[#3063]: https://github.com/kunickiaj/codemem/pull/3063
+[#3067]: https://github.com/kunickiaj/codemem/pull/3067
+[#3068]: https://github.com/kunickiaj/codemem/pull/3068
+[#3070]: https://github.com/kunickiaj/codemem/pull/3070
 [#3075]: https://github.com/kunickiaj/codemem/pull/3075
-[#3077]: https://github.com/kunickiaj/codemem/pull/3077
 [#3076]: https://github.com/kunickiaj/codemem/pull/3076
+[#3077]: https://github.com/kunickiaj/codemem/pull/3077
 [#3084]: https://github.com/kunickiaj/codemem/pull/3084
 [#3085]: https://github.com/kunickiaj/codemem/pull/3085
 [#3086]: https://github.com/kunickiaj/codemem/pull/3086
 [#3089]: https://github.com/kunickiaj/codemem/pull/3089
 [#3090]: https://github.com/kunickiaj/codemem/pull/3090
-[#3061]: https://github.com/kunickiaj/codemem/pull/3061
-[#3062]: https://github.com/kunickiaj/codemem/pull/3062
 [#3000]: https://github.com/kunickiaj/codemem/pull/3000
 [#3001]: https://github.com/kunickiaj/codemem/pull/3001
 [#3006]: https://github.com/kunickiaj/codemem/pull/3006
