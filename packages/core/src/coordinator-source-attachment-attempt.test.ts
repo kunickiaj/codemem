@@ -1,0 +1,40 @@
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { describe } from "vitest";
+import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import { registerAttachmentAttemptContract } from "./coordinator-source-attachment-attempt-test-harness.js";
+
+const schema = readFileSync(
+	new URL("../../cloudflare-coordinator-worker/schema.sql", import.meta.url),
+	"utf8",
+);
+
+describe("SQLite source attachment attempts", () => {
+	registerAttachmentAttemptContract(async (test) => {
+		const db = new DatabaseSync(":memory:");
+		const execute = ({ sql, values, read }: Parameters<DeviceRemovalBackend["all"]>[0]) => {
+			const statement = db.prepare(sql);
+			if (read) return { results: statement.all(...values) };
+			return { meta: statement.run(...values) };
+		};
+		try {
+			db.exec(schema);
+			await test({
+				all: async (statement) => execute(statement),
+				batch: async (statements) => {
+					db.exec("BEGIN IMMEDIATE");
+					try {
+						const results = statements.map(execute);
+						db.exec("COMMIT");
+						return results;
+					} catch (error) {
+						db.exec("ROLLBACK");
+						throw error;
+					}
+				},
+			});
+		} finally {
+			db.close();
+		}
+	});
+});

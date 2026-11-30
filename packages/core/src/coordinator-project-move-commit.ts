@@ -80,16 +80,16 @@ const SOURCE_SCOPE = `FROM coordinator_scopes s JOIN groups g ON g.group_id = s.
 	AND s.kind <> 'managed_project' AND g.archived_at IS NULL`;
 const SOURCE_VALID_SQL = `SELECT EXISTS (SELECT 1 ${SOURCE_SCOPE}) AS valid`;
 /*
- * The older scope's members, as the coordinator authorizes scope sync: an active
+ * Members that the coordinator may authorize for scope sync: an active
  * membership at the scope's epoch whose source fields match the scope, an enabled
- * enrollment, and no revocation of the device or its key. Values: scope, group.
+ * enrollment, and no revocation of the device or its key.
  */
-const SOURCE_MEMBERS = `FROM coordinator_scope_memberships m
+export const ACTIVE_COORDINATOR_SCOPE_MEMBERS_FROM_SQL = `FROM coordinator_scope_memberships m
 	JOIN coordinator_scopes s ON s.scope_id = m.scope_id
 	JOIN groups g ON g.group_id = s.group_id
 	JOIN enrolled_devices e ON e.group_id = s.group_id AND e.device_id = m.device_id
-	WHERE m.scope_id = ? AND s.group_id = ? AND s.status = 'active' AND s.authority_type = 'coordinator'
-	AND s.kind <> 'managed_project' AND g.archived_at IS NULL
+	WHERE s.status = 'active' AND s.authority_type = 'coordinator'
+	AND g.archived_at IS NULL
 	AND m.status = 'active' AND m.membership_epoch >= s.membership_epoch
 	AND (m.group_id IS NULL OR m.group_id = s.group_id)
 	AND (m.coordinator_id IS NULL OR m.coordinator_id = s.coordinator_id)
@@ -99,6 +99,8 @@ const SOURCE_MEMBERS = `FROM coordinator_scope_memberships m
 	AND NOT EXISTS (SELECT 1 FROM coordinator_device_revocations r WHERE
 		(r.subject_kind = 'device_id' AND r.subject_value = e.device_id) OR
 		(r.subject_kind = 'ed25519_key' AND r.subject_value = e.key_id))`;
+const SOURCE_MEMBERS = `${ACTIVE_COORDINATOR_SCOPE_MEMBERS_FROM_SQL}
+	AND m.scope_id = ? AND s.group_id = ? AND s.kind <> 'managed_project'`;
 /*
  * A key that isn't SSH Ed25519 is stored with an empty key ID. Such a device can't
  * sign a request, and scope authorization leaves it out, so the move leaves it out
@@ -112,7 +114,7 @@ const NO_ED25519_KEY = "e.key_id IS ''";
 const MEMBERS = `${SOURCE_MEMBERS} AND NOT ${NO_ED25519_KEY}`;
 const KEY_FILLED = "COALESCE(length(e.key_id), 0) = 64";
 const AUTHORIZED_MEMBERS = `${MEMBERS} AND ${KEY_FILLED}`;
-const TEAM_REMOVAL_SEQ_SQL = `SELECT COALESCE(MAX(removal_seq), 0) AS seq
+export const TEAM_REMOVAL_SEQ_SQL = `SELECT COALESCE(MAX(removal_seq), 0) AS seq
 	FROM coordinator_team_member_removals WHERE group_id = ?`;
 const NOT_EXCLUDED = "AND m.device_id NOT IN (SELECT value FROM json_each(?))";
 // Whether a device's stored presence lists the move feature. The gate trusts stored presence.
