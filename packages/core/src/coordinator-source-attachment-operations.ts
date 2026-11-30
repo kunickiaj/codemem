@@ -1,4 +1,5 @@
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import { projectMoveProvisioningStatements } from "./coordinator-project-move-commit.js";
 import {
 	ACKNOWLEDGE_ATTACHMENT_SQL,
 	ACKS,
@@ -32,7 +33,6 @@ type CommitRefusal =
 	| "initiator_mismatch"
 	| "terminal_conflict"
 	| "attempt_expired"
-	| "destination_creation_unavailable"
 	| "stale_approval"
 	| "source_already_attached"
 	| "unsupported_participants"
@@ -83,18 +83,77 @@ const readReceipt = (key: AttachmentKey, initiatorDeviceId: string) =>
 		initiatorDeviceId,
 	);
 
-function appendAttachment(key: AttachmentKey, decision: Statement): Statement {
+function appendAttachment(
+	key: AttachmentKey,
+	decision: Statement,
+	{ createsDestination }: { createsDestination: boolean },
+): Statement {
 	// Evaluate the deadline and live evidence in the same SQL step as the append.
 	return write(
 		`INSERT INTO ${ATTACHMENTS}(attempt_id, assignment_id, source_scope_id, destination_scope_id, committed_at_ms)
 		SELECT ?, ?, ?, ?, ${ATTACHMENT_CLOCK_SQL}
-		LIMIT CASE WHEN (${decision.sql}) IS NULL THEN 1 ELSE json('source_attachment_refused') END`,
+		LIMIT CASE WHEN (${decision.sql}) IS NULL
+			AND EXISTS (SELECT 1 FROM ${ATTEMPTS} WHERE attempt_id = ?
+				AND (json_extract(approval_json, '$.destination') = 'absent') = ?)
+			THEN 1 ELSE json('source_attachment_refused') END`,
 		key.attemptId,
 		key.assignmentId,
 		key.sourceScopeId,
 		key.destinationScopeId,
 		...decision.values,
+		key.attemptId,
+		createsDestination ? 1 : 0,
 	);
+}
+
+type CommitRequest = { createDestination: boolean; recipientDeviceIds: string[] | null };
+
+function commitMatchesApproval(
+	{ source, destination }: CoordinatorAttachmentEvidence,
+	request: CommitRequest,
+) {
+	if (request.createDestination !== (destination === "absent")) return false;
+	const ids = (scope: CoordinatorAttachmentEvidence["source"]) =>
+		scope.members.map(([id]) => id).sort();
+	const expected = request.recipientDeviceIds?.toSorted() ?? ids(source);
+	return (
+		JSON.stringify(ids(destination === "absent" ? source : destination)) ===
+		JSON.stringify(expected)
+	);
+}
+
+function newDestinationStatements(
+	key: AttachmentKey,
+	deviceId: string,
+	audience: CoordinatorAttachmentEvidence | null,
+): Statement[] {
+	if (audience?.destination !== "absent") return [];
+	const writes = projectMoveProvisioningStatements({
+		...key,
+		boundary: key.destinationScopeId,
+		deviceId,
+		now: new Date().toISOString(),
+		excluded: "[]",
+	});
+	const approved = JSON.stringify(audience.source.members.map(([id, , , , role]) => [id, role]));
+	const expected = "SELECT json(value) FROM json_each(?)";
+	const actual =
+		"SELECT json_array(device_id, role) FROM coordinator_scope_memberships WHERE scope_id = ?";
+	return [
+		...writes.create,
+		read(
+			`SELECT CASE WHEN EXISTS (SELECT 1 FROM coordinator_scopes WHERE scope_id = ?)
+			AND NOT EXISTS (${expected} EXCEPT ${actual})
+			AND NOT EXISTS (${actual} EXCEPT ${expected})
+			THEN 1 ELSE json('source_attachment_grants_changed') END`,
+			key.destinationScopeId,
+			approved,
+			key.destinationScopeId,
+			key.destinationScopeId,
+			approved,
+		),
+		writes.audit,
+	];
 }
 
 function serializeAudience({
@@ -303,13 +362,24 @@ export class SourceAttachmentOperations {
 			: refuse("acknowledgment_unavailable");
 	}
 
-	/** Attach to the existing destination without writing to its grants. */
-	async commit(key: AttachmentKey, initiatorDeviceId: string) {
+	/** Append to the existing destination, or create it with the approved grants in the same batch. */
+	async commit(key: AttachmentKey, initiatorDeviceId: string, request?: CommitRequest) {
 		const receipt = { kind: "committed", attachmentId: key.attemptId } as const;
 		const decision = read(ATTACHMENT_DECISION_SQL, ...facts(key, initiatorDeviceId));
+		const pending = first<{ approval_json: string; state: string }>(
+			await this.backend.all(readAttempt(key)),
+		);
+		const audience =
+			pending?.state === "prepared"
+				? (JSON.parse(pending.approval_json) as CoordinatorAttachmentEvidence)
+				: null;
+		if (audience && request && !commitMatchesApproval(audience, request))
+			return refuse("stale_approval");
+		const provisioning = newDestinationStatements(key, initiatorDeviceId, audience);
 		try {
 			await this.backend.batch([
-				appendAttachment(key, decision),
+				appendAttachment(key, decision, { createsDestination: provisioning.length > 0 }),
+				...provisioning,
 				write(
 					`UPDATE ${ATTEMPTS} SET state = 'committed' WHERE attempt_id = ? AND state = 'prepared'`,
 					key.attemptId,

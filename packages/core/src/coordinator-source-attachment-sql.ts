@@ -85,7 +85,9 @@ const EXPECTED_SQL = `expected(source, binding) AS MATERIALIZED (
 // Both directions matter: a join can leave all of the earlier rows intact.
 const stale = `${incomplete}
 	OR source_epoch IS NOT json_extract(approval_json, '$.source.scopeEpoch')
-	OR destination_epoch IS NULL OR destination_epoch IS NOT json_extract(approval_json, '$.destination.scopeEpoch')
+	OR CASE WHEN json_extract(approval_json, '$.destination') = 'absent'
+		THEN destination_used
+		ELSE destination_epoch IS NULL OR destination_epoch IS NOT json_extract(approval_json, '$.destination.scopeEpoch') END
 	OR initiator IS NOT json_extract(approval_json, '$.initiator')
 	OR team_removal_seq IS NOT json_extract(approval_json, '$.teamRemovalSeq')
 	OR (SELECT count(*) FROM expected) <> (SELECT count(*) FROM live_members)
@@ -99,7 +101,6 @@ export const ATTACHMENT_DECISION_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_S
 		WHEN a.state = 'committed' THEN 'already_committed'
 		WHEN a.state = 'cancelled' THEN 'terminal_conflict'
 		WHEN a.expires_at_ms <= ${ATTACHMENT_CLOCK_SQL} THEN 'attempt_expired'
-		WHEN json_extract(a.approval_json, '$.destination') = 'absent' THEN 'destination_creation_unavailable'
 		WHEN ${stale} THEN 'stale_approval'
 		WHEN EXISTS (SELECT 1 FROM ${ATTACHMENTS} t
 			WHERE t.assignment_id = q.assignment_id

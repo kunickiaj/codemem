@@ -28,6 +28,21 @@ function commands(backend: DeviceRemovalBackend) {
 	return { exec, query };
 }
 
+function listCapability(
+	exec: ReturnType<typeof commands>["exec"],
+	groupId: string,
+	deviceId: string,
+) {
+	return exec(
+		`INSERT INTO presence_records(group_id, device_id, addresses_json, last_seen_at, expires_at, capabilities_json)
+		VALUES (?, ?, '[]', 'seed', ?, ?)`,
+		groupId,
+		deviceId,
+		new Date(owner.expiresAtMs).toISOString(),
+		JSON.stringify({ sync_features: [SOURCE_ATTACHMENT_FEATURE] }),
+	);
+}
+
 async function prepared(
 	backend: DeviceRemovalBackend,
 	groupId: string,
@@ -40,15 +55,6 @@ async function prepared(
 			`INSERT INTO coordinator_scope_memberships(scope_id, device_id, membership_epoch, updated_at)
 			VALUES (?, 'recipient', 1, 'seed')`,
 			key.sourceScopeId,
-		);
-	const listCapability = (deviceId: string) =>
-		exec(
-			`INSERT INTO presence_records(group_id, device_id, addresses_json, last_seen_at, expires_at, capabilities_json)
-			VALUES (?, ?, '[]', 'seed', ?, ?)`,
-			groupId,
-			deviceId,
-			new Date(owner.expiresAtMs).toISOString(),
-			JSON.stringify({ sync_features: [SOURCE_ATTACHMENT_FEATURE] }),
 		);
 	const approval = await preview(ops, key);
 	expect(await ops.prepareApproved(approval, owner)).toEqual({ kind: "prepared" });
@@ -65,7 +71,17 @@ async function prepared(
 			key.attemptId,
 		);
 	const attempt = () => query(`SELECT * FROM ${ATTEMPTS} WHERE attempt_id = ?`, key.attemptId);
-	return { key, ops, exec, query, listCapability, commit, acks, receipts, attempt };
+	return {
+		key,
+		ops,
+		exec,
+		query,
+		commit,
+		acks,
+		receipts,
+		attempt,
+		listCapability: (deviceId: string) => listCapability(exec, groupId, deviceId),
+	};
 }
 
 function verifyAck(withBackend: WithBackend) {
@@ -242,27 +258,229 @@ function verifyReceiptConsistency(withBackend: WithBackend) {
 		}));
 }
 
-function verifyExistingOnly(withBackend: WithBackend) {
-	it("cannot commit approval for a new destination through the existing-destination transaction", () =>
+async function createFixture(backend: DeviceRemovalBackend, name: string, destinationChar: string) {
+	const { key: existingKey, ops } = await seed(backend, name);
+	const key = {
+		...existingKey,
+		destinationScopeId: `managed-project:${destinationChar.repeat(64)}`,
+	};
+	const { groupId, sourceScopeId, destinationScopeId, attemptId } = key;
+	const { exec, query } = commands(backend);
+	await exec(
+		"UPDATE coordinator_scopes SET coordinator_id = 'fixture-coordinator' WHERE scope_id = ?",
+		sourceScopeId,
+	);
+	await exec(
+		`INSERT INTO coordinator_scope_memberships(scope_id, device_id, role, membership_epoch, updated_at)
+		VALUES (?, 'recipient', 'owner', 1, 'seed')`,
+		sourceScopeId,
+	);
+	const options = { createDestination: true };
+	const approval = await ops.preview(key, owner.adminDeviceId, options);
+	if (approval?.audience.destination !== "absent")
+		throw new Error("expected preview for an unused destination");
+	expect(await ops.prepareApproved(approval, owner)).toEqual({ kind: "prepared" });
+	const acknowledge = async () => {
+		for (const participant of [sender, recipient]) {
+			await listCapability(exec, groupId, participant.deviceId);
+			expect(await ops.acknowledgeDrained(key, participant)).toEqual({ kind: "acknowledged" });
+		}
+	};
+	const snapshot = async () => ({
+		scope: await query("SELECT * FROM coordinator_scopes WHERE scope_id = ?", destinationScopeId),
+		grants: await query(
+			"SELECT * FROM coordinator_scope_memberships WHERE scope_id = ? ORDER BY device_id",
+			destinationScopeId,
+		),
+		audits: await query(
+			"SELECT * FROM coordinator_scope_membership_audit_log WHERE scope_id = ? ORDER BY device_id",
+			destinationScopeId,
+		),
+		receipts: await query(`SELECT * FROM ${ATTACHMENTS} WHERE attempt_id = ?`, attemptId),
+	});
+	return { key, ops, approval, exec, query, acknowledge, snapshot };
+}
+
+const emptyDestination = { scope: [], grants: [], audits: [], receipts: [] };
+
+function verifyCreateApproval(withBackend: WithBackend) {
+	it("requires the approved create mode, exact recipients, and all drain acknowledgments", () =>
 		withBackend(async (backend) => {
-			const { key, ops } = await seed(backend, "existing-only");
-			const newKey = { ...key, destinationScopeId: `managed-project:${"0".repeat(64)}` };
-			const approval = await ops.preview(newKey, owner.adminDeviceId, { createDestination: true });
-			if (!approval) throw new Error("expected preview for an unused destination");
-			expect(await ops.prepareApproved(approval, owner)).toEqual({ kind: "prepared" });
-			expect(await ops.commit(newKey, owner.adminDeviceId)).toEqual(
-				refusal("destination_creation_unavailable"),
+			const f = await createFixture(backend, "create-approval", "1");
+			for (const request of [
+				{ createDestination: false, recipientDeviceIds: null },
+				{ createDestination: true, recipientDeviceIds: [sender.deviceId] },
+				{
+					createDestination: true,
+					recipientDeviceIds: [sender.deviceId, recipient.deviceId, "admin"],
+				},
+			]) {
+				expect(await f.ops.commit(f.key, owner.adminDeviceId, request)).toEqual(
+					refusal("stale_approval"),
+				);
+			}
+			expect(await f.snapshot()).toEqual(emptyDestination);
+			await listCapability(f.exec, f.key.groupId, sender.deviceId);
+			await listCapability(f.exec, f.key.groupId, recipient.deviceId);
+			expect(await f.ops.commit(f.key, owner.adminDeviceId)).toEqual(
+				refusal("missing_acknowledgments"),
 			);
-			const { query } = commands(backend);
+			expect(await f.snapshot()).toEqual(emptyDestination);
+		}));
+}
+
+function verifyDestinationRace(withBackend: WithBackend) {
+	it.each(["scope", "grant"] as const)(
+		"refuses create when a destination %s appears after preview",
+		(occupant) =>
+			withBackend(async (backend) => {
+				const f = await createFixture(
+					backend,
+					`create-race-${occupant}`,
+					occupant === "scope" ? "2" : "3",
+				);
+				await f.acknowledge();
+				if (occupant === "scope") {
+					await f.exec(
+						`INSERT INTO coordinator_scopes(scope_id, label, kind, group_id, created_at, updated_at)
+					VALUES (?, 'raced', 'managed_project', ?, 'seed', 'seed')`,
+						f.key.destinationScopeId,
+						f.key.groupId,
+					);
+				} else {
+					await f.exec(
+						`INSERT INTO coordinator_scope_memberships(scope_id, device_id, membership_epoch, updated_at)
+					VALUES (?, 'admin', 1, 'seed')`,
+						f.key.destinationScopeId,
+					);
+				}
+				const before = await f.snapshot();
+				expect(await f.ops.commit(f.key, owner.adminDeviceId)).toEqual(refusal("stale_approval"));
+				expect(await f.snapshot()).toEqual(before);
+			}),
+	);
+}
+
+function verifyCreateSourceChurn(withBackend: WithBackend) {
+	it("rechecks the approved source roles when the write transaction begins", () =>
+		withBackend(async (backend) => {
+			const f = await createFixture(backend, "create-churn", "4");
+			await f.acknowledge();
+			const changed = new SourceAttachmentOperations({
+				all: (statement) => backend.all(statement),
+				batch: async (statements) => {
+					await f.exec(
+						"UPDATE coordinator_scope_memberships SET role = 'owner' WHERE scope_id = ? AND device_id = 'sender'",
+						f.key.sourceScopeId,
+					);
+					return backend.batch(statements);
+				},
+			});
+			expect(await changed.commit(f.key, owner.adminDeviceId)).toEqual(refusal("stale_approval"));
+			expect(await f.snapshot()).toEqual(emptyDestination);
+		}));
+}
+
+function verifyExactGrantWrite(withBackend: WithBackend) {
+	it("rolls back the new scope and receipt if the grants written differ from approval", () =>
+		withBackend(async (backend) => {
+			const f = await createFixture(backend, "create-grant-check", "5");
+			await f.acknowledge();
+			await f.exec(
+				`CREATE TRIGGER attachment_test_wrong_created_role AFTER INSERT ON coordinator_scope_memberships
+				WHEN NEW.scope_id = 'managed-project:${"5".repeat(64)}' AND NEW.device_id = 'sender'
+				BEGIN
+					UPDATE coordinator_scope_memberships SET role = 'owner'
+					WHERE scope_id = NEW.scope_id AND device_id = NEW.device_id;
+				END`,
+			);
+			expect(await f.ops.commit(f.key, owner.adminDeviceId)).toEqual(
+				refusal("changed_during_commit"),
+			);
+			expect(await f.snapshot()).toEqual(emptyDestination);
 			expect(
-				await query(`SELECT attempt_id FROM ${ATTACHMENTS} WHERE attempt_id = ?`, newKey.attemptId),
-			).toEqual([]);
+				await f.query(`SELECT state FROM ${ATTEMPTS} WHERE attempt_id = ?`, f.key.attemptId),
+			).toEqual([{ state: "prepared" }]);
+		}));
+}
+
+type CreateFixture = Awaited<ReturnType<typeof createFixture>>;
+type CreatedState = Awaited<ReturnType<CreateFixture["snapshot"]>>;
+
+function assertCreated(f: CreateFixture, result: CreatedState) {
+	const grants = f.approval.audience.source.members.map(([device_id, , , , role]) => ({
+		device_id,
+		role,
+		status: "active",
+		membership_epoch: 1,
+		group_id: f.key.groupId,
+		coordinator_id: "fixture-coordinator",
+	}));
+	expect(result.scope).toMatchObject([
+		{
+			scope_id: f.key.destinationScopeId,
+			kind: "managed_project",
+			status: "active",
+			group_id: f.key.groupId,
+			coordinator_id: "fixture-coordinator",
+			membership_epoch: 1,
+		},
+	]);
+	expect(result.grants).toMatchObject(grants);
+	expect(result.audits).toMatchObject(
+		grants.map((grant) => ({
+			...grant,
+			action: "grant",
+			actor_id: owner.adminDeviceId,
+			actor_type: "project_move",
+		})),
+	);
+	expect(result.receipts).toMatchObject([
+		{
+			attempt_id: f.key.attemptId,
+			assignment_id: f.key.assignmentId,
+			source_scope_id: f.key.sourceScopeId,
+			destination_scope_id: f.key.destinationScopeId,
+		},
+	]);
+}
+
+function verifyCreateRollbackAndReplay(withBackend: WithBackend) {
+	it("rolls back scope, grants, audits and receipt on a late failure and creates them once on retry", () =>
+		withBackend(async (backend) => {
+			const f = await createFixture(backend, "create-replay", "6");
+			await f.acknowledge();
+			const broken = new SourceAttachmentOperations({
+				all: (statement) => backend.all(statement),
+				batch: (statements) =>
+					backend.batch([
+						...statements,
+						{ sql: "SELECT json('late creation fixture failure')", values: [], read: true },
+					]),
+			});
+			expect(await broken.commit(f.key, owner.adminDeviceId)).toEqual(
+				refusal("changed_during_commit"),
+			);
+			expect(await f.snapshot()).toEqual(emptyDestination);
 			expect(
-				await query(
-					"SELECT scope_id FROM coordinator_scopes WHERE scope_id = ?",
-					newKey.destinationScopeId,
-				),
-			).toEqual([]);
+				await f.query(`SELECT state FROM ${ATTEMPTS} WHERE attempt_id = ?`, f.key.attemptId),
+			).toEqual([{ state: "prepared" }]);
+			const request = {
+				createDestination: true,
+				recipientDeviceIds: [sender.deviceId, recipient.deviceId],
+			};
+			const commit = () => f.ops.commit(f.key, owner.adminDeviceId, request);
+			const receipt = { kind: "committed", attachmentId: f.key.attemptId };
+			expect(await Promise.all([commit(), commit()])).toEqual(
+				expect.arrayContaining([
+					{ ...receipt, repeated: false },
+					{ ...receipt, repeated: true },
+				]),
+			);
+			const committed = await f.snapshot();
+			assertCreated(f, committed);
+			expect(await commit()).toEqual({ ...receipt, repeated: true });
+			expect(await f.snapshot()).toEqual(committed);
 		}));
 }
 
@@ -272,5 +490,9 @@ export function registerAttachmentCommitContract(withBackend: WithBackend) {
 	verifyExpiry(withBackend);
 	verifyAppend(withBackend);
 	verifyReceiptConsistency(withBackend);
-	verifyExistingOnly(withBackend);
+	verifyCreateApproval(withBackend);
+	verifyDestinationRace(withBackend);
+	verifyCreateSourceChurn(withBackend);
+	verifyExactGrantWrite(withBackend);
+	verifyCreateRollbackAndReplay(withBackend);
 }
