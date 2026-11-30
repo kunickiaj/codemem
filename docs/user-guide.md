@@ -25,6 +25,8 @@ person or a device, rejoining after a removal, and invitation tokens encrypted a
 | `0058_add_project_moves.sql` | The log of Projects moved to their own sharing boundaries. |
 | `0059_add_project_inventory.sql` | Lists that devices report so an admin can discover Projects opened on other devices. |
 
+If you've already applied the beta.5 migrations, `0058` and `0059` are the two new migrations for `0.50.0-beta.6`.
+
 Upgrade in this order. The [Cloudflare deployment guide](cloudflare-coordinator-deployment.md) has the full
 request and response of each step.
 
