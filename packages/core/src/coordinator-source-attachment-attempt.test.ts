@@ -7,6 +7,7 @@ import {
 	type WithBackend,
 } from "./coordinator-source-attachment-attempt-test-harness.js";
 import { registerAttachmentCommitContract } from "./coordinator-source-attachment-commit-test-harness.js";
+import { registerAttachmentHistoryContract } from "./coordinator-source-attachment-history-test-harness.js";
 
 const schema = readFileSync(
 	new URL("../../cloudflare-coordinator-worker/schema.sql", import.meta.url),
@@ -43,4 +44,5 @@ describe("SQLite source attachments", () => {
 	};
 	registerAttachmentAttemptContract(withBackend);
 	registerAttachmentCommitContract(withBackend);
+	registerAttachmentHistoryContract(withBackend);
 });
