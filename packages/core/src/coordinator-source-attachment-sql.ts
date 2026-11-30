@@ -4,9 +4,11 @@ import {
 } from "./coordinator-project-move-commit.js";
 import { RELAY_ADMISSION_CLOCK_SQL } from "./relay-admission-clock.js";
 
+export const SOURCE_ATTACHMENT_FEATURE = "project_source_attachment_v2";
 export const ATTACHMENT_CLOCK_SQL = RELAY_ADMISSION_CLOCK_SQL;
 export const ATTEMPTS = "coordinator_source_attachment_attempts";
 export const ASSIGNMENTS = "coordinator_source_attachment_assignments";
+export const ACKS = "coordinator_source_attachment_acks";
 export const ATTACHMENTS = "coordinator_source_attachments";
 
 export const ATTACHMENT_REQUEST_SQL = `request(attempt_id, assignment_id, group_id, source_scope_id, destination_scope_id, actor_id)
@@ -64,3 +66,61 @@ export const READ_ABSENT_ATTACHMENT_AUDIENCE_SQL = `WITH ${ATTACHMENT_REQUEST_SQ
 		'source', json_object('scopeEpoch', source_epoch, 'members', json(${members(1)})),
 		'destination', 'absent') AS audience
 	FROM live WHERE NOT (${incomplete}) AND NOT destination_used`;
+
+const CAPABLE_SQL = `capable AS (
+	SELECT m.device_id FROM live_members m JOIN request q
+	JOIN presence_records p ON p.group_id = q.group_id AND p.device_id = m.device_id
+	WHERE m.source AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')
+		AND EXISTS (SELECT 1 FROM json_each(
+			CASE WHEN json_valid(p.capabilities_json) THEN p.capabilities_json ELSE '{}' END,
+			'$.sync_features') WHERE value = '${SOURCE_ATTACHMENT_FEATURE}')
+)`;
+
+const EXPECTED_SQL = `expected(source, binding) AS MATERIALIZED (
+	SELECT 1, json(value) FROM attempt, json_each(approval_json, '$.source.members')
+	UNION ALL
+	SELECT 0, json(value) FROM attempt, json_each(approval_json, '$.destination.members')
+)`;
+
+// Both directions matter: a join can leave all of the earlier rows intact.
+const stale = `${incomplete}
+	OR source_epoch IS NOT json_extract(approval_json, '$.source.scopeEpoch')
+	OR destination_epoch IS NULL OR destination_epoch IS NOT json_extract(approval_json, '$.destination.scopeEpoch')
+	OR initiator IS NOT json_extract(approval_json, '$.initiator')
+	OR team_removal_seq IS NOT json_extract(approval_json, '$.teamRemovalSeq')
+	OR (SELECT count(*) FROM expected) <> (SELECT count(*) FROM live_members)
+	OR EXISTS (SELECT source, binding FROM live_members EXCEPT SELECT source, binding FROM expected)
+	OR EXISTS (SELECT source, binding FROM expected EXCEPT SELECT source, binding FROM live_members)`;
+
+export const ATTACHMENT_DECISION_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}, ${EXPECTED_SQL}, ${CAPABLE_SQL}
+	SELECT CASE
+		WHEN a.attempt_id IS NULL THEN 'attempt_mismatch'
+		WHEN a.initiator_device_id <> q.actor_id THEN 'initiator_mismatch'
+		WHEN a.state = 'committed' THEN 'already_committed'
+		WHEN a.state = 'cancelled' THEN 'terminal_conflict'
+		WHEN a.expires_at_ms <= ${ATTACHMENT_CLOCK_SQL} THEN 'attempt_expired'
+		WHEN json_extract(a.approval_json, '$.destination') = 'absent' THEN 'destination_creation_unavailable'
+		WHEN ${stale} THEN 'stale_approval'
+		WHEN EXISTS (SELECT 1 FROM ${ATTACHMENTS} t
+			WHERE t.assignment_id = q.assignment_id
+				OR (t.source_scope_id = q.source_scope_id AND t.destination_scope_id = q.destination_scope_id))
+			THEN 'source_already_attached'
+		WHEN EXISTS (SELECT device_id FROM live_members WHERE source EXCEPT SELECT device_id FROM capable)
+			THEN 'unsupported_participants'
+		WHEN EXISTS (SELECT device_id, key_id FROM live_members WHERE source EXCEPT
+			SELECT device_id, key_id FROM ${ACKS} WHERE attempt_id = a.attempt_id)
+			OR EXISTS (SELECT device_id, key_id FROM ${ACKS} WHERE attempt_id = a.attempt_id EXCEPT
+				SELECT device_id, key_id FROM live_members WHERE source) THEN 'missing_acknowledgments'
+	END AS reason
+	FROM request q LEFT JOIN attempt a USING(attempt_id) CROSS JOIN live`;
+
+/** Only the authenticated sender calls this, after persisting its pause and draining sends. */
+export const ACKNOWLEDGE_ATTACHMENT_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}, ${EXPECTED_SQL}, ${CAPABLE_SQL}
+	INSERT INTO ${ACKS}(attempt_id, device_id, key_id)
+	SELECT a.attempt_id, q.actor_id, m.key_id FROM attempt a JOIN request q USING(attempt_id) CROSS JOIN live
+	JOIN live_members m ON m.source AND m.device_id = q.actor_id
+	JOIN expected e USING(source, binding)
+	WHERE a.state = 'prepared' AND a.expires_at_ms > ${ATTACHMENT_CLOCK_SQL}
+		AND a.source_generation = COALESCE(?, a.source_generation)
+		AND m.key_id = ? AND m.device_id IN (SELECT device_id FROM capable)
+	ON CONFLICT DO NOTHING`;

@@ -1,7 +1,10 @@
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import {
+	ACKNOWLEDGE_ATTACHMENT_SQL,
+	ACKS,
 	ASSIGNMENTS,
 	ATTACHMENT_CLOCK_SQL,
+	ATTACHMENT_DECISION_SQL,
 	ATTACHMENT_REQUEST_SQL,
 	ATTACHMENTS,
 	ATTEMPTS,
@@ -23,6 +26,17 @@ export interface SourceAttachmentApproval {
 	initiatorDeviceId: string;
 	audience: CoordinatorAttachmentEvidence;
 }
+
+type CommitRefusal =
+	| "attempt_mismatch"
+	| "initiator_mismatch"
+	| "terminal_conflict"
+	| "attempt_expired"
+	| "destination_creation_unavailable"
+	| "stale_approval"
+	| "source_already_attached"
+	| "unsupported_participants"
+	| "missing_acknowledgments";
 
 const refuse = <R extends string>(reason: R) => ({ kind: "refused", reason }) as const;
 const read = (sql: string, ...values: Binding[]): Statement => ({ sql, values, read: true });
@@ -59,6 +73,29 @@ const readAttempt = (key: AttachmentKey) =>
 		...keyValues(key),
 		null,
 	);
+const readReceipt = (key: AttachmentKey, initiatorDeviceId: string) =>
+	read(
+		`WITH ${ATTACHMENT_REQUEST_SQL}
+		SELECT t.attempt_id FROM ${ATTACHMENTS} t JOIN attempt a
+			USING(attempt_id, assignment_id, source_scope_id, destination_scope_id)
+		WHERE a.state = 'committed' AND a.initiator_device_id = (SELECT actor_id FROM request)`,
+		...keyValues(key),
+		initiatorDeviceId,
+	);
+
+function appendAttachment(key: AttachmentKey, decision: Statement): Statement {
+	// Evaluate the deadline and live evidence in the same SQL step as the append.
+	return write(
+		`INSERT INTO ${ATTACHMENTS}(attempt_id, assignment_id, source_scope_id, destination_scope_id, committed_at_ms)
+		SELECT ?, ?, ?, ?, ${ATTACHMENT_CLOCK_SQL}
+		LIMIT CASE WHEN (${decision.sql}) IS NULL THEN 1 ELSE json('source_attachment_refused') END`,
+		key.attemptId,
+		key.assignmentId,
+		key.sourceScopeId,
+		key.destinationScopeId,
+		...decision.values,
+	);
+}
 
 function serializeAudience({
 	initiator,
@@ -131,7 +168,7 @@ function prepareStatements(
 	];
 }
 
-/** Trusted coordinator-internal API. Callers must authenticate the admin before calling. */
+/** Trusted coordinator-internal API. Callers must authenticate the admin or sender before calling. */
 export class SourceAttachmentOperations {
 	constructor(private readonly backend: DeviceRemovalBackend) {}
 
@@ -238,6 +275,64 @@ export class SourceAttachmentOperations {
 		};
 	}
 
+	/** Record a sender's acknowledgment only after it has durably paused and drained legacy sends. */
+	async acknowledgeDrained(
+		key: AttachmentKey,
+		{
+			deviceId,
+			keyId,
+			sourceGeneration,
+		}: { deviceId: string; keyId: string; sourceGeneration?: number },
+	) {
+		const [, observed] = await this.backend.batch([
+			write(ACKNOWLEDGE_ATTACHMENT_SQL, ...facts(key, deviceId), sourceGeneration ?? null, keyId),
+			read(
+				`WITH ${ATTACHMENT_REQUEST_SQL}
+				SELECT d.device_id FROM ${ACKS} d JOIN attempt a USING(attempt_id)
+				WHERE d.device_id = ? AND d.key_id = ? AND a.state = 'prepared'
+					AND a.source_generation = COALESCE(?, a.source_generation) AND a.expires_at_ms > ${ATTACHMENT_CLOCK_SQL}`,
+				...keyValues(key),
+				deviceId,
+				deviceId,
+				keyId,
+				sourceGeneration ?? null,
+			),
+		]);
+		return first(observed)
+			? ({ kind: "acknowledged" } as const)
+			: refuse("acknowledgment_unavailable");
+	}
+
+	/** Attach to the existing destination without writing to its grants. */
+	async commit(key: AttachmentKey, initiatorDeviceId: string) {
+		const receipt = { kind: "committed", attachmentId: key.attemptId } as const;
+		const decision = read(ATTACHMENT_DECISION_SQL, ...facts(key, initiatorDeviceId));
+		try {
+			await this.backend.batch([
+				appendAttachment(key, decision),
+				write(
+					`UPDATE ${ATTEMPTS} SET state = 'committed' WHERE attempt_id = ? AND state = 'prepared'`,
+					key.attemptId,
+				),
+				read("SELECT CASE WHEN changes() = 1 THEN 1 ELSE json('attachment_terminal_write') END"),
+			]);
+			return { ...receipt, repeated: false };
+		} catch (error) {
+			if (!batchRefusal(error)) throw error;
+			const current = first<{ reason: CommitRefusal | "already_committed" | null }>(
+				await this.backend.all(decision),
+			);
+			if (!current) throw error;
+			if (current.reason === "already_committed") {
+				if (!first(await this.backend.all(readReceipt(key, initiatorDeviceId))))
+					throw new Error("source_attachment_receipt_missing");
+				return { ...receipt, repeated: true };
+			}
+			return refuse(current.reason ?? "changed_during_commit");
+		}
+	}
+
+	/** Only the coordinator expires a pending attempt. Cancellation never restores traffic itself. */
 	async cancelExpired(key: AttachmentKey) {
 		const ids = keyValues(key);
 		const [, observed] = await this.backend.batch([

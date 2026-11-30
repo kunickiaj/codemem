@@ -2,15 +2,19 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe } from "vitest";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
-import { registerAttachmentAttemptContract } from "./coordinator-source-attachment-attempt-test-harness.js";
+import {
+	registerAttachmentAttemptContract,
+	type WithBackend,
+} from "./coordinator-source-attachment-attempt-test-harness.js";
+import { registerAttachmentCommitContract } from "./coordinator-source-attachment-commit-test-harness.js";
 
 const schema = readFileSync(
 	new URL("../../cloudflare-coordinator-worker/schema.sql", import.meta.url),
 	"utf8",
 );
 
-describe("SQLite source attachment attempts", () => {
-	registerAttachmentAttemptContract(async (test) => {
+describe("SQLite source attachments", () => {
+	const withBackend: WithBackend = async (test) => {
 		const db = new DatabaseSync(":memory:");
 		const execute = ({ sql, values, read }: Parameters<DeviceRemovalBackend["all"]>[0]) => {
 			const statement = db.prepare(sql);
@@ -36,5 +40,7 @@ describe("SQLite source attachment attempts", () => {
 		} finally {
 			db.close();
 		}
-	});
+	};
+	registerAttachmentAttemptContract(withBackend);
+	registerAttachmentCommitContract(withBackend);
 });
