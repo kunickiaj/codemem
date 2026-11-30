@@ -1,0 +1,258 @@
+import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import {
+	ASSIGNMENTS,
+	ATTACHMENT_CLOCK_SQL,
+	ATTACHMENT_REQUEST_SQL,
+	ATTACHMENTS,
+	ATTEMPTS,
+	READ_ABSENT_ATTACHMENT_AUDIENCE_SQL,
+	READ_ATTACHMENT_AUDIENCE_SQL,
+} from "./coordinator-source-attachment-sql.js";
+import type {
+	AttachmentKey,
+	CoordinatorAttachmentEvidence,
+} from "./coordinator-source-attachment-types.js";
+
+export type { AttachmentKey } from "./coordinator-source-attachment-types.js";
+
+type Statement = Parameters<DeviceRemovalBackend["all"]>[0];
+type Binding = Statement["values"][number];
+
+export interface SourceAttachmentApproval {
+	key: AttachmentKey;
+	initiatorDeviceId: string;
+	audience: CoordinatorAttachmentEvidence;
+}
+
+const refuse = <R extends string>(reason: R) => ({ kind: "refused", reason }) as const;
+const read = (sql: string, ...values: Binding[]): Statement => ({ sql, values, read: true });
+const write = (sql: string, ...values: Binding[]): Statement => ({ sql, values });
+
+function first<T>(result: unknown): T | undefined {
+	const found = (result as { results?: unknown } | null)?.results;
+	if (!Array.isArray(found)) throw new Error("source_attachment_incomplete");
+	return (found as T[])[0];
+}
+
+function keyValues({
+	attemptId,
+	assignmentId,
+	groupId,
+	sourceScopeId,
+	destinationScopeId,
+}: AttachmentKey) {
+	const ids = [attemptId, assignmentId, groupId, sourceScopeId, destinationScopeId];
+	if (
+		ids.some((id) => typeof id !== "string" || !id || id !== id.trim() || id.includes("\0")) ||
+		sourceScopeId === destinationScopeId ||
+		attemptId === assignmentId
+	)
+		throw new Error("source_attachment_invalid_key");
+	return ids;
+}
+
+const facts = (key: AttachmentKey, actor: string) => [...keyValues(key), actor, key.groupId];
+const readAttempt = (key: AttachmentKey) =>
+	read(
+		`WITH ${ATTACHMENT_REQUEST_SQL}
+		SELECT *, expires_at_ms <= ${ATTACHMENT_CLOCK_SQL} AS expired FROM attempt`,
+		...keyValues(key),
+		null,
+	);
+
+function serializeAudience({
+	initiator,
+	source,
+	destination,
+	teamRemovalSeq,
+}: CoordinatorAttachmentEvidence) {
+	const scope = ({ scopeEpoch, members }: CoordinatorAttachmentEvidence["source"]) => ({
+		scopeEpoch,
+		members: members.map((member) => member.slice(0, 7)),
+	});
+	return JSON.stringify({
+		initiator: initiator.slice(0, 4),
+		source: scope(source),
+		destination: destination === "absent" ? destination : scope(destination),
+		teamRemovalSeq,
+	});
+}
+
+function batchRefusal(error: unknown): boolean {
+	return error instanceof Error && /malformed JSON|constraint failed/iu.test(error.message);
+}
+
+function prepareStatements(
+	key: AttachmentKey,
+	admin: string,
+	approved: string,
+	expiresAtMs: number,
+): Statement[] {
+	const ids = keyValues(key);
+	return [
+		write(
+			`INSERT INTO ${ASSIGNMENTS}(assignment_id, group_id, source_scope_id, destination_scope_id)
+			VALUES (?, ?, ?, ?) ON CONFLICT(assignment_id) DO NOTHING`,
+			...ids.slice(1),
+		),
+		write(
+			`INSERT INTO ${ATTEMPTS}(
+			attempt_id, assignment_id, group_id, source_scope_id, destination_scope_id,
+			initiator_device_id, approval_json, expires_at_ms, source_generation, state)
+			SELECT ?, a.assignment_id, a.group_id, a.source_scope_id, a.destination_scope_id, ?, ?, ?,
+				COALESCE((SELECT max(source_generation) FROM ${ATTEMPTS} WHERE source_scope_id = a.source_scope_id), 0) + 1,
+				'prepared'
+			FROM ${ASSIGNMENTS} a
+			WHERE (a.assignment_id, a.group_id, a.source_scope_id, a.destination_scope_id) = (?, ?, ?, ?)
+				AND ? > ${ATTACHMENT_CLOCK_SQL}
+				AND NOT EXISTS (SELECT 1 FROM ${ATTACHMENTS} t WHERE t.assignment_id = a.assignment_id
+					OR (t.source_scope_id = a.source_scope_id AND t.destination_scope_id = a.destination_scope_id))
+			ON CONFLICT DO NOTHING`,
+			key.attemptId,
+			admin,
+			approved,
+			expiresAtMs,
+			...ids.slice(1),
+			expiresAtMs,
+		),
+		// An unsuccessful prepare must not persist a new assignment binding.
+		read(
+			`WITH ${ATTACHMENT_REQUEST_SQL}
+			SELECT CASE WHEN EXISTS (SELECT 1 FROM attempt WHERE state = 'prepared'
+				AND initiator_device_id = ? AND approval_json = ? AND expires_at_ms = ?
+				AND expires_at_ms > ${ATTACHMENT_CLOCK_SQL})
+			THEN 1 ELSE json('source_attachment_prepare_refused') END`,
+			...ids,
+			admin,
+			admin,
+			approved,
+			expiresAtMs,
+		),
+	];
+}
+
+/** Trusted coordinator-internal API. Callers must authenticate the admin before calling. */
+export class SourceAttachmentOperations {
+	constructor(private readonly backend: DeviceRemovalBackend) {}
+
+	async preview(
+		key: AttachmentKey,
+		initiatorDeviceId: string,
+		options: { createDestination?: boolean } = {},
+	): Promise<SourceAttachmentApproval | null> {
+		const snapshot = first<{ audience: string }>(
+			await this.backend.all(
+				read(
+					options.createDestination
+						? READ_ABSENT_ATTACHMENT_AUDIENCE_SQL
+						: READ_ATTACHMENT_AUDIENCE_SQL,
+					...facts(key, initiatorDeviceId),
+				),
+			),
+		);
+		return snapshot
+			? {
+					key: { ...key },
+					initiatorDeviceId,
+					audience: JSON.parse(snapshot.audience) as CoordinatorAttachmentEvidence,
+				}
+			: null;
+	}
+
+	/** The initiating admin explicitly accepts this preview. The coordinator supplies the deadline. */
+	async prepareApproved(
+		approval: SourceAttachmentApproval,
+		{ adminDeviceId, expiresAtMs }: { adminDeviceId: string; expiresAtMs: number },
+	) {
+		const { key, initiatorDeviceId, audience } = approval;
+		if (
+			!Number.isSafeInteger(expiresAtMs) ||
+			expiresAtMs < 0 ||
+			!initiatorDeviceId ||
+			initiatorDeviceId !== adminDeviceId ||
+			initiatorDeviceId !== audience.initiator[0]
+		)
+			return refuse("invalid_approval");
+		if (
+			audience.destination === "absent" &&
+			!/^managed-project:[a-f0-9]{64}$/u.test(key.destinationScopeId)
+		)
+			return refuse("invalid_approval");
+		const approved = serializeAudience(audience);
+		try {
+			await this.backend.batch(prepareStatements(key, initiatorDeviceId, approved, expiresAtMs));
+			return { kind: "prepared" } as const;
+		} catch (error) {
+			if (!batchRefusal(error)) throw error;
+			const saved = first<{ state: string; initiator_device_id: string; expired: number }>(
+				await this.backend.all(readAttempt(key)),
+			);
+			if (
+				saved?.state === "prepared" &&
+				saved.initiator_device_id === initiatorDeviceId &&
+				saved.expired === 1
+			)
+				return refuse("attempt_expired");
+			return refuse("prepare_conflict");
+		}
+	}
+
+	/** Recover the persisted key and deadline after a crash. This never renews approval or the attempt. */
+	async findPreparedForSource({
+		groupId,
+		sourceScopeId,
+		adminDeviceId,
+	}: Pick<AttachmentKey, "groupId" | "sourceScopeId"> & { adminDeviceId: string }) {
+		const found = first<{
+			attempt_id: string;
+			assignment_id: string;
+			destination_scope_id: string;
+			expires_at_ms: number;
+			source_generation: number;
+			expired: number;
+		}>(
+			await this.backend.all(
+				read(
+					`SELECT attempt_id, assignment_id, destination_scope_id, expires_at_ms, source_generation,
+				expires_at_ms <= ${ATTACHMENT_CLOCK_SQL} AS expired
+				FROM ${ATTEMPTS} WHERE source_scope_id = ? AND group_id = ?
+					AND initiator_device_id = ? AND state = 'prepared'`,
+					sourceScopeId,
+					groupId,
+					adminDeviceId,
+				),
+			),
+		);
+		if (!found) return null;
+		return {
+			kind: found.expired === 1 ? ("expired" as const) : ("prepared" as const),
+			expiresAtMs: found.expires_at_ms,
+			sourceGeneration: found.source_generation,
+			key: {
+				groupId,
+				sourceScopeId,
+				attemptId: found.attempt_id,
+				assignmentId: found.assignment_id,
+				destinationScopeId: found.destination_scope_id,
+			},
+		};
+	}
+
+	async cancelExpired(key: AttachmentKey) {
+		const ids = keyValues(key);
+		const [, observed] = await this.backend.batch([
+			write(
+				`WITH ${ATTACHMENT_REQUEST_SQL}
+				UPDATE ${ATTEMPTS} SET state = 'cancelled' WHERE attempt_id IN (
+					SELECT attempt_id FROM attempt WHERE state = 'prepared' AND expires_at_ms <= ${ATTACHMENT_CLOCK_SQL})`,
+				...ids,
+				null,
+			),
+			readAttempt(key),
+		]);
+		const saved = first<{ state: string }>(observed);
+		if (saved?.state === "cancelled") return { kind: "cancelled" } as const;
+		if (saved?.state === "committed") return refuse("terminal_conflict");
+		return refuse(saved ? "attempt_not_expired" : "attempt_mismatch");
+	}
+}
