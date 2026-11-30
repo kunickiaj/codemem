@@ -223,6 +223,95 @@ it("keeps the intent without sending or discarding it when this pass cannot read
 	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
 });
 
+describe("when Project migration is turned off", () => {
+	const off = readCoordinatorSyncConfig({ ...RAW_CONFIG, sync_boundary_migration: "off" });
+
+	async function requestWithoutCommit(project: string, remote: ReturnType<typeof coordinator>) {
+		mapProject(project);
+		remote.move.mockRejectedValueOnce(new Error("request not sent"));
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
+	}
+
+	it.each(["off", "report"])(
+		"drops an uncommitted request in %s mode and ends the skip",
+		async (mode) => {
+			const [project] = PROJECTS;
+			const remote = coordinator();
+			await requestWithoutCommit(project, remote);
+
+			const disabled = readCoordinatorSyncConfig({ ...RAW_CONFIG, sync_boundary_migration: mode });
+			await runProjectMoves(db, disabled, ADMIN, remote.effects);
+
+			expect(remote.move).toHaveBeenCalledOnce();
+			expect(getProjectBoundaryMigrationHold(db, boundary(project))).toBeNull();
+		},
+	);
+
+	it("finalizes the logged move and drops the uncommitted request in the same pass", async () => {
+		const [uncommitted, committed] = PROJECTS;
+		const remote = coordinator();
+		await requestWithoutCommit(uncommitted, remote);
+		mapProject(committed);
+		const commit = remote.move.getMockImplementation();
+		if (!commit) throw new Error("Coordinator fixture has no commit handler");
+		remote.move.mockRejectedValueOnce(new Error("request still not sent"));
+		remote.move.mockImplementationOnce(async (request) => {
+			await commit(request);
+			throw new Error("reply lost after commit");
+		});
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(getProjectBoundaryMigrationHold(db, boundary(committed))?.held).toBe(true);
+		expect(recipients()).toEqual([]);
+
+		await runProjectMoves(db, off, ADMIN, remote.effects);
+
+		expect(recipients()).toEqual([{ project: committed, kind: "team", recipient: "team" }]);
+		expect(
+			db
+				.prepare("SELECT scope_id FROM project_scope_mappings WHERE workspace_identity = ?")
+				.pluck()
+				.get(committed),
+		).toBe(boundary(committed));
+		expect(getProjectBoundaryMigrationHold(db, boundary(committed))?.held).toBe(false);
+		expect(getProjectBoundaryMigrationHold(db, boundary(uncommitted))).toBeNull();
+		expect(remote.move).toHaveBeenCalledTimes(3);
+	});
+
+	it("keeps the request while the log is unavailable and drops it once the log is readable", async () => {
+		const [project] = PROJECTS;
+		const remote = coordinator();
+		await requestWithoutCommit(project, remote);
+		remote.effects.readMoveLog.mockRejectedValueOnce(new Error("move log unavailable"));
+
+		await runProjectMoves(db, off, ADMIN, remote.effects);
+		expect(remote.move).toHaveBeenCalledOnce();
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
+
+		await runProjectMoves(db, off, ADMIN, remote.effects);
+		expect(remote.move).toHaveBeenCalledOnce();
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))).toBeNull();
+	});
+
+	it("plans and sends a new request after migration is turned back on", async () => {
+		const [project] = PROJECTS;
+		const remote = coordinator();
+		await requestWithoutCommit(project, remote);
+		await runProjectMoves(db, off, ADMIN, remote.effects);
+		remote.move.mockClear();
+		remote.effects.readMoveLog.mockClear();
+
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+
+		expect(remote.effects.readMoveLog).not.toHaveBeenCalled();
+		expect(remote.move).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ boundaryScopeId: boundary(project), sourceScopeId: SOURCE }),
+		);
+		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
+	});
+});
+
 it.each(["before the request", "before recording recipients"])(
 	"keeps the mapping and recipient skip safe when a conflict appears %s",
 	async (when) => {

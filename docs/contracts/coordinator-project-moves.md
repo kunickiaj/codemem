@@ -172,6 +172,8 @@ reads the group's move log for that pass. If the log confirms the move, the
 admin refreshes Team removals and reads the boundary's current membership.
 It does not send another request. If the log
 cannot be read, the admin keeps the request without sending or discarding it.
+If the log shows no move, the admin resends the request only while migration
+is on and drops it otherwise.
 Once a current log shows no move, a refusal or a plan that rules out the move
 discards the request.
 
