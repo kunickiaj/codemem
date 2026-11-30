@@ -46,7 +46,7 @@ describe("FileRawEventInbox", () => {
 			releaseProcessing = resolve;
 		});
 		const inbox = new FileRawEventInbox({
-			directory: testDirectory(),
+			directory: join(testDirectory(), "new", "inbox"),
 			processEntry: async ({ request }) => {
 				await processingBlocked;
 				processed.push(String(request.event_id));
