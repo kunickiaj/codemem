@@ -12,7 +12,7 @@ import {
 	stat,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, toNamespacedPath } from "node:path";
 import { ingestRawEvents, MemoryStore, type RawEventSweeper } from "@codemem/core";
 import {
 	flushRawEventBoundarySessions,
@@ -198,12 +198,20 @@ async function ensurePrivateDirectory(path: string): Promise<void> {
 	const firstCreated = await mkdir(path, { recursive: true, mode: 0o700 });
 	await chmod(path, 0o700);
 	if (!firstCreated) return;
-	const boundary = dirname(firstCreated);
+	// On Windows, recursive mkdir can return a namespaced path even for a plain input path.
+	const created = toNamespacedPath(resolve(firstCreated));
 	let current = path;
 	while (true) {
 		await syncDirectory(current);
-		if (current === boundary) return;
-		current = dirname(current);
+		const parent = dirname(current);
+		if (parent === current) {
+			throw new Error("Raw-event inbox mkdir did not report an ancestor");
+		}
+		if (toNamespacedPath(resolve(current)) === created) {
+			await syncDirectory(parent);
+			return;
+		}
+		current = parent;
 	}
 }
 
