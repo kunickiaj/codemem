@@ -7295,8 +7295,8 @@ async function projectScopeInventoryRoute(c: Context, store: MemoryStore) {
 		operations,
 		repositoryIdentitySnapshot,
 	);
-	const { projects, unmatchedReceived } = listProjectMoveInventory(store.db);
-	const migrationIssues = listProjectMoveIssues(store.db, projects);
+	const { unmatchedReceived } = listProjectMoveInventory(store.db);
+	const migrationIssues = listProjectMoveIssues(store.db);
 	return c.json({
 		...serializeProjectScopeInventory(store, inventory, sharingByProject),
 		...(migrationIssues.length > 0 ? { migration_issues: migrationIssues } : {}),

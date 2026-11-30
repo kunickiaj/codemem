@@ -237,10 +237,33 @@ export function planProjectRemap(
 	if (
 		project !== unassignedProjectIdentity(source) &&
 		current.scopeId !== source &&
-		!recoveringMapping
+		!recoveringMapping &&
+		(current.mapping || !hasSourcePatternMatch(db, source, project, mappings, repos))
 	)
 		return;
 	return () => replaceProjectMapping(db, boundary, project, aliases);
+}
+
+function hasSourcePatternMatch(
+	db: Database,
+	source: string,
+	project: string,
+	mappings: ProjectMapping[],
+	repos: ReadonlyMap<string, string>,
+) {
+	const own = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
+	for (const row of db.prepare(MEMORY_EVIDENCE).iterate(source) as Iterable<MemoryEvidence>) {
+		if (row.origin_device_id !== own || localProject(row, repos, source) !== project) continue;
+		const resolved = resolveProjectScope({
+			repositoryIdentity: project,
+			cwd: row.cwd,
+			project: row.project,
+			workspaceId: row.workspace_id,
+			mappings,
+		});
+		if (resolved.scopeId === source) return true;
+	}
+	return false;
 }
 
 function recordLocalMove(db: Database, source: string, boundary: string) {

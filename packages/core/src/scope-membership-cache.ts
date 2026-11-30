@@ -10,6 +10,7 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { sendProjectInventory } from "./project-inventory-client.js";
 import { adoptProjectMoves, parseProjectMoves } from "./project-move-device.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
@@ -28,7 +29,7 @@ import {
 	type ScopeMembershipSnapshot,
 } from "./scope-membership-snapshot.js";
 import { buildAuthHeaders } from "./sync-auth.js";
-import { buildBaseUrl, requestJson } from "./sync-http-client.js";
+import { buildBaseUrl, normalizedCoordinatorId, requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 
 export {
@@ -524,10 +525,6 @@ export async function refreshScopeMembershipCache(
 	const groups = groupIds(opts.groupIds);
 	if (groups.length === 0) return { status: "skipped", coordinatorId: null, groups: [] };
 	const coordinatorId = clean(opts.coordinatorId) ?? authorityId(opts.remoteUrl);
-	const authorityForGroup = (groupId: string): ScopeMembershipCacheAuthority => ({
-		coordinatorId,
-		groupId,
-	});
 	// Scopes and memberships are coordinator trust, so the managed mark must be durable first.
 	markCoordinatorManaged(db, { keysDir: opts.keysDir ?? undefined });
 	const fetchers = opts.fetchers ?? defaultFetchers(db, opts);
@@ -537,7 +534,7 @@ export async function refreshScopeMembershipCache(
 	for (const groupId of groups) {
 		let expectedRevision: number | undefined;
 		try {
-			const authority = authorityForGroup(groupId);
+			const authority = { coordinatorId, groupId };
 			opts.signal?.throwIfAborted();
 			ensureScopeMembershipCacheStateTable(db);
 			expectedRevision = readRefreshRevision(db, authority);
@@ -555,6 +552,7 @@ export async function refreshScopeMembershipCache(
 			);
 			opts.signal?.throwIfAborted();
 			const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
+			await publishRefreshedInventory(db, authority, opts, error, snapshot.moves);
 			const membershipCount = snapshot.batches.reduce(
 				(count, batch) => count + batch.memberships.length,
 				0,
@@ -581,6 +579,30 @@ export async function refreshScopeMembershipCache(
 	if (refreshed === results.length) status = "refreshed";
 	else if (refreshed === 0) status = "stale";
 	return { status, coordinatorId, groups: results };
+}
+
+async function publishRefreshedInventory(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+	opts: RefreshScopeMembershipCacheOptions,
+	refreshError: string | null,
+	moves: Awaited<ReturnType<typeof readMovesForSnapshot>>,
+) {
+	if (
+		refreshError ||
+		moves === null ||
+		!opts.syncBoundaryMigrationEnabled ||
+		opts.fetchers ||
+		!clean(opts.remoteUrl)
+	)
+		return;
+	const remote = coordinatorUrl(opts);
+	if (normalizedCoordinatorId(remote) !== normalizedCoordinatorId(authority.coordinatorId)) return;
+	// Discovery failure does not invalidate the authorization snapshot.
+	const logged = new Set(moves.map(({ boundary_scope_id }) => boundary_scope_id));
+	await sendProjectInventory(db, { ...authority, coordinatorId: remote }, opts, logged).catch(
+		() => {},
+	);
 }
 
 /**

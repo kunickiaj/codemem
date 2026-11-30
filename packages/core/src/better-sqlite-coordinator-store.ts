@@ -315,6 +315,12 @@ import {
 	requirePeerDiscoveryRows,
 } from "./coordinator-peer-discovery.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
+import {
+	type CoordinatorProjectInventoryStore,
+	PROJECT_INVENTORY_PRESENT,
+	PROJECT_INVENTORY_SCHEMA,
+	ProjectInventoryOperations,
+} from "./coordinator-project-inventory.js";
 import { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
 import {
 	type ProjectMoveOperations,
@@ -1196,6 +1202,7 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(TEAM_GROUP_BINDING_MIGRATION_SQL)).immediate();
 	if (db.prepare(PROJECT_MOVES_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(PROJECT_MOVES_SCHEMA_SQL)).immediate();
+	if (db.prepare(PROJECT_INVENTORY_PRESENT).pluck().get() !== 1) db.exec(PROJECT_INVENTORY_SCHEMA);
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }
@@ -1347,6 +1354,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	private readonly deviceRemovals: DeviceRemovalOperations;
 	private removalSchemaSeen = false;
 	private readonly projectMoves: ProjectMoveOperations;
+	private readonly projectInventory: ProjectInventoryOperations;
 	private readonly teamMemberRemovals: TeamMemberRemovalOperations;
 	private readonly teamGroupBindings: TeamGroupBindingOperations;
 	private readonly inviteRevocations: InviteRevocationOperations;
@@ -1377,6 +1385,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.projectMoves = projectMoveOperations(ledgerBackend, options.authClock);
+		this.projectInventory = new ProjectInventoryOperations(ledgerBackend);
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
@@ -2285,6 +2294,16 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 
 	listProjectMoves(groupId: string) {
 		return this.projectMoves.listProjectMoves(groupId);
+	}
+
+	putProjectInventory(
+		input: Parameters<CoordinatorProjectInventoryStore["putProjectInventory"]>[0],
+	) {
+		return this.projectInventory.putProjectInventory(input);
+	}
+
+	listProjectInventory(groupId: string) {
+		return this.projectInventory.listProjectInventory(groupId);
 	}
 
 	async recordTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {

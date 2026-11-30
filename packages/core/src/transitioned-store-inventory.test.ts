@@ -65,6 +65,10 @@ const reviewedMetadata: Record<string, string> = {
 	policy_teams: "Team names and state.",
 	project_boundary_migrations: "Per-Project migration state.",
 	project_move_waits: "Devices an older sharing setup is waiting for.",
+	project_move_inventory:
+		"Git addresses and labels reported by enrolled devices, without memory content.",
+	project_move_receiver_notices:
+		"Recipient changes shown when an inventory-driven Project move completes.",
 	project_recipients: "Project recipients.",
 	project_scope_mappings: "Workspace patterns to scope IDs.",
 	project_scope_withdrawals: "Withdrawn Project scopes.",

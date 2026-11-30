@@ -68,6 +68,47 @@ it("distinguishes a fresh peer install from a configured coordinator that cannot
 	expect(fetch).not.toHaveBeenCalled();
 });
 
+it.each([
+	["http", "on", true],
+	["https", "on", false],
+	["http", "off", false],
+	["http", "report", false],
+] as const)(
+	"reports the Project discovery limit for %s with migration %s",
+	async (scheme, mode, warn) => {
+		connect(dbPath).close();
+		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", undefined);
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				sync_boundary_migration: mode,
+				sync_coordinator_url: `${scheme}://coord.example`,
+				sync_coordinator_group: "test",
+			}),
+		);
+		const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		await buildSyncMigrationCommand().parseAsync(
+			["status", "--db-path", dbPath, "--config", configPath],
+			{ from: "user" },
+		);
+		const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+		expect(
+			text.includes("Use an HTTPS coordinator address so devices can list their Projects."),
+		).toBe(warn);
+		expect(
+			text.includes(
+				"With HTTP, Projects the admin device can find only through those lists stay in their older sharing setups.",
+			),
+		).toBe(warn);
+		output.mockClear();
+		await status();
+		expect(JSON.parse(String(output.mock.calls.at(-1)?.[0])).project_discovery_requires_https).toBe(
+			warn ? true : undefined,
+		);
+		expect(fetch).not.toHaveBeenCalled();
+	},
+);
+
 it("does not create a missing database or classify a damaged config as peer-only", async () => {
 	const error = vi.spyOn(console, "log").mockImplementation(() => {});
 	await status();
@@ -79,6 +120,92 @@ it("does not create a missing database or classify a damaged config as peer-only
 	await status();
 	expect(error).toHaveBeenCalledWith(expect.stringContaining("migration_report_unavailable"));
 	expect(process.exitCode).toBe(1);
+});
+
+it.each(["raw", "encoded"] as const)(
+	"redacts a %s Git path secret in status text and JSON",
+	async (form) => {
+		const secret = "Q7zTy19xW4vKpR82nL6sBcE3";
+		const segment = form === "raw" ? secret : `%51${secret.slice(1)}`;
+		const remote = `https://fixture-user:fixture-password@git.example/org/${segment}.git`;
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				sync_coordinator_url: "https://coord.example",
+				sync_coordinator_group: "test",
+			}),
+		);
+		const db = connect(dbPath);
+		try {
+			db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
+			VALUES ('older','Older setup','team','coordinator','https://coord.example','test','now','now')`);
+			db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
+			VALUES (?,?,'older','now','now')`).run(remote, remote);
+		} finally {
+			db.close();
+		}
+		const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		await buildSyncMigrationCommand().parseAsync(
+			["status", "--db-path", dbPath, "--config", configPath],
+			{ from: "user" },
+		);
+		const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+		output.mockClear();
+		await status();
+		const json = String(output.mock.calls.at(-1)?.[0]);
+		for (const value of [text, json]) {
+			expect(value).toContain("https://git.example/org/[redacted]");
+			expect(value).not.toContain(secret);
+			expect(value).not.toContain(segment);
+			expect(value).not.toContain("fixture-password");
+		}
+		expect(text).toContain(
+			"Stays in its older sharing setup because its Git address looks like it contains a secret. Codemem didn't send it.",
+		);
+		expect(JSON.parse(json).project_moves[0].issue.reason).toBe("remote_looks_secret");
+	},
+);
+
+it("explains why aliased or unsupported Git remotes stay in their older setup", async () => {
+	writeFileSync(
+		configPath,
+		JSON.stringify({
+			sync_coordinator_url: "https://coord.example",
+			sync_coordinator_group: "test",
+		}),
+	);
+	const db = connect(dbPath);
+	try {
+		db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
+			VALUES ('old','Older setup','team','coordinator','https://coord.example','test','now','now')`);
+		const map =
+			db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
+			VALUES (?,?,'old','now','now')`);
+		const record = db.prepare("INSERT INTO sessions(started_at,git_remote) VALUES ('now',?)");
+		for (const remote of [
+			"https://git.example/org/repo.git",
+			"git@git.example:org/repo.git",
+			"file:///work/local.git",
+		]) {
+			map.run(remote, remote);
+			record.run(remote);
+		}
+	} finally {
+		db.close();
+	}
+	const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+	await buildSyncMigrationCommand().parseAsync(
+		["status", "--db-path", dbPath, "--config", configPath],
+		{ from: "user" },
+	);
+	const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+	expect(text).toContain(
+		"git@git.example:org/repo.git: Stays in its older sharing setup because these devices identify the same repository in different ways.",
+	);
+	expect(text).toContain(
+		"file:///work/local.git: Add a Git remote in a supported form to move this Project.",
+	);
+	expect(text).not.toContain("Needs attention");
 });
 
 it("reports the local backup path and byte size even when migration is off", async () => {
@@ -141,7 +268,8 @@ it("prints one line each for the devices that would start and stop receiving a P
 	db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
 		VALUES ('old','Older setup','team','coordinator','https://coordinator.example','test','now','now');
 		INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
-		VALUES ('repo:journal','repo:journal','old','now','now');
+		VALUES ('git@git.example:org/journal.git','git@git.example:org/journal.git','old','now','now');
+		INSERT INTO sessions(id,started_at,git_remote) VALUES (9000,'now','git@git.example:org/journal.git');
 		INSERT INTO scope_memberships(scope_id,device_id,updated_at) VALUES ('old','desktop','now'), ('old','tablet','now');
 		INSERT INTO actors(actor_id,display_name,status,created_at,updated_at)
 		VALUES ('pat','Pat','active','now','now'), ('lee','Lee','deactivated','now','now'),
@@ -177,7 +305,7 @@ it("prints one line each for the devices that would start and stop receiving a P
 		{ from: "user" },
 	);
 	const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
-	expect(text).toContain("repo:journal: Pat");
+	expect(text).toContain("git@git.example:org/journal.git: Pat");
 	expect(text).toContain(
 		"Example Team is not a recipient because some Team members do not receive this Project.",
 	);
@@ -209,7 +337,8 @@ it("reports the latest waiting device after reopening the store and drops it aft
 		db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
 			VALUES ('old','Older setup','team','coordinator','https://coordinator.example','test','now','now');
 			INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
-			VALUES ('repo:journal','repo:journal','old','now','now');
+			VALUES ('https://git.example/org/journal.git','https://git.example/org/journal.git','old','now','now');
+			INSERT INTO sessions(started_at,git_remote) VALUES ('now','https://git.example/org/journal.git');
 			INSERT INTO actors(actor_id,display_name,status,created_at,updated_at) VALUES ('pat','Pat','active','now','now');
 			INSERT INTO identity_devices(device_id,identity_id,display_name,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
 			VALUES ('desktop','pat','Desktop','active','test','1','native','desktop','now','now'),

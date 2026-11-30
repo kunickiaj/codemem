@@ -5,11 +5,13 @@ import {
 	CANONICAL_PUBLIC_KEY,
 	EXPECTED_KEY_ID,
 } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { PROJECT_INVENTORY_MAX_ITEMS } from "./coordinator-project-inventory.js";
 import { ProjectMoveOperations } from "./coordinator-project-move-commit.js";
 import {
 	type CommitProjectMoveInput,
 	PROJECT_MOVE_SYNC_FEATURE,
 } from "./coordinator-project-moves.js";
+import { managedProjectScopeId } from "./managed-project-scope.js";
 
 /** A store, its raw atomic batch, and a prefix no other test uses, so tests can share one database. */
 export type ProjectMoveFixture = {
@@ -617,10 +619,118 @@ function registerExclusions(test: ProjectMoveTest) {
 }
 
 export function registerProjectMoveContract(test: ProjectMoveTest): void {
+	registerProjectInventoryContract(test);
+	registerInventoryWriteRaces(test);
 	registerMoving(test);
 	registerAuthorizedOnly(test);
 	registerExclusions(test);
 	registerKeylessMembers(test);
 	registerRefusals(test);
 	registerRaces(test);
+}
+
+async function inventory(fixture: ProjectMoveFixture) {
+	const w = await world(fixture);
+	const enrollment = await w.store.getEnrollment(w.ids.group, w.ids.owner);
+	if (!enrollment) throw new Error("Missing inventory reporter");
+	const entry = {
+		source_scope_id: w.ids.source,
+		style: "url" as const,
+		address: "https://git.example/org/api.git",
+	};
+	const input = {
+		groupId: w.ids.group,
+		deviceId: w.ids.owner,
+		publicKey: enrollment.public_key,
+		enrollmentCreatedAt: enrollment.created_at,
+	};
+	return { w, entry, input };
+}
+
+function registerInventoryWriteRaces(test: ProjectMoveTest) {
+	test("refuses to store a Git address with a token-like path", async ({ fixture }) => {
+		const { w, entry, input } = await inventory(fixture);
+		const projects = [
+			{ ...entry, address: "https://git.example/org/Q7zTy19xW4vKpR82nL6sBcE3.git" },
+		];
+		expect(await w.store.putProjectInventory({ ...input, projects })).toBe("refused");
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
+	});
+	test("drops a boundary logged between reading the move log and replacing the inventory", async ({
+		fixture,
+	}) => {
+		const { w, entry, input } = await inventory(fixture);
+		const other = { ...entry, address: "https://git.example/org/other.git" };
+		const stale = { ...input, projects: [entry, other] };
+		expect(await w.store.listProjectMoves(input.groupId)).toEqual([]);
+		expect(
+			await w.move({ boundaryScopeId: managedProjectScopeId(input.groupId, entry.address) }),
+		).toMatchObject({ kind: "moved" });
+		expect(await w.store.putProjectInventory(stale)).toBe("stored");
+		const rows = await w.query(
+			"SELECT projects_json FROM coordinator_project_inventory WHERE group_id = ?",
+			input.groupId,
+		);
+		const visible = JSON.parse(String(rows[0]?.projects_json));
+		expect(visible).toEqual([expect.objectContaining(other)]);
+	});
+}
+
+function registerProjectInventoryContract(test: ProjectMoveTest) {
+	test("ignores a revoked reporter on read and refuses its next replacement", async ({
+		fixture,
+	}) => {
+		const { w, entry, input } = await inventory(fixture);
+		expect(await w.store.putProjectInventory({ ...input, projects: [entry] })).toBe("stored");
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([
+			{ ...entry, device_id: input.deviceId },
+		]);
+		await w.revoke("device_id", input.deviceId);
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
+		expect(await w.store.putProjectInventory({ ...input, projects: [] })).toBe("refused");
+	});
+
+	test("ignores a report from a still-enrolled device that lost the reported scope", async ({
+		fixture,
+	}) => {
+		const { w, entry, input } = await inventory(fixture);
+		expect(await w.store.putProjectInventory({ ...input, projects: [entry] })).toBe("stored");
+		expect(
+			await w.store.revokeScopeMembership({
+				scopeId: entry.source_scope_id,
+				deviceId: input.deviceId,
+				effectId: `${w.prefix}-withdrawn`,
+			}),
+		).toBe(true);
+		expect(await w.store.getEnrollment(input.groupId, input.deviceId)).not.toBeNull();
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
+	});
+
+	test("validates source and limits without replacing the prior list", async ({ fixture }) => {
+		const { w, entry, input } = await inventory(fixture);
+		const write = (projects: (typeof entry)[]) =>
+			w.store.putProjectInventory({ ...input, projects });
+		expect(await write([entry])).toBe("stored");
+		expect(await write([{ ...entry, source_scope_id: w.ids.other }])).toBe("refused");
+		expect(await write(Array.from({ length: PROJECT_INVENTORY_MAX_ITEMS + 1 }, () => entry))).toBe(
+			"refused",
+		);
+		expect(
+			await write(
+				Array.from({ length: PROJECT_INVENTORY_MAX_ITEMS }, () => ({
+					...entry,
+					address: `https://git.example/${"a".repeat(95)}/${"b".repeat(95)}.git`,
+					display_name: "Example repository",
+				})),
+			),
+		).toBe("refused");
+		expect(
+			await write([
+				{ ...entry, address: "https://fixture-user:fixture-token@git.example/org/api.git" },
+			]),
+		).toBe("refused");
+		expect(await w.store.listProjectInventory(input.groupId)).toHaveLength(1);
+		expect(await write([])).toBe("stored");
+		expect(await w.store.listProjectInventory(input.groupId)).toEqual([]);
+	});
 }

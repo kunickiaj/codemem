@@ -37,6 +37,8 @@ function app(
 		cleanupNonces: vi.fn(async () => undefined),
 		commitProjectMove: vi.fn(async () => result),
 		listProjectMoves: vi.fn(async () => moves),
+		putProjectInventory: vi.fn(async () => "stored"),
+		listProjectInventory: vi.fn(async () => []),
 	};
 	const coordinator = createCoordinatorApp({
 		storeFactory: () => store as unknown as CoordinatorStore,
@@ -51,7 +53,7 @@ function app(
 		});
 	const list = (query = "?group_id=g1") =>
 		coordinator.request(`/v1/project-moves${query}`, { headers: signed });
-	return { store, post, list };
+	return { store, post, list, coordinator };
 }
 
 const body = {
@@ -123,6 +125,28 @@ describe("Project move admin route", () => {
 			{ error: "project_moves_unavailable" },
 		]);
 	});
+});
+
+it("verifies inventory writes and keeps reads admin-only", async () => {
+	const { store, coordinator } = app({ kind: "unavailable" });
+	const report = JSON.stringify({ group_id: "g1", projects: [] });
+	const send = (body: string, headers: Record<string, string>) =>
+		coordinator.request("/v1/project-inventory", { method: "PUT", body, headers });
+	expect((await send(report, {})).status).toBe(401);
+	expect((await send(" ".repeat(64 * 1024 + 1), signed)).status).toBe(413);
+	expect(store.putProjectInventory).not.toHaveBeenCalled();
+	expect((await send(report, signed)).status).toBe(200);
+	expect(store.putProjectInventory).toHaveBeenCalledWith({
+		groupId: "g1",
+		deviceId: caller.device_id,
+		publicKey: caller.public_key,
+		enrollmentCreatedAt: caller.created_at,
+		projects: [],
+	});
+	const path = "/v1/admin/groups/g1/project-inventory";
+	expect((await coordinator.request(path, { headers: signed })).status).toBe(401);
+	expect(store.listProjectInventory).not.toHaveBeenCalled();
+	expect((await coordinator.request(path, { headers: ADMIN })).status).toBe(200);
 });
 
 describe("Project move device read", () => {

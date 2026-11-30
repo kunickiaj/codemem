@@ -1,3 +1,4 @@
+import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Chip } from "../../components/primitives/chip";
 import { NativeSelect } from "../../components/primitives/native-select";
@@ -415,8 +416,10 @@ function ClusterEntries({
 							<ul>
 								{summary.blocking.map(({ project, warning }) => (
 									<li key={`${project.key}:${warning.code}`}>
-										<strong>Project entry: {project.project.workspace_identity}</strong> —{" "}
-										{warning.message}
+										<strong>
+											Project entry: {displayProjectRemote(project.project.workspace_identity)}
+										</strong>{" "}
+										— {warning.message}
 									</li>
 								))}
 							</ul>

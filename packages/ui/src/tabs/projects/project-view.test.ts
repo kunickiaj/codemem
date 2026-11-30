@@ -78,6 +78,14 @@ describe("project heading", () => {
 		expect(heading.signal).toBe("git@example.invalid:team/api.git");
 	});
 
+	it("omits HTTPS credentials from the displayed Git remote", () => {
+		const heading = projectHeading(
+			namedProject({ git_remote: "https://user:token@host/org/repo.git" }),
+		);
+
+		expect(heading.signal).toBe("https://host/org/repo.git");
+	});
+
 	it.each([
 		["/Users/sam/work/points-tracker", "points-tracker", "~/work/points-tracker"],
 		["C:\\Users\\sam\\work\\points-tracker", "points-tracker", "~\\work\\points-tracker"],

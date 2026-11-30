@@ -66,6 +66,7 @@ export const COORDINATOR_D1_MIGRATION_NAMES: readonly string[] = Object.freeze([
 	"0056_add_readiness_preparations.sql",
 	"0057_bind_boundary_readiness.sql",
 	"0058_add_project_moves.sql",
+	"0059_add_project_inventory.sql",
 ]);
 
 /** Every V2 table and column, including auth tables, required by every baseline stage. */

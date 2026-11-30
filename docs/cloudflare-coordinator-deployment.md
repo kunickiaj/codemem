@@ -951,6 +951,11 @@ boundaries. Until it is applied, the move and move-log routes answer
 `project_moves_unavailable` and nothing moves. It changes no existing table and
 no access. SQLite installs the same storage on startup.
 
+`0059_add_project_inventory.sql` adds the lists devices report so an admin can
+discover Projects opened only on other devices. Until it is applied, the
+inventory routes answer `project_inventory_unavailable`. SQLite installs the
+same storage on startup. Devices send and read these lists only over HTTPS.
+
 Before resuming writers on D1, fill the key IDs of enrollments that predate `0048`.
 The migration leaves them null because SQL cannot compute the Ed25519 key ID.
 Device removal remains unavailable until every enrollment has a key ID. SQLite fills

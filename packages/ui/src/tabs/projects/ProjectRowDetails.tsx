@@ -1,3 +1,4 @@
+import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";
 import type { RefObject } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { NativeSelect } from "../../components/primitives/native-select";
@@ -55,7 +56,7 @@ function ProjectSharingSummary({ model }: Pick<ProjectRowDetailsProps, "model">)
 	return (
 		<div className="settings-note project-sharing-summary">
 			<strong>Project sharing</strong>
-			<ul aria-label={`People sharing ${project.display_project}`}>
+			<ul aria-label={`People sharing ${displayProjectRemote(project.display_project)}`}>
 				{project.sharing.map((summary) => (
 					<li key={summary.person.actor_id}>
 						<strong>{relationshipLabel(summary)}</strong> — {summary.lifecycle.label}.{" "}
@@ -73,7 +74,7 @@ function ProjectWorktrees({ model }: Pick<ProjectRowDetailsProps, "model">) {
 	return (
 		<div className="settings-note">
 			<strong>Worktrees</strong>
-			<ul aria-label={`Worktrees for ${model.project.display_project}`}>
+			<ul aria-label={`Worktrees for ${displayProjectRemote(model.project.display_project)}`}>
 				{worktrees.map((worktree) => (
 					<li key={worktree.cwd}>{worktree.cwd}</li>
 				))}
@@ -152,7 +153,7 @@ function ProjectSpaceSelect(props: DetailsContentProps) {
 	return (
 		<>
 			<label className="sr-only" htmlFor={selectId}>
-				Space for {project.display_project}
+				Space for {displayProjectRemote(project.display_project)}
 			</label>
 			<NativeSelect
 				className="project-domain-select"
