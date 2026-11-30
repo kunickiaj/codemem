@@ -280,6 +280,10 @@ itself. A device that was offline during the move learns of it when it next
 refreshes. `codemem sync once` and manual sync in the Viewer restamp adopted
 Project moves before contacting peers, including when the daemon is stopped.
 
+If a device loses access to a moved Project, it keeps the copies it wrote in
+the older scope locally and unsent until the Project is shared with the device
+again and restamping can run.
+
 Before restamping, a device saves one private SQLite backup beside its store
 as `<store>.before-project-moves.sqlite` and syncs the file and its parent
 directory to disk. A backup failure leaves all source memories in place.
