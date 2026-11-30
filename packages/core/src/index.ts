@@ -1160,6 +1160,11 @@ export {
 	type ProjectMoveIssue,
 	runProjectMoves,
 } from "./project-move-admin.js";
+export { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
+export {
+	listProjectMoveInventory,
+	type ProjectMoveUnmatchedReceived,
+} from "./project-move-plan.js";
 export type { ResumeProjectScopeSyncResult } from "./project-scope-resume.js";
 export { resumeProjectScopeSync } from "./project-scope-resume.js";
 export type {
@@ -1527,6 +1532,7 @@ export {
 	getEffectiveCachedScopeAuthorization,
 	listCachedScopesForDevice,
 	refreshConfiguredScopeMembershipCache,
+	refreshProjectMovesBeforeSync,
 	refreshScopeMembershipCache,
 	upsertCachedScopeMemberships,
 } from "./scope-membership-cache.js";
@@ -1924,6 +1930,7 @@ export { initTestSchema, insertTestSession, seedMixedScopeFixture } from "./test
 export {
 	hasTransitionedGroup,
 	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
+	TransferPausedError,
 	transitionedCoordinatorNeedsHttps,
 	transitionedTransferAllowed,
 } from "./transitioned-transfer-window.js";

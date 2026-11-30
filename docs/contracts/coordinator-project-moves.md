@@ -152,6 +152,16 @@ A move record:
 
 ## What the admin device records
 
+A person removed from a Team stops receiving its Projects once they move, unless
+another share still gives them access. Until 0.51 retires older sharing setups,
+the person may still receive Projects that have not moved through an older setup.
+
+With migration enabled, the device tries to read the move log before starting
+sync. The startup check has a 15-second deadline. If it fails, sync starts with
+the information this device already has. The daemon refreshes every 120 seconds
+by default (`sync_interval_s`). A memory written after a move is logged and
+before the device's next refresh can still go out through the older setup.
+
 Before asking the coordinator to move a Project, the admin device saves the
 Project identity and older setup in a local `requested` record. The request
 pauses membership reconciliation and boundary provisioning. Sync still treats
@@ -267,7 +277,8 @@ copies.
 A device remaps a Project only when it still maps to the move's source scope
 and the derived boundary ID matches. It then restamps only memories it wrote
 itself. A device that was offline during the move learns of it when it next
-refreshes.
+refreshes. `codemem sync once` and manual sync in the Viewer restamp adopted
+Project moves before contacting peers, including when the daemon is stopped.
 
 Before restamping, a device saves one private SQLite backup beside its store
 as `<store>.before-project-moves.sqlite` and syncs the file and its parent
@@ -275,5 +286,12 @@ directory to disk. A backup failure leaves all source memories in place.
 codemem keeps this backup until you remove it. Run
 `codemem sync migration status` to see the backup path and size, and how many
 rows still carry each older scope on this device.
+
+Incremental pulls can continue delivering other memories from the older setup
+while these copies wait. The reply's `next_cursor` stops before the first held
+copy. A peer can send the reply's separate `scan_cursor` as `scan_since` on its
+next request to keep looking ahead. The serving device checks the held window
+again on every pull, and the peer never saves the scan position as its
+acknowledgement.
 
 The TypeScript types are in `packages/core/src/coordinator-project-moves.ts`.

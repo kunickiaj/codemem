@@ -4,6 +4,7 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { getMaintenanceJob } from "./maintenance-jobs.js";
 import { removePairingState } from "./pairing-removal.js";
 import { removePeerFromThisDevice } from "./peer-removal.js";
+import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { putRecipientPolicyDenyOverlay } from "./recipient-policy-reconciliation.js";
 import {
@@ -4054,4 +4055,51 @@ describe("syncOnce when the pairing is deleted and created again during an excha
 			"2025-12-31T00:00:00Z|new-pairing",
 		);
 	});
+});
+
+it("pushes past a pending Project move without acknowledging its older copy", async () => {
+	const { SCOPE, PEER, LOCAL, statusResponse, defaultOpsResponse } = WITHDRAWN;
+	const db = new Database(":memory:");
+	try {
+		initTestSchema(db);
+		addSyncTables(db);
+		db.prepare(
+			"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
+		).run(PEER, "fp-scoped", "2026-01-01");
+		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([LOCAL, "ed25519 AAAA"]);
+		syncReplication.setReplicationCursor(db, PEER, {
+			lastApplied: "2025-12-31T00:00:00Z|remote-baseline",
+		});
+		insertLocalScopedOps(db, SCOPE, LOCAL, [1, 2, 3]);
+		insertLocalScopedOps(db, "unrelated-work", LOCAL, [4]);
+		db.exec(`UPDATE memory_items SET origin_device_id = 'local', workspace_id = 'repo:test-project'
+			WHERE import_key = 'memory:2';`);
+		for (const scope of [SCOPE, "unrelated-work", "managed-project:target"])
+			grantScopeForSyncPass(db, scope, [PEER, LOCAL]);
+		db.exec(`UPDATE replication_scopes SET kind = 'managed_project' WHERE scope_id = 'managed-project:target';
+			INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,source,created_at,updated_at)
+			VALUES ('repo:test-project','repo:test-project','managed-project:target','project_boundary_migration','now','now');`);
+		await proveScopesForSyncPass(db);
+		recordProjectBoundaryMigration(db, {
+			sourceScopeId: SCOPE,
+			boundaryScopeId: "managed-project:target",
+			state: "committed",
+			generation: 1,
+		});
+		const request = vi
+			.spyOn(syncHttpClient, "requestJson")
+			.mockResolvedValueOnce([200, { ...statusResponse, sync_capability: "enforcing" }])
+			.mockResolvedValueOnce([200, defaultOpsResponse])
+			.mockResolvedValue([200, {}]);
+
+		const pass = await syncOnce(db, PEER, ["http://127.0.0.1:9090"], { limit: 2 });
+		expect(pass.ok).toBe(true);
+		expect(postedOpIds(request)).toEqual([["local-op-1"], ["local-op-3", "local-op-4"]]);
+		expect(syncReplication.getReplicationCursor(db, PEER)[1]).toBe(
+			"2026-01-01T00:00:01Z|local-op-1",
+		);
+	} finally {
+		vi.restoreAllMocks();
+		db.close();
+	}
 });

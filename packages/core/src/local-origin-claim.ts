@@ -73,6 +73,17 @@ const IMPORTED_MEMORY_SQL = `(${exportSourceSql("memory_items.metadata_json")}
 		AND (COALESCE(substr(s.import_key, 1, ${LEGACY_IMPORTED_SESSION_KEY_PREFIX.length}), '') = '${LEGACY_IMPORTED_SESSION_KEY_PREFIX}'
 			OR ${exportSourceSql("s.metadata_json")})))`;
 
+const CLAIMABLE_LOCAL_ORIGIN_SQL = `COALESCE(TRIM(origin_device_id), '') IN ('', 'local')
+	AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = memory_items.session_id
+	  AND (COALESCE(TRIM(s.user), '') = 'sync' OR COALESCE(TRIM(s.tool_version), '') = 'sync_replication'))
+	AND NOT ${IMPORTED_MEMORY_SQL}`;
+
+export function canClaimLocalOrigin(db: Database, memoryId: number): boolean {
+	return !!db
+		.prepare(`SELECT 1 FROM memory_items WHERE id = ? AND ${CLAIMABLE_LOCAL_ORIGIN_SQL}`)
+		.get(memoryId);
+}
+
 /**
  * Records this device as the origin of a memory it wrote before it had a sync
  * identity.
@@ -102,15 +113,7 @@ export function claimLocalOrigin(db: Database, memoryId: number, deviceId: strin
 		db
 			.prepare(
 				`UPDATE memory_items SET origin_device_id = ?
-				 WHERE id = ?
-				   AND COALESCE(TRIM(origin_device_id), '') IN ('', 'local')
-				   AND NOT EXISTS (
-					SELECT 1 FROM sessions s
-					WHERE s.id = memory_items.session_id
-					  AND (COALESCE(TRIM(s.user), '') = 'sync'
-					       OR COALESCE(TRIM(s.tool_version), '') = 'sync_replication')
-				   )
-				   AND NOT ${IMPORTED_MEMORY_SQL}`,
+				 WHERE id = ? AND ${CLAIMABLE_LOCAL_ORIGIN_SQL}`,
 			)
 			.run(owner, memoryId).changes > 0
 	);

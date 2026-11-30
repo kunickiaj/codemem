@@ -9,6 +9,7 @@ import { connect } from "./db.js";
 import { relayPeerScopes } from "./relay-peer-reachability.js";
 import {
 	refreshConfiguredScopeMembershipCache,
+	refreshProjectMovesBeforeSync,
 	refreshScopeMembershipCache,
 } from "./scope-membership-cache.js";
 import {
@@ -106,6 +107,51 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
+});
+
+describe("Project move startup refresh", () => {
+	it.each([404, 501, 503])(
+		"treats a coordinator without a move log (%i) as no moves",
+		async (status) => {
+			request.mockImplementation(async (_method, url) => {
+				if (url.includes("/project-moves?")) return [status, { error: "unavailable" }];
+				return [200, url.includes("/members?") ? snapshot : catalogueOrMoves(url)] as Awaited<
+					ReturnType<typeof requestJson>
+				>;
+			});
+			expect(
+				(
+					await refreshConfiguredScopeMembershipCache(
+						db,
+						{ ...config, syncBoundaryMigrationEnabled: true },
+						{ keysDir, dbPath },
+					)
+				).status,
+			).toBe("refreshed");
+			expect(request.mock.calls.some(([, url]) => url.includes("/project-moves?"))).toBe(true);
+		},
+	);
+
+	it.each(["failure", "timeout"])(
+		"starts after the first refresh attempt ends in %s",
+		async (outcome) => {
+			request.mockImplementation(async (_method, _url, options) => {
+				if (outcome === "failure") throw new Error("coordinator offline");
+				const signal = options?.signal;
+				if (!signal) throw new Error("missing refresh deadline");
+				return new Promise((_resolve, reject) =>
+					signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+				);
+			});
+			await refreshProjectMovesBeforeSync(
+				db,
+				{ ...config, syncBoundaryMigrationEnabled: true },
+				{ keysDir, dbPath, timeoutMs: 50 },
+			);
+			expect(request).toHaveBeenCalledOnce();
+			if (outcome === "timeout") expect(request.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
+		},
+	);
 });
 
 describe("on-demand scope authorization", () => {

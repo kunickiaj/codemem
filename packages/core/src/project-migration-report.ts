@@ -13,8 +13,11 @@ import {
 } from "./project-move-device.js";
 import {
 	cachedProjectMoveMembers,
-	listProjectMoveCandidates,
+	listProjectMoveInventory,
 	olderProjectScopes,
+	olderSharingSetupLabel,
+	type ProjectMoveCandidate,
+	type ProjectMoveUnmatchedReceived,
 	planProjectMove,
 } from "./project-move-plan.js";
 import { listProjectMoveWaitIssues } from "./project-move-waits.js";
@@ -86,7 +89,27 @@ export function readLocalProjectMigrationReport(db: Database, config: Record<str
 		...report,
 		...(backup ? { backup } : {}),
 		...(waiting.length ? { waiting_for_devices: waiting } : {}),
+		...(report.mode === "on" && coordinatorRefreshIncomplete(db)
+			? { coordinator_refresh_incomplete: true as const }
+			: {}),
 	};
+}
+
+function coordinatorRefreshIncomplete(db: Database): boolean {
+	if (!tableExists(db, "scope_membership_cache_state")) return false;
+	return !!db
+		.prepare(`SELECT 1 FROM scope_membership_cache_state WHERE last_error IS NOT NULL LIMIT 1`)
+		.get();
+}
+
+function adoptionReportRows(db: Database) {
+	const rows = projectMoveSourceCounts(db);
+	if (!rows.length) return [];
+	const label = db.prepare("SELECT label FROM replication_scopes WHERE scope_id = ?").pluck();
+	return rows.map((row) => ({
+		...row,
+		label: olderSharingSetupLabel(row.source_scope_id, label.get(row.source_scope_id)),
+	}));
 }
 
 function migrationReport(db: Database, config: Record<string, unknown>) {
@@ -94,7 +117,7 @@ function migrationReport(db: Database, config: Record<string, unknown>) {
 	const settings = readCoordinatorSyncConfig(config);
 	return db
 		.transaction(() => {
-			const adoptedSources = projectMoveSourceCounts(db);
+			const adoptedSources = adoptionReportRows(db);
 			if (!settings.syncCoordinatorUrl) {
 				const managed = settings.syncCoordinatorGroups.length > 0 || hasCoordinatorHistory(db);
 				return {
@@ -104,26 +127,17 @@ function migrationReport(db: Database, config: Record<string, unknown>) {
 				} as const;
 			}
 			let filters: BoundaryFilterEvidence = "unknown";
-			let projects: LocalInventory | null = null;
-			let projectMoves: ReturnType<typeof reportProjectMoves> | null = null;
 			try {
 				filters = readBoundaryFilterEvidence(db, config);
 			} catch {
 				// A historical table can predate the columns read by current code.
 			}
-			try {
-				projectMoves = reportProjectMoves(db);
-				if (projectMoves) projects = inventory(db, projectMoves);
-			} catch {
-				// The report can read historical stores that do not have recipient policy.
-			}
 			return {
 				mode,
 				state: "local_report",
 				local_filters: filters,
-				projects,
 				adopted_sources: adoptedSources,
-				project_moves: projectMoves,
+				...readProjectPlans(db),
 				maintenance_window:
 					"Before transitioning this store, drain transfers and proof refreshes and stop every client that uses it, including current versions. Neither the exclusive lock nor the format change can recall bytes a process has already read.",
 				storage_fence:
@@ -133,9 +147,27 @@ function migrationReport(db: Database, config: Record<string, unknown>) {
 		.deferred();
 }
 
-function reportProjectMoves(db: Database) {
+function readProjectPlans(db: Database): {
+	projects: LocalInventory | null;
+	project_moves: ReturnType<typeof reportProjectMoves>;
+	unmatched_received?: ProjectMoveUnmatchedReceived[];
+} {
+	try {
+		const { projects, unmatchedReceived } = listProjectMoveInventory(db);
+		const plans = reportProjectMoves(db, projects);
+		return {
+			projects: plans ? inventory(db, plans) : null,
+			project_moves: plans,
+			...(unmatchedReceived.length ? { unmatched_received: unmatchedReceived } : {}),
+		};
+	} catch {
+		// Historical stores can lack the recipient policy tables.
+		return { projects: null, project_moves: null };
+	}
+}
+
+function reportProjectMoves(db: Database, candidates: ProjectMoveCandidate[]) {
 	if (!tableExists(db, "project_recipients")) return null;
-	const candidates = listProjectMoveCandidates(db);
 	if (!candidates.length) return [];
 	const repositories = recordedRepositories(db);
 	return candidates.map((project) => {

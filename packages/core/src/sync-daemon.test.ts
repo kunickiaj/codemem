@@ -9,6 +9,7 @@ import { recordCoordinatorDeviceRemoved } from "./coordinator-removal-notice.js"
 import { columnExists, connect } from "./db.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { recordRetiredDeviceAliases } from "./retired-device-aliases.js";
+import { refreshProjectMovesBeforeSync } from "./scope-membership-cache.js";
 import {
 	createSerializedDaemonTickRunner,
 	getSyncDaemonPhase,
@@ -97,6 +98,28 @@ it("shares the daemon's coordinator maintenance and fallback refresh with Viewer
 describe("daemon reachability wiring", () => {
 	beforeEach(resetReachabilityMocks);
 	afterEach(() => vi.restoreAllMocks());
+
+	it("does not start the first peer pass while the startup refresh runs", async () => {
+		const ready = Promise.withResolvers<void>();
+		const tick = vi.fn();
+		const abort = new AbortController();
+		vi.mocked(refreshProjectMovesBeforeSync).mockReturnValueOnce(ready.promise);
+		const daemon = runSyncDaemon({
+			dbPath: ":memory:",
+			signal: abort.signal,
+			onAfterCoordinatorRefresh: tick,
+		});
+		try {
+			expect(refreshProjectMovesBeforeSync).toHaveBeenCalledOnce();
+			expect(tick).not.toHaveBeenCalled();
+			ready.resolve();
+			await vi.waitFor(() => expect(tick).toHaveBeenCalledOnce());
+		} finally {
+			ready.resolve();
+			abort.abort();
+			await daemon;
+		}
+	});
 
 	it("maintains opt-in reachability before passing the same configuration to peer sync", async () => {
 		// Arrange: the existing tick callback seeds a peer in an in-memory database.
@@ -409,6 +432,7 @@ vi.mock("./coordinator-runtime.js", () => ({
 }));
 
 vi.mock("./scope-membership-cache.js", () => ({
+	refreshProjectMovesBeforeSync: vi.fn().mockResolvedValue(undefined),
 	refreshConfiguredScopeMembershipCache: vi.fn().mockResolvedValue({
 		status: "skipped",
 		coordinatorId: null,

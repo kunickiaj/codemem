@@ -17,6 +17,7 @@ import {
 	readCoordinatorSyncConfig,
 	readViewerWriterLockOwner,
 	recordConfiguredCoordinatorHistory,
+	refreshProjectMovesBeforeSync,
 	resolveCodememConfigPath,
 	resolveDbPath,
 	resolveKeyPaths,
@@ -1175,6 +1176,7 @@ function startServeSyncDaemon(options: {
 	status.detail = "Starting sync in background";
 	void relay?.refresh();
 	void runSyncDaemon({
+		projectMovesStartupAttempted: true,
 		dbPath: resolveDbPath(options.invocation.dbPath ?? undefined),
 		intervalS: syncConfig.syncIntervalS,
 		host: syncConfig.syncHost,
@@ -1371,6 +1373,16 @@ export function syncListenerOptions(
 	};
 }
 
+async function startupSyncConfig(config: Record<string, unknown>, store: MemoryStore) {
+	const syncConfig = readCoordinatorSyncConfig(config);
+	if (syncConfig.syncEnabled)
+		await refreshProjectMovesBeforeSync(store.db, syncConfig, {
+			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
+			dbPath: store.dbPath,
+		});
+	return syncConfig;
+}
+
 export async function startForegroundViewer(invocation: ResolvedServeInvocation): Promise<void> {
 	const serverModule = await import("@codemem/server");
 	const { createApp, closeStoreAsync, createViewerRawEventInbox, getStore } = serverModule;
@@ -1395,7 +1407,7 @@ export async function startForegroundViewer(invocation: ResolvedServeInvocation)
 	const config = invocation.configPath
 		? readCodememConfigFileAtPath(invocation.configPath)
 		: readCodememConfigFile();
-	const syncConfig = readCoordinatorSyncConfig(config);
+	const syncConfig = await startupSyncConfig(config, store);
 	const syncEnabled = syncConfig.syncEnabled;
 	const accountLink = createViewerAccountLink(store, invocation, serverModule);
 	// Null unless sync, a coordinator, and relay are all configured, so direct sync stays unchanged.

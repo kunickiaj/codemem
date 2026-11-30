@@ -26,7 +26,10 @@ import { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-d
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
 import * as schema from "./schema.js";
-import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
+import {
+	refreshConfiguredScopeMembershipCache,
+	refreshProjectMovesBeforeSync,
+} from "./scope-membership-cache.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { advertiseMdns, mdnsEnabled } from "./sync-discovery.js";
 import { buildBaseUrl } from "./sync-http-client.js";
@@ -58,6 +61,8 @@ export interface SyncDaemonOptions {
 	host?: string;
 	port?: number;
 	intervalS?: number;
+	/** The Viewer awaited the startup attempt before opening its listeners. */
+	projectMovesStartupAttempted?: boolean;
 	dbPath?: string;
 	keysDir?: string;
 	signal?: AbortSignal;
@@ -443,6 +448,18 @@ export async function syncDaemonTick(
  * 5. Waits for abort signal to stop
  * 6. Cleans up on exit
  */
+async function syncDaemonStartupIdentity(
+	db: Database,
+	dbPath: string,
+	keysDir: string | undefined,
+	options?: SyncDaemonOptions,
+): Promise<string> {
+	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
+	if (!options?.projectMovesStartupAttempted)
+		await refreshProjectMovesBeforeSync(db, undefined, { keysDir, dbPath });
+	return deviceId;
+}
+
 export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> {
 	const intervalS = options?.intervalS ?? 120;
 	const dbPath = resolveDbPath(options?.dbPath);
@@ -458,7 +475,7 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 	let mdnsHandle: { close(): void } | null = null;
 	try {
 		try {
-			const [deviceId] = ensureDeviceIdentity(db, { keysDir });
+			const deviceId = await syncDaemonStartupIdentity(db, dbPath, keysDir, options);
 
 			// Start mDNS advertising if enabled
 			if (mdnsEnabled() && options?.port) {
@@ -567,7 +584,6 @@ async function runCoordinatorPhase(
 }
 
 async function restampDeviceProjects({ db, dbPath, keysDir }: SyncDaemonTickContext) {
-	if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
 	if (getSyncDaemonPhase(db) === "needs_attention" || !hasLocalProjectMoves(db)) return;
 	const { MemoryStore } = await import("./store.js");
 	const store = new MemoryStore(dbPath, { keysDir });

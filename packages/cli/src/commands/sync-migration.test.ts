@@ -120,6 +120,22 @@ it("tells the person in text what the storage fence does not erase and how to re
 	expect(text).toContain("leave the project_* tables unchanged");
 });
 
+it("explains why an incomplete coordinator refresh holds older copies at startup", async () => {
+	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
+	const db = connect(dbPath);
+	db.exec(`INSERT INTO scope_membership_cache_state(coordinator_id,group_id,last_refresh_at,last_error,updated_at)
+		VALUES ('https://coord.example','test','now','coordinator offline','now')`);
+	db.close();
+	const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+	await buildSyncMigrationCommand().parseAsync(
+		["status", "--db-path", dbPath, "--config", configPath],
+		{ from: "user" },
+	);
+	expect(output.mock.calls.map(([chunk]) => String(chunk)).join("")).toContain(
+		"If the check fails, syncing starts anyway.",
+	);
+});
+
 it("prints one line each for the devices that would start and stop receiving a Project", async () => {
 	const db = connect(dbPath);
 	db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
@@ -128,7 +144,21 @@ it("prints one line each for the devices that would start and stop receiving a P
 		VALUES ('repo:journal','repo:journal','old','now','now');
 		INSERT INTO scope_memberships(scope_id,device_id,updated_at) VALUES ('old','desktop','now'), ('old','tablet','now');
 		INSERT INTO actors(actor_id,display_name,status,created_at,updated_at)
-		VALUES ('pat','Pat','active','now','now'), ('lee','Lee','deactivated','now','now');
+		VALUES ('pat','Pat','active','now','now'), ('lee','Lee','deactivated','now','now'),
+		       ('remote-person','Rae','active','now','now');
+		INSERT INTO policy_teams(team_id,display_name,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
+		VALUES ('team','Example Team','active','test','1','native','team','now','now');
+		INSERT INTO policy_team_coordinator_links(team_id,coordinator_id,group_id,source,recorded_at)
+		VALUES ('team','https://coordinator.example','test','team_create','now');
+		INSERT INTO policy_team_memberships(team_id,identity_id,role,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
+		VALUES ('team','pat','member','active','test','1','native','pat-member','now','now'),
+		       ('team','remote-person','member','active','test','1','native','remote-member','now','now');
+		INSERT INTO sessions(id,started_at,project,tool_version) VALUES (1,'now','moves-two.git','sync_replication');
+		INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,scope_id)
+		VALUES (1,'note','one','body','now','now','old'),
+		       (1,'note','two','body','now','now','old');
+		INSERT INTO project_boundary_migrations(boundary_scope_id,source_scope_id,state,generation,created_at,updated_at)
+		VALUES ('managed-project:done','old','committed',1,'now','now');
 		INSERT INTO identity_devices(device_id,identity_id,display_name,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
 		VALUES ('desktop','pat','Desktop','active','test','1','native','desktop','now','now'),
 		       ('laptop','pat','Laptop','active','test','1','native','laptop','now','now'),
@@ -148,6 +178,15 @@ it("prints one line each for the devices that would start and stop receiving a P
 	);
 	const text = output.mock.calls.map(([chunk]) => String(chunk)).join("");
 	expect(text).toContain("repo:journal: Pat");
+	expect(text).toContain(
+		"Example Team is not a recipient because some Team members do not receive this Project.",
+	);
+	expect(text).toContain(
+		"Older setup: 2 memories from other devices can’t be matched to a Project yet.",
+	);
+	expect(text).not.toContain("moves-two.git");
+	expect(text).toContain("Older setup: 2 memories still in this older sharing setup.");
+	expect(text).not.toContain("old: 2");
 	expect(text.match(/\w+ will start receiving this Project\./g)).toEqual([
 		"Laptop will start receiving this Project.",
 	]);

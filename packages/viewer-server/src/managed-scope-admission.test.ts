@@ -2,22 +2,32 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	applyReplicationOps,
 	buildDirectPeerAuthHeaders,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
+	getReplicationCursor,
 	getSyncResetState,
 	LOCAL_SYNC_CAPABILITY,
 	loadPublicKey,
 	MemoryStore,
 	recordAccessCleanupOp,
+	recordReplicationOp,
 	recordScopeReassignment,
+	restampLocalProjectMoves,
 	SYNC_CAPABILITY_HEADER,
+	setReplicationCursor,
 	setSyncResetState,
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { recordProjectBoundaryMigration } from "../../core/src/project-boundary-migration-records.js";
+import {
+	recordTestLocalIdentity,
+	refreshTestScopeRows,
+} from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { prepareScopeServingStore } from "../../core/src/scope-serving-proof-store.js";
+import { syncScopedPeerPull } from "../../core/src/sync-pass.js";
 import { initTestSchema } from "../../core/src/test-utils.js";
 import { syncProtocolRoutes, syncRoutes } from "./routes/sync.js";
 
@@ -135,6 +145,159 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 	vi.restoreAllMocks();
+});
+
+async function olderProjectPullFixture() {
+	const { db } = root.store;
+	const source = "older-work";
+	const project = "https://git.example.test/work.git";
+	db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+		SELECT '${source}','Older work','team',authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at
+		FROM replication_scopes WHERE scope_id = 'managed-work';
+		INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+		SELECT '${source}',device_id,role,status,membership_epoch,updated_at FROM scope_memberships WHERE scope_id = 'managed-work';`);
+	db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,source,created_at,updated_at)
+		VALUES (?,?,'managed-work','project_boundary_migration','now','now')`).run(project, project);
+	recordProjectBoundaryMigration(db, {
+		sourceScopeId: source,
+		boundaryScopeId: "managed-work",
+		state: "committed",
+		generation: 1,
+	});
+	setSyncResetState(
+		db,
+		{ generation: 1, snapshot_id: "older-start", baseline_cursor: null },
+		source,
+	);
+	const sessionId = db
+		.prepare("INSERT INTO sessions(started_at,git_remote) VALUES ('now',?)")
+		.run(project).lastInsertRowid;
+	const otherSessionId = db
+		.prepare(
+			"INSERT INTO sessions(started_at,git_remote) VALUES ('now','https://git.example.test/other.git')",
+		)
+		.run().lastInsertRowid;
+	for (const [index, origin] of ["local", root.other.deviceId, "local", "local"].entries()) {
+		const memoryId = db
+			.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,scope_id,import_key,origin_device_id,visibility,created_at,updated_at)
+			VALUES (?,'discovery','Example','Example',?,?,?,'shared','now','now')`)
+			.run(
+				index >= 2 ? otherSessionId : sessionId,
+				source,
+				`move-copy-${index}`,
+				origin,
+			).lastInsertRowid;
+		recordReplicationOp(db, {
+			memoryId: Number(memoryId),
+			deviceId: root.localId,
+			scopeId: source,
+			opType: "upsert",
+			createdAt: `2026-10-07T00:00:0${index}.000Z`,
+		});
+	}
+	await root.refresh();
+	root.store.adoptEnsuredDeviceIdentity(root.localId);
+	return `/v1/ops?scope_id=${source}&generation=1&snapshot_id=older-start`;
+}
+
+it("serves a received copy on a scoped pull without advancing past a pending Project move", async () => {
+	const path = await olderProjectPullFixture();
+	const response = await root.request(`${path}&limit=2`);
+	expect(response.status).toBe(200);
+	const page = await response.json();
+	expect(page.next_cursor).toBeNull();
+	expect(page.ops).toMatchObject([{ entity_id: "move-copy-1" }]);
+});
+
+async function seedPullReceiver(receiver: Database.Database, scopeId: string, since: string) {
+	initTestSchema(receiver);
+	recordTestLocalIdentity(receiver, root.peer.deviceId, root.peer.publicKey);
+	const fingerprint = fingerprintPublicKey(root.localKey);
+	receiver
+		.prepare(`INSERT INTO sync_peers(peer_device_id,public_key,pinned_fingerprint,created_at)
+		VALUES (?,?,?,'now')`)
+		.run(root.localId, root.localKey, fingerprint);
+	receiver
+		.prepare(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,created_at,updated_at)
+		VALUES (?,'Older work','team','coordinator','coordinator-1','group-1',1,'now','now')`)
+		.run(scopeId);
+	const admit =
+		receiver.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+		VALUES (?,?,'member','active',1,'now')`);
+	for (const deviceId of [root.localId, root.peer.deviceId]) admit.run(scopeId, deviceId);
+	await refreshTestScopeRows(receiver, {
+		[root.localId]: root.localKey,
+		[root.peer.deviceId]: root.peer.publicKey,
+	});
+	setReplicationCursor(receiver, root.localId, { lastApplied: since }, scopeId);
+	return fingerprint;
+}
+
+it("pulls later copies while a Project backup fails and receives the moved copy once", async () => {
+	const path = await olderProjectPullFixture();
+	const backup = vi.spyOn(root.store.db, "backup").mockRejectedValueOnce(new Error("disk full"));
+	await expect(restampLocalProjectMoves(root.store)).rejects.toThrow("disk full");
+	backup.mockRestore();
+
+	const receiver = new Database(join(root.directory, "receiver.sqlite"));
+	const scopeId = "older-work";
+	const since = "2026-10-06T00:00:00.000Z|start";
+	try {
+		const fingerprint = await seedPullReceiver(receiver, scopeId, since);
+		const pull = () =>
+			syncScopedPeerPull(receiver, {
+				peerDeviceId: root.localId,
+				deviceId: root.peer.deviceId,
+				baseUrl: "http://localhost",
+				keysDir: root.peer.keysDir,
+				pinnedFingerprint: fingerprint,
+				limit: 1,
+				scope: {
+					scope_id: scopeId,
+					applied_cursor: null,
+					sync_reset: {
+						scope_id: scopeId,
+						generation: 1,
+						snapshot_id: "older-start",
+						baseline_cursor: null,
+						retained_floor_cursor: null,
+					},
+				},
+				requestExecutor: async (_method, url) => {
+					const request = new URL(url);
+					const response = await root.request(`${request.pathname}${request.search}`);
+					return [response.status, await response.json()];
+				},
+			});
+		for (let pass = 0; pass < 3; pass++) {
+			expect(await pull()).toMatchObject({ ok: true, opsIn: 1 });
+			expect(getReplicationCursor(receiver, root.localId, scopeId)[0]).toBe(since);
+		}
+		expect(
+			receiver.prepare("SELECT import_key FROM memory_items ORDER BY import_key").pluck().all(),
+		).toEqual(["move-copy-1", "move-copy-2", "move-copy-3"]);
+
+		await restampLocalProjectMoves(root.store);
+		const older = await (
+			await root.request(
+				`${path}&limit=1&since=${encodeURIComponent(since)}&scan_since=2099%7Cafter`,
+			)
+		).json();
+		expect(older.next_cursor).not.toBe(since);
+		expect(older.scan_cursor).toBeUndefined();
+		const moved = await (await root.request(scopedOpsPath)).json();
+		expect(moved.ops).toMatchObject([{ entity_id: "move-copy-0", scope_id: "managed-work" }]);
+		for (let attempt = 0; attempt < 2; attempt++)
+			expect(applyReplicationOps(receiver, moved.ops, root.peer.deviceId).errors).toEqual([]);
+		expect(
+			receiver
+				.prepare("SELECT scope_id FROM memory_items WHERE import_key = 'move-copy-0'")
+				.pluck()
+				.all(),
+		).toEqual(["managed-work"]);
+	} finally {
+		receiver.close();
+	}
 });
 
 function memoryOp(scopeId: string, opId: string) {

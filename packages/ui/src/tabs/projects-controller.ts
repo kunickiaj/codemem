@@ -119,6 +119,7 @@ let latestInventoryResult: {
 	offset: number;
 	has_more: boolean;
 	migration_issues?: ProjectScopeInventoryResult["migration_issues"];
+	migration_unmatched_received?: ProjectScopeInventoryResult["migration_unmatched_received"];
 } = { projects: [], total: 0, offset: 0, has_more: false };
 const projectInventoryListeners = new Set<(viewModel: ProjectsInventoryViewModel) => void>();
 
@@ -951,6 +952,7 @@ function projectsInventoryViewModel(): ProjectsInventoryViewModel {
 	return {
 		rows: projectClusters(latestInventoryResult.projects).map(inventoryRowViewModel),
 		migrationIssues: latestInventoryResult.migration_issues,
+		migrationUnmatchedReceived: latestInventoryResult.migration_unmatched_received,
 		recipientPolicyReady: recipientPolicyIntentDisplayReady,
 		shareInventoryReady: projectShareInventoryReady,
 		scopeLabels: Object.fromEntries(
@@ -1050,6 +1052,7 @@ function renderProjectInventory(result: {
 	hidden_empty_count?: number;
 	hidden_unnamed_count?: number;
 	migration_issues?: ProjectScopeInventoryResult["migration_issues"];
+	migration_unmatched_received?: ProjectScopeInventoryResult["migration_unmatched_received"];
 }) {
 	hasProjectInventoryResult = true;
 	latestInventoryResult = {
@@ -1058,6 +1061,7 @@ function renderProjectInventory(result: {
 		offset: result.offset,
 		has_more: result.has_more,
 		migration_issues: result.migration_issues,
+		migration_unmatched_received: result.migration_unmatched_received,
 	};
 	const meta = el<HTMLDivElement>("projectsInventoryMeta");
 	const list = el<HTMLDivElement>("projectsInventoryList");
@@ -1084,6 +1088,7 @@ function refreshProjectCoordinatorGroupNamesInBackground(
 		total: number;
 		offset: number;
 		migration_issues?: ProjectScopeInventoryResult["migration_issues"];
+		migration_unmatched_received?: ProjectScopeInventoryResult["migration_unmatched_received"];
 		has_more: boolean;
 	},
 	loadGeneration: number,

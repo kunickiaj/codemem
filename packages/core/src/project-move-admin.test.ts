@@ -269,10 +269,13 @@ function enrollments() {
 
 function coordinator(authorized = TEAM_DEVICES) {
 	const memberships = new Map<string, Set<string>>();
+	const sourceMembers = (scopeId: string) =>
+		scopeId === SOURCE ? authorized : [...(memberships.get(scopeId) ?? [])];
 	const move = vi.fn<ProjectMoveAdminEffects["move"]>(
-		async ({ boundaryScopeId, excludedDeviceIds }) => {
-			const excluded = authorized.filter((id) => excludedDeviceIds.includes(id));
-			const deviceIds = authorized.filter((id) => !excluded.includes(id));
+		async ({ sourceScopeId, boundaryScopeId, excludedDeviceIds }) => {
+			const active = sourceMembers(sourceScopeId);
+			const excluded = active.filter((id) => excludedDeviceIds.includes(id));
+			const deviceIds = active.filter((id) => !excluded.includes(id));
 			memberships.set(boundaryScopeId, new Set(deviceIds));
 			return { kind: "moved", deviceIds, excludedDeviceIds: excluded, createdAt: NOW };
 		},
@@ -292,8 +295,7 @@ function coordinator(authorized = TEAM_DEVICES) {
 		})),
 		readTeamRemovals: vi.fn<ProjectMoveAdminEffects["readTeamRemovals"]>(async () => []),
 		readAccess: vi.fn<ProjectMoveAdminEffects["readAccess"]>(async (source) => ({
-			authorized:
-				source.scope_id === SOURCE ? authorized : [...(memberships.get(source.scope_id) ?? [])],
+			authorized: sourceMembers(source.scope_id),
 			enrollments: new Map([
 				...authorized.map((id) => [id, { enabled: true, identityId: null }] as const),
 				...enrollments(),
@@ -712,6 +714,86 @@ it("moves three Projects to their own boundaries without changing the Team's dev
 	for (const project of PROJECTS) await expectReconciled(project, remote, TEAM_DEVICES);
 	await runProjectMoves(db, config, ADMIN, remote.effects);
 	expect(remote.move).toHaveBeenCalledTimes(3);
+});
+
+it.each(["independent grants", "all Team members represented", "explicit setup target"] as const)(
+	"uses a Team for a second older sharing setup only with enough evidence (%s)",
+	async (scenario) => {
+		const source = "team:test:second";
+		const [project] = PROJECTS;
+		const useTeam = scenario !== "independent grants";
+		scope(source, "team");
+		mapProject(project, source);
+		bind("outside");
+		const authorized =
+			scenario === "all Team members represented"
+				? [...TEAM_DEVICES, "outside"]
+				: [ADMIN, "outside"];
+		for (const id of authorized) member(id, source);
+		if (scenario === "explicit setup target") {
+			db.prepare(`INSERT INTO legacy_team_setup_drafts(attempt_id,candidate_id,coordinator_id,group_id,state,
+				display_name,roster_fingerprint,projection_fingerprint,completed_team_id,created_at,updated_at)
+				VALUES ('setup','setup',?,'test','completed','Team','roster','projection','team',?,?)`).run(
+				URL,
+				NOW,
+				NOW,
+			);
+			db.prepare(`INSERT INTO legacy_team_setup_draft_projects(attempt_id,project_ref,source_project_identity,
+				display_name,source_fingerprint,target_scope_id,updated_at) VALUES ('setup','project',?,'Project','source',?,?)`).run(
+				project,
+				source,
+				NOW,
+			);
+		}
+		const remote = coordinator();
+		remote.memberships.set(source, new Set(authorized));
+		const plan = report()?.[0]?.plan;
+		expect(plan?.skippedAssumedTeam).toBe(useTeam ? undefined : "Example Team");
+		expect(plan?.newReceivers.map(({ deviceId }) => deviceId)).toEqual(
+			scenario === "explicit setup target" ? ["b", "c"] : [],
+		);
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(recipients()).toEqual([
+			...(!useTeam ? [{ project, kind: "identity", recipient: "person-a" }] : []),
+			{ project, kind: "identity", recipient: "person-outside" },
+			...(useTeam ? [{ project, kind: "team", recipient: "team" }] : []),
+		]);
+		await expectReconciled(project, remote, useTeam ? [...TEAM_DEVICES, "outside"] : authorized);
+	},
+);
+
+it("counts received copies without a Project identity and never requests a move for them", async () => {
+	const [project] = PROJECTS;
+	mapProject(project);
+	mapProject("unmapped:stored");
+	db.exec(`INSERT INTO sessions(id,started_at,project,tool_version) VALUES (1,'now','moves-two.git','sync_replication');
+		INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,scope_id)
+		VALUES (1,'note','one','body','now','now','${SOURCE}'),
+		       (1,'note','two','body','now','now','${SOURCE}');`);
+	const remote = coordinator();
+	remote.move.mockResolvedValue({ kind: "devices_not_updated", deviceIds: ["b"] });
+	await runProjectMoves(db, config, ADMIN, remote.effects);
+	expect(remote.move.mock.calls.map(([input]) => input.boundaryScopeId)).toEqual([
+		boundary(project),
+	]);
+	const status = readLocalProjectMigrationReport(db, RAW_CONFIG);
+	expect(status).toMatchObject({
+		project_moves: [{ projectIdentity: project }],
+		unmatched_received: [{ sourceScopeId: SOURCE, label: "Older sharing setup", memoryCount: 2 }],
+	});
+	expect(listProjectMoveIssues(db).map(({ projectIdentity }) => projectIdentity)).toEqual([
+		project,
+	]);
+});
+
+it("shows a stored device wait instead of an attention notice for the same Project", async () => {
+	mapProject(PROJECTS[0]);
+	const remote = coordinator();
+	remote.move.mockResolvedValueOnce({ kind: "devices_not_updated", deviceIds: ["b"] });
+	remote.move.mockResolvedValueOnce({ kind: "refused" });
+	await runProjectMoves(db, config, ADMIN, remote.effects);
+	await runProjectMoves(db, config, ADMIN, remote.effects);
+	expect(listProjectMoveIssues(db).map(({ reason }) => reason)).toEqual(["devices_not_updated"]);
 });
 
 it("keeps the device outside the Team and adds only the new devices of the mapped people", async () => {

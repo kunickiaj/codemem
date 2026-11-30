@@ -11,9 +11,12 @@ import {
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
-import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type Database, tableExists } from "./db.js";
-import { claimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
+import {
+	canClaimLocalOrigin,
+	claimLocalOrigin,
+	hasUnattributedOrigin,
+} from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import {
 	listProjectBoundaryMigrationRecords,
@@ -351,20 +354,67 @@ function pendingMoves(db: Database) {
 	});
 }
 
-export function hasLocalProjectMoves(db: Database): boolean {
-	return (
-		tableExists(db, "project_boundary_migrations") &&
-		pendingMoves(db).some((move) =>
-			db
-				.prepare(`SELECT 1 FROM memory_items WHERE scope_id = ? AND active = 1 AND deleted_at IS NULL
-				 AND (origin_device_id = (SELECT device_id FROM sync_device LIMIT 1)
-				  OR COALESCE(TRIM(origin_device_id), '') IN ('', 'local')) LIMIT 1`)
-				.get(move.sourceScopeId),
+export type OutgoingProjectMoveCheck = (sourceScopeId: string, memoryId: number) => boolean;
+
+/** Share repository evidence within one window. Most windows never need it. */
+export function createOutgoingProjectMoveCheck(db: Database): OutgoingProjectMoveCheck {
+	let repositories: ReadonlyMap<string, string> | undefined;
+	return (sourceScopeId, memoryId) =>
+		isOutgoingProjectMovePending(db, sourceScopeId, memoryId, () => {
+			repositories ??= recordedRepositories(db);
+			return repositories;
+		});
+}
+
+/** A mapped local copy still needs restamping before it can leave this device. */
+function isOutgoingProjectMovePending(
+	db: Database,
+	sourceScopeId: string,
+	memoryId: number,
+	readRepositories: () => ReadonlyMap<string, string>,
+): boolean {
+	if (
+		sourceScopeId === "local-default" ||
+		sourceScopeId.startsWith("personal:") ||
+		sourceScopeId.startsWith("managed-project:") ||
+		!tableExists(db, "project_boundary_migrations")
+	)
+		return false;
+	const moves = db
+		.prepare(
+			`SELECT move.boundary_scope_id AS boundary, mapping.workspace_identity AS project
+		 FROM project_boundary_migrations AS move
+		 JOIN project_scope_mappings AS mapping ON mapping.scope_id = move.boundary_scope_id
+		 WHERE move.source_scope_id = ? AND move.state = 'committed' AND mapping.source = ?`,
 		)
+		.all(sourceScopeId, MOVE_MAPPING) as Array<{ boundary: string; project: string }>;
+	if (!moves.length || needsAttention(db)) return false;
+	const row = db.prepare(`${MEMORY_EVIDENCE} AND m.id = ?`).get(sourceScopeId, memoryId) as
+		| MemoryEvidence
+		| undefined;
+	if (!row) return false;
+	const self = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
+	if (typeof self !== "string" || !restampOriginMatches(db, row, self, canClaimLocalOrigin))
+		return false;
+	const project = localProject(row, readRepositories(), sourceScopeId);
+	return moves.some(
+		(move) => move.project === project && authorizedBoundary(db, move.boundary) === self,
 	);
 }
 
+export function hasLocalProjectMoves(db: Database): boolean {
+	return mayHaveLocalMoveRows(db, pendingMoves(db));
+}
+
 type PendingMove = ReturnType<typeof pendingMoves>[number];
+
+function mayHaveLocalMoveRows(db: Database, moves: PendingMove[]): boolean {
+	if (moves.length === 0) return false;
+	const hasRows = db.prepare(`SELECT 1 FROM memory_items WHERE scope_id = ? AND active = 1
+		AND deleted_at IS NULL AND (origin_device_id = (SELECT device_id FROM sync_device LIMIT 1)
+		OR COALESCE(TRIM(origin_device_id), '') IN ('', 'local')) LIMIT 1`);
+	return moves.some(({ sourceScopeId }) => hasRows.get(sourceScopeId) !== undefined);
+}
 
 function needsAttention(db: Database): boolean {
 	return (
@@ -373,11 +423,15 @@ function needsAttention(db: Database): boolean {
 	);
 }
 
-function authoredBy(store: MemoryStore, row: MemoryEvidence): boolean {
+function restampOriginMatches(
+	db: Database,
+	row: MemoryEvidence,
+	deviceId: string,
+	claim: (db: Database, memoryId: number, deviceId: string) => boolean,
+): boolean {
 	return (
-		row.origin_device_id === store.deviceId ||
-		(hasUnattributedOrigin(row.origin_device_id) &&
-			claimLocalOrigin(store.db, row.id, store.deviceId))
+		row.origin_device_id === deviceId ||
+		(hasUnattributedOrigin(row.origin_device_id) && claim(db, row.id, deviceId))
 	);
 }
 
@@ -410,7 +464,7 @@ function moveBatch(
 				.all(move.sourceScopeId, after, store.deviceId, BATCH_SIZE) as MemoryEvidence[];
 			for (const row of rows) {
 				if (localProject(row, repos, move.sourceScopeId) !== move.project) continue;
-				if (!authoredBy(store, row)) continue;
+				if (!restampOriginMatches(db, row, store.deviceId, claimLocalOrigin)) continue;
 				store.reassignMemoryScope(row.id, move.boundaryScopeId);
 			}
 			return rows.length === BATCH_SIZE ? (rows.at(-1)?.id ?? null) : null;
@@ -423,18 +477,15 @@ export async function restampLocalProjectMoves(
 	store: MemoryStore,
 	yieldBatch: () => Promise<void> = setImmediate,
 ) {
-	if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
 	const { db } = store;
 	const moves = pendingMoves(db);
-	if (!moves.length || needsAttention(db)) return;
+	if (!mayHaveLocalMoveRows(db, moves) || needsAttention(db)) return;
 	await ensureBackup(db);
-	if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
 	const repos = recordedRepositories(db);
 	for (const move of moves) {
 		let after = moveBatch(store, move, repos, 0);
 		while (after !== null) {
 			await yieldBatch();
-			if (!readCoordinatorSyncConfig().syncBoundaryMigrationEnabled) return;
 			after = moveBatch(store, move, repos, after);
 		}
 	}

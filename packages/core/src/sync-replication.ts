@@ -47,6 +47,10 @@ import {
 	projectMoveDeletionEvidence,
 	retainPersonMoveDelete,
 } from "./project-move-deletion-evidence.js";
+import {
+	createOutgoingProjectMoveCheck,
+	type OutgoingProjectMoveCheck,
+} from "./project-move-device.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -1722,15 +1726,18 @@ function snapshotItemForPeer(
 	importKey: string,
 	options: LoadMemorySnapshotPageForPeerOptions,
 	duplicated: ReadonlySet<string>,
+	projectMovePending?: OutgoingProjectMoveCheck,
 ): SyncMemorySnapshotItem | null {
 	const payload = unretiredSnapshotPayload(db, row.memory, options.sourceDeviceId);
 	if (!payload) return null;
 	const copy = {
+		memoryId: row.memory.id,
 		payload: payload as unknown as Record<string, unknown>,
 		project: row.sessionProject,
 		scopeId: cleanText(row.memory.scope_id),
 	};
-	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated)) return null;
+	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, projectMovePending))
+		return null;
 	const deleted = Boolean(row.memory.deleted_at) || row.memory.active === 0;
 	const clock = [
 		Number(row.memory.rev ?? 0),
@@ -1910,10 +1917,9 @@ export function loadMemorySnapshotPageForPeer(
 	db: Database,
 	options: LoadMemorySnapshotPageForPeerOptions,
 ): LoadMemorySnapshotPageForPeerResult {
-	const scopeFilterRequested = options.scopeId !== undefined;
 	const effectiveScopeId = normalizeSyncStateScopeId(options.scopeId);
-	const boundary = getSyncResetState(db, scopeFilterRequested ? options.scopeId : undefined);
-	if (scopeFilterRequested) {
+	const boundary = getSyncResetState(db, options.scopeId);
+	if (options.scopeId !== undefined) {
 		const scope = db
 			.prepare("SELECT authority_type FROM replication_scopes WHERE scope_id = ? LIMIT 1")
 			.get(effectiveScopeId) as { authority_type?: string | null } | undefined;
@@ -1921,17 +1927,11 @@ export function loadMemorySnapshotPageForPeer(
 			return { boundary, items: [], nextPageToken: null, hasMore: false };
 		}
 	}
-	if (options.generation !== boundary.generation) {
-		throw new Error("generation_mismatch");
-	}
-	if (normalizeCursor(options.snapshotId) !== boundary.snapshot_id) {
-		throw new Error("boundary_mismatch");
-	}
-	if (normalizeCursor(options.baselineCursor) !== boundary.baseline_cursor) {
-		throw new Error("boundary_mismatch");
-	}
-	const peerDeviceId = cleanText(options.peerDeviceId);
-	if (scopeFilterRequested && snapshotScopeBlocked(db, effectiveScopeId, peerDeviceId)) {
+	assertSnapshotPageBoundary(options, boundary);
+	if (
+		options.scopeId !== undefined &&
+		snapshotScopeBlocked(db, effectiveScopeId, cleanText(options.peerDeviceId))
+	) {
 		return { boundary, items: [], nextPageToken: null, hasMore: false };
 	}
 
@@ -1978,6 +1978,7 @@ export function loadMemorySnapshotPageForPeer(
 	let lastScannedToken: string | null = null;
 	let hasMore = false;
 	let full = false;
+	const projectMovePending = createOutgoingProjectMoveCheck(db);
 
 	while (items.length < limit && !full) {
 		const rows = rowsAfterToken(nextScanToken, scanBatchSize);
@@ -1991,7 +1992,7 @@ export function loadMemorySnapshotPageForPeer(
 			const tokenBeforeRow: string | null = lastScannedToken;
 			lastScannedToken = makeSnapshotPageToken(importKey, Number(row.memory.id));
 			nextScanToken = { importKey, id: Number(row.memory.id) };
-			const item = snapshotItemForPeer(db, row, importKey, options, duplicated);
+			const item = snapshotItemForPeer(db, row, importKey, options, duplicated, projectMovePending);
 			if (!item) continue;
 			const itemBytes = snapshotItemBytes(item, importKey, options.maxEntryBytes);
 			if (items.length > 0 && pageBytes + itemBytes > maxBytes) {
@@ -2018,6 +2019,18 @@ export function loadMemorySnapshotPageForPeer(
 		nextPageToken: hasMore ? lastScannedToken : null,
 		hasMore: hasMore && lastScannedToken != null,
 	};
+}
+
+function assertSnapshotPageBoundary(
+	options: LoadMemorySnapshotPageForPeerOptions,
+	boundary: ReturnType<typeof getSyncResetState>,
+): void {
+	if (options.generation !== boundary.generation) throw new Error("generation_mismatch");
+	if (
+		normalizeCursor(options.snapshotId) !== boundary.snapshot_id ||
+		normalizeCursor(options.baselineCursor) !== boundary.baseline_cursor
+	)
+		throw new Error("boundary_mismatch");
 }
 
 export function hasUnsyncedSharedMemoryChanges(db: Database, limit = 25): SyncDirtyLocalState {
@@ -2614,6 +2627,7 @@ export interface FilterReplicationOpsForSyncOptions {
 	localDeviceId?: string | null;
 	applyScopeFilter?: boolean;
 	supportsReassignScope?: boolean;
+	onProjectMoveHeld?: (op: ReplicationOp, cursorBefore: string | null) => void;
 	/** Serve local-default to sync without a coordinator, under its rules, and nothing else. */
 	coordinatorFree?: CoordinatorFreeOutboundRules;
 }
@@ -2771,12 +2785,13 @@ function payloadContradictsOutboundScope(
 
 /** A copy of a memory this device stores, as sync judges who may read it. */
 interface StoredMemoryCopy {
+	memoryId: number;
 	payload: Record<string, unknown>;
 	project: string | null;
 	scopeId: string | null;
 }
 
-type OutboundRefusal = Pick<FilterReplicationSkipped, "reason"> &
+type OutboundRefusal = { projectMoveHeld?: boolean } & Pick<FilterReplicationSkipped, "reason"> &
 	Partial<Omit<FilterReplicationSkipped, "reason" | "skipped_count">>;
 
 /**
@@ -2789,8 +2804,11 @@ function storedCopyRefusal(
 	copy: StoredMemoryCopy,
 	peerDeviceId: string | null,
 	duplicated: ReadonlySet<string>,
+	projectMovePending?: OutgoingProjectMoveCheck,
 ): OutboundRefusal | null {
 	const scope = { scope_id: copy.scopeId };
+	if (copy.scopeId && projectMovePending?.(copy.scopeId, copy.memoryId))
+		return { reason: "scope_filter", scope_id: copy.scopeId, projectMoveHeld: true };
 	if (storedCopyWithheld(copy, duplicated))
 		return { reason: "scope_filter", scope_id: copy.scopeId };
 	if (
@@ -2807,6 +2825,17 @@ function storedCopyRefusal(
 	if (!syncProjectAllowed(db, copy.project, peerDeviceId))
 		return { reason: "project_filter", project: copy.project };
 	return null;
+}
+
+function recordOutboundRefusal(
+	skipped: Parameters<typeof addSkipped>[0],
+	op: ReplicationOp,
+	{ projectMoveHeld, ...refusal }: OutboundRefusal,
+	cursor: string | null,
+	options: FilterReplicationOpsForSyncOptions,
+): void {
+	if (projectMoveHeld) options.onProjectMoveHeld?.(op, cursor);
+	addSkipped(skipped, op, refusal);
 }
 
 /** The actor a store's memories carry before it adopts a device identity. */
@@ -2922,6 +2951,7 @@ interface OutboundPage {
 	duplicated: Set<string>;
 	localDeviceId: string | null;
 	coordinatorFree: CoordinatorFreeWindow;
+	projectMovePending: OutgoingProjectMoveCheck;
 }
 
 function outboundPage(
@@ -2939,6 +2969,7 @@ function outboundPage(
 		duplicated: duplicatedCopyKeys(db, memories),
 		localDeviceId: options.localDeviceId ?? null,
 		coordinatorFree: lane ? { open: lane.peerEligible() } : null,
+		projectMovePending: createOutgoingProjectMoveCheck(db),
 	};
 }
 
@@ -3026,12 +3057,13 @@ function outboundDecision(
 	const copy = currentCopyForOp(page, op);
 	if (!copy || copy.row.active === 0 || copy.row.deleted_at) return { refusal: scopeRefusal };
 	const readable = {
+		memoryId: copy.row.id,
 		payload: buildPayloadFromMemoryRow(copy.row) as unknown as Record<string, unknown>,
 		project: copy.sessionProject,
 		scopeId: cleanText(copy.row.scope_id),
 	};
 	const refusal =
-		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated) ??
+		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated, page.projectMovePending) ??
 		coordinatorFreeCopyRefusal(db, page, copy.row);
 	if (refusal) return { refusal };
 	return { op: { ...op, payload_json: toJson(currentOpPayload(op, payload, copy)) } };
@@ -3048,7 +3080,7 @@ export function opsStillSendableToPeer(
 	ops: ReplicationOp[],
 	peerDeviceId: string,
 	localDeviceId: string | null,
-	options: Pick<FilterReplicationOpsForSyncOptions, "coordinatorFree"> = {},
+	options: Pick<FilterReplicationOpsForSyncOptions, "coordinatorFree" | "onProjectMoveHeld"> = {},
 ): ReplicationOp[] {
 	const page = outboundPage(db, ops, { localDeviceId, coordinatorFree: options.coordinatorFree });
 	return ops.flatMap((op) => {
@@ -3058,6 +3090,7 @@ export function opsStillSendableToPeer(
 		// A lane deletion is decided again too: its copy must still be deleted and readable.
 		if (!opCarriesMemoryContent(op, payload) && !page.coordinatorFree) return [op];
 		const decision = outboundDecision(db, op, payload, peerDeviceId, page);
+		if (decision.refusal?.projectMoveHeld) options.onProjectMoveHeld?.(op, null);
 		return decision.refusal ? [] : [decision.op];
 	});
 }
@@ -3336,7 +3369,7 @@ export function filterReplicationOpsForSyncWithStatus(
 			}
 			const decision = page ? outboundDecision(db, op, payload, peerDeviceId, page) : { op };
 			if (decision.refusal) {
-				addSkipped(skipped, op, decision.refusal);
+				recordOutboundRefusal(skipped, op, decision.refusal, nextCursor, options);
 				nextCursor = computeCursor(op.created_at, op.op_id);
 				continue;
 			}

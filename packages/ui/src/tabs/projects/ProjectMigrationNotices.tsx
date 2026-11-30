@@ -1,4 +1,4 @@
-import type { ProjectMoveIssue } from "@codemem/core";
+import type { ProjectMoveIssue, ProjectMoveUnmatchedReceived } from "@codemem/core";
 
 function notice(issue: ProjectMoveIssue): string {
 	const names = issue.devices.map(({ name }) => name).join(", ");
@@ -24,14 +24,26 @@ function notice(issue: ProjectMoveIssue): string {
 	}
 }
 
-export function ProjectMigrationNotices({ issues }: { issues?: readonly ProjectMoveIssue[] }) {
-	if (!issues?.length) return null;
+export function ProjectMigrationNotices({
+	issues = [],
+	unmatchedReceived = [],
+}: {
+	issues?: readonly ProjectMoveIssue[];
+	unmatchedReceived?: readonly ProjectMoveUnmatchedReceived[];
+}) {
+	if (!issues.length && !unmatchedReceived.length) return null;
 	return (
 		<section className="settings-note" aria-label="Project sharing migration" role="status">
 			<ul>
 				{issues.map((issue) => (
 					<li key={`${issue.projectIdentity}:${issue.reason}`}>
 						<strong>{issue.projectName}:</strong> {notice(issue)}
+					</li>
+				))}
+				{unmatchedReceived.map(({ sourceScopeId, label, memoryCount }) => (
+					<li key={sourceScopeId}>
+						<strong>{label}:</strong> {memoryCount} {memoryCount === 1 ? "memory" : "memories"} from
+						other devices can’t be matched to a Project yet.
 					</li>
 				))}
 			</ul>

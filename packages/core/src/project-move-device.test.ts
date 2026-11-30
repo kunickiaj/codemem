@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
-import { connectReadOnly } from "./db.js";
+import { connect, connectReadOnly } from "./db.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { verifyAuthenticatedMemorySource } from "./memory-source-identity.js";
@@ -22,6 +22,7 @@ import {
 } from "./project-move-arrival-plan.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { projectMoveSourceCounts, restampLocalProjectMoves } from "./project-move-device.js";
+import * as repositoryEvidence from "./repository-mapping-aliases.js";
 import {
 	getEffectiveCachedScopeAuthorization,
 	refreshScopeMembershipCache,
@@ -40,6 +41,8 @@ import {
 	filterReplicationOpsForSync,
 	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
+	opsStillSendableToPeer,
+	recordReplicationOp,
 	recordScopeReassignment,
 } from "./sync-replication.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
@@ -146,6 +149,7 @@ function announce(
 		proof?: boolean;
 		listMoves?: () => Promise<unknown>;
 		onlyBoundary?: boolean;
+		onlySource?: boolean;
 		remapProjects?: boolean;
 		enrolledPeople?: Record<string, string>;
 	} = {},
@@ -166,7 +170,8 @@ function announce(
 		syncBoundaryMigrationEnabled: overrides.remapProjects ?? true,
 		fetchers: {
 			async listScopes() {
-				return { version: 1, items: overrides.onlyBoundary ? [target] : [scope, target] };
+				const items = overrides.onlySource ? [scope] : [scope, target];
+				return { version: 1, items: overrides.onlyBoundary ? [target] : items };
 			},
 			async getScopeSnapshot(_group, id) {
 				const selected = id === source ? scope : target;
@@ -265,7 +270,7 @@ it("does not change a named Project without a matching current mapping", async (
 	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({ held: true });
 });
 
-it("records the move while disabled but does not remap or continue restamping", async () => {
+it("records the move while disabled but does not remap or restamp", async () => {
 	mapping();
 	const id = memory();
 	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
@@ -273,8 +278,6 @@ it("records the move while disabled but does not remap or continue restamping", 
 	expect(getProjectBoundaryMigrationHold(db(), boundary)).toMatchObject({ held: true });
 	expect(mappedScope()).toBe(source);
 
-	await announce();
-	expect(mappedScope()).toBe(boundary);
 	const backup = vi.spyOn(db(), "backup");
 	await restampLocalProjectMoves(store);
 	expect(scopeOf(id)).toBe(source);
@@ -289,6 +292,257 @@ it("does not restamp if it cannot publish a private backup", async () => {
 
 	await expect(restampLocalProjectMoves(store)).rejects.toThrow("backup");
 	expect(scopeOf(id)).toBe(source);
+});
+
+it.each(["remapped", "remapped then disabled", "receive-only", "no move"])(
+	"serves an offline write only at its current Project boundary (%s)",
+	async (state) => {
+		const moved = state.startsWith("remapped");
+		mapping();
+		if (state === "receive-only") vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
+		if (state === "remapped then disabled") {
+			await announce();
+			vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "off");
+		}
+		const id = memory({ id: "offline-write" });
+		recordReplicationOp(db(), { memoryId: id, opType: "upsert", deviceId: self, scopeId: source });
+		if (state !== "remapped then disabled")
+			await announce(
+				state === "no move" ? { listMoves: async () => ({ moves: [] }) } : { remapProjects: moved },
+			);
+		const read = (scopeId: string) => {
+			const ops = db()
+				.prepare("SELECT * FROM replication_ops WHERE scope_id = ?")
+				.all(scopeId) as ReplicationOp[];
+			return filterReplicationOpsForSync(db(), ops, peer, { localDeviceId: self, scopeId })[0];
+		};
+		const reset = getSyncResetState(db(), source);
+		const older = loadMemorySnapshotPageForPeer(db(), {
+			peerDeviceId: peer,
+			scopeId: source,
+			snapshotId: reset.snapshot_id,
+			baselineCursor: reset.baseline_cursor,
+			generation: reset.generation,
+		});
+		expect.soft(read(source)).toHaveLength(moved ? 0 : 1);
+		expect(older.items).toHaveLength(moved ? 0 : 1);
+		if (!moved) return;
+
+		await restampLocalProjectMoves(store);
+		const sent = read(boundary);
+		expect(sent).toHaveLength(1);
+		const receiver = connect(":memory:");
+		try {
+			for (let retry = 0; retry < 2; retry++)
+				expect(applyReplicationOps(receiver, sent, peer).errors).toEqual([]);
+			expect(
+				receiver
+					.prepare("SELECT scope_id FROM memory_items WHERE import_key = 'offline-write'")
+					.pluck()
+					.all(),
+			).toEqual([boundary]);
+		} finally {
+			receiver.close();
+		}
+	},
+);
+
+function outboundSnapshot(scopeId: string, database = db(), limit?: number) {
+	const reset = getSyncResetState(database, scopeId);
+	return loadMemorySnapshotPageForPeer(database, {
+		peerDeviceId: peer,
+		scopeId,
+		snapshotId: reset.snapshot_id,
+		baselineCursor: reset.baseline_cursor,
+		generation: reset.generation,
+		limit,
+	}).items;
+}
+
+function opsIn(scopeId: string) {
+	return db()
+		.prepare("SELECT * FROM replication_ops WHERE scope_id = ?")
+		.all(scopeId) as ReplicationOp[];
+}
+
+const movePageTransports = ["incremental pull", "snapshot", "push recheck"] as const;
+type MovePageTransport = (typeof movePageTransports)[number];
+
+function movePageKeys(transport: MovePageTransport) {
+	if (transport === "snapshot")
+		return outboundSnapshot(source, db(), 3).map(({ entity_id }) => entity_id);
+	const ops = opsIn(source);
+	const allowed =
+		transport === "push recheck"
+			? opsStillSendableToPeer(db(), ops, peer, self)
+			: filterReplicationOpsForSync(db(), ops, peer, { localDeviceId: self, scopeId: source })[0];
+	return allowed
+		.filter(({ op_type }) => op_type === "upsert")
+		.map(({ entity_id }) => entity_id)
+		.sort();
+}
+
+function recordOlderCopies(ids: number[]) {
+	for (const memoryId of ids)
+		recordReplicationOp(db(), { memoryId, opType: "upsert", deviceId: self, scopeId: source });
+}
+
+it.each(movePageTransports)(
+	"reads repository evidence once for a mixed page with 24 pending moves (%s)",
+	async (transport) => {
+		mapping();
+		const moving = Array.from({ length: 24 }, (_, index) =>
+			memory({ id: `moving-${index}`, origin: index % 2 === 0 ? self : "local" }),
+		);
+		recordOlderCopies([
+			...moving,
+			memory({ id: "received", origin: peer }),
+			memory({ id: "unrelated", project: "https://git.example.test/org/unrelated.git" }),
+		]);
+		await announce();
+		const read = vi.spyOn(repositoryEvidence, "readRepositoryIdentitySnapshot");
+
+		expect(movePageKeys(transport)).toEqual(["received", "unrelated"]);
+		expect(read).toHaveBeenCalledOnce();
+		read.mockClear();
+		db()
+			.prepare(`UPDATE sessions SET git_remote = ?
+		WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`)
+			.run("https://git.example.test/org/unrelated.git", moving[0]);
+		expect(movePageKeys(transport)).toEqual(["moving-0", "received", "unrelated"]);
+		expect(read).toHaveBeenCalledOnce();
+	},
+);
+
+it.each(movePageTransports)(
+	"skips repository evidence before adoption and after restamping (%s)",
+	async (transport) => {
+		mapping();
+		recordOlderCopies([memory({ id: "local-copy" }), memory({ id: "received", origin: peer })]);
+		await announce({ onlySource: true });
+		const read = vi.spyOn(repositoryEvidence, "readRepositoryIdentitySnapshot");
+		expect(movePageKeys(transport)).toEqual(["local-copy", "received"]);
+		expect(read).not.toHaveBeenCalled();
+
+		await announce();
+		await restampLocalProjectMoves(store);
+		read.mockClear();
+		expect(movePageKeys(transport)).toEqual(["received"]);
+		expect(read).not.toHaveBeenCalled();
+	},
+);
+
+it.each(["incremental pull", "snapshot", "push"] as const)(
+	"holds a claimable local write without stalling received copies (%s)",
+	async (transport) => {
+		mapping();
+		const id = memory({ id: "startup-offline-write", origin: "local" });
+		const received = memory({ id: "received-while-moving", origin: peer });
+		for (const [index, memoryId] of [id, received].entries())
+			recordReplicationOp(db(), {
+				memoryId,
+				opType: "upsert",
+				deviceId: self,
+				scopeId: source,
+				createdAt: `2026-11-28T00:00:0${index}.000Z`,
+			});
+		await announce();
+		const held = vi.fn();
+		const outbound = (scopeId: string) => {
+			if (transport === "snapshot") return outboundSnapshot(scopeId);
+			const ops = opsIn(scopeId);
+			if (transport === "push")
+				return opsStillSendableToPeer(db(), ops, peer, self, { onProjectMoveHeld: held });
+			return filterReplicationOpsForSync(db(), ops, peer, {
+				localDeviceId: self,
+				scopeId,
+				onProjectMoveHeld: held,
+			})[0];
+		};
+		expect(outbound(source).map(({ entity_id }) => entity_id)).toEqual(["received-while-moving"]);
+		if (transport !== "snapshot")
+			expect(held).toHaveBeenCalledWith(
+				expect.objectContaining({ entity_id: "startup-offline-write" }),
+				null,
+			);
+		await restampLocalProjectMoves(store);
+		expect(outbound(boundary)).toHaveLength(1);
+		const [sent] = filterReplicationOpsForSync(db(), opsIn(boundary), peer, {
+			localDeviceId: self,
+			scopeId: boundary,
+		});
+		const receiver = connect(":memory:");
+		try {
+			for (let retry = 0; retry < 2; retry++)
+				expect(applyReplicationOps(receiver, sent, peer).errors).toEqual([]);
+			expect(
+				receiver
+					.prepare("SELECT scope_id FROM memory_items WHERE import_key = 'startup-offline-write'")
+					.pluck()
+					.all(),
+			).toEqual([boundary]);
+		} finally {
+			receiver.close();
+		}
+	},
+);
+
+it("serves older copies when the refresh failed before adopting a move", async () => {
+	mapping();
+	await announce({ remapProjects: false, onlySource: true });
+	memory({ id: "received-at-start", origin: peer });
+	memory({ id: "own-at-start" });
+	const refresh = await announce({
+		listMoves: async () => {
+			throw new Error("coordinator offline");
+		},
+	});
+	expect(refresh.status).toBe("stale");
+	expect(outboundSnapshot(source).map(({ entity_id }) => entity_id)).toEqual([
+		"own-at-start",
+		"received-at-start",
+	]);
+});
+
+it("continues snapshot pagination past a held copy without sending it", async () => {
+	mapping();
+	memory({ id: "a-received", origin: peer });
+	memory({ id: "b-held", origin: "" });
+	memory({ id: "c-received", origin: peer });
+	await announce();
+	const reset = getSyncResetState(db(), source);
+	const options = {
+		peerDeviceId: peer,
+		scopeId: source,
+		snapshotId: reset.snapshot_id,
+		baselineCursor: reset.baseline_cursor,
+		generation: reset.generation,
+		limit: 1,
+	};
+	const first = loadMemorySnapshotPageForPeer(db(), options);
+	expect(first.items.map(({ entity_id }) => entity_id)).toEqual(["a-received"]);
+	expect(first.nextPageToken).toBeTruthy();
+	const last = loadMemorySnapshotPageForPeer(db(), { ...options, pageToken: first.nextPageToken });
+	expect(last.items.map(({ entity_id }) => entity_id)).toEqual(["c-received"]);
+	expect(last.nextPageToken).toBeNull();
+});
+
+it("releases old writes after a successful empty move-log read", async () => {
+	mapping();
+	await announce({ remapProjects: false, onlySource: true });
+	memory({ id: "still-older" });
+	const listMoves = vi.fn(async () => ({ moves: [] }));
+	await announce({ onlySource: true, listMoves });
+	expect(listMoves).toHaveBeenCalledOnce();
+	getSyncResetState(db(), source);
+	const reopened = connectReadOnly(dbPath);
+	try {
+		expect(outboundSnapshot(source, reopened).map(({ entity_id }) => entity_id)).toEqual([
+			"still-older",
+		]);
+	} finally {
+		reopened.close();
+	}
 });
 
 it("moves only own rows of the matching Project and source, with a private backup", async () => {

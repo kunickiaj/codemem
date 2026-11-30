@@ -24,9 +24,11 @@ import {
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
 	refreshConfiguredScopeMembershipCache,
+	refreshProjectMovesBeforeSync,
 	rememberPeerProjectFilterManagement,
 	removePeerFromThisDevice,
 	resolveDbPath,
+	restampLocalProjectMoves,
 	runSyncPass,
 	schema,
 	syncPassPreflight,
@@ -276,17 +278,20 @@ addDeprecatedLifecycleCommand("restart");
 // ---- sync once ----
 
 /**
- * A one-shot sync is a new process, and a transitioned group transfers only
- * within a window that this process's own verified refresh opens. So `sync
- * once` refreshes first when the store has a transitioned group. Other groups
- * keep their behavior and are not refreshed here. When the coordinator cannot
- * be reached the sync still runs, and transitioned scopes wait.
+ * Migration checks every configured group before sync. Otherwise, only a
+ * transitioned group needs a refresh to open this process's transfer window.
+ * Sync still runs if the coordinator cannot be reached.
  */
 async function refreshBeforeSyncOnce(
 	store: MemoryStore,
 	keysDir: string | undefined,
 	options: { json: boolean },
 ): Promise<void> {
+	const config = readCoordinatorSyncConfig();
+	if (config.syncBoundaryMigrationEnabled) {
+		await refreshProjectMovesBeforeSync(store.db, config, { keysDir, dbPath: store.dbPath });
+		return;
+	}
 	if (!hasTransitionedGroup(store.db)) return;
 	try {
 		await refreshConfiguredScopeMembershipCache(store.db, undefined, {
@@ -298,6 +303,22 @@ async function refreshBeforeSyncOnce(
 		if (!options.json)
 			p.log.warn(
 				`Could not refresh coordinator memberships before syncing: ${error instanceof Error ? error.message : String(error)}`,
+			);
+	}
+}
+
+async function prepareSyncOnce(
+	store: MemoryStore,
+	keysDir: string | undefined,
+	options: { json: boolean },
+): Promise<void> {
+	await refreshBeforeSyncOnce(store, keysDir, options);
+	try {
+		await restampLocalProjectMoves(store);
+	} catch (error) {
+		if (!options.json)
+			p.log.warn(
+				`Could not finish local Project moves before syncing: ${error instanceof Error ? error.message : String(error)}`,
 			);
 	}
 }
@@ -361,7 +382,7 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 			return;
 		}
 
-		await refreshBeforeSyncOnce(store, keysDir, { json: opts.json === true });
+		await prepareSyncOnce(store, keysDir, { json: opts.json === true });
 		let hadFailure = false;
 		const results: Array<{
 			peer_device_id: string;
