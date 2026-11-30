@@ -147,6 +147,7 @@ function announce(
 		source?: string;
 		boundary?: string;
 		proof?: boolean;
+		boundaryMembershipEpoch?: number;
 		listMoves?: () => Promise<unknown>;
 		onlyBoundary?: boolean;
 		onlySource?: boolean;
@@ -165,6 +166,13 @@ function announce(
 		scope_id: overrides.boundary ?? boundary,
 		kind: "managed_project",
 	});
+	const ownMemberships = [
+		cacheMember(scope, self),
+		{
+			...cacheMember(target, self),
+			membership_epoch: overrides.boundaryMembershipEpoch ?? target.membership_epoch,
+		},
+	].filter(({ scope_id }) => scope_id === source || overrides.proof !== false);
 	return refreshScopeMembershipCache(db(), {
 		...options,
 		syncBoundaryMigrationEnabled: overrides.remapProjects ?? true,
@@ -175,8 +183,10 @@ function announce(
 			},
 			async getScopeSnapshot(_group, id) {
 				const selected = id === source ? scope : target;
-				const members = [cacheMember(selected, peer)];
-				if (id === source || overrides.proof !== false) members.push(cacheMember(selected, self));
+				const members = [
+					cacheMember(selected, peer),
+					...ownMemberships.filter(({ scope_id }) => scope_id === id),
+				];
 				for (const device of Object.keys(overrides.enrolledPeople ?? {})) {
 					if (device !== peer && device !== self) members.push(cacheMember(selected, device));
 				}
@@ -386,6 +396,47 @@ function recordOlderCopies(ids: number[]) {
 	for (const memoryId of ids)
 		recordReplicationOp(db(), { memoryId, opType: "upsert", deviceId: self, scopeId: source });
 }
+
+it.each(["destination access is revoked", "the daemon needs attention"])(
+	"keeps adopted copies off the older setup while %s",
+	async (blocker) => {
+		mapping();
+		const moving = memory({ id: "moving-copy" });
+		recordOlderCopies([
+			moving,
+			memory({ id: "unmoved-copy", project: "https://git.example.test/org/unmoved.git" }),
+		]);
+		expect((await announce()).status).toBe("refreshed");
+		expect(mappedScope()).toBe(boundary);
+		vi.spyOn(db(), "backup").mockRejectedValueOnce(new Error("backup write failed"));
+		await expect(restampLocalProjectMoves(store)).rejects.toThrow("backup");
+
+		if (blocker === "destination access is revoked") {
+			expect((await announce({ proof: false })).status).toBe("refreshed");
+			expect(
+				getEffectiveCachedScopeAuthorization(db(), { deviceId: self, scopeId: boundary })
+					.authorized,
+			).toBe(false);
+		} else {
+			db().exec("INSERT INTO sync_daemon_state(id, phase) VALUES (1, 'needs_attention')");
+		}
+		await restampLocalProjectMoves(store);
+		expect(scopeOf(moving)).toBe(source);
+		for (const transport of movePageTransports) {
+			expect(movePageKeys(transport)).toEqual(["unmoved-copy"]);
+		}
+
+		if (blocker === "destination access is revoked")
+			expect((await announce({ boundaryMembershipEpoch: 2 })).status).toBe("refreshed");
+		else db().exec("UPDATE sync_daemon_state SET phase = NULL");
+		await restampLocalProjectMoves(store);
+		expect(scopeOf(moving)).toBe(boundary);
+		expect(outboundSnapshot(boundary).map(({ entity_id }) => entity_id)).toEqual(["moving-copy"]);
+		for (const transport of movePageTransports) {
+			expect(movePageKeys(transport)).toEqual(["unmoved-copy"]);
+		}
+	},
+);
 
 it.each(movePageTransports)(
 	"reads repository evidence once for a mixed page with 24 pending moves (%s)",

@@ -380,15 +380,16 @@ function isOutgoingProjectMovePending(
 		!tableExists(db, "project_boundary_migrations")
 	)
 		return false;
-	const moves = db
+	const projects = db
 		.prepare(
-			`SELECT move.boundary_scope_id AS boundary, mapping.workspace_identity AS project
+			`SELECT mapping.workspace_identity
 		 FROM project_boundary_migrations AS move
 		 JOIN project_scope_mappings AS mapping ON mapping.scope_id = move.boundary_scope_id
 		 WHERE move.source_scope_id = ? AND move.state = 'committed' AND mapping.source = ?`,
 		)
-		.all(sourceScopeId, MOVE_MAPPING) as Array<{ boundary: string; project: string }>;
-	if (!moves.length || needsAttention(db)) return false;
+		.pluck()
+		.all(sourceScopeId, MOVE_MAPPING) as string[];
+	if (!projects.length) return false;
 	const row = db.prepare(`${MEMORY_EVIDENCE} AND m.id = ?`).get(sourceScopeId, memoryId) as
 		| MemoryEvidence
 		| undefined;
@@ -397,9 +398,7 @@ function isOutgoingProjectMovePending(
 	if (typeof self !== "string" || !restampOriginMatches(db, row, self, canClaimLocalOrigin))
 		return false;
 	const project = localProject(row, readRepositories(), sourceScopeId);
-	return moves.some(
-		(move) => move.project === project && authorizedBoundary(db, move.boundary) === self,
-	);
+	return project !== null && projects.includes(project);
 }
 
 export function hasLocalProjectMoves(db: Database): boolean {
