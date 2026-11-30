@@ -13,6 +13,12 @@ import { and, desc, eq, gt, isNotNull, isNull, like, or, sql } from "drizzle-orm
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
+import {
+	hasCurrentLegacyAdmission,
+	type LegacySourceCutoffSelection,
+	legacySourceSendRefusal,
+	requireLegacySourceAdmission,
+} from "./legacy-source-cutoff.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
 import { memoryWrittenHere, recordOpCopy } from "./memory-copy-provenance.js";
 import {
@@ -185,6 +191,9 @@ export type LoadReplicationOpsForPeerResult =
 export interface LoadMemorySnapshotPageForPeerOptions {
 	/** Direct-source reset lane; the HTTP caller must require its own local device ID. */
 	sourceDeviceId?: string;
+	/** Authenticated local identity, distinct from the direct-source filter. */
+	localDeviceId?: string | null;
+	legacySourceCutoff?: LegacySourceCutoffSelection;
 	limit?: number;
 	/** Serialized size cap for the returned items. Defaults to SYNC_PAGE_MAX_BYTES. */
 	maxBytes?: number;
@@ -1738,6 +1747,7 @@ function snapshotItemForPeer(
 	};
 	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, projectMovePending))
 		return null;
+	if (snapshotCopyCutoffRefuses(db, copy.scopeId, row.memory.id, importKey, options)) return null;
 	const deleted = Boolean(row.memory.deleted_at) || row.memory.active === 0;
 	const clock = [
 		Number(row.memory.rev ?? 0),
@@ -1760,6 +1770,28 @@ function snapshotItemForPeer(
 		clock_updated_at: clock[1],
 		clock_device_id: clock[2],
 	};
+}
+
+function snapshotCopyCutoffRefuses(
+	db: Database,
+	scopeId: string | null,
+	memoryId: number,
+	importKey: string,
+	{
+		legacySourceCutoff: cutoff,
+		localDeviceId,
+		sourceDeviceId,
+	}: LoadMemorySnapshotPageForPeerOptions,
+): boolean {
+	if (!scopeId || !cutoff?.scopeIds.has(scopeId)) return false;
+	const reason = legacySourceSendRefusal(db, {
+		sourceScopeId: scopeId,
+		localDeviceId: localDeviceId ?? sourceDeviceId,
+		copy: { memoryId, importKey },
+	});
+	if (!reason) return false;
+	cutoff.onRefusal?.(scopeId, reason);
+	return true;
 }
 
 export interface CoordinatorFreeSnapshotPageOptions {
@@ -1918,22 +1950,15 @@ export function loadMemorySnapshotPageForPeer(
 	options: LoadMemorySnapshotPageForPeerOptions,
 ): LoadMemorySnapshotPageForPeerResult {
 	const effectiveScopeId = normalizeSyncStateScopeId(options.scopeId);
+	const cutoff = options.legacySourceCutoff;
+	if (!db.inTransaction && cutoff?.scopeIds.has(effectiveScopeId))
+		return db.transaction(() => loadMemorySnapshotPageForPeer(db, options))();
+	// An empty final page would incorrectly finish bootstrap for a held source.
+	if (cutoff?.scopeIds.has(effectiveScopeId))
+		requireLegacySourceAdmission(db, effectiveScopeId, cutoff.admission);
 	const boundary = getSyncResetState(db, options.scopeId);
-	if (options.scopeId !== undefined) {
-		const scope = db
-			.prepare("SELECT authority_type FROM replication_scopes WHERE scope_id = ? LIMIT 1")
-			.get(effectiveScopeId) as { authority_type?: string | null } | undefined;
-		if (scope?.authority_type === "local") {
-			return { boundary, items: [], nextPageToken: null, hasMore: false };
-		}
-	}
-	assertSnapshotPageBoundary(options, boundary);
-	if (
-		options.scopeId !== undefined &&
-		snapshotScopeBlocked(db, effectiveScopeId, cleanText(options.peerDeviceId))
-	) {
+	if (!canReadSnapshotBoundary(db, options, effectiveScopeId, boundary))
 		return { boundary, items: [], nextPageToken: null, hasMore: false };
-	}
 
 	// Cap raised to 5000 to support elevated bootstrap page sizes (default 2000).
 	const limit = Math.max(1, Math.min(options.limit ?? 200, 5000));
@@ -2019,6 +2044,27 @@ export function loadMemorySnapshotPageForPeer(
 		nextPageToken: hasMore ? lastScannedToken : null,
 		hasMore: hasMore && lastScannedToken != null,
 	};
+}
+
+function canReadSnapshotBoundary(
+	db: Database,
+	options: LoadMemorySnapshotPageForPeerOptions,
+	effectiveScopeId: string,
+	boundary: SyncResetBoundary,
+): boolean {
+	if (options.scopeId !== undefined) {
+		const scope = db
+			.prepare<[string], { authority_type: string | null }>(
+				"SELECT authority_type FROM replication_scopes WHERE scope_id = ? LIMIT 1",
+			)
+			.get(effectiveScopeId);
+		if (scope?.authority_type === "local") return false;
+	}
+	assertSnapshotPageBoundary(options, boundary);
+	return (
+		options.scopeId === undefined ||
+		!snapshotScopeBlocked(db, effectiveScopeId, cleanText(options.peerDeviceId))
+	);
 }
 
 function assertSnapshotPageBoundary(
@@ -2628,6 +2674,8 @@ export interface FilterReplicationOpsForSyncOptions {
 	applyScopeFilter?: boolean;
 	supportsReassignScope?: boolean;
 	onProjectMoveHeld?: (op: ReplicationOp, cursorBefore: string | null) => void;
+	/** Internal opt-in. Passing no selection preserves the ordinary outbound decision. */
+	legacySourceCutoff?: LegacySourceCutoffSelection;
 	/** Serve local-default to sync without a coordinator, under its rules, and nothing else. */
 	coordinatorFree?: CoordinatorFreeOutboundRules;
 }
@@ -2661,9 +2709,16 @@ function coordinatorFreeOpAllowed(op: ReplicationOp, page: OutboundPage | null):
 	);
 }
 
-/** A window skips a retired memory's op, and a lane window skips every op the lane can't carry. */
-function outboundWindowRefuses(db: Database, page: OutboundPage | null, op: ReplicationOp) {
-	return retirementBlocksMemoryOp(db, op) || coordinatorFreeRefusesOp(page, op);
+/** A window skips retired memory and checks selected source scopes before any op can exit early. */
+function outboundWindowRefusal(
+	db: Database,
+	page: OutboundPage | null,
+	op: ReplicationOp,
+	cutoff: LegacySourceCutoffSelection | undefined,
+): OutboundRefusal | null {
+	if (retirementBlocksMemoryOp(db, op) || coordinatorFreeRefusesOp(page, op))
+		return { reason: "scope_filter", scope_id: cleanText(op.scope_id) };
+	return page ? legacyOpRefusal(db, page, op, cutoff) : null;
 }
 
 /** Local-default goes only to sync without a coordinator. */
@@ -2938,6 +2993,41 @@ function currentCopyForOp(page: OutboundPage, op: ReplicationOp): CurrentCopy | 
 	return current ? copy : null;
 }
 
+function legacyOpRefusal(
+	db: Database,
+	page: OutboundPage,
+	op: ReplicationOp,
+	cutoff: LegacySourceCutoffSelection | undefined,
+): OutboundRefusal | null {
+	if (!cutoff?.scopeIds.size) return null;
+	const opScope = cleanText(op.scope_id);
+	// A cleanup can name its affected scope in the payload instead of the envelope.
+	const cleanupScope =
+		op.op_type === ACCESS_CLEANUP_OP_TYPE ? parseAccessCleanupPayload(op).cleanup_scope_id : null;
+	for (const scopeId of new Set([opScope, cleanupScope])) {
+		if (!scopeId || !cutoff.scopeIds.has(scopeId)) continue;
+		if (!hasCurrentLegacyAdmission(db, scopeId, cutoff.admission))
+			return { reason: "scope_filter", scope_id: scopeId, projectMoveHeld: true };
+		const row = currentCopyForOp(page, op)?.row;
+		const reason = legacySourceSendRefusal(db, {
+			sourceScopeId: scopeId,
+			localDeviceId: page.localDeviceId,
+			copy: row?.scope_id === scopeId ? { memoryId: row.id, importKey: op.entity_id } : undefined,
+		});
+		if (!reason) continue;
+		cutoff.onRefusal?.(scopeId, reason);
+		return {
+			reason: "scope_filter",
+			scope_id: scopeId,
+			projectMoveHeld:
+				reason === "source_paused" ||
+				reason === "source_state_unavailable" ||
+				reason === "participant_author_unclassified",
+		};
+	}
+	return null;
+}
+
 /**
  * What outbound decisions on one window of ops read from the store, loaded once
  * for the window: the stored copy each op names, and which of those copies share
@@ -3073,26 +3163,57 @@ function outboundDecision(
  * The ops of an outbound batch as they may go to the peer now, decided and built
  * immediately before the batch is serialized. A push spans network waits and
  * split retries, and a memory can move, turn private or change meanwhile. Ops
- * that carry no content keep the checks they passed when the window was read.
+ * that carry no content keep their ordinary window checks, but must still
+ * pass a selected legacy-source cutoff.
  */
 export function opsStillSendableToPeer(
 	db: Database,
 	ops: ReplicationOp[],
 	peerDeviceId: string,
 	localDeviceId: string | null,
-	options: Pick<FilterReplicationOpsForSyncOptions, "coordinatorFree" | "onProjectMoveHeld"> = {},
+	options: Pick<
+		FilterReplicationOpsForSyncOptions,
+		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff"
+	> = {},
+): ReplicationOp[] {
+	const read = () => readOpsStillSendableToPeer(db, ops, peerDeviceId, localDeviceId, options);
+	return options.legacySourceCutoff?.scopeIds.size ? db.transaction(read)() : read();
+}
+
+function readOpsStillSendableToPeer(
+	db: Database,
+	ops: ReplicationOp[],
+	peerDeviceId: string,
+	localDeviceId: string | null,
+	options: Pick<
+		FilterReplicationOpsForSyncOptions,
+		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff"
+	>,
 ): ReplicationOp[] {
 	const page = outboundPage(db, ops, { localDeviceId, coordinatorFree: options.coordinatorFree });
 	return ops.flatMap((op) => {
-		const payload = op.entity_type === "memory_item" ? parsePayload(op.payload_json) : null;
-		// A lane batch carries only lane ops, and none once the peer is no longer eligible.
-		if (coordinatorFreeRefusesOp(page, op)) return [];
-		// A lane deletion is decided again too: its copy must still be deleted and readable.
-		if (!opCarriesMemoryContent(op, payload) && !page.coordinatorFree) return [op];
-		const decision = outboundDecision(db, op, payload, peerDeviceId, page);
+		const decision = finalOutboundDecision(db, page, op, peerDeviceId, options.legacySourceCutoff);
 		if (decision.refusal?.projectMoveHeld) options.onProjectMoveHeld?.(op, null);
 		return decision.refusal ? [] : [decision.op];
 	});
+}
+
+function finalOutboundDecision(
+	db: Database,
+	page: OutboundPage,
+	op: ReplicationOp,
+	peerDeviceId: string,
+	cutoff: LegacySourceCutoffSelection | undefined,
+): OutboundDecision {
+	const refusal = legacyOpRefusal(db, page, op, cutoff);
+	if (refusal) return { refusal };
+	// A lane batch carries only lane ops, and none once the peer is no longer eligible.
+	if (coordinatorFreeRefusesOp(page, op))
+		return { refusal: { reason: "scope_filter", scope_id: cleanText(op.scope_id) } };
+	const payload = op.entity_type === "memory_item" ? parsePayload(op.payload_json) : null;
+	// A lane deletion is decided again too: its copy must still be deleted and readable.
+	if (!opCarriesMemoryContent(op, payload) && !page.coordinatorFree) return { op };
+	return outboundDecision(db, op, payload, peerDeviceId, page);
 }
 
 function existingMemoryFilterContext(
@@ -3310,16 +3431,21 @@ export function filterReplicationOpsForSyncWithStatus(
 	peerDeviceId: string | null,
 	options: FilterReplicationOpsForSyncOptions = {},
 ): [ReplicationOp[], string | null, FilterReplicationSkipped | null] {
+	const applyScopeFilter = options.applyScopeFilter !== false;
+	if (!db.inTransaction && applyScopeFilter && options.legacySourceCutoff?.scopeIds.size)
+		return db.transaction(() =>
+			filterReplicationOpsForSyncWithStatus(db, ops, peerDeviceId, options),
+		)();
 	const allowed: ReplicationOp[] = [];
 	let nextCursor: string | null = null;
 	const skipped = { count: 0, first: null as FilterReplicationSkipped | null };
-	const applyScopeFilter = options.applyScopeFilter !== false;
 	// Outbound ops are decided with their window's copies; inbound validation skips the scope filter.
 	const page = applyScopeFilter ? outboundPage(db, ops, options) : null;
 	for (const op of page?.ops ?? ops) {
 		let outbound = op;
-		if (outboundWindowRefuses(db, page, op)) {
-			addSkipped(skipped, op, { reason: "scope_filter", scope_id: cleanText(op.scope_id) });
+		const windowRefusal = outboundWindowRefusal(db, page, op, options.legacySourceCutoff);
+		if (windowRefusal) {
+			recordOutboundRefusal(skipped, op, windowRefusal, nextCursor, options);
 			nextCursor = computeCursor(op.created_at, op.op_id);
 			continue;
 		}
@@ -3381,25 +3507,9 @@ export function filterReplicationOpsForSyncWithStatus(
 				nextCursor = computeCursor(op.created_at, op.op_id);
 				continue;
 			}
-			if (
-				(replicationOpRequiresPersonalScopeAuthorization(op, payload) ||
-					!syncVisibilityAllowed(payload)) &&
-				!peerCanSyncPrivateOpByPersonalScopeGrant(db, op, payload, peerDeviceId)
-			) {
-				addSkipped(skipped, op, {
-					reason: "visibility_filter",
-					visibility: typeof payload?.visibility === "string" ? String(payload.visibility) : null,
-				});
-				nextCursor = computeCursor(op.created_at, op.op_id);
-				continue;
-			}
-
-			const project =
-				typeof payload?.project === "string" && payload.project.trim()
-					? payload.project.trim()
-					: null;
-			if (!syncProjectAllowed(db, project, peerDeviceId)) {
-				addSkipped(skipped, op, { reason: "project_filter", project });
+			const policyRefusal = opPayloadRefusal(db, op, payload, peerDeviceId);
+			if (policyRefusal) {
+				addSkipped(skipped, op, policyRefusal);
 				nextCursor = computeCursor(op.created_at, op.op_id);
 				continue;
 			}
@@ -3414,6 +3524,27 @@ export function filterReplicationOpsForSyncWithStatus(
 	}
 
 	return [allowed, nextCursor, skipped.first];
+}
+
+function opPayloadRefusal(
+	db: Database,
+	op: ReplicationOp,
+	payload: Record<string, unknown> | null,
+	peerDeviceId: string | null,
+): OutboundRefusal | null {
+	if (
+		(replicationOpRequiresPersonalScopeAuthorization(op, payload) ||
+			!syncVisibilityAllowed(payload)) &&
+		!peerCanSyncPrivateOpByPersonalScopeGrant(db, op, payload, peerDeviceId)
+	)
+		return {
+			reason: "visibility_filter",
+			visibility: typeof payload?.visibility === "string" ? String(payload.visibility) : null,
+		};
+	const project = typeof payload?.project === "string" ? cleanText(payload.project) : null;
+	return syncProjectAllowed(db, project, peerDeviceId)
+		? null
+		: { reason: "project_filter", project };
 }
 
 export function filterReplicationOpsForSync(
