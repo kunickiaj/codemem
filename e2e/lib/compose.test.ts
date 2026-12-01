@@ -37,6 +37,28 @@ function createTimingManager(commandRunner = createCommandRunner()) {
 	);
 }
 
+it("inspects the exact container even after Compose stops it", () => {
+	const run = createCommandRunner();
+	const id = "a".repeat(64);
+	const state = { id, state: { Status: "exited", Pid: 0 }, networks: {} };
+	run.mockReturnValueOnce({ ...SUCCESS, stdout: `${id}\n` });
+	run.mockReturnValueOnce({ ...SUCCESS, stdout: JSON.stringify(state) });
+	expect(createTimingManager(run).serviceProcessState("peer-a", "quiescence")).toEqual(state);
+	expect(run.mock.calls[0]?.[1].slice(-4)).toEqual(["ps", "--all", "--quiet", "peer-a"]);
+	expect(run.mock.calls[1]?.[1]).toEqual([
+		"inspect", "--type", "container", "--format",
+		expect.stringContaining(".State"), id,
+	]);
+});
+
+it("refuses to choose among duplicate Compose containers", () => {
+	const run = createCommandRunner();
+	run.mockReturnValueOnce({ ...SUCCESS, stdout: `${"a".repeat(64)}\n${"b".repeat(64)}\n` });
+	expect(() => createTimingManager(run).serviceProcessState("peer-a", "quiescence"))
+		.toThrow("Expected one container");
+	expect(run).toHaveBeenCalledTimes(1);
+});
+
 describe("ComposeManager command timings", () => {
 	it("returns an empty summary before any command runs", () => {
 		// Arrange: no Docker calls are needed for an empty scenario.
@@ -159,6 +181,13 @@ describe("ComposeManager command timings", () => {
 		expect(caught).toBe(failure);
 		expect(compose.getTimingSummary()).toEqual({ count: 0, totalCommandMs: 0, slowest: [] });
 	});
+});
+
+it("passes the named command-failure setting to the runner", () => {
+	const run = createCommandRunner();
+	const compose = createTimingManager(run);
+	compose.exec("peer-a", ["check"], "named-failure", 30_000, { allowFailure: true });
+	expect(run.mock.calls[0]?.[2]).toMatchObject({ allowFailure: true });
 });
 
 describe("ComposeManager", () => {

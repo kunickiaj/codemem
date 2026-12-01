@@ -18,6 +18,7 @@ import {
 	readPeerIdentity,
 	writePeerConfig,
 } from "../lib/coordinator.js";
+import { quiesceProjectMoveFixture, verifyIdleCandidateFixture } from "../lib/project-move-quiescence.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
 import { request, startServer, waitForServer } from "../lib/viewer.js";
 import { waitFor } from "../lib/wait.js";
@@ -149,7 +150,13 @@ function boundaries(ctx: ScenarioContext, artifact: string): Map<string, string[
 	return result;
 }
 
-function config(ctx: ScenarioContext, service: Peer, migration: "off" | "on", artifact: string) {
+function config(
+	ctx: ScenarioContext,
+	service: Peer,
+	migration: "off" | "on",
+	artifact: string,
+	{ named = false }: { named?: boolean } = {},
+) {
 	writePeerConfig(
 		ctx,
 		service,
@@ -163,6 +170,8 @@ function config(ctx: ScenarioContext, service: Peer, migration: "off" | "on", ar
 			sync_coordinator_group: GROUP,
 			sync_device_name: `${PEOPLE[service]}'s device`,
 			sync_boundary_migration: migration,
+			...(process.env.CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE === "1" && { sync_relay_enabled: false }),
+			...(named && { sync_test_named_source_scope: SOURCE }),
 			...(service === "peer-a" ? { sync_coordinator_admin_secret: ADMIN_SECRET } : {}),
 		},
 		artifact,
@@ -497,6 +506,128 @@ function report(ctx: ScenarioContext, artifact: string): string {
 	return `${result.stdout}\n${result.stderr}`;
 }
 
+function configureRehearsalOldFilter(
+	ctx: ScenarioContext,
+	ids: Record<Peer, PeerIdentity>,
+	{ active }: { active: boolean },
+) {
+	for (const peer of PEERS.filter((peer) => peer !== "peer-c"))
+		fixture(ctx, peer, "fixture-peer-exclude", `old-filter-${peer}-${active ? "set" : "clear"}`, {
+			peer: ids["peer-c"].device_id, ...(active && { project: PROJECTS.one.split("/").at(-1) ?? "" }),
+		});
+}
+
+async function seedOlderTeamHistory(ctx: ScenarioContext, ids: Record<Peer, PeerIdentity>, named: boolean) {
+	// Arrange: Ana's admin device knows the Team. Ana and Ben map the three
+	// Projects to the older scope, and Ben maps new Projects there by pattern.
+	fixture(ctx, "peer-a", "seed-team", "09-seed-team", {
+		group: GROUP,
+		people: JSON.stringify(
+			Object.fromEntries(PEERS.map((peer) => [PEOPLE[peer], ids[peer].device_id])),
+		),
+	});
+	for (const peer of ["peer-a", "peer-b"] as const)
+		fixture(ctx, peer, "map", `10-map-${peer}`, {
+			scope: SOURCE,
+			projects: [PROJECTS.one, PROJECTS.two, PROJECTS.three].join(","),
+			...(peer === "peer-b" ? { pattern: NEW_PROJECT_PATTERN } : {}),
+		});
+	fixture(ctx, "peer-a", "write", "11-a-one", { project: PROJECTS.one, title: "one-a" });
+	fixture(ctx, "peer-a", "write", "11-a-two", { project: PROJECTS.two, title: "two-a" });
+	fixture(ctx, "peer-b", "write", "11-b-two", { project: PROJECTS.two, title: "two-b" });
+	const before = ["one-a", "two-a", "two-b", "three-b-0491", "unassigned-b-0491"];
+	await waitForReadable(
+		ctx,
+		Object.fromEntries(PEERS.map((peer) => [
+			peer, named && peer === "peer-c" ? before.filter((title) => title !== "one-a") : before,
+		])),
+		"12-older-scope-synced",
+	);
+	return before;
+}
+
+const CANDIDATE_ENV = [...TLS_ENV, "CODEMEM_TEST_NAMED_ATTACHMENT=1"];
+const CLOSED_DESTINATION = `managed-project:${"a".repeat(64)}`;
+
+function attachmentCommand<T>(
+	ctx: ScenarioContext, service: Peer, action: string, input: unknown, evidence?: unknown,
+): T {
+	const result = ctx.compose.exec(service, [
+		"env", ...CANDIDATE_ENV,
+		...(service === "peer-a" ? [`CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET=${ADMIN_SECRET}`] : []),
+		"pnpm", "exec", "tsx", "--conditions", "source", "e2e/scripts/project-move-attachment.ts",
+		action, JSON.stringify(input), ...(evidence ? [JSON.stringify(evidence)] : []),
+	], `13-attachment-${action}-${service}`, 30_000, { allowFailure: true });
+	assertStatus(result.status, 0, `${service} ${action}: ${result.stderr}`);
+	return parseJson<T>(result.stdout.trim().split("\n").at(-1) ?? "", action);
+}
+
+function provisionRehearsalDestination(ctx: ScenarioContext, ids: Record<Peer, PeerIdentity>) {
+	coordinator(ctx, ["domain", "create", GROUP, CLOSED_DESTINATION, "--label", "Rehearsal destination",
+		"--kind", "managed_project", "--coordinator-id", COORDINATOR], "13-attachment-destination");
+	const recipients = ["peer-a", "peer-c"] as const;
+	for (const peer of recipients)
+		coordinator(ctx, ["domain", "grant", GROUP, CLOSED_DESTINATION, ids[peer].device_id,
+			"--effect-id", `rehearsal-${peer}`], `13-attachment-grant-${peer}`);
+	return recipients.map((peer) => ids[peer].device_id);
+}
+
+async function rehearseNamedAttachment(ctx: ScenarioContext, ids: Record<Peer, PeerIdentity>, before: string[]) {
+	const recipients = provisionRehearsalDestination(ctx, ids);
+	const stopped = quiesceProjectMoveFixture(ctx, ids, "13-legacy-senders");
+	for (const peer of PEERS) {
+		assertStatus(ctx.compose.start(peer, `13-candidate-container-${peer}`).status, 0, `${peer} candidate sandbox failed`);
+		config(ctx, peer, "off", `13-candidate-config-${peer}`, { named: true });
+	}
+	configureRehearsalOldFilter(ctx, ids, { active: false });
+	verifyIdleCandidateFixture(ctx, stopped, "13-candidate-idle");
+	// The restarted containers run only their idle process. Prepare before any
+	// candidate sync service can open a generation-zero transport window.
+	const attempt = attachmentCommand<Record<string, unknown>>(ctx, "peer-a", "prepare", {
+		groupId: GROUP, sourceScopeId: SOURCE, destinationScopeId: CLOSED_DESTINATION,
+		projectName: PROJECTS.one.split("/").at(-1), recipients,
+	}, stopped);
+	for (const peer of PEERS) startServer(ctx, peer, `13-candidate-start-${peer}`, { env: CANDIDATE_ENV });
+	for (const peer of PEERS) await waitForServer(ctx, peer, `13-candidate-ready-${peer}`);
+	for (const peer of PEERS) await waitFor(async () => {
+		const ack = attachmentCommand<{ kind: string; deviceId: string }>(ctx, peer, "ack", attempt, stopped);
+		assert(ack.kind === "acknowledged" && ack.deviceId === ids[peer].device_id, `${peer} ACK mismatched`);
+	}, { description: `${peer} prepared assignment ACK`, timeoutMs: 120_000, intervalMs: 2_000 });
+	const committed = attachmentCommand<{ kind: string }>(ctx, "peer-a", "commit", attempt);
+	assert(committed.kind === "committed", "Fixture commit did not finish");
+	await waitFor(async () => {
+		checkNamedResult(fixture(ctx, "peer-a", "summary", "14-author-moved"), before, "peer-a");
+	}, { description: "author service to move its committed row", timeoutMs: 60_000, intervalMs: 2_000 });
+	ctx.compose.exec("peer-a", ["node", "--input-type=module", "-e",
+		`import { statSync } from "node:fs"; const backup = statSync("/data/mem.sqlite.before-project-moves.sqlite"); if (!backup.isFile() || !backup.size || (backup.mode & 0o777) !== 0o600) process.exit(1);`,
+	], "14-author-private-backup", 15_000);
+	ctx.compose.exec("peer-c", ["env", ...CANDIDATE_ENV, ...CLI_PREFIX, "sync", "once",
+		...DB, "--peer", ids["peer-a"].device_id, "--json"], "14-candidate-sync-once", 30_000);
+	await waitFor(async () => {
+		const state = summaries(ctx, "14-named-result");
+		for (const peer of PEERS) checkNamedResult(state[peer], before, peer);
+	}, { description: "authored row and exact recipient copies", timeoutMs: 120_000, intervalMs: 2_000 });
+	assert(
+		JSON.stringify(boundaries(ctx, "14-named-boundaries").get(CLOSED_DESTINATION)) ===
+		JSON.stringify(recipients.toSorted()),
+		"Committed destination membership differs from the reviewed recipients",
+	);
+	ctx.compose.down("15-closed-cohort-down");
+}
+
+function checkNamedResult(state: DeviceSummary, before: string[], peer: Peer) {
+	const moves = peer === "peer-a" || peer === "peer-c";
+	const expectedScope = moves ? CLOSED_DESTINATION : SOURCE;
+	assert(state.rows.filter(({ title }) => title === "one-a").length === 1 &&
+		state.rows.some(({ title, scope_id }) => title === "one-a" && scope_id === expectedScope),
+		`${peer} has not preserved one copy of one-a in ${expectedScope}`);
+	assert(state.duplicates.length === 0 &&
+		JSON.stringify(state.readable) === JSON.stringify([...before].sort()),
+		`${peer} changed its readable history or duplicated a copy`);
+	assert(state.rows.filter(({ title }) => title !== "one-a").every(({ scope_id }) => scope_id === SOURCE),
+		`${peer} moved an unselected Project`);
+}
+
 export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
@@ -505,6 +636,15 @@ export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<voi
 	ctx.compose.down("00-compose-down-pre", true);
 	ctx.compose.up(["coordinator", ...PEERS], "01-compose-up");
 	const ids = await connectDevices(ctx);
+	const named = process.env.CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE === "1";
+	// Cam starts without this Project's legacy copy. Ben and Dee retain their
+	// copies, so the rehearsal distinguishes new delivery from replica adoption.
+	if (named) configureRehearsalOldFilter(ctx, ids, { active: true });
+	const before = await seedOlderTeamHistory(ctx, ids, named);
+	if (named) {
+		await rehearseNamedAttachment(ctx, ids, before);
+		return;
+	}
 	const device = (peer: Peer) => ids[peer].device_id;
 	// A failed check here is recorded and the run goes on, so one run reports
 	// every scenario. The run still fails at the end.
@@ -530,30 +670,6 @@ export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<voi
 	};
 	const deeReads = (all: Record<Peer, DeviceSummary>, expected: readonly string[], when: string) =>
 		softly(() => assertDeeReads(all, expected, when));
-
-	// Arrange: Ana's admin device knows the Team. Ana and Ben map the three
-	// Projects to the older scope, and Ben maps new Projects there by pattern.
-	fixture(ctx, "peer-a", "seed-team", "09-seed-team", {
-		group: GROUP,
-		people: JSON.stringify(
-			Object.fromEntries(PEERS.map((peer) => [PEOPLE[peer], device(peer)])),
-		),
-	});
-	for (const peer of ["peer-a", "peer-b"] as const)
-		fixture(ctx, peer, "map", `10-map-${peer}`, {
-			scope: SOURCE,
-			projects: [PROJECTS.one, PROJECTS.two, PROJECTS.three].join(","),
-			...(peer === "peer-b" ? { pattern: NEW_PROJECT_PATTERN } : {}),
-		});
-	fixture(ctx, "peer-a", "write", "11-a-one", { project: PROJECTS.one, title: "one-a" });
-	fixture(ctx, "peer-a", "write", "11-a-two", { project: PROJECTS.two, title: "two-a" });
-	fixture(ctx, "peer-b", "write", "11-b-two", { project: PROJECTS.two, title: "two-b" });
-	const before = ["one-a", "two-a", "two-b", "three-b-0491", "unassigned-b-0491"];
-	await waitForReadable(
-		ctx,
-		Object.fromEntries(PEERS.map((peer) => [peer, before])),
-		"12-older-scope-synced",
-	);
 
 	// Act: Ana removes Dee from the Team. The coordinator keeps Dee's row in the
 	// older scope, so only the devices that applied the removal stop syncing with Dee.

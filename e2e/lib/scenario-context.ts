@@ -26,12 +26,18 @@ function projectNameForScenario(name: string): string {
 }
 
 export function createScenarioContext(name: string): ScenarioContext {
+	const quiescenceOnly = name === "projectMoves" && process.env.CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE === "1";
+	if (quiescenceOnly && process.env.CODEMEM_E2E_BUILD === "1")
+		throw new Error("Quiescence rehearsal requires a prebuilt local fixture image");
 	const artifactsDir = createArtifactDir(name);
 	mkdirSync(resolve(artifactsDir, "db"), { recursive: true });
 	const compose = new ComposeManager({
-		composeFile: resolve("docker-compose.e2e.yml"),
+		composeFiles: [
+			resolve("docker-compose.e2e.yml"),
+			...(quiescenceOnly ? [resolve("docker-compose.e2e-quiescence.yml")] : []),
+		],
 		artifactsDir,
-		projectName: projectNameForScenario(name),
+		projectName: projectNameForScenario(quiescenceOnly ? `${name}-quiescence` : name),
 	});
 	return {
 		artifactsDir,

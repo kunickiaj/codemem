@@ -11,11 +11,14 @@ import {
 	EXPECTED_KEY_ID,
 } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { SourceAttachmentOperations } from "./coordinator-source-attachment-operations.js";
+import { ATTEMPTS } from "./coordinator-source-attachment-sql.js";
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database as CoreDatabase } from "./db.js";
 import {
 	installAuthoritativeLegacySourceHistory,
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+	pinLegacySourceTransport,
 	readLegacySourceHistoryState,
 } from "./legacy-source-history-store.js";
 import {
@@ -27,6 +30,7 @@ import {
 	fetchCoordinatorSourceHistory,
 	getCachedScopeAuthorization,
 	listCachedScopesForDevice,
+	refreshConfiguredScopeMembershipCache,
 	upsertCachedScopeMemberships,
 } from "./scope-membership-cache.js";
 import { refreshFixtureScopeMembershipCache as refreshScopeMembershipCache } from "./scope-membership-cache-test-fixtures.js";
@@ -294,16 +298,21 @@ function readSourceHistory(
 	return fetchCoordinatorSourceHistory(local, baseUrl, historyTarget, { keysDir });
 }
 
-async function prepareHistoryFixture({ store, deviceId }: SignedScopeFixture) {
+function fixtureAttachmentOperations({ store }: SignedScopeFixture) {
 	const db = store.db;
 	const run = ({ sql, values, read }: Parameters<DeviceRemovalBackend["all"]>[0]) => {
 		const statement = db.prepare(sql);
 		return read ? { results: statement.all(...values) } : { meta: statement.run(...values) };
 	};
-	const ops = new SourceAttachmentOperations({
+	return new SourceAttachmentOperations({
 		all: async (statement) => run(statement),
 		batch: async (statements) => db.transaction(() => statements.map(run)).immediate(),
 	});
+}
+
+async function prepareHistoryFixture(fixture: SignedScopeFixture) {
+	const { deviceId } = fixture;
+	const ops = fixtureAttachmentOperations(fixture);
 	const key = {
 		...historyTarget,
 		attemptId: "fixture-attempt",
@@ -465,6 +474,47 @@ const baseline = { kind: "installed", generation: 0 };
 function historyState(fixture: SignedScopeFixture) {
 	return readLegacySourceHistoryState(fixture.local, historyTarget.sourceScopeId);
 }
+
+it("recovers a pinned source with settings off only after current authenticated terminal history", () =>
+	withSignedScope(async (fixture) => {
+		const { local, keysDir, store, fetch, request } = fixture;
+		const { groupId, sourceScopeId } = historyTarget;
+		const key = await prepareHistoryFixture(fixture);
+		pinLegacySourceTransport(local, fixtureCoordinatorUrl, groupId, new Set([sourceScopeId]));
+		const config = readCoordinatorSyncConfig({
+			sync_coordinator_url: fixtureCoordinatorUrl,
+			sync_coordinator_group: groupId,
+			sync_boundary_migration: "off",
+		});
+		const refresh = () =>
+			refreshConfiguredScopeMembershipCache(local, config, {
+				keysDir,
+				onlyIfStale: true,
+			});
+		await refresh();
+		expect(historyState(fixture)).toEqual({
+			kind: "prepared",
+			generation: 1,
+			attemptId: key.attemptId,
+		});
+		store.db
+			.prepare(`UPDATE ${ATTEMPTS} SET expires_at_ms = 1 WHERE attempt_id = ?`)
+			.run(key.attemptId);
+		expect(await fixtureAttachmentOperations(fixture).cancelExpired(key)).toEqual({
+			kind: "cancelled",
+		});
+		fetch.mockImplementation(async (input, init) => {
+			const response = await request(input, init);
+			return isHistoryRequest(input)
+				? Response.json({ ...(await response.json()), request_nonce: "older-request" })
+				: response;
+		});
+		await refresh();
+		expect(historyState(fixture)).toEqual(held);
+		fetch.mockImplementation(request);
+		await refresh();
+		expect(historyState(fixture)).toEqual({ kind: "installed", generation: 1 });
+	}));
 
 describe("opted-in source history refresh", () => {
 	it("holds the exact selected group and sources before requesting installed history", () =>

@@ -24,6 +24,7 @@ import {
 	legacySourceResponseMatches,
 	setLegacySourceGenerationQuery,
 } from "./legacy-source-generation-wire.js";
+import { legacySourceTransportScopes } from "./legacy-source-history-store.js";
 import {
 	LEGACY_SOURCE_RECEIPT_FIELD,
 	type LegacySourceReceiptPair,
@@ -130,6 +131,8 @@ function snapshotRefusal(
 		if (!scopeId) return "transfer_paused";
 		if (cutoff.scopeIds.has(scopeId)) requireLegacySourceAdmission(db, scopeId, cutoff.admission);
 	}
+	if (scopeId && legacySourceTransportScopes(db)?.has(scopeId))
+		requireLegacySourceAdmission(db, scopeId, cutoff?.admission);
 	if (scopeId && isProjectScopeWithdrawn(db, scopeId)) return "project_withdrawn";
 	return options?.refusal?.() ?? null;
 }
@@ -638,7 +641,7 @@ function snapshotTarget(
 		d: drizzle(db, { schema }),
 		peerDeviceId,
 		scopeId,
-		legacySourceScopes: options?.legacySourceInbound?.scopeIds,
+		legacySourceScopes: legacySourceTransportScopes(db, options?.legacySourceInbound?.scopeIds),
 		verifiedSender: options?.legacySourceInbound?.verifiedSender,
 		scanner,
 		result,

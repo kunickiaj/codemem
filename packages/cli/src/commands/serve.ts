@@ -10,6 +10,7 @@ import {
 	isViewerWriterLockHeld,
 	type MemoryStore,
 	ObserverClient,
+	pinLegacySourceTransport,
 	probeRequiredNativeRuntime,
 	RawEventSweeper,
 	readCodememConfigFile,
@@ -24,7 +25,6 @@ import {
 	runProjectMoves,
 	runSyncDaemon,
 	type SyncDaemonTickCallback,
-	stageLegacySourceHistoryRefresh,
 	VERSION,
 	type ViewerWriterLock,
 	viewerPidFilePaths,
@@ -1397,7 +1397,12 @@ async function startupSyncConfig(config: Record<string, unknown>, store: MemoryS
 	const selection = syncConfig.testNamedAttachment;
 	if (selection) {
 		// A restart must hold the selected source before opening any sync transport.
-		stageLegacySourceHistoryRefresh(store.db, selection.groupId, selection.sourceScopeIds);
+		pinLegacySourceTransport(
+			store.db,
+			selection.coordinatorUrl,
+			selection.groupId,
+			selection.sourceScopeIds,
+		);
 	} else {
 		await refreshProjectMovesBeforeSync(store.db, syncConfig, {
 			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,

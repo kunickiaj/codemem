@@ -1,0 +1,26 @@
+x-candidate: &candidate
+  pull_policy: never
+  volumes:
+    - ./packages/core/src:/workspace/packages/core/src:ro
+    - ./packages/cli/src:/workspace/packages/cli/src:ro
+    - ./packages/viewer-server/src:/workspace/packages/viewer-server/src:ro
+    - ./e2e/scripts:/workspace/e2e/scripts:ro
+
+services:
+  coordinator:
+    <<: *candidate
+    command: ["pnpm", "exec", "tsx", "--conditions", "source", "e2e/scripts/project-move-attachment.ts", "coordinator"]
+    environment:
+      CODEMEM_TEST_NAMED_ATTACHMENT: "1"
+  peer-a:
+    <<: *candidate
+  peer-b:
+    <<: *candidate
+  peer-c:
+    <<: *candidate
+  peer-d:
+    <<: *candidate
+
+networks:
+  default:
+    internal: true

@@ -177,13 +177,13 @@ export class ComposeManager {
 		commandArgs: string[],
 		artifactName: string,
 		timeoutMs = 120_000,
-		allowFailure = false,
+		failure: boolean | { allowFailure: boolean } = false,
 	): RunCommandResult {
 		return this.run("docker", this.composeArgs(["exec", "-T", service, ...commandArgs]), {
 			artifactsDir: this.options.artifactsDir,
 			artifactName,
 			timeoutMs,
-			allowFailure,
+			allowFailure: typeof failure === "boolean" ? failure : failure.allowFailure,
 		});
 	}
 
@@ -239,6 +239,23 @@ export class ComposeManager {
 			artifactsDir: this.options.artifactsDir,
 			artifactName,
 		});
+	}
+
+	/** Read only process and network state. Full inspect output can include fixture credentials. */
+	serviceProcessState(service: string, artifactName: string): unknown {
+		const ids = this.serviceOperation(["ps", "--all", "--quiet", service], `${artifactName}-id`);
+		const id = ids.stdout.trim();
+		if (!/^[a-f0-9]{12,64}$/u.test(id)) throw new Error(`Expected one container for ${service}`);
+		const result = this.run("docker", [
+			"inspect", "--type", "container", "--format",
+			`{"id":{{json .Id}},"state":{{json .State}},"networks":{{json .NetworkSettings.Networks}}}`,
+			id,
+		], {
+			artifactsDir: this.options.artifactsDir,
+			artifactName,
+			timeoutMs: RESOURCE_INSPECTION_TIMEOUT_MS,
+		});
+		return JSON.parse(result.stdout) as unknown;
 	}
 
 	hasProjectResources(artifactName: string): boolean {

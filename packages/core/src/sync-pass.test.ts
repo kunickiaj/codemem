@@ -1,7 +1,17 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	pinLegacySourceTransport,
+} from "./legacy-source-history-store.js";
+import { LEGACY_SOURCE_RECEIPT_FIELD } from "./legacy-source-receipt.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
+import {
+	ensureMemorySourceIdentitySchema,
+	verifyAuthenticatedMemorySource,
+} from "./memory-source-identity.js";
 import { removePairingState } from "./pairing-removal.js";
 import { removePeerFromThisDevice } from "./peer-removal.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
@@ -34,7 +44,8 @@ import {
 	syncPassPreflight,
 } from "./sync-pass.js";
 import * as syncReplication from "./sync-replication.js";
-import { initTestSchema, insertTestMemoryForOp } from "./test-utils.js";
+import { initTestSchema, insertTestMemoryForOp, insertTestSession } from "./test-utils.js";
+import type { ReplicationOp } from "./types.js";
 import * as vectorMigration from "./vector-migration.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 import * as vectors from "./vectors.js";
@@ -4103,3 +4114,214 @@ it("pushes past a pending Project move without acknowledging its older copy", as
 		db.close();
 	}
 });
+
+function durableMixedMoveFixture(db: InstanceType<typeof Database>, peer: string) {
+	const key = {
+		groupId: "group-1",
+		sourceScopeId: "source",
+		destinationScopeId: "destination",
+		attemptId: "move",
+		assignmentId: "assignment",
+	};
+	const historyRequest = {
+		groupId: key.groupId,
+		sourceScopeId: key.sourceScopeId,
+		nonce: "fixture",
+	};
+	const first: LegacySourceHistoryEntry = {
+		key,
+		state: "committed",
+		sourceGeneration: 1,
+		initiatorDeviceId: peer,
+		initiatorKeyId: "a".repeat(64),
+		participantDeviceIds: [peer],
+	};
+	pinLegacySourceTransport(db, "coordinator-1", key.groupId, new Set([key.sourceScopeId]));
+	installAuthoritativeLegacySourceHistory(
+		db,
+		{
+			...historyRequest,
+			request_nonce: historyRequest.nonce,
+			version: 2,
+			complete: true,
+			sourceGeneration: 2,
+			entries: [
+				first,
+				{
+					...first,
+					state: "cancelled",
+					sourceGeneration: 2,
+					key: { ...key, attemptId: "later", assignmentId: "later-assignment" },
+				},
+			],
+		},
+		historyRequest,
+	);
+
+	const entityId = `memory-source-v1:${Buffer.from(peer).toString("base64url")}:00000000-0000-4000-8000-000000000001`;
+	const stamp = "2026-01-01T00:00:04Z";
+	ensureMemorySourceIdentitySchema(db);
+	db.transaction(() => {
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at,
+			updated_at, import_key, rev, origin_device_id, visibility, scope_id)
+			VALUES (?, 'discovery', 'held source', 'body', ?, ?, ?, 1, ?, 'shared', ?)`).run(
+			insertTestSession(db),
+			stamp,
+			stamp,
+			entityId,
+			peer,
+			key.sourceScopeId,
+		);
+		verifyAuthenticatedMemorySource(db, { entityId, verifiedPeerDeviceId: peer });
+	})();
+	const op = (generation: number): ReplicationOp => ({
+		op_id: "remote-move",
+		entity_type: "memory_item",
+		entity_id: entityId,
+		op_type: "reassign_scope",
+		device_id: peer,
+		clock_device_id: peer,
+		clock_rev: 2,
+		clock_updated_at: stamp,
+		created_at: stamp,
+		scope_id: key.destinationScopeId,
+		payload_json: JSON.stringify({
+			kind: "discovery",
+			title: "moved",
+			body_text: "body",
+			origin_device_id: peer,
+			visibility: "shared",
+			scope_id: key.destinationScopeId,
+			old_scope_id: key.sourceScopeId,
+			new_scope_id: key.destinationScopeId,
+			operation_id: key.attemptId,
+			memory_id: entityId,
+			revision: 2,
+			side: "new",
+			metadata_json: {
+				[LEGACY_SOURCE_RECEIPT_FIELD]: {
+					attempt_id: key.attemptId,
+					assignment_id: key.assignmentId,
+					source_generation: generation,
+				},
+			},
+		}),
+	});
+	return { entityId, op, stamp };
+}
+
+it.each(["stale receipt", "authorization loss"] as const)(
+	"handles a fenced mixed pull with %s",
+	async (outcome) => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			addSyncTables(db);
+			const peer = "peer-mixed";
+			const local = "local-device-id";
+			const initialCursor = "2026-01-01T00:00:00Z|before-mixed";
+			await pinProvenFailureCategoryPeer(db, peer, ["source", "destination", "unrelated"]);
+			syncReplication.setReplicationCursor(db, peer, { lastApplied: initialCursor });
+			for (const scope of ["source", "destination", "unrelated"])
+				syncReplication.setReplicationCursor(db, peer, { lastApplied: initialCursor }, scope);
+			insertLocalScopedOps(db, "unrelated", local, [1]);
+			const move = durableMixedMoveFixture(db, peer);
+			const unrelatedOp = (id: string): ReplicationOp => ({
+				...move.op(1),
+				op_id: id,
+				entity_id: id,
+				op_type: "upsert",
+				scope_id: "unrelated",
+				payload_json: JSON.stringify({
+					kind: "discovery",
+					title: id,
+					body_text: "body",
+					visibility: "shared",
+				}),
+			});
+			let fresh = false;
+			const initialWindows = {
+				"": [unrelatedOp("remote-mixed"), move.op(1)],
+				unrelated: [unrelatedOp("remote-scoped")],
+			};
+			const refreshedWindows = { destination: [move.op(2)] };
+			const advertisedScopes = () => (fresh ? ["unrelated", "destination"] : ["unrelated"]);
+			const beforeMixedPull = () => {
+				if (outcome === "authorization loss") denyScopeToDevice(db, "destination", peer);
+			};
+			const request = vi
+				.spyOn(syncHttpClient, "requestJson")
+				.mockImplementation(async (method, target) => {
+					const url = new URL(target);
+					const scope = url.searchParams.get("scope_id") ?? "";
+					const status = scopedStatusPayload(peer, advertisedScopes());
+					if (url.pathname === "/v1/status") return [200, status];
+					if (method === "POST") return [200, { applied: 1 }];
+					if (url.pathname !== "/v1/ops") throw new Error("unexpected fallback");
+					if (!scope) beforeMixedPull();
+					const windows: Record<string, ReplicationOp[]> = fresh
+						? refreshedWindows
+						: initialWindows;
+					const ops = windows[scope] ?? [];
+					const last = ops.at(-1);
+					return [
+						200,
+						{
+							...(status.sync_reset as object),
+							reset_required: false,
+							...(scope && { scope_id: scope, snapshot_id: `snap-${scope}` }),
+							ops,
+							next_cursor: last ? `${move.stamp}|${last.op_id}` : null,
+							skipped: 0,
+						},
+					];
+				});
+			const sync = () => syncOnce(db, peer, ["http://127.0.0.1:9090"]);
+			const first = await sync();
+			const copies = () =>
+				db
+					.prepare("SELECT scope_id, rev FROM memory_items WHERE import_key = ?")
+					.all(move.entityId);
+			expect(copies()).toEqual([{ scope_id: "source", rev: 1 }]);
+			expect(
+				db
+					.prepare(`SELECT op_id FROM replication_ops
+				WHERE op_id IN ('remote-mixed', 'remote-move')`)
+					.all(),
+			).toEqual([]);
+			expect(
+				db.prepare("SELECT id FROM memory_items WHERE import_key = 'remote-mixed'").get(),
+			).toBeUndefined();
+			expect(syncReplication.getReplicationCursor(db, peer)[0]).toBe(initialCursor);
+			expect(syncReplication.getReplicationCursor(db, peer, "source")[0]).toBe(initialCursor);
+			if (outcome === "authorization loss") {
+				expect(first).toMatchObject({
+					ok: false,
+					opsOut: 0,
+					error: expect.stringContaining("inbound scope rejected"),
+				});
+				expect(postedOpIds(request)).toEqual([]);
+				return;
+			}
+			expect(first, first.error).toMatchObject({ ok: true, opsOut: 1, opsIn: 1 });
+			expect(postedOpIds(request)).toEqual([["local-op-1"]]);
+			expect(syncReplication.getReplicationCursor(db, peer)[1]).toBe(
+				"2026-01-01T00:00:01Z|local-op-1",
+			);
+			expect(syncReplication.getReplicationCursor(db, peer, "unrelated")[0]).toBe(
+				"2026-01-01T00:00:04Z|remote-scoped",
+			);
+			expect(
+				db.prepare("SELECT scope_id FROM memory_items WHERE import_key = ?").get("remote-scoped"),
+			).toEqual({ scope_id: "unrelated" });
+
+			fresh = true;
+			expect(await sync()).toMatchObject({ ok: true, opsIn: 1 });
+			expect(copies()).toEqual([{ scope_id: "destination", rev: 2 }]);
+			expect(syncReplication.getReplicationCursor(db, peer)[0]).toBe(initialCursor);
+		} finally {
+			vi.restoreAllMocks();
+			db.close();
+		}
+	},
+);

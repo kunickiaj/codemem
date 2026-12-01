@@ -17,6 +17,7 @@ import {
 } from "./legacy-source-history.js";
 import {
 	installAuthoritativeLegacySourceHistory,
+	pinnedLegacySourceTransports,
 	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
 import { sendProjectInventory } from "./project-inventory-client.js";
@@ -1005,7 +1006,9 @@ export async function refreshConfiguredScopeMembershipCache(
 	if (!coordinatorEnabled(syncConfig)) {
 		return { status: "skipped", coordinatorId: null, groups: [] };
 	}
-	if (options?.onlyIfStale && !configuredScopeCacheNeedsRefresh(db, syncConfig)) {
+	const coordinatorId = authorityId(syncConfig.syncCoordinatorUrl);
+	const sources = configuredLegacySources(db, coordinatorId, options?.legacySourcesByGroup);
+	if (options?.onlyIfStale && !sources.size && !configuredScopeCacheNeedsRefresh(db, syncConfig)) {
 		return {
 			status: "skipped",
 			coordinatorId: authorityId(syncConfig.syncCoordinatorUrl),
@@ -1014,15 +1017,30 @@ export async function refreshConfiguredScopeMembershipCache(
 	}
 	return refreshScopeMembershipCache(db, {
 		groupIds: syncConfig.syncCoordinatorGroups,
-		legacySourcesByGroup: options?.legacySourcesByGroup,
+		legacySourcesByGroup: sources,
 		syncBoundaryMigrationEnabled: syncConfig.syncBoundaryMigrationEnabled,
-		coordinatorId: authorityId(syncConfig.syncCoordinatorUrl),
+		coordinatorId,
 		remoteUrl: syncConfig.syncCoordinatorUrl,
 		adminSecret: syncConfig.syncCoordinatorAdminSecret,
 		keysDir: options?.keysDir ?? null,
 		dbPath: options?.dbPath,
 		signal: options?.signal,
 	});
+}
+
+function configuredLegacySources(
+	db: Database,
+	coordinatorId: string,
+	selected?: ReadonlyMap<string, ReadonlySet<string>>,
+) {
+	const result = new Map(Array.from(selected ?? [], ([group, ids]) => [group, new Set(ids)]));
+	for (const pin of pinnedLegacySourceTransports(db)) {
+		if (authorityId(pin.coordinator_id) !== coordinatorId) continue;
+		const ids = result.get(pin.group_id) ?? new Set<string>();
+		ids.add(pin.source_scope_id);
+		result.set(pin.group_id, ids);
+	}
+	return result;
 }
 
 export const PROJECT_MOVE_STARTUP_REFRESH_TIMEOUT_MS = 15_000;

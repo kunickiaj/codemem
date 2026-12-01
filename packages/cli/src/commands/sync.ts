@@ -13,6 +13,7 @@ import {
 	expandUserPath,
 	getCodememConfigPath,
 	hasTransitionedGroup,
+	legacySourceTransportScopes,
 	listPerPeerScopeSyncState,
 	loadRuntimeSigningPublicKey,
 	MemoryStore,
@@ -292,7 +293,7 @@ async function refreshBeforeSyncOnce(
 		await refreshProjectMovesBeforeSync(store.db, config, { keysDir, dbPath: store.dbPath });
 		return;
 	}
-	if (!hasTransitionedGroup(store.db)) return;
+	if (!legacySourceTransportScopes(store.db)?.size && !hasTransitionedGroup(store.db)) return;
 	try {
 		await refreshConfiguredScopeMembershipCache(store.db, undefined, {
 			keysDir,

@@ -154,6 +154,11 @@ async function main(): Promise<void> {
 		if (action === "seed-team") seedTeam(store, args);
 		else if (action === "map") mapProjects(store, args);
 		else if (action === "write") write(store, args);
+		else if (action === "fixture-peer-exclude") {
+			const matches = store.db.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?")
+				.run(args.project ? JSON.stringify([args.project]) : null, required(args, "peer"));
+			if (matches.changes !== 1) throw new Error("fixture peer filter did not update one pairing");
+		}
 		else if (action !== "summary") throw new Error(`unknown action ${action}`);
 		await store.flushPendingVectorWrites();
 		console.log(JSON.stringify(summary(store)));

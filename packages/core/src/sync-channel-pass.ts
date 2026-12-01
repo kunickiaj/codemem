@@ -27,7 +27,10 @@ import {
 	legacySourceGenerationFields,
 	legacySourceResponseMatches,
 } from "./legacy-source-generation-wire.js";
-import { readPreparedLegacyAssignment } from "./legacy-source-history-store.js";
+import {
+	legacySourceTransportScopes,
+	readPreparedLegacyAssignment,
+} from "./legacy-source-history-store.js";
 import { persistPrivateProjectAssignment } from "./opaque-project-assignment.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { createPeerHttpExecutor, type PeerHttpConnectionFactory } from "./peer-http-client.js";
@@ -175,6 +178,7 @@ function captureContext(input: ChannelInput) {
 	ensureDeviceIdentity(options.db, { keysDir: options.keysDir });
 	return {
 		...options,
+		...durableChannelSelection(options),
 		deadlineMs: Math.min(options.deadlineMs ?? passDeadline, passDeadline),
 		limit: Math.min(options.limit ?? 500, 1000),
 		local: currentIdentity(options.db),
@@ -182,6 +186,25 @@ function captureContext(input: ChannelInput) {
 		// Progress is saved only into this pairing, even if it is deleted and created again.
 		pairingInstanceId: readPairingInstanceId(options.db, options.peerDeviceId),
 		open: options.factory.open.bind(options.factory),
+	};
+}
+
+function durableChannelSelection(options: ChannelInput) {
+	if (options.coordinatorFreeLane) return {};
+	const { db } = options;
+	return {
+		legacySourceChannelOpsScopeIds: legacySourceTransportScopes(
+			db,
+			options.legacySourceChannelOpsScopeIds,
+		),
+		legacySourceChannelSnapshotScopeIds: legacySourceTransportScopes(
+			db,
+			options.legacySourceChannelSnapshotScopeIds,
+		),
+		legacySourceChannelPostScopeIds: legacySourceTransportScopes(
+			db,
+			options.legacySourceChannelPostScopeIds,
+		),
 	};
 }
 
@@ -986,7 +1009,9 @@ function failedChannelExchange(
 }
 
 function channelPostScopeEnabled(options: ScopedChannelSyncOptions) {
-	return Boolean(options.legacySourceChannelPostScopeIds?.size);
+	return Boolean(
+		legacySourceTransportScopes(options.db, options.legacySourceChannelPostScopeIds)?.size,
+	);
 }
 
 function pausedChannelPost(result: SyncScopeResult): SyncScopeResult {

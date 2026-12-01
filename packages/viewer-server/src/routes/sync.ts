@@ -135,6 +135,7 @@ import {
 	LOCAL_SYNC_FEATURES,
 	LocalIdentitySupersededError,
 	legacyPairingAssignmentsConverted,
+	legacySourceTransportScopes,
 	listAuthorizedScopesForPeer,
 	type listDeviceIdentityInventory,
 	listInboundScopeRejections,
@@ -4789,7 +4790,8 @@ function finishProtocolPush(
 		selection?: { selected?: ReadonlySet<string>; scopeIds: ReadonlySet<string> };
 	},
 ) {
-	const { context, auth, body, ops, scopeId, selection, enabled, filtered } = input;
+	const { context, auth, body, ops, scopeId, enabled, filtered } = input;
+	const selection = currentPostSelection(store.db, input.selection);
 	const { localDeviceId, peerDeviceId } = context;
 	const write = () => {
 		const admission = selection
@@ -4849,6 +4851,16 @@ function finishProtocolPush(
 			TRANSFER_PAUSED_STATUS,
 		);
 	}
+}
+
+function currentPostSelection(
+	db: MemoryStore["db"],
+	configured?: { selected?: ReadonlySet<string>; scopeIds: ReadonlySet<string> },
+) {
+	const scopeIds = legacySourceTransportScopes(db, configured?.scopeIds);
+	return scopeIds?.size
+		? { scopeIds, selected: legacySourceTransportScopes(db, configured?.selected) }
+		: undefined;
 }
 
 function directPostAdmission(
@@ -6219,6 +6231,7 @@ function directReadCutoff(
 	auth: AuthenticatedSyncPeer,
 	{ selected, other }: DirectReadSelection,
 ): LegacySourceCutoffSelection | undefined {
+	selected = legacySourceTransportScopes(db, selected);
 	if (!selected?.size && !other?.size) return;
 	const scopeIds = new Set([...(selected ?? []), ...(other ?? [])]);
 	if (!scopeId || !scopeIds.has(scopeId)) return { scopeIds };

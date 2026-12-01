@@ -296,7 +296,10 @@ export async function registerCoordinatorPresence(
 		ttl_s: Math.max(1, config.syncCoordinatorPresenceTtlS),
 		capabilities: {
 			sync_capability: LOCAL_SYNC_CAPABILITY,
-			sync_features: coordinatorPresenceSyncFeatures(config),
+			sync_features: [
+				...coordinatorPresenceSyncFeatures(config),
+				...(config.testNamedAttachment ? ["project_source_attachment_v2"] : []),
+			],
 			// 0 until a complete lookup has covered every pairing and binding this device has now.
 			applied_removal_seq: readAppliedRemovalSeq(store.db),
 			...localTransportStatementCapability({

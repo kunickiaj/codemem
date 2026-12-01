@@ -23,6 +23,7 @@ import {
 	legacySourceResponseMatches,
 	setLegacySourceGenerationQuery,
 } from "./legacy-source-generation-wire.js";
+import { legacySourceTransportScopes } from "./legacy-source-history-store.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import type { RelayFailureReason } from "./relay-failure-reason.js";
@@ -1441,6 +1442,18 @@ function saveInboundScopeCursor(
 }
 
 function syncOneScope(db: Database, options: ScopedPeerPullOptions): Promise<SyncScopeResult> {
+	const durable = legacySourceTransportScopes(db);
+	options = {
+		...options,
+		sourceDeviceId: durable?.has(options.scope.scope_id)
+			? options.peerDeviceId
+			: options.sourceDeviceId,
+		legacySourceOpsScopeIds: legacySourceTransportScopes(db, options.legacySourceOpsScopeIds),
+		legacySourceSnapshotScopeIds: legacySourceTransportScopes(
+			db,
+			options.legacySourceSnapshotScopeIds,
+		),
+	};
 	const selected = legacySourceReadScopeIds(options);
 	if (selected?.has(options.scope.scope_id)) return syncSelectedScopedRead(db, options, selected);
 	return syncRegularScope(db, options);
@@ -2087,6 +2100,7 @@ interface SyncExchangeContext {
 	scanner: SecretScanner | undefined;
 	refreshAuthorization: boolean;
 	directPost?: LegacySourceCutoffSelection;
+	pushOnly?: boolean;
 }
 
 interface SyncCursorState {
@@ -2165,7 +2179,7 @@ async function negotiatePeerExchange(
 		}
 		const resetBoundary = parsePeerResetBoundary(statusPayload);
 		if (!resetBoundary) throw new Error("peer status missing sync_reset boundary");
-		if (!context.directPost) await prepareReceiveAfterStatus(context);
+		if (!context.pushOnly) await prepareReceiveAfterStatus(context);
 		return { baseUrl, statusPayload, resetBoundary, capabilities };
 	} catch (error) {
 		const message =
@@ -2207,6 +2221,7 @@ function directSnapshotAccess(context: SyncExchangeContext, scopeId: string): Sc
 		localDeviceId: context.deviceId,
 		pinnedFingerprint: context.pinnedFingerprint,
 		pairingInstanceId: context.pairingInstanceId,
+		legacySourceScopeIds: legacySourceTransportScopes(context.db),
 	};
 }
 
@@ -2605,7 +2620,40 @@ async function pullDefaultScope(
 	return { kind: "ops", payload, ops };
 }
 
-type AppliedReplicationOps = ReturnType<typeof applyReplicationOps>;
+type AppliedReplicationOps = Pick<ReturnType<typeof applyReplicationOps>, "applied" | "errors">;
+
+function applyMixedWindow(
+	context: SyncExchangeContext,
+	peer: NegotiatedPeerExchange,
+	ops: ReplicationOp[],
+) {
+	const admitted = {
+		peerDeviceId: context.peerDeviceId,
+		pinnedFingerprint: context.pinnedFingerprint,
+	};
+	const inboundScopeValidation =
+		peer.capabilities.negotiated === "unsupported" ? { ...admitted, enabled: false } : admitted;
+	try {
+		return applyReplicationOps(context.db, ops, context.deviceId, context.scanner, {
+			...RECEIVE_WINDOW_OPTIONS,
+			activityPeerDeviceId: context.peerDeviceId,
+			inboundScopeValidation,
+			keysDir: context.keysDir,
+			legacySourceInbound: {
+				scopeIds: context.directPost?.scopeIds ?? new Set(),
+				preserveScopeRejection: true,
+			},
+		});
+	} catch (error) {
+		if (
+			!(error instanceof TransferPausedError) ||
+			!legacySourceTransportScopes(context.db)?.has(error.scopeId)
+		)
+			throw error;
+		// The apply transaction rolled back the entire window. Push and scoped receives can proceed.
+		return null;
+	}
+}
 
 async function applyPulledDefaultOps(
 	context: SyncExchangeContext,
@@ -2613,12 +2661,6 @@ async function applyPulledDefaultOps(
 	pulled: PulledDefaultOps,
 	lastApplied: string | null,
 ): Promise<{ applied: AppliedReplicationOps; lastApplied: string | null }> {
-	const admitted = {
-		peerDeviceId: context.peerDeviceId,
-		pinnedFingerprint: context.pinnedFingerprint,
-	};
-	const inboundScopeValidation =
-		peer.capabilities.negotiated === "unsupported" ? { ...admitted, enabled: false } : admitted;
 	// Ops of a paused scope wait for a later pass. The rest apply, and the cursor stops before them.
 	const window = holdPausedOps(
 		context.db,
@@ -2629,12 +2671,8 @@ async function applyPulledDefaultOps(
 		},
 		pinnedTransferPeer(context.db, context.peerDeviceId),
 	);
-	const applied = applyReplicationOps(context.db, window.ops, context.deviceId, context.scanner, {
-		...RECEIVE_WINDOW_OPTIONS,
-		activityPeerDeviceId: context.peerDeviceId,
-		inboundScopeValidation,
-		keysDir: context.keysDir,
-	});
+	const applied = applyMixedWindow(context, peer, window.ops);
+	if (!applied) return { applied: { applied: 0, errors: [] }, lastApplied };
 	if (applied.rejected > 0) {
 		const firstReason = applied.rejections[0]?.reason ?? "scope_rejected";
 		throw new Error(`inbound scope rejected:${firstReason}`);
@@ -3353,6 +3391,7 @@ function prepareSyncExchange(
 		};
 	}
 	const [lastApplied, lastAcked] = getReplicationCursor(db, peerDeviceId);
+	const scopes = legacySourceTransportScopes(db);
 	return {
 		kind: "ready",
 		context: {
@@ -3374,6 +3413,9 @@ function prepareSyncExchange(
 			dbPath: options?.dbPath,
 			scanner: options?.scanner,
 			refreshAuthorization: options?.refreshAuthorization ?? false,
+			...(scopes && {
+				directPost: { scopeIds: scopes, postAdmissions: capturePostAdmissions(db, scopes) },
+			}),
 		},
 		cursors: { lastApplied, lastAcked },
 	};
@@ -3392,6 +3434,7 @@ export async function syncDirectPeerPush(
 	const prepared = prepareSyncExchange(db, peerDeviceId, options);
 	if (prepared.kind !== "ready") throw new Error(prepared.result.error ?? "peer push unavailable");
 	const { context, cursors } = prepared;
+	context.pushOnly = true;
 	context.directPost = {
 		scopeIds: options.legacySourcePostScopeIds,
 		postAdmissions: capturePostAdmissions(db, options.legacySourcePostScopeIds),
