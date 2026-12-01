@@ -9,16 +9,19 @@ import {
 	realpathSync,
 	readdirSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { linkLockedPluginDependencies } from "./lib/locked-plugin-dependencies.mjs";
 
 const packageRoot = process.cwd();
 const workspaceRoot = resolve(packageRoot, "..", "..");
 const pinnedVersion = "2.0.24";
-const hostVersion = process.env.CODEMEM_OPENCODE_V2_VERSION ?? pinnedVersion;
+const advisoryVersion = process.env.CODEMEM_OPENCODE_V2_VERSION;
+const hostVersion = advisoryVersion ?? pinnedVersion;
 const exactVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/u;
 if (hostVersion.trim() !== hostVersion || !exactVersion.test(hostVersion)) {
 	throw new Error("CODEMEM_OPENCODE_V2_VERSION must be an exact semver version");
@@ -50,6 +53,35 @@ function run(command, args, options = {}) {
 
 function assert(condition, message) {
 	if (!condition) throw new Error(message);
+}
+
+function installPackedContract(installDir, tarball) {
+	mkdirSync(installDir, { recursive: true });
+	writeFileSync(join(installDir, "package.json"), JSON.stringify({ private: true }), "utf8");
+	if (advisoryVersion !== undefined) {
+		// The advisory beta job intentionally exercises versions outside the lockfile.
+		run("npm", ["install", tarball, `@opencode/plugin@${hostVersion}`], { cwd: installDir });
+		return;
+	}
+	const installedPackageRoot = join(installDir, packedPluginTarget);
+	mkdirSync(installedPackageRoot, { recursive: true });
+	run("tar", ["-xf", tarball, "--strip-components=1", "-C", installedPackageRoot]);
+	linkLockedPluginDependencies({
+		workspaceRoot,
+		packageRoot,
+		installedPackageRoot,
+		tempDir,
+		run: (command, args, cwd) => run(command, args, { cwd }),
+	});
+	const sdk = realpathSync(join(installedPackageRoot, "node_modules", "@opencode", "plugin"));
+	const sdkManifest = JSON.parse(readFileSync(join(sdk, "package.json"), "utf8"));
+	assert(sdkManifest.version === hostVersion, `Locked OpenCode SDK must match host ${hostVersion}`);
+	// OpenCode resolves the provider from the project. Expose the SDK and the provider
+	// from the SDK's pnpm dependency scope, which npm previously hoisted for us.
+	const scope = join(installDir, "node_modules", "@opencode");
+	mkdirSync(scope, { recursive: true });
+	symlinkSync(sdk, join(scope, "plugin"), "junction");
+	symlinkSync(realpathSync(join(sdk, "..", "ai")), join(scope, "ai"), "junction");
 }
 
 function isExpectedProjectPath(value, expectedPath) {
@@ -564,10 +596,8 @@ try {
 	const tarball = join(tempDir, tarballs[0]);
 
 	const installDir = join(tempDir, "install");
-	mkdirSync(installDir, { recursive: true });
-	writeFileSync(join(installDir, "package.json"), JSON.stringify({ private: true }), "utf8");
-	run("npm", ["install", tarball, `@opencode/plugin@${hostVersion}`], { cwd: installDir });
-	const installedSource = join(installDir, "node_modules", "@codemem", "opencode-plugin", "src");
+	installPackedContract(installDir, tarball);
+	const installedSource = join(installDir, packedPluginTarget, "src");
 
 	const installedFixture = join(
 		installedSource,

@@ -1,6 +1,6 @@
 import { AssertionError, ok } from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { Script } from "node:vm";
 import { describe, expect, it } from "vitest";
 import type { ContractRecord } from "./opencode-v2-contract-fixture.js";
@@ -17,41 +17,72 @@ function smokeSection(start: string, end: string) {
 	return smokeSource.slice(startIndex, endIndex);
 }
 
-function installForVersion(override: string | undefined, installs: string[][]) {
+function installForVersion(override?: string, sdkVersion = "2.0.24") {
+	const commands: string[][] = [];
+	const lockedRoots: string[] = [];
+	const links: string[][] = [];
 	new Script(
 		`${smokeSection("const pinnedVersion =", "const contextMarker =")}
-		${smokeSection("\tconst installDir =", "\tconst installedFixture =")}`,
+		${smokeSection("function installPackedContract(", "function isExpectedProjectPath(")}
+		installPackedContract("/fixture/install", "/fixture/plugin.tgz");`,
 	).runInNewContext({
 		process: { env: { CODEMEM_OPENCODE_V2_VERSION: override } },
-		join,
+		join: posix.join,
 		tempDir: "/fixture",
-		tarball: "/fixture/plugin.tgz",
+		workspaceRoot: "/checkout",
+		packageRoot: "/checkout/packages/opencode-plugin",
+		packedPluginTarget: "./node_modules/@codemem/opencode-plugin",
 		mkdirSync: () => undefined,
 		writeFileSync: () => undefined,
-		run: (command: string, args: string[]) => installs.push([command, ...args]),
+		run: (command: string, args: string[]) => commands.push([command, ...args]),
+		linkLockedPluginDependencies: ({ installedPackageRoot }: { installedPackageRoot: string }) =>
+			lockedRoots.push(installedPackageRoot),
+		realpathSync: (path: string) =>
+			path.endsWith("/plugin") ? "/fixture/locked/node_modules/@opencode/plugin" : path,
+		readFileSync: () => JSON.stringify({ version: sdkVersion }),
+		symlinkSync: (source: string, target: string) => links.push([source, target]),
+		assert: ok,
 	});
+	return { commands, links, lockedRoots };
 }
 
 describe("packed OpenCode 2 version selection", () => {
-	it("keeps 2.0.24 as the exact default SDK and host version", () => {
-		const installs: string[][] = [];
-		installForVersion(undefined, installs);
-		expect(smokeSource).toContain('const pinnedVersion = "2.0.24";');
-		expect(installs).toEqual([
-			["npm", "install", "/fixture/plugin.tgz", "@opencode/plugin@2.0.24"],
+	it("stages the tarball with the locked SDK and exposes its provider to the consumer", () => {
+		const { commands, links, lockedRoots } = installForVersion();
+		const packedRoot = "/fixture/install/node_modules/@codemem/opencode-plugin";
+		expect(commands).toEqual([
+			["tar", "-xf", "/fixture/plugin.tgz", "--strip-components=1", "-C", packedRoot],
+		]);
+		expect(lockedRoots).toEqual([packedRoot]);
+		expect(links).toEqual([
+			[
+				"/fixture/locked/node_modules/@opencode/plugin",
+				"/fixture/install/node_modules/@opencode/plugin",
+			],
+			["/fixture/locked/node_modules/@opencode/ai", "/fixture/install/node_modules/@opencode/ai"],
 		]);
 	});
 
-	it.each(["2.0.3", "2.0.3-beta.7", "2.0.3-beta-branch.0", "2.0.3-0", "2.0.3-beta.7+build.4"])(
-		"installs an exact advisory override %s",
-		(version) => {
-			const installs: string[][] = [];
-			installForVersion(version, installs);
-			expect(installs).toEqual([
-				["npm", "install", "/fixture/plugin.tgz", `@opencode/plugin@${version}`],
-			]);
-		},
-	);
+	it("rejects a locked SDK version that disagrees with the pinned host", () => {
+		expect(() => installForVersion(undefined, "2.0.25")).toThrow(
+			"Locked OpenCode SDK must match host 2.0.24",
+		);
+	});
+
+	it.each([
+		"2.0.24",
+		"2.0.3",
+		"2.0.3-beta.7",
+		"2.0.3-beta-branch.0",
+		"2.0.3-0",
+		"2.0.3-beta.7+build.4",
+	])("installs an exact advisory override %s", (version) => {
+		const { commands, lockedRoots } = installForVersion(version);
+		expect(commands).toEqual([
+			["npm", "install", "/fixture/plugin.tgz", `@opencode/plugin@${version}`],
+		]);
+		expect(lockedRoots).toEqual([]);
+	});
 
 	it.each([
 		"",
@@ -77,11 +108,7 @@ describe("packed OpenCode 2 version selection", () => {
 		"https://example.invalid/host.tgz",
 		"npm:other@2.0.2",
 	])("rejects invalid override %j before package installation", (version) => {
-		const installs: string[][] = [];
-		expect(() => installForVersion(version, installs)).toThrow(
-			/CODEMEM_OPENCODE_V2_VERSION.*exact semver/u,
-		);
-		expect(installs).toEqual([]);
+		expect(() => installForVersion(version)).toThrow(/CODEMEM_OPENCODE_V2_VERSION.*exact semver/u);
 	});
 });
 
