@@ -55,7 +55,7 @@ function requireLegacySource(sourceScopeId: string) {
 		throw new Error("legacy_source_history_invalid_source");
 }
 
-function attachmentKeyJson(key: AttachmentKey): string {
+export function attachmentKeyJson(key: AttachmentKey): string {
 	return JSON.stringify([
 		key.attemptId,
 		key.assignmentId,
@@ -140,6 +140,56 @@ export function readLegacySourceHistoryState(
 	if (row.attempt_id)
 		return { kind: "prepared", generation: row.generation, attemptId: row.attempt_id };
 	return { kind: "installed", generation: row.generation };
+}
+
+/** The authority pinned by installation, independent of the history freshness flag. */
+export function readLegacySourceHistoryGroup(db: Database, sourceScopeId: string): string | null {
+	if (!tableExists(db, FENCES)) return null;
+	return (
+		db
+			.prepare<[string], string | null>(`SELECT group_id FROM ${FENCES} WHERE source_scope_id = ?`)
+			.pluck()
+			.get(sourceScopeId) ?? null
+	);
+}
+
+function readInstalledLegacyAttempt(db: Database, key: AttachmentKey) {
+	if (!tableExists(db, ATTEMPTS)) return;
+	return db
+		.prepare<[string, string, string], AttemptRow & { fence_generation: number }>(
+			`SELECT a.*, f.generation AS fence_generation FROM ${ATTEMPTS} a
+			JOIN ${FENCES} f USING(source_scope_id)
+			LEFT JOIN ${MISSING_HISTORY} m USING(source_scope_id)
+			WHERE a.attempt_id = ? AND a.attachment_key_json = ? AND f.group_id = ?
+			AND m.source_scope_id IS NULL AND a.source_generation <= f.generation`,
+		)
+		.get(key.attemptId, attachmentKeyJson(key), key.groupId);
+}
+
+/** The prepared tuple still matches the currently installed source generation. */
+export function readPreparedLegacyAssignment(db: Database, key: AttachmentKey) {
+	const row = readInstalledLegacyAttempt(db, key);
+	if (
+		row?.state !== "paused" ||
+		row.source_generation === null ||
+		row.source_generation !== row.fence_generation ||
+		!row.initiator_device_id ||
+		!row.initiator_key_id
+	)
+		return null;
+	const { groupId, sourceScopeId, destinationScopeId, assignmentId, attemptId } = key;
+	return {
+		key: { groupId, sourceScopeId, destinationScopeId, assignmentId, attemptId },
+		sourceGeneration: row.source_generation,
+		initiatorDeviceId: row.initiator_device_id,
+		initiatorKeyId: row.initiator_key_id,
+		participantDeviceIds: JSON.parse(row.participants_json) as string[],
+		createsDestination: row.creates_destination === 1,
+	};
+}
+
+export function isInstalledCancelledLegacyAssignment(db: Database, key: AttachmentKey): boolean {
+	return readInstalledLegacyAttempt(db, key)?.state === "cancelled";
 }
 
 /** Check the union of all committed cohorts, excluding prepared and cancelled attempts. */
