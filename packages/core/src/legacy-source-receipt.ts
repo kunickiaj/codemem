@@ -1,7 +1,13 @@
 import type { Database } from "./db.js";
-import { requireLegacySourceAdmission } from "./legacy-source-cutoff.js";
+import {
+	captureLegacySourceGeneration,
+	requireLegacySourceAdmission,
+} from "./legacy-source-cutoff.js";
 import { parseLegacySourceGeneration } from "./legacy-source-generation-wire.js";
-import { hasCommittedLegacySourceReceipt } from "./legacy-source-history-store.js";
+import {
+	committedLegacyReceiptScopes,
+	hasCommittedLegacySourceReceipt,
+} from "./legacy-source-history-store.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { tableExists } from "./schema-lookups.js";
 import { TransferPausedError } from "./transitioned-transfer-window.js";
@@ -26,6 +32,36 @@ function parseReceipt(value: unknown) {
 	const generation = parseLegacySourceGeneration(source_generation);
 	if (generation === null || generation === 0) return null;
 	return { attemptId: attempt_id, assignmentId: assignment_id, generation };
+}
+
+/** A retained receipt belongs only to the crossing it proves. */
+export function resolveOutboundLegacySourceReceipt(
+	db: Database,
+	destinationScopeId: string,
+	author: string,
+	proof: unknown,
+) {
+	const receipt = parseReceipt(proof);
+	if (!receipt) throw new TransferPausedError(destinationScopeId);
+	const scopes = committedLegacyReceiptScopes(db, { ...receipt, author });
+	if (!scopes) throw new TransferPausedError(destinationScopeId);
+	if (scopes.source === destinationScopeId || scopes.boundary !== destinationScopeId) return null;
+	return { ...receipt, source: scopes.source };
+}
+
+/** Refresh the generation of a matching receipt without changing its commitment. */
+export function refreshOutboundLegacySourceReceipt(
+	db: Database,
+	receipt: NonNullable<ReturnType<typeof resolveOutboundLegacySourceReceipt>>,
+) {
+	const { source } = receipt;
+	const generation = captureLegacySourceGeneration(db, source);
+	if (generation === null || generation < receipt.generation) throw new TransferPausedError(source);
+	return {
+		attempt_id: receipt.attemptId,
+		assignment_id: receipt.assignmentId,
+		source_generation: generation,
+	};
 }
 
 /** A receipt supplements normal scope authorization. It never creates a source binding. */

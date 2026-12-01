@@ -162,32 +162,34 @@ export function hasCommittedLegacySourceHistory(
 /** A source receipt refers to a committed attempt and to a sender in that attempt's cohort. */
 export function hasCommittedLegacySourceReceipt(
 	db: Database,
-	{
-		sourceScopeId,
-		destinationScopeId,
-		attemptId,
-		assignmentId,
-		generation,
-		author,
-	}: {
-		sourceScopeId: string;
-		destinationScopeId: string;
-		attemptId: string;
-		assignmentId: string;
-		generation: number;
-		author: string;
-	},
+	input: CommittedReceipt & { sourceScopeId: string; destinationScopeId: string },
 ): boolean {
-	return Boolean(
-		db
-			.prepare(`SELECT 1 FROM ${ATTEMPTS} a
-		WHERE a.attempt_id = ? AND a.source_scope_id = ? AND a.state = 'committed'
-			AND a.source_generation <= ? AND a.initiator_key_id IS NOT NULL
-			AND json_extract(a.attachment_key_json, '$[1]') = ?
-			AND json_extract(a.attachment_key_json, '$[4]') = ?
-			AND EXISTS (SELECT 1 FROM json_each(a.participants_json) WHERE value = ?)`)
-			.get(attemptId, sourceScopeId, generation, assignmentId, destinationScopeId, author),
-	);
+	const scopes = committedLegacyReceiptScopes(db, input);
+	return scopes?.source === input.sourceScopeId && scopes.boundary === input.destinationScopeId;
+}
+
+interface CommittedReceipt {
+	attemptId: string;
+	assignmentId: string;
+	generation: number;
+	author: string;
+}
+
+export function committedLegacyReceiptScopes(
+	db: Database,
+	{ attemptId, assignmentId, generation, author }: CommittedReceipt,
+): { source: string; boundary: string } | undefined {
+	if (!tableExists(db, ATTEMPTS)) return undefined;
+	return db
+		.prepare<[string, number, string, string], { source: string; boundary: string }>(
+			`SELECT a.source_scope_id AS source, json_extract(a.attachment_key_json, '$[4]') AS boundary
+		FROM ${ATTEMPTS} a
+		WHERE a.attempt_id = ? AND a.state = 'committed'
+		AND a.source_generation <= ? AND a.initiator_key_id IS NOT NULL
+		AND json_extract(a.attachment_key_json, '$[1]') = ?
+		AND EXISTS (SELECT 1 FROM json_each(a.participants_json) WHERE value = ?)`,
+		)
+		.get(attemptId, generation, assignmentId, author);
 }
 
 function readHistoryBaseline(db: Database, history: LegacySourceHistory): number {

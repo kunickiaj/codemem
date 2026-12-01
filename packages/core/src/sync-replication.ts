@@ -23,7 +23,9 @@ import {
 import {
 	LEGACY_SOURCE_RECEIPT_FIELD,
 	type LegacySourceReceiptPair,
+	refreshOutboundLegacySourceReceipt,
 	requireLegacySourceReceipt,
+	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
 import { memoryWrittenHere, recordOpCopy } from "./memory-copy-provenance.js";
@@ -3166,6 +3168,87 @@ function outboundDecision(
 	return { op: { ...op, payload_json: toJson(currentOpPayload(op, payload, copy)) } };
 }
 
+function outboundReceiptDecision(
+	db: Database,
+	decision: OutboundDecision,
+	localDeviceId: string | null,
+	options: { cutoff?: LegacySourceCutoffSelection; admitted?: Record<string, unknown> | null },
+): OutboundDecision {
+	if (decision.refusal || !options.cutoff?.scopeIds.size || !localDeviceId) return decision;
+	const { op } = decision;
+	if (memorySourceNamespace(op.entity_id) !== localDeviceId) return decision;
+	const scopeId = cleanText(op.scope_id);
+	const payload = parsePayload(op.payload_json);
+	if (!scopeId || !payload) return decision;
+	try {
+		const updated = outboundReceiptPayload(db, op, {
+			payload,
+			scopeId,
+			author: localDeviceId,
+			admitted: options.admitted,
+		});
+		return updated ? { op: { ...op, payload_json: toJson(updated) } } : decision;
+	} catch (error) {
+		if (!(error instanceof TransferPausedError)) throw error;
+		return { refusal: { reason: "scope_filter", scope_id: scopeId, projectMoveHeld: true } };
+	}
+}
+
+function outboundReceiptPayload(
+	db: Database,
+	op: ReplicationOp,
+	{
+		payload,
+		scopeId,
+		author,
+		admitted,
+	}: {
+		payload: Record<string, unknown>;
+		scopeId: string;
+		author: string;
+		admitted?: Record<string, unknown> | null;
+	},
+) {
+	const metadata = metadataRecord(payload);
+	const pinned = metadataRecord(admitted ?? null)[LEGACY_SOURCE_RECEIPT_FIELD];
+	if (metadata[LEGACY_SOURCE_RECEIPT_FIELD] === undefined && pinned === undefined) return null;
+	const receipt = outboundReceiptForMove(db, op, payload, scopeId, author);
+	if (!receipt) {
+		if (outboundReceiptForMove(db, op, admitted ?? null, scopeId, author))
+			throw new TransferPausedError(scopeId);
+		const { [LEGACY_SOURCE_RECEIPT_FIELD]: _ignored, ...rest } = metadata;
+		return { ...payload, metadata_json: rest };
+	}
+	const refreshed = refreshOutboundLegacySourceReceipt(db, receipt);
+	if (!receiptStillAdmitted(refreshed, pinned, admitted)) throw new TransferPausedError(scopeId);
+	return { ...payload, metadata_json: { ...metadata, [LEGACY_SOURCE_RECEIPT_FIELD]: refreshed } };
+}
+
+function outboundReceiptForMove(
+	db: Database,
+	op: ReplicationOp,
+	payload: Record<string, unknown> | null,
+	boundary: string,
+	author: string,
+) {
+	const proof = metadataRecord(payload)[LEGACY_SOURCE_RECEIPT_FIELD];
+	if (!payload || proof === undefined) return null;
+	const receipt = resolveOutboundLegacySourceReceipt(db, boundary, author, proof);
+	return receipt && isAuthoredMoveInto(op, payload, receipt.source, boundary) ? receipt : null;
+}
+
+function receiptStillAdmitted(
+	current: ReturnType<typeof refreshOutboundLegacySourceReceipt>,
+	pinned: unknown,
+	admitted: Record<string, unknown> | null | undefined,
+): boolean {
+	if (admitted === undefined) return true;
+	if (!pinned || typeof pinned !== "object") return false;
+	return Object.entries(current).every(
+		([key, value]) => (pinned as Record<string, unknown>)[key] === value,
+	);
+}
+
 /**
  * The ops of an outbound batch as they may go to the peer now, decided and built
  * immediately before the batch is serialized. A push spans network waits and
@@ -3220,7 +3303,15 @@ function finalOutboundDecision(
 	const payload = op.entity_type === "memory_item" ? parsePayload(op.payload_json) : null;
 	// A lane deletion is decided again too: its copy must still be deleted and readable.
 	if (!opCarriesMemoryContent(op, payload) && !page.coordinatorFree) return { op };
-	return outboundDecision(db, op, payload, peerDeviceId, page);
+	return outboundReceiptDecision(
+		db,
+		outboundDecision(db, op, payload, peerDeviceId, page),
+		page.localDeviceId,
+		{
+			cutoff,
+			admitted: payload,
+		},
+	);
 }
 
 function existingMemoryFilterContext(
@@ -3500,7 +3591,7 @@ export function filterReplicationOpsForSyncWithStatus(
 				nextCursor = computeCursor(op.created_at, op.op_id);
 				continue;
 			}
-			const decision = page ? outboundDecision(db, op, payload, peerDeviceId, page) : { op };
+			const decision = windowContentDecision(db, op, payload, peerDeviceId, page, options);
 			if (decision.refusal) {
 				recordOutboundRefusal(skipped, op, decision.refusal, nextCursor, options);
 				nextCursor = computeCursor(op.created_at, op.op_id);
@@ -3531,6 +3622,23 @@ export function filterReplicationOpsForSyncWithStatus(
 	}
 
 	return [allowed, nextCursor, skipped.first];
+}
+
+function windowContentDecision(
+	db: Database,
+	op: ReplicationOp,
+	payload: Record<string, unknown> | null,
+	peerDeviceId: string | null,
+	page: OutboundPage | null,
+	{ legacySourceCutoff: cutoff }: FilterReplicationOpsForSyncOptions,
+): OutboundDecision {
+	if (!page) return { op };
+	return outboundReceiptDecision(
+		db,
+		outboundDecision(db, op, payload, peerDeviceId, page),
+		page.localDeviceId,
+		{ cutoff },
+	);
 }
 
 function opPayloadRefusal(
