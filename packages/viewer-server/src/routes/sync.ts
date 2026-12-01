@@ -253,6 +253,12 @@ import {
 } from "@codemem/core";
 import type { SyncPeerReachabilityResolver } from "@codemem/core/internal/relay-runtime";
 import {
+	type LegacySourceCutoffSelection,
+	legacySourceGenerationFields,
+	readLegacySourceQueryAdmission,
+	requireLegacySourceAdmission,
+} from "@codemem/core/internal/relay-runtime";
+import {
 	type CoordinatorEnrollmentConfig,
 	captureCoordinatorEnrollmentContext,
 } from "../application/coordinator-enrollment-context.js";
@@ -461,6 +467,7 @@ function safeSkippedSyncDetail(
 
 interface SyncProtocolRouteOptions {
 	mode?: SyncServerMode;
+	legacySourceOpsScopeIds?: ReadonlySet<string>;
 	routeRateLimit?: {
 		limiter: InMemoryRequestRateLimiter;
 		readLimit: number;
@@ -3225,11 +3232,22 @@ type AuthenticatedSyncPeer = {
 	reason: "ok";
 	deviceId: string;
 	authenticatedPeerSigningKey: string;
+	signatureVersion?: 2 | 3;
 };
 type SyncAuthResult = AuthenticatedSyncPeer | { ok: false; reason: string; deviceId: string };
 
-function authenticatedSyncPeer(deviceId: string, publicKey: string): AuthenticatedSyncPeer {
-	return { ok: true, reason: "ok", deviceId, authenticatedPeerSigningKey: publicKey };
+function authenticatedSyncPeer(
+	deviceId: string,
+	publicKey: string,
+	signatureVersion?: 2 | 3,
+): AuthenticatedSyncPeer {
+	return {
+		ok: true,
+		reason: "ok",
+		deviceId,
+		authenticatedPeerSigningKey: publicKey,
+		signatureVersion,
+	};
 }
 type VerifiedDirectPeerSignature = { ok: true; version: 2 | 3 } | { ok: false; reason: string };
 
@@ -3495,7 +3513,7 @@ function authorizeSyncRequest(
 	if (nonceResult) return nonceResult;
 	const versionResult = recordAdoptedSignatureVersion(store, deviceId, verification, binding);
 	if (versionResult) return versionResult;
-	return authenticatedSyncPeer(deviceId, publicKey);
+	return authenticatedSyncPeer(deviceId, publicKey, verification.version);
 }
 
 /** Records that the peer now signs with v3, unless the binding defers that to later traffic. */
@@ -4512,7 +4530,11 @@ function filterOpsForPeer(
 	peerDeviceId: string,
 	localDeviceId: string | null,
 	ops: ReplicationOp[],
-	options: { applyScopeFilter?: boolean; supportsReassignScope?: boolean } = {},
+	options: {
+		applyScopeFilter?: boolean;
+		supportsReassignScope?: boolean;
+		legacySourceCutoff?: LegacySourceCutoffSelection;
+	} = {},
 ): {
 	allowed: ReplicationOp[];
 	skipped: number;
@@ -4524,6 +4546,7 @@ function filterOpsForPeer(
 		localDeviceId,
 		applyScopeFilter: options.applyScopeFilter,
 		supportsReassignScope: options.supportsReassignScope,
+		legacySourceCutoff: options.legacySourceCutoff,
 		onProjectMoveHeld: (_op, before) => {
 			if (cursorBeforeHold === undefined) cursorBeforeHold = before;
 		},
@@ -4551,7 +4574,12 @@ function isPullScanContinuation(resume: string | undefined, firstEnd: string): r
 function loadPeerPullWindow(
 	store: MemoryStore,
 	options: Parameters<typeof loadReplicationOpsForPeer>[1] & { deviceId: string },
-	peer: { deviceId: string; supportsReassignScope: boolean; scanSince?: string },
+	peer: {
+		deviceId: string;
+		supportsReassignScope: boolean;
+		scanSince?: string;
+		legacySourceCutoff?: LegacySourceCutoffSelection;
+	},
 ) {
 	const read = (since: string | null) => {
 		const page = loadReplicationOpsForPeer(store.db, { ...options, since });
@@ -5935,6 +5963,7 @@ function servePeerPullWindow(
 	scope: Extract<ReturnType<typeof parseSyncScopeRequest>, { ok: true }>,
 	ids: { local: string; peer: string },
 	maxEntryBytes: number | undefined,
+	cutoff?: LegacySourceCutoffSelection,
 ) {
 	const rawLimit = Number.parseInt(c.req.query("limit") ?? "200", 10);
 	const generation = Number.parseInt(c.req.query("generation") ?? "", 10);
@@ -5952,6 +5981,7 @@ function servePeerPullWindow(
 		{
 			deviceId: ids.peer,
 			scanSince: c.req.query("scan_since"),
+			legacySourceCutoff: cutoff,
 			supportsReassignScope: supportsSyncFeature(
 				c.req.header(SYNC_FEATURES_HEADER),
 				"reassign_scope",
@@ -5963,6 +5993,7 @@ function servePeerPullWindow(
 			{
 				error: "reset_required",
 				sync_capability: LOCAL_SYNC_CAPABILITY,
+				...legacySourceGenerationFields(scope.scope_id, cutoff?.admission),
 				...addSyncScopeToBoundary(result.reset, scope.scope_id),
 			},
 			409,
@@ -5972,6 +6003,7 @@ function servePeerPullWindow(
 		reset_required: false,
 		sync_capability: LOCAL_SYNC_CAPABILITY,
 		scope_id: scope.scope_id,
+		...legacySourceGenerationFields(scope.scope_id, cutoff?.admission),
 		generation: boundary.generation,
 		snapshot_id: boundary.snapshot_id,
 		baseline_cursor: boundary.baseline_cursor,
@@ -5982,6 +6014,57 @@ function servePeerPullWindow(
 		skipped: filtered.skipped,
 		skipped_detail: filtered.skippedDetail,
 	});
+}
+
+function directOpsCutoff(
+	c: Context,
+	db: MemoryStore["db"],
+	scopeId: string | null,
+	auth: AuthenticatedSyncPeer,
+	scopeIds?: ReadonlySet<string>,
+): LegacySourceCutoffSelection | undefined {
+	if (!scopeIds?.size) return;
+	if (!scopeId || !scopeIds.has(scopeId)) return { scopeIds };
+	if (auth.signatureVersion !== 3) throw new TransferPausedError(scopeId);
+	let admission: LegacySourceCutoffSelection["admission"];
+	try {
+		admission = readLegacySourceQueryAdmission(scopeId, new URL(c.req.url).searchParams);
+	} catch {
+		throw new TransferPausedError(scopeId);
+	}
+	requireLegacySourceAdmission(db, scopeId, admission);
+	return { scopeIds, admission };
+}
+
+function serveAuthenticatedPeerOps(
+	c: Context,
+	store: MemoryStore,
+	auth: AuthenticatedSyncPeer,
+	{ mode, selected }: { mode: SyncServerMode; selected?: ReadonlySet<string> },
+) {
+	const read = () => {
+		const rawScopeId = c.req.query(SYNC_SCOPE_QUERY_PARAM);
+		const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
+		const scope = parseSyncScopeRequest(
+			rawScopeId,
+			syncScopeProvided(rawScopeId !== undefined, requiresScope(mode)),
+			{
+				...syncScopeAuthorizationContext(store, auth, localDeviceId),
+				negotiatedCapability: negotiatedSyncCapability(c),
+			},
+		);
+		if (!scope.ok) return syncScopeResetResponse(c, scope.reason);
+		const cutoff = directOpsCutoff(c, store.db, scope.scope_id, auth, selected);
+		return servePeerPullWindow(
+			c,
+			store,
+			scope,
+			{ local: localDeviceId, peer: auth.deviceId },
+			entryByteLimit(mode),
+			cutoff,
+		);
+	};
+	return selected?.size ? store.db.transaction(read)() : read();
 }
 
 /** Report transfer limits and windows without exposing other read failures. */
@@ -6267,6 +6350,7 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 	const mode = opts.mode ?? PLAIN_DIRECT_MODE;
 	const binding = channelBinding(mode);
 	const transportGate = plaintextTransportGate(mode);
+	const selected = mode.kind === "plain-direct" ? opts.legacySourceOpsScopeIds : undefined;
 	registerSyncChannelRestriction(app, { mode, binding, getStore, rateLimitedResponse });
 
 	function rateLimitedResponse(c: Context, key: string, authenticated: boolean) {
@@ -6311,30 +6395,8 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 		}
 		const limited = rateLimitedResponse(c, auth.deviceId, true);
 		if (limited) return limited;
-		const peerDeviceId = auth.deviceId;
-
 		try {
-			const rawScopeId = c.req.query(SYNC_SCOPE_QUERY_PARAM);
-			const negotiated = negotiatedSyncCapability(c);
-			const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
-			const scopeRequest = parseSyncScopeRequest(
-				rawScopeId,
-				syncScopeProvided(rawScopeId !== undefined, requiresScope(mode)),
-				{
-					...syncScopeAuthorizationContext(store, auth, localDeviceId),
-					negotiatedCapability: negotiated,
-				},
-			);
-			if (!scopeRequest.ok) {
-				return syncScopeResetResponse(c, scopeRequest.reason);
-			}
-			return servePeerPullWindow(
-				c,
-				store,
-				scopeRequest,
-				{ local: localDeviceId, peer: peerDeviceId },
-				entryByteLimit(mode),
-			);
+			return serveAuthenticatedPeerOps(c, store, auth, { mode, selected });
 		} catch (err) {
 			return syncReadFailureResponse(c, err);
 		}

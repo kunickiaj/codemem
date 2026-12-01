@@ -10,6 +10,14 @@ export {
 	directNoiseUpgradeTarget,
 	parseDirectNoiseUpgradeTarget,
 } from "../direct-noise-upgrade.js";
+export {
+	type LegacySourceCutoffSelection,
+	requireLegacySourceAdmission,
+} from "../legacy-source-cutoff.js";
+export {
+	legacySourceGenerationFields,
+	readLegacySourceQueryAdmission,
+} from "../legacy-source-generation-wire.js";
 export { PEER_HTTP_LIMITS } from "../peer-http-policy.js";
 export { servePeerHttpConnection } from "../peer-http-server.js";
 export {
