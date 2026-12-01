@@ -319,7 +319,7 @@ export function parseReassignScopePayload(op: ReplicationOp): ReassignScopePaylo
 	};
 }
 
-function parseAccessCleanupPayload(op: ReplicationOp): AccessCleanupPayload {
+export function parseAccessCleanupPayload(op: ReplicationOp): AccessCleanupPayload {
 	const payload = parsePayload(op.payload_json);
 	return {
 		cleanup_scope_id: cleanText(payload?.cleanup_scope_id ?? payload?.scope_id),
@@ -3015,7 +3015,8 @@ function legacyOpRefusal(
 		op.op_type === ACCESS_CLEANUP_OP_TYPE ? parseAccessCleanupPayload(op).cleanup_scope_id : null;
 	for (const scopeId of new Set([opScope, cleanupScope])) {
 		if (!scopeId || !cutoff.scopeIds.has(scopeId)) continue;
-		if (!hasCurrentLegacyAdmission(db, scopeId, cutoff.admission))
+		const admission = cutoff.postAdmissions?.get(scopeId) ?? cutoff.admission;
+		if (!hasCurrentLegacyAdmission(db, scopeId, admission))
 			return { reason: "scope_filter", scope_id: scopeId, projectMoveHeld: true };
 		const row = currentCopyForOp(page, op)?.row;
 		const reason = legacySourceSendRefusal(db, {

@@ -74,6 +74,8 @@ export type LegacySourceCutoffRefusal =
 export interface LegacySourceCutoffSelection {
 	scopeIds: ReadonlySet<string>;
 	admission?: LegacySourceAdmission;
+	/** Per-source pins for a single outbound POST pass. */
+	postAdmissions?: ReadonlyMap<string, LegacySourceAdmission>;
 	/** Observation only. It can run inside the payload's read transaction. */
 	onRefusal?: (scopeId: string, reason: LegacySourceCutoffRefusal) => void;
 }

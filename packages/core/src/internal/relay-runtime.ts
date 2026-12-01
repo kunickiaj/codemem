@@ -16,6 +16,7 @@ export {
 } from "../legacy-source-cutoff.js";
 export {
 	legacySourceGenerationFields,
+	readLegacySourceBodyAdmission,
 	readLegacySourceQueryAdmission,
 } from "../legacy-source-generation-wire.js";
 export { PEER_HTTP_LIMITS } from "../peer-http-policy.js";
@@ -81,4 +82,5 @@ export type {
 	SyncPeerReachabilityResolver,
 	SyncReachabilityOptions,
 } from "../sync-reachability-pass.js";
+export { parseAccessCleanupPayload } from "../sync-replication.js";
 export { DIRECT_NOISE_ACTIVE } from "../sync-transport-policy.js";

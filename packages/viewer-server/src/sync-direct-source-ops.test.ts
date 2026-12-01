@@ -1,9 +1,13 @@
 import { dirname, join } from "node:path";
 import {
 	connect,
+	DEFAULT_SYNC_SCOPE_ID,
 	fingerprintPublicKey,
 	getReplicationCursor,
 	getSyncResetState,
+	LOCAL_SYNC_CAPABILITY,
+	LOCAL_SYNC_FEATURES,
+	recordAccessCleanupOp,
 	recordReplicationOp,
 	setReplicationCursor,
 	setSyncResetState,
@@ -18,15 +22,19 @@ import {
 	installAuthoritativeLegacySourceHistory,
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 } from "../../core/src/legacy-source-history-store.js";
+import { LEGACY_SOURCE_RECEIPT_FIELD } from "../../core/src/legacy-source-receipt.js";
 import {
 	ensureMemorySourceIdentitySchema,
 	verifyAuthenticatedMemorySource,
 } from "../../core/src/memory-source-identity.js";
 import { recordProjectBoundaryMigration } from "../../core/src/project-boundary-migration-records.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { SecretScanner } from "../../core/src/secret-scanner.js";
 import { fetchAllSnapshotPages } from "../../core/src/sync-bootstrap.js";
-import { syncScopedPeerPull } from "../../core/src/sync-pass.js";
+import { syncDirectPeerPush, syncScopedPeerPull } from "../../core/src/sync-pass.js";
+import { ensureSyncTransferActivitySchema } from "../../core/src/sync-transfer-activity.js";
 import { insertTestSession } from "../../core/src/test-utils.js";
+import type { ReplicationOp } from "../../core/src/types.js";
 import { createSyncApp } from "./sync-app.js";
 import {
 	channelStore,
@@ -85,7 +93,7 @@ function attempt(
 	};
 }
 
-async function fixture({ opted = true, snapshots = false } = {}) {
+async function fixture({ opted = true, snapshots = false, posts = false } = {}) {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	const peerDbPath = join(dirname(f.peerKeysDir), "peer.sqlite");
@@ -123,6 +131,7 @@ async function fixture({ opted = true, snapshots = false } = {}) {
 		mode: { kind: "plain-direct", noiseActive: false, allowLegacyPlaintext: true },
 		legacySourceOpsScopeIds: opted ? selected : undefined,
 		legacySourceSnapshotScopeIds: snapshots ? selected : undefined,
+		legacySourcePostScopeIds: posts ? selected : undefined,
 	});
 	return { ...f, app, client, peerDbPath, pinnedFingerprint };
 }
@@ -376,8 +385,9 @@ function addOp(
 	scopeId = SCOPE,
 	author = f.localDeviceId,
 	namespaceId = 1,
+	db = f.store.db,
 ) {
-	const db = f.store.db;
+	const deviceId = db === f.client ? f.peerDeviceId : f.localDeviceId;
 	const key = `memory-source-v1:${Buffer.from(author).toString("base64url")}:00000000-0000-4000-8000-${String(namespaceId).padStart(12, "0")}`;
 	ensureMemorySourceIdentitySchema(db);
 	db.transaction(() => {
@@ -391,7 +401,7 @@ function addOp(
 			.run(session, time, time, scopeId, key, author);
 		recordReplicationOp(db, {
 			memoryId: Number(lastInsertRowid),
-			deviceId: f.localDeviceId,
+			deviceId,
 			scopeId,
 			opId,
 			opType: "upsert",
@@ -400,6 +410,341 @@ function addOp(
 	})();
 	return key;
 }
+
+function outboundOp(f: Fixture, id: string): ReplicationOp {
+	const op = f.client
+		.prepare<[string], ReplicationOp>("SELECT * FROM replication_ops WHERE op_id = ?")
+		.get(id);
+	if (!op) throw new Error(`missing fixture op ${id}`);
+	return op;
+}
+
+function postOp(f: Fixture, id: string, scopeId = SCOPE, namespaceId = 1) {
+	return addOp(f, id, scopeId, f.peerDeviceId, namespaceId, f.client);
+}
+
+function viewerCopies(f: Fixture, key: string) {
+	return f.store.db
+		.prepare("SELECT scope_id FROM memory_items WHERE import_key = ? ORDER BY scope_id")
+		.pluck()
+		.all(key);
+}
+
+function sendReceipts(f: Fixture) {
+	ensureSyncTransferActivitySchema(f.client);
+	return f.client
+		.prepare(
+			"SELECT transfer_id FROM sync_transfer_receipts WHERE direction = 'send' ORDER BY transfer_id",
+		)
+		.pluck()
+		.all();
+}
+
+function signedPost(f: Fixture, body: Record<string, unknown>, sentBody = body) {
+	const request = signedRequest(f, {
+		method: "POST",
+		target: "/v1/ops",
+		bodyBytes: Buffer.from(JSON.stringify(body)),
+	});
+	return f.app.request(request.url, {
+		method: "POST",
+		headers: request.headers,
+		body: JSON.stringify(sentBody),
+	});
+}
+
+type DirectPushOptions = Parameters<typeof syncDirectPeerPush>[2];
+
+function executeViewerPost(f: Fixture): DirectPushOptions["requestExecutor"] {
+	return async (method, url, options) => {
+		const target = new URL(url).pathname;
+		expect(target).toBe(method === "POST" ? "/v1/ops" : "/v1/status");
+		const response = await f.app.request(url, {
+			method,
+			headers: options?.headers,
+			body: options?.bodyBytes ? Buffer.from(options.bodyBytes).toString("utf8") : undefined,
+		});
+		return [response.status, await response.json()];
+	};
+}
+
+function pushDirect(f: Fixture, overrides: Partial<DirectPushOptions> = {}) {
+	return syncDirectPeerPush(f.client, f.localDeviceId, {
+		baseUrl: ORIGIN,
+		keysDir: f.peerKeysDir,
+		dbPath: f.peerDbPath,
+		scanner: new SecretScanner(),
+		legacySourcePostScopeIds: selected,
+		requestExecutor: executeViewerPost(f),
+		...overrides,
+	});
+}
+
+it("pairs a selected signed POST and its exact acknowledgement without running GET ops", async () => {
+	const f = await fixture({ posts: true });
+	const key = postOp(f, "current-post");
+	const execute = executeViewerPost(f);
+	const requestExecutor: DirectPushOptions["requestExecutor"] = async (method, url, options) => {
+		const [status, reply] = await execute(method, url, options);
+		if (method === "POST") {
+			expect(options?.body).toMatchObject({ scope_id: SCOPE, [generationField]: 0 });
+			expect(reply).toMatchObject({ scope_id: SCOPE, [generationField]: 0, applied: 1 });
+		}
+		return [status, reply];
+	};
+	const before = getReplicationCursor(f.client, f.localDeviceId)[0];
+	const result = await pushDirect(f, { requestExecutor });
+	expect(result.outboundOps.map((op) => op.op_id)).toEqual(["current-post"]);
+	expect(result.lastAcked).toBe(`${time}|current-post`);
+	expect(getReplicationCursor(f.client, f.localDeviceId)).toEqual([before, result.lastAcked]);
+	expect(sendReceipts(f)).toEqual(["current-post"]);
+	expect(viewerCopies(f, key)).toEqual([SCOPE]);
+});
+
+it("verifies the signed body and refuses missing, stale, unscoped or mismatched POST admissions", async () => {
+	const f = await fixture({ posts: true });
+	const key = postOp(f, "refused-post");
+	const body = { ops: [outboundOp(f, "refused-post")], sync_capability: LOCAL_SYNC_CAPABILITY };
+	const current = { ...body, scope_id: SCOPE, [generationField]: 0 };
+	for (const malformed of [
+		{ ...body, scope_id: SCOPE },
+		{ ...body, [generationField]: 0 },
+		{ ...current, [generationField]: 1 },
+		{ ...current, [generationField]: "0" },
+		{ ...current, scope_id: otherScope },
+		{ ...current, ops: [{ ...body.ops[0], scope_id: otherScope }] },
+		body,
+	]) {
+		expect((await signedPost(f, malformed)).status).toBe(503);
+		expect(viewerCopies(f, key)).toEqual([]);
+	}
+	expect((await signedPost(f, current, { ...current, [generationField]: 1 })).status).toBe(401);
+	expect(viewerCopies(f, key)).toEqual([]);
+});
+
+function selectedCleanupPost(f: Fixture) {
+	const key = addOp(f, "before-cleanup", SCOPE, f.peerDeviceId);
+	const id = recordAccessCleanupOp(f.client, {
+		importKey: key,
+		deviceId: f.peerDeviceId,
+		cleanupScopeId: SCOPE,
+		clockRev: 2,
+		clockUpdatedAt: time,
+		createdAt: time,
+		opId: "current-cleanup",
+	});
+	const op = outboundOp(f, id);
+	expect(op.scope_id).toBe(DEFAULT_SYNC_SCOPE_ID);
+	return {
+		key,
+		op,
+		body: {
+			scope_id: SCOPE,
+			[generationField]: 0,
+			sync_capability: LOCAL_SYNC_CAPABILITY,
+			ops: [op],
+		},
+	};
+}
+
+it("applies a producer cleanup on the selected signed POST with a current generation", async () => {
+	const f = await fixture({ posts: true });
+	const { body, key } = selectedCleanupPost(f);
+	expect(viewerCopies(f, key)).toEqual([SCOPE]);
+
+	const response = await signedPost(f, body);
+	const payload = await response.json();
+	expect(response.status, JSON.stringify(payload)).toBe(200);
+	expect(payload).toMatchObject({ scope_id: SCOPE, [generationField]: 0, applied: 1 });
+	expect(viewerCopies(f, key)).toEqual([]);
+});
+
+it("keeps selected POST cleanup bound to its payload scope, generation, and source authorization", async () => {
+	const f = await fixture({ posts: true });
+	const { body, key, op } = selectedCleanupPost(f);
+	for (const refused of [
+		{ ...body, [generationField]: 1 },
+		{ ...body, ops: [{ ...op, payload_json: JSON.stringify({ cleanup_scope_id: otherScope }) }] },
+		{ ...body, ops: [{ ...op, payload_json: JSON.stringify({ scope_id: SCOPE }) }] },
+		{
+			...body,
+			ops: [
+				{ ...op, payload_json: JSON.stringify({ cleanup_scope_id: SCOPE, scope_id: otherScope }) },
+			],
+		},
+		{ ...body, ops: [{ ...op, scope_id: otherScope }] },
+		{ ...body, ops: [{ ...op, op_type: "delete" }] },
+		{ ...body, ops: [{ ...op, entity_type: "session" }] },
+	]) {
+		const response = await signedPost(f, refused);
+		expect(response.status).toBe(503);
+		expect(viewerCopies(f, key)).toEqual([SCOPE]);
+	}
+	f.store.db
+		.prepare("DELETE FROM scope_memberships WHERE scope_id = ? AND device_id = ?")
+		.run(SCOPE, f.peerDeviceId);
+	const response = await signedPost(f, body);
+	expect(response.status).toBe(409);
+	expect(viewerCopies(f, key)).toEqual([SCOPE]);
+});
+
+it.each(["wrong echo", "local pause", "remote pause"])(
+	"keeps send progress when a selected POST meets %s",
+	async (failure) => {
+		const f = await fixture({ posts: true });
+		const key = postOp(f, "held-post");
+		const execute = executeViewerPost(f);
+		const requestExecutor: DirectPushOptions["requestExecutor"] = async (method, url, options) => {
+			if (method === "POST" && failure === "remote pause")
+				install(f.store.db, [attempt("prepared", f.peerDeviceId)]);
+			const [status, reply] = await execute(method, url, options);
+			if (method !== "POST" || status !== 200) return [status, reply];
+			if (failure === "local pause") install(f.client, [attempt("prepared", f.peerDeviceId)]);
+			return [status, failure === "wrong echo" ? { ...reply, [generationField]: 1 } : reply];
+		};
+		expect(await pushDirect(f, { requestExecutor })).toMatchObject({
+			outboundOps: [],
+			lastAcked: null,
+		});
+		expect(getReplicationCursor(f.client, f.localDeviceId)[1]).toBeNull();
+		expect(sendReceipts(f)).toEqual([]);
+		expect(viewerCopies(f, key)).toEqual(failure === "remote pause" ? [] : [SCOPE]);
+	},
+);
+
+it("delivers subsequent pages while a locally selected source is held", async () => {
+	const f = await fixture({ posts: true });
+	const held = postOp(f, "a-held");
+	const unrelated = postOp(f, "b-unrelated", otherScope, 2);
+	install(f.client, [attempt("prepared", f.peerDeviceId)]);
+	const pushed = await pushDirect(f, { limit: 1 });
+	expect(pushed.outboundOps.map((op) => op.op_id)).toEqual(["b-unrelated"]);
+	expect(pushed.lastAcked).toBeNull();
+	expect(viewerCopies(f, held)).toEqual([]);
+	expect(viewerCopies(f, unrelated)).toEqual([otherScope]);
+	for (const db of [f.client, f.store.db]) install(db, [attempt("cancelled", f.peerDeviceId)]);
+	const retried = await pushDirect(f, { limit: 1 });
+	expect(retried.outboundOps.map((op) => op.op_id)).toEqual(["a-held"]);
+	expect(retried.lastAcked).toBe(`${outboundOp(f, "b-unrelated").created_at}|b-unrelated`);
+	expect(viewerCopies(f, held)).toEqual([SCOPE]);
+});
+
+it("does not advance the cursor past a selected success if its generation changes during a later POST", async () => {
+	const f = await fixture({ posts: true });
+	const first = postOp(f, "a-selected");
+	const later = postOp(f, "b-unrelated", otherScope, 2);
+	const execute = executeViewerPost(f);
+	const result = await pushDirect(f, {
+		requestExecutor: async (method, url, options) => {
+			const response = await execute(method, url, options);
+			if (method === "POST" && !options?.body?.scope_id)
+				install(f.client, [attempt("cancelled", f.peerDeviceId)]);
+			return response;
+		},
+	});
+	expect(viewerCopies(f, first)).toEqual([SCOPE]);
+	expect(viewerCopies(f, later)).toEqual([otherScope]);
+	expect(result.lastAcked).toBeNull();
+	expect(getReplicationCursor(f.client, f.localDeviceId)[1]).toBeNull();
+});
+
+it("does not name a receiver-only source and isolates its refused row within an unrelated batch", async () => {
+	const f = await fixture({ posts: true });
+	const key = postOp(f, "a-cross-write", otherScope);
+	addOp(f, "held-viewer-copy", SCOPE, f.peerDeviceId);
+	const unrelated = postOp(f, "b-unrelated", otherScope, 2);
+	const execute = executeViewerPost(f);
+	const answers: unknown[] = [];
+	const result = await pushDirect(f, {
+		requestExecutor: async (method, url, options) => {
+			const response = await execute(method, url, options);
+			if (response[0] === 503) answers.push(response[1]);
+			return response;
+		},
+	});
+	expect(answers).toEqual([{ error: "transfer_paused" }, { error: "transfer_paused" }]);
+	expect(result.lastAcked).toBeNull();
+	expect(result.outboundOps.map((op) => op.op_id)).toEqual(["b-unrelated"]);
+	expect(sendReceipts(f)).toEqual(["b-unrelated"]);
+	expect(viewerCopies(f, key)).toEqual([SCOPE]);
+	expect(viewerCopies(f, unrelated)).toEqual([otherScope]);
+});
+
+function signedMoveOp(f: Fixture, key: string, generation: number): ReplicationOp {
+	const base = outboundOp(f, "cross-source-move");
+	const move = {
+		operation_id: "fixture-move",
+		memory_id: key,
+		old_scope_id: SCOPE,
+		new_scope_id: otherScope,
+		revision: 2,
+		side: "new",
+	};
+	return {
+		...base,
+		clock_rev: 2,
+		op_type: "reassign_scope",
+		payload_json: JSON.stringify({
+			...JSON.parse(base.payload_json ?? "{}"),
+			...move,
+			metadata_json: {
+				last_scope_reassignment: move,
+				[LEGACY_SOURCE_RECEIPT_FIELD]: {
+					attempt_id: "fixture-attempt",
+					assignment_id: "fixture-assignment",
+					source_generation: generation,
+				},
+			},
+		}),
+	};
+}
+
+it.each(["current", "stale", "unauthorized"] as const)(
+	"checks %s cross-source receipt and both scope authorizations on POST",
+	async (kind) => {
+		const f = await fixture({ posts: true });
+		const key = postOp(f, "cross-source-move", otherScope);
+		addOp(f, "source-before-move", SCOPE, f.peerDeviceId);
+		const committed = attempt("committed", f.peerDeviceId);
+		committed.key.destinationScopeId = otherScope;
+		install(f.store.db, [committed]);
+		if (kind === "unauthorized")
+			f.store.db
+				.prepare("DELETE FROM scope_memberships WHERE scope_id = ? AND device_id = ?")
+				.run(SCOPE, f.peerDeviceId);
+		const response = await signedPost(f, {
+			scope_id: otherScope,
+			sync_capability: LOCAL_SYNC_CAPABILITY,
+			sync_features: LOCAL_SYNC_FEATURES,
+			ops: [signedMoveOp(f, key, kind === "stale" ? 2 : 1)],
+		});
+		const payload = await response.json();
+		if (kind === "current") {
+			expect(response.status).toBe(200);
+			expect(payload).toMatchObject({ applied: 1, errors: [] });
+			expect(viewerCopies(f, key)).toEqual([otherScope]);
+		} else {
+			expect([403, 409, 503]).toContain(response.status);
+			expect(payload.scope_id).not.toBe(SCOPE);
+			expect(viewerCopies(f, key)).toEqual([SCOPE]);
+		}
+	},
+);
+
+it("leaves legacy POST admission and the response unchanged when not selected", async () => {
+	const f = await fixture();
+	const key = postOp(f, "v1-post");
+	install(f.store.db, [attempt("prepared", f.peerDeviceId)]);
+	const response = await signedPost(f, {
+		ops: [outboundOp(f, "v1-post")],
+		sync_capability: LOCAL_SYNC_CAPABILITY,
+	});
+	expect(response.status).toBe(200);
+	const payload = await response.json();
+	expect(payload).toMatchObject({ applied: 1, scope_id: null });
+	expect(payload).not.toHaveProperty(generationField);
+	expect(viewerCopies(f, key)).toEqual([SCOPE]);
+});
 
 type PullOptions = Parameters<typeof syncScopedPeerPull>[1];
 

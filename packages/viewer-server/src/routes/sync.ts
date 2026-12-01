@@ -255,6 +255,8 @@ import type { SyncPeerReachabilityResolver } from "@codemem/core/internal/relay-
 import {
 	type LegacySourceCutoffSelection,
 	legacySourceGenerationFields,
+	parseAccessCleanupPayload,
+	readLegacySourceBodyAdmission,
 	readLegacySourceQueryAdmission,
 	requireLegacySourceAdmission,
 } from "@codemem/core/internal/relay-runtime";
@@ -469,6 +471,7 @@ interface SyncProtocolRouteOptions {
 	mode?: SyncServerMode;
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
+	legacySourcePostScopeIds?: ReadonlySet<string>;
 	routeRateLimit?: {
 		limiter: InMemoryRequestRateLimiter;
 		readLimit: number;
@@ -4763,16 +4766,125 @@ function staleRowsForCleanupDiagnostics(store: MemoryStore, localDeviceId: strin
 	});
 }
 
-function applyInboundSyncOps(
+function finishProtocolPush(
+	c: Context,
 	store: MemoryStore,
-	ops: ReplicationOp[],
-	localDeviceId: string,
-	peerDeviceId: string,
+	input: {
+		context: ReturnType<typeof syncScopeAuthorizationContext>;
+		auth: AuthenticatedSyncPeer;
+		body: Record<string, unknown>;
+		ops: ReplicationOp[];
+		filtered: ReturnType<typeof filterOpsForPeer>;
+		scopeId: string | null;
+		enabled: boolean;
+		selected?: ReadonlySet<string>;
+	},
 ) {
-	return applyPeerReplicationOps(store, ops, localDeviceId, {
-		keysDir: syncKeysDir(),
-		peerDeviceId,
-	});
+	const { context, auth, body, ops, scopeId, selected, enabled, filtered } = input;
+	const { localDeviceId, peerDeviceId } = context;
+	const write = () => {
+		const admission = selected?.size
+			? directPostAdmission(auth, body, scopeId, selected, ops)
+			: undefined;
+		// Withdrawn scopes are skipped by apply. Check the original signed batch at the fence.
+		const eligible = ops.filter((op) => !isProjectScopeWithdrawn(context.db, cleanOpScopeId(op)));
+		const admittedCleanupScopeId =
+			admission && eligible.some((op) => op.scope_id === LOCAL_DEFAULT_SCOPE_ID)
+				? admission.sourceScopeId
+				: undefined;
+		const rejected = rejectUnauthorizedInboundBatch(c, eligible, context, {
+			enabled,
+			scopeId,
+			admittedCleanupScopeId,
+		});
+		if (rejected) return rejected;
+		const result = applyPeerReplicationOps(store, filtered.allowed, localDeviceId, {
+			keysDir: syncKeysDir(),
+			peerDeviceId,
+			...(selected?.size
+				? {
+						inboundScopeValidation: {
+							enabled,
+							peerDeviceId: auth.signatureVersion === 3 ? peerDeviceId : undefined,
+							pinnedFingerprint: fingerprintPublicKey(auth.authenticatedPeerSigningKey),
+						},
+						legacySourceInbound: { scopeIds: selected, scopeId, admission, originalOps: ops },
+					}
+				: {}),
+		});
+		return c.json({
+			...result,
+			...(selected?.size && result.rejected
+				? { rejections: peerFacingRejections(ops, result.rejections) }
+				: {}),
+			skipped: result.skipped + filtered.skipped,
+			skipped_detail: filtered.skippedDetail,
+			sync_capability: LOCAL_SYNC_CAPABILITY,
+			scope_id: scopeId,
+			...legacySourceGenerationFields(scopeId, admission),
+		});
+	};
+	try {
+		return selected?.size ? store.db.transaction(write).immediate() : write();
+	} catch (error) {
+		if (!(error instanceof TransferPausedError) || !selected?.size) throw error;
+		const named =
+			scopeId === error.scopeId || ops.some((op) => cleanOpScopeId(op) === error.scopeId);
+		return c.json(
+			{ error: TRANSFER_PAUSED_ERROR, ...(named ? { scope_id: error.scopeId } : {}) },
+			TRANSFER_PAUSED_STATUS,
+		);
+	}
+}
+
+function directPostAdmission(
+	auth: AuthenticatedSyncPeer,
+	body: Record<string, unknown>,
+	scopeId: string | null,
+	selected: ReadonlySet<string>,
+	ops: ReplicationOp[],
+) {
+	let admission: ReturnType<typeof readLegacySourceBodyAdmission>;
+	try {
+		admission = readLegacySourceBodyAdmission(scopeId, body);
+	} catch {
+		throw new TransferPausedError(scopeId ?? "");
+	}
+	if (!scopeId || !selected.has(scopeId)) {
+		if (admission) throw new TransferPausedError(scopeId ?? "");
+		return;
+	}
+	if (auth.signatureVersion !== 3 || !admission) throw new TransferPausedError(scopeId);
+	const mismatch =
+		!Array.isArray(body.ops) ||
+		body.ops.length !== ops.length ||
+		ops.some((op) => !postOpMatchesScope(op, scopeId));
+	if (mismatch) throw new TransferPausedError(scopeId);
+	return admission;
+}
+
+function postOpMatchesScope(op: ReplicationOp, scopeId: string) {
+	const declared = cleanOpScopeId(op);
+	if (op.op_type !== "access_cleanup") return declared === scopeId;
+	// The producer puts the affected scope in the payload and uses a local-default envelope.
+	if (op.scope_id === LOCAL_DEFAULT_SCOPE_ID) return canonicalCleanupMatchesScope(op, scopeId);
+	return (
+		(!declared || declared === scopeId) &&
+		parseAccessCleanupPayload(op).cleanup_scope_id === scopeId
+	);
+}
+
+function canonicalCleanupMatchesScope(op: ReplicationOp, scopeId: string): boolean {
+	if (op.entity_type !== "memory_item" || typeof op.payload_json !== "string") return false;
+	try {
+		const payload = JSON.parse(op.payload_json) as Record<string, unknown> | null;
+		return (
+			payload?.cleanup_scope_id === scopeId &&
+			(payload.scope_id == null || payload.scope_id === scopeId)
+		);
+	} catch {
+		return false;
+	}
 }
 
 function cleanupDiagnostics(
@@ -5804,7 +5916,7 @@ function rejectUnauthorizedInboundBatch(
 	c: Context,
 	ops: ReplicationOp[],
 	context: ReturnType<typeof syncScopeAuthorizationContext>,
-	options: { enabled: boolean; scopeId: string | null },
+	options: { enabled: boolean; scopeId: string | null; admittedCleanupScopeId?: string },
 ): Response | null {
 	const rejected = rejectInboundScopeFailures(context.db, ops, context.localDeviceId, {
 		enabled: options.enabled,
@@ -5827,6 +5939,8 @@ function rejectUnauthorizedInboundBatch(
 	}
 	// Raw membership can reject a batch, but cannot authorize managed content by itself.
 	const scopeIds = inboundWriteScopeIds(context.db, ops, context.peerDeviceId);
+	// A selected cleanup touches the admitted scope even when its envelope names local-default.
+	if (options.admittedCleanupScopeId) scopeIds.add(options.admittedCleanupScopeId);
 	const failure = validateManagedScopes(scopeIds, context);
 	// The failing scope may be where a stored copy lives. Name it only if the peer did.
 	const named = new Set([options.scopeId, ...ops.map(cleanOpScopeId)]);
@@ -6535,25 +6649,15 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			applyScopeFilter: false,
 			supportsReassignScope: peerFeatures.includes("reassign_scope"),
 		});
-		// Ops for a Project this device withdrew from are skipped when applied, so they
-		// mustn't fail the rest of the batch here.
-		const validatedOps = normalizedOps.filter(
-			(op) => !isProjectScopeWithdrawn(scopeContext.db, cleanOpScopeId(op)),
-		);
-		const rejected = rejectUnauthorizedInboundBatch(c, validatedOps, scopeContext, {
+		return finishProtocolPush(c, store, {
+			context: scopeContext,
+			auth,
+			body,
+			ops: normalizedOps,
+			filtered,
 			enabled: negotiated !== "unsupported",
 			scopeId: scopeRequest.scope_id,
-		});
-		if (rejected) return rejected;
-
-		const result = applyInboundSyncOps(store, filtered.allowed, localDeviceId, peerDeviceId);
-		const skipped = result.skipped + filtered.skipped;
-		return c.json({
-			...result,
-			skipped,
-			skipped_detail: filtered.skippedDetail,
-			sync_capability: LOCAL_SYNC_CAPABILITY,
-			scope_id: scopeRequest.scope_id,
+			selected: mode.kind === "plain-direct" ? opts.legacySourcePostScopeIds : undefined,
 		});
 	});
 
