@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-
-/** The release this smoke upgrades from. Its packages are pinned exactly. */
-export const UPGRADE_FROM_VERSION = "0.49.1";
-const PUBLIC_REGISTRY = "https://registry.npmjs.org/";
+import { installPublishedRelease, UPGRADE_FROM_VERSION } from "./locked-published-cli.mjs";
 const PEER_NAME = "Upgrade peer";
 const ALPHA = "upgrade-alpha";
 const BETA = "upgrade-beta";
@@ -58,44 +54,6 @@ function runChild(command, args, { cwd, env, label }) {
 			else resolvePromise(stdout);
 		});
 	});
-}
-
-/**
- * Install the published release into its own prefix with an empty npm user
- * config, so no host registry credentials or settings are used.
- */
-function installPublishedRelease(isolatedRoot) {
-	const installDir = join(isolatedRoot, `upgrade-from-${UPGRADE_FROM_VERSION}`);
-	mkdirSync(installDir, { recursive: true });
-	const pinned = Object.fromEntries(
-		["@codemem/core", "@codemem/mcp", "@codemem/server"].map((name) => [name, UPGRADE_FROM_VERSION]),
-	);
-	writeFileSync(join(installDir, "package.json"), JSON.stringify({ private: true, overrides: pinned }));
-	const userConfig = join(isolatedRoot, "upgrade-npmrc");
-	writeFileSync(userConfig, "");
-	const result = spawnSync(
-		"npm",
-		[
-			"install",
-			"--omit=optional",
-			"--no-audit",
-			"--no-fund",
-			"--registry",
-			PUBLIC_REGISTRY,
-			"--userconfig",
-			userConfig,
-			"--cache",
-			join(isolatedRoot, "upgrade-npm-cache"),
-			`codemem@${UPGRADE_FROM_VERSION}`,
-		],
-		{ cwd: installDir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: isolatedRoot } },
-	);
-	if (result.status !== 0) {
-		throw new Error(
-			`Installing codemem@${UPGRADE_FROM_VERSION} failed (${result.status})\n${result.stdout}\n${result.stderr}`,
-		);
-	}
-	return installDir;
 }
 
 function cliPath(installDir) {
@@ -164,7 +122,7 @@ async function seedPublishedStore(oldInstall, deviceA, deviceB) {
  * Returns the 0.49.1 install, which smokeOlderPeerAfterRemoval reuses.
  */
 export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, { runtimeEnv }) {
-	const oldInstall = installPublishedRelease(isolatedRoot);
+	const oldInstall = await installPublishedRelease(isolatedRoot);
 	const deviceA = deviceEnv(runtimeEnv, isolatedRoot, "device-a");
 	const deviceB = deviceEnv(runtimeEnv, isolatedRoot, "device-b");
 	await seedPublishedStore(oldInstall, deviceA, deviceB);

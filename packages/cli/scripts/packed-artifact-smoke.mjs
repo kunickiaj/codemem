@@ -923,7 +923,7 @@ try {
 
 	smokeCaptureInspection(installDir, tempDir, { runtimeEnv });
 	await smokeTeamRecovery(installDir, tempDir, { runtimeEnv });
-	// The published release has its own dependency graph and npm prefix.
+	// The published fixture uses its release commit's lockfile in a separate install.
 	const publishedInstall = await smokeUpgradeFromPublished(installDir, tempDir, { runtimeEnv });
 	await smokeOlderPeerAfterRemoval(installDir, publishedInstall, tempDir, { runtimeEnv });
 
