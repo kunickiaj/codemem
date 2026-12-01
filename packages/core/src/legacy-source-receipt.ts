@@ -69,13 +69,22 @@ export function pinOutboundLegacySourceReceipt(
 	destinationScopeId: string,
 	author: string,
 	proof: unknown,
+	item?: { reassignment: unknown },
 ) {
 	const receipt = resolveOutboundLegacySourceReceipt(db, destinationScopeId, author, proof);
 	if (!receipt) return null;
+	if (item && !matchesScopeReassignment(item.reassignment, receipt.source, destinationScopeId))
+		return null;
 	return {
 		sourceScopeId: receipt.source,
 		proof: refreshOutboundLegacySourceReceipt(db, receipt),
 	};
+}
+
+export function matchesScopeReassignment(marker: unknown, source: string, destination: string) {
+	if (!marker || typeof marker !== "object" || Array.isArray(marker)) return false;
+	const { old_scope_id, new_scope_id } = marker as Record<string, unknown>;
+	return old_scope_id === source && new_scope_id === destination;
 }
 
 /** A receipt supplements normal scope authorization. It never creates a source binding. */

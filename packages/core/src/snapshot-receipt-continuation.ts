@@ -34,9 +34,15 @@ function decodeToken(token: string | null | undefined, scopeId: string) {
 	throw new TransferPausedError(scopeId);
 }
 
-function pinForDestination(db: Database, scopeId: string, author: string, proof: unknown) {
+function pinForDestination(
+	db: Database,
+	scopeId: string,
+	author: string,
+	proof: unknown,
+	item?: { reassignment: unknown },
+) {
 	try {
-		return pinOutboundLegacySourceReceipt(db, scopeId, author, proof);
+		return pinOutboundLegacySourceReceipt(db, scopeId, author, proof, item);
 	} catch (error) {
 		// Only the requested destination may be named in a refusal.
 		if (error instanceof TransferPausedError) throw new TransferPausedError(scopeId);
@@ -105,9 +111,13 @@ function prepareSnapshotReceipt(
 		getVerifiedMemorySource(db, item.entity_id)?.sourceDeviceId !== author
 	)
 		throw new TransferPausedError(scopeId);
-	// A later edit or a receipt for another destination cannot prove this move.
+	// A later edit or a receipt for a different crossing cannot prove this move.
 	const pin =
-		item.clock_device_id === author ? pinForDestination(db, scopeId, author, proof) : null;
+		item.clock_device_id === author
+			? pinForDestination(db, scopeId, author, proof, {
+					reassignment: metadata.last_scope_reassignment,
+				})
+			: null;
 	if (!pin) {
 		delete metadata[LEGACY_SOURCE_RECEIPT_FIELD];
 		return { item: { ...item, payload_json: JSON.stringify(payload) } };

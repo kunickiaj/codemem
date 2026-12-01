@@ -23,6 +23,7 @@ import {
 import {
 	LEGACY_SOURCE_RECEIPT_FIELD,
 	type LegacySourceReceiptPair,
+	matchesScopeReassignment,
 	refreshOutboundLegacySourceReceipt,
 	requireLegacySourceReceipt,
 	resolveOutboundLegacySourceReceipt,
@@ -5677,10 +5678,11 @@ function isAuthoredMoveInto(
 		);
 	}
 	if (op.op_type !== "upsert" || payloadScopeId(payload) !== destination) return false;
-	const move = metadataRecord(payload).last_scope_reassignment;
-	if (!move || typeof move !== "object" || Array.isArray(move)) return false;
-	const { old_scope_id, new_scope_id } = move as Record<string, unknown>;
-	return old_scope_id === source && new_scope_id === destination;
+	return matchesScopeReassignment(
+		metadataRecord(payload).last_scope_reassignment,
+		source,
+		destination,
+	);
 }
 
 export function requireLegacyReceiptScopeAuthorization(

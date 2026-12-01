@@ -373,12 +373,14 @@ function seedSnapshotMove(f: Fixture, { large = false, freshReceiver = false } =
 	const assignKey = remoteDb.prepare("UPDATE memory_items SET import_key = ? WHERE import_key = ?");
 	assignKey.run(key(1), moved.entity_id);
 	assignKey.run(key(2), plain.entity_id);
-	remoteDb
-		.prepare("UPDATE memory_items SET metadata_json = ?, rev = 2 WHERE import_key = ?")
-		.run(
-			JSON.stringify({ clock_device_id: author, [LEGACY_SOURCE_RECEIPT_FIELD]: oldMoveReceipt }),
-			key(1),
-		);
+	remoteDb.prepare("UPDATE memory_items SET metadata_json = ?, rev = 2 WHERE import_key = ?").run(
+		JSON.stringify({
+			clock_device_id: author,
+			last_scope_reassignment: { old_scope_id: moveSource, new_scope_id: SCOPE },
+			[LEGACY_SOURCE_RECEIPT_FIELD]: oldMoveReceipt,
+		}),
+		key(1),
+	);
 	verifySnapshotMoveAuthor(remoteDb, key(1), author);
 	if (!freshReceiver) seedOldSnapshotCopy(f, moved, key(1));
 	return key(1);
@@ -630,6 +632,48 @@ it("keeps unrelated authored plain edits available while the move source is paus
 		opsIn: 1,
 	});
 	expect(ids(f, "client")).toEqual(["plain-authored-edit"]);
+});
+
+it("bootstraps a memory moved away and back while the original attachment source is paused", async () => {
+	const f = await snapshotMoveFixture();
+	const moved = seedSnapshotMove(f, { freshReceiver: true });
+	const store = f.remote.store;
+	const intermediate = "intermediate-scope";
+	store.db
+		.prepare(`INSERT INTO replication_scopes
+		(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+		SELECT ?,?,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at
+		FROM replication_scopes WHERE scope_id = ?`)
+		.run(intermediate, intermediate, SCOPE);
+	store.db
+		.prepare(`INSERT INTO scope_memberships
+		(scope_id,device_id,role,status,membership_epoch,updated_at)
+		SELECT ?,device_id,role,status,membership_epoch,updated_at
+		FROM scope_memberships WHERE scope_id = ?`)
+		.run(intermediate, SCOPE);
+	await refreshTestScopeRows(store.db, {
+		[f.remote.localDeviceId]: f.remote.localPublicKey,
+		[f.remote.peerDeviceId]: f.remote.peerPublicKey,
+	});
+	const id = store.db
+		.prepare("SELECT id FROM memory_items WHERE import_key = ?")
+		.pluck()
+		.get(moved) as number;
+	store.reassignMemoryScope(id, intermediate);
+	store.reassignMemoryScope(id, SCOPE);
+	installMoveHistory(f, "remote", "prepared");
+
+	expect(await syncScopedChannelOnce({ ...f.options, ...movedSnapshotSelection })).toMatchObject({
+		ok: true,
+		bootstrapped: true,
+		opsIn: 2,
+	});
+	expect(movedSnapshotRows(f, moved)).toEqual([SCOPE]);
+	const receipt = f.client.db
+		.prepare("SELECT json_extract(metadata_json, ?) FROM memory_items WHERE import_key = ?")
+		.pluck()
+		.get(`$.${LEGACY_SOURCE_RECEIPT_FIELD}`, moved);
+	expect(receipt).toBeNull();
 });
 
 it("leaves ordinary v1 snapshot receipts and continuation unchanged", async () => {
