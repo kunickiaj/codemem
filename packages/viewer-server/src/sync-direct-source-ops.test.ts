@@ -1,11 +1,13 @@
 import { dirname, join } from "node:path";
 import {
 	connect,
+	DEFAULT_SYNC_SCOPE_ID,
 	fingerprintPublicKey,
 	getReplicationCursor,
 	getSyncResetState,
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
+	recordAccessCleanupOp,
 	recordReplicationOp,
 	setReplicationCursor,
 	setSyncResetState,
@@ -518,6 +520,72 @@ it("verifies the signed body and refuses missing, stale, unscoped or mismatched 
 	}
 	expect((await signedPost(f, current, { ...current, [generationField]: 1 })).status).toBe(401);
 	expect(viewerCopies(f, key)).toEqual([]);
+});
+
+function selectedCleanupPost(f: Fixture) {
+	const key = addOp(f, "before-cleanup", SCOPE, f.peerDeviceId);
+	const id = recordAccessCleanupOp(f.client, {
+		importKey: key,
+		deviceId: f.peerDeviceId,
+		cleanupScopeId: SCOPE,
+		clockRev: 2,
+		clockUpdatedAt: time,
+		createdAt: time,
+		opId: "current-cleanup",
+	});
+	const op = outboundOp(f, id);
+	expect(op.scope_id).toBe(DEFAULT_SYNC_SCOPE_ID);
+	return {
+		key,
+		op,
+		body: {
+			scope_id: SCOPE,
+			[generationField]: 0,
+			sync_capability: LOCAL_SYNC_CAPABILITY,
+			ops: [op],
+		},
+	};
+}
+
+it("applies a producer cleanup on the selected signed POST with a current generation", async () => {
+	const f = await fixture({ posts: true });
+	const { body, key } = selectedCleanupPost(f);
+	expect(viewerCopies(f, key)).toEqual([SCOPE]);
+
+	const response = await signedPost(f, body);
+	const payload = await response.json();
+	expect(response.status, JSON.stringify(payload)).toBe(200);
+	expect(payload).toMatchObject({ scope_id: SCOPE, [generationField]: 0, applied: 1 });
+	expect(viewerCopies(f, key)).toEqual([]);
+});
+
+it("keeps selected POST cleanup bound to its payload scope, generation, and source authorization", async () => {
+	const f = await fixture({ posts: true });
+	const { body, key, op } = selectedCleanupPost(f);
+	for (const refused of [
+		{ ...body, [generationField]: 1 },
+		{ ...body, ops: [{ ...op, payload_json: JSON.stringify({ cleanup_scope_id: otherScope }) }] },
+		{ ...body, ops: [{ ...op, payload_json: JSON.stringify({ scope_id: SCOPE }) }] },
+		{
+			...body,
+			ops: [
+				{ ...op, payload_json: JSON.stringify({ cleanup_scope_id: SCOPE, scope_id: otherScope }) },
+			],
+		},
+		{ ...body, ops: [{ ...op, scope_id: otherScope }] },
+		{ ...body, ops: [{ ...op, op_type: "delete" }] },
+		{ ...body, ops: [{ ...op, entity_type: "session" }] },
+	]) {
+		const response = await signedPost(f, refused);
+		expect(response.status).toBe(503);
+		expect(viewerCopies(f, key)).toEqual([SCOPE]);
+	}
+	f.store.db
+		.prepare("DELETE FROM scope_memberships WHERE scope_id = ? AND device_id = ?")
+		.run(SCOPE, f.peerDeviceId);
+	const response = await signedPost(f, body);
+	expect(response.status).toBe(409);
+	expect(viewerCopies(f, key)).toEqual([SCOPE]);
 });
 
 it.each(["wrong echo", "local pause", "remote pause"])(
