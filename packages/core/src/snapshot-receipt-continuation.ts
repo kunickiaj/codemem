@@ -98,17 +98,18 @@ function prepareSnapshotReceipt(
 	const metadata = proofMetadata(payload);
 	const proof = metadata[LEGACY_SOURCE_RECEIPT_FIELD];
 	if (proof === undefined) return { item };
-	if (
-		memorySourceNamespace(item.entity_id) !== author ||
-		payload.origin_device_id !== author ||
-		item.clock_device_id !== author
-	)
+	if (memorySourceNamespace(item.entity_id) !== author || payload.origin_device_id !== author)
 		return null;
 	if (
 		!tableExists(db, "memory_source_bindings") ||
 		getVerifiedMemorySource(db, item.entity_id)?.sourceDeviceId !== author
 	)
 		throw new TransferPausedError(scopeId);
+	if (item.clock_device_id !== author) {
+		// A later edit belongs in the author's destination snapshot, but cannot prove a move.
+		delete metadata[LEGACY_SOURCE_RECEIPT_FIELD];
+		return { item: { ...item, payload_json: JSON.stringify(payload) } };
+	}
 	const pin = pinForDestination(db, scopeId, author, proof);
 	payload.metadata_json = { ...metadata, [LEGACY_SOURCE_RECEIPT_FIELD]: pin.proof };
 	return { item: { ...item, payload_json: JSON.stringify(payload) }, pin };

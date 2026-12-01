@@ -360,7 +360,7 @@ function installMoveHistory(
 	);
 }
 
-function seedSnapshotMove(f: Fixture, { large = false } = {}) {
+function seedSnapshotMove(f: Fixture, { large = false, freshReceiver = false } = {}) {
 	// Two ordinary payload lengths exceed one real Viewer page; stable keys order the move first.
 	const body = large ? "Ordinary snapshot content. ".repeat(21_000) : "Moved snapshot content";
 	const author = f.remote.localDeviceId;
@@ -372,20 +372,26 @@ function seedSnapshotMove(f: Fixture, { large = false } = {}) {
 	const assignKey = remoteDb.prepare("UPDATE memory_items SET import_key = ? WHERE import_key = ?");
 	assignKey.run(key(1), moved.entity_id);
 	assignKey.run(key(2), plain.entity_id);
-	const payload = JSON.parse(moved.payload_json ?? "{}");
 	remoteDb
 		.prepare("UPDATE memory_items SET metadata_json = ?, rev = 2 WHERE import_key = ?")
 		.run(
 			JSON.stringify({ clock_device_id: author, [LEGACY_SOURCE_RECEIPT_FIELD]: oldMoveReceipt }),
 			key(1),
 		);
+	verifySnapshotMoveAuthor(remoteDb, key(1), author);
+	if (!freshReceiver) seedOldSnapshotCopy(f, moved, key(1));
+	return key(1);
+}
+
+function seedOldSnapshotCopy(f: Fixture, moved: ReturnType<Fixture["seed"]>, key: string) {
+	const payload = JSON.parse(moved.payload_json ?? "{}");
 	expect(
 		applyReplicationOps(
 			f.client.db,
 			[
 				{
 					...moved,
-					entity_id: key(1),
+					entity_id: key,
 					scope_id: moveSource,
 					payload_json: JSON.stringify({
 						...payload,
@@ -397,13 +403,23 @@ function seedSnapshotMove(f: Fixture, { large = false } = {}) {
 			f.remote.peerDeviceId,
 		),
 	).toMatchObject({ applied: 1 });
-	for (const db of [f.client.db, remoteDb]) {
-		ensureMemorySourceIdentitySchema(db);
-		db.transaction(() =>
-			verifyAuthenticatedMemorySource(db, { entityId: key(1), verifiedPeerDeviceId: author }),
-		)();
-	}
-	return key(1);
+	verifySnapshotMoveAuthor(f.client.db, key, f.remote.localDeviceId);
+}
+
+function verifySnapshotMoveAuthor(db: Fixture["client"]["db"], key: string, author: string) {
+	ensureMemorySourceIdentitySchema(db);
+	db.transaction(() =>
+		verifyAuthenticatedMemorySource(db, { entityId: key, verifiedPeerDeviceId: author }),
+	)();
+}
+
+const laterSnapshotBody = "A later destination edit";
+
+function editSnapshotMoveByOtherMember(f: Fixture, key: string) {
+	f.remote.store.db
+		.prepare(`UPDATE memory_items SET body_text = ?, rev = 3,
+			metadata_json = json_set(metadata_json, '$.clock_device_id', ?) WHERE import_key = ?`)
+		.run(laterSnapshotBody, f.remote.peerDeviceId, key);
 }
 
 function movedSnapshotRows(f: Fixture, entityId: string) {
@@ -456,6 +472,8 @@ it("refreshes an authored receipt across real signed snapshot pages and applies 
 		opsIn: 2,
 	});
 	expect(pages).toHaveLength(2);
+	for (const request of snapshotRequests(f))
+		expect(new URL(request.url).searchParams.get("source_device_id")).toBe(f.remote.localDeviceId);
 	expect(wireMoveReceipt(pages.flat())).toEqual({ ...oldMoveReceipt, source_generation: 2 });
 	expect(pages.flat().map(({ entity_id }) => entity_id)).not.toContain(replica.entity_id);
 	expect(movedSnapshotRows(f, moved)).toEqual([SCOPE]);
@@ -525,6 +543,53 @@ it("does not let a refreshed snapshot receipt replace a copy after source access
 	expectUnchangedSnapshot(f, before);
 });
 
+it.each([
+	{ receiver: "fresh", freshReceiver: true },
+	{ receiver: "holding the fenced source copy", freshReceiver: false },
+])(
+	"serves a later destination edit with a stale move receipt to a receiver $receiver",
+	async ({ freshReceiver }) => {
+		const f = await snapshotMoveFixture();
+		const moved = seedSnapshotMove(f, { freshReceiver });
+		editSnapshotMoveByOtherMember(f, moved);
+		installMoveHistory(f, "client");
+		installMoveHistory(f, "remote", "prepared");
+		const wire: SyncMemorySnapshotItem[] = [];
+		f.control.afterDispatch = (request, response) => {
+			if (new URL(request.url).pathname === "/v1/snapshot" && response.status === 200)
+				wire.push(...JSON.parse(new TextDecoder().decode(response.bodyBytes)).items);
+			return response;
+		};
+
+		const result = await syncScopedChannelOnce({ ...f.options, ...movedSnapshotSelection });
+
+		const item = wire.find(({ entity_id }) => entity_id === moved);
+		expect(item).toMatchObject({ clock_rev: 3, clock_device_id: f.remote.peerDeviceId });
+		const payload = JSON.parse(item?.payload_json ?? "{}");
+		expect(payload).toMatchObject({
+			scope_id: SCOPE,
+			origin_device_id: f.remote.localDeviceId,
+			body_text: laterSnapshotBody,
+		});
+		expect(payload.metadata_json).not.toHaveProperty(LEGACY_SOURCE_RECEIPT_FIELD);
+		const stored = f.remote.store.db
+			.prepare("SELECT metadata_json FROM memory_items WHERE import_key = ?")
+			.pluck()
+			.get(moved);
+		expect(JSON.parse(String(stored))[LEGACY_SOURCE_RECEIPT_FIELD]).toEqual(oldMoveReceipt);
+		expect(result).toMatchObject({ ok: true, bootstrapped: true, opsIn: 2 });
+		expect(selectedProgress(f)).toMatchObject(selectedSnapshotBoundary);
+		const copies = f.client.db
+			.prepare(
+				"SELECT scope_id, body_text FROM memory_items WHERE import_key = ? ORDER BY scope_id",
+			)
+			.all(moved);
+		const expectedCopies = [{ scope_id: SCOPE, body_text: laterSnapshotBody }];
+		if (!freshReceiver) expectedCopies.push({ scope_id: moveSource, body_text: "Old source copy" });
+		expect(copies).toEqual(expectedCopies);
+	},
+);
+
 it("keeps unrelated authored plain edits available while the move source is paused", async () => {
 	const f = await snapshotMoveFixture();
 	for (const side of ["client", "remote"] as const) installMoveHistory(f, side, "prepared");
@@ -538,7 +603,8 @@ it("keeps unrelated authored plain edits available while the move source is paus
 
 it("leaves ordinary v1 snapshot receipts and continuation unchanged", async () => {
 	const f = await snapshotMoveFixture();
-	seedSnapshotMove(f);
+	const moved = seedSnapshotMove(f);
+	editSnapshotMoveByOtherMember(f, moved);
 	installMoveHistory(f, "remote", "prepared");
 	const dispatch = createSyncChannelDispatcher({ storeFactory: f.remote.storeFactory });
 	const target = `/v1/snapshot?${new URLSearchParams({
@@ -551,6 +617,7 @@ it("leaves ordinary v1 snapshot receipts and continuation unchanged", async () =
 	const response = await dispatch(signedRequest(f.remote, { target }));
 	expect(response.status).toBe(200);
 	const page = JSON.parse(new TextDecoder().decode(response.bodyBytes));
+	expect(page.items[0]).toMatchObject({ entity_id: moved, clock_device_id: f.remote.peerDeviceId });
 	expect(wireMoveReceipt(page.items)).toEqual(oldMoveReceipt);
 	expect(page.next_page_token).toBe(`${page.items[0].entity_id}|1`);
 	expect(page).not.toHaveProperty(sourceField);
