@@ -2309,6 +2309,12 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		return this.sourceAttachments.readSourceHistory(groupId, sourceScopeId);
 	}
 
+	acknowledgeSourceAttachment(
+		...args: Parameters<NonNullable<CoordinatorStore["acknowledgeSourceAttachment"]>>
+	) {
+		return this.sourceAttachments.acknowledgeDrained(...args);
+	}
+
 	putProjectInventory(
 		input: Parameters<CoordinatorProjectInventoryStore["putProjectInventory"]>[0],
 	) {

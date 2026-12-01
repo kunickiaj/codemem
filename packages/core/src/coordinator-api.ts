@@ -168,6 +168,8 @@ export interface CreateCoordinatorAppOptions {
 	relayHealth?: RelayHealthServerHook;
 	/** Relay health probe enrollments this coordinator runs, from its own trusted config. */
 	relayHealthProbes?: readonly RelayHealthProbeEnrollment[];
+	/** Explicit opt-in for the signed source attachment ACK. No default enables it. */
+	sourceAttachmentAck?: boolean;
 }
 export type CoordinatorAppBrowserAuthOptions =
 	| {
@@ -396,6 +398,7 @@ function registerCoordinatorRuntimeRoutes(
 	registerCoordinatorInviteTokenRoutes(app, existingStoreAdmin);
 	registerCoordinatorProjectMoveRoutes(app, {
 		...existingStoreAdmin,
+		sourceAttachmentAck: opts.sourceAttachmentAck,
 		authorizeRequest: (store, request) =>
 			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
 	});

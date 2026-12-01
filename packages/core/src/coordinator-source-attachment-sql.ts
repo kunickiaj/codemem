@@ -115,13 +115,21 @@ export const ATTACHMENT_DECISION_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_S
 	END AS reason
 	FROM request q LEFT JOIN attempt a USING(attempt_id) CROSS JOIN live`;
 
-/** Only the authenticated sender calls this, after persisting its pause and draining sends. */
-export const ACKNOWLEDGE_ATTACHMENT_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}, ${EXPECTED_SQL}, ${CAPABLE_SQL}
-	INSERT INTO ${ACKS}(attempt_id, device_id, key_id)
-	SELECT a.attempt_id, q.actor_id, m.key_id FROM attempt a JOIN request q USING(attempt_id) CROSS JOIN live
+const ACKNOWLEDGE_CTES = `${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}, ${EXPECTED_SQL}, ${CAPABLE_SQL}`;
+const ACKNOWLEDGE_ELIGIBLE = `SELECT a.attempt_id, q.actor_id AS device_id, m.key_id
+	FROM attempt a JOIN request q USING(attempt_id) CROSS JOIN live
 	JOIN live_members m ON m.source AND m.device_id = q.actor_id
 	JOIN expected e USING(source, binding)
 	WHERE a.state = 'prepared' AND a.expires_at_ms > ${ATTACHMENT_CLOCK_SQL}
 		AND a.source_generation = COALESCE(?, a.source_generation)
-		AND m.key_id = ? AND m.device_id IN (SELECT device_id FROM capable)
-	ON CONFLICT DO NOTHING`;
+		AND m.key_id = ? AND m.device_id IN (SELECT device_id FROM capable)`;
+
+/** Only the authenticated sender calls this, after persisting its pause and draining sends. */
+export const ACKNOWLEDGE_ATTACHMENT_SQL = `WITH ${ACKNOWLEDGE_CTES}
+	INSERT INTO ${ACKS}(attempt_id, device_id, key_id)
+	${ACKNOWLEDGE_ELIGIBLE} ON CONFLICT DO NOTHING`;
+
+/** A retry must still be eligible even if an old ACK row already exists. */
+export const READ_CURRENT_ATTACHMENT_ACK_SQL = `WITH ${ACKNOWLEDGE_CTES},
+	eligible AS (${ACKNOWLEDGE_ELIGIBLE})
+	SELECT device_id FROM eligible JOIN ${ACKS} USING(attempt_id, device_id, key_id)`;

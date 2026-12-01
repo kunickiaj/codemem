@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import type { DeviceAuthLinkDeps } from "./coordinator-device-auth-link.js";
+import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import {
 	ADMIN_PROJECT_INVENTORY_PATH,
 	PROJECT_INVENTORY_MAX_BYTES,
@@ -15,6 +16,10 @@ import {
 	PROJECT_MOVES_PATH,
 } from "./coordinator-project-moves.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
+import {
+	readSourceAttachmentAck,
+	SOURCE_ATTACHMENT_ACK_PATH,
+} from "./source-attachment-ack-wire.js";
 
 // Room for MAX_PROJECT_MOVE_EXCLUSIONS device IDs of ordinary length.
 const MAX_BODY_BYTES = 96 * 1024;
@@ -40,6 +45,7 @@ interface ProjectMoveRouteDeps extends Pick<DeviceAuthLinkDeps, "rateLimitedResp
 	authErrorStatus(error: string): 401 | 403 | 409;
 	readRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array | null>;
 	parseJsonObject(raw: Uint8Array): Record<string, unknown> | null;
+	sourceAttachmentAck?: boolean;
 }
 
 const text = (data: Record<string, unknown>, key: string) =>
@@ -192,8 +198,40 @@ async function sourceHistory(
 export function registerCoordinatorProjectMoveRoutes(app: Hono, deps: ProjectMoveRouteDeps): void {
 	app.post(PROJECT_MOVE_COMMIT_PATH, (c) => adminMove(c, deps));
 	app.get(PROJECT_MOVES_PATH, (c) => listMoves(c, deps));
+	if (deps.sourceAttachmentAck === true)
+		app.post(SOURCE_ATTACHMENT_ACK_PATH, (c) => acknowledgeSource(c, deps));
 	app.put(PROJECT_INVENTORY_PATH, (c) => putInventory(c, deps));
 	app.get(ADMIN_PROJECT_INVENTORY_PATH, (c) => listInventory(c, deps));
+}
+
+async function acknowledgeSource(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
+	c.header("Cache-Control", "no-store");
+	if (new URL(c.req.url).search) return c.json({ error: "invalid_source_ack" }, 400);
+	const raw = await deps.readRequestBytes(c, 4096);
+	if (!raw) return c.json({ error: "body_too_large" }, 413);
+	const request = readSourceAttachmentAck(deps.parseJsonObject(raw));
+	if (!request) return c.json({ error: "invalid_source_ack" }, 400);
+	const { key, sourceGeneration } = request;
+	const store = deps.storeFactory();
+	try {
+		const caller = await signedCaller(c, deps, store, key.groupId, raw);
+		if (caller instanceof Response) return caller;
+		const nonce = c.req.header("X-Opencode-Nonce");
+		const keyId = await ed25519KeyIdForRevocation(caller.public_key);
+		if (!nonce || !keyId || !store.acknowledgeSourceAttachment)
+			return c.json({ error: "source_ack_unavailable" }, 503);
+		const result = await store.acknowledgeSourceAttachment(key, {
+			deviceId: caller.device_id,
+			keyId,
+			sourceGeneration,
+		});
+		if (result.kind !== "acknowledged") return c.json({ error: result.reason }, 409);
+		return c.json({ kind: result.kind, request_nonce: nonce });
+	} catch {
+		return c.json({ error: "source_ack_unavailable" }, 503);
+	} finally {
+		await store.close();
+	}
 }
 
 async function putInventory(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {

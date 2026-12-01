@@ -2,7 +2,6 @@ import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import { projectMoveProvisioningStatements } from "./coordinator-project-move-commit.js";
 import {
 	ACKNOWLEDGE_ATTACHMENT_SQL,
-	ACKS,
 	ASSIGNMENTS,
 	ATTACHMENT_CLOCK_SQL,
 	ATTACHMENT_DECISION_SQL,
@@ -11,11 +10,13 @@ import {
 	ATTEMPTS,
 	READ_ABSENT_ATTACHMENT_AUDIENCE_SQL,
 	READ_ATTACHMENT_AUDIENCE_SQL,
+	READ_CURRENT_ATTACHMENT_ACK_SQL,
 } from "./coordinator-source-attachment-sql.js";
 import { SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL } from "./coordinator-source-attachment-storage.js";
 import type {
 	AttachmentKey,
 	CoordinatorAttachmentEvidence,
+	SourceAttachmentAckResult,
 } from "./coordinator-source-attachment-types.js";
 import {
 	type LegacySourceHistory,
@@ -425,20 +426,11 @@ export class SourceAttachmentOperations {
 			keyId,
 			sourceGeneration,
 		}: { deviceId: string; keyId: string; sourceGeneration?: number },
-	) {
+	): Promise<SourceAttachmentAckResult> {
+		const bindings = [...facts(key, deviceId), sourceGeneration ?? null, keyId];
 		const [, observed] = await this.backend.batch([
-			write(ACKNOWLEDGE_ATTACHMENT_SQL, ...facts(key, deviceId), sourceGeneration ?? null, keyId),
-			read(
-				`WITH ${ATTACHMENT_REQUEST_SQL}
-				SELECT d.device_id FROM ${ACKS} d JOIN attempt a USING(attempt_id)
-				WHERE d.device_id = ? AND d.key_id = ? AND a.state = 'prepared'
-					AND a.source_generation = COALESCE(?, a.source_generation) AND a.expires_at_ms > ${ATTACHMENT_CLOCK_SQL}`,
-				...keyValues(key),
-				deviceId,
-				deviceId,
-				keyId,
-				sourceGeneration ?? null,
-			),
+			write(ACKNOWLEDGE_ATTACHMENT_SQL, ...bindings),
+			read(READ_CURRENT_ATTACHMENT_ACK_SQL, ...bindings),
 		]);
 		return first(observed)
 			? ({ kind: "acknowledged" } as const)
