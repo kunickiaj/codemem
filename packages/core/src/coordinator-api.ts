@@ -170,7 +170,7 @@ export interface CreateCoordinatorAppOptions {
 	relayHealthProbes?: readonly RelayHealthProbeEnrollment[];
 	/** Explicit opt-in for the signed source attachment ACK. No default enables it. */
 	sourceAttachmentAck?: boolean;
-	/** Explicit test construction only. No deployed constructor sets this. */
+	/** Explicit test construction for attachment admin routes. No deployed constructor sets this. */
 	testSourceAttachmentRecovery?: boolean;
 }
 export type CoordinatorAppBrowserAuthOptions =

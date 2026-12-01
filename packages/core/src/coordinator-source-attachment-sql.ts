@@ -55,16 +55,20 @@ const members = (source: 0 | 1) =>
 	`(SELECT json_group_array(json(binding)) FROM
 		(SELECT binding FROM live_members WHERE source = ${source} ORDER BY device_id))`;
 
+const currentSourceGeneration = `(SELECT COALESCE(max(source_generation), 0) FROM ${ATTEMPTS}
+	WHERE source_scope_id = (SELECT source_scope_id FROM request)) AS source_generation`;
+
 export const READ_ATTACHMENT_AUDIENCE_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}
 	SELECT json_object('initiator', json(initiator), 'teamRemovalSeq', team_removal_seq,
 		'source', json_object('scopeEpoch', source_epoch, 'members', json(${members(1)})),
-		'destination', json_object('scopeEpoch', destination_epoch, 'members', json(${members(0)}))) AS audience
+		'destination', json_object('scopeEpoch', destination_epoch, 'members', json(${members(0)}))) AS audience,
+		${currentSourceGeneration}
 	FROM live WHERE NOT (${incomplete}) AND destination_epoch IS NOT NULL`;
 
 export const READ_ABSENT_ATTACHMENT_AUDIENCE_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}
 	SELECT json_object('initiator', json(initiator), 'teamRemovalSeq', team_removal_seq,
 		'source', json_object('scopeEpoch', source_epoch, 'members', json(${members(1)})),
-		'destination', 'absent') AS audience
+		'destination', 'absent') AS audience, ${currentSourceGeneration}
 	FROM live WHERE NOT (${incomplete}) AND NOT destination_used`;
 
 const CAPABLE_SQL = `capable AS (

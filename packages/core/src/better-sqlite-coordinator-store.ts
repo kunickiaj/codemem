@@ -2309,6 +2309,12 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		return this.sourceAttachments.readSourceHistory(groupId, sourceScopeId);
 	}
 
+	previewOrPrepareTestAttachment(
+		...args: Parameters<NonNullable<CoordinatorStore["previewOrPrepareTestAttachment"]>>
+	) {
+		return this.sourceAttachments.previewOrPrepareTestCandidate(...args);
+	}
+
 	recoverSourceAttachment(
 		...args: Parameters<NonNullable<CoordinatorStore["recoverSourceAttachment"]>>
 	) {

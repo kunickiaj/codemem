@@ -24,6 +24,9 @@ import {
 	type SourceAttachmentAckResult,
 	type SourceAttachmentRecoveryAction,
 	type SourceAttachmentRecoveryResult,
+	type TestAttachmentApprovalRequest,
+	type TestAttachmentApprovalResult,
+	type TestAttachmentCandidate,
 } from "./coordinator-source-attachment-types.js";
 import {
 	type LegacySourceHistory,
@@ -201,6 +204,7 @@ function prepareStatements(
 	admin: string,
 	approved: string,
 	expiresAtMs: number,
+	{ preserveOriginalDeadline = false }: { preserveOriginalDeadline?: boolean } = {},
 ): Statement[] {
 	const ids = keyValues(key);
 	return [
@@ -233,16 +237,90 @@ function prepareStatements(
 		read(
 			`WITH ${ATTACHMENT_REQUEST_SQL}
 			SELECT CASE WHEN EXISTS (SELECT 1 FROM attempt WHERE state = 'prepared'
-				AND initiator_device_id = ? AND approval_json = ? AND expires_at_ms = ?
+				AND initiator_device_id = ? AND approval_json = ? AND (? OR expires_at_ms = ?)
 				AND expires_at_ms > ${ATTACHMENT_CLOCK_SQL})
 			THEN 1 ELSE json('source_attachment_prepare_refused') END`,
 			...ids,
 			admin,
 			admin,
 			approved,
+			preserveOriginalDeadline ? 1 : 0,
 			expiresAtMs,
 		),
 	];
+}
+
+function audienceSql(createDestination: boolean) {
+	return createDestination ? READ_ABSENT_ATTACHMENT_AUDIENCE_SQL : READ_ATTACHMENT_AUDIENCE_SQL;
+}
+
+function reviewedGeneration(manifest: string): number | null {
+	try {
+		const value: unknown = JSON.parse(manifest)?.source_generation;
+		return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Existing destinations keep their exact roster. An absent destination uses the source roster. */
+function testAudienceAuthorizes(
+	audience: CoordinatorAttachmentEvidence,
+	actor: string,
+	keyId: string,
+) {
+	const source = new Set(audience.source.members.map(([deviceId]) => deviceId));
+	if (audience.initiator[0] !== actor || audience.initiator[1] !== keyId || !source.has(actor))
+		return false;
+	const { destination } = audience;
+	return (
+		destination === "absent" ||
+		(destination.members.length > 0 &&
+			destination.members.every(([deviceId]) => source.has(deviceId)))
+	);
+}
+
+function testApprovalManifest(
+	candidate: TestAttachmentCandidate,
+	generation: number,
+	audience: CoordinatorAttachmentEvidence,
+) {
+	return JSON.stringify({
+		...attachmentWireKey(candidate.key),
+		create_destination: candidate.createDestination,
+		recipient_device_ids: null,
+		source_generation: generation,
+		audience,
+	});
+}
+
+function guardTestApproval(
+	candidate: TestAttachmentCandidate,
+	deviceId: string,
+	audience: string,
+	generation: number,
+) {
+	const { key, createDestination } = candidate;
+	// A retry can use the original reviewed generation only for this same prepared attempt.
+	// The existing prepare readback checks the exact key, actor and approval before commit.
+	return read(
+		`SELECT CASE WHEN EXISTS (
+			SELECT 1 FROM (${audienceSql(createDestination)}) current
+			WHERE audience = ? AND (
+				(source_generation = ? AND NOT EXISTS (SELECT 1 FROM ${ATTEMPTS} WHERE attempt_id = ?))
+				OR (source_generation = ? + 1 AND EXISTS (
+					SELECT 1 FROM ${ATTEMPTS} WHERE attempt_id = ? AND state = 'prepared'
+						AND source_generation = current.source_generation
+				))
+			)
+		) THEN 1 ELSE json('source_attachment_prepare_refused') END`,
+		...facts(key, deviceId),
+		audience,
+		generation,
+		key.attemptId,
+		generation,
+		key.attemptId,
+	);
 }
 
 interface HistoryRow {
@@ -329,12 +407,7 @@ export class SourceAttachmentOperations {
 	): Promise<SourceAttachmentApproval | null> {
 		const snapshot = first<{ audience: string }>(
 			await this.backend.all(
-				read(
-					options.createDestination
-						? READ_ABSENT_ATTACHMENT_AUDIENCE_SQL
-						: READ_ATTACHMENT_AUDIENCE_SQL,
-					...facts(key, initiatorDeviceId),
-				),
+				read(audienceSql(options.createDestination === true), ...facts(key, initiatorDeviceId)),
 			),
 		);
 		return snapshot
@@ -344,6 +417,70 @@ export class SourceAttachmentOperations {
 					audience: JSON.parse(snapshot.audience) as CoordinatorAttachmentEvidence,
 				}
 			: null;
+	}
+
+	async previewOrPrepareTestCandidate(
+		request: TestAttachmentApprovalRequest,
+		proof: { deviceId: string; keyId: string },
+	): Promise<TestAttachmentApprovalResult> {
+		const { key, createDestination } = request;
+		if (createDestination && !/^managed-project:[a-f0-9]{64}$/u.test(key.destinationScopeId))
+			return refuse("approval_unavailable");
+		const snapshot = first<{ audience: string; source_generation: number }>(
+			await this.backend.all(read(audienceSql(createDestination), ...facts(key, proof.deviceId))),
+		);
+		if (!snapshot) return refuse("approval_unavailable");
+		const audience = JSON.parse(snapshot.audience) as CoordinatorAttachmentEvidence;
+		if (!testAudienceAuthorizes(audience, proof.deviceId, proof.keyId))
+			return refuse("approval_unavailable");
+		if (request.action === "preview")
+			return {
+				kind: "preview",
+				manifest: testApprovalManifest(request, snapshot.source_generation, audience),
+			};
+		const generation = reviewedGeneration(request.approvedManifest);
+		if (
+			generation === null ||
+			testApprovalManifest(request, generation, audience) !== request.approvedManifest
+		)
+			return refuse("approval_changed");
+		return this.prepareTestCandidate(
+			request,
+			proof.deviceId,
+			snapshot.audience,
+			audience,
+			generation,
+		);
+	}
+
+	private async prepareTestCandidate(
+		candidate: TestAttachmentCandidate,
+		deviceId: string,
+		rawAudience: string,
+		audience: CoordinatorAttachmentEvidence,
+		generation: number,
+	): Promise<TestAttachmentApprovalResult> {
+		const { key } = candidate;
+		try {
+			const statements = [
+				guardTestApproval(candidate, deviceId, rawAudience, generation),
+				...prepareStatements(key, deviceId, serializeAudience(audience), Date.now() + 600_000, {
+					preserveOriginalDeadline: true,
+				}),
+				readAttempt(key),
+			];
+			const result = (await this.backend.batch(statements)).at(-1);
+			const row = first<{ source_generation: number; expires_at_ms: number }>(result);
+			if (!row) throw new Error("source_attachment_prepare_missing");
+			return {
+				kind: "prepared",
+				sourceGeneration: row.source_generation,
+				expiresAtMs: row.expires_at_ms,
+			};
+		} catch (error) {
+			if (!batchRefusal(error)) throw error;
+			return refuse("prepare_conflict");
+		}
 	}
 
 	/** The initiating admin explicitly accepts this preview. The coordinator supplies the deadline. */

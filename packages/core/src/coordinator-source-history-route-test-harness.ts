@@ -5,10 +5,12 @@ import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { SourceAttachmentOperations } from "./coordinator-source-attachment-operations.js";
 import { SOURCE_ATTACHMENT_FEATURE } from "./coordinator-source-attachment-sql.js";
 import { SOURCE_ATTACHMENT_SCHEMA_STATEMENTS } from "./coordinator-source-attachment-storage.js";
+import { attachmentWireKey } from "./coordinator-source-attachment-types.js";
 import {
 	SOURCE_ATTACHMENT_ACK_PATH,
 	sourceAttachmentAckFields,
 } from "./source-attachment-ack-wire.js";
+import { TEST_SOURCE_ATTACHMENT_ADMIN_PATH } from "./source-attachment-admin-wire.js";
 import { SOURCE_ATTACHMENT_RECOVERY_PATH } from "./source-attachment-recovery-wire.js";
 import { buildCanonicalRequest, SIGNATURE_VERSION } from "./sync-auth.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -520,4 +522,250 @@ export function registerSourceRecoveryRouteContract(withRoute: WithHistoryRoute)
 				),
 			).rejects.toThrow("source_attachment_invalid_key");
 		}));
+}
+
+async function testApprovalFixture(
+	fixture: RouteFixture,
+	groupId: string,
+	createDestination = false,
+) {
+	const f = await seed(fixture, groupId);
+	const key = {
+		groupId,
+		sourceScopeId: f.scopeId,
+		destinationScopeId: createDestination ? `managed-project:${"f".repeat(64)}` : f.managed,
+		assignmentId: `${groupId}-reviewed-assignment`,
+		attemptId: `${groupId}-reviewed-attempt`,
+	};
+	const candidate = {
+		...attachmentWireKey(key),
+		recipient_device_ids: null,
+		...(createDestination ? { create_destination: true } : {}),
+	};
+	const path = TEST_SOURCE_ATTACHMENT_ADMIN_PATH;
+	const call = async (fields: object, caller = f.member, admin = recoveryFixtureAdmin) => {
+		const proof = signed(caller, path, { method: "POST", body: JSON.stringify(fields) });
+		const headers = new Headers(proof.init.headers);
+		headers.set("X-Codemem-Coordinator-Admin", admin);
+		return { response: await f.send(path, { ...proof.init, headers }), nonce: proof.nonce };
+	};
+	const preview = async () => {
+		const { response, nonce } = await call({ ...candidate, action: "preview" });
+		expectNoStore(response, 200);
+		const payload = (await response.json()) as { manifest: string };
+		expect(payload).toEqual({
+			kind: "preview",
+			manifest: expect.any(String),
+			request_nonce: nonce,
+		});
+		return payload.manifest;
+	};
+	const rowsForCandidate = (
+		table: "coordinator_source_attachment_attempts" | "coordinator_source_attachment_assignments",
+	) =>
+		f.backend.all({
+			...stmt(`SELECT * FROM ${table} WHERE assignment_id = ?`, key.assignmentId),
+			read: true,
+		});
+	return { ...f, key, candidate, call, preview, rowsForCandidate };
+}
+
+type ApprovalFixture = Awaited<ReturnType<typeof testApprovalFixture>>;
+
+function addCandidateSourceMember(f: ApprovalFixture) {
+	return f.backend.batch([
+		stmt(
+			"INSERT INTO coordinator_scope_memberships(scope_id,device_id,membership_epoch,updated_at) VALUES (?,?,1,'seed')",
+			f.scopeId,
+			f.outsider.id,
+		),
+	]);
+}
+
+async function expectPreparedRetry(f: ApprovalFixture, manifest: string) {
+	const body = { ...f.candidate, action: "prepare", approved_manifest: manifest };
+	const first = await f.call(body);
+	expectNoStore(first.response, 200);
+	const prepared = (await first.response.json()) as { expiresAtMs: number };
+	expect(prepared).toEqual({
+		kind: "prepared",
+		sourceGeneration: 1,
+		expiresAtMs: expect.any(Number),
+		request_nonce: first.nonce,
+	});
+	const retry = await f.call(body);
+	expectNoStore(retry.response, 200);
+	expect(await retry.response.json()).toEqual({ ...prepared, request_nonce: retry.nonce });
+	expect(await f.rowsForCandidate("coordinator_source_attachment_attempts")).toMatchObject({
+		results: [
+			{
+				attempt_id: f.key.attemptId,
+				initiator_device_id: f.member.id,
+				state: "prepared",
+				expires_at_ms: prepared.expiresAtMs,
+				source_generation: 1,
+			},
+		],
+	});
+}
+
+function verifyExactTestPrepare(withRoute: WithHistoryRoute) {
+	it.each([false, true])(
+		"previews and durably prepares the exact opaque audience (create %s)",
+		(create) =>
+			withRoute(async (fixture) => {
+				const f = await testApprovalFixture(fixture, `route-preview-${create}`, create);
+				await addCandidateSourceMember(f);
+				const manifest = await f.preview();
+				const approved = JSON.parse(manifest);
+				expect(approved).toMatchObject({
+					...attachmentWireKey(f.key),
+					recipient_device_ids: null,
+					create_destination: create,
+					source_generation: 0,
+				});
+				expect(approved.audience.source.members.map(([id]: [string]) => id)).toEqual([
+					f.member.id,
+					f.outsider.id,
+				]);
+				if (create) expect(approved.audience.destination).toBe("absent");
+				else
+					expect(approved.audience.destination.members.map(([id]: [string]) => id)).toEqual([
+						f.member.id,
+					]);
+				expect(approved).not.toHaveProperty("project_name");
+				expect(approved).not.toHaveProperty("project_hash");
+				expect(await f.rowsForCandidate("coordinator_source_attachment_assignments")).toMatchObject(
+					{ results: [] },
+				);
+				expect(await f.rowsForCandidate("coordinator_source_attachment_attempts")).toMatchObject({
+					results: [],
+				});
+				await expectPreparedRetry(f, manifest);
+				const destination = await f.backend.all({
+					...stmt(
+						"SELECT scope_id FROM coordinator_scopes WHERE scope_id = ?",
+						f.key.destinationScopeId,
+					),
+					read: true,
+				});
+				expect(destination).toMatchObject({ results: create ? [] : [{ scope_id: f.managed }] });
+			}),
+	);
+}
+
+function verifyTestPrepareDrift(withRoute: WithHistoryRoute) {
+	it.each(["source", "destination", "generation"] as const)(
+		"refuses %s drift without persisting the candidate",
+		(kind) =>
+			withRoute(async (fixture) => {
+				const f = await testApprovalFixture(fixture, `route-preview-drift-${kind}`);
+				const manifest = await f.preview();
+				if (kind === "generation") {
+					const intervening = await prepare(f);
+					await f.backend.batch([
+						stmt(
+							"UPDATE coordinator_source_attachment_attempts SET state = 'cancelled' WHERE attempt_id = ?",
+							intervening.attemptId,
+						),
+					]);
+				} else {
+					await f.backend.batch([
+						stmt(
+							"UPDATE coordinator_scope_memberships SET updated_at = 'drift' WHERE scope_id = ? AND device_id = ?",
+							kind === "source" ? f.scopeId : f.managed,
+							f.member.id,
+						),
+					]);
+				}
+				expectNoStore(
+					(await f.call({ ...f.candidate, action: "prepare", approved_manifest: manifest }))
+						.response,
+					409,
+				);
+				expect(await f.rowsForCandidate("coordinator_source_attachment_assignments")).toMatchObject(
+					{ results: [] },
+				);
+				expect(await f.rowsForCandidate("coordinator_source_attachment_attempts")).toMatchObject({
+					results: [],
+				});
+			}),
+	);
+}
+
+function verifyTestPrepareActor(withRoute: WithHistoryRoute) {
+	it("requires the signed original enrolled initiator and rejects changed candidate or extra private fields", () =>
+		withRoute(async (fixture) => {
+			const f = await testApprovalFixture(fixture, "route-preview-auth");
+			const preview = { ...f.candidate, action: "preview" };
+			expectNoStore((await f.call(preview, f.outsider)).response, 409);
+			expectNoStore((await f.call(preview, f.member, "wrong-admin")).response, 401);
+			await addCandidateSourceMember(f);
+			const approved_manifest = await f.preview();
+			const prepareBody = { ...f.candidate, action: "prepare", approved_manifest };
+			expectNoStore((await f.call({ ...prepareBody, attempt_id: "different" })).response, 409);
+			expectNoStore(
+				(await f.call({ ...prepareBody, project_name: "private-fixture" })).response,
+				400,
+			);
+			expectNoStore(
+				(await f.call({ ...prepareBody, project_hash: "private-fixture" })).response,
+				400,
+			);
+			const proof = signed(f.member, TEST_SOURCE_ATTACHMENT_ADMIN_PATH, {
+				method: "POST",
+				body: JSON.stringify(preview),
+			});
+			const headers = new Headers(proof.init.headers);
+			headers.set("X-Codemem-Coordinator-Admin", recoveryFixtureAdmin);
+			expectNoStore(
+				await f.send(TEST_SOURCE_ATTACHMENT_ADMIN_PATH, {
+					...proof.init,
+					headers,
+					body: JSON.stringify(prepareBody),
+				}),
+				401,
+			);
+			expectNoStore((await f.call(prepareBody, f.outsider)).response, 409);
+			expect(await f.rowsForCandidate("coordinator_source_attachment_attempts")).toMatchObject({
+				results: [],
+			});
+		}));
+}
+
+function verifyTestPrepareBatch(withRoute: WithHistoryRoute) {
+	it("rechecks exact reviewed evidence inside the prepare batch after the initial read", () =>
+		withRoute(async (fixture) => {
+			const f = await testApprovalFixture(fixture, "route-preview-batch-drift");
+			const approvedManifest = await f.preview();
+			const operations = new SourceAttachmentOperations({
+				...f.backend,
+				batch: async (statements) => {
+					await f.backend.batch([
+						stmt(
+							"UPDATE coordinator_scope_memberships SET updated_at = 'late-drift' WHERE scope_id = ? AND device_id = ?",
+							f.managed,
+							f.member.id,
+						),
+					]);
+					return f.backend.batch(statements);
+				},
+			});
+			expect(
+				await operations.previewOrPrepareTestCandidate(
+					{ action: "prepare", key: f.key, createDestination: false, approvedManifest },
+					{ deviceId: f.member.id, keyId: f.member.keyId },
+				),
+			).toMatchObject({ kind: "refused" });
+			expect(await f.rowsForCandidate("coordinator_source_attachment_assignments")).toMatchObject({
+				results: [],
+			});
+		}));
+}
+
+export function registerTestSourcePrepareRouteContract(withRoute: WithHistoryRoute) {
+	verifyExactTestPrepare(withRoute);
+	verifyTestPrepareDrift(withRoute);
+	verifyTestPrepareActor(withRoute);
+	verifyTestPrepareBatch(withRoute);
 }

@@ -20,6 +20,8 @@ import type {
 	SourceAttachmentAckResult,
 	SourceAttachmentRecoveryAction,
 	SourceAttachmentRecoveryResult,
+	TestAttachmentApprovalRequest,
+	TestAttachmentApprovalResult,
 } from "./coordinator-source-attachment-types.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
@@ -582,6 +584,10 @@ export interface CoordinatorStore
 		action: SourceAttachmentRecoveryAction,
 		proof: SourceAttachmentAckProof,
 	): Promise<SourceAttachmentRecoveryResult>;
+	previewOrPrepareTestAttachment?(
+		request: TestAttachmentApprovalRequest,
+		proof: { deviceId: string; keyId: string },
+	): Promise<TestAttachmentApprovalResult>;
 	createGroup(groupId: string, displayName?: string | null): Promise<void>;
 	getGroup(groupId: string): Promise<CoordinatorGroup | null>;
 	listGroups(includeArchived?: boolean): Promise<CoordinatorGroup[]>;
