@@ -182,7 +182,11 @@ function channelFactory(remote: Remote, dispatcherOptions: DispatcherOptions = {
 					vi.stubEnv("CODEMEM_KEYS_DIR", serverKeys(remote));
 					requests.push(request);
 					control.beforeDispatch?.(request);
-					const response = await dispatch(request);
+					const response = await dispatch(
+						dispatcherOptions.mode === "noise-direct"
+							? { ...request, peerDeviceId: remote.peerDeviceId }
+							: request,
+					);
 					return control.afterDispatch?.(request, response) ?? response;
 				},
 			});

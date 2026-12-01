@@ -1179,7 +1179,7 @@ function pausedOnRefusal<T extends { ok: boolean; error?: string }>(result: T, s
 }
 
 interface LegacySourceReadSelection {
-	/** Explicit direct scoped ops support. Never supplied by the ordinary sync pass. */
+	/** Explicit scoped ops support. Never supplied by the ordinary sync pass. */
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
 	/** Explicit paired direct snapshot support, separate from scoped ops. */
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
@@ -1214,6 +1214,8 @@ interface ScopedPeerPullOptions extends LegacySourceReadSelection {
 	validateCurrentAuthorization?: () => void;
 	/** Must finish synchronously before the inbound cursor can be cleared. */
 	invalidateCompletedBoundary?: () => void;
+	/** Channel completion belongs to the same transaction as selected ops and their cursor. */
+	completeSelectedOps?: () => void;
 }
 
 // Read-ahead is a hint, separate from the durable cursor. A restart can safely
@@ -1857,10 +1859,9 @@ function applyOptedScopedOps(
 			});
 			if (applied.errors.length || applied.rejected) throw new Error("scoped ops apply incomplete");
 			queueVectorBackfillForIncrementalSync(db, applied.vectorWork);
-			return {
-				applied,
-				ack: writeScopedIncrementalCursor(db, options, lastApplied, payload.next_cursor),
-			};
+			const ack = writeScopedIncrementalCursor(db, options, lastApplied, payload.next_cursor);
+			options.completeSelectedOps?.();
+			return { applied, ack };
 		})
 		.immediate();
 	rememberScopedPullScan(
