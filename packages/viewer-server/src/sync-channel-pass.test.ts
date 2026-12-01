@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { LEGACY_SOURCE_GENERATION_PARAM } from "../../core/src/legacy-source-generation-wire.js";
+import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+} from "../../core/src/legacy-source-history-store.js";
 import * as auth from "../../core/src/sync-auth.js";
 import { verifyDirectPeerSignature, verifySignature } from "../../core/src/sync-auth.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
@@ -20,7 +26,8 @@ import {
 	readPeerSyncActivity,
 	recordSyncTransferObservation,
 } from "../../core/src/sync-transfer-activity.js";
-import { bytes, ORIGIN, SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
+import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
+import { bytes, ORIGIN, SCOPE, signedRequest } from "./sync-channel-dispatch-test-fixtures.js";
 import {
 	addPassPeer,
 	passFixture,
@@ -34,8 +41,8 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 });
-async function fixture() {
-	const f = await passFixture();
+async function fixture(options?: Parameters<typeof passFixture>[0]) {
+	const f = await passFixture(options);
 	cleanups.push(f.cleanup);
 	return f;
 }
@@ -95,7 +102,7 @@ function seedUnrelatedProgress(f: Fixture) {
 	for (const [peerDeviceId, scopeId] of [
 		["unrelated-peer", SCOPE],
 		[f.remote.localDeviceId, "another-scope"],
-	])
+	] as const)
 		saveSyncChannelCompletedBoundary(f.client.db, {
 			peerDeviceId,
 			scopeId,
@@ -165,6 +172,298 @@ function assertSignedScope(f: Fixture) {
 		f.requests.length,
 	);
 }
+
+const sourceField = LEGACY_SOURCE_GENERATION_PARAM;
+const sourceSelection = { legacySourceChannelOpsScopeIds: new Set([SCOPE]) };
+
+function installChannelHistory(
+	f: Fixture,
+	side: "client" | "remote",
+	state?: LegacySourceHistoryEntry["state"],
+) {
+	const db = side === "client" ? f.client.db : f.remote.store.db;
+	const request = { groupId: "fixture-group", sourceScopeId: SCOPE, nonce: "fixture-history" };
+	const author = f.remote.localDeviceId;
+	const entries: LegacySourceHistoryEntry[] = state
+		? [
+				{
+					key: {
+						attemptId: "channel-attempt",
+						assignmentId: "channel-assignment",
+						groupId: request.groupId,
+						sourceScopeId: SCOPE,
+						destinationScopeId: "channel-destination",
+					},
+					sourceGeneration: 1,
+					state,
+					initiatorDeviceId: author,
+					initiatorKeyId: "a".repeat(64),
+					participantDeviceIds: [author],
+				},
+			]
+		: [];
+	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+	installAuthoritativeLegacySourceHistory(
+		db,
+		{
+			...request,
+			request_nonce: request.nonce,
+			version: 2,
+			complete: true,
+			sourceGeneration: entries.length,
+			entries,
+		},
+		request,
+	);
+}
+
+async function selectedFixture(mode: "relay" | "noise-direct" = "relay", maxEntryBytes?: number) {
+	const f = await fixture({ mode, maxEntryBytes, ...sourceSelection });
+	for (const side of ["client", "remote"] as const) installChannelHistory(f, side);
+	incremental(f);
+	return f;
+}
+
+function pullSelected(f: Fixture) {
+	return syncScopedChannelOnce({ ...f.options, ...sourceSelection });
+}
+
+function selectedProgress(f: Fixture) {
+	return getSyncChannelProgress(f.client.db, f.remote.localDeviceId, SCOPE);
+}
+
+function seedSelectedProgress(f: Fixture) {
+	const boundary = getSyncResetState(f.remote.store.db, SCOPE);
+	saveSyncChannelCompletedBoundary(f.client.db, {
+		peerDeviceId: f.remote.localDeviceId,
+		scopeId: SCOPE,
+		boundary,
+	});
+	return selectedProgress(f);
+}
+
+it.each(["relay", "noise-direct"] as const)(
+	"pairs a signed generation-bound ops read over %s without pushing",
+	async (mode) => {
+		const f = await selectedFixture(mode);
+		for (const side of ["client", "remote"] as const) installChannelHistory(f, side, "cancelled");
+		f.seed("client", "pending-outbound");
+		const op = f.seed("remote", "selected-inbound");
+		const responses: unknown[] = [];
+		f.control.afterDispatch = (request, response) => {
+			if (new URL(request.url).pathname === "/v1/ops")
+				responses.push(JSON.parse(new TextDecoder().decode(response.bodyBytes)));
+			return response;
+		};
+		expect(await pullSelected(f)).toMatchObject({ ok: true, opsIn: 1, opsOut: 0 });
+		expect(f.requests.map((request) => new URL(request.url).pathname)).toEqual([
+			"/v1/status",
+			"/v1/ops",
+		]);
+		expect(new URL(f.requests[1]?.url ?? ORIGIN).searchParams.get(sourceField)).toBe("1");
+		expect(responses).toEqual([expect.objectContaining({ scope_id: SCOPE, [sourceField]: 1 })]);
+		expect(cursor(f)[0]).toBe(`${op.created_at}|${op.op_id}`);
+		expect(ids(f, "client")).toEqual(["pending-outbound", "selected-inbound"]);
+		expect(ids(f, "remote")).toEqual(["selected-inbound"]);
+		expect(selectedProgress(f)).toMatchObject({ last_acked_cursor: null });
+		assertSignedScope(f);
+	},
+);
+
+it("rejects missing, duplicate and stale signed channel admissions and unfenced snapshots", async () => {
+	const f = await selectedFixture();
+	const dispatch = createSyncChannelDispatcher({
+		storeFactory: f.remote.storeFactory,
+		...sourceSelection,
+	});
+	const query = `scope_id=${SCOPE}`;
+	for (const target of [
+		`/v1/ops?${query}`,
+		`/v1/ops?${query}&${sourceField}=1`,
+		`/v1/ops?${query}&${sourceField}=0&${sourceField}=0`,
+		`/v1/snapshot?${query}&${sourceField}=0`,
+	]) {
+		const response = await dispatch(signedRequest(f.remote, { target }));
+		expect(response.status).toBe(503);
+		expect(JSON.parse(new TextDecoder().decode(response.bodyBytes))).toMatchObject({
+			error: "transfer_paused",
+		});
+	}
+	const request = signedRequest(f.remote, { target: `/v1/ops?${query}&${sourceField}=0` });
+	const tampered = `${request.target.slice(0, -1)}1`;
+	expect((await dispatch({ ...request, target: tampered, url: ORIGIN + tampered })).status).toBe(
+		401,
+	);
+});
+
+it("does not fall back to regular channel bootstrap if a selected scope has no cursor", async () => {
+	const f = await selectedFixture();
+	f.client.db
+		.prepare("UPDATE replication_cursors_v2 SET last_applied_cursor = NULL WHERE scope_id = ?")
+		.run(SCOPE);
+	expect(await pullSelected(f)).toMatchObject({ paused: true, opsIn: 0, opsOut: 0 });
+	expect(f.requests.map((request) => new URL(request.url).pathname)).toEqual(["/v1/status"]);
+	expect(cursor(f)[0]).toBeNull();
+	expect(selectedProgress(f)).toBeNull();
+});
+
+it.each(["missing echo", "stale echo", "other scope", "remote pause", "local change"] as const)(
+	"holds content, cursors and completion for %s",
+	async (kind) => {
+		const f = await selectedFixture();
+		f.seed("remote", "held-inbound");
+		const before = seedSelectedProgress(f);
+		f.control.beforeDispatch = (request) => {
+			if (kind === "remote pause" && new URL(request.url).pathname === "/v1/ops")
+				installChannelHistory(f, "remote", "prepared");
+		};
+		f.control.afterDispatch = (request, response) => {
+			if (new URL(request.url).pathname !== "/v1/ops" || response.status !== 200) return response;
+			if (kind === "local change") installChannelHistory(f, "client", "cancelled");
+			if (kind === "local change") return response;
+			const body = JSON.parse(new TextDecoder().decode(response.bodyBytes)) as Record<
+				string,
+				unknown
+			>;
+			if (kind === "missing echo") delete body[sourceField];
+			if (kind === "stale echo") body[sourceField] = 1;
+			if (kind === "other scope") body.scope_id = "other-channel-scope";
+			return { ...response, bodyBytes: bytes(body) };
+		};
+		expect(await pullSelected(f)).toMatchObject({ paused: true, opsIn: 0, opsOut: 0 });
+		expect(ids(f, "client")).toEqual([]);
+		expect(cursor(f)[0]).toBe(INITIAL_CURSOR);
+		expect(selectedProgress(f)).toEqual(before);
+		expect(posts(f)).toEqual([]);
+	},
+);
+
+it.each([
+	"current",
+	"missing echo",
+	"stale echo",
+	"other scope",
+	"local generation changes",
+	"remote generation changes",
+] as const)("handles a selected oversized pull with %s", async (kind) => {
+	const limit = 4096;
+	const f = await selectedFixture("relay", limit);
+	const before = seedSelectedProgress(f);
+	f.seed("remote", "a-small");
+	const op = f.seed("remote", "z-oversized", "x".repeat(limit * 2));
+	f.control.beforeDispatch = (request) => {
+		if (kind === "remote generation changes" && new URL(request.url).pathname === "/v1/ops")
+			installChannelHistory(f, "remote", "cancelled");
+	};
+	f.control.afterDispatch = (request, response) => {
+		if (new URL(request.url).pathname !== "/v1/ops") return response;
+		const body = JSON.parse(new TextDecoder().decode(response.bodyBytes)) as Record<
+			string,
+			unknown
+		>;
+		if (kind === "remote generation changes") {
+			expect(response.status).toBe(503);
+			expect(body).toEqual({ error: "transfer_paused", scope_id: SCOPE });
+			return response;
+		}
+		expect(response.status).toBe(409);
+		expect(body).toMatchObject({
+			error: "sync_entry_too_large",
+			key: op.op_id,
+			scope_id: SCOPE,
+			[sourceField]: 0,
+		});
+		if (kind === "missing echo") delete body[sourceField];
+		if (kind === "stale echo") body[sourceField] = 1;
+		if (kind === "other scope") body.scope_id = "another-scope";
+		if (kind === "local generation changes") installChannelHistory(f, "client", "cancelled");
+		return { ...response, bodyBytes: bytes(body) };
+	};
+
+	const result = await pullSelected(f);
+
+	expect(result).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+	if (kind === "current") {
+		expect(result.paused).toBeUndefined();
+		expect(result.entryTooLarge).toEqual({
+			kind: "op",
+			key: op.op_id,
+			bytes: expect.any(Number),
+			limit,
+		});
+		expect(result.entryTooLarge?.bytes).toBeGreaterThan(limit);
+		expect(result.error).toContain("Trim or delete the memory on the peer");
+	} else {
+		expect(result.paused).toBe(true);
+		expect(result.entryTooLarge).toBeUndefined();
+	}
+	expect(ids(f, "client")).toEqual([]);
+	expect(cursor(f)[0]).toBe(INITIAL_CURSOR);
+	expect(selectedProgress(f)).toEqual(before);
+	expect(posts(f)).toEqual([]);
+});
+
+it("keeps unrelated channel bootstrap and push available without a generation", async () => {
+	const unrelatedSelection = { legacySourceChannelOpsScopeIds: new Set(["unrelated-scope"]) };
+	const f = await fixture(unrelatedSelection);
+	f.seed("client", "ordinary-push");
+	f.seed("remote", "ordinary-snapshot");
+	expect(await syncScopedChannelOnce({ ...f.options, ...unrelatedSelection })).toMatchObject({
+		ok: true,
+		bootstrapped: true,
+		opsIn: 1,
+		opsOut: 1,
+	});
+	expect(snapshotCount(f.requests)).toBe(1);
+	expect(posts(f)).toHaveLength(1);
+	expect(f.requests.every(({ url }) => !new URL(url).searchParams.has(sourceField))).toBe(true);
+	expect(ids(f, "client")).toEqual(["ordinary-push", "ordinary-snapshot"]);
+	expect(ids(f, "remote")).toEqual(["ordinary-push", "ordinary-snapshot"]);
+});
+
+it("rolls back selected content and its cursor if saving channel completion fails", async () => {
+	const f = await selectedFixture();
+	const before = seedSelectedProgress(f);
+	f.seed("remote", "discard-inbound");
+	f.client.db.exec(`CREATE TRIGGER fail_selected_completion BEFORE INSERT ON sync_channel_progress
+		BEGIN SELECT RAISE(ABORT, 'controlled completion failure'); END`);
+	expect(await pullSelected(f)).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+	expect(ids(f, "client")).toEqual([]);
+	expect(cursor(f)[0]).toBe(INITIAL_CURSOR);
+	expect(selectedProgress(f)).toEqual(before);
+	expect(posts(f)).toEqual([]);
+});
+
+it.each([false, true])(
+	"clears only scoped progress for a matching reset (late pause %s)",
+	async (late) => {
+		const f = await selectedFixture();
+		setSyncResetState(
+			f.remote.store.db,
+			{ retained_floor_cursor: "2025-12-31T00:00:00Z|pruned" },
+			SCOPE,
+		);
+		const before = seedSelectedProgress(f);
+		const unrelated = seedUnrelatedProgress(f);
+		f.control.afterDispatch = (request, response) => {
+			if (new URL(request.url).pathname !== "/v1/ops") return response;
+			expect(response.status).toBe(409);
+			expect(JSON.parse(new TextDecoder().decode(response.bodyBytes))).toMatchObject({
+				[sourceField]: 0,
+			});
+			if (late) installChannelHistory(f, "client", "prepared");
+			return response;
+		};
+		const result = await pullSelected(f);
+		expect(result).toMatchObject(
+			late ? { paused: true } : { resetRequired: { reason: "stale_cursor" } },
+		);
+		expect(cursor(f)[0]).toBe(late ? INITIAL_CURSOR : null);
+		expect(selectedProgress(f)).toEqual(late ? before : null);
+		expect(unrelatedProgress(f)).toEqual(unrelated);
+		expect(posts(f)).toEqual([]);
+	},
+);
 
 it("converges one scoped pull and push through signed fresh Noise HTTP exchanges without saving the logical origin", async () => {
 	// Arrange: a cursor makes this an incremental exchange rather than snapshot recovery.

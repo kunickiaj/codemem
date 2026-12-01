@@ -153,12 +153,14 @@ export function createSyncChannelDispatcher(options: {
 	readonly limiter?: InMemoryRequestRateLimiter;
 	/** Largest single pull entry to send. Defaults to what a channel response can carry. */
 	readonly maxEntryBytes?: number;
+	readonly legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 }): (request: SyncChannelRequest) => Promise<SyncChannelResponse> {
 	const storeFactory = options.storeFactory.bind(options);
 	const peers = new WeakMap<Request, NoiseChannelPeer>();
 	const app = createSyncApp({
 		storeFactory,
 		mode: channelMode(options.mode ?? "relay", peers, options.maxEntryBytes),
+		legacySourceChannelOpsScopeIds: options.legacySourceChannelOpsScopeIds,
 		syncRequestRateLimit: options.limiter ? { limiter: options.limiter } : undefined,
 	});
 	return async (input) => {

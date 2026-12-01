@@ -470,6 +470,7 @@ function safeSkippedSyncDetail(
 interface SyncProtocolRouteOptions {
 	mode?: SyncServerMode;
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
+	legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 	legacySourcePostScopeIds?: ReadonlySet<string>;
 	routeRateLimit?: {
@@ -6153,6 +6154,13 @@ function servePeerPullWindow(
 			409,
 		);
 	const { ack, scanCursor, boundary, filtered } = result;
+	let ops: ReplicationOp[];
+	try {
+		ops = opsWithinLimit(filtered.allowed, maxEntryBytes);
+	} catch (err) {
+		if (!(err instanceof SyncEntryTooLargeError)) throw err;
+		return syncReadFailureResponse(c, err, cutoff?.admission);
+	}
 	return c.json({
 		reset_required: false,
 		sync_capability: LOCAL_SYNC_CAPABILITY,
@@ -6162,7 +6170,7 @@ function servePeerPullWindow(
 		snapshot_id: boundary.snapshot_id,
 		baseline_cursor: boundary.baseline_cursor,
 		retained_floor_cursor: boundary.retained_floor_cursor,
-		ops: opsWithinLimit(filtered.allowed, maxEntryBytes),
+		ops,
 		next_cursor: ack,
 		...(scanCursor ? { scan_cursor: scanCursor } : {}),
 		skipped: filtered.skipped,
@@ -6225,8 +6233,23 @@ function serveAuthenticatedPeerOps(
 }
 
 /** Report transfer limits and windows without exposing other read failures. */
-function syncReadFailureResponse(c: Context, err: unknown): Response {
-	if (err instanceof SyncEntryTooLargeError) return c.json(err.toResponseBody(), 409);
+function syncReadFailureResponse(
+	c: Context,
+	err: unknown,
+	admission?: LegacySourceCutoffSelection["admission"],
+): Response {
+	if (err instanceof SyncEntryTooLargeError) {
+		const body = err.toResponseBody();
+		if (!admission) return c.json(body, 409);
+		return c.json(
+			{
+				...body,
+				scope_id: admission.sourceScopeId,
+				...legacySourceGenerationFields(admission.sourceScopeId, admission),
+			},
+			409,
+		);
+	}
 	if (err instanceof TransferPausedError)
 		return c.json({ error: "transfer_paused", scope_id: err.scopeId }, 503);
 	return c.json({ error: "internal_error" }, 500);
@@ -6243,7 +6266,11 @@ interface SyncChannelReadOptions {
  * Channel requests never reach the bootstrap-grant fallback in the plain read
  * handlers: their reads are answered here, after the channel binding check.
  */
-function registerSyncChannelRestriction(app: Hono, options: SyncChannelReadOptions): void {
+function registerSyncChannelRestriction(
+	app: Hono,
+	options: SyncChannelReadOptions,
+	opsSources?: ReadonlySet<string>,
+): void {
 	if (options.mode.kind === "plain-direct") return;
 	app.use("*", async (c, next) => {
 		const lane = c.req.query("lane") === COORDINATOR_FREE_LANE;
@@ -6252,7 +6279,8 @@ function registerSyncChannelRestriction(app: Hono, options: SyncChannelReadOptio
 		}
 		if (c.req.raw.signal.aborted) return c.json(unauthorizedPayload(), 401);
 		if (lane) return serveChannelLane(c, options);
-		if (c.req.method === "GET" && c.req.path !== "/v1/ops") return serveChannelRead(c, options);
+		if (c.req.method === "GET" && c.req.path !== "/v1/ops")
+			return serveChannelRead(c, options, opsSources);
 		await next();
 	});
 }
@@ -6288,7 +6316,11 @@ async function serveChannelLane(c: Context, options: SyncChannelReadOptions): Pr
 	});
 }
 
-async function serveChannelRead(c: Context, options: SyncChannelReadOptions): Promise<Response> {
+async function serveChannelRead(
+	c: Context,
+	options: SyncChannelReadOptions,
+	opsSources?: ReadonlySet<string>,
+): Promise<Response> {
 	const { mode, binding, rateLimitedResponse } = options;
 	const store = options.getStore();
 	const auth = authorizeSyncRequest(store, c.req, Buffer.alloc(0), binding);
@@ -6302,7 +6334,11 @@ async function serveChannelRead(c: Context, options: SyncChannelReadOptions): Pr
 	const requireScope = requiresScope(mode);
 	const maxEntryBytes = entryByteLimit(mode);
 	if (c.req.path !== "/v1/status")
-		return serveAuthorizedSnapshot(c, store, auth, { requireScope, maxEntryBytes });
+		return serveAuthorizedSnapshot(c, store, auth, {
+			requireScope,
+			maxEntryBytes,
+			other: opsSources,
+		});
 	if (requireScope) return serveScopedStatus(c, store, auth);
 	return serveAuthenticatedStatus(c, store, auth);
 }
@@ -6501,16 +6537,22 @@ function grantStatusAnswer(c: Context, store: MemoryStore, mode: SyncServerMode)
 	return c.json({ device_id: deviceId, fingerprint, transport: "noise1" });
 }
 
+function opsReadSources(mode: SyncServerMode, opts: SyncProtocolRouteOptions) {
+	return mode.kind === "plain-direct"
+		? opts.legacySourceOpsScopeIds
+		: opts.legacySourceChannelOpsScopeIds;
+}
+
 export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRouteOptions = {}) {
 	const app = new Hono();
 	const routeRateLimit = opts.routeRateLimit ?? null;
 	const mode = opts.mode ?? PLAIN_DIRECT_MODE;
 	const binding = channelBinding(mode);
 	const transportGate = plaintextTransportGate(mode);
-	const selected = mode.kind === "plain-direct" ? opts.legacySourceOpsScopeIds : undefined;
+	const selected = opsReadSources(mode, opts);
 	const snapshotSources =
 		mode.kind === "plain-direct" ? opts.legacySourceSnapshotScopeIds : undefined;
-	registerSyncChannelRestriction(app, { mode, binding, getStore, rateLimitedResponse });
+	registerSyncChannelRestriction(app, { mode, binding, getStore, rateLimitedResponse }, selected);
 
 	function rateLimitedResponse(c: Context, key: string, authenticated: boolean) {
 		if (!routeRateLimit) return null;

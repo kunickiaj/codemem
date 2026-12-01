@@ -14,6 +14,8 @@ export interface SyncAppOptions {
 	mode?: SyncServerMode;
 	/** Explicit direct GET /v1/ops selection. No default caller supplies this. */
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
+	/** Explicit authenticated channel GET ops scopes. No default caller supplies this. */
+	legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 	/** Explicit direct GET /v1/snapshot selection. No default caller supplies this. */
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 	/** Explicit direct POST /v1/ops selection. No default caller supplies this. */
@@ -40,6 +42,7 @@ export function createSyncApp(opts?: SyncAppOptions) {
 		syncProtocolRoutes(storeFactory, {
 			mode: opts?.mode,
 			legacySourceOpsScopeIds: opts?.legacySourceOpsScopeIds,
+			legacySourceChannelOpsScopeIds: opts?.legacySourceChannelOpsScopeIds,
 			legacySourceSnapshotScopeIds: opts?.legacySourceSnapshotScopeIds,
 			legacySourcePostScopeIds: opts?.legacySourcePostScopeIds,
 			routeRateLimit: {

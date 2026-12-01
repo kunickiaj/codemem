@@ -58,7 +58,7 @@ import {
 	opsStillSendableToPeer,
 	setReplicationCursor,
 } from "./sync-replication.js";
-import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
+import { isTransferPausedReply, parseSyncScopeRequest } from "./sync-scope-protocol.js";
 import {
 	recordSyncTransferObservation,
 	recordSyncTransferReceipts,
@@ -79,10 +79,15 @@ export interface ScopedChannelSyncOptions {
 	limit?: number;
 	signal?: AbortSignal;
 	deadlineMs?: number;
+	/** Explicit generation-bound scoped ops pulls. The selected scope does not push. */
+	legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 }
 
 /** Sync without a coordinator runs in the default scope's place, so it names no scope. */
-export type CoordinatorFreeChannelSyncOptions = Omit<ScopedChannelSyncOptions, "scopeId">;
+export type CoordinatorFreeChannelSyncOptions = Omit<
+	ScopedChannelSyncOptions,
+	"scopeId" | "legacySourceChannelOpsScopeIds"
+>;
 
 type ChannelInput = ScopedChannelSyncOptions & { coordinatorFreeLane?: boolean };
 type Identity = { device_id: string; public_key: string; fingerprint: string };
@@ -247,15 +252,32 @@ function channelExecutor(context: Context): RequestJsonExecutor {
 			throw negotiationFailure ?? error;
 		});
 		checkAuthorization(context);
-		const [status, payload] = response;
-		if (method === "GET" && url.pathname !== "/v1/status" && status === 200 && payload)
-			validatePullPayload(context, url, payload);
-		if (status === 401) throw new ChannelNegotiationError("trust");
-		if (status === 403) throw new ChannelNegotiationError("scope");
-		if (status >= 400 && status !== 409 && status !== 413)
-			throw new Error("channel request failed");
+		checkChannelReply(context, method, url, response);
 		return response;
 	};
+}
+
+function selectsChannelOps(context: Context): boolean {
+	return (
+		!context.coordinatorFreeLane &&
+		context.legacySourceChannelOpsScopeIds?.has(context.scopeId) === true
+	);
+}
+
+function checkChannelReply(
+	context: Context,
+	method: string,
+	url: URL,
+	[status, payload]: Awaited<ReturnType<RequestJsonExecutor>>,
+): void {
+	// The selected apply path checks the echo and each op before touching progress.
+	const selected = method === "GET" && url.pathname === "/v1/ops" && selectsChannelOps(context);
+	if (selected && isTransferPausedReply(status, payload)) return;
+	if (!selected && method === "GET" && url.pathname !== "/v1/status" && status === 200 && payload)
+		validatePullPayload(context, url, payload);
+	if (status === 401) throw new ChannelNegotiationError("trust");
+	if (status === 403) throw new ChannelNegotiationError("scope");
+	if (status >= 400 && status !== 409 && status !== 413) throw new Error("channel request failed");
 }
 
 function signedHeaders(context: Context, method: string, url: string, bodyBytes: Buffer) {
@@ -606,6 +628,31 @@ function failedChannelExchange(
 	return failedResult(result, options.factory, "scoped channel exchange failed");
 }
 
+function pullChannelScope(context: Context, scope: Scope, execute: RequestJsonExecutor) {
+	const { db, peerDeviceId, scopeId, pairingInstanceId } = context;
+	const progress = getSyncChannelProgress(db, peerDeviceId, scopeId);
+	return syncScopedPeerPull(db, {
+		peerDeviceId,
+		baseUrl: context.logicalOrigin,
+		deviceId: context.local.device_id,
+		scope,
+		requestExecutor: execute,
+		keysDir: context.keysDir,
+		dbPath: context.dbPath,
+		scanner: context.scanner,
+		limit: context.limit,
+		completedNullBaseline: hasCompletedSyncChannelBoundary(progress, scope.sync_reset),
+		pinnedFingerprint: context.peer.pinned_fingerprint,
+		pairingInstanceId,
+		sourceDeviceId: peerDeviceId,
+		validateCurrentAuthorization: () => checkAuthorization(context),
+		invalidateCompletedBoundary: () =>
+			clearSyncChannelProgress(db, peerDeviceId, scopeId, pairingInstanceId),
+		legacySourceOpsScopeIds: context.legacySourceChannelOpsScopeIds,
+		completeSelectedOps: () => completeChannelPull(context, scope.sync_reset),
+	});
+}
+
 /** Internal, opt-in scoped exchange. Never discovers addresses or refreshes authorization. */
 export async function syncScopedChannelOnce(
 	options: ScopedChannelSyncOptions,
@@ -626,31 +673,11 @@ export async function syncScopedChannelOnce(
 		const status = await fetchStatus(context, execute);
 		established = true;
 		checkAuthorization(context);
-		const progress = getSyncChannelProgress(context.db, context.peerDeviceId, context.scopeId);
-		result = await syncScopedPeerPull(context.db, {
-			peerDeviceId: context.peerDeviceId,
-			baseUrl: context.logicalOrigin,
-			deviceId: context.local.device_id,
-			scope: status.scope,
-			requestExecutor: execute,
-			keysDir: context.keysDir,
-			dbPath: context.dbPath,
-			scanner: context.scanner,
-			limit: context.limit,
-			completedNullBaseline: hasCompletedSyncChannelBoundary(progress, status.scope.sync_reset),
-			pinnedFingerprint: context.peer.pinned_fingerprint,
-			pairingInstanceId: context.pairingInstanceId,
-			sourceDeviceId: context.peerDeviceId,
-			validateCurrentAuthorization: () => checkAuthorization(context),
-			invalidateCompletedBoundary: () =>
-				clearSyncChannelProgress(
-					context.db,
-					context.peerDeviceId,
-					context.scopeId,
-					context.pairingInstanceId,
-				),
-		});
+		result = await pullChannelScope(context, status.scope, execute);
+		if (result.paused && selectsChannelOps(context)) return result;
 		if (!result.ok) return failedPullResult(options, result);
+		// This slice pairs GET ops only. The selected scope cannot fall back to a v1 write.
+		if (selectsChannelOps(context)) return result;
 		completeChannelPull(context, status.scope.sync_reset);
 		sending = true;
 		const opsOut = await pushOutbound(
