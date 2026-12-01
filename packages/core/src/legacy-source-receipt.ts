@@ -71,7 +71,7 @@ export function pinOutboundLegacySourceReceipt(
 	proof: unknown,
 ) {
 	const receipt = resolveOutboundLegacySourceReceipt(db, destinationScopeId, author, proof);
-	if (!receipt) throw new TransferPausedError(destinationScopeId);
+	if (!receipt) return null;
 	return {
 		sourceScopeId: receipt.source,
 		proof: refreshOutboundLegacySourceReceipt(db, receipt),

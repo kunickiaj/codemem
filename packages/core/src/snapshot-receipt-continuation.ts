@@ -10,7 +10,7 @@ import type { SyncMemorySnapshotItem } from "./types.js";
 
 const TOKEN_PREFIX = "receipt-window-v1.";
 const MAX_TOKEN_BYTES = 4096;
-type Pin = ReturnType<typeof pinOutboundLegacySourceReceipt>;
+type Pin = NonNullable<ReturnType<typeof pinOutboundLegacySourceReceipt>>;
 
 function decodeToken(token: string | null | undefined, scopeId: string) {
 	if (!token?.startsWith(TOKEN_PREFIX)) return { cursor: token, proofs: [] };
@@ -64,7 +64,7 @@ export function openSnapshotReceiptWindow(
 	for (const proof of proofs) {
 		const current = pinForDestination(db, scopeId, author, proof);
 		const prior = proof as Pin["proof"];
-		if (current.proof.source_generation !== prior.source_generation)
+		if (!current || current.proof.source_generation !== prior.source_generation)
 			throw new TransferPausedError(scopeId);
 		pins.set(current.sourceScopeId, current.proof);
 	}
@@ -105,12 +105,13 @@ function prepareSnapshotReceipt(
 		getVerifiedMemorySource(db, item.entity_id)?.sourceDeviceId !== author
 	)
 		throw new TransferPausedError(scopeId);
-	if (item.clock_device_id !== author) {
-		// A later edit belongs in the author's destination snapshot, but cannot prove a move.
+	// A later edit or a receipt for another destination cannot prove this move.
+	const pin =
+		item.clock_device_id === author ? pinForDestination(db, scopeId, author, proof) : null;
+	if (!pin) {
 		delete metadata[LEGACY_SOURCE_RECEIPT_FIELD];
 		return { item: { ...item, payload_json: JSON.stringify(payload) } };
 	}
-	const pin = pinForDestination(db, scopeId, author, proof);
 	payload.metadata_json = { ...metadata, [LEGACY_SOURCE_RECEIPT_FIELD]: pin.proof };
 	return { item: { ...item, payload_json: JSON.stringify(payload) }, pin };
 }

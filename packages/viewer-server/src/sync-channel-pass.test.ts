@@ -311,15 +311,16 @@ function installMoveHistory(
 	f: Fixture,
 	side: "client" | "remote",
 	latest?: "cancelled" | "prepared",
+	scopes = { source: moveSource, destination: SCOPE },
 ) {
 	const db = side === "client" ? f.client.db : f.remote.store.db;
 	const author = f.remote.localDeviceId;
-	const request = { groupId: "fixture-group", sourceScopeId: moveSource, nonce: "move-history" };
+	const request = { groupId: "fixture-group", sourceScopeId: scopes.source, nonce: "move-history" };
 	const first: LegacySourceHistoryEntry = {
 		key: {
 			groupId: request.groupId,
-			sourceScopeId: moveSource,
-			destinationScopeId: SCOPE,
+			sourceScopeId: scopes.source,
+			destinationScopeId: scopes.destination,
 			attemptId: oldMoveReceipt.attempt_id,
 			assignmentId: oldMoveReceipt.assignment_id,
 		},
@@ -589,6 +590,36 @@ it.each([
 		expect(copies).toEqual(expectedCopies);
 	},
 );
+
+it("bootstraps an author reassignment without the previous destination's receipt", async () => {
+	const f = await snapshotMoveFixture();
+	const moved = seedSnapshotMove(f, { freshReceiver: true });
+	installMoveHistory(f, "remote", undefined, {
+		source: "original-source",
+		destination: moveSource,
+	});
+	const store = f.remote.store;
+	const id = store.db
+		.prepare("UPDATE memory_items SET scope_id = ? WHERE import_key = ? RETURNING id")
+		.pluck()
+		.get(moveSource, moved) as number;
+	store.reassignMemoryScope(id, SCOPE);
+	const receipt = (db: Fixture["client"]["db"]) =>
+		db
+			.prepare("SELECT json_extract(metadata_json, ?) FROM memory_items WHERE import_key = ?")
+			.pluck()
+			.get(`$.${LEGACY_SOURCE_RECEIPT_FIELD}`, moved);
+	expect(JSON.parse(String(receipt(store.db)))).toEqual(oldMoveReceipt);
+
+	expect(await syncScopedChannelOnce({ ...f.options, ...movedSnapshotSelection })).toMatchObject({
+		ok: true,
+		bootstrapped: true,
+		opsIn: 2,
+	});
+	expect(movedSnapshotRows(f, moved)).toEqual([SCOPE]);
+	expect(receipt(f.client.db)).toBeNull();
+	expect(JSON.parse(String(receipt(store.db)))).toEqual(oldMoveReceipt);
+});
 
 it("keeps unrelated authored plain edits available while the move source is paused", async () => {
 	const f = await snapshotMoveFixture();
