@@ -44,14 +44,24 @@ function stageImporter(installDir, pkg, context, run) {
 	return { path, packedBytes };
 }
 
-export function installLockedPackedCli({ workspaceRoot, installDir, tarballs, semantic, run }) {
+export function installLockedPackedCli({
+	workspaceRoot,
+	installDir,
+	tarballs,
+	semantic,
+	run,
+	env = process.env,
+}) {
 	mkdirSync(installDir, { recursive: true });
 	for (const file of ["package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", ".npmrc"]) {
 		copyFileSync(join(workspaceRoot, file), join(installDir, file));
 	}
-	const packages = Object.entries(tarballs).map(([directory, tarball]) => ({
+	// The lexical historical fixture only needs the embeddings manifest to
+	// validate the version declared by the CLI. It does not fetch that tarball.
+	const directories = new Set([...Object.keys(tarballs), "embeddings"]);
+	const packages = [...directories].map((directory) => ({
 		directory,
-		tarball,
+		tarball: tarballs[directory],
 		manifest: JSON.parse(readFileSync(join(workspaceRoot, "packages", directory, "package.json"), "utf8")),
 	}));
 	const context = {
@@ -65,7 +75,7 @@ export function installLockedPackedCli({ workspaceRoot, installDir, tarballs, se
 	const options = ["--prod", "--frozen-lockfile", "--node-linker=hoisted"];
 	if (!semantic) options.push("--no-optional");
 	run("pnpm", [...filters, "install", ...options], installDir, {
-		...process.env,
+		...env,
 		ONNXRUNTIME_NODE_INSTALL: "skip",
 	});
 	// Keep the unpacked release manifests for all runtime probes.
