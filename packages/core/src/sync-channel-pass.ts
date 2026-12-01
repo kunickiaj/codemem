@@ -278,6 +278,18 @@ function isSelectedChannelRead(context: Context, method: string, path: string) {
 	);
 }
 
+function mayPauseForSnapshotReceipt(context: Context, method: string, path: string) {
+	return (
+		method === "GET" &&
+		path === "/v1/snapshot" &&
+		!context.coordinatorFreeLane &&
+		Boolean(
+			context.legacySourceChannelOpsScopeIds?.size ||
+				context.legacySourceChannelSnapshotScopeIds?.size,
+		)
+	);
+}
+
 function checkChannelReply(
 	context: Context,
 	method: string,
@@ -286,7 +298,11 @@ function checkChannelReply(
 ): void {
 	// The selected apply path checks the echo and content before touching progress.
 	const selected = isSelectedChannelRead(context, method, url.pathname);
-	if (selected && isTransferPausedReply(status, payload)) return;
+	if (
+		isTransferPausedReply(status, payload) &&
+		(selected || mayPauseForSnapshotReceipt(context, method, url.pathname))
+	)
+		return;
 	if (!selected && method === "GET" && url.pathname !== "/v1/status" && status === 200 && payload)
 		validatePullPayload(context, url, payload);
 	if (status === 401) throw new ChannelNegotiationError("trust");

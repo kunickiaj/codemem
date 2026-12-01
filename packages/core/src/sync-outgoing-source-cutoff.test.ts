@@ -284,6 +284,18 @@ function snapshot(
 	});
 }
 
+it("does not forward a replica's move receipt on an opted-in snapshot that has no source filter", () => {
+	const { entity_id: replica } = addOp("receipt-replica", target, replicaAuthor, {
+		[LEGACY_SOURCE_RECEIPT_FIELD]: receipt,
+	});
+	const { entity_id: plain } = addOp("authored-plain", target, local);
+	install(attempt(1, "committed"), attempt(2, "prepared"));
+	expect(snapshot(target).items.map(({ entity_id }) => entity_id)).toContain(replica);
+	expect(
+		snapshot(target, { legacySourceCutoff: selection(2) }).items.map(({ entity_id }) => entity_id),
+	).toEqual([plain]);
+});
+
 function earlyExitOps(current: ReplicationOp): ReplicationOp[] {
 	return [
 		{
