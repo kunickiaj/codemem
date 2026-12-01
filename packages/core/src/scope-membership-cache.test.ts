@@ -2,20 +2,29 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
+import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import {
 	CANONICAL_PUBLIC_KEY,
 	EXPECTED_KEY_ID,
 } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { SourceAttachmentOperations } from "./coordinator-source-attachment-operations.js";
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import type { Database as CoreDatabase } from "./db.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+	readLegacySourceHistoryState,
+} from "./legacy-source-history-store.js";
 import {
 	clearRecipientPolicyDenyOverlay,
 	putRecipientPolicyDenyOverlay,
 } from "./recipient-policy-reconciliation.js";
 import {
+	fetchCoordinatorProjectMoveLog,
+	fetchCoordinatorSourceHistory,
 	getCachedScopeAuthorization,
 	listCachedScopesForDevice,
 	upsertCachedScopeMemberships,
@@ -181,8 +190,19 @@ describe("scope membership cache signed fixtures", () => {
 	});
 });
 
-it("refreshes nonempty versioned snapshots from the real signed API into the legacy cache", async () => {
-	// Arrange: use the actual server ID, not the transport URL; null identity remains valid legacy data.
+const fixtureCoordinatorUrl = "https://coord.example.test";
+const historyTarget = { groupId: "team-a", sourceScopeId: "scope-acme" };
+
+interface SignedScopeFixture {
+	local: CoreDatabase;
+	store: BetterSqliteCoordinatorStore;
+	deviceId: string;
+	keysDir: string;
+	request: typeof globalThis.fetch;
+	fetch: MockInstance<typeof globalThis.fetch>;
+}
+
+async function withSignedScope(test: (fixture: SignedScopeFixture) => Promise<void>) {
 	const local = setup();
 	const keysDir = mkdtempSync(join(tmpdir(), "codemem-scope-cache-api-"));
 	const store = new BetterSqliteCoordinatorStore(":memory:");
@@ -218,14 +238,24 @@ it("refreshes nonempty versioned snapshots from the real signed API into the leg
 				verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
 			requestRateLimit: { limiter: { check: () => ({ allowed: true, retryAfterS: 1 }) } },
 		});
-		const fetch = vi
-			.spyOn(globalThis, "fetch")
-			.mockImplementation(async (input, init) => app.request(String(input), init));
+		const request: typeof globalThis.fetch = async (input, init) =>
+			app.request(String(input), init);
+		const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(request);
+		await test({ local, store, deviceId, keysDir, request, fetch });
+	} finally {
+		vi.restoreAllMocks();
+		await store.close();
+		rmSync(keysDir, { recursive: true, force: true });
+	}
+}
+
+it("refreshes nonempty versioned snapshots from the real signed API into the legacy cache", () =>
+	withSignedScope(async ({ local, keysDir, deviceId, fetch }) => {
 		// Act: no injected fetchers or admin credentials; both GETs verify real signatures in-process.
 		const result = await refreshScopeMembershipCache(local, {
 			groupIds: ["team-a"],
 			coordinatorId: "coord-a",
-			remoteUrl: "https://coord.example.test",
+			remoteUrl: fixtureCoordinatorUrl,
 			keysDir,
 			now: new Date(now()),
 		});
@@ -246,11 +276,160 @@ it("refreshes nonempty versioned snapshots from the real signed API into the leg
 			membership: { membership_epoch: 4 },
 		});
 		expect(fetch).toHaveBeenCalledTimes(2);
-	} finally {
-		vi.restoreAllMocks();
-		await store.close();
-		rmSync(keysDir, { recursive: true, force: true });
-	}
+	}));
+
+function readSourceHistory(
+	{ local, keysDir }: SignedScopeFixture,
+	baseUrl = fixtureCoordinatorUrl,
+) {
+	return fetchCoordinatorSourceHistory(local, baseUrl, historyTarget, { keysDir });
+}
+
+async function prepareHistoryFixture({ store, deviceId }: SignedScopeFixture) {
+	const db = store.db;
+	const run = ({ sql, values, read }: Parameters<DeviceRemovalBackend["all"]>[0]) => {
+		const statement = db.prepare(sql);
+		return read ? { results: statement.all(...values) } : { meta: statement.run(...values) };
+	};
+	const ops = new SourceAttachmentOperations({
+		all: async (statement) => run(statement),
+		batch: async (statements) => db.transaction(() => statements.map(run)).immediate(),
+	});
+	const key = {
+		...historyTarget,
+		attemptId: "fixture-attempt",
+		assignmentId: "fixture-assignment",
+		destinationScopeId: `managed-project:${"a".repeat(64)}`,
+	};
+	const approval = await ops.preview(key, deviceId, { createDestination: true });
+	if (!approval) throw new Error("expected isolated attachment approval");
+	expect(
+		await ops.prepareApproved(approval, {
+			adminDeviceId: deviceId,
+			expiresAtMs: Date.UTC(2099, 0),
+		}),
+	).toEqual({ kind: "prepared" });
+	return key;
+}
+
+describe("explicit signed source history read", () => {
+	it("returns the matched context without installing it, and preserves the old Project move read", () =>
+		withSignedScope(async (fixture) => {
+			const { local, keysDir, fetch, deviceId } = fixture;
+			expect(
+				await fetchCoordinatorProjectMoveLog(local, fixtureCoordinatorUrl, historyTarget.groupId, {
+					keysDir,
+				}),
+			).toEqual({ moves: [] });
+			const empty = await readSourceHistory(fixture);
+			if (!empty) throw new Error("fixture history unavailable");
+			expect(empty.history).toMatchObject({
+				...historyTarget,
+				sourceGeneration: 0,
+				entries: [],
+				complete: true,
+				version: 2,
+			});
+			const key = await prepareHistoryFixture(fixture);
+			const fetched = await readSourceHistory(fixture);
+			if (!fetched) throw new Error("fixture history unavailable");
+			const { request, history } = fetched;
+			expect(request).toEqual({ ...historyTarget, nonce: expect.any(String) });
+			expect(request.nonce).not.toBe(empty.request.nonce);
+			expect(history).toMatchObject({
+				...historyTarget,
+				request_nonce: request.nonce,
+				complete: true,
+				sourceGeneration: 1,
+				entries: [{ key, state: "prepared", participantDeviceIds: [deviceId] }],
+			});
+			expect(fetch).toHaveBeenLastCalledWith(
+				`${fixtureCoordinatorUrl}/v1/project-moves?group_id=team-a&source_scope_id=scope-acme`,
+				expect.objectContaining({ redirect: "error", method: "GET" }),
+			);
+			expect(readLegacySourceHistoryState(local, historyTarget.sourceScopeId)).toEqual({
+				kind: "untracked",
+			});
+			expect(
+				local.prepare("SELECT name FROM sqlite_master WHERE name = 'legacy_source_fences'").get(),
+			).toBeUndefined();
+			local.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+			installAuthoritativeLegacySourceHistory(local, history, request);
+			expect(() =>
+				installAuthoritativeLegacySourceHistory(local, empty.history, empty.request),
+			).toThrow("legacy_source_history_stale");
+			expect(readLegacySourceHistoryState(local, historyTarget.sourceScopeId)).toEqual({
+				kind: "prepared",
+				generation: 1,
+				attemptId: key.attemptId,
+			});
+		}));
+
+	it("rejects a previously valid response when the next request has a fresh nonce", () =>
+		withSignedScope(async (fixture) => {
+			const first = await readSourceHistory(fixture);
+			expect(first?.history.sourceGeneration).toBe(0);
+			fixture.fetch.mockResolvedValueOnce(Response.json(first?.history));
+			await expect(readSourceHistory(fixture)).rejects.toThrow("legacy_source_history_unbound");
+			expect(readLegacySourceHistoryState(fixture.local, historyTarget.sourceScopeId)).toEqual({
+				kind: "untracked",
+			});
+		}));
+
+	it.each([
+		[{ complete: false }, "legacy_source_history_incomplete"],
+		[{ sourceGeneration: 1 }, "legacy_source_history_incomplete"],
+		[{ groupId: "another-group" }, "legacy_source_history_incomplete"],
+		[{ sourceScopeId: "another-source" }, "legacy_source_history_incomplete"],
+		[{ request_nonce: undefined }, "legacy_source_history_unbound"],
+	])("rejects a response with changed %o", (change, error) =>
+		withSignedScope(async (fixture) => {
+			fixture.fetch.mockImplementationOnce(async (input, init) => {
+				const signed = await fixture.request(input, init);
+				expect(signed.status).toBe(200);
+				return Response.json({ ...(await signed.json()), ...change });
+			});
+			await expect(readSourceHistory(fixture)).rejects.toThrow(error);
+		}),
+	);
+
+	it("does not treat a legacy Project move list as complete source history", () =>
+		withSignedScope(async (fixture) => {
+			fixture.fetch.mockResolvedValueOnce(Response.json({ moves: [] }));
+			await expect(readSourceHistory(fixture)).rejects.toThrow("legacy_source_history_unbound");
+		}));
+
+	it("reports unavailable storage without manufacturing or installing history", () =>
+		withSignedScope(async (fixture) => {
+			fixture.store.db.exec("DROP INDEX coordinator_source_attachment_pending");
+			expect(await readSourceHistory(fixture)).toBeNull();
+			expect(readLegacySourceHistoryState(fixture.local, historyTarget.sourceScopeId)).toEqual({
+				kind: "untracked",
+			});
+		}));
+
+	it("propagates authorization failure for a different source", () =>
+		withSignedScope(async ({ local, keysDir }) => {
+			await expect(
+				fetchCoordinatorSourceHistory(
+					local,
+					fixtureCoordinatorUrl,
+					{ ...historyTarget, sourceScopeId: "another-source" },
+					{ keysDir },
+				),
+			).rejects.toThrow("(403)");
+		}));
+
+	it("does not send an authenticated request over HTTP or use an ambiguous base URL", () =>
+		withSignedScope(async (fixture) => {
+			await expect(readSourceHistory(fixture, "http://coord.example.test")).rejects.toThrow(
+				"source_history_requires_https",
+			);
+			await expect(
+				readSourceHistory(fixture, `${fixtureCoordinatorUrl}?group_id=wrong`),
+			).rejects.toThrow("source_history_invalid_coordinator_url");
+			expect(fixture.fetch).not.toHaveBeenCalled();
+		}));
 });
 
 it.each([

@@ -10,6 +10,11 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import {
+	type LegacySourceHistoryRequest,
+	parseRequestBoundLegacySourceHistory,
+	type RequestBoundLegacySourceHistory,
+} from "./legacy-source-history.js";
 import { sendProjectInventory } from "./project-inventory-client.js";
 import { adoptProjectMoves, parseProjectMoves } from "./project-move-device.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
@@ -236,6 +241,48 @@ export function fetchCoordinatorProjectMoveLog(
 		options.dbPath,
 		{ allowUnavailable: options.allowUnavailable === true, signal: options.signal },
 	);
+}
+
+export interface FetchedLegacySourceHistory {
+	request: LegacySourceHistoryRequest;
+	history: RequestBoundLegacySourceHistory;
+}
+
+type LegacySourceHistoryTarget = Pick<LegacySourceHistoryRequest, "groupId" | "sourceScopeId">;
+
+function sourceHistoryUrl(baseUrl: string, { groupId, sourceScopeId }: LegacySourceHistoryTarget) {
+	const base = buildBaseUrl(baseUrl);
+	if (!isHttpsCoordinator(base)) throw new Error("source_history_requires_https");
+	const url = new URL(base);
+	if (url.username || url.password || url.search || url.hash)
+		throw new Error("source_history_invalid_coordinator_url");
+	url.pathname = `${url.pathname.replace(/\/$/u, "")}${PROJECT_MOVES_PATH}`;
+	url.search = new URLSearchParams({
+		group_id: groupId,
+		source_scope_id: sourceScopeId,
+	}).toString();
+	return url.href;
+}
+
+/** Explicit read for one source. Callers decide when to install it in the scoped refresh. */
+export async function fetchCoordinatorSourceHistory(
+	db: Database,
+	baseUrl: string,
+	{ groupId, sourceScopeId }: LegacySourceHistoryTarget,
+	options: Pick<RefreshScopeMembershipCacheOptions, "keysDir" | "dbPath" | "signal"> = {},
+): Promise<FetchedLegacySourceHistory | null> {
+	options.signal?.throwIfAborted();
+	const request = { groupId, sourceScopeId, ...newRequest() };
+	const payload = await signedCoordinatorGet(
+		db,
+		sourceHistoryUrl(baseUrl, request),
+		request,
+		options.keysDir,
+		options.dbPath,
+		{ allowUnavailable: true, signal: options.signal },
+	);
+	if (payload === null) return null;
+	return { request, history: parseRequestBoundLegacySourceHistory(payload, request) };
 }
 
 function authenticatedFetchers(

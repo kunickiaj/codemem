@@ -19,6 +19,14 @@ export interface LegacySourceHistory {
 	entries: LegacySourceHistoryEntry[];
 }
 
+export interface LegacySourceHistoryRequest {
+	groupId: string;
+	sourceScopeId: string;
+	nonce: string;
+}
+
+export type RequestBoundLegacySourceHistory = LegacySourceHistory & { request_nonce: string };
+
 export const MAX_LEGACY_SOURCE_HISTORY = 512;
 
 function id(value: unknown): value is string {
@@ -124,4 +132,14 @@ export function parseLegacySourceHistory(
 		sourceGeneration: rows.length,
 		entries,
 	};
+}
+
+/** Validate the response to an authenticated request, including its exact group and source. */
+export function parseRequestBoundLegacySourceHistory(
+	value: unknown,
+	{ groupId, sourceScopeId, nonce }: LegacySourceHistoryRequest,
+): RequestBoundLegacySourceHistory {
+	if (!nonce || record(value)?.request_nonce !== nonce)
+		throw new Error("legacy_source_history_unbound");
+	return { ...parseLegacySourceHistory(value, groupId, sourceScopeId), request_nonce: nonce };
 }

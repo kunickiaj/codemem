@@ -3,7 +3,8 @@ import type { Database } from "./db.js";
 import {
 	type LegacySourceHistory,
 	type LegacySourceHistoryEntry,
-	parseLegacySourceHistory,
+	type LegacySourceHistoryRequest,
+	parseRequestBoundLegacySourceHistory,
 } from "./legacy-source-history.js";
 import { tableExists } from "./schema-lookups.js";
 
@@ -33,12 +34,6 @@ CREATE TABLE IF NOT EXISTS ${FENCES} (
 CREATE TABLE IF NOT EXISTS ${MISSING_HISTORY} (
 	source_scope_id TEXT PRIMARY KEY NOT NULL REFERENCES ${FENCES}(source_scope_id)
 );`;
-
-export interface LegacySourceHistoryRequest {
-	groupId: string;
-	sourceScopeId: string;
-	nonce: string;
-}
 
 type LocalState = "paused" | "committed" | "cancelled";
 type AttemptRow = {
@@ -221,12 +216,10 @@ export function installAuthoritativeLegacySourceHistory(
 	response: unknown,
 	request: LegacySourceHistoryRequest,
 ): void {
-	const { groupId, sourceScopeId, nonce } = request;
+	const { groupId, sourceScopeId } = request;
 	requireLegacySource(sourceScopeId);
 	if (!validId(groupId)) throw new Error("legacy_source_history_invalid_group");
-	const echoed = (response as { request_nonce?: unknown } | null)?.request_nonce;
-	if (!nonce || echoed !== nonce) throw new Error("legacy_source_history_unbound");
-	const history = parseLegacySourceHistory(response, groupId, sourceScopeId);
+	const history = parseRequestBoundLegacySourceHistory(response, request);
 	db.transaction(() => {
 		const baseline = readHistoryBaseline(db, history);
 		for (const entry of history.entries) applyHistoryEntry(db, entry, baseline);
