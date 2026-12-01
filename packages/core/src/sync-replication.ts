@@ -23,6 +23,7 @@ import {
 import {
 	LEGACY_SOURCE_RECEIPT_FIELD,
 	type LegacySourceReceiptPair,
+	matchesScopeReassignment,
 	refreshOutboundLegacySourceReceipt,
 	requireLegacySourceReceipt,
 	resolveOutboundLegacySourceReceipt,
@@ -83,6 +84,7 @@ import { LEGACY_SHARED_REVIEW_SCOPE_ID } from "./scope-resolution.js";
 import { ensureMemoryScopeId } from "./scope-stamping.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
+import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { SyncEntryTooLargeError, syncEntryBytes } from "./sync-entry-size.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
@@ -1960,8 +1962,17 @@ export function loadMemorySnapshotPageForPeer(
 ): LoadMemorySnapshotPageForPeerResult {
 	const effectiveScopeId = normalizeSyncStateScopeId(options.scopeId);
 	const cutoff = options.legacySourceCutoff;
-	if (!db.inTransaction && cutoff?.scopeIds.has(effectiveScopeId))
+	if (!db.inTransaction && cutoff?.scopeIds.size)
 		return db.transaction(() => loadMemorySnapshotPageForPeer(db, options))();
+	return readMemorySnapshotPage(db, options, effectiveScopeId);
+}
+
+function readMemorySnapshotPage(
+	db: Database,
+	options: LoadMemorySnapshotPageForPeerOptions,
+	effectiveScopeId: string,
+): LoadMemorySnapshotPageForPeerResult {
+	const cutoff = options.legacySourceCutoff;
 	// An empty final page would incorrectly finish bootstrap for a held source.
 	if (cutoff?.scopeIds.has(effectiveScopeId))
 		requireLegacySourceAdmission(db, effectiveScopeId, cutoff.admission);
@@ -1971,12 +1982,33 @@ export function loadMemorySnapshotPageForPeer(
 
 	// Cap raised to 5000 to support elevated bootstrap page sizes (default 2000).
 	const limit = Math.max(1, Math.min(options.limit ?? 200, 5000));
-	const pageToken = parseSnapshotPageToken(options.pageToken);
-	const d = drizzle(db, { schema });
-	// Scan batch must be >= limit so high page sizes don't degrade into
-	// multiple keyset-pagination round-trips per page.
+	const receipts = scopedSnapshotReceiptWindow(db, options, effectiveScopeId);
+	const page: ScopedSnapshotFill = {
+		items: [],
+		bytes: 0,
+		after: parseSnapshotPageToken(receipts ? receipts.cursor : options.pageToken),
+		token: null,
+		limit,
+		maxBytes: options.maxBytes ?? SYNC_PAGE_MAX_BYTES,
+		receipts,
+		projectMovePending: createOutgoingProjectMoveCheck(db),
+	};
+	const rowsAfter = scopedSnapshotRowsReader(db, effectiveScopeId);
+	// Scan at least a page's worth of rows to limit keyset round trips.
 	const scanBatchSize = Math.max(limit, Math.min(limit * 3, 10000));
-	const rowsAfterToken = (token: { importKey: string; id: number } | null, batchLimit: number) =>
+	for (;;) {
+		const rows = rowsAfter(page.after, scanBatchSize);
+		const filled = fillScopedSnapshotBatch(db, rows, options, page);
+		if (filled === "more") return finishScopedSnapshotPage(boundary, page, true);
+		if (filled === "count")
+			return finishScopedSnapshotPage(boundary, page, rowsAfter(page.after, 1).length > 0);
+		if (rows.length < scanBatchSize) return finishScopedSnapshotPage(boundary, page, false);
+	}
+}
+
+function scopedSnapshotRowsReader(db: Database, effectiveScopeId: string) {
+	const d = drizzle(db, { schema });
+	return (token: ReturnType<typeof parseSnapshotPageToken>, batchLimit: number) =>
 		d
 			.select({
 				memory: schema.memoryItems,
@@ -2004,55 +2036,78 @@ export function loadMemorySnapshotPageForPeer(
 			.orderBy(schema.memoryItems.import_key, schema.memoryItems.id)
 			.limit(batchLimit)
 			.all();
+}
 
-	const items: SyncMemorySnapshotItem[] = [];
-	const maxBytes = options.maxBytes ?? SYNC_PAGE_MAX_BYTES;
-	let pageBytes = 0;
-	let nextScanToken = pageToken;
-	let lastScannedToken: string | null = null;
-	let hasMore = false;
-	let full = false;
-	const projectMovePending = createOutgoingProjectMoveCheck(db);
+interface ScopedSnapshotFill {
+	items: SyncMemorySnapshotItem[];
+	bytes: number;
+	after: ReturnType<typeof parseSnapshotPageToken>;
+	token: string | null;
+	limit: number;
+	maxBytes: number;
+	receipts: ReturnType<typeof scopedSnapshotReceiptWindow>;
+	projectMovePending: OutgoingProjectMoveCheck;
+}
 
-	while (items.length < limit && !full) {
-		const rows = rowsAfterToken(nextScanToken, scanBatchSize);
-		if (rows.length === 0) break;
-		const duplicated = duplicatedCopyKeys(db, rows.map(snapshotRowMemory));
-
-		for (const [index, row] of rows.entries()) {
-			const importKey = String(row.memory.import_key ?? "").trim();
-			if (!importKey) continue;
-			// An earlier row is always on the page when this is used, so it is never null then.
-			const tokenBeforeRow: string | null = lastScannedToken;
-			lastScannedToken = makeSnapshotPageToken(importKey, Number(row.memory.id));
-			nextScanToken = { importKey, id: Number(row.memory.id) };
-			const item = snapshotItemForPeer(db, row, importKey, options, duplicated, projectMovePending);
-			if (!item) continue;
-			const itemBytes = snapshotItemBytes(item, importKey, options.maxEntryBytes);
-			if (items.length > 0 && pageBytes + itemBytes > maxBytes) {
-				// This row goes on the next page, so the token stops before it.
-				lastScannedToken = tokenBeforeRow;
-				hasMore = true;
-				full = true;
-				break;
-			}
-			items.push(item);
-			pageBytes += itemBytes;
-
-			if (items.length >= limit) {
-				hasMore = index < rows.length - 1 || rowsAfterToken(nextScanToken, 1).length > 0;
-				break;
-			}
+function fillScopedSnapshotBatch(
+	db: Database,
+	rows: SnapshotRow[],
+	options: LoadMemorySnapshotPageForPeerOptions,
+	page: ScopedSnapshotFill,
+): "count" | "more" | undefined {
+	const duplicated = duplicatedCopyKeys(db, rows.map(snapshotRowMemory));
+	for (const [index, row] of rows.entries()) {
+		const importKey = String(row.memory.import_key ?? "").trim();
+		if (!importKey) continue;
+		const raw = snapshotItemForPeer(
+			db,
+			row,
+			importKey,
+			options,
+			duplicated,
+			page.projectMovePending,
+		);
+		const candidate =
+			raw && (page.receipts ? page.receipts.prepare(raw) : { item: raw, pin: undefined });
+		if (candidate) {
+			const size = snapshotItemBytes(candidate.item, importKey, options.maxEntryBytes);
+			// This row goes on the next page, so advance neither the cursor nor receipt pins.
+			if (page.items.length && page.bytes + size > page.maxBytes) return "more";
+			page.items.push(candidate.item);
+			page.receipts?.record(candidate.pin);
+			page.bytes += size;
 		}
-
-		if (full || items.length >= limit || rows.length < scanBatchSize) break;
+		page.after = { importKey, id: Number(row.memory.id) };
+		page.token = makeSnapshotPageToken(importKey, page.after.id);
+		if (page.items.length >= page.limit) return index < rows.length - 1 ? "more" : "count";
 	}
+}
+
+function finishScopedSnapshotPage(
+	boundary: SyncResetBoundary,
+	page: ScopedSnapshotFill,
+	hasMore: boolean,
+): LoadMemorySnapshotPageForPeerResult {
+	const continuation = hasMore ? page.token : null;
 	return {
 		boundary,
-		items,
-		nextPageToken: hasMore ? lastScannedToken : null,
-		hasMore: hasMore && lastScannedToken != null,
+		items: page.items,
+		nextPageToken: page.receipts ? page.receipts.continuation(continuation) : continuation,
+		hasMore: continuation !== null,
 	};
+}
+
+function scopedSnapshotReceiptWindow(
+	db: Database,
+	options: LoadMemorySnapshotPageForPeerOptions,
+	scopeId: string,
+) {
+	if (!options.legacySourceCutoff?.scopeIds.size || scopeId === DEFAULT_SYNC_SCOPE_ID) return;
+	return openSnapshotReceiptWindow(db, {
+		scopeId,
+		author: options.localDeviceId ?? options.sourceDeviceId ?? "",
+		token: options.pageToken,
+	});
 }
 
 function canReadSnapshotBoundary(
@@ -5623,10 +5678,11 @@ function isAuthoredMoveInto(
 		);
 	}
 	if (op.op_type !== "upsert" || payloadScopeId(payload) !== destination) return false;
-	const move = metadataRecord(payload).last_scope_reassignment;
-	if (!move || typeof move !== "object" || Array.isArray(move)) return false;
-	const { old_scope_id, new_scope_id } = move as Record<string, unknown>;
-	return old_scope_id === source && new_scope_id === destination;
+	return matchesScopeReassignment(
+		metadataRecord(payload).last_scope_reassignment,
+		source,
+		destination,
+	);
 }
 
 export function requireLegacyReceiptScopeAuthorization(
