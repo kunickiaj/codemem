@@ -22,6 +22,7 @@ import {
 	readAttachmentWireKey,
 	type SourceAttachmentAckProof,
 	type SourceAttachmentAckResult,
+	type SourceAttachmentCommitResult,
 	type SourceAttachmentRecoveryAction,
 	type SourceAttachmentRecoveryResult,
 	type TestAttachmentApprovalRequest,
@@ -94,15 +95,6 @@ const readAttempt = (key: AttachmentKey) =>
 		...keyValues(key),
 		null,
 	);
-const readReceipt = (key: AttachmentKey, initiatorDeviceId: string) =>
-	read(
-		`WITH ${ATTACHMENT_REQUEST_SQL}
-		SELECT t.attempt_id FROM ${ATTACHMENTS} t JOIN attempt a
-			USING(attempt_id, assignment_id, source_scope_id, destination_scope_id)
-		WHERE a.state = 'committed' AND a.initiator_device_id = (SELECT actor_id FROM request)`,
-		...keyValues(key),
-		initiatorDeviceId,
-	);
 
 function appendAttachment(
 	key: AttachmentKey,
@@ -128,6 +120,7 @@ function appendAttachment(
 }
 
 type CommitRequest = { createDestination: boolean; recipientDeviceIds: string[] | null };
+type CommitProof = { sourceGeneration: number; keyId: string };
 
 function commitMatchesApproval(
 	{ source, destination }: CoordinatorAttachmentEvidence,
@@ -152,6 +145,7 @@ function newDestinationStatements(
 		deviceId,
 		now: new Date().toISOString(),
 		excluded: "[]",
+		auditKind: "source_attachment",
 	});
 	const approved = JSON.stringify(audience.source.members.map(([id, , , , role]) => [id, role]));
 	const expected = "SELECT json(value) FROM json_each(?)";
@@ -194,6 +188,23 @@ function serializeAudience({
 
 function batchRefusal(error: unknown): boolean {
 	return error instanceof Error && /malformed JSON|constraint failed/iu.test(error.message);
+}
+
+async function commitFailure(
+	backend: DeviceRemovalBackend,
+	key: AttachmentKey,
+	decision: Statement,
+	error: unknown,
+): Promise<SourceAttachmentCommitResult> {
+	if (!batchRefusal(error)) throw error;
+	const current = first<{
+		reason: CommitRefusal | "already_committed" | "receipt_missing" | null;
+	}>(await backend.all(decision));
+	if (!current) throw error;
+	if (current.reason === "receipt_missing") throw new Error("source_attachment_receipt_missing");
+	if (current.reason === "already_committed")
+		return { kind: "committed", attachmentId: key.attemptId, repeated: true };
+	return refuse(current.reason ?? "changed_during_commit");
 }
 
 function prepareStatements(
@@ -579,19 +590,34 @@ export class SourceAttachmentOperations {
 	}
 
 	/** Append to the existing destination, or create it with the approved grants in the same batch. */
-	async commit(key: AttachmentKey, initiatorDeviceId: string, request?: CommitRequest) {
+	async commit(
+		key: AttachmentKey,
+		initiatorDeviceId: string,
+		request?: CommitRequest,
+		proof?: CommitProof,
+	): Promise<SourceAttachmentCommitResult> {
 		const receipt = { kind: "committed", attachmentId: key.attemptId } as const;
-		const decision = read(ATTACHMENT_DECISION_SQL, ...facts(key, initiatorDeviceId));
 		const pending = first<{ approval_json: string; state: string }>(
 			await this.backend.all(readAttempt(key)),
 		);
 		const audience =
-			pending?.state === "prepared"
+			pending && (pending.state === "prepared" || (proof && pending.state === "committed"))
 				? (JSON.parse(pending.approval_json) as CoordinatorAttachmentEvidence)
 				: null;
 		if (audience && request && !commitMatchesApproval(audience, request))
 			return refuse("stale_approval");
-		const provisioning = newDestinationStatements(key, initiatorDeviceId, audience);
+		const decision = read(
+			ATTACHMENT_DECISION_SQL,
+			...facts(key, initiatorDeviceId),
+			proof?.sourceGeneration ?? null,
+			proof?.keyId ?? null,
+			pending?.approval_json ?? null,
+		);
+		const provisioning = newDestinationStatements(
+			key,
+			initiatorDeviceId,
+			pending?.state === "prepared" ? audience : null,
+		);
 		try {
 			await this.backend.batch([
 				appendAttachment(key, decision, { createsDestination: provisioning.length > 0 }),
@@ -604,17 +630,7 @@ export class SourceAttachmentOperations {
 			]);
 			return { ...receipt, repeated: false };
 		} catch (error) {
-			if (!batchRefusal(error)) throw error;
-			const current = first<{ reason: CommitRefusal | "already_committed" | null }>(
-				await this.backend.all(decision),
-			);
-			if (!current) throw error;
-			if (current.reason === "already_committed") {
-				if (!first(await this.backend.all(readReceipt(key, initiatorDeviceId))))
-					throw new Error("source_attachment_receipt_missing");
-				return { ...receipt, repeated: true };
-			}
-			return refuse(current.reason ?? "changed_during_commit");
+			return commitFailure(this.backend, key, decision, error);
 		}
 	}
 

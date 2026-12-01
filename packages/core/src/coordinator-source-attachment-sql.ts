@@ -118,11 +118,24 @@ const stale = `${missingAudience}
 	OR team_removal_seq IS NOT json_extract(approval_json, '$.teamRemovalSeq')
 	OR ${rosterChanged}`;
 
-export const ATTACHMENT_DECISION_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}, ${EXPECTED_SQL}, ${CAPABLE_SQL}
+export const ATTACHMENT_DECISION_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}, ${EXPECTED_SQL}, ${CAPABLE_SQL},
+	commit_proof(claimed_generation, claimed_key_id, reviewed_approval_json) AS (VALUES (?, ?, ?))
 	SELECT CASE
 		WHEN a.attempt_id IS NULL THEN 'attempt_mismatch'
 		WHEN a.initiator_device_id <> q.actor_id THEN 'initiator_mismatch'
-		WHEN a.state = 'committed' THEN 'already_committed'
+		WHEN p.claimed_key_id IS NOT NULL AND (
+			a.source_generation IS NOT p.claimed_generation OR a.approval_json IS NOT p.reviewed_approval_json
+		) THEN 'attempt_mismatch'
+		WHEN p.claimed_key_id IS NOT NULL AND (
+			initiator IS NULL OR initiator IS NOT json_extract(a.approval_json, '$.initiator')
+			OR json_extract(initiator, '$[1]') IS NOT p.claimed_key_id
+			OR NOT EXISTS (SELECT 1 FROM groups WHERE group_id = q.group_id AND archived_at IS NULL)
+		) THEN 'stale_approval'
+		WHEN a.state = 'committed' THEN CASE WHEN EXISTS (
+			SELECT 1 FROM ${ATTACHMENTS} t
+			WHERE (t.attempt_id, t.assignment_id, t.source_scope_id, t.destination_scope_id) =
+				(a.attempt_id, a.assignment_id, a.source_scope_id, a.destination_scope_id)
+		) THEN 'already_committed' ELSE 'receipt_missing' END
 		WHEN a.state = 'cancelled' THEN 'terminal_conflict'
 		WHEN a.expires_at_ms <= ${ATTACHMENT_CLOCK_SQL} THEN 'attempt_expired'
 		WHEN ${stale} THEN 'stale_approval'
@@ -137,7 +150,7 @@ export const ATTACHMENT_DECISION_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_S
 			OR EXISTS (SELECT device_id, key_id FROM ${ACKS} WHERE attempt_id = a.attempt_id EXCEPT
 				SELECT device_id, key_id FROM live_members WHERE source) THEN 'missing_acknowledgments'
 	END AS reason
-	FROM request q LEFT JOIN attempt a USING(attempt_id) CROSS JOIN live`;
+	FROM request q LEFT JOIN attempt a USING(attempt_id) CROSS JOIN live CROSS JOIN commit_proof p`;
 
 const ACKNOWLEDGE_CTES = `${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}, ${EXPECTED_SQL}, ${CAPABLE_SQL}`;
 const ACKNOWLEDGE_ELIGIBLE = `SELECT a.attempt_id, q.actor_id AS device_id, m.key_id

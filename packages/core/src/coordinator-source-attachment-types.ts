@@ -73,6 +73,16 @@ export type TestAttachmentApprovalResult =
 	| { kind: "prepared"; sourceGeneration: number; expiresAtMs: number }
 	| { kind: "refused"; reason: "approval_unavailable" | "approval_changed" | "prepare_conflict" };
 
+export interface TestAttachmentCommitRequest extends TestAttachmentCandidate {
+	action: "commit";
+	sourceGeneration: number;
+	recipientDeviceIds: string[] | null;
+}
+
+export type SourceAttachmentCommitResult =
+	| { kind: "committed"; attachmentId: string; repeated: boolean }
+	| { kind: "refused"; reason: string };
+
 export type SourceAttachmentRecoveryResult =
 	| { kind: "prepared" | "expired" | "cancelled" | "committed" }
 	| {

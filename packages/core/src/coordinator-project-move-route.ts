@@ -21,7 +21,7 @@ import {
 	SOURCE_ATTACHMENT_ACK_PATH,
 } from "./source-attachment-ack-wire.js";
 import {
-	readTestAttachmentApprovalRequest,
+	readTestAttachmentAdminRequest,
 	TEST_SOURCE_ATTACHMENT_ADMIN_PATH,
 } from "./source-attachment-admin-wire.js";
 import {
@@ -211,13 +211,13 @@ export function registerCoordinatorProjectMoveRoutes(app: Hono, deps: ProjectMov
 		app.post(SOURCE_ATTACHMENT_ACK_PATH, (c) => acknowledgeSource(c, deps));
 	if (deps.testSourceAttachmentRecovery === true) {
 		app.post(SOURCE_ATTACHMENT_RECOVERY_PATH, (c) => recoverSource(c, deps));
-		app.post(TEST_SOURCE_ATTACHMENT_ADMIN_PATH, (c) => previewOrPrepareSource(c, deps));
+		app.post(TEST_SOURCE_ATTACHMENT_ADMIN_PATH, (c) => sourceAttachmentAdmin(c, deps));
 	}
 	app.put(PROJECT_INVENTORY_PATH, (c) => putInventory(c, deps));
 	app.get(ADMIN_PROJECT_INVENTORY_PATH, (c) => listInventory(c, deps));
 }
 
-async function previewOrPrepareSource(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
+async function sourceAttachmentAdmin(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
 	c.header("Cache-Control", "no-store");
 	const admin = deps.authorizeAdmin(c.req.header("X-Codemem-Coordinator-Admin"));
 	if (!admin.ok)
@@ -228,7 +228,7 @@ async function previewOrPrepareSource(c: Context, deps: ProjectMoveRouteDeps): P
 	if (new URL(c.req.url).search) return c.json({ error: "invalid_source_approval" }, 400);
 	const raw = await deps.readRequestBytes(c, MAX_BODY_BYTES);
 	if (!raw) return c.json({ error: "body_too_large" }, 413);
-	const request = readTestAttachmentApprovalRequest(deps.parseJsonObject(raw));
+	const request = readTestAttachmentAdminRequest(deps.parseJsonObject(raw));
 	if (!request) return c.json({ error: "invalid_source_approval" }, 400);
 	const store = deps.storeFactory();
 	try {
@@ -236,12 +236,16 @@ async function previewOrPrepareSource(c: Context, deps: ProjectMoveRouteDeps): P
 		if (caller instanceof Response) return caller;
 		const nonce = c.req.header("X-Opencode-Nonce");
 		const keyId = await ed25519KeyIdForRevocation(caller.public_key);
-		if (!nonce || !keyId || !store.previewOrPrepareTestAttachment)
-			return c.json({ error: "source_approval_unavailable" }, 503);
-		const result = await store.previewOrPrepareTestAttachment(request, {
+		if (!nonce || !keyId) return c.json({ error: "source_approval_unavailable" }, 503);
+		const proof = {
 			deviceId: caller.device_id,
 			keyId,
-		});
+		};
+		const result =
+			request.action === "commit"
+				? await store.commitTestAttachment?.(request, proof)
+				: await store.previewOrPrepareTestAttachment?.(request, proof);
+		if (!result) return c.json({ error: "source_approval_unavailable" }, 503);
 		if (result.kind === "refused") return c.json({ error: result.reason }, 409);
 		return c.json({ ...result, request_nonce: nonce });
 	} catch {

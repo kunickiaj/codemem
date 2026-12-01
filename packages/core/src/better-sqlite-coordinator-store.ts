@@ -2315,6 +2315,16 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		return this.sourceAttachments.previewOrPrepareTestCandidate(...args);
 	}
 
+	commitTestAttachment(
+		request: Parameters<NonNullable<CoordinatorStore["commitTestAttachment"]>>[0],
+		{ deviceId, keyId }: Parameters<NonNullable<CoordinatorStore["commitTestAttachment"]>>[1],
+	) {
+		return this.sourceAttachments.commit(request.key, deviceId, request, {
+			sourceGeneration: request.sourceGeneration,
+			keyId,
+		});
+	}
+
 	recoverSourceAttachment(
 		...args: Parameters<NonNullable<CoordinatorStore["recoverSourceAttachment"]>>
 	) {

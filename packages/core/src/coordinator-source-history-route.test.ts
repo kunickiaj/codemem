@@ -10,6 +10,7 @@ import {
 	registerSourceAckRouteContract,
 	registerSourceHistoryRouteContract,
 	registerSourceRecoveryRouteContract,
+	registerTestSourceCommitRouteContract,
 	registerTestSourcePrepareRouteContract,
 	type WithHistoryRoute,
 } from "./coordinator-source-history-route-test-harness.js";
@@ -61,4 +62,8 @@ describe("SQLite signed source recovery", () => {
 
 describe("SQLite signed test-only source approval", () => {
 	registerTestSourcePrepareRouteContract(withSqliteRoute({ testSourceAttachmentRecovery: true }));
+});
+
+describe("SQLite signed test-only source commit", () => {
+	registerTestSourceCommitRouteContract(withSqliteRoute({ testSourceAttachmentRecovery: true }));
 });

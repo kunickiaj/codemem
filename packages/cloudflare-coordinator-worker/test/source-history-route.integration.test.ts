@@ -9,6 +9,7 @@ import {
 	registerSourceHistoryRouteContract,
 	registerSourceRecoveryRouteContract,
 	registerTestSourcePrepareRouteContract,
+	registerTestSourceCommitRouteContract,
 } from "../../core/src/coordinator-source-history-route-test-harness.js";
 import { verifyCloudflareCoordinatorRequest } from "../src/request-verifier.js";
 
@@ -48,6 +49,16 @@ describe("local Worker signed source recovery", () => {
 
 describe("local Worker signed test-only source approval", () => {
 	registerTestSourcePrepareRouteContract(async (test) => {
+		const app = createD1CoordinatorApp({
+			db, requestVerifier: verifyCloudflareCoordinatorRequest,
+			testSourceAttachmentRecovery: true, adminSecret: recoveryFixtureAdmin,
+		});
+		await test({ backend, request: (request) => app.fetch(request) });
+	});
+});
+
+describe("local Worker signed test-only source commit", () => {
+	registerTestSourceCommitRouteContract(async (test) => {
 		const app = createD1CoordinatorApp({
 			db, requestVerifier: verifyCloudflareCoordinatorRequest,
 			testSourceAttachmentRecovery: true, adminSecret: recoveryFixtureAdmin,
