@@ -7,6 +7,57 @@ export interface AttachmentKey {
 	assignmentId: string;
 }
 
+export function attachmentWireKey(key: AttachmentKey) {
+	return {
+		group_id: key.groupId,
+		source_scope_id: key.sourceScopeId,
+		destination_scope_id: key.destinationScopeId,
+		attempt_id: key.attemptId,
+		assignment_id: key.assignmentId,
+	};
+}
+
+function validWireId(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		value.length > 0 &&
+		value.length <= 256 &&
+		value === value.trim() &&
+		!value.includes("\0")
+	);
+}
+
+export function readAttachmentWireKey(data: Record<string, unknown>): AttachmentKey | null {
+	const { group_id, source_scope_id, destination_scope_id, attempt_id, assignment_id } = data;
+	if (
+		!validWireId(group_id) ||
+		!validWireId(source_scope_id) ||
+		!validWireId(destination_scope_id) ||
+		!validWireId(attempt_id) ||
+		!validWireId(assignment_id) ||
+		source_scope_id === destination_scope_id ||
+		attempt_id === assignment_id
+	)
+		return null;
+	return {
+		groupId: group_id,
+		sourceScopeId: source_scope_id,
+		destinationScopeId: destination_scope_id,
+		attemptId: attempt_id,
+		assignmentId: assignment_id,
+	};
+}
+
+export interface SourceAttachmentAckProof {
+	deviceId: string;
+	keyId: string;
+	sourceGeneration: number;
+}
+
+export type SourceAttachmentAckResult =
+	| { kind: "acknowledged" }
+	| { kind: "refused"; reason: "acknowledgment_unavailable" };
+
 type EnrollmentBinding = readonly [
 	deviceId: string,
 	keyId: string,

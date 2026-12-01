@@ -14,6 +14,11 @@ import type {
 } from "./coordinator-legacy-team-completion.js";
 import type { CoordinatorProjectInventoryStore } from "./coordinator-project-inventory.js";
 import type { CoordinatorProjectMoveStore } from "./coordinator-project-moves.js";
+import type {
+	AttachmentKey,
+	SourceAttachmentAckProof,
+	SourceAttachmentAckResult,
+} from "./coordinator-source-attachment-types.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
 import type { LegacySourceHistory } from "./legacy-source-history.js";
@@ -566,6 +571,10 @@ export interface CoordinatorStore
 		groupId: string,
 		sourceScopeId: string,
 	): Promise<LegacySourceHistory | null>;
+	acknowledgeSourceAttachment?(
+		key: AttachmentKey,
+		proof: SourceAttachmentAckProof,
+	): Promise<SourceAttachmentAckResult>;
 	createGroup(groupId: string, displayName?: string | null): Promise<void>;
 	getGroup(groupId: string): Promise<CoordinatorGroup | null>;
 	listGroups(includeArchived?: boolean): Promise<CoordinatorGroup[]>;

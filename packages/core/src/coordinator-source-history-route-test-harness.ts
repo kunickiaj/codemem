@@ -3,7 +3,12 @@ import { expect, it } from "vitest";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { SourceAttachmentOperations } from "./coordinator-source-attachment-operations.js";
+import { SOURCE_ATTACHMENT_FEATURE } from "./coordinator-source-attachment-sql.js";
 import { SOURCE_ATTACHMENT_SCHEMA_STATEMENTS } from "./coordinator-source-attachment-storage.js";
+import {
+	SOURCE_ATTACHMENT_ACK_PATH,
+	sourceAttachmentAckFields,
+} from "./source-attachment-ack-wire.js";
 import { buildCanonicalRequest, SIGNATURE_VERSION } from "./sync-auth.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -282,4 +287,88 @@ export function registerSourceHistoryRouteContract(withRoute: WithHistoryRoute) 
 	verifySignedScopeAndNonce(withRoute);
 	verifyUnavailable(withRoute);
 	verifyMutationsStayDisabled(withRoute);
+}
+
+async function prepareAckFixture(fixture: RouteFixture) {
+	const f = await seed(fixture, "route-source-ack");
+	const key = await prepare(f);
+	const path = SOURCE_ATTACHMENT_ACK_PATH;
+	await f.backend.batch([
+		stmt(
+			`INSERT INTO presence_records(group_id, device_id, addresses_json, last_seen_at, expires_at, capabilities_json)
+			VALUES (?, ?, '[]', 'seed', '2099-01-01T00:00:00Z', ?)`,
+			f.groupId,
+			f.member.id,
+			JSON.stringify({ sync_features: [SOURCE_ATTACHMENT_FEATURE] }),
+		),
+	]);
+	const ack = async (fields: object, caller = f.member) => {
+		const proof = signed(caller, path, { method: "POST", body: JSON.stringify(fields) });
+		return { response: await f.send(path, proof.init), proof };
+	};
+	const stored = () =>
+		f.backend.all({
+			...stmt(
+				"SELECT device_id,key_id FROM coordinator_source_attachment_acks WHERE attempt_id = ?",
+				key.attemptId,
+			),
+			read: true,
+		});
+	return { ...f, ack, stored, fields: sourceAttachmentAckFields(key, 1) };
+}
+
+async function expectAckRefusals(f: Awaited<ReturnType<typeof prepareAckFixture>>) {
+	const { ack, stored, fields } = f;
+	const path = SOURCE_ATTACHMENT_ACK_PATH;
+	for (const invalid of [
+		{ ...fields, source_generation: 2 },
+		{ ...fields, attempt_id: "wrong-attempt" },
+		{ ...fields, assignment_id: "wrong-assignment" },
+	])
+		expectNoStore((await ack(invalid)).response, 409);
+	expectNoStore((await ack(fields, f.outsider)).response, 409);
+	expectNoStore((await ack({ ...fields, project_name: "local-only" })).response, 400);
+	expectNoStore((await ack({ ...fields, project_hash: "local-only" })).response, 400);
+	const tampered = signed(f.member, path, { method: "POST", body: JSON.stringify(fields) });
+	expectNoStore(
+		await f.send(path, {
+			...tampered.init,
+			body: JSON.stringify({ ...fields, source_generation: 2 }),
+		}),
+		401,
+	);
+	expect(await stored()).toMatchObject({ results: [] });
+}
+
+export function registerSourceAckRouteContract(withRoute: WithHistoryRoute) {
+	it("acknowledges only the exact signed eligible attempt and rechecks eligibility on retry", () =>
+		withRoute(async (fixture) => {
+			const f = await prepareAckFixture(fixture);
+			const { ack, fields, stored } = f;
+			await expectAckRefusals(f);
+			const { response, proof } = await ack(fields);
+			expectNoStore(response, 200);
+			expect(await response.json()).toEqual({ kind: "acknowledged", request_nonce: proof.nonce });
+			expectNoStore(await f.send(SOURCE_ATTACHMENT_ACK_PATH, proof.init), 401);
+			expectNoStore((await ack(fields)).response, 200);
+			expect(await stored()).toMatchObject({
+				results: [{ device_id: f.member.id, key_id: f.member.keyId }],
+			});
+			expect(await (await f.read(f.scopeId)).response.json()).toMatchObject({
+				entries: [{ state: "prepared" }],
+			});
+			await f.backend.batch([
+				stmt(
+					"UPDATE presence_records SET expires_at = '2000-01-01T00:00:00Z' WHERE group_id = ?",
+					f.groupId,
+				),
+			]);
+			expectNoStore((await ack(fields)).response, 409);
+			expect(await stored()).toMatchObject({
+				results: [{ device_id: f.member.id, key_id: f.member.keyId }],
+			});
+			expect(await (await f.send(f.legacy, signed(f.member, f.legacy).init)).json()).toEqual({
+				moves: [],
+			});
+		}));
 }

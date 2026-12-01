@@ -23,6 +23,7 @@ export interface CreateD1CoordinatorAppOptions {
 	now?: () => string;
 	requestVerifier: CoordinatorRequestVerifier;
 	requestRateLimit?: CoordinatorRequestRateLimitOptions;
+	sourceAttachmentAck?: boolean;
 	deviceRevocation?: CoordinatorDeviceRevocationContext;
 	relayAdmission?: CoordinatorRelayAdmissionRuntimeOptions;
 	relayHealth?: RelayHealthRuntimeOptions;
@@ -50,6 +51,7 @@ export function createD1CoordinatorApp(
 		now: opts.now ?? (() => new Date().toISOString()),
 	};
 	return createCoordinatorApp({
+		sourceAttachmentAck: opts.sourceAttachmentAck,
 		relayHealth: createD1HealthMonitor(opts.relayHealth, db) ?? opts.relayHealthInstrumentation,
 		relayHealthProbes: opts.relayHealth?.enabled
 			? [{ groupId: opts.relayHealth.groupId, deviceId: opts.relayHealth.probeDeviceId }]

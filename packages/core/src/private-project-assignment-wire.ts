@@ -1,4 +1,8 @@
-import type { AttachmentKey } from "./coordinator-source-attachment-types.js";
+import {
+	type AttachmentKey,
+	attachmentWireKey,
+	readAttachmentWireKey,
+} from "./coordinator-source-attachment-types.js";
 import {
 	legacySourceGenerationFields,
 	legacySourceResponseMatches,
@@ -7,19 +11,9 @@ import {
 
 export const PRIVATE_PROJECT_ASSIGNMENT_PATH = "/v1/project-assignment";
 
-function assignmentKeyFields(key: AttachmentKey) {
-	return {
-		group_id: key.groupId,
-		source_scope_id: key.sourceScopeId,
-		destination_scope_id: key.destinationScopeId,
-		attempt_id: key.attemptId,
-		assignment_id: key.assignmentId,
-	};
-}
-
 export function privateAssignmentFields(key: AttachmentKey, generation: number) {
 	return {
-		...assignmentKeyFields(key),
+		...attachmentWireKey(key),
 		scope_id: key.sourceScopeId,
 		...legacySourceGenerationFields(key.sourceScopeId, {
 			sourceScopeId: key.sourceScopeId,
@@ -28,41 +22,15 @@ export function privateAssignmentFields(key: AttachmentKey, generation: number) 
 	};
 }
 
-function readId(query: URLSearchParams, field: string): string | null {
-	const [value, extra] = query.getAll(field);
-	if (
-		!value ||
-		extra !== undefined ||
-		value.length > 256 ||
-		value !== value.trim() ||
-		value.includes("\0")
-	)
-		return null;
-	return value;
-}
-
 export function readPrivateAssignmentQuery(query: URLSearchParams) {
-	const groupId = readId(query, "group_id");
-	const sourceScopeId = readId(query, "source_scope_id");
-	const destinationScopeId = readId(query, "destination_scope_id");
-	const attemptId = readId(query, "attempt_id");
-	const assignmentId = readId(query, "assignment_id");
-	if (
-		query.size !== 7 ||
-		!groupId ||
-		!sourceScopeId ||
-		!destinationScopeId ||
-		!attemptId ||
-		!assignmentId ||
-		sourceScopeId === destinationScopeId ||
-		attemptId === assignmentId
-	)
-		return null;
+	if (query.size !== 7) return null;
+	const key = readAttachmentWireKey(Object.fromEntries(query));
+	if (!key) return null;
 	try {
-		const admission = readLegacySourceQueryAdmission(sourceScopeId, query);
+		const admission = readLegacySourceQueryAdmission(key.sourceScopeId, query);
 		if (!admission?.generation) return null;
 		return {
-			key: { groupId, sourceScopeId, destinationScopeId, attemptId, assignmentId },
+			key,
 			sourceGeneration: admission.generation,
 		};
 	} catch {
@@ -80,7 +48,7 @@ export function readPrivateAssignmentName(
 	if (!legacySourceResponseMatches({ sourceScopeId: key.sourceScopeId, generation }, payload))
 		return;
 	if (
-		!Object.entries(assignmentKeyFields(key)).every(
+		!Object.entries(attachmentWireKey(key)).every(
 			([field, expected]) => payload[field] === expected,
 		)
 	)
