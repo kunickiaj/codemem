@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { type AddressInfo, createServer as createNetServer } from "node:net";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import {
 	applyReplicationOps,
 	DEFAULT_SYNC_SCOPE_ID,
@@ -10,6 +12,13 @@ import {
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
 import { afterEach, expect, it, vi } from "vitest";
+import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	pinLegacySourceTransport,
+} from "../../core/src/legacy-source-history-store.js";
+import { canonicalKeyId } from "../../core/src/retired-device-aliases.js";
+import { runTickOnce } from "../../core/src/sync-daemon.js";
 import { getReplicationCursor, pruneReplicationOps } from "../../core/src/sync-replication.js";
 import { createSyncApp } from "./sync-app.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
@@ -25,7 +34,10 @@ import { createGuardedSyncServer } from "./sync-listener-guard.js";
  */
 
 /** Each request the listener's Noise channel served, as "METHOD /path status". */
-const channel = vi.hoisted(() => ({ requests: [] as string[] }));
+const channel = vi.hoisted(() => ({
+	requests: [] as string[],
+	beforeSnapshotReply: undefined as (() => Promise<void>) | undefined,
+}));
 vi.mock("./sync-channel-dispatch.js", async (original) => {
 	const actual = await original<typeof import("./sync-channel-dispatch.js")>();
 	return {
@@ -39,6 +51,8 @@ vi.mock("./sync-channel-dispatch.js", async (original) => {
 				const url = new URL(request.url);
 				const scope = url.searchParams.get("scope_id") ? " scoped" : "";
 				channel.requests.push(`${request.method} ${url.pathname}${scope} ${response.status}`);
+				if (url.pathname === "/v1/snapshot" && scope && response.status === 200)
+					await channel.beforeSnapshotReply?.();
 				return response;
 			};
 		},
@@ -49,6 +63,7 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	channel.requests.length = 0;
+	channel.beforeSnapshotReply = undefined;
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 });
@@ -93,10 +108,140 @@ async function defaultsFixture() {
 		(side === "client" ? f.client : f.remote.store).db
 			.prepare("SELECT title, body_text FROM memory_items ORDER BY title")
 			.all();
-	return { ...f, sync, plaintext, bodies };
+	return { ...f, sync, plaintext, bodies, address };
 }
 
 type Fixture = Awaited<ReturnType<typeof defaultsFixture>>;
+
+const pauseGroup = "fixture-group";
+const pauseAuthority = "https://coordinator.invalid";
+
+function installFixtureHistory(f: Fixture, state: "prepared" | "cancelled" | "next prepared") {
+	const initiatorKeyId = canonicalKeyId(f.remote.localPublicKey);
+	if (!initiatorKeyId) throw new Error("fixture key unavailable");
+	const request = { groupId: pauseGroup, sourceScopeId: SCOPE, nonce: "fixture-history" };
+	const entry: LegacySourceHistoryEntry = {
+		key: {
+			groupId: pauseGroup,
+			sourceScopeId: SCOPE,
+			destinationScopeId: "fixture-destination",
+			attemptId: "fixture-attempt",
+			assignmentId: "fixture-assignment",
+		},
+		state: state === "prepared" ? state : "cancelled",
+		sourceGeneration: 1,
+		initiatorDeviceId: f.remote.localDeviceId,
+		initiatorKeyId,
+		participantDeviceIds: [f.remote.localDeviceId, f.remote.peerDeviceId],
+	};
+	const entries: LegacySourceHistoryEntry[] = [entry];
+	if (state === "next prepared")
+		entries.push({
+			...entry,
+			state: "prepared",
+			sourceGeneration: 2,
+			key: { ...entry.key, attemptId: "next-attempt", assignmentId: "next-assignment" },
+		});
+	for (const { db } of [f.client, f.remote.store])
+		installAuthoritativeLegacySourceHistory(
+			db,
+			{
+				...request,
+				request_nonce: request.nonce,
+				version: 2,
+				complete: true,
+				sourceGeneration: entries.length,
+				entries,
+			},
+			request,
+		);
+}
+
+async function separateSyncOnce(f: Fixture) {
+	await promisify(execFile)(
+		process.execPath,
+		[
+			"--conditions=source",
+			"--import",
+			"tsx",
+			"packages/cli/src/index.ts",
+			"sync",
+			"once",
+			"--db-path",
+			f.client.dbPath,
+			"--peer",
+			f.remote.localDeviceId,
+			"--json",
+		],
+		{
+			cwd: new URL("../../../", import.meta.url),
+			env: { ...process.env, CODEMEM_KEYS_DIR: f.remote.peerKeysDir },
+			timeout: 15_000,
+		},
+	);
+}
+
+it("holds picked sources across flag-off CLI and daemon restarts until current history cancels", async () => {
+	const f = await defaultsFixture();
+	f.seed("client", "queued-client");
+	f.seed("remote", "queued-remote");
+	f.client.db
+		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
+		.run(JSON.stringify([f.address]), f.remote.localDeviceId);
+	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
+	for (const { db } of [f.client, f.remote.store])
+		pinLegacySourceTransport(db, pauseAuthority, pauseGroup, new Set([SCOPE]));
+	installFixtureHistory(f, "prepared");
+	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", undefined);
+	await separateSyncOnce(f);
+	await runTickOnce(f.client.dbPath, f.remote.peerKeysDir);
+	expect(f.bodies("remote")).not.toContainEqual(
+		expect.objectContaining({ title: "queued-client" }),
+	);
+	expect(f.bodies("client")).not.toContainEqual(
+		expect.objectContaining({ title: "queued-remote" }),
+	);
+	expect(getReplicationCursor(f.client.db, f.remote.localDeviceId, SCOPE)).toEqual([null, null]);
+	expect(getReplicationCursor(f.client.db, f.remote.localDeviceId)[1]).toBeNull();
+	installFixtureHistory(f, "cancelled");
+	await separateSyncOnce(f);
+	expect(f.bodies("remote")).toContainEqual(expect.objectContaining({ title: "queued-client" }));
+	expect(f.bodies("client"), channel.requests.join(", ")).toContainEqual(
+		expect.objectContaining({ title: "queued-remote" }),
+	);
+}, 30_000);
+
+it("does not apply or acknowledge a Noise snapshot admitted before the next durable pause", async () => {
+	const f = await defaultsFixture();
+	f.seed("client", "client-own");
+	f.seed("remote", "older-generation");
+	for (const { db } of [f.client, f.remote.store])
+		pinLegacySourceTransport(db, pauseAuthority, pauseGroup, new Set([SCOPE]));
+	installFixtureHistory(f, "cancelled");
+	const dispatched = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	channel.beforeSnapshotReply = () => {
+		dispatched.resolve();
+		return release.promise;
+	};
+	const pass = f.sync();
+	try {
+		await Promise.race([
+			dispatched.promise,
+			pass.then(() => {
+				throw new Error(`Snapshot did not reach Noise: ${channel.requests.join(", ")}`);
+			}),
+		]);
+		installFixtureHistory(f, "next prepared");
+	} finally {
+		release.resolve();
+		await pass;
+	}
+	expect(f.bodies("client")).not.toContainEqual(
+		expect.objectContaining({ title: "older-generation" }),
+	);
+	expect(getReplicationCursor(f.client.db, f.remote.localDeviceId, SCOPE)).toEqual([null, null]);
+});
 
 /** Prunes the server's ops past the client's cursor, so its next pull needs a reset. */
 async function pruneBehindClient(f: Fixture) {

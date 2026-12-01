@@ -23,7 +23,7 @@ import {
 import type { TestNamedAttachmentSelection } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { connect as connectDb, ensureAdditiveSchemaCompatibility, resolveDbPath } from "./db.js";
-import { stageLegacySourceHistoryRefresh } from "./legacy-source-history-store.js";
+import { pinLegacySourceTransport } from "./legacy-source-history-store.js";
 import { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
@@ -250,8 +250,9 @@ export async function refreshCoordinatorForDaemon(
 ): Promise<CoordinatorDaemonRefresh> {
 	const config = readCoordinatorSyncConfig();
 	if (testNamedAttachment) {
-		stageLegacySourceHistoryRefresh(
+		pinLegacySourceTransport(
 			db,
+			testNamedAttachment.coordinatorUrl,
 			testNamedAttachment.groupId,
 			testNamedAttachment.sourceScopeIds,
 		);
@@ -457,9 +458,6 @@ export async function syncDaemonTick(
 		}
 
 		const route = await tickRoutes?.forPeer(db, peerDeviceId);
-		// The ordinary direct pass has no selected-source admission. Do not let the
-		// test lifecycle fall back to it while a source can be paused.
-		if (testNamedAttachment && !route) continue;
 		const result = await runSyncPass(db, peerDeviceId, {
 			keysDir,
 			dbPath,

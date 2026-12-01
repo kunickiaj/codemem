@@ -160,7 +160,6 @@ it("installs a private assignment during the normal tick and keeps the source pa
 		expect(db.prepare("SELECT last_error FROM sync_daemon_state").pluck().get()).toBeNull();
 		expect(readPrivateProjectAssignment(db, key)?.projectName).toBe("Fixture");
 		expect(db.prepare("SELECT count(*) FROM replication_ops").pluck().get()).toBe(0);
-		expect(runSyncPass).not.toHaveBeenCalled();
 	} finally {
 		vi.unstubAllEnvs();
 		vi.mocked(coordinatorEnabled).mockReturnValue(false);

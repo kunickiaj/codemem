@@ -11,6 +11,44 @@ import { tableExists } from "./schema-lookups.js";
 const ATTEMPTS = "legacy_source_cutoff_attempts";
 const FENCES = "legacy_source_fences";
 const MISSING_HISTORY = "legacy_source_missing_history";
+const TRANSPORT_SOURCES = "legacy_source_transport_sources";
+
+/** Pin the fixture's transport rollout independently of its runtime settings. */
+export function pinLegacySourceTransport(
+	db: Database,
+	coordinatorId: string,
+	groupId: string,
+	sources: ReadonlySet<string>,
+): void {
+	db.transaction(() => {
+		stageLegacySourceHistoryRefresh(db, groupId, sources);
+		db.exec(`CREATE TABLE IF NOT EXISTS ${TRANSPORT_SOURCES} (
+			source_scope_id TEXT PRIMARY KEY REFERENCES ${FENCES}(source_scope_id),
+			coordinator_id TEXT NOT NULL, group_id TEXT NOT NULL
+		)`);
+		const pin = db.prepare(`INSERT INTO ${TRANSPORT_SOURCES} VALUES (?, ?, ?)
+			ON CONFLICT(source_scope_id) DO UPDATE SET coordinator_id = excluded.coordinator_id
+			WHERE coordinator_id = excluded.coordinator_id AND group_id = excluded.group_id`);
+		for (const id of sources)
+			if (pin.run(id, coordinatorId, groupId).changes !== 1)
+				throw new Error("legacy_source_history_authority_conflict");
+	}).immediate();
+}
+
+export function pinnedLegacySourceTransports(db: Database) {
+	if (!tableExists(db, TRANSPORT_SOURCES)) return [];
+	return db
+		.prepare<[], { source_scope_id: string; coordinator_id: string; group_id: string }>(
+			`SELECT source_scope_id, coordinator_id, group_id FROM ${TRANSPORT_SOURCES}`,
+		)
+		.all();
+}
+
+export function legacySourceTransportScopes(db: Database, selected?: ReadonlySet<string>) {
+	const pinned = pinnedLegacySourceTransports(db);
+	if (!pinned.length) return selected;
+	return new Set([...(selected ?? []), ...pinned.map((source) => source.source_scope_id)]);
+}
 
 /** Dormant device schema. No database startup or transport path installs it. */
 export const LEGACY_SOURCE_HISTORY_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS ${ATTEMPTS} (

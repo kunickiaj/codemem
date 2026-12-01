@@ -14,7 +14,10 @@ import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
 import type { AttachmentKey } from "./coordinator-source-attachment-types.js";
 import { type Database, tableExists } from "./db.js";
 import { verifiedLocalKeyId } from "./device-retirement.js";
-import { readCommittedLegacyAssignment } from "./legacy-source-history-store.js";
+import {
+	legacySourceTransportScopes,
+	readCommittedLegacyAssignment,
+} from "./legacy-source-history-store.js";
 import {
 	canClaimLocalOrigin,
 	claimLocalOrigin,
@@ -373,8 +376,9 @@ function syncBackupPath(path: string): void {
 }
 
 function pendingMoves(db: Database) {
+	const pinned = legacySourceTransportScopes(db);
 	return listProjectBoundaryMigrationRecords(db).flatMap((move) => {
-		if (move.state !== "committed") return [];
+		if (move.state !== "committed" || pinned?.has(move.sourceScopeId)) return [];
 		const project = db
 			.prepare(`SELECT workspace_identity FROM project_scope_mappings
 		 WHERE scope_id = ? AND source = ? LIMIT 1`)
@@ -466,6 +470,7 @@ function restampOriginMatches(
 
 function canContinue(store: MemoryStore, move: PendingMove) {
 	const { db } = store;
+	if (legacySourceTransportScopes(db)?.has(move.sourceScopeId)) return false;
 	if (needsAttention(db) || authorizedBoundary(db, move.boundaryScopeId) !== store.deviceId)
 		return false;
 	return (

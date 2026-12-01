@@ -20,6 +20,7 @@ import {
 	legacySourceSendRefusal,
 	requireLegacySourceAdmission,
 } from "./legacy-source-cutoff.js";
+import { legacySourceTransportScopes } from "./legacy-source-history-store.js";
 import {
 	LEGACY_SOURCE_RECEIPT_FIELD,
 	type LegacySourceReceiptPair,
@@ -2006,10 +2007,15 @@ export function loadMemorySnapshotPageForPeer(
 	options: LoadMemorySnapshotPageForPeerOptions,
 ): LoadMemorySnapshotPageForPeerResult {
 	const effectiveScopeId = normalizeSyncStateScopeId(options.scopeId);
-	const cutoff = options.legacySourceCutoff;
+	const cutoff = durableLegacyCutoff(db, options.legacySourceCutoff);
 	if (!db.inTransaction && cutoff?.scopeIds.size)
 		return db.transaction(() => loadMemorySnapshotPageForPeer(db, options))();
-	return readMemorySnapshotPage(db, options, effectiveScopeId);
+	return readMemorySnapshotPage(db, { ...options, legacySourceCutoff: cutoff }, effectiveScopeId);
+}
+
+function durableLegacyCutoff(db: Database, configured?: LegacySourceCutoffSelection) {
+	const scopeIds = legacySourceTransportScopes(db, configured?.scopeIds);
+	return scopeIds?.size ? { ...configured, scopeIds } : undefined;
 }
 
 function readMemorySnapshotPage(
@@ -3331,8 +3337,13 @@ export function opsStillSendableToPeer(
 		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff"
 	> = {},
 ): ReplicationOp[] {
-	const read = () => readOpsStillSendableToPeer(db, ops, peerDeviceId, localDeviceId, options);
-	return options.legacySourceCutoff?.scopeIds.size ? db.transaction(read)() : read();
+	const cutoff = durableLegacyCutoff(db, options.legacySourceCutoff);
+	const read = () =>
+		readOpsStillSendableToPeer(db, ops, peerDeviceId, localDeviceId, {
+			...options,
+			legacySourceCutoff: cutoff,
+		});
+	return cutoff?.scopeIds.size ? db.transaction(read)() : read();
 }
 
 function readOpsStillSendableToPeer(
@@ -3592,12 +3603,12 @@ export function filterReplicationOpsForSyncWithStatus(
 	db: Database,
 	ops: ReplicationOp[],
 	peerDeviceId: string | null,
-	options: FilterReplicationOpsForSyncOptions = {},
+	input: FilterReplicationOpsForSyncOptions = {},
 ): [ReplicationOp[], string | null, FilterReplicationSkipped | null] {
-	const applyScopeFilter = options.applyScopeFilter !== false;
-	if (!db.inTransaction && applyScopeFilter && options.legacySourceCutoff?.scopeIds.size)
+	const { applyScopeFilter, options } = effectiveOutboundFilterOptions(db, input);
+	if (!db.inTransaction && options.legacySourceCutoff?.scopeIds.size)
 		return db.transaction(() =>
-			filterReplicationOpsForSyncWithStatus(db, ops, peerDeviceId, options),
+			filterReplicationOpsForSyncWithStatus(db, ops, peerDeviceId, input),
 		)();
 	const allowed: ReplicationOp[] = [];
 	let nextCursor: string | null = null;
@@ -3687,6 +3698,14 @@ export function filterReplicationOpsForSyncWithStatus(
 	}
 
 	return [allowed, nextCursor, skipped.first];
+}
+
+function effectiveOutboundFilterOptions(db: Database, input: FilterReplicationOpsForSyncOptions) {
+	const applyScopeFilter = input.applyScopeFilter !== false;
+	const legacySourceCutoff = applyScopeFilter
+		? durableLegacyCutoff(db, input.legacySourceCutoff)
+		: undefined;
+	return { applyScopeFilter, options: { ...input, legacySourceCutoff } };
 }
 
 function windowContentDecision(
@@ -4037,7 +4056,7 @@ function stalePeerCandidateRows(
 		options.onlyDeletableScopes && peerDeviceId
 			? stalePeerRowsOutsideAuthorizedScopes(db, { localDeviceId, peerDeviceId }, maxRows)
 			: stalePeerReceivedRows(db, peerDeviceId, maxRows);
-	const excluded = options.excludedScopeIds;
+	const excluded = legacySourceTransportScopes(db, options.excludedScopeIds);
 	if (!excluded?.size) return rows;
 	return rows.filter((row) => !excluded.has(cleanText(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID));
 }
@@ -5531,12 +5550,15 @@ export function applyReplicationOps(
 	scanner?: SecretScanner,
 	options: ApplyReplicationOpsOptions = {},
 ): ApplyResult {
-	if (!options.legacySourceInbound?.scopeIds.size)
+	const scopeIds = legacySourceTransportScopes(db, options.legacySourceInbound?.scopeIds);
+	if (!scopeIds?.size)
 		return applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
 	// The caller can write scoped progress in an outer immediate transaction. A refusal
 	// must escape before the cursor, content, and receive accounting can commit.
 	return db
 		.transaction(() => {
+			const window = { ...options.legacySourceInbound, scopeIds };
+			options = { ...options, legacySourceInbound: window };
 			requireLegacyInboundWindow(db, ops, options);
 			const result = applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
 			// No op applied in a rejected batch. Preserve cutoff refusals against the unchanged rows.
