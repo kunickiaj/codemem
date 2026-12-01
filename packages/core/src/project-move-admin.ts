@@ -11,6 +11,7 @@ import {
 	type CommitProjectMoveInput,
 	MAX_PROJECT_MOVE_EXCLUSIONS,
 	PROJECT_MOVE_COMMIT_PATH,
+	PROJECT_MOVE_REQUESTS_RELEASED,
 	type ProjectMove,
 	unassignedProjectIdentity,
 } from "./coordinator-project-moves.js";
@@ -523,20 +524,7 @@ async function moveCandidate(
 		if (retrying) discardMoveIntent(db, boundaryScopeId, intent);
 		return problem;
 	}
-	if (
-		!retrying &&
-		!db
-			.prepare(`INSERT INTO project_boundary_migrations
-			(boundary_scope_id,source_scope_id,state,generation,admin_intent_json,created_at,updated_at)
-			VALUES (?,?,'requested',1,?,datetime('now'),datetime('now'))
-			ON CONFLICT(boundary_scope_id) DO UPDATE SET admin_intent_json = excluded.admin_intent_json
-			WHERE project_boundary_migrations.state = 'committed' AND project_boundary_migrations.generation = 1
-			AND project_boundary_migrations.source_scope_id = excluded.source_scope_id
-			AND project_boundary_migrations.hold_cleared_generation IS NULL
-			AND project_boundary_migrations.admin_intent_json IS NULL`)
-			.run(boundaryScopeId, sourceScopeId, intent).changes
-	)
-		return null;
+	if (!retrying && !recordMoveIntent(db, boundaryScopeId, sourceScopeId, intent)) return null;
 	const result = await effects.move({
 		groupId,
 		sourceScopeId,
@@ -556,6 +544,19 @@ async function moveCandidate(
 	}
 	if (result.kind === "team_removals_changed") await refreshTeamRemovals(db, source, effects);
 	return issue(project, "access_needs_attention");
+}
+
+function recordMoveIntent(db: Database, boundary: string, source: string, intent: string) {
+	return db
+		.prepare(`INSERT INTO project_boundary_migrations
+			(boundary_scope_id,source_scope_id,state,generation,admin_intent_json,created_at,updated_at)
+			VALUES (?,?,'requested',1,?,datetime('now'),datetime('now'))
+			ON CONFLICT(boundary_scope_id) DO UPDATE SET admin_intent_json = excluded.admin_intent_json
+			WHERE project_boundary_migrations.state = 'committed' AND project_boundary_migrations.generation = 1
+			AND project_boundary_migrations.source_scope_id = excluded.source_scope_id
+			AND project_boundary_migrations.hold_cleared_generation IS NULL
+			AND project_boundary_migrations.admin_intent_json IS NULL`)
+		.run(boundary, source, intent).changes;
 }
 
 function checkMovePlan(
@@ -695,6 +696,10 @@ function canUseSource(config: CoordinatorSyncConfig, source: ProjectMoveSource):
 	);
 }
 
+function canRequestNewProjectMoves(config: CoordinatorSyncConfig) {
+	return PROJECT_MOVE_REQUESTS_RELEASED && config.syncBoundaryMigrationEnabled === true;
+}
+
 export async function runProjectMoves(
 	db: Database,
 	config: CoordinatorSyncConfig,
@@ -702,11 +707,12 @@ export async function runProjectMoves(
 	effects = projectMoveAdminEffects(config),
 ): Promise<void> {
 	const results: ProjectMoveIssue[] = [];
-	const allowRequests = config.syncBoundaryMigrationEnabled === true;
+	const allowRequests = canRequestNewProjectMoves(config);
 	const attempted = await retryMoveIntents(db, config, effects, deviceId, results, {
 		allowRequests,
 	});
 	if (!allowRequests) {
+		await recoverLoggedMoves(db, config, effects, deviceId, attempted);
 		lastIssues.delete(db);
 		return;
 	}
@@ -740,6 +746,58 @@ export async function runProjectMoves(
 	}
 	lastIssues.set(db, results);
 	if (canMove) clearCompletedProjectMoveWaits(db);
+}
+
+async function recoverLoggedMoves(
+	db: Database,
+	config: CoordinatorSyncConfig,
+	effects: ProjectMoveAdminEffects,
+	deviceId: string,
+	attempted: ReadonlySet<string>,
+) {
+	if (!canRecoverLoggedMoves(db, config)) return;
+	const needsRecovery = db.prepare(`SELECT 1 FROM project_boundary_migrations
+		WHERE boundary_scope_id = ? AND source_scope_id = ? AND state = 'committed'
+		AND generation = 1 AND admin_intent_json IS NULL AND hold_cleared_generation IS NULL`);
+	const logs = new Map<string, Promise<ReturnType<typeof indexMoveLog>>>();
+	const candidates = inventoryMoveCandidates(db, readSavedProjectInventory(db), deviceId);
+	for (const project of candidates) {
+		const [source] = project.sources;
+		if (!source || project.sources.length !== 1 || !canUseSource(config, source)) continue;
+		const group = source.group_id;
+		const boundary = managedProjectScopeId(group, project.projectIdentity);
+		if (attempted.has(boundary) || !needsRecovery.get(boundary, source.scope_id)) continue;
+		const log =
+			logs.get(group) ?? effects.readMoveLog(db, group).then((body) => indexMoveLog(body, group));
+		logs.set(group, log);
+		try {
+			const move = (await log).get(boundary);
+			if (move?.sourceScopeId === source.scope_id)
+				await finishRecoveredMove(db, project, source, move.result.createdAt, effects);
+		} catch {
+			// A failed refresh cannot authorize a takeover. Existing intents retry on the next pass.
+		}
+	}
+}
+
+async function finishRecoveredMove(
+	db: Database,
+	project: ProjectMoveCandidate,
+	source: ProjectMoveSource,
+	createdAt: string,
+	effects: ProjectMoveAdminEffects,
+) {
+	const boundary = managedProjectScopeId(source.group_id, project.projectIdentity);
+	if (recordMoveIntent(db, boundary, source.scope_id, JSON.stringify(project.projectIdentity)))
+		await completeMove(db, project, source, createdAt, effects);
+}
+
+function canRecoverLoggedMoves(db: Database, config: CoordinatorSyncConfig) {
+	return (
+		config.syncBoundaryMigrationEnabled &&
+		isCoordinatorAdminDevice(config) &&
+		tableExists(db, "project_boundary_migrations")
+	);
 }
 
 async function readMoveInventories(

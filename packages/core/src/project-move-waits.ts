@@ -1,3 +1,4 @@
+import { PROJECT_MOVE_REQUESTS_RELEASED } from "./coordinator-project-moves.js";
 import { type Database, tableExists } from "./db.js";
 import { inventoryMoveCandidates, readSavedProjectInventory } from "./project-inventory-client.js";
 import { type ProjectMoveCandidate, projectMoveDevices } from "./project-move-plan.js";
@@ -44,6 +45,7 @@ export function listProjectMoveWaitIssues(
 	db: Database,
 	candidates?: readonly ProjectMoveCandidate[],
 ) {
+	if (!PROJECT_MOVE_REQUESTS_RELEASED) return [];
 	const rows = waitRows(db);
 	if (!rows.length) return [];
 	const waits = new Map(rows.map((row) => [row.source_scope_id, row]));

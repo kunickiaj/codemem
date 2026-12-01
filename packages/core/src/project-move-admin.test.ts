@@ -32,6 +32,14 @@ import { MemoryStore } from "./store.js";
 import { teamMemberRemovalRefusesScope } from "./team-member-removal-admission.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 
+const releaseGate = vi.hoisted(() => ({ allowRequests: true }));
+vi.mock("./coordinator-project-moves.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./coordinator-project-moves.js")>()),
+	get PROJECT_MOVE_REQUESTS_RELEASED() {
+		return releaseGate.allowRequests;
+	},
+}));
+
 const NOW = "2026-11-28T10:00:00.000Z";
 const URL = "https://coordinator.example";
 const SOURCE = "team:test:default";
@@ -317,6 +325,51 @@ describe("when Project migration is turned off", () => {
 		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
 		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
 	});
+});
+
+it("starts no new move in the upgrade release even when beta configuration requests one", async () => {
+	mapProject(PROJECTS[0]);
+	const remote = coordinator();
+	const readInventory = vi.fn();
+	releaseGate.allowRequests = false;
+	try {
+		await runProjectMoves(db, config, ADMIN, { ...remote.effects, readInventory });
+		expect(remote.move).not.toHaveBeenCalled();
+		expect(readInventory).not.toHaveBeenCalled();
+		expect(getProjectBoundaryMigrationHold(db, boundary(PROJECTS[0]))).toBeNull();
+	} finally {
+		releaseGate.allowRequests = true;
+	}
+});
+
+it("finishes a logged beta move on another admin device without posting a move", async () => {
+	const [project] = PROJECTS;
+	const id = boundary(project);
+	const remote = coordinator();
+	mapProject(project);
+	adoptBoundary(project);
+	recordProjectBoundaryMigration(db, {
+		boundaryScopeId: id,
+		sourceScopeId: SOURCE,
+		state: "committed",
+		generation: 1,
+		now: NOW,
+	});
+	releaseGate.allowRequests = false;
+	try {
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(getProjectBoundaryMigrationHold(db, id)?.held).toBe(true);
+		expect(recipients()).toEqual([]);
+
+		remote.memberships.set(id, new Set(TEAM_DEVICES));
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+
+		expect(remote.move).not.toHaveBeenCalled();
+		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
+		expect(getProjectBoundaryMigrationHold(db, id)?.held).toBe(false);
+	} finally {
+		releaseGate.allowRequests = true;
+	}
 });
 
 it.each(["before the request", "before recording recipients"])(

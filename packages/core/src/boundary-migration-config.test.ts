@@ -51,11 +51,11 @@ describe("the boundary migration rollout mode", () => {
 		).toBe(true);
 	});
 
-	it("advertises supported Project moves in coordinator presence only when enabled", () => {
+	it("does not advertise support for starting new Project moves in the upgrade release", () => {
 		const feature = "project_boundary_migration_v1";
 		const enabled = readCoordinatorSyncConfig({ sync_boundary_migration: "on" });
 		expect(coordinatorPresenceSyncFeatures(readCoordinatorSyncConfig({}), [feature])).toEqual([]);
 		expect(coordinatorPresenceSyncFeatures(enabled, [])).toEqual([]);
-		expect(coordinatorPresenceSyncFeatures(enabled, LOCAL_SYNC_FEATURES)).toContain(feature);
+		expect(coordinatorPresenceSyncFeatures(enabled, LOCAL_SYNC_FEATURES)).not.toContain(feature);
 	});
 });

@@ -76,16 +76,18 @@ Backward compatibility:
 
 ### Project migration report
 
-`sync_boundary_migration=on` enables Project moves and advertises support for
-them in coordinator presence. It defaults to `off` and can be overridden with
+0.50.0 starts no new Project moves and does not advertise that capability in
+coordinator presence. For users who already started a move in the beta,
+`sync_boundary_migration=on` still lets the device adopt moves the coordinator
+already committed. It defaults to `off` and can be overridden with
 `CODEMEM_SYNC_BOUNDARY_MIGRATION`. With migration off, the device still records
 moves so it can reconcile received copies. It does not remap new Projects.
 Projects it already remapped continue moving their local memories to the new
 boundary. The `codemem sync migration status` command works
 at either setting and lists the planned recipients and devices that would start
 or stop receiving each Project.
-The report and Projects show which devices need an update or still need setup.
-The last answer from the coordinator survives a restart.
+The report and Projects can still show differences in who would receive the
+history after a future cutover.
 
 Use `--json` for counts or `--db-path` and `--config` to inspect a particular install.
 The report sends no requests and does not change sharing. It uses the membership

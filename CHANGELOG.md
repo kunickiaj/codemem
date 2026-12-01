@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.50.0-rc.1] - 2026-12-01
+
+- Keep Project migration off while upgrading. The move from legacy Spaces to Projects is planned for a 0.50.x update. `codemem sync migration status` reads this device's history without changing sharing.
+- Direct sync requires compatible clients by default. Upgrade devices that sync directly with each other, or keep using the relay if both devices already use it. See [Upgrading from 0.49.1 to 0.50.0](docs/user-guide.md#upgrading-from-0491-to-0500).
+
 ## [0.50.0-beta.6] - 2026-11-29
 
 ### Added
@@ -623,7 +628,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.6...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.1...HEAD
+[0.50.0-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.6...v0.50.0-rc.1
 [0.50.0-beta.6]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.5...v0.50.0-beta.6
 [0.50.0-beta.5]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.4...v0.50.0-beta.5
 [0.50.0-beta.4]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.3...v0.50.0-beta.4
