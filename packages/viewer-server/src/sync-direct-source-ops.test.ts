@@ -21,6 +21,7 @@ import {
 	ensureMemorySourceIdentitySchema,
 	verifyAuthenticatedMemorySource,
 } from "../../core/src/memory-source-identity.js";
+import { recordProjectBoundaryMigration } from "../../core/src/project-boundary-migration-records.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { syncScopedPeerPull } from "../../core/src/sync-pass.js";
 import { insertTestSession } from "../../core/src/test-utils.js";
@@ -340,6 +341,111 @@ it("filters committed cohorts without hiding a later outside copy or an unrelate
 	expect(
 		f.client.prepare("SELECT scope_id FROM memory_items WHERE import_key = ?").get(unrelated),
 	).toEqual({ scope_id: otherScope });
+});
+
+function withoutUnrelatedCursor(f: Fixture) {
+	f.client
+		.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ? AND scope_id = ?")
+		.run(f.localDeviceId, otherScope);
+}
+
+function copyScopes(f: Fixture, key: string) {
+	return f.client
+		.prepare("SELECT scope_id FROM memory_items WHERE import_key = ? ORDER BY scope_id")
+		.pluck()
+		.all(key);
+}
+
+it("bootstraps an unrelated scope without a generation while the selected scope stays bound", async () => {
+	const f = await fixture();
+	withoutUnrelatedCursor(f);
+	const unrelated = addOp(f, "first-other", otherScope, f.localDeviceId, 2);
+	const selectedKey = addOp(f, "first-selected");
+	const requestExecutor: PullOptions["requestExecutor"] = async (method, url, options) => {
+		const requested = new URL(url);
+		const isSelected = requested.searchParams.get("scope_id") === SCOPE;
+		expect(requested.pathname).toBe(isSelected ? "/v1/ops" : "/v1/snapshot");
+		expect(requested.searchParams.get(generationField)).toBe(isSelected ? "0" : null);
+		const response = await f.app.request(url, { method, headers: options?.headers });
+		expect(response.status).toBe(200);
+		return [response.status, await response.json()];
+	};
+	expect(await pull(f, otherScope, { requestExecutor })).toMatchObject({
+		ok: true,
+		bootstrapped: true,
+		opsIn: 1,
+	});
+	expect(copyScopes(f, unrelated)).toEqual([otherScope]);
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBe(cursor);
+	expect(await pull(f, SCOPE, { requestExecutor })).toMatchObject({ ok: true, opsIn: 1 });
+	expect(copyScopes(f, selectedKey)).toEqual([SCOPE]);
+});
+
+it.each(["incremental", "bootstrap", "merge"])(
+	"refuses a cross-write from an unrelated signed %s without a receipt",
+	async (path) => {
+		const f = await fixture();
+		const key = addOp(f, "old-copy");
+		expect(await pull(f)).toMatchObject({ ok: true, opsIn: 1 });
+		if (path === "merge") {
+			addOp(f, "existing-unrelated", otherScope, f.localDeviceId, 2);
+			expect(await pull(f, otherScope)).toMatchObject({ ok: true, opsIn: 1 });
+		}
+		if (path !== "incremental") withoutUnrelatedCursor(f);
+		recordProjectBoundaryMigration(f.client, {
+			boundaryScopeId: otherScope,
+			sourceScopeId: SCOPE,
+			state: "committed",
+			generation: 1,
+			now: time,
+		});
+		const db = f.store.db;
+		const memoryId = db
+			.prepare("UPDATE memory_items SET scope_id = ?, rev = 2 WHERE import_key = ? RETURNING id")
+			.pluck()
+			.get(otherScope, key) as number;
+		recordReplicationOp(db, {
+			memoryId,
+			deviceId: f.localDeviceId,
+			scopeId: otherScope,
+			opId: "new-copy",
+			opType: "upsert",
+			createdAt: time,
+		});
+		const before = getReplicationCursor(f.client, f.localDeviceId, otherScope);
+		const requestExecutor = vi.fn<PullOptions["requestExecutor"]>(async (method, url, options) => {
+			const requested = new URL(url);
+			expect(requested.pathname).toBe(path === "incremental" ? "/v1/ops" : "/v1/snapshot");
+			expect(requested.searchParams.has(generationField)).toBe(false);
+			const response = await f.app.request(url, { method, headers: options?.headers });
+			expect(response.status).toBe(200);
+			const payload = await response.json();
+			const rows = path === "incremental" ? payload.ops : payload.items;
+			expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ entity_id: key })]));
+			return [response.status, payload];
+		});
+		expect(await pull(f, otherScope, { requestExecutor })).toMatchObject({ paused: true });
+		expect(requestExecutor).toHaveBeenCalledOnce();
+		expect(copyScopes(f, key)).toEqual([SCOPE]);
+		expect(getReplicationCursor(f.client, f.localDeviceId, otherScope)).toEqual(before);
+		expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBe(`${time}|old-copy`);
+	},
+);
+
+it("does not let unrelated receive cleanup delete a selected copy or reset its cursor", async () => {
+	const f = await fixture();
+	const key = addOp(f, "selected-before-cleanup");
+	expect(await pull(f)).toMatchObject({ ok: true, opsIn: 1 });
+	f.client
+		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?")
+		.run(SCOPE, f.peerDeviceId);
+	const unrelated = addOp(f, "unrelated-after-revoke", otherScope, f.localDeviceId, 2);
+	expect(await pull(f, otherScope)).toMatchObject({ ok: true, opsIn: 1 });
+	expect(copyScopes(f, unrelated)).toEqual([otherScope]);
+	expect(copyScopes(f, key)).toEqual([SCOPE]);
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBe(
+		`${time}|selected-before-cleanup`,
+	);
 });
 
 it("does not activate for v1 or fall back to a snapshot on an opted-in empty cursor", async () => {

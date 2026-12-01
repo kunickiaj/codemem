@@ -3659,6 +3659,8 @@ export interface ReconcileStalePeerReceivedRowsOptions extends LocalCreationCont
 	 * the same; `checked`, `retained` and `ambiguous` then leave out its authorized scopes.
 	 */
 	onlyDeletableScopes?: boolean;
+	/** These scopes have their own write admission and must be handled separately. */
+	excludedScopeIds?: ReadonlySet<string>;
 }
 
 export type DiagnoseStalePeerReceivedRowsResult = Omit<
@@ -3858,9 +3860,13 @@ function stalePeerCandidateRows(
 	context: { localDeviceId: string; peerDeviceId: string | null; maxRows: number },
 ): StalePeerReceivedRow[] {
 	const { localDeviceId, peerDeviceId, maxRows } = context;
-	if (options.onlyDeletableScopes && peerDeviceId)
-		return stalePeerRowsOutsideAuthorizedScopes(db, { localDeviceId, peerDeviceId }, maxRows);
-	return stalePeerReceivedRows(db, peerDeviceId, maxRows);
+	const rows =
+		options.onlyDeletableScopes && peerDeviceId
+			? stalePeerRowsOutsideAuthorizedScopes(db, { localDeviceId, peerDeviceId }, maxRows)
+			: stalePeerReceivedRows(db, peerDeviceId, maxRows);
+	const excluded = options.excludedScopeIds;
+	if (!excluded?.size) return rows;
+	return rows.filter((row) => !excluded.has(cleanText(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID));
 }
 
 function reconcileStalePeerReceivedRowsInternal(
