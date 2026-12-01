@@ -23,12 +23,14 @@ import {
 import {
 	LEGACY_SOURCE_RECEIPT_FIELD,
 	type LegacySourceReceiptPair,
+	type LegacySourceReceiptProof,
 	matchesScopeReassignment,
 	refreshOutboundLegacySourceReceipt,
 	requireLegacySourceReceipt,
 	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
+import { chunkCopyLookups, copyScopeKey, duplicatedCopyKeys } from "./memory-copy-lookups.js";
 import { memoryWrittenHere, recordOpCopy } from "./memory-copy-provenance.js";
 import {
 	hasMatchingLocalCreation,
@@ -1275,11 +1277,35 @@ export interface RecordScopeReassignmentInput {
 	createdAt?: string;
 	/** Named attachments keep the same Project field as their source upserts. */
 	projectFromSession?: boolean;
+	/** Validate and record this proof with the reassignment revision. */
+	legacySourceReceipt?: LegacySourceReceiptProof;
 	/**
 	 * Record `deviceId` as the origin of a memory this device wrote before it had
 	 * a sync identity, in the same write. See `claimLocalOrigin`.
 	 */
 	claimLocalOrigin?: boolean;
+}
+
+function stampReassignmentReceipt(
+	db: Database,
+	metadata: Record<string, unknown>,
+	entityId: string,
+	{
+		oldScopeId,
+		newScopeId,
+		deviceId,
+	}: Pick<RecordScopeReassignmentInput, "oldScopeId" | "newScopeId" | "deviceId">,
+	proof: LegacySourceReceiptProof | undefined,
+) {
+	if (!proof) return;
+	requireLegacySourceReceipt(db, {
+		sourceScopeId: oldScopeId,
+		destinationScopeId: newScopeId,
+		entityId,
+		authenticatedAuthor: deviceId,
+		proof,
+	});
+	metadata[LEGACY_SOURCE_RECEIPT_FIELD] = proof;
 }
 
 export function recordScopeReassignment(
@@ -1328,13 +1354,7 @@ export function recordScopeReassignment(
 	}
 	const revision = Number(existing.rev ?? 0) + 1;
 	const createdAt = opts.createdAt ?? new Date().toISOString();
-	const metadata = reassignedMetadata(existing.metadata_json, {
-		deviceId,
-		operationId,
-		oldScopeId,
-		newScopeId,
-		revision,
-	});
+	const reassignment = { deviceId, operationId, oldScopeId, newScopeId, revision };
 	const common = {
 		operation_id: operationId,
 		memory_id: memoryId,
@@ -1343,6 +1363,8 @@ export function recordScopeReassignment(
 		revision,
 	};
 	const write = db.transaction(() => {
+		const metadata = reassignedMetadata(existing.metadata_json, reassignment);
+		stampReassignmentReceipt(db, metadata, memoryId, reassignment, opts.legacySourceReceipt);
 		if (opts.claimLocalOrigin) claimLocalOrigin(db, opts.memoryId, deviceId);
 		d.update(schema.memoryItems)
 			.set({
@@ -2999,47 +3021,6 @@ function storedCopyWithheld(copy: StoredMemoryCopy, duplicated: ReadonlySet<stri
 	return importKey != null && duplicated.has(copyScopeKey(importKey, copy.scopeId));
 }
 
-/** A memory's import key and scope, as one key of a page's duplicate set. */
-function copyScopeKey(importKey: string, scopeId: string | null): string {
-	return `${importKey}\u0000${scopeId ?? ""}`;
-}
-
-/** SQLite placeholders per IN list, well under its bound-parameter limit. */
-const PAGE_LOOKUP_CHUNK = 500;
-
-function chunked<T>(values: readonly T[]): T[][] {
-	const chunks: T[][] = [];
-	for (let start = 0; start < values.length; start += PAGE_LOOKUP_CHUNK)
-		chunks.push(values.slice(start, start + PAGE_LOOKUP_CHUNK));
-	return chunks;
-}
-
-/**
- * The keys among a page's memories that this device stores more than once in
- * one scope, by copyScopeKey. One query per 500 keys, on the import key index,
- * so the cost follows the page, not the store.
- */
-function duplicatedCopyKeys(
-	db: Database,
-	memories: Iterable<{ import_key?: string | null }>,
-): Set<string> {
-	const keys = [...new Set([...memories].map((memory) => cleanText(memory.import_key)))].filter(
-		(key): key is string => key != null,
-	);
-	const duplicated = new Set<string>();
-	for (const chunk of chunked(keys)) {
-		const rows = db
-			.prepare(
-				`SELECT import_key, scope_id FROM memory_items
-				 WHERE import_key IN (${chunk.map(() => "?").join(", ")})
-				 GROUP BY import_key, scope_id HAVING COUNT(*) > 1`,
-			)
-			.all(...chunk) as Array<{ import_key: string; scope_id: string | null }>;
-		for (const row of rows) duplicated.add(copyScopeKey(row.import_key, row.scope_id));
-	}
-	return duplicated;
-}
-
 /** Whether the op carries a memory's content, as against a tombstone, cleanup or move retraction. */
 function opCarriesMemoryContent(
 	op: ReplicationOp,
@@ -3156,7 +3137,7 @@ function storedCopiesForOps(db: Database, ops: ReplicationOp[]): Map<string, Cur
 	const copies = new Map<string, CurrentCopy>();
 	if (!tableExists(db, "replication_op_copies")) return copies;
 	const opIds = ops.filter((op) => op.entity_type === "memory_item").map((op) => op.op_id);
-	for (const chunk of chunked(opIds)) {
+	for (const chunk of chunkCopyLookups(opIds)) {
 		const rows = db
 			.prepare(
 				`SELECT op_copy.op_id AS page_op_id, memory.*, session.project AS session_project

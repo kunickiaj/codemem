@@ -207,6 +207,7 @@ it("moves verified authored rows once, preserves opaque-name evidence and stamps
 	];
 	expect(await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment)).toEqual({
 		moved: 1,
+		duplicateCopy: 0,
 		conflictingName: 1,
 		unverifiedAuthor: 1,
 		syntheticSession: 1,
@@ -239,6 +240,38 @@ it("moves verified authored rows once, preserves opaque-name evidence and stamps
 	).toMatchObject({ moved: 0 });
 	expect(ops()).toHaveLength(2);
 });
+
+it.each(["shared", "private"] as const)(
+	"leaves duplicate source copies alone when the sibling is %s",
+	async (siblingVisibility) => {
+		const f = await committedFixture();
+		const authored = addCopy(1);
+		const ambiguous = addCopy(2);
+		addCopy(2);
+		db.prepare(
+			"UPDATE memory_items SET visibility = ? WHERE id = (SELECT MAX(id) FROM memory_items)",
+		).run(siblingVisibility);
+
+		const duplicateRows = db.prepare(
+			"SELECT id, import_key, scope_id, rev, metadata_json FROM memory_items WHERE import_key = ? ORDER BY id",
+		);
+		const before = duplicateRows.all(ambiguous);
+		expect(before).toHaveLength(2);
+		expect(
+			await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+		).toMatchObject({ moved: 1, duplicateCopy: siblingVisibility === "shared" ? 2 : 1 });
+		expect(duplicateRows.all(ambiguous)).toEqual(before);
+		expect(scopeOf(authored)).toBe(f.key.destinationScopeId);
+		expect(ops().map(({ entity_id, scope_id }) => [entity_id, scope_id])).toEqual([
+			[authored, f.key.sourceScopeId],
+			[authored, f.key.destinationScopeId],
+		]);
+		const receiptCount = db.prepare(
+			"SELECT COUNT(*) FROM memory_items WHERE json_extract(metadata_json, '$.legacy_source_receipt') IS NOT NULL",
+		);
+		expect(receiptCount.pluck().get()).toBe(1);
+	},
+);
 
 it.each(["wrong key", "paused", "stale history", "denied destination"] as const)(
 	"does not back up or write a move with %s",

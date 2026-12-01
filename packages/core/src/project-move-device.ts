@@ -12,19 +12,16 @@ import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
 import type { AttachmentKey } from "./coordinator-source-attachment-types.js";
-import { type Database, fromJson, tableExists, toJson } from "./db.js";
+import { type Database, tableExists } from "./db.js";
 import { verifiedLocalKeyId } from "./device-retirement.js";
 import { readCommittedLegacyAssignment } from "./legacy-source-history-store.js";
-import {
-	LEGACY_SOURCE_RECEIPT_FIELD,
-	requireLegacySourceReceipt,
-} from "./legacy-source-receipt.js";
 import {
 	canClaimLocalOrigin,
 	claimLocalOrigin,
 	hasUnattributedOrigin,
 } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
+import { copyScopeKey, duplicatedCopyKeys } from "./memory-copy-lookups.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { readPrivateProjectAssignment } from "./opaque-project-assignment.js";
 import {
@@ -527,6 +524,8 @@ type NamedAttachmentStore = Pick<MemoryStore, "db" | "deviceId">;
 type NamedReassignmentWriter = (db: Database, options: RecordScopeReassignmentInput) => unknown;
 type NamedMoveCounts = {
 	moved: number;
+	/** Otherwise eligible rows with a same-key sibling in the source scope. */
+	duplicateCopy: number;
 	conflictingName: number;
 	unverifiedAuthor: number;
 	syntheticSession: number;
@@ -539,7 +538,6 @@ type NamedSourceRow = {
 	session_user: string | null;
 	session_tool_version: string | null;
 	session_cwd: string | null;
-	metadata_json: string | null;
 };
 
 function canWriteNamedAttachment(
@@ -594,7 +592,7 @@ function readyNamedAssignment(store: NamedAttachmentStore, key: AttachmentKey) {
 function namedSourceRows({ db, deviceId }: NamedAttachmentStore, source: string, after: number) {
 	return db
 		.prepare<[string, number, string, number], NamedSourceRow>(
-			`SELECT m.id, m.import_key, m.project, m.metadata_json,
+			`SELECT m.id, m.import_key, m.project,
 			s.project AS session_project, s.user AS session_user,
 			s.tool_version AS session_tool_version, s.cwd AS session_cwd
 		FROM memory_items m JOIN sessions s ON s.id = m.session_id
@@ -613,6 +611,7 @@ function namedRowDecision(
 	{ db, deviceId }: NamedAttachmentStore,
 	row: NamedSourceRow,
 	{ projectName, unnamedBeforeBinding }: ReturnType<typeof readyNamedAssignment>,
+	{ duplicateCopy }: { duplicateCopy: boolean },
 ): keyof NamedMoveCounts | null {
 	const wireName = normalizedName(row.session_project);
 	const storedName = normalizedName(row.project ?? row.session_project);
@@ -638,7 +637,7 @@ function namedRowDecision(
 				.get(row.import_key, unnamedBeforeBinding))
 	)
 		return null;
-	return "moved";
+	return duplicateCopy ? "duplicateCopy" : "moved";
 }
 
 function moveNamedRow(
@@ -648,21 +647,12 @@ function moveNamedRow(
 	proof: ReturnType<typeof readyNamedAssignment>["proof"],
 	write: NamedReassignmentWriter,
 ) {
-	requireLegacySourceReceipt(db, {
-		...key,
-		entityId: row.import_key,
-		authenticatedAuthor: deviceId,
-		proof,
-	});
-	db.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?").run(
-		toJson({ ...fromJson(row.metadata_json), [LEGACY_SOURCE_RECEIPT_FIELD]: proof }),
-		row.id,
-	);
 	write(db, {
 		memoryId: row.id,
 		deviceId,
 		operationId: key.attemptId,
 		projectFromSession: true,
+		legacySourceReceipt: proof,
 		oldScopeId: key.sourceScopeId,
 		newScopeId: key.destinationScopeId,
 	});
@@ -684,6 +674,7 @@ export async function restampCommittedNamedAttachment(
 	await ensureBackup(db);
 	const counts: NamedMoveCounts = {
 		moved: 0,
+		duplicateCopy: 0,
 		conflictingName: 0,
 		unverifiedAuthor: 0,
 		syntheticSession: 0,
@@ -694,8 +685,11 @@ export async function restampCommittedNamedAttachment(
 			.transaction(() => {
 				const assignment = readyNamedAssignment(store, key);
 				const rows = namedSourceRows(store, key.sourceScopeId, after);
+				const duplicated = duplicatedCopyKeys(db, rows);
 				for (const row of rows) {
-					const decision = namedRowDecision(store, row, assignment);
+					const decision = namedRowDecision(store, row, assignment, {
+						duplicateCopy: duplicated.has(copyScopeKey(row.import_key, key.sourceScopeId)),
+					});
 					if (!decision) continue;
 					if (decision === "moved") moveNamedRow(store, key, row, assignment.proof, write);
 					counts[decision]++;
