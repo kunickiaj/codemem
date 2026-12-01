@@ -13,10 +13,18 @@ import {
 	stageLegacySourceWithoutHistory,
 } from "./legacy-source-history-store.js";
 import {
+	LEGACY_SOURCE_RECEIPT_FIELD,
+	requireLegacySourceReceipt,
+} from "./legacy-source-receipt.js";
+import {
 	ensureMemoryScopeRetirementSchema,
 	recordMemoryScopeRetirement,
 } from "./memory-scope-retirement.js";
-import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
+import {
+	ensureMemorySourceIdentitySchema,
+	verifyAuthenticatedMemorySource,
+} from "./memory-source-identity.js";
+import { projectMovePairs } from "./project-move-arrival.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import {
 	applyReplicationOps,
@@ -26,7 +34,7 @@ import {
 	setReplicationCursor,
 } from "./sync-replication.js";
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
-import { initTestSchemaWithPeers } from "./test-utils.js";
+import { initTestSchemaWithPeers, insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const source = "scope-source";
@@ -143,17 +151,17 @@ function window(
 function applyAndAdvance(
 	ops: ReplicationOp[],
 	legacySourceInbound?: LegacySourceInboundWindow,
-	{ database = db, cursorScope = source } = {},
+	{ database = db, cursorScope = source, sender = peer } = {},
 ) {
 	return database
 		.transaction(() => {
 			const applied = applyReplicationOps(database, ops, local, undefined, {
-				activityPeerDeviceId: peer,
-				inboundScopeValidation: { peerDeviceId: peer, enabled: true },
+				activityPeerDeviceId: sender,
+				inboundScopeValidation: { peerDeviceId: sender, enabled: true },
 				legacySourceInbound,
 			});
 			if (applied.rejected === 0 && applied.errors.length === 0)
-				setReplicationCursor(database, peer, { lastApplied: nextCursor }, cursorScope);
+				setReplicationCursor(database, sender, { lastApplied: nextCursor }, cursorScope);
 			return applied;
 		})
 		.immediate();
@@ -188,6 +196,251 @@ it("requires the exact generation before writing memory, a receipt, or scoped cu
 	]);
 	expect(getReplicationCursor(db, peer, source)).toEqual([nextCursor, null]);
 	expect(getReplicationCursor(db, peer, unrelated)).toEqual([oldCursor, null]);
+});
+
+it("checks the current source generation before skipping an already applied op", () => {
+	const op = upsert("replayed-source-op", source);
+	install(db, attempt(1, "cancelled"));
+	expect(applyReplicationOps(db, [op], local)).toMatchObject({ applied: 1, errors: [] });
+	install(db, attempt(1, "cancelled"), attempt(2, "cancelled"));
+	expectSourceRefusal(() => applyAndAdvance([op], window(1)));
+});
+
+function receiptAttempt(overrides: Partial<LegacySourceHistoryEntry> = {}) {
+	const first = attempt(1, "committed");
+	return { ...first, key: { ...first.key, destinationScopeId: unrelated }, ...overrides };
+}
+
+function seedAuthoredCopy({ withBinding = true } = {}) {
+	ensureMemorySourceIdentitySchema(db);
+	const entityId = `memory-source-v1:${Buffer.from(peer).toString("base64url")}:00000000-0000-4000-8000-000000000002`;
+	if (withBinding)
+		db.transaction(() =>
+			verifyAuthenticatedMemorySource(db, { entityId, verifiedPeerDeviceId: peer }),
+		)();
+	expect(
+		applyReplicationOps(db, [upsert("authored-copy", source, { entityId })], local),
+	).toMatchObject({ applied: 1, errors: [] });
+	return entityId;
+}
+
+const receiptScope = window(undefined, { scopeId: unrelated });
+
+function moveWithReceipt(
+	entityId: string,
+	{
+		opType = "upsert",
+		generation = 2,
+		attemptId = "attempt-1",
+		assignmentId = "assignment-1",
+		oldScope = source,
+		origin = peer,
+		sender = peer,
+	}: {
+		opType?: string;
+		generation?: number;
+		attemptId?: string;
+		assignmentId?: string;
+		oldScope?: string;
+		origin?: string;
+		sender?: string;
+	} = {},
+) {
+	const op = upsert("authored-move", unrelated, { entityId, revision: 2 });
+	if (op.payload_json === null) throw new Error("expected fixture move payload");
+	const move = {
+		operation_id: "fixture-move",
+		memory_id: entityId,
+		old_scope_id: oldScope,
+		new_scope_id: unrelated,
+		revision: op.clock_rev,
+		side: "new",
+	};
+	return {
+		...op,
+		op_type: opType,
+		device_id: sender,
+		clock_device_id: sender,
+		payload_json: JSON.stringify({
+			...JSON.parse(op.payload_json),
+			...(opType === "reassign_scope" ? move : {}),
+			origin_device_id: origin,
+			metadata_json: {
+				last_scope_reassignment: move,
+				[LEGACY_SOURCE_RECEIPT_FIELD]: {
+					attempt_id: attemptId,
+					assignment_id: assignmentId,
+					source_generation: generation,
+				},
+			},
+		}),
+	};
+}
+
+it.each(["upsert", "reassign_scope"])(
+	"replaces an authenticated author's old copy by %s with the committed receipt at the current generation",
+	(opType) => {
+		const entityId = seedAuthoredCopy();
+		install(db, receiptAttempt(), attempt(2, "cancelled"));
+		expect(projectMovePairs(db)).toEqual([]);
+		expect(
+			applyAndAdvance([moveWithReceipt(entityId, { opType })], receiptScope, {
+				cursorScope: unrelated,
+			}),
+		).toMatchObject({ applied: 1, rejected: 0, errors: [] });
+		expect(
+			db.prepare("SELECT scope_id, rev FROM memory_items WHERE import_key = ?").all(entityId),
+		).toEqual([{ scope_id: unrelated, rev: 2 }]);
+		expect(getReplicationCursor(db, peer, unrelated)).toEqual([nextCursor, null]);
+		expect(getReplicationCursor(db, peer, source)).toEqual([oldCursor, null]);
+		expect(projectMovePairs(db)).toEqual([]);
+	},
+);
+
+it("checks a destination delete against the copy moved earlier in the same window", () => {
+	const entityId = seedAuthoredCopy();
+	install(db, receiptAttempt(), attempt(2, "cancelled"));
+	const move = moveWithReceipt(entityId);
+	const deletion: ReplicationOp = {
+		...upsert("destination-delete", unrelated, { entityId, revision: 3 }),
+		op_type: "delete",
+		payload_json: null,
+	};
+	const ops = [move, deletion];
+	expect(
+		applyAndAdvance(ops, { ...receiptScope, originalOps: ops }, { cursorScope: unrelated }),
+	).toMatchObject({ applied: 2, rejected: 0, errors: [] });
+	expect(
+		db
+			.prepare("SELECT scope_id, rev, active, deleted_at FROM memory_items WHERE import_key = ?")
+			.all(entityId),
+	).toEqual([{ scope_id: unrelated, rev: 3, active: 0, deleted_at: expect.any(String) }]);
+	expect(getReplicationCursor(db, peer, unrelated)).toEqual([nextCursor, null]);
+	expect(getReplicationCursor(db, peer, source)).toEqual([oldCursor, null]);
+});
+
+it("rolls back a receipt-backed move when a later delete still touches the legacy source", () => {
+	const entityId = seedAuthoredCopy();
+	const other = upsert("still-in-source", source);
+	expect(applyReplicationOps(db, [other], local)).toMatchObject({ applied: 1, errors: [] });
+	install(db, receiptAttempt(), attempt(2, "cancelled"));
+	const move = moveWithReceipt(entityId);
+	const deletion: ReplicationOp = {
+		...upsert("cross-source-delete", unrelated, { entityId: other.entity_id, revision: 2 }),
+		op_type: "delete",
+		payload_json: null,
+	};
+	const ops = [move, deletion];
+	expectSourceRefusal(() =>
+		applyAndAdvance(ops, { ...receiptScope, originalOps: ops }, { cursorScope: unrelated }),
+	);
+	expectSourceRefusal(() =>
+		applyAndAdvance([move], { ...receiptScope, originalOps: ops }, { cursorScope: unrelated }),
+	);
+	expect(getReplicationCursor(db, peer, unrelated)).toEqual([oldCursor, null]);
+});
+
+it("rejects stale, mismatched, or non-authored copies without moving the destination cursor", () => {
+	const entityId = seedAuthoredCopy();
+	install(db, receiptAttempt(), attempt(2, "cancelled"));
+	for (const invalid of [
+		{ generation: 1 },
+		{ generation: 3 },
+		{ attemptId: "attempt-2", assignmentId: "assignment-2" },
+		{ attemptId: "unknown-attempt" },
+		{ assignmentId: "different-assignment" },
+		{ oldScope: "different-source" },
+		{ origin: "replica-carrier" },
+		{ opType: "delete" },
+	]) {
+		expectSourceRefusal(() =>
+			applyAndAdvance([moveWithReceipt(entityId, invalid)], receiptScope, {
+				cursorScope: unrelated,
+			}),
+		);
+		expect(getReplicationCursor(db, peer, unrelated)).toEqual([oldCursor, null]);
+	}
+});
+
+it.each(["destination", "cohort", "binding"] as const)(
+	"rejects a receipt without the exact %s proof",
+	(mismatch) => {
+		const entityId = seedAuthoredCopy({ withBinding: mismatch !== "binding" });
+		let first = receiptAttempt();
+		if (mismatch === "destination")
+			first = { ...first, key: { ...first.key, destinationScopeId: "another-destination" } };
+		if (mismatch === "cohort") first = { ...first, participantDeviceIds: [local] };
+		install(db, first, attempt(2, "cancelled"));
+		expectSourceRefusal(() => applyAndAdvance([moveWithReceipt(entityId)], receiptScope));
+	},
+);
+
+it("does not make a paired replica carrier the author, even with access to both scopes", async () => {
+	const entityId = seedAuthoredCopy();
+	install(db, receiptAttempt(), attempt(2, "cancelled"));
+	const sender = "replica-carrier";
+	insertTestPeer(db, sender);
+	for (const scopeId of [source, unrelated])
+		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch, updated_at)
+			VALUES (?, ?, 'member', 'active', 1, ?)`).run(scopeId, sender, time);
+	await refreshTestScopeRows(db);
+	const forwarded = moveWithReceipt(entityId, { sender, origin: sender });
+	expectSourceRefusal(() => applyAndAdvance([forwarded], receiptScope, { sender }));
+});
+
+it("does not authorize a caller without peer validation or available current history", () => {
+	const entityId = seedAuthoredCopy();
+	const first = receiptAttempt();
+	install(db, first, attempt(2, "prepared"));
+	const move = moveWithReceipt(entityId);
+	expectSourceRefusal(() => applyAndAdvance([move], receiptScope));
+	install(db, first, attempt(2, "cancelled"));
+	holdLegacySourcesWithoutFreshHistory(db, [source]);
+	expectSourceRefusal(() => applyAndAdvance([move], receiptScope));
+	install(db, first, attempt(2, "cancelled"));
+	expectSourceRefusal(() =>
+		applyReplicationOps(db, [move], local, undefined, {
+			activityPeerDeviceId: peer,
+			legacySourceInbound: receiptScope,
+		}),
+	);
+});
+
+it.each([source, unrelated])(
+	"does not replace a copy without current access to %s",
+	async (scopeId) => {
+		const entityId = seedAuthoredCopy();
+		install(db, receiptAttempt(), attempt(2, "cancelled"));
+		db.prepare("DELETE FROM scope_memberships WHERE scope_id = ? AND device_id = ?").run(
+			scopeId,
+			peer,
+		);
+		await refreshTestScopeRows(db);
+		expectSourceRefusal(() => applyAndAdvance([moveWithReceipt(entityId)], receiptScope));
+	},
+);
+
+it("does not treat a local-only destination as authorized by receipt history", () => {
+	const entityId = seedAuthoredCopy();
+	install(db, receiptAttempt(), attempt(2, "cancelled"));
+	db.prepare("UPDATE replication_scopes SET authority_type = 'local' WHERE scope_id = ?").run(
+		unrelated,
+	);
+	expectSourceRefusal(() => applyAndAdvance([moveWithReceipt(entityId)], receiptScope));
+});
+
+it("cannot validate a committed receipt outside a transaction", () => {
+	const entityId = seedAuthoredCopy();
+	install(db, receiptAttempt(), attempt(2, "cancelled"));
+	expectSourceRefusal(() =>
+		requireLegacySourceReceipt(db, {
+			sourceScopeId: source,
+			destinationScopeId: unrelated,
+			entityId,
+			authenticatedAuthor: peer,
+			proof: { attempt_id: "attempt-1", assignment_id: "assignment-1", source_generation: 2 },
+		}),
+	);
 });
 
 it("checks a scoped empty window and original cleanup targets after visibility filtering", () => {
