@@ -12,6 +12,7 @@ import {
 	type ProjectBoundaryMigrationState,
 	recordProjectBoundaryMigration,
 } from "./project-boundary-migration-records.js";
+import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -113,6 +114,7 @@ function snapshotItem(
 	scopeId: string,
 	rev = 3,
 	opType: SyncMemorySnapshotItem["op_type"] = "upsert",
+	origin?: string,
 ): SyncMemorySnapshotItem {
 	return {
 		entity_id: KEY,
@@ -126,6 +128,7 @@ function snapshotItem(
 			workspace_id: "shared:default",
 			created_at: NOW,
 			metadata_json: { clock_device_id: AUTHOR },
+			origin_device_id: origin,
 			scope_id: scopeId,
 		}),
 		clock_rev: rev,
@@ -146,11 +149,14 @@ function resetInfo(scopeId: string): SyncResetRequired {
 	};
 }
 
-function record(state: ProjectBoundaryMigrationState, overrides: { boundary?: string } = {}) {
+function record(
+	state: ProjectBoundaryMigrationState,
+	overrides: { boundary?: string; additionalSources?: string[] } = {},
+) {
 	recordProjectBoundaryMigration(db, {
 		boundaryScopeId: overrides.boundary ?? BOUNDARY,
 		sourceScopeId: SOURCE,
-		additionalSourceScopeIds: [SECOND_SOURCE],
+		additionalSourceScopeIds: overrides.additionalSources ?? [SECOND_SOURCE],
 		state,
 		generation: 1,
 		now: NOW,
@@ -313,6 +319,62 @@ it.each(SNAPSHOT_PATHS)(
 		expect(createHash("sha256").update(db.serialize()).digest("hex")).toBe(before);
 		expect(copies()).toEqual([{ ...olderCopy, scope_id: BOUNDARY }]);
 		expect(getReplicationCursor(db, AUTHOR, SOURCE)).toEqual([null, null]);
+	},
+);
+
+it.each(SNAPSHOT_PATHS)(
+	"applies unrelated source content past a stale item retained in the boundary ($path)",
+	({ apply }) => {
+		record("committed", { additionalSources: [] });
+		holdCopy({ scopeId: BOUNDARY, rev: 5 });
+		const options = stageSourceBaseline();
+		const stale = snapshotItem(SOURCE, 3, "upsert", AUTHOR);
+		const fresh = { ...stale, entity_id: "unrelated-source-item" };
+		const reset = resetInfo(SOURCE);
+		const boundaryRow = () =>
+			db
+				.prepare("SELECT * FROM memory_items WHERE scope_id = ? AND import_key = ?")
+				.get(BOUNDARY, KEY);
+		const before = boundaryRow();
+
+		expect(apply(db, AUTHOR, [stale, fresh], reset, undefined, options)).toMatchObject({
+			ok: true,
+			applied: 1,
+			deleted: 0,
+		});
+		expect(boundaryRow()).toEqual(before);
+		expect(
+			db.prepare("SELECT import_key FROM memory_items WHERE scope_id = ?").pluck().all(SOURCE),
+		).toEqual([fresh.entity_id]);
+		expect(getReplicationCursor(db, AUTHOR, SOURCE)).toEqual([reset.baseline_cursor, null]);
+	},
+);
+
+it.each(SNAPSHOT_PATHS)(
+	"still fences a boundary discard from a stale source item ($path)",
+	({ apply }) => {
+		record("committed", { additionalSources: [] });
+		holdCopy({ scopeId: BOUNDARY });
+		const options = stageSourceBaseline();
+		retainPersonMoveDelete(db, {
+			key: KEY,
+			scopeId: SOURCE,
+			author: AUTHOR,
+			clock: [5, SNAPSHOT_TIME, AUTHOR],
+			verified: true,
+		});
+		const stale = snapshotItem(SOURCE, 3, "upsert", AUTHOR);
+		const reset = resetInfo(SOURCE);
+		const digest = () => createHash("sha256").update(db.serialize()).digest("hex");
+		const before = digest();
+
+		expect(() => apply(db, AUTHOR, [stale], reset, undefined, options)).toThrow(
+			expect.objectContaining({ name: "TransferPausedError", scopeId: SOURCE }),
+		);
+		expect(digest()).toBe(before);
+		expect(getReplicationCursor(db, AUTHOR, SOURCE)).toEqual([null, null]);
+		expect(apply(db, AUTHOR, [stale], reset)).toMatchObject({ ok: true, applied: 0, deleted: 1 });
+		expect(copies()).toEqual([]);
 	},
 );
 

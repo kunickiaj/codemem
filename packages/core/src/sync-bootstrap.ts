@@ -24,6 +24,7 @@ import {
 	deleteMoveCopy,
 	keepMoveCopy,
 	type MoveArrival,
+	type MoveArrivalPlan,
 	markProjectMoveDeletion,
 	markProjectMoveRetraction,
 	projectMovePairs,
@@ -748,7 +749,8 @@ function applyMoveSnapshotItem(
 	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
 	requirePlannedSnapshotWrites(target, plan);
 	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
-	if (plan.action === "move" || plan.action === "none") {
+	if (plan.action === "none") return 0;
+	if (plan.action === "move") {
 		keepMoveCopy(target.db, plan);
 		return 0;
 	}
@@ -763,11 +765,14 @@ function applyMoveSnapshotItem(
 	return addSnapshotItem(target, { ...item, payload_json: toJson(payload) }, null, plan.scopeId);
 }
 
-function requirePlannedSnapshotWrites(
-	target: SnapshotTarget,
-	plan: { copyId: number | null; discardCopyIds?: number[]; scopeId: string },
-) {
-	const ids = [...(plan.discardCopyIds ?? []), ...(plan.copyId === null ? [] : [plan.copyId])];
+function requirePlannedSnapshotWrites(target: SnapshotTarget, plan: MoveArrivalPlan) {
+	const discards = plan.discardCopyIds ?? [];
+	// A stale arrival can name a surviving copy and its scope without writing either.
+	if (plan.action === "none") {
+		requireSnapshotCopyWrites(target, discards);
+		return;
+	}
+	const ids = plan.copyId === null ? discards : [...discards, plan.copyId];
 	requireSnapshotCopyWrites(target, ids, plan.scopeId);
 }
 
