@@ -133,3 +133,27 @@ export const ACKNOWLEDGE_ATTACHMENT_SQL = `WITH ${ACKNOWLEDGE_CTES}
 export const READ_CURRENT_ATTACHMENT_ACK_SQL = `WITH ${ACKNOWLEDGE_CTES},
 	eligible AS (${ACKNOWLEDGE_ELIGIBLE})
 	SELECT device_id FROM eligible JOIN ${ACKS} USING(attempt_id, device_id, key_id)`;
+
+// Recovery must work after membership churn, but only the original enrolled initiator
+// can use it. The approved enrollment tuple remains the provenance for the attempt.
+const RECOVERY_CTES = `${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL},
+	recoverable AS (
+		SELECT a.*, a.expires_at_ms <= ${ATTACHMENT_CLOCK_SQL} AS expired
+		FROM attempt a JOIN request q USING(attempt_id) CROSS JOIN live
+		WHERE a.initiator_device_id = q.actor_id AND a.source_generation = ?
+			AND initiator IS NOT NULL AND initiator IS json_extract(a.approval_json, '$.initiator')
+			AND json_extract(initiator, '$[1]') = ?
+			AND EXISTS (SELECT 1 FROM groups WHERE group_id = q.group_id AND archived_at IS NULL)
+	)`;
+
+export const READ_ATTACHMENT_RECOVERY_SQL = `WITH ${RECOVERY_CTES}
+	SELECT a.state, a.expired FROM recoverable a
+	WHERE a.state <> 'committed' OR EXISTS (
+		SELECT 1 FROM ${ATTACHMENTS} t WHERE t.attempt_id = a.attempt_id
+			AND t.assignment_id = a.assignment_id AND t.source_scope_id = a.source_scope_id
+			AND t.destination_scope_id = a.destination_scope_id
+	)`;
+
+export const CANCEL_EXPIRED_ATTACHMENT_RECOVERY_SQL = `WITH ${RECOVERY_CTES}
+	UPDATE ${ATTEMPTS} SET state = 'cancelled'
+	WHERE attempt_id IN (SELECT attempt_id FROM recoverable WHERE state = 'prepared' AND expired = 1)`;

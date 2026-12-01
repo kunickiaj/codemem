@@ -18,6 +18,8 @@ import type {
 	AttachmentKey,
 	SourceAttachmentAckProof,
 	SourceAttachmentAckResult,
+	SourceAttachmentRecoveryAction,
+	SourceAttachmentRecoveryResult,
 } from "./coordinator-source-attachment-types.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
@@ -575,6 +577,11 @@ export interface CoordinatorStore
 		key: AttachmentKey,
 		proof: SourceAttachmentAckProof,
 	): Promise<SourceAttachmentAckResult>;
+	recoverSourceAttachment?(
+		key: AttachmentKey,
+		action: SourceAttachmentRecoveryAction,
+		proof: SourceAttachmentAckProof,
+	): Promise<SourceAttachmentRecoveryResult>;
 	createGroup(groupId: string, displayName?: string | null): Promise<void>;
 	getGroup(groupId: string): Promise<CoordinatorGroup | null>;
 	listGroups(includeArchived?: boolean): Promise<CoordinatorGroup[]>;

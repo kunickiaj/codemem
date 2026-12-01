@@ -20,6 +20,10 @@ import {
 	readSourceAttachmentAck,
 	SOURCE_ATTACHMENT_ACK_PATH,
 } from "./source-attachment-ack-wire.js";
+import {
+	readSourceAttachmentRecovery,
+	SOURCE_ATTACHMENT_RECOVERY_PATH,
+} from "./source-attachment-recovery-wire.js";
 
 // Room for MAX_PROJECT_MOVE_EXCLUSIONS device IDs of ordinary length.
 const MAX_BODY_BYTES = 96 * 1024;
@@ -46,6 +50,7 @@ interface ProjectMoveRouteDeps extends Pick<DeviceAuthLinkDeps, "rateLimitedResp
 	readRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array | null>;
 	parseJsonObject(raw: Uint8Array): Record<string, unknown> | null;
 	sourceAttachmentAck?: boolean;
+	testSourceAttachmentRecovery?: boolean;
 }
 
 const text = (data: Record<string, unknown>, key: string) =>
@@ -200,8 +205,46 @@ export function registerCoordinatorProjectMoveRoutes(app: Hono, deps: ProjectMov
 	app.get(PROJECT_MOVES_PATH, (c) => listMoves(c, deps));
 	if (deps.sourceAttachmentAck === true)
 		app.post(SOURCE_ATTACHMENT_ACK_PATH, (c) => acknowledgeSource(c, deps));
+	if (deps.testSourceAttachmentRecovery === true)
+		app.post(SOURCE_ATTACHMENT_RECOVERY_PATH, (c) => recoverSource(c, deps));
 	app.put(PROJECT_INVENTORY_PATH, (c) => putInventory(c, deps));
 	app.get(ADMIN_PROJECT_INVENTORY_PATH, (c) => listInventory(c, deps));
+}
+
+async function recoverSource(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
+	c.header("Cache-Control", "no-store");
+	const admin = deps.authorizeAdmin(c.req.header("X-Codemem-Coordinator-Admin"));
+	if (!admin.ok)
+		return (
+			deps.rateLimitedResponse(c, c.req.path, { authenticated: false }) ??
+			c.json({ error: admin.error }, 401)
+		);
+	if (new URL(c.req.url).search) return c.json({ error: "invalid_source_recovery" }, 400);
+	const raw = await deps.readRequestBytes(c, 4096);
+	if (!raw) return c.json({ error: "body_too_large" }, 413);
+	const request = readSourceAttachmentRecovery(deps.parseJsonObject(raw));
+	if (!request) return c.json({ error: "invalid_source_recovery" }, 400);
+	const { key, action, sourceGeneration } = request;
+	const store = deps.storeFactory();
+	try {
+		const caller = await signedCaller(c, deps, store, key.groupId, raw);
+		if (caller instanceof Response) return caller;
+		const nonce = c.req.header("X-Opencode-Nonce");
+		const keyId = await ed25519KeyIdForRevocation(caller.public_key);
+		if (!nonce || !keyId || !store.recoverSourceAttachment)
+			return c.json({ error: "source_recovery_unavailable" }, 503);
+		const result = await store.recoverSourceAttachment(key, action, {
+			deviceId: caller.device_id,
+			keyId,
+			sourceGeneration,
+		});
+		if (result.kind === "refused") return c.json({ error: result.reason }, 409);
+		return c.json({ kind: result.kind, request_nonce: nonce });
+	} catch {
+		return c.json({ error: "source_recovery_unavailable" }, 503);
+	} finally {
+		await store.close();
+	}
 }
 
 async function acknowledgeSource(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {

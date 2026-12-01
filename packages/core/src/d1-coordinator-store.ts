@@ -2754,6 +2754,12 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		return this.sourceAttachments.readSourceHistory(groupId, sourceScopeId);
 	}
 
+	recoverSourceAttachment(
+		...args: Parameters<NonNullable<CoordinatorStore["recoverSourceAttachment"]>>
+	) {
+		return this.sourceAttachments.recoverAttempt(...args);
+	}
+
 	acknowledgeSourceAttachment(
 		...args: Parameters<NonNullable<CoordinatorStore["acknowledgeSourceAttachment"]>>
 	) {

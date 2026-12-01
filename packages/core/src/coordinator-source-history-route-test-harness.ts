@@ -9,6 +9,7 @@ import {
 	SOURCE_ATTACHMENT_ACK_PATH,
 	sourceAttachmentAckFields,
 } from "./source-attachment-ack-wire.js";
+import { SOURCE_ATTACHMENT_RECOVERY_PATH } from "./source-attachment-recovery-wire.js";
 import { buildCanonicalRequest, SIGNATURE_VERSION } from "./sync-auth.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -273,7 +274,11 @@ function verifyMutationsStayDisabled(withRoute: WithHistoryRoute) {
 	it("does not register any source attachment mutation routes", () =>
 		withRoute(async (fixture) => {
 			const f = await seed(fixture, "route-history-no-mutations");
-			for (const path of ["/v1/project-moves/ack", "/v1/project-moves/test-attachment"]) {
+			for (const path of [
+				SOURCE_ATTACHMENT_ACK_PATH,
+				"/v1/project-moves/test-attachment",
+				SOURCE_ATTACHMENT_RECOVERY_PATH,
+			]) {
 				const proof = signed(f.member, path, { method: "POST", body: "{}" });
 				const response = await f.send(path, proof.init);
 				expect(response.status).toBe(404);
@@ -370,5 +375,149 @@ export function registerSourceAckRouteContract(withRoute: WithHistoryRoute) {
 			expect(await (await f.send(f.legacy, signed(f.member, f.legacy).init)).json()).toEqual({
 				moves: [],
 			});
+		}));
+}
+
+export const recoveryFixtureAdmin = "fixture-recovery-admin";
+
+async function prepareRecoveryFixture(fixture: RouteFixture, groupId: string) {
+	const f = await seed(fixture, groupId);
+	const key = await prepare(f);
+	const fields = sourceAttachmentAckFields(key, 1);
+	const call = async (body: object, caller = f.member, admin = recoveryFixtureAdmin) => {
+		const proof = signed(caller, SOURCE_ATTACHMENT_RECOVERY_PATH, {
+			method: "POST",
+			body: JSON.stringify(body),
+		});
+		const headers = new Headers(proof.init.headers);
+		headers.set("X-Codemem-Coordinator-Admin", admin);
+		return {
+			response: await f.send(SOURCE_ATTACHMENT_RECOVERY_PATH, { ...proof.init, headers }),
+			nonce: proof.nonce,
+		};
+	};
+	const attempt = () =>
+		f.backend.all({
+			...stmt(
+				"SELECT * FROM coordinator_source_attachment_attempts WHERE attempt_id = ?",
+				key.attemptId,
+			),
+			read: true,
+		});
+	const expire = () =>
+		f.backend.batch([
+			stmt(
+				"UPDATE coordinator_source_attachment_attempts SET expires_at_ms = 0 WHERE attempt_id = ?",
+				key.attemptId,
+			),
+		]);
+	return { ...f, key, fields, call, attempt, expire };
+}
+
+async function expectRecoveryState(
+	result: Awaited<ReturnType<Awaited<ReturnType<typeof prepareRecoveryFixture>>["call"]>>,
+	kind: "prepared" | "expired" | "cancelled" | "committed",
+) {
+	expectNoStore(result.response, 200);
+	expect(await result.response.json()).toEqual({ kind, request_nonce: result.nonce });
+}
+
+function verifyExpiryRecovery(withRoute: WithHistoryRoute) {
+	it("only cancels the exact expired attempt and retains approved provenance after source churn", () =>
+		withRoute(async (fixture) => {
+			const f = await prepareRecoveryFixture(fixture, "route-recovery");
+			const inspect = { ...f.fields, action: "inspect" };
+			const cancel = { ...f.fields, action: "cancel_expired" };
+			await expectRecoveryState(await f.call(inspect), "prepared");
+			expectNoStore((await f.call(cancel)).response, 409);
+			expectNoStore((await f.call(cancel, f.outsider)).response, 409);
+			expectNoStore((await f.call(cancel, f.member, "incorrect")).response, 401);
+			expectNoStore((await f.call({ ...cancel, attempt_id: "another" })).response, 409);
+			expectNoStore((await f.call({ ...cancel, source_generation: 2 })).response, 409);
+			expectNoStore((await f.call({ ...cancel, project_name: "private" })).response, 400);
+			await f.expire();
+			await f.backend.batch([
+				stmt(
+					"DELETE FROM coordinator_scope_memberships WHERE scope_id = ? AND device_id = ?",
+					f.scopeId,
+					f.member.id,
+				),
+			]);
+			const before = (await f.attempt()) as { results: Array<Record<string, unknown>> };
+			await expectRecoveryState(await f.call(inspect), "expired");
+			await expectRecoveryState(await f.call(cancel), "cancelled");
+			await expectRecoveryState(await f.call(cancel), "cancelled");
+			expect(await f.attempt()).toMatchObject({
+				results: [{ ...before.results[0], state: "cancelled" }],
+			});
+			expect(await (await f.send(f.legacy, signed(f.member, f.legacy).init)).json()).toEqual({
+				moves: [],
+			});
+		}));
+}
+
+function verifyRecoveryProof(withRoute: WithHistoryRoute) {
+	it("refuses the same signed key after its stored enrollment tuple changes", () =>
+		withRoute(async (fixture) => {
+			const f = await prepareRecoveryFixture(fixture, "route-recovery-enrollment");
+			await f.expire();
+			await f.backend.batch([
+				stmt(
+					`UPDATE enrolled_devices SET created_at = 're-enrolled'
+					WHERE group_id = ? AND device_id = ?`,
+					f.groupId,
+					f.member.id,
+				),
+			]);
+			expectNoStore((await f.call({ ...f.fields, action: "cancel_expired" })).response, 409);
+			expect(await f.attempt()).toMatchObject({ results: [{ state: "prepared" }] });
+		}));
+
+	it("only reports committed with an exact durable receipt and never cancels it", () =>
+		withRoute(async (fixture) => {
+			const f = await prepareRecoveryFixture(fixture, "route-recovery-terminal");
+			const inspect = { ...f.fields, action: "inspect" };
+			await f.backend.batch([
+				stmt(
+					"UPDATE coordinator_source_attachment_attempts SET state = 'committed' WHERE attempt_id = ?",
+					f.key.attemptId,
+				),
+			]);
+			expectNoStore((await f.call(inspect)).response, 409);
+			await f.backend.batch([
+				stmt(
+					`INSERT INTO coordinator_source_attachments
+					(attempt_id, assignment_id, source_scope_id, destination_scope_id, committed_at_ms)
+					VALUES (?, ?, ?, ?, 1)`,
+					f.key.attemptId,
+					f.key.assignmentId,
+					f.scopeId,
+					f.managed,
+				),
+			]);
+			await expectRecoveryState(await f.call(inspect), "committed");
+			expectNoStore((await f.call({ ...f.fields, action: "cancel_expired" })).response, 409);
+			expect(await f.attempt()).toMatchObject({ results: [{ state: "committed" }] });
+		}));
+}
+
+export function registerSourceRecoveryRouteContract(withRoute: WithHistoryRoute) {
+	verifyExpiryRecovery(withRoute);
+	verifyRecoveryProof(withRoute);
+	it("refuses to prepare opaque IDs that the wire reader cannot read", () =>
+		withRoute(async (fixture) => {
+			const f = await prepareRecoveryFixture(fixture, "route-recovery-opaque-length");
+			const ops = new SourceAttachmentOperations(f.backend);
+			const approval = await ops.preview(f.key, f.member.id);
+			if (!approval) throw new Error("expected fixture approval");
+			await expect(
+				ops.prepareApproved(
+					{
+						...approval,
+						key: { ...f.key, attemptId: "x".repeat(257) },
+					},
+					{ expiresAtMs: Date.UTC(2099, 0), adminDeviceId: f.member.id },
+				),
+			).rejects.toThrow("source_attachment_invalid_key");
 		}));
 }

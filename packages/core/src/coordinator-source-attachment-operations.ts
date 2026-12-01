@@ -8,15 +8,22 @@ import {
 	ATTACHMENT_REQUEST_SQL,
 	ATTACHMENTS,
 	ATTEMPTS,
+	CANCEL_EXPIRED_ATTACHMENT_RECOVERY_SQL,
 	READ_ABSENT_ATTACHMENT_AUDIENCE_SQL,
 	READ_ATTACHMENT_AUDIENCE_SQL,
+	READ_ATTACHMENT_RECOVERY_SQL,
 	READ_CURRENT_ATTACHMENT_ACK_SQL,
 } from "./coordinator-source-attachment-sql.js";
 import { SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL } from "./coordinator-source-attachment-storage.js";
-import type {
-	AttachmentKey,
-	CoordinatorAttachmentEvidence,
-	SourceAttachmentAckResult,
+import {
+	type AttachmentKey,
+	attachmentWireKey,
+	type CoordinatorAttachmentEvidence,
+	readAttachmentWireKey,
+	type SourceAttachmentAckProof,
+	type SourceAttachmentAckResult,
+	type SourceAttachmentRecoveryAction,
+	type SourceAttachmentRecoveryResult,
 } from "./coordinator-source-attachment-types.js";
 import {
 	type LegacySourceHistory,
@@ -68,9 +75,9 @@ function keyValues({
 }: AttachmentKey) {
 	const ids = [attemptId, assignmentId, groupId, sourceScopeId, destinationScopeId];
 	if (
-		ids.some((id) => typeof id !== "string" || !id || id !== id.trim() || id.includes("\0")) ||
-		sourceScopeId === destinationScopeId ||
-		attemptId === assignmentId
+		!readAttachmentWireKey(
+			attachmentWireKey({ attemptId, assignmentId, groupId, sourceScopeId, destinationScopeId }),
+		)
 	)
 		throw new Error("source_attachment_invalid_key");
 	return ids;
@@ -494,5 +501,29 @@ export class SourceAttachmentOperations {
 		if (saved?.state === "cancelled") return { kind: "cancelled" } as const;
 		if (saved?.state === "committed") return refuse("terminal_conflict");
 		return refuse(saved ? "attempt_not_expired" : "attempt_mismatch");
+	}
+
+	/** Recheck the original enrolled initiator and generation in the same batch as cancellation. */
+	async recoverAttempt(
+		key: AttachmentKey,
+		action: SourceAttachmentRecoveryAction,
+		proof: SourceAttachmentAckProof,
+	): Promise<SourceAttachmentRecoveryResult> {
+		const values = [...facts(key, proof.deviceId), proof.sourceGeneration, proof.keyId];
+		const inspect = read(READ_ATTACHMENT_RECOVERY_SQL, ...values);
+		const observed =
+			action === "cancel_expired"
+				? (
+						await this.backend.batch([
+							write(CANCEL_EXPIRED_ATTACHMENT_RECOVERY_SQL, ...values),
+							inspect,
+						])
+					)[1]
+				: await this.backend.all(inspect);
+		const row = first<{ state: "prepared" | "cancelled" | "committed"; expired: number }>(observed);
+		if (!row) return refuse("attempt_recovery_unavailable");
+		if (action === "cancel_expired" && row.state !== "cancelled")
+			return refuse(row.state === "committed" ? "terminal_conflict" : "attempt_not_expired");
+		return { kind: row.state === "prepared" && row.expired === 1 ? "expired" : row.state };
 	}
 }
