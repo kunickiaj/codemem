@@ -375,8 +375,7 @@ async function manualSyncReachability(
 			await refreshManualSyncAuthorization(store, options);
 		route = resolver.forPeer(store.db, peerId);
 	} catch {
-		// Match daemon retries: unavailable relay routing must not block direct sync.
-		return undefined;
+		route = resolver?.routeOnFailure?.(store.db, peerId);
 	}
 	if (!route) return undefined;
 	const signals = [resolver?.signal, route.signal].filter(

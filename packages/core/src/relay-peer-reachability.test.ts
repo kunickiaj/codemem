@@ -157,6 +157,27 @@ describe("relay peer reachability", () => {
 			{ scopeId: "space-b", logicalOrigin: RELAY_LOGICAL_ORIGIN, relay: groupTwo },
 		]);
 	});
+
+	it("keeps the full selection when rotating to an ordinary Space for the same peer", () => {
+		const legacySourceScopeIds = new Set(["space-a", "another-selected-space"]);
+		const resolver = createRelayPeerReachability({
+			coordinatorId: COORDINATOR,
+			clientForGroup: (groupId) => clients.get(groupId),
+			clients: () => [...clients.values()],
+			legacySourceScopeIds,
+		});
+		expect(resolver.forPeer(db, "peer")).toMatchObject({
+			scopeId: "space-a",
+			relay: groupOne,
+			legacySourceScopeIds,
+		});
+		expect(resolver.forPeer(db, "peer")).toMatchObject({
+			scopeId: "space-b",
+			relay: groupTwo,
+			legacySourceScopeIds,
+		});
+		expect(resolver.forPeer(db, "loner")).toBeUndefined();
+	});
 });
 
 describe("daemon relay permission revalidation", () => {
