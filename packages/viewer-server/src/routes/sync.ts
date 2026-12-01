@@ -245,6 +245,7 @@ import {
 	upsertCoordinatorGroupPreference,
 	upsertProjectScopeSettingsMappings,
 	VERSION,
+	verifiedLocalKeyId,
 	verifyDirectPeerSignature,
 	verifyRecipientReviewedIntent,
 	verifySignature,
@@ -255,9 +256,14 @@ import type { SyncPeerReachabilityResolver } from "@codemem/core/internal/relay-
 import {
 	type LegacySourceCutoffSelection,
 	legacySourceGenerationFields,
+	PRIVATE_PROJECT_ASSIGNMENT_PATH,
 	parseAccessCleanupPayload,
+	privateAssignmentFields,
 	readLegacySourceBodyAdmission,
 	readLegacySourceQueryAdmission,
+	readPreparedLegacyAssignment,
+	readPrivateAssignmentQuery,
+	readPrivateProjectAssignment,
 	requireLegacySourceAdmission,
 } from "@codemem/core/internal/relay-runtime";
 import {
@@ -474,6 +480,7 @@ interface SyncProtocolRouteOptions {
 	legacySourceChannelPostScopeIds?: ReadonlySet<string>;
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 	legacySourcePostScopeIds?: ReadonlySet<string>;
+	privateProjectAssignment?: boolean;
 	routeRateLimit?: {
 		limiter: InMemoryRequestRateLimiter;
 		readLimit: number;
@@ -6289,6 +6296,8 @@ interface SyncChannelReadOptions {
 	rateLimitedResponse: (c: Context, key: string, authenticated: boolean) => Response | null;
 }
 
+type ChannelReadSelection = DirectReadSelection & { privateProjectAssignment?: boolean };
+
 /**
  * Channel requests never reach the bootstrap-grant fallback in the plain read
  * handlers: their reads are answered here, after the channel binding check.
@@ -6296,12 +6305,17 @@ interface SyncChannelReadOptions {
 function registerSyncChannelRestriction(
 	app: Hono,
 	options: SyncChannelReadOptions,
-	readSources: DirectReadSelection,
+	readSources: ChannelReadSelection,
 ): void {
 	if (options.mode.kind === "plain-direct") return;
 	app.use("*", async (c, next) => {
 		const lane = c.req.query("lane") === COORDINATOR_FREE_LANE;
-		if (!channelRouteAllowed(options.mode, c.req.method, c.req.path, { lane })) {
+		if (
+			!channelRouteAllowed(options.mode, c.req.method, c.req.path, {
+				lane,
+				privateProjectAssignment: readSources.privateProjectAssignment,
+			})
+		) {
 			return c.json({ error: "not found" }, 404);
 		}
 		if (c.req.raw.signal.aborted) return c.json(unauthorizedPayload(), 401);
@@ -6358,6 +6372,8 @@ async function serveChannelRead(
 	}
 	const limited = rateLimitedResponse(c, auth.deviceId, true);
 	if (limited) return limited;
+	if (c.req.path === PRIVATE_PROJECT_ASSIGNMENT_PATH)
+		return servePrivateProjectAssignment(c, store, auth);
 	const requireScope = requiresScope(mode);
 	const maxEntryBytes = entryByteLimit(mode);
 	if (c.req.path !== "/v1/status")
@@ -6370,6 +6386,44 @@ async function serveChannelRead(
 		});
 	if (requireScope) return serveScopedStatus(c, store, auth);
 	return serveAuthenticatedStatus(c, store, auth);
+}
+
+function servePrivateProjectAssignment(
+	c: Context,
+	store: MemoryStore,
+	auth: AuthenticatedSyncPeer,
+) {
+	c.header("Cache-Control", "no-store");
+	const request = readPrivateAssignmentQuery(new URL(c.req.url).searchParams);
+	if (!request) return c.json({ error: "invalid_assignment" }, 400);
+	const { key, sourceGeneration } = request;
+	const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
+	return store.db.transaction(() => {
+		const prepared = readPreparedLegacyAssignment(store.db, key);
+		const scope = parseSyncScopeRequest(key.sourceScopeId, true, {
+			...syncScopeAuthorizationContext(store, auth, localDeviceId),
+			negotiatedCapability: negotiatedSyncCapability(c),
+		});
+		const peer = checkedCurrentPeerKey(store, auth.deviceId);
+		if (
+			!scope.ok ||
+			auth.signatureVersion !== 3 ||
+			!peer.ok ||
+			peer.publicKey !== auth.authenticatedPeerSigningKey ||
+			!prepared ||
+			prepared.sourceGeneration !== sourceGeneration ||
+			prepared.initiatorDeviceId !== localDeviceId ||
+			prepared.initiatorKeyId !== verifiedLocalKeyId(store.db, localDeviceId) ||
+			!prepared.participantDeviceIds.includes(auth.deviceId)
+		)
+			return c.json({ error: "assignment_unavailable" }, 403);
+		const binding = readPrivateProjectAssignment(store.db, key);
+		if (!binding) return c.json({ error: "assignment_unavailable" }, 403);
+		return c.json({
+			...privateAssignmentFields(key, sourceGeneration),
+			project_name: binding.projectName,
+		});
+	})();
 }
 
 function syncScopeProvided(provided: boolean, requireScope: boolean | undefined): boolean {
@@ -6569,12 +6623,13 @@ function grantStatusAnswer(c: Context, store: MemoryStore, mode: SyncServerMode)
 function protocolReadSources(
 	mode: SyncServerMode,
 	opts: SyncProtocolRouteOptions,
-): DirectReadSelection {
+): ChannelReadSelection {
 	if (mode.kind === "plain-direct")
 		return { selected: opts.legacySourceOpsScopeIds, other: opts.legacySourceSnapshotScopeIds };
 	return {
 		selected: opts.legacySourceChannelOpsScopeIds,
 		other: opts.legacySourceChannelSnapshotScopeIds,
+		privateProjectAssignment: opts.privateProjectAssignment,
 	};
 }
 
