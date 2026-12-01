@@ -132,8 +132,10 @@ export function projectMoveProvisioningStatements(input: {
 	deviceId: string;
 	excluded: string;
 	now: string;
+	auditKind?: "source_attachment";
 }): { create: Statement[]; audit: Statement } {
 	const { boundary, sourceScopeId, groupId, deviceId, excluded, now } = input;
+	const attachment = input.auditKind === "source_attachment";
 	return {
 		create: [
 			{
@@ -156,10 +158,16 @@ export function projectMoveProvisioningStatements(input: {
 			sql: `INSERT INTO coordinator_scope_membership_audit_log(effect_id, action, scope_id, device_id,
 				role, status, membership_epoch, previous_role, previous_status, previous_membership_epoch,
 				coordinator_id, group_id, actor_type, actor_id, manifest_hash, created_at)
-				SELECT 'project-move:' || scope_id || ':' || device_id, 'grant', scope_id, device_id, role,
+				SELECT ? || scope_id || ':' || device_id, 'grant', scope_id, device_id, role,
 				status, membership_epoch, NULL, NULL, NULL, coordinator_id, group_id, ?, ?, NULL, ?
 				FROM coordinator_scope_memberships WHERE scope_id = ?`,
-			values: [AUDIT_ACTOR, deviceId, now, boundary],
+			values: [
+				attachment ? "source-attachment:" : "project-move:",
+				attachment ? "source_attachment" : AUDIT_ACTOR,
+				deviceId,
+				now,
+				boundary,
+			],
 		},
 	};
 }

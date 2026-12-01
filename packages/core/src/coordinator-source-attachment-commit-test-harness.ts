@@ -468,7 +468,8 @@ function assertCreated(f: CreateFixture, result: CreatedState) {
 			...grant,
 			action: "grant",
 			actor_id: owner.adminDeviceId,
-			actor_type: "project_move",
+			actor_type: "source_attachment",
+			effect_id: `source-attachment:${f.key.destinationScopeId}:${grant.device_id}`,
 		})),
 	);
 	expect(result.receipts).toMatchObject([

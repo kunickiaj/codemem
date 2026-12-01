@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { expect, it } from "vitest";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
@@ -533,7 +533,9 @@ async function testApprovalFixture(
 	const key = {
 		groupId,
 		sourceScopeId: f.scopeId,
-		destinationScopeId: createDestination ? `managed-project:${"f".repeat(64)}` : f.managed,
+		destinationScopeId: createDestination
+			? `managed-project:${randomBytes(32).toString("hex")}`
+			: f.managed,
 		assignmentId: `${groupId}-reviewed-assignment`,
 		attemptId: `${groupId}-reviewed-attempt`,
 	};
@@ -852,4 +854,221 @@ export function registerTestSourcePrepareRouteContract(withRoute: WithHistoryRou
 	verifyTestPrepareActor(withRoute);
 	verifyTestPrepareBatch(withRoute);
 	verifyNullRecipientCommit(withRoute);
+}
+
+async function testCommitFixture(
+	fixture: RouteFixture,
+	groupId: string,
+	createDestination = false,
+) {
+	const f = await testApprovalFixture(fixture, groupId, createDestination);
+	await addCandidateSourceMember(f);
+	await expectPreparedRetry(f, await f.preview());
+	const participants = [f.member, f.outsider];
+	await f.backend.batch(
+		participants.map((device) =>
+			stmt(
+				`INSERT INTO presence_records(group_id, device_id, addresses_json, last_seen_at, expires_at, capabilities_json)
+			VALUES (?, ?, '[]', 'seed', '2099-01-01T00:00:00Z', ?)`,
+				f.groupId,
+				device.id,
+				JSON.stringify({ sync_features: [SOURCE_ATTACHMENT_FEATURE] }),
+			),
+		),
+	);
+	const acknowledge = async () => {
+		const operations = new SourceAttachmentOperations(f.backend);
+		for (const participant of participants)
+			expect(
+				await operations.acknowledgeDrained(f.key, {
+					deviceId: participant.id,
+					keyId: participant.keyId,
+					sourceGeneration: 1,
+				}),
+			).toEqual({ kind: "acknowledged" });
+	};
+	return {
+		...f,
+		acknowledge,
+		snapshot: () => commitRouteSnapshot(f),
+		body: { ...f.candidate, action: "commit", source_generation: 1 },
+	};
+}
+
+async function commitRouteSnapshot(f: ApprovalFixture) {
+	const query = async (sql: string, id: string) =>
+		((await f.backend.all({ ...stmt(sql, id), read: true })) as { results: unknown[] }).results;
+	const { attemptId, destinationScopeId } = f.key;
+	return {
+		attempts: await query(
+			"SELECT * FROM coordinator_source_attachment_attempts WHERE attempt_id = ?",
+			attemptId,
+		),
+		receipts: await query(
+			"SELECT * FROM coordinator_source_attachments WHERE attempt_id = ?",
+			attemptId,
+		),
+		scopes: await query("SELECT * FROM coordinator_scopes WHERE scope_id = ?", destinationScopeId),
+		grants: await query(
+			"SELECT * FROM coordinator_scope_memberships WHERE scope_id = ? ORDER BY device_id",
+			destinationScopeId,
+		),
+		audits: await query(
+			"SELECT * FROM coordinator_scope_membership_audit_log WHERE scope_id = ? ORDER BY device_id",
+			destinationScopeId,
+		),
+	};
+}
+
+type CommitRouteFixture = Awaited<ReturnType<typeof testCommitFixture>>;
+
+async function expectCommitResponse(
+	f: CommitRouteFixture,
+	{ response, nonce }: Awaited<ReturnType<CommitRouteFixture["call"]>>,
+	repeated: boolean,
+) {
+	expectNoStore(response, 200);
+	expect(await response.json()).toEqual({
+		kind: "committed",
+		attachmentId: f.key.attemptId,
+		repeated,
+		request_nonce: nonce,
+	});
+}
+
+function verifySignedTestCommit(withRoute: WithHistoryRoute) {
+	it.each([false, true])(
+		"commits the exact approved roster and terminal history (create %s)",
+		(create) =>
+			withRoute(async (fixture) => {
+				const f = await testCommitFixture(fixture, `signed-commit-${create}`, create);
+				const before = await f.snapshot();
+				expectNoStore((await f.call(f.body)).response, 409);
+				expect(await f.snapshot()).toEqual(before);
+				await f.acknowledge();
+				await expectCommitResponse(f, await f.call(f.body), false);
+				const committed = await f.snapshot();
+				expect(committed.attempts).toMatchObject([{ state: "committed", source_generation: 1 }]);
+				expect(committed.receipts).toMatchObject([
+					{ attempt_id: f.key.attemptId, destination_scope_id: f.key.destinationScopeId },
+				]);
+				if (create) {
+					expect(committed.grants).toMatchObject([
+						{ device_id: f.member.id },
+						{ device_id: f.outsider.id },
+					]);
+					expect(committed.audits).toMatchObject(
+						[f.member.id, f.outsider.id].map((id) => ({
+							device_id: id,
+							actor_type: "source_attachment",
+							actor_id: f.member.id,
+							effect_id: `source-attachment:${f.key.destinationScopeId}:${id}`,
+						})),
+					);
+				} else {
+					expect(committed.grants).toEqual(before.grants);
+					expect(committed.grants).toMatchObject([{ device_id: f.member.id }]);
+					expect(committed.audits).toEqual([]);
+				}
+				await expectCommitResponse(f, await f.call(f.body), true);
+				expect(await f.snapshot()).toEqual(committed);
+				expect(await (await f.read(f.scopeId)).response.json()).toMatchObject({
+					entries: [{ state: "committed", key: f.key, sourceGeneration: 1 }],
+				});
+			}),
+	);
+}
+
+function verifyTestCommitRejections(withRoute: WithHistoryRoute) {
+	it("does not write an attachment for bad signed proofs, recipients or a drifted approval", () =>
+		withRoute(async (fixture) => {
+			const f = await testCommitFixture(fixture, "signed-commit-rejected");
+			await f.acknowledge();
+			const before = await f.snapshot();
+			for (const body of [
+				{ ...f.body, source_generation: 2 },
+				{ ...f.body, attempt_id: "wrong-attempt" },
+				{ ...f.body, recipient_device_ids: [f.outsider.id] },
+				{ ...f.body, create_destination: true },
+			])
+				expectNoStore((await f.call(body)).response, 409);
+			expectNoStore((await f.call(f.body, f.outsider)).response, 409);
+			expectNoStore((await f.call({ ...f.body, source_generation: "1" })).response, 400);
+			expectNoStore((await f.call({ ...f.body, project_hash: "private" })).response, 400);
+			const proof = signed(f.member, TEST_SOURCE_ATTACHMENT_ADMIN_PATH, {
+				method: "POST",
+				body: JSON.stringify(f.body),
+			});
+			const headers = new Headers(proof.init.headers);
+			headers.set("X-Codemem-Coordinator-Admin", recoveryFixtureAdmin);
+			expectNoStore(
+				await f.send(TEST_SOURCE_ATTACHMENT_ADMIN_PATH, {
+					...proof.init,
+					headers,
+					body: JSON.stringify({ ...f.body, source_generation: 2 }),
+				}),
+				401,
+			);
+			expect(await f.snapshot()).toEqual(before);
+			await f.backend.batch([
+				stmt(
+					"UPDATE coordinator_scope_memberships SET updated_at = 'drift' WHERE scope_id = ? AND device_id = ?",
+					f.scopeId,
+					f.member.id,
+				),
+			]);
+			expectNoStore((await f.call(f.body)).response, 409);
+			expect(await f.snapshot()).toEqual(before);
+		}));
+}
+
+function verifyTestCommitReplay(withRoute: WithHistoryRoute) {
+	it("rechecks the original enrollment and recipients even before terminal replay", () =>
+		withRoute(async (fixture) => {
+			const f = await testCommitFixture(fixture, "signed-commit-terminal");
+			await f.acknowledge();
+			await expectCommitResponse(f, await f.call(f.body), false);
+			const before = await f.snapshot();
+			expectNoStore(
+				(await f.call({ ...f.body, recipient_device_ids: [f.outsider.id] })).response,
+				409,
+			);
+			expectNoStore((await f.call({ ...f.body, source_generation: 2 })).response, 409);
+			await f.backend.batch([
+				stmt(
+					"UPDATE enrolled_devices SET created_at = 're-enrolled' WHERE group_id = ? AND device_id = ?",
+					f.groupId,
+					f.member.id,
+				),
+			]);
+			expectNoStore((await f.call(f.body)).response, 409);
+			expect(await f.snapshot()).toEqual(before);
+		}));
+}
+
+function verifyAbsentDestinationDrift(withRoute: WithHistoryRoute) {
+	it("does not commit if the approved absent destination was created before the signed call", () =>
+		withRoute(async (fixture) => {
+			const f = await testCommitFixture(fixture, "signed-commit-occupied", true);
+			await f.acknowledge();
+			await f.backend.batch([
+				stmt(
+					`INSERT INTO coordinator_scopes
+					(scope_id, label, group_id, kind, authority_type, membership_epoch, created_at, updated_at)
+					VALUES (?, 'other writer', ?, 'managed_project', 'coordinator', 1, 'drift', 'drift')`,
+					f.key.destinationScopeId,
+					f.groupId,
+				),
+			]);
+			const before = await f.snapshot();
+			expectNoStore((await f.call(f.body)).response, 409);
+			expect(await f.snapshot()).toEqual(before);
+		}));
+}
+
+export function registerTestSourceCommitRouteContract(withRoute: WithHistoryRoute) {
+	verifySignedTestCommit(withRoute);
+	verifyTestCommitRejections(withRoute);
+	verifyTestCommitReplay(withRoute);
+	verifyAbsentDestinationDrift(withRoute);
 }
