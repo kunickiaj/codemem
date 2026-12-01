@@ -2,12 +2,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
+	copyFileSync,
 	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +18,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const packageRoot = process.cwd();
-const tempDir = mkdtempSync(join(tmpdir(), "codemem-opencode-plugin-packed-"));
+const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "codemem-opencode-plugin-packed-")));
 
 function fail(message, result) {
 	if (result) {
@@ -38,6 +41,54 @@ function run(command, args, cwd = packageRoot, env = process.env) {
 
 function assert(condition, message) {
 	if (!condition) throw new Error(message);
+}
+
+function linkLockedDependencies(workspaceRoot, installedPackageRoot) {
+	const lockRoot = join(tempDir, "locked");
+	const importer = join(lockRoot, "packages", "opencode-plugin");
+	mkdirSync(importer, { recursive: true });
+	for (const file of ["package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", ".npmrc"]) {
+		copyFileSync(join(workspaceRoot, file), join(lockRoot, file));
+	}
+	const packedManifest = JSON.parse(readFileSync(join(installedPackageRoot, "package.json"), "utf8"));
+	const sourceManifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
+	// pnpm validates the full importer even for a production install. Pack rewrites
+	// workspace: dev dependencies, so restore them only in the manifest used by pnpm.
+	writeFileSync(
+		join(importer, "package.json"),
+		JSON.stringify({ ...packedManifest, devDependencies: sourceManifest.devDependencies }),
+	);
+	run("pnpm", [
+		"--filter",
+		sourceManifest.name,
+		"install",
+		"--prod",
+		"--frozen-lockfile",
+		"--ignore-scripts",
+	], lockRoot);
+	symlinkSync(join(importer, "node_modules"), join(installedPackageRoot, "node_modules"), "junction");
+}
+
+function installV1Host(version) {
+	// The historical host and its platform binaries are pinned separately. npm must
+	// never see the packed plugin or have a chance to resolve its dependency graph.
+	const hostDir = join(tempDir, "v1-host");
+	mkdirSync(hostDir);
+	const npmEnv = { ...process.env, HOME: hostDir };
+	run("npm", [
+		"install",
+		"--ignore-scripts",
+		"--no-audit",
+		"--no-fund",
+		"--prefix",
+		hostDir,
+		"--cache",
+		join(hostDir, "npm-cache"),
+		`opencode-ai@${version}`,
+	], hostDir, npmEnv);
+	const hostPackage = join(hostDir, "node_modules", "opencode-ai");
+	run(process.execPath, [join(hostPackage, "postinstall.mjs")], hostPackage, npmEnv);
+	return join(hostDir, "node_modules", ".bin", "opencode");
 }
 
 async function stopHost(child) {
@@ -150,10 +201,13 @@ try {
 		"Packed artifact is missing .opencode/package.json",
 	);
 
+	const workspaceRoot = join(packageRoot, "..", "..");
 	const installDir = join(tempDir, "install");
-	run("npm", ["install", "--prefix", installDir, packedTarball]);
-
 	const installedPackageRoot = join(installDir, "node_modules", "@codemem", "opencode-plugin");
+	mkdirSync(installedPackageRoot, { recursive: true });
+	writeFileSync(join(installDir, "package.json"), '{"private":true,"type":"module"}\n');
+	run("tar", ["-xf", packedTarball, "--strip-components=1", "-C", installedPackageRoot]);
+	linkLockedDependencies(workspaceRoot, installedPackageRoot);
 	assert(existsSync(installedPackageRoot), "Installed artifact is missing @codemem/opencode-plugin");
 	assert(existsSync(join(installedPackageRoot, "index.js")), "Installed artifact is missing index.js");
 	assert(
@@ -186,7 +240,6 @@ try {
 	const packageJson = JSON.parse(readFileSync(join(installedPackageRoot, "package.json"), "utf8"));
 	assert(packageJson.name === "@codemem/opencode-plugin", "Installed package name mismatch");
 	assert(packageJson.types === "./index.d.ts", "Installed package is missing its type entrypoint");
-	run("npm", ["install", "--prefix", installDir, "--save-dev", "@types/node@24"]);
 	const typeConsumer = join(installDir, "consumer.ts");
 	writeFileSync(
 		typeConsumer,
@@ -204,6 +257,8 @@ try {
 		"NodeNext",
 		"--target",
 		"ES2022",
+		"--typeRoots",
+		join(packageRoot, "node_modules", "@types"),
 		"--types",
 		"node",
 		typeConsumer,
@@ -229,32 +284,23 @@ try {
 	).href;
 	const packedEntrypoint = pathToFileURL(join(installedPackageRoot, "index.js")).href;
 	const packedTuiEntrypoint = pathToFileURL(join(installedPackageRoot, "tui.js")).href;
+	const consumerProbe = join(installDir, "packed-v2-adapter-probe.mjs");
+	copyFileSync(join(packageRoot, "scripts", "packed-v2-adapter-probe.mjs"), consumerProbe);
 	run(
 		process.execPath,
-		[
-			join(packageRoot, "scripts", "packed-v2-adapter-probe.mjs"),
-			packedEntrypoint,
-			installedV2Adapter,
-			packedTuiEntrypoint,
-		],
+		[consumerProbe, packedEntrypoint, installedV2Adapter, packedTuiEntrypoint],
 		installDir,
 		v2Env,
 	);
 
 	const pinnedOpenCodeV1Version = "1.18.30";
-	run("npm", ["install", "--prefix", installDir, `opencode-ai@${pinnedOpenCodeV1Version}`]);
-	run(
-		process.execPath,
-		[join(installDir, "node_modules", "opencode-ai", "postinstall.mjs")],
-		join(installDir, "node_modules", "opencode-ai"),
-	);
+	const opencodeV1 = installV1Host(pinnedOpenCodeV1Version);
 	const v1ConfigPath = join(installDir, "opencode.json");
 	const installedEntrypoint = pathToFileURL(join(installedPackageRoot, "index.js")).href;
 	writeFileSync(v1ConfigPath, `${JSON.stringify({ plugin: [installedEntrypoint] }, null, 2)}\n`);
 	const v1Home = join(tempDir, "v1-home");
 	const v1ActivationLog = join(tempDir, "v1-activation.log");
 	mkdirSync(v1Home, { recursive: true });
-	const opencodeV1 = join(installDir, "node_modules", ".bin", "opencode");
 	const v1Env = {
 		...process.env,
 		HOME: v1Home,

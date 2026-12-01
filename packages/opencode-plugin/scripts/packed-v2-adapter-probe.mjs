@@ -743,6 +743,18 @@ async function driveV1(mod, rows) {
 
 const [entrypointURL, adapterURL, tuiURL] = process.argv.slice(2);
 assert(entrypointURL && adapterURL && tuiURL, "Packed V2 probe requires package URLs");
+assert(
+	import.meta.resolve("@codemem/opencode-plugin") === entrypointURL,
+	"Consumer did not resolve the packed main export",
+);
+assert(
+	import.meta.resolve("@codemem/opencode-plugin/tui") === tuiURL,
+	"Consumer did not resolve the packed TUI export",
+);
+assert(
+	import.meta.resolve("@codemem/opencode-plugin/rpc") === new URL("./rpc.js", entrypointURL).href,
+	"Consumer did not resolve the packed RPC export",
+);
 const profile = { value: null };
 const receiver = await startReceiver(profile);
 const address = receiver.server.address();
@@ -752,8 +764,8 @@ process.env.CODEMEM_VIEWER_HOST = "127.0.0.1";
 process.env.CODEMEM_VIEWER_PORT = String(address.port);
 
 try {
-	const mod = await import(entrypointURL);
-	const tui = await import(tuiURL);
+	const mod = await import("@codemem/opencode-plugin");
+	const tui = await import("@codemem/opencode-plugin/tui");
 	const adapter = await import(adapterURL);
 	const runtime = await import(new URL("./runtime.js", adapterURL));
 	profile.value = {
