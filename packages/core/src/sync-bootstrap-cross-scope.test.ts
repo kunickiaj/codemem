@@ -1,8 +1,12 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+} from "./legacy-source-history-store.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
 import {
 	type ProjectBoundaryMigrationState,
@@ -11,7 +15,7 @@ import {
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { setSyncResetState } from "./sync-replication.js";
+import { getReplicationCursor, setSyncResetState } from "./sync-replication.js";
 import { initTestSchema, insertTestSession } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
@@ -254,6 +258,63 @@ beforeEach(async () => {
 });
 
 afterEach(() => db.close());
+
+function stageSourceBaseline() {
+	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+	const request = { groupId: "group-a", sourceScopeId: SOURCE, nonce: "fixture-request" };
+	installAuthoritativeLegacySourceHistory(
+		db,
+		{
+			...request,
+			request_nonce: request.nonce,
+			version: 2,
+			complete: true,
+			sourceGeneration: 0,
+			entries: [],
+		},
+		request,
+	);
+	return {
+		legacySourceInbound: {
+			scopeIds: new Set([SOURCE]),
+			admission: { sourceScopeId: SOURCE, generation: 0 },
+		},
+	};
+}
+
+it.each(SNAPSHOT_PATHS)(
+	"does not change a selected source copy using an unrelated snapshot ($path)",
+	({ apply }) => {
+		record("committed");
+		holdCopy({ scopeId: SOURCE });
+		const options = stageSourceBaseline();
+		const item = snapshotItem(BOUNDARY);
+		const earlier = { ...item, entity_id: "earlier-unrelated-item" };
+		const before = createHash("sha256").update(db.serialize()).digest("hex");
+		expect(() =>
+			apply(db, AUTHOR, [earlier, item], resetInfo(BOUNDARY), undefined, options),
+		).toThrow(expect.objectContaining({ name: "TransferPausedError", scopeId: SOURCE }));
+		expect(createHash("sha256").update(db.serialize()).digest("hex")).toBe(before);
+		expect(copies()).toEqual([olderCopy]);
+		expect(getReplicationCursor(db, AUTHOR, BOUNDARY)).toEqual([null, null]);
+	},
+);
+
+it.each(SNAPSHOT_PATHS)(
+	"does not use a selected source generation to remove a boundary copy ($path)",
+	({ apply }) => {
+		record("rolled_back");
+		holdCopy({ scopeId: BOUNDARY });
+		const options = stageSourceBaseline();
+		const before = createHash("sha256").update(db.serialize()).digest("hex");
+		expect(() =>
+			apply(db, AUTHOR, [snapshotItem(SOURCE)], resetInfo(SOURCE), undefined, options),
+		).toThrow(expect.objectContaining({ name: "TransferPausedError", scopeId: SOURCE }));
+		expect(createHash("sha256").update(db.serialize()).digest("hex")).toBe(before);
+		expect(copies()).toEqual([{ ...olderCopy, scope_id: BOUNDARY }]);
+		expect(getReplicationCursor(db, AUTHOR, SOURCE)).toEqual([null, null]);
+	},
+);
 
 describe.each(SNAPSHOT_PATHS)(
 	"a snapshot with no migration record for the move ($path)",
