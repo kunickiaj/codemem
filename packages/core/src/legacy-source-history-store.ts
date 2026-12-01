@@ -124,6 +124,23 @@ export function readLegacySourceHistoryState(
 	return { kind: "installed", generation: row.generation };
 }
 
+/** Check the union of all committed cohorts, excluding prepared and cancelled attempts. */
+export function hasCommittedLegacySourceHistory(
+	db: Database,
+	sourceScopeId: string,
+	{ participantDeviceId }: { participantDeviceId?: string } = {},
+): boolean {
+	const device = participantDeviceId ?? null;
+	return Boolean(
+		db
+			.prepare(`SELECT 1 FROM ${ATTEMPTS} a
+		WHERE a.source_scope_id = ? AND a.state = 'committed'
+			AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(a.participants_json) WHERE value = ?))
+		LIMIT 1`)
+			.get(sourceScopeId, device, device),
+	);
+}
+
 function readHistoryBaseline(db: Database, history: LegacySourceHistory): number {
 	const { groupId, sourceScopeId, sourceGeneration } = history;
 	const row = db
