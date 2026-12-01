@@ -20,6 +20,11 @@ import {
 	legacySourceSendRefusal,
 	requireLegacySourceAdmission,
 } from "./legacy-source-cutoff.js";
+import {
+	LEGACY_SOURCE_RECEIPT_FIELD,
+	type LegacySourceReceiptPair,
+	requireLegacySourceReceipt,
+} from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
 import { memoryWrittenHere, recordOpCopy } from "./memory-copy-provenance.js";
 import {
@@ -4931,6 +4936,7 @@ function projectMoveOpPlan(
 	db: Database,
 	op: ReplicationOp,
 	senderId: string | null,
+	receipt?: LegacySourceReceiptPair,
 ): MoveArrivalPlan | null {
 	const scopeId = cleanText(op.scope_id);
 	if (
@@ -4949,7 +4955,7 @@ function projectMoveOpPlan(
 					sender: moveDeleteSender(db, op, senderId),
 					opId: op.op_id,
 				})
-			: planProjectContentOp(db, op, scopeId);
+			: planProjectContentOp(db, op, scopeId, receipt);
 	return plan?.action === "ordinary" ? null : plan;
 }
 
@@ -4957,23 +4963,28 @@ function planProjectContentOp(
 	db: Database,
 	op: ReplicationOp,
 	scopeId: string,
+	receipt?: LegacySourceReceiptPair,
 ): MoveArrivalPlan | null {
 	const payload = parsePayload(op.payload_json);
 	const reassignment = projectReassignment(op);
 	if (op.op_type === REASSIGN_SCOPE_OP_TYPE && !reassignment) return null;
 	const retracts = reassignment?.side === "old";
 	const origin = typeof payload?.origin_device_id === "string" ? payload.origin_device_id : null;
-	return decideProjectMoveArrival(db, {
-		key: op.entity_id,
-		scopeId,
-		origin: retracts ? cleanText(op.device_id) : origin,
-		shared: syncVisibilityAllowed(payload),
-		clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
-		state: retracts ? "retracted" : opPayloadState(payload),
-		kind: reassignment ? "reassignment" : "upsert",
-		reassignmentSource: reassignment?.old_scope_id,
-		reassignmentBoundary: reassignment?.new_scope_id,
-	});
+	return decideProjectMoveArrival(
+		db,
+		{
+			key: op.entity_id,
+			scopeId,
+			origin: retracts ? cleanText(op.device_id) : origin,
+			shared: syncVisibilityAllowed(payload),
+			clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
+			state: retracts ? "retracted" : opPayloadState(payload),
+			kind: reassignment ? "reassignment" : "upsert",
+			reassignmentSource: reassignment?.old_scope_id,
+			reassignmentBoundary: reassignment?.new_scope_id,
+		},
+		receipt ? [receipt] : undefined,
+	);
 }
 
 function projectReassignment(op: ReplicationOp): ReassignScopePayload | null {
@@ -5406,7 +5417,7 @@ function requireLegacyInboundOp(
 	db: Database,
 	op: ReplicationOp,
 	options: ApplyReplicationOpsOptions,
-) {
+): MoveArrivalPlan | undefined {
 	const window = options.legacySourceInbound;
 	if (!window?.scopeIds.size) return;
 	const bound = window.scopeId ?? window.admission?.sourceScopeId;
@@ -5418,28 +5429,106 @@ function requireLegacyInboundOp(
 	const touched = cleanup
 		? [cleanup]
 		: scopesWrittenByInboundOp(db, op, author, { includeAllStoredScopes: true });
-	for (const scopeId of touched) {
-		if (!window.scopeIds.has(scopeId)) continue;
-		// A source admission cannot stand in for proof of a move into another scope.
-		if (destination !== scopeId || (bound && bound !== scopeId))
-			throw new TransferPausedError(scopeId);
-		requireLegacySourceAdmission(db, scopeId, window.admission);
-	}
+	const [scopeId, extra] = touched.filter((id) => window.scopeIds.has(id));
+	if (!scopeId) return;
+	if (extra) throw new TransferPausedError(scopeId);
+	if (destination !== scopeId)
+		return requireInboundReceiptPlan(db, op, options, { sourceScopeId: scopeId, destination });
+	if (bound && bound !== scopeId) throw new TransferPausedError(scopeId);
+	requireLegacySourceAdmission(db, scopeId, window.admission);
 }
 
-function legacyInboundWriteOps(
+function requireInboundReceiptPlan(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	{ sourceScopeId, destination }: { sourceScopeId: string; destination: string | null },
+): MoveArrivalPlan {
+	const requested = options.legacySourceInbound?.scopeId;
+	const author = cleanText(options.inboundScopeValidation?.peerDeviceId);
+	if (
+		!destination ||
+		(requested && requested !== destination) ||
+		!author ||
+		op.device_id !== author ||
+		op.clock_device_id !== author
+	)
+		throw new TransferPausedError(sourceScopeId);
+	const payload = parsePayload(op.payload_json);
+	if (
+		payload?.origin_device_id !== author ||
+		!isAuthoredMoveInto(op, payload, sourceScopeId, destination)
+	)
+		throw new TransferPausedError(sourceScopeId);
+	const receipt = requireLegacySourceReceipt(db, {
+		sourceScopeId,
+		destinationScopeId: destination,
+		entityId: op.entity_id,
+		authenticatedAuthor: author,
+		proof: metadataRecord(payload)[LEGACY_SOURCE_RECEIPT_FIELD],
+	});
+	requireReceiptScopeAuthorization(db, options, author, receipt);
+	const plan = projectMoveOpPlan(db, op, author, receipt);
+	if (!plan) throw new TransferPausedError(sourceScopeId);
+	return plan;
+}
+
+function isAuthoredMoveInto(
+	op: ReplicationOp,
+	payload: Record<string, unknown>,
+	source: string,
+	destination: string,
+): boolean {
+	if (op.entity_type !== "memory_item" || op.scope_id !== destination) return false;
+	if (op.op_type === REASSIGN_SCOPE_OP_TYPE) {
+		const move = projectReassignment(op);
+		return (
+			move?.side === "new" && move.old_scope_id === source && move.new_scope_id === destination
+		);
+	}
+	if (op.op_type !== "upsert" || payloadScopeId(payload) !== destination) return false;
+	const move = metadataRecord(payload).last_scope_reassignment;
+	if (!move || typeof move !== "object" || Array.isArray(move)) return false;
+	const { old_scope_id, new_scope_id } = move as Record<string, unknown>;
+	return old_scope_id === source && new_scope_id === destination;
+}
+
+function requireReceiptScopeAuthorization(
+	db: Database,
+	options: ApplyReplicationOpsOptions,
+	author: string,
+	{ source, boundary }: LegacySourceReceiptPair,
+) {
+	if (isLocalOnlyScope(db, source) || isLocalOnlyScope(db, boundary))
+		throw new TransferPausedError(source);
+	const binding = admittedSenderKey(db, author, options.inboundScopeValidation?.pinnedFingerprint);
+	if (!binding) throw new TransferPausedError(source);
+	const sender = { deviceId: author, binding };
+	if (
+		inboundSenderScopeFailure(db, source, sender) ||
+		inboundSenderScopeFailure(db, boundary, sender)
+	)
+		throw new TransferPausedError(source);
+}
+
+function* legacyInboundWriteOps(
 	db: Database,
 	ops: ReplicationOp[],
 	options: ApplyReplicationOpsOptions,
-): Iterable<ReplicationOp> {
-	if (!options.legacySourceInbound?.scopeIds.size) return ops;
-	return (function* () {
-		for (const op of ops) {
-			// Earlier ops can change which copies this one would write.
-			requireLegacyInboundOp(db, op, options);
-			yield op;
-		}
-	})();
+) {
+	for (const op of ops) {
+		// Earlier ops can change which copies this one would write.
+		yield { op, receiptPlan: requireLegacyInboundOp(db, op, options) };
+	}
+}
+
+function inboundApplyMovePlan(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	receiptPlan?: MoveArrivalPlan,
+) {
+	return receiptPlan ?? projectMoveOpPlan(db, op, inboundMoveSender(options));
 }
 
 function applyReplicationOpsInternal(
@@ -5480,13 +5569,13 @@ function applyReplicationOpsInternal(
 		activityPeer: options.activityPeerDeviceId,
 	};
 	const applyAll = db.transaction(() => {
-		for (const op of legacyInboundWriteOps(db, ops, options)) {
+		for (const { op, receiptPlan } of legacyInboundWriteOps(db, ops, options)) {
 			const result = emptyApplyResult();
 			opVectorWork.clear();
 			// Per-op failures must roll back content, provenance, refs, and op acknowledgement together.
 			db.exec("SAVEPOINT codemem_replication_op");
 			try {
-				const move = projectMoveOpPlan(db, op, inboundMoveSender(options));
+				const move = inboundApplyMovePlan(db, op, options, receiptPlan);
 				if (
 					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
 					keepInboundMove(db, d, op, move, queueVectorDelete)

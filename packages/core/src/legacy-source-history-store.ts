@@ -159,6 +159,37 @@ export function hasCommittedLegacySourceHistory(
 	);
 }
 
+/** A source receipt refers to a committed attempt and to a sender in that attempt's cohort. */
+export function hasCommittedLegacySourceReceipt(
+	db: Database,
+	{
+		sourceScopeId,
+		destinationScopeId,
+		attemptId,
+		assignmentId,
+		generation,
+		author,
+	}: {
+		sourceScopeId: string;
+		destinationScopeId: string;
+		attemptId: string;
+		assignmentId: string;
+		generation: number;
+		author: string;
+	},
+): boolean {
+	return Boolean(
+		db
+			.prepare(`SELECT 1 FROM ${ATTEMPTS} a
+		WHERE a.attempt_id = ? AND a.source_scope_id = ? AND a.state = 'committed'
+			AND a.source_generation <= ? AND a.initiator_key_id IS NOT NULL
+			AND json_extract(a.attachment_key_json, '$[1]') = ?
+			AND json_extract(a.attachment_key_json, '$[4]') = ?
+			AND EXISTS (SELECT 1 FROM json_each(a.participants_json) WHERE value = ?)`)
+			.get(attemptId, sourceScopeId, generation, assignmentId, destinationScopeId, author),
+	);
+}
+
 function readHistoryBaseline(db: Database, history: LegacySourceHistory): number {
 	const { groupId, sourceScopeId, sourceGeneration } = history;
 	const row = db

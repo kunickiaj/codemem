@@ -1,0 +1,76 @@
+import type { Database } from "./db.js";
+import { requireLegacySourceAdmission } from "./legacy-source-cutoff.js";
+import { hasCommittedLegacySourceReceipt } from "./legacy-source-history-store.js";
+import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
+import { tableExists } from "./schema-lookups.js";
+import { TransferPausedError } from "./transitioned-transfer-window.js";
+
+export const LEGACY_SOURCE_RECEIPT_FIELD = "legacy_source_receipt";
+
+export interface LegacySourceReceiptPair {
+	source: string;
+	boundary: string;
+}
+
+function parseReceipt(value: unknown) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+	const { attempt_id, assignment_id, source_generation } = value as Record<string, unknown>;
+	if (
+		typeof attempt_id !== "string" ||
+		!attempt_id ||
+		typeof assignment_id !== "string" ||
+		!assignment_id
+	)
+		return null;
+	const generation =
+		typeof source_generation === "string" && /^[1-9][0-9]*$/u.test(source_generation)
+			? Number(source_generation)
+			: source_generation;
+	if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation <= 0)
+		return null;
+	return { attemptId: attempt_id, assignmentId: assignment_id, generation };
+}
+
+/** A receipt supplements normal scope authorization. It never creates a source binding. */
+export function requireLegacySourceReceipt(
+	db: Database,
+	{
+		sourceScopeId,
+		destinationScopeId,
+		entityId,
+		authenticatedAuthor,
+		proof,
+	}: {
+		sourceScopeId: string;
+		destinationScopeId: string;
+		entityId: string;
+		authenticatedAuthor: string;
+		proof: unknown;
+	},
+): LegacySourceReceiptPair {
+	const receipt = parseReceipt(proof);
+	if (
+		!db.inTransaction ||
+		sourceScopeId === destinationScopeId ||
+		!receipt ||
+		authenticatedAuthor === "local" ||
+		memorySourceNamespace(entityId) !== authenticatedAuthor ||
+		!tableExists(db, "memory_source_bindings") ||
+		getVerifiedMemorySource(db, entityId)?.sourceDeviceId !== authenticatedAuthor
+	)
+		throw new TransferPausedError(sourceScopeId);
+	requireLegacySourceAdmission(db, sourceScopeId, {
+		sourceScopeId,
+		generation: receipt.generation,
+	});
+	if (
+		!hasCommittedLegacySourceReceipt(db, {
+			...receipt,
+			sourceScopeId,
+			destinationScopeId,
+			author: authenticatedAuthor,
+		})
+	)
+		throw new TransferPausedError(sourceScopeId);
+	return { source: sourceScopeId, boundary: destinationScopeId };
+}
