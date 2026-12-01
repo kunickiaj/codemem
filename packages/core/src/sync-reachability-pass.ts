@@ -52,6 +52,11 @@ export type SyncReachabilityMaintenance = Pick<
 export interface SyncPeerReachabilityResolver {
 	/** This tick's relay route for one peer, or undefined for direct-only sync. */
 	forPeer(db: Database, peerDeviceId: string): SyncReachabilityOptions | undefined;
+	/** Wait if a failed lookup cannot rule out a fenced scope for this peer. */
+	routeOnFailure?(
+		db: Database,
+		peerDeviceId: string,
+	): Omit<SyncReachabilityOptions, "relay"> | undefined;
 	/** Relay clients whose registration the daemon maintains once per tick. */
 	clients(): readonly RelayPeerClient[];
 	/** Cancels maintenance and every pass this resolver selects. */

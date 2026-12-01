@@ -37,7 +37,7 @@ export interface ViewerRelayReachabilityOptions {
 	readonly config?: Record<string, unknown>;
 	/** Cancels relay passes and registration maintenance that the daemon starts. */
 	readonly signal?: AbortSignal;
-	/** Explicit scope selection for inbound channels. Defaults to ordinary relay traffic. */
+	/** Explicit scope selection for inbound and outbound channels. Defaults to ordinary relay traffic. */
 	readonly legacySourceScopeIds?: ReadonlySet<string>;
 	readonly log?: (message: string, level: RelayLogLevel) => void;
 	/** Test seam that replaces the coordinator fetch and pin check for one group. */
@@ -402,8 +402,8 @@ class RelayGroupClients {
 /**
  * Device relay clients for `codemem serve`, one per configured coordinator
  * group that the coordinator advertises and whose service key is pinned.
- * Returns null when relay is off or coordinator sync is not configured, so
- * callers keep plain direct sync. Failures leave only that group direct-only.
+ * Without configured relay targets, returns null unless an explicit scope
+ * selection still needs to keep affected passes off direct transport.
  */
 export function createViewerRelayReachability(
 	options: ViewerRelayReachabilityOptions,
@@ -411,12 +411,25 @@ export function createViewerRelayReachability(
 	const targets = relayTargets(options);
 	// Peers that see this device only over direct sync learn whether relay can reach it.
 	setLocalSyncFeature("relay", targets !== null);
-	if (!targets) return null;
 	const resolved = {
 		...options,
 		keysDir: resolveKeysDir(options.keysDir),
 		legacySourceScopeIds: options.legacySourceScopeIds && new Set(options.legacySourceScopeIds),
 	};
+	if (!targets) {
+		if (!resolved.legacySourceScopeIds?.size) return null;
+		return {
+			reachability: createRelayPeerReachability({
+				clientForGroup: () => undefined,
+				clients: () => [],
+				legacySourceScopeIds: resolved.legacySourceScopeIds,
+				signal: options.signal,
+			}),
+			refresh: async () => {},
+			close: async () => {},
+			status: () => new Map(),
+		};
+	}
 	const resolve =
 		options.resolveGroup ?? defaultResolver(resolved, targets.coordinatorUrl, targets.timeoutS);
 	const coordinatorId =
@@ -433,6 +446,7 @@ export function createViewerRelayReachability(
 			coordinatorId,
 			clientForGroup: (groupId) => groups.clientForGroup(groupId),
 			clients: () => groups.clients(),
+			legacySourceScopeIds: resolved.legacySourceScopeIds,
 			signal: options.signal,
 		}),
 		refresh: () => groups.refresh(),

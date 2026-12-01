@@ -2,7 +2,10 @@ import { type SharedManagedScope, sharedManagedScopes } from "./coordinator-runt
 import type { Database } from "./db.js";
 import { RELAY_LOGICAL_ORIGIN } from "./relay-client-config.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
-import type { SyncPeerReachabilityResolver } from "./sync-reachability-pass.js";
+import type {
+	SyncPeerReachabilityResolver,
+	SyncReachabilityOptions,
+} from "./sync-reachability-pass.js";
 
 /**
  * Coordinator Space kinds relay may carry. Both are coordinator-authority
@@ -50,34 +53,68 @@ export function createRelayScopeRotation() {
 }
 
 export interface RelayPeerReachabilityOptions {
-	readonly coordinatorId: string;
+	readonly coordinatorId?: string;
 	/** The relay client for a coordinator group, or undefined when relay is off or paused there. */
 	readonly clientForGroup: (groupId: string) => RelayPeerClient | undefined;
 	/** Every client the daemon must keep registered. */
 	readonly clients: () => readonly RelayPeerClient[];
 	readonly logicalOrigin?: string;
 	readonly signal?: AbortSignal;
+	readonly legacySourceScopeIds?: ReadonlySet<string>;
+}
+
+function selectedPeerScope(db: Database, peerDeviceId: string, scopeIds?: ReadonlySet<string>) {
+	if (!scopeIds?.size) return undefined;
+	// A stale membership can hide the relay route. It cannot make direct sync safe.
+	const scopes = db
+		.prepare("SELECT scope_id FROM scope_memberships WHERE device_id = ? ORDER BY scope_id")
+		.pluck()
+		.all(peerDeviceId) as string[];
+	return scopes.find((scopeId) => scopeIds.has(scopeId));
 }
 
 /**
  * Daemon resolver that routes each peer through the client of the group that
- * owns this tick's shared Space. Peers with no shared managed Space, or whose
- * shared Spaces all belong to groups without a client, get direct sync only.
+ * owns this tick's shared Space. An explicit selection keeps the whole pass
+ * off direct transport for a peer that can touch a selected Space.
  */
 export function createRelayPeerReachability(
 	options: RelayPeerReachabilityOptions,
 ): SyncPeerReachabilityResolver {
 	const rotate = createRelayScopeRotation();
 	const logicalOrigin = options.logicalOrigin ?? RELAY_LOGICAL_ORIGIN;
+	const { coordinatorId, legacySourceScopeIds } = options;
+	const firstSelected = legacySourceScopeIds?.values().next().value;
+	const selectedRoute = (scopeId: string) => ({ scopeId, logicalOrigin, legacySourceScopeIds });
+
+	function relayRoute(db: Database, peerDeviceId: string): SyncReachabilityOptions | undefined {
+		if (!coordinatorId) return undefined;
+		const scopes = relayPeerScopes(db, peerDeviceId, coordinatorId).filter((scope) =>
+			options.clientForGroup(scope.groupId),
+		);
+		const scope = rotate(peerDeviceId, scopes);
+		const relay = scope && options.clientForGroup(scope.groupId);
+		if (!scope || !relay) return undefined;
+		return { scopeId: scope.scopeId, logicalOrigin, relay };
+	}
+
 	return {
 		forPeer(db, peerDeviceId) {
-			const scopes = relayPeerScopes(db, peerDeviceId, options.coordinatorId).filter((scope) =>
-				options.clientForGroup(scope.groupId),
-			);
-			const scope = rotate(peerDeviceId, scopes);
-			const relay = scope && options.clientForGroup(scope.groupId);
-			if (!scope || !relay) return undefined;
-			return { scopeId: scope.scopeId, logicalOrigin, relay };
+			const selected = selectedPeerScope(db, peerDeviceId, legacySourceScopeIds);
+			const route = relayRoute(db, peerDeviceId);
+			if (!selected) return route;
+			if (!route) return selectedRoute(selected);
+			return { ...route, legacySourceScopeIds };
+		},
+		routeOnFailure(db, peerDeviceId) {
+			if (firstSelected === undefined) return undefined;
+			try {
+				const selected = selectedPeerScope(db, peerDeviceId, legacySourceScopeIds);
+				return selected === undefined ? undefined : selectedRoute(selected);
+			} catch {
+				// Without membership evidence, do not start a pass that might touch a fence.
+				return selectedRoute(firstSelected);
+			}
 		},
 		clients: options.clients,
 		signal: options.signal,

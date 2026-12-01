@@ -291,6 +291,25 @@ describe("manual sync resolver failures", () => {
 			expect.objectContaining({ reachability: undefined }),
 		);
 	});
+
+	it("keeps a selected pass off direct sync when route resolution throws", async () => {
+		const selectedRoute = {
+			scopeId: "space-a",
+			logicalOrigin: "https://relay.invalid",
+			legacySourceScopeIds: new Set(["space-a"]),
+		};
+		const routes = { ...resolver(), routeOnFailure: () => selectedRoute };
+		routes.forPeer.mockImplementation(() => {
+			throw new Error("synthetic route unavailable");
+		});
+		const f = fixture(routes);
+
+		const response = await f.run({ peer_device_id: "peer-a" });
+
+		expect(response.status).toBe(200);
+		expect(passRoute()).toMatchObject(selectedRoute);
+		expect(passRoute()?.relay).toBeUndefined();
+	});
 });
 
 describe("manual sync authorization refresh", () => {

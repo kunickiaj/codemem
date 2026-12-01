@@ -673,9 +673,8 @@ function resolvePeerRoute(
 	try {
 		return input.forPeer(db, peerDeviceId);
 	} catch (error) {
-		// A resolver failure leaves this peer on direct sync rather than aborting the tick.
 		logSyncDaemonFailure({ message: "[codemem] relay route resolution failed:", error });
-		return undefined;
+		return input.routeOnFailure?.(db, peerDeviceId);
 	}
 }
 
@@ -792,6 +791,7 @@ function daemonReachability(options?: SyncDaemonOptions): SyncDaemonReachability
 	if (isPeerResolver(reachability)) {
 		return {
 			forPeer: (db, peerDeviceId) => reachability.forPeer(db, peerDeviceId),
+			routeOnFailure: (db, peerDeviceId) => reachability.routeOnFailure?.(db, peerDeviceId),
 			clients: () => reachability.clients(),
 			signal,
 		};

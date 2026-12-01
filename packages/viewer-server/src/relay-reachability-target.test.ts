@@ -22,8 +22,11 @@ import {
 } from "../../core/src/relay-peer-client-test-fixtures.js";
 import { testSigner } from "../../core/src/relay-server-test-fixtures.js";
 import { relayAudienceId } from "../../core/src/relay-service-proof.js";
+import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { runSyncDaemon } from "../../core/src/sync-daemon.js";
 import type { RequestJsonExecutor } from "../../core/src/sync-http-client.js";
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
+import * as peerTransport from "../../core/src/sync-peer-transport.js";
 import { setSyncResetState } from "../../core/src/sync-replication.js";
 import { createViewerRelayReachability } from "./relay-reachability.js";
 import {
@@ -33,7 +36,7 @@ import {
 	relayConfig,
 	resolver,
 } from "./relay-reachability-test-fixtures.js";
-import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
+import { channelStore, SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 
 const GROUP = "team-a";
@@ -221,6 +224,88 @@ describe("explicit scoped relay reachability", () => {
 		expect(result).toMatchObject({ ok: false, transport: "wait", opsIn: 0, opsOut: 0 });
 		expect(direct).not.toHaveBeenCalled();
 	});
+});
+
+describe("Viewer scoped relay selection in the daemon", () => {
+	it.each<[string, { affected: boolean; routeFails?: boolean; relayDisabled?: boolean }]>([
+		["unavailable", { affected: true }],
+		["route failure", { affected: true, routeFails: true }],
+		["relay disabled", { affected: true, relayDisabled: true }],
+		["unrelated", { affected: false }],
+		["unrelated with a route failure", { affected: false, routeFails: true }],
+	])(
+		"applies the Viewer selection to a daemon tick when the relay is %s",
+		async (_scenario, { affected, routeFails, relayDisabled }) => {
+			const f = await channelStore();
+			cleanups.push(() => f.cleanup());
+			const db = f.store.db;
+			const scopeIds = new Set([SCOPE, "another-selected-scope"]);
+			db.prepare(
+				"UPDATE replication_scopes SET coordinator_id = ?, group_id = ? WHERE scope_id = ?",
+			).run(COORDINATOR, GROUP, SCOPE);
+			db.prepare(
+				"UPDATE scope_memberships SET coordinator_id = ?, group_id = ? WHERE scope_id = ?",
+			).run(COORDINATOR, GROUP, SCOPE);
+			if (!affected)
+				db.prepare("DELETE FROM scope_memberships WHERE device_id = ?").run(f.peerDeviceId);
+			await refreshTestScopeRows(
+				db,
+				{ [f.localDeviceId]: f.localPublicKey, [f.peerDeviceId]: f.peerPublicKey },
+				{ now: new Date() },
+			);
+			db.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?").run(
+				JSON.stringify(["http://127.0.0.1:12345"]),
+				f.peerDeviceId,
+			);
+			const viewer = createViewerRelayReachability({
+				store: f.store,
+				config: { ...config, sync_relay_enabled: !relayDisabled },
+				legacySourceScopeIds: scopeIds,
+				resolveGroup: async () => ({
+					status: "disabled",
+					groupId: GROUP,
+					reason: "relay_opt_out",
+				}),
+			});
+			cleanups.push(() => viewer?.close());
+			await viewer?.refresh();
+			const route = viewer?.reachability.forPeer(db, f.peerDeviceId);
+			const direct = vi.fn<RequestJsonExecutor>().mockResolvedValue([403, null]);
+			vi.spyOn(peerTransport, "peerTransportExecutorFor").mockReturnValue(direct);
+			if (routeFails && viewer) {
+				vi.spyOn(viewer.reachability, "forPeer").mockImplementation(() => {
+					throw new Error("fixture route resolution failed");
+				});
+				vi.spyOn(console, "error").mockImplementation(() => {});
+			}
+
+			const abort = new AbortController();
+			await runSyncDaemon({
+				dbPath: f.store.dbPath,
+				keysDir: join(dirname(f.peerKeysDir), "local-keys"),
+				scanner: f.store.scanner,
+				reachability: viewer?.reachability,
+				signal: abort.signal,
+				onPhaseChange: (phase) => {
+					if (phase === "running") abort.abort();
+				},
+			});
+
+			if (!affected) {
+				expect(route).toBeUndefined();
+				expect(direct).toHaveBeenCalledOnce();
+				return;
+			}
+			expect(direct).not.toHaveBeenCalled();
+			expect(route).toMatchObject({ scopeId: SCOPE, legacySourceScopeIds: scopeIds });
+			expect(route?.relay).toBeUndefined();
+			expect(
+				db
+					.prepare("SELECT ok, error, ops_in, ops_out FROM sync_attempts WHERE peer_device_id = ?")
+					.all(f.peerDeviceId),
+			).toEqual([{ ok: 0, error: "Relay transport is unavailable", ops_in: 0, ops_out: 0 }]);
+		},
+	);
 });
 
 describe("viewer relay reachability as the relay target", () => {
