@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { requireLegacySourceAdmission } from "./legacy-source-cutoff.js";
+import { parseLegacySourceGeneration } from "./legacy-source-generation-wire.js";
 import { hasCommittedLegacySourceReceipt } from "./legacy-source-history-store.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { tableExists } from "./schema-lookups.js";
@@ -22,12 +23,8 @@ function parseReceipt(value: unknown) {
 		!assignment_id
 	)
 		return null;
-	const generation =
-		typeof source_generation === "string" && /^[1-9][0-9]*$/u.test(source_generation)
-			? Number(source_generation)
-			: source_generation;
-	if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation <= 0)
-		return null;
+	const generation = parseLegacySourceGeneration(source_generation);
+	if (generation === null || generation === 0) return null;
 	return { attemptId: attempt_id, assignmentId: assignment_id, generation };
 }
 

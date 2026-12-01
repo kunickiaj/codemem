@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
+	captureLegacySourceAdmission,
 	captureLegacySourceGeneration,
 	legacySourceSendRefusal,
 	requireLegacySourceGeneration,
@@ -124,6 +125,7 @@ function addCopy(
 
 it("distinguishes an untracked source, a missing history, and an authenticated empty baseline", () => {
 	expect(captureLegacySourceGeneration(db, sourceScopeId)).toBeNull();
+	expect(captureLegacySourceAdmission(db, sourceScopeId)).toBeUndefined();
 	expect(legacySourceSendRefusal(db, scope)).toBe("source_state_unavailable");
 	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
 	stageLegacySourceWithoutHistory(db, sourceScopeId);
@@ -131,6 +133,7 @@ it("distinguishes an untracked source, a missing history, and an authenticated e
 	expect(legacySourceSendRefusal(db, scope)).toBe("source_state_unavailable");
 	install([]);
 	expect(captureLegacySourceGeneration(db, sourceScopeId)).toBe(0);
+	expect(captureLegacySourceAdmission(db, sourceScopeId)).toEqual({ sourceScopeId, generation: 0 });
 	expect(legacySourceSendRefusal(db, scope)).toBeNull();
 	expect(() => requireLegacySourceGeneration(db, sourceScopeId, null)).toThrow("transfer_paused");
 });
