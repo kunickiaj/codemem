@@ -15,6 +15,7 @@ import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
 import {
 	hasCurrentLegacyAdmission,
+	type LegacySourceAdmission,
 	type LegacySourceCutoffSelection,
 	legacySourceSendRefusal,
 	requireLegacySourceAdmission,
@@ -88,6 +89,7 @@ import { deriveTags } from "./tags.js";
 import {
 	hasTransitionedGroup,
 	requireTransitionedTransfer,
+	TransferPausedError,
 	type TransferPeer,
 	transitionedTransferAllowed,
 } from "./transitioned-transfer-window.js";
@@ -4006,6 +4008,17 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	activityOptions?: { preserveError?: boolean };
 	inboundScopeValidation?: InboundScopeValidationOptions | null;
 	keysDir?: string;
+	/** Explicit cutover context supplied by the authenticated caller. */
+	legacySourceInbound?: LegacySourceInboundWindow;
+}
+
+export interface LegacySourceInboundWindow {
+	scopeIds: ReadonlySet<string>;
+	/** A scoped request must be checked even when it delivers no ops. */
+	scopeId?: string | null;
+	admission?: LegacySourceAdmission;
+	/** The original authenticated window, including rows removed by visibility filters. */
+	originalOps?: readonly ReplicationOp[];
 }
 
 function cleanupCreationSourceIds(
@@ -5328,6 +5341,25 @@ export function applyReplicationOps(
 	scanner?: SecretScanner,
 	options: ApplyReplicationOpsOptions = {},
 ): ApplyResult {
+	if (!options.legacySourceInbound?.scopeIds.size)
+		return applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
+	// The caller can write scoped progress in an outer immediate transaction. A refusal
+	// must escape before the cursor, content, and receive accounting can commit.
+	return db
+		.transaction(() => {
+			requireLegacyInboundWindow(db, ops, options);
+			return applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
+		})
+		.immediate();
+}
+
+function applyReplicationOpsWithActivity(
+	db: Database,
+	ops: ReplicationOp[],
+	localDeviceId: string,
+	scanner: SecretScanner | undefined,
+	options: ApplyReplicationOpsOptions,
+): ApplyResult {
 	const peer = options.activityPeerDeviceId;
 	if (!peer) return applyReplicationOpsInternal(db, ops, localDeviceId, scanner, options);
 	ensureSyncTransferActivitySchema(db);
@@ -5354,6 +5386,60 @@ export function applyReplicationOps(
 		});
 		throw error;
 	}
+}
+
+function requireLegacyInboundWindow(
+	db: Database,
+	ops: ReplicationOp[],
+	options: ApplyReplicationOpsOptions,
+) {
+	const window = options.legacySourceInbound;
+	if (!window?.scopeIds.size) return;
+	const bound = window.scopeId ?? window.admission?.sourceScopeId;
+	if (bound && window.scopeIds.has(bound))
+		requireLegacySourceAdmission(db, bound, window.admission);
+	for (const op of new Set([...(window.originalOps ?? []), ...ops]))
+		requireLegacyInboundOp(db, op, options);
+}
+
+function requireLegacyInboundOp(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+) {
+	const window = options.legacySourceInbound;
+	if (!window?.scopeIds.size) return;
+	const bound = window.scopeId ?? window.admission?.sourceScopeId;
+	const author =
+		options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId ?? op.device_id;
+	const cleanup =
+		op.op_type === ACCESS_CLEANUP_OP_TYPE ? parseAccessCleanupPayload(op).cleanup_scope_id : null;
+	const destination = cleanup ?? cleanText(op.scope_id);
+	const touched = cleanup
+		? [cleanup]
+		: scopesWrittenByInboundOp(db, op, author, { includeAllStoredScopes: true });
+	for (const scopeId of touched) {
+		if (!window.scopeIds.has(scopeId)) continue;
+		// A source admission cannot stand in for proof of a move into another scope.
+		if (destination !== scopeId || (bound && bound !== scopeId))
+			throw new TransferPausedError(scopeId);
+		requireLegacySourceAdmission(db, scopeId, window.admission);
+	}
+}
+
+function legacyInboundWriteOps(
+	db: Database,
+	ops: ReplicationOp[],
+	options: ApplyReplicationOpsOptions,
+): Iterable<ReplicationOp> {
+	if (!options.legacySourceInbound?.scopeIds.size) return ops;
+	return (function* () {
+		for (const op of ops) {
+			// Earlier ops can change which copies this one would write.
+			requireLegacyInboundOp(db, op, options);
+			yield op;
+		}
+	})();
 }
 
 function applyReplicationOpsInternal(
@@ -5394,13 +5480,12 @@ function applyReplicationOpsInternal(
 		activityPeer: options.activityPeerDeviceId,
 	};
 	const applyAll = db.transaction(() => {
-		for (const op of ops) {
+		for (const op of legacyInboundWriteOps(db, ops, options)) {
 			const result = emptyApplyResult();
 			opVectorWork.clear();
 			// Per-op failures must roll back content, provenance, refs, and op acknowledgement together.
 			db.exec("SAVEPOINT codemem_replication_op");
 			try {
-				// Skip own, retired, and already-applied ops.
 				const move = projectMoveOpPlan(db, op, inboundMoveSender(options));
 				if (
 					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
@@ -5901,11 +5986,13 @@ function localOnlyRowRejections(
  * The scopes whose rows an inbound op from `senderId` would change, which the sender must be
  * proven in: the op's own scope and every scope holding a stored copy of its memory that the
  * sender has not already retired. The pull path and the push route both use this.
+ * The opt-in legacy fence includes all stored copies until cross-source receipts are checked.
  */
 export function scopesWrittenByInboundOp(
 	db: Database,
 	op: ReplicationOp,
 	senderId: string,
+	{ includeAllStoredScopes = false }: { includeAllStoredScopes?: boolean } = {},
 ): string[] {
 	if (op.op_type === ACCESS_CLEANUP_OP_TYPE) return [];
 	// A move's op scope is its new scope on the new side and its old scope on the old side.
@@ -5916,7 +6003,7 @@ export function scopesWrittenByInboundOp(
 	if (move) {
 		scopes.add(move.scopeId);
 		if (move.copyScopeId !== null) scopes.add(move.copyScopeId);
-		return [...scopes];
+		if (!includeAllStoredScopes) return [...scopes];
 	}
 	const existing = db
 		.prepare("SELECT DISTINCT scope_id FROM memory_items WHERE import_key = ?")
@@ -5924,7 +6011,8 @@ export function scopesWrittenByInboundOp(
 		.all(op.entity_id) as Array<string | null>;
 	for (const scopeId of existing) {
 		const stored = cleanText(scopeId) ?? DEFAULT_SYNC_SCOPE_ID;
-		if (!scopeRetiredBySender(db, op.entity_id, stored, senderId)) scopes.add(stored);
+		if (includeAllStoredScopes || !scopeRetiredBySender(db, op.entity_id, stored, senderId))
+			scopes.add(stored);
 	}
 	return [...scopes];
 }
