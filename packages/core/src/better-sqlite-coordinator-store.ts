@@ -348,6 +348,7 @@ import {
 	SCOPE_FIELDS,
 	scopeAuthorizationError,
 } from "./coordinator-scope-authorization.js";
+import { SourceAttachmentOperations } from "./coordinator-source-attachment-operations.js";
 import {
 	SOURCE_ATTACHMENT_SCHEMA_STATEMENTS,
 	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
@@ -1360,6 +1361,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	private readonly deviceRemovals: DeviceRemovalOperations;
 	private removalSchemaSeen = false;
 	private readonly projectMoves: ProjectMoveOperations;
+	private readonly sourceAttachments: SourceAttachmentOperations;
 	private readonly projectInventory: ProjectInventoryOperations;
 	private readonly teamMemberRemovals: TeamMemberRemovalOperations;
 	private readonly teamGroupBindings: TeamGroupBindingOperations;
@@ -1391,6 +1393,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.projectMoves = projectMoveOperations(ledgerBackend, options.authClock);
+		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend);
 		this.projectInventory = new ProjectInventoryOperations(ledgerBackend);
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
@@ -2300,6 +2303,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 
 	listProjectMoves(groupId: string) {
 		return this.projectMoves.listProjectMoves(groupId);
+	}
+
+	readSourceAttachmentHistory(groupId: string, sourceScopeId: string) {
+		return this.sourceAttachments.readSourceHistory(groupId, sourceScopeId);
 	}
 
 	putProjectInventory(

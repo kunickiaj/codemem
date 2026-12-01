@@ -138,26 +138,56 @@ async function signedCaller(
 }
 
 async function listMoves(c: Context, deps: ProjectMoveRouteDeps): Promise<Response> {
+	const sourceScopeId = c.req.query("source_scope_id");
+	if (sourceScopeId !== undefined) c.header("Cache-Control", "no-store");
 	const groupId = (c.req.query("group_id") ?? "").trim();
 	if (!groupId) return c.json({ error: "group_id_required" }, 400);
 	const store = deps.storeFactory();
 	try {
 		const caller = await signedCaller(c, deps, store, groupId);
 		if (caller instanceof Response) return caller;
+		if (sourceScopeId !== undefined)
+			return await sourceHistory(c, store, groupId, sourceScopeId, caller);
 		const moves = await store.listProjectMoves(groupId);
 		if (!moves) return c.json({ error: "project_moves_unavailable" }, 503);
 		return c.json({ moves });
 	} catch {
-		return c.json({ error: "project_moves_unavailable" }, 503);
+		const error =
+			sourceScopeId === undefined ? "project_moves_unavailable" : "source_history_unavailable";
+		return c.json({ error }, 503);
 	} finally {
 		await store.close();
 	}
 }
 
+async function sourceHistory(
+	c: Context,
+	store: CoordinatorStore,
+	groupId: string,
+	sourceScopeId: string,
+	caller: CoordinatorEnrollment,
+) {
+	const nonce = c.req.header("X-Opencode-Nonce");
+	if (!nonce || !sourceScopeId || sourceScopeId !== sourceScopeId.trim())
+		return c.json({ error: "invalid_source_history_request" }, 400);
+	const scope = await store.getScopeAuthorization({ groupId, scopeId: sourceScopeId });
+	if (
+		scope.kind !== "authorized" ||
+		scope.scope.kind === "managed_project" ||
+		!scope.members.some(
+			({ enrollment }) =>
+				enrollment.device_id === caller.device_id && enrollment.public_key === caller.public_key,
+		)
+	)
+		return c.json({ error: "source_history_not_authorized" }, 403);
+	const history = await store.readSourceAttachmentHistory?.(groupId, sourceScopeId);
+	if (!history) return c.json({ error: "source_history_unavailable" }, 503);
+	return c.json({ ...history, request_nonce: nonce });
+}
+
 /**
  * The admin route that moves one Project, and the device-signed read of every
- * move in the caller's group. A coordinator without them answers 404, which a
- * client reads as "nothing has moved".
+ * move in the caller's group, or of the history for one authorized legacy source.
  */
 export function registerCoordinatorProjectMoveRoutes(app: Hono, deps: ProjectMoveRouteDeps): void {
 	app.post(PROJECT_MOVE_COMMIT_PATH, (c) => adminMove(c, deps));

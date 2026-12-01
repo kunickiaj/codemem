@@ -302,6 +302,19 @@ acknowledgement.
 
 The TypeScript types are in `packages/core/src/coordinator-project-moves.ts`.
 
+### Signed attachment history for one legacy source
+
+Add `source_scope_id=<scope>` to the signed GET to read the attachment history
+for that source. The signature covers both query parameters. The enrolled
+caller must have current access to the legacy source. A managed Project scope
+cannot serve as the source.
+
+A successful response has `version: 2`, `complete: true`, ordered `entries`,
+and `request_nonce` equal to the request's `X-Opencode-Nonce`. An empty history
+has `sourceGeneration: 0`. Responses use `Cache-Control: no-store`. If the
+coordinator cannot read the complete history, it returns `503` instead of a
+partial result.
+
 ## Project discovery
 
 An enrolled device with migration enabled uses signed `PUT /v1/project-inventory` over HTTPS

@@ -442,6 +442,8 @@ it.each([false, true])(
 		expect(offline).not.toHaveBeenCalled();
 		expect(fixture.db.prepare("SELECT COUNT(*) FROM identity_devices").pluck().get()).toBe(1);
 	},
+	// The lost-reply case runs enrollment twice against the Worker before reopening offline.
+	10_000,
 );
 
 it.each(["missing", "wrong", "expired"] as const)(
