@@ -8,6 +8,10 @@ import {
 } from "@codemem/core/internal/relay-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "../../core/src/coordinator-ed25519-key-id-test-fixtures.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+} from "../../core/src/legacy-source-history-store.js";
 import * as peerHttpServer from "../../core/src/peer-http-server.js";
 import { relayRealmPath } from "../../core/src/relay-client-config.js";
 import { RELAY_FAILURE_REASONS } from "../../core/src/relay-failure-reason.js";
@@ -18,7 +22,9 @@ import {
 } from "../../core/src/relay-peer-client-test-fixtures.js";
 import { testSigner } from "../../core/src/relay-server-test-fixtures.js";
 import { relayAudienceId } from "../../core/src/relay-service-proof.js";
+import type { RequestJsonExecutor } from "../../core/src/sync-http-client.js";
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
+import { setSyncResetState } from "../../core/src/sync-replication.js";
 import { createViewerRelayReachability } from "./relay-reachability.js";
 import {
 	COORDINATOR,
@@ -49,7 +55,7 @@ afterEach(async () => {
  * omitted so it must take the key directory from CODEMEM_KEYS_DIR. A fixture
  * client on the other device is the source.
  */
-async function targetDevice() {
+async function targetDevice(legacySourceScopeIds?: ReadonlySet<string>) {
 	const f = await passFixture();
 	cleanups.push(() => f.cleanup());
 	const serverKeys = join(dirname(f.remote.peerKeysDir), "local-keys");
@@ -70,6 +76,7 @@ async function targetDevice() {
 	const device = createViewerRelayReachability({
 		store: f.remote.store,
 		config,
+		legacySourceScopeIds,
 		allowLoopback: true,
 		resolveGroup: (db, groupId) =>
 			control.next ? Promise.resolve(control.next) : pinned(db, groupId),
@@ -88,16 +95,18 @@ async function targetDevice() {
 	f.client.db
 		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
 		.run(JSON.stringify([await closedLoopbackUrl()]), f.remote.localDeviceId);
-	const syncFromSource = () =>
+	const syncFromSource = (requestExecutor?: RequestJsonExecutor) =>
 		runSyncPass(f.client.db, f.remote.localDeviceId, {
 			keysDir: f.remote.peerKeysDir,
 			dbPath: f.options.dbPath,
 			scanner: f.client.scanner,
+			requestExecutor,
 			reachability: {
 				scopeId: SCOPE,
 				logicalOrigin: RELAY_LOGICAL_ORIGIN,
 				relay: source,
 				deadlineMs: performance.now() + 30000,
+				legacySourceScopeIds,
 			},
 		});
 	const sockets = () => relay.runtime.counters().sockets;
@@ -134,6 +143,85 @@ const remoteTitles = (f: Awaited<ReturnType<typeof passFixture>>) =>
 		.prepare("SELECT title FROM memory_items WHERE scope_id = ? ORDER BY title")
 		.pluck()
 		.all(SCOPE);
+
+describe("explicit scoped relay reachability", () => {
+	it.each([true, false])(
+		"carries matching explicit options on an authenticated relay exchange (scope selected %s)",
+		async (selected) => {
+			const t = await targetDevice(new Set([selected ? SCOPE : "another-legacy-scope"]));
+			await t.register();
+			const { f } = t;
+			if (selected) {
+				for (const db of [f.client.db, f.remote.store.db]) {
+					const request = {
+						groupId: "fixture-group",
+						sourceScopeId: SCOPE,
+						nonce: "relay-fixture",
+					};
+					db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+					installAuthoritativeLegacySourceHistory(
+						db,
+						{
+							...request,
+							request_nonce: request.nonce,
+							version: 2,
+							complete: true,
+							sourceGeneration: 0,
+							entries: [],
+						},
+						request,
+					);
+				}
+			}
+			setSyncResetState(
+				f.remote.store.db,
+				{
+					generation: 2,
+					snapshot_id: "relay-cutover",
+					baseline_cursor: "2026-01-01T00:00:00Z|relay",
+				},
+				SCOPE,
+			);
+			f.seed("remote", "relay-snapshot");
+			f.seed("client", "relay-post");
+			const direct = vi.fn<RequestJsonExecutor>(async () => {
+				throw new Error("explicit scoped relay pass must not dial direct");
+			});
+
+			const result = await t.syncFromSource(direct);
+
+			expect(result).toMatchObject({ ok: true, transport: "relay", opsIn: 1, opsOut: 1 });
+			expect(result.perScopeResults).toEqual([
+				expect.objectContaining({ bootstrapped: true, scope_id: SCOPE }),
+			]);
+			expect(direct).not.toHaveBeenCalled();
+			expect(remoteTitles(f)).toEqual(["relay-post", "relay-snapshot"]);
+		},
+		60000,
+	);
+
+	it("waits rather than falling back to direct when a scoped relay is unavailable", async () => {
+		const f = await passFixture();
+		cleanups.push(() => f.cleanup());
+		f.client.db
+			.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
+			.run(JSON.stringify(["http://127.0.0.1:12345"]), f.remote.localDeviceId);
+		const direct = vi.fn<RequestJsonExecutor>();
+		const result = await runSyncPass(f.client.db, f.remote.localDeviceId, {
+			keysDir: f.options.keysDir,
+			dbPath: f.options.dbPath,
+			scanner: f.client.scanner,
+			requestExecutor: direct,
+			reachability: {
+				scopeId: SCOPE,
+				logicalOrigin: RELAY_LOGICAL_ORIGIN,
+				legacySourceScopeIds: new Set([SCOPE]),
+			},
+		});
+		expect(result).toMatchObject({ ok: false, transport: "wait", opsIn: 0, opsOut: 0 });
+		expect(direct).not.toHaveBeenCalled();
+	});
+});
 
 describe("viewer relay reachability as the relay target", () => {
 	it("serves a relayed request with its own handler and the keys from CODEMEM_KEYS_DIR", async () => {

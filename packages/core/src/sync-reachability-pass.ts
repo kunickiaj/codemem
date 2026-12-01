@@ -27,6 +27,17 @@ export interface SyncReachabilityOptions {
 	readonly relay?: RelayPeerClient;
 	readonly signal?: AbortSignal;
 	readonly deadlineMs?: number;
+	/** Explicit paired channel scopes. A nonempty set makes this pass relay-only. */
+	readonly legacySourceScopeIds?: ReadonlySet<string>;
+}
+
+/** The same caller-owned selection applies to both channel reads and writes. */
+export function legacySourceRelayChannelOptions(scopeIds?: ReadonlySet<string>) {
+	return {
+		legacySourceChannelOpsScopeIds: scopeIds,
+		legacySourceChannelSnapshotScopeIds: scopeIds,
+		legacySourceChannelPostScopeIds: scopeIds,
+	};
 }
 
 export type SyncReachabilityMaintenance = Pick<
@@ -215,8 +226,44 @@ async function selectedPass(
 	const peer = db
 		.prepare("SELECT pinned_fingerprint, public_key FROM sync_peers WHERE peer_device_id = ?")
 		.get(peerDeviceId) as { pinned_fingerprint: string; public_key: string } | undefined;
+	const relayOnly = Boolean(reachability.legacySourceScopeIds?.size);
 	if (!peer?.pinned_fingerprint)
-		return { ...failure("direct", "Peer is not pinned"), failureCategory: "trust" };
+		return {
+			...failure(relayOnly ? "wait" : "direct", "Peer is not pinned"),
+			failureCategory: "trust",
+		};
+	if (relayOnly) {
+		// The ordinary direct pass can touch multiple scopes, including a fenced one.
+		const unavailable = failure("wait", "Scoped relay transport is unavailable");
+		return relayPass(db, peerDeviceId, peer.public_key, options, reachability, signal, unavailable);
+	}
+	return directFirstPass(db, peerDeviceId, addresses, {
+		peer,
+		options,
+		reachability,
+		signal,
+		deadline,
+	});
+}
+
+async function directFirstPass(
+	db: Database,
+	peerDeviceId: string,
+	addresses: string[],
+	{
+		peer,
+		options,
+		reachability,
+		signal,
+		deadline,
+	}: {
+		peer: { pinned_fingerprint: string; public_key: string };
+		options: SyncPassOptions;
+		reachability: SyncReachabilityOptions;
+		signal: AbortSignal;
+		deadline: number;
+	},
+): Promise<SyncResult> {
 	// The direct attempt gets its executor from the shared transport policy, like any sync pass.
 	const direct = new DirectPass(
 		options.requestExecutor ?? peerTransportExecutorFor(db, peerDeviceId, options),
@@ -264,6 +311,7 @@ async function relayPass(
 	const skip = relaySkipReason(db, peerDeviceId);
 	if (skip) return { ...direct, transport: "wait", relaySkipped: skip };
 	const scoped = await syncScopedChannelOnce({
+		...legacySourceRelayChannelOptions(reachability.legacySourceScopeIds),
 		db,
 		peerDeviceId,
 		scopeId: reachability.scopeId,

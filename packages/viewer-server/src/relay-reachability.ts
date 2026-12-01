@@ -13,6 +13,7 @@ import {
 	createRelayCoordinatorClient,
 	createRelayPeerClient,
 	createRelayPeerReachability,
+	legacySourceRelayChannelOptions,
 	RELAY_LOGICAL_ORIGIN,
 	type RelayGroupClientConfig,
 	type RelayGroupResolution,
@@ -36,6 +37,8 @@ export interface ViewerRelayReachabilityOptions {
 	readonly config?: Record<string, unknown>;
 	/** Cancels relay passes and registration maintenance that the daemon starts. */
 	readonly signal?: AbortSignal;
+	/** Explicit scope selection for inbound channels. Defaults to ordinary relay traffic. */
+	readonly legacySourceScopeIds?: ReadonlySet<string>;
 	readonly log?: (message: string, level: RelayLogLevel) => void;
 	/** Test seam that replaces the coordinator fetch and pin check for one group. */
 	readonly resolveGroup?: (db: Database, groupId: string) => Promise<RelayGroupResolution>;
@@ -178,7 +181,10 @@ function loadDeps(options: ViewerRelayReachabilityOptions): Deps {
 	if (!device) throw new Error("device identity missing");
 	const bytes = loadPrivateKey(options.keysDir, options.store.dbPath, device.deviceId);
 	if (!bytes) throw new Error("device private key unavailable");
-	const dispatch = createSyncChannelDispatcher({ storeFactory: () => options.store });
+	const dispatch = createSyncChannelDispatcher({
+		storeFactory: () => options.store,
+		...legacySourceRelayChannelOptions(options.legacySourceScopeIds),
+	});
 	return { options, device, key: createPrivateKey(bytes), dispatch };
 }
 
@@ -406,7 +412,11 @@ export function createViewerRelayReachability(
 	// Peers that see this device only over direct sync learn whether relay can reach it.
 	setLocalSyncFeature("relay", targets !== null);
 	if (!targets) return null;
-	const resolved = { ...options, keysDir: resolveKeysDir(options.keysDir) };
+	const resolved = {
+		...options,
+		keysDir: resolveKeysDir(options.keysDir),
+		legacySourceScopeIds: options.legacySourceScopeIds && new Set(options.legacySourceScopeIds),
+	};
 	const resolve =
 		options.resolveGroup ?? defaultResolver(resolved, targets.coordinatorUrl, targets.timeoutS);
 	const coordinatorId =
