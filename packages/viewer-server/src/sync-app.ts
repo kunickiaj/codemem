@@ -12,6 +12,8 @@ export interface SyncAppOptions {
 	storeFactory?: () => MemoryStore;
 	/** How requests reach this app. Defaults to the plain HTTP sync listener. */
 	mode?: SyncServerMode;
+	/** Explicit direct GET /v1/ops selection. No default caller supplies this. */
+	legacySourceOpsScopeIds?: ReadonlySet<string>;
 	syncRequestRateLimit?: {
 		limiter?: InMemoryRequestRateLimiter;
 		readLimit?: number;
@@ -33,6 +35,7 @@ export function createSyncApp(opts?: SyncAppOptions) {
 		"/",
 		syncProtocolRoutes(storeFactory, {
 			mode: opts?.mode,
+			legacySourceOpsScopeIds: opts?.legacySourceOpsScopeIds,
 			routeRateLimit: {
 				limiter: rateLimiter,
 				readLimit,
