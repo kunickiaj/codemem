@@ -16,6 +16,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
 import type { Database } from "./db.js";
 import { toJson } from "./db.js";
+import { requireLegacySourceAdmission } from "./legacy-source-cutoff.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { retirementAllowsSnapshot } from "./memory-retirement-snapshot-guard.js";
 import {
@@ -23,6 +24,7 @@ import {
 	deleteMoveCopy,
 	keepMoveCopy,
 	type MoveArrival,
+	type MoveArrivalPlan,
 	markProjectMoveDeletion,
 	markProjectMoveRetraction,
 	projectMovePairs,
@@ -57,6 +59,7 @@ import {
 	clockDeviceIdFromMetadataJson,
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
+	type LegacySourceInboundWindow,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
 	setSyncResetState,
@@ -88,6 +91,8 @@ export interface BootstrapResult {
 export interface BootstrapApplicationOptions {
 	activityOptions?: { preserveError?: boolean };
 	cursorPolicy?: "preserve";
+	/** Explicit context for a snapshot fetched by an authenticated scoped caller. */
+	legacySourceInbound?: Pick<LegacySourceInboundWindow, "scopeIds" | "admission">;
 	/** Checked inside the write transaction. Returns why the snapshot can no longer be applied. */
 	refusal?: () => string | null;
 }
@@ -101,6 +106,11 @@ function snapshotRefusal(
 	scopeId: string | null,
 	options?: BootstrapApplicationOptions,
 ): string | null {
+	const cutoff = options?.legacySourceInbound;
+	if (cutoff?.scopeIds.size) {
+		if (!scopeId) return "transfer_paused";
+		if (cutoff.scopeIds.has(scopeId)) requireLegacySourceAdmission(db, scopeId, cutoff.admission);
+	}
 	if (scopeId && isProjectScopeWithdrawn(db, scopeId)) return "project_withdrawn";
 	return options?.refusal?.() ?? null;
 }
@@ -521,6 +531,7 @@ interface SnapshotTarget {
 	d: ReturnType<typeof drizzle>;
 	peerDeviceId: string;
 	scopeId: string | null;
+	legacySourceScopes?: ReadonlySet<string>;
 	scanner: SecretScanner;
 	result: BootstrapResult;
 	moves: ReturnType<typeof projectMovePairs>;
@@ -534,18 +545,49 @@ function snapshotTarget(
 	scopeId: string | null,
 	scanner: SecretScanner,
 	result: BootstrapResult,
+	options?: BootstrapApplicationOptions,
 ): SnapshotTarget {
 	return {
 		db,
 		d: drizzle(db, { schema }),
 		peerDeviceId,
 		scopeId,
+		legacySourceScopes: options?.legacySourceInbound?.scopeIds,
 		scanner,
 		result,
 		moves: projectMovePairs(db),
 		legacyMoves: crossScopeSnapshotContext(db, peerDeviceId),
 		omittedMoveOrigins: crossScopeSnapshotContext(db, peerDeviceId, "one-way"),
 	};
+}
+
+function requireSnapshotCopyWrites(
+	target: SnapshotTarget,
+	ids: number[],
+	destination = target.scopeId,
+): void {
+	const selected = target.legacySourceScopes;
+	if (!selected?.size) return;
+	requireSnapshotWriteScope(target.scopeId, destination, selected);
+	if (!ids.length) return;
+	const scopes = target.db
+		.prepare<[string], string | null>(
+			"SELECT DISTINCT scope_id FROM memory_items WHERE id IN (SELECT value FROM json_each(?))",
+		)
+		.pluck()
+		.all(JSON.stringify(ids));
+	for (const scope of scopes) requireSnapshotWriteScope(target.scopeId, scope, selected);
+}
+
+function requireSnapshotWriteScope(
+	requested: string | null,
+	written: string | null,
+	selected: ReadonlySet<string>,
+) {
+	if (requested === written) return;
+	// The requested scope was checked at transaction start. Crossing it needs separate proof.
+	if (requested && selected.has(requested)) throw new TransferPausedError(requested);
+	if (written && selected.has(written)) throw new TransferPausedError(written);
 }
 
 /**
@@ -581,7 +623,9 @@ function applyLegacySnapshotItem(
 			: null;
 	if (plan?.kind === "keep_existing" && !hadCopy) return 0;
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
-	target.result.deleted += deleteReplacedRows(target.db, [...replaced, ...existingIds]);
+	const deletions = [...replaced, ...existingIds];
+	requireSnapshotCopyWrites(target, deletions);
+	target.result.deleted += deleteReplacedRows(target.db, deletions);
 	return addSnapshotItem(target, item, plan?.kind === "replace" ? plan.originDeviceId : null);
 }
 
@@ -703,8 +747,10 @@ function applyMoveSnapshotItem(
 	const plan = decideProjectMoveArrival(target.db, arrival, target.moves);
 	if (!plan) return null;
 	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
+	requirePlannedSnapshotWrites(target, plan);
 	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
-	if (plan.action === "move" || plan.action === "none") {
+	if (plan.action === "none") return 0;
+	if (plan.action === "move") {
 		keepMoveCopy(target.db, plan);
 		return 0;
 	}
@@ -717,6 +763,17 @@ function applyMoveSnapshotItem(
 	if (!shared && typeof payload.visibility !== "string") payload.visibility = "private";
 	payload.origin_device_id = origin ?? "";
 	return addSnapshotItem(target, { ...item, payload_json: toJson(payload) }, null, plan.scopeId);
+}
+
+function requirePlannedSnapshotWrites(target: SnapshotTarget, plan: MoveArrivalPlan) {
+	const discards = plan.discardCopyIds ?? [];
+	// A stale arrival can name a surviving copy and its scope without writing either.
+	if (plan.action === "none") {
+		requireSnapshotCopyWrites(target, discards);
+		return;
+	}
+	const ids = plan.copyId === null ? discards : [...discards, plan.copyId];
+	requireSnapshotCopyWrites(target, ids, plan.scopeId);
 }
 
 function discardSnapshotMoveCopies(db: Database, ids: readonly number[]): number {
@@ -904,7 +961,14 @@ export function applyBootstrapSnapshot(
 		//   A recorded move also protects rows marked private in legacy metadata.
 		// - The dirty-local gate in sync-pass ensures we only reach here when
 		//   no unsynced shared changes exist.
-		const target = snapshotTarget(db, peerDeviceId, bootstrapScopeId, activeScanner, result);
+		const target = snapshotTarget(
+			db,
+			peerDeviceId,
+			bootstrapScopeId,
+			activeScanner,
+			result,
+			options,
+		);
 		const eligible = retirementSnapshotItems(db, items, bootstrapScopeId);
 		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
@@ -1046,7 +1110,14 @@ export function mergeBootstrapSnapshot(
 		let embeddableApplied = 0;
 		bootstrapSessionCache.clear();
 
-		const target = snapshotTarget(db, peerDeviceId, bootstrapScopeId, activeScanner, result);
+		const target = snapshotTarget(
+			db,
+			peerDeviceId,
+			bootstrapScopeId,
+			activeScanner,
+			result,
+			options,
+		);
 		for (const item of retirementSnapshotItems(db, items, bootstrapScopeId)) {
 			if (!parseSnapshotPayload(item)) continue;
 			const moved = applyMoveSnapshotItem(target, item);
