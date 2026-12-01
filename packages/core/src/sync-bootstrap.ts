@@ -16,7 +16,14 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
 import type { Database } from "./db.js";
 import { toJson } from "./db.js";
-import { requireLegacySourceAdmission } from "./legacy-source-cutoff.js";
+import {
+	type LegacySourceAdmission,
+	requireLegacySourceAdmission,
+} from "./legacy-source-cutoff.js";
+import {
+	legacySourceResponseMatches,
+	setLegacySourceGenerationQuery,
+} from "./legacy-source-generation-wire.js";
 import {
 	LEGACY_SOURCE_RECEIPT_FIELD,
 	type LegacySourceReceiptPair,
@@ -148,6 +155,8 @@ export interface BootstrapOptions {
 	timeoutS?: number;
 	/** Safety cap on total snapshot items. Defaults to 100,000. */
 	maxItems?: number;
+	/** Explicit paired scoped snapshot read over the caller's authenticated executor. */
+	legacySourceSnapshot?: { admission?: LegacySourceAdmission };
 }
 
 // ---------------------------------------------------------------------------
@@ -236,6 +245,76 @@ function snapshotFailureDetail(status: number, payload: Record<string, unknown> 
 	return reason ? `${error}:${reason}` : error;
 }
 
+function snapshotRequestHeaders(deviceId: string, url: string, options?: BootstrapOptions) {
+	const recipientId = options?.recipientId?.trim() || undefined;
+	const authOptions = {
+		deviceId,
+		method: "GET",
+		url,
+		bodyBytes: Buffer.alloc(0),
+		bootstrapGrantId: options?.bootstrapGrantId?.trim() || undefined,
+		keysDir: options?.keysDir,
+		dbPath: options?.dbPath,
+	};
+	return {
+		...(recipientId === undefined
+			? buildAuthHeaders(authOptions)
+			: buildDirectPeerAuthHeaders({ ...authOptions, recipientId })),
+		[SYNC_CAPABILITY_HEADER]: LOCAL_SYNC_CAPABILITY,
+		[SYNC_FEATURES_HEADER]: LOCAL_SYNC_FEATURES.join(","),
+	};
+}
+
+function requireOptedSnapshotResponse(
+	resetInfo: SyncResetRequired,
+	payload: Record<string, unknown>,
+	admission?: LegacySourceAdmission,
+) {
+	if (payload.scope_id !== resetInfo.scope_id || !legacySourceResponseMatches(admission, payload))
+		throw new TransferPausedError(resetInfo.scope_id ?? "");
+}
+
+function nextSnapshotPageToken(page: SnapshotPageResponse, seen: Set<string> | undefined) {
+	if (!seen) return page.has_more && page.next_page_token ? page.next_page_token : null;
+	const token = page.next_page_token;
+	if (page.has_more === false && token === null) return null;
+	if (
+		page.has_more !== true ||
+		typeof token !== "string" ||
+		!token ||
+		seen.has(token) ||
+		!page.items.length
+	)
+		throw new Error("snapshot_page_incomplete");
+	seen.add(token);
+	return token;
+}
+
+function checkedLegacySnapshotWire(resetInfo: SyncResetRequired, options?: BootstrapOptions) {
+	const opted = options?.legacySourceSnapshot;
+	if (!opted) return;
+	if (
+		!resetInfo.scope_id ||
+		!options.recipientId?.trim() ||
+		options.bootstrapGrantId ||
+		!options.requestExecutor
+	)
+		throw new TransferPausedError(resetInfo.scope_id ?? "");
+	return opted;
+}
+
+function readSnapshotPage(
+	payload: Record<string, unknown>,
+	resetInfo: SyncResetRequired,
+	opted: BootstrapOptions["legacySourceSnapshot"],
+) {
+	if (opted) requireOptedSnapshotResponse(resetInfo, payload, opted.admission);
+	const page = payload as unknown as SnapshotPageResponse;
+	if (!Array.isArray(page.items) || page.generation == null)
+		throw new Error("invalid snapshot response shape");
+	return page;
+}
+
 /**
  * Fetch all snapshot pages from a peer's /v1/snapshot endpoint.
  * Returns the full list of items and the boundary metadata.
@@ -254,10 +333,10 @@ export async function fetchAllSnapshotPages(
 	const pageSize = options?.pageSize ?? 200;
 	const timeoutS = options?.timeoutS ?? 10;
 	const requestExecutor = snapshotRequestExecutor(options);
-	const bootstrapGrantId = options?.bootstrapGrantId?.trim() || undefined;
-	const recipientId = options?.recipientId?.trim() || undefined;
 	const maxItems = options?.maxItems ?? 100_000;
 	const sourceDeviceId = checkedSnapshotSource(options);
+	const opted = checkedLegacySnapshotWire(resetInfo, options);
+	const seen = opted ? new Set<string>() : undefined;
 
 	const allItems: SyncMemorySnapshotItem[] = [];
 	let pageToken: string | null = null;
@@ -267,41 +346,19 @@ export async function fetchAllSnapshotPages(
 	for (;;) {
 		options?.beforeRequest?.();
 		const params = snapshotPageParams(resetInfo, pageSize, pageToken, sourceDeviceId);
+		setLegacySourceGenerationQuery(params, opted?.admission);
 
 		const url = `${baseUrl}/v1/snapshot?${params.toString()}`;
-		const authOptions = {
-			deviceId,
-			method: "GET",
-			url,
-			bodyBytes: Buffer.alloc(0),
-			bootstrapGrantId,
-			keysDir: options?.keysDir,
-			dbPath: options?.dbPath,
-		};
-		const headers = {
-			// Public callers that omit a recipient retain the legacy v2 wire contract. All
-			// in-repo direct-peer callers provide recipientId and therefore emit v3.
-			...(recipientId === undefined
-				? buildAuthHeaders(authOptions)
-				: buildDirectPeerAuthHeaders({ ...authOptions, recipientId })),
-			[SYNC_CAPABILITY_HEADER]: LOCAL_SYNC_CAPABILITY,
-			[SYNC_FEATURES_HEADER]: LOCAL_SYNC_FEATURES.join(","),
-		};
 
 		// A snapshot page never follows a redirect, even without a recipient header.
 		const [status, payload] = await requestExecutor("GET", url, {
 			operation: "snapshot",
-			headers,
+			headers: snapshotRequestHeaders(deviceId, url, options),
 			timeoutS,
 			redirect: "error",
 		});
 		if (status !== 200 || !payload) throw snapshotPageFailure(status, payload, resetInfo);
-
-		const page = payload as unknown as SnapshotPageResponse;
-		if (!Array.isArray(page.items) || page.generation == null) {
-			throw new Error("invalid snapshot response shape");
-		}
-
+		const page = readSnapshotPage(payload, resetInfo, opted);
 		boundary = checkedSnapshotBoundary(page, resetInfo, sourceDeviceId);
 		allItems.push(...page.items);
 
@@ -311,8 +368,8 @@ export async function fetchAllSnapshotPages(
 			);
 		}
 
-		if (!page.has_more || !page.next_page_token) break;
-		pageToken = page.next_page_token;
+		pageToken = nextSnapshotPageToken(page, seen);
+		if (!pageToken) break;
 	}
 
 	if (!boundary) {

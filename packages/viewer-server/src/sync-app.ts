@@ -14,6 +14,8 @@ export interface SyncAppOptions {
 	mode?: SyncServerMode;
 	/** Explicit direct GET /v1/ops selection. No default caller supplies this. */
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
+	/** Explicit direct GET /v1/snapshot selection. No default caller supplies this. */
+	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 	syncRequestRateLimit?: {
 		limiter?: InMemoryRequestRateLimiter;
 		readLimit?: number;
@@ -36,6 +38,7 @@ export function createSyncApp(opts?: SyncAppOptions) {
 		syncProtocolRoutes(storeFactory, {
 			mode: opts?.mode,
 			legacySourceOpsScopeIds: opts?.legacySourceOpsScopeIds,
+			legacySourceSnapshotScopeIds: opts?.legacySourceSnapshotScopeIds,
 			routeRateLimit: {
 				limiter: rateLimiter,
 				readLimit,
