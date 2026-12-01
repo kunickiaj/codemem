@@ -1,0 +1,224 @@
+import type { AttachmentKey } from "./coordinator-source-attachment-types.js";
+import type { Database } from "./db.js";
+import {
+	type LegacySourceHistory,
+	type LegacySourceHistoryEntry,
+	parseLegacySourceHistory,
+} from "./legacy-source-history.js";
+import { tableExists } from "./schema-lookups.js";
+
+const ATTEMPTS = "legacy_source_cutoff_attempts";
+const FENCES = "legacy_source_fences";
+const MISSING_HISTORY = "legacy_source_missing_history";
+
+/** Dormant device schema. No database startup or transport path installs it. */
+export const LEGACY_SOURCE_HISTORY_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS ${ATTEMPTS} (
+	attempt_id TEXT PRIMARY KEY NOT NULL,
+	source_scope_id TEXT NOT NULL,
+	attachment_key_json TEXT NOT NULL,
+	participants_json TEXT NOT NULL CHECK(json_valid(participants_json) AND json_type(participants_json) = 'array'),
+	source_generation INTEGER,
+	initiator_device_id TEXT,
+	initiator_key_id TEXT,
+	creates_destination INTEGER NOT NULL DEFAULT 0,
+	state TEXT NOT NULL CHECK(state IN ('paused', 'committed', 'cancelled'))
+);
+CREATE INDEX IF NOT EXISTS legacy_source_cutoff_attempts_source ON ${ATTEMPTS}(source_scope_id, state);
+CREATE UNIQUE INDEX IF NOT EXISTS legacy_source_cutoff_one_pause ON ${ATTEMPTS}(source_scope_id) WHERE state = 'paused';
+CREATE TABLE IF NOT EXISTS ${FENCES} (
+	source_scope_id TEXT PRIMARY KEY NOT NULL,
+	group_id TEXT,
+	generation INTEGER NOT NULL CHECK(generation >= -1)
+);
+CREATE TABLE IF NOT EXISTS ${MISSING_HISTORY} (
+	source_scope_id TEXT PRIMARY KEY NOT NULL REFERENCES ${FENCES}(source_scope_id)
+);`;
+
+export interface LegacySourceHistoryRequest {
+	groupId: string;
+	sourceScopeId: string;
+	nonce: string;
+}
+
+type LocalState = "paused" | "committed" | "cancelled";
+type AttemptRow = {
+	attachment_key_json: string;
+	participants_json: string;
+	source_generation: number | null;
+	initiator_device_id: string | null;
+	initiator_key_id: string | null;
+	creates_destination: number;
+	state: LocalState;
+};
+
+function validId(id: string): boolean {
+	return typeof id === "string" && id.length > 0 && id === id.trim() && !id.includes("\0");
+}
+
+function requireLegacySource(sourceScopeId: string) {
+	if (!validId(sourceScopeId) || sourceScopeId === "local-default")
+		throw new Error("legacy_source_history_invalid_source");
+}
+
+function attachmentKeyJson(key: AttachmentKey): string {
+	return JSON.stringify([
+		key.attemptId,
+		key.assignmentId,
+		key.groupId,
+		key.sourceScopeId,
+		key.destinationScopeId,
+	]);
+}
+
+/** Record that a known source needs history before it can take part in a cutover. */
+export function stageLegacySourceWithoutHistory(db: Database, sourceScopeId: string): void {
+	requireLegacySource(sourceScopeId);
+	db.prepare(`INSERT INTO ${FENCES}(source_scope_id, generation) VALUES (?, -1)
+		ON CONFLICT DO NOTHING`).run(sourceScopeId);
+}
+
+/** Retain previously installed history while waiting for a fresh authenticated read. */
+export function holdLegacySourcesWithoutFreshHistory(
+	db: Database,
+	sources: Iterable<string>,
+): void {
+	if (!tableExists(db, FENCES)) return;
+	db.transaction(() => {
+		const hold = db.prepare(`INSERT INTO ${MISSING_HISTORY}(source_scope_id)
+			SELECT source_scope_id FROM ${FENCES} WHERE source_scope_id = ?
+			ON CONFLICT DO NOTHING`);
+		for (const source of sources) hold.run(source);
+	}).immediate();
+}
+
+export type DeviceLegacySourceHistoryState =
+	| { kind: "untracked" }
+	| { kind: "history_required" }
+	| { kind: "prepared"; generation: number; attemptId: string }
+	| { kind: "installed"; generation: number };
+
+/** Inspect only durable state. A prepared attempt never times out on the device. */
+export function readLegacySourceHistoryState(
+	db: Database,
+	sourceScopeId: string,
+): DeviceLegacySourceHistoryState {
+	if (!tableExists(db, FENCES)) return { kind: "untracked" };
+	const row = db
+		.prepare<
+			[string],
+			{
+				generation: number;
+				waiting: number;
+				attempt_id: string | null;
+			}
+		>(`SELECT f.generation, (f.generation = -1 OR m.source_scope_id IS NOT NULL) AS waiting,
+			a.attempt_id
+		FROM ${FENCES} f LEFT JOIN ${MISSING_HISTORY} m USING(source_scope_id)
+		LEFT JOIN ${ATTEMPTS} a ON a.source_scope_id = f.source_scope_id AND a.state = 'paused'
+		WHERE f.source_scope_id = ?`)
+		.get(sourceScopeId);
+	if (!row) return { kind: "untracked" };
+	if (row.waiting === 1) return { kind: "history_required" };
+	if (row.attempt_id)
+		return { kind: "prepared", generation: row.generation, attemptId: row.attempt_id };
+	return { kind: "installed", generation: row.generation };
+}
+
+function readHistoryBaseline(db: Database, history: LegacySourceHistory): number {
+	const { groupId, sourceScopeId, sourceGeneration } = history;
+	const row = db
+		.prepare<[string], { generation: number; group_id: string | null }>(
+			`SELECT generation, group_id FROM ${FENCES} WHERE source_scope_id = ?`,
+		)
+		.get(sourceScopeId);
+	if (row && row.group_id !== null && row.group_id !== groupId)
+		throw new Error("legacy_source_history_authority_conflict");
+	if (row && sourceGeneration < row.generation) throw new Error("legacy_source_history_stale");
+	if (!row || row.generation === -1) {
+		if (db.prepare(`SELECT 1 FROM ${ATTEMPTS} WHERE source_scope_id = ?`).get(sourceScopeId))
+			throw new Error("legacy_source_history_baseline_conflict");
+		return 0;
+	}
+	return row.generation;
+}
+
+function assertSameAttempt(
+	saved: AttemptRow,
+	entry: LegacySourceHistoryEntry,
+	keyJson: string,
+	participants: string,
+	state: LocalState,
+) {
+	if (
+		saved.attachment_key_json !== keyJson ||
+		saved.participants_json !== participants ||
+		saved.source_generation !== entry.sourceGeneration ||
+		(saved.state !== "paused" && saved.state !== state)
+	)
+		throw new Error("legacy_source_history_attempt_conflict");
+	if (
+		saved.initiator_device_id !== entry.initiatorDeviceId ||
+		saved.initiator_key_id !== entry.initiatorKeyId ||
+		(saved.creates_destination === 1) !== (entry.createsDestination === true)
+	)
+		throw new Error("legacy_source_history_initiator_conflict");
+}
+
+function applyHistoryEntry(db: Database, entry: LegacySourceHistoryEntry, baseline: number) {
+	const { key, sourceGeneration, participantDeviceIds, initiatorDeviceId, initiatorKeyId } = entry;
+	const saved = db
+		.prepare<[string], AttemptRow>(
+			`SELECT attachment_key_json, participants_json, state, initiator_device_id, initiator_key_id,
+			source_generation, creates_destination FROM ${ATTEMPTS} WHERE attempt_id = ?`,
+		)
+		.get(key.attemptId);
+	const keyJson = attachmentKeyJson(key);
+	const participants = JSON.stringify(participantDeviceIds);
+	const state = entry.state === "prepared" ? "paused" : entry.state;
+	if (saved) {
+		assertSameAttempt(saved, entry, keyJson, participants, state);
+		if (saved.state !== state)
+			db.prepare(`UPDATE ${ATTEMPTS} SET state = ? WHERE attempt_id = ?`).run(state, key.attemptId);
+		return;
+	}
+	if (sourceGeneration <= baseline) throw new Error("legacy_source_history_attempt_conflict");
+	db.prepare(`INSERT INTO ${ATTEMPTS}(
+		attempt_id, source_scope_id, attachment_key_json, participants_json, source_generation,
+		initiator_device_id, initiator_key_id, creates_destination, state
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+		key.attemptId,
+		key.sourceScopeId,
+		keyJson,
+		participants,
+		sourceGeneration,
+		initiatorDeviceId,
+		initiatorKeyId,
+		entry.createsDestination ? 1 : 0,
+		state,
+	);
+}
+
+/** Install the response to the current signed request. The caller authenticates the coordinator. */
+export function installAuthoritativeLegacySourceHistory(
+	db: Database,
+	response: unknown,
+	request: LegacySourceHistoryRequest,
+): void {
+	const { groupId, sourceScopeId, nonce } = request;
+	requireLegacySource(sourceScopeId);
+	if (!validId(groupId)) throw new Error("legacy_source_history_invalid_group");
+	const echoed = (response as { request_nonce?: unknown } | null)?.request_nonce;
+	if (!nonce || echoed !== nonce) throw new Error("legacy_source_history_unbound");
+	const history = parseLegacySourceHistory(response, groupId, sourceScopeId);
+	db.transaction(() => {
+		const baseline = readHistoryBaseline(db, history);
+		for (const entry of history.entries) applyHistoryEntry(db, entry, baseline);
+		db.prepare(`INSERT INTO ${FENCES}(source_scope_id, group_id, generation) VALUES (?, ?, ?)
+			ON CONFLICT(source_scope_id) DO UPDATE SET group_id = excluded.group_id, generation = excluded.generation`).run(
+			sourceScopeId,
+			groupId,
+			history.sourceGeneration,
+		);
+		db.prepare(`DELETE FROM ${MISSING_HISTORY} WHERE source_scope_id = ?`).run(sourceScopeId);
+	}).immediate();
+}
