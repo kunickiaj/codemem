@@ -448,11 +448,10 @@ async function reconcilePeerRowsBeforeExchange(
 
 function reconcileReceivedRowsForExchange(
 	db: Database,
-	options: {
+	options: LegacySourceReadSelection & {
 		deviceId: string;
 		peerDeviceId: string;
 		keysDir?: string;
-		legacySourceOpsScopeIds?: ReadonlySet<string>;
 	},
 ): ReturnType<typeof reconcileStalePeerReceivedRows> {
 	return reconcileStalePeerReceivedRows(db, {
@@ -460,7 +459,7 @@ function reconcileReceivedRowsForExchange(
 		peerDeviceId: options.peerDeviceId,
 		keysDir: options.keysDir,
 		onlyDeletableScopes: true,
-		excludedScopeIds: options.legacySourceOpsScopeIds,
+		excludedScopeIds: legacySourceReadScopeIds(options),
 	});
 }
 
@@ -1048,7 +1047,7 @@ function scopedSnapshotAccess(options: ScopedPeerPullOptions): ScopedSnapshotAcc
 		localDeviceId: options.deviceId,
 		pinnedFingerprint: options.pinnedFingerprint,
 		pairingInstanceId: options.pairingInstanceId,
-		legacySourceScopeIds: options.legacySourceOpsScopeIds,
+		legacySourceScopeIds: legacySourceReadScopeIds(options),
 	};
 }
 
@@ -1120,7 +1119,23 @@ function pausedOnRefusal<T extends { ok: boolean; error?: string }>(result: T, s
 	return result;
 }
 
-interface ScopedPeerPullOptions {
+interface LegacySourceReadSelection {
+	/** Explicit direct scoped ops support. Never supplied by the ordinary sync pass. */
+	legacySourceOpsScopeIds?: ReadonlySet<string>;
+	/** Explicit paired direct snapshot support, separate from scoped ops. */
+	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
+}
+
+function legacySourceReadScopeIds({
+	legacySourceOpsScopeIds: ops,
+	legacySourceSnapshotScopeIds: snapshots,
+}: LegacySourceReadSelection): ReadonlySet<string> | undefined {
+	if (!snapshots?.size) return ops;
+	if (!ops?.size) return snapshots;
+	return new Set([...ops, ...snapshots]);
+}
+
+interface ScopedPeerPullOptions extends LegacySourceReadSelection {
 	peerDeviceId: string;
 	baseUrl: string;
 	deviceId: string;
@@ -1140,8 +1155,6 @@ interface ScopedPeerPullOptions {
 	validateCurrentAuthorization?: () => void;
 	/** Must finish synchronously before the inbound cursor can be cleared. */
 	invalidateCompletedBoundary?: () => void;
-	/** Explicit direct scoped ops support. Never supplied by the ordinary sync pass. */
-	legacySourceOpsScopeIds?: ReadonlySet<string>;
 }
 
 // Read-ahead is a hint, separate from the durable cursor. A restart can safely
@@ -1366,8 +1379,8 @@ function saveInboundScopeCursor(
 }
 
 function syncOneScope(db: Database, options: ScopedPeerPullOptions): Promise<SyncScopeResult> {
-	const selected = options.legacySourceOpsScopeIds;
-	if (selected?.has(options.scope.scope_id)) return syncOptedScopedOps(db, options, selected);
+	const selected = legacySourceReadScopeIds(options);
+	if (selected?.has(options.scope.scope_id)) return syncSelectedScopedRead(db, options, selected);
 	return syncRegularScope(db, options);
 }
 
@@ -1812,7 +1825,59 @@ function applyOptedScopedOps(
 	};
 }
 
-async function syncOptedScopedOps(
+async function receiveOptedScopedSnapshot(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	window: { scopeIds: ReadonlySet<string>; admission: LegacySourceAdmission },
+): Promise<SyncScopeResult> {
+	const { scope, peerDeviceId, deviceId, scanner, baseUrl } = options;
+	const scopeId = scope.scope_id;
+	if (options.sourceDeviceId) throw new TransferPausedError(scopeId);
+	const merge = hasLocalRowsInScope(db, scopeId);
+	const reset: SyncResetRequired = {
+		...scope.sync_reset,
+		scope_id: scopeId,
+		reset_required: true,
+		reason: "initial_bootstrap",
+	};
+	const checkAccess = () => {
+		requireOptedScopedOpsAccess(db, options);
+		requireLegacySourceAdmission(db, scopeId, window.admission);
+	};
+	const { items } = await fetchAllSnapshotPages(baseUrl, reset, deviceId, {
+		...scopedBootstrapOptions(db, options),
+		legacySourceSnapshot: { admission: window.admission },
+		beforeRequest: checkAccess,
+	});
+	const apply = merge ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
+	const applied = pausedOnRefusal(
+		apply(db, peerDeviceId, items, reset, scanner, {
+			...RECEIVE_WINDOW_OPTIONS,
+			legacySourceInbound: {
+				...window,
+				verifiedSender: { deviceId: peerDeviceId, pinnedFingerprint: options.pinnedFingerprint },
+			},
+			refusal: () => {
+				checkAccess();
+				return !merge && hasLocalRowsInScope(db, scopeId)
+					? "needs_attention:shared_memories_appeared_during_bootstrap"
+					: null;
+			},
+		}),
+		scopeId,
+	);
+	if (!applied.ok) throw new Error(applied.error ?? "scoped snapshot apply failed");
+	return {
+		scope_id: scopeId,
+		label: scope.label,
+		ok: true,
+		opsIn: applied.applied,
+		opsOut: 0,
+		bootstrapped: true,
+	};
+}
+
+async function syncSelectedScopedRead(
 	db: Database,
 	options: ScopedPeerPullOptions,
 	scopeIds: ReadonlySet<string>,
@@ -1821,8 +1886,10 @@ async function syncOptedScopedOps(
 	const scopeId = scope.scope_id;
 	try {
 		requireOptedScopedOpsAccess(db, options);
+		const admission = captureLegacySourceAdmission(db, scopeId);
+		if (!admission) return pausedScopeResult(scope);
+		const window = { scopeIds, admission };
 		const [lastApplied, lastAcked] = getReplicationCursor(db, peerDeviceId, scopeId);
-		// Snapshots are not part of the scoped ops opt-in. Do not fall back to v1 bootstrap.
 		if (
 			lastApplied === null &&
 			!scopedNullBaselineIsCurrent({
@@ -1830,48 +1897,60 @@ async function syncOptedScopedOps(
 				completed: options.completedNullBaseline,
 				baseline: scope.sync_reset.baseline_cursor,
 			})
-		)
-			return pausedScopeResult(scope);
-		const admission = captureLegacySourceAdmission(db, scopeId);
-		if (!admission) return pausedScopeResult(scope);
-		const { url, scanSince } = scopedIncrementalPullTarget(db, options, lastApplied, admission);
-		const [status, payload] = await pullOps(
-			options.requestExecutor,
-			url,
-			scopedOpsHeaders(options, url),
-		);
-		if (isTransferPausedReply(status, payload) || !legacySourceResponseMatches(admission, payload))
-			return pausedScopeResult(scope);
-		if (payload?.scope_id !== scopeId) return pausedScopeResult(scope);
-		if (status === 409 && payload.reset_required === true) {
-			db.transaction(() => {
-				requireOptedScopedOpsAccess(db, options);
-				requireLegacySourceAdmission(db, scopeId, admission);
-				resetScopedPullProgress(db, options);
-			}).immediate();
-			return scopedResetResult(scope, payload);
+		) {
+			if (!options.legacySourceSnapshotScopeIds?.has(scopeId)) return pausedScopeResult(scope);
+			return await receiveOptedScopedSnapshot(db, options, window);
 		}
-		if (status !== 200 || !isValidIncrementalOpsResponse(payload))
-			throw new Error(`invalid scoped ops response (${status})`);
-		const ops = extractReplicationOps(payload);
-		if (
-			ops.length !== payload.ops.length ||
-			ops.some(
-				(op) =>
-					op.scope_id !== scopeId ||
-					op.device_id !== peerDeviceId ||
-					op.clock_device_id !== peerDeviceId,
-			)
-		)
-			throw new Error("scoped ops response does not match its peer or scope");
-		const window = { scopeIds, admission };
-		return applyOptedScopedOps(db, options, { ops, payload, lastApplied, scanSince, window });
+		if (!options.legacySourceOpsScopeIds?.has(scopeId)) return pausedScopeResult(scope);
+		return await pullOptedScopedOpsPage(db, options, window, lastApplied);
 	} catch (err) {
 		return scopeExchangeFailure(scope, err, {
 			stage: "scoped incremental failed",
 			bootstrapped: false,
 		});
 	}
+}
+
+async function pullOptedScopedOpsPage(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	window: { scopeIds: ReadonlySet<string>; admission: LegacySourceAdmission },
+	lastApplied: string | null,
+): Promise<SyncScopeResult> {
+	const { scope, peerDeviceId } = options;
+	const scopeId = scope.scope_id;
+	const { admission } = window;
+	const { url, scanSince } = scopedIncrementalPullTarget(db, options, lastApplied, admission);
+	const [status, payload] = await pullOps(
+		options.requestExecutor,
+		url,
+		scopedOpsHeaders(options, url),
+	);
+	if (isTransferPausedReply(status, payload) || !legacySourceResponseMatches(admission, payload))
+		return pausedScopeResult(scope);
+	if (payload?.scope_id !== scopeId) return pausedScopeResult(scope);
+	if (status === 409 && payload.reset_required === true) {
+		db.transaction(() => {
+			requireOptedScopedOpsAccess(db, options);
+			requireLegacySourceAdmission(db, scopeId, admission);
+			resetScopedPullProgress(db, options);
+		}).immediate();
+		return scopedResetResult(scope, payload);
+	}
+	if (status !== 200 || !isValidIncrementalOpsResponse(payload))
+		throw new Error(`invalid scoped ops response (${status})`);
+	const ops = extractReplicationOps(payload);
+	if (
+		ops.length !== payload.ops.length ||
+		ops.some(
+			(op) =>
+				op.scope_id !== scopeId ||
+				op.device_id !== peerDeviceId ||
+				op.clock_device_id !== peerDeviceId,
+		)
+	)
+		throw new Error("scoped ops response does not match its peer or scope");
+	return applyOptedScopedOps(db, options, { ops, payload, lastApplied, scanSince, window });
 }
 
 // Internal transport entrypoint. The caller authenticates one selected scope first.
@@ -1909,7 +1988,8 @@ function scopedInboundOptions(
 }
 
 function regularScopedInboundOptions(options: ScopedPeerPullOptions) {
-	const { peerDeviceId, keysDir, pinnedFingerprint, legacySourceOpsScopeIds: scopeIds } = options;
+	const { peerDeviceId, keysDir, pinnedFingerprint } = options;
+	const scopeIds = legacySourceReadScopeIds(options);
 	return {
 		...scopedInboundOptions(peerDeviceId, keysDir, pinnedFingerprint),
 		// Unrelated reads stay on v1, but applying them can touch a selected old copy.

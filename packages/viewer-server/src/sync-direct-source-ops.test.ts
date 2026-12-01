@@ -6,6 +6,7 @@ import {
 	getSyncResetState,
 	recordReplicationOp,
 	setReplicationCursor,
+	setSyncResetState,
 } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -23,6 +24,7 @@ import {
 } from "../../core/src/memory-source-identity.js";
 import { recordProjectBoundaryMigration } from "../../core/src/project-boundary-migration-records.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { fetchAllSnapshotPages } from "../../core/src/sync-bootstrap.js";
 import { syncScopedPeerPull } from "../../core/src/sync-pass.js";
 import { insertTestSession } from "../../core/src/test-utils.js";
 import { createSyncApp } from "./sync-app.js";
@@ -83,7 +85,7 @@ function attempt(
 	};
 }
 
-async function fixture({ opted = true } = {}) {
+async function fixture({ opted = true, snapshots = false } = {}) {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	const peerDbPath = join(dirname(f.peerKeysDir), "peer.sqlite");
@@ -120,9 +122,237 @@ async function fixture({ opted = true } = {}) {
 		storeFactory: f.storeFactory,
 		mode: { kind: "plain-direct", noiseActive: false, allowLegacyPlaintext: true },
 		legacySourceOpsScopeIds: opted ? selected : undefined,
+		legacySourceSnapshotScopeIds: snapshots ? selected : undefined,
 	});
 	return { ...f, app, client, peerDbPath, pinnedFingerprint };
 }
+
+const snapshotCursor = `${time}|snapshot-boundary`;
+
+function stageSnapshot(f: Fixture) {
+	const boundary = {
+		generation: 2,
+		snapshot_id: "fixture-snapshot",
+		baseline_cursor: snapshotCursor,
+	};
+	setSyncResetState(f.store.db, boundary, SCOPE);
+	f.client
+		.prepare("UPDATE replication_cursors_v2 SET last_applied_cursor = NULL WHERE scope_id = ?")
+		.run(SCOPE);
+	return {
+		...boundary,
+		scope_id: SCOPE,
+		retained_floor_cursor: null,
+		reset_required: true as const,
+		reason: "generation_mismatch" as const,
+	};
+}
+
+function snapshots(f: Fixture, overrides: Partial<PullOptions> = {}) {
+	return pull(f, SCOPE, { legacySourceSnapshotScopeIds: selected, ...overrides });
+}
+
+it.each([false, true])(
+	"applies a matching signed snapshot and cursor (merge %s)",
+	async (merge) => {
+		const f = await fixture({ snapshots: true });
+		stageSnapshot(f);
+		const key = addOp(f, "snapshot-current");
+		if (merge) {
+			const session = insertTestSession(f.client);
+			f.client
+				.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,scope_id,import_key,visibility)
+			VALUES (?,'discovery','Old title','Old body',?,?,?,'existing-copy','shared')`)
+				.run(session, time, time, SCOPE);
+		}
+		expect(await snapshots(f)).toMatchObject({ ok: true, opsIn: 1, bootstrapped: true });
+		expect(
+			f.client.prepare("SELECT scope_id FROM memory_items WHERE import_key = ?").get(key),
+		).toEqual({ scope_id: SCOPE });
+		expect(
+			f.client
+				.prepare("SELECT count(*) FROM memory_items WHERE import_key = 'existing-copy'")
+				.pluck()
+				.get(),
+		).toBe(merge ? 1 : 0);
+		expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBe(snapshotCursor);
+		expect(getSyncResetState(f.client, SCOPE)).toMatchObject({
+			generation: 2,
+			snapshot_id: "fixture-snapshot",
+		});
+	},
+);
+
+it("signs the same selected generation on every page and checks each echo", async () => {
+	const f = await fixture({ snapshots: true });
+	const reset = stageSnapshot(f);
+	const first = addOp(f, "page-one", SCOPE, f.localDeviceId, 1);
+	const second = addOp(f, "page-two", SCOPE, f.localDeviceId, 2);
+	const pages: Array<{ token: string | null; generation: string | null }> = [];
+	const result = await fetchAllSnapshotPages(ORIGIN, reset, f.peerDeviceId, {
+		pageSize: 1,
+		recipientId: f.localDeviceId,
+		keysDir: f.peerKeysDir,
+		dbPath: f.peerDbPath,
+		legacySourceSnapshot: { admission: { sourceScopeId: SCOPE, generation: 0 } },
+		requestExecutor: async (method, url, options) => {
+			const query = new URL(url).searchParams;
+			pages.push({ token: query.get("page_token"), generation: query.get(generationField) });
+			const response = await f.app.request(url, { method, headers: options?.headers });
+			expect(response.status).toBe(200);
+			const payload = await response.json();
+			expect(payload).toMatchObject({ scope_id: SCOPE, [generationField]: 0 });
+			return [response.status, payload];
+		},
+	});
+	expect(pages).toEqual([
+		{ token: null, generation: "0" },
+		{ token: expect.any(String), generation: "0" },
+	]);
+	expect(result.items.map(({ entity_id }) => entity_id)).toEqual([first, second]);
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBeNull();
+});
+
+it.each([
+	{ [generationField]: undefined },
+	{ [generationField]: 1 },
+	{ scope_id: otherScope },
+	{ has_more: true, next_page_token: null },
+])("rejects a later page with an invalid echo or continuation %o", async (change) => {
+	const f = await fixture({ snapshots: true });
+	const reset = stageSnapshot(f);
+	addOp(f, "page-one", SCOPE, f.localDeviceId, 1);
+	addOp(f, "page-two", SCOPE, f.localDeviceId, 2);
+	let pages = 0;
+	await expect(
+		fetchAllSnapshotPages(ORIGIN, reset, f.peerDeviceId, {
+			pageSize: 1,
+			recipientId: f.localDeviceId,
+			keysDir: f.peerKeysDir,
+			dbPath: f.peerDbPath,
+			legacySourceSnapshot: { admission: { sourceScopeId: SCOPE, generation: 0 } },
+			requestExecutor: async (method, url, options) => {
+				const response = await f.app.request(url, { method, headers: options?.headers });
+				expect(response.status).toBe(200);
+				const payload = await response.json();
+				return [response.status, ++pages === 2 ? { ...payload, ...change } : payload];
+			},
+		}),
+	).rejects.toThrow(/transfer_paused|snapshot_page_incomplete/u);
+	expect(pages).toBe(2);
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBeNull();
+	expect(f.client.prepare("SELECT count(*) FROM memory_items").pluck().get()).toBe(0);
+});
+
+it("rejects the original signed generation when the viewer pauses between pages", async () => {
+	const f = await fixture({ snapshots: true });
+	const reset = stageSnapshot(f);
+	addOp(f, "page-one", SCOPE, f.localDeviceId, 1);
+	addOp(f, "page-two", SCOPE, f.localDeviceId, 2);
+	const statuses: number[] = [];
+	await expect(
+		fetchAllSnapshotPages(ORIGIN, reset, f.peerDeviceId, {
+			pageSize: 1,
+			recipientId: f.localDeviceId,
+			keysDir: f.peerKeysDir,
+			dbPath: f.peerDbPath,
+			legacySourceSnapshot: { admission: { sourceScopeId: SCOPE, generation: 0 } },
+			requestExecutor: async (method, url, options) => {
+				expect(new URL(url).searchParams.get(generationField)).toBe("0");
+				const response = await f.app.request(url, { method, headers: options?.headers });
+				statuses.push(response.status);
+				if (statuses.length === 1) install(f.store.db, [attempt("prepared", f.localDeviceId)]);
+				return [response.status, await response.json()];
+			},
+		}),
+	).rejects.toThrow("transfer_paused");
+	expect(statuses).toEqual([200, 503]);
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBeNull();
+});
+
+it("does not apply or reset progress when a snapshot arrives after a local source pause", async () => {
+	const f = await fixture({ snapshots: true });
+	stageSnapshot(f);
+	addOp(f, "late-snapshot");
+	const before = getSyncResetState(f.client, SCOPE);
+	expect(
+		await snapshots(f, {
+			requestExecutor: async (method, url, options) => {
+				const response = await f.app.request(url, { method, headers: options?.headers });
+				expect(response.status).toBe(200);
+				const payload = await response.json();
+				expect(payload).toMatchObject({ [generationField]: 0 });
+				install(f.client, [attempt("prepared", f.localDeviceId)]);
+				return [response.status, payload];
+			},
+		}),
+	).toMatchObject({ paused: true, opsIn: 0 });
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBeNull();
+	expect(getSyncResetState(f.client, SCOPE)).toEqual(before);
+	expect(f.client.prepare("SELECT count(*) FROM memory_items").pluck().get()).toBe(0);
+	for (const db of [f.client, f.store.db]) install(db, [attempt("cancelled", f.localDeviceId)]);
+	expect(await snapshots(f)).toMatchObject({ ok: true, bootstrapped: true, opsIn: 1 });
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBe(snapshotCursor);
+});
+
+it("rejects missing, stale, and unbound snapshot generations without returning an empty final page", async () => {
+	const f = await fixture({ snapshots: true });
+	const reset = stageSnapshot(f);
+	const query = new URLSearchParams({
+		scope_id: SCOPE,
+		generation: String(reset.generation),
+		snapshot_id: reset.snapshot_id,
+		baseline_cursor: snapshotCursor,
+	});
+	for (const value of [undefined, "1"]) {
+		if (value !== undefined) query.set(generationField, value);
+		const req = signedRequest(f, { target: `/v1/snapshot?${query}` });
+		expect((await f.app.request(req.url, { headers: req.headers })).status).toBe(503);
+	}
+	query.set(generationField, "0");
+	const signed = signedRequest(f, { target: `/v1/snapshot?${query}` });
+	const tampered = new URL(signed.url);
+	tampered.searchParams.set(generationField, "1");
+	expect((await f.app.request(tampered, { headers: signed.headers })).status).toBe(401);
+	install(f.store.db, [attempt("prepared", f.localDeviceId)]);
+	const held = await f.app.request(signed.url, { headers: signed.headers });
+	expect(held.status).toBe(503);
+	expect(await held.json()).toEqual({ error: "transfer_paused", scope_id: SCOPE });
+});
+
+it("leaves the ordinary v1 snapshot query, page and apply unchanged", async () => {
+	const f = await fixture({ opted: false });
+	stageSnapshot(f);
+	addOp(f, "ordinary-snapshot");
+	for (const db of [f.client, f.store.db]) install(db, [attempt("prepared", f.localDeviceId)]);
+	expect(
+		await pull(f, SCOPE, {
+			legacySourceOpsScopeIds: undefined,
+			requestExecutor: async (method, url, options) => {
+				expect(new URL(url).searchParams.has(generationField)).toBe(false);
+				const response = await f.app.request(url, { method, headers: options?.headers });
+				const payload = await response.json();
+				expect(payload).not.toHaveProperty(generationField);
+				return [response.status, payload];
+			},
+		}),
+	).toMatchObject({ ok: true, bootstrapped: true, opsIn: 1 });
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBe(snapshotCursor);
+});
+
+it.each([false, true])(
+	"does not serve a fenced scope on the unpaired read path (snapshot enabled %s)",
+	async (snapshots) => {
+		const f = await fixture({ opted: !snapshots, snapshots });
+		const path = snapshots ? "/v1/ops" : "/v1/snapshot";
+		for (const generation of [undefined, 0]) {
+			const request = signedRequest(f, {
+				target: target(f, SCOPE, generation).replace("/v1/ops", path),
+			});
+			expect((await f.app.request(request.url, { headers: request.headers })).status).toBe(503);
+		}
+	},
+);
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
@@ -446,6 +676,31 @@ it("does not let unrelated receive cleanup delete a selected copy or reset its c
 	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBe(
 		`${time}|selected-before-cleanup`,
 	);
+});
+
+it("keeps unrelated bootstrap and cleanup isolated when only snapshots select the legacy scope", async () => {
+	const f = await fixture({ opted: false, snapshots: true });
+	stageSnapshot(f);
+	const key = addOp(f, "selected-snapshot-before-cleanup");
+	const options = { legacySourceOpsScopeIds: undefined, legacySourceSnapshotScopeIds: selected };
+	expect(await snapshots(f, options)).toMatchObject({ ok: true, bootstrapped: true, opsIn: 1 });
+	f.client
+		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?")
+		.run(SCOPE, f.peerDeviceId);
+	withoutUnrelatedCursor(f);
+	const unrelated = addOp(f, "unrelated-first", otherScope, f.localDeviceId, 2);
+	expect(await pull(f, otherScope, options)).toMatchObject({
+		ok: true,
+		bootstrapped: true,
+		opsIn: 1,
+	});
+	expect(copyScopes(f, unrelated)).toEqual([otherScope]);
+
+	const later = addOp(f, "unrelated-later", otherScope, f.localDeviceId, 3);
+	expect(await pull(f, otherScope, options)).toMatchObject({ ok: true });
+	expect(copyScopes(f, later)).toEqual([otherScope]);
+	expect(copyScopes(f, key)).toEqual([SCOPE]);
+	expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).toBe(snapshotCursor);
 });
 
 it("does not activate for v1 or fall back to a snapshot on an opted-in empty cursor", async () => {

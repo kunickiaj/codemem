@@ -468,6 +468,7 @@ function safeSkippedSyncDetail(
 interface SyncProtocolRouteOptions {
 	mode?: SyncServerMode;
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
+	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 	routeRateLimit?: {
 		limiter: InMemoryRequestRateLimiter;
 		readLimit: number;
@@ -5902,14 +5903,19 @@ function scopeOf(c: Context): { requestedScopeId?: string } {
 	return { requestedScopeId: c.req.query(SYNC_SCOPE_QUERY_PARAM) };
 }
 
+interface DirectReadSelection {
+	selected?: ReadonlySet<string>;
+	other?: ReadonlySet<string>;
+}
+
 function serveAuthorizedSnapshot(
 	c: Context,
 	store: MemoryStore,
 	auth: AuthenticatedSyncPeer,
-	options: { requireScope?: boolean; maxEntryBytes?: number } = {},
+	options: DirectReadSelection & { requireScope?: boolean; maxEntryBytes?: number } = {},
 ) {
 	const peerDeviceId = auth.deviceId;
-	try {
+	const read = () => {
 		const rawScopeId = c.req.query(SYNC_SCOPE_QUERY_PARAM);
 		const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
 		const scopeRequest = parseSyncScopeRequest(
@@ -5921,11 +5927,14 @@ function serveAuthorizedSnapshot(
 			},
 		);
 		if (!scopeRequest.ok) return syncScopeResetResponse(c, scopeRequest.reason);
+		const cutoff = directReadCutoff(c, store.db, scopeRequest.scope_id, auth, options);
 		const pageRequest = snapshotPageRequest((name) => c.req.query(name), localDeviceId);
 		const result = loadMemorySnapshotPageForPeer(store.db, {
 			...pageRequest,
 			maxEntryBytes: options.maxEntryBytes,
 			peerDeviceId,
+			localDeviceId,
+			legacySourceCutoff: cutoff,
 			projectMoveEvidence: supportsSyncFeature(
 				c.req.header(SYNC_FEATURES_HEADER),
 				"project_boundary_migration_v1",
@@ -5935,6 +5944,7 @@ function serveAuthorizedSnapshot(
 		return c.json({
 			source_device_id: pageRequest.sourceDeviceId,
 			scope_id: scopeRequest.scope_id,
+			...legacySourceGenerationFields(scopeRequest.scope_id, cutoff?.admission),
 			generation: result.boundary.generation,
 			snapshot_id: result.boundary.snapshot_id,
 			baseline_cursor: result.boundary.baseline_cursor,
@@ -5944,12 +5954,42 @@ function serveAuthorizedSnapshot(
 			next_page_token: result.nextPageToken,
 			has_more: result.hasMore,
 		});
+	};
+	try {
+		return options.selected?.size || options.other?.size ? store.db.transaction(read)() : read();
 	} catch (err) {
 		const message = err instanceof Error ? err.message : "";
 		const status = snapshotErrorStatus(message);
 		if (status) return c.json({ error: message }, status);
 		return syncReadFailureResponse(c, err);
 	}
+}
+
+async function serveDirectSnapshotRequest(
+	c: Context,
+	store: MemoryStore,
+	{
+		mode,
+		selected,
+		other,
+		transportGate,
+		rateLimitedResponse,
+	}: DirectReadSelection & {
+		mode: SyncServerMode;
+		transportGate: PlaintextTransportGate | undefined;
+		rateLimitedResponse: SyncChannelReadOptions["rateLimitedResponse"];
+	},
+): Promise<Response> {
+	const scopeId = c.req.query(SYNC_SCOPE_QUERY_PARAM)?.trim();
+	const fenced = scopeId && (selected?.has(scopeId) || other?.has(scopeId));
+	const allowGrant = !noiseActive(mode) && !fenced;
+	const read = await authorizePeerRead(c, store, rateLimitedResponse, {
+		allowGrant,
+		scope: true,
+		transportGate,
+	});
+	if (read instanceof Response) return read;
+	return serveAuthorizedSnapshot(c, store, read.auth, { selected, other });
 }
 
 /** Ops a channel can carry, or a typed refusal naming the one it cannot. */
@@ -6016,15 +6056,18 @@ function servePeerPullWindow(
 	});
 }
 
-function directOpsCutoff(
+function directReadCutoff(
 	c: Context,
 	db: MemoryStore["db"],
 	scopeId: string | null,
 	auth: AuthenticatedSyncPeer,
-	scopeIds?: ReadonlySet<string>,
+	{ selected, other }: DirectReadSelection,
 ): LegacySourceCutoffSelection | undefined {
-	if (!scopeIds?.size) return;
+	if (!selected?.size && !other?.size) return;
+	const scopeIds = new Set([...(selected ?? []), ...(other ?? [])]);
 	if (!scopeId || !scopeIds.has(scopeId)) return { scopeIds };
+	// A source selected on either read path cannot fall back to the other path's v1 form.
+	if (!selected?.has(scopeId)) throw new TransferPausedError(scopeId);
 	if (auth.signatureVersion !== 3) throw new TransferPausedError(scopeId);
 	let admission: LegacySourceCutoffSelection["admission"];
 	try {
@@ -6040,7 +6083,7 @@ function serveAuthenticatedPeerOps(
 	c: Context,
 	store: MemoryStore,
 	auth: AuthenticatedSyncPeer,
-	{ mode, selected }: { mode: SyncServerMode; selected?: ReadonlySet<string> },
+	{ mode, selected, other }: DirectReadSelection & { mode: SyncServerMode },
 ) {
 	const read = () => {
 		const rawScopeId = c.req.query(SYNC_SCOPE_QUERY_PARAM);
@@ -6054,7 +6097,7 @@ function serveAuthenticatedPeerOps(
 			},
 		);
 		if (!scope.ok) return syncScopeResetResponse(c, scope.reason);
-		const cutoff = directOpsCutoff(c, store.db, scope.scope_id, auth, selected);
+		const cutoff = directReadCutoff(c, store.db, scope.scope_id, auth, { selected, other });
 		return servePeerPullWindow(
 			c,
 			store,
@@ -6064,7 +6107,7 @@ function serveAuthenticatedPeerOps(
 			cutoff,
 		);
 	};
-	return selected?.size ? store.db.transaction(read)() : read();
+	return selected?.size || other?.size ? store.db.transaction(read)() : read();
 }
 
 /** Report transfer limits and windows without exposing other read failures. */
@@ -6351,6 +6394,8 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 	const binding = channelBinding(mode);
 	const transportGate = plaintextTransportGate(mode);
 	const selected = mode.kind === "plain-direct" ? opts.legacySourceOpsScopeIds : undefined;
+	const snapshotSources =
+		mode.kind === "plain-direct" ? opts.legacySourceSnapshotScopeIds : undefined;
 	registerSyncChannelRestriction(app, { mode, binding, getStore, rateLimitedResponse });
 
 	function rateLimitedResponse(c: Context, key: string, authenticated: boolean) {
@@ -6396,27 +6441,22 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 		const limited = rateLimitedResponse(c, auth.deviceId, true);
 		if (limited) return limited;
 		try {
-			return serveAuthenticatedPeerOps(c, store, auth, { mode, selected });
+			return serveAuthenticatedPeerOps(c, store, auth, { mode, selected, other: snapshotSources });
 		} catch (err) {
 			return syncReadFailureResponse(c, err);
 		}
 	});
 
 	// GET /v1/snapshot (peer sync protocol — bootstrap snapshot pages)
-	app.get("/v1/snapshot", (c) => {
-		const store = getStore();
-		return (async () => {
-			// Once direct Noise is on, status pins a bootstrap worker before any snapshot.
-			const allowGrant = !noiseActive(mode);
-			const read = await authorizePeerRead(c, store, rateLimitedResponse, {
-				allowGrant,
-				scope: true,
-				transportGate,
-			});
-			if (read instanceof Response) return read;
-			return serveAuthorizedSnapshot(c, store, read.auth);
-		})();
-	});
+	app.get("/v1/snapshot", (c) =>
+		serveDirectSnapshotRequest(c, getStore(), {
+			mode,
+			selected: snapshotSources,
+			other: selected,
+			transportGate,
+			rateLimitedResponse,
+		}),
+	);
 
 	// POST /v1/ops (peer sync protocol)
 	app.post("/v1/ops", async (c) => {
