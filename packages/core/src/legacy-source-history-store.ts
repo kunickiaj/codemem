@@ -162,35 +162,34 @@ export function hasCommittedLegacySourceHistory(
 /** A source receipt refers to a committed attempt and to a sender in that attempt's cohort. */
 export function hasCommittedLegacySourceReceipt(
 	db: Database,
-	input: CommittedReceipt & { sourceScopeId: string },
+	input: CommittedReceipt & { sourceScopeId: string; destinationScopeId: string },
 ): boolean {
-	return committedLegacyReceiptSource(db, input) === input.sourceScopeId;
+	const scopes = committedLegacyReceiptScopes(db, input);
+	return scopes?.source === input.sourceScopeId && scopes.boundary === input.destinationScopeId;
 }
 
 interface CommittedReceipt {
-	destinationScopeId: string;
 	attemptId: string;
 	assignmentId: string;
 	generation: number;
 	author: string;
 }
 
-export function committedLegacyReceiptSource(
+export function committedLegacyReceiptScopes(
 	db: Database,
-	{ destinationScopeId, attemptId, assignmentId, generation, author }: CommittedReceipt,
-): string | undefined {
+	{ attemptId, assignmentId, generation, author }: CommittedReceipt,
+): { source: string; boundary: string } | undefined {
 	if (!tableExists(db, ATTEMPTS)) return undefined;
 	return db
-		.prepare<[string, number, string, string, string], string>(
-			`SELECT a.source_scope_id FROM ${ATTEMPTS} a
+		.prepare<[string, number, string, string], { source: string; boundary: string }>(
+			`SELECT a.source_scope_id AS source, json_extract(a.attachment_key_json, '$[4]') AS boundary
+		FROM ${ATTEMPTS} a
 		WHERE a.attempt_id = ? AND a.state = 'committed'
 		AND a.source_generation <= ? AND a.initiator_key_id IS NOT NULL
 		AND json_extract(a.attachment_key_json, '$[1]') = ?
-		AND json_extract(a.attachment_key_json, '$[4]') = ?
 		AND EXISTS (SELECT 1 FROM json_each(a.participants_json) WHERE value = ?)`,
 		)
-		.pluck()
-		.get(attemptId, generation, assignmentId, destinationScopeId, author);
+		.get(attemptId, generation, assignmentId, author);
 }
 
 function readHistoryBaseline(db: Database, history: LegacySourceHistory): number {

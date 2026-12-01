@@ -23,6 +23,7 @@ import {
 	loadMemorySnapshotPageForPeer,
 	opsStillSendableToPeer,
 	recordReplicationOp,
+	recordScopeReassignment,
 } from "./sync-replication.js";
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
@@ -135,6 +136,10 @@ function ids(ops: readonly ReplicationOp[]) {
 }
 
 const receipt = { attempt_id: "attempt-1", assignment_id: "assignment-1", source_generation: 1 };
+const attachedMetadata = {
+	[LEGACY_SOURCE_RECEIPT_FIELD]: receipt,
+	last_scope_reassignment: { old_scope_id: source, new_scope_id: target },
+};
 
 function payloadReceipt(op: ReplicationOp | undefined): unknown {
 	const payload = JSON.parse(op?.payload_json ?? "{}") as {
@@ -143,38 +148,97 @@ function payloadReceipt(op: ReplicationOp | undefined): unknown {
 	return payload.metadata_json?.[LEGACY_SOURCE_RECEIPT_FIELD];
 }
 
-it("rebuilds a current receipt without mutating the stored op or changing v1", () => {
-	const moved = addOp("moved", target, local, { [LEGACY_SOURCE_RECEIPT_FIELD]: receipt });
+it.each(["upsert", "reassign_scope"])(
+	"rebuilds a current receipt on %s without mutating the stored op or changing v1",
+	(opType) => {
+		const moved =
+			opType === "upsert"
+				? addOp("moved", target, local, attachedMetadata)
+				: reassignOp(addOp("before-move", source, local, attachedMetadata), source, target);
+		install(attempt(1, "committed"), attempt(2, "cancelled"));
+		const options = { ...ordinary, legacySourceCutoff: selection(2) };
+		const [selected] = filter([moved], options);
+		const expected = { ...receipt, source_generation: 2 };
+		expect(payloadReceipt(selected[0])).toEqual(expected);
+		const [serialized] = opsStillSendableToPeer(db, selected, peer, local, options);
+		expect(payloadReceipt(serialized)).toEqual(expected);
+		const admit = db.transaction((proof: unknown) =>
+			requireLegacySourceReceipt(db, {
+				sourceScopeId: source,
+				destinationScopeId: target,
+				entityId: moved.entity_id,
+				authenticatedAuthor: local,
+				proof,
+			}),
+		);
+		expect(() => admit(payloadReceipt(moved))).toThrow(TransferPausedError);
+		expect(admit(payloadReceipt(serialized))).toEqual({ source, boundary: target });
+		expect(payloadReceipt(filter([moved])[0][0])).toEqual(receipt);
+		expect(
+			payloadReceipt(
+				db
+					.prepare<[string], ReplicationOp>("SELECT * FROM replication_ops WHERE op_id = ?")
+					.get(moved.op_id),
+			),
+		).toEqual(receipt);
+	},
+);
+
+function reassignOp(memory: ReplicationOp, oldScopeId: string, newScopeId: string): ReplicationOp {
+	const memoryId = db
+		.prepare<[string], number>("SELECT id FROM memory_items WHERE import_key = ?")
+		.pluck()
+		.get(memory.entity_id);
+	if (memoryId === undefined) throw new Error("expected fixture memory");
+	const { newOpId } = recordScopeReassignment(db, {
+		operationId: `move-${memoryId}-${newScopeId}`,
+		memoryId,
+		oldScopeId,
+		newScopeId,
+		deviceId: local,
+		createdAt: now,
+	});
+	const op = db
+		.prepare<[string], ReplicationOp>("SELECT * FROM replication_ops WHERE op_id = ?")
+		.get(newOpId);
+	if (!op) throw new Error("expected fixture reassignment");
+	return op;
+}
+
+it("sends an ordinary reassignment to a later destination without its retained attachment receipt", () => {
+	const attached = addOp("attached", target, local, attachedMetadata);
+	const ordinaryMove = reassignOp(attached, target, unrelated);
+	const other = addOp("other", unrelated, local);
+	const first = attempt(1, "committed");
+	install(first, attempt(2, "prepared"));
+	const options = { ...ordinary, legacySourceCutoff: selection(2) };
+	const [selected, cursor, skipped] = filter([other, ordinaryMove], options);
+	expect(ids(selected)).toEqual([other.op_id, ordinaryMove.op_id]);
+	expect(cursor).toBe(filter([ordinaryMove])[1]);
+	expect(skipped).toBeNull();
+	expect(payloadReceipt(selected[1])).toBeUndefined();
+	expect(payloadReceipt(ordinaryMove)).toEqual(receipt);
+	for (const batch of [selected, [other, ordinaryMove]]) {
+		const serialized = opsStillSendableToPeer(db, batch, peer, local, options);
+		expect(ids(serialized)).toEqual([other.op_id, ordinaryMove.op_id]);
+		expect(payloadReceipt(serialized[1])).toBeUndefined();
+	}
+});
+
+it("does not label another move or an upsert as the prior attachment at its old destination", () => {
+	const attached = addOp("attached", target, local, attachedMetadata);
+	const elsewhere = reassignOp(attached, target, unrelated);
+	const returned = reassignOp(elsewhere, unrelated, target);
+	const plain = addOp("plain", target, local, { [LEGACY_SOURCE_RECEIPT_FIELD]: receipt });
 	install(attempt(1, "committed"), attempt(2, "cancelled"));
 	const options = { ...ordinary, legacySourceCutoff: selection(2) };
-	const [selected] = filter([moved], options);
-	const expected = { ...receipt, source_generation: 2 };
-	expect(payloadReceipt(selected[0])).toEqual(expected);
-	const [serialized] = opsStillSendableToPeer(db, selected, peer, local, options);
-	expect(payloadReceipt(serialized)).toEqual(expected);
-	const admit = db.transaction((proof: unknown) =>
-		requireLegacySourceReceipt(db, {
-			sourceScopeId: source,
-			destinationScopeId: target,
-			entityId: moved.entity_id,
-			authenticatedAuthor: local,
-			proof,
-		}),
-	);
-	expect(() => admit(payloadReceipt(moved))).toThrow(TransferPausedError);
-	expect(admit(payloadReceipt(serialized))).toEqual({ source, boundary: target });
-	expect(payloadReceipt(filter([moved])[0][0])).toEqual(receipt);
-	expect(
-		payloadReceipt(
-			db
-				.prepare<[string], ReplicationOp>("SELECT * FROM replication_ops WHERE op_id = ?")
-				.get(moved.op_id),
-		),
-	).toEqual(receipt);
+	const [selected] = filter([returned, plain], options);
+	expect(ids(selected)).toEqual([returned.op_id, plain.op_id]);
+	expect(selected.map(payloadReceipt)).toEqual([undefined, undefined]);
 });
 
 it("holds an admitted receipt across a pause or later generation without holding unrelated copies", () => {
-	const moved = addOp("moved", target, local, { [LEGACY_SOURCE_RECEIPT_FIELD]: receipt });
+	const moved = addOp("moved", target, local, attachedMetadata);
 	const plain = addOp("plain", target, local);
 	const first = attempt(1, "committed");
 	const held: string[] = [];

@@ -25,6 +25,7 @@ import {
 	type LegacySourceReceiptPair,
 	refreshOutboundLegacySourceReceipt,
 	requireLegacySourceReceipt,
+	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
 import { memoryWrittenHere, recordOpCopy } from "./memory-copy-provenance.js";
@@ -3179,20 +3180,61 @@ function outboundReceiptDecision(
 	const scopeId = cleanText(op.scope_id);
 	const payload = parsePayload(op.payload_json);
 	if (!scopeId || !payload) return decision;
-	const metadata = metadataRecord(payload);
-	const stored = metadata[LEGACY_SOURCE_RECEIPT_FIELD];
-	const pinned = metadataRecord(options.admitted ?? null)[LEGACY_SOURCE_RECEIPT_FIELD];
-	if (stored === undefined && pinned === undefined) return decision;
 	try {
-		const refreshed = refreshOutboundLegacySourceReceipt(db, scopeId, localDeviceId, stored);
-		if (!receiptStillAdmitted(refreshed, pinned, options.admitted))
-			throw new TransferPausedError(scopeId);
-		payload.metadata_json = { ...metadata, [LEGACY_SOURCE_RECEIPT_FIELD]: refreshed };
-		return { op: { ...op, payload_json: toJson(payload) } };
+		const updated = outboundReceiptPayload(db, op, {
+			payload,
+			scopeId,
+			author: localDeviceId,
+			admitted: options.admitted,
+		});
+		return updated ? { op: { ...op, payload_json: toJson(updated) } } : decision;
 	} catch (error) {
 		if (!(error instanceof TransferPausedError)) throw error;
 		return { refusal: { reason: "scope_filter", scope_id: scopeId, projectMoveHeld: true } };
 	}
+}
+
+function outboundReceiptPayload(
+	db: Database,
+	op: ReplicationOp,
+	{
+		payload,
+		scopeId,
+		author,
+		admitted,
+	}: {
+		payload: Record<string, unknown>;
+		scopeId: string;
+		author: string;
+		admitted?: Record<string, unknown> | null;
+	},
+) {
+	const metadata = metadataRecord(payload);
+	const pinned = metadataRecord(admitted ?? null)[LEGACY_SOURCE_RECEIPT_FIELD];
+	if (metadata[LEGACY_SOURCE_RECEIPT_FIELD] === undefined && pinned === undefined) return null;
+	const receipt = outboundReceiptForMove(db, op, payload, scopeId, author);
+	if (!receipt) {
+		if (outboundReceiptForMove(db, op, admitted ?? null, scopeId, author))
+			throw new TransferPausedError(scopeId);
+		const { [LEGACY_SOURCE_RECEIPT_FIELD]: _ignored, ...rest } = metadata;
+		return { ...payload, metadata_json: rest };
+	}
+	const refreshed = refreshOutboundLegacySourceReceipt(db, receipt);
+	if (!receiptStillAdmitted(refreshed, pinned, admitted)) throw new TransferPausedError(scopeId);
+	return { ...payload, metadata_json: { ...metadata, [LEGACY_SOURCE_RECEIPT_FIELD]: refreshed } };
+}
+
+function outboundReceiptForMove(
+	db: Database,
+	op: ReplicationOp,
+	payload: Record<string, unknown> | null,
+	boundary: string,
+	author: string,
+) {
+	const proof = metadataRecord(payload)[LEGACY_SOURCE_RECEIPT_FIELD];
+	if (!payload || proof === undefined) return null;
+	const receipt = resolveOutboundLegacySourceReceipt(db, boundary, author, proof);
+	return receipt && isAuthoredMoveInto(op, payload, receipt.source, boundary) ? receipt : null;
 }
 
 function receiptStillAdmitted(

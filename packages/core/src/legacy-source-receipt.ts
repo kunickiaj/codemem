@@ -5,7 +5,7 @@ import {
 } from "./legacy-source-cutoff.js";
 import { parseLegacySourceGeneration } from "./legacy-source-generation-wire.js";
 import {
-	committedLegacyReceiptSource,
+	committedLegacyReceiptScopes,
 	hasCommittedLegacySourceReceipt,
 } from "./legacy-source-history-store.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
@@ -34,8 +34,8 @@ function parseReceipt(value: unknown) {
 	return { attemptId: attempt_id, assignmentId: assignment_id, generation };
 }
 
-/** Refresh the generation of a stored receipt without changing its commitment. */
-export function refreshOutboundLegacySourceReceipt(
+/** A retained receipt belongs only to the crossing it proves. */
+export function resolveOutboundLegacySourceReceipt(
 	db: Database,
 	destinationScopeId: string,
 	author: string,
@@ -43,8 +43,18 @@ export function refreshOutboundLegacySourceReceipt(
 ) {
 	const receipt = parseReceipt(proof);
 	if (!receipt) throw new TransferPausedError(destinationScopeId);
-	const source = committedLegacyReceiptSource(db, { ...receipt, destinationScopeId, author });
-	if (!source || source === destinationScopeId) throw new TransferPausedError(destinationScopeId);
+	const scopes = committedLegacyReceiptScopes(db, { ...receipt, author });
+	if (!scopes) throw new TransferPausedError(destinationScopeId);
+	if (scopes.source === destinationScopeId || scopes.boundary !== destinationScopeId) return null;
+	return { ...receipt, source: scopes.source };
+}
+
+/** Refresh the generation of a matching receipt without changing its commitment. */
+export function refreshOutboundLegacySourceReceipt(
+	db: Database,
+	receipt: NonNullable<ReturnType<typeof resolveOutboundLegacySourceReceipt>>,
+) {
+	const { source } = receipt;
 	const generation = captureLegacySourceGeneration(db, source);
 	if (generation === null || generation < receipt.generation) throw new TransferPausedError(source);
 	return {
