@@ -41,15 +41,6 @@ export function resolveOutboundLegacySourceReceipt(
 	author: string,
 	proof: unknown,
 ) {
-	return pinOutboundLegacySourceReceipt(db, destinationScopeId, author, proof).proof;
-}
-
-export function pinOutboundLegacySourceReceipt(
-	db: Database,
-	destinationScopeId: string,
-	author: string,
-	proof: unknown,
-) {
 	const receipt = parseReceipt(proof);
 	if (!receipt) throw new TransferPausedError(destinationScopeId);
 	const scopes = committedLegacyReceiptScopes(db, { ...receipt, author });
@@ -67,12 +58,23 @@ export function refreshOutboundLegacySourceReceipt(
 	const generation = captureLegacySourceGeneration(db, source);
 	if (generation === null || generation < receipt.generation) throw new TransferPausedError(source);
 	return {
-		sourceScopeId: source,
-		proof: {
-			attempt_id: receipt.attemptId,
-			assignment_id: receipt.assignmentId,
-			source_generation: generation,
-		},
+		attempt_id: receipt.attemptId,
+		assignment_id: receipt.assignmentId,
+		source_generation: generation,
+	};
+}
+
+export function pinOutboundLegacySourceReceipt(
+	db: Database,
+	destinationScopeId: string,
+	author: string,
+	proof: unknown,
+) {
+	const receipt = resolveOutboundLegacySourceReceipt(db, destinationScopeId, author, proof);
+	if (!receipt) throw new TransferPausedError(destinationScopeId);
+	return {
+		sourceScopeId: receipt.source,
+		proof: refreshOutboundLegacySourceReceipt(db, receipt),
 	};
 }
 
