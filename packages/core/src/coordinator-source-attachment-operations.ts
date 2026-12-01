@@ -12,10 +12,16 @@ import {
 	READ_ABSENT_ATTACHMENT_AUDIENCE_SQL,
 	READ_ATTACHMENT_AUDIENCE_SQL,
 } from "./coordinator-source-attachment-sql.js";
+import { SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL } from "./coordinator-source-attachment-storage.js";
 import type {
 	AttachmentKey,
 	CoordinatorAttachmentEvidence,
 } from "./coordinator-source-attachment-types.js";
+import {
+	type LegacySourceHistory,
+	MAX_LEGACY_SOURCE_HISTORY,
+	parseLegacySourceHistory,
+} from "./legacy-source-history.js";
 
 export type { AttachmentKey } from "./coordinator-source-attachment-types.js";
 
@@ -43,9 +49,13 @@ const read = (sql: string, ...values: Binding[]): Statement => ({ sql, values, r
 const write = (sql: string, ...values: Binding[]): Statement => ({ sql, values });
 
 function first<T>(result: unknown): T | undefined {
+	return rows<T>(result)[0];
+}
+
+function rows<T>(result: unknown): T[] {
 	const found = (result as { results?: unknown } | null)?.results;
 	if (!Array.isArray(found)) throw new Error("source_attachment_incomplete");
-	return (found as T[])[0];
+	return found as T[];
 }
 
 function keyValues({
@@ -227,9 +237,82 @@ function prepareStatements(
 	];
 }
 
+interface HistoryRow {
+	attempt_id: string;
+	assignment_id: string;
+	destination_scope_id: string;
+	source_generation: number;
+	state: string;
+	initiator_device_id: string;
+	approval_json: string;
+	receipt: string | null;
+	receipt_matches: number | null;
+}
+
+function publicHistoryEntry(row: HistoryRow, groupId: string, sourceScopeId: string) {
+	if (row.state === "committed" ? row.receipt_matches !== 1 : row.receipt !== null)
+		throw new Error("source_attachment_receipt_inconsistent");
+	const audience = JSON.parse(row.approval_json) as CoordinatorAttachmentEvidence;
+	return {
+		key: {
+			groupId,
+			sourceScopeId,
+			attemptId: row.attempt_id,
+			assignmentId: row.assignment_id,
+			destinationScopeId: row.destination_scope_id,
+		},
+		sourceGeneration: row.source_generation,
+		state: row.state,
+		...(audience.destination === "absent" && { createsDestination: true }),
+		initiatorDeviceId: row.initiator_device_id,
+		initiatorKeyId: audience.initiator[1],
+		participantDeviceIds: audience.source.members.map(([deviceId]) => deviceId),
+	};
+}
+
 /** Trusted coordinator-internal API. Callers must authenticate the admin or sender before calling. */
 export class SourceAttachmentOperations {
 	constructor(private readonly backend: DeviceRemovalBackend) {}
+
+	/** One ordered snapshot. Callers must authorize the source before exposing history. */
+	async readSourceHistory(
+		groupId: string,
+		sourceScopeId: string,
+	): Promise<LegacySourceHistory | null> {
+		const installed = await this.backend.all(
+			read(`SELECT (${SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL}) AS ready`),
+		);
+		if (first<{ ready: number }>(installed)?.ready !== 1) return null;
+		const recorded = rows<HistoryRow>(
+			await this.backend.all(
+				read(
+					`SELECT a.attempt_id, a.assignment_id, a.destination_scope_id, a.source_generation,
+						a.state, a.initiator_device_id, a.approval_json, t.attempt_id AS receipt,
+						(t.assignment_id = a.assignment_id AND t.source_scope_id = a.source_scope_id
+							AND t.destination_scope_id = a.destination_scope_id) AS receipt_matches
+					FROM ${ATTEMPTS} a LEFT JOIN ${ATTACHMENTS} t USING(attempt_id)
+					WHERE a.group_id = ? AND a.source_scope_id = ?
+					ORDER BY a.source_generation LIMIT ?`,
+					groupId,
+					sourceScopeId,
+					MAX_LEGACY_SOURCE_HISTORY + 1,
+				),
+			),
+		);
+		const entries = recorded.map((row) => publicHistoryEntry(row, groupId, sourceScopeId));
+		return parseLegacySourceHistory(
+			{
+				version: 2,
+				complete: true,
+				groupId,
+				sourceScopeId,
+				sourceGeneration: entries.at(-1)?.sourceGeneration ?? 0,
+				entries,
+			},
+			groupId,
+			sourceScopeId,
+		);
+	}
 
 	async preview(
 		key: AttachmentKey,
