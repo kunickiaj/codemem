@@ -81,12 +81,14 @@ export interface ScopedChannelSyncOptions {
 	deadlineMs?: number;
 	/** Explicit generation-bound scoped ops pulls. The selected scope does not push. */
 	legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
+	/** Explicit generation-bound source-only snapshot pulls, separate from ops. */
+	legacySourceChannelSnapshotScopeIds?: ReadonlySet<string>;
 }
 
 /** Sync without a coordinator runs in the default scope's place, so it names no scope. */
 export type CoordinatorFreeChannelSyncOptions = Omit<
 	ScopedChannelSyncOptions,
-	"scopeId" | "legacySourceChannelOpsScopeIds"
+	"scopeId" | "legacySourceChannelOpsScopeIds" | "legacySourceChannelSnapshotScopeIds"
 >;
 
 type ChannelInput = ScopedChannelSyncOptions & { coordinatorFreeLane?: boolean };
@@ -257,10 +259,22 @@ function channelExecutor(context: Context): RequestJsonExecutor {
 	};
 }
 
-function selectsChannelOps(context: Context): boolean {
+function selectsChannelScope(context: Context): boolean {
+	const {
+		scopeId,
+		legacySourceChannelOpsScopeIds: ops,
+		legacySourceChannelSnapshotScopeIds: snapshots,
+	} = context;
 	return (
-		!context.coordinatorFreeLane &&
-		context.legacySourceChannelOpsScopeIds?.has(context.scopeId) === true
+		!context.coordinatorFreeLane && (ops?.has(scopeId) === true || snapshots?.has(scopeId) === true)
+	);
+}
+
+function isSelectedChannelRead(context: Context, method: string, path: string) {
+	return (
+		method === "GET" &&
+		(path === "/v1/ops" || path === "/v1/snapshot") &&
+		selectsChannelScope(context)
 	);
 }
 
@@ -270,8 +284,8 @@ function checkChannelReply(
 	url: URL,
 	[status, payload]: Awaited<ReturnType<RequestJsonExecutor>>,
 ): void {
-	// The selected apply path checks the echo and each op before touching progress.
-	const selected = method === "GET" && url.pathname === "/v1/ops" && selectsChannelOps(context);
+	// The selected apply path checks the echo and content before touching progress.
+	const selected = isSelectedChannelRead(context, method, url.pathname);
 	if (selected && isTransferPausedReply(status, payload)) return;
 	if (!selected && method === "GET" && url.pathname !== "/v1/status" && status === 200 && payload)
 		validatePullPayload(context, url, payload);
@@ -649,7 +663,8 @@ function pullChannelScope(context: Context, scope: Scope, execute: RequestJsonEx
 		invalidateCompletedBoundary: () =>
 			clearSyncChannelProgress(db, peerDeviceId, scopeId, pairingInstanceId),
 		legacySourceOpsScopeIds: context.legacySourceChannelOpsScopeIds,
-		completeSelectedOps: () => completeChannelPull(context, scope.sync_reset),
+		legacySourceSnapshotScopeIds: context.legacySourceChannelSnapshotScopeIds,
+		completeSelectedPull: () => completeChannelPull(context, scope.sync_reset),
 	});
 }
 
@@ -674,10 +689,10 @@ export async function syncScopedChannelOnce(
 		established = true;
 		checkAuthorization(context);
 		result = await pullChannelScope(context, status.scope, execute);
-		if (result.paused && selectsChannelOps(context)) return result;
+		if (result.paused && selectsChannelScope(context)) return result;
 		if (!result.ok) return failedPullResult(options, result);
-		// This slice pairs GET ops only. The selected scope cannot fall back to a v1 write.
-		if (selectsChannelOps(context)) return result;
+		// Selected reads cannot fall back to an unpaired v1 write.
+		if (selectsChannelScope(context)) return result;
 		completeChannelPull(context, status.scope.sync_reset);
 		sending = true;
 		const opsOut = await pushOutbound(

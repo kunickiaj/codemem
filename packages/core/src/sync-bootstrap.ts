@@ -31,6 +31,7 @@ import {
 } from "./legacy-source-receipt.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { retirementAllowsSnapshot } from "./memory-retirement-snapshot-guard.js";
+import { memorySourceNamespace } from "./memory-source-identity.js";
 import {
 	decideProjectMoveArrival,
 	deleteMoveCopy,
@@ -111,6 +112,8 @@ export interface BootstrapApplicationOptions {
 	};
 	/** Checked inside the write transaction. Returns why the snapshot can no longer be applied. */
 	refusal?: () => string | null;
+	/** Commit the authenticated channel's completion with snapshot content and cursors. */
+	onApplied?: () => void;
 }
 
 /**
@@ -307,12 +310,28 @@ function readSnapshotPage(
 	payload: Record<string, unknown>,
 	resetInfo: SyncResetRequired,
 	opted: BootstrapOptions["legacySourceSnapshot"],
+	sourceDeviceId?: string,
 ) {
 	if (opted) requireOptedSnapshotResponse(resetInfo, payload, opted.admission);
 	const page = payload as unknown as SnapshotPageResponse;
 	if (!Array.isArray(page.items) || page.generation == null)
 		throw new Error("invalid snapshot response shape");
+	if (opted && sourceDeviceId)
+		requireSnapshotItemSource(page.items, sourceDeviceId, resetInfo.scope_id);
 	return page;
+}
+
+function requireSnapshotItemSource(
+	items: SyncMemorySnapshotItem[],
+	deviceId: string,
+	scopeId: SyncResetRequired["scope_id"],
+): void {
+	for (const item of items) {
+		if (typeof item?.entity_id !== "string" || memorySourceNamespace(item.entity_id) !== deviceId)
+			throw new Error("retirement_snapshot_source_required");
+		const payload = parseSnapshotPayload(item);
+		if (!payload || payload.scope_id !== scopeId) throw new Error("scope_mismatch");
+	}
 }
 
 /**
@@ -358,7 +377,7 @@ export async function fetchAllSnapshotPages(
 			redirect: "error",
 		});
 		if (status !== 200 || !payload) throw snapshotPageFailure(status, payload, resetInfo);
-		const page = readSnapshotPage(payload, resetInfo, opted);
+		const page = readSnapshotPage(payload, resetInfo, opted, sourceDeviceId);
 		boundary = checkedSnapshotBoundary(page, resetInfo, sourceDeviceId);
 		allItems.push(...page.items);
 
@@ -1322,6 +1341,7 @@ function finishSnapshotActivity(
 	options?: BootstrapApplicationOptions,
 ): void {
 	recordSyncTransferObservation(db, peerDeviceId, "receive", options?.activityOptions);
+	options?.onApplied?.();
 	result.ok = true;
 }
 

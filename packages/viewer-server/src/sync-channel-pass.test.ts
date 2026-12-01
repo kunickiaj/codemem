@@ -16,6 +16,7 @@ import {
 	saveSyncChannelCompletedBoundary,
 } from "../../core/src/sync-channel-progress.js";
 import {
+	applyReplicationOps,
 	getReplicationCursor,
 	getSyncResetState,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
@@ -175,6 +176,7 @@ function assertSignedScope(f: Fixture) {
 
 const sourceField = LEGACY_SOURCE_GENERATION_PARAM;
 const sourceSelection = { legacySourceChannelOpsScopeIds: new Set([SCOPE]) };
+const snapshotSelection = { legacySourceChannelSnapshotScopeIds: new Set([SCOPE]) };
 
 function installChannelHistory(
 	f: Fixture,
@@ -241,6 +243,228 @@ function seedSelectedProgress(f: Fixture) {
 	});
 	return selectedProgress(f);
 }
+
+const selectedSnapshotBoundary = {
+	generation: 7,
+	snapshot_id: "selected-channel-snapshot",
+	baseline_cursor: "2026-01-01T00:00:00Z|snapshot-baseline",
+};
+
+async function selectedSnapshotFixture(mode: "relay" | "noise-direct" = "relay") {
+	const f = await fixture({ mode, ...snapshotSelection });
+	for (const side of ["client", "remote"] as const) installChannelHistory(f, side);
+	setSyncResetState(f.remote.store.db, selectedSnapshotBoundary, SCOPE);
+	return f;
+}
+
+function pullSelectedSnapshot(f: Fixture) {
+	return syncScopedChannelOnce({ ...f.options, ...snapshotSelection, limit: 1 });
+}
+
+function snapshotRequests(f: Fixture) {
+	return f.requests.filter(({ url }) => new URL(url).pathname === "/v1/snapshot");
+}
+
+function expectUnchangedSnapshot(f: Fixture, before: ReturnType<typeof getSyncResetState>) {
+	expect(cursor(f)).toEqual([null, null]);
+	expect(selectedProgress(f)).toBeNull();
+	expect(getSyncResetState(f.client.db, SCOPE)).toEqual(before);
+	expect(posts(f)).toEqual([]);
+}
+
+it.each(["relay", "noise-direct"] as const)(
+	"merges a source-only snapshot bound to the same generation on every %s page",
+	async (mode) => {
+		const f = await selectedSnapshotFixture(mode);
+		for (const side of ["client", "remote"] as const) installChannelHistory(f, side, "cancelled");
+		f.seed("remote", "snapshot-remote-one");
+		f.seed("remote", "snapshot-remote-two");
+		const replica = f.seed("client", "local-original");
+		expect(applyReplicationOps(f.remote.store.db, [replica], f.remote.localDeviceId)).toMatchObject(
+			{ applied: 1 },
+		);
+		const states: unknown[][] = [];
+		const replies: Record<string, unknown>[] = [];
+		f.control.afterDispatch = (request, response) => {
+			if (new URL(request.url).pathname !== "/v1/snapshot") return response;
+			states.push(ids(f, "client"));
+			replies.push(JSON.parse(new TextDecoder().decode(response.bodyBytes)));
+			return response;
+		};
+		expect(await pullSelectedSnapshot(f)).toMatchObject({
+			ok: true,
+			bootstrapped: true,
+			opsIn: 2,
+			opsOut: 0,
+		});
+		const pages = snapshotRequests(f);
+		expect(pages.length).toBeGreaterThanOrEqual(2);
+		expect(states).toEqual(pages.map(() => ["local-original"]));
+		for (const request of pages) {
+			const params = new URL(request.url).searchParams;
+			expect(params.getAll(sourceField)).toEqual(["1"]);
+			expect(params.getAll("source_device_id")).toEqual([f.remote.localDeviceId]);
+		}
+		for (const reply of replies)
+			expect(reply).toMatchObject({
+				scope_id: SCOPE,
+				[sourceField]: 1,
+				source_device_id: f.remote.localDeviceId,
+				...selectedSnapshotBoundary,
+			});
+		expect(ids(f, "client")).toEqual([
+			"local-original",
+			"snapshot-remote-one",
+			"snapshot-remote-two",
+		]);
+		expect(cursor(f)[0]).toBe(selectedSnapshotBoundary.baseline_cursor);
+		expect(getSyncResetState(f.client.db, SCOPE)).toMatchObject(selectedSnapshotBoundary);
+		expect(selectedProgress(f)).toMatchObject({
+			...selectedSnapshotBoundary,
+			last_acked_cursor: null,
+		});
+		expect(posts(f)).toEqual([]);
+		assertSignedScope(f);
+	},
+);
+
+it("requires one signed snapshot source and generation without opening the unpaired ops path", async () => {
+	const f = await selectedSnapshotFixture();
+	const dispatch = createSyncChannelDispatcher({
+		storeFactory: f.remote.storeFactory,
+		...snapshotSelection,
+	});
+	const target = `/v1/snapshot?${new URLSearchParams({
+		scope_id: SCOPE,
+		generation: String(selectedSnapshotBoundary.generation),
+		snapshot_id: selectedSnapshotBoundary.snapshot_id,
+		baseline_cursor: selectedSnapshotBoundary.baseline_cursor,
+	})}`;
+	const source = encodeURIComponent(f.remote.localDeviceId);
+	for (const url of [
+		`${target}&${sourceField}=0`,
+		`${target}&${sourceField}=0&source_device_id=${source}&source_device_id=${source}`,
+		`${target}&${sourceField}=0&source_device_id=${f.remote.peerDeviceId}`,
+		`${target}&${sourceField}=1&source_device_id=${source}`,
+		`${target}&source_device_id=${source}`,
+		`/v1/ops?scope_id=${SCOPE}&${sourceField}=0`,
+	]) {
+		const response = await dispatch(signedRequest(f.remote, { target: url }));
+		expect(response.status).toBe(503);
+		expect(JSON.parse(new TextDecoder().decode(response.bodyBytes))).toMatchObject({
+			error: "transfer_paused",
+		});
+	}
+	const request = signedRequest(f.remote, {
+		target: `${target}&${sourceField}=0&source_device_id=${source}`,
+	});
+	const tampered = request.target.replace(`${sourceField}=0`, `${sourceField}=1`);
+	expect((await dispatch({ ...request, target: tampered, url: ORIGIN + tampered })).status).toBe(
+		401,
+	);
+});
+
+const interruptedSnapshot = [
+	"generation",
+	"scope",
+	"device",
+	"boundary",
+	"foreign item",
+	"continuation",
+] as const;
+
+function corruptSnapshot(
+	body: Record<string, unknown>,
+	kind: (typeof interruptedSnapshot)[number],
+	previousToken: string,
+) {
+	if (kind === "generation") body[sourceField] = 1;
+	if (kind === "scope") body.scope_id = "other-scope";
+	if (kind === "device") body.source_device_id = "other-device";
+	if (kind === "boundary") body.snapshot_id = "different-boundary";
+	if (kind === "foreign item") {
+		if (!Array.isArray(body.items) || !body.items[0])
+			throw new Error("expected a later snapshot item");
+		body.items = [{ ...body.items[0], entity_id: `memory-source-v1:b3RoZXI:${randomUUID()}` }];
+	}
+	if (kind === "continuation") {
+		body.has_more = true;
+		body.next_page_token = previousToken;
+	}
+}
+
+it.each(interruptedSnapshot)(
+	"does not apply an earlier page if a later snapshot page has bad %s",
+	async (kind) => {
+		const f = await selectedSnapshotFixture();
+		const before = getSyncResetState(f.client.db, SCOPE);
+		f.seed("remote", "snapshot-first");
+		f.seed("remote", "snapshot-second");
+		f.control.afterDispatch = (request, response) => {
+			const token = new URL(request.url).searchParams.get("page_token");
+			if (!token || response.status !== 200) return response;
+			const body = JSON.parse(new TextDecoder().decode(response.bodyBytes)) as Record<
+				string,
+				unknown
+			>;
+			corruptSnapshot(body, kind, token);
+			return { ...response, bodyBytes: bytes(body) };
+		};
+		expect(await pullSelectedSnapshot(f)).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+		expect(snapshotRequests(f)).toHaveLength(2);
+		expect(ids(f, "client")).toEqual([]);
+		expectUnchangedSnapshot(f, before);
+	},
+);
+
+it("preserves a new local copy written while an initially empty scope downloads a snapshot", async () => {
+	const f = await selectedSnapshotFixture();
+	f.seed("remote", "selected-from-peer");
+	f.control.afterDispatch = (request, response) => {
+		if (new URL(request.url).pathname === "/v1/snapshot")
+			f.seed("client", "arrived-during-download");
+		return response;
+	};
+	expect(await pullSelectedSnapshot(f)).toMatchObject({
+		ok: true,
+		bootstrapped: true,
+		opsIn: 1,
+		opsOut: 0,
+	});
+	expect(ids(f, "client")).toEqual(["arrived-during-download", "selected-from-peer"]);
+});
+
+it.each(["remote pause", "local generation", "completion write"] as const)(
+	"holds snapshot content, cursor, reset and completion on %s",
+	async (kind) => {
+		const f = await selectedSnapshotFixture();
+		const before = getSyncResetState(f.client.db, SCOPE);
+		f.seed("remote", "snapshot-first");
+		f.seed("remote", "snapshot-second");
+		if (kind === "completion write") {
+			expect(selectedProgress(f)).toBeNull();
+			f.client.db.exec(`CREATE TRIGGER fail_snapshot_completion BEFORE INSERT ON sync_channel_progress
+				BEGIN SELECT RAISE(ABORT, 'controlled completion failure'); END`);
+		}
+		const statuses: number[] = [];
+		f.control.afterDispatch = (request, response) => {
+			const url = new URL(request.url);
+			if (url.pathname !== "/v1/snapshot") return response;
+			statuses.push(response.status);
+			if (kind === "remote pause" && !url.searchParams.has("page_token"))
+				installChannelHistory(f, "remote", "prepared");
+			if (kind === "local generation" && url.searchParams.has("page_token"))
+				installChannelHistory(f, "client", "cancelled");
+			return response;
+		};
+		const result = await pullSelectedSnapshot(f);
+		expect(result).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+		if (kind !== "completion write") expect(result.paused).toBe(true);
+		expect(ids(f, "client")).toEqual([]);
+		expectUnchangedSnapshot(f, before);
+		expect(statuses).toEqual(kind === "remote pause" ? [200, 503] : [200, 200]);
+	},
+);
 
 it.each(["relay", "noise-direct"] as const)(
 	"pairs a signed generation-bound ops read over %s without pushing",
@@ -404,7 +628,11 @@ it.each([
 });
 
 it("keeps unrelated channel bootstrap and push available without a generation", async () => {
-	const unrelatedSelection = { legacySourceChannelOpsScopeIds: new Set(["unrelated-scope"]) };
+	const unrelated = new Set(["unrelated-scope"]);
+	const unrelatedSelection = {
+		legacySourceChannelOpsScopeIds: unrelated,
+		legacySourceChannelSnapshotScopeIds: unrelated,
+	};
 	const f = await fixture(unrelatedSelection);
 	f.seed("client", "ordinary-push");
 	f.seed("remote", "ordinary-snapshot");

@@ -471,6 +471,7 @@ interface SyncProtocolRouteOptions {
 	mode?: SyncServerMode;
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
 	legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
+	legacySourceChannelSnapshotScopeIds?: ReadonlySet<string>;
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 	legacySourcePostScopeIds?: ReadonlySet<string>;
 	routeRateLimit?: {
@@ -6027,7 +6028,11 @@ function serveAuthorizedSnapshot(
 	c: Context,
 	store: MemoryStore,
 	auth: AuthenticatedSyncPeer,
-	options: DirectReadSelection & { requireScope?: boolean; maxEntryBytes?: number } = {},
+	options: DirectReadSelection & {
+		requireScope?: boolean;
+		maxEntryBytes?: number;
+		sourceOnly?: boolean;
+	} = {},
 ) {
 	const peerDeviceId = auth.deviceId;
 	const read = () => {
@@ -6043,7 +6048,11 @@ function serveAuthorizedSnapshot(
 		);
 		if (!scopeRequest.ok) return syncScopeResetResponse(c, scopeRequest.reason);
 		const cutoff = directReadCutoff(c, store.db, scopeRequest.scope_id, auth, options);
-		const pageRequest = snapshotPageRequest((name) => c.req.query(name), localDeviceId);
+		const pageRequest = checkedSnapshotPageRequest(
+			c,
+			localDeviceId,
+			options.sourceOnly ? cutoff?.admission : undefined,
+		);
 		const result = loadMemorySnapshotPageForPeer(store.db, {
 			...pageRequest,
 			maxEntryBytes: options.maxEntryBytes,
@@ -6078,6 +6087,19 @@ function serveAuthorizedSnapshot(
 		if (status) return c.json({ error: message }, status);
 		return syncReadFailureResponse(c, err);
 	}
+}
+
+function checkedSnapshotPageRequest(
+	c: Context,
+	localDeviceId: string,
+	admission?: LegacySourceCutoffSelection["admission"],
+) {
+	if (admission) {
+		const sources = new URL(c.req.url).searchParams.getAll("source_device_id");
+		if (sources.length !== 1 || sources[0] !== localDeviceId)
+			throw new TransferPausedError(admission.sourceScopeId);
+	}
+	return snapshotPageRequest((name) => c.req.query(name), localDeviceId);
 }
 
 async function serveDirectSnapshotRequest(
@@ -6269,7 +6291,7 @@ interface SyncChannelReadOptions {
 function registerSyncChannelRestriction(
 	app: Hono,
 	options: SyncChannelReadOptions,
-	opsSources?: ReadonlySet<string>,
+	readSources: DirectReadSelection,
 ): void {
 	if (options.mode.kind === "plain-direct") return;
 	app.use("*", async (c, next) => {
@@ -6280,7 +6302,7 @@ function registerSyncChannelRestriction(
 		if (c.req.raw.signal.aborted) return c.json(unauthorizedPayload(), 401);
 		if (lane) return serveChannelLane(c, options);
 		if (c.req.method === "GET" && c.req.path !== "/v1/ops")
-			return serveChannelRead(c, options, opsSources);
+			return serveChannelRead(c, options, readSources);
 		await next();
 	});
 }
@@ -6319,7 +6341,7 @@ async function serveChannelLane(c: Context, options: SyncChannelReadOptions): Pr
 async function serveChannelRead(
 	c: Context,
 	options: SyncChannelReadOptions,
-	opsSources?: ReadonlySet<string>,
+	readSources: DirectReadSelection,
 ): Promise<Response> {
 	const { mode, binding, rateLimitedResponse } = options;
 	const store = options.getStore();
@@ -6337,7 +6359,9 @@ async function serveChannelRead(
 		return serveAuthorizedSnapshot(c, store, auth, {
 			requireScope,
 			maxEntryBytes,
-			other: opsSources,
+			sourceOnly: true,
+			selected: readSources.other,
+			other: readSources.selected,
 		});
 	if (requireScope) return serveScopedStatus(c, store, auth);
 	return serveAuthenticatedStatus(c, store, auth);
@@ -6537,10 +6561,16 @@ function grantStatusAnswer(c: Context, store: MemoryStore, mode: SyncServerMode)
 	return c.json({ device_id: deviceId, fingerprint, transport: "noise1" });
 }
 
-function opsReadSources(mode: SyncServerMode, opts: SyncProtocolRouteOptions) {
-	return mode.kind === "plain-direct"
-		? opts.legacySourceOpsScopeIds
-		: opts.legacySourceChannelOpsScopeIds;
+function protocolReadSources(
+	mode: SyncServerMode,
+	opts: SyncProtocolRouteOptions,
+): DirectReadSelection {
+	if (mode.kind === "plain-direct")
+		return { selected: opts.legacySourceOpsScopeIds, other: opts.legacySourceSnapshotScopeIds };
+	return {
+		selected: opts.legacySourceChannelOpsScopeIds,
+		other: opts.legacySourceChannelSnapshotScopeIds,
+	};
 }
 
 export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRouteOptions = {}) {
@@ -6549,10 +6579,9 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 	const mode = opts.mode ?? PLAIN_DIRECT_MODE;
 	const binding = channelBinding(mode);
 	const transportGate = plaintextTransportGate(mode);
-	const selected = opsReadSources(mode, opts);
-	const snapshotSources =
-		mode.kind === "plain-direct" ? opts.legacySourceSnapshotScopeIds : undefined;
-	registerSyncChannelRestriction(app, { mode, binding, getStore, rateLimitedResponse }, selected);
+	const sources = protocolReadSources(mode, opts);
+	const { selected, other: snapshotSources } = sources;
+	registerSyncChannelRestriction(app, { mode, binding, getStore, rateLimitedResponse }, sources);
 
 	function rateLimitedResponse(c: Context, key: string, authenticated: boolean) {
 		if (!routeRateLimit) return null;

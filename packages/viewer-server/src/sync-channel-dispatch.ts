@@ -154,6 +154,7 @@ export function createSyncChannelDispatcher(options: {
 	/** Largest single pull entry to send. Defaults to what a channel response can carry. */
 	readonly maxEntryBytes?: number;
 	readonly legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
+	readonly legacySourceChannelSnapshotScopeIds?: ReadonlySet<string>;
 }): (request: SyncChannelRequest) => Promise<SyncChannelResponse> {
 	const storeFactory = options.storeFactory.bind(options);
 	const peers = new WeakMap<Request, NoiseChannelPeer>();
@@ -161,6 +162,7 @@ export function createSyncChannelDispatcher(options: {
 		storeFactory,
 		mode: channelMode(options.mode ?? "relay", peers, options.maxEntryBytes),
 		legacySourceChannelOpsScopeIds: options.legacySourceChannelOpsScopeIds,
+		legacySourceChannelSnapshotScopeIds: options.legacySourceChannelSnapshotScopeIds,
 		syncRequestRateLimit: options.limiter ? { limiter: options.limiter } : undefined,
 	});
 	return async (input) => {
