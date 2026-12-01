@@ -24,6 +24,7 @@ import {
 	runProjectMoves,
 	runSyncDaemon,
 	type SyncDaemonTickCallback,
+	stageLegacySourceHistoryRefresh,
 	VERSION,
 	type ViewerWriterLock,
 	viewerPidFilePaths,
@@ -1177,6 +1178,7 @@ function startServeSyncDaemon(options: {
 	void relay?.refresh();
 	void runSyncDaemon({
 		projectMovesStartupAttempted: true,
+		testNamedAttachment: syncConfig.testNamedAttachment,
 		dbPath: resolveDbPath(options.invocation.dbPath ?? undefined),
 		intervalS: syncConfig.syncIntervalS,
 		host: syncConfig.syncHost,
@@ -1357,10 +1359,22 @@ export function syncListenerOptions(
 		"createSyncListenerLimiter" | "createSyncApp" | "createGuardedSyncServer"
 	>,
 	appOpts: import("@codemem/server").AppOptions & { storeFactory: () => MemoryStore },
-	syncConfig: { syncHost: string; syncPort: number },
+	syncConfig: Pick<
+		ReturnType<typeof readCoordinatorSyncConfig>,
+		"syncHost" | "syncPort" | "testNamedAttachment"
+	>,
 ) {
 	const limiter = serverModule.createSyncListenerLimiter();
-	const syncApp = serverModule.createSyncApp({ ...appOpts, syncRequestRateLimit: { limiter } });
+	const scopeIds = syncConfig.testNamedAttachment?.sourceScopeIds;
+	const syncApp = serverModule.createSyncApp({
+		...appOpts,
+		...(scopeIds && {
+			legacySourceOpsScopeIds: scopeIds,
+			legacySourceSnapshotScopeIds: scopeIds,
+			legacySourcePostScopeIds: scopeIds,
+		}),
+		syncRequestRateLimit: { limiter },
+	});
 	const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
 	return {
 		fetch: syncApp.fetch,
@@ -1368,19 +1382,51 @@ export function syncListenerOptions(
 		port: syncConfig.syncPort,
 		createServer: serverModule.createGuardedSyncServer({
 			limiter,
-			directNoise: { storeFactory: appOpts.storeFactory, keysDir },
+			directNoise: {
+				storeFactory: appOpts.storeFactory,
+				keysDir,
+				...(scopeIds && { legacySourceScopeIds: scopeIds }),
+			},
 		}),
 	};
 }
 
 async function startupSyncConfig(config: Record<string, unknown>, store: MemoryStore) {
 	const syncConfig = readCoordinatorSyncConfig(config);
-	if (syncConfig.syncEnabled)
+	if (!syncConfig.syncEnabled) return syncConfig;
+	const selection = syncConfig.testNamedAttachment;
+	if (selection) {
+		// A restart must hold the selected source before opening any sync transport.
+		stageLegacySourceHistoryRefresh(store.db, selection.groupId, selection.sourceScopeIds);
+	} else {
 		await refreshProjectMovesBeforeSync(store.db, syncConfig, {
 			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
 			dbPath: store.dbPath,
 		});
+	}
 	return syncConfig;
+}
+
+function createServeSyncTransports(
+	server: Pick<typeof import("@codemem/server"), "createViewerRelayReachability">,
+	store: MemoryStore,
+	config: Record<string, unknown>,
+	syncConfig: ReturnType<typeof readCoordinatorSyncConfig>,
+	signal: AbortSignal,
+) {
+	const { testNamedAttachment } = syncConfig;
+	const relay = syncConfig.syncEnabled
+		? server.createViewerRelayReachability({
+				store,
+				config,
+				keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
+				signal,
+				legacySourceScopeIds: testNamedAttachment?.sourceScopeIds,
+				log: logRelay,
+			})
+		: null;
+	const coordinatorRefresh = createServeCoordinatorRefresh({ store, signal, testNamedAttachment });
+	return { relay, coordinatorRefresh };
 }
 
 export async function startForegroundViewer(invocation: ResolvedServeInvocation): Promise<void> {
@@ -1410,23 +1456,17 @@ export async function startForegroundViewer(invocation: ResolvedServeInvocation)
 	const syncConfig = await startupSyncConfig(config, store);
 	const syncEnabled = syncConfig.syncEnabled;
 	const accountLink = createViewerAccountLink(store, invocation, serverModule);
-	// Null unless sync, a coordinator, and relay are all configured, so direct sync stays unchanged.
-	const relay = syncEnabled
-		? serverModule.createViewerRelayReachability({
-				store,
-				config,
-				// Same key directory as the daemon and the account link.
-				keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
-				signal: syncAbort.signal,
-				log: logRelay,
-			})
-		: null;
+	const { relay, coordinatorRefresh } = createServeSyncTransports(
+		serverModule,
+		store,
+		config,
+		syncConfig,
+		syncAbort.signal,
+	);
 	const syncRuntimeStatus: ServeSyncRuntimeStatus = {
 		phase: syncEnabled ? "starting" : "disabled",
 		detail: syncEnabled ? "Waiting for viewer startup to finish" : "Sync is disabled",
 	};
-	const coordinatorRefresh = createServeCoordinatorRefresh({ store, signal: syncAbort.signal });
-
 	const appOpts = foregroundAppOptions(store, rawEventProcessing.appOptions, {
 		accountLink,
 		relay,

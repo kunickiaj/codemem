@@ -10,6 +10,7 @@ import {
 	DIRECT_NOISE_LOGICAL_ORIGIN,
 	DIRECT_NOISE_TRANSPORT_LABEL,
 	DIRECT_NOISE_UPGRADE_PROTOCOL,
+	legacySourceRelayChannelOptions,
 	PEER_HTTP_LIMITS,
 	parseDirectNoiseUpgradeTarget,
 	RELAY_NOISE_LIMITS,
@@ -48,6 +49,8 @@ export interface DirectNoiseGateOptions {
 	readonly storeFactory: () => MemoryStore;
 	readonly keysDir?: string;
 	readonly limits?: Partial<DirectNoiseGateLimits>;
+	/** Explicit fixture cutover; also enables private assignment reads on this Noise listener. */
+	readonly legacySourceScopeIds?: ReadonlySet<string>;
 }
 
 interface GateContext {
@@ -328,6 +331,8 @@ export function attachDirectNoiseGate(
 			storeFactory: () => options.storeFactory(),
 			mode: "noise-direct",
 			limiter: admit.limiter,
+			...legacySourceRelayChannelOptions(options.legacySourceScopeIds),
+			privateProjectAssignment: Boolean(options.legacySourceScopeIds?.size),
 		}),
 	};
 	server.on("upgrade", (request: IncomingMessage, socket: Socket, head: Buffer) => {

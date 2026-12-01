@@ -8,7 +8,15 @@ export const VIEWER_REMOVAL_QUEUE_WAIT_TIMEOUT_MS = 5_000;
 
 /** Share one queue between foreground daemon work and each Viewer removal. */
 export function createServeCoordinatorRefresh(
-	{ store, signal }: { store: Pick<MemoryStore, "db" | "dbPath">; signal: AbortSignal },
+	{
+		store,
+		signal,
+		testNamedAttachment,
+	}: {
+		store: Pick<MemoryStore, "db" | "dbPath">;
+		signal: AbortSignal;
+		testNamedAttachment?: Parameters<typeof refreshCoordinatorForDaemon>[3];
+	},
 	refresh = refreshCoordinatorForDaemon,
 ) {
 	const lifecycle = createCoordinatorRefreshLifecycle();
@@ -18,6 +26,7 @@ export function createServeCoordinatorRefresh(
 			store.db,
 			store.dbPath,
 			process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
+			...(testNamedAttachment ? [testNamedAttachment] : []),
 		);
 		if (!result.refreshed) throw new Error("coordinator_refresh_unavailable");
 	};

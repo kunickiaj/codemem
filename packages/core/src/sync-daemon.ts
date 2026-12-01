@@ -20,8 +20,10 @@ import {
 	registerCoordinatorPresence,
 	removeCoordinatorRevokedPeers,
 } from "./coordinator-runtime.js";
+import type { TestNamedAttachmentSelection } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { connect as connectDb, ensureAdditiveSchemaCompatibility, resolveDbPath } from "./db.js";
+import { stageLegacySourceHistoryRefresh } from "./legacy-source-history-store.js";
 import { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
@@ -41,6 +43,7 @@ import type {
 	SyncReachabilityMaintenance,
 	SyncReachabilityOptions,
 } from "./sync-reachability-pass.js";
+import { advanceTestNamedAttachmentDevice } from "./test-named-attachment-device.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -63,6 +66,8 @@ export interface SyncDaemonOptions {
 	intervalS?: number;
 	/** The Viewer awaited the startup attempt before opening its listeners. */
 	projectMovesStartupAttempted?: boolean;
+	/** Pinned to the same explicit test selection as the service listeners. */
+	testNamedAttachment?: TestNamedAttachmentSelection;
 	dbPath?: string;
 	keysDir?: string;
 	signal?: AbortSignal;
@@ -241,8 +246,18 @@ export async function refreshCoordinatorForDaemon(
 	db: Database,
 	dbPath: string,
 	keysDir?: string,
+	testNamedAttachment?: TestNamedAttachmentSelection,
 ): Promise<CoordinatorDaemonRefresh> {
 	const config = readCoordinatorSyncConfig();
+	if (testNamedAttachment) {
+		stageLegacySourceHistoryRefresh(
+			db,
+			testNamedAttachment.groupId,
+			testNamedAttachment.sourceScopeIds,
+		);
+		if (!sameTestSelection(testNamedAttachment, config.testNamedAttachment))
+			return { refreshed: false, peers: null };
+	}
 	// Every refresh rereads the settings, so a coordinator added since startup is recorded
 	// before any coordinator call, including a partial setting that enables nothing yet.
 	recordConfiguredCoordinatorHistory(db, config);
@@ -252,11 +267,32 @@ export async function refreshCoordinatorForDaemon(
 	const revocations = await removeCoordinatorRevokedPeers({ db, dbPath }, config, { keysDir });
 	warnOnRevocationCheckChange(revocations.status);
 	await registerCoordinatorPresence({ db, dbPath }, config, { keysDir });
-	await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
+	await refreshConfiguredScopeMembershipCache(db, config, {
+		keysDir,
+		dbPath,
+		...(testNamedAttachment && {
+			legacySourcesByGroup: new Map([
+				[testNamedAttachment.groupId, testNamedAttachment.sourceScopeIds],
+			]),
+		}),
+	});
 	const { peers } = await refreshAuthorizedCoordinatorPeerTrust({ db, dbPath }, config, {
 		keysDir,
 	});
 	return { refreshed: true, peers };
+}
+
+function sameTestSelection(
+	expected: TestNamedAttachmentSelection,
+	actual?: TestNamedAttachmentSelection,
+): boolean {
+	return (
+		!!actual &&
+		actual.coordinatorUrl === expected.coordinatorUrl &&
+		actual.groupId === expected.groupId &&
+		actual.sourceScopeIds.size === expected.sourceScopeIds.size &&
+		[...expected.sourceScopeIds].every((id) => actual.sourceScopeIds.has(id))
+	);
 }
 
 let lastRevocationCheck: string | null = null;
@@ -381,6 +417,7 @@ export async function syncDaemonTick(
 	scanner?: SecretScanner,
 	dbPath?: string,
 	reachability?: SyncDaemonReachability,
+	testNamedAttachment?: TestNamedAttachmentSelection,
 ): Promise<SyncTickResult[]> {
 	const hasPinnedFingerprint = tableColumnExists(db, "sync_peers", "pinned_fingerprint");
 	const rows = db
@@ -402,7 +439,10 @@ export async function syncDaemonTick(
 
 	syncPassPreflight(db);
 	const unreachable = coordinatorPeersWhileRemoved(db, config);
-	const tickRoutes = tickReachability(reachability, staleScopeRefresh({ config, keysDir, dbPath }));
+	const refreshScopes = testNamedAttachment
+		? undefined
+		: staleScopeRefresh({ config, keysDir, dbPath });
+	const tickRoutes = tickReachability(reachability, refreshScopes);
 
 	const results: SyncTickResult[] = [];
 	for (const row of rows) {
@@ -416,12 +456,19 @@ export async function syncDaemonTick(
 			continue;
 		}
 
+		const route = await tickRoutes?.forPeer(db, peerDeviceId);
+		// The ordinary direct pass has no selected-source admission. Do not let the
+		// test lifecycle fall back to it while a source can be paused.
+		if (testNamedAttachment && !route) continue;
 		const result = await runSyncPass(db, peerDeviceId, {
 			keysDir,
 			dbPath,
 			limit: opsLimit,
 			scanner,
-			reachability: await tickRoutes?.forPeer(db, peerDeviceId),
+			reachability:
+				route && testNamedAttachment
+					? { ...route, legacySourceScopeIds: testNamedAttachment.sourceScopeIds }
+					: route,
 		});
 		results.push({
 			ok: result.ok,
@@ -509,6 +556,7 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 					onAfterCoordinatorRefresh,
 					daemonReachability(options),
 					options?.runCoordinatorRefresh,
+					options?.testNamedAttachment,
 				),
 			() => onPhaseChange?.("running"),
 		);
@@ -565,16 +613,24 @@ export function createSerializedDaemonTickRunner(
 async function runCoordinatorPhase(
 	context: SyncDaemonTickContext,
 	onAfterCoordinatorRefresh?: SyncDaemonTickCallback,
+	testNamedAttachment?: TestNamedAttachmentSelection,
 ) {
 	const { db, dbPath, keysDir } = context;
 	let peers: Record<string, unknown>[] | null = null;
+	let refreshed = false;
 	try {
-		peers = (await refreshCoordinatorForDaemon(db, dbPath, keysDir)).peers;
+		({ peers, refreshed } = await refreshCoordinatorForDaemon(
+			db,
+			dbPath,
+			keysDir,
+			testNamedAttachment,
+		));
 	} catch {
 		// Leave the peer snapshot empty so the stale-peer preflight can read it itself.
 	}
 	try {
-		await restampDeviceProjects(context);
+		if (!testNamedAttachment) await restampDeviceProjects(context);
+		else if (refreshed) await advanceTestNamedAttachmentDevice(context, testNamedAttachment);
 		await onAfterCoordinatorRefresh?.(context);
 		return { peers, callbackFailed: false };
 	} catch (error) {
@@ -606,6 +662,7 @@ export async function runTickOnce(
 	onAfterCoordinatorRefresh?: SyncDaemonTickCallback,
 	reachability?: SyncDaemonReachability,
 	runCoordinatorRefresh?: SyncDaemonOptions["runCoordinatorRefresh"],
+	testNamedAttachment?: TestNamedAttachmentSelection,
 ): Promise<void> {
 	const resolvedKeysDir = resolveSyncDaemonKeysDir(keysDir);
 	const db = connectDb(dbPath);
@@ -613,15 +670,21 @@ export async function runTickOnce(
 		ensureAdditiveSchemaCompatibility(db);
 		ensureDeviceIdentity(db, { keysDir: resolvedKeysDir });
 		const phase = () =>
-			runCoordinatorPhase({ db, dbPath, keysDir: resolvedKeysDir }, onAfterCoordinatorRefresh);
+			runCoordinatorPhase(
+				{ db, dbPath, keysDir: resolvedKeysDir },
+				onAfterCoordinatorRefresh,
+				testNamedAttachment,
+			);
 		const { peers, callbackFailed } = await (runCoordinatorRefresh
 			? runCoordinatorRefresh(phase)
 			: phase());
 		await maintainDaemonReachability(db, reachability);
 		// Best-effort: skip peers the coordinator reports as offline.
 		// Returns empty set when coordinator is disabled or lookup fails.
-		const readStalePeers = () =>
-			fetchCoordinatorStalePeers(db, dbPath, resolvedKeysDir, { peers: peers ?? undefined });
+		const readStalePeers = () => {
+			if (!peers && testNamedAttachment) return Promise.resolve(new Set<string>());
+			return fetchCoordinatorStalePeers(db, dbPath, resolvedKeysDir, { peers: peers ?? undefined });
+		};
 		// The fallback may save fresh addresses. The prefetched path only classifies the snapshot.
 		const stalePeers = await (!peers && runCoordinatorRefresh
 			? runCoordinatorRefresh(readStalePeers)
@@ -633,6 +696,7 @@ export async function runTickOnce(
 			scanner,
 			dbPath,
 			reachability,
+			testNamedAttachment,
 		);
 		const needsAttention = results.some((r) => !r.ok && r.error?.includes("needs_attention"));
 		if (needsAttention) {

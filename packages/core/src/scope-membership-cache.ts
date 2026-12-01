@@ -998,6 +998,7 @@ export async function refreshConfiguredScopeMembershipCache(
 		dbPath?: string;
 		onlyIfStale?: boolean;
 		signal?: AbortSignal;
+		legacySourcesByGroup?: ReadonlyMap<string, ReadonlySet<string>>;
 	},
 ): Promise<RefreshScopeMembershipCacheResult> {
 	const syncConfig = config ?? readCoordinatorSyncConfig();
@@ -1013,6 +1014,7 @@ export async function refreshConfiguredScopeMembershipCache(
 	}
 	return refreshScopeMembershipCache(db, {
 		groupIds: syncConfig.syncCoordinatorGroups,
+		legacySourcesByGroup: options?.legacySourcesByGroup,
 		syncBoundaryMigrationEnabled: syncConfig.syncBoundaryMigrationEnabled,
 		coordinatorId: authorityId(syncConfig.syncCoordinatorUrl),
 		remoteUrl: syncConfig.syncCoordinatorUrl,
