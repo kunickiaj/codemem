@@ -64,6 +64,7 @@ import {
 	entryTooLargeOf,
 	parseSyncEntryTooLarge,
 	type SyncEntryTooLargeRefusal,
+	SyncEntryTooLargeReply,
 	syncEntryTooLargeMessage,
 } from "./sync-entry-size.js";
 import {
@@ -1989,6 +1990,14 @@ async function pullOptedScopedOpsPage(
 	if (isTransferPausedReply(status, payload) || !legacySourceResponseMatches(admission, payload))
 		return pausedScopeResult(scope);
 	if (payload?.scope_id !== scopeId) return pausedScopeResult(scope);
+	const tooLarge = status === 409 ? parseSyncEntryTooLarge(payload) : null;
+	if (tooLarge?.kind === "op") {
+		db.transaction(() => {
+			requireOptedScopedOpsAccess(db, options);
+			requireLegacySourceAdmission(db, scopeId, admission);
+		})();
+		throw new SyncEntryTooLargeReply(tooLarge, "peer scoped ops fetch failed");
+	}
 	if (status === 409 && payload.reset_required === true) {
 		db.transaction(() => {
 			requireOptedScopedOpsAccess(db, options);

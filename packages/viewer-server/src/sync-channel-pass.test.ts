@@ -217,8 +217,8 @@ function installChannelHistory(
 	);
 }
 
-async function selectedFixture(mode: "relay" | "noise-direct" = "relay") {
-	const f = await fixture({ mode, ...sourceSelection });
+async function selectedFixture(mode: "relay" | "noise-direct" = "relay", maxEntryBytes?: number) {
+	const f = await fixture({ mode, maxEntryBytes, ...sourceSelection });
 	for (const side of ["client", "remote"] as const) installChannelHistory(f, side);
 	incremental(f);
 	return f;
@@ -337,6 +337,71 @@ it.each(["missing echo", "stale echo", "other scope", "remote pause", "local cha
 		expect(posts(f)).toEqual([]);
 	},
 );
+
+it.each([
+	"current",
+	"missing echo",
+	"stale echo",
+	"other scope",
+	"local generation changes",
+	"remote generation changes",
+] as const)("handles a selected oversized pull with %s", async (kind) => {
+	const limit = 4096;
+	const f = await selectedFixture("relay", limit);
+	const before = seedSelectedProgress(f);
+	f.seed("remote", "a-small");
+	const op = f.seed("remote", "z-oversized", "x".repeat(limit * 2));
+	f.control.beforeDispatch = (request) => {
+		if (kind === "remote generation changes" && new URL(request.url).pathname === "/v1/ops")
+			installChannelHistory(f, "remote", "cancelled");
+	};
+	f.control.afterDispatch = (request, response) => {
+		if (new URL(request.url).pathname !== "/v1/ops") return response;
+		const body = JSON.parse(new TextDecoder().decode(response.bodyBytes)) as Record<
+			string,
+			unknown
+		>;
+		if (kind === "remote generation changes") {
+			expect(response.status).toBe(503);
+			expect(body).toEqual({ error: "transfer_paused", scope_id: SCOPE });
+			return response;
+		}
+		expect(response.status).toBe(409);
+		expect(body).toMatchObject({
+			error: "sync_entry_too_large",
+			key: op.op_id,
+			scope_id: SCOPE,
+			[sourceField]: 0,
+		});
+		if (kind === "missing echo") delete body[sourceField];
+		if (kind === "stale echo") body[sourceField] = 1;
+		if (kind === "other scope") body.scope_id = "another-scope";
+		if (kind === "local generation changes") installChannelHistory(f, "client", "cancelled");
+		return { ...response, bodyBytes: bytes(body) };
+	};
+
+	const result = await pullSelected(f);
+
+	expect(result).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+	if (kind === "current") {
+		expect(result.paused).toBeUndefined();
+		expect(result.entryTooLarge).toEqual({
+			kind: "op",
+			key: op.op_id,
+			bytes: expect.any(Number),
+			limit,
+		});
+		expect(result.entryTooLarge?.bytes).toBeGreaterThan(limit);
+		expect(result.error).toContain("Trim or delete the memory on the peer");
+	} else {
+		expect(result.paused).toBe(true);
+		expect(result.entryTooLarge).toBeUndefined();
+	}
+	expect(ids(f, "client")).toEqual([]);
+	expect(cursor(f)[0]).toBe(INITIAL_CURSOR);
+	expect(selectedProgress(f)).toEqual(before);
+	expect(posts(f)).toEqual([]);
+});
 
 it("keeps unrelated channel bootstrap and push available without a generation", async () => {
 	const unrelatedSelection = { legacySourceChannelOpsScopeIds: new Set(["unrelated-scope"]) };

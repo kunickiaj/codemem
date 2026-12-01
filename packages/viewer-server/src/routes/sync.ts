@@ -6154,6 +6154,13 @@ function servePeerPullWindow(
 			409,
 		);
 	const { ack, scanCursor, boundary, filtered } = result;
+	let ops: ReplicationOp[];
+	try {
+		ops = opsWithinLimit(filtered.allowed, maxEntryBytes);
+	} catch (err) {
+		if (!(err instanceof SyncEntryTooLargeError)) throw err;
+		return syncReadFailureResponse(c, err, cutoff?.admission);
+	}
 	return c.json({
 		reset_required: false,
 		sync_capability: LOCAL_SYNC_CAPABILITY,
@@ -6163,7 +6170,7 @@ function servePeerPullWindow(
 		snapshot_id: boundary.snapshot_id,
 		baseline_cursor: boundary.baseline_cursor,
 		retained_floor_cursor: boundary.retained_floor_cursor,
-		ops: opsWithinLimit(filtered.allowed, maxEntryBytes),
+		ops,
 		next_cursor: ack,
 		...(scanCursor ? { scan_cursor: scanCursor } : {}),
 		skipped: filtered.skipped,
@@ -6226,8 +6233,23 @@ function serveAuthenticatedPeerOps(
 }
 
 /** Report transfer limits and windows without exposing other read failures. */
-function syncReadFailureResponse(c: Context, err: unknown): Response {
-	if (err instanceof SyncEntryTooLargeError) return c.json(err.toResponseBody(), 409);
+function syncReadFailureResponse(
+	c: Context,
+	err: unknown,
+	admission?: LegacySourceCutoffSelection["admission"],
+): Response {
+	if (err instanceof SyncEntryTooLargeError) {
+		const body = err.toResponseBody();
+		if (!admission) return c.json(body, 409);
+		return c.json(
+			{
+				...body,
+				scope_id: admission.sourceScopeId,
+				...legacySourceGenerationFields(admission.sourceScopeId, admission),
+			},
+			409,
+		);
+	}
 	if (err instanceof TransferPausedError)
 		return c.json({ error: "transfer_paused", scope_id: err.scopeId }, 503);
 	return c.json({ error: "internal_error" }, 500);
