@@ -60,6 +60,19 @@ export type SourceAttachmentAckResult =
 
 export type SourceAttachmentRecoveryAction = "inspect" | "cancel_expired";
 
+export interface TestAttachmentCandidate {
+	key: AttachmentKey;
+	createDestination: boolean;
+}
+
+export type TestAttachmentApprovalRequest = TestAttachmentCandidate &
+	({ action: "preview" } | { action: "prepare"; approvedManifest: string });
+
+export type TestAttachmentApprovalResult =
+	| { kind: "preview"; manifest: string }
+	| { kind: "prepared"; sourceGeneration: number; expiresAtMs: number }
+	| { kind: "refused"; reason: "approval_unavailable" | "approval_changed" | "prepare_conflict" };
+
 export type SourceAttachmentRecoveryResult =
 	| { kind: "prepared" | "expired" | "cancelled" | "committed" }
 	| {

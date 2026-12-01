@@ -47,7 +47,8 @@ live AS (
 			(${initiator}) AS initiator, (${TEAM_REMOVAL_SEQ_SQL}) AS team_removal_seq
 	)`;
 
-const incomplete = `source_epoch IS NULL OR initiator IS NULL
+const missingAudience = "source_epoch IS NULL OR initiator IS NULL";
+const incomplete = `${missingAudience}
 	OR NOT EXISTS (SELECT 1 FROM live_members WHERE source)
 	OR EXISTS (SELECT 1 FROM live_members WHERE COALESCE(length(key_id), 0) <> 64)`;
 
@@ -55,16 +56,20 @@ const members = (source: 0 | 1) =>
 	`(SELECT json_group_array(json(binding)) FROM
 		(SELECT binding FROM live_members WHERE source = ${source} ORDER BY device_id))`;
 
+const currentSourceGeneration = `(SELECT COALESCE(max(source_generation), 0) FROM ${ATTEMPTS}
+	WHERE source_scope_id = (SELECT source_scope_id FROM request)) AS source_generation`;
+
 export const READ_ATTACHMENT_AUDIENCE_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}
 	SELECT json_object('initiator', json(initiator), 'teamRemovalSeq', team_removal_seq,
 		'source', json_object('scopeEpoch', source_epoch, 'members', json(${members(1)})),
-		'destination', json_object('scopeEpoch', destination_epoch, 'members', json(${members(0)}))) AS audience
+		'destination', json_object('scopeEpoch', destination_epoch, 'members', json(${members(0)}))) AS audience,
+		${currentSourceGeneration}
 	FROM live WHERE NOT (${incomplete}) AND destination_epoch IS NOT NULL`;
 
 export const READ_ABSENT_ATTACHMENT_AUDIENCE_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}
 	SELECT json_object('initiator', json(initiator), 'teamRemovalSeq', team_removal_seq,
 		'source', json_object('scopeEpoch', source_epoch, 'members', json(${members(1)})),
-		'destination', 'absent') AS audience
+		'destination', 'absent') AS audience, ${currentSourceGeneration}
 	FROM live WHERE NOT (${incomplete}) AND NOT destination_used`;
 
 const CAPABLE_SQL = `capable AS (
@@ -82,17 +87,36 @@ const EXPECTED_SQL = `expected(source, binding) AS MATERIALIZED (
 	SELECT 0, json(value) FROM attempt, json_each(approval_json, '$.destination.members')
 )`;
 
-// Both directions matter: a join can leave all of the earlier rows intact.
-const stale = `${incomplete}
+// D1 counts the expanded tables each time a CTE is referenced. Compare both
+// rosters in one pass, keeping the total count as well as membership in both sets.
+const rosterChanged = `EXISTS (
+	SELECT count(*) FROM (
+		SELECT source, binding,
+			count(*) FILTER (WHERE actual) AS live_count,
+			count(*) FILTER (WHERE NOT actual) AS expected_count,
+			max(invalid_key) AS invalid_key
+		FROM (
+			SELECT source, binding, 1 AS actual, COALESCE(length(key_id), 0) <> 64 AS invalid_key
+			FROM live_members
+			UNION ALL
+			SELECT source, binding, 0, 0 FROM expected
+		)
+		GROUP BY source, binding
+	)
+	HAVING sum(live_count) <> sum(expected_count)
+		OR min(live_count) = 0 OR min(expected_count) = 0
+		OR count(*) FILTER (WHERE source AND live_count > 0) = 0
+		OR max(invalid_key) = 1
+)`;
+
+const stale = `${missingAudience}
 	OR source_epoch IS NOT json_extract(approval_json, '$.source.scopeEpoch')
 	OR CASE WHEN json_extract(approval_json, '$.destination') = 'absent'
 		THEN destination_used
 		ELSE destination_epoch IS NULL OR destination_epoch IS NOT json_extract(approval_json, '$.destination.scopeEpoch') END
 	OR initiator IS NOT json_extract(approval_json, '$.initiator')
 	OR team_removal_seq IS NOT json_extract(approval_json, '$.teamRemovalSeq')
-	OR (SELECT count(*) FROM expected) <> (SELECT count(*) FROM live_members)
-	OR EXISTS (SELECT source, binding FROM live_members EXCEPT SELECT source, binding FROM expected)
-	OR EXISTS (SELECT source, binding FROM expected EXCEPT SELECT source, binding FROM live_members)`;
+	OR ${rosterChanged}`;
 
 export const ATTACHMENT_DECISION_SQL = `WITH ${ATTACHMENT_REQUEST_SQL}, ${LIVE_SQL}, ${EXPECTED_SQL}, ${CAPABLE_SQL}
 	SELECT CASE

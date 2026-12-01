@@ -163,6 +163,42 @@ function verifyChanges(withBackend: WithBackend) {
 	);
 }
 
+function verifyRoster(withBackend: WithBackend) {
+	it("rejects a repeated binding in the approval even when both sets match", () =>
+		withBackend(async (backend) => {
+			const f = await prepared(backend, "duplicate-approved-binding");
+			await f.listCapability(sender.deviceId);
+			expect(await f.ops.acknowledgeDrained(f.key, sender)).toEqual({ kind: "acknowledged" });
+			await f.exec(
+				`UPDATE ${ATTEMPTS} SET approval_json = json_insert(approval_json, '$.source.members[#]',
+					json_extract(approval_json, '$.source.members[0]')) WHERE attempt_id = ?`,
+				f.key.attemptId,
+			);
+			const before = await f.attempt();
+			expect(await f.commit()).toEqual(refusal("stale_approval"));
+			expect(await f.receipts()).toEqual([]);
+			expect(await f.attempt()).toEqual(before);
+		}));
+
+	it("rejects an empty source even when the approved source is also empty", () =>
+		withBackend(async (backend) => {
+			const f = await prepared(backend, "empty-approved-source");
+			await f.exec(
+				"DELETE FROM coordinator_scope_memberships WHERE scope_id = ?",
+				f.key.sourceScopeId,
+			);
+			await f.exec(
+				`UPDATE ${ATTEMPTS} SET approval_json = json_set(approval_json, '$.source.members', json('[]'))
+				WHERE attempt_id = ?`,
+				f.key.attemptId,
+			);
+			const before = await f.attempt();
+			expect(await f.commit()).toEqual(refusal("stale_approval"));
+			expect(await f.receipts()).toEqual([]);
+			expect(await f.attempt()).toEqual(before);
+		}));
+}
+
 function verifyExpiry(withBackend: WithBackend) {
 	it("rejects both acknowledgments and commit after database expiry", () =>
 		withBackend(async (backend) => {
@@ -487,6 +523,7 @@ function verifyCreateRollbackAndReplay(withBackend: WithBackend) {
 export function registerAttachmentCommitContract(withBackend: WithBackend) {
 	verifyAck(withBackend);
 	verifyChanges(withBackend);
+	verifyRoster(withBackend);
 	verifyExpiry(withBackend);
 	verifyAppend(withBackend);
 	verifyReceiptConsistency(withBackend);
