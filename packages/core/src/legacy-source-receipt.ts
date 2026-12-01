@@ -14,6 +14,12 @@ import { TransferPausedError } from "./transitioned-transfer-window.js";
 
 export const LEGACY_SOURCE_RECEIPT_FIELD = "legacy_source_receipt";
 
+export interface LegacySourceReceiptProof {
+	attempt_id: string;
+	assignment_id: string;
+	source_generation: number;
+}
+
 export interface LegacySourceReceiptPair {
 	source: string;
 	boundary: string;
