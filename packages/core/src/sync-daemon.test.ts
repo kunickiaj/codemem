@@ -4,12 +4,28 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { createCoordinatorRefreshLifecycle } from "./coordinator-refresh-lifecycle.js";
 import { recordCoordinatorDeviceRemoved } from "./coordinator-removal-notice.js";
+import { coordinatorEnabled, readCoordinatorSyncConfig } from "./coordinator-runtime.js";
+import { readCoordinatorSyncConfig as parseSyncConfig } from "./coordinator-sync-config.js";
 import { columnExists, connect } from "./db.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+	readLegacySourceHistoryState,
+} from "./legacy-source-history-store.js";
+import {
+	getOrCreateOpaqueProjectAssignment,
+	readPrivateProjectAssignment,
+} from "./opaque-project-assignment.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { recordRetiredDeviceAliases } from "./retired-device-aliases.js";
-import { refreshProjectMovesBeforeSync } from "./scope-membership-cache.js";
+import {
+	refreshConfiguredScopeMembershipCache,
+	refreshProjectMovesBeforeSync,
+} from "./scope-membership-cache.js";
+import { recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
 import {
 	createSerializedDaemonTickRunner,
 	getSyncDaemonPhase,
@@ -32,6 +48,129 @@ import * as reachabilityPass from "./sync-reachability-pass.js";
 import { initTestSchema } from "./test-utils.js";
 
 const ORIGINAL_KEYS_DIR = process.env.CODEMEM_KEYS_DIR;
+
+const namedFixtureConfig = {
+	sync_enabled: true,
+	sync_boundary_migration: "on",
+	sync_coordinator_url: "https://coordinator.example.test",
+	sync_coordinator_groups: ["fixture-group"],
+	sync_test_named_source_scope: "fixture-source",
+};
+
+it("requires an explicit fixture gate and a single coordinator group", () => {
+	try {
+		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", undefined);
+		expect(parseSyncConfig(namedFixtureConfig).testNamedAttachment).toBeUndefined();
+		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
+		expect(parseSyncConfig(namedFixtureConfig).testNamedAttachment?.sourceScopeIds).toEqual(
+			new Set(["fixture-source"]),
+		);
+		expect(
+			parseSyncConfig({
+				...namedFixtureConfig,
+				sync_coordinator_groups: ["fixture-group", "other"],
+			}).testNamedAttachment,
+		).toBeUndefined();
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});
+
+it("installs a private assignment during the normal tick and keeps the source paused", async () => {
+	await resetReachabilityMocks();
+	const dir = mkdtempSync(join(tmpdir(), "named-assignment-daemon-"));
+	const dbPath = join(dir, "local.sqlite");
+	const db = new Database(dbPath);
+	const configMock = vi.mocked(readCoordinatorSyncConfig);
+	const previousConfig = configMock.getMockImplementation();
+	try {
+		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
+		const config = parseSyncConfig(namedFixtureConfig);
+		const selection = config.testNamedAttachment;
+		if (!selection) throw new Error("fixture selection missing");
+		configMock.mockReturnValue(config);
+		vi.mocked(coordinatorEnabled).mockReturnValue(true);
+		initTestSchema(db);
+		const fixtureDevice = "fixture-device";
+		recordTestLocalIdentity(db, fixtureDevice);
+		db.prepare("INSERT INTO sync_peers (peer_device_id, created_at) VALUES (?, ?)").run(
+			"fixture-peer",
+			new Date(0).toISOString(),
+		);
+		const request = {
+			groupId: selection.groupId,
+			sourceScopeId: "fixture-source",
+			nonce: "fixture-nonce",
+		};
+		db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+		installAuthoritativeLegacySourceHistory(
+			db,
+			{
+				...request,
+				version: 2,
+				sourceGeneration: 0,
+				complete: true,
+				request_nonce: request.nonce,
+				entries: [],
+			},
+			request,
+		);
+		const { key } = getOrCreateOpaqueProjectAssignment(db, { ...request, projectName: "Fixture" });
+		let stateBeforeInstall: ReturnType<typeof readLegacySourceHistoryState> | undefined;
+		vi.mocked(refreshConfiguredScopeMembershipCache).mockImplementationOnce(async (tickDb) => {
+			stateBeforeInstall = readLegacySourceHistoryState(tickDb, key.sourceScopeId);
+			installAuthoritativeLegacySourceHistory(
+				tickDb,
+				{
+					...request,
+					version: 2,
+					complete: true,
+					request_nonce: request.nonce,
+					sourceGeneration: 1,
+					entries: [
+						{
+							key,
+							sourceGeneration: 1,
+							state: "prepared",
+							initiatorDeviceId: fixtureDevice,
+							initiatorKeyId: EXPECTED_KEY_ID,
+							participantDeviceIds: [fixtureDevice],
+							createsDestination: true,
+						},
+					],
+				},
+				request,
+			);
+			return { status: "refreshed", coordinatorId: selection.coordinatorUrl, groups: [] };
+		});
+		await runTickOnce(
+			dbPath,
+			join(dir, "keys"),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			selection,
+		);
+		expect(
+			vi.mocked(refreshConfiguredScopeMembershipCache).mock.calls.at(-1)?.[2]?.legacySourcesByGroup,
+		).toEqual(new Map([[selection.groupId, selection.sourceScopeIds]]));
+		expect(stateBeforeInstall?.kind).toBe("history_required");
+		expect(readLegacySourceHistoryState(db, key.sourceScopeId).kind).toBe("prepared");
+		expect(db.prepare("SELECT last_error FROM sync_daemon_state").pluck().get()).toBeNull();
+		expect(readPrivateProjectAssignment(db, key)?.projectName).toBe("Fixture");
+		expect(db.prepare("SELECT count(*) FROM replication_ops").pluck().get()).toBe(0);
+		expect(runSyncPass).not.toHaveBeenCalled();
+	} finally {
+		vi.unstubAllEnvs();
+		vi.mocked(coordinatorEnabled).mockReturnValue(false);
+		configMock.mockReset();
+		if (previousConfig) configMock.mockImplementation(previousConfig);
+		vi.restoreAllMocks();
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
 async function resetReachabilityMocks(): Promise<void> {
 	vi.clearAllMocks();

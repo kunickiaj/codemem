@@ -817,6 +817,7 @@ export {
 	listLegacyRecipientPolicyProjections,
 	resolveLegacyRecipientPolicyLocalIdentity,
 } from "./legacy-recipient-policy-projection.js";
+export { stageLegacySourceHistoryRefresh } from "./legacy-source-history-store.js";
 export * from "./legacy-team-candidate.js";
 export * from "./legacy-team-setup-activation.js";
 export * from "./legacy-team-setup-completion-manifest.js";

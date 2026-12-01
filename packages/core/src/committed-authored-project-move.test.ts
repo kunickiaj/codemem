@@ -28,6 +28,7 @@ import {
 	filterReplicationOpsForSyncWithStatus,
 	recordScopeReassignment,
 } from "./sync-replication.js";
+import { advanceTestNamedAttachmentDevice } from "./test-named-attachment-device.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
@@ -40,6 +41,23 @@ const deviceId = "fixture-local-device";
 const peer = "fixture-peer";
 const name = "Café";
 const now = "2026-11-28T00:00:00.000Z";
+
+it("advances a committed assignment and counts the rows left at the selected source", async () => {
+	const f = await committedFixture();
+	const authored = addCopy(1);
+	const replica = addCopy(2, { author: peer });
+	const result = await advanceTestNamedAttachmentDevice(
+		{ db, dbPath: join(directory, "device.sqlite") },
+		{
+			groupId: request.groupId,
+			coordinatorUrl: "https://coordinator.example.test",
+			sourceScopeIds: new Set([request.sourceScopeId]),
+		},
+	);
+	expect(result).toMatchObject({ moved: 1, remainingRows: 1 });
+	expect(scopeOf(authored)).toBe(f.key.destinationScopeId);
+	expect(scopeOf(replica)).toBe(request.sourceScopeId);
+});
 let directory: string;
 let db: Database.Database;
 

@@ -204,6 +204,30 @@ export function readCommittedLegacyAssignment(db: Database, key: AttachmentKey) 
 	};
 }
 
+/** Installed attempts for one explicitly declared source. This is not a discovery of legacy senders. */
+export function readInstalledAttachmentKeys(db: Database, groupId: string, sourceScopeId: string) {
+	const state = readLegacySourceHistoryState(db, sourceScopeId);
+	if (state.kind !== "installed" && state.kind !== "prepared") return [];
+	const rows = db
+		.prepare<[string, string], { attachment_key_json: string; state: "paused" | "committed" }>(
+			`SELECT a.attachment_key_json, a.state FROM ${ATTEMPTS} a JOIN ${FENCES} f USING(source_scope_id)
+		WHERE a.source_scope_id = ? AND f.group_id = ? AND a.source_generation <= f.generation
+			AND a.state IN ('paused', 'committed') AND a.initiator_key_id IS NOT NULL
+		ORDER BY a.source_generation`,
+		)
+		.all(sourceScopeId, groupId);
+	return rows.map(({ attachment_key_json, state }) => {
+		const [attemptId, assignmentId, , , destinationScopeId] = JSON.parse(attachment_key_json) as [
+			string,
+			string,
+			string,
+			string,
+			string,
+		];
+		return { key: { attemptId, assignmentId, groupId, sourceScopeId, destinationScopeId }, state };
+	});
+}
+
 /** Check the union of all committed cohorts, excluding prepared and cancelled attempts. */
 export function hasCommittedLegacySourceHistory(
 	db: Database,

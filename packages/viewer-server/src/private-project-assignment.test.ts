@@ -215,3 +215,15 @@ it("keeps the GET unavailable on disabled direct Noise, relay and the plaintext 
 		(await app.request(`${ORIGIN}${request.target}`, { headers: request.headers })).status,
 	).toBe(404);
 });
+
+it("keeps the private assignment unavailable outside the listener's selected sources", async () => {
+	const f = await fixture();
+	const dispatch = createSyncChannelDispatcher({
+		storeFactory: f.remote.storeFactory,
+		mode: "noise-direct",
+		privateProjectAssignment: true,
+		legacySourceChannelOpsScopeIds: new Set(["another-source"]),
+	});
+	const request = signedRequest(f.remote, { target: target(f.key) });
+	expect((await dispatch({ ...request, peerDeviceId: f.remote.peerDeviceId })).status).toBe(403);
+});

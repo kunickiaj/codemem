@@ -6373,7 +6373,7 @@ async function serveChannelRead(
 	const limited = rateLimitedResponse(c, auth.deviceId, true);
 	if (limited) return limited;
 	if (c.req.path === PRIVATE_PROJECT_ASSIGNMENT_PATH)
-		return servePrivateProjectAssignment(c, store, auth);
+		return servePrivateProjectAssignment(c, store, auth, readSources.selected);
 	const requireScope = requiresScope(mode);
 	const maxEntryBytes = entryByteLimit(mode);
 	if (c.req.path !== "/v1/status")
@@ -6392,11 +6392,14 @@ function servePrivateProjectAssignment(
 	c: Context,
 	store: MemoryStore,
 	auth: AuthenticatedSyncPeer,
+	selected?: ReadonlySet<string>,
 ) {
 	c.header("Cache-Control", "no-store");
 	const request = readPrivateAssignmentQuery(new URL(c.req.url).searchParams);
 	if (!request) return c.json({ error: "invalid_assignment" }, 400);
 	const { key, sourceGeneration } = request;
+	if (selected && !selected.has(key.sourceScopeId))
+		return c.json({ error: "assignment_unavailable" }, 403);
 	const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
 	return store.db.transaction(() => {
 		const prepared = readPreparedLegacyAssignment(store.db, key);

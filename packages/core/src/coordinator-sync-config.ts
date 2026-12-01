@@ -4,6 +4,12 @@ type ConfigRecord = Record<string, unknown>;
 
 export type BoundaryMigrationMode = "off" | "report" | "on";
 
+export interface TestNamedAttachmentSelection {
+	readonly groupId: string;
+	readonly coordinatorUrl: string;
+	readonly sourceScopeIds: ReadonlySet<string>;
+}
+
 function clean(value: unknown): string {
 	return typeof value === "string" ? value.trim() : "";
 }
@@ -74,6 +80,7 @@ export interface CoordinatorSyncConfig {
 	syncCoordinatorTimeoutS: number;
 	syncCoordinatorPresenceTtlS: number;
 	syncCoordinatorAdminSecret: string;
+	testNamedAttachment?: TestNamedAttachmentSelection;
 }
 
 function readRawSyncConfig(config?: ConfigRecord): ConfigRecord {
@@ -122,6 +129,7 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 	if (syncCoordinatorGroups.length === 0 && syncCoordinatorGroup) {
 		syncCoordinatorGroups.push(syncCoordinatorGroup);
 	}
+	const testNamedAttachment = readTestNamedAttachment(raw, syncCoordinatorGroups);
 	return {
 		syncEnabled: parseBoolOr(raw.sync_enabled, false),
 		syncHost: clean(raw.sync_host) || "0.0.0.0",
@@ -144,7 +152,8 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncAllowLegacyPlaintext: parseBoolOr(raw.sync_allow_legacy_plaintext, false),
 		syncProjectsInclude: parseStringList(raw.sync_projects_include),
 		syncProjectsExclude: parseStringList(raw.sync_projects_exclude),
-		syncBoundaryMigrationEnabled: parseBoundaryMigrationMode(raw.sync_boundary_migration) === "on",
+		syncBoundaryMigrationEnabled:
+			!testNamedAttachment && parseBoundaryMigrationMode(raw.sync_boundary_migration) === "on",
 		syncOpsLimit: Math.max(1, Math.min(1000, parseIntOr(raw.sync_ops_limit, 500))),
 		syncCoordinatorUrl: clean(raw.sync_coordinator_url),
 		syncCoordinatorGroup,
@@ -152,7 +161,35 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncCoordinatorTimeoutS: parseIntOr(raw.sync_coordinator_timeout_s, 3),
 		syncCoordinatorPresenceTtlS: parseIntOr(raw.sync_coordinator_presence_ttl_s, 180),
 		syncCoordinatorAdminSecret: clean(raw.sync_coordinator_admin_secret),
+		...(testNamedAttachment && { testNamedAttachment }),
 	};
+}
+
+function readTestNamedAttachment(
+	raw: ConfigRecord,
+	groups: string[],
+): TestNamedAttachmentSelection | undefined {
+	const [groupId] = groups;
+	if (process.env.CODEMEM_TEST_NAMED_ATTACHMENT !== "1" || groups.length !== 1 || !groupId) return;
+	const primary = clean(raw.sync_test_named_source_scope);
+	const coordinatorUrl = clean(raw.sync_coordinator_url);
+	const scopes = [primary, ...parseStringList(raw.sync_test_named_additional_source_scopes)];
+	if (
+		!primary ||
+		!isTestAttachmentCoordinator(coordinatorUrl) ||
+		scopes.some((id) => id === "local-default" || id.length > 256 || id.includes("\0"))
+	)
+		return;
+	return { groupId, coordinatorUrl, sourceScopeIds: new Set(scopes) };
+}
+
+function isTestAttachmentCoordinator(value: string): boolean {
+	try {
+		const url = new URL(value);
+		return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
+	} catch {
+		return false;
+	}
 }
 
 export type CoordinatorAdminReadiness = "not_configured" | "partial" | "ready";
