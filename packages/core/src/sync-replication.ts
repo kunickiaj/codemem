@@ -5486,7 +5486,9 @@ function requireInboundReceiptPlan(
 		authenticatedAuthor: author,
 		proof: metadataRecord(payload)[LEGACY_SOURCE_RECEIPT_FIELD],
 	});
-	requireReceiptScopeAuthorization(db, options, author, receipt);
+	requireLegacyReceiptScopeAuthorization(db, author, receipt, {
+		pinnedFingerprint: options.inboundScopeValidation?.pinnedFingerprint,
+	});
 	const plan = projectMoveOpPlan(db, op, author, receipt);
 	if (!plan) throw new TransferPausedError(sourceScopeId);
 	return plan;
@@ -5512,15 +5514,15 @@ function isAuthoredMoveInto(
 	return old_scope_id === source && new_scope_id === destination;
 }
 
-function requireReceiptScopeAuthorization(
+export function requireLegacyReceiptScopeAuthorization(
 	db: Database,
-	options: ApplyReplicationOpsOptions,
 	author: string,
 	{ source, boundary }: LegacySourceReceiptPair,
+	{ pinnedFingerprint }: { pinnedFingerprint?: string } = {},
 ) {
 	if (isLocalOnlyScope(db, source) || isLocalOnlyScope(db, boundary))
 		throw new TransferPausedError(source);
-	const binding = admittedSenderKey(db, author, options.inboundScopeValidation?.pinnedFingerprint);
+	const binding = admittedSenderKey(db, author, pinnedFingerprint);
 	if (!binding) throw new TransferPausedError(source);
 	const sender = { deviceId: author, binding };
 	if (
