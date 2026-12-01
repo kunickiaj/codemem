@@ -134,13 +134,10 @@ function commitMatchesApproval(
 	request: CommitRequest,
 ) {
 	if (request.createDestination !== (destination === "absent")) return false;
-	const ids = (scope: CoordinatorAttachmentEvidence["source"]) =>
-		scope.members.map(([id]) => id).sort();
-	const expected = request.recipientDeviceIds?.toSorted() ?? ids(source);
-	return (
-		JSON.stringify(ids(destination === "absent" ? source : destination)) ===
-		JSON.stringify(expected)
-	);
+	const target = destination === "absent" ? source : destination;
+	const approvedIds = target.members.map(([id]) => id).sort();
+	const requestedIds = request.recipientDeviceIds?.toSorted() ?? approvedIds;
+	return JSON.stringify(approvedIds) === JSON.stringify(requestedIds);
 }
 
 function newDestinationStatements(

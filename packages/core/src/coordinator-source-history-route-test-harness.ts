@@ -763,9 +763,93 @@ function verifyTestPrepareBatch(withRoute: WithHistoryRoute) {
 		}));
 }
 
+async function acknowledgeApprovedSource(f: ApprovalFixture, sourceGeneration: number) {
+	const ops = new SourceAttachmentOperations(f.backend);
+	for (const { id: deviceId, keyId } of [f.member, f.outsider]) {
+		await f.backend.batch([
+			stmt(
+				`INSERT INTO presence_records(group_id, device_id, addresses_json, last_seen_at, expires_at, capabilities_json)
+				VALUES (?, ?, '[]', 'seed', '2099-01-01T00:00:00Z', ?)`,
+				f.groupId,
+				deviceId,
+				JSON.stringify({ sync_features: [SOURCE_ATTACHMENT_FEATURE] }),
+			),
+		]);
+		expect(await ops.acknowledgeDrained(f.key, { deviceId, keyId, sourceGeneration })).toEqual({
+			kind: "acknowledged",
+		});
+	}
+	return ops;
+}
+
+function verifyNullRecipientCommit(withRoute: WithHistoryRoute) {
+	it.each(["unchanged", "changed"] as const)(
+		"commits the preview's null recipient request only with identical live membership (%s)",
+		(membership) =>
+			withRoute(async (fixture) => {
+				const f = await testApprovalFixture(fixture, `route-preview-null-${membership}`);
+				await addCandidateSourceMember(f);
+				const manifest = await f.preview();
+				const approved = JSON.parse(manifest) as {
+					create_destination: boolean;
+					recipient_device_ids: string[] | null;
+				};
+				expect(approved).toMatchObject({ create_destination: false, recipient_device_ids: null });
+				const { response } = await f.call({
+					...f.candidate,
+					action: "prepare",
+					approved_manifest: manifest,
+				});
+				expectNoStore(response, 200);
+				const prepared = (await response.json()) as { sourceGeneration: number };
+				const ops = await acknowledgeApprovedSource(f, prepared.sourceGeneration);
+				if (membership === "changed") {
+					await f.backend.batch([
+						stmt(
+							`INSERT INTO coordinator_scope_memberships(scope_id, device_id, membership_epoch, updated_at)
+							VALUES (?, ?, 1, 'seed')`,
+							f.managed,
+							f.outsider.id,
+						),
+					]);
+				}
+				const grants = async () => {
+					const result = await f.backend.all({
+						...stmt(
+							"SELECT * FROM coordinator_scope_memberships WHERE scope_id IN (?, ?) ORDER BY scope_id, device_id",
+							f.scopeId,
+							f.managed,
+						),
+						read: true,
+					});
+					return (result as { results: unknown[] }).results;
+				};
+				const before = await grants();
+				const result = await ops.commit(f.key, f.member.id, {
+					createDestination: approved.create_destination,
+					recipientDeviceIds: approved.recipient_device_ids,
+				});
+				if (membership === "unchanged") {
+					expect(result).toEqual({
+						kind: "committed",
+						attachmentId: f.key.attemptId,
+						repeated: false,
+					});
+				} else {
+					expect(result).toEqual({ kind: "refused", reason: "stale_approval" });
+					expect(await f.rowsForCandidate("coordinator_source_attachment_attempts")).toMatchObject({
+						results: [{ state: "prepared" }],
+					});
+				}
+				expect(await grants()).toEqual(before);
+			}),
+	);
+}
+
 export function registerTestSourcePrepareRouteContract(withRoute: WithHistoryRoute) {
 	verifyExactTestPrepare(withRoute);
 	verifyTestPrepareDrift(withRoute);
 	verifyTestPrepareActor(withRoute);
 	verifyTestPrepareBatch(withRoute);
+	verifyNullRecipientCommit(withRoute);
 }
