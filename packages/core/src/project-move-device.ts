@@ -11,13 +11,22 @@ import {
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { unassignedProjectIdentity } from "./coordinator-project-moves.js";
-import { type Database, tableExists } from "./db.js";
+import type { AttachmentKey } from "./coordinator-source-attachment-types.js";
+import { type Database, fromJson, tableExists, toJson } from "./db.js";
+import { verifiedLocalKeyId } from "./device-retirement.js";
+import { readCommittedLegacyAssignment } from "./legacy-source-history-store.js";
+import {
+	LEGACY_SOURCE_RECEIPT_FIELD,
+	requireLegacySourceReceipt,
+} from "./legacy-source-receipt.js";
 import {
 	canClaimLocalOrigin,
 	claimLocalOrigin,
 	hasUnattributedOrigin,
 } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
+import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
+import { readPrivateProjectAssignment } from "./opaque-project-assignment.js";
 import {
 	listProjectBoundaryMigrationRecords,
 	recordProjectBoundaryMigration,
@@ -34,6 +43,7 @@ import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-r
 import { resolveProjectScope } from "./scope-resolution.js";
 import type { MemoryStore } from "./store.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
+import type { RecordScopeReassignmentInput } from "./sync-replication.js";
 import { canonicalWorkspaceIdentity } from "./workspace-identity.js";
 
 type Move = { source_scope_id: string; boundary_scope_id: string };
@@ -510,5 +520,191 @@ export async function restampLocalProjectMoves(
 			await yieldBatch();
 			after = moveBatch(store, move, repos, after);
 		}
+	}
+}
+
+type NamedAttachmentStore = Pick<MemoryStore, "db" | "deviceId">;
+type NamedReassignmentWriter = (db: Database, options: RecordScopeReassignmentInput) => unknown;
+type NamedMoveCounts = {
+	moved: number;
+	conflictingName: number;
+	unverifiedAuthor: number;
+	syntheticSession: number;
+};
+type NamedSourceRow = {
+	id: number;
+	import_key: string;
+	project: string | null;
+	session_project: string | null;
+	session_user: string | null;
+	session_tool_version: string | null;
+	session_cwd: string | null;
+	metadata_json: string | null;
+};
+
+function canWriteNamedAttachment(
+	{ db, deviceId }: NamedAttachmentStore,
+	key: AttachmentKey,
+): boolean {
+	if (needsAttention(db) || !verifiedLocalKeyId(db, deviceId)) return false;
+	const coordinatorId = db
+		.prepare<[string], string | null>(
+			"SELECT coordinator_id FROM replication_scopes WHERE scope_id = ?",
+		)
+		.pluck()
+		.get(key.sourceScopeId);
+	if (!coordinatorId) return false;
+	const authority = { groupId: key.groupId, coordinatorId };
+	const publicKey = db
+		.prepare<[string], string>("SELECT public_key FROM sync_device WHERE device_id = ?")
+		.pluck()
+		.get(deviceId);
+	return (
+		!!publicKey &&
+		isOlderScope(db, key.sourceScopeId, authority) &&
+		getEffectiveCachedScopeAuthorization(db, {
+			scopeId: key.sourceScopeId,
+			deviceId,
+			expectedPublicKey: publicKey,
+			authority,
+		}).authorized &&
+		authorizedBoundary(db, key.destinationScopeId, authority) === deviceId
+	);
+}
+
+function readyNamedAssignment(store: NamedAttachmentStore, key: AttachmentKey) {
+	const privateAssignment = readPrivateProjectAssignment(store.db, key);
+	const committed = readCommittedLegacyAssignment(store.db, key);
+	if (
+		!privateAssignment ||
+		!committed?.participantDeviceIds.includes(store.deviceId) ||
+		!canWriteNamedAttachment(store, key)
+	)
+		throw new Error("named_attachment_unavailable");
+	return {
+		...privateAssignment,
+		proof: {
+			attempt_id: key.attemptId,
+			assignment_id: key.assignmentId,
+			source_generation: committed.sourceGeneration,
+		},
+	};
+}
+
+function namedSourceRows({ db, deviceId }: NamedAttachmentStore, source: string, after: number) {
+	return db
+		.prepare<[string, number, string, number], NamedSourceRow>(
+			`SELECT m.id, m.import_key, m.project, m.metadata_json,
+			s.project AS session_project, s.user AS session_user,
+			s.tool_version AS session_tool_version, s.cwd AS session_cwd
+		FROM memory_items m JOIN sessions s ON s.id = m.session_id
+		WHERE m.scope_id = ? AND m.id > ? AND m.active = 1 AND m.deleted_at IS NULL
+			AND m.visibility = 'shared' AND m.origin_device_id = ? AND m.import_key IS NOT NULL
+		ORDER BY m.id LIMIT ?`,
+		)
+		.all(source, after, deviceId, BATCH_SIZE);
+}
+
+function normalizedName(value: string | null): string | null {
+	return value?.trim().normalize("NFC") || null;
+}
+
+function namedRowDecision(
+	{ db, deviceId }: NamedAttachmentStore,
+	row: NamedSourceRow,
+	{ projectName, unnamedBeforeBinding }: ReturnType<typeof readyNamedAssignment>,
+): keyof NamedMoveCounts | null {
+	const wireName = normalizedName(row.session_project);
+	const storedName = normalizedName(row.project ?? row.session_project);
+	if (wireName !== projectName && storedName !== projectName) return null;
+	if (
+		row.session_user === "sync" ||
+		row.session_tool_version === "sync_replication" ||
+		row.session_cwd?.startsWith(SYNC_BOOTSTRAP_CWD_PREFIX)
+	)
+		return "syntheticSession";
+	if (
+		!tableExists(db, "memory_source_bindings") ||
+		memorySourceNamespace(row.import_key) !== deviceId ||
+		getVerifiedMemorySource(db, row.import_key)?.sourceDeviceId !== deviceId
+	)
+		return "unverifiedAuthor";
+	if (wireName !== storedName) return "conflictingName";
+	if (
+		projectName === null &&
+		(unnamedBeforeBinding === null ||
+			!db
+				.prepare("SELECT 1 FROM memory_source_bindings WHERE entity_id = ? AND rowid <= ?")
+				.get(row.import_key, unnamedBeforeBinding))
+	)
+		return null;
+	return "moved";
+}
+
+function moveNamedRow(
+	{ db, deviceId }: NamedAttachmentStore,
+	key: AttachmentKey,
+	row: NamedSourceRow,
+	proof: ReturnType<typeof readyNamedAssignment>["proof"],
+	write: NamedReassignmentWriter,
+) {
+	requireLegacySourceReceipt(db, {
+		...key,
+		entityId: row.import_key,
+		authenticatedAuthor: deviceId,
+		proof,
+	});
+	db.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?").run(
+		toJson({ ...fromJson(row.metadata_json), [LEGACY_SOURCE_RECEIPT_FIELD]: proof }),
+		row.id,
+	);
+	write(db, {
+		memoryId: row.id,
+		deviceId,
+		operationId: key.attemptId,
+		projectFromSession: true,
+		oldScopeId: key.sourceScopeId,
+		newScopeId: key.destinationScopeId,
+	});
+	if (
+		db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(row.id) !==
+		key.destinationScopeId
+	)
+		throw new Error("named_attachment_reassignment_incomplete");
+}
+
+/** Explicit device-only move. A restart scans the rows still holding the source scope. */
+export async function restampCommittedNamedAttachment(
+	store: NamedAttachmentStore,
+	key: AttachmentKey,
+	write: NamedReassignmentWriter,
+): Promise<NamedMoveCounts> {
+	const { db } = store;
+	db.transaction(() => readyNamedAssignment(store, key))();
+	await ensureBackup(db);
+	const counts: NamedMoveCounts = {
+		moved: 0,
+		conflictingName: 0,
+		unverifiedAuthor: 0,
+		syntheticSession: 0,
+	};
+	let after = 0;
+	for (;;) {
+		const next = db
+			.transaction(() => {
+				const assignment = readyNamedAssignment(store, key);
+				const rows = namedSourceRows(store, key.sourceScopeId, after);
+				for (const row of rows) {
+					const decision = namedRowDecision(store, row, assignment);
+					if (!decision) continue;
+					if (decision === "moved") moveNamedRow(store, key, row, assignment.proof, write);
+					counts[decision]++;
+				}
+				return rows.length === BATCH_SIZE ? rows.at(-1)?.id : undefined;
+			})
+			.immediate();
+		if (next === undefined) return counts;
+		after = next;
+		await setImmediate();
 	}
 }

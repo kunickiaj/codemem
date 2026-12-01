@@ -192,6 +192,18 @@ export function isInstalledCancelledLegacyAssignment(db: Database, key: Attachme
 	return readInstalledLegacyAttempt(db, key)?.state === "cancelled";
 }
 
+/** A committed assignment can supply proof only while its source's current window is open. */
+export function readCommittedLegacyAssignment(db: Database, key: AttachmentKey) {
+	const row = readInstalledLegacyAttempt(db, key);
+	if (row?.state !== "committed" || !row.initiator_key_id) return null;
+	const source = readLegacySourceHistoryState(db, key.sourceScopeId);
+	if (source.kind !== "installed" || source.generation !== row.fence_generation) return null;
+	return {
+		sourceGeneration: source.generation,
+		participantDeviceIds: JSON.parse(row.participants_json) as string[],
+	};
+}
+
 /** Check the union of all committed cohorts, excluding prepared and cancelled attempts. */
 export function hasCommittedLegacySourceHistory(
 	db: Database,

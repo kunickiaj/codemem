@@ -1273,6 +1273,8 @@ export interface RecordScopeReassignmentInput {
 	newScopeId: string;
 	deviceId: string;
 	createdAt?: string;
+	/** Named attachments keep the same Project field as their source upserts. */
+	projectFromSession?: boolean;
 	/**
 	 * Record `deviceId` as the origin of a memory this device wrote before it had
 	 * a sync identity, in the same write. See `claimLocalOrigin`.
@@ -1357,18 +1359,13 @@ export function recordScopeReassignment(
 			.where(eq(schema.memoryItems.id, opts.memoryId))
 			.get();
 		if (!updated) throw new Error("reassign_memory_not_found");
-		const sessionProject = updated.session_id
-			? cleanText(
-					db.prepare("SELECT project FROM sessions WHERE id = ?").pluck().get(updated.session_id),
-				)
-			: null;
 		const insert = db.prepare(`INSERT INTO replication_ops(
 			op_id, entity_type, entity_id, op_type, payload_json, clock_rev,
 			clock_updated_at, clock_device_id, device_id, created_at, scope_id
 		) VALUES (?, 'memory_item', ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 		const newSide = {
 			...buildPayloadFromMemoryRow(updated),
-			project: cleanText(updated.project) ?? sessionProject,
+			project: recordedReassignmentProject(db, updated, opts.projectFromSession),
 			...common,
 			side: "new",
 			scope_id: newScopeId,
@@ -1394,6 +1391,32 @@ export function recordScopeReassignment(
 	});
 	writeUnretiredReassignment(db, memoryId, newScopeId, write);
 	return { revision, oldOpId, newOpId };
+}
+
+function reassignmentWireProject(
+	memoryProject: string | null,
+	sessionProject: string | null,
+	fromSession?: boolean,
+) {
+	return fromSession ? sessionProject : (cleanText(memoryProject) ?? sessionProject);
+}
+
+function recordedReassignmentProject(
+	db: Database,
+	memory: Pick<MemoryItemRow, "project" | "session_id">,
+	fromSession?: boolean,
+) {
+	const sessionProject = memory.session_id
+		? (db
+				.prepare<[number], string | null>("SELECT project FROM sessions WHERE id = ?")
+				.pluck()
+				.get(memory.session_id) ?? null)
+		: null;
+	return reassignmentWireProject(
+		memory.project,
+		fromSession ? sessionProject : cleanText(sessionProject),
+		fromSession,
+	);
 }
 
 /**
@@ -3166,7 +3189,11 @@ function currentOpPayload(
 		return opPayloadFromRow(copy.row, copy.sessionProject, scopeId);
 	return {
 		...buildPayloadFromMemoryRow(copy.row),
-		project: cleanText(copy.row.project) ?? copy.sessionProject,
+		project: reassignmentWireProject(
+			copy.row.project,
+			copy.sessionProject,
+			metadataRecord(stored)[LEGACY_SOURCE_RECEIPT_FIELD] !== undefined,
+		),
 		operation_id: stored.operation_id,
 		memory_id: stored.memory_id,
 		old_scope_id: stored.old_scope_id,
