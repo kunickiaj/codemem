@@ -13,10 +13,13 @@ import type { Database } from "./db.js";
 import { ensureAdditiveSchemaCompatibility, ensureSyncAttemptTransportColumn } from "./db.js";
 import {
 	captureLegacySourceAdmission,
+	hasCurrentLegacyAdmission,
 	type LegacySourceAdmission,
+	type LegacySourceCutoffSelection,
 	requireLegacySourceAdmission,
 } from "./legacy-source-cutoff.js";
 import {
+	legacySourceGenerationFields,
 	legacySourceResponseMatches,
 	setLegacySourceGenerationQuery,
 } from "./legacy-source-generation-wire.js";
@@ -83,6 +86,7 @@ import {
 	hasUnsyncedSharedMemoryChanges,
 	holdPausedOps,
 	opsStillSendableToPeer,
+	parseAccessCleanupPayload,
 	parseReassignScopePayload,
 	REASSIGN_SCOPE_OP_TYPE,
 	reconcileStalePeerReceivedRows,
@@ -584,17 +588,70 @@ interface PushRequest {
 	stillSendable: (ops: ReplicationOp[]) => ReplicationOp[];
 	keysDir?: string;
 	dbPath?: string;
+	selected?: LegacySourceCutoffSelection;
+	holdOp?: (op: ReplicationOp) => void;
 }
 
 async function pushOps(push: PushRequest, batch: ReplicationOp[], depth = 0): Promise<void> {
-	const { postUrl, deviceId, recipientId, requestExecutor, onAcknowledged, keysDir, dbPath } = push;
 	const ops = push.stillSendable(batch);
 	// An empty batch is still sent to verify the signed path, but not one emptied here.
 	if (ops.length === 0 && batch.length > 0) return;
+	const admission = selectedPushAdmission(push, ops[0]);
+	const [status, payload] = await sendPushBatch(push, ops, admission);
+	if (status === 200 && payload != null) return acknowledgePush(push, ops, payload, admission);
+	const detail = errorDetail(payload);
+	if (canSplitPush(status, detail, ops, depth)) {
+		const mid = Math.floor(ops.length / 2);
+		for (const half of [ops.slice(0, mid), ops.slice(mid)]) await pushOps(push, half, depth + 1);
+		return;
+	}
+	const paused = pausedPushScope(status, detail, payload);
+	if (paused) throw new TransferPausedError(paused);
+	if (push.holdOp && status === TRANSFER_PAUSED_STATUS && detail === TRANSFER_PAUSED_ERROR)
+		throw new UnnamedPushPause();
+	const suffix = detail ? ` (${status}: ${detail})` : ` (${status})`;
+	throw new Error(`peer ops push failed${suffix}`);
+}
+
+function acknowledgePush(
+	push: PushRequest,
+	ops: ReplicationOp[],
+	payload: Record<string, unknown>,
+	admission?: LegacySourceAdmission,
+) {
+	if (hasPeerApplyErrors(payload))
+		throw new Error("peer ops push failed (200: peer reported apply errors)");
+	if (admission && !legacySourceResponseMatches(admission, payload))
+		throw new TransferPausedError(admission.sourceScopeId);
+	push.onAcknowledged(ops);
+}
+
+function selectedPushAdmission(push: PushRequest, op: ReplicationOp | undefined) {
+	if (!push.selected) return;
+	const scopeId = postBatchScope(op, push.selected);
+	if (!scopeId) return;
+	const admission = push.selected.postAdmissions?.get(scopeId);
+	if (!admission) throw new TransferPausedError(scopeId);
+	return admission;
+}
+
+function canSplitPush(status: number, detail: string | null, ops: ReplicationOp[], depth: number) {
+	return (
+		status === 413 &&
+		ops.length > 1 &&
+		depth < MAX_PUSH_SPLIT_DEPTH &&
+		(detail === "payload_too_large" || detail === "too_many_ops")
+	);
+}
+
+function sendPushBatch(push: PushRequest, ops: ReplicationOp[], admission?: LegacySourceAdmission) {
+	const { postUrl, deviceId, recipientId, requestExecutor, keysDir, dbPath } = push;
+	const scopeId = admission?.sourceScopeId;
 	const body = {
 		ops,
 		sync_capability: LOCAL_SYNC_CAPABILITY,
 		sync_features: LOCAL_SYNC_FEATURES,
+		...(scopeId ? { scope_id: scopeId, ...legacySourceGenerationFields(scopeId, admission) } : {}),
 	};
 	const bodyBytes = Buffer.from(JSON.stringify(body), "utf-8");
 	const headers = {
@@ -609,40 +666,15 @@ async function pushOps(push: PushRequest, batch: ReplicationOp[], depth = 0): Pr
 		}),
 		...capabilityHeader(),
 	};
-	const [status, payload] = await requestExecutor("POST", postUrl, {
+	return requestExecutor("POST", postUrl, {
 		operation: "push",
 		headers,
 		body,
 		bodyBytes,
 	});
-
-	if (status === 200 && payload != null) {
-		if (hasPeerApplyErrors(payload)) {
-			throw new Error("peer ops push failed (200: peer reported apply errors)");
-		}
-		onAcknowledged(ops);
-		return;
-	}
-
-	const detail = errorDetail(payload);
-	if (
-		status === 413 &&
-		ops.length > 1 &&
-		depth < MAX_PUSH_SPLIT_DEPTH &&
-		(detail === "payload_too_large" || detail === "too_many_ops")
-	) {
-		const mid = Math.floor(ops.length / 2);
-		for (const half of [ops.slice(0, mid), ops.slice(mid)]) {
-			await pushOps(push, half, depth + 1);
-		}
-		return;
-	}
-
-	const paused = pausedPushScope(status, detail, payload);
-	if (paused) throw new TransferPausedError(paused);
-	const suffix = detail ? ` (${status}: ${detail})` : ` (${status})`;
-	throw new Error(`peer ops push failed${suffix}`);
 }
+
+class UnnamedPushPause extends Error {}
 
 /** The scope a peer's pause names, when its window is closed for it. Only that scope's ops wait. */
 function pausedPushScope(
@@ -664,19 +696,46 @@ async function pushHoldingPausedScopes(
 	batches: ReplicationOp[][],
 	held: Set<string>,
 ): Promise<void> {
-	for (const batch of batches) {
-		for (;;) {
-			const remaining = batch.filter((op) => !opInHeldScope(op, held));
-			if (batch.length > 0 && remaining.length === 0) break;
-			try {
-				await pushOps(push, remaining);
-				break;
-			} catch (error) {
-				if (!(error instanceof TransferPausedError) || held.has(error.scopeId)) throw error;
-				held.add(error.scopeId);
-			}
+	for (const batch of batches) await pushHoldingPausedBatch(push, batch, held);
+}
+
+async function pushHoldingPausedBatch(
+	push: PushRequest,
+	batch: ReplicationOp[],
+	held: Set<string>,
+) {
+	for (;;) {
+		const remaining = batch.filter((op) => !opInHeldScope(op, held));
+		if (batch.length > 0 && remaining.length === 0) return;
+		try {
+			await pushOps(push, remaining);
+			return;
+		} catch (error) {
+			if (push.holdOp && remaining.length && shouldIsolatePushPause(error, remaining))
+				return isolatePushPause(push, remaining, held, push.holdOp);
+			if (!(error instanceof TransferPausedError) || held.has(error.scopeId)) throw error;
+			held.add(error.scopeId);
 		}
 	}
+}
+
+function shouldIsolatePushPause(error: unknown, ops: ReplicationOp[]) {
+	if (error instanceof UnnamedPushPause) return true;
+	if (!(error instanceof TransferPausedError)) return false;
+	const source = new Set([error.scopeId]);
+	return !ops.some((op) => opInHeldScope(op, source));
+}
+
+async function isolatePushPause(
+	push: PushRequest,
+	batch: ReplicationOp[],
+	held: Set<string>,
+	holdOp: (op: ReplicationOp) => void,
+) {
+	// The receiver may hold a copy in a scope absent from this batch.
+	if (batch.length === 1 && batch[0]) return holdOp(batch[0]);
+	const middle = Math.floor(batch.length / 2);
+	await pushHoldingPausedScopes(push, [batch.slice(0, middle), batch.slice(middle)], held);
 }
 
 function opInHeldScope(op: ReplicationOp, held: ReadonlySet<string>): boolean {
@@ -2012,6 +2071,7 @@ interface SyncExchangeContext {
 	dbPath: string | undefined;
 	scanner: SecretScanner | undefined;
 	refreshAuthorization: boolean;
+	directPost?: LegacySourceCutoffSelection;
 }
 
 interface SyncCursorState {
@@ -2090,17 +2150,7 @@ async function negotiatePeerExchange(
 		}
 		const resetBoundary = parsePeerResetBoundary(statusPayload);
 		if (!resetBoundary) throw new Error("peer status missing sync_reset boundary");
-		await reconcilePeerRowsBeforeExchange(context.db, {
-			localDeviceId: context.deviceId,
-			peerDeviceId: context.peerDeviceId,
-			keysDir: context.keysDir,
-		});
-		if (context.pendingBootstrapGrantId) {
-			context.db
-				.prepare(`UPDATE sync_peers SET pending_bootstrap_grant_id = NULL
-					WHERE peer_device_id = ? AND pending_bootstrap_grant_id = ?`)
-				.run(context.peerDeviceId, context.pendingBootstrapGrantId);
-		}
+		if (!context.directPost) await prepareReceiveAfterStatus(context);
 		return { baseUrl, statusPayload, resetBoundary, capabilities };
 	} catch (error) {
 		const message =
@@ -2108,6 +2158,20 @@ async function negotiatePeerExchange(
 		throw new PeerNegotiationError(message, capabilities, {
 			protocolMismatch: error instanceof PeerProtocolMismatchError,
 		});
+	}
+}
+
+async function prepareReceiveAfterStatus(context: SyncExchangeContext) {
+	await reconcilePeerRowsBeforeExchange(context.db, {
+		localDeviceId: context.deviceId,
+		peerDeviceId: context.peerDeviceId,
+		keysDir: context.keysDir,
+	});
+	if (context.pendingBootstrapGrantId) {
+		context.db
+			.prepare(`UPDATE sync_peers SET pending_bootstrap_grant_id = NULL
+				WHERE peer_device_id = ? AND pending_bootstrap_grant_id = ?`)
+			.run(context.peerDeviceId, context.pendingBootstrapGrantId);
 	}
 }
 
@@ -2626,6 +2690,7 @@ function withoutOpsPeerAlreadyHolds(
 	}
 	if (held.size === 0) return ops;
 	return ops.filter((op) => {
+		if (context.directPost && postBatchScope(op, context.directPost)) return true;
 		const position = op.scope_id ? held.get(op.scope_id) : undefined;
 		return position === undefined || `${op.created_at}|${op.op_id}` > position;
 	});
@@ -2739,6 +2804,7 @@ interface HeldPushScan {
 	from: string | null;
 	through: string;
 	held: ReadonlySet<string>;
+	heldOps?: ReadonlySet<string>;
 }
 const heldScansByPath = new Map<string, Map<string, HeldPushScan>>();
 const heldScansByHandle = new WeakMap<Database, Map<string, HeldPushScan>>();
@@ -2765,27 +2831,73 @@ function defaultPushRequest(
 		recipientId: context.peerDeviceId,
 		requestExecutor: context.requestExecutor,
 		onAcknowledged: (ops) => {
-			context.db.transaction(() => {
+			const record = context.db.transaction(() => {
+				const confirmed = confirmPushedOps(context, ops, onProjectMoveHeld);
+				if (ops.length && !confirmed.length) return confirmed;
 				recordSyncTransferReceipts(
 					context.db,
 					context.peerDeviceId,
 					"send",
-					ops.map((op) => op.op_id),
+					confirmed.map((op) => op.op_id),
 				);
 				recordSyncTransferObservation(context.db, context.peerDeviceId, "send");
-			})();
-			acknowledged.push(...ops);
+				return confirmed;
+			});
+			acknowledged.push(...(context.directPost ? record.immediate() : record()));
 		},
 		stillSendable: (ops) => {
 			const sendable = withoutWithdrawnScopeOps(context.db, ops);
 			requirePeerStillAuthorized(context, sendable);
 			return opsStillSendableToPeer(context.db, sendable, context.peerDeviceId, context.deviceId, {
 				onProjectMoveHeld,
+				legacySourceCutoff: context.directPost,
 			});
 		},
+		selected: context.directPost,
+		holdOp: context.directPost ? onProjectMoveHeld : undefined,
 		keysDir: context.keysDir,
 		dbPath: context.dbPath,
 	};
+}
+
+function confirmPushedOps(
+	context: SyncExchangeContext,
+	ops: ReplicationOp[],
+	hold: (op: ReplicationOp) => void,
+) {
+	if (!context.directPost) return ops;
+	requirePeerStillAuthorized(context, ops);
+	const current = opsStillSendableToPeer(context.db, ops, context.peerDeviceId, context.deviceId, {
+		legacySourceCutoff: context.directPost,
+	});
+	const ids = new Set(current.map((op) => op.op_id));
+	for (const op of ops) if (!ids.has(op.op_id)) hold(op);
+	return ops.filter((op) => ids.has(op.op_id));
+}
+
+function postBatchScope(first: ReplicationOp | undefined, selection: LegacySourceCutoffSelection) {
+	if (!first) return;
+	const scopeId = first.scope_id?.trim();
+	if (scopeId && selection.scopeIds.has(scopeId)) return scopeId;
+	if (first.op_type === ACCESS_CLEANUP_OP_TYPE) {
+		const cleanupScope = parseAccessCleanupPayload(first).cleanup_scope_id;
+		if (cleanupScope && selection.scopeIds.has(cleanupScope)) return cleanupScope;
+	}
+}
+
+function pushBatches(ops: ReplicationOp[], push: PushRequest, first: boolean) {
+	if (!ops.length) return first ? [[]] : [];
+	if (!push.selected) return chunkOpsBySize(ops, MAX_SYNC_BODY_BYTES);
+	const groups: ReplicationOp[][] = [];
+	let previousScope: string | undefined;
+	for (const op of ops) {
+		const scopeId = postBatchScope(op, push.selected);
+		const current = groups.at(-1);
+		if (current && previousScope === scopeId) current.push(op);
+		else groups.push([op]);
+		previousScope = scopeId;
+	}
+	return groups.flatMap((group) => chunkOpsBySize(group, MAX_SYNC_BODY_BYTES));
 }
 
 interface PushedDefaultPage {
@@ -2824,6 +2936,7 @@ async function pushDefaultPage(
 		{
 			localDeviceId: context.deviceId,
 			onProjectMoveHeld: page.onProjectMoveHeld,
+			legacySourceCutoff: context.directPost,
 			supportsReassignScope: supportsSyncFeature(
 				peer.statusPayload.sync_features,
 				"reassign_scope",
@@ -2832,17 +2945,11 @@ async function pushDefaultPage(
 	);
 	const { scanned } = page;
 	// Ops the peer acknowledged on an earlier pass are not sent again.
-	const attempted = withoutOpsPeerAlreadyHolds(context, peer, allowedOps).filter(
-		(op) =>
-			!scanned ||
-			`${op.created_at}|${op.op_id}` > scanned.through ||
-			opInHeldScope(op, scanned.held),
+	const attempted = withoutOpsPeerAlreadyHolds(context, peer, allowedOps).filter((op) =>
+		shouldAttemptScannedOp(op, scanned, push.selected),
 	);
 	// An idle sender still verifies the signed POST path without claiming any transfer.
-	let batches: ReplicationOp[][] = [];
-	if (attempted.length > 0) batches = chunkOpsBySize(attempted, MAX_SYNC_BODY_BYTES);
-	else if (page.first) batches = [[]];
-	await pushHoldingPausedScopes(push, batches, page.held);
+	await pushHoldingPausedScopes(push, pushBatches(attempted, push, page.first), page.held);
 	return {
 		window,
 		cursor,
@@ -2850,6 +2957,21 @@ async function pushDefaultPage(
 		full: window.length >= context.limit,
 		skipped,
 	};
+}
+
+function shouldAttemptScannedOp(
+	op: ReplicationOp,
+	scanned?: HeldPushScan,
+	selected?: LegacySourceCutoffSelection,
+) {
+	return (
+		!scanned ||
+		`${op.created_at}|${op.op_id}` > scanned.through ||
+		opInHeldScope(op, scanned.held) ||
+		scanned.heldOps?.has(op.op_id) ||
+		// Selected rows are not acknowledged by a scan from an older source generation.
+		Boolean(selected && postBatchScope(op, selected))
+	);
 }
 
 function laterCursor(current: string | null, next: string | null): string | null {
@@ -2871,10 +2993,10 @@ function scanContinues(
 function rememberHeldScan(
 	scans: Map<string, HeldPushScan>,
 	peerDeviceId: string,
-	scan: { from: string | null; through: string | null; held: ReadonlySet<string> },
+	scan: Omit<HeldPushScan, "through"> & { through: string | null },
 ): void {
-	if (scan.held.size > 0 && scan.through)
-		scans.set(peerDeviceId, { from: scan.from, through: scan.through, held: scan.held });
+	if ((scan.held.size || scan.heldOps?.size) && scan.through)
+		scans.set(peerDeviceId, { ...scan, through: scan.through });
 	else scans.delete(peerDeviceId);
 }
 
@@ -2889,13 +3011,14 @@ async function pushDefaultScope(
 	lastAcked: string | null,
 ): Promise<PushedDefaultOps> {
 	const scans = heldPushScans(context.db);
-	const previous = scans.get(context.peerDeviceId);
+	const scanKey = context.directPost ? `post:${context.peerDeviceId}` : context.peerDeviceId;
+	const previous = scans.get(scanKey);
 	const scanned = previous?.from === lastAcked ? previous : undefined;
 	// Only what the peer acknowledged counts as sent. Held ops wait for a later pass.
 	const outboundOps: ReplicationOp[] = [];
 	const heldMoves = new Map<string, string>();
 	const onProjectMoveHeld = (op: ReplicationOp) => {
-		if (op.scope_id) heldMoves.set(op.op_id, op.scope_id);
+		if (op.scope_id || context.directPost) heldMoves.set(op.op_id, op.scope_id ?? "");
 	};
 	const push = defaultPushRequest(context, peer, outboundOps, onProjectMoveHeld);
 	const held = new Set<string>();
@@ -2929,20 +3052,61 @@ async function pushDefaultScope(
 		if (!page.cursor || !scanContinues(page, hasHeld, scanned)) break;
 		from = page.cursor;
 	}
-	let nextLastAcked = lastAcked;
-	if (ackCursor && cursorAdvances(lastAcked, ackCursor)) {
+	const nextLastAcked = savePushCursor(context, { lastAcked, ackCursor, outboundOps });
+	rememberHeldScan(scans, scanKey, {
+		from: nextLastAcked,
+		through: nextLastAcked !== ackCursor ? null : scanEnd,
+		held: context.directPost ? held : new Set([...held, ...heldMoves.values()]),
+		heldOps: context.directPost ? new Set(heldMoves.keys()) : undefined,
+	});
+	return { outboundOps, skippedOutbound, opsSkipped, lastAcked: nextLastAcked };
+}
+
+function savePushCursor(
+	context: SyncExchangeContext,
+	{
+		lastAcked,
+		ackCursor,
+		outboundOps,
+	}: {
+		lastAcked: string | null;
+		ackCursor: string | null;
+		outboundOps: ReplicationOp[];
+	},
+) {
+	if (!ackCursor || !cursorAdvances(lastAcked, ackCursor)) return lastAcked;
+	const save = () => {
+		if (context.directPost && !pushedSourcesStillCurrent(context, outboundOps)) return lastAcked;
 		setReplicationCursor(context.db, context.peerDeviceId, {
 			lastAcked: ackCursor,
 			pairingInstanceId: context.pairingInstanceId,
 		});
-		nextLastAcked = ackCursor;
+		return ackCursor;
+	};
+	return context.directPost ? context.db.transaction(save).immediate() : save();
+}
+
+function pushedSourcesStillCurrent(context: SyncExchangeContext, ops: ReplicationOp[]) {
+	const selection = context.directPost;
+	if (!selection) return true;
+	try {
+		requirePeerStillAuthorized(context, ops);
+	} catch (error) {
+		if (!(error instanceof TransferPausedError)) throw error;
+		return false;
 	}
-	rememberHeldScan(scans, context.peerDeviceId, {
-		from: nextLastAcked,
-		through: scanEnd,
-		held: new Set([...held, ...heldMoves.values()]),
-	});
-	return { outboundOps, skippedOutbound, opsSkipped, lastAcked: nextLastAcked };
+	const sources = new Set(ops.map((op) => postBatchScope(op, selection)));
+	for (const source of sources)
+		if (
+			source &&
+			!hasCurrentLegacyAdmission(context.db, source, selection.postAdmissions?.get(source))
+		)
+			return false;
+	return (
+		opsStillSendableToPeer(context.db, ops, context.peerDeviceId, context.deviceId, {
+			legacySourceCutoff: selection,
+		}).length === ops.length
+	);
 }
 
 function incrementalReceiveErrors(
@@ -3198,6 +3362,41 @@ function prepareSyncExchange(
 		},
 		cursors: { lastApplied, lastAcked },
 	};
+}
+
+/** One-way direct POST. No pull, bootstrap, or transport fallback is started. */
+export async function syncDirectPeerPush(
+	db: Database,
+	peerDeviceId: string,
+	options: Pick<SyncPassOptions, "limit" | "keysDir" | "dbPath" | "scanner"> & {
+		baseUrl: string;
+		requestExecutor: RequestJsonExecutor;
+		legacySourcePostScopeIds: ReadonlySet<string>;
+	},
+) {
+	const prepared = prepareSyncExchange(db, peerDeviceId, options);
+	if (prepared.kind !== "ready") throw new Error(prepared.result.error ?? "peer push unavailable");
+	const { context, cursors } = prepared;
+	context.directPost = {
+		scopeIds: options.legacySourcePostScopeIds,
+		postAdmissions: capturePostAdmissions(db, options.legacySourcePostScopeIds),
+	};
+	context.pendingBootstrapGrantId = undefined;
+	const peer = await negotiatePeerExchange(context, options.baseUrl);
+	return pushDefaultScope(context, peer, cursors.lastAcked);
+}
+
+function capturePostAdmissions(db: Database, scopeIds: ReadonlySet<string>) {
+	const result = new Map<string, LegacySourceAdmission>();
+	for (const scopeId of scopeIds) {
+		try {
+			const admission = captureLegacySourceAdmission(db, scopeId);
+			if (admission) result.set(scopeId, admission);
+		} catch (error) {
+			if (!(error instanceof TransferPausedError)) throw error;
+		}
+	}
+	return result;
 }
 
 function failedAddressResult(
