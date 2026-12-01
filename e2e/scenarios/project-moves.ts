@@ -150,7 +150,13 @@ function boundaries(ctx: ScenarioContext, artifact: string): Map<string, string[
 	return result;
 }
 
-function config(ctx: ScenarioContext, service: Peer, migration: "off" | "on", artifact: string, named = false) {
+function config(
+	ctx: ScenarioContext,
+	service: Peer,
+	migration: "off" | "on",
+	artifact: string,
+	{ named = false }: { named?: boolean } = {},
+) {
 	writePeerConfig(
 		ctx,
 		service,
@@ -500,7 +506,11 @@ function report(ctx: ScenarioContext, artifact: string): string {
 	return `${result.stdout}\n${result.stderr}`;
 }
 
-function configureRehearsalOldFilter(ctx: ScenarioContext, ids: Record<Peer, PeerIdentity>, active: boolean) {
+function configureRehearsalOldFilter(
+	ctx: ScenarioContext,
+	ids: Record<Peer, PeerIdentity>,
+	{ active }: { active: boolean },
+) {
 	for (const peer of PEERS.filter((peer) => peer !== "peer-c"))
 		fixture(ctx, peer, "fixture-peer-exclude", `old-filter-${peer}-${active ? "set" : "clear"}`, {
 			peer: ids["peer-c"].device_id, ...(active && { project: PROJECTS.one.split("/").at(-1) ?? "" }),
@@ -547,7 +557,7 @@ function attachmentCommand<T>(
 		...(service === "peer-a" ? [`CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET=${ADMIN_SECRET}`] : []),
 		"pnpm", "exec", "tsx", "--conditions", "source", "e2e/scripts/project-move-attachment.ts",
 		action, JSON.stringify(input), ...(evidence ? [JSON.stringify(evidence)] : []),
-	], `13-attachment-${action}-${service}`, 30_000, true);
+	], `13-attachment-${action}-${service}`, 30_000, { allowFailure: true });
 	assertStatus(result.status, 0, `${service} ${action}: ${result.stderr}`);
 	return parseJson<T>(result.stdout.trim().split("\n").at(-1) ?? "", action);
 }
@@ -567,9 +577,9 @@ async function rehearseNamedAttachment(ctx: ScenarioContext, ids: Record<Peer, P
 	const stopped = quiesceProjectMoveFixture(ctx, ids, "13-legacy-senders");
 	for (const peer of PEERS) {
 		assertStatus(ctx.compose.start(peer, `13-candidate-container-${peer}`).status, 0, `${peer} candidate sandbox failed`);
-		config(ctx, peer, "off", `13-candidate-config-${peer}`, true);
+		config(ctx, peer, "off", `13-candidate-config-${peer}`, { named: true });
 	}
-	configureRehearsalOldFilter(ctx, ids, false);
+	configureRehearsalOldFilter(ctx, ids, { active: false });
 	verifyIdleCandidateFixture(ctx, stopped, "13-candidate-idle");
 	// The restarted containers run only their idle process. Prepare before any
 	// candidate sync service can open a generation-zero transport window.
@@ -629,7 +639,7 @@ export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<voi
 	const named = process.env.CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE === "1";
 	// Cam starts without this Project's legacy copy. Ben and Dee retain their
 	// copies, so the rehearsal distinguishes new delivery from replica adoption.
-	if (named) configureRehearsalOldFilter(ctx, ids, true);
+	if (named) configureRehearsalOldFilter(ctx, ids, { active: true });
 	const before = await seedOlderTeamHistory(ctx, ids, named);
 	if (named) {
 		await rehearseNamedAttachment(ctx, ids, before);

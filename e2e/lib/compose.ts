@@ -177,13 +177,13 @@ export class ComposeManager {
 		commandArgs: string[],
 		artifactName: string,
 		timeoutMs = 120_000,
-		allowFailure = false,
+		failure: boolean | { allowFailure: boolean } = false,
 	): RunCommandResult {
 		return this.run("docker", this.composeArgs(["exec", "-T", service, ...commandArgs]), {
 			artifactsDir: this.options.artifactsDir,
 			artifactName,
 			timeoutMs,
-			allowFailure,
+			allowFailure: typeof failure === "boolean" ? failure : failure.allowFailure,
 		});
 	}
 

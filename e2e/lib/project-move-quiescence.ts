@@ -106,7 +106,7 @@ console.log(JSON.stringify(await Promise.all(targets.map(([host, port]) => reach
 function verifyListeners(
 	ctx: QuiescenceContext,
 	peers: readonly RunningPeer[],
-	open: boolean,
+	{ expectedOpen }: { expectedOpen: boolean },
 	artifact: string,
 ) {
 	const targets = peers.flatMap(({ address }) => PORTS.map((port) => [address, port]));
@@ -121,8 +121,8 @@ function verifyListeners(
 	assert(
 		Array.isArray(replies) &&
 			replies.length === targets.length &&
-			replies.every((value) => value === open),
-		`Expected every old fixture listener to be ${open ? "available" : "unavailable"}`,
+			replies.every((value) => value === expectedOpen),
+		`Expected every old fixture listener to be ${expectedOpen ? "available" : "unavailable"}`,
 	);
 }
 
@@ -148,14 +148,14 @@ export function quiesceProjectMoveFixture(
 			new Set(old.map(({ address }) => address)).size === SENDERS.length,
 		"Fixture sender namespaces overlap",
 	);
-	verifyListeners(ctx, old, true, `${artifact}-listeners-before`);
+	verifyListeners(ctx, old, { expectedOpen: true }, `${artifact}-listeners-before`);
 	for (const { service } of old)
 		assertStatus(
 			ctx.compose.stop(service, `${artifact}-${service}-stop`).status,
 			0,
 			`${service} stop failed`,
 		);
-	verifyListeners(ctx, old, false, `${artifact}-listeners-after`);
+	verifyListeners(ctx, old, { expectedOpen: false }, `${artifact}-listeners-after`);
 	const stopped = old.map((peer) => stoppedPeer(ctx, peer, `${artifact}-after`));
 	ctx.recordNote(`${artifact}-quiescence.json`, JSON.stringify(stopped, null, 2));
 	return stopped;
@@ -176,5 +176,5 @@ export function verifyIdleCandidateFixture(
 		);
 		return peer;
 	});
-	verifyListeners(ctx, running, false, `${artifact}-listeners`);
+	verifyListeners(ctx, running, { expectedOpen: false }, `${artifact}-listeners`);
 }

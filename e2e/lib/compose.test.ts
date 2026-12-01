@@ -183,6 +183,13 @@ describe("ComposeManager command timings", () => {
 	});
 });
 
+it("passes the named command-failure setting to the runner", () => {
+	const run = createCommandRunner();
+	const compose = createTimingManager(run);
+	compose.exec("peer-a", ["check"], "named-failure", 30_000, { allowFailure: true });
+	expect(run.mock.calls[0]?.[2]).toMatchObject({ allowFailure: true });
+});
+
 describe("ComposeManager", () => {
 	it("preserves the legacy composeFile up arguments and defaults", () => {
 		vi.stubEnv("CODEMEM_E2E_BUILD", "0");
