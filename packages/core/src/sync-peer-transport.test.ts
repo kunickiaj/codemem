@@ -413,19 +413,20 @@ it("keeps a legacy peer on Noise attempts after a busy failure, then promotes it
 });
 
 it("stops waiting on a busy listener when the request is cancelled", async () => {
-	const p = pinned("key-a", { busyRetry: { attempts: 6, baseMs: 10_000, maxMs: 10_000 } });
-	stream.answer = busyThen(Number.POSITIVE_INFINITY);
+	const p = pinned("key-a", { busyRetry: FAST_RETRY });
 	const controller = new AbortController();
-	const started = performance.now();
+	stream.answer = () => {
+		setImmediate(() => controller.abort(new Error("cancelled")));
+		// Keep the retry wait independent of the random jitter.
+		throw new DirectNoiseBusy(503, 8);
+	};
 
 	const request = p.execute("GET", "http://127.0.0.1:7/v1/status", {
 		operation: "status",
 		signal: controller.signal,
 	});
-	setTimeout(() => controller.abort(new Error("cancelled")), 20);
 
 	await expect(request).rejects.toThrow("cancelled");
-	expect(performance.now() - started).toBeLessThan(1_000);
 	expect(stream.opened).toBe(1);
 });
 

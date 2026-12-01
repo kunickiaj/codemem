@@ -30,6 +30,15 @@ export interface LegacySourceAdmission {
 	readonly generation: number;
 }
 
+/** Pin the scope and generation together before building a signed request. */
+export function captureLegacySourceAdmission(
+	db: Database,
+	sourceScopeId: string,
+): LegacySourceAdmission | undefined {
+	const generation = captureLegacySourceGeneration(db, sourceScopeId);
+	return generation === null ? undefined : { sourceScopeId, generation };
+}
+
 export function requireLegacySourceAdmission(
 	db: Database,
 	sourceScopeId: string,
