@@ -644,9 +644,13 @@ function readSnapshotReceipt(
 
 function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshotItem[]) {
 	const eligible = retirementSnapshotItems(target.db, items, target.scopeId);
-	if (target.legacySourceScopes?.size)
-		for (const item of eligible) readSnapshotReceipt(target, item);
-	return eligible;
+	const receiptKeys: string[] = [];
+	if (target.legacySourceScopes?.size) {
+		for (const item of eligible) {
+			if (readSnapshotReceipt(target, item)) receiptKeys.push(item.entity_id);
+		}
+	}
+	return { eligible, receiptKeys };
 }
 
 /**
@@ -1049,14 +1053,18 @@ export function applyBootstrapSnapshot(
 			result,
 			options,
 		);
-		const eligible = snapshotItemsForApply(target, items);
+		const { eligible, receiptKeys } = snapshotItemsForApply(target, items);
 		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
-			result.deleted = deleteSyncedMemoriesInScope(
-				db,
-				bootstrapScopeId,
-				hasSnapshotMoves(target) ? eligible.map(({ entity_id }) => entity_id) : undefined,
-			);
+			// The move planner needs the existing destination clock even when the pair
+			// comes from an item receipt rather than a recorded move.
+			const moveKeys = hasSnapshotMoves(target)
+				? eligible.map(({ entity_id }) => entity_id)
+				: undefined;
+			result.deleted = deleteSyncedMemoriesInScope(db, bootstrapScopeId, {
+				moveKeys,
+				receiptKeys,
+			});
 		}
 
 		// 2. Insert snapshot items, grouping by project.
@@ -1089,18 +1097,19 @@ export function applyBootstrapSnapshot(
 function deleteSyncedMemoriesInScope(
 	db: Database,
 	scopeId: string,
-	held: string[] | undefined,
+	{ moveKeys, receiptKeys }: { moveKeys?: string[]; receiptKeys: string[] },
 ): number {
 	const d = drizzle(db, { schema });
+	const held = moveKeys ?? receiptKeys;
 	const candidates = and(
 		isNotNull(schema.memoryItems.import_key),
 		eq(schema.memoryItems.scope_id, scopeId),
 		ne(sql`COALESCE(${schema.memoryItems.visibility}, '')`, "private"),
-		held?.length
+		held.length
 			? sql`${schema.memoryItems.import_key} NOT IN (SELECT value FROM json_each(${JSON.stringify(held)}))`
 			: undefined,
 	);
-	const affectedRows = held
+	const affectedRows = moveKeys
 		? d
 				.select({ id: schema.memoryItems.id, ...storedSyncVisibilityFields })
 				.from(schema.memoryItems)
@@ -1110,7 +1119,7 @@ function deleteSyncedMemoriesInScope(
 		: d.select({ id: schema.memoryItems.id }).from(schema.memoryItems).where(candidates).all();
 	const ids = affectedRows.map(({ id }) => id);
 	if (!ids.length) return 0;
-	const deletePredicate = held
+	const deletePredicate = moveKeys
 		? sql`${schema.memoryItems.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`
 		: candidates;
 	snapshotSessionExportKeysForMemoryIds(db, ids);
@@ -1198,7 +1207,8 @@ export function mergeBootstrapSnapshot(
 			result,
 			options,
 		);
-		for (const item of snapshotItemsForApply(target, items)) {
+		const { eligible } = snapshotItemsForApply(target, items);
+		for (const item of eligible) {
 			if (!parseSnapshotPayload(item)) continue;
 			const moved = applyMoveSnapshotItem(target, item);
 			if (typeof moved === "number") {

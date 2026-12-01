@@ -443,8 +443,25 @@ describe.each(SNAPSHOT_PATHS)("scoped snapshot receipts ($path)", ({ apply }) =>
 		expect(projectMovePairs(db)).toEqual([]);
 	});
 
+	it("keeps a newer destination copy when a validated receipt replays an older revision", () => {
+		seedReceiptCopy();
+		holdCopy({ scopeId: BOUNDARY, importKey: receiptEntity, rev: 5 });
+		installSnapshotReceiptHistory();
+		expect(projectMovePairs(db)).toEqual([]);
+		expect(getReplicationCursor(db, AUTHOR, BOUNDARY)).toEqual([null, null]);
+
+		expect(receive().ok).toBe(true);
+
+		expect(copies(receiptEntity)).toEqual([
+			{ ...olderCopy, scope_id: BOUNDARY, rev: 5 },
+			olderCopy,
+		]);
+		expect(getReplicationCursor(db, AUTHOR, BOUNDARY)[0]).toBe(resetInfo(BOUNDARY).baseline_cursor);
+	});
+
 	it("refuses stale or mismatched receipts before deleting any destination rows", () => {
 		seedReceiptCopy();
+		holdCopy({ scopeId: BOUNDARY, importKey: receiptEntity, rev: 5 });
 		holdCopy({ scopeId: BOUNDARY });
 		installSnapshotReceiptHistory();
 		for (const wrong of [
@@ -517,6 +534,29 @@ describe.each(SNAPSHOT_PATHS)("scoped snapshot receipts ($path)", ({ apply }) =>
 		});
 		expect(copies(receiptEntity)).toEqual([olderCopy]);
 	});
+});
+
+it("adds no replacement protection for unrelated keys or receipt fields without a source copy", () => {
+	seedReceiptCopy();
+	holdCopy({ scopeId: BOUNDARY, rev: 5 });
+	const absentKey = "absent-from-snapshot";
+	holdCopy({ scopeId: BOUNDARY, importKey: absentKey });
+	installSnapshotReceiptHistory();
+
+	const receipt = snapshotReceiptItem();
+	const result = applyBootstrapSnapshot(
+		db,
+		AUTHOR,
+		[receipt, { ...receipt, entity_id: KEY }],
+		resetInfo(BOUNDARY),
+		undefined,
+		snapshotReceiptOptions(),
+	);
+
+	expect(result.ok).toBe(true);
+	expect(copies(receiptEntity)).toEqual([movedCopy]);
+	expect(copies()).toEqual([movedCopy]);
+	expect(copies(absentKey)).toEqual([]);
 });
 
 it.each(SNAPSHOT_PATHS)(
