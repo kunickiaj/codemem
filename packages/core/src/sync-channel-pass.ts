@@ -441,6 +441,10 @@ function loadOutbound(
 	// The peer may already hold ops this channel never sent, for example from
 	// direct sync before relay. Start after whichever position is later.
 	const cursor = laterCursor(progress?.last_acked_cursor ?? null, appliedByPeer);
+	return loadOutboundPage(context, cursor);
+}
+
+function loadOutboundPage(context: Context, cursor: string | null): ReplicationOp[] {
 	const separator = cursor?.indexOf("|") ?? -1;
 	const timestamp = cursor?.slice(0, separator) ?? "";
 	const opId = cursor?.slice(separator + 1) ?? "";
@@ -636,19 +640,25 @@ function channelPostAdmission(context: Context, scopeIds: ReadonlySet<string>) {
 	return admission;
 }
 
-function openFencedPost(
+type FencedPostPageInput = {
+	admission: LegacySourceAdmission | undefined;
+	scopeIds: ReadonlySet<string>;
+	appliedByPeer: string | null;
+	/** Non-null only after an earlier page encountered a held op. */
+	scanAfter: string | null;
+};
+
+function openFencedPostPage(
 	context: Context,
 	boundary: SyncChannelBoundary,
-	scopeIds: ReadonlySet<string>,
-	appliedByPeer: string | null,
+	{ admission, scopeIds, appliedByPeer, scanAfter }: FencedPostPageInput,
 ) {
 	const { db, peerDeviceId, local } = context;
-	const admission = channelPostAdmission(context, scopeIds);
 	const progress = requireChannelPostWindow(context, boundary, admission);
 	// A status cursor carries no source generation. Only checked POSTs acknowledge selected rows.
 	const peerPosition = admission ? null : appliedByPeer;
-	const from = laterCursor(progress?.last_acked_cursor ?? null, peerPosition);
-	const window = loadOutbound(context, boundary, peerPosition);
+	const from = scanAfter ?? laterCursor(progress?.last_acked_cursor ?? null, peerPosition);
+	const window = loadOutboundPage(context, from);
 	const fence = projectMoveOutboundFence(window, from);
 	let held = false;
 	const cutoff: LegacySourceCutoffSelection = {
@@ -669,6 +679,7 @@ function openFencedPost(
 	return {
 		admission,
 		peerPosition,
+		scanAfter,
 		window,
 		fence,
 		cutoff,
@@ -683,12 +694,12 @@ function openFencedPost(
 	};
 }
 
-type FencedPost = ReturnType<typeof openFencedPost>;
+type FencedPostPage = ReturnType<typeof openFencedPostPage>;
 
 function commitFencedPost(
 	context: Context,
 	boundary: SyncChannelBoundary,
-	post: FencedPost,
+	post: FencedPostPage,
 	input: { acknowledged?: ReplicationOp[]; cursor: string | null },
 ) {
 	return context.db
@@ -699,7 +710,7 @@ function commitFencedPost(
 			const confirmedIds = new Set(confirmed.map(({ op_id }) => op_id));
 			for (const op of acknowledged) if (!confirmedIds.has(op.op_id)) post.fence.record(op);
 			if (confirmed.length) recordChannelSend(context, confirmed);
-			const safe = input.cursor ? post.fence.cap(input.cursor) : null;
+			const safe = input.cursor && !post.scanAfter ? post.fence.cap(input.cursor) : null;
 			const saved = progress?.last_acked_cursor ?? null;
 			if (safe && saved !== safe && laterCursor(saved, safe) === safe)
 				saveSyncChannelOutboundAck(context.db, {
@@ -714,17 +725,14 @@ function commitFencedPost(
 		.immediate();
 }
 
-async function pushFencedOutbound(
+async function pushFencedOutboundPage(
 	context: Context,
 	execute: RequestJsonExecutor,
 	features: unknown,
 	boundary: SyncChannelBoundary,
-	appliedByPeer: string | null,
-	scopeIds: ReadonlySet<string>,
+	input: FencedPostPageInput,
 ) {
-	const post = context.db.transaction(() =>
-		openFencedPost(context, boundary, scopeIds, appliedByPeer),
-	)();
+	const post = context.db.transaction(() => openFencedPostPage(context, boundary, input))();
 	const [ops, cursor] = filterReplicationOpsForSyncWithStatus(
 		context.db,
 		post.window,
@@ -752,7 +760,38 @@ async function pushFencedOutbound(
 	for (const batch of planBatches(context.scopeId, ops, post.admission))
 		await pushBatch(context, execute, batch, options);
 	commitFencedPost(context, boundary, post, { cursor: laterCursor(cursor, post.peerPosition) });
-	return { sent, held: post.held };
+	const full = post.window.length >= context.limit;
+	const next = full && (post.scanAfter || post.fence.blocked) ? cursor : null;
+	return { sent, held: post.held, next };
+}
+
+async function pushFencedOutbound(
+	context: Context,
+	execute: RequestJsonExecutor,
+	features: unknown,
+	boundary: SyncChannelBoundary,
+	appliedByPeer: string | null,
+	scopeIds: ReadonlySet<string>,
+) {
+	const admission = channelPostAdmission(context, scopeIds);
+	let scanAfter: string | null = null;
+	let sent = 0;
+	let held = false;
+	for (;;) {
+		context.signal?.throwIfAborted();
+		if (performance.now() >= context.deadlineMs) throw new Error("channel push timed out");
+		const page = await pushFencedOutboundPage(context, execute, features, boundary, {
+			admission,
+			scopeIds,
+			appliedByPeer,
+			scanAfter,
+		});
+		sent += page.sent;
+		held ||= page.held;
+		if (!page.next) return { sent, held };
+		// Scan beyond the held row without using that volatile cursor as an ACK.
+		scanAfter = page.next;
+	}
 }
 
 async function pushOutbound(
@@ -812,6 +851,9 @@ async function pushOutbound(
 function projectMoveOutboundFence(window: ReplicationOp[], from: string | null) {
 	let first = window.length;
 	return {
+		get blocked() {
+			return first < window.length;
+		},
 		record(op: ReplicationOp) {
 			const index = window.findIndex(({ op_id }) => op_id === op.op_id);
 			if (index >= 0) first = Math.min(index, first);

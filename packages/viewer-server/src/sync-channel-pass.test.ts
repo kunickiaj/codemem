@@ -637,6 +637,38 @@ it.each([
 	assertSignedScope(f);
 });
 
+it("sends later scoped POST pages while the first op is held and retries it when released", async () => {
+	const f = await unrelatedPostFixture();
+	const moved = seedUnrelatedPost(f, true);
+	const plain = f.seed("client", "b-unrelated-plain");
+	const author = f.remote.peerDeviceId;
+	installMoveHistory(f, "client", "prepared", author);
+	installMoveHistory(f, "remote", "cancelled", author);
+	const sync = () => syncScopedChannelOnce({ ...f.options, ...otherPostSelection, limit: 1 });
+
+	expect(await sync()).toMatchObject({ paused: true, opsOut: 1 });
+	expect(postCopyScopes(f, plain.entity_id)).toEqual([SCOPE]);
+	expect(postCopyScopes(f, moved.entity_id)).toEqual([moveSource]);
+	expect(outboundAck(f)).toBeNull();
+
+	const later = f.seed("client", "c-unrelated-later");
+	expect(await sync()).toMatchObject({ paused: true });
+	expect(postCopyScopes(f, later.entity_id)).toEqual([SCOPE]);
+	expect(postCopyScopes(f, moved.entity_id)).toEqual([moveSource]);
+	expect(outboundAck(f)).toBeNull();
+	expect(channelSendReceipts(f)).toEqual([plain.op_id, later.op_id]);
+
+	installMoveHistory(f, "client", "cancelled", author);
+	expect(await sync()).toMatchObject({ ok: true, opsOut: 1 });
+	expect(postCopyScopes(f, moved.entity_id)).toEqual([SCOPE]);
+	expect(outboundAck(f)).toBe(`${moved.created_at}|${moved.op_id}`);
+	expect(channelSendReceipts(f)).toEqual([moved.op_id, plain.op_id, later.op_id]);
+
+	expect(await sync()).toMatchObject({ ok: true, opsOut: 1 });
+	expect(await sync()).toMatchObject({ ok: true, opsOut: 1 });
+	expect(outboundAck(f)).toBe(`${later.created_at}|${later.op_id}`);
+});
+
 function seedSnapshotMove(f: Fixture, { large = false, freshReceiver = false } = {}) {
 	// Two ordinary payload lengths exceed one real Viewer page; stable keys order the move first.
 	const body = large ? "Ordinary snapshot content. ".repeat(21_000) : "Moved snapshot content";
