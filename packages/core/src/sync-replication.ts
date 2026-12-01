@@ -5359,7 +5359,12 @@ export function applyReplicationOps(
 	return db
 		.transaction(() => {
 			requireLegacyInboundWindow(db, ops, options);
-			return applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
+			const result = applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
+			// No op applied in a rejected batch. Preserve cutoff refusals against the unchanged rows.
+			if (result.rejected > 0) {
+				for (const op of ops) requireLegacyInboundStoredScopes(db, op, options);
+			}
+			return result;
 		})
 		.immediate();
 }
@@ -5409,33 +5414,47 @@ function requireLegacyInboundWindow(
 	const bound = window.scopeId ?? window.admission?.sourceScopeId;
 	if (bound && window.scopeIds.has(bound))
 		requireLegacySourceAdmission(db, bound, window.admission);
-	for (const op of new Set([...(window.originalOps ?? []), ...ops]))
-		requireLegacyInboundOp(db, op, options);
+	const writes = new Set(ops);
+	for (const op of new Set([...(window.originalOps ?? []), ...ops])) {
+		requireDeclaredLegacyInboundScope(db, legacyInboundDestination(op), window);
+		// Filtered ops never reach the write loop, but they still belong to the cursor window.
+		if (!writes.has(op)) requireLegacyInboundStoredScopes(db, op, options);
+	}
 }
 
-function requireLegacyInboundOp(
+function legacyInboundDestination(op: ReplicationOp): string | null {
+	if (op.op_type === ACCESS_CLEANUP_OP_TYPE) return parseAccessCleanupPayload(op).cleanup_scope_id;
+	return cleanText(op.scope_id);
+}
+
+function requireDeclaredLegacyInboundScope(
+	db: Database,
+	destination: string | null,
+	window: LegacySourceInboundWindow,
+): void {
+	if (!destination || !window.scopeIds.has(destination)) return;
+	const bound = window.scopeId ?? window.admission?.sourceScopeId;
+	if (bound && bound !== destination) throw new TransferPausedError(destination);
+	requireLegacySourceAdmission(db, destination, window.admission);
+}
+
+function requireLegacyInboundStoredScopes(
 	db: Database,
 	op: ReplicationOp,
 	options: ApplyReplicationOpsOptions,
 ): MoveArrivalPlan | undefined {
 	const window = options.legacySourceInbound;
-	if (!window?.scopeIds.size) return;
-	const bound = window.scopeId ?? window.admission?.sourceScopeId;
+	// Cleanup uses only its explicitly declared target, which the window already checked.
+	if (!window?.scopeIds.size || op.op_type === ACCESS_CLEANUP_OP_TYPE) return;
 	const author =
 		options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId ?? op.device_id;
-	const cleanup =
-		op.op_type === ACCESS_CLEANUP_OP_TYPE ? parseAccessCleanupPayload(op).cleanup_scope_id : null;
-	const destination = cleanup ?? cleanText(op.scope_id);
-	const touched = cleanup
-		? [cleanup]
-		: scopesWrittenByInboundOp(db, op, author, { includeAllStoredScopes: true });
+	const destination = legacyInboundDestination(op);
+	const touched = scopesWrittenByInboundOp(db, op, author, { includeAllStoredScopes: true });
 	const [scopeId, extra] = touched.filter((id) => window.scopeIds.has(id));
 	if (!scopeId) return;
 	if (extra) throw new TransferPausedError(scopeId);
 	if (destination !== scopeId)
 		return requireInboundReceiptPlan(db, op, options, { sourceScopeId: scopeId, destination });
-	if (bound && bound !== scopeId) throw new TransferPausedError(scopeId);
-	requireLegacySourceAdmission(db, scopeId, window.admission);
 }
 
 function requireInboundReceiptPlan(
@@ -5518,7 +5537,7 @@ function* legacyInboundWriteOps(
 ) {
 	for (const op of ops) {
 		// Earlier ops can change which copies this one would write.
-		yield { op, receiptPlan: requireLegacyInboundOp(db, op, options) };
+		yield { op, receiptPlan: requireLegacyInboundStoredScopes(db, op, options) };
 	}
 }
 

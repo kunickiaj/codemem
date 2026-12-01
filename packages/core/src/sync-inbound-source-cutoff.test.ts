@@ -198,6 +198,14 @@ it("requires the exact generation before writing memory, a receipt, or scoped cu
 	expect(getReplicationCursor(db, peer, unrelated)).toEqual([oldCursor, null]);
 });
 
+it("checks the current source generation before skipping an already applied op", () => {
+	const op = upsert("replayed-source-op", source);
+	install(db, attempt(1, "cancelled"));
+	expect(applyReplicationOps(db, [op], local)).toMatchObject({ applied: 1, errors: [] });
+	install(db, attempt(1, "cancelled"), attempt(2, "cancelled"));
+	expectSourceRefusal(() => applyAndAdvance([op], window(1)));
+});
+
 function receiptAttempt(overrides: Partial<LegacySourceHistoryEntry> = {}) {
 	const first = attempt(1, "committed");
 	return { ...first, key: { ...first.key, destinationScopeId: unrelated }, ...overrides };
@@ -288,6 +296,49 @@ it.each(["upsert", "reassign_scope"])(
 		expect(projectMovePairs(db)).toEqual([]);
 	},
 );
+
+it("checks a destination delete against the copy moved earlier in the same window", () => {
+	const entityId = seedAuthoredCopy();
+	install(db, receiptAttempt(), attempt(2, "cancelled"));
+	const move = moveWithReceipt(entityId);
+	const deletion: ReplicationOp = {
+		...upsert("destination-delete", unrelated, { entityId, revision: 3 }),
+		op_type: "delete",
+		payload_json: null,
+	};
+	const ops = [move, deletion];
+	expect(
+		applyAndAdvance(ops, { ...receiptScope, originalOps: ops }, { cursorScope: unrelated }),
+	).toMatchObject({ applied: 2, rejected: 0, errors: [] });
+	expect(
+		db
+			.prepare("SELECT scope_id, rev, active, deleted_at FROM memory_items WHERE import_key = ?")
+			.all(entityId),
+	).toEqual([{ scope_id: unrelated, rev: 3, active: 0, deleted_at: expect.any(String) }]);
+	expect(getReplicationCursor(db, peer, unrelated)).toEqual([nextCursor, null]);
+	expect(getReplicationCursor(db, peer, source)).toEqual([oldCursor, null]);
+});
+
+it("rolls back a receipt-backed move when a later delete still touches the legacy source", () => {
+	const entityId = seedAuthoredCopy();
+	const other = upsert("still-in-source", source);
+	expect(applyReplicationOps(db, [other], local)).toMatchObject({ applied: 1, errors: [] });
+	install(db, receiptAttempt(), attempt(2, "cancelled"));
+	const move = moveWithReceipt(entityId);
+	const deletion: ReplicationOp = {
+		...upsert("cross-source-delete", unrelated, { entityId: other.entity_id, revision: 2 }),
+		op_type: "delete",
+		payload_json: null,
+	};
+	const ops = [move, deletion];
+	expectSourceRefusal(() =>
+		applyAndAdvance(ops, { ...receiptScope, originalOps: ops }, { cursorScope: unrelated }),
+	);
+	expectSourceRefusal(() =>
+		applyAndAdvance([move], { ...receiptScope, originalOps: ops }, { cursorScope: unrelated }),
+	);
+	expect(getReplicationCursor(db, peer, unrelated)).toEqual([oldCursor, null]);
+});
 
 it("rejects stale, mismatched, or non-authored copies without moving the destination cursor", () => {
 	const entityId = seedAuthoredCopy();
