@@ -4,7 +4,10 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { describe } from "vitest";
 import type { DeviceRemovalBackend } from "../../core/src/coordinator-device-removal.js";
 import {
-	registerSourceAckRouteContract, registerSourceHistoryRouteContract,
+	recoveryFixtureAdmin,
+	registerSourceAckRouteContract,
+	registerSourceHistoryRouteContract,
+	registerSourceRecoveryRouteContract,
 } from "../../core/src/coordinator-source-history-route-test-harness.js";
 import { verifyCloudflareCoordinatorRequest } from "../src/request-verifier.js";
 
@@ -27,6 +30,16 @@ describe("local Worker signed source acknowledgment", () => {
 	registerSourceAckRouteContract(async (test) => {
 		const app = createD1CoordinatorApp({
 			db, requestVerifier: verifyCloudflareCoordinatorRequest, sourceAttachmentAck: true,
+		});
+		await test({ backend, request: (request) => app.fetch(request) });
+	});
+});
+
+describe("local Worker signed source recovery", () => {
+	registerSourceRecoveryRouteContract(async (test) => {
+		const app = createD1CoordinatorApp({
+			db, requestVerifier: verifyCloudflareCoordinatorRequest,
+			testSourceAttachmentRecovery: true, adminSecret: recoveryFixtureAdmin,
 		});
 		await test({ backend, request: (request) => app.fetch(request) });
 	});

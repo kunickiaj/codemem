@@ -6,12 +6,16 @@ import { createBetterSqliteCoordinatorApp } from "./better-sqlite-coordinator-ru
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import {
+	recoveryFixtureAdmin,
 	registerSourceAckRouteContract,
 	registerSourceHistoryRouteContract,
+	registerSourceRecoveryRouteContract,
 	type WithHistoryRoute,
 } from "./coordinator-source-history-route-test-harness.js";
 
-function withSqliteRoute(sourceAttachmentAck?: boolean): WithHistoryRoute {
+function withSqliteRoute(
+	flags: { sourceAttachmentAck?: boolean; testSourceAttachmentRecovery?: boolean } = {},
+): WithHistoryRoute {
 	return async (test) => {
 		const directory = mkdtempSync(join(tmpdir(), "source-history-route-"));
 		const dbPath = join(directory, "coordinator.sqlite");
@@ -27,8 +31,11 @@ function withSqliteRoute(sourceAttachmentAck?: boolean): WithHistoryRoute {
 		};
 		const app = createBetterSqliteCoordinatorApp({
 			dbPath,
-			sourceAttachmentAck,
-			runtime: { now: () => new Date().toISOString(), adminSecret: () => null },
+			...flags,
+			runtime: {
+				now: () => new Date().toISOString(),
+				adminSecret: () => (flags.testSourceAttachmentRecovery ? recoveryFixtureAdmin : null),
+			},
 		});
 		try {
 			await test({ backend, request: (req) => app.request(req) });
@@ -44,5 +51,9 @@ describe("SQLite signed source history", () => {
 });
 
 describe("SQLite signed source acknowledgment", () => {
-	registerSourceAckRouteContract(withSqliteRoute(true));
+	registerSourceAckRouteContract(withSqliteRoute({ sourceAttachmentAck: true }));
+});
+
+describe("SQLite signed source recovery", () => {
+	registerSourceRecoveryRouteContract(withSqliteRoute({ testSourceAttachmentRecovery: true }));
 });

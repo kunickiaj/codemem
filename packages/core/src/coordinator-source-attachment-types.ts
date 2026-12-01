@@ -58,6 +58,15 @@ export type SourceAttachmentAckResult =
 	| { kind: "acknowledged" }
 	| { kind: "refused"; reason: "acknowledgment_unavailable" };
 
+export type SourceAttachmentRecoveryAction = "inspect" | "cancel_expired";
+
+export type SourceAttachmentRecoveryResult =
+	| { kind: "prepared" | "expired" | "cancelled" | "committed" }
+	| {
+			kind: "refused";
+			reason: "attempt_recovery_unavailable" | "attempt_not_expired" | "terminal_conflict";
+	  };
+
 type EnrollmentBinding = readonly [
 	deviceId: string,
 	keyId: string,
