@@ -69,7 +69,8 @@ export type LegacySourceCutoffRefusal =
 	| "origin_unverified"
 	| "origin_conflict"
 	| "participant_origin"
-	| "participant_author_unclassified";
+	| "participant_author_unclassified"
+	| "source_receipt_unavailable";
 
 export interface LegacySourceCutoffSelection {
 	scopeIds: ReadonlySet<string>;
