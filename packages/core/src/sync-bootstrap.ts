@@ -17,6 +17,11 @@ import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
 import type { Database } from "./db.js";
 import { toJson } from "./db.js";
 import { requireLegacySourceAdmission } from "./legacy-source-cutoff.js";
+import {
+	LEGACY_SOURCE_RECEIPT_FIELD,
+	type LegacySourceReceiptPair,
+	requireLegacySourceReceipt,
+} from "./legacy-source-receipt.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { retirementAllowsSnapshot } from "./memory-retirement-snapshot-guard.js";
 import {
@@ -60,6 +65,7 @@ import {
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
 	type LegacySourceInboundWindow,
+	requireLegacyReceiptScopeAuthorization,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
 	setSyncResetState,
@@ -92,7 +98,10 @@ export interface BootstrapApplicationOptions {
 	activityOptions?: { preserveError?: boolean };
 	cursorPolicy?: "preserve";
 	/** Explicit context for a snapshot fetched by an authenticated scoped caller. */
-	legacySourceInbound?: Pick<LegacySourceInboundWindow, "scopeIds" | "admission">;
+	legacySourceInbound?: Pick<LegacySourceInboundWindow, "scopeIds" | "admission"> & {
+		/** From authenticated snapshot fetch, never from the item's fields. */
+		verifiedSender?: { deviceId: string; pinnedFingerprint?: string };
+	};
 	/** Checked inside the write transaction. Returns why the snapshot can no longer be applied. */
 	refusal?: () => string | null;
 }
@@ -532,6 +541,7 @@ interface SnapshotTarget {
 	peerDeviceId: string;
 	scopeId: string | null;
 	legacySourceScopes?: ReadonlySet<string>;
+	verifiedSender?: { deviceId: string; pinnedFingerprint?: string };
 	scanner: SecretScanner;
 	result: BootstrapResult;
 	moves: ReturnType<typeof projectMovePairs>;
@@ -553,6 +563,7 @@ function snapshotTarget(
 		peerDeviceId,
 		scopeId,
 		legacySourceScopes: options?.legacySourceInbound?.scopeIds,
+		verifiedSender: options?.legacySourceInbound?.verifiedSender,
 		scanner,
 		result,
 		moves: projectMovePairs(db),
@@ -565,6 +576,7 @@ function requireSnapshotCopyWrites(
 	target: SnapshotTarget,
 	ids: number[],
 	destination = target.scopeId,
+	receipt?: LegacySourceReceiptPair,
 ): void {
 	const selected = target.legacySourceScopes;
 	if (!selected?.size) return;
@@ -576,18 +588,65 @@ function requireSnapshotCopyWrites(
 		)
 		.pluck()
 		.all(JSON.stringify(ids));
-	for (const scope of scopes) requireSnapshotWriteScope(target.scopeId, scope, selected);
+	for (const scope of scopes) requireSnapshotWriteScope(target.scopeId, scope, selected, receipt);
 }
 
 function requireSnapshotWriteScope(
 	requested: string | null,
 	written: string | null,
 	selected: ReadonlySet<string>,
+	receipt?: LegacySourceReceiptPair,
 ) {
 	if (requested === written) return;
 	// The requested scope was checked at transaction start. Crossing it needs separate proof.
 	if (requested && selected.has(requested)) throw new TransferPausedError(requested);
+	if (receipt && receipt.source === written && receipt.boundary === requested) return;
 	if (written && selected.has(written)) throw new TransferPausedError(written);
+}
+
+function readSnapshotReceipt(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+): LegacySourceReceiptPair | undefined {
+	const { db, scopeId, legacySourceScopes: selected, verifiedSender } = target;
+	if (!selected?.size || !scopeId || selected.has(scopeId)) return;
+	const payload = parseSnapshotPayload(item);
+	const proof = snapshotMoveMetadata(payload?.metadata_json)[LEGACY_SOURCE_RECEIPT_FIELD];
+	if (proof === undefined) return;
+	const scopes = db
+		.prepare<[string, string], string>(
+			"SELECT DISTINCT scope_id FROM memory_items WHERE import_key = ? AND scope_id <> ?",
+		)
+		.pluck()
+		.all(item.entity_id, scopeId);
+	const [sourceScopeId, extra] = scopes.filter((scope) => selected.has(scope));
+	if (!sourceScopeId) return;
+	const author = verifiedSender?.deviceId;
+	if (
+		extra ||
+		!author ||
+		author !== target.peerDeviceId ||
+		item.op_type !== "upsert" ||
+		item.clock_device_id !== author ||
+		payload?.origin_device_id !== author
+	)
+		throw new TransferPausedError(sourceScopeId);
+	const receipt = requireLegacySourceReceipt(db, {
+		sourceScopeId,
+		destinationScopeId: scopeId,
+		entityId: item.entity_id,
+		authenticatedAuthor: author,
+		proof,
+	});
+	requireLegacyReceiptScopeAuthorization(db, author, receipt, verifiedSender);
+	return receipt;
+}
+
+function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshotItem[]) {
+	const eligible = retirementSnapshotItems(target.db, items, target.scopeId);
+	if (target.legacySourceScopes?.size)
+		for (const item of eligible) readSnapshotReceipt(target, item);
+	return eligible;
 }
 
 /**
@@ -731,23 +790,39 @@ function applyMoveSnapshotItem(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 ): number | "ordinary" | null {
-	if (!target.scopeId || !hasSnapshotMoves(target)) return null;
+	if (!target.scopeId) return null;
+	const receipt = readSnapshotReceipt(target, item);
+	if (!receipt && !hasSnapshotMoves(target)) return null;
 	const payload = parseSnapshotPayload(item);
 	if (!payload) return 0;
 	const shared = syncVisibilityAllowed(payload);
 	const attribution = snapshotMoveOrigin(target, item, payload.origin_device_id, shared);
 	if (attribution.kind === "hold") return 0;
 	const { origin } = attribution;
-	const metadata = snapshotMoveMetadata(payload.metadata_json);
 	const arrival = describeMoveSnapshot(target.db, item, target.scopeId, {
 		origin,
 		shared,
 		payload,
 	});
-	const plan = decideProjectMoveArrival(target.db, arrival, target.moves);
+	const plan = decideProjectMoveArrival(target.db, arrival, receipt ? [receipt] : target.moves);
+	if (receipt && (!plan || plan.action === "ordinary"))
+		throw new TransferPausedError(receipt.source);
 	if (!plan) return null;
 	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
-	requirePlannedSnapshotWrites(target, plan);
+	requirePlannedSnapshotWrites(target, plan, receipt);
+	return applyPlannedSnapshotMove(target, item, plan, { payload, origin, shared });
+}
+
+function applyPlannedSnapshotMove(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	plan: MoveArrivalPlan,
+	{
+		payload,
+		origin,
+		shared,
+	}: { payload: Record<string, unknown>; origin: string | null; shared: boolean },
+): number {
 	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
 	if (plan.action === "none") return 0;
 	if (plan.action === "move") {
@@ -758,6 +833,7 @@ function applyMoveSnapshotItem(
 		deleteMoveCopy(target.db, plan.copyId);
 		target.result.deleted++;
 	}
+	const metadata = snapshotMoveMetadata(payload.metadata_json);
 	stampMoveMetadata(metadata, target.scopeId, plan.scopeId);
 	payload.metadata_json = metadata;
 	if (!shared && typeof payload.visibility !== "string") payload.visibility = "private";
@@ -765,15 +841,19 @@ function applyMoveSnapshotItem(
 	return addSnapshotItem(target, { ...item, payload_json: toJson(payload) }, null, plan.scopeId);
 }
 
-function requirePlannedSnapshotWrites(target: SnapshotTarget, plan: MoveArrivalPlan) {
+function requirePlannedSnapshotWrites(
+	target: SnapshotTarget,
+	plan: MoveArrivalPlan,
+	receipt?: LegacySourceReceiptPair,
+) {
 	const discards = plan.discardCopyIds ?? [];
 	// A stale arrival can name a surviving copy and its scope without writing either.
 	if (plan.action === "none") {
-		requireSnapshotCopyWrites(target, discards);
+		requireSnapshotCopyWrites(target, discards, target.scopeId, receipt);
 		return;
 	}
 	const ids = plan.copyId === null ? discards : [...discards, plan.copyId];
-	requireSnapshotCopyWrites(target, ids, plan.scopeId);
+	requireSnapshotCopyWrites(target, ids, plan.scopeId, receipt);
 }
 
 function discardSnapshotMoveCopies(db: Database, ids: readonly number[]): number {
@@ -969,7 +1049,7 @@ export function applyBootstrapSnapshot(
 			result,
 			options,
 		);
-		const eligible = retirementSnapshotItems(db, items, bootstrapScopeId);
+		const eligible = snapshotItemsForApply(target, items);
 		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
 			result.deleted = deleteSyncedMemoriesInScope(
@@ -1118,7 +1198,7 @@ export function mergeBootstrapSnapshot(
 			result,
 			options,
 		);
-		for (const item of retirementSnapshotItems(db, items, bootstrapScopeId)) {
+		for (const item of snapshotItemsForApply(target, items)) {
 			if (!parseSnapshotPayload(item)) continue;
 			const moved = applyMoveSnapshotItem(target, item);
 			if (typeof moved === "number") {

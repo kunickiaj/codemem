@@ -3,18 +3,28 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
+import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
 import {
 	installAuthoritativeLegacySourceHistory,
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 } from "./legacy-source-history-store.js";
-import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
+import { LEGACY_SOURCE_RECEIPT_FIELD } from "./legacy-source-receipt.js";
+import {
+	ensureMemorySourceIdentitySchema,
+	verifyAuthenticatedMemorySource,
+} from "./memory-source-identity.js";
 import {
 	type ProjectBoundaryMigrationState,
 	recordProjectBoundaryMigration,
 } from "./project-boundary-migration-records.js";
+import { projectMovePairs } from "./project-move-arrival.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyBootstrapSnapshot,
+	type BootstrapApplicationOptions,
+	mergeBootstrapSnapshot,
+} from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { getReplicationCursor, setSyncResetState } from "./sync-replication.js";
 import { initTestSchema, insertTestSession } from "./test-utils.js";
@@ -81,6 +91,7 @@ function pair(deviceId: string, publicKey = CANONICAL_PUBLIC_KEY) {
 
 interface CopyOptions {
 	scopeId: string;
+	importKey?: string;
 	rev?: number;
 	origin?: string | null;
 	active?: boolean;
@@ -101,7 +112,7 @@ function holdCopy(options: CopyOptions) {
 		options.active === false ? NOW : null,
 		NOW,
 		options.updatedAt ?? "2026-11-18T00:00:01.000Z",
-		KEY,
+		options.importKey ?? KEY,
 		origin,
 		options.rev ?? 1,
 		options.visibility ?? "shared",
@@ -182,13 +193,13 @@ function verifyCreator(deviceId: string) {
 	).run(KEY, deviceId, NOW);
 }
 
-function copies() {
+function copies(importKey = KEY) {
 	return db
 		.prepare(
 			`SELECT scope_id, rev, active, title, origin_device_id FROM memory_items
 			 WHERE import_key = ? ORDER BY scope_id`,
 		)
-		.all(KEY);
+		.all(importKey);
 }
 
 const movedCopy = {
@@ -305,6 +316,208 @@ it.each(SNAPSHOT_PATHS)(
 		expect(getReplicationCursor(db, AUTHOR, BOUNDARY)).toEqual([null, null]);
 	},
 );
+
+const receiptEntity = `memory-source-v1:${Buffer.from(AUTHOR).toString("base64url")}:00000000-0000-4000-8000-000000000001`;
+
+function seedReceiptCopy({ withBinding = true } = {}) {
+	holdCopy({ scopeId: SOURCE, importKey: receiptEntity });
+	ensureMemorySourceIdentitySchema(db);
+	if (withBinding)
+		db.transaction(() =>
+			verifyAuthenticatedMemorySource(db, {
+				entityId: receiptEntity,
+				verifiedPeerDeviceId: AUTHOR,
+			}),
+		)();
+}
+
+function installSnapshotReceiptHistory({
+	initialState = "committed",
+	latestState = "cancelled",
+	sourceScopeId = SOURCE,
+	destinationScopeId = BOUNDARY,
+}: {
+	initialState?: LegacySourceHistoryEntry["state"];
+	latestState?: LegacySourceHistoryEntry["state"];
+	sourceScopeId?: string;
+	destinationScopeId?: string;
+} = {}) {
+	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+	const request = { groupId: "group-a", sourceScopeId, nonce: "fixture-request" };
+	const entry = (sourceGeneration: number, state: LegacySourceHistoryEntry["state"]) => ({
+		key: {
+			groupId: request.groupId,
+			sourceScopeId,
+			destinationScopeId: sourceGeneration === 1 ? destinationScopeId : OTHER_BOUNDARY,
+			attemptId: `receipt-attempt-${sourceGeneration}`,
+			assignmentId: `receipt-assignment-${sourceGeneration}`,
+		},
+		sourceGeneration,
+		state,
+		initiatorDeviceId: LOCAL,
+		initiatorKeyId: "a".repeat(64),
+		participantDeviceIds: [AUTHOR, CARRIER],
+	});
+	installAuthoritativeLegacySourceHistory(
+		db,
+		{
+			...request,
+			request_nonce: request.nonce,
+			version: 2,
+			complete: true,
+			sourceGeneration: 2,
+			entries: [entry(1, initialState), entry(2, latestState)],
+		},
+		request,
+	);
+}
+
+function snapshotReceiptItem({
+	generation = 2,
+	assignmentId = "receipt-assignment-1",
+	origin = AUTHOR,
+	clockAuthor = AUTHOR,
+	opType = "upsert",
+}: {
+	generation?: number;
+	assignmentId?: string;
+	origin?: string;
+	clockAuthor?: string;
+	opType?: SyncMemorySnapshotItem["op_type"];
+} = {}) {
+	const item = snapshotItem(BOUNDARY);
+	if (item.payload_json === null) throw new Error("expected fixture snapshot payload");
+	const payload = JSON.parse(item.payload_json);
+	return {
+		...item,
+		entity_id: receiptEntity,
+		op_type: opType,
+		clock_device_id: clockAuthor,
+		payload_json: JSON.stringify({
+			...payload,
+			origin_device_id: origin,
+			metadata_json: {
+				...payload.metadata_json,
+				[LEGACY_SOURCE_RECEIPT_FIELD]: {
+					attempt_id: "receipt-attempt-1",
+					assignment_id: assignmentId,
+					source_generation: generation,
+				},
+			},
+		}),
+	};
+}
+
+function snapshotReceiptOptions(deviceId = AUTHOR): BootstrapApplicationOptions {
+	return { legacySourceInbound: { scopeIds: new Set([SOURCE]), verifiedSender: { deviceId } } };
+}
+
+function expectSnapshotReceiptRefusal(run: () => unknown, { preflight = true } = {}) {
+	const changes = db.prepare("SELECT total_changes()").pluck();
+	const cursor = getReplicationCursor(db, AUTHOR, BOUNDARY);
+	const before = createHash("sha256").update(db.serialize()).digest("hex");
+	const initialChanges = changes.get();
+	expect(run).toThrow(expect.objectContaining({ scopeId: SOURCE, name: "TransferPausedError" }));
+	if (preflight) expect(changes.get()).toBe(initialChanges);
+	else expect(changes.get()).toBeGreaterThan(Number(initialChanges));
+	expect(createHash("sha256").update(db.serialize()).digest("hex")).toBe(before);
+	expect(getReplicationCursor(db, AUTHOR, BOUNDARY)).toEqual(cursor);
+}
+
+describe.each(SNAPSHOT_PATHS)("scoped snapshot receipts ($path)", ({ apply }) => {
+	function receive(
+		items = [snapshotReceiptItem()],
+		options = snapshotReceiptOptions(),
+		peer = AUTHOR,
+	) {
+		return apply(db, peer, items, resetInfo(BOUNDARY), undefined, options);
+	}
+
+	it("uses the committed source pair only for the verified author's snapshot item", () => {
+		seedReceiptCopy();
+		installSnapshotReceiptHistory();
+		expect(projectMovePairs(db)).toEqual([]);
+		expect(receive().ok).toBe(true);
+		expect(copies(receiptEntity)).toEqual([movedCopy]);
+		expect(getReplicationCursor(db, AUTHOR, BOUNDARY)[0]).toBe(resetInfo(BOUNDARY).baseline_cursor);
+		expect(projectMovePairs(db)).toEqual([]);
+	});
+
+	it("refuses stale or mismatched receipts before deleting any destination rows", () => {
+		seedReceiptCopy();
+		holdCopy({ scopeId: BOUNDARY });
+		installSnapshotReceiptHistory();
+		for (const wrong of [
+			{ generation: 1 },
+			{ generation: 3 },
+			{ assignmentId: "another" },
+			{ origin: CARRIER },
+			{ clockAuthor: CARRIER },
+			{ opType: "delete" as const },
+		])
+			expectSnapshotReceiptRefusal(() => receive([snapshotReceiptItem(wrong)]));
+		expectSnapshotReceiptRefusal(() =>
+			receive(undefined, { legacySourceInbound: { scopeIds: new Set([SOURCE]) } }),
+		);
+		expectSnapshotReceiptRefusal(() =>
+			receive(undefined, {
+				legacySourceInbound: {
+					scopeIds: new Set([SOURCE]),
+					verifiedSender: { deviceId: AUTHOR, pinnedFingerprint: "stale-pin" },
+				},
+			}),
+		);
+	});
+
+	it.each([
+		{ case: "source", sourceScopeId: SECOND_SOURCE },
+		{ case: "destination", destinationScopeId: OTHER_BOUNDARY },
+		{ case: "cancelled attachment", initialState: "cancelled" as const },
+		{ case: "source pause", latestState: "prepared" as const },
+	])("does not apply a receipt without the matching $case", ({ case: _, ...history }) => {
+		seedReceiptCopy();
+		installSnapshotReceiptHistory(history);
+		expectSnapshotReceiptRefusal(() => receive());
+	});
+
+	it.each([SOURCE, BOUNDARY])(
+		"does not let a receipt substitute for current access to %s",
+		(scopeId) => {
+			seedReceiptCopy();
+			installSnapshotReceiptHistory();
+			loseProof(scopeId, AUTHOR);
+			expectSnapshotReceiptRefusal(() => receive());
+		},
+	);
+
+	it("denies a replica carrier and never creates a missing author's immutable binding", () => {
+		seedReceiptCopy({ withBinding: false });
+		installSnapshotReceiptHistory();
+		expectSnapshotReceiptRefusal(() => receive());
+		db.transaction(() =>
+			verifyAuthenticatedMemorySource(db, {
+				entityId: receiptEntity,
+				verifiedPeerDeviceId: AUTHOR,
+			}),
+		)();
+		expectSnapshotReceiptRefusal(() => receive(undefined, snapshotReceiptOptions(), CARRIER));
+		const forwarded = snapshotReceiptItem({ origin: CARRIER, clockAuthor: CARRIER });
+		expectSnapshotReceiptRefusal(() =>
+			receive([forwarded], snapshotReceiptOptions(CARRIER), CARRIER),
+		);
+	});
+
+	it("rolls back an earlier receipt move when a later snapshot item has no cross-source proof", () => {
+		seedReceiptCopy();
+		holdCopy({ scopeId: SOURCE });
+		record("committed");
+		installSnapshotReceiptHistory();
+		expectSnapshotReceiptRefusal(() => receive([snapshotReceiptItem(), snapshotItem(BOUNDARY)]), {
+			preflight: false,
+		});
+		expect(copies(receiptEntity)).toEqual([olderCopy]);
+	});
+});
 
 it.each(SNAPSHOT_PATHS)(
 	"does not use a selected source generation to remove a boundary copy ($path)",
