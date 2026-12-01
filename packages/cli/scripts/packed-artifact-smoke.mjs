@@ -7,6 +7,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	writeFileSync,
@@ -16,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildAdapterNormalizers } from "../../../scripts/build-adapter-normalizers.mjs";
+import { installLockedPackedCli } from "./locked-packed-cli.mjs";
 import { smokeCaptureInspection } from "./packed-capture-inspection-smoke.mjs";
 import { smokeTeamRecovery } from "./packed-team-recovery-smoke.mjs";
 import { smokeOlderPeerAfterRemoval, smokeUpgradeFromPublished } from "./packed-upgrade-smoke.mjs";
@@ -51,28 +53,10 @@ function assert(condition, message) {
 	}
 }
 
-function readInstallScriptPolicyEntries(result) {
-	let policy;
-	try {
-		policy = JSON.parse(result.stdout);
-	} catch {
-		fail("npm install-scripts returned invalid JSON", result);
-	}
-	if (!Array.isArray(policy?.allowScripts)) {
-		fail("npm install-scripts output schema changed", result);
-	}
-	return policy.allowScripts;
-}
-
 function resolveInstalledPackageDir(installDir, packageName) {
-	const result = run("npm", ["ls", packageName, "--parseable", "--all"], installDir);
-	const expectedSuffix = join("node_modules", ...packageName.split("/"));
-	const packageDir = result.stdout
-		.split(/\r?\n/u)
-		.map((line) => line.trim())
-		.find((line) => line.endsWith(expectedSuffix));
-	assert(packageDir, `Installed fixture is missing ${packageName}`);
-	return packageDir;
+	const packageDir = join(installDir, "node_modules", packageName);
+	assert(existsSync(join(packageDir, "package.json")), `Installed fixture is missing ${packageName}`);
+	return realpathSync(packageDir);
 }
 
 function collectFiles(directory, predicate) {
@@ -712,24 +696,15 @@ try {
 		"Packed CLI must declare the matching @codemem/embeddings runtime as optional",
 	);
 
+	const tarballs = {
+		cli: packedTarball,
+		core: coreTarball,
+		"mcp-server": mcpTarball,
+		"viewer-server": serverTarball,
+		embeddings: embeddingsTarball,
+	};
 	const installDir = join(tempDir, "install");
-	run(
-		"npm",
-		[
-			"install",
-			"--omit=optional",
-			"--prefix",
-			installDir,
-			coreTarball,
-			mcpTarball,
-			serverTarball,
-			packedTarball,
-		],
-		packageRoot,
-		{ ...process.env, npm_config_install_strategy: "hoisted" },
-	);
-	const lexicalLockPath = join(installDir, "package-lock.json");
-	assert(existsSync(lexicalLockPath), "Lexical install did not produce a package-lock.json");
+	installLockedPackedCli({ workspaceRoot, installDir, tarballs, semantic: false, run });
 	for (const packageName of [
 		"@codemem/embeddings",
 		"@huggingface/transformers",
@@ -747,90 +722,14 @@ try {
 		);
 	}
 
-	smokeCaptureInspection(installDir, tempDir, { runtimeEnv });
-	await smokeTeamRecovery(installDir, tempDir, { runtimeEnv });
-	const publishedInstall = await smokeUpgradeFromPublished(installDir, tempDir, { runtimeEnv });
-	await smokeOlderPeerAfterRemoval(installDir, publishedInstall, tempDir, { runtimeEnv });
-
 	const semanticInstallDir = join(tempDir, "semantic-install");
-	mkdirSync(semanticInstallDir, { recursive: true });
-	writeFileSync(
-		join(semanticInstallDir, "package.json"),
-		JSON.stringify({
-			private: true,
-			// Resolve unpublished workspace packages locally, but install only the CLI.
-			overrides: {
-				"@codemem/core": `file:${coreTarball}`,
-				"@codemem/embeddings": `file:${embeddingsTarball}`,
-				"@codemem/mcp": `file:${mcpTarball}`,
-				"@codemem/server": `file:${serverTarball}`,
-			},
-		}),
-		"utf8",
-	);
-	run(
-		"npm",
-		[
-			"install",
-			"--prefix",
-			semanticInstallDir,
-			packedTarball,
-		],
-		packageRoot,
-		{
-			...process.env,
-			ONNXRUNTIME_NODE_INSTALL: "skip",
-			npm_config_install_strategy: "hoisted",
-		},
-	);
+	installLockedPackedCli({ workspaceRoot, installDir: semanticInstallDir, tarballs, semantic: true, run });
 	assert(
 		hasExternalEmbeddingsImport(
 			join(semanticInstallDir, "node_modules", "@codemem", "core", "dist", "index.js"),
 		),
 		"Packed core entrypoint and reachable modules do not preserve their external @codemem/embeddings import",
 	);
-	const installScriptsListing = spawnSync("npm", ["install-scripts", "ls", "--json"], {
-		cwd: semanticInstallDir,
-		encoding: "utf8",
-	});
-	const supportsInstallScripts = installScriptsListing.status === 0;
-	if (supportsInstallScripts) {
-		const blockedInstallScripts = readInstallScriptPolicyEntries(installScriptsListing);
-		const onnxInstallIsBlocked = blockedInstallScripts.some(
-			(entry) => entry?.name === "onnxruntime-node",
-		);
-		if (onnxInstallIsBlocked) {
-			run("npm", ["install-scripts", "approve", "onnxruntime-node"], semanticInstallDir);
-		} else {
-			process.stdout.write("ONNX Runtime install script was already permitted by npm\n");
-		}
-	} else {
-		const unsupportedCommandOutput = `${installScriptsListing.stdout ?? ""}\n${
-			installScriptsListing.stderr ?? ""
-		}`;
-		if (!/EUNKNOWNCOMMAND|Unknown command/i.test(unsupportedCommandOutput)) {
-			fail("Unable to inspect npm install-script policy", installScriptsListing);
-		}
-		process.stdout.write("npm does not support install-scripts; using rebuild compatibility path\n");
-	}
-	run("npm", ["rebuild", "onnxruntime-node"], semanticInstallDir, {
-		...process.env,
-		ONNXRUNTIME_NODE_INSTALL: "skip",
-		npm_config_install_strategy: "hoisted",
-	});
-	if (supportsInstallScripts) {
-		const remainingInstallScripts = readInstallScriptPolicyEntries(
-			run("npm", ["install-scripts", "ls", "--json"], semanticInstallDir),
-		);
-		assert(
-			!remainingInstallScripts.some((entry) => entry?.name === "onnxruntime-node"),
-			"Semantic install left ONNX Runtime's postinstall blocked after approval and rebuild",
-		);
-	}
-	const semanticLockPath = join(semanticInstallDir, "package-lock.json");
-	assert(existsSync(semanticLockPath), "Semantic install did not produce a package-lock.json");
-	const semanticLock = JSON.parse(readFileSync(semanticLockPath, "utf8"));
-	const semanticPackages = Object.keys(semanticLock.packages ?? {});
 	for (const packageName of [
 		"@huggingface/transformers",
 		"onnxruntime-node",
@@ -838,11 +737,7 @@ try {
 		"protobufjs",
 		"global-agent",
 	]) {
-		const expectedSuffix = `node_modules/${packageName}`;
-		assert(
-			semanticPackages.some((path) => path.endsWith(expectedSuffix)),
-			`Semantic CLI fixture is missing required upstream dependency ${packageName}`,
-		);
+		resolveInstalledPackageDir(semanticInstallDir, packageName);
 	}
 	const embeddingsPackageDir = join(
 		semanticInstallDir,
@@ -859,6 +754,12 @@ try {
 		`Semantic CLI fixture installed @codemem/embeddings ${installedEmbeddingsPackage.version}, expected ${packageVersion}`,
 	);
 	const ortPackageDir = resolveInstalledPackageDir(semanticInstallDir, "onnxruntime-node");
+	// The workspace policy blocks ONNX Runtime's postinstall. Exercise its skip
+	// path directly without enabling builds or downloading any extra providers.
+	run(process.execPath, ["./script/install.js"], ortPackageDir, {
+		...cliEnv,
+		ONNXRUNTIME_NODE_INSTALL: "skip",
+	});
 	const ortBinaryDir = join(ortPackageDir, "bin", "napi-v6", process.platform, process.arch);
 	const supportsOrtCpuBinary = !(process.platform === "darwin" && process.arch === "x64");
 	if (supportsOrtCpuBinary) {
@@ -1019,6 +920,12 @@ try {
 			if (existsSync(hiddenBindings[index])) renameSync(hiddenBindings[index], nativeBindings[index]);
 		}
 	}
+
+	smokeCaptureInspection(installDir, tempDir, { runtimeEnv });
+	await smokeTeamRecovery(installDir, tempDir, { runtimeEnv });
+	// The published release has its own dependency graph and npm prefix.
+	const publishedInstall = await smokeUpgradeFromPublished(installDir, tempDir, { runtimeEnv });
+	await smokeOlderPeerAfterRemoval(installDir, publishedInstall, tempDir, { runtimeEnv });
 
 	const isolatedAdapters = join(tempDir, "isolated-adapters");
 	await buildAdapterNormalizers(isolatedAdapters);
