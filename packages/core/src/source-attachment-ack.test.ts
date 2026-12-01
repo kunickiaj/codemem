@@ -13,6 +13,7 @@ import {
 import {
 	getOrCreateOpaqueProjectAssignment,
 	persistPrivateProjectAssignment,
+	readPrivateProjectAssignment,
 } from "./opaque-project-assignment.js";
 import { acknowledgeInstalledProjectAssignment } from "./source-attachment-ack.js";
 import {
@@ -78,28 +79,28 @@ function fixture({ persist = true } = {}) {
 		createsDestination: true,
 	};
 	install([prepared]);
-	if (persist)
-		expect(
-			persistPrivateProjectAssignment(db, key, {
-				localDeviceId: deviceId,
-				sourceGeneration: 1,
-				initiatorDeviceId: deviceId,
-				initiatorKeyId: keyId,
-				projectName,
-			}),
-		).toBe(true);
+	const persistAssignment = () =>
+		persistPrivateProjectAssignment(db, key, {
+			localDeviceId: deviceId,
+			sourceGeneration: 1,
+			initiatorDeviceId: deviceId,
+			initiatorKeyId: keyId,
+			projectName,
+		});
+	if (persist) expect(persistAssignment()).toBe(true);
 	const options = {
 		coordinatorUrl: "https://coordinator.example.test",
 		keysDir,
 		drainLegacySends: vi.fn(async () => true),
 		requestExecutor: vi.fn<RequestJsonExecutor>(async () => [503, null]),
 	};
-	return { key, options, publicKey, deviceId, prepared };
+	return { key, options, publicKey, deviceId, prepared, persistAssignment };
 }
 
 it("signs only opaque ACK fields after the exact durable pause is drained", async () => {
 	const f = fixture();
 	f.options.requestExecutor.mockImplementation(async (method, url, opts) => {
+		expect(db.inTransaction).toBe(false);
 		expect(f.options.drainLegacySends).toHaveBeenCalledWith({
 			sourceScopeId: request.sourceScopeId,
 			sourceGeneration: 1,
@@ -128,6 +129,41 @@ it("signs only opaque ACK fields after the exact durable pause is drained", asyn
 	});
 	expect(await acknowledgeInstalledProjectAssignment(db, f.key, f.options)).toBe(true);
 	expect(f.options.requestExecutor).toHaveBeenCalledOnce();
+});
+
+it("does not drain or send ACK for an assignment installed in an open transaction", async () => {
+	const f = fixture({ persist: false });
+	db.exec("BEGIN");
+	try {
+		expect(f.persistAssignment()).toBe(true);
+		expect(await acknowledgeInstalledProjectAssignment(db, f.key, f.options)).toBe(false);
+	} finally {
+		db.exec("ROLLBACK");
+	}
+	expect(readPrivateProjectAssignment(db, f.key)).toBeNull();
+	expect(f.options.requestExecutor).not.toHaveBeenCalled();
+	expect(f.options.drainLegacySends).not.toHaveBeenCalled();
+});
+
+it("does not send ACK when a transaction opens while draining legacy sends", async () => {
+	const f = fixture();
+	const drained = Promise.withResolvers<boolean>();
+	f.options.drainLegacySends.mockReturnValueOnce(drained.promise);
+	const acknowledgement = acknowledgeInstalledProjectAssignment(db, f.key, f.options);
+	expect(f.options.drainLegacySends).toHaveBeenCalledOnce();
+
+	db.exec("BEGIN");
+	try {
+		db.prepare(
+			"UPDATE legacy_source_private_assignments SET project_name = ? WHERE attempt_id = ?",
+		).run("Uncommitted Fixture Project", f.key.attemptId);
+		drained.resolve(true);
+		expect(await acknowledgement).toBe(false);
+	} finally {
+		db.exec("ROLLBACK");
+	}
+	expect(readPrivateProjectAssignment(db, f.key)?.projectName).toBe(projectName);
+	expect(f.options.requestExecutor).not.toHaveBeenCalled();
 });
 
 it.each([

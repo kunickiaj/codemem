@@ -61,6 +61,8 @@ export async function acknowledgeInstalledProjectAssignment(
 	options: AckOptions,
 ): Promise<boolean> {
 	try {
+		// A nested SQLite transaction only releases a savepoint. The candidate must be committed.
+		if (db.inTransaction) return false;
 		const url = ackUrl(options.coordinatorUrl);
 		const expected = db.transaction(() => ackCandidate(db, key))();
 		if (
@@ -74,6 +76,7 @@ export async function acknowledgeInstalledProjectAssignment(
 		const bodyBytes = Buffer.from(
 			JSON.stringify(sourceAttachmentAckFields(key, expected.sourceGeneration)),
 		);
+		if (db.inTransaction) return false;
 		const headers = db.transaction(() => {
 			if (!remainsAckCandidate(db, key, expected)) return null;
 			return buildAuthHeaders(
