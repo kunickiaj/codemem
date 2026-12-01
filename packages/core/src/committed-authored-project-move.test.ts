@@ -273,6 +273,32 @@ it.each(["shared", "private"] as const)(
 	},
 );
 
+it.each(["shared", "private"] as const)(
+	"preserves both copies when the destination already has a %s copy",
+	async (visibility) => {
+		const f = await committedFixture();
+		const occupied = addCopy(1);
+		addCopy(1);
+		db.prepare(
+			"UPDATE memory_items SET scope_id = ?, visibility = ? WHERE id = (SELECT MAX(id) FROM memory_items)",
+		).run(f.key.destinationScopeId, visibility);
+		const unrelated = addCopy(2);
+		const copies = db.prepare("SELECT * FROM memory_items WHERE import_key = ? ORDER BY id");
+		const before = copies.all(occupied);
+
+		expect(
+			await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+		).toMatchObject({ moved: 1, duplicateCopy: 1 });
+		expect(copies.all(occupied)).toEqual(before);
+		expect(scopeOf(unrelated)).toBe(f.key.destinationScopeId);
+		expect(ops().map(({ entity_id }) => entity_id)).toEqual([unrelated, unrelated]);
+		expect(
+			await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+		).toMatchObject({ moved: 0, duplicateCopy: 1 });
+		expect(copies.all(occupied)).toEqual(before);
+	},
+);
+
 it.each(["wrong key", "paused", "stale history", "denied destination"] as const)(
 	"does not back up or write a move with %s",
 	async (kind) => {

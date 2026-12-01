@@ -672,6 +672,9 @@ export async function restampCommittedNamedAttachment(
 	const { db } = store;
 	db.transaction(() => readyNamedAssignment(store, key))();
 	await ensureBackup(db);
+	const destinationCopy = db.prepare<[string, string]>(
+		"SELECT 1 FROM memory_items WHERE import_key = ? AND scope_id = ? LIMIT 1",
+	);
 	const counts: NamedMoveCounts = {
 		moved: 0,
 		duplicateCopy: 0,
@@ -688,7 +691,9 @@ export async function restampCommittedNamedAttachment(
 				const duplicated = duplicatedCopyKeys(db, rows);
 				for (const row of rows) {
 					const decision = namedRowDecision(store, row, assignment, {
-						duplicateCopy: duplicated.has(copyScopeKey(row.import_key, key.sourceScopeId)),
+						duplicateCopy:
+							duplicated.has(copyScopeKey(row.import_key, key.sourceScopeId)) ||
+							Boolean(destinationCopy.get(row.import_key, key.destinationScopeId)),
 					});
 					if (!decision) continue;
 					if (decision === "moved") moveNamedRow(store, key, row, assignment.proof, write);
