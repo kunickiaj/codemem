@@ -124,6 +124,46 @@ const UPDATED = `EXISTS (SELECT 1 FROM presence_records p, json_each(p.capabilit
 const MEMBERS_SQL = `SELECT m.device_id, ${UPDATED} AS updated, ${KEY_FILLED} AS key_filled
 	${MEMBERS} ${NOT_EXCLUDED} ORDER BY m.device_id`;
 
+/** Insert the scope, inherited grants and their audits inside the caller's checked batch. */
+export function projectMoveProvisioningStatements(input: {
+	boundary: string;
+	sourceScopeId: string;
+	groupId: string;
+	deviceId: string;
+	excluded: string;
+	now: string;
+}): { create: Statement[]; audit: Statement } {
+	const { boundary, sourceScopeId, groupId, deviceId, excluded, now } = input;
+	return {
+		create: [
+			{
+				sql: `INSERT INTO coordinator_scopes(scope_id, label, kind, authority_type, coordinator_id,
+				group_id, manifest_issuer_device_id, membership_epoch, manifest_hash, status, created_at, updated_at)
+				SELECT ?, ?, 'managed_project', 'coordinator', s.coordinator_id, s.group_id, NULL, 1, NULL,
+				'active', ?, ? ${SOURCE_SCOPE}`,
+				values: [boundary, boundary, now, now, sourceScopeId, groupId],
+			},
+			{
+				sql: `INSERT INTO coordinator_scope_memberships(scope_id, device_id, role, status,
+				membership_epoch, coordinator_id, group_id, manifest_issuer_device_id, manifest_hash,
+				signed_manifest_json, updated_at)
+				SELECT ?, m.device_id, m.role, 'active', 1, s.coordinator_id, s.group_id, NULL, NULL, NULL, ?
+				${AUTHORIZED_MEMBERS} ${NOT_EXCLUDED}`,
+				values: [boundary, now, sourceScopeId, groupId, excluded],
+			},
+		],
+		audit: {
+			sql: `INSERT INTO coordinator_scope_membership_audit_log(effect_id, action, scope_id, device_id,
+				role, status, membership_epoch, previous_role, previous_status, previous_membership_epoch,
+				coordinator_id, group_id, actor_type, actor_id, manifest_hash, created_at)
+				SELECT 'project-move:' || scope_id || ':' || device_id, 'grant', scope_id, device_id, role,
+				status, membership_epoch, NULL, NULL, NULL, coordinator_id, group_id, ?, ?, NULL, ?
+				FROM coordinator_scope_memberships WHERE scope_id = ?`,
+			values: [AUDIT_ACTOR, deviceId, now, boundary],
+		},
+	};
+}
+
 function rows<T>(result: unknown): T[] {
 	const found = (result as { results?: unknown } | null)?.results;
 	if (!Array.isArray(found)) throw new Error("project_move_incomplete");
@@ -284,26 +324,19 @@ export class ProjectMoveOperations implements CoordinatorProjectMoveStore {
 		const source = [input.sourceScopeId, input.groupId];
 		const excluded = JSON.stringify(input.excludedDeviceIds);
 		const boundaryMembers = "FROM coordinator_scope_memberships WHERE scope_id = ?";
+		const writes = projectMoveProvisioningStatements({
+			boundary,
+			sourceScopeId: input.sourceScopeId,
+			groupId: input.groupId,
+			deviceId: input.deviceId,
+			excluded,
+			now,
+		});
 		return [
 			check(`(${ASKER_SQL}) = ?`, [input.groupId, input.deviceId, asker]),
 			check(`(${BOUNDARY_USED_SQL}) = 0`, [boundary, boundary]),
 			check(`(${TEAM_REMOVAL_SEQ_SQL}) = ?`, [input.groupId, input.teamRemovalSeq]),
-			{
-				sql: `INSERT INTO coordinator_scopes(scope_id, label, kind, authority_type, coordinator_id,
-					group_id, manifest_issuer_device_id, membership_epoch, manifest_hash, status, created_at, updated_at)
-					SELECT ?, ?, 'managed_project', 'coordinator', s.coordinator_id, s.group_id, NULL, 1, NULL,
-					'active', ?, ? ${SOURCE_SCOPE}`,
-				values: [boundary, boundary, now, now, ...source],
-			},
-			// The older scope's authorized members as they are now, minus the exclusions.
-			{
-				sql: `INSERT INTO coordinator_scope_memberships(scope_id, device_id, role, status,
-					membership_epoch, coordinator_id, group_id, manifest_issuer_device_id, manifest_hash,
-					signed_manifest_json, updated_at)
-					SELECT ?, m.device_id, m.role, 'active', 1, s.coordinator_id, s.group_id, NULL, NULL, NULL, ?
-					${AUTHORIZED_MEMBERS} ${NOT_EXCLUDED}`,
-				values: [boundary, now, ...source, excluded],
-			},
+			...writes.create,
 			// The copy is not empty, and is complete: every member it had to copy has a
 			// key ID and runs 0.50.
 			check(
@@ -311,15 +344,7 @@ export class ProjectMoveOperations implements CoordinatorProjectMoveStore {
 				${NOT_EXCLUDED} AND NOT (${KEY_FILLED} AND ${UPDATED}))`,
 				[boundary, ...source, excluded],
 			),
-			{
-				sql: `INSERT INTO coordinator_scope_membership_audit_log(effect_id, action, scope_id, device_id,
-					role, status, membership_epoch, previous_role, previous_status, previous_membership_epoch,
-					coordinator_id, group_id, actor_type, actor_id, manifest_hash, created_at)
-					SELECT 'project-move:' || scope_id || ':' || device_id, 'grant', scope_id, device_id, role,
-					status, membership_epoch, NULL, NULL, NULL, coordinator_id, group_id, ?, ?, NULL, ?
-					${boundaryMembers}`,
-				values: [AUDIT_ACTOR, input.deviceId, now, boundary],
-			},
+			writes.audit,
 			// The log names what the copy wrote, the members the exclusions left out, and the
 			// members without an Ed25519 key.
 			{
