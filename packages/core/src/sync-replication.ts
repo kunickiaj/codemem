@@ -4222,6 +4222,8 @@ export interface LegacySourceInboundWindow {
 	admission?: LegacySourceAdmission;
 	/** The original authenticated window, including rows removed by visibility filters. */
 	originalOps?: readonly ReplicationOp[];
+	/** A mixed pull already holds its cursor on any rejection and must report that rejection. */
+	preserveScopeRejection?: boolean;
 }
 
 function cleanupCreationSourceIds(
@@ -5562,7 +5564,7 @@ export function applyReplicationOps(
 			requireLegacyInboundWindow(db, ops, options);
 			const result = applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
 			// No op applied in a rejected batch. Preserve cutoff refusals against the unchanged rows.
-			if (result.rejected > 0) {
+			if (result.rejected > 0 && !window.preserveScopeRejection) {
 				for (const op of ops) requireLegacyInboundStoredScopes(db, op, options);
 			}
 			return result;

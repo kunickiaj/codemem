@@ -2620,7 +2620,40 @@ async function pullDefaultScope(
 	return { kind: "ops", payload, ops };
 }
 
-type AppliedReplicationOps = ReturnType<typeof applyReplicationOps>;
+type AppliedReplicationOps = Pick<ReturnType<typeof applyReplicationOps>, "applied" | "errors">;
+
+function applyMixedWindow(
+	context: SyncExchangeContext,
+	peer: NegotiatedPeerExchange,
+	ops: ReplicationOp[],
+) {
+	const admitted = {
+		peerDeviceId: context.peerDeviceId,
+		pinnedFingerprint: context.pinnedFingerprint,
+	};
+	const inboundScopeValidation =
+		peer.capabilities.negotiated === "unsupported" ? { ...admitted, enabled: false } : admitted;
+	try {
+		return applyReplicationOps(context.db, ops, context.deviceId, context.scanner, {
+			...RECEIVE_WINDOW_OPTIONS,
+			activityPeerDeviceId: context.peerDeviceId,
+			inboundScopeValidation,
+			keysDir: context.keysDir,
+			legacySourceInbound: {
+				scopeIds: context.directPost?.scopeIds ?? new Set(),
+				preserveScopeRejection: true,
+			},
+		});
+	} catch (error) {
+		if (
+			!(error instanceof TransferPausedError) ||
+			!legacySourceTransportScopes(context.db)?.has(error.scopeId)
+		)
+			throw error;
+		// The apply transaction rolled back the entire window. Push and scoped receives can proceed.
+		return null;
+	}
+}
 
 async function applyPulledDefaultOps(
 	context: SyncExchangeContext,
@@ -2628,12 +2661,6 @@ async function applyPulledDefaultOps(
 	pulled: PulledDefaultOps,
 	lastApplied: string | null,
 ): Promise<{ applied: AppliedReplicationOps; lastApplied: string | null }> {
-	const admitted = {
-		peerDeviceId: context.peerDeviceId,
-		pinnedFingerprint: context.pinnedFingerprint,
-	};
-	const inboundScopeValidation =
-		peer.capabilities.negotiated === "unsupported" ? { ...admitted, enabled: false } : admitted;
 	// Ops of a paused scope wait for a later pass. The rest apply, and the cursor stops before them.
 	const window = holdPausedOps(
 		context.db,
@@ -2644,15 +2671,8 @@ async function applyPulledDefaultOps(
 		},
 		pinnedTransferPeer(context.db, context.peerDeviceId),
 	);
-	const applied = applyReplicationOps(context.db, window.ops, context.deviceId, context.scanner, {
-		...RECEIVE_WINDOW_OPTIONS,
-		activityPeerDeviceId: context.peerDeviceId,
-		inboundScopeValidation,
-		keysDir: context.keysDir,
-		...(context.directPost && {
-			legacySourceInbound: { scopeIds: context.directPost.scopeIds, originalOps: window.ops },
-		}),
-	});
+	const applied = applyMixedWindow(context, peer, window.ops);
+	if (!applied) return { applied: { applied: 0, errors: [] }, lastApplied };
 	if (applied.rejected > 0) {
 		const firstReason = applied.rejections[0]?.reason ?? "scope_rejected";
 		throw new Error(`inbound scope rejected:${firstReason}`);
