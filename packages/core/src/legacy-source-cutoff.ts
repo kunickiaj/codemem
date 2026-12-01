@@ -25,6 +25,34 @@ export function requireLegacySourceGeneration(
 		throw new TransferPausedError(sourceScopeId);
 }
 
+export interface LegacySourceAdmission {
+	readonly sourceScopeId: string;
+	readonly generation: number;
+}
+
+export function requireLegacySourceAdmission(
+	db: Database,
+	sourceScopeId: string,
+	admission: LegacySourceAdmission | undefined,
+): void {
+	if (admission?.sourceScopeId !== sourceScopeId) throw new TransferPausedError(sourceScopeId);
+	requireLegacySourceGeneration(db, sourceScopeId, admission.generation);
+}
+
+export function hasCurrentLegacyAdmission(
+	db: Database,
+	sourceScopeId: string,
+	admission: LegacySourceAdmission | undefined,
+): boolean {
+	try {
+		requireLegacySourceAdmission(db, sourceScopeId, admission);
+		return true;
+	} catch (error) {
+		if (!(error instanceof TransferPausedError)) throw error;
+		return false;
+	}
+}
+
 export type LegacySourceCutoffRefusal =
 	| "source_state_unavailable"
 	| "source_paused"
@@ -33,6 +61,13 @@ export type LegacySourceCutoffRefusal =
 	| "origin_conflict"
 	| "participant_origin"
 	| "participant_author_unclassified";
+
+export interface LegacySourceCutoffSelection {
+	scopeIds: ReadonlySet<string>;
+	admission?: LegacySourceAdmission;
+	/** Observation only. It can run inside the payload's read transaction. */
+	onRefusal?: (scopeId: string, reason: LegacySourceCutoffRefusal) => void;
+}
 
 type LegacySourceSend = {
 	sourceScopeId: string;
