@@ -463,10 +463,7 @@ export async function syncDaemonTick(
 			dbPath,
 			limit: opsLimit,
 			scanner,
-			reachability:
-				route && testNamedAttachment
-					? { ...route, legacySourceScopeIds: testNamedAttachment.sourceScopeIds }
-					: route,
+			reachability: namedAttachmentRoute(route, testNamedAttachment),
 		});
 		results.push({
 			ok: result.ok,
@@ -477,6 +474,16 @@ export async function syncDaemonTick(
 	}
 
 	return results;
+}
+
+function namedAttachmentRoute(
+	route: SyncReachabilityOptions | undefined,
+	selection?: TestNamedAttachmentSelection,
+) {
+	if (!selection || !route) return route;
+	// The durable source pin now guards the ordinary direct pass. A relay
+	// placeholder must not suppress that pass when the fixture runs without relay.
+	return route.relay ? { ...route, legacySourceScopeIds: selection.sourceScopeIds } : undefined;
 }
 
 // ---------------------------------------------------------------------------

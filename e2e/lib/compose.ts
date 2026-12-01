@@ -241,6 +241,23 @@ export class ComposeManager {
 		});
 	}
 
+	/** Read only process and network state. Full inspect output can include fixture credentials. */
+	serviceProcessState(service: string, artifactName: string): unknown {
+		const ids = this.serviceOperation(["ps", "--all", "--quiet", service], `${artifactName}-id`);
+		const id = ids.stdout.trim();
+		if (!/^[a-f0-9]{12,64}$/u.test(id)) throw new Error(`Expected one container for ${service}`);
+		const result = this.run("docker", [
+			"inspect", "--type", "container", "--format",
+			`{"id":{{json .Id}},"state":{{json .State}},"networks":{{json .NetworkSettings.Networks}}}`,
+			id,
+		], {
+			artifactsDir: this.options.artifactsDir,
+			artifactName,
+			timeoutMs: RESOURCE_INSPECTION_TIMEOUT_MS,
+		});
+		return JSON.parse(result.stdout) as unknown;
+	}
+
 	hasProjectResources(artifactName: string): boolean {
 		const projectFilter = `label=com.docker.compose.project=${this.options.projectName}`;
 		const containers = this.run(

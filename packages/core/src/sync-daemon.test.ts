@@ -148,7 +148,11 @@ it("installs a private assignment during the normal tick and keeps the source pa
 			join(dir, "keys"),
 			undefined,
 			undefined,
-			undefined,
+			{
+				scopeId: key.sourceScopeId,
+				logicalOrigin: "https://relay.example.test",
+				legacySourceScopeIds: selection.sourceScopeIds,
+			},
 			undefined,
 			selection,
 		);
@@ -160,6 +164,11 @@ it("installs a private assignment during the normal tick and keeps the source pa
 		expect(db.prepare("SELECT last_error FROM sync_daemon_state").pluck().get()).toBeNull();
 		expect(readPrivateProjectAssignment(db, key)?.projectName).toBe("Fixture");
 		expect(db.prepare("SELECT count(*) FROM replication_ops").pluck().get()).toBe(0);
+		expect(runSyncPass).toHaveBeenCalledWith(
+			expect.any(Database),
+			"fixture-peer",
+			expect.objectContaining({ reachability: undefined }),
+		);
 	} finally {
 		vi.unstubAllEnvs();
 		vi.mocked(coordinatorEnabled).mockReturnValue(false);
