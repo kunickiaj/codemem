@@ -1182,7 +1182,7 @@ function pausedOnRefusal<T extends { ok: boolean; error?: string }>(result: T, s
 interface LegacySourceReadSelection {
 	/** Explicit scoped ops support. Never supplied by the ordinary sync pass. */
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
-	/** Explicit paired direct snapshot support, separate from scoped ops. */
+	/** Explicit paired scoped snapshot support, separate from scoped ops. */
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 }
 
@@ -1215,8 +1215,8 @@ interface ScopedPeerPullOptions extends LegacySourceReadSelection {
 	validateCurrentAuthorization?: () => void;
 	/** Must finish synchronously before the inbound cursor can be cleared. */
 	invalidateCompletedBoundary?: () => void;
-	/** Channel completion belongs to the same transaction as selected ops and their cursor. */
-	completeSelectedOps?: () => void;
+	/** Channel completion belongs to the transaction that applies selected content and progress. */
+	completeSelectedPull?: () => void;
 }
 
 // Read-ahead is a hint, separate from the durable cursor. A restart can safely
@@ -1861,7 +1861,7 @@ function applyOptedScopedOps(
 			if (applied.errors.length || applied.rejected) throw new Error("scoped ops apply incomplete");
 			queueVectorBackfillForIncrementalSync(db, applied.vectorWork);
 			const ack = writeScopedIncrementalCursor(db, options, lastApplied, payload.next_cursor);
-			options.completeSelectedOps?.();
+			options.completeSelectedPull?.();
 			return { applied, ack };
 		})
 		.immediate();
@@ -1893,8 +1893,8 @@ async function receiveOptedScopedSnapshot(
 ): Promise<SyncScopeResult> {
 	const { scope, peerDeviceId, deviceId, scanner, baseUrl } = options;
 	const scopeId = scope.scope_id;
-	if (options.sourceDeviceId) throw new TransferPausedError(scopeId);
-	const merge = hasLocalRowsInScope(db, scopeId);
+	// A source-only snapshot cannot replace copies authored by other devices.
+	const merge = Boolean(options.sourceDeviceId) || hasLocalRowsInScope(db, scopeId);
 	const reset: SyncResetRequired = {
 		...scope.sync_reset,
 		scope_id: scopeId,
@@ -1905,8 +1905,12 @@ async function receiveOptedScopedSnapshot(
 		requireOptedScopedOpsAccess(db, options);
 		requireLegacySourceAdmission(db, scopeId, window.admission);
 	};
+	const bootstrap = scopedBootstrapOptions(db, options);
 	const { items } = await fetchAllSnapshotPages(baseUrl, reset, deviceId, {
-		...scopedBootstrapOptions(db, options),
+		...bootstrap,
+		pageSize: options.sourceDeviceId
+			? Math.min(options.limit, bootstrap.pageSize)
+			: bootstrap.pageSize,
 		legacySourceSnapshot: { admission: window.admission },
 		beforeRequest: checkAccess,
 	});
@@ -1924,6 +1928,7 @@ async function receiveOptedScopedSnapshot(
 					? "needs_attention:shared_memories_appeared_during_bootstrap"
 					: null;
 			},
+			onApplied: options.completeSelectedPull,
 		}),
 		scopeId,
 	);
