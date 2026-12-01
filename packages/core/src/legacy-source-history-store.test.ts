@@ -15,6 +15,7 @@ import {
 	installAuthoritativeLegacySourceHistory,
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 	readLegacySourceHistoryState,
+	stageLegacySourceHistoryRefresh,
 	stageLegacySourceWithoutHistory,
 } from "./legacy-source-history-store.js";
 
@@ -188,6 +189,18 @@ it("binds even an empty history to its group", () => {
 	expect(() =>
 		installAuthoritativeLegacySourceHistory(db, { ...response([]), groupId: other.groupId }, other),
 	).toThrow("legacy_source_history_authority_conflict");
+	expect(state()).toEqual({ kind: "installed", generation: 0 });
+});
+
+it("reserves the selected group before history and rolls back a conflicting selection", () => {
+	stageLegacySourceHistoryRefresh(db, request.groupId, new Set([sourceScopeId]));
+	const other = { ...request, groupId: "other" };
+	expect(() =>
+		stageLegacySourceHistoryRefresh(db, other.groupId, new Set(["also-selected", sourceScopeId])),
+	).toThrow("legacy_source_history_authority_conflict");
+	expect(readLegacySourceHistoryState(db, "also-selected")).toEqual({ kind: "untracked" });
+	expect(state()).toEqual({ kind: "history_required" });
+	install();
 	expect(state()).toEqual({ kind: "installed", generation: 0 });
 });
 
