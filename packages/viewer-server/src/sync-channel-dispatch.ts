@@ -155,6 +155,7 @@ export function createSyncChannelDispatcher(options: {
 	readonly maxEntryBytes?: number;
 	readonly legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 	readonly legacySourceChannelSnapshotScopeIds?: ReadonlySet<string>;
+	readonly legacySourceChannelPostScopeIds?: ReadonlySet<string>;
 }): (request: SyncChannelRequest) => Promise<SyncChannelResponse> {
 	const storeFactory = options.storeFactory.bind(options);
 	const peers = new WeakMap<Request, NoiseChannelPeer>();
@@ -163,6 +164,7 @@ export function createSyncChannelDispatcher(options: {
 		mode: channelMode(options.mode ?? "relay", peers, options.maxEntryBytes),
 		legacySourceChannelOpsScopeIds: options.legacySourceChannelOpsScopeIds,
 		legacySourceChannelSnapshotScopeIds: options.legacySourceChannelSnapshotScopeIds,
+		legacySourceChannelPostScopeIds: options.legacySourceChannelPostScopeIds,
 		syncRequestRateLimit: options.limiter ? { limiter: options.limiter } : undefined,
 	});
 	return async (input) => {

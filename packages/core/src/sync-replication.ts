@@ -3246,6 +3246,7 @@ function outboundReceiptDecision(
 		return updated ? { op: { ...op, payload_json: toJson(updated) } } : decision;
 	} catch (error) {
 		if (!(error instanceof TransferPausedError)) throw error;
+		options.cutoff.onRefusal?.(scopeId, "source_receipt_unavailable");
 		return { refusal: { reason: "scope_filter", scope_id: scopeId, projectMoveHeld: true } };
 	}
 }

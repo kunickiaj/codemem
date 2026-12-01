@@ -184,6 +184,7 @@ function assertSignedScope(f: Fixture) {
 const sourceField = LEGACY_SOURCE_GENERATION_PARAM;
 const sourceSelection = { legacySourceChannelOpsScopeIds: new Set([SCOPE]) };
 const snapshotSelection = { legacySourceChannelSnapshotScopeIds: new Set([SCOPE]) };
+const postSelection = { legacySourceChannelPostScopeIds: new Set([SCOPE]) };
 
 function installChannelHistory(
 	f: Fixture,
@@ -251,6 +252,165 @@ function seedSelectedProgress(f: Fixture) {
 	return selectedProgress(f);
 }
 
+async function selectedPostFixture(mode: "relay" | "noise-direct" = "relay") {
+	const f = await fixture({ mode, ...sourceSelection, ...postSelection });
+	for (const side of ["client", "remote"] as const) installChannelHistory(f, side);
+	incremental(f);
+	return f;
+}
+
+function selectedPost(f: Fixture) {
+	return syncScopedChannelOnce({ ...f.options, ...sourceSelection, ...postSelection });
+}
+
+function channelSendReceipts(f: Fixture) {
+	const table = f.client.db
+		.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sync_transfer_receipts'")
+		.get();
+	return table
+		? f.client.db
+				.prepare(
+					"SELECT transfer_id FROM sync_transfer_receipts WHERE direction = 'send' ORDER BY transfer_id",
+				)
+				.pluck()
+				.all()
+		: [];
+}
+
+it.each(["relay", "noise-direct"] as const)(
+	"pairs a generation-bound signed scoped POST over %s",
+	async (mode) => {
+		const f = await selectedPostFixture(mode);
+		for (const side of ["client", "remote"] as const) installChannelHistory(f, side, "cancelled");
+		const op = f.seed("client", "admitted-channel-post");
+		f.control.afterDispatch = (request, response) => {
+			if (request.method === "POST") {
+				expect(JSON.parse(Buffer.from(request.bodyBytes).toString())).toMatchObject({
+					scope_id: SCOPE,
+					[sourceField]: 1,
+				});
+				expect(JSON.parse(Buffer.from(response.bodyBytes).toString())).toMatchObject({
+					scope_id: SCOPE,
+					[sourceField]: 1,
+					applied: 1,
+				});
+			}
+			return response;
+		};
+		expect(await selectedPost(f)).toMatchObject({ ok: true, opsOut: 1 });
+		expect(ids(f, "remote")).toEqual(["admitted-channel-post"]);
+		expect(outboundAck(f)).toBe(`${op.created_at}|${op.op_id}`);
+		expect(channelSendReceipts(f)).toEqual([op.op_id]);
+		expect(cursor(f)[0]).toBe(INITIAL_CURSOR);
+		assertSignedScope(f);
+	},
+);
+
+it("repeats a stale signed channel POST only after matching history is installed", async () => {
+	const f = await selectedPostFixture();
+	const op = f.seed("client", "retry-stale-channel-post");
+	const statuses: number[] = [];
+	f.control.beforeDispatch = (request) => {
+		if (request.method === "POST" && !statuses.length)
+			installChannelHistory(f, "remote", "cancelled");
+	};
+	f.control.afterDispatch = (request, response) => {
+		if (request.method === "POST") statuses.push(response.status);
+		return response;
+	};
+	expect(await selectedPost(f)).toMatchObject({ paused: true, opsOut: 0 });
+	expect(ids(f, "remote")).toEqual([]);
+	expect(outboundAck(f)).toBeNull();
+	expect(channelSendReceipts(f)).toEqual([]);
+	installChannelHistory(f, "client", "cancelled");
+	expect(await selectedPost(f)).toMatchObject({ ok: true, opsOut: 1 });
+	expect(statuses).toEqual([503, 200]);
+	expect(
+		posts(f).map(({ bodyBytes }) => JSON.parse(Buffer.from(bodyBytes).toString())[sourceField]),
+	).toEqual([0, 1]);
+	expect(outboundAck(f)).toBe(`${op.created_at}|${op.op_id}`);
+	expect(channelSendReceipts(f)).toEqual([op.op_id]);
+	expect(ids(f, "remote")).toEqual(["retry-stale-channel-post"]);
+});
+
+it("does not put a stale selected body on the channel while opening its POST connection", async () => {
+	const f = await selectedPostFixture();
+	f.seed("client", "blocked-before-signing");
+	f.control.beforeOpen = () => {
+		if (f.requests.length === 2) installChannelHistory(f, "client", "prepared");
+	};
+	expect(await selectedPost(f)).toMatchObject({ paused: true, opsOut: 0 });
+	expect(posts(f)).toEqual([]);
+	expect(ids(f, "remote")).toEqual([]);
+	expect(outboundAck(f)).toBeNull();
+	expect(channelSendReceipts(f)).toEqual([]);
+});
+
+it.each(["generation", "echo", "boundary", "ACK write"] as const)(
+	"does not record a send receipt or ACK after a selected POST loses %s",
+	async (kind) => {
+		const f = await selectedPostFixture();
+		f.seed("client", "unacknowledged-channel-post");
+		f.control.afterDispatch = (request, response) => {
+			if (request.method !== "POST") return response;
+			expect(response.status).toBe(200);
+			if (kind === "generation") installChannelHistory(f, "client", "cancelled");
+			if (kind === "boundary")
+				f.client.db
+					.prepare("UPDATE sync_channel_progress SET snapshot_id = ? WHERE scope_id = ?")
+					.run("different-boundary", SCOPE);
+			if (kind === "ACK write")
+				f.client.db.exec(`CREATE TRIGGER fail_selected_post_ack BEFORE UPDATE OF last_acked_cursor
+					ON sync_channel_progress BEGIN SELECT RAISE(ABORT, 'controlled ACK write failure'); END`);
+			if (kind !== "echo") return response;
+			const body = JSON.parse(Buffer.from(response.bodyBytes).toString()) as Record<
+				string,
+				unknown
+			>;
+			return { ...response, bodyBytes: bytes({ ...body, [sourceField]: 1 }) };
+		};
+		expect(await selectedPost(f)).toMatchObject({ ok: false, opsOut: 0 });
+		expect(ids(f, "remote")).toEqual(["unacknowledged-channel-post"]);
+		expect(outboundAck(f)).toBeNull();
+		expect(channelSendReceipts(f)).toEqual([]);
+	},
+);
+
+it("holds a signed scoped POST with missing, stale or mismatched admission", async () => {
+	const f = await selectedPostFixture();
+	const op = f.seed("client", "refused-channel-post");
+	const dispatch = createSyncChannelDispatcher({
+		storeFactory: f.remote.storeFactory,
+		...sourceSelection,
+		...postSelection,
+	});
+	const body = { scope_id: SCOPE, sync_capability: "scoped", ops: [op] };
+	const target = "/v1/ops";
+	for (const candidate of [
+		body,
+		{ ...body, [sourceField]: 1 },
+		{ ...body, [sourceField]: "0" },
+		{ ...body, [sourceField]: 0, ops: [{ ...op, scope_id: "wrong-op-scope" }] },
+	]) {
+		const response = await dispatch(
+			signedRequest(f.remote, { method: "POST", target, bodyBytes: bytes(candidate) }),
+		);
+		expect(response.status).toBe(503);
+		expect(ids(f, "remote")).toEqual([]);
+	}
+	const readOnly = createSyncChannelDispatcher({
+		storeFactory: f.remote.storeFactory,
+		...sourceSelection,
+	});
+	const request = signedRequest(f.remote, {
+		method: "POST",
+		target,
+		bodyBytes: bytes({ ...body, [sourceField]: 0 }),
+	});
+	expect((await readOnly(request)).status).toBe(503);
+	expect(ids(f, "remote")).toEqual([]);
+});
+
 const selectedSnapshotBoundary = {
 	generation: 7,
 	snapshot_id: "selected-channel-snapshot",
@@ -287,8 +447,10 @@ const oldMoveReceipt = {
 	source_generation: 1,
 };
 
-async function snapshotMoveFixture() {
-	const f = await fixture(movedSnapshotSelection);
+async function snapshotMoveFixture(
+	options: Parameters<typeof fixture>[0] = movedSnapshotSelection,
+) {
+	const f = await fixture(options);
 	for (const db of [f.client.db, f.remote.store.db]) {
 		db.prepare(`INSERT INTO replication_scopes
 			(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
@@ -311,10 +473,10 @@ function installMoveHistory(
 	f: Fixture,
 	side: "client" | "remote",
 	latest?: "cancelled" | "prepared",
+	author = f.remote.localDeviceId,
 	scopes = { source: moveSource, destination: SCOPE },
 ) {
 	const db = side === "client" ? f.client.db : f.remote.store.db;
-	const author = f.remote.localDeviceId;
 	const request = { groupId: "fixture-group", sourceScopeId: scopes.source, nonce: "move-history" };
 	const first: LegacySourceHistoryEntry = {
 		key: {
@@ -360,6 +522,120 @@ function installMoveHistory(
 		request,
 	);
 }
+
+const otherPostSelection = { legacySourceChannelPostScopeIds: new Set([moveSource]) };
+
+async function unrelatedPostFixture() {
+	const f = await snapshotMoveFixture(otherPostSelection);
+	incremental(f);
+	return f;
+}
+
+function seedUnrelatedPost(f: Fixture, withReceipt: boolean) {
+	const op = f.seed("client", "a-unrelated-move");
+	const remote = f.remote.store.db;
+	const payload = JSON.parse(op.payload_json ?? "{}");
+	expect(
+		applyReplicationOps(
+			remote,
+			[
+				{
+					...op,
+					op_id: `${op.op_id}-old`,
+					scope_id: moveSource,
+					payload_json: JSON.stringify({
+						...payload,
+						scope_id: moveSource,
+						body_text: "Retained source copy",
+					}),
+				},
+			],
+			f.remote.localDeviceId,
+		),
+	).toMatchObject({ applied: 1 });
+	ensureMemorySourceIdentitySchema(remote);
+	remote.transaction(() =>
+		verifyAuthenticatedMemorySource(remote, {
+			entityId: op.entity_id,
+			verifiedPeerDeviceId: f.remote.peerDeviceId,
+		}),
+	)();
+	const metadata = {
+		clock_device_id: f.remote.peerDeviceId,
+		last_scope_reassignment: {
+			operation_id: "fixture-op-move",
+			memory_id: op.entity_id,
+			old_scope_id: moveSource,
+			new_scope_id: SCOPE,
+			revision: 2,
+			side: "new",
+		},
+		...(withReceipt ? { [LEGACY_SOURCE_RECEIPT_FIELD]: oldMoveReceipt } : {}),
+	};
+	f.client.db
+		.prepare("UPDATE memory_items SET metadata_json = ?, rev = 2 WHERE import_key = ?")
+		.run(JSON.stringify(metadata), op.entity_id);
+	f.client.db
+		.prepare("UPDATE replication_ops SET payload_json = ?, clock_rev = 2 WHERE op_id = ?")
+		.run(JSON.stringify({ ...payload, metadata_json: metadata }), op.op_id);
+	return op;
+}
+
+function postCopyScopes(f: Fixture, entityId: string) {
+	return f.remote.store.db
+		.prepare("SELECT scope_id FROM memory_items WHERE import_key = ? ORDER BY scope_id")
+		.pluck()
+		.all(entityId);
+}
+
+it.each([
+	"refreshed proof",
+	"sender pause",
+	"receiver-only copy",
+	"receipt changes after reply",
+] as const)("keeps unrelated scoped POST traffic working with %s", async (kind) => {
+	const f = await unrelatedPostFixture();
+	const moved = seedUnrelatedPost(f, kind !== "receiver-only copy");
+	const plain = f.seed("client", "z-unrelated-plain");
+	const author = f.remote.peerDeviceId;
+	installMoveHistory(f, "client", kind === "sender pause" ? "prepared" : "cancelled", author);
+	installMoveHistory(f, "remote", "cancelled", author);
+	const replies: Array<{ status: number; scopeId: unknown }> = [];
+	f.control.afterDispatch = (request, response) => {
+		if (request.method !== "POST") return response;
+		const reply = JSON.parse(Buffer.from(response.bodyBytes).toString()) as Record<string, unknown>;
+		replies.push({ status: response.status, scopeId: reply.scope_id });
+		expect(JSON.parse(Buffer.from(request.bodyBytes).toString())).not.toHaveProperty(sourceField);
+		if (kind === "receipt changes after reply")
+			f.client.db
+				.prepare("UPDATE memory_items SET metadata_json = '{}' WHERE import_key = ?")
+				.run(moved.entity_id);
+		return response;
+	};
+	const result = await syncScopedChannelOnce({ ...f.options, ...otherPostSelection });
+	if (kind === "refreshed proof") {
+		expect(result).toMatchObject({ ok: true, opsOut: 2 });
+		expect(postCopyScopes(f, moved.entity_id)).toEqual([SCOPE]);
+		expect(outboundAck(f)).toBe(`${plain.created_at}|${plain.op_id}`);
+		expect(channelSendReceipts(f)).toEqual([moved.op_id, plain.op_id]);
+	} else {
+		expect(result).toMatchObject({ paused: true, opsOut: 1 });
+		expect(postCopyScopes(f, moved.entity_id)).toEqual([
+			kind === "receipt changes after reply" ? SCOPE : moveSource,
+		]);
+		expect(outboundAck(f)).toBeNull();
+		expect(channelSendReceipts(f)).toEqual([plain.op_id]);
+	}
+	expect(postCopyScopes(f, plain.entity_id)).toEqual([SCOPE]);
+	if (kind === "receiver-only copy")
+		expect(replies).toEqual([
+			{ status: 503, scopeId: undefined },
+			{ status: 503, scopeId: undefined },
+			{ status: 200, scopeId: SCOPE },
+		]);
+	else expect(replies).toEqual([{ status: 200, scopeId: SCOPE }]);
+	assertSignedScope(f);
+});
 
 function seedSnapshotMove(f: Fixture, { large = false, freshReceiver = false } = {}) {
 	// Two ordinary payload lengths exceed one real Viewer page; stable keys order the move first.
@@ -596,7 +872,7 @@ it.each([
 it("bootstraps an author reassignment without the previous destination's receipt", async () => {
 	const f = await snapshotMoveFixture();
 	const moved = seedSnapshotMove(f, { freshReceiver: true });
-	installMoveHistory(f, "remote", undefined, {
+	installMoveHistory(f, "remote", undefined, f.remote.localDeviceId, {
 		source: "original-source",
 		destination: moveSource,
 	});

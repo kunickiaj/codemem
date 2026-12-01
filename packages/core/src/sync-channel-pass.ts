@@ -16,6 +16,16 @@ import {
 	snapshotResumeCursor,
 } from "./coordinator-free-lane.js";
 import type { Database } from "./db.js";
+import {
+	captureLegacySourceAdmission,
+	type LegacySourceAdmission,
+	type LegacySourceCutoffSelection,
+	requireLegacySourceAdmission,
+} from "./legacy-source-cutoff.js";
+import {
+	legacySourceGenerationFields,
+	legacySourceResponseMatches,
+} from "./legacy-source-generation-wire.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { createPeerHttpExecutor, type PeerHttpConnectionFactory } from "./peer-http-client.js";
 import { adoptPeerHttpConnection } from "./peer-http-client-lifecycle.js";
@@ -58,11 +68,16 @@ import {
 	opsStillSendableToPeer,
 	setReplicationCursor,
 } from "./sync-replication.js";
-import { isTransferPausedReply, parseSyncScopeRequest } from "./sync-scope-protocol.js";
+import {
+	isTransferPausedReply,
+	parseSyncScopeRequest,
+	TRANSFER_PAUSED_ERROR,
+} from "./sync-scope-protocol.js";
 import {
 	recordSyncTransferObservation,
 	recordSyncTransferReceipts,
 } from "./sync-transfer-activity.js";
+import { TransferPausedError } from "./transitioned-transfer-window.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 const MAX_BODY_BYTES = 1_048_576;
@@ -79,16 +94,21 @@ export interface ScopedChannelSyncOptions {
 	limit?: number;
 	signal?: AbortSignal;
 	deadlineMs?: number;
-	/** Explicit generation-bound scoped ops pulls. The selected scope does not push. */
+	/** Explicit generation-bound scoped ops pulls. */
 	legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 	/** Explicit generation-bound source-only snapshot pulls, separate from ops. */
 	legacySourceChannelSnapshotScopeIds?: ReadonlySet<string>;
+	/** Explicit generation-bound POST scopes. Also fences writes into these scopes from other scopes. */
+	legacySourceChannelPostScopeIds?: ReadonlySet<string>;
 }
 
 /** Sync without a coordinator runs in the default scope's place, so it names no scope. */
 export type CoordinatorFreeChannelSyncOptions = Omit<
 	ScopedChannelSyncOptions,
-	"scopeId" | "legacySourceChannelOpsScopeIds" | "legacySourceChannelSnapshotScopeIds"
+	| "scopeId"
+	| "legacySourceChannelOpsScopeIds"
+	| "legacySourceChannelSnapshotScopeIds"
+	| "legacySourceChannelPostScopeIds"
 >;
 
 type ChannelInput = ScopedChannelSyncOptions & { coordinatorFreeLane?: boolean };
@@ -290,6 +310,11 @@ function mayPauseForSnapshotReceipt(context: Context, method: string, path: stri
 	);
 }
 
+function channelPostScopes(context: Context) {
+	if (!context.coordinatorFreeLane && context.legacySourceChannelPostScopeIds?.size)
+		return context.legacySourceChannelPostScopeIds;
+}
+
 function checkChannelReply(
 	context: Context,
 	method: string,
@@ -300,7 +325,9 @@ function checkChannelReply(
 	const selected = isSelectedChannelRead(context, method, url.pathname);
 	if (
 		isTransferPausedReply(status, payload) &&
-		(selected || mayPauseForSnapshotReceipt(context, method, url.pathname))
+		(selected ||
+			mayPauseForSnapshotReceipt(context, method, url.pathname) ||
+			(method === "POST" && url.pathname === "/v1/ops" && channelPostScopes(context)))
 	)
 		return;
 	if (!selected && method === "GET" && url.pathname !== "/v1/status" && status === 200 && payload)
@@ -432,10 +459,15 @@ function loadOutbound(
 		) as ReplicationOp[];
 }
 
-function pushBody(scopeId: string, ops: ReplicationOp[]): Buffer {
+function pushBody(
+	scopeId: string,
+	ops: ReplicationOp[],
+	admission?: LegacySourceAdmission,
+): Buffer {
 	return Buffer.from(
 		JSON.stringify({
 			scope_id: scopeId,
+			...legacySourceGenerationFields(scopeId, admission),
 			ops,
 			sync_capability: "scoped",
 			sync_features: LOCAL_SYNC_FEATURES,
@@ -443,14 +475,18 @@ function pushBody(scopeId: string, ops: ReplicationOp[]): Buffer {
 	);
 }
 
-function planBatches(scopeId: string, ops: ReplicationOp[]): ReplicationOp[][] {
+function planBatches(
+	scopeId: string,
+	ops: ReplicationOp[],
+	admission?: LegacySourceAdmission,
+): ReplicationOp[][] {
 	if (ops.length === 0) return [];
-	if (pushBody(scopeId, ops).length <= MAX_BODY_BYTES) return [ops];
+	if (pushBody(scopeId, ops, admission).length <= MAX_BODY_BYTES) return [ops];
 	if (ops.length === 1) throw new Error("channel operation too large");
 	const middle = Math.floor(ops.length / 2);
 	return [
-		...planBatches(scopeId, ops.slice(0, middle)),
-		...planBatches(scopeId, ops.slice(middle)),
+		...planBatches(scopeId, ops.slice(0, middle), admission),
+		...planBatches(scopeId, ops.slice(middle), admission),
 	];
 }
 
@@ -485,12 +521,20 @@ function laneOf(context: Context) {
 
 type DecideBatch = (context: Context, batch: ReplicationOp[]) => ReplicationOp[];
 
+interface ChannelPushBatch {
+	decide?: DecideBatch;
+	admission?: LegacySourceAdmission;
+	acknowledge?: (ops: ReplicationOp[]) => void;
+	holdReceiverOnly?: (op: ReplicationOp) => void;
+}
+
 async function pushBatch(
 	context: Context,
 	execute: RequestJsonExecutor,
 	batch: ReplicationOp[],
-	decide: DecideBatch = sendableNow,
+	options: ChannelPushBatch = {},
 ): Promise<void> {
+	const { decide = sendableNow, admission } = options;
 	// Opening a channel can wait on the network, so the body is decided, built and
 	// signed only once it is open. This first check only avoids opening a channel
 	// for a batch with nothing left to send. Split retries come back here.
@@ -498,35 +542,217 @@ async function pushBatch(
 	const lane = context.coordinatorFreeLane ? `?lane=${COORDINATOR_FREE_LANE}` : "";
 	const url = `${context.logicalOrigin}/v1/ops${lane}`;
 	let ops: ReplicationOp[] = [];
-	const [status, payload] = await execute("POST", url, {
-		prepare: () => {
+	let preparingFailed: unknown;
+	const prepare = () => {
+		try {
 			ops = decide(context, batch);
-			const bodyBytes = pushBody(context.scopeId, ops);
+			const bodyBytes = pushBody(context.scopeId, ops, admission);
 			return { bodyBytes, headers: signedHeaders(context, "POST", url, bodyBytes) };
-		},
+		} catch (error) {
+			preparingFailed = error;
+			throw error;
+		}
+	};
+	const [status, payload] = await execute("POST", url, { prepare }).catch((error) => {
+		throw preparingFailed ?? error;
 	});
-	if (
-		status === 413 &&
-		(payload?.error === "payload_too_large" || payload?.error === "too_many_ops") &&
-		ops.length > 1
-	) {
-		const middle = Math.floor(ops.length / 2);
-		await pushBatch(context, execute, ops.slice(0, middle), decide);
-		await pushBatch(context, execute, ops.slice(middle), decide);
-		return;
-	}
+	if (isTransferPausedReply(status, payload))
+		return holdChannelPush(context, execute, ops, payload, options);
+	if (canSplitChannelPush(status, payload, ops))
+		return splitChannelPush(context, execute, ops, options);
 	if (status !== 200) throw new Error("channel push failed");
 	checkPushReply(payload, context.scopeId);
 	checkAuthorization(context);
-	context.db.transaction(() => {
-		recordSyncTransferReceipts(
-			context.db,
-			context.peerDeviceId,
-			"send",
-			ops.map((op) => op.op_id),
-		);
-		recordSyncTransferObservation(context.db, context.peerDeviceId, "send");
-	})();
+	if (!legacySourceResponseMatches(admission, payload))
+		throw new TransferPausedError(context.scopeId);
+	if (options.acknowledge) return options.acknowledge(ops);
+	context.db.transaction(() => recordChannelSend(context, ops))();
+}
+
+function canSplitChannelPush(
+	status: number,
+	payload: Record<string, unknown> | null,
+	ops: ReplicationOp[],
+) {
+	return (
+		status === 413 &&
+		ops.length > 1 &&
+		(payload?.error === "payload_too_large" || payload?.error === "too_many_ops")
+	);
+}
+
+async function splitChannelPush(
+	context: Context,
+	execute: RequestJsonExecutor,
+	ops: ReplicationOp[],
+	options: ChannelPushBatch,
+) {
+	const middle = Math.floor(ops.length / 2);
+	await pushBatch(context, execute, ops.slice(0, middle), options);
+	await pushBatch(context, execute, ops.slice(middle), options);
+}
+
+async function holdChannelPush(
+	context: Context,
+	execute: RequestJsonExecutor,
+	ops: ReplicationOp[],
+	payload: Record<string, unknown> | null,
+	options: ChannelPushBatch,
+) {
+	// The receiver can hold an old copy in a source absent from this scoped request.
+	if (!options.holdReceiverOnly || options.admission || payload?.scope_id || !ops.length)
+		throw new TransferPausedError(context.scopeId);
+	if (ops.length === 1 && ops[0]) return options.holdReceiverOnly(ops[0]);
+	return splitChannelPush(context, execute, ops, options);
+}
+
+function recordChannelSend(context: Context, ops: ReplicationOp[]) {
+	recordSyncTransferReceipts(
+		context.db,
+		context.peerDeviceId,
+		"send",
+		ops.map((op) => op.op_id),
+	);
+	recordSyncTransferObservation(context.db, context.peerDeviceId, "send");
+}
+
+function requireChannelPostWindow(
+	context: Context,
+	boundary: SyncChannelBoundary,
+	admission: LegacySourceAdmission | undefined,
+) {
+	checkAuthorization(context);
+	if (admission) requireLegacySourceAdmission(context.db, context.scopeId, admission);
+	const progress = getSyncChannelProgress(context.db, context.peerDeviceId, context.scopeId);
+	if (!hasCompletedSyncChannelBoundary(progress, boundary))
+		throw new Error("channel progress changed");
+	return progress;
+}
+
+function channelPostAdmission(context: Context, scopeIds: ReadonlySet<string>) {
+	if (!scopeIds.has(context.scopeId)) return;
+	const admission = captureLegacySourceAdmission(context.db, context.scopeId);
+	if (!admission) throw new TransferPausedError(context.scopeId);
+	return admission;
+}
+
+function openFencedPost(
+	context: Context,
+	boundary: SyncChannelBoundary,
+	scopeIds: ReadonlySet<string>,
+	appliedByPeer: string | null,
+) {
+	const { db, peerDeviceId, local } = context;
+	const admission = channelPostAdmission(context, scopeIds);
+	const progress = requireChannelPostWindow(context, boundary, admission);
+	// A status cursor carries no source generation. Only checked POSTs acknowledge selected rows.
+	const peerPosition = admission ? null : appliedByPeer;
+	const from = laterCursor(progress?.last_acked_cursor ?? null, peerPosition);
+	const window = loadOutbound(context, boundary, peerPosition);
+	const fence = projectMoveOutboundFence(window, from);
+	let held = false;
+	const cutoff: LegacySourceCutoffSelection = {
+		scopeIds,
+		admission,
+		onRefusal: (_scope, reason) => {
+			if (reason === "source_receipt_unavailable") held = true;
+		},
+	};
+	const decide = (_ctx: Context, ops: ReplicationOp[]) =>
+		db.transaction(() => {
+			requireChannelPostWindow(context, boundary, admission);
+			return opsStillSendableToPeer(db, ops, peerDeviceId, local.device_id, {
+				legacySourceCutoff: cutoff,
+				onProjectMoveHeld: fence.record,
+			});
+		})();
+	return {
+		admission,
+		peerPosition,
+		window,
+		fence,
+		cutoff,
+		decide,
+		get held() {
+			return held;
+		},
+		holdReceiverOnly(op: ReplicationOp) {
+			held = true;
+			fence.record(op);
+		},
+	};
+}
+
+type FencedPost = ReturnType<typeof openFencedPost>;
+
+function commitFencedPost(
+	context: Context,
+	boundary: SyncChannelBoundary,
+	post: FencedPost,
+	input: { acknowledged?: ReplicationOp[]; cursor: string | null },
+) {
+	return context.db
+		.transaction(() => {
+			const progress = requireChannelPostWindow(context, boundary, post.admission);
+			const acknowledged = input.acknowledged ?? [];
+			const confirmed = post.decide(context, acknowledged);
+			const confirmedIds = new Set(confirmed.map(({ op_id }) => op_id));
+			for (const op of acknowledged) if (!confirmedIds.has(op.op_id)) post.fence.record(op);
+			if (confirmed.length) recordChannelSend(context, confirmed);
+			const safe = input.cursor ? post.fence.cap(input.cursor) : null;
+			const saved = progress?.last_acked_cursor ?? null;
+			if (safe && saved !== safe && laterCursor(saved, safe) === safe)
+				saveSyncChannelOutboundAck(context.db, {
+					peerDeviceId: context.peerDeviceId,
+					scopeId: context.scopeId,
+					boundary,
+					cursor: safe,
+					pairingInstanceId: context.pairingInstanceId,
+				});
+			return confirmed.length;
+		})
+		.immediate();
+}
+
+async function pushFencedOutbound(
+	context: Context,
+	execute: RequestJsonExecutor,
+	features: unknown,
+	boundary: SyncChannelBoundary,
+	appliedByPeer: string | null,
+	scopeIds: ReadonlySet<string>,
+) {
+	const post = context.db.transaction(() =>
+		openFencedPost(context, boundary, scopeIds, appliedByPeer),
+	)();
+	const [ops, cursor] = filterReplicationOpsForSyncWithStatus(
+		context.db,
+		post.window,
+		context.peerDeviceId,
+		{
+			localDeviceId: context.local.device_id,
+			legacySourceCutoff: post.cutoff,
+			onProjectMoveHeld: post.fence.record,
+			supportsReassignScope: supportsSyncFeature(features, "reassign_scope"),
+		},
+	);
+	let sent = 0;
+	const options = {
+		admission: post.admission,
+		decide: post.decide,
+		holdReceiverOnly: post.holdReceiverOnly,
+		acknowledge: (ops: ReplicationOp[]) => {
+			const last = ops.at(-1);
+			sent += commitFencedPost(context, boundary, post, {
+				acknowledged: ops,
+				cursor: last ? `${last.created_at}|${last.op_id}` : null,
+			});
+		},
+	};
+	for (const batch of planBatches(context.scopeId, ops, post.admission))
+		await pushBatch(context, execute, batch, options);
+	commitFencedPost(context, boundary, post, { cursor: laterCursor(cursor, post.peerPosition) });
+	return { sent, held: post.held };
 }
 
 async function pushOutbound(
@@ -563,11 +789,12 @@ async function pushOutbound(
 	// Each confirmed batch saves its own ACK, so a pass that runs out of time keeps
 	// what the peer already applied instead of resending the whole window next pass.
 	for (const batch of planBatches(context.scopeId, ops)) {
-		await pushBatch(context, execute, batch, (ctx, pending) =>
-			opsStillSendableToPeer(ctx.db, pending, ctx.peerDeviceId, ctx.local.device_id, {
-				onProjectMoveHeld: fence.record,
-			}),
-		);
+		await pushBatch(context, execute, batch, {
+			decide: (ctx, pending) =>
+				opsStillSendableToPeer(ctx.db, pending, ctx.peerDeviceId, ctx.local.device_id, {
+					onProjectMoveHeld: fence.record,
+				}),
+		});
 		checkAuthorization(context);
 		const last = batch.at(-1);
 		if (last) save(`${last.created_at}|${last.op_id}`);
@@ -644,6 +871,8 @@ function failedChannelExchange(
 	error: unknown,
 	phase: { established: boolean; sending: boolean },
 ): SyncScopeResult {
+	if (error instanceof TransferPausedError && channelPostScopeEnabled(options))
+		return pausedChannelPost(result);
 	if (phase.established)
 		recordSyncTransferObservation(
 			options.db,
@@ -656,6 +885,14 @@ function failedChannelExchange(
 	if (!phase.established && error instanceof ChannelNegotiationError)
 		result = { ...result, failureCategory: error.category };
 	return failedResult(result, options.factory, "scoped channel exchange failed");
+}
+
+function channelPostScopeEnabled(options: ScopedChannelSyncOptions) {
+	return Boolean(options.legacySourceChannelPostScopeIds?.size);
+}
+
+function pausedChannelPost(result: SyncScopeResult): SyncScopeResult {
+	return { ...result, ok: false, paused: true, error: TRANSFER_PAUSED_ERROR };
 }
 
 function pullChannelScope(context: Context, scope: Scope, execute: RequestJsonExecutor) {
@@ -700,17 +937,32 @@ export async function syncScopedChannelOnce(
 	try {
 		const context = captureContext(options);
 		checkAuthorization(context);
+		const postScopes = channelPostScopes(context);
+		const selectedRead = selectsChannelScope(context);
+		if (postScopes?.has(context.scopeId) && !selectedRead) return pausedChannelPost(result);
 		const execute = channelExecutor(context);
 		const status = await fetchStatus(context, execute);
 		established = true;
 		checkAuthorization(context);
 		result = await pullChannelScope(context, status.scope, execute);
-		if (result.paused && selectsChannelScope(context)) return result;
+		if (result.paused && selectedRead) return result;
 		if (!result.ok) return failedPullResult(options, result);
 		// Selected reads cannot fall back to an unpaired v1 write.
-		if (selectsChannelScope(context)) return result;
-		completeChannelPull(context, status.scope.sync_reset);
+		if (selectedRead && !postScopes?.has(context.scopeId)) return result;
+		if (!selectedRead) completeChannelPull(context, status.scope.sync_reset);
 		sending = true;
+		if (postScopes) {
+			const pushed = await pushFencedOutbound(
+				context,
+				execute,
+				status.features,
+				status.scope.sync_reset,
+				status.appliedCursor,
+				postScopes,
+			);
+			const exchanged = { ...result, opsOut: pushed.sent };
+			return pushed.held ? pausedChannelPost(exchanged) : exchanged;
+		}
 		const opsOut = await pushOutbound(
 			context,
 			execute,

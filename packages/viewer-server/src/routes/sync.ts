@@ -472,6 +472,7 @@ interface SyncProtocolRouteOptions {
 	legacySourceOpsScopeIds?: ReadonlySet<string>;
 	legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 	legacySourceChannelSnapshotScopeIds?: ReadonlySet<string>;
+	legacySourceChannelPostScopeIds?: ReadonlySet<string>;
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 	legacySourcePostScopeIds?: ReadonlySet<string>;
 	routeRateLimit?: {
@@ -4779,14 +4780,14 @@ function finishProtocolPush(
 		filtered: ReturnType<typeof filterOpsForPeer>;
 		scopeId: string | null;
 		enabled: boolean;
-		selected?: ReadonlySet<string>;
+		selection?: { selected?: ReadonlySet<string>; scopeIds: ReadonlySet<string> };
 	},
 ) {
-	const { context, auth, body, ops, scopeId, selected, enabled, filtered } = input;
+	const { context, auth, body, ops, scopeId, selection, enabled, filtered } = input;
 	const { localDeviceId, peerDeviceId } = context;
 	const write = () => {
-		const admission = selected?.size
-			? directPostAdmission(auth, body, scopeId, selected, ops)
+		const admission = selection
+			? directPostAdmission(auth, body, scopeId, selection.selected, ops)
 			: undefined;
 		// Withdrawn scopes are skipped by apply. Check the original signed batch at the fence.
 		const eligible = ops.filter((op) => !isProjectScopeWithdrawn(context.db, cleanOpScopeId(op)));
@@ -4803,20 +4804,25 @@ function finishProtocolPush(
 		const result = applyPeerReplicationOps(store, filtered.allowed, localDeviceId, {
 			keysDir: syncKeysDir(),
 			peerDeviceId,
-			...(selected?.size
+			...(selection
 				? {
 						inboundScopeValidation: {
 							enabled,
 							peerDeviceId: auth.signatureVersion === 3 ? peerDeviceId : undefined,
 							pinnedFingerprint: fingerprintPublicKey(auth.authenticatedPeerSigningKey),
 						},
-						legacySourceInbound: { scopeIds: selected, scopeId, admission, originalOps: ops },
+						legacySourceInbound: {
+							scopeIds: selection.scopeIds,
+							scopeId,
+							admission,
+							originalOps: ops,
+						},
 					}
 				: {}),
 		});
 		return c.json({
 			...result,
-			...(selected?.size && result.rejected
+			...(selection && result.rejected
 				? { rejections: peerFacingRejections(ops, result.rejections) }
 				: {}),
 			skipped: result.skipped + filtered.skipped,
@@ -4827,9 +4833,9 @@ function finishProtocolPush(
 		});
 	};
 	try {
-		return selected?.size ? store.db.transaction(write).immediate() : write();
+		return selection ? store.db.transaction(write).immediate() : write();
 	} catch (error) {
-		if (!(error instanceof TransferPausedError) || !selected?.size) throw error;
+		if (!(error instanceof TransferPausedError) || !selection) throw error;
 		const named =
 			scopeId === error.scopeId || ops.some((op) => cleanOpScopeId(op) === error.scopeId);
 		return c.json(
@@ -4843,7 +4849,7 @@ function directPostAdmission(
 	auth: AuthenticatedSyncPeer,
 	body: Record<string, unknown>,
 	scopeId: string | null,
-	selected: ReadonlySet<string>,
+	selected: ReadonlySet<string> | undefined,
 	ops: ReplicationOp[],
 ) {
 	let admission: ReturnType<typeof readLegacySourceBodyAdmission>;
@@ -4852,7 +4858,7 @@ function directPostAdmission(
 	} catch {
 		throw new TransferPausedError(scopeId ?? "");
 	}
-	if (!scopeId || !selected.has(scopeId)) {
+	if (!scopeId || !selected?.has(scopeId)) {
 		if (admission) throw new TransferPausedError(scopeId ?? "");
 		return;
 	}
@@ -6573,6 +6579,20 @@ function protocolReadSources(
 	};
 }
 
+function protocolPostSelection(
+	mode: SyncServerMode,
+	opts: SyncProtocolRouteOptions,
+	read: DirectReadSelection,
+) {
+	if (mode.kind === "plain-direct") {
+		const selected = opts.legacySourcePostScopeIds;
+		return selected?.size ? { selected, scopeIds: selected } : undefined;
+	}
+	const selected = opts.legacySourceChannelPostScopeIds;
+	const scopeIds = new Set([...(selected ?? []), ...(read.selected ?? []), ...(read.other ?? [])]);
+	return scopeIds.size ? { selected, scopeIds } : undefined;
+}
+
 export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRouteOptions = {}) {
 	const app = new Hono();
 	const routeRateLimit = opts.routeRateLimit ?? null;
@@ -6728,7 +6748,7 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			filtered,
 			enabled: negotiated !== "unsupported",
 			scopeId: scopeRequest.scope_id,
-			selected: mode.kind === "plain-direct" ? opts.legacySourcePostScopeIds : undefined,
+			selection: protocolPostSelection(mode, opts, sources),
 		});
 	});
 
