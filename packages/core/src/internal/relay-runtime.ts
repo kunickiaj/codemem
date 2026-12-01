@@ -19,8 +19,15 @@ export {
 	readLegacySourceBodyAdmission,
 	readLegacySourceQueryAdmission,
 } from "../legacy-source-generation-wire.js";
+export { readPreparedLegacyAssignment } from "../legacy-source-history-store.js";
+export { readPrivateProjectAssignment } from "../opaque-project-assignment.js";
 export { PEER_HTTP_LIMITS } from "../peer-http-policy.js";
 export { servePeerHttpConnection } from "../peer-http-server.js";
+export {
+	PRIVATE_PROJECT_ASSIGNMENT_PATH,
+	privateAssignmentFields,
+	readPrivateAssignmentQuery,
+} from "../private-project-assignment-wire.js";
 export {
 	canonicalRelayServiceKey,
 	fetchRelayInfo,

@@ -1,4 +1,5 @@
 import { COORDINATOR_FREE_LANE, type MemoryStore } from "@codemem/core";
+import { PRIVATE_PROJECT_ASSIGNMENT_PATH } from "@codemem/core/internal/relay-runtime";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 import { createSyncApp } from "./sync-app.js";
 import type { NoiseChannelPeer, SyncServerMode } from "./sync-server-mode.js";
@@ -106,6 +107,7 @@ async function collectResponse(response: Response, signal: AbortSignal): Promise
 
 function prepareChannelRequest(
 	input: SyncChannelRequest,
+	privateProjectAssignment: boolean,
 ): { request: Request; peerPin: string } | SyncChannelResponse {
 	const { method, target, url, peerPin, signal } = input;
 	checkCancellation(signal);
@@ -113,7 +115,10 @@ function prepareChannelRequest(
 	const parsed = validLogicalUrl(url, target);
 	if (!parsed) return errorResponse(400, "invalid_request");
 	const isOps = parsed.pathname === "/v1/ops";
-	const isRead = method === "GET" && ["/v1/status", "/v1/snapshot"].includes(parsed.pathname);
+	const privateRead =
+		privateProjectAssignment && parsed.pathname === PRIVATE_PROJECT_ASSIGNMENT_PATH;
+	const isRead =
+		method === "GET" && (privateRead || ["/v1/status", "/v1/snapshot"].includes(parsed.pathname));
 	// Sync without a coordinator sends its snapshot pages here, and nothing else posts a snapshot.
 	const isLaneSnapshot =
 		method === "POST" &&
@@ -156,19 +161,23 @@ export function createSyncChannelDispatcher(options: {
 	readonly legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 	readonly legacySourceChannelSnapshotScopeIds?: ReadonlySet<string>;
 	readonly legacySourceChannelPostScopeIds?: ReadonlySet<string>;
+	readonly privateProjectAssignment?: boolean;
 }): (request: SyncChannelRequest) => Promise<SyncChannelResponse> {
 	const storeFactory = options.storeFactory.bind(options);
 	const peers = new WeakMap<Request, NoiseChannelPeer>();
+	const privateProjectAssignment =
+		options.mode === "noise-direct" && options.privateProjectAssignment === true;
 	const app = createSyncApp({
 		storeFactory,
 		mode: channelMode(options.mode ?? "relay", peers, options.maxEntryBytes),
+		privateProjectAssignment,
 		legacySourceChannelOpsScopeIds: options.legacySourceChannelOpsScopeIds,
 		legacySourceChannelSnapshotScopeIds: options.legacySourceChannelSnapshotScopeIds,
 		legacySourceChannelPostScopeIds: options.legacySourceChannelPostScopeIds,
 		syncRequestRateLimit: options.limiter ? { limiter: options.limiter } : undefined,
 	});
 	return async (input) => {
-		const prepared = prepareChannelRequest(input);
+		const prepared = prepareChannelRequest(input, privateProjectAssignment);
 		if (!("request" in prepared)) return prepared;
 		const { request, peerPin } = prepared;
 		const signal = request.signal;

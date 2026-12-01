@@ -1,5 +1,9 @@
 import { CHANNEL_MAX_ENTRY_BYTES } from "@codemem/core";
-import { DIRECT_NOISE_ACTIVE, legacyPlaintextAllowed } from "@codemem/core/internal/relay-runtime";
+import {
+	DIRECT_NOISE_ACTIVE,
+	legacyPlaintextAllowed,
+	PRIVATE_PROJECT_ASSIGNMENT_PATH,
+} from "@codemem/core/internal/relay-runtime";
 
 /**
  * How a sync request reached this device. Each mode states its own rules, and
@@ -111,8 +115,15 @@ export function channelRouteAllowed(
 	mode: SyncServerMode,
 	method: string,
 	path: string,
-	options: { lane?: boolean } = {},
+	options: { lane?: boolean; privateProjectAssignment?: boolean } = {},
 ): boolean {
+	if (path === PRIVATE_PROJECT_ASSIGNMENT_PATH)
+		return (
+			mode.kind === "noise-direct" &&
+			method === "GET" &&
+			!options.lane &&
+			options.privateProjectAssignment === true
+		);
 	const route = `${method} ${path}`;
 	if (mode.kind === "plain-direct" || CHANNEL_ROUTES.has(route)) return true;
 	return options.lane === true && LANE_ONLY_CHANNEL_ROUTES.has(route);
