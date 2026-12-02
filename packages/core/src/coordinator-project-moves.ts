@@ -63,6 +63,9 @@ export const PROJECT_MOVES_PATH = "/v1/project-moves";
  */
 export const PROJECT_MOVE_SYNC_FEATURE = "project_boundary_migration_v1";
 
+/** 0.50.0 upgrades devices and recovers logged moves. It does not initiate new moves. */
+export const PROJECT_MOVE_REQUESTS_RELEASED = false;
+
 /** The most device IDs one move request can exclude. */
 export const MAX_PROJECT_MOVE_EXCLUSIONS = 1000;
 

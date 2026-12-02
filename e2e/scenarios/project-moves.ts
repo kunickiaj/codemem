@@ -7,7 +7,10 @@ import {
 	createHistoricalStore,
 	releases,
 } from "../../packages/core/src/project-migration-history-test-fixtures.js";
-import { unassignedProjectIdentity } from "../../packages/core/src/coordinator-project-moves.js";
+import {
+	PROJECT_MOVE_REQUESTS_RELEASED,
+	unassignedProjectIdentity,
+} from "../../packages/core/src/coordinator-project-moves.js";
 import { managedProjectScopeId } from "../../packages/core/src/managed-project-scope.js";
 import { assert, assertStatus } from "../lib/assert.js";
 import {
@@ -645,6 +648,10 @@ export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<voi
 		await rehearseNamedAttachment(ctx, ids, before);
 		return;
 	}
+	if (!PROJECT_MOVE_REQUESTS_RELEASED) {
+		await verifyUpgradeWithoutCutover(ctx, before);
+		return;
+	}
 	const device = (peer: Peer) => ids[peer].device_id;
 	// A failed check here is recorded and the run goes on, so one run reports
 	// every scenario. The run still fails at the end.
@@ -1035,4 +1042,23 @@ export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<voi
 	);
 	if (failures.length > 0) throw new Error(failures.join("\n\n"));
 	if (!ctx.keepStackOnFailure) ctx.compose.down("30-compose-down-post");
+}
+
+async function verifyUpgradeWithoutCutover(ctx: ScenarioContext, before: readonly string[]) {
+	const initial = report(ctx, "14-upgrade-release-report");
+	assert(initial.includes("moves-one"), "Upgrade report lost the legacy Project");
+	for (const peer of PEERS) {
+		config(ctx, peer, "on", `15-retained-beta-config-${peer}`);
+		await restart(ctx, peer, `15-upgrade-${peer}`);
+	}
+	const title = "legacy-sync-after-upgrade";
+	fixture(ctx, "peer-a", "write", "16-write-after-upgrade", { project: PROJECTS.one, title });
+	const expected = [...before, title];
+	await waitForReadable(
+		ctx,
+		Object.fromEntries(PEERS.map((peer) => [peer, expected])),
+		"17-legacy-sync-continues",
+	);
+	assert(boundaries(ctx, "18-release-no-cutover").size === 0, "Upgrade release started a Project move");
+	if (!ctx.keepStackOnFailure) ctx.compose.down("19-upgrade-fixture-down");
 }

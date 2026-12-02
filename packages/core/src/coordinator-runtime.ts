@@ -16,7 +16,10 @@ import {
 	type PeerRemovalLookup,
 	type PeerRevocationCheckStatus,
 } from "./coordinator-peer-revocation.js";
-import { PROJECT_MOVE_SYNC_FEATURE } from "./coordinator-project-moves.js";
+import {
+	PROJECT_MOVE_REQUESTS_RELEASED,
+	PROJECT_MOVE_SYNC_FEATURE,
+} from "./coordinator-project-moves.js";
 import {
 	clearCoordinatorDeviceRemoved,
 	recordCoordinatorDeviceRemoved,
@@ -269,7 +272,7 @@ export function coordinatorPresenceSyncFeatures(
 	config: Pick<CoordinatorSyncConfig, "syncBoundaryMigrationEnabled">,
 	features: readonly SyncFeature[] = LOCAL_SYNC_FEATURES,
 ): readonly SyncFeature[] {
-	return config.syncBoundaryMigrationEnabled
+	return PROJECT_MOVE_REQUESTS_RELEASED && config.syncBoundaryMigrationEnabled
 		? features
 		: features.filter((feature) => feature !== PROJECT_MOVE_SYNC_FEATURE);
 }

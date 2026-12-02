@@ -11,6 +11,7 @@ import {
 	projectMoveHarness,
 	registerProjectMoveContract,
 } from "./coordinator-project-move-test-harness.js";
+import { PROJECT_MOVE_SYNC_FEATURE } from "./coordinator-project-moves.js";
 import { registerCoordinatorPresence } from "./coordinator-runtime.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { connect } from "./db.js";
@@ -79,7 +80,7 @@ describe.each(["SQLite", "D1"] as const)("%s coordinator without move storage", 
 });
 
 it.each(["off", "on"] as const)(
-	"gates a Project move on production presence with migration %s",
+	"refuses new moves but keeps logged beta moves with migration %s",
 	async (mode) => {
 		const directory = mkdtempSync(join(tmpdir(), "project-move-gate-"));
 		const db = connect(":memory:");
@@ -127,19 +128,38 @@ it.each(["off", "on"] as const)(
 				effectId: "fixture-grant",
 			});
 
-			await registerCoordinatorPresence({ db, dbPath: ":memory:" }, config, { keysDir });
-			const move = await projectMoveAdminEffects(config).move({
+			const effects = projectMoveAdminEffects(config);
+			const input = {
 				groupId: "g",
 				sourceScopeId: "older",
 				boundaryScopeId: `managed-project:${"a".repeat(64)}`,
 				deviceId,
 				excludedDeviceIds: [],
 				teamRemovalSeq: 0,
+			};
+			const refreshPresence = () =>
+				registerCoordinatorPresence({ db, dbPath: ":memory:" }, config, { keysDir });
+			await refreshPresence();
+			expect(await effects.move(input)).toEqual({
+				kind: "devices_not_updated",
+				deviceIds: [deviceId],
 			});
-			if (mode === "on") expect(move).toMatchObject({ kind: "moved", deviceIds: [deviceId] });
-			else expect(move).toEqual({ kind: "devices_not_updated", deviceIds: [deviceId] });
-			const log = await projectMoveAdminEffects(config).readMoveLog(db, "g");
-			expect(log?.moves).toHaveLength(mode === "on" ? 1 : 0);
+			expect((await effects.readMoveLog(db, "g"))?.moves).toEqual([]);
+
+			await store.upsertPresence({
+				groupId: "g",
+				deviceId,
+				addresses: [],
+				ttlS: 180,
+				capabilities: { sync_features: [PROJECT_MOVE_SYNC_FEATURE] },
+			});
+			expect(await store.commitProjectMove(input)).toMatchObject({
+				kind: "moved",
+				repeated: false,
+			});
+			await refreshPresence();
+			expect(await store.commitProjectMove(input)).toMatchObject({ kind: "moved", repeated: true });
+			expect((await effects.readMoveLog(db, "g"))?.moves).toHaveLength(1);
 		} finally {
 			fetch.mockRestore();
 			vi.unstubAllEnvs();

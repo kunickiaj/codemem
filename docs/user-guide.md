@@ -6,9 +6,14 @@ Upgrade the CLI and the OpenCode plugin or Pi extension together, then restart t
 A coordinator needs its own upgrade, described below, before devices use what 0.50.0 adds: Teams, removing a
 person or a device, rejoining after a removal, and invitation tokens encrypted at rest.
 
+Keep Project migration off while you upgrade. The move from legacy Spaces to Projects is planned for a
+0.50.x update. `codemem sync migration status` reads this device's history without changing sharing.
+Direct sync requires compatible clients by default, so upgrade devices that sync directly with each
+other. Devices that both use relay can keep using it during the upgrade.
+
 ### Cloudflare coordinator
 
-0.50.0 adds twelve D1 migrations. Apply them in order, in the same window as the 0.50.0 Worker deploy:
+0.50.0 adds thirteen D1 migrations. Apply them in order, in the same window as the 0.50.0 Worker deploy:
 
 | Migration | What it adds |
 | --- | --- |
@@ -24,6 +29,7 @@ person or a device, rejoining after a removal, and invitation tokens encrypted a
 | `0057_bind_boundary_readiness.sql` | An unused group column and tables from the retired Project migration readiness protocol. |
 | `0058_add_project_moves.sql` | The log of Projects moved to their own sharing boundaries. |
 | `0059_add_project_inventory.sql` | Lists that devices report so an admin can discover Projects opened on other devices. |
+| `0060_add_source_attachments.sql` | Records for a later Project cutover. Applying this migration doesn't start one. |
 
 If you've already applied the beta.5 migrations, `0058` and `0059` are the two new migrations for `0.50.0-beta.6`.
 
@@ -69,7 +75,7 @@ and accepting an invitation keeps working. After recording the floor, roll back 
 
 ### Self-hosted coordinator (SQLite)
 
-`codemem coordinator serve` adds the same storage as migrations `0048` through `0059` when it opens its database
+`codemem coordinator serve` adds the same storage as migrations `0048` through `0060` when it opens its database
 file. It also fills the enrollment key IDs and the token digests, so there is no migration command to run.
 
 1. Stop the 0.49.1 coordinator before you start 0.50.0 on the same database, and never open that database with
@@ -133,9 +139,9 @@ anything, and on a filesystem without hard links it asks for a configured key in
 
 ### Move shared Projects to per-Project sharing
 
-Before 0.50, a Team shared every Project it worked on through one older shared setup, so every device in it
-received every Project. Per-Project sharing gives each Project its own sharing. It's off by default in this
-beta. Once a Project moves, codemem can't move it back to the older shared setup.
+Before 0.50, a Team could share multiple Projects through one older shared setup. Per-Project sharing gives
+each Project its own sharing. Keep migration off in 0.50.0 and wait for the 0.50.x update before starting a
+move. Once a Project moves, codemem can't move it back to the older shared setup.
 
 #### Check each device first
 
@@ -162,45 +168,6 @@ codemem: Platform Team
 
 `--json` prints the same report as JSON.
 
-#### Turn it on
-
-The setting is `sync_boundary_migration` in the codemem config file, with the values `off` (the default) and
-`on`. `codemem config where` prints the file's path. The environment variable `CODEMEM_SYNC_BOUNDARY_MIGRATION`
-overrides the file. Set it on every device, then restart the service:
-
-```json
-{ "sync_boundary_migration": "on" }
-```
-
-```fish
-codemem service restart
-```
-
-A Project can move once every eligible device that receives it has turned on the setting and told the
-coordinator. The device that holds the coordinator admin secret starts each move, and every device then moves
-the memories it wrote itself. Keep the service running for automatic moves.
-A device that was offline during a move catches up the next time it syncs, and the memories it wrote while offline
-arrive once.
-
-Memories that older releases shared without a Project move together, as a Project named **Unassigned**.
-
-After the coordinator moves a Project, the admin device uses the Project's current device list to record who
-receives it. If the admin device stops before it records sharing, it tries again on its next pass.
-
-#### Projects the admin device hasn't opened
-
-Each device with the setting on sends the coordinator a list of the Projects it shares through an older shared
-setup, so the device that holds the admin secret can move a Project that only a teammate has opened, including a
-new one. A device lists a Project when it started a session there with a Git remote, and its Project settings,
-by name or by a pattern, send the Project to the older shared setup. Sessions that arrived through sync don't
-count.
-
-The coordinator receives each eligible Project's Git remote address as Git records it, without credentials in the
-user part. codemem withholds addresses that look like they contain a secret or a local path. Folder paths,
-workspace names and other local details stay on the device. The coordinator keeps one list per device, and only
-the admin device reads them. Devices send the lists, and the admin device reads them, only over HTTPS, so against
-a coordinator reached over plain HTTP, a Project the admin device can find only from those lists doesn't move.
-
 #### Projects that haven't moved yet
 
 On the admin device, use the **Sharing warnings** filter in **Projects**. The **Warnings** badge shows how many
@@ -208,11 +175,11 @@ warnings a Project has. `codemem sync migration status` can show some of the sam
 
 | Notice | What it means | What to do |
 | --- | --- | --- |
-| `Waiting for <device>. Update Codemem there and turn on Project migration.` | The device hasn't updated or hasn't turned on migration. | Update codemem there, turn on the setting, and restart the service. |
+| `Waiting for <device>. Update Codemem there and turn on Project migration.` | The device hasn't updated or hasn't turned on migration. | Update Codemem there. Leave migration off until the cutover update. |
 | `Waiting for <device> to finish setup. This clears when the device next syncs.` | The coordinator hasn't finished recording that device's key. | Let the device sync. |
 | `In Devices, link <device> to a person or remove it.` | The device has access through the older shared setup but has no active person linked to it. | Link or remove the device in **Devices**. |
 | `Add a Git remote to identify this Project.` | The report has no Git remote to identify the Project. | Add a Git remote that isn't a local path, and open the Project again. |
-| `Add a Git remote in a supported form to move this Project.` | The Project has no Git remote that codemem can list. | Use a supported Git address and open the Project on a device with migration on. |
+| `Add a Git remote in a supported form to move this Project.` | The Project has no Git remote that codemem can list. | This is a preview. Wait for the cutover update before starting a move. |
 | `Stays in its older sharing setup because it was found in more than one.` | More than one older shared setup shares this Project. | No action is needed in this beta. |
 | `Stays in its older sharing setup because its Team belongs to another coordinator group.` | The Project and its Team belong to different coordinator groups. | No action is needed in this beta. |
 | `Share this Project directly with <person> or deactivate them.` | A former Team member still has access through an older setup that codemem could only infer belonged to the Team. | Share directly to keep their access, or deactivate them with **Remove from all sharing** under **Advanced → Sync → Manual device and identity controls**. |
@@ -243,14 +210,11 @@ with it, or run `codemem sync peers remove <device>` and pair again. Unpairing d
 for that device, so the next sync copies each shared Project from it again, including the memories this device
 wrote.
 
-#### Your coordinator comes first
+#### Finish a move started in the beta
 
-Upgrade the coordinator before any device turns the setting on. On Cloudflare, apply
-`0058_add_project_moves.sql` and `0059_add_project_inventory.sql`, and deploy this release's Worker. A SQLite
-coordinator adds the same storage when this release's `codemem coordinator serve` opens its file.
-
-Against a coordinator that hasn't been upgraded, nothing moves and sync carries on as before. The device reads
-the missing move log as no moves.
+0.50.0 does not start new moves. If you already started a move during the beta, upgrade the devices that hold
+the coordinator admin secret first. Keep the existing setting on for devices that still need to adopt a move
+the coordinator committed. Devices still running the beta may start new moves if migration is on there.
 
 With the setting on, a device that starts checks the coordinator for Project moves before it answers other devices
 or sends them anything. It waits for that check for up to 15 seconds. `codemem sync once` and **Sync now** check
@@ -260,17 +224,15 @@ a Project that has moved, it doesn't send them to other devices through the olde
 was offline during a move doesn't leak them to someone who lost access. Other memories in the older shared setup
 keep syncing while those wait.
 
-#### Known limits in this beta
+#### Limits of beta moves
 
 - **A Project moves only after a device has worked in it with a Git remote that codemem can send.** That's the
-  admin device, or another device with the setting on that lists it as described in
-  [Projects the admin device hasn't opened](#projects-the-admin-device-hasnt-opened). Until then its
-  memories keep syncing through the older shared setup, and **Projects** counts them as memories that can't be
-  matched to a Project yet.
+  admin device, or another device with the setting on that reported it during the beta. Until then its memories
+  keep syncing through the older shared setup, and **Projects** lists copies it can't match to a Project.
 - **A new memory with no Project stays on the device that wrote it.** It isn't shared. Only memories that older
   releases already shared without a Project move, as **Unassigned**.
-- **A person removed from a Team can still receive Projects that haven't moved**, through the older shared setup,
-  until 0.51. After a Project moves, deactivating a person or removing them from the Team takes their devices
+- **A person removed from a Team can still receive Projects that haven't moved**, through the older shared setup.
+  After a Project moves, deactivating a person or removing them from the Team takes their devices
   off it on the next pass, unless they still receive it through another share.
 - **Sharing with a person covers their active devices.** This can include a device taken off the older shared
   setup by hand. The report lists each added device as `<device> will start receiving this Project.` Remove a

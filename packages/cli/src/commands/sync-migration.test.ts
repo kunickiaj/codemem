@@ -11,6 +11,11 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildSyncMigrationCommand } from "./sync-migration.js";
 
+vi.mock("../../../core/src/coordinator-project-moves.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../../core/src/coordinator-project-moves.js")>()),
+	PROJECT_MOVE_REQUESTS_RELEASED: true,
+}));
+
 let directory: string;
 let dbPath: string;
 let configPath: string;

@@ -15,6 +15,11 @@ import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 import { getSyncResetState, loadMemorySnapshotPageForPeer } from "./sync-replication.js";
 
+vi.mock("./coordinator-project-moves.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./coordinator-project-moves.js")>()),
+	PROJECT_MOVE_REQUESTS_RELEASED: true,
+}));
+
 const group = "group";
 const source = "older";
 const url = "https://coordinator.example";

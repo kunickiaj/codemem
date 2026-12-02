@@ -52,7 +52,7 @@ const EXPECTED_PRESENCE_CAPABILITIES = {
 };
 
 it.each(["off", "on"] as const)(
-	"posts the Project move feature correctly when migration is %s",
+	"omits the Project move feature when migration is %s",
 	async (mode) => {
 		const keysDir = mkdtempSync(join(tmpdir(), "project-move-presence-"));
 		const db = new Database(":memory:");
@@ -72,9 +72,7 @@ it.each(["off", "on"] as const)(
 			const request = post.mock.calls.find(([url]) => String(url).endsWith("/v1/presence"));
 			expect(request).toBeDefined();
 			const body = JSON.parse(Buffer.from(request?.[1]?.body as Uint8Array).toString("utf8"));
-			expect(body.capabilities.sync_features.includes("project_boundary_migration_v1")).toBe(
-				mode === "on",
-			);
+			expect(body.capabilities.sync_features).not.toContain("project_boundary_migration_v1");
 		} finally {
 			post.mockRestore();
 			vi.unstubAllEnvs();
