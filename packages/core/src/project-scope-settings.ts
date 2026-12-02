@@ -2004,7 +2004,7 @@ function listLocalProjectScopeInventoryRows(db: Database): ProjectScopeCandidate
 					ORDER BY mi.id DESC
 					LIMIT 1
 				) AS workspace_id,
-				COUNT(DISTINCT s.id) AS session_count,
+				1 AS session_count,
 				COUNT(mi_count.id) AS memory_count
 			 FROM sessions s
 			 LEFT JOIN memory_items mi_count ON mi_count.session_id = s.id AND mi_count.active = 1
@@ -2034,7 +2034,7 @@ function listLocalProjectScopeInventoryRows(db: Database): ProjectScopeCandidate
 		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as ProjectScopeCandidateRow[];
 }
 
-function listPeerReceivedProjectAggregateRows(db: Database): ProjectScopeCandidateRow[] {
+function listPeerReceivedProjectScopeInventoryRows(db: Database): ProjectScopeCandidateRow[] {
 	// Peer-received rows cover both bootstrap snapshot sessions (marked by the
 	// bootstrap cwd prefix) and sessions minted by incremental replication
 	// (tool_version 'sync_replication', no cwd). Both hold peer-owned content
@@ -2045,7 +2045,7 @@ function listPeerReceivedProjectAggregateRows(db: Database): ProjectScopeCandida
 	// MAX(project) makes the displayed name deterministic when scope members
 	// briefly disagree (renames converge as replication upserts rewrite the
 	// project on existing rows).
-	return db
+	const rows = db
 		.prepare(
 			`SELECT
 				MIN(s.id) AS id,
@@ -2061,7 +2061,13 @@ function listPeerReceivedProjectAggregateRows(db: Database): ProjectScopeCandida
 					ELSE COALESCE(NULLIF(TRIM(mi.origin_device_id), ''), 'unknown') || ':project:' || TRIM(mi.project)
 				END AS workspace_id,
 				0 AS session_count,
-				COUNT(mi.id) AS memory_count
+				COUNT(mi.id) AS memory_count,
+				json_group_array(DISTINCT COALESCE(
+					NULLIF(TRIM(mi.origin_device_id), ''),
+					CASE WHEN json_valid(mi.metadata_json)
+						THEN NULLIF(TRIM(json_extract(mi.metadata_json, '$.origin_device_id')), '')
+					END
+				)) AS origin_devices_json
 			 FROM memory_items mi
 			 JOIN sessions s ON s.id = mi.session_id
 			 WHERE mi.active = 1
@@ -2077,53 +2083,15 @@ function listPeerReceivedProjectAggregateRows(db: Database): ProjectScopeCandida
 			 END
 			 ORDER BY MAX(COALESCE(mi.updated_at, s.started_at)) DESC, TRIM(mi.project) ASC`,
 		)
-		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as ProjectScopeCandidateRow[];
-}
-
-interface PeerReceivedOriginDeviceRow {
-	workspace_id: string;
-	device_id: string;
-}
-
-function listPeerReceivedOriginDeviceRows(db: Database): PeerReceivedOriginDeviceRow[] {
-	return db
-		.prepare(
-			`WITH received AS (
-				SELECT memory_items.*,
-				COALESCE(NULLIF(TRIM(origin_device_id), ''),
-					CASE WHEN json_valid(metadata_json) THEN NULLIF(TRIM(json_extract(metadata_json, '$.origin_device_id')), '') END) AS effective_origin
-				FROM memory_items
-			) SELECT DISTINCT
-				'peer-received:' || CASE
-					WHEN mi.scope_id LIKE 'managed-project:%' THEN 'scope:' || mi.scope_id
-					ELSE COALESCE(NULLIF(TRIM(mi.origin_device_id), ''), 'unknown') || ':project:' || TRIM(mi.project)
-				END AS workspace_id,
-				mi.effective_origin AS device_id
-			 FROM received mi
-			 JOIN sessions s ON s.id = mi.session_id
-			 WHERE mi.active = 1
-			   AND mi.project IS NOT NULL
-			   AND TRIM(mi.project) <> ''
-			   AND COALESCE(mi.effective_origin, '') NOT IN ('', 'unknown')
-			   AND (
-			         (s.cwd IS NOT NULL AND substr(s.cwd, 1, length(?)) = ?)
-			      OR (s.cwd IS NULL AND s.tool_version = 'sync_replication')
-			       )
-			 ORDER BY workspace_id, device_id`,
-		)
-		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as PeerReceivedOriginDeviceRow[];
-}
-
-function listPeerReceivedProjectScopeInventoryRows(db: Database): ProjectScopeCandidateRow[] {
-	const originsByWorkspace = new Map<string, Array<{ device_id: string }>>();
-	for (const origin of listPeerReceivedOriginDeviceRows(db)) {
-		const origins = originsByWorkspace.get(origin.workspace_id) ?? [];
-		origins.push({ device_id: origin.device_id });
-		originsByWorkspace.set(origin.workspace_id, origins);
-	}
-	return listPeerReceivedProjectAggregateRows(db).map((row) => ({
+		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as Array<
+		ProjectScopeCandidateRow & { origin_devices_json: string }
+	>;
+	return rows.map(({ origin_devices_json, ...row }) => ({
 		...row,
-		origin_devices: originsByWorkspace.get(row.workspace_id ?? "") ?? [],
+		origin_devices: (JSON.parse(origin_devices_json) as Array<string | null>)
+			.filter((id): id is string => id !== null && id !== "unknown")
+			.sort()
+			.map((device_id) => ({ device_id })),
 	}));
 }
 

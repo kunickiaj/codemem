@@ -2101,6 +2101,7 @@ export async function loadSharingDomainSettings(
 
 export async function loadProjectScopeInventory(
 	input: {
+		include_migration_details?: boolean;
 		identity_source?: string;
 		/** False leaves out empty Projects that the server can hide (see pruneEmptyProjects in core). */
 		include_empty?: boolean;

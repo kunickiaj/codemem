@@ -123,6 +123,24 @@ describe("project inventory route repository reads", () => {
 		expect(evidenceReads).toHaveBeenCalledTimes(1);
 		expect(cwdReads).toHaveBeenCalledTimes(1);
 	});
+
+	it("can skip migration inventory without changing the Projects list", async () => {
+		const { app, store } = createInventoryRequest();
+		const prepare = vi.mocked(store.db.prepare);
+		const moveSourceReads = () =>
+			prepare.mock.calls.filter(([sql]) =>
+				sql.includes("kind NOT IN ('managed_project', 'personal')"),
+			);
+
+		const plain = await app.request("/api/sync/projects?include_migration_details=false");
+		expect(plain.status).toBe(200);
+		expect(moveSourceReads()).toHaveLength(0);
+
+		const full = await app.request("/api/sync/projects");
+		expect(full.status).toBe(200);
+		expect(moveSourceReads()).toHaveLength(1);
+		expect(await plain.json()).toEqual(await full.json());
+	});
 });
 
 describe("project inventory route empty Projects", () => {
