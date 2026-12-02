@@ -100,6 +100,7 @@ import {
 	countShareableProjectMemories,
 	countUnattributedImportedProjectMemories,
 	createCoordinatorReciprocalApproval,
+	createProjectInventoryReader,
 	DEFAULT_TIME_WINDOW_S,
 	decodeInvitePayload,
 	defaultSpaceScopeIdForGroup,
@@ -141,8 +142,6 @@ import {
 	listInboundScopeRejections,
 	listLegacyRecipientPolicyProjections,
 	listPerPeerScopeSyncState,
-	listProjectMoveInventory,
-	listProjectMoveIssues,
 	listProjectScopeCandidates,
 	listProjectScopeInventory,
 	listProjectScopeSettingsMappings,
@@ -195,7 +194,6 @@ import {
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
 	readPeerTransportPolicy,
-	readRepositoryIdentitySnapshot,
 	readViewerPidFile,
 	reassignProjectScopeInventoryProject,
 	recipientInviteAuthoritativeIdentityId,
@@ -7042,6 +7040,7 @@ function projectSharingByRepository(
 ): Map<string, Array<Record<string, unknown>>> {
 	const operationById = new Map(operations.map((operation) => [operation.operation_id, operation]));
 	const sharingByProject = new Map<string, Array<Record<string, unknown>>>();
+	if (!operationById.size) return sharingByProject;
 	const mappings = store.db
 		.prepare("SELECT workspace_identity, project_pattern FROM project_scope_mappings")
 		.all() as Array<{ workspace_identity: string | null; project_pattern: string }>;
@@ -7656,20 +7655,31 @@ function includeEmptyProjectsParam(value: string | undefined): boolean {
 	return normalized !== "false" && normalized !== "0";
 }
 
-async function projectScopeInventoryRoute(c: Context, store: MemoryStore) {
-	const limit = Math.max(1, queryInt(c.req.query("limit"), 50));
-	const offset = Math.max(0, queryInt(c.req.query("offset"), 0));
-	const repositoryIdentitySnapshot = readRepositoryIdentitySnapshot(store.db);
-	const inventory = listProjectScopeInventory(store.db, {
-		repositoryIdentitySnapshot,
-		identitySource: c.req.query("identity_source"),
-		includeEmpty: includeEmptyProjectsParam(c.req.query("include_empty")),
-		limit,
-		offset,
-		query: c.req.query("q"),
-		scopeId: c.req.query("scope_id"),
-		status: c.req.query("status"),
-	});
+async function projectScopeInventoryRoute(
+	c: Context,
+	store: MemoryStore,
+	readInventory: ReturnType<typeof createProjectInventoryReader>,
+) {
+	const signal = c.req.raw.signal;
+	const result = await readInventory(
+		store,
+		{
+			filters: {
+				identitySource: c.req.query("identity_source"),
+				includeEmpty: includeEmptyProjectsParam(c.req.query("include_empty")),
+				limit: Math.max(1, queryInt(c.req.query("limit"), 50)),
+				offset: Math.max(0, queryInt(c.req.query("offset"), 0)),
+				query: c.req.query("q"),
+				scopeId: c.req.query("scope_id"),
+				status: c.req.query("status"),
+			},
+			includeMigrationDetails: c.req.query("include_migration_details") !== "false",
+		},
+		signal,
+	);
+	const unavailable = { error: "project_inventory_unavailable" };
+	if (!result) return c.json(unavailable, 503);
+	const { inventory, repositoryIdentitySnapshot, unmatchedReceived, migrationIssues } = result;
 	const operations = await shareOperationReadModels(store, undefined, false);
 	const sharingByProject = projectSharingByRepository(
 		store,
@@ -7677,14 +7687,17 @@ async function projectScopeInventoryRoute(c: Context, store: MemoryStore) {
 		repositoryIdentitySnapshot,
 	);
 	const payload = serializeProjectScopeInventory(store, inventory, sharingByProject);
-	if (c.req.query("include_migration_details") === "false") return c.json(payload);
-	const { unmatchedReceived } = listProjectMoveInventory(store.db);
-	const migrationIssues = listProjectMoveIssues(store.db);
+	if (signal.aborted || !result.isCurrent()) return c.json(unavailable, 503);
 	return c.json({
 		...payload,
 		...(migrationIssues.length > 0 ? { migration_issues: migrationIssues } : {}),
 		...(unmatchedReceived.length ? { migration_unmatched_received: unmatchedReceived } : {}),
 	});
+}
+
+function createProjectScopeInventoryHandler(getStore: StoreFactory) {
+	const readInventory = createProjectInventoryReader();
+	return (c: Context) => projectScopeInventoryRoute(c, getStore(), readInventory);
 }
 
 /**
@@ -9111,7 +9124,7 @@ export function syncRoutes(
 		return c.json(result, result.results.some((item) => item.status !== "applied") ? 207 : 200);
 	});
 
-	app.get("/api/sync/projects", (c) => projectScopeInventoryRoute(c, getStore()));
+	app.get("/api/sync/projects", createProjectScopeInventoryHandler(getStore));
 
 	app.post("/api/sync/projects/reassign-project", async (c) => {
 		const store = getStore();

@@ -1,6 +1,29 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MemoryStore } from "@codemem/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { projectInventoryRowsForWorkspace, syncRoutes } from "./sync.js";
+
+it("starts the Projects worker from source without reading inventory on the Viewer connection", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "codemem-project-inventory-"));
+	const store = new MemoryStore(join(directory, "db.sqlite"));
+	try {
+		store.db
+			.prepare("INSERT INTO sessions(started_at, cwd, project, git_remote) VALUES (?, ?, ?, ?)")
+			.run("2026-11-01", "route/api", "api", "https://example.test/acme/api.git");
+		const prepare = vi.spyOn(store.db, "prepare");
+		const app = syncRoutes(() => store);
+		const response = await app.request("/api/sync/projects?q=api");
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ total: 1, projects: [{ project: "api" }] });
+		expect(prepare.mock.calls.map(([sql]) => sql).join("\n")).not.toMatch(/inventory_source/);
+	} finally {
+		await store.closeAsync();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
 
 describe("project inventory memory lookup", () => {
 	const stores: MemoryStore[] = [];

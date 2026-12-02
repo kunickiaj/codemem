@@ -10,6 +10,7 @@ import {
 } from "./recipient-policy-reconciliation.js";
 import {
 	canonicalRepositoryProjectIdentity,
+	type RepositoryIdentitySnapshot,
 	readRepositoryIdentitySnapshot,
 	repositoryIdentitiesByWorkspace,
 	repositoryIdentityForWorkspace,
@@ -121,16 +122,28 @@ export function listProjectMoveCandidates(db: Database, options?: { includeMoved
 	return listProjectMoveInventory(db, options).projects;
 }
 
-export function listProjectMoveInventory(db: Database, { includeMoved = false } = {}) {
-	return db.transaction(() => readProjectMoveInventory(db, includeMoved)).deferred();
+export function listProjectMoveInventory(
+	db: Database,
+	{
+		includeMoved = false,
+		repositoryIdentitySnapshot,
+	}: { includeMoved?: boolean; repositoryIdentitySnapshot?: RepositoryIdentitySnapshot } = {},
+) {
+	return db
+		.transaction(() => readProjectMoveInventory(db, includeMoved, repositoryIdentitySnapshot))
+		.deferred();
 }
 
-function readProjectMoveInventory(db: Database, includeMoved: boolean) {
+function readProjectMoveInventory(
+	db: Database,
+	includeMoved: boolean,
+	repositoryIdentitySnapshot?: RepositoryIdentitySnapshot,
+) {
 	const scopes = new Map(olderProjectScopes(db).map((scope) => [scope.scope_id, scope]));
 	const unmatched = new Map<string, ProjectMoveUnmatchedReceived & { authorIds: Set<string> }>();
 	if (!scopes.size) return { projects: [], unmatchedReceived: [] };
 	const { pendingSources, finished } = readMoveProgress(db);
-	const snapshot = readRepositoryIdentitySnapshot(db);
+	const snapshot = repositoryIdentitySnapshot ?? readRepositoryIdentitySnapshot(db);
 	const repositories = repositoryIdentitiesByWorkspace(db, {
 		repositoryIdentitySnapshot: { ...snapshot, workspaces: [] },
 	});

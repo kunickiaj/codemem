@@ -95,14 +95,28 @@ export function listProjectMoveIssues(
 	db: Database,
 	candidates?: readonly ProjectMoveCandidate[],
 ): ProjectMoveIssue[] {
+	return mergeProjectMoveIssues(db, readProjectMoveIssueSnapshot(db, candidates));
+}
+
+export function readProjectMoveIssueSnapshot(
+	db: Database,
+	candidates?: readonly ProjectMoveCandidate[],
+) {
 	const waits = listProjectMoveWaitIssues(db, candidates);
+	return { waits, receiverChanges: listInventoryReceiverChanges(db) };
+}
+
+export function mergeProjectMoveIssues(
+	db: Database,
+	{ waits, receiverChanges }: ReturnType<typeof readProjectMoveIssueSnapshot>,
+): ProjectMoveIssue[] {
 	const waitingProjects = new Set(waits.map(({ projectIdentity }) => projectIdentity));
 	return [
 		...waits,
 		...(lastIssues.get(db) ?? []).filter(
 			({ projectIdentity }) => !waitingProjects.has(projectIdentity),
 		),
-		...listInventoryReceiverChanges(db),
+		...receiverChanges,
 	];
 }
 
