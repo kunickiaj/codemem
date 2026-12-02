@@ -100,7 +100,7 @@ import {
 	countShareableProjectMemories,
 	countUnattributedImportedProjectMemories,
 	createCoordinatorReciprocalApproval,
-	createProjectInventoryReader,
+	createProjectReaders,
 	DEFAULT_TIME_WINDOW_S,
 	decodeInvitePayload,
 	defaultSpaceScopeIdForGroup,
@@ -146,7 +146,6 @@ import {
 	listProjectScopeInventory,
 	listProjectScopeSettingsMappings,
 	listRecipientPolicyIntent,
-	listRecipientPolicyReview,
 	listSharingDomainSettingsScopes,
 	loadMemorySnapshotPageForPeer,
 	loadPublicKey,
@@ -7666,7 +7665,8 @@ function includeEmptyProjectsParam(value: string | undefined): boolean {
 	return normalized !== "false" && normalized !== "0";
 }
 
-type ProjectInventoryReader = ReturnType<typeof createProjectInventoryReader>;
+type ProjectReaders = ReturnType<typeof createProjectReaders>;
+type ProjectInventoryReader = ProjectReaders["readInventory"];
 type ProjectInventoryDelivery = NonNullable<Awaited<ReturnType<ProjectInventoryReader>>>;
 const PROJECT_INVENTORY_UNAVAILABLE = { error: "project_inventory_unavailable" };
 
@@ -7728,11 +7728,28 @@ async function projectMigrationDetailsRoute(
 	return c.json(serializeProjectMigrationDetails(result));
 }
 
-function registerProjectInventoryRoutes(app: Hono, getStore: StoreFactory) {
-	const readInventory = createProjectInventoryReader();
+async function recipientPolicyReviewRoute(
+	c: Context,
+	store: MemoryStore,
+	readReview: ProjectReaders["readRecipientPolicyReview"],
+) {
+	ensureLocalActorRecord(store);
+	const signal = c.req.raw.signal;
+	const review = await readReview(store, signal);
+	if (!review || signal.aborted || !review.isCurrent()) {
+		return c.json({ error: "recipient_policy_review_unavailable" }, 503);
+	}
+	return c.json(review.value);
+}
+
+function registerProjectReadRoutes(app: Hono, getStore: StoreFactory) {
+	const { readInventory, readRecipientPolicyReview } = createProjectReaders();
 	app.get("/api/sync/projects", (c) => projectScopeInventoryRoute(c, getStore(), readInventory));
 	app.get("/api/sync/projects/migration-details", (c) =>
 		projectMigrationDetailsRoute(c, getStore(), readInventory),
+	);
+	app.get("/api/sync/recipient-policy/v1/review", (c) =>
+		recipientPolicyReviewRoute(c, getStore(), readRecipientPolicyReview),
 	);
 }
 
@@ -8972,17 +8989,6 @@ export function syncRoutes(
 		);
 	});
 
-	app.get("/api/sync/recipient-policy/v1/review", (c) => {
-		const store = getStore();
-		ensureLocalActorRecord(store);
-		return c.json(
-			listRecipientPolicyReview(store.db, {
-				localActorId: store.actorId,
-				localDeviceId: store.deviceId,
-			}),
-		);
-	});
-
 	app.route("/", deviceRenameRoutes(getStore)).get("/api/sync/recipient-policy/v1/intent", (c) => {
 		const store = getStore();
 		return c.json(listRecipientPolicyIntent(store.db));
@@ -9151,7 +9157,7 @@ export function syncRoutes(
 		return c.json(result, result.results.some((item) => item.status !== "applied") ? 207 : 200);
 	});
 
-	registerProjectInventoryRoutes(app, getStore);
+	registerProjectReadRoutes(app, getStore);
 
 	app.post("/api/sync/projects/reassign-project", async (c) => {
 		const store = getStore();

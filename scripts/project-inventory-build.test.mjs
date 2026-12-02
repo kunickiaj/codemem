@@ -3,11 +3,13 @@ import { mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createProjectInventoryReader, MemoryStore } from "../packages/core/dist/index.js";
+import { createProjectInventoryReader, createProjectReaders, MemoryStore } from "../packages/core/dist/index.js";
 import { createApp } from "../packages/viewer-server/dist/index.js";
 
 const PROJECTS = "/api/sync/projects";
 const MIGRATION_DETAILS = `${PROJECTS}/migration-details`;
+const REVIEW = "/api/sync/recipient-policy/v1/review";
+const REVIEW_UNAVAILABLE = { error: "recipient_policy_review_unavailable" };
 const REPOSITORY = "https://example.test/acme/api.git";
 const CWD = "/fixture/api-worktree";
 const DATE = "2026-11-02T00:00:00.000Z";
@@ -82,7 +84,7 @@ function forbidInventoryQueriesOnParent(store) {
 	const forbidden = [];
 	store.db.prepare = (sql) => {
 		const normalized = sql.replace(/\s+/g, " ").trim();
-		if (/^SELECT DISTINCT cwd\b|'local' AS inventory_source|kind NOT IN \('managed_project', 'personal'\)|SELECT notice_json FROM project_move_receiver_notices/i.test(normalized)) {
+		if (/^SELECT (?:DISTINCT )?cwd\b|'local' AS inventory_source|kind NOT IN \('managed_project', 'personal'\)|SELECT notice_json FROM project_move_receiver_notices|WITH session_counts|recipient_policy_review_resolutions/i.test(normalized)) {
 			forbidden.push(normalized);
 			throw new Error("Project inventory queried the Viewer's SQLite connection");
 		}
@@ -131,20 +133,42 @@ test("the built Viewer runs file-backed Projects inventory and migration reads o
 		migration_issues: full.migration_issues,
 		migration_unmatched_received: full.migration_unmatched_received,
 	});
+	const fileReview = await fileBacked.request(REVIEW);
+	const inlineReview = await inline.request(REVIEW);
+	assert.equal(fileReview.status, 200);
+	assert.equal(inlineReview.status, 200);
+	assert.deepEqual(await fileReview.json(), await inlineReview.json());
 	assert.deepEqual(forbidden, []);
 });
 
-test("the built migration route shares the inventory worker slots", async (t) => {
+test("the built Sharing Review uses the same two slots as Projects and sequenced migration notices", async (t) => {
 	const store = openStore(t, databasePath(t));
 	const app = createApp({ storeFactory: () => store });
-	const inventory = app.request(`${PROJECTS}?include_migration_details=false`);
-	const migration = app.request(MIGRATION_DETAILS);
-	const excess = await app.request(MIGRATION_DETAILS);
+	const firstReview = app.request(REVIEW);
+	const projects = app.request(`${PROJECTS}?include_migration_details=false`);
+	const excess = await app.request(REVIEW);
 
 	assert.equal(excess.status, 503);
-	assert.deepEqual(await excess.json(), { error: "project_inventory_unavailable" });
-	assert.equal((await inventory).status, 200);
+	assert.deepEqual(await excess.json(), REVIEW_UNAVAILABLE);
+	assert.equal((await projects).status, 200);
+	const migration = app.request(MIGRATION_DETAILS);
+	assert.equal((await firstReview).status, 200);
 	assert.equal((await migration).status, 200);
+});
+
+test("the built Viewer discards an aborted Sharing Review and serves the next request", async (t) => {
+	const store = openStore(t, databasePath(t));
+	const app = createApp({ storeFactory: () => store });
+	const forbidden = forbidInventoryQueriesOnParent(store);
+	const abort = new AbortController();
+	const response = app.request(REVIEW, { signal: abort.signal });
+	abort.abort();
+
+	const cancelled = await response;
+	assert.equal(cancelled.status, 503);
+	assert.deepEqual(await cancelled.json(), REVIEW_UNAVAILABLE);
+	assert.equal((await app.request(REVIEW)).status, 200);
+	assert.deepEqual(forbidden, []);
 });
 
 test("the built reader refuses excess requests and cancels an admitted worker", async (t) => {
@@ -163,12 +187,12 @@ test("the built reader refuses excess requests and cancels an admitted worker", 
 	assert.ok(await second);
 });
 
-test("the built reader stops waiting at its deadline", async (t) => {
+test("the built Sharing Review reader stops waiting at the existing deadline", async (t) => {
 	const store = openStore(t, databasePath(t));
-	const read = createProjectInventoryReader();
+	const { readRecipientPolicyReview } = createProjectReaders();
 	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const result = read(store, { filters: {}, includeMigrationDetails: false }, new AbortController().signal);
-	t.mock.timers.runAll();
+	const result = readRecipientPolicyReview(store, new AbortController().signal);
+	t.mock.timers.tick(15_000);
 	assert.equal(await result, null);
 });
 
@@ -181,22 +205,26 @@ test("the built Viewer refuses a changed file without reading inventory on the m
 	await replacement.closeAsync();
 	renameSync(`${path}.replacement`, path);
 
-	for (const endpoint of [PROJECTS, MIGRATION_DETAILS]) {
+	for (const [endpoint, expected] of [
+		[PROJECTS, { error: "project_inventory_unavailable" }],
+		[MIGRATION_DETAILS, { error: "project_inventory_unavailable" }],
+		[REVIEW, REVIEW_UNAVAILABLE],
+	]) {
 		const response = await app.request(endpoint);
 		assert.equal(response.status, 503);
-		assert.deepEqual(await response.json(), { error: "project_inventory_unavailable" });
+		assert.deepEqual(await response.json(), expected);
 	}
 	assert.deepEqual(forbidden, []);
 });
 
-test("the built reader refuses the result when the local Identity generation changes", async (t) => {
+test("the built Sharing Review reader refuses the result when the local Identity generation changes", async (t) => {
 	const store = openStore(t, databasePath(t));
 	store.db.exec(`CREATE TABLE IF NOT EXISTS local_identity_generation (
 		id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, actor_id TEXT NOT NULL
 	)`);
 	store.db.prepare("INSERT INTO local_identity_generation VALUES (1, 1, ?)").run(store.actorId);
-	const read = createProjectInventoryReader();
-	const result = read(store, { filters: {}, includeMigrationDetails: false }, new AbortController().signal);
+	const { readRecipientPolicyReview } = createProjectReaders();
+	const result = readRecipientPolicyReview(store, new AbortController().signal);
 	store.db.prepare("UPDATE local_identity_generation SET generation = 2 WHERE id = 1").run();
 	assert.equal(await result, null);
 });

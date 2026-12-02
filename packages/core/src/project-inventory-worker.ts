@@ -8,10 +8,13 @@ import {
 	readProjectInventory,
 } from "./project-inventory-read.js";
 import {
-	type ProjectInventoryWorkerJob,
+	type ProjectReadRequest,
+	type ProjectReadResult,
+	type ProjectReadWorkerJob,
 	sameInventoryIdentityGeneration,
 } from "./project-inventory-worker-proof.js";
 import { mergeProjectMoveIssues } from "./project-move-admin.js";
+import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
 import type { MemoryStore } from "./store.js";
 
@@ -20,7 +23,7 @@ type Inventory = ReturnType<typeof readProjectInventory>;
 const MAX_ACTIVE_WORKERS = 2;
 const WORKER_TIMEOUT_MS = 15_000;
 
-function startWorker(job: ProjectInventoryWorkerJob): Worker {
+function startWorker(job: ProjectReadWorkerJob): Worker {
 	const fromSource = import.meta.url.endsWith(".ts");
 	// A computed name keeps Vite from treating the separate entry as an inline asset.
 	const entry = fromSource
@@ -48,10 +51,10 @@ function startWorker(job: ProjectInventoryWorkerJob): Worker {
 	});
 }
 
-function waitForInventory(worker: Worker, signal: AbortSignal): Promise<Inventory | null> {
+function waitForRead(worker: Worker, signal: AbortSignal): Promise<ProjectReadResult | null> {
 	return new Promise((resolve) => {
 		let settled = false;
-		const finish = (result: Inventory | null) => {
+		const finish = (result: ProjectReadResult | null) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timeout);
@@ -85,11 +88,12 @@ function inventoryDelivery(store: MemoryStore, result: Inventory, isCurrent: () 
 	};
 }
 
-function captureInventoryRead(store: MemoryStore, request: ProjectInventoryReadRequest) {
+function captureProjectRead(store: MemoryStore, request: ProjectReadRequest) {
 	const file = store.databaseFile();
 	if (!file || !isDatabaseFileUnchanged(file)) return null;
 	const identityGeneration = readLocalIdentityGenerationMarker(store.db);
 	const actorId = store.actorId;
+	const deviceId = store.deviceId;
 	const identityChangeCount = store.identityChangeCount();
 	if (identityGeneration && identityGeneration.actorId !== actorId) return null;
 	return {
@@ -99,6 +103,7 @@ function captureInventoryRead(store: MemoryStore, request: ProjectInventoryReadR
 				return (
 					store.db.open &&
 					store.actorId === actorId &&
+					store.deviceId === deviceId &&
 					store.identityChangeCount() === identityChangeCount &&
 					isDatabaseFileUnchanged(file) &&
 					sameInventoryIdentityGeneration(
@@ -114,29 +119,64 @@ function captureInventoryRead(store: MemoryStore, request: ProjectInventoryReadR
 }
 
 /** Each Viewer admits a small number of reads. A file-backed read never runs inline. */
-export function createProjectInventoryReader() {
+export function createProjectReaders() {
 	let activeWorkers = 0;
-	return async (store: MemoryStore, request: ProjectInventoryReadRequest, signal: AbortSignal) => {
-		if (signal.aborted) return null;
-		if (store.db.memory)
-			return inventoryDelivery(store, readProjectInventory(store.db, request), () => true);
-		if (activeWorkers >= MAX_ACTIVE_WORKERS) return null;
+	async function readFromFile(
+		store: MemoryStore,
+		request: ProjectReadRequest,
+		signal: AbortSignal,
+	) {
+		if (signal.aborted || activeWorkers >= MAX_ACTIVE_WORKERS) return null;
 		try {
-			const read = captureInventoryRead(store, request);
+			const read = captureProjectRead(store, request);
 			if (!read) return null;
-			// Repair missing system scopes on the writer before opening a read-only connection.
-			ensureScopeBackfillScopes(store.db);
+			if (request.kind === "inventory") ensureScopeBackfillScopes(store.db);
 			const worker = startWorker(read.job);
 			activeWorkers += 1;
 			// Termination can wait for a native call to finish. Keep the slot until exit.
 			worker.once("exit", () => {
 				activeWorkers -= 1;
 			});
-			const result = await waitForInventory(worker, signal);
+			const result = await waitForRead(worker, signal);
 			if (!result || signal.aborted || !read.isCurrent()) return null;
-			return inventoryDelivery(store, result, read.isCurrent);
+			return { result, isCurrent: read.isCurrent };
 		} catch {
 			return null;
 		}
-	};
+	}
+
+	async function readInventory(
+		store: MemoryStore,
+		input: ProjectInventoryReadRequest,
+		signal: AbortSignal,
+	) {
+		if (signal.aborted) return null;
+		if (store.db.memory) {
+			return inventoryDelivery(store, readProjectInventory(store.db, input), () => true);
+		}
+		const read = await readFromFile(store, { kind: "inventory", input }, signal);
+		if (read?.result.kind !== "inventory") return null;
+		try {
+			return inventoryDelivery(store, read.result.value, read.isCurrent);
+		} catch {
+			return null;
+		}
+	}
+
+	async function readRecipientPolicyReview(store: MemoryStore, signal: AbortSignal) {
+		if (signal.aborted) return null;
+		const input = { localActorId: store.actorId, localDeviceId: store.deviceId };
+		if (store.db.memory) {
+			return { value: listRecipientPolicyReview(store.db, input), isCurrent: () => true };
+		}
+		const read = await readFromFile(store, { kind: "recipientPolicyReview", input }, signal);
+		if (read?.result.kind !== "recipientPolicyReview") return null;
+		return { value: read.result.value, isCurrent: read.isCurrent };
+	}
+
+	return { readInventory, readRecipientPolicyReview };
+}
+
+export function createProjectInventoryReader() {
+	return createProjectReaders().readInventory;
 }
