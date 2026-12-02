@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.50.0-rc.2] - 2026-12-01
+
+### Changed
+
+- The OpenCode V2 plugin, client and test host now use 2.4.3. Codemem recognizes the host's model-not-found response when it names the exact requested model and provider. ([#3136])
+
+### Security
+
+- Updated `ws` to 8.23.1 and refreshed the lockfile to use `proxy-addr` 2.0.8 and `cross-spawn` 7.1.2 where dependency ranges allow it. OpenCode SDKs still pin `cross-spawn` 7.0.6, so the [Windows advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) remains open. ([#3137])
+
 ## [0.50.0-rc.1] - 2026-12-01
 
 - Keep Project migration off while upgrading. The move from legacy Spaces to Projects is planned for a 0.50.x update. `codemem sync migration status` reads this device's history without changing sharing.
@@ -628,7 +638,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.1...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.2...HEAD
+[0.50.0-rc.2]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.1...v0.50.0-rc.2
 [0.50.0-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.6...v0.50.0-rc.1
 [0.50.0-beta.6]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.5...v0.50.0-beta.6
 [0.50.0-beta.5]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.4...v0.50.0-beta.5
