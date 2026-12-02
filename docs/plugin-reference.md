@@ -14,8 +14,8 @@ This plugin's CLI calls require the grouped command tree. Update the CLI and plu
 
 One `@codemem/opencode-plugin` package serves OpenCode 1.18.29+ through its
 `server()` entrypoint and OpenCode 2 through its `setup()` entrypoint. OpenCode 2
-support is validated against the exact stable `@opencode/cli@2.0.24` and
-`@opencode/plugin@2.0.24` releases; Codemem labels its OpenCode 2 integration
+support is validated against the exact stable `@opencode/cli@2.4.3` and
+`@opencode/plugin@2.4.3` releases; Codemem labels its OpenCode 2 integration
 beta. OpenCode 1 supports the capture and recall behavior below. On OpenCode 2
 the plugin captures user and assistant messages, terminal usage, tool results,
 and session lifecycle events. Its automatic recall uses `session.context` only:
@@ -39,7 +39,7 @@ Host support at a glance:
 | Host | Requirement | Status |
 | --- | --- | --- |
 | OpenCode 1 | 1.18.29 or newer (`engines.opencode`) | Supported |
-| OpenCode 2 | validated on exact `@opencode/cli@2.0.24` and `@opencode/plugin@2.0.24` | Beta integration |
+| OpenCode 2 | validated on exact `@opencode/cli@2.4.3` and `@opencode/plugin@2.4.3` | Beta integration |
 
 Install on either host with `codemem setup --opencode-only` (or `npx -y codemem setup --opencode-only`). Setup writes the singular `plugin` key on purpose: OpenCode 1 requires it, and OpenCode 2 translates it into its native `plugins` configuration, so one entry serves both hosts. The manual `mem-status`, `mem-recent`, and `mem-stats` tools keep their hyphenated IDs on both hosts.
 
@@ -68,7 +68,7 @@ When OpenCode runs from a codemem source checkout, `.opencode/plugins/lint-feedb
 
 For anonymous command callbacks, the matcher adds the enclosing factory name to method-based warning identities such as `addJsonOption`. It recognizes named, non-generic `create*Command(): Command` function declarations with no parameters and an explicit `Command` return type. Babel parses TypeScript first, with a JSX retry, so regex literals, division, and template contents do not change factory boundaries. Source that cannot be parsed cleanly keeps its unqualified identity. The parser is a repository development dependency and is not included in the published plugin.
 
-OpenCode 2 support is pinned and host-tested against 2.0.24. Its tool hooks make feedback visible in the successful tool result and isolate overlapping calls by session and call ID. OpenCode 2 exposes no shell post-execution hook, so shell-driven file changes bypass immediate feedback; run `pnpm lint:delta -- --base <ref>` at a stable checkpoint. Hook limitations never replace or disable the required CI ratchet.
+OpenCode 2 support is pinned and host-tested against 2.4.3. Its tool hooks make feedback visible in the successful tool result and isolate overlapping calls by session and call ID. OpenCode 2 exposes no shell post-execution hook, so shell-driven file changes bypass immediate feedback; run `pnpm lint:delta -- --base <ref>` at a stable checkpoint. Hook limitations never replace or disable the required CI ratchet.
 
 The repository-only scope includes `packages/ui/playwright*.config.ts`, `packages/ui/visual/**/*.ts`, and `packages/ui/scripts/visual-*.mjs`, matching Biome's UI visual tooling includes.
 

@@ -43,11 +43,11 @@
 	},
 	"dependencies": {
 		"@opencode-ai/plugin": "1.19.5",
-		"@opencode/plugin": "2.0.24"
+		"@opencode/plugin": "2.4.3"
 	},
 	"devDependencies": {
 		"@babel/parser": "8.1.0",
-		"@opencode/cli": "2.0.24",
+		"@opencode/cli": "2.4.3",
 		"@types/node": "^24.12.4",
 		"codemem": "workspace:^",
 		"vitest": "catalog:"

@@ -19,7 +19,7 @@ import { linkLockedPluginDependencies } from "./lib/locked-plugin-dependencies.m
 
 const packageRoot = process.cwd();
 const workspaceRoot = resolve(packageRoot, "..", "..");
-const pinnedVersion = "2.0.24";
+const pinnedVersion = "2.4.3";
 const advisoryVersion = process.env.CODEMEM_OPENCODE_V2_VERSION;
 const hostVersion = advisoryVersion ?? pinnedVersion;
 const exactVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/u;
@@ -53,6 +53,17 @@ function run(command, args, options = {}) {
 
 function assert(condition, message) {
 	if (!condition) throw new Error(message);
+}
+
+async function assertStatelessGenerationRoute(response, model) {
+	if (response.status !== 404 && response.status !== 405) return;
+	const rejection = response.status === 404 ? await response.json().catch(() => null) : null;
+	assert(
+		rejection?._tag === "ModelNotFoundError" &&
+			rejection.providerID === model.providerID &&
+			rejection.modelID === model.id,
+		`Pinned V2 host lacks stateless generation (${response.status})`,
+	);
 }
 
 function installPackedContract(installDir, tarball) {
@@ -720,17 +731,18 @@ try {
 		checkoutLintFixtureCreated = true;
 		provider.setLintTarget(checkoutLintFixture);
 		checkoutHost = await startHost(opencode2, workspaceRoot, checkoutEnv);
+		const model = { providerID: "contract", id: "contract-model" };
 		const generated = await fetch(`${checkoutHost.baseURL}/api/experimental/generate`, {
 			method: "POST",
 			headers: {
 				Authorization: `Basic ${Buffer.from(`opencode:${checkoutEnv.OPENCODE_SERVER_PASSWORD}`).toString("base64")}`,
 				"Content-Type": "application/json",
 			},
-			body: JSON.stringify({ model: { providerID: "contract", id: "contract-model" }, prompt: "Reply OK." }),
+			body: JSON.stringify({ model, prompt: "Reply OK." }),
 		});
 		// The fixture has no active account for this model; a model rejection is
 		// acceptable here, but an absent one-shot route is not.
-		assert(![404, 405].includes(generated.status), `Pinned V2 host lacks stateless generation (${generated.status})`);
+		await assertStatelessGenerationRoute(generated, model);
 		await waitForPlugins(checkoutHost, workspaceRoot, checkoutEnv, [
 			"codemem-source-checkout-v1", "codemem", "codemem-lint-feedback",
 		]);

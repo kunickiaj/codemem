@@ -3,6 +3,6 @@
 	"type": "module",
 	"main": "./index.ts",
 	"peerDependencies": {
-		"@opencode/plugin": "2.0.24"
+		"@opencode/plugin": "2.4.3"
 	}
 }

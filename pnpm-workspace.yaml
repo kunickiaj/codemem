@@ -44,28 +44,7 @@ catalog:
   vitest: ^4.1.11
   zod: 4.6.6
 
-# Temporary, approved exception for the OpenCode 2.0.24 contract evaluation.
-# Remove once these exact versions clear the configured minimum release age.
 minimumReleaseAgeExclude:
-  - '@opencode/ai@2.0.24'
-  - '@opencode/cli-darwin-arm64@2.0.24'
-  - '@opencode/cli-darwin-x64-baseline@2.0.24'
-  - '@opencode/cli-darwin-x64@2.0.24'
-  - '@opencode/cli-linux-arm64-musl@2.0.24'
-  - '@opencode/cli-linux-arm64@2.0.24'
-  - '@opencode/cli-linux-x64-baseline-musl@2.0.24'
-  - '@opencode/cli-linux-x64-baseline@2.0.24'
-  - '@opencode/cli-linux-x64-musl@2.0.24'
-  - '@opencode/cli-linux-x64@2.0.24'
-  - '@opencode/cli-windows-arm64@2.0.24'
-  - '@opencode/cli-windows-x64-baseline@2.0.24'
-  - '@opencode/cli-windows-x64@2.0.24'
-  - '@opencode/cli@2.0.24'
-  - '@opencode/client@2.0.24'
-  - '@opencode/plugin@2.0.24'
-  - '@opencode/protocol@2.0.24'
-  - '@opencode/schema@2.0.24'
-  - '@opencode/util@2.0.24'
   - '@cloudflare/workerd-darwin-64@1.20261110.1'
   - '@cloudflare/workerd-darwin-arm64@1.20261110.1'
   - '@cloudflare/workerd-linux-64@1.20261110.1'

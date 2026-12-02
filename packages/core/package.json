@@ -58,7 +58,7 @@
 		"@libp2p/noise": "17.0.7",
 		"@libp2p/peer-id": "6.0.18",
 		"@libp2p/utils": "7.4.5",
-		"@opencode/client": "2.0.24",
+		"@opencode/client": "2.4.3",
 		"better-sqlite3": "13.0.3",
 		"bonjour-service": "^1.4.4",
 		"drizzle-orm": "catalog:",
