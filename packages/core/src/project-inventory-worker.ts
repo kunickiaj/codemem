@@ -75,10 +75,9 @@ function waitForInventory(worker: Worker, signal: AbortSignal): Promise<Inventor
 }
 
 function inventoryDelivery(store: MemoryStore, result: Inventory, isCurrent: () => boolean) {
-	const { inventory, repositoryIdentitySnapshot, migration } = result;
+	const { listing, migration } = result;
 	return {
-		inventory,
-		repositoryIdentitySnapshot,
+		listing,
 		unmatchedReceived: migration?.unmatchedReceived ?? [],
 		// Some migration issues exist only on the Viewer store's connection.
 		migrationIssues: migration ? mergeProjectMoveIssues(store.db, migration.issues) : [],

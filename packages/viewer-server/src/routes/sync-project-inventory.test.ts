@@ -187,6 +187,37 @@ describe("project inventory route repository reads", () => {
 		expect(moveSourceReads()).toHaveLength(1);
 		expect(await plain.json()).toEqual(await full.json());
 	});
+
+	it("reads migration notices without building a paginated inventory", async () => {
+		const { app, store, evidenceReads, cwdReads } = createInventoryRequest();
+		const prepare = vi.mocked(store.db.prepare);
+		const path = "/api/sync/projects/migration-details";
+		const issue = {
+			projectIdentity: "https://example.test/acme/api.git",
+			projectName: "api",
+			reason: "removed_from_assumed_team",
+			devices: [],
+		};
+		store.db.exec(`CREATE TABLE project_move_receiver_notices (
+			boundary_scope_id TEXT PRIMARY KEY, notice_json TEXT NOT NULL
+		)`);
+		store.db
+			.prepare("INSERT INTO project_move_receiver_notices VALUES (?, ?)")
+			.run("fixture-boundary", JSON.stringify(issue));
+		prepare.mockClear();
+
+		const response = await app.request(`${path}?q=no-match&offset=250`);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ migration_issues: [issue] });
+		const sql = prepare.mock.calls.map(([statement]) => statement).join("\n");
+		expect(sql).not.toContain("AS inventory_source");
+		expect(sql).toContain("SELECT notice_json FROM project_move_receiver_notices");
+		expect(evidenceReads).toHaveBeenCalledOnce();
+		expect(cwdReads).toHaveBeenCalledOnce();
+
+		const combined = await app.request("/api/sync/projects?q=no-match&offset=250");
+		expect(await combined.json()).toMatchObject({ projects: [], migration_issues: [issue] });
+	});
 });
 
 describe("project inventory route empty Projects", () => {

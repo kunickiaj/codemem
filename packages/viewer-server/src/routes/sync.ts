@@ -7666,10 +7666,24 @@ function includeEmptyProjectsParam(value: string | undefined): boolean {
 	return normalized !== "false" && normalized !== "0";
 }
 
+type ProjectInventoryReader = ReturnType<typeof createProjectInventoryReader>;
+type ProjectInventoryDelivery = NonNullable<Awaited<ReturnType<ProjectInventoryReader>>>;
+const PROJECT_INVENTORY_UNAVAILABLE = { error: "project_inventory_unavailable" };
+
+function serializeProjectMigrationDetails({
+	migrationIssues,
+	unmatchedReceived,
+}: ProjectInventoryDelivery) {
+	return {
+		...(migrationIssues.length > 0 ? { migration_issues: migrationIssues } : {}),
+		...(unmatchedReceived.length ? { migration_unmatched_received: unmatchedReceived } : {}),
+	};
+}
+
 async function projectScopeInventoryRoute(
 	c: Context,
 	store: MemoryStore,
-	readInventory: ReturnType<typeof createProjectInventoryReader>,
+	readInventory: ProjectInventoryReader,
 ) {
 	const signal = c.req.raw.signal;
 	const result = await readInventory(
@@ -7688,9 +7702,8 @@ async function projectScopeInventoryRoute(
 		},
 		signal,
 	);
-	const unavailable = { error: "project_inventory_unavailable" };
-	if (!result) return c.json(unavailable, 503);
-	const { inventory, repositoryIdentitySnapshot, unmatchedReceived, migrationIssues } = result;
+	if (!result?.listing) return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
+	const { inventory, repositoryIdentitySnapshot } = result.listing;
 	const operations = await shareOperationReadModels(store, undefined, false);
 	const sharingByProject = projectSharingByRepository(
 		store,
@@ -7698,17 +7711,29 @@ async function projectScopeInventoryRoute(
 		repositoryIdentitySnapshot,
 	);
 	const payload = serializeProjectScopeInventory(store, inventory, sharingByProject);
-	if (signal.aborted || !result.isCurrent()) return c.json(unavailable, 503);
-	return c.json({
-		...payload,
-		...(migrationIssues.length > 0 ? { migration_issues: migrationIssues } : {}),
-		...(unmatchedReceived.length ? { migration_unmatched_received: unmatchedReceived } : {}),
-	});
+	if (signal.aborted || !result.isCurrent()) return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
+	return c.json({ ...payload, ...serializeProjectMigrationDetails(result) });
 }
 
-function createProjectScopeInventoryHandler(getStore: StoreFactory) {
+async function projectMigrationDetailsRoute(
+	c: Context,
+	store: MemoryStore,
+	readInventory: ProjectInventoryReader,
+) {
+	const signal = c.req.raw.signal;
+	const result = await readInventory(store, { migrationOnly: true }, signal);
+	if (!result || signal.aborted || !result.isCurrent()) {
+		return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
+	}
+	return c.json(serializeProjectMigrationDetails(result));
+}
+
+function registerProjectInventoryRoutes(app: Hono, getStore: StoreFactory) {
 	const readInventory = createProjectInventoryReader();
-	return (c: Context) => projectScopeInventoryRoute(c, getStore(), readInventory);
+	app.get("/api/sync/projects", (c) => projectScopeInventoryRoute(c, getStore(), readInventory));
+	app.get("/api/sync/projects/migration-details", (c) =>
+		projectMigrationDetailsRoute(c, getStore(), readInventory),
+	);
 }
 
 /**
@@ -9126,7 +9151,7 @@ export function syncRoutes(
 		return c.json(result, result.results.some((item) => item.status !== "applied") ? 207 : 200);
 	});
 
-	app.get("/api/sync/projects", createProjectScopeInventoryHandler(getStore));
+	registerProjectInventoryRoutes(app, getStore);
 
 	app.post("/api/sync/projects/reassign-project", async (c) => {
 		const store = getStore();

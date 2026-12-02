@@ -329,6 +329,9 @@ const syncRequestCases = {
 	loadProjectScopeInventory: syncRequestCase("GET", "/api/sync/projects", () =>
 		syncApi.loadProjectScopeInventory({ q: "project", limit: 10 }),
 	),
+	loadProjectMigrationDetails: syncRequestCase("GET", "/api/sync/projects/migration-details", () =>
+		syncApi.loadProjectMigrationDetails(),
+	),
 	stopProjectOnThisDevice: syncRequestCase("POST", "/api/sync/project-withdrawals/v1/stop", () =>
 		syncApi.stopProjectOnThisDevice("project"),
 	),
@@ -2515,7 +2518,7 @@ describe("viewer-server", () => {
 			for (const [, request] of cases)
 				outcomes.push(...(await Promise.allSettled([request.invoke()])));
 			expect(exportedWrappers.sort()).toEqual(Object.keys(syncRequestCases).sort());
-			expect(cases).toHaveLength(59);
+			expect(cases).toHaveLength(60);
 			expect(fetchMock).toHaveBeenCalledTimes(cases.length);
 			expect(outcomes.map((outcome) => outcome.status)).toEqual(cases.map(() => "rejected"));
 			expect(requests).toEqual(cases.map(([, { method, path }]) => ({ method, path })));
