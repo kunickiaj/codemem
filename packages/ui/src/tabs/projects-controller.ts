@@ -1093,9 +1093,10 @@ function refreshProjectCoordinatorGroupNamesInBackground(
 	},
 	loadGeneration: number,
 	filters: ProjectInventoryFilters,
+	options: ProjectsDataLoadOptions,
 ) {
 	void refreshProjectCoordinatorGroupNames().then(() => {
-		if (loadGeneration !== projectsLoadGeneration) return;
+		if (!isCurrentProjectsLoad(loadGeneration, options)) return;
 		if (!projectInventoryFiltersAreCurrent(filters)) return;
 		if (isProjectSpaceSelectActive()) {
 			notifyProjectInventoryChanged();
@@ -1339,10 +1340,7 @@ type RecipientPolicyIntentLoadResult =
 	| { ok: true; intent: RecipientPolicyIntentGraphV1 }
 	| { ok: false; error: unknown };
 
-async function loadProjectsResources(
-	options: ProjectsDataLoadOptions,
-	filters: ProjectInventoryFilters,
-) {
+function loadProjectsResources(options: ProjectsDataLoadOptions, filters: ProjectInventoryFilters) {
 	const visiblePagePromise = loadProjectInventoryPage(options, filters);
 	// Share only an unfiltered request within this load and its abort signal. The share
 	// choices load it again when the visible page left empty Projects out.
@@ -1350,10 +1348,16 @@ async function loadProjectsResources(
 		!filters.query && !filters.status
 			? { offset: filters.offset, promise: visiblePagePromise }
 			: undefined;
-	const [result, settings, shareInventory, recipientPolicyReview, intentResult] = await Promise.all(
-		[
+	return {
+		visible: Promise.all([
 			visiblePagePromise,
 			api.loadSharingDomainSettings(options),
+			api
+				.loadRecipientPolicyIntent(options)
+				.then((intent): RecipientPolicyIntentLoadResult => ({ ok: true, intent }))
+				.catch((error: unknown): RecipientPolicyIntentLoadResult => ({ ok: false, error })),
+		]),
+		sharing: Promise.all([
 			loadAllProjectShareChoices(options, sharedPage)
 				.then((projects): ProjectShareInventoryLoadResult => ({ ok: true, projects }))
 				.catch((): ProjectShareInventoryLoadResult => ({ ok: false, projects: [] })),
@@ -1361,13 +1365,8 @@ async function loadProjectsResources(
 				.loadRecipientPolicyReview(options)
 				.then((review): RecipientPolicyReviewLoadResult => ({ ok: true, review }))
 				.catch((error: unknown): RecipientPolicyReviewLoadResult => ({ ok: false, error })),
-			api
-				.loadRecipientPolicyIntent(options)
-				.then((intent): RecipientPolicyIntentLoadResult => ({ ok: true, intent }))
-				.catch((error: unknown): RecipientPolicyIntentLoadResult => ({ ok: false, error })),
-		],
-	);
-	return { intentResult, recipientPolicyReview, result, settings, shareInventory };
+		]),
+	};
 }
 
 function reconcileSelectedProjects(shareInventory: ProjectShareInventoryLoadResult): void {
@@ -1382,17 +1381,25 @@ function reconcileSelectedProjects(shareInventory: ProjectShareInventoryLoadResu
 	}
 }
 
-function renderLoadedProjectResources(
-	resources: Awaited<ReturnType<typeof loadProjectsResources>>,
-	loadGeneration: number,
-	filters: ProjectInventoryFilters,
-): boolean {
-	const { intentResult, recipientPolicyReview, result, settings, shareInventory } = resources;
+type ProjectsResources = ReturnType<typeof loadProjectsResources>;
+
+function renderLoadedProjectPage([result, settings, intentResult]: Awaited<
+	ProjectsResources["visible"]
+>): void {
 	scopes = settings.scopes;
-	projectShareInventoryReady = shareInventory.ok;
+	// The dialogs keep their last complete data until the new sharing inputs settle.
+	// Actions on the newly rendered rows need this load's complete inventory.
+	projectShareInventoryReady = false;
 	recipientPolicyIntentReady = intentResult.ok;
 	recipientPolicyIntentDisplayReady = intentResult.ok;
 	recipientPolicyIntent = intentResult.ok ? intentResult.intent : emptyRecipientPolicyIntent;
+	renderProjectInventory(result);
+}
+
+function renderLoadedProjectSharing([shareInventory, recipientPolicyReview]: Awaited<
+	ProjectsResources["sharing"]
+>): boolean {
+	projectShareInventoryReady = shareInventory.ok;
 	reconcileSelectedProjects(shareInventory);
 	const shareMount = el<HTMLDivElement>("projectShareFlowMount");
 	if (shareMount) {
@@ -1404,11 +1411,11 @@ function renderLoadedProjectResources(
 	mountProjectRecipientManagement(
 		shareInventory.projects,
 		recipientPolicyIntent,
-		!shareInventory.ok || !intentResult.ok,
+		!shareInventory.ok || !recipientPolicyIntentReady,
 	);
-	renderProjectInventory(result);
-	refreshProjectCoordinatorGroupNamesInBackground(result, loadGeneration, filters);
-	return shareInventory.ok && "review" in recipientPolicyReview && intentResult.ok;
+	updateSelectionControls();
+	notifyProjectInventoryChanged();
+	return shareInventory.ok && recipientPolicyReview.ok && recipientPolicyIntentReady;
 }
 
 function updateProjectTeamSetupAfterLoad(input: {
@@ -1453,6 +1460,33 @@ function renderProjectsLoadFailure(error: unknown, meta: HTMLElement): void {
 	);
 }
 
+async function completeProjectSharingLoad(input: {
+	resources: ProjectsResources;
+	page: Awaited<ProjectsResources["visible"]>;
+	loadGeneration: number;
+	entryLoadGeneration: number;
+	options: ProjectsDataLoadOptions;
+	userFilters: ProjectInventoryFilters;
+	requestedFilters: ProjectInventoryFilters;
+	teamSetupSummaryPromise: Promise<TeamSetupSummaryResult>;
+}): Promise<boolean> {
+	const sharing = await input.resources.sharing;
+	if (!isCurrentProjectsLoad(input.loadGeneration, input.options)) {
+		return supersededProjectsLoad(input.options, input.teamSetupSummaryPromise);
+	}
+	if (!projectInventoryFiltersAreCurrent(input.userFilters)) return false;
+	const requiredLoadSucceeded = renderLoadedProjectSharing(sharing);
+	refreshProjectCoordinatorGroupNamesInBackground(
+		input.page[0],
+		input.loadGeneration,
+		input.requestedFilters,
+		input.options,
+	);
+	// Callers use the strict await as proof that a completed setup card has disappeared.
+	updateProjectTeamSetupAfterLoad(input);
+	return finishProjectsLoad({ ...input, requiredLoadSucceeded });
+}
+
 async function loadProjectsDataOperation(options: ProjectsDataLoadOptions): Promise<boolean> {
 	const meta = el<HTMLDivElement>("projectsInventoryMeta");
 	const list = el<HTMLDivElement>("projectsInventoryList");
@@ -1475,29 +1509,21 @@ async function loadProjectsDataOperation(options: ProjectsDataLoadOptions): Prom
 	try {
 		const entryLoadGeneration = ++teamSetupEntryLoadGeneration;
 		teamSetupSummaryPromise = loadRequiredTeamSetupSummary(options);
-		const resources = await loadProjectsResources(options, requestedFilters);
+		const resources = loadProjectsResources(options, requestedFilters);
+		const page = await resources.visible;
 		if (!isCurrentProjectsLoad(loadGeneration, options)) {
 			return supersededProjectsLoad(options, teamSetupSummaryPromise);
 		}
 		if (!projectInventoryFiltersAreCurrent(userFilters)) return false;
-		const requiredLoadSucceeded = renderLoadedProjectResources(
+		renderLoadedProjectPage(page);
+		return await completeProjectSharingLoad({
 			resources,
+			page,
+			entryLoadGeneration,
 			loadGeneration,
+			options,
+			userFilters,
 			requestedFilters,
-		);
-		// Register the DOM update before the strict await below: callers use the
-		// resolved promise as proof that a completed setup card has disappeared.
-		updateProjectTeamSetupAfterLoad({
-			entryLoadGeneration,
-			loadGeneration,
-			options,
-			teamSetupSummaryPromise,
-		});
-		return finishProjectsLoad({
-			entryLoadGeneration,
-			loadGeneration,
-			options,
-			requiredLoadSucceeded,
 			teamSetupSummaryPromise,
 		});
 	} catch (error) {
