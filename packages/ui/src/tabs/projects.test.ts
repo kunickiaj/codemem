@@ -107,6 +107,16 @@ function inventoryPage(
 	};
 }
 
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	let reject!: (reason: unknown) => void;
+	const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+		resolve = resolvePromise;
+		reject = rejectPromise;
+	});
+	return { promise, resolve, reject };
+}
+
 /**
  * A row key as the server would send it. Tests that care about grouping pass `group_key`;
  * others get one key per remote, name or identity.
@@ -5413,13 +5423,26 @@ describe("Projects with no memories", () => {
 		expect(document.querySelector("option[value='empty']")?.textContent).toBe("No memories");
 	});
 
-	it("loads sharing choices with empty Projects when the list left some out", async () => {
+	it("renders visible Projects before the full inventory with empty sharing choices arrives", async () => {
 		const idle = project({ display_project: "idle", memory_count: 0, workspace_identity: "idle" });
+		const fullInventory = deferred<ProjectScopeInventoryResult>();
 		vi.mocked(api.loadProjectScopeInventory)
 			.mockResolvedValueOnce(inventoryPage([project()], { hidden_empty_count: 1 }))
-			.mockResolvedValue(inventoryPage([project(), idle]));
+			.mockReturnValueOnce(fullInventory.promise);
 
-		await loadProjectsData();
+		const load = loadProjectsData();
+		try {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(api.loadProjectScopeInventory).toHaveBeenCalledTimes(2);
+			expect(document.getElementById("projectsInventoryList")?.textContent).toContain("api");
+			expect(document.querySelector<HTMLButtonElement>(".project-recipient-action")?.disabled).toBe(
+				true,
+			);
+			expect(projectSharing.renderProjectShareFlow).not.toHaveBeenCalled();
+		} finally {
+			fullInventory.resolve(inventoryPage([project(), idle]));
+			await load;
+		}
 
 		const requests = vi.mocked(api.loadProjectScopeInventory).mock.calls.map(([input]) => input);
 		expect(requests).toHaveLength(2);
@@ -5430,7 +5453,42 @@ describe("Projects with no memories", () => {
 			[project(), idle],
 			{ inventoryError: false },
 		);
+		expect(document.querySelector<HTMLButtonElement>(".project-recipient-action")?.disabled).toBe(
+			false,
+		);
 	});
+
+	it.each(["aborted", "superseded", "failed"])(
+		"does not enable sharing from a %s full inventory load",
+		async (outcome) => {
+			const fullInventory = deferred<ProjectScopeInventoryResult>();
+			const controller = new AbortController();
+			vi.mocked(api.loadProjectScopeInventory)
+				.mockResolvedValueOnce(inventoryPage([project()], { hidden_empty_count: 1 }))
+				.mockReturnValueOnce(fullInventory.promise);
+			const oldLoad = loadProjectsData({ signal: controller.signal });
+			await new Promise<void>((resolve) => setImmediate(resolve));
+
+			const newer = project({ display_project: "newer", workspace_identity: "git:newer" });
+			if (outcome === "superseded") {
+				vi.mocked(api.loadProjectScopeInventory).mockResolvedValueOnce(inventoryPage([newer]));
+				await loadProjectsData();
+			}
+			if (outcome === "aborted") controller.abort();
+			if (outcome === "failed") fullInventory.reject(new Error("sharing inventory unavailable"));
+			else fullInventory.resolve(inventoryPage([project()]));
+			expect(await oldLoad).toBe(outcome === "superseded");
+
+			const lastChoices = vi.mocked(projectSharing.renderProjectShareFlow).mock.calls.at(-1);
+			if (outcome === "superseded")
+				expect(lastChoices?.slice(1)).toEqual([[newer], { inventoryError: false }]);
+			if (outcome === "aborted") expect(lastChoices).toBeUndefined();
+			if (outcome === "failed")
+				expect(lastChoices?.slice(1)).toEqual([[], { inventoryError: true }]);
+			const row = document.querySelector<HTMLButtonElement>(".project-recipient-action");
+			expect(row?.disabled).toBe(outcome !== "superseded");
+		},
+	);
 
 	it.each([
 		[
