@@ -67,7 +67,7 @@
 		"limiter": "catalog:",
 		"openid-client": "6.8.8",
 		"sqlite-vec": "0.1.9",
-		"ws": "8.21.3",
+		"ws": "8.23.1",
 		"zod": "catalog:"
 	},
 	"peerDependencies": {
