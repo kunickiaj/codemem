@@ -1,9 +1,21 @@
-import type { ProjectScopeInventoryProject } from "../lib/api/sync";
+import type { ProjectScopeInventoryProject, RecipientPolicyIntentGraphV1 } from "../lib/api/sync";
 import { projectHeading } from "./projects/project-view";
 import type { RecipientPolicyManagementProject } from "./recipient-policy-management";
 
 export function isRecipientPolicyManageableProject(project: ProjectScopeInventoryProject): boolean {
 	return project.identity_source !== "unmapped" && project.read_only !== true;
+}
+
+export async function loadDirectShareProjects<T>(
+	intent: Promise<Pick<RecipientPolicyIntentGraphV1, "projectRecipients">>,
+	loadProjects: () => Promise<T[]>,
+): Promise<T[]> {
+	const { projectRecipients } = await intent;
+	if (
+		!projectRecipients.some((item) => item.status === "active" && item.recipientKind === "identity")
+	)
+		return [];
+	return loadProjects();
 }
 
 export interface ReceivedProjectShare {

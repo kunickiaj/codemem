@@ -84,7 +84,10 @@ import { mountLegacyTeamSetupDialog, openLegacyTeamSetup } from "./tabs/legacy-t
 import { initProjectsTab, loadProjectsData } from "./tabs/projects";
 import { requestInvitationCreate } from "./tabs/recipient-policy-invitations";
 import { isPersonSettingsDialogOpen } from "./tabs/recipient-policy-person-settings";
-import { toRecipientPolicyManagementProjects } from "./tabs/recipient-policy-projects";
+import {
+	loadDirectShareProjects,
+	toRecipientPolicyManagementProjects,
+} from "./tabs/recipient-policy-projects";
 import { requestSharingNavigation } from "./tabs/recipient-policy-sharing";
 import type { CoordinatorAccess } from "./tabs/recipient-policy-team-create";
 import { initSettings, isSettingsOpen, loadConfigData, openSettings } from "./tabs/settings";
@@ -796,10 +799,11 @@ async function runLoadDevicesData(
 		});
 	}
 	try {
+		const intentRead = api.loadRecipientPolicyIntent(options);
 		const [projects, intent, reconciliation, inventoryResult, syncRefreshed, coordinatorAccess] =
 			await Promise.all([
-				loadRecipientPolicyProjects(options),
-				api.loadRecipientPolicyIntent(options),
+				loadDirectShareProjects(intentRead, () => loadRecipientPolicyProjects(options)),
+				intentRead,
 				api.loadRecipientPolicyReconciliationStatus(options),
 				readDevicesInventory(options),
 				loadSyncData({ requiredSurface: "devices", signal: options.signal }),
