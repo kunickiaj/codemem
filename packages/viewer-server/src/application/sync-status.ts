@@ -98,6 +98,7 @@ export interface SyncStatusInput {
 	store: MemoryStore;
 	showDiagnostics: boolean;
 	includeJoinRequests: boolean;
+	includeSemanticIndex: boolean;
 	sharingReviewProject: string | null | undefined;
 	getSyncRuntimeStatus?: () => SyncRuntimeStatus | null;
 	operations: SyncStatusOperations;
@@ -284,7 +285,7 @@ function buildBasePayload(
 		enabled: config.syncEnabled,
 		interval_s: config.syncIntervalS,
 		retention: retentionPayload(config, rows, retainedFloor),
-		semantic_index: semanticIndex,
+		...(input.includeSemanticIndex ? { semantic_index: semanticIndex } : {}),
 		coordinator_enrollment_reconciliation_issues: enrollmentIssues,
 		peer_count: rows.peerCount,
 		last_sync_at: rows.lastSyncAt,
@@ -308,16 +309,21 @@ function buildBasePayload(
 	return payload;
 }
 
-function readBaseStatus(input: SyncStatusInput): BaseStatus {
-	const config = traceSync("readCoordinatorSyncConfig", () => readCoordinatorSyncConfig());
-	const reset = traceSync("getSyncResetState", () => getSyncResetState(input.store.db));
-	const rows = readStatusRows(input.store);
-	const semanticIndex = traceSync("semanticIndex", () =>
+function readSemanticIndex(input: SyncStatusInput) {
+	if (!input.includeSemanticIndex) return undefined;
+	return traceSync("semanticIndex", () =>
 		input.operations.redactSemanticIndexDiagnostics(
 			getSemanticIndexDiagnostics(input.store.db),
 			input.showDiagnostics,
 		),
 	);
+}
+
+function readBaseStatus(input: SyncStatusInput): BaseStatus {
+	const config = traceSync("readCoordinatorSyncConfig", () => readCoordinatorSyncConfig());
+	const reset = traceSync("getSyncResetState", () => getSyncResetState(input.store.db));
+	const rows = readStatusRows(input.store);
+	const semanticIndex = readSemanticIndex(input);
 	const enrollmentIssues = enrollmentIssueStatus(input.store, input.showDiagnostics);
 	const binding = traceSync("readViewerBinding", () =>
 		input.operations.readViewerBinding(input.store.dbPath),

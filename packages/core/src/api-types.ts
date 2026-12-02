@@ -611,7 +611,8 @@ export interface ApiSyncStatusBlock {
 	enabled: boolean;
 	interval_s: number;
 	retention: ApiSyncRetentionStatus;
-	semantic_index: ApiSemanticIndexDiagnostics;
+	/** Omitted when requested with includeSemanticIndex=false. */
+	semantic_index?: ApiSemanticIndexDiagnostics;
 	peer_count: number;
 	last_sync_at: string | null;
 	daemon_state: ApiSyncDaemonState;
@@ -635,7 +636,8 @@ export interface ApiSyncStatusResponse {
 	enabled: boolean;
 	interval_s: number;
 	retention: ApiSyncRetentionStatus;
-	semantic_index: ApiSemanticIndexDiagnostics;
+	/** Omitted when requested with includeSemanticIndex=false. */
+	semantic_index?: ApiSemanticIndexDiagnostics;
 	peer_count: number;
 	last_sync_at: string | null;
 	daemon_state: ApiSyncDaemonState;

@@ -5130,6 +5130,15 @@ function sharingReviewProject(query: Record<string, string>): string | null | un
 	return query.project || null;
 }
 
+function syncStatusQuery(query: Record<string, string>) {
+	return {
+		showDiagnostics: queryBool(query.includeDiagnostics),
+		includeJoinRequests: queryBool(query.includeJoinRequests),
+		includeSemanticIndex: query.includeSemanticIndex !== "false",
+		sharingReviewProject: sharingReviewProject(query),
+	};
+}
+
 function legacySharedReviewSummary(store: MemoryStore): Record<string, unknown> {
 	const collected = collectLegacySharedReviewGroups(store);
 	const groups = materializeLegacySharedReviewGroups(store, collected.groups);
@@ -8698,9 +8707,7 @@ export function syncRoutes(
 		const loadDiagnosticKey = createPeerScopeDiagnosticKeyLoader();
 		const response = await buildSyncStatusResponse({
 			store: getStore(),
-			showDiagnostics: queryBool(c.req.query("includeDiagnostics")),
-			includeJoinRequests: queryBool(c.req.query("includeJoinRequests")),
-			sharingReviewProject: sharingReviewProject(c.req.query()),
+			...syncStatusQuery(c.req.query()),
 			getSyncRuntimeStatus,
 			operations: {
 				cleanupDiagnostics,

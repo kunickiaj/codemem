@@ -50,6 +50,22 @@ function fixture() {
 	return { store, fetch, pair, status, app };
 }
 
+it("omits semantic index diagnostics only for requests that skip them", async () => {
+	const { app } = fixture();
+	const light = await app.request("/api/sync/status?includeSemanticIndex=false");
+	expect(light.status).toBe(200);
+	const lightBody = await light.json();
+	expect(lightBody).not.toHaveProperty("semantic_index");
+	expect(lightBody.status).not.toHaveProperty("semantic_index");
+
+	const full = await app.request("/api/sync/status");
+	expect(full.status).toBe(200);
+	expect(await full.json()).toMatchObject({
+		semantic_index: { state: expect.any(String) },
+		status: { semantic_index: { state: expect.any(String) } },
+	});
+});
+
 it("calls the sharing review only when it is requested", async () => {
 	const { app, store } = fixture();
 	const review = vi.spyOn(store, "sharingReviewSummary");
