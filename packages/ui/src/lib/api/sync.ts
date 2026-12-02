@@ -291,6 +291,7 @@ export async function loadSyncStatus(
 	options?: {
 		includeJoinRequests?: boolean;
 		includeSharingReview?: boolean;
+		includeSemanticIndex?: boolean;
 		signal?: AbortSignal;
 	},
 ): Promise<unknown> {
@@ -299,6 +300,7 @@ export async function loadSyncStatus(
 	if (project) params.set("project", project);
 	if (options?.includeJoinRequests) params.set("includeJoinRequests", "1");
 	if (options?.includeSharingReview) params.set("includeSharingReview", "1");
+	if (options?.includeSemanticIndex === false) params.set("includeSemanticIndex", "false");
 	const suffix = params.size ? `?${params.toString()}` : "";
 	return requestSyncStatus(`/api/sync/status${suffix}`, { signal: options?.signal });
 }

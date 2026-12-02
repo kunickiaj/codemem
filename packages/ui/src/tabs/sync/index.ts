@@ -192,6 +192,7 @@ async function fetchSyncStatusPayload(
 	const payload = await api.loadSyncStatus(includeDiagnostics, project, {
 		includeJoinRequests: false,
 		includeSharingReview: state.activeTab === "advanced",
+		...(options.requiredSurface === "devices" ? { includeSemanticIndex: false } : {}),
 		signal: options.signal,
 	});
 	return { payload, fetchedFreshSyncStatus: true };

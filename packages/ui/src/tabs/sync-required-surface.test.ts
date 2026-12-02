@@ -119,6 +119,9 @@ describe("required sync surfaces", () => {
 			// Assert
 			expect(outcome).toBe(true);
 			expect(api.loadSyncStatus).toHaveBeenCalledOnce();
+			expect(vi.mocked(api.loadSyncStatus).mock.calls[0]?.[2]?.includeSemanticIndex).toBe(
+				requiredSurface === "devices" ? false : undefined,
+			);
 			expect(state.lastSyncStatus).toMatchObject(primary.status);
 			expect(state.lastSyncPeers).toEqual(primary.peers);
 			expect(renderTeamSync).toHaveBeenCalledOnce();
