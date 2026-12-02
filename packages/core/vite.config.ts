@@ -14,6 +14,10 @@ export default defineConfig({
 					"src/semantic/semantic-worker-entry.ts",
 				),
 				"pack-worker-entry": resolve(import.meta.dirname, "src/pack-worker/pack-worker-entry.ts"),
+				"project-inventory-worker-entry": resolve(
+					import.meta.dirname,
+					"src/project-inventory-worker-entry.ts",
+				),
 				"recipient-policy-contract": resolve(
 					import.meta.dirname,
 					"src/recipient-policy-contract.ts",

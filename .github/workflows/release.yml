@@ -123,6 +123,11 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      - name: Verify the built Projects inventory worker
+        env:
+          CODEMEM_EMBEDDING_DISABLED: "1"
+        run: node --import ./packages/core/src/test-process-isolation.ts --test scripts/project-inventory-build.test.mjs
+
       - name: Determine npm dist-tag
         id: dist-tag
         env:
