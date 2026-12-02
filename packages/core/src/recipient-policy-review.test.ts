@@ -30,6 +30,22 @@ const context = {
 	now: () => NOW,
 };
 
+it("does not read project details when there are no actionable review items", () => {
+	const db = new Database(":memory:");
+	try {
+		initTestSchema(db);
+		const prepare = vi.spyOn(db, "prepare");
+		expect(deriveRecipientPolicyReviewState(db, context, [])).toEqual({
+			allReviewItems: [],
+			blockedItems: [],
+			preservedDiagnosticFindings: [],
+		});
+		expect(prepare).not.toHaveBeenCalled();
+	} finally {
+		db.close();
+	}
+});
+
 function projection(): LegacyRecipientPolicyProjectionV1 {
 	return {
 		version: 1,
@@ -78,6 +94,17 @@ function projection(): LegacyRecipientPolicyProjectionV1 {
 			},
 		],
 	};
+}
+
+function listReviewWithoutProjectCounts(db: InstanceType<typeof Database>) {
+	const prepare = vi.spyOn(db, "prepare");
+	try {
+		const review = listRecipientPolicyReview(db, context);
+		expect(prepare.mock.calls.some(([sql]) => sql.includes("WITH session_counts AS"))).toBe(false);
+		return review;
+	} finally {
+		prepare.mockRestore();
+	}
 }
 
 function insertLocalFixture(db: InstanceType<typeof Database>): void {
@@ -744,7 +771,7 @@ describe("recipient policy review persistence", () => {
 			requiresDecisionInput: false,
 		});
 		expect(protectedSnapshot(db)).toBe(before);
-		const resolvedReview = listRecipientPolicyReview(db, context);
+		const resolvedReview = listReviewWithoutProjectCounts(db);
 		expect(resolvedReview.reviewItems).toEqual([]);
 		expect(resolvedReview.continuity).toBeNull();
 		expect(resolvedReview.categoryCounts).toEqual({

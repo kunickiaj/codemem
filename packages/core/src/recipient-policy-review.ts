@@ -433,28 +433,38 @@ function reviewProjectGroup(
 	};
 }
 
-function actionableReviewItem(
+function actionableReviewCandidate(
 	projection: LegacyRecipientPolicyProjectionV1,
 	condition: LegacyRecipientPolicyConditionV1,
-	memoryCount: number,
 	scope: { key: string | null; projection: LegacyRecipientPolicyProjectionV1 },
-	repositoryIdentity: string | undefined,
-): RecipientPolicyActionableReviewItemV1 {
-	return {
-		version: RECIPIENT_POLICY_CONTRACT_VERSION,
+	projectDetails: ReturnType<typeof actionableProjectDetails>,
+) {
+	const identity = {
 		reviewItemId: digest("recipient-policy-review-v1", [
 			projection.project.canonicalIdentity,
 			condition.code,
 			...(scope.key ? [scope.key] : []),
 		]),
 		sourceFingerprint: recipientPolicyReviewSourceFingerprint(scope.projection, condition.code),
-		conditionCode: actionableConditionCode(condition.code),
-		projectGroup: reviewProjectGroup(scope.projection, repositoryIdentity),
-		finding: condition.message,
-		reason: `Review the current recipient evidence for ${projection.project.displayName}.`,
-		...reviewOptions(scope.projection, condition, memoryCount),
-		state: "open",
-		resolution: null,
+	};
+	return {
+		...identity,
+		materialize(): RecipientPolicyActionableReviewItemV1 {
+			const { memoryCount, repositoryIdentity } = projectDetails(
+				projection.project.canonicalIdentity,
+			);
+			return {
+				version: RECIPIENT_POLICY_CONTRACT_VERSION,
+				...identity,
+				conditionCode: actionableConditionCode(condition.code),
+				projectGroup: reviewProjectGroup(scope.projection, repositoryIdentity),
+				finding: condition.message,
+				reason: `Review the current recipient evidence for ${projection.project.displayName}.`,
+				...reviewOptions(scope.projection, condition, memoryCount),
+				state: "open",
+				resolution: null,
+			};
+		},
 	};
 }
 
@@ -502,19 +512,30 @@ function blockedOwner(code: LegacyRecipientPolicyConditionCodeV1): {
 	}
 }
 
-export function deriveRecipientPolicyReviewState(
+function actionableProjectDetails(db: Database) {
+	let memoryCounts: Map<string, number> | undefined;
+	let repositoryIdentities: Map<string, string> | undefined;
+	return (projectId: string) => {
+		memoryCounts ??= memoryCountsByProject(db);
+		repositoryIdentities ??= repositoryIdentitiesByProject(db);
+		return {
+			memoryCount: memoryCounts.get(projectId) ?? 0,
+			repositoryIdentity: repositoryIdentities.get(projectId),
+		};
+	};
+}
+
+function deriveRecipientPolicyReviewCandidates(
 	db: Database,
 	context: RecipientPolicyReviewContext,
 	projections = listLegacyRecipientPolicyProjections(db, context),
-): RecipientPolicyDerivedReviewState {
-	const memoryCounts = memoryCountsByProject(db);
-	const repositoryIdentities = repositoryIdentitiesByProject(db);
-	const allReviewItems: RecipientPolicyActionableReviewItemV1[] = [];
+) {
+	const projectDetails = actionableProjectDetails(db);
+	const allReviewItems: Array<ReturnType<typeof actionableReviewCandidate>> = [];
 	const blockedItems: RecipientPolicyBlockedItemV1[] = [];
 	const preservedDiagnosticFindings: RecipientPolicyDerivedReviewState["preservedDiagnosticFindings"] =
 		[];
 	for (const projection of projections) {
-		const memoryCount = memoryCounts.get(projection.project.canonicalIdentity) ?? 0;
 		const hasDiagnostic = projection.conditions.some(
 			(condition) => condition.kind === "diagnostic",
 		);
@@ -573,18 +594,21 @@ export function deriveRecipientPolicyReviewState(
 					: [{ key: null, projection }];
 			for (const scope of decisionScopes) {
 				allReviewItems.push(
-					actionableReviewItem(
-						projection,
-						condition,
-						memoryCount,
-						scope,
-						repositoryIdentities.get(projection.project.canonicalIdentity),
-					),
+					actionableReviewCandidate(projection, condition, scope, projectDetails),
 				);
 			}
 		}
 	}
 	return { allReviewItems, blockedItems, preservedDiagnosticFindings };
+}
+
+export function deriveRecipientPolicyReviewState(
+	db: Database,
+	context: RecipientPolicyReviewContext,
+	projections?: LegacyRecipientPolicyProjectionV1[],
+): RecipientPolicyDerivedReviewState {
+	const result = deriveRecipientPolicyReviewCandidates(db, context, projections);
+	return { ...result, allReviewItems: result.allReviewItems.map((item) => item.materialize()) };
 }
 
 function resolutionKey(reviewItemId: string, sourceFingerprint: string): string {
@@ -644,11 +668,11 @@ export function listRecipientPolicyReview(
 	db: Database,
 	context: RecipientPolicyReviewContext,
 ): RecipientPolicyReviewListV1 {
-	const state = deriveRecipientPolicyReviewState(db, context);
+	const state = deriveRecipientPolicyReviewCandidates(db, context);
 	const resolutions = storedResolutions(db, state.allReviewItems);
-	const reviewItems = state.allReviewItems.filter(
-		(item) => !resolutions.has(resolutionKey(item.reviewItemId, item.sourceFingerprint)),
-	);
+	const reviewItems = state.allReviewItems
+		.filter((item) => !resolutions.has(resolutionKey(item.reviewItemId, item.sourceFingerprint)))
+		.map((item) => item.materialize());
 	const findingCount = reviewItems.length + state.preservedDiagnosticFindings.length;
 	return {
 		version: RECIPIENT_POLICY_CONTRACT_VERSION,
