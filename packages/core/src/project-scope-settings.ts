@@ -4,6 +4,7 @@ import { hasLocalInventoryIdentity } from "./local-project-inventory.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY, repositoryIdentityFromMetadata } from "./project.js";
 import { cleanProjectIdentity, isMalformedProjectIdentity } from "./project-identity.js";
 import { projectInventoryGroupKeys, projectInventoryNameKey } from "./project-inventory-groups.js";
+import { receivedProjectOriginSql } from "./project-inventory-index.js";
 import {
 	canonicalRepositoryProjectIdentity,
 	hasConflictingRepositoryMappings,
@@ -2062,12 +2063,7 @@ function listPeerReceivedProjectScopeInventoryRows(db: Database): ProjectScopeCa
 				END AS workspace_id,
 				0 AS session_count,
 				COUNT(mi.id) AS memory_count,
-				json_group_array(DISTINCT COALESCE(
-					NULLIF(TRIM(mi.origin_device_id), ''),
-					CASE WHEN json_valid(mi.metadata_json)
-						THEN NULLIF(TRIM(json_extract(mi.metadata_json, '$.origin_device_id')), '')
-					END
-				)) AS origin_devices_json
+				json_group_array(DISTINCT ${receivedProjectOriginSql("mi")}) AS origin_devices_json
 			 FROM memory_items mi
 			 JOIN sessions s ON s.id = mi.session_id
 			 WHERE mi.active = 1

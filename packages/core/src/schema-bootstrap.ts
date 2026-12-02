@@ -13,6 +13,7 @@ import { ensurePairingInstanceSchema } from "./pairing-instance.js";
 import { ensurePeerProjectFilterManagementSchema } from "./peer-project-filter-management.js";
 import { ensurePeerProjectFilterRetentionSchema } from "./peer-project-filter-retention.js";
 import { ensurePeerRemovalCheckState } from "./peer-removal-check-state.js";
+import { ensureProjectInventoryIndex } from "./project-inventory-index.js";
 import { ensureRawEventFlushClaimSchema } from "./raw-event-flush-claim-schema.js";
 import { summaryLikeSqlPredicate } from "./summary-memory.js";
 import { ensureSyncStatusIndexes } from "./sync-status-indexes.js";
@@ -940,6 +941,7 @@ export function bootstrapSchema(db: Database): void {
 		ensureMemoryAggregateIndex(db);
 		ensureUsageEventsAggregateIndex(db);
 		ensureSyncStatusIndexes(db);
+		ensureProjectInventoryIndex(db);
 		ensureVectorCorpusEpoch(db);
 		// Last, so its triggers attach to every table created above.
 		ensureCoordinatorHistorySchema(db);

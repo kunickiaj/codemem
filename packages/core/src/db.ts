@@ -40,6 +40,7 @@ import { ensurePairingInstanceSchema } from "./pairing-instance.js";
 import { ensurePeerProjectFilterManagementSchema } from "./peer-project-filter-management.js";
 import { ensurePeerProjectFilterRetentionSchema } from "./peer-project-filter-retention.js";
 import { ensurePeerRemovalCheckState } from "./peer-removal-check-state.js";
+import { ensureProjectInventoryIndex } from "./project-inventory-index.js";
 import { ensureRawEventFlushClaimSchema } from "./raw-event-flush-claim-schema.js";
 import { ensureRelayServicePinSchema } from "./relay-service-pin-store.js";
 import { deleteOrphanReplicationCursorsOnce } from "./replication-cursor-orphan-cleanup.js";
@@ -1160,6 +1161,7 @@ export function ensureAdditiveSchemaCompatibility(db: DatabaseType): void {
 	ensureMemoryItemsSyncIndexes(db);
 	ensureUsageEventsAggregateIndex(db);
 	ensureSyncStatusIndexes(db);
+	ensureProjectInventoryIndex(db);
 	// After every table its triggers watch.
 	ensureCoordinatorHistorySchema(db);
 	if (!compatAlreadyApplied) {
