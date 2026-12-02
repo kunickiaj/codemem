@@ -113,7 +113,8 @@ vi.mock("./tabs/projects", () => ({
 	initProjectsTab: vi.fn(),
 	loadProjectsData: mocks.loadProjectsData,
 }));
-vi.mock("./tabs/recipient-policy-projects", () => ({
+vi.mock("./tabs/recipient-policy-projects", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./tabs/recipient-policy-projects")>()),
 	toRecipientPolicyManagementProjects: vi.fn(() => []),
 }));
 vi.mock("./tabs/settings", () => ({

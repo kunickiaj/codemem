@@ -1,8 +1,38 @@
 // @vitest-environment node
 
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ProjectScopeInventoryProject } from "../lib/api/sync";
-import { toReceivedProjectShares } from "./recipient-policy-projects";
+import { loadDirectShareProjects, toReceivedProjectShares } from "./recipient-policy-projects";
+
+const directShare = {
+	version: 1,
+	canonicalProjectIdentity: "project-a",
+	intentSource: "user",
+	policyRevision: "v1",
+	recipientKind: "identity",
+	identityId: "person-a",
+	status: "active",
+} as const;
+
+it("does not load a Projects inventory for revoked direct shares or Team shares", async () => {
+	const loadProjects = vi.fn().mockResolvedValue([]);
+	const intent = Promise.resolve({
+		projectRecipients: [
+			{ ...directShare, status: "revoked" as const },
+			{ ...directShare, recipientKind: "team" as const, teamId: "team-a" },
+		],
+	});
+	await expect(loadDirectShareProjects(intent, loadProjects)).resolves.toEqual([]);
+	expect(loadProjects).not.toHaveBeenCalled();
+});
+
+it("still loads project labels when Devices has an active direct share", async () => {
+	const projects = [{ canonicalProjectIdentity: "project-a", displayName: "Project A" }];
+	const loadProjects = vi.fn().mockResolvedValue(projects);
+	const intent = Promise.resolve({ projectRecipients: [directShare] });
+	await expect(loadDirectShareProjects(intent, loadProjects)).resolves.toEqual(projects);
+	expect(loadProjects).toHaveBeenCalledOnce();
+});
 
 function receivedProject(
 	overrides: Partial<ProjectScopeInventoryProject> = {},
