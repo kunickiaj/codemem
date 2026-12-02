@@ -641,10 +641,13 @@ export interface ShareOperationList {
 	items: ShareOperationReadModel[];
 }
 
-export interface ProjectScopeInventoryResult {
-	projects: ProjectScopeInventoryProject[];
+export interface ProjectMigrationDetails {
 	migration_issues?: ProjectMoveIssue[];
 	migration_unmatched_received?: ProjectMoveUnmatchedReceived[];
+}
+
+export interface ProjectScopeInventoryResult extends ProjectMigrationDetails {
+	projects: ProjectScopeInventoryProject[];
 	total: number;
 	limit: number;
 	offset: number;
@@ -2129,6 +2132,12 @@ export async function loadProjectScopeInventory(
 	return fetchJson<ProjectScopeInventoryResult>(`/api/sync/projects${query ? `?${query}` : ""}`, {
 		signal,
 	});
+}
+
+export function loadProjectMigrationDetails(
+	options: ReadRequestOptions = {},
+): Promise<ProjectMigrationDetails> {
+	return fetchJson<ProjectMigrationDetails>("/api/sync/projects/migration-details", options);
 }
 
 async function projectInviteRequest<T>(

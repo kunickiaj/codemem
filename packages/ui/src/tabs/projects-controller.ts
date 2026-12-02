@@ -1,9 +1,9 @@
 import * as api from "../lib/api";
 import type {
 	LegacyTeamSetupSummaryResponseV1,
+	ProjectMigrationDetails,
 	ProjectScopeGuardrailWarning,
 	ProjectScopeInventoryProject,
-	ProjectScopeInventoryResult,
 	RecipientPolicyBlockedItemV1,
 	RecipientPolicyIntentGraphV1,
 	RecipientPolicyReviewListV1,
@@ -92,6 +92,8 @@ let coordinatorGroupNamesCurrent = false;
 let projectShareInventoryReady = false;
 let projectsLoadGeneration = 0;
 let latestProjectsLoad: Promise<boolean> | null = null;
+let projectMigrationLoad = Promise.resolve();
+let projectMigrationDetails: ProjectMigrationDetails = {};
 let projectsUserNavigationGeneration = 0;
 let teamSetupEntryLoadGeneration = 0;
 let recipientPolicyRepairInFlight: Promise<void> | null = null;
@@ -118,8 +120,6 @@ let latestInventoryResult: {
 	total: number;
 	offset: number;
 	has_more: boolean;
-	migration_issues?: ProjectScopeInventoryResult["migration_issues"];
-	migration_unmatched_received?: ProjectScopeInventoryResult["migration_unmatched_received"];
 } = { projects: [], total: 0, offset: 0, has_more: false };
 const projectInventoryListeners = new Set<(viewModel: ProjectsInventoryViewModel) => void>();
 
@@ -951,8 +951,8 @@ function projectsInventoryViewModel(): ProjectsInventoryViewModel {
 	const selectedIds = [...selectedProjectIds].sort();
 	return {
 		rows: projectClusters(latestInventoryResult.projects).map(inventoryRowViewModel),
-		migrationIssues: latestInventoryResult.migration_issues,
-		migrationUnmatchedReceived: latestInventoryResult.migration_unmatched_received,
+		migrationIssues: projectMigrationDetails.migration_issues,
+		migrationUnmatchedReceived: projectMigrationDetails.migration_unmatched_received,
 		recipientPolicyReady: recipientPolicyIntentDisplayReady,
 		shareInventoryReady: projectShareInventoryReady,
 		scopeLabels: Object.fromEntries(
@@ -1051,8 +1051,6 @@ function renderProjectInventory(result: {
 	has_more: boolean;
 	hidden_empty_count?: number;
 	hidden_unnamed_count?: number;
-	migration_issues?: ProjectScopeInventoryResult["migration_issues"];
-	migration_unmatched_received?: ProjectScopeInventoryResult["migration_unmatched_received"];
 }) {
 	hasProjectInventoryResult = true;
 	latestInventoryResult = {
@@ -1060,8 +1058,6 @@ function renderProjectInventory(result: {
 		total: result.total,
 		offset: result.offset,
 		has_more: result.has_more,
-		migration_issues: result.migration_issues,
-		migration_unmatched_received: result.migration_unmatched_received,
 	};
 	const meta = el<HTMLDivElement>("projectsInventoryMeta");
 	const list = el<HTMLDivElement>("projectsInventoryList");
@@ -1087,8 +1083,6 @@ function refreshProjectCoordinatorGroupNamesInBackground(
 		projects: ProjectScopeInventoryProject[];
 		total: number;
 		offset: number;
-		migration_issues?: ProjectScopeInventoryResult["migration_issues"];
-		migration_unmatched_received?: ProjectScopeInventoryResult["migration_unmatched_received"];
 		has_more: boolean;
 	},
 	loadGeneration: number,
@@ -1134,7 +1128,12 @@ async function loadShareChoicesPage(
 		const page = await sharedPage.promise;
 		if (!page.hidden_empty_count && !page.hidden_unnamed_count) return page;
 	}
-	return api.loadProjectScopeInventory({ limit: lastLimit, offset, signal: options.signal });
+	return api.loadProjectScopeInventory({
+		include_migration_details: false,
+		limit: lastLimit,
+		offset,
+		signal: options.signal,
+	});
 }
 
 interface ProjectInventoryFilters {
@@ -1166,6 +1165,7 @@ function loadProjectInventoryPage(
 ) {
 	return api.loadProjectScopeInventory({
 		include_empty: false,
+		include_migration_details: false,
 		limit: lastLimit,
 		offset: filters.offset,
 		q: filters.query || undefined,
@@ -1357,16 +1357,15 @@ function loadProjectsResources(options: ProjectsDataLoadOptions, filters: Projec
 				.then((intent): RecipientPolicyIntentLoadResult => ({ ok: true, intent }))
 				.catch((error: unknown): RecipientPolicyIntentLoadResult => ({ ok: false, error })),
 		]),
-		loadSharing: () =>
-			Promise.all([
-				loadAllProjectShareChoices(options, sharedPage)
-					.then((projects): ProjectShareInventoryLoadResult => ({ ok: true, projects }))
-					.catch((): ProjectShareInventoryLoadResult => ({ ok: false, projects: [] })),
-				api
-					.loadRecipientPolicyReview(options)
-					.then((review): RecipientPolicyReviewLoadResult => ({ ok: true, review }))
-					.catch((error: unknown): RecipientPolicyReviewLoadResult => ({ ok: false, error })),
-			]),
+		loadSharing: () => ({
+			choices: loadAllProjectShareChoices(options, sharedPage)
+				.then((projects): ProjectShareInventoryLoadResult => ({ ok: true, projects }))
+				.catch((): ProjectShareInventoryLoadResult => ({ ok: false, projects: [] })),
+			review: api
+				.loadRecipientPolicyReview(options)
+				.then((review): RecipientPolicyReviewLoadResult => ({ ok: true, review }))
+				.catch((error: unknown): RecipientPolicyReviewLoadResult => ({ ok: false, error })),
+		}),
 	};
 }
 
@@ -1397,9 +1396,10 @@ function renderLoadedProjectPage([result, settings, intentResult]: Awaited<
 	renderProjectInventory(result);
 }
 
-function renderLoadedProjectSharing([shareInventory, recipientPolicyReview]: Awaited<
-	ReturnType<ProjectsResources["loadSharing"]>
->): boolean {
+function renderLoadedProjectSharing([shareInventory, recipientPolicyReview]: [
+	ProjectShareInventoryLoadResult,
+	RecipientPolicyReviewLoadResult,
+]): boolean {
 	projectShareInventoryReady = shareInventory.ok;
 	reconcileSelectedProjects(shareInventory);
 	const shareMount = el<HTMLDivElement>("projectShareFlowMount");
@@ -1461,6 +1461,36 @@ function renderProjectsLoadFailure(error: unknown, meta: HTMLElement): void {
 	);
 }
 
+function hasProjectMigrationNotices(details: ProjectMigrationDetails): boolean {
+	return Boolean(details.migration_issues?.length || details.migration_unmatched_received?.length);
+}
+
+function scheduleProjectMigrationDetails(input: {
+	loadGeneration: number;
+	options: ProjectsDataLoadOptions;
+	userFilters: ProjectInventoryFilters;
+}): void {
+	const isCurrent = () =>
+		isCurrentProjectsLoad(input.loadGeneration, input.options) &&
+		projectInventoryFiltersAreCurrent(input.userFilters);
+	// Only one notice read runs at a time, leaving a worker slot for the next inventory refresh.
+	projectMigrationLoad = projectMigrationLoad
+		.then(async () => {
+			if (!isCurrent()) return;
+			const details = await api.loadProjectMigrationDetails({ signal: input.options.signal });
+			if (!isCurrent()) return;
+			const shouldRender =
+				hasProjectMigrationNotices(details) || hasProjectMigrationNotices(projectMigrationDetails);
+			projectMigrationDetails = details;
+			if (!shouldRender) return;
+			renderCurrentProjectInventory();
+			notifyProjectInventoryChanged();
+		})
+		.catch(() => {
+			// Keep the last successful notices and leave the inventory and sharing choices usable.
+		});
+}
+
 async function completeProjectSharingLoad(input: {
 	resources: ProjectsResources;
 	page: Awaited<ProjectsResources["visible"]>;
@@ -1471,7 +1501,10 @@ async function completeProjectSharingLoad(input: {
 	requestedFilters: ProjectInventoryFilters;
 	teamSetupSummaryPromise: Promise<TeamSetupSummaryResult>;
 }): Promise<boolean> {
-	const sharing = await input.resources.loadSharing();
+	const { choices, review } = input.resources.loadSharing();
+	// Wait for sharing's last inventory request, but don't wait for Sharing Review.
+	void choices.then(() => scheduleProjectMigrationDetails(input));
+	const sharing = await Promise.all([choices, review]);
 	if (!isCurrentProjectsLoad(input.loadGeneration, input.options)) {
 		return supersededProjectsLoad(input.options, input.teamSetupSummaryPromise);
 	}
@@ -1672,7 +1705,9 @@ export function initProjectsTab(
 	pendingConfirmations.clear();
 	pendingRemovalConfirmations.clear();
 	pendingForgetConfirmations.clear();
+	projectsLoadGeneration += 1;
 	hasProjectInventoryResult = false;
+	projectMigrationDetails = {};
 	const status = el<HTMLSelectElement>("projectsStatusFilter");
 	if (status && status.options.length === 0) {
 		status.append(...STATUS_OPTIONS.map(([value, label]) => new Option(label, value)));

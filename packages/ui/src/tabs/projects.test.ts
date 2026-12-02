@@ -8,6 +8,7 @@ vi.mock("../lib/api", () => ({
 	loadCoordinatorAdminGroupsFiltered: vi.fn(),
 	loadCoordinatorAdminStatus: vi.fn(),
 	loadLegacyTeamSetupSummary: vi.fn(),
+	loadProjectMigrationDetails: vi.fn(),
 	loadProjectScopeInventory: vi.fn(),
 	loadRecipientPolicyIntent: vi.fn(),
 	loadRecipientPolicyReview: vi.fn(),
@@ -74,6 +75,7 @@ import * as api from "../lib/api";
 import type {
 	LegacyTeamSetupSummaryResponseV1,
 	ProjectMappingBulkCheck,
+	ProjectMigrationDetails,
 	ProjectScopeInventoryProject,
 	ProjectScopeInventoryResult,
 	RecipientPolicyIntentGraphV1,
@@ -331,6 +333,7 @@ function buttonNamed(name: string, root: ParentNode = document): HTMLButtonEleme
 
 function setupProjectsTest() {
 	mountProjectsDom();
+	vi.mocked(api.loadProjectMigrationDetails).mockReset().mockResolvedValue({});
 	// The server accepts a group's Space unless a test says otherwise.
 	vi.mocked(api.checkSharingDomainProjectMappings).mockResolvedValue({
 		accepted: true,
@@ -454,8 +457,8 @@ describe("Projects tab", () => {
 	});
 
 	it("shows which Projects need a device update, a linked person, or attention", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
-			...inventoryPage(),
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage());
+		vi.mocked(api.loadProjectMigrationDetails).mockResolvedValue({
 			migration_unmatched_received: [
 				{
 					sourceScopeId: "old",
@@ -508,6 +511,9 @@ describe("Projects tab", () => {
 		});
 		initProjectsTab(() => {});
 		await loadProjectsData();
+		await vi.waitFor(() => {
+			expect(document.querySelector('[aria-label="Project sharing migration"]')).not.toBeNull();
+		});
 
 		const text = document.querySelector('[aria-label="Project sharing migration"]')?.textContent;
 		expect(text).toContain(
@@ -595,8 +601,8 @@ it.each([
 ] as const)(
 	"explains the inventory hold %s in the Project notice",
 	async (reason, devices, message) => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
-			...inventoryPage(),
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage());
+		vi.mocked(api.loadProjectMigrationDetails).mockResolvedValue({
 			migration_issues: [
 				{ projectIdentity: "repo:docs", projectName: "Docs", reason, devices: [...devices] },
 			],
@@ -604,8 +610,10 @@ it.each([
 		initProjectsTab(() => {});
 		await loadProjectsData();
 
-		expect(document.querySelector('[aria-label="Project sharing migration"] li')?.textContent).toBe(
-			`Docs: ${message}`,
+		await vi.waitFor(() =>
+			expect(
+				document.querySelector('[aria-label="Project sharing migration"] li')?.textContent,
+			).toBe(`Docs: ${message}`),
 		);
 	},
 );
@@ -1024,8 +1032,8 @@ describe("Projects inventory provenance", () => {
 				repository_identity: remote,
 				workspace_identity: remote,
 			});
-			vi.mocked(api.loadProjectScopeInventory).mockResolvedValue({
-				...inventoryPage([selected]),
+			vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([selected]));
+			vi.mocked(api.loadProjectMigrationDetails).mockResolvedValue({
 				migration_issues: [
 					{
 						projectIdentity: remote,
@@ -1036,6 +1044,9 @@ describe("Projects inventory provenance", () => {
 				],
 			});
 			await loadProjectsData();
+			await vi.waitFor(() => {
+				expect(document.querySelector('[aria-label="Project sharing migration"]')).not.toBeNull();
+			});
 			for (const selector of [
 				".project-inventory-details-body",
 				'[aria-label="Project sharing migration"]',
@@ -2661,8 +2672,13 @@ describe("Projects cached recipient presentation", () => {
 			recipientIntent(),
 			expect.objectContaining({ loadError: false }),
 		);
-		expect(api.loadProjectScopeInventory).toHaveBeenNthCalledWith(2, { limit: 250, offset: 0 });
+		expect(api.loadProjectScopeInventory).toHaveBeenNthCalledWith(2, {
+			include_migration_details: false,
+			limit: 250,
+			offset: 0,
+		});
 		expect(api.loadProjectScopeInventory).toHaveBeenNthCalledWith(3, {
+			include_migration_details: false,
 			limit: 250,
 			offset: 250,
 		});
@@ -5413,6 +5429,7 @@ describe("Projects initial request", () => {
 				expect.objectContaining({ includeProjects: false }),
 			);
 			expect(api.loadRecipientPolicyReview).not.toHaveBeenCalled();
+			expect(api.loadProjectMigrationDetails).not.toHaveBeenCalled();
 		} finally {
 			visible.resolve(inventoryPage([project()]));
 			await load;
@@ -5420,6 +5437,116 @@ describe("Projects initial request", () => {
 		expect(api.loadRecipientPolicyReview).toHaveBeenCalledOnce();
 		expect(document.getElementById("projectsInventoryList")?.textContent).toContain("api");
 	});
+});
+
+function migrationNotice(projectName: string): ProjectMigrationDetails {
+	return {
+		migration_issues: [
+			{
+				projectIdentity: `repo:${projectName}`,
+				projectName,
+				reason: "multiple_sources",
+				devices: [],
+			},
+		],
+	};
+}
+
+describe("Projects migration notice refresh", () => {
+	beforeEach(setupRequestReuseTest);
+
+	const notice = () => document.querySelector('[aria-label="Project sharing migration"]');
+
+	it("shows notices while Sharing Review is still loading", async () => {
+		const review = deferred<RecipientPolicyReviewListV1>();
+		vi.mocked(api.loadRecipientPolicyReview).mockReturnValueOnce(review.promise);
+		vi.mocked(api.loadProjectMigrationDetails).mockResolvedValueOnce(migrationNotice("Notice"));
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
+
+		const load = loadProjectsData();
+		try {
+			await vi.waitFor(() => expect(notice()?.textContent).toContain("Notice"));
+			expect(document.getElementById("projectsInventoryList")?.textContent).toContain("api");
+		} finally {
+			review.resolve(recipientReview());
+			await load;
+		}
+	});
+
+	it("ignores stale notices from a superseded filter and applies the next read to fresh rows", async () => {
+		const previous = deferred<ProjectMigrationDetails>();
+		const current = deferred<ProjectMigrationDetails>();
+		vi.mocked(api.loadProjectMigrationDetails)
+			.mockReturnValueOnce(previous.promise)
+			.mockReturnValueOnce(current.promise);
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
+		await loadProjectsData();
+		expect(api.loadProjectMigrationDetails).toHaveBeenCalledOnce();
+
+		const search = document.querySelector<HTMLInputElement>("#projectsSearch");
+		if (!search) throw new Error("Missing Projects search");
+		search.value = "fresh";
+		search.dispatchEvent(new Event("input"));
+		const fresh = project({ display_project: "fresh project" });
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([fresh]));
+		await loadProjectsData();
+		document.querySelector<HTMLInputElement>(".project-selection-checkbox")?.click();
+		const { getViewModel } = getProjectsInventoryController();
+		const selected = getViewModel().selection.projectIds;
+		expect(selected).toHaveLength(1);
+		expect(api.loadProjectMigrationDetails).toHaveBeenCalledOnce();
+		previous.resolve(migrationNotice("Stale notice"));
+		await vi.waitFor(() => expect(api.loadProjectMigrationDetails).toHaveBeenCalledTimes(2));
+		expect(notice()).toBeNull();
+
+		current.resolve(migrationNotice("Current notice"));
+		await vi.waitFor(() => expect(notice()?.textContent).toContain("Current notice"));
+		expect(document.getElementById("projectsInventoryList")?.textContent).toContain(
+			"fresh project",
+		);
+		expect(getViewModel().selection.projectIds).toEqual(selected);
+		expect(projectSharing.renderProjectShareFlow).toHaveBeenLastCalledWith(
+			document.getElementById("projectShareFlowMount"),
+			[fresh],
+			{ inventoryError: false },
+		);
+	});
+
+	it.each(["aborted", "failed"])(
+		"keeps the last successful notices when a refresh is %s",
+		async (outcome) => {
+			const controller = new AbortController();
+			const pending = deferred<ProjectMigrationDetails>();
+			vi.mocked(api.loadProjectMigrationDetails)
+				.mockResolvedValueOnce(migrationNotice("Last successful notice"))
+				.mockReturnValueOnce(pending.promise);
+			vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
+			await loadProjectsData();
+			await vi.waitFor(() => expect(notice()?.textContent).toContain("Last successful notice"));
+
+			const fresh = project({ display_project: "fresh project" });
+			vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([fresh]));
+			await loadProjectsData({ signal: controller.signal });
+			if (outcome === "aborted") {
+				controller.abort();
+				pending.resolve(migrationNotice("Canceled notice"));
+			} else {
+				pending.reject(new Error("Migration read failed"));
+			}
+			// Schedule the next attempt so the queue proves that it processed the old result.
+			const next = deferred<ProjectMigrationDetails>();
+			vi.mocked(api.loadProjectMigrationDetails).mockReturnValueOnce(next.promise);
+			await loadProjectsData();
+			await vi.waitFor(() => expect(api.loadProjectMigrationDetails).toHaveBeenCalledTimes(3));
+			expect(notice()?.textContent).toContain("Last successful notice");
+			expect(notice()?.textContent).not.toContain("Canceled notice");
+			expect(document.getElementById("projectsInventoryList")?.textContent).toContain(
+				"fresh project",
+			);
+			next.resolve({});
+			await vi.waitFor(() => expect(notice()).toBeNull());
+		},
+	);
 });
 
 describe("Projects with no memories", () => {
@@ -5432,7 +5559,11 @@ describe("Projects with no memories", () => {
 
 		expect(api.loadProjectScopeInventory).toHaveBeenCalledTimes(1);
 		expect(api.loadProjectScopeInventory).toHaveBeenCalledWith(
-			expect.objectContaining({ include_empty: false, offset: 0 }),
+			expect.objectContaining({
+				include_empty: false,
+				include_migration_details: false,
+				offset: 0,
+			}),
 		);
 		expect(document.querySelector("option[value='empty']")?.textContent).toBe("No memories");
 	});
@@ -5448,6 +5579,7 @@ describe("Projects with no memories", () => {
 		try {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(api.loadProjectScopeInventory).toHaveBeenCalledTimes(2);
+			expect(api.loadProjectMigrationDetails).not.toHaveBeenCalled();
 			expect(document.getElementById("projectsInventoryList")?.textContent).toContain("api");
 			expect(document.querySelector<HTMLButtonElement>(".project-recipient-action")?.disabled).toBe(
 				true,
@@ -5460,8 +5592,9 @@ describe("Projects with no memories", () => {
 
 		const requests = vi.mocked(api.loadProjectScopeInventory).mock.calls.map(([input]) => input);
 		expect(requests).toHaveLength(2);
-		expect(requests[1]).toMatchObject({ limit: 250, offset: 0 });
+		expect(requests[1]).toMatchObject({ include_migration_details: false, limit: 250, offset: 0 });
 		expect(requests[1]).not.toHaveProperty("include_empty");
+		expect(api.loadProjectMigrationDetails).toHaveBeenCalledOnce();
 		expect(projectSharing.renderProjectShareFlow).toHaveBeenLastCalledWith(
 			document.getElementById("projectShareFlowMount"),
 			[project(), idle],

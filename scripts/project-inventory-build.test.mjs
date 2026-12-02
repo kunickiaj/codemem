@@ -7,6 +7,7 @@ import { createProjectInventoryReader, MemoryStore } from "../packages/core/dist
 import { createApp } from "../packages/viewer-server/dist/index.js";
 
 const PROJECTS = "/api/sync/projects";
+const MIGRATION_DETAILS = `${PROJECTS}/migration-details`;
 const REPOSITORY = "https://example.test/acme/api.git";
 const CWD = "/fixture/api-worktree";
 const DATE = "2026-11-02T00:00:00.000Z";
@@ -123,7 +124,27 @@ test("the built Viewer runs file-backed Projects inventory and migration reads o
 	assert.equal(paged.offset, 1);
 	assert.equal(paged.migration_issues, undefined);
 	assert.equal(paged.migration_unmatched_received, undefined);
+
+	const migration = await fileBacked.request(MIGRATION_DETAILS);
+	assert.equal(migration.status, 200);
+	assert.deepEqual(await migration.json(), {
+		migration_issues: full.migration_issues,
+		migration_unmatched_received: full.migration_unmatched_received,
+	});
 	assert.deepEqual(forbidden, []);
+});
+
+test("the built migration route shares the inventory worker slots", async (t) => {
+	const store = openStore(t, databasePath(t));
+	const app = createApp({ storeFactory: () => store });
+	const inventory = app.request(`${PROJECTS}?include_migration_details=false`);
+	const migration = app.request(MIGRATION_DETAILS);
+	const excess = await app.request(MIGRATION_DETAILS);
+
+	assert.equal(excess.status, 503);
+	assert.deepEqual(await excess.json(), { error: "project_inventory_unavailable" });
+	assert.equal((await inventory).status, 200);
+	assert.equal((await migration).status, 200);
 });
 
 test("the built reader refuses excess requests and cancels an admitted worker", async (t) => {
@@ -160,9 +181,11 @@ test("the built Viewer refuses a changed file without reading inventory on the m
 	await replacement.closeAsync();
 	renameSync(`${path}.replacement`, path);
 
-	const response = await app.request(PROJECTS);
-	assert.equal(response.status, 503);
-	assert.deepEqual(await response.json(), { error: "project_inventory_unavailable" });
+	for (const endpoint of [PROJECTS, MIGRATION_DETAILS]) {
+		const response = await app.request(endpoint);
+		assert.equal(response.status, 503);
+		assert.deepEqual(await response.json(), { error: "project_inventory_unavailable" });
+	}
 	assert.deepEqual(forbidden, []);
 });
 
