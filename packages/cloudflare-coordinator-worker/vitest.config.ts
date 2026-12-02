@@ -62,6 +62,8 @@ export default defineConfig(async () => {
 			}),
 		],
 		test: {
+			// Limit concurrent workerd instances on CI without changing test deadlines.
+			maxWorkers: process.env.CI ? 2 : undefined,
 			include: ["test/**/*.integration.test.ts"],
 			setupFiles: ["./test/apply-migrations.ts"],
 			// Migrations and Wrangler config load outside the import graph, so PR test

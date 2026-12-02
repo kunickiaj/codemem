@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.50.0-rc.3] - 2026-12-02
+
+### Internal
+
+- Limit the native Cloudflare Worker test suite to two workers in CI after two release runs hit test deadlines. Test coverage and deadlines are unchanged.
+
 ## [0.50.0-rc.2] - 2026-12-01
 
 ### Changed
@@ -638,7 +644,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.2...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.3...HEAD
+[0.50.0-rc.3]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.2...v0.50.0-rc.3
 [0.50.0-rc.2]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.1...v0.50.0-rc.2
 [0.50.0-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.6...v0.50.0-rc.1
 [0.50.0-beta.6]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.5...v0.50.0-beta.6
