@@ -43,7 +43,7 @@
 	},
 	"dependencies": {
 		"@opencode-ai/plugin": "1.19.5",
-		"@opencode/plugin": "2.0.24"
+		"@opencode/plugin": "2.0.27"
 	},
 	"devDependencies": {
 		"@babel/parser": "8.1.0",
