@@ -7667,10 +7667,12 @@ async function projectScopeInventoryRoute(c: Context, store: MemoryStore) {
 		operations,
 		repositoryIdentitySnapshot,
 	);
+	const payload = serializeProjectScopeInventory(store, inventory, sharingByProject);
+	if (c.req.query("include_migration_details") === "false") return c.json(payload);
 	const { unmatchedReceived } = listProjectMoveInventory(store.db);
 	const migrationIssues = listProjectMoveIssues(store.db);
 	return c.json({
-		...serializeProjectScopeInventory(store, inventory, sharingByProject),
+		...payload,
 		...(migrationIssues.length > 0 ? { migration_issues: migrationIssues } : {}),
 		...(unmatchedReceived.length ? { migration_unmatched_received: unmatchedReceived } : {}),
 	});

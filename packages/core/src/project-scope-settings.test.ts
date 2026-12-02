@@ -124,7 +124,7 @@ function seedManagedReceivedProjectOrigins(
 		project: "codemem",
 		toolVersion: "sync_replication",
 	});
-	for (const originDeviceId of ["owner,desktop", "", "owner-laptop"]) {
+	for (const originDeviceId of ["owner,desktop", "", "owner-laptop", "unknown"]) {
 		insertMemory(db, replicationSession, {
 			originDeviceId,
 			project: "codemem",
@@ -143,13 +143,17 @@ function listsDistinctManagedReceivedProjectOrigins(): void {
 		db.prepare(
 			"UPDATE memory_items SET metadata_json = ?, origin_device_id = NULL WHERE origin_device_id = ?",
 		).run(JSON.stringify({ origin_device_id: "owner-laptop" }), "owner-laptop");
+		const prepare = vi.spyOn(db, "prepare");
 		const received = listProjectScopeInventory(db).projects.filter(
 			(project) => project.read_only_reason === "peer_received",
 		);
+		expect(
+			prepare.mock.calls.filter(([sql]) => sql.includes("s.tool_version = 'sync_replication'")),
+		).toHaveLength(1);
 		expect(received).toHaveLength(1);
 		expect(received[0]).toMatchObject({
 			display_project: "codemem",
-			memory_count: 4,
+			memory_count: 5,
 			origin_devices: [{ device_id: "owner-laptop" }, { device_id: "owner,desktop" }],
 			workspace_identity: `peer-received:scope:${scopeId}`,
 		});

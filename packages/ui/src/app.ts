@@ -584,6 +584,7 @@ async function loadRecipientPolicyProjects(
 	let offset = 0;
 	while (true) {
 		const page = await api.loadProjectScopeInventory({
+			include_migration_details: false,
 			limit: 250,
 			offset,
 			signal: options.signal,
