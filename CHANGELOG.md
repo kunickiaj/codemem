@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-02
+
+0.50.0 is the upgrade release. Existing Spaces stay in place. This release starts no new Project moves, even if you enabled migration during the beta. The cutover is planned for a 0.50.x update. See [Upgrading from 0.49.1 to 0.50.0](docs/user-guide.md#upgrading-from-0491-to-0500).
+
+### Changed
+
+- Direct sync uses encryption. Upgrade devices that sync directly with each other. Devices that both use the relay can keep using it during the upgrade.
+- The OpenCode V2 integration is tested with OpenCode 2.4.3. OpenCode V1 support continues.
+
+### Security
+
+- Updated `ws` to 8.23.1 and resolved `proxy-addr` to 2.0.8 in the workspace lockfile. The OpenCode SDKs still pin `cross-spawn` 7.0.6. The [Windows advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) remains open.
+
 ## [0.50.0-rc.3] - 2026-12-02
 
 ### Internal
@@ -644,7 +657,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.3...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0...HEAD
+[0.50.0]: https://github.com/kunickiaj/codemem/compare/v0.49.1...v0.50.0
 [0.50.0-rc.3]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.2...v0.50.0-rc.3
 [0.50.0-rc.2]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.1...v0.50.0-rc.2
 [0.50.0-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.50.0-beta.6...v0.50.0-rc.1

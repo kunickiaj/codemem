@@ -1,4 +1,4 @@
-const PINNED_BACKEND_VERSION = "0.50.0-rc.3";
+const PINNED_BACKEND_VERSION = "0.50.0";
 
 export {
 	default,
