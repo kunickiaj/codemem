@@ -87,6 +87,13 @@ describe("loadSyncStatus in-flight sharing", () => {
 			options: { includeJoinRequests: true },
 			suffix: "?includeJoinRequests=1",
 		},
+		{
+			name: "sharing review",
+			diagnostics: false,
+			project: "",
+			options: { includeSharingReview: true },
+			suffix: "?includeSharingReview=1",
+		},
 	])(
 		"does not share requests with different $name",
 		async ({ diagnostics, project, options, suffix }) => {

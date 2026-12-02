@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.50.1] - 2026-12-02
+
+### Fixed
+
+- The Viewer no longer calculates the sharing review during routine sync status refreshes. Advanced still loads the review when you open it. API clients that need the review can request it with `GET /api/sync/status?includeSharingReview=1`.
+
 ## [0.50.0] - 2026-12-02
 
 0.50.0 is the upgrade release. Existing Spaces stay in place. This release starts no new Project moves, even if you enabled migration during the beta. The cutover is planned for a 0.50.x update. See [Upgrading from 0.49.1 to 0.50.0](docs/user-guide.md#upgrading-from-0491-to-0500).
@@ -657,7 +663,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.0...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.1...HEAD
+[0.50.1]: https://github.com/kunickiaj/codemem/compare/v0.50.0...v0.50.1
 [0.50.0]: https://github.com/kunickiaj/codemem/compare/v0.49.1...v0.50.0
 [0.50.0-rc.3]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.2...v0.50.0-rc.3
 [0.50.0-rc.2]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.1...v0.50.0-rc.2

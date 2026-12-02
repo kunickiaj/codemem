@@ -605,11 +605,10 @@ describe("loadSyncData", () => {
 		});
 		await expect(secondLoad).resolves.toBe(true);
 		expect(state.lastSyncPeers.map((peer) => peer.peer_device_id)).toEqual(["peer-new"]);
-		expect(api.loadSyncStatus).toHaveBeenNthCalledWith(1, false, "", {
+		expect(api.loadSyncStatus).toHaveBeenCalledTimes(2);
+		expect(api.loadSyncStatus).toHaveBeenCalledWith(false, "", {
 			includeJoinRequests: false,
-		});
-		expect(api.loadSyncStatus).toHaveBeenNthCalledWith(2, false, "", {
-			includeJoinRequests: false,
+			includeSharingReview: true,
 		});
 
 		first.resolve({
@@ -655,9 +654,9 @@ describe("loadSyncData", () => {
 		await loadSyncData();
 		await loadSyncData();
 
-		expect(api.loadSyncStatus).toHaveBeenCalledTimes(1);
-		expect(api.loadSyncStatus).toHaveBeenCalledWith(false, "", {
+		expect(api.loadSyncStatus).toHaveBeenCalledExactlyOnceWith(false, "", {
 			includeJoinRequests: false,
+			includeSharingReview: false,
 		});
 	});
 

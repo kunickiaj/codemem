@@ -288,12 +288,17 @@ type TriggerSyncTarget = {
 export async function loadSyncStatus(
 	includeDiagnostics: boolean,
 	project = "",
-	options?: { includeJoinRequests?: boolean; signal?: AbortSignal },
+	options?: {
+		includeJoinRequests?: boolean;
+		includeSharingReview?: boolean;
+		signal?: AbortSignal;
+	},
 ): Promise<unknown> {
 	const params = new URLSearchParams();
 	if (includeDiagnostics) params.set("includeDiagnostics", "1");
 	if (project) params.set("project", project);
 	if (options?.includeJoinRequests) params.set("includeJoinRequests", "1");
+	if (options?.includeSharingReview) params.set("includeSharingReview", "1");
 	const suffix = params.size ? `?${params.toString()}` : "";
 	return requestSyncStatus(`/api/sync/status${suffix}`, { signal: options?.signal });
 }

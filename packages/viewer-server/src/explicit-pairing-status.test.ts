@@ -50,6 +50,19 @@ function fixture() {
 	return { store, fetch, pair, status, app };
 }
 
+it("calls the sharing review only when it is requested", async () => {
+	const { app, store } = fixture();
+	const review = vi.spyOn(store, "sharingReviewSummary");
+	const status = await app.request("/api/sync/status?includeDiagnostics=1");
+	expect(status.status).toBe(200);
+	expect(await status.json()).toMatchObject({ sharing_review: [] });
+	expect(review).not.toHaveBeenCalled();
+
+	const advanced = await app.request("/api/sync/status?includeSharingReview=1&project=codemem");
+	expect(advanced.status).toBe(200);
+	expect(review).toHaveBeenCalledExactlyOnceWith("codemem");
+});
+
 it("saves an explicit pair without claiming a connection or changing Space access", async () => {
 	const f = fixture();
 	// Prior sync history remains stored, but cannot verify the newly saved pair.
