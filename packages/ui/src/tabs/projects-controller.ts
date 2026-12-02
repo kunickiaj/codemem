@@ -1470,15 +1470,21 @@ function scheduleProjectMigrationDetails(input: {
 	options: ProjectsDataLoadOptions;
 	userFilters: ProjectInventoryFilters;
 }): void {
-	const isCurrent = () =>
-		isCurrentProjectsLoad(input.loadGeneration, input.options) &&
+	const navigationGeneration = projectsUserNavigationGeneration;
+	const actor = state.viewerActorId;
+	const tab = state.activeTab;
+	const isCurrentContext = () =>
+		!input.options.signal?.aborted &&
+		projectsUserNavigationGeneration === navigationGeneration &&
+		state.viewerActorId === actor &&
+		state.activeTab === tab &&
 		projectInventoryFiltersAreCurrent(input.userFilters);
 	// Only one notice read runs at a time, leaving a worker slot for the next inventory refresh.
 	projectMigrationLoad = projectMigrationLoad
 		.then(async () => {
-			if (!isCurrent()) return;
+			if (!isCurrentContext() || input.loadGeneration !== projectsLoadGeneration) return;
 			const details = await api.loadProjectMigrationDetails({ signal: input.options.signal });
-			if (!isCurrent()) return;
+			if (!isCurrentContext()) return;
 			const shouldRender =
 				hasProjectMigrationNotices(details) || hasProjectMigrationNotices(projectMigrationDetails);
 			projectMigrationDetails = details;
@@ -1706,6 +1712,7 @@ export function initProjectsTab(
 	pendingRemovalConfirmations.clear();
 	pendingForgetConfirmations.clear();
 	projectsLoadGeneration += 1;
+	projectsUserNavigationGeneration += 1;
 	hasProjectInventoryResult = false;
 	projectMigrationDetails = {};
 	const status = el<HTMLSelectElement>("projectsStatusFilter");

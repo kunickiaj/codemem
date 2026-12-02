@@ -5452,6 +5452,34 @@ function migrationNotice(projectName: string): ProjectMigrationDetails {
 	};
 }
 
+describe("Projects migration notices during polling", () => {
+	beforeEach(setupRequestReuseTest);
+
+	it("accepts a slow notice after another refresh of the same Projects view", async () => {
+		const slowNotice = deferred<ProjectMigrationDetails>();
+		const nextNotice = deferred<ProjectMigrationDetails>();
+		vi.mocked(api.loadProjectMigrationDetails)
+			.mockReturnValueOnce(slowNotice.promise)
+			.mockReturnValueOnce(nextNotice.promise);
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
+		await loadProjectsData();
+		expect(api.loadProjectMigrationDetails).toHaveBeenCalledOnce();
+		await loadProjectsData();
+
+		slowNotice.resolve(migrationNotice("Slow notice"));
+		try {
+			await vi.waitFor(() =>
+				expect(
+					getProjectsInventoryController().getViewModel().migrationIssues?.[0]?.projectName,
+				).toBe("Slow notice"),
+			);
+		} finally {
+			nextNotice.resolve({});
+			await vi.waitFor(() => expect(api.loadProjectMigrationDetails).toHaveBeenCalledTimes(2));
+		}
+	});
+});
+
 describe("Projects migration notice refresh", () => {
 	beforeEach(setupRequestReuseTest);
 
