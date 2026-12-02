@@ -17177,7 +17177,7 @@ describe("viewer-server", () => {
 						`UPDATE memory_items SET actor_id = NULL, actor_display_name = ?, workspace_id = ?, trust_state = 'legacy_unknown' WHERE title = ?`,
 					)
 					.run("Legacy synced peer", "shared:legacy", "Legacy memory");
-				const res = await app.request("/api/sync/status?includeDiagnostics=1&project=codemem");
+				const res = await app.request("/api/sync/status?includeSharingReview=1&project=codemem");
 				expect(res.status).toBe(200);
 				const body = (await res.json()) as {
 					legacy_devices: Array<{ origin_device_id: string }>;

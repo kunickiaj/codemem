@@ -98,7 +98,7 @@ export interface SyncStatusInput {
 	store: MemoryStore;
 	showDiagnostics: boolean;
 	includeJoinRequests: boolean;
-	project: string | null;
+	sharingReviewProject: string | null | undefined;
 	getSyncRuntimeStatus?: () => SyncRuntimeStatus | null;
 	operations: SyncStatusOperations;
 }
@@ -676,6 +676,12 @@ function markPeerFailures(peers: PeerStatusReadModel, failedPeerIds: Set<string>
 	}
 }
 
+function readSharingReview(input: SyncStatusInput) {
+	const project = input.sharingReviewProject;
+	if (project === undefined) return [];
+	return traceSync("sharingReview", () => input.store.sharingReviewSummary(project));
+}
+
 export async function buildSyncStatusResponse(
 	input: SyncStatusInput,
 ): Promise<Record<string, unknown>> {
@@ -708,9 +714,6 @@ export async function buildSyncStatusResponse(
 	const legacyReview = traceSync("legacySharedReview", () =>
 		input.operations.legacySharedReviewSummary(input.store),
 	);
-	const sharingReview = traceSync("sharingReview", () =>
-		input.store.sharingReviewSummary(input.project),
-	);
 	const recipientPolicyReconciliation = traceSync("recipientPolicyReconciliation", () =>
 		input.operations.listRecipientPolicyReconciliationStatus(input.store),
 	);
@@ -725,7 +728,7 @@ export async function buildSyncStatusResponse(
 		attempts: attempts.items.slice(0, 5),
 		legacy_devices: legacyDevices,
 		legacy_shared_review: legacyReview,
-		sharing_review: sharingReview,
+		sharing_review: readSharingReview(input),
 		recipient_policy_reconciliation: recipientPolicyReconciliation,
 		coordinator,
 	};

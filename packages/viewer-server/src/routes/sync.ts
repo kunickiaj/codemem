@@ -5125,6 +5125,11 @@ function materializeLegacySharedReviewGroups(
 		);
 }
 
+function sharingReviewProject(query: Record<string, string>): string | null | undefined {
+	if (!queryBool(query.includeSharingReview)) return undefined;
+	return query.project || null;
+}
+
 function legacySharedReviewSummary(store: MemoryStore): Record<string, unknown> {
 	const collected = collectLegacySharedReviewGroups(store);
 	const groups = materializeLegacySharedReviewGroups(store, collected.groups);
@@ -8693,7 +8698,7 @@ export function syncRoutes(
 			store: getStore(),
 			showDiagnostics: queryBool(c.req.query("includeDiagnostics")),
 			includeJoinRequests: queryBool(c.req.query("includeJoinRequests")),
-			project: c.req.query("project") || null,
+			sharingReviewProject: sharingReviewProject(c.req.query()),
 			getSyncRuntimeStatus,
 			operations: {
 				cleanupDiagnostics,

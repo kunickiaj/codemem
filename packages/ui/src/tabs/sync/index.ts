@@ -191,6 +191,7 @@ async function fetchSyncStatusPayload(
 	const includeDiagnostics = !isSyncRedactionEnabled();
 	const payload = await api.loadSyncStatus(includeDiagnostics, project, {
 		includeJoinRequests: false,
+		includeSharingReview: state.activeTab === "advanced",
 		signal: options.signal,
 	});
 	return { payload, fetchedFreshSyncStatus: true };
