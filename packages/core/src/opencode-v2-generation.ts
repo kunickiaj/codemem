@@ -298,6 +298,7 @@ export function providerErrorFromBody(body: unknown): V2ProviderError | null {
 async function failedRequest(
 	response: Response,
 	controller: AbortController,
+	selection: { provider: string; model: string },
 ): Promise<V2GenerationResult> {
 	let body: unknown = null;
 	try {
@@ -305,10 +306,21 @@ async function failedRequest(
 	} catch {
 		// An unreadable body leaves the failure without detail.
 	}
+	if (response.status === 404 && matchesMissingModel(body, selection))
+		return { text: null, error: "model_unavailable" };
 	const providerError = providerErrorFromBody(body);
 	return providerError
 		? { text: null, error: "request_failed", providerError }
 		: { text: null, error: "request_failed" };
+}
+
+function matchesMissingModel(
+	body: unknown,
+	{ provider, model }: { provider: string; model: string },
+) {
+	if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+	const { _tag, providerID, modelID } = body as Record<string, unknown>;
+	return _tag === "ModelNotFoundError" && providerID === provider && modelID === model;
 }
 
 async function readBoundedResponse(
@@ -386,7 +398,7 @@ async function requestGeneration(
 		const rejection = await preGenerationRejection(response, controller, input);
 		return { text: null, error: rejection ?? "request_failed" };
 	}
-	if (!response.ok) return failedRequest(response, controller);
+	if (!response.ok) return failedRequest(response, controller, input);
 	return readBoundedResponse(response, controller);
 }
 

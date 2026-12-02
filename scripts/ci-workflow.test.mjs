@@ -556,7 +556,7 @@ describe("required OpenCode host workflow contract", () => {
 		assert.doesNotMatch(pluginJob, /^ {4}(?:if|continue-on-error):/m);
 	});
 
-	it("requires packed OpenCode 1 and exactly matched OpenCode 2.0.24 hosts on every normal run", () => {
+	it("requires packed OpenCode 1 and exactly matched OpenCode 2.4.3 hosts on every normal run", () => {
 		const buildCommand = "run: pnpm run build";
 		const preparedCommand = "pnpm --filter @codemem/opencode-plugin test:packed-artifact:prepared";
 
@@ -565,8 +565,8 @@ describe("required OpenCode host workflow contract", () => {
 		const preparedIndex = packedJob.indexOf(preparedCommand);
 
 		// Assert: all host acceptance stays required after a successful same-checkout build.
-		assert.equal(pluginPackage.devDependencies["@opencode/cli"], "2.0.24");
-		assert.equal(pluginPackage.dependencies["@opencode/plugin"], "2.0.24");
+		assert.equal(pluginPackage.devDependencies["@opencode/cli"], "2.4.3");
+		assert.equal(pluginPackage.dependencies["@opencode/plugin"], "2.4.3");
 		assert.equal(
 			pluginPackage.scripts["test:opencode-v2-contract"],
 			"node ./scripts/packed-v2-host-smoke.mjs",

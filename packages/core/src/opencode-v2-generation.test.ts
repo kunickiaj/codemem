@@ -389,6 +389,9 @@ const unavailable = () =>
 		{ status: 400 },
 	);
 
+const missingModel = (modelID = "gpt-6-luna", providerID = "openai") =>
+	Response.json({ _tag: "ModelNotFoundError", providerID, modelID }, { status: 404 });
+
 it("retries only pre-generation model selection failures until the cold catalog is ready", async () => {
 	vi.useFakeTimers();
 	const fetcher = vi
@@ -400,6 +403,30 @@ it("retries only pre-generation model selection failures until the cold catalog 
 	expect(await result).toEqual({ text: "OK", error: null, effort: null });
 	expect(fetcher).toHaveBeenCalledTimes(2);
 	expect(fetcher.mock.calls[1]?.[1]?.body).toBe(fetcher.mock.calls[0]?.[1]?.body);
+});
+
+it("accepts the new typed model-not-found rejection for the exact selected model", async () => {
+	vi.useFakeTimers();
+	const fetcher = vi
+		.spyOn(globalThis, "fetch")
+		.mockResolvedValueOnce(missingModel())
+		.mockResolvedValueOnce(Response.json({ data: { text: "OK" } }));
+	const result = generateWithOpenCodeV2({ provider: "openai", model: "gpt-6-luna", prompt: "OK" });
+	await vi.advanceTimersByTimeAsync(10_000);
+	expect(await result).toEqual({ text: "OK", error: null, effort: null });
+	expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+	() => Response.json({ error: "Not Found" }, { status: 404 }),
+	() => missingModel("other-model"),
+	() => missingModel("gpt-6-luna", "other-provider"),
+])("does not retry an unconfirmed 404", async (response) => {
+	const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response());
+	expect(
+		await generateWithOpenCodeV2({ provider: "openai", model: "gpt-6-luna", prompt: "OK" }),
+	).toEqual({ text: null, error: "request_failed", effort: null });
+	expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
 it("does not retry an unrelated bad request or a model-selection error for a different model", async () => {

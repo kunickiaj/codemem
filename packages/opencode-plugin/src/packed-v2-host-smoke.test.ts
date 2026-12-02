@@ -17,7 +17,39 @@ function smokeSection(start: string, end: string) {
 	return smokeSource.slice(startIndex, endIndex);
 }
 
-function installForVersion(override?: string, sdkVersion = "2.0.24") {
+function checkStatelessRoute(response: Response) {
+	return new Script(
+		`${smokeSection("async function assertStatelessGenerationRoute(", "function installPackedContract(")}
+		assertStatelessGenerationRoute(response, { providerID: "contract", id: "contract-model" });`,
+	).runInNewContext({ response, assert: ok }) as Promise<void>;
+}
+
+describe("packed stateless generation route", () => {
+	const matching = {
+		_tag: "ModelNotFoundError",
+		providerID: "contract",
+		modelID: "contract-model",
+	};
+
+	it("accepts only the expected model refusal as evidence of a live route on 404", async () => {
+		await expect(
+			checkStatelessRoute(Response.json(matching, { status: 404 })),
+		).resolves.toBeUndefined();
+	});
+
+	it.each([
+		{ status: 404, body: { error: "Not Found" } },
+		{ status: 404, body: { ...matching, providerID: "other" } },
+		{ status: 404, body: { ...matching, modelID: "other" } },
+		{ status: 405, body: matching },
+	])("refuses an unconfirmed route response ($status)", async ({ status, body }) => {
+		await expect(checkStatelessRoute(Response.json(body, { status }))).rejects.toThrow(
+			`Pinned V2 host lacks stateless generation (${status})`,
+		);
+	});
+});
+
+function installForVersion(override?: string, sdkVersion = "2.4.3") {
 	const commands: string[][] = [];
 	const lockedRoots: string[] = [];
 	const links: string[][] = [];
@@ -64,13 +96,14 @@ describe("packed OpenCode 2 version selection", () => {
 	});
 
 	it("rejects a locked SDK version that disagrees with the pinned host", () => {
-		expect(() => installForVersion(undefined, "2.0.25")).toThrow(
-			"Locked OpenCode SDK must match host 2.0.24",
+		expect(() => installForVersion(undefined, "2.0.24")).toThrow(
+			"Locked OpenCode SDK must match host 2.4.3",
 		);
 	});
 
 	it.each([
 		"2.0.24",
+		"2.4.3",
 		"2.0.3",
 		"2.0.3-beta.7",
 		"2.0.3-beta-branch.0",
@@ -197,7 +230,7 @@ describe("packed OpenCode 2 host config", () => {
 	it.each([undefined, "2.0.3-beta.7"])(
 		"requires the binary to match the selected version %s",
 		(override) => {
-			const selected = override ?? "2.0.24";
+			const selected = override ?? "2.4.3";
 			const checkVersion = (reported: string) =>
 				new Script(
 					`${smokeSection("const pinnedVersion =", "const contextMarker =")}
