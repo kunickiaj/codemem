@@ -7650,6 +7650,17 @@ async function revokeBootstrapGrantRoute(c: Context) {
 }
 
 /** Only `false` or `0` prunes, so clients that omit the parameter keep the full list. */
+function sharingDomainSettingsRoute(c: Context, store: MemoryStore) {
+	const includeProjects = c.req.query("include_projects") !== "false";
+	const limit = Math.max(1, queryInt(c.req.query("limit"), 250));
+	return c.json({
+		scopes: listSharingDomainSettingsScopes(store.db),
+		mappings: listProjectScopeSettingsMappings(store.db),
+		projects: includeProjects ? listProjectScopeCandidates(store.db, { limit }) : [],
+		local_default_scope_id: LOCAL_DEFAULT_SCOPE_ID,
+	});
+}
+
 function includeEmptyProjectsParam(value: string | undefined): boolean {
 	const normalized = value?.trim().toLowerCase();
 	return normalized !== "false" && normalized !== "0";
@@ -8924,16 +8935,7 @@ export function syncRoutes(
 
 	app.post("/api/sync/peers/scope", savePeerProjectScope(getStore, readCoordinatorConfig));
 
-	app.get("/api/sync/sharing-domains/settings", (c) => {
-		const store = getStore();
-		const limit = Math.max(1, queryInt(c.req.query("limit"), 250));
-		return c.json({
-			scopes: listSharingDomainSettingsScopes(store.db),
-			mappings: listProjectScopeSettingsMappings(store.db),
-			projects: listProjectScopeCandidates(store.db, { limit }),
-			local_default_scope_id: LOCAL_DEFAULT_SCOPE_ID,
-		});
-	});
+	app.get("/api/sync/sharing-domains/settings", (c) => sharingDomainSettingsRoute(c, getStore()));
 
 	app.get("/api/sync/recipient-policy/v1/projection", (c) => {
 		const store = getStore();

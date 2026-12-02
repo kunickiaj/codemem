@@ -1351,21 +1351,22 @@ function loadProjectsResources(options: ProjectsDataLoadOptions, filters: Projec
 	return {
 		visible: Promise.all([
 			visiblePagePromise,
-			api.loadSharingDomainSettings(options),
+			api.loadSharingDomainSettings({ ...options, includeProjects: false }),
 			api
 				.loadRecipientPolicyIntent(options)
 				.then((intent): RecipientPolicyIntentLoadResult => ({ ok: true, intent }))
 				.catch((error: unknown): RecipientPolicyIntentLoadResult => ({ ok: false, error })),
 		]),
-		sharing: Promise.all([
-			loadAllProjectShareChoices(options, sharedPage)
-				.then((projects): ProjectShareInventoryLoadResult => ({ ok: true, projects }))
-				.catch((): ProjectShareInventoryLoadResult => ({ ok: false, projects: [] })),
-			api
-				.loadRecipientPolicyReview(options)
-				.then((review): RecipientPolicyReviewLoadResult => ({ ok: true, review }))
-				.catch((error: unknown): RecipientPolicyReviewLoadResult => ({ ok: false, error })),
-		]),
+		loadSharing: () =>
+			Promise.all([
+				loadAllProjectShareChoices(options, sharedPage)
+					.then((projects): ProjectShareInventoryLoadResult => ({ ok: true, projects }))
+					.catch((): ProjectShareInventoryLoadResult => ({ ok: false, projects: [] })),
+				api
+					.loadRecipientPolicyReview(options)
+					.then((review): RecipientPolicyReviewLoadResult => ({ ok: true, review }))
+					.catch((error: unknown): RecipientPolicyReviewLoadResult => ({ ok: false, error })),
+			]),
 	};
 }
 
@@ -1397,7 +1398,7 @@ function renderLoadedProjectPage([result, settings, intentResult]: Awaited<
 }
 
 function renderLoadedProjectSharing([shareInventory, recipientPolicyReview]: Awaited<
-	ProjectsResources["sharing"]
+	ReturnType<ProjectsResources["loadSharing"]>
 >): boolean {
 	projectShareInventoryReady = shareInventory.ok;
 	reconcileSelectedProjects(shareInventory);
@@ -1470,7 +1471,7 @@ async function completeProjectSharingLoad(input: {
 	requestedFilters: ProjectInventoryFilters;
 	teamSetupSummaryPromise: Promise<TeamSetupSummaryResult>;
 }): Promise<boolean> {
-	const sharing = await input.resources.sharing;
+	const sharing = await input.resources.loadSharing();
 	if (!isCurrentProjectsLoad(input.loadGeneration, input.options)) {
 		return supersededProjectsLoad(input.options, input.teamSetupSummaryPromise);
 	}

@@ -2096,9 +2096,13 @@ export async function resolveRecipientPolicyReviewBulk(
 }
 
 export async function loadSharingDomainSettings(
-	options: ReadRequestOptions = {},
+	options: ReadRequestOptions & { includeProjects?: boolean } = {},
 ): Promise<SharingDomainSettings> {
-	return fetchJson<SharingDomainSettings>("/api/sync/sharing-domains/settings", options);
+	const path = "/api/sync/sharing-domains/settings";
+	return fetchJson<SharingDomainSettings>(
+		options.includeProjects === false ? `${path}?include_projects=false` : path,
+		options,
+	);
 }
 
 export async function loadProjectScopeInventory(

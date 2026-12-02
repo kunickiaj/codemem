@@ -25,6 +25,29 @@ it("starts the Projects worker from source without reading inventory on the View
 	}
 });
 
+it("returns the same Space settings without the redundant Projects candidates", async () => {
+	const store = new MemoryStore(":memory:");
+	try {
+		store.getOrCreateSessionForOpencodeSession({
+			cwd: "/workspace/acme/api",
+			opencodeSessionId: "settings-project",
+			project: "api",
+		});
+		const app = syncRoutes(() => store);
+		const full = await app.request("/api/sync/sharing-domains/settings");
+		const scopesOnly = await app.request(
+			"/api/sync/sharing-domains/settings?include_projects=false",
+		);
+		expect(full.status).toBe(200);
+		expect(scopesOnly.status).toBe(200);
+		const payload = await full.json();
+		expect(payload.projects).toHaveLength(1);
+		expect(await scopesOnly.json()).toEqual({ ...payload, projects: [] });
+	} finally {
+		store.close();
+	}
+});
+
 describe("project inventory memory lookup", () => {
 	const stores: MemoryStore[] = [];
 

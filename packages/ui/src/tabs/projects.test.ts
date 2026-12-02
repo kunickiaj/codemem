@@ -2670,12 +2670,8 @@ describe("Projects cached recipient presentation", () => {
 
 	it("does not let an older project load overwrite a newer selector snapshot", async () => {
 		let resolveOldFiltered: (value: ProjectScopeInventoryResult) => void = () => {};
-		let resolveOldSharing: (value: ProjectScopeInventoryResult) => void = () => {};
 		const oldFiltered = new Promise<ProjectScopeInventoryResult>((resolve) => {
 			resolveOldFiltered = resolve;
-		});
-		const oldSharing = new Promise<ProjectScopeInventoryResult>((resolve) => {
-			resolveOldSharing = resolve;
 		});
 		const newerFiltered = project({
 			display_project: "new filtered",
@@ -2689,8 +2685,7 @@ describe("Projects cached recipient presentation", () => {
 		vi.mocked(api.loadProjectScopeInventory).mockImplementation(async () => {
 			call += 1;
 			if (call === 1) return oldFiltered;
-			if (call === 2) return oldSharing;
-			return inventoryPage([call === 3 ? newerFiltered : newerSharing]);
+			return inventoryPage([call === 2 ? newerFiltered : newerSharing]);
 		});
 
 		initProjectsTab(() => {});
@@ -2704,13 +2699,9 @@ describe("Projects cached recipient presentation", () => {
 				project({ display_project: "old filtered", workspace_identity: "old-filtered" }),
 			]),
 		);
-		resolveOldSharing(
-			inventoryPage([
-				project({ display_project: "old sharing", workspace_identity: "old-sharing" }),
-			]),
-		);
 		await olderLoad;
 
+		expect(api.loadProjectScopeInventory).toHaveBeenCalledTimes(3);
 		expect(projectSharing.renderProjectShareFlow).toHaveBeenLastCalledWith(
 			document.getElementById("projectShareFlowMount"),
 			[newerSharing],
@@ -5405,6 +5396,29 @@ describe("Projects table at rest", () => {
 		expect(document.getElementById("projectsInventoryMeta")?.textContent).toBe(
 			"251 projects · 1–1",
 		);
+	});
+});
+
+describe("Projects initial request", () => {
+	beforeEach(setupRequestReuseTest);
+
+	it("asks only for scope settings and delays Sharing Review until the visible page renders", async () => {
+		const visible = deferred<ProjectScopeInventoryResult>();
+		vi.mocked(api.loadProjectScopeInventory).mockReturnValueOnce(visible.promise);
+		vi.mocked(api.loadRecipientPolicyReview).mockClear();
+		const load = loadProjectsData();
+		try {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(api.loadSharingDomainSettings).toHaveBeenCalledWith(
+				expect.objectContaining({ includeProjects: false }),
+			);
+			expect(api.loadRecipientPolicyReview).not.toHaveBeenCalled();
+		} finally {
+			visible.resolve(inventoryPage([project()]));
+			await load;
+		}
+		expect(api.loadRecipientPolicyReview).toHaveBeenCalledOnce();
+		expect(document.getElementById("projectsInventoryList")?.textContent).toContain("api");
 	});
 });
 
