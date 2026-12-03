@@ -29,12 +29,14 @@ import { piHookSpoolDir } from "./pi-hook-ingest-spool.js";
 export type NativeHookProvider = "claude" | "codex" | "pi";
 const originalPattern =
 	/^(?:hook-(?:recovered-)?[0-9]+-[1-9][0-9]*-[1-9][0-9]{3}|zz-hook-live-[0-9]{13}-z[0-9]{20}-[1-9][0-9]*-[1-9][0-9]{3})\.json$/;
+const uuidOriginalPattern =
+	/^hook-(?:recovered-)?[0-9]+-[1-9][0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/;
 const retainedPattern = /^rejected-(400-invalid_payload|413-payload_too_large)-(.+)\.retained$/;
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const posix = process.platform !== "win32";
 const lockPurpose = "native-hook-receipt";
 function isOriginalName(name: string): boolean {
-	return originalPattern.exec(name)?.[0] === name;
+	return originalPattern.exec(name)?.[0] === name || uuidOriginalPattern.exec(name)?.[0] === name;
 }
 
 type NativeHookRecoveryState =

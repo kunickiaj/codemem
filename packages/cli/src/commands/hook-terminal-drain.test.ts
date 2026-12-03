@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -40,14 +40,26 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-it("retains a terminal head before delivering the healthy successor", async () => {
+it.each([
+	[head, next],
+	[
+		"hook-1730000000-123-a1234567-1234-4abc-8abc-123456789abc.json",
+		"hook-1730000001-123-a1234567-1234-4abc-8abc-123456789abc.json",
+	],
+	[
+		"hook-recovered-1730000000-123-a1234567-1234-4abc-8abc-123456789abc.json",
+		"hook-recovered-1730000001-123-a1234567-1234-4abc-8abc-123456789abc.json",
+	],
+])("retains terminal receipt %s before delivering %s", async (first, second) => {
+	if (first !== head) renameSync(join(dir, head), join(dir, first));
+	if (second !== next) renameSync(join(dir, next), join(dir, second));
 	// Arrange: the callback owns retention. The factory must not count rejection as delivery.
 	const calls: string[] = [];
 	// Act.
 	const result = await spool.drainSpool(
 		(_payload, receipt) => {
 			calls.push(receipt);
-			return receipt === head ? terminal : true;
+			return receipt === first ? terminal : true;
 		},
 		{
 			retainTerminal: async ({ receipt, rejection }) => {
@@ -58,9 +70,9 @@ it("retains a terminal head before delivering the healthy successor", async () =
 		},
 	);
 	// Assert.
-	expect(calls).toEqual([head, "retain", next]);
+	expect(calls).toEqual([first, "retain", second]);
 	expect(result).toEqual({ processed: 1, failed: 1 });
-	const retained = `rejected-400-invalid_payload-${head}.retained`;
+	const retained = `rejected-400-invalid_payload-${first}.retained`;
 	expect(readdirSync(dir)).toEqual([retained]);
 	expect(readFileSync(join(dir, retained), "utf8")).toBe(bytes);
 });
