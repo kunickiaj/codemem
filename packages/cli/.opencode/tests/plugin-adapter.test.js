@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -179,6 +180,35 @@ describe("opencode adapter event mapping", () => {
       const projectName = __testUtils.resolveProjectName(null, nested);
       expect(projectName).toBe("codemem");
     } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("uses the origin name across a checkout and its worktree unless overridden", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "codemem-plugin-remote-"));
+    try {
+      vi.stubEnv("CODEMEM_PROJECT", "");
+      const main = join(tmp, "main");
+      const worktree = join(tmp, "worktree");
+      const git = (...args) => execFileSync("git", args, { stdio: "pipe" });
+      git("init", main);
+      git(
+        "-C", main,
+        "-c", "user.name=Test",
+        "-c", "user.email=test@example.test",
+        "-c", "commit.gpgsign=false",
+        "commit", "--allow-empty", "-m", "init",
+      );
+      git("-C", main, "remote", "add", "origin", "git@example.test:acme/remote-project.git");
+      git("-C", main, "worktree", "add", "--detach", worktree);
+
+      const metadata = { name: "main", root: main };
+      expect(__testUtils.resolveProjectName(metadata, main)).toBe("remote-project");
+      expect(__testUtils.resolveProjectName(metadata, worktree)).toBe("remote-project");
+      vi.stubEnv("CODEMEM_PROJECT", "custom-label");
+      expect(__testUtils.resolveProjectName(metadata, worktree)).toBe("custom-label");
+    } finally {
+      vi.unstubAllEnvs();
       rmSync(tmp, { recursive: true, force: true });
     }
   });

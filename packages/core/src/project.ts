@@ -278,11 +278,28 @@ export function resolveGitRepositoryIdentity(cwd: string): GitRepositoryIdentity
 	}
 }
 
+function projectNameFromRemote(remote: string): string | null {
+	let path = remote;
+	if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote)) {
+		path = new URL(remote).pathname;
+	} else {
+		path = remote.replace(/^(?:[^/@:]+@)?[^/:]+:(?!:)/u, "");
+	}
+	const name = projectBasename(path).replace(/\.git$/u, "");
+	return name && name !== "." && name !== ".." ? name : null;
+}
+
 export function resolveProject(cwd: string, override?: string | null): string | null {
 	if (override != null) {
 		const trimmed = override.trim();
 		return trimmed || null;
 	}
+	const repository = resolveGitRepositoryIdentity(cwd);
+	if (repository?.source === "git_remote") {
+		const name = projectNameFromRemote(repository.identity);
+		if (name) return name;
+	}
+	if (repository?.root) return basename(repository.root);
 	const gitAnchor = findGitAnchor(cwd);
 	if (gitAnchor) {
 		return basename(gitAnchor);
@@ -295,8 +312,7 @@ export function resolveProject(cwd: string, override?: string | null): string | 
  * `.git` marker and returning the directory that contains it. Returns null when
  * no repository is found.
  *
- * Unlike `resolveProject` (which follows a linked worktree's gitdir back to the
- * primary checkout for a stable project name), this returns the *current*
+ * `resolveProject` uses the origin name or primary checkout's basename. This returns the *current*
  * worktree root so repo-root files like AGENTS.md are read from the worktree
  * actually being used, not another checkout.
  */

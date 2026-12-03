@@ -1,4 +1,4 @@
-import { execSync, spawn as nodeSpawn } from "node:child_process";
+import { execFileSync, execSync, spawn as nodeSpawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
@@ -2062,8 +2062,37 @@ const inferProjectFromCwd = (cwd) => {
   }
 };
 
+const originProjectByCwd = new Map();
+
+function readOriginProject(cwd) {
+  try {
+    const remote = execFileSync(
+      "git",
+      ["-C", cwd, "config", "--local", "--includes", "--get", "remote.origin.url"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 },
+    ).trim();
+    let path = remote;
+    if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote)) {
+      path = new URL(remote).pathname;
+    } else {
+      path = remote.replace(/^(?:[^/@:]+@)?[^/:]+:(?!:)/u, "");
+    }
+    const name = normalizeProjectLabel(path)?.replace(/\.git$/u, "");
+    return name && name !== "." && name !== ".." ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+function inferOriginProject(cwd) {
+  if (typeof cwd !== "string" || !cwd.trim()) return null;
+  if (!originProjectByCwd.has(cwd)) originProjectByCwd.set(cwd, readOriginProject(cwd));
+  return originProjectByCwd.get(cwd);
+}
+
 const resolveProjectName = (project, cwd) =>
   normalizeProjectLabel(process.env.CODEMEM_PROJECT) ||
+  inferOriginProject(cwd) ||
   normalizeProjectLabel(project?.name) ||
   normalizeProjectLabel(project?.root) ||
   inferProjectFromCwd(cwd) ||

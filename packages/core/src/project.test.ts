@@ -91,16 +91,18 @@ describe("Git repository identity", () => {
 		mkdirSync(worktree, { recursive: true });
 		writeFileSync(
 			join(mainRepo, ".git", "config"),
-			'[remote "origin"]\n\turl = https://example.test/acme/main-repo.git\n',
+			'[remote "origin"]\n\turl = https://example.test/acme/remote-project.git\n',
 		);
 		writeFileSync(join(worktreeGitDir, "commondir"), "../..\n");
 		writeFileSync(join(worktree, ".git"), `gitdir: ${worktreeGitDir}\n`);
 
 		expect(resolveGitRepositoryIdentity(worktree)).toEqual({
-			identity: "https://example.test/acme/main-repo.git",
+			identity: "https://example.test/acme/remote-project.git",
 			root: mainRepo,
 			source: "git_remote",
 		});
+		expect(resolveProject(mainRepo)).toBe("remote-project");
+		expect(resolveProject(worktree)).toBe("remote-project");
 	});
 
 	it("uses Git config parsing for included origin remotes and inline comments", () => {
@@ -119,6 +121,7 @@ describe("Git repository identity", () => {
 			root: repoRoot,
 			source: "git_remote",
 		});
+		expect(resolveProject(repoRoot)).toBe("repository");
 	});
 
 	it("removes credentials and query secrets from HTTPS origin identities", () => {
@@ -252,7 +255,7 @@ function unusualGitDirectoryTests(): void {
 		writeFileSync(join(repoRoot, ".git"), `gitdir: ${gitDirectory}\n`);
 		writeFileSync(join(gitDirectory, "config"), '[remote "origin"]\n\turl = ../upstream.git\n');
 
-		expect(resolveProject(nested)).toBe("repository");
+		expect(resolveProject(nested)).toBe("upstream");
 		expect(resolveGitRepositoryIdentity(nested)).toEqual({
 			identity: join(tmpDir, "work", "upstream.git").replaceAll("\\", "/"),
 			root: repoRoot,

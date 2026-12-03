@@ -3,7 +3,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomInt, randomUUID } from "node:crypto";
 import {
-	existsSync,
 	mkdirSync,
 	readFileSync,
 	realpathSync,
@@ -12,9 +11,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { resolveProjectFromDirectory } from "./codemem-normalizer.mjs";
 import { sanitizeHookPayload, stripPrivate } from "./codemem-private-text.mjs";
 
 const DEFAULT_MAX_CHARS = 16_000;
@@ -316,13 +316,7 @@ function inferProjectFromCwd(cwd, env) {
 	} catch {
 		return null;
 	}
-	let current = expanded;
-	while (true) {
-		if (existsSync(resolve(current, ".git"))) return basename(current) || null;
-		const parent = dirname(current);
-		if (parent === current) return basename(expanded) || null;
-		current = parent;
-	}
+	return resolveProjectFromDirectory(expanded) || null;
 }
 
 function resolveProject(payload, env) {

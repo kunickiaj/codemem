@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { execFileSync } from "node:child_process";
 //#region packages/core/src/hook-transcript.ts
 var MAX_HOOK_TRANSCRIPT_BYTES = 16777216;
 var HOOK_TRANSCRIPT_CHUNK_BYTES = 65536;
@@ -218,6 +219,206 @@ function extractHookTranscriptWithOutcome(transcriptPath, options) {
 	return readTranscript(resolved.path, options);
 }
 //#endregion
+//#region packages/core/src/project.ts
+function normalizePathLike(value) {
+	return value.trim().replaceAll("\\", "/").replace(/\/+$/u, "") || value.trim();
+}
+function normalizeRemoteIdentity(value, repositoryRoot) {
+	const remote = value.trim();
+	if (!remote) return null;
+	if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote)) try {
+		const url = new URL(remote);
+		if (url.protocol === "http:" || url.protocol === "https:") url.username = "";
+		url.password = "";
+		url.search = "";
+		url.hash = "";
+		return normalizePathLike(url.toString());
+	} catch {
+		return null;
+	}
+	if (/^[A-Za-z]:[\\/]/u.test(remote) || !remote.includes(":")) return normalizePathLike(resolve(repositoryRoot, remote));
+	const scpRemote = remote.match(/^((?:[^/@:]+@)?[^/:]+):(.+)$/u);
+	if (!scpRemote?.[1] || !scpRemote[2]) return null;
+	return `${scpRemote[1]}:${normalizePathLike(scpRemote[2])}`;
+}
+function projectBasename(value) {
+	let normalized = value.replaceAll("\\", "/");
+	while (normalized.endsWith("/")) normalized = normalized.slice(0, -1);
+	if (!normalized) return "";
+	const parts = normalized.split("/");
+	return parts[parts.length - 1] ?? "";
+}
+function findGitAnchor(startCwd) {
+	let current = resolve(startCwd);
+	while (true) {
+		const gitPath = resolve(current, ".git");
+		if (existsSync(gitPath)) {
+			const gitDirectory = gitDirectoryFromMarker(current, gitPath);
+			if (!gitDirectory) return current;
+			const layout = gitDirectoryLayout(gitDirectory);
+			return layout.isLinkedWorktree && basename(layout.commonDirectory) === ".git" ? dirname(layout.commonDirectory) : current;
+		}
+		const parent = dirname(current);
+		if (parent === current) return null;
+		current = parent;
+	}
+}
+function gitDirectoryFromMarker(repositoryRoot, gitPath) {
+	try {
+		const pathInfo = lstatSync(gitPath);
+		if (pathInfo.isDirectory()) return gitPath;
+		if (pathInfo.isSymbolicLink() && statSync(gitPath).isDirectory()) return realpathSync(gitPath);
+		const text = readFileSync(gitPath, "utf8").trim();
+		if (!text.startsWith("gitdir:")) return null;
+		return resolve(repositoryRoot, text.slice(7).trim());
+	} catch {
+		return null;
+	}
+}
+function gitDirectoryLayout(gitDirectory) {
+	try {
+		const marker = readFileSync(resolve(gitDirectory, "commondir"), "utf8").trim();
+		if (marker) return {
+			commonDirectory: resolve(gitDirectory, marker),
+			isLinkedWorktree: true
+		};
+	} catch {}
+	return {
+		commonDirectory: gitDirectory,
+		isLinkedWorktree: false
+	};
+}
+/** Config files larger than this are asked about every time; a repository's is a few hundred bytes. */
+var MAX_REMEMBERED_CONFIG_CHARS = 65536;
+var MAX_REMEMBERED_CONFIGS = 512;
+/** What git answered for a config file, with the text of the file it answered for. */
+var originUrlByConfigFile = /* @__PURE__ */ new Map();
+function readConfigText(configPath) {
+	try {
+		return readFileSync(configPath, "utf8");
+	} catch {
+		return null;
+	}
+}
+/**
+* Whether git's answer for this text can be reused. With an include, the answer also
+* depends on other files. The check is loose on purpose: any mention of the word counts.
+*/
+function answerDependsOnTextAlone(text) {
+	return text.length <= MAX_REMEMBERED_CONFIG_CHARS && !/include/iu.test(text);
+}
+/** `remote.origin.url` as git reads it, and whether git gave a definite answer. */
+function askGitForOriginUrl(configPath) {
+	try {
+		return {
+			url: execFileSync("git", [
+				"config",
+				"--file",
+				configPath,
+				"--includes",
+				"--get",
+				"remote.origin.url"
+			], {
+				encoding: "utf8",
+				stdio: [
+					"ignore",
+					"pipe",
+					"ignore"
+				],
+				timeout: 2e3
+			}).trim(),
+			definite: true
+		};
+	} catch (error) {
+		return {
+			url: null,
+			definite: error.status === 1
+		};
+	}
+}
+/**
+* The origin remote git reads from a repository's config file.
+*
+* Asking git starts a child process, which blocks the thread for about 8 ms. Callers ask for
+* every workspace of a store every few seconds, from a process that also serves requests.
+* Without includes git's answer depends only on the text of the file, so the answer is kept
+* with that text and reused for as long as the file reads the same. The file is read on
+* every call, so an edited remote is seen at once.
+*/
+function originUrlFromConfigFile(configPath) {
+	const text = readConfigText(configPath);
+	const reusable = text !== null && answerDependsOnTextAlone(text);
+	if (reusable) {
+		const remembered = originUrlByConfigFile.get(configPath);
+		if (remembered?.text === text) return remembered.url;
+	}
+	const answer = askGitForOriginUrl(configPath);
+	if (reusable && answer.definite && readConfigText(configPath) === text) {
+		originUrlByConfigFile.delete(configPath);
+		if (originUrlByConfigFile.size >= MAX_REMEMBERED_CONFIGS) {
+			const oldest = originUrlByConfigFile.keys().next().value;
+			if (oldest !== void 0) originUrlByConfigFile.delete(oldest);
+		}
+		originUrlByConfigFile.set(configPath, {
+			text,
+			url: answer.url
+		});
+	}
+	return answer.url;
+}
+function originRemote(commonDirectory, repositoryRoot) {
+	const url = originUrlFromConfigFile(resolve(commonDirectory, "config"));
+	return url ? normalizeRemoteIdentity(url, repositoryRoot) : null;
+}
+/** Resolve a location-independent identity for a live Git repository or linked worktree. */
+function resolveGitRepositoryIdentity(cwd) {
+	let current = resolve(cwd);
+	while (true) {
+		const gitPath = resolve(current, ".git");
+		if (existsSync(gitPath)) {
+			const gitDirectory = gitDirectoryFromMarker(current, gitPath);
+			if (!gitDirectory) return null;
+			const layout = gitDirectoryLayout(gitDirectory);
+			const { commonDirectory } = layout;
+			const normalizedCommonDirectory = normalizePathLike(commonDirectory);
+			const root = layout.isLinkedWorktree && basename(normalizedCommonDirectory) === ".git" ? dirname(commonDirectory) : current;
+			const remote = originRemote(commonDirectory, root);
+			if (remote) return {
+				identity: remote,
+				root,
+				source: "git_remote"
+			};
+			return {
+				identity: normalizedCommonDirectory,
+				root,
+				source: "git_common_dir"
+			};
+		}
+		const parent = dirname(current);
+		if (parent === current) return null;
+		current = parent;
+	}
+}
+function projectNameFromRemote(remote) {
+	let path = remote;
+	if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote)) path = new URL(remote).pathname;
+	else path = remote.replace(/^(?:[^/@:]+@)?[^/:]+:(?!:)/u, "");
+	const name = projectBasename(path).replace(/\.git$/u, "");
+	return name && name !== "." && name !== ".." ? name : null;
+}
+function resolveProject(cwd, override) {
+	if (override != null) return override.trim() || null;
+	const repository = resolveGitRepositoryIdentity(cwd);
+	if (repository?.source === "git_remote") {
+		const name = projectNameFromRemote(repository.identity);
+		if (name) return name;
+	}
+	if (repository?.root) return basename(repository.root);
+	const gitAnchor = findGitAnchor(cwd);
+	if (gitAnchor) return basename(gitAnchor);
+	return basename(resolve(cwd));
+}
+//#endregion
 //#region packages/core/src/project-label.ts
 /** Normalize a raw label value to a plain project name (basename if path). */
 function normalizeProjectLabel(value) {
@@ -244,9 +445,7 @@ function expandUser(value) {
 	return value.startsWith("~/") ? resolve(homedir(), value.slice(2)) : value;
 }
 /**
-* Walk up from `cwd` looking for a .git marker, then return the basename of
-* that directory (or the cwd basename if no git root found).
-* Returns null if cwd is not an absolute, existing directory.
+* Infer the project only from a valid, absolute directory supplied by the hook.
 */
 function inferProjectFromCwd(cwd) {
 	if (typeof cwd !== "string" || !cwd.trim()) return null;
@@ -257,19 +456,11 @@ function inferProjectFromCwd(cwd) {
 	} catch {
 		return null;
 	}
-	let current = text;
-	while (true) {
-		const gitPath = resolve(current, ".git");
-		if (existsSync(gitPath)) return basename(current) || null;
-		const parent = dirname(current);
-		if (parent === current) break;
-		current = parent;
-	}
-	return basename(text) || null;
+	return resolveProject(text) || null;
 }
 /**
 * Resolve the project for a hook payload.
-* Priority: CODEMEM_PROJECT env → cwd git root → payload project label.
+* Priority: CODEMEM_PROJECT env → project inferred from cwd → payload project label.
 */
 function resolveHookProject(cwd, payloadProject) {
 	const envProject = normalizeProjectLabel(process.env.CODEMEM_PROJECT);
@@ -527,4 +718,4 @@ function buildIngestPayloadFromCodexHook(hookPayload, options) {
 	};
 }
 //#endregion
-export { CODEX_EVENT_ID_ALGO, MAPPABLE_CODEX_HOOK_EVENTS, TRUSTED_HOOK_MAPPER_OPTIONS, buildIngestPayloadFromCodexHook, buildRawEventEnvelopeFromCodexHook, mapCodexHookPayload };
+export { CODEX_EVENT_ID_ALGO, MAPPABLE_CODEX_HOOK_EVENTS, TRUSTED_HOOK_MAPPER_OPTIONS, buildIngestPayloadFromCodexHook, buildRawEventEnvelopeFromCodexHook, mapCodexHookPayload, resolveProject as resolveProjectFromDirectory };

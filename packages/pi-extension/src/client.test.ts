@@ -147,6 +147,19 @@ describe("PiCodememClient.projectFromCwd (git-root walk)", () => {
 		expect(PiCodememClient.projectFromCwd(plain)).toBe("plain-dir");
 		expect(PiCodememClient.projectFromCwd(plain)).toBe(resolveProject(plain));
 	});
+
+	it("matches core on a renamed checkout with an origin", () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "codemem-pi-client-test-"));
+		const repo = join(tmpDir, "main");
+		mkdirSync(join(repo, ".git"), { recursive: true });
+		writeFileSync(
+			join(repo, ".git", "config"),
+			'[remote "origin"]\n\turl = git@example.test:acme/remote-project.git\n',
+		);
+
+		expect(PiCodememClient.projectFromCwd(repo)).toBe("remote-project");
+		expect(PiCodememClient.projectFromCwd(repo)).toBe(resolveProject(repo));
+	});
 });
 
 describe("fetchPackText preformatted flag", () => {

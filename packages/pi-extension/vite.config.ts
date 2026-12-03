@@ -2,8 +2,7 @@ import { resolve } from "node:path";
 import { defineConfig } from "vitest/config";
 import { testWorkerExecArgv } from "../core/test-worker-v8-flags.ts";
 
-// Thin client: no @codemem/core runtime import. Core is test-only (via alias)
-// for envelope-mapping assertions against the real adapter.
+// Bundle the standalone project resolver without loading the core package at runtime.
 export default defineConfig({
 	resolve: {
 		alias: {
