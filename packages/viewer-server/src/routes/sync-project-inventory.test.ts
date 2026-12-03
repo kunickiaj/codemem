@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemoryStore } from "@codemem/core";
+import { listRecipientPolicyReview, MemoryStore } from "@codemem/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { projectInventoryRowsForWorkspace, syncRoutes } from "./sync.js";
 
@@ -19,6 +19,40 @@ it("starts the Projects worker from source without reading inventory on the View
 		expect(response.status).toBe(200);
 		expect(await response.json()).toMatchObject({ total: 1, projects: [{ project: "api" }] });
 		expect(prepare.mock.calls.map(([sql]) => sql).join("\n")).not.toMatch(/inventory_source/);
+	} finally {
+		await store.closeAsync();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+it("returns the exact Sharing Review from its worker after repairing the local actor", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "codemem-sharing-review-"));
+	const store = new MemoryStore(join(directory, "db.sqlite"));
+	try {
+		const project = "https://example.test/acme/review.git";
+		const { lastInsertRowid } = store.db
+			.prepare("INSERT INTO sessions(started_at, cwd, project, git_remote) VALUES (?, ?, ?, ?)")
+			.run("2026-11-01", "/fixture/acme/review", "review", project);
+		store.remember(Number(lastInsertRowid), "discovery", "Fixture review memory", "body");
+		const app = syncRoutes(() => store);
+		const prepare = vi.spyOn(store.db, "prepare");
+
+		const response = await app.request("/api/sync/recipient-policy/v1/review");
+		expect(response.status).toBe(200);
+		expect(prepare.mock.calls.map(([sql]) => sql).join("\n")).not.toMatch(
+			/WITH session_counts|recipient_policy_review_resolutions|SELECT (?:DISTINCT )?cwd\b/,
+		);
+		expect(
+			store.db.prepare("SELECT actor_id FROM actors WHERE is_local = 1").pluck().all(),
+		).toEqual([store.actorId]);
+		const expected = listRecipientPolicyReview(store.db, {
+			localActorId: store.actorId,
+			localDeviceId: store.deviceId,
+		});
+		expect(expected.reviewItems[0]?.options[0]?.preview.projects[0]?.canonicalIdentity).toBe(
+			project,
+		);
+		expect(await response.json()).toEqual(expected);
 	} finally {
 		await store.closeAsync();
 		rmSync(directory, { recursive: true, force: true });

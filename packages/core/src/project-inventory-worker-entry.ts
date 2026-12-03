@@ -1,14 +1,24 @@
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { isDatabaseFileUnchanged } from "./database-file-identity.js";
-import { connectReadOnly } from "./db.js";
+import { connectReadOnly, type Database } from "./db.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import { readProjectInventory } from "./project-inventory-read.js";
 import {
-	type ProjectInventoryWorkerJob,
+	type ProjectReadRequest,
+	type ProjectReadResult,
+	type ProjectReadWorkerJob,
 	sameInventoryIdentityGeneration,
 } from "./project-inventory-worker-proof.js";
+import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 
-function run({ file, identityGeneration, request }: ProjectInventoryWorkerJob) {
+function readProjects(db: Database, request: ProjectReadRequest): ProjectReadResult {
+	if (request.kind === "recipientPolicyReview") {
+		return { kind: request.kind, value: listRecipientPolicyReview(db, request.input) };
+	}
+	return { kind: request.kind, value: readProjectInventory(db, request.input) };
+}
+
+function run({ file, identityGeneration, request }: ProjectReadWorkerJob) {
 	if (!isDatabaseFileUnchanged(file)) throw new Error("project_inventory_file_changed");
 	const db = connectReadOnly(file.path);
 	try {
@@ -19,7 +29,7 @@ function run({ file, identityGeneration, request }: ProjectInventoryWorkerJob) {
 		const result = db
 			.transaction(() => {
 				if (!generationMatches()) throw new Error("project_inventory_identity_changed");
-				return readProjectInventory(db, request);
+				return readProjects(db, request);
 			})
 			.deferred();
 		if (!generationMatches() || !isDatabaseFileUnchanged(file)) {
@@ -32,4 +42,4 @@ function run({ file, identityGeneration, request }: ProjectInventoryWorkerJob) {
 }
 
 if (isMainThread || !parentPort) throw new Error("project_inventory_worker_parent_required");
-parentPort.postMessage(run(workerData as ProjectInventoryWorkerJob));
+parentPort.postMessage(run(workerData as ProjectReadWorkerJob));

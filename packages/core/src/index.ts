@@ -1143,7 +1143,7 @@ export {
 	resolveProjectRoot,
 } from "./project.js";
 export type { ProjectInventoryReadRequest } from "./project-inventory-read.js";
-export { createProjectInventoryReader } from "./project-inventory-worker.js";
+export { createProjectInventoryReader, createProjectReaders } from "./project-inventory-worker.js";
 export {
 	isProjectSyncEnablementError,
 	PROJECT_INVITE_PENDING_STATUS,
