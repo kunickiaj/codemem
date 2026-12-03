@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.50.2] - 2026-12-02
+
+### Fixed
+
+- Projects shows the visible list before sharing choices, Sharing Review, and migration notices finish loading. The Viewer reads the inventory and review on a worker so it can answer other requests while they load.
+- Devices skips the Projects inventory when there are no direct shares to label and no longer calculates semantic index coverage it doesn't display.
+- Projects reads received history in one pass and uses an index for the fields it needs. The first writable open can take longer while SQLite builds the index. The database schema version stays the same.
+- Sharing Review skips memory counts and repository details for resolved items. Open items keep the same counts and choices.
+
 ## [0.50.1] - 2026-12-02
 
 ### Fixed
@@ -663,7 +672,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.1...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.2...HEAD
+[0.50.2]: https://github.com/kunickiaj/codemem/compare/v0.50.1...v0.50.2
 [0.50.1]: https://github.com/kunickiaj/codemem/compare/v0.50.0...v0.50.1
 [0.50.0]: https://github.com/kunickiaj/codemem/compare/v0.49.1...v0.50.0
 [0.50.0-rc.3]: https://github.com/kunickiaj/codemem/compare/v0.50.0-rc.2...v0.50.0-rc.3
