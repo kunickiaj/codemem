@@ -1134,12 +1134,14 @@ export {
 	stripPrivateValues,
 } from "./private-text.js";
 export {
+	type ProjectRecallFilter,
 	projectBasename,
 	projectClause,
 	projectColumnClause,
 	projectMatchesFilter,
 	repositoryIdentityFromMetadata,
 	resolveProject,
+	resolveProjectRecallFilter,
 	resolveProjectRoot,
 } from "./project.js";
 export type { ProjectInventoryReadRequest } from "./project-inventory-read.js";

@@ -14,6 +14,7 @@ import {
 } from "./claude-hooks.js";
 import { normalizeProjectLabel } from "./project-label.js";
 
+export { resolveProject as resolveProjectFromDirectory } from "./project.js";
 export { TRUSTED_HOOK_MAPPER_OPTIONS };
 
 export const MAPPABLE_CODEX_HOOK_EVENTS = new Set([

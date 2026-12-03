@@ -65,6 +65,8 @@ same observer filtering, privacy sanitization, and output limits as `bash` resul
 Each V2 plugin instance captures activity from its own location. Sessions can move
 between projects and worktrees without restarting. Earlier activity keeps its
 original project and sharing scope, while new activity uses the destination's.
+By default, Codemem names a Git project using the repository name from `origin`,
+so linked worktrees and renamed checkout folders use the same project label.
 Unavailable ownership checks skip capture and recall.
 Automatic recall runs through
 `session.context`: the latest user-message ID is required, and a missing or blank

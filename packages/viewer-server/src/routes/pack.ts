@@ -18,7 +18,7 @@ import {
 	recordAutomaticRecall,
 	recordPromptPackArtifacts,
 	recordPromptPackTerminal,
-	resolveProject,
+	resolveProjectRecallFilter,
 	tryUpdateRetrievalDelivery,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
@@ -343,11 +343,13 @@ function packFilters(request: PackRequestPayload, workingSetFiles: string[]): Me
 	const filters: MemoryFilters = {};
 	if (request.all_projects !== true) {
 		const envProject = process.env.CODEMEM_PROJECT?.trim() || null;
-		const project = resolveProject(
-			request.cwd ?? process.cwd(),
-			request.project ?? (request.cwd == null ? envProject : undefined),
+		Object.assign(
+			filters,
+			resolveProjectRecallFilter(
+				request.cwd ?? process.cwd(),
+				request.project ?? (request.cwd == null ? envProject : undefined),
+			),
 		);
-		if (project) filters.project = project;
 	}
 	if (workingSetFiles.length > 0) filters.working_set_paths = workingSetFiles;
 	return filters;

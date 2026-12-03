@@ -1409,6 +1409,18 @@ function explainItem(
 	};
 }
 
+function loadExplainRows(store: StoreHandle, ids: number[], filters: MemoryFilters | null) {
+	const placeholders = ids.map(() => "?").join(", ");
+	const result = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
+	const join = result.joinSessions ? "JOIN sessions ON sessions.id = memory_items.session_id" : "";
+	return store.db
+		.prepare(
+			`SELECT memory_items.* FROM memory_items ${join}
+			 WHERE ${["memory_items.active = 1", `memory_items.id IN (${placeholders})`, ...result.clauses].join(" AND ")}`,
+		)
+		.all(...ids, ...result.params) as MemoryItem[];
+}
+
 function loadItemsByIdsForExplain(
 	store: StoreHandle,
 	ids: number[],
@@ -1428,54 +1440,16 @@ function loadItemsByIdsForExplain(
 		};
 	}
 
-	// Placeholders for the dynamic-filter raw SQL queries below
-	const placeholders = ids.map(() => "?").join(", ");
-	const scopeContext = ownershipFilterContext(store);
-	const visibilityFilter = buildFilterClausesWithContext(null, scopeContext);
-	const visibleRows = store.db
-		.prepare(
-			`SELECT memory_items.*
-			 FROM memory_items
-			 WHERE ${["memory_items.active = 1", `memory_items.id IN (${placeholders})`, ...visibilityFilter.clauses].join(" AND ")}`,
-		)
-		.all(...ids, ...visibilityFilter.params) as MemoryItem[];
+	const visibleRows = loadExplainRows(store, ids, null);
 	const visibleFoundIds = new Set(visibleRows.map((item) => item.id));
-
-	let projectScopedRows = visibleRows;
-	let projectScopedIds = new Set(visibleFoundIds);
-	if (filters.project) {
-		const projectFiltersOnly: MemoryFilters = { project: filters.project };
-		const projectFilterResult = buildFilterClausesWithContext(projectFiltersOnly, scopeContext);
-		if (projectFilterResult.clauses.length > 0) {
-			const projectJoin = projectFilterResult.joinSessions
-				? "JOIN sessions ON sessions.id = memory_items.session_id"
-				: "";
-			projectScopedRows = store.db
-				.prepare(
-					`SELECT memory_items.*
-				 FROM memory_items
-				 ${projectJoin}
-				 WHERE memory_items.active = 1
-				   AND memory_items.id IN (${placeholders})
-				   AND ${projectFilterResult.clauses.join(" AND ")}`,
-				)
-				.all(...ids, ...projectFilterResult.params) as MemoryItem[];
-			projectScopedIds = new Set(projectScopedRows.map((item) => item.id));
-		}
-	}
-
-	const filterResult = buildFilterClausesWithContext(filters, scopeContext);
-	const joinClause = filterResult.joinSessions
-		? "JOIN sessions ON sessions.id = memory_items.session_id"
-		: "";
-	const scopedRows = store.db
-		.prepare(
-			`SELECT memory_items.*
-		 FROM memory_items
-		 ${joinClause}
-		 WHERE ${["memory_items.active = 1", `memory_items.id IN (${placeholders})`, ...filterResult.clauses].join(" AND ")}`,
-		)
-		.all(...ids, ...filterResult.params) as MemoryItem[];
+	const projectScopedRows = filters.project
+		? loadExplainRows(store, ids, {
+				project: filters.project,
+				projectRecallAlias: filters.projectRecallAlias,
+			})
+		: visibleRows;
+	const projectScopedIds = new Set(projectScopedRows.map((item) => item.id));
+	const scopedRows = loadExplainRows(store, ids, filters);
 	const scopedIds = new Set(scopedRows.map((item) => item.id));
 
 	const missingNotFound = ids.filter((memoryId) => !visibleFoundIds.has(memoryId));

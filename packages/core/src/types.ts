@@ -733,6 +733,8 @@ export interface MemoryFilters {
 	working_set_paths?: string[];
 	/** Project scope — matches sessions.project. Triggers session JOIN. */
 	project?: string;
+	/** Internal default-recall compatibility. Never accepted through public filter schemas. */
+	projectRecallAlias?: { label: string; repositoryIdentity: string };
 	/** Replication scope / Sharing domain filters. These narrow authorization; they never widen it. */
 	scope_id?: string | string[];
 	include_scope_ids?: string[];

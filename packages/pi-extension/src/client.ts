@@ -4,8 +4,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { resolveProject } from "../../core/src/project.js";
 import type { PiExtensionConfig } from "./config.js";
 import { logPiInjectPack } from "./plugin-log.js";
 import {
@@ -118,22 +117,6 @@ export const CLI_PACK_TIMEOUT_MS = 8_000;
  * exceed the short HTTP ingest timeout, so it must not reuse httpTimeoutMs.
  */
 export const BOUNDARY_CLI_TIMEOUT_MS = 30_000;
-
-function projectFromGitMarker(dir: string, gitPath: string): string {
-	try {
-		if (lstatSync(gitPath).isDirectory()) return basename(dir);
-		const text = readFileSync(gitPath, "utf8").trim();
-		if (text.startsWith("gitdir:")) {
-			const gitdir = resolve(dir, text.slice("gitdir:".length).trim()).replaceAll("\\", "/");
-			const marker = "/.git/worktrees/";
-			const index = gitdir.indexOf(marker);
-			if (index >= 0) return basename(gitdir.slice(0, index));
-		}
-	} catch {
-		return basename(dir);
-	}
-	return basename(dir);
-}
 
 export class PiCodememClient {
 	readonly config: PiExtensionConfig;
@@ -428,21 +411,7 @@ export class PiCodememClient {
 		});
 	}
 
-	/**
-	 * Project label from the nearest Git root: walks up for a directory `.git`,
-	 * or a `gitdir:` file (linked worktree) resolved back to the primary
-	 * checkout. Mirrors `resolveProject` in packages/core/src/project.ts —
-	 * implemented locally so the runtime never imports @codemem/core.
-	 */
 	static projectFromCwd(cwd: string): string | null {
-		let current = resolve(cwd);
-		while (true) {
-			const gitPath = resolve(current, ".git");
-			if (existsSync(gitPath)) return projectFromGitMarker(current, gitPath);
-			const parent = dirname(current);
-			if (parent === current) break;
-			current = parent;
-		}
-		return basename(resolve(cwd)) || null;
+		return resolveProject(cwd) || null;
 	}
 }

@@ -238,7 +238,7 @@ hook output.
 For Claude hooks, project resolution precedence is:
 
 1. `CODEMEM_PROJECT` (if set)
-2. repo/cwd-derived project name (`resolve_project(cwd)`)
+2. the Git `origin` repository name, then the checkout folder or working directory
 3. payload `project` fallback (only when cwd is unavailable)
 
 `PreToolUse:Read` runs the dependency-free `scripts/pre-read-hook.mjs`. It checks ignore/disabled settings, a nonempty file path, cwd containment, file existence, and the size gate before context lookup or CLI execution. Files below 1,500 bytes are skipped unless they match the existing config/infra exceptions; `CODEMEM_FILE_CONTEXT_MIN_BYTES` overrides that threshold. Ignored events and missing paths do no retrieval or ledger work. Other skipped reads may record one best-effort HTTP ledger entry within 500 ms, but never start a CLI or open a local database.
@@ -295,7 +295,7 @@ compatibility failures. The packaged hook remains the zero-child healthy path.
 For Codex hooks, project resolution precedence matches the Claude hook path:
 
 1. `CODEMEM_PROJECT` (if set)
-2. repo/cwd-derived project name
+2. the Git `origin` repository name, then the checkout folder or working directory
 3. payload `project` fallback (only when cwd is unavailable)
 
 `Stop` events map the inline `last_assistant_message` when present, and fall back to the last assistant message in `transcript_path` so final responses are captured even when the inline field is omitted. This fallback uses the same backward, bounded 16 MiB JSONL scan and record-boundary rules as Claude.
@@ -895,7 +895,14 @@ When ingesting plugin payloads, codemem stores a normalized project label instea
   - `C:\Users\user\projects\example` -> `example`
   - `D:/dev/client-demo` -> `client-demo`
   - `\\server\share\team\project-x` -> `project-x`
-- `CODEMEM_PROJECT` still has highest precedence and is normalized the same way.
+- `CODEMEM_PROJECT` takes precedence and is normalized the same way. Use it only when
+  you want to force the same label for every project the OpenCode process captures.
+- Without an override, OpenCode uses the repository name from the current checkout's
+  `origin` remote, including inside a linked worktree. If it can't read a name from
+  `origin`, it falls back to OpenCode's project name or the checkout folder.
+- Default CLI search, MCP memory search, and Viewer packs also look under the previous
+  checkout folder label when the session records the same repository. Explicit project
+  filters still match the requested label.
 
 ### Multi-adapter project unification
 

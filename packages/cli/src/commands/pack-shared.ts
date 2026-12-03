@@ -1,8 +1,15 @@
-import type { PackRenderOptions } from "@codemem/core";
-import { resolveProject } from "@codemem/core";
+import {
+	type MemoryFilters,
+	type PackRenderOptions,
+	type resolveProject,
+	resolveProjectRecallFilter,
+} from "@codemem/core";
 import type { Command } from "commander";
 
-export type PackFilters = { project?: string; working_set_paths?: string[] };
+export type PackFilters = Pick<
+	MemoryFilters,
+	"project" | "projectRecallAlias" | "working_set_paths"
+>;
 
 export type PackRequestOptions = {
 	limit: number;
@@ -43,6 +50,17 @@ export function addPackRequestOptions(command: Command): Command {
 		);
 }
 
+function defaultPackProject(
+	project: string | undefined,
+	ctx: { cwd?: string; envProject?: string | null; resolveProjectFn?: typeof resolveProject },
+): PackFilters {
+	const override = ctx.envProject?.trim() || null;
+	const cwd = ctx.cwd ?? process.cwd();
+	if (!ctx.resolveProjectFn) return resolveProjectRecallFilter(cwd, override ?? project);
+	const label = override || ctx.resolveProjectFn(cwd, project ?? null);
+	return label ? { project: label } : {};
+}
+
 export function buildPackRequestOptions(
 	opts: {
 		limit?: string;
@@ -64,17 +82,7 @@ export function buildPackRequestOptions(
 	const limit = parsePositiveInt(opts.limit ?? "10", "limit");
 	const budgetRaw = opts.tokenBudget ?? opts.budget;
 	const budget = budgetRaw ? parseNonNegativeInt(budgetRaw, "token budget") : undefined;
-	const filters: PackFilters = {};
-
-	if (!opts.allProjects) {
-		const defaultProject = ctx.envProject?.trim() || null;
-		const resolveProjectFn = ctx.resolveProjectFn ?? resolveProject;
-		const cwd = ctx.cwd ?? process.cwd();
-		const project = defaultProject || resolveProjectFn(cwd, opts.project ?? null);
-		if (project) {
-			filters.project = project;
-		}
-	}
+	const filters = opts.allProjects ? {} : defaultPackProject(opts.project, ctx);
 
 	if ((opts.workingSetFile?.length ?? 0) > 0) {
 		filters.working_set_paths = opts.workingSetFile;

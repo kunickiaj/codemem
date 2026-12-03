@@ -14,15 +14,17 @@
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import {
 	extractHookTranscriptWithOutcome,
 	type HookTranscriptOutcome,
 	type HookTranscriptPolicy,
 	TRUSTED_HOOK_TRANSCRIPT_POLICY,
 } from "./hook-transcript.js";
+import { resolveProject } from "./project.js";
 import { normalizeProjectLabel } from "./project-label.js";
 
+export { resolveProject as resolveProjectFromDirectory } from "./project.js";
 export { normalizeProjectLabel } from "./project-label.js";
 
 // ---------------------------------------------------------------------------
@@ -126,9 +128,7 @@ function stableEventId(...parts: string[]): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Walk up from `cwd` looking for a .git marker, then return the basename of
- * that directory (or the cwd basename if no git root found).
- * Returns null if cwd is not an absolute, existing directory.
+ * Infer the project only from a valid, absolute directory supplied by the hook.
  */
 function inferProjectFromCwd(cwd: string | null): string | null {
 	if (typeof cwd !== "string" || !cwd.trim()) return null;
@@ -141,17 +141,7 @@ function inferProjectFromCwd(cwd: string | null): string | null {
 		return null;
 	}
 
-	let current = text;
-	while (true) {
-		const gitPath = resolve(current, ".git");
-		if (existsSync(gitPath)) {
-			return basename(current) || null;
-		}
-		const parent = dirname(current);
-		if (parent === current) break;
-		current = parent;
-	}
-	return basename(text) || null;
+	return resolveProject(text) || null;
 }
 
 /**
@@ -200,7 +190,7 @@ function inferProjectFromPathHint(pathHint: unknown, cwdHint?: string | null): s
 
 /**
  * Resolve the project for a hook payload.
- * Priority: CODEMEM_PROJECT env → cwd git root → payload project label.
+ * Priority: CODEMEM_PROJECT env → project inferred from cwd → payload project label.
  */
 export function resolveHookProject(cwd: string | null, payloadProject: unknown): string | null {
 	const envProject = normalizeProjectLabel(process.env.CODEMEM_PROJECT);

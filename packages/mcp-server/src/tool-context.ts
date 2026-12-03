@@ -1,4 +1,4 @@
-import type { MemoryStore } from "@codemem/core";
+import type { MemoryStore, ProjectRecallFilter } from "@codemem/core";
 
 export interface CodememMcpServerOptions {
 	defaultProject?: string | null;
@@ -32,6 +32,7 @@ export interface CodememMcpServerOptions {
 export interface ToolRegistrationContext {
 	store: MemoryStore;
 	defaultProject: () => string | null;
+	defaultProjectFilter: () => ProjectRecallFilter;
 	envProject: () => string | null;
 	cwd: () => string;
 	/** Host session and call identity of the running call, when the caller supplied them. */

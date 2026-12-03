@@ -1,5 +1,10 @@
 import * as p from "@clack/prompts";
-import { MemoryStore, resolveDbPath, resolveProject } from "@codemem/core";
+import {
+	type MemoryFilters,
+	MemoryStore,
+	resolveDbPath,
+	resolveProjectRecallFilter,
+} from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import {
@@ -39,12 +44,14 @@ const searchAction = (
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
 		const limit = Math.max(1, Number.parseInt(opts.limit, 10) || 5);
-		const filters: { kind?: string; project?: string } = {};
+		const filters: MemoryFilters = {};
 		if (opts.kind) filters.kind = opts.kind;
 		if (!opts.allProjects) {
 			const defaultProject = process.env.CODEMEM_PROJECT?.trim() || null;
-			const project = defaultProject || resolveProject(process.cwd(), opts.project ?? null);
-			if (project) filters.project = project;
+			Object.assign(
+				filters,
+				resolveProjectRecallFilter(process.cwd(), defaultProject ?? opts.project),
+			);
 		}
 		const results = store.search(query, limit, filters);
 

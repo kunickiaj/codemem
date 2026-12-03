@@ -45,6 +45,18 @@ describe("projectFromDirectory", () => {
 		expect(projectFromDirectory(worktree)).toBe(resolveProject(worktree));
 	});
 
+	it("matches core on a renamed checkout with an origin", () => {
+		const repo = join(scratch(), "main");
+		mkdirSync(join(repo, ".git"), { recursive: true });
+		writeFileSync(
+			join(repo, ".git", "config"),
+			'[remote "origin"]\n\turl = https://example.test/acme/remote-project.git\n',
+		);
+
+		expect(projectFromDirectory(repo)).toBe("remote-project");
+		expect(projectFromDirectory(repo)).toBe(resolveProject(repo));
+	});
+
 	it("keeps the current directory name when a gitdir file has no commondir", () => {
 		const root = scratch();
 		const detached = join(root, "detached");
