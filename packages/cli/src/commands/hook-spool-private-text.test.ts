@@ -14,6 +14,16 @@ import { ingestCodexHookPayload } from "./codex-hook-ingest.js";
 import { spoolCodexHookPayload } from "./codex-hook-ingest-spool.js";
 import { spoolPiHookPayload } from "./pi-hook-ingest-spool.js";
 
+const random = vi.hoisted(() => ({ forceCollision: false }));
+vi.mock("node:crypto", async (importOriginal) => {
+	const crypto = await importOriginal<typeof import("node:crypto")>();
+	return {
+		...crypto,
+		randomInt: (min: number, max: number) =>
+			random.forceCollision ? 1234 : crypto.randomInt(min, max),
+	};
+});
+
 // Every write of a captured hook payload to disk happens after private blocks are gone.
 
 const S = "SYNTHETIC_PRIVATE";
@@ -67,6 +77,23 @@ function expectCleanSpool(entries: string[], count: number) {
 	}
 	expect(entries.map((entry) => JSON.parse(entry).cwd)).toEqual(Array(count).fill("/work/repo"));
 }
+
+it("keeps both Claude hook events when the previous filename suffix would collide", () => {
+	const clock = vi.spyOn(Date, "now").mockReturnValue(1_767_225_600_000);
+	random.forceCollision = true;
+	try {
+		for (const payload of nativePayloads()) expect(spoolPayload(payload)).toBe(true);
+		const entries = readDirectory(join(root, "claude-spool"));
+		expectCleanSpool(entries, 2);
+		expect(entries.map((entry) => JSON.parse(entry).hook_event_name).sort()).toEqual([
+			"PostToolUse",
+			"UserPromptSubmit",
+		]);
+	} finally {
+		random.forceCollision = false;
+		clock.mockRestore();
+	}
+});
 
 describe("CLI hook spools", () => {
 	for (const [name, spool, directory] of [

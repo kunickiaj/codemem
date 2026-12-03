@@ -9,7 +9,7 @@
  * predicates stay in the client files.
  */
 
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
 	mkdirSync,
 	readdirSync,
@@ -378,16 +378,16 @@ export function createHookIngestSpool(cfg: HookIngestSpoolConfig): HookIngestSpo
 
 		// Private blocks never reach the spool directory.
 		const payloadText = JSON.stringify(sanitizeHookPayload(payload));
-		const tmpName = `.hook-tmp-${process.pid}-${Date.now()}-${randomInt(1000, 10000)}.json`;
-		const tmpPath = join(dir, tmpName);
+		const suffix = `${process.pid}-${randomUUID()}.json`;
+		const tmpPath = join(dir, `.hook-tmp-${startedAt}-${suffix}`);
 		try {
-			writeFileSync(tmpPath, payloadText, { encoding: "utf8" });
+			writeFileSync(tmpPath, payloadText, { encoding: "utf8", flag: "wx" });
 		} catch {
 			logHookEvent(`${cfg.logPrefix} failed to allocate spool temp file`);
 			return false;
 		}
 
-		const finalName = `hook-${Math.floor(Date.now() / 1000)}-${process.pid}-${randomInt(1000, 10000)}.json`;
+		const finalName = `hook-${Math.floor(startedAt / 1000)}-${suffix}`;
 		const finalPath = join(dir, finalName);
 		try {
 			renameSync(tmpPath, finalPath);
@@ -438,7 +438,7 @@ export function createHookIngestSpool(cfg: HookIngestSpoolConfig): HookIngestSpo
 			}
 			if (nowS - mtimeS <= ttlSeconds) continue;
 
-			const recoveredName = `hook-recovered-${Math.floor(nowS)}-${process.pid}-${randomInt(1000, 10000)}.json`;
+			const recoveredName = `hook-recovered-${Math.floor(nowS)}-${process.pid}-${randomUUID()}.json`;
 			const recoveredPath = join(dir, recoveredName);
 			try {
 				renameSync(tmpPath, recoveredPath);

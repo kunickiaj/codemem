@@ -10,6 +10,7 @@
 - Devices skips the Projects inventory when there are no direct shares to label and no longer calculates semantic index coverage it doesn't display.
 - Projects reads received history in one pass and uses an index for the fields it needs. The first writable open can take longer while SQLite builds the index. The database schema version stays the same.
 - Sharing Review skips memory counts and repository details for resolved items. Open items keep the same counts and choices.
+- Hook spools use UUIDs in filenames so queued events no longer overwrite each other when their short random suffixes collide.
 
 ## [0.50.1] - 2026-12-02
 
