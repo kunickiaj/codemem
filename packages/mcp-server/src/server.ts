@@ -7,7 +7,7 @@ import {
 	createCallerScope,
 	requireCallerContext,
 } from "./caller-context.js";
-import { resolveDefaultProject } from "./project-scope.js";
+import { resolveDefaultRecallProject } from "./project-scope.js";
 import type { CodememMcpServerOptions, ToolRegistrationContext } from "./tool-context.js";
 import { registerDistillTools } from "./tools/distill.js";
 import { registerItemTools } from "./tools/items.js";
@@ -39,16 +39,21 @@ export function createCodememMcpServer(
 			: (process.env.CODEMEM_PROJECT ?? null);
 	};
 	const cwd = () => caller()?.directory ?? options.cwd ?? process.cwd();
+	const defaultProjectFilter = () => {
+		if (!caller() && (options.resolveDefaultProject || options.defaultProject !== undefined)) {
+			const project = options.resolveDefaultProject
+				? options.resolveDefaultProject()
+				: options.defaultProject;
+			return project ? { project } : {};
+		}
+		return resolveDefaultRecallProject({ envProject: envProject(), cwd: cwd() });
+	};
 	const context: ToolRegistrationContext = {
 		store,
 		// Resolve lazily per call so long-running servers pick up the current
 		// CODEMEM_PROJECT / process.cwd() rather than the value at construction.
-		defaultProject: () => {
-			if (caller()) return resolveDefaultProject({ envProject: envProject(), cwd: cwd() });
-			if (options.resolveDefaultProject) return options.resolveDefaultProject();
-			if (options.defaultProject !== undefined) return options.defaultProject;
-			return resolveDefaultProject({ envProject: envProject(), cwd: cwd() });
-		},
+		defaultProject: () => defaultProjectFilter().project ?? null,
+		defaultProjectFilter,
 		envProject,
 		cwd,
 		callIdentity: () => callerScope?.current(),

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -179,6 +180,20 @@ describe("Git repository identity", () => {
 			source: "git_common_dir",
 		});
 	});
+});
+
+it("evaluates a conditional origin include in the requested Git directory", () => {
+	tmpDir = mkdtempSync(join(tmpdir(), "codemem-project-include-"));
+	const repo = join(realpathSync(tmpDir), "main");
+	const gitDir = join(repo, ".git");
+	execFileSync("git", ["init", "--quiet", repo]);
+	writeFileSync(join(gitDir, "config"), `[includeIf "gitdir:${gitDir}"]\npath = origin.config\n`);
+	writeFileSync(
+		join(gitDir, "origin.config"),
+		'[remote "origin"]\nurl = https://example.test/acme/remote-project.git\n',
+	);
+
+	expect(resolveProject(repo)).toBe("remote-project");
 });
 
 function unusualGitDirectoryTests(): void {

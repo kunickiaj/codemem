@@ -85,7 +85,7 @@ function packRenderOptions(args: {
 }
 
 export function registerSearchTools(server: McpServer, context: ToolRegistrationContext): void {
-	const { defaultProject, store } = context;
+	const { defaultProjectFilter, store } = context;
 
 	server.registerTool(
 		"memory_search",
@@ -105,7 +105,7 @@ export function registerSearchTools(server: McpServer, context: ToolRegistration
 					toolArguments: args,
 					query: args.query,
 					limit: args.limit,
-					resolveFilters: () => buildFilters(args, defaultProject()),
+					resolveFilters: () => buildFilters(args, defaultProjectFilter()),
 					requestId: extra?.mcpReq.id,
 					sourceSessionId: extra?.sessionId,
 					invocationIdentity: extra?.mcpReq.signal,
@@ -150,7 +150,7 @@ export function registerSearchTools(server: McpServer, context: ToolRegistration
 					toolArguments: args,
 					query: args.query,
 					limit: args.limit,
-					resolveFilters: () => buildFilters(args, defaultProject()),
+					resolveFilters: () => buildFilters(args, defaultProjectFilter()),
 					requestId: extra?.mcpReq.id,
 					sourceSessionId: extra?.sessionId,
 					invocationIdentity: extra?.mcpReq.signal,
@@ -187,7 +187,7 @@ export function registerSearchTools(server: McpServer, context: ToolRegistration
 					toolArguments: args,
 					query: args.query,
 					limit: args.limit,
-					resolveFilters: () => buildFilters(args, defaultProject()),
+					resolveFilters: () => buildFilters(args, defaultProjectFilter()),
 					requestId: extra?.mcpReq.id,
 					sourceSessionId: extra?.sessionId,
 					invocationIdentity: extra?.mcpReq.signal,
@@ -226,7 +226,7 @@ export function registerSearchTools(server: McpServer, context: ToolRegistration
 					toolName: "memory_recent",
 					toolArguments: args,
 					limit: args.limit,
-					resolveFilters: () => buildFilters(args, defaultProject()),
+					resolveFilters: () => buildFilters(args, defaultProjectFilter()),
 					requestId: extra?.mcpReq.id,
 					sourceSessionId: extra?.sessionId,
 					invocationIdentity: extra?.mcpReq.signal,
@@ -257,7 +257,7 @@ export function registerSearchTools(server: McpServer, context: ToolRegistration
 					toolArguments: args,
 					query: args.context,
 					limit: args.limit ?? null,
-					resolveFilters: () => buildFilters(args, defaultProject()),
+					resolveFilters: () => buildFilters(args, defaultProjectFilter()),
 					requestId: extra?.mcpReq.id,
 					sourceSessionId: extra?.sessionId,
 					invocationIdentity: extra?.mcpReq.signal,

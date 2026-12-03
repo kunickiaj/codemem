@@ -8,7 +8,7 @@
 import type { Database } from "./db.js";
 import { matchingLocalCreationClause } from "./memory-creation-provenance.js";
 import { localCreationSourceIds } from "./memory-local-capture.js";
-import { projectColumnClause } from "./project.js";
+import { projectColumnClause, repositoryIdentitySql } from "./project.js";
 import { tableExists } from "./schema-lookups.js";
 import {
 	LEGACY_SHARED_REVIEW_SCOPE_ID,
@@ -373,13 +373,24 @@ export function buildFilterClauses(filters: MemoryFilters | undefined | null): F
 	return buildFilterClausesWithContext(filters);
 }
 
-function addProjectFilter(project: string | null | undefined, result: FilterResult): void {
-	if (!project) return;
+function addProjectFilter(filters: MemoryFilters, result: FilterResult): void {
+	if (!filters.project) return;
 	// Session moves take precedence; redacted sessions fall back to readable memory attribution.
-	const filter = projectColumnClause("COALESCE(sessions.project, memory_items.project)", project);
+	const column = "COALESCE(sessions.project, memory_items.project)";
+	const filter = projectColumnClause(column, filters.project);
 	if (!filter.clause) return;
-	result.clauses.push(filter.clause);
-	result.params.push(...filter.params);
+	const alias = filters.projectRecallAlias;
+	if (alias) {
+		const recorded = repositoryIdentitySql("sessions.metadata_json");
+		result.clauses.push(
+			`(${filter.clause} OR (${column} = ? AND
+			 COALESCE(NULLIF(TRIM(${recorded}), ''), TRIM(sessions.git_remote)) = ?))`,
+		);
+		result.params.push(...filter.params, alias.label, alias.repositoryIdentity);
+	} else {
+		result.clauses.push(filter.clause);
+		result.params.push(...filter.params);
+	}
 	result.joinSessions = true;
 }
 
@@ -421,7 +432,7 @@ export function buildFilterClausesWithContext(
 		params.push(...ownedPredicate.params);
 	}
 
-	addProjectFilter(filters.project, result);
+	addProjectFilter(filters, result);
 
 	// Visibility
 	addMultiValueFilter(

@@ -201,11 +201,23 @@ function answerDependsOnTextAlone(text: string): boolean {
 }
 
 /** `remote.origin.url` as git reads it, and whether git gave a definite answer. */
-function askGitForOriginUrl(configPath: string): { url: string | null; definite: boolean } {
+function askGitForOriginUrl(
+	configPath: string,
+	gitDirectory: string,
+): { url: string | null; definite: boolean } {
 	try {
 		const url = execFileSync(
 			"git",
-			["config", "--file", configPath, "--includes", "--get", "remote.origin.url"],
+			[
+				"--git-dir",
+				gitDirectory,
+				"config",
+				"--file",
+				configPath,
+				"--includes",
+				"--get",
+				"remote.origin.url",
+			],
 			{ encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2_000 },
 		).trim();
 		return { url, definite: true };
@@ -224,14 +236,14 @@ function askGitForOriginUrl(configPath: string): { url: string | null; definite:
  * with that text and reused for as long as the file reads the same. The file is read on
  * every call, so an edited remote is seen at once.
  */
-function originUrlFromConfigFile(configPath: string): string | null {
+function originUrlFromConfigFile(configPath: string, gitDirectory: string): string | null {
 	const text = readConfigText(configPath);
 	const reusable = text !== null && answerDependsOnTextAlone(text);
 	if (reusable) {
 		const remembered = originUrlByConfigFile.get(configPath);
 		if (remembered?.text === text) return remembered.url;
 	}
-	const answer = askGitForOriginUrl(configPath);
+	const answer = askGitForOriginUrl(configPath, gitDirectory);
 	// Kept only when git read the text that was read here: the file may change in between.
 	if (reusable && answer.definite && readConfigText(configPath) === text) {
 		originUrlByConfigFile.delete(configPath);
@@ -244,8 +256,12 @@ function originUrlFromConfigFile(configPath: string): string | null {
 	return answer.url;
 }
 
-function originRemote(commonDirectory: string, repositoryRoot: string): string | null {
-	const url = originUrlFromConfigFile(resolve(commonDirectory, "config"));
+function originRemote(
+	commonDirectory: string,
+	gitDirectory: string,
+	repositoryRoot: string,
+): string | null {
+	const url = originUrlFromConfigFile(resolve(commonDirectory, "config"), gitDirectory);
 	return url ? normalizeRemoteIdentity(url, repositoryRoot) : null;
 }
 
@@ -264,7 +280,7 @@ export function resolveGitRepositoryIdentity(cwd: string): GitRepositoryIdentity
 				layout.isLinkedWorktree && basename(normalizedCommonDirectory) === ".git"
 					? dirname(commonDirectory)
 					: current;
-			const remote = originRemote(commonDirectory, root);
+			const remote = originRemote(commonDirectory, gitDirectory, root);
 			if (remote) return { identity: remote, root, source: "git_remote" };
 			return {
 				identity: normalizedCommonDirectory,
@@ -289,22 +305,37 @@ function projectNameFromRemote(remote: string): string | null {
 	return name && name !== "." && name !== ".." ? name : null;
 }
 
-export function resolveProject(cwd: string, override?: string | null): string | null {
+export interface ProjectRecallFilter {
+	project?: string;
+	projectRecallAlias?: { label: string; repositoryIdentity: string };
+}
+
+/** A default search can include former labels only for the same recorded repository. */
+export function resolveProjectRecallFilter(
+	cwd: string,
+	override?: string | null,
+): ProjectRecallFilter {
 	if (override != null) {
 		const trimmed = override.trim();
-		return trimmed || null;
+		return trimmed ? { project: trimmed } : {};
 	}
 	const repository = resolveGitRepositoryIdentity(cwd);
 	if (repository?.source === "git_remote") {
 		const name = projectNameFromRemote(repository.identity);
-		if (name) return name;
+		const label = repository.root && basename(repository.root);
+		if (name && label && name !== label) {
+			return {
+				project: name,
+				projectRecallAlias: { label, repositoryIdentity: repository.identity },
+			};
+		}
+		if (name) return { project: name };
 	}
-	if (repository?.root) return basename(repository.root);
-	const gitAnchor = findGitAnchor(cwd);
-	if (gitAnchor) {
-		return basename(gitAnchor);
-	}
-	return basename(resolve(cwd));
+	return { project: basename(repository?.root ?? findGitAnchor(cwd) ?? resolve(cwd)) };
+}
+
+export function resolveProject(cwd: string, override?: string | null): string | null {
+	return resolveProjectRecallFilter(cwd, override).project ?? null;
 }
 
 /**

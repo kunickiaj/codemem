@@ -1,4 +1,9 @@
-import { MEMORY_FILTER_FIELD_TYPES, type MemoryFilters, resolveProject } from "@codemem/core";
+import {
+	MEMORY_FILTER_FIELD_TYPES,
+	type MemoryFilters,
+	type ProjectRecallFilter,
+	resolveProjectRecallFilter,
+} from "@codemem/core";
 
 function cleanProject(value: string | null | undefined): string | null {
 	const trimmed = value?.trim();
@@ -9,9 +14,15 @@ function cleanProject(value: string | null | undefined): string | null {
 export function resolveDefaultProject(
 	caller: { envProject?: string | null; cwd?: string } = {},
 ): string | null {
+	return resolveDefaultRecallProject(caller).project ?? null;
+}
+
+export function resolveDefaultRecallProject(
+	caller: { envProject?: string | null; cwd?: string } = {},
+): ProjectRecallFilter {
 	const envProject =
 		caller.envProject !== undefined ? caller.envProject : process.env.CODEMEM_PROJECT;
-	return cleanProject(envProject) ?? resolveProject(caller.cwd ?? process.cwd());
+	return resolveProjectRecallFilter(caller.cwd ?? process.cwd(), cleanProject(envProject));
 }
 
 export function resolveWriteProject(input: {
@@ -25,15 +36,20 @@ export function buildFilters(
 	raw: Record<string, unknown>,
 	// Required: callers pass the caller-scoped default (or null) so a shared
 	// process never falls back to its own working directory.
-	defaultProject: string | null,
+	defaultProject: string | ProjectRecallFilter | null,
 ): MemoryFilters | undefined {
 	const filters: MemoryFilters = {};
 	let hasAny = false;
 
 	const explicitProject = typeof raw.project === "string" ? cleanProject(raw.project) : undefined;
-	const resolvedProject = explicitProject || cleanProject(defaultProject) || undefined;
+	const fallback: ProjectRecallFilter | null =
+		typeof defaultProject === "string" ? { project: defaultProject } : defaultProject;
+	const resolvedProject = explicitProject || cleanProject(fallback?.project) || undefined;
 	if (resolvedProject) {
 		filters.project = resolvedProject;
+		if (!explicitProject && fallback?.projectRecallAlias) {
+			filters.projectRecallAlias = fallback.projectRecallAlias;
+		}
 		hasAny = true;
 	}
 

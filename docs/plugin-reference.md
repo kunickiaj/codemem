@@ -900,6 +900,9 @@ When ingesting plugin payloads, codemem stores a normalized project label instea
 - Without an override, OpenCode uses the repository name from the current checkout's
   `origin` remote, including inside a linked worktree. If it can't read a name from
   `origin`, it falls back to OpenCode's project name or the checkout folder.
+- Default CLI search, MCP memory search, and Viewer packs also look under the previous
+  checkout folder label when the session records the same repository. Explicit project
+  filters still match the requested label.
 
 ### Multi-adapter project unification
 
