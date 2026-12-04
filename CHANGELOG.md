@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.50.3] - 2026-12-03
+
+### Fixed
+
+- Capture and recall now use the repository name from Git `origin` as the default Project label, so renamed checkouts and linked worktrees use the same label. `CODEMEM_PROJECT` still overrides the default, and Codemem falls back to the folder name when it cannot resolve a repository name. ([#3154](https://github.com/kunickiaj/codemem/pull/3154))
+
 ## [0.50.2] - 2026-12-02
 
 ### Fixed
@@ -673,7 +679,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.2...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.3...HEAD
+[0.50.3]: https://github.com/kunickiaj/codemem/compare/v0.50.2...v0.50.3
 [0.50.2]: https://github.com/kunickiaj/codemem/compare/v0.50.1...v0.50.2
 [0.50.1]: https://github.com/kunickiaj/codemem/compare/v0.50.0...v0.50.1
 [0.50.0]: https://github.com/kunickiaj/codemem/compare/v0.49.1...v0.50.0
