@@ -242,6 +242,21 @@ export function readCommittedLegacyAssignment(db: Database, key: AttachmentKey) 
 	};
 }
 
+/** Every committed attempt installed on this device, across all older sources. */
+export function readCommittedAttachmentKeys(db: Database) {
+	if (!tableExists(db, FENCES)) return [];
+	const sources = db
+		.prepare<[], { source_scope_id: string; group_id: string }>(
+			`SELECT source_scope_id, group_id FROM ${FENCES} WHERE group_id IS NOT NULL`,
+		)
+		.all();
+	return sources.flatMap(({ source_scope_id, group_id }) =>
+		readInstalledAttachmentKeys(db, group_id, source_scope_id)
+			.filter(({ state }) => state === "committed")
+			.map(({ key }) => key),
+	);
+}
+
 /** Installed attempts for one explicitly declared source. This is not a discovery of legacy senders. */
 export function readInstalledAttachmentKeys(db: Database, groupId: string, sourceScopeId: string) {
 	const state = readLegacySourceHistoryState(db, sourceScopeId);

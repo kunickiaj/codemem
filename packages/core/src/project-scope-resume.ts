@@ -14,6 +14,7 @@
  *   op carries the memory's current clock, so peers apply it idempotently.
  */
 import type { Database } from "./db.js";
+import { readCommittedAttachmentKeys } from "./legacy-source-history-store.js";
 import { resumeProjectScope } from "./project-scope-withdrawal.js";
 import {
 	clearReplicationCursorLastApplied,
@@ -57,6 +58,14 @@ function memoriesLastChangedHere(
 		.map(({ id, active }) => ({ id, active }));
 }
 
+/** The older Spaces whose committed moves file into this Project. */
+function movedFromSpaces(db: Database, scopeId: string): string[] {
+	const sources = readCommittedAttachmentKeys(db)
+		.filter((key) => key.destinationScopeId === scopeId)
+		.map((key) => key.sourceScopeId);
+	return [...new Set(sources)];
+}
+
 export function resumeProjectScopeSync(
 	db: Database,
 	input: { scopeId: string; deviceId: string; now: string },
@@ -65,11 +74,13 @@ export function resumeProjectScopeSync(
 		.transaction((): ResumeProjectScopeSyncResult => {
 			if (!resumeProjectScope(db, { scopeId: input.scopeId, now: input.now }))
 				return { resumed: false, resentMemoryCount: 0 };
-			const peers = db
-				.prepare("SELECT DISTINCT peer_device_id FROM replication_cursors_v2 WHERE scope_id = ?")
-				.pluck()
-				.all(input.scopeId) as string[];
-			for (const peer of peers) clearReplicationCursorLastApplied(db, peer, input.scopeId);
+			for (const scopeId of [input.scopeId, ...movedFromSpaces(db, input.scopeId)]) {
+				const peers = db
+					.prepare("SELECT DISTINCT peer_device_id FROM replication_cursors_v2 WHERE scope_id = ?")
+					.pluck()
+					.all(scopeId) as string[];
+				for (const peer of peers) clearReplicationCursorLastApplied(db, peer, scopeId);
+			}
 			const memories = memoriesLastChangedHere(db, input.scopeId, input.deviceId);
 			for (const memory of memories) {
 				recordReplicationOp(db, {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { legacySourceSendRefusal } from "./legacy-source-cutoff.js";
 import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
 import {
 	holdLegacySourcesWithoutFreshHistory,
@@ -19,18 +20,30 @@ import {
 	getOrCreateOpaqueProjectAssignment,
 	persistPrivateProjectAssignment,
 } from "./opaque-project-assignment.js";
-import { projectMoveBackupInfo, restampCommittedNamedAttachment } from "./project-move-device.js";
+import {
+	projectMoveBackupInfo,
+	restampAllCommittedNamedAttachments,
+	restampCommittedNamedAttachment,
+} from "./project-move-device.js";
+import { resumeProjectScopeSync } from "./project-scope-resume.js";
+import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import {
+	applyReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
+	getReplicationCursor,
+	getSyncResetState,
+	recordReplicationOp,
 	recordScopeReassignment,
+	setReplicationCursor,
 } from "./sync-replication.js";
 import { advanceTestNamedAttachmentDevice } from "./test-named-attachment-device.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
-import type { ReplicationOp } from "./types.js";
+import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 const request = {
 	groupId: "group-a",
@@ -46,6 +59,7 @@ it("advances a committed assignment and counts the rows left at the selected sou
 	const f = await committedFixture();
 	const authored = addCopy(1);
 	const replica = addCopy(2, { author: peer });
+	const otherProject = addCopy(3, { memoryProject: "Other", sessionProject: "Other" });
 	const result = await advanceTestNamedAttachmentDevice(
 		{ db, dbPath: join(directory, "device.sqlite") },
 		{
@@ -54,9 +68,10 @@ it("advances a committed assignment and counts the rows left at the selected sou
 			sourceScopeIds: new Set([request.sourceScopeId]),
 		},
 	);
-	expect(result).toMatchObject({ moved: 1, remainingRows: 1 });
+	expect(result).toMatchObject({ moved: 2, remainingRows: 1 });
 	expect(scopeOf(authored)).toBe(f.key.destinationScopeId);
-	expect(scopeOf(replica)).toBe(request.sourceScopeId);
+	expect(scopeOf(replica)).toBe(f.key.destinationScopeId);
+	expect(scopeOf(otherProject)).toBe(request.sourceScopeId);
 });
 let directory: string;
 let db: Database.Database;
@@ -112,10 +127,12 @@ async function committedFixture({
 	projectName = name,
 	beforeBinding,
 	destinationMember = true,
+	sourceOnly = [],
 }: {
 	projectName?: string | null;
 	beforeBinding?: () => void;
 	destinationMember?: boolean;
+	sourceOnly?: string[];
 } = {}) {
 	install([]);
 	const { key } = getOrCreateOpaqueProjectAssignment(db, { ...request, projectName });
@@ -133,7 +150,9 @@ async function committedFixture({
 			now,
 			now,
 		);
-		for (const member of [deviceId, peer]) {
+		const members =
+			scopeId === key.sourceScopeId ? [deviceId, peer, ...sourceOnly] : [deviceId, peer];
+		for (const member of members) {
 			if (scopeId === key.destinationScopeId && member === deviceId && !destinationMember) continue;
 			db.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
 				VALUES (?,?,'member','active',1,?)`).run(scopeId, member, now);
@@ -219,19 +238,22 @@ it("moves verified authored rows once, preserves opaque-name evidence and stamps
 	const residual = [
 		addCopy(2, { memoryProject: "CAFÉ", sessionProject: "CAFÉ" }),
 		addCopy(3, { memoryProject: "Ambiguous source" }),
+	];
+	const relabeled = [
 		addCopy(4, { author: peer }),
 		addCopy(5, { synthetic: true }),
 		addCopy(6, { verified: false }),
+		addCopy(7, { author: peer, synthetic: true, sessionProject: null }),
 	];
 	expect(await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment)).toEqual({
 		moved: 1,
+		relabeled: 4,
 		duplicateCopy: 0,
 		conflictingName: 1,
-		unverifiedAuthor: 1,
-		syntheticSession: 1,
 	});
 	expect(scopeOf(authored)).toBe(f.key.destinationScopeId);
 	expect(residual.map(scopeOf)).toEqual(residual.map(() => request.sourceScopeId));
+	expect(relabeled.map(scopeOf)).toEqual(relabeled.map(() => f.key.destinationScopeId));
 	const backup = projectMoveBackupInfo(db);
 	expect(backup?.size_bytes).toBeGreaterThan(0);
 	expect(lstatSync(backup?.path ?? "").mode & 0o777).toBe(0o600);
@@ -257,6 +279,544 @@ it("moves verified authored rows once, preserves opaque-name evidence and stamps
 		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
 	).toMatchObject({ moved: 0 });
 	expect(ops()).toHaveLength(2);
+});
+
+function copyRow(key: string) {
+	return db
+		.prepare(
+			`SELECT scope_id, rev, updated_at, origin_device_id, metadata_json, title, active, deleted_at
+			FROM memory_items WHERE import_key = ?`,
+		)
+		.all(key);
+}
+
+/** An op from a client that still files this memory under the old Space. */
+function lateSpaceOp(
+	opId: string,
+	entityId: string,
+	{
+		revision = 2,
+		project = name,
+		opType = "upsert",
+		sender = peer,
+		omitProject = false,
+	}: {
+		revision?: number;
+		project?: string;
+		opType?: "upsert" | "delete";
+		sender?: string;
+		omitProject?: boolean;
+	} = {},
+): ReplicationOp {
+	const updatedAt = `2026-11-28T00:00:0${revision}.000Z`;
+	return {
+		op_id: opId,
+		entity_type: "memory_item",
+		entity_id: entityId,
+		op_type: opType,
+		scope_id: request.sourceScopeId,
+		device_id: sender,
+		clock_device_id: sender,
+		clock_rev: revision,
+		clock_updated_at: updatedAt,
+		created_at: updatedAt,
+		payload_json: JSON.stringify({
+			scope_id: request.sourceScopeId,
+			kind: "discovery",
+			title: `title-${opId}`,
+			body_text: "late body",
+			visibility: "shared",
+			origin_device_id: sender,
+			...(!omitProject && { project }),
+			created_at: now,
+			updated_at: updatedAt,
+			active: opType === "delete" ? 0 : 1,
+			...(opType === "delete" && { deleted_at: updatedAt }),
+		}),
+	};
+}
+
+it("files received copies in place without new ops, keeping revision and attribution", async () => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	const before = copyRow(received);
+
+	expect(
+		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+	).toMatchObject({ moved: 0, relabeled: 1 });
+
+	expect(copyRow(received)).toEqual(
+		before.map((row) => ({ ...(row as object), scope_id: f.key.destinationScopeId })),
+	);
+	expect(ops()).toEqual([]);
+});
+
+it("leaves private and deleted received copies where they are", async () => {
+	const f = await committedFixture();
+	const privateCopy = addCopy(1, { author: peer });
+	const deletedCopy = addCopy(2, { author: peer });
+	db.prepare("UPDATE memory_items SET visibility = 'private' WHERE import_key = ?").run(
+		privateCopy,
+	);
+	db.prepare("UPDATE memory_items SET active = 0, deleted_at = ? WHERE import_key = ?").run(
+		now,
+		deletedCopy,
+	);
+
+	expect(
+		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+	).toMatchObject({ moved: 0, relabeled: 0 });
+	expect([privateCopy, deletedCopy].map(scopeOf)).toEqual([
+		request.sourceScopeId,
+		request.sourceScopeId,
+	]);
+});
+
+it("files a late arrival under the old Space into the committed Project", async () => {
+	const f = await committedFixture();
+	const arriving = `memory-source-v1:${Buffer.from(peer).toString("base64url")}:00000000-0000-4000-8000-000000000009`;
+	const elsewhere = `${arriving}-other`;
+
+	expect(
+		applyReplicationOps(
+			db,
+			[
+				lateSpaceOp("late-new", arriving),
+				lateSpaceOp("late-other", elsewhere, { project: "Other" }),
+			],
+			deviceId,
+		),
+	).toMatchObject({ applied: 2, errors: [] });
+
+	expect(scopeOf(arriving)).toBe(f.key.destinationScopeId);
+	expect(scopeOf(elsewhere)).toBe(request.sourceScopeId);
+});
+
+it("keeps one copy in the Project through late edits and deletes from the old Space", async () => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+
+	expect(applyReplicationOps(db, [lateSpaceOp("late-edit", received)], deviceId)).toMatchObject({
+		applied: 1,
+		errors: [],
+	});
+	expect(copyRow(received)).toMatchObject([
+		{ scope_id: f.key.destinationScopeId, rev: 2, title: "title-late-edit", active: 1 },
+	]);
+
+	const remove = lateSpaceOp("late-delete", received, { revision: 3, opType: "delete" });
+	expect(applyReplicationOps(db, [remove], deviceId)).toMatchObject({ applied: 1, errors: [] });
+	const stale = lateSpaceOp("late-stale-edit", received, { revision: 2 });
+	applyReplicationOps(db, [stale], deviceId);
+
+	expect(copyRow(received)).toMatchObject([
+		{ scope_id: f.key.destinationScopeId, rev: 3, active: 0 },
+	]);
+	expect(copyRow(received)[0]).toHaveProperty("deleted_at", expect.any(String));
+});
+
+it("refiles every committed Project on each pass and waits while the Space is paused", async () => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	install([f.committed, laterAttempt(f.committed, "prepared")]);
+
+	expect(await restampAllCommittedNamedAttachments(f.store, recordScopeReassignment)).toMatchObject(
+		{ moved: 0, relabeled: 0 },
+	);
+	expect(scopeOf(received)).toBe(request.sourceScopeId);
+
+	install([f.committed, laterAttempt(f.committed, "cancelled")]);
+	expect(await restampAllCommittedNamedAttachments(f.store, recordScopeReassignment)).toMatchObject(
+		{ relabeled: 1 },
+	);
+	expect(scopeOf(received)).toBe(f.key.destinationScopeId);
+});
+
+it("rechecks only rows added since its last full sweep while the process runs", async () => {
+	const f = await committedFixture();
+	const swept = addCopy(1, { author: peer });
+	expect(await restampAllCommittedNamedAttachments(f.store, recordScopeReassignment)).toMatchObject(
+		{ relabeled: 1 },
+	);
+	// An older row back in the Space waits for the next process's full sweep.
+	db.prepare("UPDATE memory_items SET scope_id = ? WHERE import_key = ?").run(
+		request.sourceScopeId,
+		swept,
+	);
+	const arrived = addCopy(2, { author: peer });
+
+	// The daemon opens a new handle on every tick. The cursor still holds.
+	const reopened = new Database(db.name);
+	try {
+		expect(
+			await restampAllCommittedNamedAttachments(
+				{ db: reopened, deviceId },
+				recordScopeReassignment,
+			),
+		).toMatchObject({ relabeled: 1 });
+	} finally {
+		reopened.close();
+	}
+	expect(scopeOf(arrived)).toBe(f.key.destinationScopeId);
+	expect(scopeOf(swept)).toBe(request.sourceScopeId);
+	expect(
+		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+	).toMatchObject({ relabeled: 1 });
+});
+
+it("sweeps a row that reuses the ID of a deleted row it already passed", async () => {
+	const f = await committedFixture();
+	const unrelated = addCopy(1, { author: peer, memoryProject: "Other", sessionProject: "Other" });
+	await restampAllCommittedNamedAttachments(f.store, recordScopeReassignment);
+	const passedId = db
+		.prepare("SELECT id FROM memory_items WHERE import_key = ?")
+		.pluck()
+		.get(unrelated);
+	db.prepare("DELETE FROM memory_items WHERE import_key = ?").run(unrelated);
+
+	const arrived = addCopy(2, { author: peer });
+	expect(db.prepare("SELECT id FROM memory_items WHERE import_key = ?").pluck().get(arrived)).toBe(
+		passedId,
+	);
+	expect(await restampAllCommittedNamedAttachments(f.store, recordScopeReassignment)).toMatchObject(
+		{ relabeled: 1 },
+	);
+	expect(scopeOf(arrived)).toBe(f.key.destinationScopeId);
+});
+
+it("sends a copy still in the Space only to the moved Project's members", async () => {
+	const outsider = "fixture-outsider";
+	insertTestPeer(db, outsider);
+	const f = await committedFixture({ sourceOnly: [outsider] });
+	const received = addCopy(1, { author: peer });
+	const unrelated = addCopy(2, { author: peer, memoryProject: "Other", sessionProject: "Other" });
+	// Its memory names another Project, but its session, which the wire can carry, names the moved one.
+	const conflicting = addCopy(3, { author: peer, memoryProject: "Other", sessionProject: name });
+	const memoryIds = db
+		.prepare("SELECT id FROM memory_items WHERE import_key IN (?, ?, ?) ORDER BY id")
+		.pluck()
+		.all(received, unrelated, conflicting) as number[];
+	for (const [index, memoryId] of memoryIds.entries())
+		recordReplicationOp(db, {
+			memoryId,
+			scopeId: request.sourceScopeId,
+			opId: `still-in-space-${index}`,
+			deviceId,
+			opType: "upsert",
+			createdAt: now,
+		});
+	const sent = (target: string) =>
+		filterReplicationOpsForSyncWithStatus(
+			db,
+			ops().filter((op) => op.scope_id === request.sourceScopeId),
+			target,
+			{ localDeviceId: deviceId, supportsReassignScope: true },
+		)[0].map((op) => op.entity_id);
+
+	expect(sent(peer)).toEqual([received, unrelated, conflicting]);
+	expect(sent(outsider)).toEqual([unrelated]);
+	expect(f.key.destinationScopeId).toBeTruthy();
+});
+
+it("sends a copy still in the Space only to a peer with a Project proof for its key", async () => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	const unproven = "fixture-unproven";
+	insertTestPeer(db, unproven);
+	// Membership rows with no coordinator proof behind them, as a stale cache can hold.
+	for (const scopeId of [request.sourceScopeId, f.key.destinationScopeId])
+		db.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+			VALUES (?,?,'member','active',1,?)`).run(scopeId, unproven, now);
+	const memoryId = db
+		.prepare("SELECT id FROM memory_items WHERE import_key = ?")
+		.pluck()
+		.get(received) as number;
+	recordReplicationOp(db, {
+		memoryId,
+		scopeId: request.sourceScopeId,
+		opId: "still-in-space-unproven",
+		deviceId,
+		opType: "upsert",
+		createdAt: now,
+	});
+	const sent = (target: string) =>
+		filterReplicationOpsForSyncWithStatus(
+			db,
+			ops().filter((op) => op.scope_id === request.sourceScopeId),
+			target,
+			{ localDeviceId: deviceId, supportsReassignScope: true },
+		)[0].map((op) => op.entity_id);
+
+	expect(sent(peer)).toEqual([received]);
+	expect(sent(unproven)).toEqual([]);
+});
+
+it("keeps a participant's copy syncing in the Space once its named move commits", async () => {
+	await committedFixture();
+	const received = addCopy(1, { author: peer });
+	const id = db
+		.prepare<[string], number>("SELECT id FROM memory_items WHERE import_key = ?")
+		.pluck()
+		.get(received);
+	if (id === undefined) throw new Error("fixture copy missing");
+	expect(
+		legacySourceSendRefusal(db, {
+			sourceScopeId: request.sourceScopeId,
+			localDeviceId: deviceId,
+			copy: { memoryId: id, importKey: received },
+		}),
+	).toBeNull();
+});
+
+it("resolves a committed move on a participant that holds only the pulled name", async () => {
+	const outsider = "fixture-outsider";
+	insertTestPeer(db, outsider);
+	const f = await committedFixture({ sourceOnly: [outsider] });
+	// A participant never has the admin's local intent, only the name it pulled.
+	db.prepare("DELETE FROM legacy_source_local_assignment_ids").run();
+	const received = addCopy(1, { author: peer });
+	const memoryId = db
+		.prepare<[string], number>("SELECT id FROM memory_items WHERE import_key = ?")
+		.pluck()
+		.get(received);
+	if (memoryId === undefined) throw new Error("fixture copy missing");
+	recordReplicationOp(db, {
+		memoryId,
+		scopeId: request.sourceScopeId,
+		opId: "participant-held",
+		deviceId,
+		opType: "upsert",
+		createdAt: now,
+	});
+	const sent = (target: string) =>
+		filterReplicationOpsForSyncWithStatus(db, ops(), target, {
+			localDeviceId: deviceId,
+			supportsReassignScope: true,
+		})[0].map((op) => op.entity_id);
+	expect(sent(peer)).toEqual([received]);
+	expect(sent(outsider)).toEqual([]);
+
+	const arriving = `memory-source-v1:${Buffer.from(peer).toString("base64url")}:00000000-0000-4000-8000-000000000077`;
+	applyReplicationOps(db, [lateSpaceOp("participant-late", arriving)], deviceId);
+	expect(scopeOf(arriving)).toBe(f.key.destinationScopeId);
+});
+
+it("keeps a late edit without a Project name in the Project", async () => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+
+	const edit = lateSpaceOp("late-nameless-edit", received, { omitProject: true });
+	expect(applyReplicationOps(db, [edit], deviceId)).toMatchObject({ applied: 1, errors: [] });
+
+	expect(copyRow(received)).toMatchObject([{ scope_id: f.key.destinationScopeId, rev: 2 }]);
+});
+
+it("skips a late write into a moved Project from a Space member outside it", async () => {
+	const outsider = "fixture-outsider";
+	insertTestPeer(db, outsider);
+	const f = await committedFixture({ sourceOnly: [outsider] });
+	const received = addCopy(1, { author: peer });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+	const injected = `memory-source-v1:${Buffer.from(outsider).toString("base64url")}:00000000-0000-4000-8000-000000000088`;
+	const unrelated = `${injected}-other`;
+
+	expect(
+		applyReplicationOps(
+			db,
+			[
+				lateSpaceOp("outsider-new", injected, { sender: outsider }),
+				lateSpaceOp("outsider-edit", received, { sender: outsider, revision: 5 }),
+				lateSpaceOp("outsider-other", unrelated, { sender: outsider, project: "Other" }),
+			],
+			deviceId,
+		),
+	).toMatchObject({ applied: 1, skipped: 2, errors: [] });
+
+	expect(scopeOf(injected)).toBeUndefined();
+	expect(copyRow(received)).toMatchObject([{ scope_id: f.key.destinationScopeId, rev: 1 }]);
+	expect(scopeOf(unrelated)).toBe(request.sourceScopeId);
+});
+
+it("keeps late edits to a copy filed into the Unassigned Project there", async () => {
+	const unnamed = { author: peer, memoryProject: null, sessionProject: null };
+	const f = await committedFixture({ projectName: null });
+	const received = addCopy(1, unnamed);
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+	expect(scopeOf(received)).toBe(f.key.destinationScopeId);
+	const fresh = `${received}-fresh`;
+
+	expect(
+		applyReplicationOps(
+			db,
+			[
+				lateSpaceOp("unassigned-edit", received, { omitProject: true }),
+				lateSpaceOp("unassigned-new", fresh, { omitProject: true }),
+			],
+			deviceId,
+		),
+	).toMatchObject({ applied: 2, errors: [] });
+
+	expect(copyRow(received)).toMatchObject([{ scope_id: f.key.destinationScopeId, rev: 2 }]);
+	expect(scopeOf(fresh)).toBe(request.sourceScopeId);
+});
+
+function spaceSnapshotItem(
+	entityId: string,
+	revision: number,
+	{ omitProject = false } = {},
+): SyncMemorySnapshotItem {
+	const op = lateSpaceOp(`snapshot-${revision}`, entityId, { revision, omitProject });
+	return {
+		entity_id: entityId,
+		op_type: "upsert",
+		payload_json: op.payload_json ?? "{}",
+		clock_rev: revision,
+		clock_updated_at: op.clock_updated_at,
+		clock_device_id: peer,
+	};
+}
+
+function spaceReset(): SyncResetRequired {
+	return {
+		...getSyncResetState(db, request.sourceScopeId),
+		scope_id: request.sourceScopeId,
+		baseline_cursor: `${now}|space-snapshot`,
+		reset_required: true,
+		reason: "generation_mismatch",
+	};
+}
+
+it.each([
+	["merging", mergeBootstrapSnapshot],
+	["replacing", applyBootstrapSnapshot],
+])("updates the moved copy from an older device's %s Space snapshot", async (_kind, apply) => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+
+	expect(apply(db, peer, [spaceSnapshotItem(received, 3)], spaceReset()).ok).toBe(true);
+	expect(copyRow(received)).toMatchObject([{ scope_id: f.key.destinationScopeId, rev: 3 }]);
+	expect(apply(db, peer, [spaceSnapshotItem(received, 2)], spaceReset()).ok).toBe(true);
+	expect(copyRow(received)).toMatchObject([{ scope_id: f.key.destinationScopeId, rev: 3 }]);
+});
+
+it("keeps the moved copy live when a Space snapshot retracts the memory's move", async () => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+	const live = spaceSnapshotItem(received, 3);
+	const retraction: SyncMemorySnapshotItem = {
+		...live,
+		op_type: "delete",
+		payload_json: JSON.stringify({
+			...JSON.parse(live.payload_json),
+			active: 0,
+			deleted_at: live.clock_updated_at,
+			inactive_kind: "retracted",
+		}),
+	};
+
+	expect(mergeBootstrapSnapshot(db, peer, [retraction], spaceReset()).ok).toBe(true);
+	expect(copyRow(received)).toMatchObject([
+		{ scope_id: f.key.destinationScopeId, rev: 1, active: 1, deleted_at: null },
+	]);
+	expect(scopeOf(received)).toBe(f.key.destinationScopeId);
+});
+
+it("keeps a Space snapshot from a device outside the Project off the moved copy", async () => {
+	const outsider = "fixture-outsider";
+	insertTestPeer(db, outsider);
+	const f = await committedFixture({ sourceOnly: [outsider] });
+	const received = addCopy(1, { author: peer });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+
+	expect(
+		mergeBootstrapSnapshot(db, outsider, [spaceSnapshotItem(received, 4)], spaceReset()).ok,
+	).toBe(true);
+	expect(copyRow(received)).toMatchObject([{ scope_id: f.key.destinationScopeId, rev: 1 }]);
+});
+
+it("takes a new memory for a moved Project from a Space snapshot only from its members", async () => {
+	const outsider = "fixture-outsider";
+	insertTestPeer(db, outsider);
+	const f = await committedFixture({ sourceOnly: [outsider] });
+	const injected = `memory-source-v1:${Buffer.from(outsider).toString("base64url")}:00000000-0000-4000-8000-000000000077`;
+	const shared = `memory-source-v1:${Buffer.from(peer).toString("base64url")}:00000000-0000-4000-8000-000000000078`;
+
+	expect(
+		mergeBootstrapSnapshot(db, outsider, [spaceSnapshotItem(injected, 2)], spaceReset()).ok,
+	).toBe(true);
+	expect(mergeBootstrapSnapshot(db, peer, [spaceSnapshotItem(shared, 2)], spaceReset()).ok).toBe(
+		true,
+	);
+	await restampAllCommittedNamedAttachments(f.store, recordScopeReassignment);
+
+	expect(scopeOf(injected)).toBeUndefined();
+	expect(scopeOf(shared)).toBe(f.key.destinationScopeId);
+});
+
+it("keeps the Project name when an older device's snapshot omits it", async () => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+
+	const item = spaceSnapshotItem(received, 3, { omitProject: true });
+	expect(mergeBootstrapSnapshot(db, peer, [item], spaceReset()).ok).toBe(true);
+	expect(
+		db
+			.prepare(`SELECT m.scope_id, m.rev, COALESCE(s.project, m.project) AS project FROM memory_items m
+			LEFT JOIN sessions s ON s.id = m.session_id WHERE m.import_key = ?`)
+			.all(received),
+	).toEqual([{ scope_id: f.key.destinationScopeId, rev: 3, project: name }]);
+});
+
+it("stops late Space edits and snapshots once this device withdraws from the Project", async () => {
+	const f = await committedFixture();
+	const received = addCopy(1, { author: peer });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+	recordProjectScopeWithdrawal(db, {
+		scopeId: f.key.destinationScopeId,
+		canonicalProjectIdentity: "fixture-project",
+		groupId: request.groupId,
+		now,
+	});
+
+	expect(
+		applyReplicationOps(
+			db,
+			[
+				lateSpaceOp("withdrawn-edit", received, { revision: 4 }),
+				lateSpaceOp("withdrawn-delete", received, { revision: 5, opType: "delete" }),
+			],
+			deviceId,
+		),
+	).toMatchObject({ applied: 0, skipped: 2, errors: [] });
+	expect(mergeBootstrapSnapshot(db, peer, [spaceSnapshotItem(received, 6)], spaceReset()).ok).toBe(
+		true,
+	);
+	expect(copyRow(received)).toMatchObject([
+		{ scope_id: f.key.destinationScopeId, rev: 1, active: 1 },
+	]);
+
+	// Resuming fetches the Space again from the start, and the skipped edit then applies.
+	setReplicationCursor(db, peer, { lastApplied: `${now}|space-cursor` }, request.sourceScopeId);
+	resumeProjectScopeSync(db, { scopeId: f.key.destinationScopeId, deviceId, now });
+	expect(getReplicationCursor(db, peer, request.sourceScopeId)[0]).toBeNull();
+	expect(
+		applyReplicationOps(db, [lateSpaceOp("withdrawn-edit", received, { revision: 4 })], deviceId),
+	).toMatchObject({ applied: 1, errors: [] });
+	expect(copyRow(received)).toMatchObject([{ scope_id: f.key.destinationScopeId, rev: 4 }]);
+});
+
+it("leaves late arrivals in the old Space on a device outside the Project", async () => {
+	await committedFixture({ destinationMember: false });
+	const arriving = `memory-source-v1:${Buffer.from(peer).toString("base64url")}:00000000-0000-4000-8000-000000000010`;
+
+	applyReplicationOps(db, [lateSpaceOp("late-outside", arriving)], deviceId);
+
+	expect(scopeOf(arriving)).toBe(request.sourceScopeId);
 });
 
 it.each(["shared", "private"] as const)(

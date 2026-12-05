@@ -380,6 +380,12 @@ const EXEMPT_WRITERS: Array<{ file: string; snippet: string; reason: string }> =
 			"Reconciles copies of an existing revision under a recorded boundary. The winning clock stays unchanged, and receivers do not author a new revision or op for it.",
 	},
 	{
+		file: "core/src/project-move-device.ts",
+		snippet: "SET scope_id = ?",
+		reason:
+			"Files another device's copy under the committed Project of its Space. Both have the same audience, so every holder does the same and no new revision or op is needed.",
+	},
+	{
 		file: "core/src/local-origin-claim.ts",
 		snippet: "SET origin_device_id = ?",
 		reason:

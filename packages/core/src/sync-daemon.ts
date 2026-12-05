@@ -23,8 +23,15 @@ import {
 import type { TestNamedAttachmentSelection } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { connect as connectDb, ensureAdditiveSchemaCompatibility, resolveDbPath } from "./db.js";
-import { pinLegacySourceTransport } from "./legacy-source-history-store.js";
-import { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
+import {
+	pinLegacySourceTransport,
+	readCommittedAttachmentKeys,
+} from "./legacy-source-history-store.js";
+import {
+	hasLocalProjectMoves,
+	restampAllCommittedNamedAttachments,
+	restampLocalProjectMoves,
+} from "./project-move-device.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
 import * as schema from "./schema.js";
@@ -43,6 +50,7 @@ import type {
 	SyncReachabilityMaintenance,
 	SyncReachabilityOptions,
 } from "./sync-reachability-pass.js";
+import { recordScopeReassignment } from "./sync-replication.js";
 import { advanceTestNamedAttachmentDevice } from "./test-named-attachment-device.js";
 
 // ---------------------------------------------------------------------------
@@ -644,8 +652,25 @@ async function runCoordinatorPhase(
 	}
 }
 
-async function restampDeviceProjects({ db, dbPath, keysDir }: SyncDaemonTickContext) {
-	if (getSyncDaemonPhase(db) === "needs_attention" || !hasLocalProjectMoves(db)) return;
+async function restampDeviceProjects(context: SyncDaemonTickContext) {
+	if (getSyncDaemonPhase(context.db) === "needs_attention") return;
+	await restampNamedProjects(context.db);
+	await restampBoundaryProjects(context);
+}
+
+/** File rows from moved Spaces, including late arrivals, under their committed Projects. */
+async function restampNamedProjects(db: Database) {
+	if (!readCommittedAttachmentKeys(db).length) return;
+	const deviceId = db
+		.prepare<[], string>("SELECT device_id FROM sync_device LIMIT 1")
+		.pluck()
+		.get();
+	if (deviceId)
+		await restampAllCommittedNamedAttachments({ db, deviceId }, recordScopeReassignment);
+}
+
+async function restampBoundaryProjects({ db, dbPath, keysDir }: SyncDaemonTickContext) {
+	if (!hasLocalProjectMoves(db)) return;
 	const { MemoryStore } = await import("./store.js");
 	const store = new MemoryStore(dbPath, { keysDir });
 	try {

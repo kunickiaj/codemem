@@ -99,7 +99,8 @@ async function installPreparedAssignment(context: DeviceContext, key: Attachment
 
 async function moveInstalledAssignment(context: DeviceContext, key: AttachmentKey) {
 	try {
-		return (await restampCommittedNamedAttachment(context, key, recordScopeReassignment)).moved;
+		const counts = await restampCommittedNamedAttachment(context, key, recordScopeReassignment);
+		return counts.moved + counts.relabeled;
 	} catch (error) {
 		if (
 			error instanceof Error &&
