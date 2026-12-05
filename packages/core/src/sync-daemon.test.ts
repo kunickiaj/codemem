@@ -27,8 +27,11 @@ import {
 } from "./scope-membership-cache.js";
 import { recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
 import {
+	coordinatorPhaseSteps,
 	createSerializedDaemonTickRunner,
 	getSyncDaemonPhase,
+	namedAttachmentRoute,
+	participatingSelection,
 	refreshCoordinatorForDaemon,
 	refreshCoordinatorPresenceForDaemon,
 	resolveSyncDaemonKeysDir,
@@ -74,6 +77,41 @@ it("requires an explicit fixture gate and a single coordinator group", () => {
 	} finally {
 		vi.unstubAllEnvs();
 	}
+});
+
+it("turns on Space migration only with the exact setting and never beside a test fixture", () => {
+	const base = { ...namedFixtureConfig, sync_test_named_source_scope: undefined };
+	try {
+		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", undefined);
+		expect(parseSyncConfig({ ...base, sync_space_migration: "on" }).syncSpaceMigrationEnabled).toBe(
+			true,
+		);
+		for (const value of [undefined, "off", "report", "true"])
+			expect(
+				parseSyncConfig({ ...base, sync_space_migration: value }).syncSpaceMigrationEnabled,
+			).toBe(false);
+		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
+		expect(
+			parseSyncConfig({ ...namedFixtureConfig, sync_space_migration: "on" })
+				.syncSpaceMigrationEnabled,
+		).toBe(false);
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});
+
+it("keeps the ordinary route for Space migration and narrows only a test fixture to relay", () => {
+	const route = { scopeId: "space", relay: {} } as unknown as Parameters<
+		typeof namedAttachmentRoute
+	>[0];
+	const sourceScopeIds = new Set(["space"]);
+	const base = {
+		groupId: "group",
+		coordinatorUrl: "https://coordinator.example.test",
+		sourceScopeIds,
+	};
+	expect(namedAttachmentRoute(route, { ...base, spaceMigration: true })).toBe(route);
+	expect(namedAttachmentRoute(route, base)).toMatchObject({ legacySourceScopeIds: sourceScopeIds });
 });
 
 it("installs a private assignment during the normal tick and keeps the source paused", async () => {
@@ -859,6 +897,63 @@ describe("runSyncDaemon identity recovery", () => {
 			await daemon;
 			rmSync(tempDir, { recursive: true, force: true });
 		}
+	});
+});
+
+it("keeps ordinary Project restamping running during Space migration", () => {
+	const base = {
+		groupId: "team",
+		coordinatorUrl: "https://coord",
+		sourceScopeIds: new Set(["space"]),
+	};
+	expect(coordinatorPhaseSteps()).toEqual({ restamp: true, advance: false });
+	expect(coordinatorPhaseSteps({ ...base, spaceMigration: true })).toEqual({
+		restamp: true,
+		advance: true,
+	});
+	expect(coordinatorPhaseSteps(base)).toEqual({ restamp: false, advance: true });
+});
+
+describe("Space migration in the coordinator refresh", () => {
+	let db: InstanceType<typeof Database>;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		db = new Database(":memory:");
+		initTestSchema(db);
+	});
+
+	afterEach(() => {
+		db.close();
+	});
+
+	it("keeps refreshing after Space migration is switched off, without taking part in moves", async () => {
+		const { coordinatorEnabled, readCoordinatorSyncConfig, registerCoordinatorPresence } =
+			await import("./coordinator-runtime.js");
+		const config = {
+			syncCoordinatorUrl: "https://coord",
+			syncCoordinatorGroups: ["team"],
+			syncSpaceMigrationEnabled: false,
+		};
+		vi.mocked(coordinatorEnabled).mockReturnValue(true);
+		vi.mocked(readCoordinatorSyncConfig).mockReturnValue(config as never);
+		const selection = {
+			groupId: "team",
+			coordinatorUrl: "https://coord",
+			sourceScopeIds: new Set(["space"]),
+			spaceMigration: true as const,
+		};
+
+		expect(await refreshCoordinatorForDaemon(db, ":memory:", "/tmp/keys", selection)).toMatchObject(
+			{
+				refreshed: true,
+			},
+		);
+		expect(registerCoordinatorPresence).toHaveBeenCalledTimes(1);
+		expect(participatingSelection(selection, config as never)).toBeUndefined();
+		expect(
+			participatingSelection(selection, { ...config, syncSpaceMigrationEnabled: true } as never),
+		).toBe(selection);
 	});
 });
 

@@ -43,6 +43,7 @@ import {
 	storeAppliedRemovalSeq,
 } from "./peer-removal-check-state.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.js";
+import { spaceMigrationActive } from "./space-migration-selection.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES, type SyncFeature } from "./sync-capability.js";
@@ -301,7 +302,10 @@ export async function registerCoordinatorPresence(
 			sync_capability: LOCAL_SYNC_CAPABILITY,
 			sync_features: [
 				...coordinatorPresenceSyncFeatures(config),
-				...(config.testNamedAttachment ? ["project_source_attachment_v2"] : []),
+				// Only a device that will actually acknowledge Space moves claims the capability.
+				...(config.testNamedAttachment || spaceMigrationActive(store.db, config)
+					? ["project_source_attachment_v2"]
+					: []),
 			],
 			// 0 until a complete lookup has covered every pairing and binding this device has now.
 			applied_removal_seq: readAppliedRemovalSeq(store.db),

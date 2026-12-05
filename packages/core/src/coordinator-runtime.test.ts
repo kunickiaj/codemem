@@ -30,6 +30,7 @@ import {
 	trustCoordinatorPeersWithSharedManagedScopes,
 } from "./coordinator-runtime.js";
 import { recordHighestObservedDirectSignatureVersion } from "./db.js";
+import { pinLegacySourceTransport } from "./legacy-source-history-store.js";
 import { getRetirementPeer, retainRetirementPeerTrust } from "./memory-retirement-trust.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { removePeerFromThisDevice } from "./peer-removal.js";
@@ -81,6 +82,47 @@ it.each(["off", "on"] as const)(
 		}
 	},
 );
+
+it.each([
+	["one group whose Space sync picked up", ["team-a"], true, true],
+	["a Space that sync hasn't picked up since it started", ["team-a"], false, false],
+	["more than one group", ["team-a", "team-b"], true, false],
+])("claims the Space attachment capability only for %s", async (_case, groups, pinned, claims) => {
+	const keysDir = mkdtempSync(join(tmpdir(), "space-migration-presence-"));
+	const db = new Database(":memory:");
+	const post = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
+	try {
+		initTestSchema(db);
+		const [deviceId] = ensureDeviceIdentity(db, { keysDir });
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+			group_id, membership_epoch, status, created_at, updated_at)
+			VALUES ('space', 'Space', 'team', 'coordinator', 'https://coord.example.test', 'team-a', 1,
+			'active', 'seed', 'seed')`).run();
+		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+			updated_at) VALUES ('space', ?, 'member', 'active', 1, 'seed')`).run(deviceId);
+		if (pinned)
+			pinLegacySourceTransport(db, "https://coord.example.test", "team-a", new Set(["space"]));
+		await registerCoordinatorPresence(
+			{ db, dbPath: ":memory:" },
+			readCoordinatorSyncConfig({
+				sync_coordinator_url: "https://coord.example.test",
+				sync_coordinator_groups: groups,
+				sync_space_migration: "on",
+			}),
+			{ keysDir },
+		);
+		const requests = post.mock.calls.filter(([url]) => String(url).endsWith("/v1/presence"));
+		expect(requests.length).toBeGreaterThan(0);
+		for (const request of requests) {
+			const body = JSON.parse(Buffer.from(request[1]?.body as Uint8Array).toString("utf8"));
+			expect(body.capabilities.sync_features.includes("project_source_attachment_v2")).toBe(claims);
+		}
+	} finally {
+		post.mockRestore();
+		db.close();
+		rmSync(keysDir, { recursive: true, force: true });
+	}
+});
 
 describe("readCoordinatorSyncConfig.syncOpsLimit", () => {
 	afterEach(() => {

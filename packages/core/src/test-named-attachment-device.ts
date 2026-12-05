@@ -6,6 +6,7 @@ import { currentPeerPin, directNoiseConnectionFactory } from "./direct-noise-cli
 import { DIRECT_NOISE_LOGICAL_ORIGIN } from "./direct-noise-upgrade.js";
 import {
 	readInstalledAttachmentKeys,
+	readLegacySourceHistoryState,
 	readPreparedLegacyAssignment,
 } from "./legacy-source-history-store.js";
 import {
@@ -14,8 +15,9 @@ import {
 	readPrivateProjectIntent,
 } from "./opaque-project-assignment.js";
 import { restampCommittedNamedAttachment } from "./project-move-device.js";
+import { acknowledgeInstalledProjectAssignment } from "./source-attachment-ack.js";
 import { pullPreparedProjectAssignment } from "./sync-channel-pass.js";
-import { buildBaseUrl } from "./sync-http-client.js";
+import { buildBaseUrl, type RequestJsonExecutor } from "./sync-http-client.js";
 import { recordScopeReassignment } from "./sync-replication.js";
 
 interface DeviceContext {
@@ -23,6 +25,8 @@ interface DeviceContext {
 	dbPath: string;
 	keysDir?: string;
 	deviceId: string;
+	/** Tests replace the coordinator call for an acknowledgment. */
+	ackRequestExecutor?: RequestJsonExecutor;
 }
 
 function peerAddresses(db: Database, peer: string): string[] {
@@ -111,7 +115,41 @@ async function moveInstalledAssignment(context: DeviceContext, key: AttachmentKe
 	}
 }
 
-/** Device phases only. A persisted name is not evidence that in-flight sends have drained. */
+/**
+ * A Space move keeps the same audience, so sends already in flight need no drain. Once this
+ * device holds the Project name and its own pause for the exact generation, it can
+ * acknowledge. Sends of that Space stay refused until the coordinator commits or cancels.
+ */
+async function acknowledgeSpaceMove(
+	context: DeviceContext,
+	key: AttachmentKey,
+	coordinatorUrl: string,
+): Promise<boolean> {
+	return acknowledgeInstalledProjectAssignment(context.db, key, {
+		coordinatorUrl,
+		keysDir: context.keysDir,
+		...(context.ackRequestExecutor && { requestExecutor: context.ackRequestExecutor }),
+		drainLegacySends: async ({ sourceScopeId, sourceGeneration }) => {
+			const state = readLegacySourceHistoryState(context.db, sourceScopeId);
+			return state.kind === "prepared" && state.generation === sourceGeneration;
+		},
+	});
+}
+
+async function advancePreparedAssignment(
+	context: DeviceContext,
+	key: AttachmentKey,
+	selection: TestNamedAttachmentSelection,
+): Promise<"waitingForAssignment" | "waitingForVerifiedDrain" | "acknowledged"> {
+	await installPreparedAssignment(context, key);
+	if (!readPrivateProjectAssignment(context.db, key)) return "waitingForAssignment";
+	if (!selection.spaceMigration) return "waitingForVerifiedDrain";
+	const acknowledged = await acknowledgeSpaceMove(context, key, selection.coordinatorUrl);
+	// A refused ACK retries on the next tick while the attempt is still prepared.
+	return acknowledged ? "acknowledged" : "waitingForVerifiedDrain";
+}
+
+/** Device phases only. A test fixture acknowledges explicitly. A Space migration does it here. */
 export async function advanceTestNamedAttachmentDevice(
 	context: Omit<DeviceContext, "deviceId">,
 	selection: TestNamedAttachmentSelection,
@@ -126,6 +164,7 @@ export async function advanceTestNamedAttachmentDevice(
 		remainingRows: 0,
 		waitingForAssignment: 0,
 		waitingForVerifiedDrain: 0,
+		acknowledged: 0,
 	};
 	if (!deviceId) return result;
 	for (const sourceScopeId of selection.sourceScopeIds) {
@@ -138,9 +177,7 @@ export async function advanceTestNamedAttachmentDevice(
 				result.moved += await moveInstalledAssignment({ ...context, deviceId }, key);
 				continue;
 			}
-			await installPreparedAssignment({ ...context, deviceId }, key);
-			if (readPrivateProjectAssignment(db, key)) result.waitingForVerifiedDrain++;
-			else result.waitingForAssignment++;
+			result[await advancePreparedAssignment({ ...context, deviceId }, key, selection)]++;
 		}
 		result.remainingRows +=
 			db

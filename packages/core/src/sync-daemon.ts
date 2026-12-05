@@ -264,7 +264,12 @@ export async function refreshCoordinatorForDaemon(
 			testNamedAttachment.groupId,
 			testNamedAttachment.sourceScopeIds,
 		);
-		if (!sameTestSelection(testNamedAttachment, config.testNamedAttachment))
+		// Turning Space migration off stops taking part in moves, below. The ordinary refresh
+		// keeps presence current and releases the pinned Spaces' history holds.
+		if (
+			!testNamedAttachment.spaceMigration &&
+			!sameTestSelection(testNamedAttachment, config.testNamedAttachment, config)
+		)
 			return { refreshed: false, peers: null };
 	}
 	// Every refresh rereads the settings, so a coordinator added since startup is recorded
@@ -294,7 +299,16 @@ export async function refreshCoordinatorForDaemon(
 function sameTestSelection(
 	expected: TestNamedAttachmentSelection,
 	actual?: TestNamedAttachmentSelection,
+	config = readCoordinatorSyncConfig(),
 ): boolean {
+	// Space migration picks its Spaces at startup. The current settings must still allow it.
+	if (expected.spaceMigration)
+		return (
+			config.syncSpaceMigrationEnabled === true &&
+			config.syncCoordinatorUrl === expected.coordinatorUrl &&
+			config.syncCoordinatorGroups.length === 1 &&
+			config.syncCoordinatorGroups[0] === expected.groupId
+		);
 	return (
 		!!actual &&
 		actual.coordinatorUrl === expected.coordinatorUrl &&
@@ -484,11 +498,13 @@ export async function syncDaemonTick(
 	return results;
 }
 
-function namedAttachmentRoute(
+/** The relay route a tick uses for one peer under a named-attachment selection. */
+export function namedAttachmentRoute(
 	route: SyncReachabilityOptions | undefined,
 	selection?: TestNamedAttachmentSelection,
 ) {
-	if (!selection || !route) return route;
+	// Space migration leaves routing alone. Every transport already applies the stored Space pins.
+	if (!selection || !route || selection.spaceMigration) return route;
 	// The durable source pin now guards the ordinary direct pass. A relay
 	// placeholder must not suppress that pass when the fixture runs without relay.
 	return route.relay ? { ...route, legacySourceScopeIds: selection.sourceScopeIds } : undefined;
@@ -623,6 +639,28 @@ export function createSerializedDaemonTickRunner(
 	};
 }
 
+/** The selection this device still takes part in. Space migration stops once its setting is off. */
+export function participatingSelection(
+	selection?: TestNamedAttachmentSelection,
+	config = readCoordinatorSyncConfig(),
+): TestNamedAttachmentSelection | undefined {
+	if (!selection?.spaceMigration) return selection;
+	return sameTestSelection(selection, undefined, config) ? selection : undefined;
+}
+
+/**
+ * What a tick does after the coordinator refresh. Space migration runs alongside the ordinary
+ * Project restamping, which also finishes boundary moves and files new local memories. Only a
+ * test fixture's selection replaces it.
+ */
+export function coordinatorPhaseSteps(selection?: TestNamedAttachmentSelection): {
+	restamp: boolean;
+	advance: boolean;
+} {
+	if (!selection) return { restamp: true, advance: false };
+	return { restamp: selection.spaceMigration === true, advance: true };
+}
+
 async function runCoordinatorPhase(
 	context: SyncDaemonTickContext,
 	onAfterCoordinatorRefresh?: SyncDaemonTickCallback,
@@ -642,8 +680,12 @@ async function runCoordinatorPhase(
 		// Leave the peer snapshot empty so the stale-peer preflight can read it itself.
 	}
 	try {
-		if (!testNamedAttachment) await restampDeviceProjects(context);
-		else if (refreshed) await advanceTestNamedAttachmentDevice(context, testNamedAttachment);
+		const selection = participatingSelection(testNamedAttachment);
+		const steps = coordinatorPhaseSteps(selection);
+		// The move's acknowledgment goes first, so a restamp failure can't hold up a paused Space.
+		if (selection && steps.advance && refreshed)
+			await advanceTestNamedAttachmentDevice(context, selection);
+		if (steps.restamp) await restampDeviceProjects(context);
 		await onAfterCoordinatorRefresh?.(context);
 		return { peers, callbackFailed: false };
 	} catch (error) {
