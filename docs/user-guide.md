@@ -137,6 +137,50 @@ anything, and on a filesystem without hard links it asks for a configured key in
 - Downgrading a device or a coordinator below 0.50 after upgrading it isn't supported. An older release opens the
   store but can leave memories duplicated or unsynced. Upgrade again to fix it.
 
+### Move Spaces into Projects
+
+A move turns each Project inside an older Space into its own Project with the same people. Nobody gains
+access. A device that one of your devices already keeps a Project from, through its sync filters, stays out
+of that Project. Memories without a Project become the Space's own Unassigned Project. Private and deleted
+memories stay where they are.
+
+Turn it on in three places:
+
+1. On the coordinator, set `CODEMEM_PROJECT_MOVES_ENABLED` to `true`. On Cloudflare it's a Worker variable in
+   `wrangler.jsonc`. For `codemem coordinator serve`, set it in the environment.
+2. On every device in the Space, add `"sync_space_migration": "on"` to the config and restart the Viewer.
+   Each device needs this Codemem version.
+3. Run the commands below on the admin device, the one with `sync_coordinator_admin_secret`.
+
+```fish
+codemem sync migration plan "Home"
+codemem sync migration move "Home"
+```
+
+`plan` lists the Space's Projects, how many shared memories each has, and which devices stay out. `move` moves
+each Project in turn. While one Project moves, the Space pauses sync for up to 10 minutes until every device in
+it confirms. Devices confirm on their next sync, so keep them online. Each device fetches the new Project's
+name from the admin device over a direct connection, so a device that reaches the admin device only through
+relay can't confirm yet. If one doesn't confirm, `move` stops and
+says so. Run it again once that device syncs, or end the attempt so the Space resumes:
+
+```fish
+codemem sync migration cancel "Home" --project garden
+```
+
+Use `--project <name>` or `--unassigned` to move or cancel one Project. Every device files its own copies under
+the new Project, including memories other devices wrote. A device that hasn't moved yet keeps sending under
+the Space, and the receiving devices file those memories under the Project.
+
+If some of a Project's memories landed in the wrong Space, move them before the Space moves. Run this on the
+device that wrote them:
+
+```fish
+codemem sync migration refile garden --from "Home" --to "Side Projects"
+```
+
+The memories then sync with the people in the Space you move them to.
+
 ### Move shared Projects to per-Project sharing
 
 Before 0.50, a Team could share multiple Projects through one older shared setup. Per-Project sharing gives

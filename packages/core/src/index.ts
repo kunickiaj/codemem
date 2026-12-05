@@ -856,6 +856,7 @@ export {
 	readOpenLocalIdentitySwitch,
 	recordLocalIdentitySwitch,
 } from "./local-identity-switch.js";
+export { canClaimLocalOrigin, claimLocalOrigin } from "./local-origin-claim.js";
 export type {
 	BackfillTagsTextOptions,
 	BackfillTagsTextResult,

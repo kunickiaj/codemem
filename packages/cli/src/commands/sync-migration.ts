@@ -18,6 +18,7 @@ import {
 	type JsonOpts,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { buildSpaceMigrationCommands } from "./sync-migration-space.js";
 
 function sourceRowsText(rows: Array<{ label: string; remaining_rows: number }> = []) {
 	return rows
@@ -212,8 +213,10 @@ export function buildSyncMigrationCommand(): Command {
 	addConfigOption(status);
 	addJsonOption(status);
 	status.action(migrationStatus);
-	return new Command("migration")
+	const migration = new Command("migration")
 		.configureHelp(helpStyle)
-		.description("Inspect the Project sharing migration")
+		.description("Move older Spaces into Projects with the same people")
 		.addCommand(status);
+	for (const command of buildSpaceMigrationCommands()) migration.addCommand(command);
+	return migration;
 }
