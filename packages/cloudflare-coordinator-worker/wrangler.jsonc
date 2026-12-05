@@ -19,8 +19,10 @@
 	// Relay health also needs CODEMEM_RELAY_HEALTH_PROBE_DEVICE, the
 	// CODEMEM_RELAY_HEALTH_SCOPES JSON object, and the CODEMEM_RELAY_HEALTH_PROBE_KEY
 	// secret. Without them the RelayHealth object never arms an alarm.
+	// Space-to-Project moves stay off unless CODEMEM_PROJECT_MOVES_ENABLED is exactly "true".
 	"vars": {
-		"CODEMEM_RELAY_ENABLED": "false"
+		"CODEMEM_RELAY_ENABLED": "false",
+		"CODEMEM_PROJECT_MOVES_ENABLED": "false"
 	},
 	"durable_objects": {
 		"bindings": [

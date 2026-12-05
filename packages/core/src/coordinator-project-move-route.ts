@@ -22,6 +22,7 @@ import {
 } from "./source-attachment-ack-wire.js";
 import {
 	readTestAttachmentAdminRequest,
+	SOURCE_ATTACHMENT_ADMIN_PATH,
 	TEST_SOURCE_ATTACHMENT_ADMIN_PATH,
 } from "./source-attachment-admin-wire.js";
 import {
@@ -54,6 +55,8 @@ interface ProjectMoveRouteDeps extends Pick<DeviceAuthLinkDeps, "rateLimitedResp
 	readRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array | null>;
 	parseJsonObject(raw: Uint8Array): Record<string, unknown> | null;
 	sourceAttachmentAck?: boolean;
+	/** Serves the admin's preview, prepare and commit of a Space's Projects. */
+	sourceAttachmentAdmin?: boolean;
 	testSourceAttachmentRecovery?: boolean;
 }
 
@@ -209,10 +212,13 @@ export function registerCoordinatorProjectMoveRoutes(app: Hono, deps: ProjectMov
 	app.get(PROJECT_MOVES_PATH, (c) => listMoves(c, deps));
 	if (deps.sourceAttachmentAck === true)
 		app.post(SOURCE_ATTACHMENT_ACK_PATH, (c) => acknowledgeSource(c, deps));
-	if (deps.testSourceAttachmentRecovery === true) {
+	if (deps.sourceAttachmentAdmin === true)
+		app.post(SOURCE_ATTACHMENT_ADMIN_PATH, (c) => sourceAttachmentAdmin(c, deps));
+	// The admin needs recovery to cancel an expired attempt, which ends the Space's pause.
+	if (deps.sourceAttachmentAdmin === true || deps.testSourceAttachmentRecovery === true)
 		app.post(SOURCE_ATTACHMENT_RECOVERY_PATH, (c) => recoverSource(c, deps));
+	if (deps.testSourceAttachmentRecovery === true)
 		app.post(TEST_SOURCE_ATTACHMENT_ADMIN_PATH, (c) => sourceAttachmentAdmin(c, deps));
-	}
 	app.put(PROJECT_INVENTORY_PATH, (c) => putInventory(c, deps));
 	app.get(ADMIN_PROJECT_INVENTORY_PATH, (c) => listInventory(c, deps));
 }
