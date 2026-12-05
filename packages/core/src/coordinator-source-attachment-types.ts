@@ -63,6 +63,11 @@ export type SourceAttachmentRecoveryAction = "inspect" | "cancel_expired";
 export interface TestAttachmentCandidate {
 	key: AttachmentKey;
 	createDestination: boolean;
+	/**
+	 * Source members a new Project leaves out, because their sync filters already keep this
+	 * Project from them. They remain senders of the Space. Only valid with createDestination.
+	 */
+	excludedDeviceIds?: string[];
 }
 
 export type TestAttachmentApprovalRequest = TestAttachmentCandidate &
@@ -116,4 +121,6 @@ export interface CoordinatorAttachmentEvidence {
 	/** Absent means neither the destination scope nor any membership row exists. */
 	destination: ScopeBindings | "absent";
 	teamRemovalSeq: number;
+	/** Sorted source members a created destination leaves out. Absent when none. */
+	excludedDeviceIds?: string[];
 }

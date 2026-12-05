@@ -499,6 +499,49 @@ class SqliteD1Database implements D1DatabaseLike {
 	}
 }
 
+describe("Project move routes", () => {
+	let tmpDir: string;
+	let db: SqliteDatabase;
+	let d1db: D1DatabaseLike;
+
+	beforeEach(() => {
+		tmpDir = mkdtempSync(join(tmpdir(), "cloudflare-project-moves-test-"));
+		db = new Database(join(tmpDir, "coordinator.sqlite"));
+		db.exec(readFileSync(join(import.meta.dirname, "../schema.sql"), "utf8"));
+		d1db = new SqliteD1Database(db);
+	});
+
+	afterEach(() => {
+		db.close();
+		rmSync(tmpDir, { recursive: true, force: true });
+	});
+
+	it.each([
+		[undefined, { admin: 404, ack: 404 }],
+		["false", { admin: 404, ack: 404 }],
+		["TRUE", { admin: 404, ack: 404 }],
+		// Enabled: the admin route wants the admin credential, the ACK route a valid body.
+		["true", { admin: 401, ack: 400 }],
+	])(
+		"serves the Project move routes only when CODEMEM_PROJECT_MOVES_ENABLED is %s",
+		async (value, expected) => {
+			const worker = createCloudflareCoordinatorWorker();
+			const env = {
+				COORDINATOR_DB: d1db,
+				CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET: "test-secret",
+				...(value !== undefined && { CODEMEM_PROJECT_MOVES_ENABLED: value }),
+			};
+			const post = (path: string) =>
+				worker.fetch(
+					new Request(`https://coord.example.test${path}`, { method: "POST", body: "{}" }),
+					env,
+				);
+			expect((await post("/v1/project-moves/source-attachment")).status).toBe(expected.admin);
+			expect((await post("/v1/project-moves/ack")).status).toBe(expected.ack);
+		},
+	);
+});
+
 describe("createCloudflareCoordinatorWorker", () => {
 	let tmpDir: string;
 	let db: SqliteDatabase;

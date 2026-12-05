@@ -122,13 +122,17 @@ function appendAttachment(
 type CommitRequest = { createDestination: boolean; recipientDeviceIds: string[] | null };
 type CommitProof = { sourceGeneration: number; keyId: string };
 
-function commitMatchesApproval(
-	{ source, destination }: CoordinatorAttachmentEvidence,
-	request: CommitRequest,
-) {
+/** The members a created destination receives: the source roster minus approved exclusions. */
+function createdMembers({ source, excludedDeviceIds = [] }: CoordinatorAttachmentEvidence) {
+	const excluded = new Set(excludedDeviceIds);
+	return source.members.filter(([id]) => !excluded.has(id));
+}
+
+function commitMatchesApproval(audience: CoordinatorAttachmentEvidence, request: CommitRequest) {
+	const { destination } = audience;
 	if (request.createDestination !== (destination === "absent")) return false;
-	const target = destination === "absent" ? source : destination;
-	const approvedIds = target.members.map(([id]) => id).sort();
+	const target = destination === "absent" ? createdMembers(audience) : destination.members;
+	const approvedIds = target.map(([id]) => id).sort();
 	const requestedIds = request.recipientDeviceIds?.toSorted() ?? approvedIds;
 	return JSON.stringify(approvedIds) === JSON.stringify(requestedIds);
 }
@@ -144,10 +148,10 @@ function newDestinationStatements(
 		boundary: key.destinationScopeId,
 		deviceId,
 		now: new Date().toISOString(),
-		excluded: "[]",
+		excluded: JSON.stringify(audience.excludedDeviceIds ?? []),
 		auditKind: "source_attachment",
 	});
-	const approved = JSON.stringify(audience.source.members.map(([id, , , , role]) => [id, role]));
+	const approved = JSON.stringify(createdMembers(audience).map(([id, , , , role]) => [id, role]));
 	const expected = "SELECT json(value) FROM json_each(?)";
 	const actual =
 		"SELECT json_array(device_id, role) FROM coordinator_scope_memberships WHERE scope_id = ?";
@@ -168,12 +172,10 @@ function newDestinationStatements(
 	];
 }
 
-function serializeAudience({
-	initiator,
-	source,
-	destination,
-	teamRemovalSeq,
-}: CoordinatorAttachmentEvidence) {
+function serializeAudience(
+	{ initiator, source, destination, teamRemovalSeq }: CoordinatorAttachmentEvidence,
+	excludedDeviceIds: readonly string[] = [],
+) {
 	const scope = ({ scopeEpoch, members }: CoordinatorAttachmentEvidence["source"]) => ({
 		scopeEpoch,
 		members: members.map((member) => member.slice(0, 7)),
@@ -183,6 +185,8 @@ function serializeAudience({
 		source: scope(source),
 		destination: destination === "absent" ? destination : scope(destination),
 		teamRemovalSeq,
+		// Older approvals have no key, so their stored text stays byte-identical.
+		...(excludedDeviceIds.length && { excludedDeviceIds: excludedDeviceIds.toSorted() }),
 	});
 }
 
@@ -271,20 +275,35 @@ function reviewedGeneration(manifest: string): number | null {
 	}
 }
 
-/** Existing destinations keep their exact roster. An absent destination uses the source roster. */
+/**
+ * Existing destinations keep their exact roster. An absent destination uses the source roster,
+ * less any excluded source members. The initiator always stays in the new Project.
+ */
 function testAudienceAuthorizes(
 	audience: CoordinatorAttachmentEvidence,
-	actor: string,
-	keyId: string,
+	{ actor, keyId, excluded }: { actor: string; keyId: string; excluded: readonly string[] },
 ) {
 	const source = new Set(audience.source.members.map(([deviceId]) => deviceId));
 	if (audience.initiator[0] !== actor || audience.initiator[1] !== keyId || !source.has(actor))
 		return false;
 	const { destination } = audience;
+	if (destination !== "absent")
+		return (
+			excluded.length === 0 &&
+			destination.members.length > 0 &&
+			destination.members.every(([deviceId]) => source.has(deviceId))
+		);
+	return validExclusions(audience, excluded);
+}
+
+/** Only a created Project leaves out source members, never its initiator, each once. */
+function validExclusions(audience: CoordinatorAttachmentEvidence, excluded: readonly string[]) {
+	const source = new Set(audience.source.members.map(([deviceId]) => deviceId));
 	return (
-		destination === "absent" ||
-		(destination.members.length > 0 &&
-			destination.members.every(([deviceId]) => source.has(deviceId)))
+		audience.destination === "absent" &&
+		new Set(excluded).size === excluded.length &&
+		!excluded.includes(audience.initiator[0]) &&
+		excluded.every((deviceId) => source.has(deviceId))
 	);
 }
 
@@ -293,10 +312,12 @@ function testApprovalManifest(
 	generation: number,
 	audience: CoordinatorAttachmentEvidence,
 ) {
+	const excluded = candidate.excludedDeviceIds ?? [];
 	return JSON.stringify({
 		...attachmentWireKey(candidate.key),
 		create_destination: candidate.createDestination,
 		recipient_device_ids: null,
+		...(excluded.length && { excluded_device_ids: excluded.toSorted() }),
 		source_generation: generation,
 		audience,
 	});
@@ -439,7 +460,8 @@ export class SourceAttachmentOperations {
 		);
 		if (!snapshot) return refuse("approval_unavailable");
 		const audience = JSON.parse(snapshot.audience) as CoordinatorAttachmentEvidence;
-		if (!testAudienceAuthorizes(audience, proof.deviceId, proof.keyId))
+		const excluded = request.excludedDeviceIds ?? [];
+		if (!testAudienceAuthorizes(audience, { actor: proof.deviceId, keyId: proof.keyId, excluded }))
 			return refuse("approval_unavailable");
 		if (request.action === "preview")
 			return {
@@ -472,9 +494,13 @@ export class SourceAttachmentOperations {
 		try {
 			const statements = [
 				guardTestApproval(candidate, deviceId, rawAudience, generation),
-				...prepareStatements(key, deviceId, serializeAudience(audience), Date.now() + 600_000, {
-					preserveOriginalDeadline: true,
-				}),
+				...prepareStatements(
+					key,
+					deviceId,
+					serializeAudience(audience, candidate.excludedDeviceIds),
+					Date.now() + 600_000,
+					{ preserveOriginalDeadline: true },
+				),
 				readAttempt(key),
 			];
 			const result = (await this.backend.batch(statements)).at(-1);
@@ -510,7 +536,9 @@ export class SourceAttachmentOperations {
 			!/^managed-project:[a-f0-9]{64}$/u.test(key.destinationScopeId)
 		)
 			return refuse("invalid_approval");
-		const approved = serializeAudience(audience);
+		const excluded = audience.excludedDeviceIds ?? [];
+		if (excluded.length && !validExclusions(audience, excluded)) return refuse("invalid_approval");
+		const approved = serializeAudience(audience, excluded);
 		try {
 			await this.backend.batch(prepareStatements(key, initiatorDeviceId, approved, expiresAtMs));
 			return { kind: "prepared" } as const;

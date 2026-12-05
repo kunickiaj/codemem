@@ -47,6 +47,8 @@ export interface CloudflareCoordinatorEnv extends CloudflareBrowserAuthEnv, Rela
 	CODEMEM_INVITE_TOKEN_KEY?: string;
 	/** The key before the last rotation, kept until no stored token uses it. */
 	CODEMEM_INVITE_TOKEN_KEY_PREVIOUS?: string;
+	/** Exactly "true" serves Space-to-Project moves: device ACKs and the admin's attachment route. */
+	CODEMEM_PROJECT_MOVES_ENABLED?: string;
 }
 
 export interface CreateCloudflareCoordinatorWorkerOptions {
@@ -98,10 +100,18 @@ async function bindingAppOptions(
 ): Promise<
 	Pick<
 		CreateD1CoordinatorAppOptions,
-		"relayAdmission" | "relayHealthInstrumentation" | "relayHealthProbes" | "inviteTokenKeys"
+		| "relayAdmission"
+		| "relayHealthInstrumentation"
+		| "relayHealthProbes"
+		| "inviteTokenKeys"
+		| "sourceAttachmentAck"
+		| "sourceAttachmentAdmin"
 	>
 > {
+	const projectMoves = env.CODEMEM_PROJECT_MOVES_ENABLED === "true";
 	return {
+		sourceAttachmentAck: projectMoves,
+		sourceAttachmentAdmin: projectMoves,
 		inviteTokenKeys: inviteTokenKeysFromEnv(env as unknown as Readonly<Record<string, unknown>>),
 		relayAdmission: await relayAdmissionFor(request, env),
 		relayHealthInstrumentation: relayHealthInstrumentation(request, env, ctx),

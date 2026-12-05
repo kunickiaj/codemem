@@ -27,6 +27,7 @@ export interface CreateBetterSqliteCoordinatorAppOptions {
 	deviceRevocation?: CoordinatorDeviceRevocationContext;
 	relayAdmission?: CoordinatorRelayAdmissionRuntimeOptions;
 	sourceAttachmentAck?: boolean;
+	sourceAttachmentAdmin?: boolean;
 	testSourceAttachmentRecovery?: boolean;
 	/**
 	 * Health for one relay group, or a list with one entry per served group. Every
@@ -53,6 +54,7 @@ export function createBetterSqliteCoordinatorApp(
 	const relayHealth = createSqliteHealthMonitor(opts.relayHealth, dbPath);
 	return createCoordinatorApp({
 		sourceAttachmentAck: opts.sourceAttachmentAck,
+		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
 		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
 		relayHealth,
 		relayHealthProbes: healthGroups(opts.relayHealth)

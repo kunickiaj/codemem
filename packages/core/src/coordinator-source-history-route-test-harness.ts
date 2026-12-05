@@ -18,6 +18,8 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 interface RouteFixture {
 	backend: DeviceRemovalBackend;
 	request(request: Request): Promise<Response> | Response;
+	/** The admin attachment path under test. Defaults to the test-only path. */
+	adminPath?: string;
 }
 
 export type WithHistoryRoute = (test: (fixture: RouteFixture) => Promise<void>) => Promise<void>;
@@ -544,7 +546,7 @@ async function testApprovalFixture(
 		recipient_device_ids: null,
 		...(createDestination ? { create_destination: true } : {}),
 	};
-	const path = TEST_SOURCE_ATTACHMENT_ADMIN_PATH;
+	const path = fixture.adminPath ?? TEST_SOURCE_ATTACHMENT_ADMIN_PATH;
 	const call = async (fields: object, caller = f.member, admin = recoveryFixtureAdmin) => {
 		const proof = signed(caller, path, { method: "POST", body: JSON.stringify(fields) });
 		const headers = new Headers(proof.init.headers);
@@ -569,7 +571,7 @@ async function testApprovalFixture(
 			...stmt(`SELECT * FROM ${table} WHERE assignment_id = ?`, key.assignmentId),
 			read: true,
 		});
-	return { ...f, key, candidate, call, preview, rowsForCandidate };
+	return { ...f, key, candidate, call, preview, rowsForCandidate, adminPath: path };
 }
 
 type ApprovalFixture = Awaited<ReturnType<typeof testApprovalFixture>>;
@@ -714,14 +716,14 @@ function verifyTestPrepareActor(withRoute: WithHistoryRoute) {
 				(await f.call({ ...prepareBody, project_hash: "private-fixture" })).response,
 				400,
 			);
-			const proof = signed(f.member, TEST_SOURCE_ATTACHMENT_ADMIN_PATH, {
+			const proof = signed(f.member, f.adminPath, {
 				method: "POST",
 				body: JSON.stringify(preview),
 			});
 			const headers = new Headers(proof.init.headers);
 			headers.set("X-Codemem-Coordinator-Admin", recoveryFixtureAdmin);
 			expectNoStore(
-				await f.send(TEST_SOURCE_ATTACHMENT_ADMIN_PATH, {
+				await f.send(f.adminPath, {
 					...proof.init,
 					headers,
 					body: JSON.stringify(prepareBody),
@@ -995,14 +997,14 @@ function verifyTestCommitRejections(withRoute: WithHistoryRoute) {
 			expectNoStore((await f.call(f.body, f.outsider)).response, 409);
 			expectNoStore((await f.call({ ...f.body, source_generation: "1" })).response, 400);
 			expectNoStore((await f.call({ ...f.body, project_hash: "private" })).response, 400);
-			const proof = signed(f.member, TEST_SOURCE_ATTACHMENT_ADMIN_PATH, {
+			const proof = signed(f.member, f.adminPath, {
 				method: "POST",
 				body: JSON.stringify(f.body),
 			});
 			const headers = new Headers(proof.init.headers);
 			headers.set("X-Codemem-Coordinator-Admin", recoveryFixtureAdmin);
 			expectNoStore(
-				await f.send(TEST_SOURCE_ATTACHMENT_ADMIN_PATH, {
+				await f.send(f.adminPath, {
 					...proof.init,
 					headers,
 					body: JSON.stringify({ ...f.body, source_generation: 2 }),
@@ -1071,4 +1073,85 @@ export function registerTestSourceCommitRouteContract(withRoute: WithHistoryRout
 	verifyTestCommitRejections(withRoute);
 	verifyTestCommitReplay(withRoute);
 	verifyAbsentDestinationDrift(withRoute);
+	verifyExcludedCreate(withRoute);
+}
+
+async function acknowledgeEveryone(f: ApprovalFixture) {
+	const participants = [f.member, f.outsider];
+	await f.backend.batch(
+		participants.map((device) =>
+			stmt(
+				`INSERT INTO presence_records(group_id, device_id, addresses_json, last_seen_at, expires_at, capabilities_json)
+				VALUES (?, ?, '[]', 'seed', '2099-01-01T00:00:00Z', ?)`,
+				f.groupId,
+				device.id,
+				JSON.stringify({ sync_features: [SOURCE_ATTACHMENT_FEATURE] }),
+			),
+		),
+	);
+	const operations = new SourceAttachmentOperations(f.backend);
+	for (const participant of participants)
+		expect(
+			await operations.acknowledgeDrained(f.key, {
+				deviceId: participant.id,
+				keyId: participant.keyId,
+				sourceGeneration: 1,
+			}),
+		).toEqual({ kind: "acknowledged" });
+}
+
+/** Prepare a created Project that leaves out the outsider, through the admin route. */
+async function prepareExcluded(f: ApprovalFixture) {
+	const candidate = { ...f.candidate, excluded_device_ids: [f.outsider.id] };
+	expectNoStore(
+		(
+			await f.call({
+				...f.candidate,
+				create_destination: undefined,
+				excluded_device_ids: [f.outsider.id],
+				action: "preview",
+			})
+		).response,
+		400,
+	);
+	const previewed = await f.call({ ...candidate, action: "preview" });
+	expectNoStore(previewed.response, 200);
+	const { manifest } = (await previewed.response.json()) as { manifest: string };
+	expect(JSON.parse(manifest)).toMatchObject({ excluded_device_ids: [f.outsider.id] });
+	expectNoStore(
+		(await f.call({ ...f.candidate, action: "prepare", approved_manifest: manifest })).response,
+		409,
+	);
+	const prepared = await f.call({ ...candidate, action: "prepare", approved_manifest: manifest });
+	expectNoStore(prepared.response, 200);
+}
+
+function verifyExcludedCreate(withRoute: WithHistoryRoute) {
+	it("creates a Project that leaves out a filtered source member, who still acknowledges", () =>
+		withRoute(async (fixture) => {
+			const f = await testApprovalFixture(fixture, "route-excluded", true);
+			await addCandidateSourceMember(f);
+			await prepareExcluded(f);
+			await acknowledgeEveryone(f);
+			const commit = { ...f.candidate, action: "commit", source_generation: 1 };
+			expectNoStore(
+				(await f.call({ ...commit, excluded_device_ids: [f.outsider.id] })).response,
+				400,
+			);
+			expectNoStore(
+				(await f.call({ ...commit, recipient_device_ids: [f.member.id, f.outsider.id] })).response,
+				409,
+			);
+			const committed = await f.call({ ...commit, recipient_device_ids: [f.member.id] });
+			expectNoStore(committed.response, 200);
+			expect(
+				await f.backend.all({
+					...stmt(
+						"SELECT device_id FROM coordinator_scope_memberships WHERE scope_id = ? ORDER BY device_id",
+						f.key.destinationScopeId,
+					),
+					read: true,
+				}),
+			).toMatchObject({ results: [{ device_id: f.member.id }] });
+		}));
 }

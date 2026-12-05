@@ -306,6 +306,12 @@ function registerCoordinatorCompatibilityAliases(cmd: Command): void {
 	});
 }
 
+/** A served coordinator takes Space-to-Project moves only when CODEMEM_PROJECT_MOVES_ENABLED is "true". */
+function servedCoordinatorOptions(dbPath: string) {
+	const projectMoves = process.env.CODEMEM_PROJECT_MOVES_ENABLED === "true";
+	return { dbPath, sourceAttachmentAck: projectMoves, sourceAttachmentAdmin: projectMoves };
+}
+
 export function buildCoordinatorCommand(): Command {
 	const { cmd, group, device, domain, invitation, request, grant } = createCoordinatorResources();
 
@@ -1085,7 +1091,7 @@ export function buildCoordinatorCommand(): Command {
 					return;
 				}
 				const dbPath = resolveDbOpt(opts) ?? DEFAULT_COORDINATOR_DB_PATH;
-				const app = createBetterSqliteCoordinatorApp({ dbPath });
+				const app = createBetterSqliteCoordinatorApp(servedCoordinatorOptions(dbPath));
 				p.intro("codemem coordinator serve");
 				const server = honoServe({ fetch: app.fetch, hostname: host, port }, (info) => {
 					// Announce success only after the socket is actually bound.

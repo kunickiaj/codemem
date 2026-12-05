@@ -294,7 +294,12 @@ function verifyReceiptConsistency(withBackend: WithBackend) {
 		}));
 }
 
-async function createFixture(backend: DeviceRemovalBackend, name: string, destinationChar: string) {
+async function createFixture(
+	backend: DeviceRemovalBackend,
+	name: string,
+	destinationChar: string,
+	{ excluded = [] }: { excluded?: string[] } = {},
+) {
 	const { key: existingKey, ops } = await seed(backend, name);
 	const key = {
 		...existingKey,
@@ -312,9 +317,12 @@ async function createFixture(backend: DeviceRemovalBackend, name: string, destin
 		sourceScopeId,
 	);
 	const options = { createDestination: true };
-	const approval = await ops.preview(key, owner.adminDeviceId, options);
-	if (approval?.audience.destination !== "absent")
+	const previewed = await ops.preview(key, owner.adminDeviceId, options);
+	if (previewed?.audience.destination !== "absent")
 		throw new Error("expected preview for an unused destination");
+	const approval = excluded.length
+		? { ...previewed, audience: { ...previewed.audience, excludedDeviceIds: excluded } }
+		: previewed;
 	expect(await ops.prepareApproved(approval, owner)).toEqual({ kind: "prepared" });
 	const acknowledge = async () => {
 		for (const participant of [sender, recipient]) {
@@ -521,7 +529,62 @@ function verifyCreateRollbackAndReplay(withBackend: WithBackend) {
 		}));
 }
 
+function verifyCreateWithExclusions(withBackend: WithBackend) {
+	it("creates the Project without a filtered-out member, who still acknowledges as a sender", () =>
+		withBackend(async (backend) => {
+			const f = await createFixture(backend, "create-excluded", "e", {
+				excluded: [recipient.deviceId],
+			});
+			const everyone = {
+				createDestination: true,
+				recipientDeviceIds: [sender.deviceId, recipient.deviceId],
+			};
+			expect(await f.ops.commit(f.key, owner.adminDeviceId, everyone)).toEqual(
+				refusal("stale_approval"),
+			);
+			await listCapability(f.exec, f.key.groupId, sender.deviceId);
+			await listCapability(f.exec, f.key.groupId, recipient.deviceId);
+			expect(await f.ops.acknowledgeDrained(f.key, sender)).toEqual({ kind: "acknowledged" });
+			expect(await f.ops.commit(f.key, owner.adminDeviceId)).toEqual(
+				refusal("missing_acknowledgments"),
+			);
+			expect(await f.ops.acknowledgeDrained(f.key, recipient)).toEqual({ kind: "acknowledged" });
+			const request = { createDestination: true, recipientDeviceIds: [sender.deviceId] };
+			expect(await f.ops.commit(f.key, owner.adminDeviceId, request)).toMatchObject({
+				kind: "committed",
+				repeated: false,
+			});
+			const created = await f.snapshot();
+			expect(created.grants.map((grant) => (grant as { device_id: string }).device_id)).toEqual([
+				sender.deviceId,
+			]);
+			const history = await f.ops.readSourceHistory(f.key.groupId, f.key.sourceScopeId);
+			expect(history?.entries.at(-1)?.participantDeviceIds.toSorted()).toEqual(
+				[recipient.deviceId, sender.deviceId].toSorted(),
+			);
+		}));
+
+	it.each([
+		["the initiator", [owner.adminDeviceId]],
+		["a device outside the Space", ["stranger"]],
+		["the same device twice", [recipient.deviceId, recipient.deviceId]],
+	])("refuses to prepare an exclusion of %s", (_case, excluded) =>
+		withBackend(async (backend) => {
+			const { key: existingKey, ops } = await seed(backend, `create-bad-exclusion-${_case}`);
+			const key = { ...existingKey, destinationScopeId: `managed-project:${"f".repeat(64)}` };
+			const previewed = await ops.preview(key, owner.adminDeviceId, { createDestination: true });
+			if (!previewed) throw new Error("expected preview for an unused destination");
+			const approval = {
+				...previewed,
+				audience: { ...previewed.audience, excludedDeviceIds: excluded },
+			};
+			expect(await ops.prepareApproved(approval, owner)).toEqual(refusal("invalid_approval"));
+		}),
+	);
+}
+
 export function registerAttachmentCommitContract(withBackend: WithBackend) {
+	verifyCreateWithExclusions(withBackend);
 	verifyAck(withBackend);
 	verifyChanges(withBackend);
 	verifyRoster(withBackend);

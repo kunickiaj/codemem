@@ -170,6 +170,8 @@ export interface CreateCoordinatorAppOptions {
 	relayHealthProbes?: readonly RelayHealthProbeEnrollment[];
 	/** Explicit opt-in for the signed source attachment ACK. No default enables it. */
 	sourceAttachmentAck?: boolean;
+	/** Explicit opt-in for the admin's Space-to-Project attachment route. No default enables it. */
+	sourceAttachmentAdmin?: boolean;
 	/** Explicit test construction for attachment admin routes. No deployed constructor sets this. */
 	testSourceAttachmentRecovery?: boolean;
 }
@@ -401,6 +403,7 @@ function registerCoordinatorRuntimeRoutes(
 	registerCoordinatorProjectMoveRoutes(app, {
 		...existingStoreAdmin,
 		sourceAttachmentAck: opts.sourceAttachmentAck,
+		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
 		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
 		authorizeRequest: (store, request) =>
 			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
