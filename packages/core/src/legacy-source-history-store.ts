@@ -7,6 +7,7 @@ import {
 	parseRequestBoundLegacySourceHistory,
 } from "./legacy-source-history.js";
 import { tableExists } from "./schema-lookups.js";
+import { normalizedCoordinatorId } from "./sync-http-client.js";
 
 const ATTEMPTS = "legacy_source_cutoff_attempts";
 const FENCES = "legacy_source_fences";
@@ -26,12 +27,22 @@ export function pinLegacySourceTransport(
 			source_scope_id TEXT PRIMARY KEY REFERENCES ${FENCES}(source_scope_id),
 			coordinator_id TEXT NOT NULL, group_id TEXT NOT NULL
 		)`);
-		const pin = db.prepare(`INSERT INTO ${TRANSPORT_SOURCES} VALUES (?, ?, ?)
-			ON CONFLICT(source_scope_id) DO UPDATE SET coordinator_id = excluded.coordinator_id
-			WHERE coordinator_id = excluded.coordinator_id AND group_id = excluded.group_id`);
-		for (const id of sources)
-			if (pin.run(id, coordinatorId, groupId).changes !== 1)
+		const existing = db.prepare<[string], { coordinator_id: string; group_id: string }>(
+			`SELECT coordinator_id, group_id FROM ${TRANSPORT_SOURCES} WHERE source_scope_id = ?`,
+		);
+		const insert = db.prepare(`INSERT INTO ${TRANSPORT_SOURCES} VALUES (?, ?, ?)`);
+		// Equivalent spellings of one coordinator URL, such as a trailing slash, name the same pin.
+		const coordinator = normalizedCoordinatorId(coordinatorId) ?? coordinatorId;
+		for (const id of sources) {
+			const pin = existing.get(id);
+			if (!pin) {
+				insert.run(id, coordinatorId, groupId);
+				continue;
+			}
+			const pinned = normalizedCoordinatorId(pin.coordinator_id) ?? pin.coordinator_id;
+			if (pinned !== coordinator || pin.group_id !== groupId)
 				throw new Error("legacy_source_history_authority_conflict");
+		}
 	}).immediate();
 }
 

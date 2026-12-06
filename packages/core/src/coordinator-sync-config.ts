@@ -8,6 +8,11 @@ export interface TestNamedAttachmentSelection {
 	readonly groupId: string;
 	readonly coordinatorUrl: string;
 	readonly sourceScopeIds: ReadonlySet<string>;
+	/**
+	 * Set for the Spaces this device belongs to when `sync_space_migration` is on. The device
+	 * then acknowledges each prepared move itself. A test fixture selection leaves it unset.
+	 */
+	readonly spaceMigration?: true;
 }
 
 function clean(value: unknown): string {
@@ -73,6 +78,8 @@ export interface CoordinatorSyncConfig {
 	syncProjectsInclude: string[];
 	syncProjectsExclude: string[];
 	syncBoundaryMigrationEnabled?: boolean;
+	/** `sync_space_migration: "on"`: take part in moving this device's Spaces into Projects. */
+	syncSpaceMigrationEnabled?: boolean;
 	syncOpsLimit: number;
 	syncCoordinatorUrl: string;
 	syncCoordinatorGroup: string;
@@ -154,6 +161,8 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncProjectsExclude: parseStringList(raw.sync_projects_exclude),
 		syncBoundaryMigrationEnabled:
 			!testNamedAttachment && parseBoundaryMigrationMode(raw.sync_boundary_migration) === "on",
+		syncSpaceMigrationEnabled:
+			!testNamedAttachment && clean(raw.sync_space_migration).toLowerCase() === "on",
 		syncOpsLimit: Math.max(1, Math.min(1000, parseIntOr(raw.sync_ops_limit, 500))),
 		syncCoordinatorUrl: clean(raw.sync_coordinator_url),
 		syncCoordinatorGroup,

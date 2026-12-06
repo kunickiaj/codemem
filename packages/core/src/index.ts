@@ -1632,6 +1632,7 @@ export {
 	executeShareProvisioning,
 	planShareProvisioning,
 } from "./share-provisioning.js";
+export { readSpaceMigrationSelection } from "./space-migration-selection.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export {
 	hasPendingSummaryDedupBackfill,

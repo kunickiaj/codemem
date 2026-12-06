@@ -16,6 +16,7 @@ import {
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
+	readSpaceMigrationSelection,
 	readViewerWriterLockOwner,
 	recordConfiguredCoordinatorHistory,
 	refreshProjectMovesBeforeSync,
@@ -1392,9 +1393,11 @@ export function syncListenerOptions(
 }
 
 async function startupSyncConfig(config: Record<string, unknown>, store: MemoryStore) {
-	const syncConfig = readCoordinatorSyncConfig(config);
-	if (!syncConfig.syncEnabled) return syncConfig;
-	const selection = syncConfig.testNamedAttachment;
+	const read = readCoordinatorSyncConfig(config);
+	if (!read.syncEnabled) return read;
+	// A Space migration selects every older Space this device belongs to at startup.
+	const selection = read.testNamedAttachment ?? readSpaceMigrationSelection(store.db, read);
+	const syncConfig = selection ? { ...read, testNamedAttachment: selection } : read;
 	if (selection) {
 		// A restart must hold the selected source before opening any sync transport.
 		pinLegacySourceTransport(
