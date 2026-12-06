@@ -1,9 +1,11 @@
 import type { Database } from "./db.js";
 import {
 	hasCommittedLegacySourceHistory,
+	readCommittedLegacyAssignment,
 	readLegacySourceHistoryState,
 } from "./legacy-source-history-store.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
+import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";
 import { tableExists } from "./schema-lookups.js";
 import { TransferPausedError } from "./transitioned-transfer-window.js";
 
@@ -90,8 +92,10 @@ type LegacySourceSend = {
 );
 
 /**
- * A null result clears only this cutoff in the caller's read snapshot. Before acknowledging a
- * pause, callers still need to drain sends that selected data in an earlier snapshot.
+ * A null result clears only this cutoff in the caller's read snapshot. A named Project move
+ * keeps the Space's audience, and the sender limits each copy to its Project's members, so
+ * copies still in the Space keep syncing there. A committed attachment this device holds no
+ * name for keeps the older rule: its participants' copies stay out of the Space.
  */
 export function legacySourceSendRefusal(
 	db: Database,
@@ -109,36 +113,44 @@ function readLegacySourceSend(
 		return "source_state_unavailable";
 	if (state.kind === "prepared") return "source_paused";
 	if (mode === "scope") return null;
-
-	const committed = hasCommittedLegacySourceHistory(db, sourceScopeId);
-	if (!copy) return committed ? "origin_unverified" : null;
+	if (!copy) return hasCommittedLegacySourceHistory(db, sourceScopeId) ? "origin_unverified" : null;
 	const row = db
 		.prepare<[number, string, string], { origin_device_id: string | null }>(
 			"SELECT origin_device_id FROM memory_items WHERE id = ? AND scope_id = ? AND import_key = ?",
 		)
 		.get(copy.memoryId, sourceScopeId, copy.importKey);
 	if (!row) return "copy_not_current";
-	if (!committed) return null;
-	return committedOriginRefusal(db, {
-		sourceScopeId,
+	const participants = unnamedCommittedParticipants(db, sourceScopeId);
+	if (!participants.size) return null;
+	return unnamedOriginRefusal(db, {
 		importKey: copy.importKey,
 		stamp: row.origin_device_id,
 		localDeviceId,
+		participants,
 	});
 }
 
-function committedOriginRefusal(
+/** Participants of committed attachments whose Project name this device never received. */
+function unnamedCommittedParticipants(db: Database, sourceScopeId: string): Set<string> {
+	return new Set(
+		readCommittedSpaceAttachments(db, sourceScopeId)
+			.filter((attachment) => !attachment.named)
+			.flatMap(({ key }) => readCommittedLegacyAssignment(db, key)?.participantDeviceIds ?? []),
+	);
+}
+
+function unnamedOriginRefusal(
 	db: Database,
 	{
-		sourceScopeId,
 		importKey,
 		stamp,
 		localDeviceId,
+		participants,
 	}: {
-		sourceScopeId: string;
 		importKey: string;
 		stamp: string | null;
 		localDeviceId: string | null | undefined;
+		participants: ReadonlySet<string>;
 	},
 ): LegacySourceCutoffRefusal | null {
 	const namespace = memorySourceNamespace(importKey);
@@ -151,9 +163,7 @@ function committedOriginRefusal(
 		(stamp?.trim() && stamp !== "local" && stamp !== namespace)
 	)
 		return "origin_conflict";
-
-	if (!hasCommittedLegacySourceHistory(db, sourceScopeId, { participantDeviceId: namespace }))
-		return null;
+	if (!participants.has(namespace)) return null;
 	// A local participant needs separate evidence that this copy did not move.
 	return namespace === localDeviceId ? "participant_author_unclassified" : "participant_origin";
 }

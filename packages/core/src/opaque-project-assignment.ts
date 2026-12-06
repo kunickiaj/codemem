@@ -5,6 +5,7 @@ import { verifiedLocalKeyId } from "./device-retirement.js";
 import {
 	attachmentKeyJson,
 	isInstalledCancelledLegacyAssignment,
+	readInstalledAttachmentKeys,
 	readLegacySourceHistoryGroup,
 	readLegacySourceHistoryState,
 	readPreparedLegacyAssignment,
@@ -296,6 +297,23 @@ function unnamedBindingCutoff(db: Database): number {
 
 function installationName(name: string): string | null {
 	return name === "" ? null : name;
+}
+
+/**
+ * Every committed attachment of one older Space installed here, with the Project name this
+ * device holds for it. Both the initiator and a participant that pulled the name have it. A
+ * null `projectName` with `named: false` means this device never received the name.
+ */
+export function readCommittedSpaceAttachments(db: Database, sourceScopeId: string | null) {
+	if (!sourceScopeId) return [];
+	const groupId = readLegacySourceHistoryGroup(db, sourceScopeId);
+	if (!groupId) return [];
+	return readInstalledAttachmentKeys(db, groupId, sourceScopeId)
+		.filter(({ state }) => state === "committed")
+		.map(({ key }) => {
+			const assignment = readPrivateProjectAssignment(db, key);
+			return { key, named: assignment !== null, projectName: assignment?.projectName ?? null };
+		});
 }
 
 /** Reads local storage only. This does not authorize a send or an acknowledgement. */
