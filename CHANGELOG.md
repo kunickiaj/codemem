@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.50.4-rc.1] - 2026-12-06
+
+This release candidate adds the opt-in move from older Spaces to Projects. It stays off unless the coordinator and every device in a Space turn it on. See [Move Spaces into Projects](docs/user-guide.md#move-spaces-into-projects).
+
+### Added
+
+- `codemem sync migration plan`, `move`, `cancel` and `refile` move each Project inside an older Space into its own Project with the same devices. Nobody gains access. A device that your sync filters already keep from a Project stays out of it. Memories without a Project become the Space's Unassigned Project. Private and deleted memories stay where they are. ([#3160](https://github.com/kunickiaj/codemem/pull/3160))
+- Devices take part in Space moves with `"sync_space_migration": "on"` in their config. A device confirms each move on its next sync and then files its own copies under the new Project. ([#3158](https://github.com/kunickiaj/codemem/pull/3158), [#3159](https://github.com/kunickiaj/codemem/pull/3159))
+- The coordinator serves Space moves only when `CODEMEM_PROJECT_MOVES_ENABLED` is `true`. It defaults to `false`. ([#3156](https://github.com/kunickiaj/codemem/pull/3156))
+
+### Changed
+
+- Once a Project has moved, a device still running an older version can keep syncing under the Space. The receiving devices file those memories under the Project, and copies left in the Space reach only the Project's devices. ([#3157](https://github.com/kunickiaj/codemem/pull/3157))
+
+### Known issues
+
+- A device that reaches the admin device only through relay can't confirm a move yet, so the move waits until you cancel it. Access doesn't change in that case.
+
 ## [0.50.3] - 2026-12-03
 
 ### Fixed
@@ -679,7 +697,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.3...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.1...HEAD
+[0.50.4-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.50.3...v0.50.4-rc.1
 [0.50.3]: https://github.com/kunickiaj/codemem/compare/v0.50.2...v0.50.3
 [0.50.2]: https://github.com/kunickiaj/codemem/compare/v0.50.1...v0.50.2
 [0.50.1]: https://github.com/kunickiaj/codemem/compare/v0.50.0...v0.50.1
