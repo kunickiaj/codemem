@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.50.4-rc.3] - 2026-12-06
+
+### Fixed
+
+- Devices can confirm a Space move again. In 0.50.4-rc.2 the admin device stopped serving the new Project's name, so every move waited until its attempt expired. ([#3165](https://github.com/kunickiaj/codemem/pull/3165))
+- `codemem sync migration move` stops at the first Project that doesn't move and reports why. It used to go on to the next Project and show an unrelated error. ([#3165](https://github.com/kunickiaj/codemem/pull/3165))
+- Devices with large Spaces serve sync snapshots quickly. Each snapshot page used to sort the whole Space, so a device with a large Space could stay busy and peers' sync timed out. The first open after upgrading builds an index for this. ([#3165](https://github.com/kunickiaj/codemem/pull/3165))
+
 ## [0.50.4-rc.2] - 2026-12-06
 
 ### Fixed
@@ -705,7 +713,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.2...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.3...HEAD
+[0.50.4-rc.3]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.2...v0.50.4-rc.3
 [0.50.4-rc.2]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.1...v0.50.4-rc.2
 [0.50.4-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.50.3...v0.50.4-rc.1
 [0.50.3]: https://github.com/kunickiaj/codemem/compare/v0.50.2...v0.50.3
