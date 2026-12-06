@@ -12,6 +12,6 @@ describe("core", () => {
 		>().toEqualTypeOf<CoordinatorAccountChangeCapabilitiesRead>();
 	});
 	it("exports a version string", () => {
-		expect(VERSION).toBe("0.50.4-rc.2");
+		expect(VERSION).toBe("0.50.4-rc.3");
 	});
 });
