@@ -791,6 +791,12 @@ CREATE INDEX IF NOT EXISTS idx_memory_items_import_key
 	ON memory_items(import_key)
 	WHERE import_key IS NOT NULL;
 
+-- Snapshot pages read one scope in (import_key, id) order. Without this index
+-- each page sorts the whole scope.
+CREATE INDEX IF NOT EXISTS idx_memory_items_scope_import_key
+	ON memory_items(scope_id, import_key, id)
+	WHERE import_key IS NOT NULL;
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
 	title, body_text, tags_text,
 	content='memory_items',

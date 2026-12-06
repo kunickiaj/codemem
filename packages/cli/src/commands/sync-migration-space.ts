@@ -216,8 +216,9 @@ async function moveSpace(space: string, opts: ProjectOpts) {
 			);
 			results.push({ project: projectName, outcome });
 			if (!opts.json) p.log.info(outcomeText(store, projectName, outcome));
-			// One attempt pauses the Space. A waiting attempt must end before the next starts.
-			if (outcome.kind === "waiting_for_devices") break;
+			// A waiting or refused attempt can leave the Space prepared, and the next Project can't
+			// start until it ends. Stop so the outcome is reported as it is.
+			if (outcome.kind !== "moved" && outcome.kind !== "already_moved") break;
 		}
 		if (opts.json)
 			process.stdout.write(`${JSON.stringify({ space: target.sourceScopeId, results })}\n`);

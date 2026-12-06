@@ -1399,6 +1399,8 @@ export function syncListenerOptions(
 				storeFactory: appOpts.storeFactory,
 				keysDir,
 				...(scopeIds && { legacySourceScopeIds: scopeIds }),
+				// The admin device serves the Project name to the move's other devices.
+				...(syncConfig.testNamedAttachment && { privateProjectAssignment: true }),
 			},
 		}),
 	};

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as core from "@codemem/core";
 import { ensureDeviceIdentity, loadPublicKey, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { refreshTestScopeRows } from "../../../core/src/scope-membership-cache-test-fixtures.js";
@@ -204,6 +205,21 @@ it("claims this device as the origin of an older unattributed memory it refiles"
 	} finally {
 		after.close();
 	}
+});
+
+it("stops at a refused Project and reports it instead of starting the next", async () => {
+	remember("space-home", "garden");
+	remember("space-home", "chores");
+	const move = vi
+		.spyOn(core, "moveSpaceProject")
+		.mockResolvedValue({ kind: "refused", reason: "attempt_expired" });
+
+	expect(await run("move", "Home")).toEqual({
+		space: "space-home",
+		results: [{ project: "chores", outcome: { kind: "refused", reason: "attempt_expired" } }],
+	});
+	expect(move).toHaveBeenCalledOnce();
+	expect(process.exitCode).toBe(1);
 });
 
 it("keeps --project and --unassigned apart", async () => {

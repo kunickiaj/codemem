@@ -199,6 +199,10 @@ export const memoryItems = sqliteTable(
 		index("idx_memory_items_scope_backfill_pending")
 			.on(table.id)
 			.where(sql`scope_id IS NULL OR scope_id = ''`),
+		// Snapshot pages read a scope in import_key order without sorting it.
+		index("idx_memory_items_scope_import_key")
+			.on(table.scope_id, table.import_key, table.id)
+			.where(sql`import_key IS NOT NULL`),
 		index("idx_memory_items_dedup_key_active_created").on(
 			table.dedup_key,
 			table.active,

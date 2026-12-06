@@ -2059,7 +2059,8 @@ function readMemorySnapshotPage(
 	}
 }
 
-function scopedSnapshotRowsReader(db: Database, effectiveScopeId: string) {
+/** Reads a scope's snapshot rows in (import_key, id) order. Exported for its query-plan test. */
+export function scopedSnapshotRowsReader(db: Database, effectiveScopeId: string) {
 	const d = drizzle(db, { schema });
 	return (token: ReturnType<typeof parseSnapshotPageToken>, batchLimit: number) =>
 		d
