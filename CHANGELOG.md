@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.50.4-rc.2] - 2026-12-06
+
+### Fixed
+
+- Turning on `sync_space_migration` no longer stops sync with peers outside the Space being moved. In 0.50.4-rc.1 it limited every peer that shared an older Space to relay, so sync stopped whenever relay wasn't working. Direct sync now keeps running, and sync continues while `move` waits for devices to confirm. ([#3163](https://github.com/kunickiaj/codemem/pull/3163))
+- A device that ran 0.50.4-rc.1 with Space migration on clears the Space holds it left behind when it starts. Those holds made it refuse full copies of those Spaces after the setting was turned off. ([#3163](https://github.com/kunickiaj/codemem/pull/3163))
+- When a Project move leaves some of the Space's devices out, other devices' copies stay in the Space, where only the Project's devices receive them. Each device moves its own memories. A device outside the Project can no longer get its copies filed into the Project. ([#3163](https://github.com/kunickiaj/codemem/pull/3163))
+
 ## [0.50.4-rc.1] - 2026-12-06
 
 This release candidate adds the opt-in move from older Spaces to Projects. It stays off unless the coordinator and every device in a Space turn it on. See [Move Spaces into Projects](docs/user-guide.md#move-spaces-into-projects).
@@ -697,7 +705,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.1...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.2...HEAD
+[0.50.4-rc.2]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.1...v0.50.4-rc.2
 [0.50.4-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.50.3...v0.50.4-rc.1
 [0.50.3]: https://github.com/kunickiaj/codemem/compare/v0.50.2...v0.50.3
 [0.50.2]: https://github.com/kunickiaj/codemem/compare/v0.50.1...v0.50.2
