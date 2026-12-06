@@ -671,12 +671,28 @@ function ensureMemoryItemsPagingIndex(db: DatabaseType): void {
 }
 
 /**
+ * Snapshot pages read one scope in (import_key, id) order. Without this index each page sorts
+ * the whole scope, so a large store can't finish serving one bootstrap.
+ */
+function ensureSnapshotPageIndex(db: DatabaseType): void {
+	if (!columnExists(db, "memory_items", "scope_id")) return;
+	if (!columnExists(db, "memory_items", "import_key")) return;
+	try {
+		db.exec(`CREATE INDEX IF NOT EXISTS idx_memory_items_scope_import_key
+			ON memory_items(scope_id, import_key, id) WHERE import_key IS NOT NULL`);
+	} catch {
+		// Keep additive compatibility best-effort for index creation.
+	}
+}
+
+/**
  * Create the indexes the sync pass reads instead of scanning every memory: a peer's rows by
- * scope, and rows by `updated_at`. Runs outside the SCHEMA_VERSION-gated block so databases
+ * scope, a scope's rows by import key for snapshot pages, and rows by `updated_at`. Runs outside the SCHEMA_VERSION-gated block so databases
  * already at the current version get them, and after it so `scope_id` exists.
  */
 function ensureMemoryItemsSyncIndexes(db: DatabaseType): void {
 	if (!tableExists(db, "memory_items")) return;
+	ensureSnapshotPageIndex(db);
 	try {
 		if (columnExists(db, "memory_items", "scope_id")) {
 			db.exec(`CREATE INDEX IF NOT EXISTS idx_memory_items_origin_active_scope

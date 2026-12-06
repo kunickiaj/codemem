@@ -2210,3 +2210,46 @@ describe("migrateLegacyDbPath", () => {
 		expect(existsSync(target)).toBe(true);
 	});
 });
+
+describe("snapshot page index", () => {
+	let tmpDir: string;
+	let db: Database;
+
+	beforeEach(() => {
+		tmpDir = mkdtempSync(join(tmpdir(), "codemem-snapshot-index-"));
+		db = new BetterSqlite3(join(tmpDir, "test.sqlite"));
+	});
+
+	afterEach(() => {
+		db.close();
+		rmSync(tmpDir, { recursive: true, force: true });
+	});
+
+	it("creates the snapshot page index on a database already marked at the current version", () => {
+		db.exec(`
+			CREATE TABLE memory_items (
+				id INTEGER PRIMARY KEY,
+				session_id INTEGER NOT NULL,
+				kind TEXT NOT NULL,
+				title TEXT NOT NULL,
+				body_text TEXT NOT NULL,
+				active INTEGER DEFAULT 1,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				scope_id TEXT,
+				import_key TEXT
+			);
+			CREATE TABLE schema_compat_state (
+				id INTEGER PRIMARY KEY,
+				applied_schema_version INTEGER NOT NULL,
+				applied_at TEXT NOT NULL
+			);
+			INSERT INTO schema_compat_state VALUES (1, ${SCHEMA_VERSION}, '2026-09-01T00:00:00Z');
+		`);
+
+		ensureAdditiveSchemaCompatibility(db);
+
+		// Devices on 0.50.x are already at this version, so the index can't live in the gated block.
+		expect(hasIndex(db, "idx_memory_items_scope_import_key")).toBe(true);
+	});
+});
