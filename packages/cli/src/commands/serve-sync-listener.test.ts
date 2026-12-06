@@ -54,5 +54,7 @@ it.each([
 	const server = serverModule.createGuardedSyncServer.mock.calls[0]?.[0];
 	expect("legacySourceOpsScopeIds" in app).toBe(narrowed);
 	expect("legacySourceScopeIds" in (server?.directNoise ?? {})).toBe(narrowed);
+	// Either way, the admin device serves the move's Project name to the other devices.
+	expect(server?.directNoise.privateProjectAssignment).toBe(true);
 	expect(fixtureSourceScopeIds(selection)).toBe(narrowed ? selection.sourceScopeIds : undefined);
 });
