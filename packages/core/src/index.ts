@@ -455,6 +455,7 @@ export {
 	coordinatorAdminReadiness,
 	isCoordinatorAdminDevice,
 	readBoundaryMigrationMode,
+	type TestNamedAttachmentSelection,
 } from "./coordinator-sync-config.js";
 export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
@@ -818,6 +819,7 @@ export {
 	resolveLegacyRecipientPolicyLocalIdentity,
 } from "./legacy-recipient-policy-projection.js";
 export {
+	clearLegacySourceTransportPins,
 	legacySourceTransportScopes,
 	pinLegacySourceTransport,
 } from "./legacy-source-history-store.js";
@@ -1713,6 +1715,7 @@ export type {
 export {
 	createSerializedDaemonTickRunner,
 	getSyncDaemonPhase,
+	holdSelectedSpaces,
 	refreshCoordinatorForDaemon,
 	runSyncDaemon,
 	setSyncDaemonError,

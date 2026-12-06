@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { syncListenerOptions } from "./serve.js";
+import { fixtureSourceScopeIds, syncListenerOptions } from "./serve.js";
 
 it("shares one listener limiter between the sync routes and the guarded server", () => {
 	const limiter = { check: () => ({ allowed: true, retryAfterS: 0 }) };
@@ -25,4 +25,34 @@ it("shares one listener limiter between the sync routes and the guarded server",
 		expect.objectContaining({ limiter, directNoise: expect.objectContaining({ storeFactory }) }),
 	);
 	expect(options).toMatchObject({ hostname: "127.0.0.1", port: 7337, createServer });
+});
+
+it.each([
+	["Space migration", true, false],
+	["a test fixture", false, true],
+])("limits the listener to its Spaces only for %s", (_case, spaceMigration, narrowed) => {
+	const serverModule = {
+		createSyncListenerLimiter: vi.fn(() => ({ check: () => ({ allowed: true, retryAfterS: 0 }) })),
+		createSyncApp: vi.fn((_options: Record<string, unknown>) => ({ fetch: vi.fn() })),
+		createGuardedSyncServer: vi.fn((_options: { directNoise: Record<string, unknown> }) => vi.fn()),
+	};
+	const selection = {
+		groupId: "group",
+		coordinatorUrl: "https://coordinator.example.test",
+		sourceScopeIds: new Set(["space"]),
+		...(spaceMigration && { spaceMigration: true as const }),
+	};
+
+	syncListenerOptions(
+		serverModule as unknown as Parameters<typeof syncListenerOptions>[0],
+		{ storeFactory: vi.fn() } as unknown as Parameters<typeof syncListenerOptions>[1],
+		{ syncHost: "127.0.0.1", syncPort: 7337, testNamedAttachment: selection },
+	);
+
+	// A Space migration names every older Space, so narrowing would put all sync on relay.
+	const app = serverModule.createSyncApp.mock.calls[0]?.[0] ?? {};
+	const server = serverModule.createGuardedSyncServer.mock.calls[0]?.[0];
+	expect("legacySourceOpsScopeIds" in app).toBe(narrowed);
+	expect("legacySourceScopeIds" in (server?.directNoise ?? {})).toBe(narrowed);
+	expect(fixtureSourceScopeIds(selection)).toBe(narrowed ? selection.sourceScopeIds : undefined);
 });

@@ -861,6 +861,8 @@ describe("serve relay wiring", () => {
 			vi.spyOn(core, "acquireViewerWriterLock").mockReturnValue({ path: "", release() {} });
 			vi.spyOn(core, "readCodememConfigFile").mockReturnValue({ sync_enabled: true });
 			vi.spyOn(core, "readCoordinatorSyncConfig").mockReturnValue({ syncEnabled: true } as never);
+			// The fixture store has no database for the startup pin cleanup.
+			vi.spyOn(core, "clearLegacySourceTransportPins").mockReturnValue(0);
 			vi.spyOn(core, "ObserverClient").mockImplementation(class {} as never);
 			vi.spyOn(core, "RawEventSweeper").mockImplementation(
 				class {

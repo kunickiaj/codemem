@@ -26,6 +26,7 @@ import { connect as connectDb, ensureAdditiveSchemaCompatibility, resolveDbPath 
 import {
 	pinLegacySourceTransport,
 	readCommittedAttachmentKeys,
+	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
 import {
 	hasLocalProjectMoves,
@@ -40,6 +41,7 @@ import {
 	refreshProjectMovesBeforeSync,
 } from "./scope-membership-cache.js";
 import type { SecretScanner } from "./secret-scanner.js";
+import { markSpaceMigrationParticipation } from "./space-migration-selection.js";
 import { advertiseMdns, mdnsEnabled } from "./sync-discovery.js";
 import { buildBaseUrl } from "./sync-http-client.js";
 import { DeviceIdentityError, ensureDeviceIdentity } from "./sync-identity.js";
@@ -250,6 +252,24 @@ export interface CoordinatorDaemonRefresh {
 	peers: Record<string, unknown>[] | null;
 }
 
+/**
+ * A test fixture pins its Spaces to the fixture transport. Space migration only stages their
+ * history for refresh, so ordinary direct and relay sync keep running for every peer.
+ */
+export function holdSelectedSpaces(db: Database, selection: TestNamedAttachmentSelection): void {
+	if (selection.spaceMigration) {
+		stageLegacySourceHistoryRefresh(db, selection.groupId, selection.sourceScopeIds);
+		markSpaceMigrationParticipation(selection);
+		return;
+	}
+	pinLegacySourceTransport(
+		db,
+		selection.coordinatorUrl,
+		selection.groupId,
+		selection.sourceScopeIds,
+	);
+}
+
 export async function refreshCoordinatorForDaemon(
 	db: Database,
 	dbPath: string,
@@ -258,12 +278,7 @@ export async function refreshCoordinatorForDaemon(
 ): Promise<CoordinatorDaemonRefresh> {
 	const config = readCoordinatorSyncConfig();
 	if (testNamedAttachment) {
-		pinLegacySourceTransport(
-			db,
-			testNamedAttachment.coordinatorUrl,
-			testNamedAttachment.groupId,
-			testNamedAttachment.sourceScopeIds,
-		);
+		holdSelectedSpaces(db, testNamedAttachment);
 		// Turning Space migration off stops taking part in moves, below. The ordinary refresh
 		// keeps presence current and releases the pinned Spaces' history holds.
 		if (

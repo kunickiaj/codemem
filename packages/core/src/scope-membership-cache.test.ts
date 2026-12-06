@@ -20,6 +20,7 @@ import {
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 	pinLegacySourceTransport,
 	readLegacySourceHistoryState,
+	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
 import {
 	clearRecipientPolicyDenyOverlay,
@@ -514,6 +515,28 @@ it("recovers a pinned source with settings off only after current authenticated 
 		fetch.mockImplementation(request);
 		await refresh();
 		expect(historyState(fixture)).toEqual({ kind: "installed", generation: 1 });
+	}));
+
+it("keeps refreshing a Space that migration staged after migration is turned off", () =>
+	withSignedScope(async (fixture) => {
+		const { local, keysDir } = fixture;
+		const { groupId, sourceScopeId } = historyTarget;
+		const key = await prepareHistoryFixture(fixture);
+		// What a device that confirmed the move left behind, with no pin and no selection now.
+		stageLegacySourceHistoryRefresh(local, groupId, new Set([sourceScopeId]));
+		const config = readCoordinatorSyncConfig({
+			sync_coordinator_url: fixtureCoordinatorUrl,
+			sync_coordinator_group: groupId,
+			sync_boundary_migration: "off",
+		});
+
+		await refreshConfiguredScopeMembershipCache(local, config, { keysDir, onlyIfStale: true });
+
+		expect(historyState(fixture)).toEqual({
+			kind: "prepared",
+			generation: 1,
+			attemptId: key.attemptId,
+		});
 	}));
 
 describe("opted-in source history refresh", () => {

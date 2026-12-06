@@ -43,7 +43,10 @@ import {
 	repositoryIdentityForWorkspace,
 	withRepositoryMappingAliasesFromIdentities,
 } from "./repository-mapping-aliases.js";
-import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
+import {
+	getEffectiveCachedScopeAuthorization,
+	pinnedKeyBinding,
+} from "./scope-membership-cache-read.js";
 import { resolveProjectScope } from "./scope-resolution.js";
 import type { MemoryStore } from "./store.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
@@ -741,7 +744,7 @@ function namedRowDecision(
 	store: NamedAttachmentStore,
 	row: NamedSourceRow,
 	{ projectName, unnamedBeforeBinding }: ReturnType<typeof readyNamedAssignment>,
-	{ duplicateCopy }: { duplicateCopy: boolean },
+	{ duplicateCopy, sameAudience }: { duplicateCopy: boolean; sameAudience: boolean },
 ): keyof NamedMoveCounts | null {
 	const storedName = normalizedName(row.project ?? row.session_project);
 	// An older replicated session can lack a name. Only two different names conflict.
@@ -754,7 +757,59 @@ function namedRowDecision(
 		return boundBeforeAssignment(store.db, row.import_key, unnamedBeforeBinding) ? "moved" : null;
 	}
 	if (projectName === null && isUnprovenLocalRow(store, row)) return null;
+	if (!sameAudience) return null;
 	return "relabeled";
+}
+
+const AUDIENCE_MISMATCH = "named_attachment_audience_mismatch";
+
+/**
+ * Whether everyone in the Space can also write the moved Project. Only then are other devices'
+ * copies filed in the Project. A copy doesn't record who delivered it, and a member the Project
+ * leaves out could claim another author. When the Project left someone out, those copies stay in
+ * the Space, where only the Project's members receive them, and each author moves its own.
+ *
+ * Everyone the move listed as a Space member counts, and so does anyone in the Space now. Once
+ * any of them is outside the Project, the move records it and stays that way, because a member
+ * who later leaves could already have delivered a copy.
+ */
+function spaceAudienceMatchesProject(store: NamedAttachmentStore, key: AttachmentKey): boolean {
+	const { db } = store;
+	db.exec(`CREATE TABLE IF NOT EXISTS ${AUDIENCE_MISMATCH} (attempt_id TEXT PRIMARY KEY NOT NULL)`);
+	const recorded = db
+		.prepare(`SELECT 1 FROM ${AUDIENCE_MISMATCH} WHERE attempt_id = ?`)
+		.get(key.attemptId);
+	if (recorded) return false;
+	if (audienceInProject(store, key)) return true;
+	db.prepare(`INSERT OR IGNORE INTO ${AUDIENCE_MISMATCH}(attempt_id) VALUES (?)`).run(
+		key.attemptId,
+	);
+	return false;
+}
+
+function audienceInProject({ db, deviceId }: NamedAttachmentStore, key: AttachmentKey): boolean {
+	const current = db
+		.prepare<[string], string>(
+			"SELECT DISTINCT device_id FROM scope_memberships WHERE scope_id = ? AND status = 'active'",
+		)
+		.pluck()
+		.all(key.sourceScopeId);
+	const listed = readCommittedLegacyAssignment(db, key)?.participantDeviceIds ?? [];
+	const peerKey = db.prepare<
+		[string],
+		{ pinned_fingerprint: string | null; public_key: string | null }
+	>("SELECT pinned_fingerprint, public_key FROM sync_peers WHERE peer_device_id = ?");
+	return [...new Set([...listed, ...current])].every((member) => {
+		if (member === deviceId) return true;
+		const pin = peerKey.get(member);
+		const binding = pin && pinnedKeyBinding(pin);
+		if (!binding) return false;
+		return getEffectiveCachedScopeAuthorization(db, {
+			deviceId: member,
+			scopeId: key.destinationScopeId,
+			...binding,
+		}).authorized;
+	});
 }
 
 function relabelNamedRow(db: Database, key: AttachmentKey, row: NamedSourceRow) {
@@ -915,8 +970,10 @@ function namedMoveBatch(
 	const destinationCopy = db.prepare<[string, string]>(
 		"SELECT 1 FROM memory_items WHERE import_key = ? AND scope_id = ? LIMIT 1",
 	);
+	const sameAudience = spaceAudienceMatchesProject(store, key);
 	for (const row of rows) {
 		const decision = namedRowDecision(store, row, assignment, {
+			sameAudience,
 			duplicateCopy:
 				duplicated.has(copyScopeKey(row.import_key, key.sourceScopeId)) ||
 				Boolean(destinationCopy.get(row.import_key, key.destinationScopeId)),

@@ -46,6 +46,28 @@ export function pinLegacySourceTransport(
 	}).immediate();
 }
 
+/**
+ * Removes every transport pin. Only a test fixture pins Spaces now, so a device without one
+ * clears pins that an earlier Space migration release left behind. Those pins sent all of the
+ * device's sync through relay and refused Space snapshots once migration was turned off.
+ * Returns how many pins it removed.
+ */
+export function clearLegacySourceTransportPins(db: Database): number {
+	if (!tableExists(db, TRANSPORT_SOURCES)) return 0;
+	return db.prepare(`DELETE FROM ${TRANSPORT_SOURCES}`).run().changes;
+}
+
+/** The older Spaces of a group whose history this device has staged for refresh. */
+export function stagedLegacySourceIds(db: Database, groupId: string): Set<string> {
+	if (!tableExists(db, FENCES)) return new Set();
+	return new Set(
+		db
+			.prepare<[string], string>(`SELECT source_scope_id FROM ${FENCES} WHERE group_id = ?`)
+			.pluck()
+			.all(groupId),
+	);
+}
+
 export function pinnedLegacySourceTransports(db: Database) {
 	if (!tableExists(db, TRANSPORT_SOURCES)) return [];
 	return db
