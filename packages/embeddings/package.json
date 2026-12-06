@@ -1,6 +1,6 @@
 {
 	"name": "@codemem/embeddings",
-	"version": "0.50.3",
+	"version": "0.50.4-rc.1",
 	"type": "module",
 	"types": "./dist/index.d.ts",
 	"exports": {
