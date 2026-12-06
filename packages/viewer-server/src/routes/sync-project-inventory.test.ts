@@ -2,8 +2,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listRecipientPolicyReview, MemoryStore } from "@codemem/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectInventoryRowsForWorkspace, syncRoutes } from "./sync.js";
+
+// A remembered memory queues an embedding, and closing the store waits for it. Loading the
+// local model takes seconds, which these tests don't need.
+beforeEach(() => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
 
 it("starts the Projects worker from source without reading inventory on the Viewer connection", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "codemem-project-inventory-"));
