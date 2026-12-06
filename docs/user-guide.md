@@ -158,11 +158,11 @@ codemem sync migration move "Home"
 ```
 
 `plan` lists the Space's Projects, how many shared memories each has, and which devices stay out. `move` moves
-each Project in turn. While one Project moves, the Space pauses sync for up to 10 minutes until every device in
-it confirms. Devices confirm on their next sync, so keep them online. Each device fetches the new Project's
-name from the admin device over a direct connection, so a device that reaches the admin device only through
-relay can't confirm yet. If one doesn't confirm, `move` stops and
-says so. Run it again once that device syncs, or end the attempt so the Space resumes:
+each Project in turn. For each Project, `move` waits up to 10 minutes for every device in the Space to confirm.
+Sync keeps running while it waits. Devices confirm on their next sync, so keep them online. Each device fetches
+the new Project's name from the admin device over a direct connection, so a device that reaches the admin
+device only through relay can't confirm yet. If one doesn't confirm, `move` stops and says so. Run it again
+once that device syncs, or end the attempt:
 
 ```fish
 codemem sync migration cancel "Home" --project garden

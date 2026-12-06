@@ -18,6 +18,7 @@ import {
 import {
 	installAuthoritativeLegacySourceHistory,
 	pinnedLegacySourceTransports,
+	stagedLegacySourceIds,
 	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
 import { sendProjectInventory } from "./project-inventory-client.js";
@@ -1007,7 +1008,12 @@ export async function refreshConfiguredScopeMembershipCache(
 		return { status: "skipped", coordinatorId: null, groups: [] };
 	}
 	const coordinatorId = authorityId(syncConfig.syncCoordinatorUrl);
-	const sources = configuredLegacySources(db, coordinatorId, options?.legacySourcesByGroup);
+	const sources = configuredLegacySources(
+		db,
+		coordinatorId,
+		syncConfig.syncCoordinatorGroups,
+		options?.legacySourcesByGroup,
+	);
 	if (options?.onlyIfStale && !sources.size && !configuredScopeCacheNeedsRefresh(db, syncConfig)) {
 		return {
 			status: "skipped",
@@ -1028,12 +1034,25 @@ export async function refreshConfiguredScopeMembershipCache(
 	});
 }
 
+/**
+ * The older Spaces whose history each refresh fetches: an explicit selection, pinned test
+ * fixtures, and every Space a Space migration staged in a configured group. A staged Space keeps
+ * refreshing with migration off, so a device that confirmed a move still learns when it commits.
+ */
 function configuredLegacySources(
 	db: Database,
 	coordinatorId: string,
+	groupIds: readonly string[],
 	selected?: ReadonlyMap<string, ReadonlySet<string>>,
 ) {
 	const result = new Map(Array.from(selected ?? [], ([group, ids]) => [group, new Set(ids)]));
+	for (const groupId of groupIds) {
+		const staged = stagedLegacySourceIds(db, groupId);
+		if (!staged.size) continue;
+		const ids = result.get(groupId) ?? new Set<string>();
+		for (const id of staged) ids.add(id);
+		result.set(groupId, ids);
+	}
 	for (const pin of pinnedLegacySourceTransports(db)) {
 		if (authorityId(pin.coordinator_id) !== coordinatorId) continue;
 		const ids = result.get(pin.group_id) ?? new Set<string>();

@@ -165,7 +165,8 @@ async function committedFixture({
 		state: "prepared",
 		initiatorDeviceId: deviceId,
 		initiatorKeyId: EXPECTED_KEY_ID,
-		participantDeviceIds: [deviceId, peer],
+		// The coordinator lists every member of the Space, including ones the Project leaves out.
+		participantDeviceIds: [deviceId, peer, ...sourceOnly],
 		createsDestination: true,
 	};
 	install([prepared]);
@@ -219,6 +220,14 @@ function addCopy(
 		author,
 	);
 	return entityId;
+}
+
+/** A copy filed in the Project before this Space gained a member the Project leaves out. */
+function fileInProject(key: { destinationScopeId: string }, importKey: string) {
+	db.prepare("UPDATE memory_items SET scope_id = ? WHERE import_key = ?").run(
+		key.destinationScopeId,
+		importKey,
+	);
 }
 
 function scopeOf(key: string) {
@@ -485,6 +494,70 @@ it("sweeps a row that reuses the ID of a deleted row it already passed", async (
 	expect(scopeOf(arrived)).toBe(f.key.destinationScopeId);
 });
 
+it("files other devices' copies only when everyone in the Space is in the Project", async () => {
+	const outsider = "fixture-outsider";
+	insertTestPeer(db, outsider);
+	const f = await committedFixture({ sourceOnly: [outsider] });
+	// A copy the outsider delivered before this device installed the move, claiming a member
+	// wrote it. Nothing records who delivered a copy, so it looks like the member's own.
+	const claimed = addCopy(9, { author: peer, verified: false });
+	const shared = addCopy(2, { author: peer });
+	const mine = addCopy(3);
+
+	expect(
+		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+	).toMatchObject({ moved: 1, relabeled: 0 });
+	expect(scopeOf(claimed)).toBe(request.sourceScopeId);
+	expect(scopeOf(shared)).toBe(request.sourceScopeId);
+	expect(scopeOf(mine)).toBe(f.key.destinationScopeId);
+
+	// The outsider leaving the Space later doesn't let a full sweep file its earlier copy.
+	db.prepare("DELETE FROM scope_memberships WHERE scope_id = ? AND device_id = ?").run(
+		request.sourceScopeId,
+		outsider,
+	);
+	expect(
+		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+	).toMatchObject({ relabeled: 0 });
+	expect(scopeOf(claimed)).toBe(request.sourceScopeId);
+});
+
+it("keeps other devices' copies in the Space after a later member outside the Project leaves", async () => {
+	const f = await committedFixture();
+	const late = "fixture-late-joiner";
+	insertTestPeer(db, late);
+	db.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+		VALUES (?,?,'member','active',1,?)`).run(request.sourceScopeId, late, now);
+	const delivered = addCopy(1, { author: peer, verified: false });
+	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+	expect(scopeOf(delivered)).toBe(request.sourceScopeId);
+
+	db.prepare("DELETE FROM scope_memberships WHERE scope_id = ? AND device_id = ?").run(
+		request.sourceScopeId,
+		late,
+	);
+	expect(
+		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+	).toMatchObject({ relabeled: 0 });
+	expect(scopeOf(delivered)).toBe(request.sourceScopeId);
+});
+
+it("counts a member the move listed even if it left before this device's first sweep", async () => {
+	const outsider = "fixture-outsider";
+	insertTestPeer(db, outsider);
+	const f = await committedFixture({ sourceOnly: [outsider] });
+	const delivered = addCopy(1, { author: peer, verified: false });
+	db.prepare("DELETE FROM scope_memberships WHERE scope_id = ? AND device_id = ?").run(
+		request.sourceScopeId,
+		outsider,
+	);
+
+	expect(
+		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
+	).toMatchObject({ relabeled: 0 });
+	expect(scopeOf(delivered)).toBe(request.sourceScopeId);
+});
+
 it("sends a copy still in the Space only to the moved Project's members", async () => {
 	const outsider = "fixture-outsider";
 	insertTestPeer(db, outsider);
@@ -618,7 +691,7 @@ it("skips a late write into a moved Project from a Space member outside it", asy
 	insertTestPeer(db, outsider);
 	const f = await committedFixture({ sourceOnly: [outsider] });
 	const received = addCopy(1, { author: peer });
-	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+	fileInProject(f.key, received);
 	const injected = `memory-source-v1:${Buffer.from(outsider).toString("base64url")}:00000000-0000-4000-8000-000000000088`;
 	const unrelated = `${injected}-other`;
 
@@ -730,7 +803,7 @@ it("keeps a Space snapshot from a device outside the Project off the moved copy"
 	insertTestPeer(db, outsider);
 	const f = await committedFixture({ sourceOnly: [outsider] });
 	const received = addCopy(1, { author: peer });
-	await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment);
+	fileInProject(f.key, received);
 
 	expect(
 		mergeBootstrapSnapshot(db, outsider, [spaceSnapshotItem(received, 4)], spaceReset()).ok,
@@ -754,7 +827,8 @@ it("takes a new memory for a moved Project from a Space snapshot only from its m
 	await restampAllCommittedNamedAttachments(f.store, recordScopeReassignment);
 
 	expect(scopeOf(injected)).toBeUndefined();
-	expect(scopeOf(shared)).toBe(f.key.destinationScopeId);
+	// With a member outside the Project, other devices' copies stay in the Space.
+	expect(scopeOf(shared)).toBe(request.sourceScopeId);
 });
 
 it("keeps the Project name when an older device's snapshot omits it", async () => {

@@ -7,17 +7,28 @@ import type { TestNamedAttachmentSelection } from "./coordinator-sync-config.js"
 import { verifiedLocalKeyId } from "./device-retirement.js";
 import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
 import {
+	clearLegacySourceTransportPins,
 	installAuthoritativeLegacySourceHistory,
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 	pinLegacySourceTransport,
+	pinnedLegacySourceTransports,
+	stagedLegacySourceIds,
+	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
 import {
 	getOrCreateOpaqueProjectAssignment,
 	readPrivateProjectAssignment,
 } from "./opaque-project-assignment.js";
-import { readSpaceMigrationSelection } from "./space-migration-selection.js";
+import {
+	markSpaceMigrationParticipation,
+	readSpaceMigrationSelection,
+	spaceMigrationActive,
+} from "./space-migration-selection.js";
+import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import { holdSelectedSpaces } from "./sync-daemon.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
+import { getSyncResetState } from "./sync-replication.js";
 import { advanceTestNamedAttachmentDevice } from "./test-named-attachment-device.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -105,6 +116,56 @@ it("keeps one pin for equivalent spellings of the coordinator URL", () => {
 	expect(() =>
 		pinLegacySourceTransport(db, "https://elsewhere.example.test", groupId, new Set([source])),
 	).toThrow("legacy_source_history_authority_conflict");
+});
+
+it("stages a Space migration's Spaces without pinning them, and pins only a test fixture", () => {
+	addScope(source);
+	const migration = readSpaceMigrationSelection(db, enabled);
+	if (!migration) throw new Error("fixture selection missing");
+
+	// History an earlier run staged doesn't mean this process takes part.
+	stageLegacySourceHistoryRefresh(db, groupId, new Set([source]));
+	expect(spaceMigrationActive(db, enabled)).toBe(false);
+
+	holdSelectedSpaces(db, migration);
+	expect(pinnedLegacySourceTransports(db)).toEqual([]);
+	expect(stagedLegacySourceIds(db, groupId)).toEqual(new Set([source]));
+	expect(spaceMigrationActive(db, enabled)).toBe(true);
+	markSpaceMigrationParticipation();
+
+	holdSelectedSpaces(db, selection(false));
+	expect(pinnedLegacySourceTransports(db).map((pin) => pin.source_scope_id)).toEqual([source]);
+});
+
+it("clears the pins an earlier release left, so a Space snapshot applies again", () => {
+	addScope(source);
+	// What 0.50.4-rc.1 wrote when the setting was on.
+	pinLegacySourceTransport(db, coordinatorUrl, groupId, new Set([source]));
+	installAuthoritativeLegacySourceHistory(
+		db,
+		{
+			groupId,
+			sourceScopeId: source,
+			request_nonce: "n",
+			version: 2,
+			complete: true,
+			sourceGeneration: 0,
+			entries: [],
+		},
+		{ groupId, sourceScopeId: source, nonce: "n" },
+	);
+	const reset = {
+		...getSyncResetState(db, source),
+		scope_id: source,
+		baseline_cursor: "2026-12-06T00:00:00.000Z|fixture",
+		reset_required: true as const,
+		reason: "generation_mismatch" as const,
+	};
+	const apply = () => mergeBootstrapSnapshot(db, "fixture-peer", [], reset);
+	expect(apply).toThrow("transfer_paused");
+
+	expect(clearLegacySourceTransportPins(db)).toBe(1);
+	expect(apply().ok).toBe(true);
 });
 
 function preparedMove() {

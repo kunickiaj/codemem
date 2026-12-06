@@ -82,6 +82,8 @@ vi.mock("@codemem/core", async (original) => ({
 	readCodememConfigFile: mocks.readConfig,
 	readCodememConfigFileAtPath: mocks.readAtPath,
 	readCoordinatorSyncConfig: mocks.syncConfig,
+	// The fixture store has no database for the startup pin cleanup.
+	clearLegacySourceTransportPins: () => 0,
 	runSyncDaemon: vi.fn(() => {
 		throw new Error("Unexpected sync daemon");
 	}),

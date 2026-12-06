@@ -5,12 +5,13 @@ import { dirname, join } from "node:path";
 import * as p from "@clack/prompts";
 import {
 	canonicalViewerDbPath,
+	clearLegacySourceTransportPins,
+	holdSelectedSpaces,
 	initDatabase,
 	isEmbeddingDisabled,
 	isViewerWriterLockHeld,
 	type MemoryStore,
 	ObserverClient,
-	pinLegacySourceTransport,
 	probeRequiredNativeRuntime,
 	RawEventSweeper,
 	readCodememConfigFile,
@@ -26,6 +27,7 @@ import {
 	runProjectMoves,
 	runSyncDaemon,
 	type SyncDaemonTickCallback,
+	type TestNamedAttachmentSelection,
 	VERSION,
 	type ViewerWriterLock,
 	viewerPidFilePaths,
@@ -1351,6 +1353,16 @@ async function openViewerStore(
 }
 
 /**
+ * The Spaces a test fixture limits to its own transport. A Space migration selection names
+ * every older Space this device is in, so it never narrows the listener or relay routes.
+ */
+export function fixtureSourceScopeIds(
+	selection?: TestNamedAttachmentSelection,
+): ReadonlySet<string> | undefined {
+	return selection && !selection.spaceMigration ? selection.sourceScopeIds : undefined;
+}
+
+/**
  * The sync listener is network-facing, so it runs on the guarded server. Its
  * routes and any direct Noise streams share one request limiter.
  */
@@ -1366,7 +1378,7 @@ export function syncListenerOptions(
 	>,
 ) {
 	const limiter = serverModule.createSyncListenerLimiter();
-	const scopeIds = syncConfig.testNamedAttachment?.sourceScopeIds;
+	const scopeIds = fixtureSourceScopeIds(syncConfig.testNamedAttachment);
 	const syncApp = serverModule.createSyncApp({
 		...appOpts,
 		...(scopeIds && {
@@ -1398,14 +1410,12 @@ async function startupSyncConfig(config: Record<string, unknown>, store: MemoryS
 	// A Space migration selects every older Space this device belongs to at startup.
 	const selection = read.testNamedAttachment ?? readSpaceMigrationSelection(store.db, read);
 	const syncConfig = selection ? { ...read, testNamedAttachment: selection } : read;
+	// Only a test fixture pins Spaces. Pins an earlier Space migration release left behind would
+	// keep this device's sync on relay and refuse Space snapshots.
+	if (!read.testNamedAttachment) clearLegacySourceTransportPins(store.db);
 	if (selection) {
-		// A restart must hold the selected source before opening any sync transport.
-		pinLegacySourceTransport(
-			store.db,
-			selection.coordinatorUrl,
-			selection.groupId,
-			selection.sourceScopeIds,
-		);
+		// A restart must hold the selected Spaces before opening any sync transport.
+		holdSelectedSpaces(store.db, selection);
 	} else {
 		await refreshProjectMovesBeforeSync(store.db, syncConfig, {
 			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
@@ -1429,7 +1439,7 @@ function createServeSyncTransports(
 				config,
 				keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
 				signal,
-				legacySourceScopeIds: testNamedAttachment?.sourceScopeIds,
+				legacySourceScopeIds: fixtureSourceScopeIds(testNamedAttachment),
 				log: logRelay,
 			})
 		: null;

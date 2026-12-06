@@ -30,14 +30,16 @@ import {
 	trustCoordinatorPeersWithSharedManagedScopes,
 } from "./coordinator-runtime.js";
 import { recordHighestObservedDirectSignatureVersion } from "./db.js";
-import { pinLegacySourceTransport } from "./legacy-source-history-store.js";
+import { stageLegacySourceHistoryRefresh } from "./legacy-source-history-store.js";
 import { getRetirementPeer, retainRetirementPeerTrust } from "./memory-retirement-trust.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { removePeerFromThisDevice } from "./peer-removal.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { markSpaceMigrationParticipation } from "./space-migration-selection.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
+import { holdSelectedSpaces } from "./sync-daemon.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 import { syncProjectAllowed } from "./sync-replication.js";
@@ -84,10 +86,11 @@ it.each(["off", "on"] as const)(
 );
 
 it.each([
-	["one group whose Space sync picked up", ["team-a"], true, true],
-	["a Space that sync hasn't picked up since it started", ["team-a"], false, false],
-	["more than one group", ["team-a", "team-b"], true, false],
-])("claims the Space attachment capability only for %s", async (_case, groups, pinned, claims) => {
+	["one group whose Space this process's sync runs with", ["team-a"], "running", true],
+	["a Space that sync hasn't picked up since it started", ["team-a"], "none", false],
+	["a Space only an earlier run staged", ["team-a"], "staged", false],
+	["more than one group", ["team-a", "team-b"], "running", false],
+])("claims the Space attachment capability only for %s", async (_case, groups, sync, claims) => {
 	const keysDir = mkdtempSync(join(tmpdir(), "space-migration-presence-"));
 	const db = new Database(":memory:");
 	const post = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
@@ -100,8 +103,15 @@ it.each([
 			'active', 'seed', 'seed')`).run();
 		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
 			updated_at) VALUES ('space', ?, 'member', 'active', 1, 'seed')`).run(deviceId);
-		if (pinned)
-			pinLegacySourceTransport(db, "https://coord.example.test", "team-a", new Set(["space"]));
+		const selection = {
+			groupId: "team-a",
+			coordinatorUrl: "https://coord.example.test",
+			sourceScopeIds: new Set(["space"]),
+			spaceMigration: true as const,
+		};
+		if (sync === "running") holdSelectedSpaces(db, selection);
+		// History staged on disk by an earlier run that this process isn't running with.
+		if (sync === "staged") stageLegacySourceHistoryRefresh(db, "team-a", new Set(["space"]));
 		await registerCoordinatorPresence(
 			{ db, dbPath: ":memory:" },
 			readCoordinatorSyncConfig({
@@ -118,6 +128,7 @@ it.each([
 			expect(body.capabilities.sync_features.includes("project_source_attachment_v2")).toBe(claims);
 		}
 	} finally {
+		markSpaceMigrationParticipation();
 		post.mockRestore();
 		db.close();
 		rmSync(keysDir, { recursive: true, force: true });

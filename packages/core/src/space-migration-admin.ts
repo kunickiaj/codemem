@@ -13,10 +13,10 @@ import { parseRequestBoundLegacySourceHistory } from "./legacy-source-history.js
 import {
 	installAuthoritativeLegacySourceHistory,
 	isInstalledCancelledLegacyAssignment,
-	pinLegacySourceTransport,
 	readCommittedLegacyAssignment,
 	readLegacySourceHistoryState,
 	readPreparedLegacyAssignment,
+	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
 import {
 	getOrCreateOpaqueProjectAssignment,
@@ -338,12 +338,7 @@ export async function moveSpaceProject(
 ): Promise<SpaceProjectOutcome> {
 	const coordinator = new Coordinator(options);
 	const { db, groupId, sourceScopeId } = options;
-	pinLegacySourceTransport(
-		db,
-		options.config.syncCoordinatorUrl,
-		groupId,
-		new Set([sourceScopeId]),
-	);
+	stageLegacySourceHistoryRefresh(db, groupId, new Set([sourceScopeId]));
 	await refreshHistory(options, coordinator);
 	const key = assignmentFor(options, projectName);
 	if (readCommittedLegacyAssignment(db, key)) return { kind: "already_moved" };
