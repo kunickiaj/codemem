@@ -608,7 +608,7 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 			() => onPhaseChange?.("running"),
 		);
 
-		const timer = setInterval(runTick, intervalS * 1000);
+		const timer = setInterval(scheduledDaemonTick(runTick, dbPath, keysDir), intervalS * 1000);
 		setTimeout(runTick, 0).unref?.();
 		const stopMaintenance = startRelayMaintenanceTimer(daemonReachability(options));
 
@@ -628,6 +628,47 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 			signal.addEventListener("abort", cleanup, { once: true });
 		}
 	});
+}
+
+/**
+ * Renews this device's coordinator presence while a tick runs past the next interval. A first
+ * Space move backs up the whole store and files its rows in one tick, which can outlast the
+ * presence lifetime. The coordinator then reports the device unavailable and stops the move.
+ * Renewals don't overlap, and a failed one waits for the next interval.
+ */
+/** Each interval starts a tick, or renews presence when the last tick is still running. */
+export function scheduledDaemonTick(
+	runTick: () => boolean,
+	dbPath: string,
+	keysDir?: string,
+	renewPresence: () => unknown = createLongTickPresenceRenewal(dbPath, keysDir),
+) {
+	return () => {
+		if (!runTick()) void renewPresence();
+	};
+}
+
+export function createLongTickPresenceRenewal(
+	dbPath: string,
+	keysDir?: string,
+	register: typeof registerCoordinatorPresence = registerCoordinatorPresence,
+): () => Promise<void> {
+	let renewing: Promise<void> | null = null;
+	return () => {
+		renewing ??= (async () => {
+			let db: Database | undefined;
+			try {
+				db = connectDb(dbPath);
+				await register({ db, dbPath }, readCoordinatorSyncConfig(), { keysDir });
+			} catch {
+				// The next interval or tick tries again.
+			} finally {
+				db?.close();
+				renewing = null;
+			}
+		})();
+		return renewing;
+	};
 }
 
 export function createSerializedDaemonTickRunner(
