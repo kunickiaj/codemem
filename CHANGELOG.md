@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.50.4-rc.4] - 2026-12-06
+
+### Fixed
+
+- A device that holds part of a large Space and has no sync position with a peer for it now finishes merging that peer's snapshot. It applies each page as it arrives and continues from the saved page on the next pass. Before, the download restarted every pass, never finished, and kept the peer busy. ([#3167](https://github.com/kunickiaj/codemem/pull/3167))
+- Devices that reach the admin device only through relay can confirm a Space move. They fetch the new Project's name over the encrypted relay connection. ([#3168](https://github.com/kunickiaj/codemem/pull/3168))
+- A device stays available to the coordinator while a long sync tick runs, such as its first Space move on a large store. Before, its presence expired and `move` stopped at the next Project. ([#3169](https://github.com/kunickiaj/codemem/pull/3169))
+
 ## [0.50.4-rc.3] - 2026-12-06
 
 ### Fixed
@@ -713,7 +721,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.3...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.4...HEAD
+[0.50.4-rc.4]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.3...v0.50.4-rc.4
 [0.50.4-rc.3]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.2...v0.50.4-rc.3
 [0.50.4-rc.2]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.1...v0.50.4-rc.2
 [0.50.4-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.50.3...v0.50.4-rc.1
