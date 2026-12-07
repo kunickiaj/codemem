@@ -685,6 +685,33 @@ function ensureSnapshotPageIndex(db: DatabaseType): void {
 	}
 }
 
+const REPLICATION_OPS_SCOPE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_replication_ops_scope_created
+	ON replication_ops(scope_id, created_at, op_id, device_id, clock_device_id)`;
+
+/**
+ * A peer pulls this device's own ops in one scope, in (created_at, op_id) order. The author
+ * columns let the scan skip other devices' ops from the index instead of reading each op's row,
+ * so a first pull in a large Space doesn't read every op in it. A store with the older,
+ * narrower index rebuilds it once.
+ */
+function ensureReplicationOpsScopeIndex(db: DatabaseType): void {
+	if (!tableExists(db, "replication_ops")) return;
+	if (!columnExists(db, "replication_ops", "scope_id")) return;
+	try {
+		const columns = db
+			.prepare("SELECT name FROM pragma_index_info('idx_replication_ops_scope_created')")
+			.pluck()
+			.all();
+		if (columns.includes("clock_device_id")) return;
+		db.transaction(() => {
+			db.exec("DROP INDEX IF EXISTS idx_replication_ops_scope_created");
+			db.exec(REPLICATION_OPS_SCOPE_INDEX_SQL);
+		})();
+	} catch {
+		// Keep additive compatibility best-effort for index creation.
+	}
+}
+
 /**
  * Create the indexes the sync pass reads instead of scanning every memory: a peer's rows by
  * scope, a scope's rows by import key for snapshot pages, and rows by `updated_at`. Runs outside the SCHEMA_VERSION-gated block so databases
@@ -1175,6 +1202,7 @@ export function ensureAdditiveSchemaCompatibility(db: DatabaseType): void {
 	// exist before its first creation. Later opens only check sqlite_master.
 	ensureMemoryAggregateIndex(db);
 	ensureMemoryItemsSyncIndexes(db);
+	ensureReplicationOpsScopeIndex(db);
 	ensureUsageEventsAggregateIndex(db);
 	ensureSyncStatusIndexes(db);
 	ensureProjectInventoryIndex(db);
@@ -1862,9 +1890,7 @@ function applyAdditiveSchemaCompatibility(
 		if (tableExists(db, "replication_ops")) {
 			addColumnIfMissing(db, "replication_ops", "scope_id", "TEXT");
 			try {
-				db.exec(
-					"CREATE INDEX IF NOT EXISTS idx_replication_ops_scope_created ON replication_ops(scope_id, created_at, op_id)",
-				);
+				db.exec(REPLICATION_OPS_SCOPE_INDEX_SQL);
 			} catch {
 				// Keep additive compatibility best-effort for index creation.
 			}
