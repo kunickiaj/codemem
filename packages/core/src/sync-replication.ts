@@ -5192,7 +5192,8 @@ function skipOwnRetiredOrAppliedOp(
 			.where(eq(schema.replicationOps.op_id, op.op_id))
 			.get() !== undefined;
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
-	if (!applied && op.op_type === "delete") recordAuthorizedTombstone(db, op, options, move);
+	if (!applied && op.op_type === "delete")
+		recordAuthorizedTombstone(db, op, { options, move, localDeviceId });
 	return applied;
 }
 
@@ -5558,11 +5559,30 @@ function inboundDeleteMetadata(
  * too: its author deleted the memory at that clock, so no upsert of theirs at or
  * before it is current.
  */
+/**
+ * The first stored copy of a memory that a sender may change. With only protected local copies,
+ * the sender's copy is absent here, so its delete is still remembered.
+ */
+function firstChangeableCopy(
+	db: Database,
+	importKey: string,
+	sender: { deviceId: string; localDeviceId: string },
+): { origin_device_id: string | null } | undefined {
+	const kept = protectedLocalCopyIds(db, importKey, sender);
+	const rows = db
+		.prepare("SELECT id, origin_device_id FROM memory_items WHERE import_key = ? ORDER BY id")
+		.all(importKey) as Array<{ id: number; origin_device_id: string | null }>;
+	return rows.find((row) => !kept.includes(row.id));
+}
+
 function recordAuthorizedTombstone(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
-	move: MoveArrivalPlan | null,
+	{
+		options,
+		move,
+		localDeviceId,
+	}: { options: ApplyReplicationOpsOptions; move: MoveArrivalPlan | null; localDeviceId: string },
 ): void {
 	if (op.entity_type !== "memory_item") return;
 	const author = cleanText(op.clock_device_id);
@@ -5572,13 +5592,11 @@ function recordAuthorizedTombstone(
 		options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId,
 	);
 	if (sender !== author) return;
-	const stored = (
-		move
-			? db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").get(move.copyId)
-			: db
-					.prepare("SELECT origin_device_id FROM memory_items WHERE import_key = ? LIMIT 1")
-					.get(op.entity_id)
-	) as { origin_device_id: string | null } | undefined;
+	const stored = move
+		? (db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").get(move.copyId) as
+				| { origin_device_id: string | null }
+				| undefined)
+		: firstChangeableCopy(db, op.entity_id, { deviceId: author, localDeviceId });
 	const creator =
 		stored && (verifiedMemoryCreator(db, op.entity_id) ?? cleanText(stored.origin_device_id));
 	if (stored && creator !== author) return;

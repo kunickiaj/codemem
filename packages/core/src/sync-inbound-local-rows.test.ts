@@ -230,6 +230,29 @@ describe("a memory held both in a local-only scope and in a shared Project", () 
 	});
 });
 
+describe("a peer's delete of a memory held here only in a local-only scope", () => {
+	it.each(MODES)(
+		"is remembered, so an older upsert can't bring it back, under %s",
+		(_m, options) => {
+			// Arrange: another device's memory, kept here only in a local scope.
+			holdRow(LOCAL_SCOPE, "third-device");
+
+			// Act: the peer deletes it, then an older upsert of it arrives.
+			const deleted = apply(OPS.delete(), options);
+			const older = apply(
+				peerOp({ op_id: "peer-older", clock_rev: 5, clock_updated_at: "2026-01-01T12:00:00Z" }),
+				options,
+			);
+
+			// Assert: the local copy is untouched and no shared copy appears.
+			expect(deleted.rejected).toBe(0);
+			expect(older).toMatchObject({ applied: 0, rejected: 0 });
+			expect(row(LOCAL_SCOPE)).toEqual({ ...HELD, scope_id: LOCAL_SCOPE });
+			expect(row(PROJECT)).toBeUndefined();
+		},
+	);
+});
+
 describe("an op for an entity the apply does not handle", () => {
 	it.each([...MODES, ["no peer", {}] as [string, ApplyReplicationOpsOptions]])(
 		"writes nothing under %s",
