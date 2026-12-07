@@ -302,7 +302,7 @@ export function startMaintenanceWorkerRuntime(
 				{
 					name: "Session-summary dedup",
 					kind: SUMMARY_DEDUP_BACKFILL_JOB,
-					isPending: hasPendingSummaryDedupBackfill,
+					isPending: (db) => hasPendingSummaryDedupBackfill(db, store.deviceId),
 					createRunner: () =>
 						new SummaryDedupBackfillRunner({
 							dbPath,
