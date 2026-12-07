@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { fixtureSourceScopeIds, syncListenerOptions } from "./serve.js";
+import { fixtureSourceScopeIds, serveRelayOptions, syncListenerOptions } from "./serve.js";
 
 it("shares one listener limiter between the sync routes and the guarded server", () => {
 	const limiter = { check: () => ({ allowed: true, retryAfterS: 0 }) };
@@ -57,4 +57,24 @@ it.each([
 	// Either way, the admin device serves the move's Project name to the other devices.
 	expect(server?.directNoise.privateProjectAssignment).toBe(true);
 	expect(fixtureSourceScopeIds(selection)).toBe(narrowed ? selection.sourceScopeIds : undefined);
+});
+
+it.each([
+	["Space migration", { spaceMigration: true as const }, true],
+	["a test fixture", {}, true],
+	["ordinary sync", undefined, false],
+])("serves the Project name over relay for %s", (_case, kind, served) => {
+	const selection = kind && {
+		groupId: "group",
+		coordinatorUrl: "https://coordinator.example.test",
+		sourceScopeIds: new Set(["space"]),
+		...kind,
+	};
+	const options = serveRelayOptions(
+		{} as Parameters<typeof serveRelayOptions>[0],
+		{},
+		selection,
+		new AbortController().signal,
+	);
+	expect(options.privateProjectAssignment === true).toBe(served);
 });

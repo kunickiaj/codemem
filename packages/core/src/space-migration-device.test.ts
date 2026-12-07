@@ -25,12 +25,16 @@ import {
 	spaceMigrationActive,
 } from "./space-migration-selection.js";
 import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import * as channelPass from "./sync-channel-pass.js";
 import { holdSelectedSpaces } from "./sync-daemon.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { getSyncResetState } from "./sync-replication.js";
-import { advanceTestNamedAttachmentDevice } from "./test-named-attachment-device.js";
-import { initTestSchema } from "./test-utils.js";
+import {
+	advanceTestNamedAttachmentDevice,
+	type RelayAssignmentRoute,
+} from "./test-named-attachment-device.js";
+import { initTestSchema, insertTestPeer } from "./test-utils.js";
 
 const groupId = "fixture-group";
 const coordinatorUrl = "https://coordinator.example.test";
@@ -168,9 +172,10 @@ it("clears the pins an earlier release left, so a Space snapshot applies again",
 	expect(apply().ok).toBe(true);
 });
 
-function preparedMove() {
-	const keyId = verifiedLocalKeyId(db, deviceId);
-	if (!keyId) throw new Error("fixture key missing");
+function preparedMove(initiator?: { deviceId: string; keyId: string }) {
+	const localKeyId = verifiedLocalKeyId(db, deviceId);
+	if (!localKeyId) throw new Error("fixture key missing");
+	const admin = initiator ?? { deviceId, keyId: localKeyId };
 	const request = { groupId, sourceScopeId: source, nonce: "fixture-history" };
 	const install = (entries: LegacySourceHistoryEntry[]) =>
 		installAuthoritativeLegacySourceHistory(
@@ -195,9 +200,9 @@ function preparedMove() {
 			key,
 			sourceGeneration: 1,
 			state: "prepared",
-			initiatorDeviceId: deviceId,
-			initiatorKeyId: keyId,
-			participantDeviceIds: [deviceId],
+			initiatorDeviceId: admin.deviceId,
+			initiatorKeyId: admin.keyId,
+			participantDeviceIds: [...new Set([admin.deviceId, deviceId])],
 			createsDestination: true,
 		},
 	]);
@@ -252,4 +257,50 @@ it("does not count a refused acknowledgment", async () => {
 		acknowledged: 0,
 	});
 	expect(ackRequestExecutor).toHaveBeenCalledOnce();
+});
+
+it("fetches the Project name over relay when the admin device has no direct address", async () => {
+	// Arrange: the admin device is a pinned peer with no addresses, reachable only by relay.
+	insertTestPeer(db, "admin-device");
+	const key = preparedMove({ deviceId: "admin-device", keyId: "a".repeat(64) });
+	const relayFactory = { open: vi.fn(), failureReason: vi.fn() };
+	const relay = { factory: vi.fn(() => relayFactory) };
+	const relayRoute = vi.fn<RelayAssignmentRoute>(async () => ({
+		relay: relay as never,
+		logicalOrigin: "https://relay.example.invalid",
+	}));
+	const pull = vi.spyOn(channelPass, "pullPreparedProjectAssignment").mockResolvedValue(false);
+	const context = { db, dbPath: db.name, keysDir: join(directory, "keys"), relayRoute };
+
+	// Act
+	const result = await advanceTestNamedAttachmentDevice(context, selection(true));
+
+	// Assert: one pull, over a relay channel pinned to the admin device's key.
+	expect(result).toMatchObject({ waitingForAssignment: 1 });
+	expect(relayRoute).toHaveBeenCalledWith(db, "admin-device");
+	const pinned = db
+		.prepare("SELECT public_key FROM sync_peers WHERE peer_device_id = 'admin-device'")
+		.pluck()
+		.get();
+	expect(pinned).toEqual(expect.any(String));
+	expect(relay.factory).toHaveBeenCalledWith("admin-device", pinned);
+	expect(pull).toHaveBeenCalledOnce();
+	expect(pull.mock.calls[0]?.[0]).toMatchObject({
+		peerDeviceId: "admin-device",
+		scopeId: source,
+		factory: relayFactory,
+		logicalOrigin: "https://relay.example.invalid",
+	});
+	expect(pull.mock.calls[0]?.[1]).toEqual(key);
+});
+
+it("does not fetch the Project name over relay from an admin device without a pinned key", async () => {
+	preparedMove({ deviceId: "admin-device", keyId: "a".repeat(64) });
+	const relayRoute = vi.fn<RelayAssignmentRoute>();
+	const context = { db, dbPath: db.name, keysDir: join(directory, "keys"), relayRoute };
+
+	expect(await advanceTestNamedAttachmentDevice(context, selection(true))).toMatchObject({
+		waitingForAssignment: 1,
+	});
+	expect(relayRoute).not.toHaveBeenCalled();
 });

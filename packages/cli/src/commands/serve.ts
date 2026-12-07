@@ -1427,6 +1427,25 @@ async function startupSyncConfig(config: Record<string, unknown>, store: MemoryS
 	return syncConfig;
 }
 
+/** Relay options for `serve`. Only a test fixture narrows relay to its Spaces. */
+export function serveRelayOptions(
+	store: MemoryStore,
+	config: Record<string, unknown>,
+	testNamedAttachment: ReturnType<typeof readCoordinatorSyncConfig>["testNamedAttachment"],
+	signal: AbortSignal,
+): import("@codemem/server").ViewerRelayReachabilityOptions {
+	return {
+		store,
+		config,
+		keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
+		signal,
+		legacySourceScopeIds: fixtureSourceScopeIds(testNamedAttachment),
+		// The admin device serves the Project name to the move's relay-only devices too.
+		...(testNamedAttachment && { privateProjectAssignment: true }),
+		log: logRelay,
+	};
+}
+
 function createServeSyncTransports(
 	server: Pick<typeof import("@codemem/server"), "createViewerRelayReachability">,
 	store: MemoryStore,
@@ -1436,14 +1455,9 @@ function createServeSyncTransports(
 ) {
 	const { testNamedAttachment } = syncConfig;
 	const relay = syncConfig.syncEnabled
-		? server.createViewerRelayReachability({
-				store,
-				config,
-				keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
-				signal,
-				legacySourceScopeIds: fixtureSourceScopeIds(testNamedAttachment),
-				log: logRelay,
-			})
+		? server.createViewerRelayReachability(
+				serveRelayOptions(store, config, testNamedAttachment, signal),
+			)
 		: null;
 	const coordinatorRefresh = createServeCoordinatorRefresh({ store, signal, testNamedAttachment });
 	return { relay, coordinatorRefresh };

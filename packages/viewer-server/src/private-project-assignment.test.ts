@@ -56,8 +56,9 @@ async function fixture({
 	excluded = false,
 	projectName = PRIVATE_NAME as string | null,
 	stalePin = false,
+	mode = "noise-direct" as "noise-direct" | "relay",
 } = {}) {
-	const f = await passFixture({ mode: "noise-direct", privateProjectAssignment: true });
+	const f = await passFixture({ mode, privateProjectAssignment: true });
 	cleanups.push(f.cleanup);
 	const { remote, client } = f;
 	const initiatorDeviceId = remote.localDeviceId;
@@ -102,10 +103,14 @@ function target(key: AttachmentKey) {
 	return `${PRIVATE_PROJECT_ASSIGNMENT_PATH}?${query}`;
 }
 
-it.each([PRIVATE_NAME, null])(
-	"persists a private assignment through real Noise only (%s)",
-	async (projectName) => {
-		const f = await fixture({ projectName });
+it.each([
+	[PRIVATE_NAME, "noise-direct"],
+	[null, "noise-direct"],
+	[PRIVATE_NAME, "relay"],
+] as const)(
+	"persists a private assignment through real Noise only (%s over %s)",
+	async (projectName, mode) => {
+		const f = await fixture({ projectName, mode });
 		const replies: Headers[] = [];
 		f.control.afterDispatch = (request, response) => {
 			replies.push(new Headers(response.headers));
@@ -132,28 +137,29 @@ it.each([PRIVATE_NAME, null])(
 	},
 );
 
-it.each(["excluded requester", "wrong attempt", "wrong generation", "duplicate field"] as const)(
-	"does not disclose a name in a signed direct Noise request with %s",
-	async (kind) => {
-		const f = await fixture({ excluded: kind === "excluded requester" });
-		const dispatch = createSyncChannelDispatcher({
-			storeFactory: f.remote.storeFactory,
-			mode: "noise-direct",
-			privateProjectAssignment: true,
-		});
-		const key = kind === "wrong attempt" ? { ...f.key, attemptId: "different-attempt" } : f.key;
-		let path = target(key);
-		if (kind === "wrong generation")
-			path = path.replace(`${generationField}=1`, `${generationField}=2`);
-		if (kind === "duplicate field") path += `&attempt_id=${key.attemptId}`;
-		const request = signedRequest(f.remote, { target: path });
-		const reply = await dispatch({ ...request, peerDeviceId: f.remote.peerDeviceId });
-		const status = kind === "duplicate field" ? 400 : 403;
-		expect(reply.status).toBe(status);
-		expect(new TextDecoder().decode(reply.bodyBytes)).not.toContain(PRIVATE_NAME);
-		expect(new Headers(reply.headers).get("cache-control")).toBe("no-store");
-	},
-);
+it.each(
+	(["excluded requester", "wrong attempt", "wrong generation", "duplicate field"] as const).flatMap(
+		(kind) => (["noise-direct", "relay"] as const).map((mode) => [kind, mode] as const),
+	),
+)("does not disclose a name in a signed request with %s over %s", async (kind, mode) => {
+	const f = await fixture({ excluded: kind === "excluded requester" });
+	const dispatch = createSyncChannelDispatcher({
+		storeFactory: f.remote.storeFactory,
+		mode,
+		privateProjectAssignment: true,
+	});
+	const key = kind === "wrong attempt" ? { ...f.key, attemptId: "different-attempt" } : f.key;
+	let path = target(key);
+	if (kind === "wrong generation")
+		path = path.replace(`${generationField}=1`, `${generationField}=2`);
+	if (kind === "duplicate field") path += `&attempt_id=${key.attemptId}`;
+	const request = signedRequest(f.remote, { target: path });
+	const reply = await dispatch({ ...request, peerDeviceId: f.remote.peerDeviceId });
+	const status = kind === "duplicate field" ? 400 : 403;
+	expect(reply.status).toBe(status);
+	expect(new TextDecoder().decode(reply.bodyBytes)).not.toContain(PRIVATE_NAME);
+	expect(new Headers(reply.headers).get("cache-control")).toBe("no-store");
+});
 
 it.each(["attempt_id", "assignment_id", "scope_id", generationField] as const)(
 	"does not persist a response whose %s differs from the signed request",
@@ -194,13 +200,10 @@ it.each(["enrolled pin", "Noise pin"] as const)(
 	},
 );
 
-it("keeps the GET unavailable on disabled direct Noise, relay and the plaintext app", async () => {
+it("keeps the GET unavailable on disabled direct Noise, disabled relay and the plaintext app", async () => {
 	const f = await fixture();
 	const request = signedRequest(f.remote, { target: target(f.key) });
-	for (const config of [
-		{ mode: "noise-direct" as const },
-		{ mode: "relay" as const, privateProjectAssignment: true },
-	]) {
+	for (const config of [{ mode: "noise-direct" as const }, { mode: "relay" as const }]) {
 		const dispatch = createSyncChannelDispatcher({
 			storeFactory: f.remote.storeFactory,
 			...config,

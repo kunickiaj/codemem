@@ -15,10 +15,20 @@ import {
 	readPrivateProjectIntent,
 } from "./opaque-project-assignment.js";
 import { restampCommittedNamedAttachment } from "./project-move-device.js";
+import type { RelayPeerClient } from "./relay-peer-client.js";
 import { acknowledgeInstalledProjectAssignment } from "./source-attachment-ack.js";
-import { pullPreparedProjectAssignment } from "./sync-channel-pass.js";
+import {
+	pullPreparedProjectAssignment,
+	type ScopedChannelSyncOptions,
+} from "./sync-channel-pass.js";
 import { buildBaseUrl, type RequestJsonExecutor } from "./sync-http-client.js";
 import { recordScopeReassignment } from "./sync-replication.js";
+
+/** The relay channel to one peer for this tick, when relay is configured and reaches it. */
+export type RelayAssignmentRoute = (
+	db: Database,
+	peerDeviceId: string,
+) => Promise<{ relay: RelayPeerClient; logicalOrigin: string } | undefined>;
 
 interface DeviceContext {
 	db: Database;
@@ -27,6 +37,8 @@ interface DeviceContext {
 	deviceId: string;
 	/** Tests replace the coordinator call for an acknowledgment. */
 	ackRequestExecutor?: RequestJsonExecutor;
+	/** Reaches the admin device over relay when no direct address answers. */
+	relayRoute?: RelayAssignmentRoute;
 }
 
 function peerAddresses(db: Database, peer: string): string[] {
@@ -46,9 +58,30 @@ function peerAddresses(db: Database, peer: string): string[] {
 	}
 }
 
-async function pullFromInitiator(context: DeviceContext, key: AttachmentKey, peerDeviceId: string) {
-	const expectedPin = currentPeerPin(context.db, peerDeviceId);
-	if (!expectedPin) return;
+function pullOverChannel(
+	context: DeviceContext,
+	key: AttachmentKey,
+	peerDeviceId: string,
+	channel: Pick<ScopedChannelSyncOptions, "factory" | "logicalOrigin">,
+): Promise<boolean> {
+	return pullPreparedProjectAssignment(
+		{
+			...context,
+			...channel,
+			peerDeviceId,
+			scopeId: key.sourceScopeId,
+			signal: AbortSignal.timeout(3000),
+		},
+		key,
+	);
+}
+
+async function pullDirect(
+	context: DeviceContext,
+	key: AttachmentKey,
+	peerDeviceId: string,
+	expectedPin: string,
+): Promise<boolean> {
 	for (const address of peerAddresses(context.db, peerDeviceId)) {
 		try {
 			const endpoint = new URL(buildBaseUrl(address));
@@ -62,22 +95,36 @@ async function pullFromInitiator(context: DeviceContext, key: AttachmentKey, pee
 				port: Number(endpoint.port || 80),
 			});
 			if (
-				await pullPreparedProjectAssignment(
-					{
-						...context,
-						peerDeviceId,
-						factory,
-						scopeId: key.sourceScopeId,
-						logicalOrigin: DIRECT_NOISE_LOGICAL_ORIGIN,
-						signal: AbortSignal.timeout(3000),
-					},
-					key,
-				)
+				await pullOverChannel(context, key, peerDeviceId, {
+					factory,
+					logicalOrigin: DIRECT_NOISE_LOGICAL_ORIGIN,
+				})
 			)
-				return;
+				return true;
 		} catch {
-			// Keep the installed pause when the initiating peer is not reachable.
+			// Try the next address, then relay.
 		}
+	}
+	return false;
+}
+
+/**
+ * Fetches the Project name from the admin device over direct Noise, then over relay. Both are
+ * Noise sessions pinned to the admin device's key, so the relay carries only ciphertext.
+ */
+async function pullFromInitiator(context: DeviceContext, key: AttachmentKey, peerDeviceId: string) {
+	const expectedPin = currentPeerPin(context.db, peerDeviceId);
+	if (!expectedPin) return;
+	if (await pullDirect(context, key, peerDeviceId, expectedPin)) return;
+	try {
+		const route = await context.relayRoute?.(context.db, peerDeviceId);
+		if (!route) return;
+		await pullOverChannel(context, key, peerDeviceId, {
+			factory: route.relay.factory(peerDeviceId, expectedPin),
+			logicalOrigin: route.logicalOrigin,
+		});
+	} catch {
+		// Keep the installed pause when the initiating peer is not reachable.
 	}
 }
 

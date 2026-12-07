@@ -165,8 +165,8 @@ export function createSyncChannelDispatcher(options: {
 }): (request: SyncChannelRequest) => Promise<SyncChannelResponse> {
 	const storeFactory = options.storeFactory.bind(options);
 	const peers = new WeakMap<Request, NoiseChannelPeer>();
-	const privateProjectAssignment =
-		options.mode === "noise-direct" && options.privateProjectAssignment === true;
+	// Relay and direct channels are both Noise sessions with the requesting device's pinned key.
+	const privateProjectAssignment = options.privateProjectAssignment === true;
 	const app = createSyncApp({
 		storeFactory,
 		mode: channelMode(options.mode ?? "relay", peers, options.maxEntryBytes),

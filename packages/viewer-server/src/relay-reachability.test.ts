@@ -14,7 +14,7 @@ import {
 } from "../../core/src/relay-peer-client-test-fixtures.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
-import { createViewerRelayReachability } from "./relay-reachability.js";
+import { createViewerRelayReachability, relayDispatcherOptions } from "./relay-reachability.js";
 import {
 	COORDINATOR,
 	closedLoopbackUrl,
@@ -328,4 +328,15 @@ describe("viewer relay reachability configuration", () => {
 			["[codemem] relay for group team-b: disabled: device identity missing", "info"],
 		]);
 	});
+});
+
+it.each([
+	[true, true],
+	[undefined, false],
+])("serves a Space move's Project name on inbound relay only when asked (%s)", (asked, served) => {
+	const options = relayDispatcherOptions({
+		store: {} as never,
+		...(asked !== undefined && { privateProjectAssignment: asked }),
+	});
+	expect(options.privateProjectAssignment).toBe(served);
 });

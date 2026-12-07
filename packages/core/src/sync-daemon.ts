@@ -53,7 +53,10 @@ import type {
 	SyncReachabilityOptions,
 } from "./sync-reachability-pass.js";
 import { recordScopeReassignment } from "./sync-replication.js";
-import { advanceTestNamedAttachmentDevice } from "./test-named-attachment-device.js";
+import {
+	advanceTestNamedAttachmentDevice,
+	type RelayAssignmentRoute,
+} from "./test-named-attachment-device.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -676,10 +679,26 @@ export function coordinatorPhaseSteps(selection?: TestNamedAttachmentSelection):
 	return { restamp: selection.spaceMigration === true, advance: true };
 }
 
+/** The relay channel a Space move's device uses to fetch the Project name from the admin device. */
+function relayAssignmentRoute(
+	reachability: SyncDaemonReachability | undefined,
+): RelayAssignmentRoute | undefined {
+	if (!reachability) return undefined;
+	return async (db, peerDeviceId) => {
+		const route = await tickReachability(reachability)?.forPeer(db, peerDeviceId);
+		if (!route?.relay) return undefined;
+		// Loaded on demand, like the relay passes, so a direct-only device never loads relay code.
+		const { isRelayPeerClient } = await import("./relay-peer-client.js");
+		if (!isRelayPeerClient(route.relay)) return undefined;
+		return { relay: route.relay, logicalOrigin: route.logicalOrigin };
+	};
+}
+
 async function runCoordinatorPhase(
 	context: SyncDaemonTickContext,
 	onAfterCoordinatorRefresh?: SyncDaemonTickCallback,
 	testNamedAttachment?: TestNamedAttachmentSelection,
+	relayRoute?: RelayAssignmentRoute,
 ) {
 	const { db, dbPath, keysDir } = context;
 	let peers: Record<string, unknown>[] | null = null;
@@ -699,7 +718,7 @@ async function runCoordinatorPhase(
 		const steps = coordinatorPhaseSteps(selection);
 		// The move's acknowledgment goes first, so a restamp failure can't hold up a paused Space.
 		if (selection && steps.advance && refreshed)
-			await advanceTestNamedAttachmentDevice(context, selection);
+			await advanceTestNamedAttachmentDevice({ ...context, relayRoute }, selection);
 		if (steps.restamp) await restampDeviceProjects(context);
 		await onAfterCoordinatorRefresh?.(context);
 		return { peers, callbackFailed: false };
@@ -761,6 +780,7 @@ export async function runTickOnce(
 				{ db, dbPath, keysDir: resolvedKeysDir },
 				onAfterCoordinatorRefresh,
 				testNamedAttachment,
+				relayAssignmentRoute(reachability),
 			);
 		const { peers, callbackFailed } = await (runCoordinatorRefresh
 			? runCoordinatorRefresh(phase)
