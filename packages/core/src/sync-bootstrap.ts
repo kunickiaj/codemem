@@ -340,6 +340,35 @@ function requireSnapshotItemSource(
 }
 
 /**
+ * Fetch one snapshot page, starting at a page token or the first page. A caller that applies
+ * pages as they arrive can resume a large snapshot from its last applied page. Legacy-source
+ * snapshots check tokens across the whole download, so they use fetchAllSnapshotPages.
+ */
+export async function fetchSnapshotPage(
+	baseUrl: string,
+	resetInfo: SyncResetRequired,
+	deviceId: string,
+	options: BootstrapOptions | undefined,
+	pageToken: string | null,
+): Promise<{ items: SyncMemorySnapshotItem[]; nextPageToken: string | null }> {
+	if (options?.legacySourceSnapshot) throw new Error("snapshot_page_requires_full_fetch");
+	options?.beforeRequest?.();
+	const sourceDeviceId = checkedSnapshotSource(options);
+	const params = snapshotPageParams(resetInfo, options?.pageSize ?? 200, pageToken, sourceDeviceId);
+	const url = `${baseUrl}/v1/snapshot?${params.toString()}`;
+	const [status, payload] = await snapshotRequestExecutor(options)("GET", url, {
+		operation: "snapshot",
+		headers: snapshotRequestHeaders(deviceId, url, options),
+		timeoutS: options?.timeoutS ?? 10,
+		redirect: "error",
+	});
+	if (status !== 200 || !payload) throw snapshotPageFailure(status, payload, resetInfo);
+	const page = readSnapshotPage(payload, resetInfo, undefined, sourceDeviceId);
+	checkedSnapshotBoundary(page, resetInfo, sourceDeviceId);
+	return { items: page.items, nextPageToken: nextSnapshotPageToken(page, undefined) };
+}
+
+/**
  * Fetch all snapshot pages from a peer's /v1/snapshot endpoint.
  * Returns the full list of items and the boundary metadata.
  */

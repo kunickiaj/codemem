@@ -45,7 +45,7 @@ import {
 } from "./sync-pass.js";
 import * as syncReplication from "./sync-replication.js";
 import { initTestSchema, insertTestMemoryForOp, insertTestSession } from "./test-utils.js";
-import type { ReplicationOp } from "./types.js";
+import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 import * as vectorMigration from "./vector-migration.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 import * as vectors from "./vectors.js";
@@ -354,6 +354,170 @@ describe("sync capability negotiation", () => {
 		}
 	});
 });
+
+/** A peer advertising one Space this device already holds rows in, with no cursor for it. */
+async function arrangeScopedMerge(db: InstanceType<typeof Database>) {
+	db.prepare(
+		"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
+	).run("peer-scoped-merge", "fp-scoped-merge", new Date().toISOString());
+	syncReplication.setReplicationCursor(db, "peer-scoped-merge", {
+		lastApplied: "2025-12-31T00:00:00Z|default",
+	});
+	const sessionId = Number(
+		(
+			db
+				.prepare("INSERT INTO sessions(started_at, project) VALUES (?, ?) RETURNING id")
+				.get("2026-01-01T00:00:00Z", "codemem") as { id: number }
+		).id,
+	);
+	db.prepare(
+		`INSERT INTO memory_items(
+			session_id, kind, title, body_text, confidence, active, created_at, updated_at,
+			import_key, scope_id, visibility, workspace_id, workspace_kind, origin_device_id, rev, project, metadata_json
+		 ) VALUES (?, 'discovery', ?, ?, 0.8, 1, ?, ?, ?, 'acme-work', 'shared', 'shared:default', 'shared', ?, ?, 'codemem', '{"clock_device_id":"peer-scoped-merge"}')`,
+	).run(
+		sessionId,
+		"Existing scoped memory",
+		"Existing body",
+		"2026-01-01T00:00:00Z",
+		"2026-01-01T00:00:00Z",
+		"existing-key",
+		"peer-scoped-merge",
+		1,
+	);
+	db.prepare(
+		`INSERT INTO memory_items(
+			session_id, kind, title, body_text, confidence, active, created_at, updated_at,
+			import_key, scope_id, visibility, workspace_id, workspace_kind, origin_device_id, rev, project
+		 ) VALUES (?, 'discovery', ?, ?, 0.8, 1, ?, ?, ?, 'acme-work', 'shared', 'shared:default', 'shared', ?, ?, 'codemem')`,
+	).run(
+		sessionId,
+		"M4x-only scoped memory",
+		"This row must survive additive recovery",
+		"2026-01-01T00:00:00Z",
+		"2026-01-01T00:00:00Z",
+		"m4x-only-key",
+		"local-device-id",
+		1,
+	);
+	db.prepare(
+		`INSERT INTO memory_items(
+			session_id, kind, title, body_text, confidence, active, created_at, updated_at,
+			import_key, scope_id, visibility, workspace_id, workspace_kind, origin_device_id, rev, project
+		 ) VALUES (?, 'discovery', ?, ?, 0.8, 1, ?, ?, ?, 'acme-work', 'shared', 'shared:default', 'shared', ?, ?, 'codemem')`,
+	).run(
+		sessionId,
+		"Stale scoped memory",
+		"Old body",
+		"2026-01-01T00:00:00Z",
+		"2026-01-01T00:00:00Z",
+		"stale-key",
+		"peer-scoped-merge",
+		1,
+	);
+	vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([
+		"local-device-id",
+		"ed25519 AAAA",
+	]);
+	vi.spyOn(syncAuth, "buildAuthHeaders").mockReturnValue({});
+	await grantProvenScopeForSyncPass(db, "acme-work", ["peer-scoped-merge", "local-device-id"]);
+
+	const statusResponse = {
+		fingerprint: "fp-scoped-merge",
+		protocol_version: "2",
+		sync_capability: "scoped",
+		sync_reset: {
+			generation: 1,
+			snapshot_id: "snap-default",
+			baseline_cursor: null,
+			retained_floor_cursor: null,
+		},
+		authorized_scopes: [
+			{
+				scope_id: "acme-work",
+				label: "Acme Work",
+				authority_type: "coordinator",
+				membership_epoch: 1,
+				sync_reset: {
+					scope_id: "acme-work",
+					generation: 1,
+					snapshot_id: "snap-acme-1",
+					baseline_cursor: null,
+					retained_floor_cursor: null,
+				},
+			},
+		],
+	};
+	const defaultOpsResponse = {
+		reset_required: false,
+		generation: 1,
+		snapshot_id: "snap-default",
+		baseline_cursor: null,
+		retained_floor_cursor: null,
+		ops: [],
+		next_cursor: null,
+		skipped: 0,
+	};
+	const requestSpy = mockDefaultExchange(statusResponse, defaultOpsResponse);
+	// A later pass needs the peer's answers again.
+	return { requestSpy, again: () => mockDefaultExchange(statusResponse, defaultOpsResponse) };
+}
+
+function scopedMergeItems(): SyncMemorySnapshotItem[] {
+	return [
+		{
+			entity_id: "existing-key",
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: "Existing scoped memory",
+				body_text: "Existing body",
+				created_at: "2026-01-01T00:00:00Z",
+				updated_at: "2026-01-01T00:00:00Z",
+				scope_id: "acme-work",
+				visibility: "shared",
+				project: "codemem",
+			}),
+			clock_rev: 1,
+			clock_updated_at: "2026-01-01T00:00:00Z",
+			clock_device_id: "peer-scoped-merge",
+		},
+		{
+			entity_id: "missing-key",
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: "Missing scoped memory",
+				body_text: "Recovered from peer snapshot",
+				created_at: "2026-01-02T00:00:00Z",
+				updated_at: "2026-01-02T00:00:00Z",
+				scope_id: "acme-work",
+				visibility: "shared",
+				project: "codemem",
+			}),
+			clock_rev: 1,
+			clock_updated_at: "2026-01-02T00:00:00Z",
+			clock_device_id: "peer-scoped-merge",
+		},
+		{
+			entity_id: "stale-key",
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: "Updated scoped memory",
+				body_text: "New body",
+				created_at: "2026-01-01T00:00:00Z",
+				updated_at: "2026-01-03T00:00:00Z",
+				scope_id: "acme-work",
+				visibility: "shared",
+				project: "codemem",
+			}),
+			clock_rev: 2,
+			clock_updated_at: "2026-01-03T00:00:00Z",
+			clock_device_id: "peer-scoped-merge",
+		},
+	];
+}
 
 // ---------------------------------------------------------------------------
 // syncOnce — edge cases (no network)
@@ -1082,165 +1246,10 @@ describe("syncOnce", () => {
 	});
 
 	it("merge-recovers scoped snapshots when local rows exist but the peer scope has no cursor", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-scoped-merge", "fp-scoped-merge", new Date().toISOString());
-		syncReplication.setReplicationCursor(db, "peer-scoped-merge", {
-			lastApplied: "2025-12-31T00:00:00Z|default",
-		});
-		const sessionId = Number(
-			(
-				db
-					.prepare("INSERT INTO sessions(started_at, project) VALUES (?, ?) RETURNING id")
-					.get("2026-01-01T00:00:00Z", "codemem") as { id: number }
-			).id,
-		);
-		db.prepare(
-			`INSERT INTO memory_items(
-				session_id, kind, title, body_text, confidence, active, created_at, updated_at,
-				import_key, scope_id, visibility, workspace_id, workspace_kind, origin_device_id, rev, project, metadata_json
-			 ) VALUES (?, 'discovery', ?, ?, 0.8, 1, ?, ?, ?, 'acme-work', 'shared', 'shared:default', 'shared', ?, ?, 'codemem', '{"clock_device_id":"peer-scoped-merge"}')`,
-		).run(
-			sessionId,
-			"Existing scoped memory",
-			"Existing body",
-			"2026-01-01T00:00:00Z",
-			"2026-01-01T00:00:00Z",
-			"existing-key",
-			"peer-scoped-merge",
-			1,
-		);
-		db.prepare(
-			`INSERT INTO memory_items(
-				session_id, kind, title, body_text, confidence, active, created_at, updated_at,
-				import_key, scope_id, visibility, workspace_id, workspace_kind, origin_device_id, rev, project
-			 ) VALUES (?, 'discovery', ?, ?, 0.8, 1, ?, ?, ?, 'acme-work', 'shared', 'shared:default', 'shared', ?, ?, 'codemem')`,
-		).run(
-			sessionId,
-			"M4x-only scoped memory",
-			"This row must survive additive recovery",
-			"2026-01-01T00:00:00Z",
-			"2026-01-01T00:00:00Z",
-			"m4x-only-key",
-			"local-device-id",
-			1,
-		);
-		db.prepare(
-			`INSERT INTO memory_items(
-				session_id, kind, title, body_text, confidence, active, created_at, updated_at,
-				import_key, scope_id, visibility, workspace_id, workspace_kind, origin_device_id, rev, project
-			 ) VALUES (?, 'discovery', ?, ?, 0.8, 1, ?, ?, ?, 'acme-work', 'shared', 'shared:default', 'shared', ?, ?, 'codemem')`,
-		).run(
-			sessionId,
-			"Stale scoped memory",
-			"Old body",
-			"2026-01-01T00:00:00Z",
-			"2026-01-01T00:00:00Z",
-			"stale-key",
-			"peer-scoped-merge",
-			1,
-		);
-		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([
-			"local-device-id",
-			"ed25519 AAAA",
-		]);
-		vi.spyOn(syncAuth, "buildAuthHeaders").mockReturnValue({});
-		await grantProvenScopeForSyncPass(db, "acme-work", ["peer-scoped-merge", "local-device-id"]);
-
-		const statusResponse = {
-			fingerprint: "fp-scoped-merge",
-			protocol_version: "2",
-			sync_capability: "scoped",
-			sync_reset: {
-				generation: 1,
-				snapshot_id: "snap-default",
-				baseline_cursor: null,
-				retained_floor_cursor: null,
-			},
-			authorized_scopes: [
-				{
-					scope_id: "acme-work",
-					label: "Acme Work",
-					authority_type: "coordinator",
-					membership_epoch: 1,
-					sync_reset: {
-						scope_id: "acme-work",
-						generation: 1,
-						snapshot_id: "snap-acme-1",
-						baseline_cursor: null,
-						retained_floor_cursor: null,
-					},
-				},
-			],
-		};
-		const defaultOpsResponse = {
-			reset_required: false,
-			generation: 1,
-			snapshot_id: "snap-default",
-			baseline_cursor: null,
-			retained_floor_cursor: null,
-			ops: [],
-			next_cursor: null,
-			skipped: 0,
-		};
-		const requestSpy = mockDefaultExchange(statusResponse, defaultOpsResponse);
-		vi.spyOn(syncBootstrap, "fetchAllSnapshotPages").mockResolvedValue({
-			items: [
-				{
-					entity_id: "existing-key",
-					op_type: "upsert",
-					payload_json: JSON.stringify({
-						kind: "discovery",
-						title: "Existing scoped memory",
-						body_text: "Existing body",
-						created_at: "2026-01-01T00:00:00Z",
-						updated_at: "2026-01-01T00:00:00Z",
-						scope_id: "acme-work",
-						visibility: "shared",
-						project: "codemem",
-					}),
-					clock_rev: 1,
-					clock_updated_at: "2026-01-01T00:00:00Z",
-					clock_device_id: "peer-scoped-merge",
-				},
-				{
-					entity_id: "missing-key",
-					op_type: "upsert",
-					payload_json: JSON.stringify({
-						kind: "discovery",
-						title: "Missing scoped memory",
-						body_text: "Recovered from peer snapshot",
-						created_at: "2026-01-02T00:00:00Z",
-						updated_at: "2026-01-02T00:00:00Z",
-						scope_id: "acme-work",
-						visibility: "shared",
-						project: "codemem",
-					}),
-					clock_rev: 1,
-					clock_updated_at: "2026-01-02T00:00:00Z",
-					clock_device_id: "peer-scoped-merge",
-				},
-				{
-					entity_id: "stale-key",
-					op_type: "upsert",
-					payload_json: JSON.stringify({
-						kind: "discovery",
-						title: "Updated scoped memory",
-						body_text: "New body",
-						created_at: "2026-01-01T00:00:00Z",
-						updated_at: "2026-01-03T00:00:00Z",
-						scope_id: "acme-work",
-						visibility: "shared",
-						project: "codemem",
-					}),
-					clock_rev: 2,
-					clock_updated_at: "2026-01-03T00:00:00Z",
-					clock_device_id: "peer-scoped-merge",
-				},
-			],
-			generation: 1,
-			snapshot_id: "snap-acme-1",
-			baseline_cursor: null,
+		const { requestSpy } = await arrangeScopedMerge(db);
+		vi.spyOn(syncBootstrap, "fetchSnapshotPage").mockResolvedValue({
+			items: scopedMergeItems(),
+			nextPageToken: null,
 		});
 
 		const result = await syncOnce(db, "peer-scoped-merge", ["http://127.0.0.1:9090"]);
@@ -1253,11 +1262,12 @@ describe("syncOnce", () => {
 			bootstrapped: true,
 		});
 		expect(result.opsIn).toBe(2);
-		expect(syncBootstrap.fetchAllSnapshotPages).toHaveBeenCalledWith(
+		expect(syncBootstrap.fetchSnapshotPage).toHaveBeenCalledWith(
 			"http://127.0.0.1:9090",
 			expect.objectContaining({ scope_id: "acme-work", snapshot_id: "snap-acme-1" }),
 			"local-device-id",
 			expect.objectContaining({ pageSize: 2000, recipientId: "peer-scoped-merge" }),
+			null,
 		);
 		const requestedUrls = requestSpy.mock.calls.map(([method, url]) => `${method} ${url}`);
 		expect(
@@ -1285,6 +1295,36 @@ describe("syncOnce", () => {
 				.prepare("SELECT title FROM memory_items WHERE import_key = ? AND scope_id = ?")
 				.get("m4x-only-key", "acme-work"),
 		).toMatchObject({ title: "M4x-only scoped memory" });
+		expect(syncReplication.getReplicationCursor(db, "peer-scoped-merge", "acme-work")).toEqual([
+			null,
+			syncReplication.SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
+		]);
+	});
+
+	it("resumes a scoped merge from its last applied page when a pass ends partway", async () => {
+		const exchange = await arrangeScopedMerge(db);
+		const [existing, missing, stale] = scopedMergeItems();
+		const page = vi.spyOn(syncBootstrap, "fetchSnapshotPage");
+		page.mockResolvedValueOnce({ items: [existing, missing], nextPageToken: "page-2" });
+		page.mockRejectedValueOnce(new Error("Peer HTTP exchange deadline exceeded"));
+
+		expect((await syncOnce(db, "peer-scoped-merge", ["http://127.0.0.1:9090"])).ok).toBe(false);
+		// The first page stays applied, and the cursor waits for the last page.
+		expect(
+			db.prepare("SELECT title FROM memory_items WHERE import_key = ?").get("missing-key"),
+		).toMatchObject({ title: "Missing scoped memory" });
+		expect(
+			syncReplication.getReplicationCursor(db, "peer-scoped-merge", "acme-work")[0],
+		).toBeNull();
+
+		page.mockResolvedValueOnce({ items: [stale], nextPageToken: null });
+		exchange.again();
+		expect((await syncOnce(db, "peer-scoped-merge", ["http://127.0.0.1:9090"])).ok).toBe(true);
+
+		expect(page.mock.calls.map((call) => call[4])).toEqual([null, "page-2", "page-2"]);
+		expect(
+			db.prepare("SELECT title FROM memory_items WHERE import_key = ?").get("stale-key"),
+		).toMatchObject({ title: "Updated scoped memory" });
 		expect(syncReplication.getReplicationCursor(db, "peer-scoped-merge", "acme-work")).toEqual([
 			null,
 			syncReplication.SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
