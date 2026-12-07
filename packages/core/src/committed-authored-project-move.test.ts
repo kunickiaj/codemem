@@ -1003,3 +1003,94 @@ it("rolls back the receipt and both sides of a failed writer before retrying", a
 		await restampCommittedNamedAttachment(f.store, f.key, recordScopeReassignment),
 	).toMatchObject({ moved: 1 });
 });
+
+/** A copy this device created in a scope that never syncs, which a peer's op must leave alone. */
+function addProtectedLocalCopy(entityId: string, project: string) {
+	db.prepare(`INSERT OR IGNORE INTO replication_scopes(scope_id, label, kind, authority_type,
+		membership_epoch, status, created_at, updated_at)
+		VALUES ('fixture-local-notes', 'fixture-local-notes', 'user', 'local', 1, 'active', ?, ?)`).run(
+		now,
+		now,
+	);
+	const session = db
+		.prepare("INSERT INTO sessions(started_at,project,user) VALUES (?,?,'fixture-author')")
+		.run(now, project);
+	db.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,scope_id,import_key,project,origin_device_id,visibility,rev)
+		VALUES (?,'discovery','local','local body',?,?,'fixture-local-notes',?,?,?,'shared',1)`).run(
+		session.lastInsertRowid,
+		now,
+		now,
+		entityId,
+		project,
+		deviceId,
+	);
+}
+
+function localCopy(entityId: string) {
+	return db
+		.prepare(
+			"SELECT title, project, rev, active FROM memory_items WHERE import_key = ? AND scope_id = 'fixture-local-notes'",
+		)
+		.get(entityId);
+}
+
+it.each([name, "Other"])(
+	"answers a nameless op the same whichever Project a protected local copy names (%s)",
+	async (localProject) => {
+		// Arrange: a Space member outside the moved Project, and a key this device holds only locally.
+		const outsider = "fixture-outsider";
+		insertTestPeer(db, outsider);
+		await committedFixture({ sourceOnly: [outsider] });
+		const key = `memory-source-v1:${Buffer.from(outsider).toString("base64url")}:00000000-0000-4000-8000-000000000099`;
+		addProtectedLocalCopy(key, localProject);
+
+		// Act
+		const op = lateSpaceOp("nameless", key, { sender: outsider, omitProject: true });
+		const result = applyReplicationOps(db, [op], deviceId, undefined, {
+			activityPeerDeviceId: outsider,
+		});
+
+		// Assert: the local copy's Project never decides the outcome the peer sees.
+		expect(result).toMatchObject({ applied: 1, skipped: 0, rejected: 0 });
+		expect(localCopy(key)).toEqual({ title: "local", project: localProject, rev: 1, active: 1 });
+		expect(
+			db
+				.prepare(
+					"SELECT scope_id FROM memory_items WHERE import_key = ? AND scope_id != 'fixture-local-notes'",
+				)
+				.pluck()
+				.all(key),
+		).toEqual([request.sourceScopeId]);
+	},
+);
+
+it("routes a nameless op by the shared copy the sender may change, not a protected local copy", async () => {
+	// Arrange: the protected copy names the moved Project, the sender's Space copy another one.
+	const outsider = "fixture-outsider";
+	insertTestPeer(db, outsider);
+	await committedFixture({ sourceOnly: [outsider] });
+	const key = `memory-source-v1:${Buffer.from(outsider).toString("base64url")}:00000000-0000-4000-8000-000000000098`;
+	addProtectedLocalCopy(key, name);
+	db.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,scope_id,import_key,project,origin_device_id,visibility,rev)
+		SELECT session_id,'discovery','shared','body',?,?,?,import_key,'Other',?,'shared',1
+		FROM memory_items WHERE import_key = ?`).run(now, now, request.sourceScopeId, outsider, key);
+
+	// Act
+	const op = lateSpaceOp("nameless-edit", key, {
+		sender: outsider,
+		omitProject: true,
+		revision: 3,
+	});
+	const result = applyReplicationOps(db, [op], deviceId, undefined, {
+		activityPeerDeviceId: outsider,
+	});
+
+	// Assert: the Space copy takes the edit and the local copy is untouched.
+	expect(result).toMatchObject({ applied: 1, skipped: 0, rejected: 0 });
+	expect(localCopy(key)).toEqual({ title: "local", project: name, rev: 1, active: 1 });
+	expect(
+		db
+			.prepare("SELECT scope_id, rev FROM memory_items WHERE import_key = ? AND scope_id = ?")
+			.get(key, request.sourceScopeId),
+	).toEqual({ scope_id: request.sourceScopeId, rev: 3 });
+});

@@ -5304,17 +5304,21 @@ function inboundCopyPredicate(
 	return kept.length ? and(byKey, notInArray(schema.memoryItems.id, [...kept])) : byKey;
 }
 
-/** A late arrival under an older Space goes to its committed named Project. */
+/**
+ * A late arrival under an older Space goes to its committed named Project. `kept` are the
+ * copies the sender may not change, which never decide where its op goes.
+ */
 function inboundWriteScope(
 	db: Database,
 	localDeviceId: string,
 	move: MoveArrivalPlan | null,
 	op: ReplicationOp,
 	project?: unknown,
+	kept: readonly number[] = [],
 ): string | null {
 	if (move) return move.scopeId;
 	const opScopeId = cleanText(op.scope_id);
-	const name = arrivalProjectName(db, op, project);
+	const name = arrivalProjectName(db, op, project, kept);
 	const store = { db, deviceId: localDeviceId };
 	return arrivalDestination(store, opScopeId, op.entity_id, name) ?? opScopeId;
 }
@@ -5329,13 +5333,23 @@ function storedMemoryProject(db: Database, memoryId: number): unknown {
 		.get(memoryId);
 }
 
-/** An older sender can omit the Project name. The stored copy then keeps naming it. */
-function arrivalProjectName(db: Database, op: ReplicationOp, payloadProject: unknown): unknown {
+/**
+ * An older sender can omit the Project name. The stored copy then keeps naming it. Only a copy
+ * the sender may change counts, so a protected local copy's Project never shapes the outcome.
+ */
+function arrivalProjectName(
+	db: Database,
+	op: ReplicationOp,
+	payloadProject: unknown,
+	kept: readonly number[],
+): unknown {
 	if (typeof payloadProject === "string" && payloadProject.trim()) return payloadProject;
-	const stored = db
-		.prepare("SELECT id FROM memory_items WHERE import_key = ? ORDER BY id LIMIT 1")
-		.pluck()
-		.get(op.entity_id) as number | undefined;
+	const stored = (
+		db
+			.prepare("SELECT id FROM memory_items WHERE import_key = ? ORDER BY id")
+			.pluck()
+			.all(op.entity_id) as number[]
+	).find((id) => !kept.includes(id));
 	return stored === undefined ? payloadProject : storedMemoryProject(db, stored);
 }
 
@@ -5348,10 +5362,16 @@ function skipRefusedNamedArrival(
 		move,
 		localDeviceId,
 		options,
-	}: { move: MoveArrivalPlan | null; localDeviceId: string; options: ApplyReplicationOpsOptions },
+		kept,
+	}: {
+		move: MoveArrivalPlan | null;
+		localDeviceId: string;
+		options: ApplyReplicationOpsOptions;
+		kept: readonly number[];
+	},
 ): boolean {
 	if (move) return false;
-	const refusal = namedArrivalRefusal(db, op, localDeviceId, options);
+	const refusal = namedArrivalRefusal(db, op, localDeviceId, options, kept);
 	if (!refusal) return false;
 	// A withdrawn Project's ops stay unrecorded, as on the withdrawn-scope path, so a resume
 	// can apply them. A sender's refusal is final.
@@ -5369,11 +5389,12 @@ function namedArrivalRefusal(
 	op: ReplicationOp,
 	localDeviceId: string,
 	options: ApplyReplicationOpsOptions,
+	kept: readonly number[],
 ): "withdrawn" | "sender" | null {
 	if (op.entity_type !== "memory_item" || (op.op_type !== "upsert" && op.op_type !== "delete"))
 		return null;
 	const opScopeId = cleanText(op.scope_id);
-	const name = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project);
+	const name = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project, kept);
 	const store = { db, deviceId: localDeviceId };
 	const destination = arrivalDestination(store, opScopeId, op.entity_id, name);
 	if (!destination || destination === opScopeId) return null;
@@ -5995,7 +6016,7 @@ function applyReplicationOpsInternal(
 				if (
 					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
 					keepInboundMove(db, d, op, move, queueVectorDelete) ||
-					skipRefusedNamedArrival(db, d, op, { move, localDeviceId, options })
+					skipRefusedNamedArrival(db, d, op, { move, localDeviceId, options, kept })
 				) {
 					result.skipped++;
 					continue;
@@ -6171,7 +6192,7 @@ function applyReplicationOpsInternal(
 								files_modified: toJsonNullable(payload.files_modified),
 								user_prompt_id: payload.user_prompt_id,
 								prompt_number: payload.prompt_number,
-								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op, payload.project)}, ${schema.memoryItems.scope_id})`,
+								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op, payload.project, kept)}, ${schema.memoryItems.scope_id})`,
 								// Backfill project on existing rows when the inbound
 								// payload carries it; preserve the existing value when
 								// the sender (older code) omitted the field.
@@ -6246,7 +6267,7 @@ function applyReplicationOpsInternal(
 								files_modified: toJsonNullable(payload.files_modified),
 								user_prompt_id: payload.user_prompt_id,
 								prompt_number: payload.prompt_number,
-								scope_id: inboundWriteScope(db, localDeviceId, move, op, payload.project),
+								scope_id: inboundWriteScope(db, localDeviceId, move, op, payload.project, kept),
 								// Persist replicated project name so the Projects read
 								// model can surface this memory under its originating
 								// project identity without joining through sessions.
@@ -6311,7 +6332,7 @@ function applyReplicationOpsInternal(
 								rev: op.clock_rev,
 								updated_at: op.clock_updated_at,
 								metadata_json: toJson(deleteMetadata),
-								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op)}, ${schema.memoryItems.scope_id})`,
+								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op, undefined, kept)}, ${schema.memoryItems.scope_id})`,
 							})
 							.where(eq(schema.memoryItems.id, existingForDelete.id))
 							.run();
