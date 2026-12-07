@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { upsertCachedScopeMemberships } from "./scope-membership-cache.js";
+import { readSnapshotResume, saveSnapshotResume } from "./snapshot-resume.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
 	diagnoseStalePeerReceivedRows,
@@ -9,10 +10,23 @@ import {
 	setReplicationCursor,
 } from "./sync-replication.js";
 import { initTestSchema, insertTestPeer, insertTestSession } from "./test-utils.js";
+import type { SyncResetRequired } from "./types.js";
 
 const NOW = "2026-01-01T00:00:00.000Z";
 const LOCAL = "device-local";
 const PEER = "device-peer";
+
+function partialMerge(scopeId: string): SyncResetRequired {
+	return {
+		reset_required: true,
+		reason: "initial_bootstrap",
+		generation: 1,
+		snapshot_id: "snap",
+		baseline_cursor: null,
+		retained_floor_cursor: null,
+		scope_id: scopeId,
+	};
+}
 
 function createFixture() {
 	let db: InstanceType<typeof Database>;
@@ -177,6 +191,9 @@ describe("transaction-local authorization reuse for retention and deletion", () 
 			const localIds = insertRows("scope-stale", 1, { originDeviceId: LOCAL });
 			setReplicationCursor(db, PEER, { lastApplied: "applied", lastAcked: "acked" }, "scope-stale");
 			setReplicationCursor(db, PEER, { lastApplied: "default", lastAcked: "default-ack" });
+			// Partly merged snapshots: one from another peer in this scope, one in another scope.
+			saveSnapshotResume(db, "device-relay", partialMerge("scope-stale"), "page-2");
+			saveSnapshotResume(db, "device-relay", partialMerge("scope-kept"), "page-2");
 			db.prepare(
 				"INSERT INTO memory_file_refs(memory_id, file_path, relation) VALUES (?, ?, ?)",
 			).run(ids[0], "src/fixture.ts", "read");
@@ -200,6 +217,11 @@ describe("transaction-local authorization reuse for retention and deletion", () 
 			expect(remainingIds()).toEqual(localIds);
 			expect(getReplicationCursor(db, PEER, "scope-stale")).toEqual([null, null]);
 			expect(getReplicationCursor(db, PEER)).toEqual(["default", "default-ack"]);
+			// A resumed merge would skip pages whose rows were just deleted.
+			expect(readSnapshotResume(db, "device-relay", partialMerge("scope-stale"))).toBeNull();
+			expect(readSnapshotResume(db, "device-relay", partialMerge("scope-kept"))).toEqual({
+				pageToken: "page-2",
+			});
 			expect(db.prepare("SELECT COUNT(*) FROM memory_file_refs").pluck().get()).toBe(0);
 			expect(queries.calls()).toEqual([{ deviceId: LOCAL, scopeId: "scope-stale" }]);
 		},

@@ -37,11 +37,13 @@ import {
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
 import type { SecretScanner } from "./secret-scanner.js";
+import { clearSnapshotResume, readSnapshotResume, saveSnapshotResume } from "./snapshot-resume.js";
 import { buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import {
 	applyBootstrapSnapshot,
 	type BootstrapApplicationOptions,
 	fetchAllSnapshotPages,
+	fetchSnapshotPage,
 	mergeBootstrapSnapshot,
 } from "./sync-bootstrap.js";
 import {
@@ -1149,12 +1151,59 @@ function mergeScopeSnapshot(
 	items: SyncMemorySnapshotItem[],
 	resetInfo: SyncResetRequired,
 	scanner: SecretScanner | undefined,
+	{ finalPage = true }: { finalPage?: boolean } = {},
 ) {
-	const application = scopedSnapshotApplication(db, access);
+	const application = {
+		...scopedSnapshotApplication(db, access),
+		// Only the last page moves the cursor to the snapshot's baseline.
+		...(!finalPage && { cursorPolicy: "preserve" as const }),
+	};
 	return pausedOnRefusal(
 		mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
 		access.scopeId,
 	);
+}
+
+/**
+ * Merges a peer's scoped snapshot into a Space this device already holds rows in. Pages are
+ * applied as they arrive, and the next page's position is saved, so a large snapshot that
+ * outlasts one pass continues from there on the next one. Only the last page moves the cursor.
+ * A Space that carries moved rows from older devices still applies the whole snapshot at once,
+ * because their receipts are checked against the complete download.
+ */
+async function mergeScopeSnapshotPages(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	access: ScopedSnapshotAccess,
+	resetInfo: SyncResetRequired,
+): Promise<{ ok: boolean; applied: number }> {
+	const { baseUrl, deviceId, scanner, validateCurrentAuthorization: validate } = options;
+	const bootstrapOptions = scopedBootstrapOptions(db, options);
+	if (access.legacySourceScopeIds?.size) {
+		const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, deviceId, bootstrapOptions);
+		validate?.();
+		return mergeScopeSnapshot(db, access, items, resetInfo, scanner);
+	}
+	const fetchPage = (token: string | null) =>
+		fetchSnapshotPage(baseUrl, resetInfo, deviceId, bootstrapOptions, token);
+	const peer = access.peerDeviceId;
+	const scopeId = resetInfo.scope_id ?? "";
+	let token = readSnapshotResume(db, peer, resetInfo)?.pageToken ?? null;
+	let applied = 0;
+	for (;;) {
+		const page = await fetchPage(token);
+		validate?.();
+		const finalPage = page.nextPageToken === null;
+		const result = mergeScopeSnapshot(db, access, page.items, resetInfo, scanner, { finalPage });
+		if (!result.ok) return { ok: false, applied };
+		applied += result.applied;
+		if (page.nextPageToken === null) {
+			clearSnapshotResume(db, peer, scopeId);
+			return { ok: true, applied };
+		}
+		token = page.nextPageToken;
+		saveSnapshotResume(db, peer, resetInfo, token);
+	}
 }
 
 function applyScopeSnapshot(
@@ -1522,9 +1571,7 @@ async function syncRegularScope(
 				reset_required: true,
 				reason: "initial_bootstrap" as SyncResetRequired["reason"],
 			};
-			const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, deviceId, bootstrapOptions);
-			options.validateCurrentAuthorization?.();
-			const mergeResult = mergeScopeSnapshot(db, access, items, resetInfo, scanner);
+			const mergeResult = await mergeScopeSnapshotPages(db, options, access, resetInfo);
 			if (!mergeResult.ok) {
 				const error = "scoped merge bootstrap apply failed";
 				return {
