@@ -664,9 +664,11 @@ export function createLongTickPresenceRenewal(
 				// The next interval or tick tries again.
 			} finally {
 				db?.close();
-				renewing = null;
 			}
-		})();
+		})().finally(() => {
+			// Runs after the assignment above, even when setup fails before any await.
+			renewing = null;
+		});
 		return renewing;
 	};
 }

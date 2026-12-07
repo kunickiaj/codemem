@@ -55,10 +55,18 @@ it("registers presence on its own connection and doesn't overlap renewals", asyn
 	await third;
 });
 
-it("keeps renewing after a failed renewal", async () => {
+it.each([
+	["a rejected request", () => Promise.reject(new Error("coordinator presence failed (503)"))],
+	[
+		"a failure before any await",
+		() => {
+			throw new Error("database is locked");
+		},
+	],
+])("keeps renewing after %s", async (_case, failure) => {
 	const register = vi
 		.fn<Register>()
-		.mockRejectedValueOnce(new Error("coordinator presence failed (503: unknown)"))
+		.mockImplementationOnce(failure as Register)
 		.mockResolvedValueOnce(null);
 	const renew = createLongTickPresenceRenewal(dbPath, undefined, register);
 
