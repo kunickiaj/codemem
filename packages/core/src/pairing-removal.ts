@@ -4,6 +4,7 @@ import { wakeRecipientPoliciesForIdentities } from "./device-identity-binding.js
 import { retainRetirementPeerTrust } from "./memory-retirement-trust.js";
 import { canonicalKeyId, recordRetiredDeviceAliases } from "./retired-device-aliases.js";
 import { endRetainedScopeAuthorization } from "./scope-membership-evidence.js";
+import { clearPeerSnapshotResume } from "./snapshot-resume.js";
 import { deletePeerSyncChannelProgress } from "./sync-channel-progress.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
@@ -123,6 +124,7 @@ function deleteSyncProgress(db: Database, deviceId: string) {
 			.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ?")
 			.run(deviceId).changes,
 		syncChannelProgress: deletePeerSyncChannelProgress(db, deviceId),
+		snapshotResume: clearPeerSnapshotResume(db, deviceId),
 	};
 }
 

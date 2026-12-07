@@ -90,6 +90,7 @@ import { ensureMemoryScopeId } from "./scope-stamping.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
+import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
 import { SyncEntryTooLargeError, syncEntryBytes } from "./sync-entry-size.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
@@ -964,6 +965,8 @@ export function clearReplicationCursorLastApplied(
 	ensureReplicationCursorTables(db);
 	const now = new Date().toISOString();
 	const effectiveScopeId = normalizeSyncStateScopeId(scopeId);
+	// A partly merged snapshot resumes only while its sync position stands.
+	clearSnapshotResume(db, peerDeviceId, effectiveScopeId);
 	if (pairingInstanceId) {
 		const pairing = pairingStillExists(peerDeviceId, pairingInstanceId);
 		db.prepare(
@@ -4101,6 +4104,17 @@ function stalePeerCandidateRows(
 	return rows.filter((row) => !excluded.has(cleanText(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID));
 }
 
+/** Resets the sync progress that delivered a row reconciliation just deleted. */
+function clearDeletedRowProgress(
+	db: Database,
+	cursor: { originDeviceId: string; scopeId: string },
+): void {
+	// Any peer's partly merged snapshot of this scope may have delivered the row.
+	clearScopeSnapshotResume(db, cursor.scopeId);
+	if (cursor.scopeId === DEFAULT_SYNC_SCOPE_ID) return;
+	clearReplicationCursorLastApplied(db, cursor.originDeviceId, cursor.scopeId);
+}
+
 function reconcileStalePeerReceivedRowsInternal(
 	db: Database,
 	options: ReconcileStalePeerReceivedRowsOptions,
@@ -4129,9 +4143,7 @@ function reconcileStalePeerReceivedRowsInternal(
 		if (deleteRows) {
 			clearRefsBeforeMemoryDeletion(db, memoryId);
 			deleteMemory?.run(memoryId);
-			if (cursor && cursor.scopeId !== DEFAULT_SYNC_SCOPE_ID) {
-				clearReplicationCursorLastApplied(db, cursor.originDeviceId, cursor.scopeId);
-			}
+			if (cursor) clearDeletedRowProgress(db, cursor);
 		}
 		result.deleted += 1;
 		result.deleted_memory_ids.push(memoryId);

@@ -87,3 +87,18 @@ export function clearSnapshotResume(db: Database, peerDeviceId: string, scopeId:
 		scopeId,
 	);
 }
+
+/**
+ * Forgets every saved position in a scope. Callers use it when rows in the scope are deleted,
+ * because a resumed merge would skip pages whose rows are no longer held here.
+ */
+export function clearScopeSnapshotResume(db: Database, scopeId: string): void {
+	ensureTable(db);
+	db.prepare(`DELETE FROM ${TABLE} WHERE scope_id = ?`).run(scopeId);
+}
+
+/** Forgets every saved position from one peer, for example when it is unpaired. */
+export function clearPeerSnapshotResume(db: Database, peerDeviceId: string): number {
+	ensureTable(db);
+	return db.prepare(`DELETE FROM ${TABLE} WHERE peer_device_id = ?`).run(peerDeviceId).changes;
+}
