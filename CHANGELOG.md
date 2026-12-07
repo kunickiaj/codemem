@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.50.4-rc.5] - 2026-12-07
+
+### Fixed
+
+- The session summary cleanup no longer deletes other devices' summaries. It kept only the newest summary in each local session, but sync puts many unrelated summaries into one shared session, so it deleted real summaries and synced those deletes to every device. It now cleans up only summaries this device wrote in its own sessions. Summaries it already deleted stay soft-deleted and can be restored. ([#3171](https://github.com/kunickiaj/codemem/pull/3171))
+- One refused op no longer blocks sync between two devices. A device that holds a memory both in a local-only scope and in a shared Space applies a peer's op to the shared copy and leaves the local-only copy alone, instead of refusing the whole batch. When a peer still refuses a push, the sync attempt records how many ops it refused and why. ([#3172](https://github.com/kunickiaj/codemem/pull/3172))
+- A device's first ops pull in a large Space is faster. The index it reads now includes each op's author, so the pull no longer reads every op in the Space. Stores rebuild the index once on open. ([#3172](https://github.com/kunickiaj/codemem/pull/3172))
+
 ## [0.50.4-rc.4] - 2026-12-06
 
 ### Fixed
@@ -721,7 +729,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.4...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.5...HEAD
+[0.50.4-rc.5]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.4...v0.50.4-rc.5
 [0.50.4-rc.4]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.3...v0.50.4-rc.4
 [0.50.4-rc.3]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.2...v0.50.4-rc.3
 [0.50.4-rc.2]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.1...v0.50.4-rc.2
