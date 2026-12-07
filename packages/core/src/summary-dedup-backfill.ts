@@ -11,6 +11,11 @@
  *
  * Only runs against rows where `metadata.source === "observer_summary"`.
  * Manually-created or legacy-imported session summaries are left alone.
+ *
+ * Only this device's own summaries in its own capture sessions count. Sync puts every memory
+ * it receives for a Project into one shared local session, so summaries of unrelated sessions,
+ * often from other devices, would look like duplicates. Their author supersedes its own
+ * summaries and sends the deletes.
  */
 
 import type { Database as SqliteDatabase } from "better-sqlite3";
@@ -55,30 +60,45 @@ interface SessionPlan {
 	superseded: CandidateRow[];
 }
 
-function countPendingSessions(db: SqliteDatabase): number {
+/** Sessions that sync creates for the memories it receives. See ensureSessionFor* in sync. */
+const SYNC_SESSION_TOOL_VERSIONS = "('bootstrap', 'sync_replication')";
+
+/**
+ * Active observer summaries this device wrote, in sessions it captured. Binds the local device
+ * ID once. The same rule as the store's own-row check: a blank or `local` origin also counts.
+ */
+const OWN_ACTIVE_OBSERVER_SUMMARIES = `memory_items.active = 1
+	AND memory_items.kind = 'session_summary'
+	AND json_extract(memory_items.metadata_json, '$.source') = 'observer_summary'
+	AND (COALESCE(TRIM(memory_items.origin_device_id), '') IN ('', 'local')
+		OR memory_items.origin_device_id = ?)
+	AND NOT EXISTS (
+		SELECT 1 FROM sessions
+		WHERE sessions.id = memory_items.session_id
+		  AND sessions.tool_version IN ${SYNC_SESSION_TOOL_VERSIONS}
+	)`;
+
+function countPendingSessions(db: SqliteDatabase, deviceId: string): number {
 	const row = db
 		.prepare(
 			`SELECT COUNT(*) AS n FROM (
 				SELECT session_id
 				FROM memory_items
-				WHERE active = 1
-				  AND kind = 'session_summary'
-				  AND json_extract(metadata_json, '$.source') = 'observer_summary'
+				WHERE ${OWN_ACTIVE_OBSERVER_SUMMARIES}
 				GROUP BY session_id
 				HAVING COUNT(*) > 1
 			)`,
 		)
-		.get() as { n: number } | undefined;
+		.get(deviceId) as { n: number } | undefined;
 	return Number(row?.n ?? 0);
 }
 
-export function hasPendingSummaryDedupBackfill(db: SqliteDatabase): boolean {
-	// Intentionally work-driven, not status-gated: this backfill is a
-	// continuous cleanup — sync can bring in new observer summaries that
-	// raise a session's active-summary count above 1 long after the initial
-	// job row was marked completed. Announcing and re-running on the next
-	// viewer start is the intended behavior in that case.
-	return countPendingSessions(db) > 0;
+export function hasPendingSummaryDedupBackfill(db: SqliteDatabase, deviceId = "local"): boolean {
+	// Intentionally work-driven, not status-gated: a new capture can raise a
+	// session's active-summary count above 1 long after the initial job row was
+	// marked completed. Announcing and re-running on the next viewer start is
+	// the intended behavior in that case.
+	return countPendingSessions(db, deviceId) > 0;
 }
 
 function getExistingMetadata(db: SqliteDatabase): SummaryDedupBackfillMetadata {
@@ -86,37 +106,38 @@ function getExistingMetadata(db: SqliteDatabase): SummaryDedupBackfillMetadata {
 		{}) as SummaryDedupBackfillMetadata;
 }
 
-function planBatch(db: SqliteDatabase, afterSessionId: number, batchSize: number): SessionPlan[] {
+function planBatch(
+	db: SqliteDatabase,
+	afterSessionId: number,
+	batchSize: number,
+	deviceId: string,
+): SessionPlan[] {
 	const sessionRows = db
 		.prepare(
 			`SELECT session_id
 			 FROM memory_items
-			 WHERE active = 1
-			   AND kind = 'session_summary'
-			   AND json_extract(metadata_json, '$.source') = 'observer_summary'
+			 WHERE ${OWN_ACTIVE_OBSERVER_SUMMARIES}
 			   AND session_id > ?
 			 GROUP BY session_id
 			 HAVING COUNT(*) > 1
 			 ORDER BY session_id ASC
 			 LIMIT ?`,
 		)
-		.all(afterSessionId, batchSize) as Array<{ session_id: number }>;
+		.all(deviceId, afterSessionId, batchSize) as Array<{ session_id: number }>;
 
 	if (sessionRows.length === 0) return [];
 
 	const rowStmt = db.prepare(
 		`SELECT id, rev, metadata_json, created_at
 		 FROM memory_items
-		 WHERE session_id = ?
-		   AND active = 1
-		   AND kind = 'session_summary'
-		   AND json_extract(metadata_json, '$.source') = 'observer_summary'
+		 WHERE ${OWN_ACTIVE_OBSERVER_SUMMARIES}
+		   AND session_id = ?
 		 ORDER BY created_at DESC, id DESC`,
 	);
 
 	const plans: SessionPlan[] = [];
 	for (const { session_id } of sessionRows) {
-		const rows = rowStmt.all(session_id) as CandidateRow[];
+		const rows = rowStmt.all(deviceId, session_id) as CandidateRow[];
 		if (rows.length < 2) continue;
 		const [winner, ...rest] = rows;
 		if (!winner) continue;
@@ -180,7 +201,7 @@ export async function runSummaryDedupBackfillPass(
 		!existingJob || existingJob.status === "completed" || existingJob.status === "failed";
 	const lastSessionId = startingFresh ? 0 : Number(existingMetadata.last_session_id ?? 0);
 
-	const plans = planBatch(db, lastSessionId, batchSize);
+	const plans = planBatch(db, lastSessionId, batchSize, deviceId);
 	const processedBefore = startingFresh ? 0 : Number(existingMetadata.processed_sessions ?? 0);
 	const supersededBefore = startingFresh ? 0 : Number(existingMetadata.superseded_rows ?? 0);
 
@@ -203,7 +224,7 @@ export async function runSummaryDedupBackfillPass(
 	}
 
 	if (!existingJob || existingJob.status === "completed" || existingJob.status === "failed") {
-		const initialTotal = countPendingSessions(db);
+		const initialTotal = countPendingSessions(db, deviceId);
 		startMaintenanceJob(db, {
 			kind: SUMMARY_DEDUP_BACKFILL_JOB,
 			title: "Deduplicating historical session summaries",
@@ -230,6 +251,7 @@ export async function runSummaryDedupBackfillPass(
 			if (plan.session_id > maxSessionId) maxSessionId = plan.session_id;
 		}
 		return recordBatchProgress(db, {
+			deviceId,
 			existingMetadata,
 			processedAfter: processedBefore + plans.length,
 			supersededAfter: supersededBefore + supersededInBatch,
@@ -242,14 +264,15 @@ export async function runSummaryDedupBackfillPass(
 function recordBatchProgress(
 	db: SqliteDatabase,
 	batch: {
+		deviceId: string;
 		existingMetadata: SummaryDedupBackfillMetadata;
 		processedAfter: number;
 		supersededAfter: number;
 		maxSessionId: number;
 	},
 ): boolean {
-	const { existingMetadata, processedAfter, supersededAfter, maxSessionId } = batch;
-	const remaining = countPendingSessions(db);
+	const { deviceId, existingMetadata, processedAfter, supersededAfter, maxSessionId } = batch;
+	const remaining = countPendingSessions(db, deviceId);
 	const totalSessions = Math.max(
 		Number(existingMetadata.total_sessions ?? processedAfter),
 		processedAfter + remaining,
