@@ -39,6 +39,8 @@ export interface ViewerRelayReachabilityOptions {
 	readonly signal?: AbortSignal;
 	/** Explicit scope selection for inbound and outbound channels. Defaults to ordinary relay traffic. */
 	readonly legacySourceScopeIds?: ReadonlySet<string>;
+	/** Serves a Space move's Project name to the move's devices that reach this one only by relay. */
+	readonly privateProjectAssignment?: boolean;
 	readonly log?: (message: string, level: RelayLogLevel) => void;
 	/** Test seam that replaces the coordinator fetch and pin check for one group. */
 	readonly resolveGroup?: (db: Database, groupId: string) => Promise<RelayGroupResolution>;
@@ -176,15 +178,21 @@ function buildClient(deps: Deps, config: RelayGroupClientConfig): RelayPeerClien
 	});
 }
 
+/** What this device's inbound relay channel serves. */
+export function relayDispatcherOptions(options: ViewerRelayReachabilityOptions) {
+	return {
+		storeFactory: () => options.store,
+		...legacySourceRelayChannelOptions(options.legacySourceScopeIds),
+		privateProjectAssignment: options.privateProjectAssignment === true,
+	};
+}
+
 function loadDeps(options: ViewerRelayReachabilityOptions): Deps {
 	const device = readLocalDevice(options.store.db);
 	if (!device) throw new Error("device identity missing");
 	const bytes = loadPrivateKey(options.keysDir, options.store.dbPath, device.deviceId);
 	if (!bytes) throw new Error("device private key unavailable");
-	const dispatch = createSyncChannelDispatcher({
-		storeFactory: () => options.store,
-		...legacySourceRelayChannelOptions(options.legacySourceScopeIds),
-	});
+	const dispatch = createSyncChannelDispatcher(relayDispatcherOptions(options));
 	return { options, device, key: createPrivateKey(bytes), dispatch };
 }
 

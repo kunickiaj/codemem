@@ -119,7 +119,7 @@ export function channelRouteAllowed(
 ): boolean {
 	if (path === PRIVATE_PROJECT_ASSIGNMENT_PATH)
 		return (
-			mode.kind === "noise-direct" &&
+			mode.kind !== "plain-direct" &&
 			method === "GET" &&
 			!options.lane &&
 			options.privateProjectAssignment === true
