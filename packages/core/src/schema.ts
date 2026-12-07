@@ -735,7 +735,15 @@ export const replicationOps = sqliteTable(
 	(table) => [
 		index("idx_replication_ops_created").on(table.created_at, table.op_id),
 		index("idx_replication_ops_entity").on(table.entity_type, table.entity_id),
-		index("idx_replication_ops_scope_created").on(table.scope_id, table.created_at, table.op_id),
+		// The author columns let a read of one device's own ops in a scope skip other devices'
+		// ops from the index instead of fetching each op's row.
+		index("idx_replication_ops_scope_created").on(
+			table.scope_id,
+			table.created_at,
+			table.op_id,
+			table.device_id,
+			table.clock_device_id,
+		),
 	],
 );
 

@@ -11,9 +11,10 @@ import { initTestSchema, insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
- * Local-only rows never sync, and the apply matches rows by import key alone.
- * A pulled or pushed op may change such a row only when it is the sender's own
- * replica. A row this device created is never changed.
+ * Local-only rows never sync, and the apply matches rows by import key. A pulled
+ * or pushed op may change such a row only when it is the sender's own replica.
+ * A row this device created is never changed. The op still applies to the
+ * memory's other copies, so one protected row never refuses a whole batch.
  */
 
 const LOCAL = "local-device";
@@ -51,14 +52,14 @@ beforeEach(async () => {
 
 afterEach(() => db.close());
 
-function holdRow(scopeId: string, origin: string) {
+function holdRow(scopeId: string, origin: string, title = "Held") {
 	const session = db
 		.prepare("INSERT INTO sessions(started_at, project) VALUES (?, 'fixture')")
 		.run(T).lastInsertRowid;
 	db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, confidence, tags_text,
 		active, created_at, updated_at, metadata_json, import_key, origin_device_id, rev, visibility,
-		scope_id) VALUES (?, 'discovery', 'Held', 'Held body', 0.5, '', 1, ?, ?, '{}', ?, ?, 1,
-		'shared', ?)`).run(session, T, T, KEY, origin, scopeId);
+		scope_id) VALUES (?, 'discovery', ?, 'Held body', 0.5, '', 1, ?, ?, '{}', ?, ?, 1,
+		'shared', ?)`).run(session, title, T, T, KEY, origin, scopeId);
 }
 
 function recordLocalCreation() {
@@ -127,10 +128,31 @@ function apply(op: ReplicationOp, options: ApplyReplicationOpsOptions) {
 	return applyReplicationOps(db, [op], LOCAL, undefined, options);
 }
 
-function row() {
+function row(scopeId?: string) {
 	return db
-		.prepare("SELECT title, scope_id, active FROM memory_items WHERE import_key = ?")
-		.get(KEY);
+		.prepare(
+			`SELECT title, scope_id, active FROM memory_items
+			 WHERE import_key = ? AND (? IS NULL OR scope_id = ?) ORDER BY id LIMIT 1`,
+		)
+		.get(KEY, scopeId ?? null, scopeId ?? null);
+}
+
+/**
+ * The peer's op writes, if anything, only a separate copy in its own Project. Only an op that
+ * names the local scope itself, a move's old side, is refused.
+ */
+function expectOnlyProjectCopyWritten(
+	result: ReturnType<typeof apply>,
+	scopeId: string,
+	op: ReplicationOp,
+) {
+	if (op.scope_id !== scopeId) expect(result.rejected).toBe(0);
+	expect(row(scopeId)).toEqual({ ...HELD, scope_id: scopeId });
+	const others = db
+		.prepare("SELECT scope_id FROM memory_items WHERE import_key = ? AND scope_id != ?")
+		.pluck()
+		.all(KEY, scopeId);
+	expect(others).toEqual(result.applied ? [PROJECT] : []);
 }
 
 const HELD = { title: "Held", active: 1 };
@@ -152,10 +174,10 @@ describe("a row this device created in a local-only scope", () => {
 		({ scopeId, options, name }) => {
 			holdRow(scopeId, LOCAL);
 
-			const result = apply(OPS[name](scopeId), options);
+			const op = OPS[name](scopeId);
+			const result = apply(op, options);
 
-			expect(result.applied).toBe(0);
-			expect(row()).toEqual({ ...HELD, scope_id: scopeId });
+			expectOnlyProjectCopyWritten(result, scopeId, op);
 		},
 	);
 
@@ -163,8 +185,8 @@ describe("a row this device created in a local-only scope", () => {
 		holdRow(LOCAL_SCOPE, PEER);
 		recordLocalCreation();
 
-		expect(apply(peerOp({}), options).applied).toBe(0);
-		expect(row()).toEqual({ ...HELD, scope_id: LOCAL_SCOPE });
+		const op = peerOp({});
+		expectOnlyProjectCopyWritten(apply(op, options), LOCAL_SCOPE, op);
 	});
 });
 
@@ -182,6 +204,53 @@ describe("the peer's own replica held in the local default scope", () => {
 		expect(apply(move("new", DEFAULT_SYNC_SCOPE_ID), options)).toMatchObject({ applied: 1 });
 		expect(row()).toEqual({ title: "Moved", scope_id: PROJECT, active: 1 });
 	});
+});
+
+describe("a memory held both in a local-only scope and in a shared Project", () => {
+	it.each(MODES)("takes the peer's delete on the Project copy only, under %s", (_m, options) => {
+		// Arrange: another device's memory, kept here in a local scope and in the Project.
+		holdRow(LOCAL_SCOPE, "third-device");
+		holdRow(PROJECT, "third-device", "Shared");
+		const later = peerOp({
+			op_id: "peer-later",
+			entity_id: "other-key",
+			payload_json: JSON.stringify({ kind: "discovery", title: "Later", scope_id: PROJECT }),
+		});
+
+		// Act: the delete arrives in one batch with another op.
+		const result = applyReplicationOps(db, [OPS.delete(), later], LOCAL, undefined, options);
+
+		// Assert: nothing is refused, the local copy is untouched, and both ops apply.
+		expect(result).toMatchObject({ applied: 2, rejected: 0 });
+		expect(row(LOCAL_SCOPE)).toEqual({ ...HELD, scope_id: LOCAL_SCOPE });
+		expect(row(PROJECT)).toEqual({ title: "Shared", scope_id: PROJECT, active: 0 });
+		expect(
+			db.prepare("SELECT title FROM memory_items WHERE import_key = 'other-key'").pluck().get(),
+		).toBe("Later");
+	});
+});
+
+describe("a peer's delete of a memory held here only in a local-only scope", () => {
+	it.each(MODES)(
+		"is remembered, so an older upsert can't bring it back, under %s",
+		(_m, options) => {
+			// Arrange: another device's memory, kept here only in a local scope.
+			holdRow(LOCAL_SCOPE, "third-device");
+
+			// Act: the peer deletes it, then an older upsert of it arrives.
+			const deleted = apply(OPS.delete(), options);
+			const older = apply(
+				peerOp({ op_id: "peer-older", clock_rev: 5, clock_updated_at: "2026-01-01T12:00:00Z" }),
+				options,
+			);
+
+			// Assert: the local copy is untouched and no shared copy appears.
+			expect(deleted.rejected).toBe(0);
+			expect(older).toMatchObject({ applied: 0, rejected: 0 });
+			expect(row(LOCAL_SCOPE)).toEqual({ ...HELD, scope_id: LOCAL_SCOPE });
+			expect(row(PROJECT)).toBeUndefined();
+		},
+	);
 });
 
 describe("an op for an entity the apply does not handle", () => {

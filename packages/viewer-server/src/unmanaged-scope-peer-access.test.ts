@@ -405,22 +405,27 @@ function holdLocalRow(scopeId: string, importKey: string) {
 }
 
 describe("a push naming a key stored here in a scope that never syncs", () => {
+	function localRow(scopeId: string) {
+		return store.db
+			.prepare("SELECT * FROM memory_items WHERE import_key = 'local-key' AND scope_id = ?")
+			.get(scopeId);
+	}
+
 	it.each(["local-notes", "local-default"])(
-		"is refused without naming the %s scope",
+		"leaves the %s row alone and keeps the peer's copy in the shared Space",
 		async (scopeId) => {
 			holdLocalRow(scopeId, "local-key");
-			const before = contentState();
+			const before = localRow(scopeId);
 
 			const response = await request("/v1/ops", {
 				body: { sync_capability: "scoped", ops: [memoryOp(SHARED_SCOPE, "local-key", 2)] },
 			});
 
-			expect(response).toMatchObject({ status: 200, body: { applied: 0, rejected: 1 } });
-			expect(response.body.rejections).toEqual([
-				expect.objectContaining({ reason: "sender_not_member", scope_id: SHARED_SCOPE }),
-			]);
+			// The reply looks like any accepted push, so it reveals nothing about the local row.
+			expect(response).toMatchObject({ status: 200, body: { applied: 1, rejected: 0 } });
 			expect(JSON.stringify(response.body)).not.toContain(scopeId);
-			expect(contentState()).toEqual(before);
+			expect(localRow(scopeId)).toEqual(before);
+			expect(localRow(SHARED_SCOPE)).toMatchObject({ body_text: "Peer content" });
 		},
 	);
 });

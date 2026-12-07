@@ -9,7 +9,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, isNotNull, isNull, like, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, like, notInArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
@@ -5142,18 +5142,30 @@ function rejectUnretiredScopeFailures(
  * Whether an op would change a memory this device stores more than one copy of.
  * Its clock would be compared against one copy and the others left to diverge,
  * so it applies to none of them until all but one are removed. A cleanup notice
- * still applies, since it only removes copies.
+ * still applies, since it only removes copies. Local-only copies the op must leave
+ * alone don't count, since it never changes them.
  */
-function opTargetsAmbiguousCopies(db: Database, op: ReplicationOp): boolean {
+function opTargetsAmbiguousCopies(
+	db: Database,
+	op: ReplicationOp,
+	localDeviceId: string,
+	options: ApplyReplicationOpsOptions,
+): boolean {
 	if (op.entity_type !== "memory_item" || op.op_type === ACCESS_CLEANUP_OP_TYPE) return false;
-	return (
-		Number(
-			db
-				.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?")
-				.pluck()
-				.get(op.entity_id),
-		) > 1
+	const copies = Number(
+		db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck().get(op.entity_id),
 	);
+	if (copies <= 1) return false;
+	const sender = inboundSender(options);
+	const kept = sender
+		? protectedLocalCopyIds(db, op.entity_id, { deviceId: sender, localDeviceId })
+		: [];
+	return copies - kept.length > 1;
+}
+
+/** The peer an inbound op comes from, or null for a local apply. */
+function inboundSender(options: ApplyReplicationOpsOptions): string | null {
+	return cleanText(options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId);
 }
 
 function skipOwnRetiredOrAppliedOp(
@@ -5169,7 +5181,7 @@ function skipOwnRetiredOrAppliedOp(
 	if (opInWithdrawnScope(db, op)) return true;
 	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
-	if (!move && opTargetsAmbiguousCopies(db, op)) return true;
+	if (!move && opTargetsAmbiguousCopies(db, op, localDeviceId, options)) return true;
 	// The move planner already compared author evidence across the authorized
 	// pair. The ordinary single-scope check is keyed to the op's writer.
 	if (!move && opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
@@ -5180,7 +5192,8 @@ function skipOwnRetiredOrAppliedOp(
 			.where(eq(schema.replicationOps.op_id, op.op_id))
 			.get() !== undefined;
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
-	if (!applied && op.op_type === "delete") recordAuthorizedTombstone(db, op, options, move);
+	if (!applied && op.op_type === "delete")
+		recordAuthorizedTombstone(db, op, { options, move, localDeviceId });
 	return applied;
 }
 
@@ -5281,22 +5294,32 @@ function inboundMemoryMetadata(
 	return move ? stampMoveMetadata(metadata, cleanText(op.scope_id), move.scopeId) : metadata;
 }
 
-function inboundCopyPredicate(op: ReplicationOp, move: MoveArrivalPlan | null) {
-	if (!move) return eq(schema.memoryItems.import_key, op.entity_id);
-	return move.copyId === null ? sql`0 = 1` : eq(schema.memoryItems.id, move.copyId);
+/** The stored copy an inbound op changes. `kept` are copies the sender may not change. */
+function inboundCopyPredicate(
+	op: ReplicationOp,
+	move: MoveArrivalPlan | null,
+	kept: readonly number[] = [],
+) {
+	if (move) return move.copyId === null ? sql`0 = 1` : eq(schema.memoryItems.id, move.copyId);
+	const byKey = eq(schema.memoryItems.import_key, op.entity_id);
+	return kept.length ? and(byKey, notInArray(schema.memoryItems.id, [...kept])) : byKey;
 }
 
-/** A late arrival under an older Space goes to its committed named Project. */
+/**
+ * A late arrival under an older Space goes to its committed named Project. `kept` are the
+ * copies the sender may not change, which never decide where its op goes.
+ */
 function inboundWriteScope(
 	db: Database,
 	localDeviceId: string,
 	move: MoveArrivalPlan | null,
 	op: ReplicationOp,
 	project?: unknown,
+	kept: readonly number[] = [],
 ): string | null {
 	if (move) return move.scopeId;
 	const opScopeId = cleanText(op.scope_id);
-	const name = arrivalProjectName(db, op, project);
+	const name = arrivalProjectName(db, op, project, kept);
 	const store = { db, deviceId: localDeviceId };
 	return arrivalDestination(store, opScopeId, op.entity_id, name) ?? opScopeId;
 }
@@ -5311,13 +5334,23 @@ function storedMemoryProject(db: Database, memoryId: number): unknown {
 		.get(memoryId);
 }
 
-/** An older sender can omit the Project name. The stored copy then keeps naming it. */
-function arrivalProjectName(db: Database, op: ReplicationOp, payloadProject: unknown): unknown {
+/**
+ * An older sender can omit the Project name. The stored copy then keeps naming it. Only a copy
+ * the sender may change counts, so a protected local copy's Project never shapes the outcome.
+ */
+function arrivalProjectName(
+	db: Database,
+	op: ReplicationOp,
+	payloadProject: unknown,
+	kept: readonly number[],
+): unknown {
 	if (typeof payloadProject === "string" && payloadProject.trim()) return payloadProject;
-	const stored = db
-		.prepare("SELECT id FROM memory_items WHERE import_key = ? ORDER BY id LIMIT 1")
-		.pluck()
-		.get(op.entity_id) as number | undefined;
+	const stored = (
+		db
+			.prepare("SELECT id FROM memory_items WHERE import_key = ? ORDER BY id")
+			.pluck()
+			.all(op.entity_id) as number[]
+	).find((id) => !kept.includes(id));
 	return stored === undefined ? payloadProject : storedMemoryProject(db, stored);
 }
 
@@ -5330,10 +5363,16 @@ function skipRefusedNamedArrival(
 		move,
 		localDeviceId,
 		options,
-	}: { move: MoveArrivalPlan | null; localDeviceId: string; options: ApplyReplicationOpsOptions },
+		kept,
+	}: {
+		move: MoveArrivalPlan | null;
+		localDeviceId: string;
+		options: ApplyReplicationOpsOptions;
+		kept: readonly number[];
+	},
 ): boolean {
 	if (move) return false;
-	const refusal = namedArrivalRefusal(db, op, localDeviceId, options);
+	const refusal = namedArrivalRefusal(db, op, localDeviceId, options, kept);
 	if (!refusal) return false;
 	// A withdrawn Project's ops stay unrecorded, as on the withdrawn-scope path, so a resume
 	// can apply them. A sender's refusal is final.
@@ -5351,11 +5390,12 @@ function namedArrivalRefusal(
 	op: ReplicationOp,
 	localDeviceId: string,
 	options: ApplyReplicationOpsOptions,
+	kept: readonly number[],
 ): "withdrawn" | "sender" | null {
 	if (op.entity_type !== "memory_item" || (op.op_type !== "upsert" && op.op_type !== "delete"))
 		return null;
 	const opScopeId = cleanText(op.scope_id);
-	const name = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project);
+	const name = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project, kept);
 	const store = { db, deviceId: localDeviceId };
 	const destination = arrivalDestination(store, opScopeId, op.entity_id, name);
 	if (!destination || destination === opScopeId) return null;
@@ -5519,11 +5559,30 @@ function inboundDeleteMetadata(
  * too: its author deleted the memory at that clock, so no upsert of theirs at or
  * before it is current.
  */
+/**
+ * The first stored copy of a memory that a sender may change. With only protected local copies,
+ * the sender's copy is absent here, so its delete is still remembered.
+ */
+function firstChangeableCopy(
+	db: Database,
+	importKey: string,
+	sender: { deviceId: string; localDeviceId: string },
+): { origin_device_id: string | null } | undefined {
+	const kept = protectedLocalCopyIds(db, importKey, sender);
+	const rows = db
+		.prepare("SELECT id, origin_device_id FROM memory_items WHERE import_key = ? ORDER BY id")
+		.all(importKey) as Array<{ id: number; origin_device_id: string | null }>;
+	return rows.find((row) => !kept.includes(row.id));
+}
+
 function recordAuthorizedTombstone(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
-	move: MoveArrivalPlan | null,
+	{
+		options,
+		move,
+		localDeviceId,
+	}: { options: ApplyReplicationOpsOptions; move: MoveArrivalPlan | null; localDeviceId: string },
 ): void {
 	if (op.entity_type !== "memory_item") return;
 	const author = cleanText(op.clock_device_id);
@@ -5533,13 +5592,11 @@ function recordAuthorizedTombstone(
 		options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId,
 	);
 	if (sender !== author) return;
-	const stored = (
-		move
-			? db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").get(move.copyId)
-			: db
-					.prepare("SELECT origin_device_id FROM memory_items WHERE import_key = ? LIMIT 1")
-					.get(op.entity_id)
-	) as { origin_device_id: string | null } | undefined;
+	const stored = move
+		? (db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").get(move.copyId) as
+				| { origin_device_id: string | null }
+				| undefined)
+		: firstChangeableCopy(db, op.entity_id, { deviceId: author, localDeviceId });
 	const creator =
 		stored && (verifiedMemoryCreator(db, op.entity_id) ?? cleanText(stored.origin_device_id));
 	if (stored && creator !== author) return;
@@ -5900,6 +5957,26 @@ function* legacyInboundWriteOps(
 	}
 }
 
+/**
+ * The move an op makes, if any, and the local-only copies an op from a peer must leave alone
+ * (`kept`). A local apply has no sender, and a move names its own copy.
+ */
+function inboundApplyTarget(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	localDeviceId: string,
+	receiptPlan?: MoveArrivalPlan,
+): { move: MoveArrivalPlan | null; kept: number[] } {
+	const move = inboundApplyMovePlan(db, op, options, receiptPlan);
+	const sender = inboundSender(options);
+	if (!sender || move) return { move, kept: [] };
+	return {
+		move,
+		kept: protectedLocalCopyIds(db, op.entity_id, { deviceId: sender, localDeviceId }),
+	};
+}
+
 function inboundApplyMovePlan(
 	db: Database,
 	op: ReplicationOp,
@@ -5953,11 +6030,11 @@ function applyReplicationOpsInternal(
 			// Per-op failures must roll back content, provenance, refs, and op acknowledgement together.
 			db.exec("SAVEPOINT codemem_replication_op");
 			try {
-				const move = inboundApplyMovePlan(db, op, options, receiptPlan);
+				const { move, kept } = inboundApplyTarget(db, op, options, localDeviceId, receiptPlan);
 				if (
 					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
 					keepInboundMove(db, d, op, move, queueVectorDelete) ||
-					skipRefusedNamedArrival(db, d, op, { move, localDeviceId, options })
+					skipRefusedNamedArrival(db, d, op, { move, localDeviceId, options, kept })
 				) {
 					result.skipped++;
 					continue;
@@ -5976,7 +6053,7 @@ function applyReplicationOpsInternal(
 							scope_id: schema.memoryItems.scope_id,
 						})
 						.from(schema.memoryItems)
-						.where(inboundCopyPredicate(op, move))
+						.where(inboundCopyPredicate(op, move, kept))
 						.get();
 					if (
 						!current ||
@@ -6051,7 +6128,7 @@ function applyReplicationOpsInternal(
 							scope_id: schema.memoryItems.scope_id,
 						})
 						.from(schema.memoryItems)
-						.where(inboundCopyPredicate(op, move))
+						.where(inboundCopyPredicate(op, move, kept))
 						.get();
 
 					if (memRow) {
@@ -6133,7 +6210,7 @@ function applyReplicationOpsInternal(
 								files_modified: toJsonNullable(payload.files_modified),
 								user_prompt_id: payload.user_prompt_id,
 								prompt_number: payload.prompt_number,
-								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op, payload.project)}, ${schema.memoryItems.scope_id})`,
+								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op, payload.project, kept)}, ${schema.memoryItems.scope_id})`,
 								// Backfill project on existing rows when the inbound
 								// payload carries it; preserve the existing value when
 								// the sender (older code) omitted the field.
@@ -6208,7 +6285,7 @@ function applyReplicationOpsInternal(
 								files_modified: toJsonNullable(payload.files_modified),
 								user_prompt_id: payload.user_prompt_id,
 								prompt_number: payload.prompt_number,
-								scope_id: inboundWriteScope(db, localDeviceId, move, op, payload.project),
+								scope_id: inboundWriteScope(db, localDeviceId, move, op, payload.project, kept),
 								// Persist replicated project name so the Projects read
 								// model can surface this memory under its originating
 								// project identity without joining through sessions.
@@ -6240,7 +6317,7 @@ function applyReplicationOpsInternal(
 							metadata_json: schema.memoryItems.metadata_json,
 						})
 						.from(schema.memoryItems)
-						.where(inboundCopyPredicate(op, move))
+						.where(inboundCopyPredicate(op, move, kept))
 						.limit(1)
 						.get();
 
@@ -6273,7 +6350,7 @@ function applyReplicationOpsInternal(
 								rev: op.clock_rev,
 								updated_at: op.clock_updated_at,
 								metadata_json: toJson(deleteMetadata),
-								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op)}, ${schema.memoryItems.scope_id})`,
+								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op, undefined, kept)}, ${schema.memoryItems.scope_id})`,
 							})
 							.where(eq(schema.memoryItems.id, existingForDelete.id))
 							.run();
@@ -6395,10 +6472,36 @@ function senderOriginatedReplica(
 }
 
 /**
- * Rows in the local default scope or a local scope never sync, and an update,
- * delete or move matches rows by import key alone. A peer may change such a
- * row only when it is the peer's own replica, as in moving a memory it shared
- * before scopes existed. A row this device created is never changed.
+ * Rows in the local default scope or a local scope never sync. A peer may change such a row
+ * only when it is the peer's own replica, as in moving a memory it shared before scopes existed.
+ * A row this device created is never changed. These are the copies of a memory a sender's op
+ * must leave alone.
+ */
+function protectedLocalCopyIds(
+	db: Database,
+	importKey: string,
+	sender: { deviceId: string; localDeviceId: string },
+): number[] {
+	const rows = db
+		.prepare("SELECT id, scope_id, origin_device_id FROM memory_items WHERE import_key = ?")
+		.all(importKey) as Array<{
+		id: number;
+		scope_id: string | null;
+		origin_device_id: string | null;
+	}>;
+	return rows
+		.filter(
+			(row) =>
+				isLocalOnlyScope(db, row.scope_id) &&
+				!senderOriginatedReplica(db, importKey, row.origin_device_id, sender),
+		)
+		.map((row) => row.id);
+}
+
+/**
+ * An update or delete matches rows by import key, and the apply skips the protected copies, so
+ * those ops change only the other copies. A move targets one copy, so a move whose copy is
+ * protected is refused instead.
  */
 function localOnlyRowRejections(
 	db: Database,
@@ -6406,10 +6509,6 @@ function localOnlyRowRejections(
 	localDeviceId: string,
 	sender: string,
 ): InboundScopeRejection[] {
-	const stored = db.prepare(
-		`SELECT scope_id, origin_device_id FROM memory_items
-		 WHERE import_key = ? AND (? OR id = ?)`,
-	);
 	const applied = db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?");
 	const rejections: InboundScopeRejection[] = [];
 	for (const op of ops) {
@@ -6417,24 +6516,16 @@ function localOnlyRowRejections(
 		// The apply skips these without a write.
 		if (op.device_id === localDeviceId || applied.get(op.op_id)) continue;
 		if (retirementBlocksMemoryOp(db, op) || opInWithdrawnScope(db, op)) continue;
-		const deviceId = sender;
 		const move = projectMoveOpPlan(db, op, sender);
-		const rows = stored.all(op.entity_id, Number(move === null), move?.copyId ?? null) as Array<{
-			scope_id: string | null;
-			origin_device_id: string | null;
-		}>;
-		const blocked = rows.find(
-			(row) =>
-				isLocalOnlyScope(db, row.scope_id) &&
-				!senderOriginatedReplica(db, op.entity_id, row.origin_device_id, {
-					deviceId,
-					localDeviceId,
-				}),
-		);
+		if (move?.copyId == null) continue;
+		const protectedIds = protectedLocalCopyIds(db, op.entity_id, {
+			deviceId: sender,
+			localDeviceId,
+		});
 		// The rejection names only the op's own scope, so it never reveals where the row is stored.
-		if (blocked)
+		if (protectedIds.includes(move.copyId))
 			rejections.push(
-				inboundScopeRejection(op, "sender_not_member", deviceId, cleanText(op.scope_id)),
+				inboundScopeRejection(op, "sender_not_member", sender, cleanText(op.scope_id)),
 			);
 	}
 	return rejections;

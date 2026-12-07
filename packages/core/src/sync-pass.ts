@@ -582,6 +582,29 @@ function hasPeerApplyErrors(payload: Record<string, unknown>): boolean {
 	return !Array.isArray(errors) || errors.length > 0;
 }
 
+/** Peer reason codes are short identifiers. Anything else the peer sent is dropped. */
+const PEER_REASON_CODE = /^[a-z][a-z0-9_]{0,47}$/;
+
+/**
+ * Why a peer refused a push: how many ops it refused and its reason codes, so the attempt
+ * record says which ops to look at. The message keeps only checked reason codes, never peer text.
+ */
+export function peerApplyErrorMessage(payload: Record<string, unknown>, sent: number): string {
+	const base = "peer ops push failed (200: peer reported apply errors";
+	const rejections = Array.isArray(payload.rejections) ? payload.rejections : [];
+	const reasons = new Map<string, number>();
+	for (const rejection of rejections) {
+		const reason = (rejection as { reason?: unknown } | null)?.reason;
+		if (typeof reason !== "string" || !PEER_REASON_CODE.test(reason)) continue;
+		reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+	}
+	const errors = Array.isArray(payload.errors) ? payload.errors.length : 0;
+	const refused = Math.max(rejections.length, errors);
+	if (!refused) return `${base})`;
+	const codes = [...reasons].map(([reason, count]) => `${reason} x${count}`).join(", ");
+	return `${base}: refused ${refused} of ${sent} ops${codes ? `, ${codes}` : ""})`;
+}
+
 interface PushRequest {
 	postUrl: string;
 	deviceId: string;
@@ -623,8 +646,7 @@ function acknowledgePush(
 	payload: Record<string, unknown>,
 	admission?: LegacySourceAdmission,
 ) {
-	if (hasPeerApplyErrors(payload))
-		throw new Error("peer ops push failed (200: peer reported apply errors)");
+	if (hasPeerApplyErrors(payload)) throw new Error(peerApplyErrorMessage(payload, ops.length));
 	if (admission && !legacySourceResponseMatches(admission, payload))
 		throw new TransferPausedError(admission.sourceScopeId);
 	push.onAcknowledged(ops);
