@@ -5,7 +5,7 @@
  * and type definitions shared across the codemem TS backend.
  */
 
-export const VERSION = "0.50.4-rc.5";
+export const VERSION = "0.50.4-rc.6";
 
 export {
 	type AccountOwnerAssociation,

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.50.4-rc.6] - 2026-12-08
+
+### Fixed
+
+- A large snapshot merged across several sync passes asks for vector indexing once, at the end. Each page used to restart the vector scan from the first memory, so a device re-indexing its store, especially one with a slow CPU, could fall days behind. ([#3174](https://github.com/kunickiaj/codemem/pull/3174))
+
 ## [0.50.4-rc.5] - 2026-12-07
 
 ### Fixed
@@ -729,7 +735,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.5...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.6...HEAD
+[0.50.4-rc.6]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.5...v0.50.4-rc.6
 [0.50.4-rc.5]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.4...v0.50.4-rc.5
 [0.50.4-rc.4]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.3...v0.50.4-rc.4
 [0.50.4-rc.3]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.2...v0.50.4-rc.3
