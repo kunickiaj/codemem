@@ -695,6 +695,22 @@ it("caps direct request timeouts to the caller deadline", async () => {
 	}
 });
 
+it("gives requests after the committing status a full exchange, not the probe's three seconds", async () => {
+	// Arrange: a slow peer, such as one serving a megabyte ops page.
+	const execute = successfulExchange();
+	// Act.
+	const result = await runReachableSyncPass(db, "peer", addresses, options(execute));
+	// Assert: only the probing status gets three seconds.
+	expect(result).toMatchObject({ ok: true, transport: "direct" });
+	const timeouts = execute.mock.calls.map(([, url, request]) => [
+		new URL(url).pathname,
+		request?.timeoutS,
+	]);
+	expect(timeouts[0]).toEqual(["/v1/status", 3]);
+	expect(timeouts.length).toBeGreaterThan(1);
+	for (const [, timeoutS] of timeouts.slice(1)) expect(timeoutS).toBe(60);
+});
+
 it("shares the ten-second probe budget across addresses", async () => {
 	// Arrange: advance a monotonic clock at the request boundary, without sleeping.
 	let now = 1_000;

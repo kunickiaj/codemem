@@ -179,6 +179,15 @@ class DirectPass {
 		return origin;
 	}
 
+	/**
+	 * A probe of an address fails fast, so the pass can try the next address or relay. Once a
+	 * status has committed the pass to an address, its requests get a full exchange: an ops page
+	 * of up to a megabyte can take a slow peer several seconds to serve.
+	 */
+	private defaultTimeoutS(): number {
+		return this.committedOrigin === null ? 3 : 60;
+	}
+
 	readonly request: RequestJsonExecutor = async (method, url, options = {}) => {
 		const origin = this.requestOrigin(method, url, options.operation);
 		try {
@@ -192,7 +201,7 @@ class DirectPass {
 				...options,
 				redirect: "error",
 				signal: this.signal,
-				timeoutS: Math.min(options.timeoutS ?? 3, remaining / 1000),
+				timeoutS: Math.min(options.timeoutS ?? this.defaultTimeoutS(), remaining / 1000),
 			});
 			requireActive(
 				this.signal,
