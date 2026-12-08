@@ -1173,12 +1173,13 @@ function mergeScopeSnapshot(
 	items: SyncMemorySnapshotItem[],
 	resetInfo: SyncResetRequired,
 	scanner: SecretScanner | undefined,
-	{ finalPage = true }: { finalPage?: boolean } = {},
+	{ finalPage = true, pagedMerge = false }: { finalPage?: boolean; pagedMerge?: boolean } = {},
 ) {
 	const application = {
 		...scopedSnapshotApplication(db, access),
-		// Only the last page moves the cursor to the snapshot's baseline.
-		...(!finalPage && { cursorPolicy: "preserve" as const }),
+		// Only the last page moves the cursor to the snapshot's baseline and queues vectors.
+		...(!finalPage && { cursorPolicy: "preserve" as const, vectorCatchUp: "defer" as const }),
+		...(finalPage && pagedMerge && { vectorCatchUp: "full" as const }),
 	};
 	return pausedOnRefusal(
 		mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
@@ -1216,7 +1217,10 @@ async function mergeScopeSnapshotPages(
 		const page = await fetchPage(token);
 		validate?.();
 		const finalPage = page.nextPageToken === null;
-		const result = mergeScopeSnapshot(db, access, page.items, resetInfo, scanner, { finalPage });
+		const result = mergeScopeSnapshot(db, access, page.items, resetInfo, scanner, {
+			finalPage,
+			pagedMerge: true,
+		});
 		if (!result.ok) return { ok: false, applied };
 		applied += result.applied;
 		if (page.nextPageToken === null) {
