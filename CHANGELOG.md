@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+## [0.50.4] - 2026-12-08
+
+0.50.4 adds the opt-in move from older Spaces to Projects and fixes several sync problems found while moving a real Space. The move stays off unless the coordinator and every device in a Space turn it on. See [Move Spaces into Projects](docs/user-guide.md#move-spaces-into-projects).
+
+### Added
+
+- `codemem sync migration plan`, `move`, `cancel` and `refile` move each Project inside an older Space into its own Project with the same devices. Nobody gains access. A device that your sync filters already keep from a Project stays out of it. Memories without a Project become the Space's Unassigned Project. Private and deleted memories stay where they are. ([#3160](https://github.com/kunickiaj/codemem/pull/3160))
+- Devices take part in Space moves with `"sync_space_migration": "on"` in their config. A device confirms each move on its next sync, directly or through relay, and then files its own copies under the new Project. ([#3158](https://github.com/kunickiaj/codemem/pull/3158), [#3159](https://github.com/kunickiaj/codemem/pull/3159), [#3165](https://github.com/kunickiaj/codemem/pull/3165), [#3168](https://github.com/kunickiaj/codemem/pull/3168))
+- The coordinator serves Space moves only when `CODEMEM_PROJECT_MOVES_ENABLED` is `true`. It defaults to `false`. ([#3156](https://github.com/kunickiaj/codemem/pull/3156))
+- When a peer refuses part of a push, the sync attempt records how many ops it refused and why. ([#3172](https://github.com/kunickiaj/codemem/pull/3172))
+
+### Changed
+
+- Once a Project has moved, a device still running an older version can keep syncing under the Space. The receiving devices file those memories under the Project, and copies left in the Space reach only the Project's devices. ([#3157](https://github.com/kunickiaj/codemem/pull/3157))
+- A device stays available to the coordinator while a long sync tick runs, such as its first Space move on a large store. ([#3169](https://github.com/kunickiaj/codemem/pull/3169))
+
+### Fixed
+
+- The session summary cleanup no longer deletes other devices' summaries. Sync puts many unrelated summaries into one shared local session, and the cleanup deleted all but the newest and synced those deletes to every device. It now cleans up only summaries a device wrote in its own sessions. Summaries it already deleted stay soft-deleted and can be restored. ([#3171](https://github.com/kunickiaj/codemem/pull/3171))
+- One refused op no longer blocks sync between two devices. A device that holds a memory both in a local-only scope and in a shared Space applies a peer's change to the shared copy and leaves the local copy alone. ([#3172](https://github.com/kunickiaj/codemem/pull/3172))
+- A device that holds part of a large Space finishes merging a peer's snapshot of it. It applies each page as it arrives and continues from the saved page on the next pass, and it asks for vector indexing once at the end. ([#3167](https://github.com/kunickiaj/codemem/pull/3167), [#3174](https://github.com/kunickiaj/codemem/pull/3174))
+- Devices with large Spaces serve snapshot pages and their own ops quickly, so peers' sync no longer times out against them. Each device builds the indexes on its first open after upgrading. ([#3165](https://github.com/kunickiaj/codemem/pull/3165), [#3172](https://github.com/kunickiaj/codemem/pull/3172))
+- Opting a device into Space migration no longer moves its sync with every peer onto relay. ([#3163](https://github.com/kunickiaj/codemem/pull/3163))
+- Direct sync gives a slow peer a full exchange once it has chosen the peer's address. It used to allow three seconds per request, so a peer that took longer to serve a page of changes, such as a Raspberry Pi, failed every pass. ([#3177](https://github.com/kunickiaj/codemem/pull/3177))
+
 ## [0.50.4-rc.6] - 2026-12-08
 
 ### Fixed
@@ -735,7 +760,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.6...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4...HEAD
+[0.50.4]: https://github.com/kunickiaj/codemem/compare/v0.50.3...v0.50.4
 [0.50.4-rc.6]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.5...v0.50.4-rc.6
 [0.50.4-rc.5]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.4...v0.50.4-rc.5
 [0.50.4-rc.4]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.3...v0.50.4-rc.4
