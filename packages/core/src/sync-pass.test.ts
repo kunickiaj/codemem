@@ -1301,36 +1301,6 @@ describe("syncOnce", () => {
 		]);
 	});
 
-	it("resumes a scoped merge from its last applied page when a pass ends partway", async () => {
-		const exchange = await arrangeScopedMerge(db);
-		const [existing, missing, stale] = scopedMergeItems();
-		const page = vi.spyOn(syncBootstrap, "fetchSnapshotPage");
-		page.mockResolvedValueOnce({ items: [existing, missing], nextPageToken: "page-2" });
-		page.mockRejectedValueOnce(new Error("Peer HTTP exchange deadline exceeded"));
-
-		expect((await syncOnce(db, "peer-scoped-merge", ["http://127.0.0.1:9090"])).ok).toBe(false);
-		// The first page stays applied, and the cursor waits for the last page.
-		expect(
-			db.prepare("SELECT title FROM memory_items WHERE import_key = ?").get("missing-key"),
-		).toMatchObject({ title: "Missing scoped memory" });
-		expect(
-			syncReplication.getReplicationCursor(db, "peer-scoped-merge", "acme-work")[0],
-		).toBeNull();
-
-		page.mockResolvedValueOnce({ items: [stale], nextPageToken: null });
-		exchange.again();
-		expect((await syncOnce(db, "peer-scoped-merge", ["http://127.0.0.1:9090"])).ok).toBe(true);
-
-		expect(page.mock.calls.map((call) => call[4])).toEqual([null, "page-2", "page-2"]);
-		expect(
-			db.prepare("SELECT title FROM memory_items WHERE import_key = ?").get("stale-key"),
-		).toMatchObject({ title: "Updated scoped memory" });
-		expect(syncReplication.getReplicationCursor(db, "peer-scoped-merge", "acme-work")).toEqual([
-			null,
-			syncReplication.SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
-		]);
-	});
-
 	it("does not fetch scoped snapshots for local-only advertised scopes", async () => {
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
@@ -2872,6 +2842,54 @@ describe("syncOnce", () => {
 			"http://100.64.0.5:9090",
 			"http://10.0.0.9:9090",
 		]);
+	});
+});
+
+describe("a scoped merge across passes", () => {
+	let db: InstanceType<typeof Database>;
+
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+		addSyncTables(db);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		db.close();
+	});
+
+	it("resumes a scoped merge from its last applied page when a pass ends partway", async () => {
+		const exchange = await arrangeScopedMerge(db);
+		const [existing, missing, stale] = scopedMergeItems();
+		const page = vi.spyOn(syncBootstrap, "fetchSnapshotPage");
+		const vectorQueue = vi.spyOn(vectorMigration, "queueVectorBackfillForSyncBootstrap");
+		page.mockResolvedValueOnce({ items: [existing, missing], nextPageToken: "page-2" });
+		page.mockRejectedValueOnce(new Error("Peer HTTP exchange deadline exceeded"));
+
+		expect((await syncOnce(db, "peer-scoped-merge", ["http://127.0.0.1:9090"])).ok).toBe(false);
+		// The first page stays applied, and the cursor waits for the last page.
+		expect(
+			db.prepare("SELECT title FROM memory_items WHERE import_key = ?").get("missing-key"),
+		).toMatchObject({ title: "Missing scoped memory" });
+		expect(
+			syncReplication.getReplicationCursor(db, "peer-scoped-merge", "acme-work")[0],
+		).toBeNull();
+
+		page.mockResolvedValueOnce({ items: [stale], nextPageToken: null });
+		exchange.again();
+		expect((await syncOnce(db, "peer-scoped-merge", ["http://127.0.0.1:9090"])).ok).toBe(true);
+
+		expect(page.mock.calls.map((call) => call[4])).toEqual([null, "page-2", "page-2"]);
+		expect(
+			db.prepare("SELECT title FROM memory_items WHERE import_key = ?").get("stale-key"),
+		).toMatchObject({ title: "Updated scoped memory" });
+		expect(syncReplication.getReplicationCursor(db, "peer-scoped-merge", "acme-work")).toEqual([
+			null,
+			syncReplication.SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
+		]);
+		// Queuing restarts the vector scan, so only the last page queues it, for every page's rows.
+		expect(vectorQueue.mock.calls).toEqual([[db, { embeddableTotal: null }]]);
 	});
 });
 

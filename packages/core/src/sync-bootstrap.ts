@@ -108,6 +108,11 @@ export interface BootstrapResult {
 export interface BootstrapApplicationOptions {
 	activityOptions?: { preserveError?: boolean };
 	cursorPolicy?: "preserve";
+	/**
+	 * A snapshot merged page by page queues the vector catch-up once. Earlier pages `defer` it.
+	 * The last page asks for a `full` scan, whose total the runner counts, so it covers every page.
+	 */
+	vectorCatchUp?: "defer" | "full";
 	/** Explicit context for a snapshot fetched by an authenticated scoped caller. */
 	legacySourceInbound?: Pick<LegacySourceInboundWindow, "scopeIds" | "admission"> & {
 		/** From authenticated snapshot fetch, never from the item's fields. */
@@ -1431,11 +1436,23 @@ export function mergeBootstrapSnapshot(
 
 		advanceMergedSnapshotBoundary(db, peerDeviceId, resetInfo, options);
 
-		queueVectorBackfillForSyncBootstrap(db, { embeddableTotal: embeddableApplied });
+		queueMergedSnapshotVectors(db, embeddableApplied, options?.vectorCatchUp);
 		finishSnapshotActivity(db, peerDeviceId, result, options);
 	}).immediate();
 
 	return result;
+}
+
+/** Queuing restarts the vector scan, so a page-by-page merge does it only once. */
+function queueMergedSnapshotVectors(
+	db: Database,
+	embeddableApplied: number,
+	mode: BootstrapApplicationOptions["vectorCatchUp"],
+): void {
+	if (mode === "defer") return;
+	queueVectorBackfillForSyncBootstrap(db, {
+		embeddableTotal: mode === "full" ? null : embeddableApplied,
+	});
 }
 
 function recordSnapshotReceipt(
