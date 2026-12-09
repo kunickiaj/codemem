@@ -1964,6 +1964,42 @@
         flex-wrap: wrap;
       }
       .recipient-policy-sharing-card-actions .settings-button { margin-top: 0; }
+      .recipient-policy-team-devices {
+        display: grid;
+        margin: var(--sp-3) 0 0;
+        padding: 0;
+        list-style: none;
+        border-top: 1px solid var(--border);
+      }
+      .recipient-policy-team-device {
+        display: grid;
+        gap: var(--sp-2);
+        padding: var(--sp-3) var(--sp-2);
+        border-bottom: 1px solid var(--border);
+      }
+      .recipient-policy-team-device[data-choosing="true"] { background: var(--surface-2); }
+      .recipient-policy-team-device-summary {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        align-items: center;
+        gap: var(--sp-3);
+      }
+      .recipient-policy-team-device-name { display: grid; gap: 2px; min-width: 0; }
+      .recipient-policy-team-device-name strong {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .recipient-policy-team-device .settings-button { margin-top: 0; }
+      .recipient-policy-team-device-confirm {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: var(--sp-2);
+      }
+      .recipient-policy-team-device-confirm p { flex-basis: 100%; margin: 0; }
+      .recipient-policy-team-devices-message { margin: var(--sp-3) 0 0; }
       .recipient-policy-sharing-stats {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
