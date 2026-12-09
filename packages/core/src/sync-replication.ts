@@ -6185,6 +6185,7 @@ function applyReplicationOpsInternal(
 						const shouldQueueVectorUpsert =
 							!shouldDeleteVectors && (contentChanged || (wasInactive && becomesActive));
 
+						releaseCollidingDedupKey(db, Number(memRow.id), payload, writtenActive);
 						d.update(schema.memoryItems)
 							.set({
 								kind: sql`COALESCE(${payload.kind}, ${schema.memoryItems.kind})`,
@@ -6258,12 +6259,7 @@ function applyReplicationOpsInternal(
 							typeof payload.project === "string" && payload.project.trim()
 								? payload.project.trim()
 								: null;
-						const sessionId = ensureSessionForReplication(
-							d,
-							null,
-							op.clock_updated_at,
-							replicatedProject,
-						);
+						const sessionId = replicationSession(db, d, op, payload, replicatedProject);
 						const metaObj = inboundMemoryMetadata(db, op, payload, move);
 						const insertedRows = d
 							.insert(schema.memoryItems)
@@ -6783,22 +6779,76 @@ function insertReplicationOpRow(d: ReturnType<typeof drizzle>, op: ReplicationOp
 }
 
 /**
- * Ensure a session row exists for replication inserts.
- * Creates a minimal session if one doesn't exist yet.
+ * Clears a received row's dedup key when the update about to apply would make it active
+ * beside another active row of its session with the same kind, visibility, workspace and
+ * key, which the same-session dedup index forbids. Received memories share a session, and
+ * the dedup job keys inactive rows without that check, so a revival or a changed kind could
+ * otherwise fail on every retry and hold the inbound cursor. The dedup job keys the row
+ * again later.
  */
-function ensureSessionForReplication(
+function releaseCollidingDedupKey(
+	db: Database,
+	memoryId: number,
+	payload: { kind?: unknown; visibility?: unknown; workspace_id?: unknown },
+	writtenActive: number,
+): void {
+	if (writtenActive !== 1) return;
+	const value = (field: unknown) => (typeof field === "string" ? field : null);
+	db.prepare(
+		`UPDATE memory_items SET dedup_key = NULL
+		 WHERE id = ? AND dedup_key IS NOT NULL AND EXISTS (
+		   SELECT 1 FROM memory_items AS other
+		   WHERE other.id <> memory_items.id AND other.active = 1
+		     AND other.session_id = memory_items.session_id
+		     AND other.kind = COALESCE(?, memory_items.kind)
+		     AND other.visibility = COALESCE(?, memory_items.visibility)
+		     AND other.workspace_id = COALESCE(?, memory_items.workspace_id)
+		     AND other.dedup_key = memory_items.dedup_key)`,
+	).run(memoryId, value(payload.kind), value(payload.visibility), value(payload.workspace_id));
+}
+
+/**
+ * Names the session a received memory was written in: the authoring device, its session
+ * there, and the memory's Project. Null when the payload names no session.
+ */
+function replicationOriginSession(
+	op: ReplicationOp,
+	payload: { session_id?: unknown },
+	project: string | null,
+): string | null {
+	const deviceId = cleanText(op.device_id);
+	const sessionId = payload.session_id;
+	if (!deviceId || (typeof sessionId !== "number" && typeof sessionId !== "string")) return null;
+	if (String(sessionId).trim() === "") return null;
+	return `${deviceId}:${String(sessionId).trim()}:${project ?? ""}`;
+}
+
+/**
+ * The session to file a received memory under. Memories from the same session on
+ * the authoring device share one local session, as snapshot bootstrap shares one per
+ * Project. A memory whose payload names no session gets a session of its own.
+ */
+function replicationSession(
+	db: Database,
 	d: ReturnType<typeof drizzle>,
-	sessionId: number | null,
-	createdAt: string,
-	project?: string | null,
+	op: ReplicationOp,
+	payload: { session_id?: unknown },
+	project: string | null,
 ): number {
-	if (sessionId != null) {
-		const row = d
-			.select({ id: schema.sessions.id })
-			.from(schema.sessions)
-			.where(eq(schema.sessions.id, sessionId))
-			.get();
-		if (row) return sessionId;
+	const createdAt = op.clock_updated_at;
+	const originSession = replicationOriginSession(op, payload, project);
+	if (originSession) {
+		const existing = db
+			.prepare(
+				// The Project must still match: a session moved to another Project stops collecting.
+				`SELECT id FROM sessions WHERE tool_version = 'sync_replication'
+				 AND json_valid(metadata_json)
+				 AND json_extract(metadata_json, '$.origin_session') = ?
+				 AND COALESCE(project, '') = ? LIMIT 1`,
+			)
+			.pluck()
+			.get(originSession, project ?? "") as number | undefined;
+		if (existing != null) return existing;
 	}
 	// Create a new session for replicated data, preserving the source project.
 	const now = createdAt || new Date().toISOString();
@@ -6809,7 +6859,9 @@ function ensureSessionForReplication(
 			project: project ?? null,
 			user: "sync",
 			tool_version: "sync_replication",
-			metadata_json: toJson({ source: "sync" }),
+			metadata_json: toJson(
+				originSession ? { source: "sync", origin_session: originSession } : { source: "sync" },
+			),
 		})
 		.returning({ id: schema.sessions.id })
 		.all();
