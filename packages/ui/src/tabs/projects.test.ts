@@ -2662,11 +2662,13 @@ describe("Projects cached recipient presentation", () => {
 					canonicalProjectIdentity: project().workspace_identity,
 					displayName: "api",
 					existingMemoryCount: 1,
+					heading: expect.any(Object),
 				},
 				{
 					canonicalProjectIdentity: "git:later",
 					displayName: "later",
 					existingMemoryCount: 1,
+					heading: expect.any(Object),
 				},
 			],
 			recipientIntent(),
@@ -2730,6 +2732,7 @@ describe("Projects cached recipient presentation", () => {
 					canonicalProjectIdentity: "new-sharing",
 					displayName: "new sharing",
 					existingMemoryCount: 1,
+					heading: expect.any(Object),
 				},
 			],
 			recipientIntent(),
@@ -4184,6 +4187,7 @@ describe("Projects cached recipient presentation", () => {
 					canonicalProjectIdentity: project().workspace_identity,
 					displayName: "api",
 					existingMemoryCount: 1,
+					heading: expect.any(Object),
 				},
 			],
 			expect.objectContaining({ projectRecipients: [] }),
@@ -4209,6 +4213,7 @@ describe("Projects cached recipient presentation", () => {
 				canonicalProjectIdentity: "project-selected",
 				displayName: "selected",
 				existingMemoryCount: 1,
+				heading: expect.any(Object),
 			},
 		]);
 		await options?.onCommitted?.({

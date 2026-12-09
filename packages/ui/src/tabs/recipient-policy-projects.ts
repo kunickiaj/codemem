@@ -92,6 +92,7 @@ export function toRecipientPolicyManagementProjects(
 			canonicalProjectIdentity: project.workspace_identity,
 			displayName: project.display_project,
 			existingMemoryCount: project.memory_count ?? 0,
+			heading: projectHeading(project),
 		});
 	}
 	return [...byId.values()].sort(
