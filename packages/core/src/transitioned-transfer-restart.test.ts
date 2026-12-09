@@ -2,20 +2,38 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import type { Database as CoreDatabase } from "./db.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { prepareScopeServingStore } from "./scope-serving-proof-store.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
+import { applyReplicationOps, holdPausedOps } from "./sync-replication.js";
 import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
 import { initTestSchema } from "./test-utils.js";
 import {
 	forgetTransitionedTransferWindows,
 	transitionedTransferAllowed,
 } from "./transitioned-transfer-window.js";
+import type { ReplicationOp } from "./types.js";
+
+// Counts admission checks without changing their answers.
+const admissionChecks = vi.hoisted(() => ({ count: 0 }));
+vi.mock("./scope-device-admission.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./scope-device-admission.js")>();
+	return {
+		...actual,
+		isScopeDeviceAdmissionRefused: (
+			...args: Parameters<typeof actual.isScopeDeviceAdmissionRefused>
+		) => {
+			admissionChecks.count += 1;
+			return actual.isScopeDeviceAdmissionRefused(...args);
+		},
+	};
+});
 
 const connections: CoreDatabase[] = [];
 afterEach(() => {
@@ -154,4 +172,80 @@ it("renews a transitioned group's window from a coordinator file read in this pr
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
+});
+
+it("checks a pulled window's transitioned scope once, not once per op", async () => {
+	const db = await transitionedStore();
+	await refreshTestScopeRows(db, {}, { now: new Date() });
+	const at = "2026-12-01T00:00:00.000Z";
+	const ops = Array.from(
+		{ length: 25 },
+		(_, index): ReplicationOp => ({
+			op_id: `pulled-${index}`,
+			entity_type: "memory_item",
+			entity_id: `key:pulled-${index}`,
+			op_type: "upsert",
+			payload_json: JSON.stringify({ scope_id: "scope-a", visibility: "shared" }),
+			clock_rev: 1,
+			clock_updated_at: at,
+			clock_device_id: "device-b",
+			device_id: "device-b",
+			created_at: at,
+			scope_id: "scope-a",
+		}),
+	);
+	admissionChecks.count = 0;
+
+	const held = holdPausedOps(
+		db,
+		{ ops, nextCursor: null, since: null },
+		{
+			deviceId: "device-b",
+			expectedPublicKey: CANONICAL_PUBLIC_KEY,
+		},
+	);
+
+	expect(held.held).toBe(0);
+	expect(held.ops).toHaveLength(25);
+	// This device and the peer are each checked once for the scope.
+	expect(admissionChecks.count).toBeLessThanOrEqual(2);
+});
+
+it("checks a pushed batch's transitioned scope a fixed number of times, not once per op", async () => {
+	const db = await transitionedStore();
+	await refreshTestScopeRows(db, {}, { now: new Date() });
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, created_at) VALUES ('device-b', ?, ?, datetime('now'))",
+	).run(CANONICAL_PUBLIC_KEY, fingerprintPublicKey(CANONICAL_PUBLIC_KEY));
+	const at = "2026-12-01T00:00:00.000Z";
+	const ops = Array.from(
+		{ length: 25 },
+		(_, index): ReplicationOp => ({
+			op_id: `pushed-${index}`,
+			entity_type: "memory_item",
+			entity_id: `key:pushed-${index}`,
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: `pushed ${index}`,
+				body_text: "body",
+				scope_id: "scope-a",
+				visibility: "shared",
+			}),
+			clock_rev: 1,
+			clock_updated_at: at,
+			clock_device_id: "device-b",
+			device_id: "device-b",
+			created_at: at,
+			scope_id: "scope-a",
+		}),
+	);
+	admissionChecks.count = 0;
+
+	const result = applyReplicationOps(db, ops, "device-a", undefined, {
+		inboundScopeValidation: { peerDeviceId: "device-b" },
+	});
+
+	expect(result.rejected).toBe(0);
+	expect(admissionChecks.count).toBeLessThanOrEqual(6);
 });

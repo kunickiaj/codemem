@@ -10,7 +10,7 @@
  * fails fast in CI rather than under a real mixed deployment. */
 
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
 import { recordOpCopy } from "./memory-copy-provenance.js";
@@ -31,6 +31,21 @@ import {
 } from "./sync-replication.js";
 import { initTestSchema, insertTestSession } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+
+// Counts admission checks without changing their answers.
+const admissionChecks = vi.hoisted(() => ({ count: 0 }));
+vi.mock("./scope-device-admission.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./scope-device-admission.js")>();
+	return {
+		...actual,
+		isScopeDeviceAdmissionRefused: (
+			...args: Parameters<typeof actual.isScopeDeviceAdmissionRefused>
+		) => {
+			admissionChecks.count += 1;
+			return actual.isScopeDeviceAdmissionRefused(...args);
+		},
+	};
+});
 
 // ---------------------------------------------------------------------------
 // Fixture
@@ -722,5 +737,76 @@ describe("a Project this device withdrew from", () => {
 			fixture.db.prepare("SELECT 1 FROM replication_ops WHERE op_id = 'inbound-acme'").get(),
 		).toBeUndefined();
 		expect(other).toMatchObject({ applied: 1, rejected: 0 });
+	});
+});
+
+describe("inbound scope checks for a large batch", () => {
+	let fixture: MixedFixture;
+
+	beforeEach(async () => {
+		fixture = await setupMixedFixture();
+	});
+
+	afterEach(() => {
+		fixture.db.close();
+	});
+
+	it("checks a refused sender once per scope for a whole inbound batch", () => {
+		putRecipientPolicyDenyOverlay(fixture.db, {
+			canonicalProjectIdentity: "project:acme",
+			scopeId: ACME_SCOPE,
+			deviceId: PEER_ACME,
+			generation: 4,
+			reasonCode: "pending_revoke",
+			now: "2026-05-03T00:00:05Z",
+		});
+		const batch = Array.from(
+			{ length: 25 },
+			(_, index): ReplicationOp => ({
+				...makeOp({
+					opId: `inbound-acme-${index}`,
+					entityId: `key:inbound-acme-${index}`,
+					scopeId: ACME_SCOPE,
+					createdAt: "2026-05-03T00:00:06Z",
+					payload: { project: "acme", visibility: "shared", scope_id: ACME_SCOPE },
+				}),
+				clock_device_id: PEER_ACME,
+				device_id: PEER_ACME,
+			}),
+		);
+		admissionChecks.count = 0;
+
+		const denied = applyReplicationOps(fixture.db, batch, LOCAL_DEVICE, undefined, {
+			inboundScopeValidation: { peerDeviceId: PEER_ACME },
+		});
+
+		expect(denied.rejections).toHaveLength(25);
+		expect(admissionChecks.count).toBeLessThanOrEqual(2);
+	});
+
+	it("checks an accepted sender a fixed number of times per scope for a whole inbound batch", () => {
+		const batch = Array.from(
+			{ length: 25 },
+			(_, index): ReplicationOp => ({
+				...makeOp({
+					opId: `inbound-oss-${index}`,
+					entityId: `key:inbound-oss-${index}`,
+					scopeId: OSS_SCOPE,
+					createdAt: "2026-05-03T00:00:06Z",
+					payload: { project: "oss", visibility: "shared", scope_id: OSS_SCOPE },
+				}),
+				clock_device_id: PEER_OSS,
+				device_id: PEER_OSS,
+			}),
+		);
+		admissionChecks.count = 0;
+
+		const allowed = applyReplicationOps(fixture.db, batch, LOCAL_DEVICE, undefined, {
+			inboundScopeValidation: { peerDeviceId: PEER_OSS },
+		});
+
+		expect(allowed.applied).toBe(25);
+		// The scope validation and the sender pass each check once, not once per op.
+		expect(admissionChecks.count).toBeLessThanOrEqual(3);
 	});
 });

@@ -4397,11 +4397,17 @@ function validateLocalDefaultOldSideReassignment(
 	return { ok: true, reassignment };
 }
 
+type PeerScopeAuthorizationLookup = (input: {
+	deviceId: string;
+	scopeId: string;
+}) => ReturnType<typeof getPeerCachedScopeAuthorization>;
+
 function validateInboundScopeOp(
 	db: Database,
 	op: ReplicationOp,
 	localDeviceId: string,
 	options: InboundScopeValidationOptions,
+	authorize: PeerScopeAuthorizationLookup,
 ): InboundScopeRejection | null {
 	const peerDeviceId = cleanText(options.peerDeviceId) ?? cleanText(op.device_id);
 	if (op.op_type === ACCESS_CLEANUP_OP_TYPE) {
@@ -4448,10 +4454,7 @@ function validateInboundScopeOp(
 		requireReceiverMembership = false;
 	}
 
-	const senderAuth = getPeerCachedScopeAuthorization(db, {
-		deviceId: senderDeviceId,
-		scopeId: authorizationScopeId,
-	});
+	const senderAuth = authorize({ deviceId: senderDeviceId, scopeId: authorizationScopeId });
 	// A validated old-side op only retracts a sender-owned local-default row;
 	// it cannot create data in the destination scope. Permit that removal when
 	// the receiver cannot know the sender's new device-local scope.
@@ -4466,10 +4469,7 @@ function validateInboundScopeOp(
 		if (!receiverDeviceId) {
 			return inboundScopeRejection(op, "receiver_not_member", peerDeviceId, opScopeId);
 		}
-		const receiverAuth = getPeerCachedScopeAuthorization(db, {
-			deviceId: receiverDeviceId,
-			scopeId: authorizationScopeId,
-		});
+		const receiverAuth = authorize({ deviceId: receiverDeviceId, scopeId: authorizationScopeId });
 		const receiverFailure = authorizationFailureReason(receiverAuth, "receiver_not_member");
 		if (receiverFailure) return inboundScopeRejection(op, receiverFailure, peerDeviceId, opScopeId);
 	}
@@ -4485,9 +4485,21 @@ function validateInboundScopeBatch(
 ): InboundScopeRejection[] {
 	const rejections: InboundScopeRejection[] = [];
 	const expectedPeerDeviceId = cleanText(options.peerDeviceId);
+	// Validation only reads, so a device's authorization for a scope holds for the whole batch.
+	// One check can take hundreds of milliseconds on a large store.
+	const answers = new Map<string, ReturnType<typeof getPeerCachedScopeAuthorization>>();
+	const authorize: PeerScopeAuthorizationLookup = (input) => {
+		const key = `${input.deviceId}\u0000${input.scopeId}`;
+		let answer = answers.get(key);
+		if (!answer) {
+			answer = getPeerCachedScopeAuthorization(db, input);
+			answers.set(key, answer);
+		}
+		return answer;
+	};
 	for (const op of ops) {
 		if (!expectedPeerDeviceId && op.device_id === localDeviceId) continue;
-		const rejection = validateInboundScopeOp(db, op, localDeviceId, options);
+		const rejection = validateInboundScopeOp(db, op, localDeviceId, options, authorize);
 		if (rejection) rejections.push(rejection);
 	}
 	return rejections;
@@ -6643,10 +6655,14 @@ export function holdPausedOps(
 	peer: TransferPeer,
 ): { ops: ReplicationOp[]; nextCursor: string | null; held: number } {
 	if (!hasTransitionedGroup(db)) return { ...window, held: 0 };
+	// Each scope's answer holds for the window: the check reads authorization, which can be slow.
+	const allowed = new Map<string, boolean>();
+	const scopeAllowed = (scopeId: string) => {
+		if (!allowed.has(scopeId)) allowed.set(scopeId, transitionedTransferAllowed(db, scopeId, peer));
+		return allowed.get(scopeId) === true;
+	};
 	const paused = window.ops.map((op) =>
-		scopesWrittenByInboundOp(db, op, peer.deviceId).some(
-			(scopeId) => !transitionedTransferAllowed(db, scopeId, peer),
-		),
+		scopesWrittenByInboundOp(db, op, peer.deviceId).some((scopeId) => !scopeAllowed(scopeId)),
 	);
 	const first = paused.indexOf(true);
 	if (first < 0) return { ...window, held: 0 };
@@ -6671,13 +6687,19 @@ function requireInboundTransfersAllowed(
 	options: InboundScopeValidationOptions,
 ): void {
 	const expectedPeer = cleanText(options.peerDeviceId);
+	// One check per sender and scope: the check reads authorization, which can be slow.
+	const checked = new Set<string>();
 	for (const op of ops) {
 		if (!expectedPeer && op.device_id === localDeviceId) continue;
 		const senderId = expectedPeer ?? cleanText(op.device_id) ?? "";
 		const key = admittedSenderKey(db, senderId, options.pinnedFingerprint);
 		if (!key) continue;
-		for (const scopeId of scopesWrittenByInboundOp(db, op, senderId))
+		for (const scopeId of scopesWrittenByInboundOp(db, op, senderId)) {
+			const pair = `${senderId}\u0000${scopeId}`;
+			if (checked.has(pair)) continue;
+			checked.add(pair);
 			requireTransitionedTransfer(db, scopeId, { deviceId: senderId, ...key });
+		}
 	}
 }
 
@@ -6694,6 +6716,19 @@ function inboundSenderRejections(
 ): InboundScopeRejection[] {
 	const expectedPeer = cleanText(options.peerDeviceId);
 	const rejections: InboundScopeRejection[] = [];
+	// This pass only reads, so one sender's answer for one scope holds for the whole batch.
+	// A full check can take hundreds of milliseconds on a large store, and a batch can hold
+	// thousands of ops for the same scope.
+	const answers = new Map<string, InboundScopeRejectionReason | null>();
+	const scopeFailure = (
+		scopeId: string,
+		sender: { deviceId: string; binding: PinnedKeyBinding },
+	) => {
+		const cacheKey = `${sender.deviceId}\u0000${scopeId}`;
+		if (!answers.has(cacheKey))
+			answers.set(cacheKey, inboundSenderScopeFailure(db, scopeId, sender));
+		return answers.get(cacheKey) ?? null;
+	};
 	for (const op of ops) {
 		if (!expectedPeer && op.device_id === localDeviceId) continue;
 		if (retirementBlocksMemoryOp(db, op) || opInWithdrawnScope(db, op)) continue;
@@ -6703,7 +6738,7 @@ function inboundSenderRejections(
 			? scopesWrittenByInboundOp(db, op, senderId)
 					.map((scopeId) => ({
 						scopeId,
-						reason: inboundSenderScopeFailure(db, scopeId, { deviceId: senderId, binding: key }),
+						reason: scopeFailure(scopeId, { deviceId: senderId, binding: key }),
 					}))
 					.find((check) => check.reason !== null)
 			: { scopeId: null, reason: "sender_not_member" as const };
