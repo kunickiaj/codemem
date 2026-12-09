@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.50.5] - 2026-12-09
+
+0.50.5 lets a Team admin choose which member devices receive a Team, and fixes sync and Sharing problems found while bringing several devices in two Teams onto 0.50.
+
+### Added
+
+- Each Team card in Sharing has a **Devices** button for Teams that review member devices. Its dialog lists the members' devices with whether each receives the Team, and the admin can include or exclude one device after confirming. Later Team setup can still change these choices. A device that a Team recovery left out, or that the Team's setup reviewed and left out, can't be included here. ([#3186](https://github.com/kunickiaj/codemem/pull/3186), [#3187](https://github.com/kunickiaj/codemem/pull/3187))
+
+### Changed
+
+- Sync checks each sender's access to a scope once per inbound batch, and each peer's access once per outbound page, instead of once per op. Devices in large Teams sync much faster, and the Viewer stays responsive during sync. ([#3183](https://github.com/kunickiaj/codemem/pull/3183), [#3185](https://github.com/kunickiaj/codemem/pull/3185))
+- Memories received from one session on another device are filed under one local session for that device's session, instead of one shared session for everything received. Each device builds a new index on its first open after upgrading. ([#3184](https://github.com/kunickiaj/codemem/pull/3184))
+- A repository's Project is named by the name most of its sessions recorded, and **Change project** accepts any name in its list. ([#3182](https://github.com/kunickiaj/codemem/pull/3182))
+
+### Fixed
+
+- Team setup admission ignores workspace placeholders and filesystem roots, so they no longer make a device look like it holds a Team Project it doesn't. ([#3178](https://github.com/kunickiaj/codemem/pull/3178))
+- A Project inside an older shared Space can gain recipients when it is mapped to a shared Project by name. ([#3179](https://github.com/kunickiaj/codemem/pull/3179))
+- Sharing no longer offers workspace placeholders as Projects to share, and it tells same-name Projects apart by their repository or folder. ([#3180](https://github.com/kunickiaj/codemem/pull/3180), [#3181](https://github.com/kunickiaj/codemem/pull/3181))
+
 ## [0.50.4] - 2026-12-08
 
 0.50.4 adds the opt-in move from older Spaces to Projects and fixes several sync problems found while moving a real Space. The move stays off unless the coordinator and every device in a Space turn it on. See [Move Spaces into Projects](docs/user-guide.md#move-spaces-into-projects).
@@ -760,7 +780,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.4...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.5...HEAD
+[0.50.5]: https://github.com/kunickiaj/codemem/compare/v0.50.4...v0.50.5
 [0.50.4]: https://github.com/kunickiaj/codemem/compare/v0.50.3...v0.50.4
 [0.50.4-rc.6]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.5...v0.50.4-rc.6
 [0.50.4-rc.5]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.4...v0.50.4-rc.5
