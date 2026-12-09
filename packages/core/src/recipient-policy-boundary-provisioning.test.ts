@@ -782,3 +782,80 @@ describe("recipient-policy refusals the review and the save share", () => {
 		expectRefused(PROJECT, "recipient_policy_project_mapping_conflict");
 	});
 });
+
+describe("recipient-policy additions for a Project in an older shared scope", () => {
+	const OLDER_SCOPE = "older-team";
+	const OTHER_PROJECT = "https://git.example.invalid/acme/web.git";
+	const refusal = (canonicalProjectIdentity: string) =>
+		recipientPolicyBoundaryRefusal(db, { canonicalProjectIdentity, groupIds: [GROUP] });
+
+	/** A mapping as the Projects tab saves it: the workspace, and the Project's name as its pattern. */
+	function mapByName(workspace: string, name: string) {
+		db.prepare(
+			`INSERT INTO project_scope_mappings(
+			 workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+			 ) VALUES (?, ?, ?, 0, 'user', ?, ?)`,
+		).run(workspace, name, OLDER_SCOPE, at(), at());
+	}
+
+	beforeEach(() => {
+		insertIdentity(db, "identity-mate", MATE_DEVICE, 0);
+		insertNeverSharedProject(db);
+		db.prepare(
+			`INSERT INTO replication_scopes(
+			 scope_id, label, kind, authority_type, coordinator_id, group_id, membership_epoch,
+			 status, created_at, updated_at
+			 ) VALUES (?, 'Older team', 'team', 'coordinator', 'coord', ?, 1, 'active', ?, ?)`,
+		).run(OLDER_SCOPE, GROUP, at(), at());
+	});
+
+	it("accepts a Project the older scope holds with other Projects, mapped by name", () => {
+		mapByName(PROJECT, "api");
+		mapByName(OTHER_PROJECT, "web");
+
+		expect(refusal(PROJECT)).toBeNull();
+	});
+
+	it("accepts a Project mapped by its checkout folder, which this device knows as the repository", () => {
+		mapByName("/work/api", "api");
+		mapByName(OTHER_PROJECT, "web");
+
+		expect(refusal(PROJECT)).toBeNull();
+	});
+
+	it("still refuses a Project kept Local only beside other Projects", () => {
+		// Local only exists on every store, as scope backfill creates it.
+		db.prepare(
+			`INSERT OR IGNORE INTO replication_scopes(
+			 scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
+			 ) VALUES ('local-default', 'Local only', 'system', 'local', 0, 'active', ?, ?)`,
+		).run(at(), at());
+		const keepLocal = db.prepare(
+			`INSERT INTO project_scope_mappings(
+			 workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+			 ) VALUES (?, ?, 'local-default', 0, 'user', ?, ?)`,
+		);
+		keepLocal.run(PROJECT, "api", at(), at());
+		keepLocal.run(OTHER_PROJECT, "web", at(), at());
+
+		expect(refusal(PROJECT)).toBe("recipient_policy_project_mapping_conflict");
+	});
+
+	it("still refuses a Project that is the only one its older scope holds", () => {
+		mapByName(PROJECT, "api");
+
+		expect(refusal(PROJECT)).toBe("recipient_policy_project_mapping_conflict");
+	});
+
+	it("still refuses a Project whose mappings send it to two scopes", () => {
+		mapByName(PROJECT, "api");
+		mapByName(OTHER_PROJECT, "web");
+		db.prepare(
+			`INSERT INTO project_scope_mappings(
+			 workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+			 ) VALUES ('/work/api', 'api', 'local-default', 0, 'user', ?, ?)`,
+		).run(at(), at());
+
+		expect(refusal(PROJECT)).toBe("recipient_policy_project_mapping_conflict");
+	});
+});

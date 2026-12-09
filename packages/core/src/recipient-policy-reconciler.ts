@@ -337,21 +337,63 @@ function readBoundaryInputs(db: Database): BoundaryInputs {
 	};
 }
 
-/** Whether the scope is an active non-managed scope that the mappings give several Projects. */
+/**
+ * Whether the scope is an active coordinator scope, other than a managed boundary, that the
+ * mappings give several Projects. A local scope such as Local only is never shared.
+ */
 function isSharedMultiProjectScope(db: Database, scopeId: string, mappedProjects: Set<string>) {
 	if (mappedProjects.size < 2) return false;
 	const scope = db
-		.prepare("SELECT kind FROM replication_scopes WHERE scope_id = ? AND status = 'active'")
+		.prepare(
+			`SELECT kind FROM replication_scopes
+			 WHERE scope_id = ? AND status = 'active' AND authority_type = 'coordinator'`,
+		)
 		.get(scopeId) as { kind: string } | undefined;
 	return scope !== undefined && scope.kind !== "managed_project";
+}
+
+/**
+ * Whether mappings that name the Project's workspace send it to one older shared scope.
+ * Routing matches a mapping by its workspace alone, so the pattern of such a mapping is only a
+ * name, such as the `backstage` a Projects tab mapping stores. Each mapping counts its
+ * workspace's Project for the scope the same way.
+ */
+function isRoutedToSharedScope(
+	db: Database,
+	{ repositoryIdentities, mappings }: BoundaryInputs,
+	projectId: string,
+): boolean {
+	const routes = mappings.flatMap((mapping) =>
+		mapping.workspace_identity == null
+			? []
+			: [
+					{
+						scopeId: mapping.scope_id,
+						project: canonicalRepositoryProjectIdentity(
+							repositoryIdentities,
+							mapping.workspace_identity,
+						),
+					},
+				],
+	);
+	const routedScopeIds = [
+		...new Set(routes.filter((route) => route.project === projectId).map((route) => route.scopeId)),
+	];
+	const scopeId = routedScopeIds[0];
+	if (routedScopeIds.length !== 1 || scopeId === undefined) return false;
+	const scopeProjects = new Set(
+		routes.filter((route) => route.scopeId === scopeId).map((route) => route.project),
+	);
+	return isSharedMultiProjectScope(db, scopeId, scopeProjects);
 }
 
 /** The Project's managed boundary, or the safe code that says why it has none. */
 function checkBoundary(
 	db: Database,
-	{ repositoryIdentities, mappings }: BoundaryInputs,
+	inputs: BoundaryInputs,
 	projectId: string,
 ): ManagedProjectBoundary | { blocked: string } {
+	const { repositoryIdentities, mappings } = inputs;
 	const matchingMappings = mappings.filter(
 		(mapping) =>
 			mapping.workspace_identity != null &&
@@ -362,6 +404,9 @@ function checkBoundary(
 	);
 	const matchingScopeIds = [...new Set(matchingMappings.map((mapping) => mapping.scope_id))];
 	const mapping = matchingMappings[0];
+	if (!mapping && isRoutedToSharedScope(db, inputs, projectId)) {
+		return { blocked: RECIPIENT_POLICY_SHARED_SCOPE_CODE };
+	}
 	if (!mapping || matchingScopeIds.length !== 1 || !validId(mapping.scope_id)) {
 		return { blocked: "recipient_policy_exact_mapping_required" };
 	}
