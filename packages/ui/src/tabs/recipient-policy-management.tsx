@@ -11,12 +11,41 @@ import type {
 	RecipientPolicyEdgeRecipientRefV1,
 	RecipientPolicyIntentGraphV1,
 } from "../lib/api/sync";
-import { stableProjectPresentationLabels } from "../lib/project-identity-presentation";
+import {
+	projectDisplayNameKey,
+	stableProjectPresentationLabels,
+} from "../lib/project-identity-presentation";
 
 export interface RecipientPolicyManagementProject {
 	canonicalProjectIdentity: string;
 	displayName: string;
 	existingMemoryCount: number;
+	/** On-screen name and the repository or folder it came from. `displayName` stays the recorded name. */
+	heading?: { title: string; signal: string };
+}
+
+/**
+ * Names to label Projects by. A name several Projects share gets the repository or folder
+ * it came from, so the numbered "duplicate name" fallback is left for names nothing tells apart.
+ */
+function projectPresentationItems(projects: readonly RecipientPolicyManagementProject[]) {
+	const named = projects.map((project) => ({
+		canonicalId: project.canonicalProjectIdentity,
+		displayName: project.heading?.title || project.displayName,
+		signal: project.heading?.signal ?? "",
+	}));
+	const counts = new Map<string, number>();
+	for (const item of named) {
+		const key = projectDisplayNameKey(item.displayName);
+		counts.set(key, (counts.get(key) ?? 0) + 1);
+	}
+	return named.map(({ canonicalId, displayName, signal }) => ({
+		canonicalId,
+		displayName:
+			signal && (counts.get(projectDisplayNameKey(displayName)) ?? 0) > 1
+				? `${displayName} · ${signal}`
+				: displayName,
+	}));
 }
 
 export type RecipientPolicyManagementRequest =
@@ -415,12 +444,7 @@ function projectChoices(
 	initial: string[],
 	unavailableLabels: ReadonlyMap<string, string>,
 ): Array<RecipientPolicyManagementProject & { description: string }> {
-	const presentationLabels = stableProjectPresentationLabels(
-		projects.map((project) => ({
-			canonicalId: project.canonicalProjectIdentity,
-			displayName: project.displayName,
-		})),
-	);
+	const presentationLabels = stableProjectPresentationLabels(projectPresentationItems(projects));
 	const visibleProjects =
 		request.mode === "recipient-add"
 			? projects.filter((project) => !initial.includes(project.canonicalProjectIdentity))
@@ -946,12 +970,7 @@ function RecipientPolicyManagementHost({ intent, options, projects }: Management
 		[projects],
 	);
 	const projectLabels = useMemo(() => {
-		const labels = stableProjectPresentationLabels(
-			projects.map((project) => ({
-				canonicalId: project.canonicalProjectIdentity,
-				displayName: project.displayName,
-			})),
-		);
+		const labels = stableProjectPresentationLabels(projectPresentationItems(projects));
 		return new Map([...labels, ...unavailableProjects]);
 	}, [projects, unavailableProjects]);
 

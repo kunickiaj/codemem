@@ -1552,6 +1552,42 @@ describe("recipient policy management dialog", () => {
 	});
 });
 
+describe("same-name Projects in the recipient policy dialog", () => {
+	it("tells same-name Projects apart by the repository or folder the Projects tab shows", () => {
+		mount(intent({ projectRecipients: [] }), {}, [
+			{
+				canonicalProjectIdentity: "git@example.test:acme/web.git",
+				displayName: "greenroom",
+				existingMemoryCount: 2,
+				heading: { title: "greenroom", signal: "acme/web" },
+			},
+			{
+				canonicalProjectIdentity: "git@example.test:acme/tools.git",
+				displayName: "greenroom",
+				existingMemoryCount: 1,
+				heading: { title: "greenroom", signal: "acme/tools" },
+			},
+			{
+				canonicalProjectIdentity: "git@example.test:acme/api.git",
+				displayName: "api",
+				existingMemoryCount: 3,
+				heading: { title: "api", signal: "acme/api" },
+			},
+		]);
+		act(() => {
+			openRecipientPolicyManagement({
+				mode: "recipient-add",
+				recipient: { recipientKind: "identity", identityId: "identity-adam" },
+			});
+		});
+
+		const labels = [...document.querySelectorAll(".recipient-policy-management-name")].map(
+			(label) => label.textContent,
+		);
+		expect(labels).toEqual(["greenroom · acme/web", "greenroom · acme/tools", "api"]);
+	});
+});
+
 describe("recipient access on a device without the admin secret", () => {
 	const READ_ONLY =
 		"Only a device that holds the coordinator admin secret can change who receives Projects. You can see current access here. Make changes on that device.";
