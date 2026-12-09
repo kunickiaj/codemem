@@ -1904,6 +1904,62 @@ describe("project scope settings", () => {
 	});
 });
 
+describe("the name a Project is listed under", () => {
+	let db: InstanceType<typeof Database>;
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+	});
+	afterEach(() => db.close());
+
+	it("names a repository by the name most of its sessions recorded, not the newest one", () => {
+		for (let index = 0; index < 3; index += 1) insertMemory(db, insertSession(db));
+		// The newest session in the same checkout recorded another Project's name.
+		insertMemory(db, insertSession(db, { project: "greenroom" }));
+
+		const inventory = listProjectScopeInventory(db);
+
+		expect(inventory.projects).toEqual([
+			expect.objectContaining({ display_project: "api", project: "api", session_count: 4 }),
+		]);
+	});
+
+	it("names a repository by its majority name in Project candidates too", () => {
+		for (let index = 0; index < 3; index += 1) insertSession(db);
+		insertSession(db, { project: "greenroom" });
+
+		const names = listProjectScopeCandidates(db, { limit: null }).map(
+			(candidate) => candidate.display_project,
+		);
+
+		expect(names).toEqual(["api"]);
+	});
+
+	it("never takes a Project's name from sessions another device sent", () => {
+		insertSession(db);
+		for (let index = 0; index < 2; index += 1) {
+			insertSession(db, { project: "greenroom", toolVersion: "sync_replication" });
+		}
+
+		const names = listProjectScopeCandidates(db, { limit: null }).map(
+			(candidate) => candidate.display_project,
+		);
+
+		expect(names).toEqual(["api"]);
+	});
+
+	it("keeps the newest recorded name when names are tied", () => {
+		insertMemory(db, insertSession(db));
+		insertMemory(db, insertSession(db, { project: "api-renamed" }));
+
+		const inventory = listProjectScopeInventory(db);
+
+		expect(inventory.projects).toEqual([
+			expect.objectContaining({ display_project: "api-renamed", session_count: 2 }),
+		]);
+	});
+});
+
 describe("searching for the No project title", () => {
 	let db: InstanceType<typeof Database>;
 	beforeEach(() => {

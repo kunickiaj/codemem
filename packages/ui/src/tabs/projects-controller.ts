@@ -630,8 +630,9 @@ async function reassignInventoryProject(project: ProjectScopeInventoryProject) {
 		title: "Change project",
 		validate: (value) => {
 			const trimmed = value.trim();
+			// The current name is allowed: the list shows the name most sessions recorded, so
+			// saving it renames the sessions that recorded another name.
 			if (!trimmed) return "Enter a project name.";
-			if (trimmed === currentProject) return "Already assigned to this project.";
 			return null;
 		},
 	});
