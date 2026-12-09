@@ -1,4 +1,8 @@
 import type { Database } from "./db.js";
+import {
+	isFilesystemRootProjectIdentity,
+	isMigratableLegacyTeamProjectIdentity,
+} from "./legacy-team-project-policy.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
 import { projectsHeldInScope } from "./scope-project-mappings.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
@@ -38,6 +42,11 @@ import { teamRecoverySkippedProjectIdentities } from "./team-recovery-skipped-pr
  * Team's last recovery skipped, whoever revoked its recipient. The scope still
  * holds that Project's memories, so current policy has to give the device the
  * Project, through the Team once it shares the Project again or some other way.
+ *
+ * A setup draft can still carry an identity that setup never shares as a
+ * Project: a workspace placeholder such as `shared:default`, or a filesystem
+ * root. Such an identity is not a Team Project here either, because a mapping
+ * or memory that names it says nothing about the Team's Projects.
  *
  * Devices with no tie to the Team keep their access, and a Team device keeps
  * scopes that hold none of the Team's Projects. Nothing is stored, so the Team
@@ -96,11 +105,7 @@ const UNSHARED_PROJECTS_SQL = `SELECT canonical_project_identity FROM project_re
 	WHERE recipient_kind = 'team' AND recipient_id = ? AND status = 'revoked'
 	  AND provenance = 'reviewed_team_setup' AND migration_state = 'needs_setup'`;
 
-const SETUP_TARGET_SQL = `SELECT 1 FROM legacy_team_setup_draft_projects AS project
-	JOIN legacy_team_setup_drafts AS draft ON draft.attempt_id = project.attempt_id
-	WHERE draft.candidate_id = ? AND project.target_scope_id = ? LIMIT 1`;
-
-// The same, for one Project by its resolved or source identity.
+// Whether a setup put the Project, by its resolved or source identity, in the scope.
 const SETUP_TARGET_PROJECT_SQL = `SELECT 1 FROM legacy_team_setup_draft_projects AS project
 	JOIN legacy_team_setup_drafts AS draft ON draft.attempt_id = project.attempt_id
 	WHERE draft.candidate_id = ? AND project.target_scope_id = ?
@@ -132,14 +137,34 @@ interface TeamProject {
 	aliases: string[];
 }
 
+/**
+ * Whether the identity can name a Team Project, rather than a workspace
+ * placeholder or a filesystem root. A `peer-received:` identity always counts:
+ * setup admits one only with local inventory, but admission must not lose a
+ * shared Project when that inventory later changes or is absent here.
+ */
+function isProjectIdentity(identity: string): boolean {
+	return (
+		(identity.trim().startsWith("peer-received:") ||
+			isMigratableLegacyTeamProjectIdentity(identity)) &&
+		!isFilesystemRootProjectIdentity(identity)
+	);
+}
+
 function teamProjects(db: Database, team: SetupTeam): TeamProject[] {
 	const candidate = team.candidate_id ?? "";
 	const rows = db.prepare(TEAM_PROJECTS_SQL).all(team.team_id, candidate, candidate) as Array<{
 		identity: string;
 		alias: string;
 	}>;
+	// A placeholder source resolved to a real Project keeps the Project through
+	// the row that names the resolved identity alone, so the setup target still
+	// counts. Memories filed under the placeholder do not.
+	const projectRows = rows.filter(
+		(row) => isProjectIdentity(row.identity) && isProjectIdentity(row.alias),
+	);
 	const aliases = new Map<string, string[]>();
-	for (const row of rows)
+	for (const row of projectRows)
 		aliases.set(row.identity, [...(aliases.get(row.identity) ?? []), row.alias]);
 	return [...aliases].map(([identity, names]) => ({ identity, aliases: names }));
 }
@@ -160,10 +185,10 @@ function scopeHoldsProject(
 }
 
 function scopeHoldsTeamProject(db: Database, team: SetupTeam, scopeId: string): boolean {
-	if (hasRow(db, SETUP_TARGET_SQL, team.candidate_id ?? "", scopeId)) return true;
-	const identities = teamProjects(db, team).flatMap((project) => project.aliases);
-	if (identities.length === 0) return false;
-	return identities.some(projectsHeldInScope(db, scopeId));
+	const projects = teamProjects(db, team);
+	if (projects.length === 0) return false;
+	const held = projectsHeldInScope(db, scopeId);
+	return projects.some((project) => scopeHoldsProject(db, team, scopeId, project, held));
 }
 
 /** Whether current policy gives the device the Project by any path. */
