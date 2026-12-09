@@ -26,6 +26,7 @@ import {
 	loadMemorySnapshotPageForPeer,
 	peerCanSyncPrivateOpByPersonalScopeGrant,
 	personalScopeGrantStatusForPeer,
+	recordScopeReassignment,
 	setReplicationCursor,
 	setSyncResetState,
 } from "./sync-replication.js";
@@ -737,6 +738,81 @@ describe("a Project this device withdrew from", () => {
 			fixture.db.prepare("SELECT 1 FROM replication_ops WHERE op_id = 'inbound-acme'").get(),
 		).toBeUndefined();
 		expect(other).toMatchObject({ applied: 1, rejected: 0 });
+	});
+});
+
+describe("outbound scope checks for a large page", () => {
+	let fixture: MixedFixture;
+
+	beforeEach(async () => {
+		fixture = await setupMixedFixture();
+	});
+
+	afterEach(() => {
+		fixture.db.close();
+	});
+
+	const page = () =>
+		Array.from({ length: 25 }, (_, index) => ({
+			...fixture.ops.oss,
+			op_id: `${fixture.ops.oss.op_id}-${index}`,
+		}));
+
+	it("checks an authorized peer once per scope for a whole page", () => {
+		admissionChecks.count = 0;
+
+		const [allowed] = filterForPeer(fixture.db, page(), PEER_OSS);
+
+		expect(allowed).toHaveLength(25);
+		// The peer and this device are each checked once for the scope.
+		expect(admissionChecks.count).toBeLessThanOrEqual(2);
+	});
+
+	it("checks a peer once per scope for a whole page of scope reassignments", () => {
+		const memoryId = fixture.db
+			.prepare("SELECT id FROM memory_items WHERE import_key = ?")
+			.pluck()
+			.get(fixture.ops.oss.entity_id) as number;
+		recordScopeReassignment(fixture.db, {
+			operationId: "move-oss",
+			memoryId,
+			oldScopeId: OSS_SCOPE,
+			newScopeId: ACME_SCOPE,
+			deviceId: LOCAL_DEVICE,
+			createdAt: "2026-05-03T00:00:07Z",
+		});
+		const oldSide = fixture.db
+			.prepare("SELECT * FROM replication_ops WHERE op_type = 'reassign_scope' AND scope_id = ?")
+			.get(OSS_SCOPE) as ReplicationOp;
+		const reassignments = Array.from({ length: 25 }, (_, index) => ({
+			...oldSide,
+			op_id: `${oldSide.op_id}-${index}`,
+		}));
+		admissionChecks.count = 0;
+
+		filterReplicationOpsForSyncWithStatus(fixture.db, reassignments, PEER_OSS, {
+			localDeviceId: LOCAL_DEVICE,
+			supportsReassignScope: true,
+		});
+
+		expect(admissionChecks.count).toBeLessThanOrEqual(2);
+	});
+
+	it("checks a refused peer once per scope for a whole page", () => {
+		putRecipientPolicyDenyOverlay(fixture.db, {
+			canonicalProjectIdentity: "project:oss",
+			scopeId: OSS_SCOPE,
+			deviceId: PEER_OSS,
+			generation: 4,
+			reasonCode: "pending_revoke",
+			now: "2026-05-03T00:00:05Z",
+		});
+		admissionChecks.count = 0;
+
+		const [allowed] = filterForPeer(fixture.db, page(), PEER_OSS);
+
+		expect(allowed).toHaveLength(0);
+		expect(admissionChecks.count).toBeLessThanOrEqual(1);
 	});
 });
 
