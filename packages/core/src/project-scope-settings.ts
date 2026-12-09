@@ -1844,7 +1844,12 @@ function candidatePageQueries(db: Database, excludePeerReceived: boolean) {
 				AND COALESCE(s.tool_version, '') <> 'sync_replication'`
 			: ""
 	}`;
+	// Sessions another device sent are marked, so their recorded names never name a local Project.
+	const bootstrapPrefix = SYNC_BOOTSTRAP_CWD_PREFIX.replaceAll("'", "''");
 	const columns = `s.id, s.started_at, s.cwd, s.project, s.git_remote, s.git_branch,
+		CASE WHEN COALESCE(s.tool_version, '') = 'sync_replication'
+		       OR substr(COALESCE(s.cwd, ''), 1, ${SYNC_BOOTSTRAP_CWD_PREFIX.length}) = '${bootstrapPrefix}'
+		     THEN 'peer_received' ELSE 'local' END AS inventory_source,
 		s.metadata_json, (SELECT mi.workspace_id FROM memory_items mi
 		WHERE mi.session_id = s.id AND mi.workspace_id IS NOT NULL
 		AND TRIM(mi.workspace_id) <> '' ORDER BY mi.id DESC LIMIT 1) AS workspace_id`;
@@ -1881,6 +1886,7 @@ function collectProjectScopeCandidates(
 	});
 	const conflictsByRepository = new Map<string, boolean>();
 	const candidates: ProjectScopeCandidate[] = [];
+	const nameVotes = new Map<string, Map<string, number>>();
 	let cursor: { startedAt: string; id: number } | null = null;
 	const ceilingReached = () =>
 		input.candidateCeiling != null && candidates.length >= input.candidateCeiling;
@@ -1909,6 +1915,7 @@ function collectProjectScopeCandidates(
 				repositories,
 				conflictsByRepository,
 			);
+			recordNameVote(nameVotes, candidate.workspace_identity, candidate, row);
 			if (seen.has(candidate.workspace_identity)) continue;
 			seen.add(candidate.workspace_identity);
 			candidates.push(candidate);
@@ -1919,6 +1926,11 @@ function collectProjectScopeCandidates(
 		if (!last || last.started_at == null) break;
 		cursor = { startedAt: last.started_at, id: last.id };
 	}
+	// Names come from the rows walked: every row when no ceiling stops the walk.
+	applyMostRecordedNames(
+		new Map(candidates.map((candidate) => [candidate.workspace_identity, candidate])),
+		nameVotes,
+	);
 	return candidates;
 }
 
@@ -2163,6 +2175,7 @@ function buildProjectScopeInventory(
 		repositoryIdentitySnapshot,
 	);
 	const conflictsByRepository = new Map<string, boolean>();
+	const nameVotes = new Map<string, Map<string, number>>();
 	for (const row of rows) {
 		const identifiedRow = identifyRepositoryRow(row, repositoryIdentityByCwd);
 		const readOnly = row.inventory_source === "peer_received";
@@ -2189,6 +2202,7 @@ function buildProjectScopeInventory(
 				: {}),
 		} satisfies ProjectScopeCandidate;
 		const key = inventoryMergeKey(identifiedRow, candidate);
+		recordNameVote(nameVotes, key, candidate, row);
 		const existing = byIdentity.get(key);
 		if (existing) {
 			mergeInventoryProject(existing, candidate, row, readOnly);
@@ -2204,7 +2218,50 @@ function buildProjectScopeInventory(
 		byIdentity.set(key, project);
 		inventory.push(project);
 	}
+	applyMostRecordedNames(byIdentity, nameVotes);
 	return { byIdentity, inventory };
+}
+
+// Identities that come from a repository or folder. Their recorded name is only a label.
+const NAME_IS_LABEL_SOURCES = new Set(["git_repository", "git_remote", "git_remote_branch", "cwd"]);
+
+/**
+ * Counts the sessions that recorded each name for a Project. Only this device's own sessions
+ * vote, and only where the Project's identity comes from a repository or folder.
+ */
+function recordNameVote(
+	votes: Map<string, Map<string, number>>,
+	key: string,
+	candidate: ProjectScopeCandidate,
+	row: ProjectScopeCandidateRow,
+): void {
+	if (row.inventory_source === "peer_received") return;
+	if (!NAME_IS_LABEL_SOURCES.has(candidate.identity_source)) return;
+	const name = candidate.project;
+	if (!name || candidate.display_project !== name) return;
+	const counts = votes.get(key) ?? new Map<string, number>();
+	counts.set(name, (counts.get(name) ?? 0) + Number(row.session_count ?? 1));
+	votes.set(key, counts);
+}
+
+/**
+ * Names each Project by the name most of its sessions recorded, so a few sessions that
+ * recorded another name don't rename a repository. Rows arrive newest first, so on a tie
+ * the newest name stays.
+ */
+function applyMostRecordedNames(
+	byIdentity: ReadonlyMap<string, { display_project: string; project: string | null }>,
+	votes: Map<string, Map<string, number>>,
+): void {
+	for (const [key, counts] of votes) {
+		const project = byIdentity.get(key);
+		if (!project || project.display_project !== project.project) continue;
+		let best: [string, number] | null = null;
+		for (const entry of counts) if (!best || entry[1] > best[1]) best = entry;
+		if (!best || best[0] === project.display_project) continue;
+		project.display_project = best[0];
+		project.project = best[0];
+	}
 }
 
 function inventoryRepositoryContext(db: Database, options: ProjectScopeInventoryOptions) {

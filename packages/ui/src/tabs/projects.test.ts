@@ -4016,6 +4016,28 @@ describe("Projects cached recipient presentation", () => {
 		expect(refresh).toHaveBeenCalled();
 	});
 
+	it("accepts the listed name, so sessions that recorded another name can be renamed to it", async () => {
+		vi.mocked(openSyncInputDialog).mockResolvedValue(null);
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
+			inventoryPage([project({ memory_count: 11, project: "injection", session_count: 4 })], {
+				limit: 25,
+			}),
+		);
+
+		initProjectsTab(vi.fn());
+		await loadProjectsData();
+		(
+			Array.from(document.querySelectorAll("button")).find(
+				(button) => button.textContent === "Change project…",
+			) as HTMLButtonElement | undefined
+		)?.click();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		const validate = vi.mocked(openSyncInputDialog).mock.calls.at(-1)?.[0].validate;
+		expect(validate?.("injection")).toBeNull();
+		expect(validate?.("  ")).toBe("Enter a project name.");
+	});
+
 	it("disables project reassignment for saved mappings with no sessions", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage(
