@@ -1901,6 +1901,16 @@ export {
 } from "./sync-transport-policy.js";
 export { deriveTags, fileTags, normalizeTag } from "./tags.js";
 export {
+	commitTeamDeviceDecision,
+	listTeamReviewDevices,
+	TEAM_DEVICE_REVIEW_PROVENANCE,
+	type TeamDeviceReviewDecision,
+	type TeamDeviceReviewListing,
+	type TeamDeviceReviewRejection,
+	type TeamDeviceReviewResult,
+	type TeamReviewDevice,
+} from "./team-device-review.js";
+export {
 	type CoordinatorTeamGroupBindingReport,
 	teamCoordinatorLinkConflicts,
 	teamIdsForBindingRead,
