@@ -83,3 +83,73 @@ describe("Team setup scope admission for a scope that only stores a Team Project
 		},
 	);
 });
+
+/** A Project row in the Team's completed setup draft, as an older setup could leave it. */
+function setupDraftProject(
+	identity: string,
+	options: { resolvedTo?: string; targetScopeId?: string } = {},
+) {
+	const attemptId = db
+		.prepare("SELECT attempt_id FROM legacy_team_setup_drafts LIMIT 1")
+		.pluck()
+		.get();
+	run(
+		`INSERT INTO legacy_team_setup_draft_projects(attempt_id, project_ref, source_project_identity,
+		 display_name, source_fingerprint, resolution_kind, resolved_project_identity, target_scope_id,
+		 updated_at) VALUES (?, ?, ?, 'Placeholder', 'source-placeholder', 'explicit', ?, ?, ?)`,
+		attemptId,
+		`placeholder-ref-${identity}`,
+		identity,
+		options.resolvedTo ?? identity,
+		options.targetScopeId ?? null,
+		NOW,
+	);
+}
+
+function mapPatternToScope(workspaceIdentity: string) {
+	run(
+		`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id, priority,
+		 source, created_at, updated_at) VALUES (?, 'unrelated', 'scope-former', 100, 'user', ?, ?)`,
+		workspaceIdentity,
+		NOW,
+		NOW,
+	);
+}
+
+describe("Team setup scope admission for identities setup never shares as Projects", () => {
+	it("serves a Team device a scope whose mapping names the workspace placeholder", () => {
+		setupDraftProject("shared:default");
+		mapPatternToScope("shared:default");
+
+		expect(refused("device-b")).toBe(false);
+	});
+
+	it("serves a Team device a scope that stores memories recorded at the filesystem root", () => {
+		setupDraftProject("/");
+		storeMemory({ memoryProject: "/" });
+
+		expect(refused("device-b")).toBe(false);
+	});
+
+	it("still refuses a Team device a scope that stores a real Team Project", () => {
+		setupDraftProject("shared:default");
+		storeMemory({ memoryProject: PROJECT });
+
+		expect(refused("device-b")).toBe(true);
+	});
+
+	it("still refuses a Team device a scope a setup targeted for a placeholder resolved to a Project", () => {
+		const resolved = "https://git.example.invalid/acme/web.git";
+		setupDraftProject("shared:default", { resolvedTo: resolved, targetScopeId: "scope-former" });
+
+		expect(refused("device-b")).toBe(true);
+	});
+
+	it("still refuses a Team device a scope holding a peer-received Team Project with no local inventory", () => {
+		const received = "peer-received:workspace-from-another-device";
+		setupDraftProject(received);
+		storeMemory({ memoryProject: received });
+
+		expect(refused("device-b")).toBe(true);
+	});
+});
