@@ -1504,7 +1504,7 @@ function testRecipientFocusedStates() {
 		const mutationButtons = visiblePanel().querySelectorAll<HTMLButtonElement>(
 			".recipient-policy-sharing-card-actions button",
 		);
-		expect(mutationButtons).toHaveLength(3);
+		expect(mutationButtons).toHaveLength(4);
 		for (const button of mutationButtons) {
 			expect(button.disabled).toBe(false);
 			expect(button.getAttribute("aria-disabled")).toBe("true");
@@ -1512,6 +1512,7 @@ function testRecipientFocusedStates() {
 		}
 		expect(openManagement).not.toHaveBeenCalled();
 		expect(document.getElementById("recipientPolicyTeamSettingsDialog")).toBeNull();
+		expect(document.getElementById("recipientPolicyTeamDevicesDialog")).toBeNull();
 		const manage = [...mutationButtons].find((button) => button.textContent === "Manage projects");
 		expect(manage?.hasAttribute("aria-describedby")).toBe(false);
 		expect(visiblePanel().getAttribute("tabindex")).toBe("0");

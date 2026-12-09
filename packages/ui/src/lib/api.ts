@@ -191,6 +191,12 @@ export {
 	updatePeerScope,
 } from "./api/sync";
 export {
+	loadTeamReviewDevices,
+	saveTeamDeviceDecision,
+	TeamDeviceReviewApiError,
+	type TeamReviewDevice,
+} from "./api/team-device-review";
+export {
 	commitTeamMemberRemoval,
 	loadTeamGroupConflicts,
 	previewTeamMemberRemoval,

@@ -37,6 +37,7 @@ import {
 } from "./recipient-policy-person-settings";
 import type { ReceivedProjectShare } from "./recipient-policy-projects";
 import { type CoordinatorAccess, RecipientPolicyTeamCreate } from "./recipient-policy-team-create";
+import { RecipientPolicyTeamDevices } from "./recipient-policy-team-devices";
 import {
 	RecipientPolicyTeamMemberRemoval,
 	type TeamMemberRemovalActions,
@@ -714,6 +715,12 @@ function TeamCards({
 									memberNames={memberNames}
 									memberRemoval={memberRemoval}
 									team={team}
+								/>
+								<RecipientPolicyTeamDevices
+									disabled={disableMutations}
+									displayName={team.displayName}
+									onChanged={onTeamRenamed}
+									teamId={team.teamId}
 								/>
 							</div>
 						</div>

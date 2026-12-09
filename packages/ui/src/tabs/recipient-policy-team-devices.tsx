@@ -1,0 +1,326 @@
+import { useRef, useState } from "preact/hooks";
+import { Chip } from "../components/primitives/chip";
+import { DialogCloseButton } from "../components/primitives/dialog-close-button";
+import { RadixDialog } from "../components/primitives/radix-dialog";
+import * as api from "../lib/api";
+
+/*
+ * Which of a Team member's devices receive the Team's Projects. A Team set up
+ * from an older group admits only devices someone included, and a device moved
+ * to another person record loses its decision, so this is where it is decided
+ * again. One device changes at a time, after the reviewer confirms it.
+ */
+
+type Device = api.TeamReviewDevice;
+type Pending = { device: Device; decision: "included" | "excluded" };
+
+const ERROR_COPY: Record<api.TeamDeviceReviewApiError["errorCode"], string> = {
+	invalid_input: "That change could not be read. Refresh Sharing and try again.",
+	coordinator_admin_required:
+		"Only an admin device can change which devices receive a Team. Use the device that manages this group.",
+	team_not_found: "This Team is no longer available. Refresh Sharing and try again.",
+	team_not_reviewable:
+		"This Team doesn't use reviewed devices, or it is waiting for recovery. Every device of its members follows the Team's setup.",
+	device_not_found:
+		"This device no longer belongs to a Team member. Refresh the list and try again.",
+	device_assignment_changed:
+		"This device was moved to another person since you opened the list. Refresh the list and review it again.",
+	device_left_out_by_recovery:
+		"A Team recovery left this device out, so it can't receive this Team again.",
+	device_excluded_by_setup:
+		"This Team's setup left this device out, so it can't be included here. Team recovery checks devices against that setup.",
+	team_device_review_failed: "Devices could not be loaded or saved. Try again.",
+};
+
+function errorCopy(cause: unknown): string {
+	if (cause instanceof api.TeamDeviceReviewApiError) return ERROR_COPY[cause.errorCode];
+	return ERROR_COPY.team_device_review_failed;
+}
+
+function deviceLabel(device: Device): string {
+	return device.displayName?.trim() || device.deviceId;
+}
+
+function deviceStatus(device: Device): string {
+	if (device.leftOutByRecovery) return "Left out by a Team recovery";
+	if (device.eligible) return "Receives this Team";
+	if (device.decision === "excluded") return "Excluded";
+	return "Not included";
+}
+
+/** Devices that receive the Team first, each group in the order the server sent. */
+function receivingFirst(devices: Device[]): Device[] {
+	return [...devices.filter((device) => device.eligible), ...devices.filter((d) => !d.eligible)];
+}
+
+function resultCopy(device: Device, teamName: string): string {
+	return device.eligible
+		? `${deviceLabel(device)} now receives ${teamName}.`
+		: `${deviceLabel(device)} no longer receives ${teamName}.`;
+}
+
+function confirmCopy({ device, decision }: Pending, teamName: string): string {
+	const name = deviceLabel(device);
+	return decision === "included"
+		? `${name} will receive ${teamName}'s Projects.`
+		: `${name} will stop receiving ${teamName}'s Projects. Copies it already holds stay on it.`;
+}
+
+interface TeamDevicesProps {
+	disabled: boolean;
+	displayName: string;
+	onChanged?: () => Promise<unknown> | unknown;
+	teamId: string;
+	loadDevices?: typeof api.loadTeamReviewDevices;
+	saveDecision?: typeof api.saveTeamDeviceDecision;
+}
+
+/** The dialog's state: the loaded devices, the change awaiting confirmation, and progress. */
+function useTeamDeviceReview({
+	displayName: teamName,
+	onChanged,
+	teamId,
+	loadDevices = api.loadTeamReviewDevices,
+	saveDecision = api.saveTeamDeviceDecision,
+}: TeamDevicesProps) {
+	const [devices, setDevices] = useState<Device[] | null>(null);
+	const [pending, setPending] = useState<Pending | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [status, setStatus] = useState("");
+
+	// Each load or save takes a number. Closing or reopening the dialog starts a new one,
+	// so a slow request from an earlier session can't overwrite the list or clear busy.
+	const operation = useRef(0);
+	const run = async (work: (isCurrent: () => boolean) => Promise<void>) => {
+		const id = ++operation.current;
+		const isCurrent = () => operation.current === id;
+		setBusy(true);
+		setError("");
+		try {
+			await work(isCurrent);
+		} catch (cause) {
+			if (isCurrent()) setError(errorCopy(cause));
+		} finally {
+			if (isCurrent()) setBusy(false);
+		}
+	};
+	const load = () =>
+		run(async (isCurrent) => {
+			setDevices(null);
+			const loaded = await loadDevices(teamId);
+			if (isCurrent()) setDevices(loaded);
+		});
+	const confirm = () =>
+		run(async (isCurrent) => {
+			if (!pending) return;
+			const { device, decision } = pending;
+			const { deviceId, assignmentVersion } = device;
+			const saved = await saveDecision({ teamId, deviceId, decision, assignmentVersion });
+			if (!isCurrent()) return;
+			setDevices((current) =>
+				(current ?? []).map((item) => (item.deviceId === saved.deviceId ? saved : item)),
+			);
+			setStatus(resultCopy(saved, teamName));
+			setPending(null);
+			await onChanged?.();
+		});
+	const reset = () => {
+		operation.current += 1;
+		setBusy(false);
+		setPending(null);
+		setError("");
+		setStatus("");
+	};
+	return { devices, pending, setPending, busy, error, status, load, confirm, reset };
+}
+
+type TeamDeviceReview = ReturnType<typeof useTeamDeviceReview>;
+
+/** The confirmation for the device being changed, shown under its row. */
+function InlineConfirm({ displayName, review }: { displayName: string; review: TeamDeviceReview }) {
+	const { pending, busy } = review;
+	if (!pending) return null;
+	const including = pending.decision === "included";
+	let label = including ? "Include device" : "Exclude device";
+	if (busy) label = "Saving…";
+	return (
+		<div className="recipient-policy-team-device-confirm">
+			<p>{confirmCopy(pending, displayName)}</p>
+			<button
+				className="settings-button"
+				disabled={busy}
+				onClick={() => review.setPending(null)}
+				type="button"
+			>
+				Cancel
+			</button>
+			<button
+				aria-busy={busy ? "true" : "false"}
+				className="settings-button sync-dialog-confirm"
+				disabled={busy}
+				onClick={() => void review.confirm()}
+				type="button"
+			>
+				{label}
+			</button>
+		</div>
+	);
+}
+
+function DeviceRow({
+	device,
+	displayName,
+	review,
+}: {
+	device: Device;
+	displayName: string;
+	review: TeamDeviceReview;
+}) {
+	const decision = device.eligible ? "excluded" : "included";
+	const action = device.eligible ? "Exclude" : "Include";
+	const owner = device.identityDisplayName?.trim() || device.identityId;
+	const choosing = review.pending?.device.deviceId === device.deviceId;
+	return (
+		<li className="recipient-policy-team-device" data-choosing={choosing ? "true" : undefined}>
+			<div className="recipient-policy-team-device-summary">
+				<div className="recipient-policy-team-device-name">
+					<strong>{deviceLabel(device)}</strong>
+					<span className="small">{owner}</span>
+				</div>
+				<Chip tone={device.eligible ? "badge-online" : "badge-offline"} variant="badge">
+					{deviceStatus(device)}
+				</Chip>
+				{device.leftOutByRecovery || choosing ? null : (
+					<button
+						aria-label={`${action} ${deviceLabel(device)}`}
+						className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
+						disabled={review.busy || Boolean(review.pending)}
+						onClick={() => review.setPending({ device, decision })}
+						type="button"
+					>
+						{action}
+					</button>
+				)}
+			</div>
+			{choosing ? <InlineConfirm displayName={displayName} review={review} /> : null}
+		</li>
+	);
+}
+
+/** Errors and the result of the last change, above the list so they stay in view. */
+function DialogMessage({ review }: { review: TeamDeviceReview }) {
+	if (review.error) {
+		return (
+			<p aria-live="assertive" className="recipient-policy-team-devices-message" role="alert">
+				{review.error}
+			</p>
+		);
+	}
+	if (!review.status) return null;
+	return (
+		<p aria-live="polite" className="recipient-policy-team-devices-message" role="status">
+			{review.status}
+		</p>
+	);
+}
+
+function TeamDevicesBody({
+	displayName,
+	review,
+}: {
+	displayName: string;
+	review: TeamDeviceReview;
+}) {
+	const { devices, busy, pending } = review;
+	return (
+		<div className="modal-body">
+			<p className="small" id="recipient-policy-team-devices-description">
+				Choose which of the members' devices receive this Team's Projects.
+			</p>
+			<DialogMessage review={review} />
+			{!devices && busy && !pending ? (
+				<p aria-live="polite" role="status">
+					Loading devices…
+				</p>
+			) : null}
+			{devices?.length === 0 ? <p>No member devices are registered.</p> : null}
+			{devices && devices.length > 0 ? (
+				<ul className="recipient-policy-team-devices">
+					{receivingFirst(devices).map((device) => (
+						<DeviceRow
+							device={device}
+							displayName={displayName}
+							key={device.deviceId}
+							review={review}
+						/>
+					))}
+				</ul>
+			) : null}
+		</div>
+	);
+}
+
+export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
+	const { disabled, displayName } = props;
+	const [open, setOpen] = useState(false);
+	const review = useTeamDeviceReview(props);
+	const trigger = useRef<HTMLButtonElement>(null);
+	// Only a save in progress holds the dialog open; a slow list load can be closed.
+	const saving = review.busy && Boolean(review.pending);
+	const close = () => {
+		if (saving) return;
+		setOpen(false);
+		review.reset();
+	};
+	const openDialog = () => {
+		if (disabled) return;
+		setOpen(true);
+		review.reset();
+		void review.load();
+	};
+	return (
+		<>
+			<button
+				aria-disabled={disabled ? "true" : undefined}
+				aria-label={`Devices for ${displayName}`}
+				className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
+				onClick={openDialog}
+				ref={trigger}
+				type="button"
+			>
+				Devices
+			</button>
+			<RadixDialog
+				ariaDescribedby="recipient-policy-team-devices-description"
+				ariaLabelledby="recipient-policy-team-devices-title"
+				contentClassName="modal recipient-policy-team-devices-dialog"
+				contentId="recipientPolicyTeamDevicesDialog"
+				onCloseAutoFocus={(event) => {
+					event.preventDefault();
+					trigger.current?.focus();
+				}}
+				onEscapeKeyDown={(event) => {
+					if (saving) event.preventDefault();
+				}}
+				onInteractOutside={(event) => {
+					if (saving) event.preventDefault();
+				}}
+				onOpenChange={(nextOpen) => {
+					if (!nextOpen) close();
+				}}
+				open={open}
+				overlayClassName="modal-backdrop"
+				overlayId="recipientPolicyTeamDevicesDialogBackdrop"
+			>
+				<div aria-busy={review.busy ? "true" : "false"} className="modal-card sync-dialog-card">
+					<div className="modal-header">
+						<h2 id="recipient-policy-team-devices-title">Devices for {displayName}</h2>
+						<DialogCloseButton ariaLabel="Close Devices" disabled={saving} onClick={close} />
+					</div>
+					<TeamDevicesBody displayName={displayName} review={review} />
+				</div>
+			</RadixDialog>
+		</>
+	);
+}
