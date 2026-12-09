@@ -3160,6 +3160,26 @@ interface OutboundPage {
 	localDeviceId: string | null;
 	coordinatorFree: CoordinatorFreeWindow;
 	projectMovePending: OutgoingProjectMoveCheck;
+	/** Scope authorization, read once per device and scope for the page. */
+	authorize: PeerScopeAuthorizationLookup;
+}
+
+/**
+ * One authorization answer per device and scope for a page. Filtering a page reads
+ * authorization for every op, and one read can take hundreds of milliseconds on a
+ * large store, while nothing that decides it changes during the filter.
+ */
+function pageAuthorizationLookup(db: Database): PeerScopeAuthorizationLookup {
+	const answers = new Map<string, ReturnType<typeof getPeerCachedScopeAuthorization>>();
+	return (input) => {
+		const key = `${input.deviceId}\u0000${input.scopeId}`;
+		let answer = answers.get(key);
+		if (!answer) {
+			answer = getPeerCachedScopeAuthorization(db, input);
+			answers.set(key, answer);
+		}
+		return answer;
+	};
 }
 
 function outboundPage(
@@ -3178,6 +3198,7 @@ function outboundPage(
 		localDeviceId: options.localDeviceId ?? null,
 		coordinatorFree: lane ? { open: lane.peerEligible() } : null,
 		projectMovePending: createOutgoingProjectMoveCheck(db),
+		authorize: pageAuthorizationLookup(db),
 	};
 }
 
@@ -3258,8 +3279,11 @@ function outboundDecision(
 		reason: "scope_filter",
 		scope_id: cleanText(op.scope_id),
 	};
-	const lane = coordinatorFreeOpAllowed(op, page);
-	if (!outboundScopeAllowed(db, op, payload, peerDeviceId, page.localDeviceId, lane))
+	const scopeChecks = {
+		coordinatorFree: coordinatorFreeOpAllowed(op, page),
+		authorize: page.authorize,
+	};
+	if (!outboundScopeAllowed(db, op, payload, peerDeviceId, page.localDeviceId, scopeChecks))
 		return { refusal: scopeRefusal };
 	if (page.coordinatorFree && op.op_type === "delete") {
 		const refusal = coordinatorFreeDeleteRefusal(db, page, op, peerDeviceId);
@@ -3485,7 +3509,10 @@ function outboundScopeAllowed(
 	payload: Record<string, unknown> | null,
 	peerDeviceId: string | null,
 	localDeviceId: string | null,
-	coordinatorFree = false,
+	{
+		coordinatorFree = false,
+		authorize = (input) => getPeerCachedScopeAuthorization(db, input),
+	}: { coordinatorFree?: boolean; authorize?: PeerScopeAuthorizationLookup } = {},
 ): boolean {
 	if (payloadContradictsOutboundScope(op, payload)) return false;
 	const scopeId = cleanText(op.scope_id);
@@ -3495,11 +3522,11 @@ function outboundScopeAllowed(
 	if (isProjectScopeWithdrawn(db, scopeId)) return false;
 	const peerId = cleanText(peerDeviceId);
 	if (!peerId) return false;
-	const peerAuth = getPeerCachedScopeAuthorization(db, { deviceId: peerId, scopeId });
+	const peerAuth = authorize({ deviceId: peerId, scopeId });
 	if (!peerAuth.authorized || peerAuth.scope?.authority_type === "local") return false;
 	const localId = cleanText(localDeviceId);
 	if (!localId) return true;
-	const localAuth = getPeerCachedScopeAuthorization(db, { deviceId: localId, scopeId });
+	const localAuth = authorize({ deviceId: localId, scopeId });
 	return localAuth.authorized && localAuth.scope?.authority_type !== "local";
 }
 
@@ -3612,7 +3639,12 @@ function reassignOutboundDecision(
 	op: ReplicationOp,
 	payload: Record<string, unknown> | null,
 	peerDeviceId: string | null,
-	options: { applyScopeFilter: boolean; localDeviceId: string | null | undefined },
+	options: {
+		applyScopeFilter: boolean;
+		localDeviceId: string | null | undefined;
+		/** The page's authorization lookup, so each scope is read once per page. */
+		authorize?: PeerScopeAuthorizationLookup;
+	},
 ): "skip" | "send" | "check" {
 	try {
 		const reassignment = parseReassignScopePayload(op);
@@ -3621,7 +3653,9 @@ function reassignOutboundDecision(
 			const allowed =
 				reassignment.side === "old" && reassignment.old_scope_id === DEFAULT_SYNC_SCOPE_ID
 					? legacyDefaultReassignAllowed(db, op, peerDeviceId)
-					: outboundScopeAllowed(db, op, payload, peerDeviceId, options.localDeviceId ?? null);
+					: outboundScopeAllowed(db, op, payload, peerDeviceId, options.localDeviceId ?? null, {
+							authorize: options.authorize,
+						});
 			if (!allowed) return "skip";
 		}
 		return reassignment.side === "old" ? "send" : "check";
@@ -3642,6 +3676,15 @@ function asOutboundTombstone(op: ReplicationOp): ReplicationOp {
 	return { ...op, payload_json: null };
 }
 
+/** What a page's reassignment ops are checked with, including the page's authorization lookup. */
+function reassignOutboundChecks(
+	applyScopeFilter: boolean,
+	options: FilterReplicationOpsForSyncOptions,
+	page: OutboundPage | null,
+) {
+	return { applyScopeFilter, localDeviceId: options.localDeviceId, authorize: page?.authorize };
+}
+
 export function filterReplicationOpsForSyncWithStatus(
 	db: Database,
 	ops: ReplicationOp[],
@@ -3658,6 +3701,7 @@ export function filterReplicationOpsForSyncWithStatus(
 	const skipped = { count: 0, first: null as FilterReplicationSkipped | null };
 	// Outbound ops are decided with their window's copies; inbound validation skips the scope filter.
 	const page = applyScopeFilter ? outboundPage(db, ops, options) : null;
+	const reassignChecks = reassignOutboundChecks(applyScopeFilter, options, page);
 	for (const op of page?.ops ?? ops) {
 		let outbound = op;
 		const windowRefusal = outboundWindowRefusal(db, page, op, options.legacySourceCutoff);
@@ -3690,10 +3734,7 @@ export function filterReplicationOpsForSyncWithStatus(
 				continue;
 			}
 			if (op.op_type === REASSIGN_SCOPE_OP_TYPE) {
-				const decision = reassignOutboundDecision(db, op, payload, peerDeviceId, {
-					applyScopeFilter,
-					localDeviceId: options.localDeviceId,
-				});
+				const decision = reassignOutboundDecision(db, op, payload, peerDeviceId, reassignChecks);
 				if (decision === "skip") {
 					addSkipped(skipped, op, { reason: "scope_filter", scope_id: cleanText(op.scope_id) });
 				} else if (decision === "send") {
