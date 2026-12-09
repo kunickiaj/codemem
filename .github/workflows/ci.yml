@@ -309,6 +309,8 @@ jobs:
   packaged-plugin-smoke:
     name: Packaged Plugin Smoke Test
     runs-on: ubuntu-24.04
+    # Passing runs take 7-10 minutes. A hung OpenCode host otherwise runs until the 6-hour default.
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v6
