@@ -53,7 +53,8 @@ function serverCommand(extraArgs: string[], extraEnv: Record<string, string> = {
 
 type Reply = { isError?: boolean; content: Array<{ text?: string }> };
 
-it("serves two directories from one modern stdio process started with --caller-context required", async () => {
+/** A client of one shared server; `call` stamps each call with a caller directory under the fixture. */
+async function connectPooled() {
 	const client = new Client(
 		{ name: "pooled-fixture", version: "1" },
 		{ versionNegotiation: { mode: { pin: "2026-07-28" } } },
@@ -75,6 +76,11 @@ it("serves two directories from one modern stdio process started with --caller-c
 		const reply = (await client.callTool({ name, arguments: stamped })) as Reply;
 		return { isError: reply.isError === true, text: reply.content[0]?.text ?? "" };
 	};
+	return { call, close: () => client.close() };
+}
+
+it("serves two directories from one modern stdio process started with --caller-context required", async () => {
+	const { call, close } = await connectPooled();
 	try {
 		for (const project of ["alpha", "beta"]) {
 			const args = { kind: "decision", title: `${project} memory`, body: "sentinel", project };
@@ -94,7 +100,44 @@ it("serves two directories from one modern stdio process started with --caller-c
 			text: JSON.stringify({ error: CALLER_CONTEXT_REQUIRED_ERROR }),
 		});
 	} finally {
-		await client.close();
+		await close();
+	}
+}, 60_000);
+
+/**
+ * A checkout whose origin is `remote-project`, plus a linked worktree of it outside the
+ * checkout, laid out the way git writes them.
+ */
+function writeCheckoutWithExternalWorktree(): { checkout: string; worktree: string } {
+	const checkout = join("repos", "main-repo");
+	const worktree = join("elsewhere", "feature-worktree");
+	const worktreeGitDir = join(directory, checkout, ".git", "worktrees", "feature-worktree");
+	mkdirSync(worktreeGitDir, { recursive: true });
+	mkdirSync(join(directory, worktree), { recursive: true });
+	writeFileSync(
+		join(directory, checkout, ".git", "config"),
+		'[remote "origin"]\n\turl = https://example.test/acme/remote-project.git\n',
+	);
+	writeFileSync(join(worktreeGitDir, "commondir"), "../..\n");
+	writeFileSync(join(directory, worktree, ".git"), `gitdir: ${worktreeGitDir}\n`);
+	return { checkout, worktree };
+}
+
+it("reads a worktree caller's memories under the Project its git remote names", async () => {
+	const { checkout, worktree } = writeCheckoutWithExternalWorktree();
+	const { call, close } = await connectPooled();
+	try {
+		const args = { kind: "decision", title: "remote memory", body: "sentinel" };
+		const saved = await call("memory_remember", { ...args, project: "remote-project" }, checkout);
+		expect(saved.isError).toBe(false);
+
+		const fromWorktree = await call("memory_search", { query: "sentinel" }, worktree);
+		const fromUnrelated = await call("memory_search", { query: "sentinel" }, "alpha");
+
+		expect(fromWorktree.text).toContain("remote memory");
+		expect(fromUnrelated.text).not.toContain("remote memory");
+	} finally {
+		await close();
 	}
 }, 60_000);
 
