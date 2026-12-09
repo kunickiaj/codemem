@@ -2,7 +2,11 @@
 
 import { expect, it, vi } from "vitest";
 import type { ProjectScopeInventoryProject } from "../lib/api/sync";
-import { loadDirectShareProjects, toReceivedProjectShares } from "./recipient-policy-projects";
+import {
+	loadDirectShareProjects,
+	toReceivedProjectShares,
+	toRecipientPolicyManagementProjects,
+} from "./recipient-policy-projects";
 
 const directShare = {
 	version: 1,
@@ -72,4 +76,32 @@ it("names a path-only received Project by its last folder and keeps the recorded
 
 	expect(share?.displayName).toBe(path);
 	expect(share?.heading).toEqual({ title: "points-tracker", signal: "~/work/points-tracker" });
+});
+
+function ownProject(workspaceIdentity: string, name: string): ProjectScopeInventoryProject {
+	return receivedProject({
+		display_project: name,
+		identity_source: "git_repository",
+		project: name,
+		read_only: false,
+		read_only_reason: null,
+		workspace_identity: workspaceIdentity,
+	});
+}
+
+it("offers no workspace placeholder or filesystem root as a Project to share", () => {
+	const projects = [
+		ownProject("git@github.com:acme/api.git", "api"),
+		ownProject("shared:default", "shared:default"),
+		ownProject("shared", "shared"),
+		ownProject("personal:actor-1", "personal"),
+		ownProject("/", "/"),
+		ownProject("C:\\", "C:"),
+	];
+
+	const offered = toRecipientPolicyManagementProjects(projects);
+
+	expect(offered.map((project) => project.canonicalProjectIdentity)).toEqual([
+		"git@github.com:acme/api.git",
+	]);
 });

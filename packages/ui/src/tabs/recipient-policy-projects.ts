@@ -2,8 +2,29 @@ import type { ProjectScopeInventoryProject, RecipientPolicyIntentGraphV1 } from 
 import { projectHeading } from "./projects/project-view";
 import type { RecipientPolicyManagementProject } from "./recipient-policy-management";
 
+const WORKSPACE_PLACEHOLDERS = new Set(["shared", "shared:default", "shared:legacy"]);
+
+/**
+ * Whether the identity names no Project: a workspace placeholder, a person's
+ * personal workspace, or a filesystem root. Sharing refuses these, the same
+ * way Team setup leaves them out.
+ */
+function isPlaceholderProjectIdentity(identity: string): boolean {
+	const value = identity.trim().replaceAll("\\", "/");
+	return (
+		WORKSPACE_PLACEHOLDERS.has(value) ||
+		value.startsWith("personal:") ||
+		value === "/" ||
+		/^[A-Za-z]:\/?$/u.test(value)
+	);
+}
+
 export function isRecipientPolicyManageableProject(project: ProjectScopeInventoryProject): boolean {
-	return project.identity_source !== "unmapped" && project.read_only !== true;
+	return (
+		project.identity_source !== "unmapped" &&
+		project.read_only !== true &&
+		!isPlaceholderProjectIdentity(project.workspace_identity)
+	);
 }
 
 export async function loadDirectShareProjects<T>(
