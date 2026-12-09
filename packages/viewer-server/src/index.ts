@@ -59,6 +59,7 @@ import {
 } from "./routes/sync.js";
 import { type ViewerTargetStore, viewerTargetQueryGuard } from "./routes/target-validation.js";
 import { teamCreateRoutes } from "./routes/team-create.js";
+import { teamDeviceReviewRoutes } from "./routes/team-device-review.js";
 import { teamMemberRemovalRoutes } from "./routes/team-member-removal.js";
 import { teamRecoveryRoutes } from "./routes/team-recovery.js";
 import {
@@ -352,6 +353,7 @@ function registerViewerSyncRoutes(
 function registerTeamAdminRoutes(app: Hono, storeFactory: () => MemoryStore, opts?: AppOptions) {
 	const options = { readCoordinatorConfig: opts?.readCoordinatorConfig };
 	app.route("/", teamMemberRemovalRoutes(storeFactory, options));
+	app.route("/", teamDeviceReviewRoutes(storeFactory, options));
 	app.route("/", teamRecoveryRoutes(storeFactory, options));
 }
 

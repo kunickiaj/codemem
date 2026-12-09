@@ -1,4 +1,7 @@
-import { INVITE_DECISION_PROVENANCES } from "./recipient-policy-identifiers.js";
+import {
+	INVITE_DECISION_PROVENANCES,
+	TEAM_DEVICE_REVIEW_PROVENANCE,
+} from "./recipient-policy-identifiers.js";
 
 export type TeamPolicyOwnership = "setup" | "invite" | "other";
 
@@ -43,6 +46,8 @@ const SETUP_PROVENANCES = new Set([
 	"reviewed_active",
 	"reviewed_team_candidate",
 	"reviewed_team_setup",
+	// A reviewed decision is setup state too: a later setup run may exclude or remove the device.
+	TEAM_DEVICE_REVIEW_PROVENANCE,
 ]);
 const INVITE_PROVENANCES: ReadonlySet<string> = new Set(INVITE_DECISION_PROVENANCES);
 

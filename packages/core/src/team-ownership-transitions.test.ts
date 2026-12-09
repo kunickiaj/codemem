@@ -8,11 +8,31 @@ import {
 	planSetupMembershipTransition,
 } from "./team-ownership-transitions.js";
 
+describe("a device decision saved by a Team device review", () => {
+	const reviewed = { provenance: "team_device_review", decision: "included" };
+
+	it("is replaced when a later setup excludes the device", () => {
+		expect(
+			planSetupDeviceDecisionTransition(reviewed, {
+				desiredDecision: "excluded",
+				belongsToRoster: true,
+			}),
+		).toBe("upsert_setup");
+	});
+
+	it("is removed when a later setup no longer lists the device", () => {
+		expect(planSetupDeviceDecisionTransition(reviewed, { belongsToRoster: false })).toBe(
+			"delete_setup",
+		);
+	});
+});
+
 describe("team ownership transitions", () => {
 	it.each([
 		["reviewed_active", "setup"],
 		["reviewed_team_candidate", "setup"],
 		["reviewed_team_setup", "setup"],
+		["team_device_review", "setup"],
 		["team_invite", "invite"],
 		["coordinator_invite", "invite"],
 		["future_writer", "other"],

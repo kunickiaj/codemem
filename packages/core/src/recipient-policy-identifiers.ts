@@ -125,6 +125,12 @@ export function legacyRecipientPolicyDigest(prefix: string, value: unknown): str
 export const INVITE_DECISION_PROVENANCES = ["team_invite", "coordinator_invite"] as const;
 
 /**
+ * A device decision an admin saved when reviewing a set-up Team's devices. Setup
+ * owns it like its own decisions, so a later setup can change or remove it.
+ */
+export const TEAM_DEVICE_REVIEW_PROVENANCE = "team_device_review";
+
+/**
  * Frozen compatibility identifier persisted by released legacy Team drafts.
  * Changing the JSON tuple bytes or truncation requires an explicit DB rekey.
  */
