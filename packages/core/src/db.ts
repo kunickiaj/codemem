@@ -746,6 +746,21 @@ function ensureSessionsPagingIndex(db: DatabaseType): void {
 	}
 }
 
+/**
+ * Finds the session that holds memories received from one session on another device,
+ * so replication reuses it instead of creating a session for every received memory.
+ */
+function ensureSyncOriginSessionIndex(db: DatabaseType): void {
+	if (!tableExists(db, "sessions")) return;
+	try {
+		db.exec(`CREATE INDEX IF NOT EXISTS idx_sessions_sync_origin
+			ON sessions(json_extract(metadata_json, '$.origin_session'))
+			WHERE tool_version = 'sync_replication' AND json_valid(metadata_json)`);
+	} catch {
+		// Keep additive compatibility best-effort for index creation.
+	}
+}
+
 function ensureSyncAttemptsDiagnosticIndexes(db: DatabaseType): void {
 	if (!tableExists(db, "sync_attempts")) return;
 	try {
@@ -1177,6 +1192,7 @@ function ensureAlwaysOnSchemaCompatibility(db: DatabaseType): void {
 	ensureLegacyTeamSetupDraftSchema(db);
 	ensureMemoryItemsPagingIndex(db);
 	ensureSessionsPagingIndex(db);
+	ensureSyncOriginSessionIndex(db);
 	ensureSyncAttemptsDiagnosticIndexes(db);
 	ensureRawEventSessionsPendingIndex(db);
 }

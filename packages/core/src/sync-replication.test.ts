@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
+import { backfillMemoryDedupKeys } from "./maintenance/dedup-keys.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import {
@@ -4678,5 +4679,137 @@ describe("inbound op types this version does not know", () => {
 		} finally {
 			db.close();
 		}
+	});
+});
+
+describe("sessions for received memories", () => {
+	let db: InstanceType<typeof Database>;
+
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchemaWithPeers(db, ["dev-remote", "dev-other"]);
+	});
+
+	afterEach(() => {
+		db.close();
+	});
+
+	/** A memory written in session `sessionId` on `deviceId`, as its op carries it. */
+	function received(
+		key: string,
+		input: { deviceId?: string; sessionId?: number | null; project?: string } = {},
+	): ReplicationOp {
+		const deviceId = input.deviceId ?? "dev-remote";
+		return {
+			op_id: `op-${key}`,
+			entity_type: "memory_item",
+			entity_id: `key:${key}`,
+			op_type: "upsert",
+			payload_json: toJson({
+				session_id: input.sessionId === undefined ? 7 : input.sessionId,
+				kind: "discovery",
+				title: key,
+				body_text: "body",
+				visibility: "shared",
+				project: input.project ?? "api",
+				created_at: "2026-01-01T00:00:00Z",
+				updated_at: "2026-01-01T00:00:00Z",
+			}),
+			clock_rev: 1,
+			clock_updated_at: "2026-01-01T00:00:00Z",
+			clock_device_id: deviceId,
+			device_id: deviceId,
+			created_at: "2026-01-01T00:00:00Z",
+			scope_id: null,
+		};
+	}
+
+	const sessionOf = (key: string) =>
+		db
+			.prepare("SELECT session_id FROM memory_items WHERE import_key = ?")
+			.pluck()
+			.get(`key:${key}`);
+
+	it("files memories from one session on the authoring device under one local session", () => {
+		applyReplicationOps(db, [received("a"), received("b")], "dev-local");
+		// A later pass brings another memory from the same session.
+		applyReplicationOps(db, [received("c")], "dev-local");
+
+		expect(sessionOf("b")).toBe(sessionOf("a"));
+		expect(sessionOf("c")).toBe(sessionOf("a"));
+		expect(db.prepare("SELECT count(*) FROM sessions").pluck().get()).toBe(1);
+	});
+
+	it("keeps memories from different sessions, devices or Projects apart", () => {
+		applyReplicationOps(
+			db,
+			[
+				received("a"),
+				received("other-session", { sessionId: 8 }),
+				received("other-device", { deviceId: "dev-other" }),
+				received("other-project", { project: "web" }),
+			],
+			"dev-local",
+		);
+
+		const sessions = ["a", "other-session", "other-device", "other-project"].map(sessionOf);
+		expect(new Set(sessions).size).toBe(4);
+	});
+
+	it("revives a received memory whose dedup key an active memory of its session holds", () => {
+		const sameTitle = (key: string, rev: number, extra: Record<string, unknown>) => {
+			const op = received(key);
+			const payload = JSON.parse(op.payload_json) as Record<string, unknown>;
+			return {
+				...op,
+				op_id: `op-${key}-${rev}`,
+				clock_rev: rev,
+				clock_updated_at: `2026-01-0${rev}T00:00:00Z`,
+				payload_json: toJson({
+					...payload,
+					title: "Same title",
+					workspace_id: "shared:default",
+					workspace_kind: "shared",
+					...extra,
+				}),
+			};
+		};
+		applyReplicationOps(
+			db,
+			[sameTitle("a", 1, {}), sameTitle("b", 1, { active: 0, deleted_at: "2026-01-01T00:00:00Z" })],
+			"dev-local",
+		);
+		// The dedup job keys both rows, the inactive one without a conflict check.
+		backfillMemoryDedupKeys(db);
+
+		const revived = applyReplicationOps(
+			db,
+			[sameTitle("b", 2, { active: 1, deleted_at: null })],
+			"dev-local",
+		);
+
+		expect(revived.errors).toEqual([]);
+		expect(
+			db.prepare("SELECT active FROM memory_items WHERE import_key = 'key:b'").pluck().get(),
+		).toBe(1);
+	});
+
+	it("stops filing into a session that was moved to another Project", () => {
+		applyReplicationOps(db, [received("a")], "dev-local");
+		db.prepare("UPDATE sessions SET project = 'web'").run();
+
+		applyReplicationOps(db, [received("b")], "dev-local");
+
+		expect(sessionOf("b")).not.toBe(sessionOf("a"));
+	});
+
+	it("gives each memory its own session when the op names no session", () => {
+		applyReplicationOps(
+			db,
+			[received("a", { sessionId: null }), received("b", { sessionId: null })],
+			"dev-local",
+		);
+
+		expect(sessionOf("a")).not.toBe(sessionOf("b"));
 	});
 });
