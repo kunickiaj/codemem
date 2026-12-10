@@ -6,6 +6,8 @@
 
 **Amends:** [ADR 0001](0001-project-recipient-policy-boundaries.md) (Decisions 3, 5, and 6) and [ADR 0005](0005-authenticated-identity-device-and-membership-lifecycle.md) (Section 5)
 
+**Amended by:** [ADR 0008](0008-spaces-are-the-visible-sharing-unit.md) (Decisions 1, 2, and 3). Spaces stay, and 0.51 does not retire them.
+
 **Related ADRs:** [ADR 0002](0002-legacy-team-hardening-boundaries.md), [ADR 0004](0004-authenticated-identity-and-live-relay-boundaries.md)
 
 **Related contract:** [Coordinator device revocations](../contracts/coordinator-device-revocations.md)

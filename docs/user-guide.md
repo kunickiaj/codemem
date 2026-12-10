@@ -144,6 +144,9 @@ access. A device that one of your devices already keeps a Project from, through 
 of that Project. Memories without a Project become the Space's own Unassigned Project. Private and deleted
 memories stay where they are.
 
+Moving is optional. Spaces stay supported, and a later release won't require a move
+([ADR 0008](adr/0008-spaces-are-the-visible-sharing-unit.md)).
+
 Turn it on in three places:
 
 1. On the coordinator, set `CODEMEM_PROJECT_MOVES_ENABLED` to `true`. On Cloudflare it's a Worker variable in
