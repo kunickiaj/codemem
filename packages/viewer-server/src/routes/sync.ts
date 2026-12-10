@@ -65,6 +65,7 @@ import {
 	claimRecipientPolicyActorMutations,
 	claimRecipientPolicyPublicationMutation,
 	cleanupNonces,
+	clearMovedDeviceTeamDecisions,
 	commitDeviceIdentityBindings,
 	commitRecipientPolicyEdges,
 	completeCoordinatorDeviceSetup,
@@ -9721,9 +9722,7 @@ export function syncRoutes(
 						if (!rebound || rebound.assignment_version !== binding.assignmentVersion + 1) {
 							throw new Error("identity_merge_assignment_version_unexpected");
 						}
-						store.db
-							.prepare("DELETE FROM policy_team_device_decisions WHERE device_id = ?")
-							.run(binding.deviceId);
+						clearMovedDeviceTeamDecisions(store.db, binding.deviceId);
 						store.db
 							.prepare(`INSERT INTO device_identity_binding_audit(
 							event_id, commit_digest, device_id, previous_identity_id, target_identity_id,
