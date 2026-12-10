@@ -44,7 +44,7 @@ To take a device away, use **Remove device** or **Block device permanently** in 
 | Command | What it does | Compared with the Viewer |
 |---|---|---|
 | `coordinator device remove <group> <device-id>` | Removes the device's enrollment in one group and records the removal. It acts on the coordinator saved in `sync_coordinator_url`, with the admin secret, or, without one, on the local coordinator database. | **Remove device** removes the device from every group, including enrollments under another device ID that uses the same key. |
-| `coordinator device disable <group> <device-id>` | Stops that group's Projects from reaching the device. The enrollment stays, and `coordinator device enable` turns it back on. | **Remove device** ends the enrollment. |
+| `coordinator device disable <group> <device-id>` | Stops that group's Projects from reaching the device. The enrollment stays, and `coordinator device enable` turns it back on. Accepting a legacy invitation again does not. | **Remove device** ends the enrollment. |
 | `coordinator device revoke <group> <device>` | For a coordinator operator: revokes the device ID with any key, and its key under any device ID, in every group, after a preview and a confirmation. See [Operator device revocation](user-guide.md#operator-device-revocation). | **Block device permanently** removes the device and then applies this revocation, tied to that removal. |
 
 Block has no CLI command. To block a device for good, use **Block device permanently** in **Devices**.

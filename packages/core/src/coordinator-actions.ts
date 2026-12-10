@@ -2719,6 +2719,7 @@ async function requestInvitationJoin(
 /** Join refusals the coordinator names, which reach the caller as they are. */
 const INVITE_JOIN_REFUSALS = new Set([
 	"add_device_invite_self_acceptance_forbidden",
+	"device_disabled",
 	"invite_already_bound",
 	"invite_expired",
 	"invite_identity_conflict",

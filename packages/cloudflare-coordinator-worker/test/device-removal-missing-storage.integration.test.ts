@@ -50,6 +50,26 @@ describe("native D1 without device removal storage", () => {
 		rows: async (table: string) => (await db.prepare(`SELECT * FROM ${table}`).all()).results,
 	});
 
+	it("names the refusal when a disabled device accepts a legacy invitation", async () => {
+		// Arrange
+		const f = fixture("disabled");
+		await f.store.createGroup(f.input.groupId);
+		await f.store.enrollDevice(f.input.groupId, f.input);
+		await f.store.setDeviceEnabled(f.input.groupId, f.input.deviceId, false);
+		const invite = await f.store.createInvite({
+			groupId: f.input.groupId,
+			policy: "auto_admit",
+			expiresAt: "2099-01-01T00:00:00Z",
+		});
+		// Act
+		const refused = f.store.enrollDevice(f.input.groupId, f.input, { inviteId: invite.invite_id });
+		// Assert
+		await expect(refused).rejects.toThrow("device_disabled");
+		expect(await f.store.getEnrollment(f.input.groupId, f.input.deviceId, true)).toMatchObject({
+			enabled: 0,
+		});
+	});
+
 	it.each([
 		["recipient", "new"],
 		["recipient", "enrolled"],
