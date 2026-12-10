@@ -321,7 +321,10 @@ import {
 	PROJECT_INVENTORY_SCHEMA,
 	ProjectInventoryOperations,
 } from "./coordinator-project-inventory.js";
-import { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
+import {
+	PROJECT_INVITE_IDENTITY_IN_USE,
+	projectInviteGuardEvidence,
+} from "./coordinator-project-invite-guards.js";
 import {
 	type ProjectMoveOperations,
 	projectMoveOperations,
@@ -3130,6 +3133,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			...opts,
 			identityId: opts.recipientActorId,
 		});
+		this.assertProjectInviteIdentityUnclaimed(guard);
 		const removal = invitationRemovalFence(this.hasRemovalSchema(), {
 			...opts,
 			inviteId: invite.invite_id,
@@ -3193,6 +3197,16 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		} catch (error) {
 			legacyDeviceAuthorizationFailure(error);
 		}
+	}
+
+	/** Names the refusal that the eligibility guard on each write enforces. */
+	private assertProjectInviteIdentityUnclaimed(
+		guard: ReturnType<typeof legacyProjectInviteOwnershipEvidence>,
+	) {
+		const row = this.db
+			.prepare(`SELECT ${guard.identityClaimedSql} AS claimed`)
+			.get(...guard.identityClaimedValues) as { claimed: number } | undefined;
+		if (row?.claimed !== 0) throw new Error(PROJECT_INVITE_IDENTITY_IN_USE);
 	}
 
 	private assertProjectInviteEligible(

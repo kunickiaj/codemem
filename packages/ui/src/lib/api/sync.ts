@@ -260,6 +260,7 @@ const PROJECT_INVITE_ACCEPTANCE_ERROR_CODES = new Set([
 	"recipient_display_name_invalid",
 	"recipient_display_name_required",
 	"recipient_display_name_too_long",
+	"recipient_identity_in_use",
 ]);
 
 /** The server asks for confirmation before a join that turns off syncing without a coordinator. */

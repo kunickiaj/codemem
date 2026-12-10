@@ -2726,6 +2726,7 @@ const INVITE_JOIN_REFUSALS = new Set([
 	"recipient_display_name_invalid",
 	"recipient_display_name_required",
 	"recipient_display_name_too_long",
+	"recipient_identity_in_use",
 	"device_display_name_invalid",
 	"device_display_name_required",
 	"device_display_name_too_long",
