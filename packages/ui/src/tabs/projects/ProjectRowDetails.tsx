@@ -44,7 +44,7 @@ function GuardrailHeading({ code }: { code: string }) {
 		basename_collision_review: "Name collision",
 		broad_org_domain_pattern: "Broad mapping",
 		home_directory_org_domain_pattern: "Broad mapping",
-		scope_reassignment_old_copies: "Previous copies",
+		scope_reassignment_old_copies: "Space change",
 		unknown_project_local_only: "Current behavior",
 	};
 	return <strong>{labels[code] ?? "Review item"}: </strong>;

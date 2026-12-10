@@ -28,6 +28,12 @@ import {
 	type WorkspaceIdentitySource,
 } from "./scope-resolution.js";
 import { ensureMemoryScopeId, resolveMemoryScopeId } from "./scope-stamping.js";
+import {
+	describeSpaceAccessChange,
+	type SpaceAccessChange,
+	spaceAccessChange,
+	spaceLabel,
+} from "./space-access-change.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { recordAccessCleanupOp, recordReplicationOp } from "./sync-replication.js";
 
@@ -80,6 +86,11 @@ export interface ProjectScopeGuardrailWarning {
 	related_projects?: string[];
 	confirmation_token?: string;
 	conflict_state?: string;
+	/**
+	 * For a change of Space: each move it makes, with how many memories move and which devices
+	 * gain or stop receiving them.
+	 */
+	access_changes?: SpaceAccessChange[];
 }
 
 export interface ProjectScopeCandidate {
@@ -1392,7 +1403,7 @@ function changedScopesAfterMappingTransition(
 	deviceId: string,
 	oldMappings: ProjectScopeSettingsMapping[],
 	newMappings: ProjectScopeSettingsMapping[],
-): Set<string> {
+): Map<string, number> {
 	const identities = repositoryIdentitiesByWorkspace(db, {
 		knownRepositoryIdentities: knownRepositoryIdentitiesForMappings([
 			...oldMappings,
@@ -1407,7 +1418,8 @@ function changedScopesAfterMappingTransition(
 	});
 	const oldConflicts = new Map<string, boolean>();
 	const newConflicts = new Map<string, boolean>();
-	const changes = new Set<string>();
+	// Each old and new Space pair, with how many of this device's memories make that move.
+	const changes = new Map<string, number>();
 	const mappingIds = new Set([id]);
 	const repositoryIdentity = previewRepositoryIdentityResolver(identities);
 	for (const row of sourceOwnedMemoryRowsForScopePreview(db, deviceId)) {
@@ -1438,9 +1450,63 @@ function changedScopesAfterMappingTransition(
 			)
 		)
 			continue;
-		if (after.scopeId !== oldScopeId) changes.add(JSON.stringify([oldScopeId, after.scopeId]));
+		if (after.scopeId === oldScopeId) continue;
+		const change = JSON.stringify([oldScopeId, after.scopeId]);
+		changes.set(change, (changes.get(change) ?? 0) + 1);
 	}
 	return changes;
+}
+
+interface ScopeMove {
+	previousScopeId: string;
+	scopeId: string;
+	memoryCount?: number;
+}
+
+/** The message and device lists for memories that move between Spaces, one entry per move. */
+function scopeMovesAccess(
+	db: Database,
+	deviceId: string | null,
+	moves: readonly ScopeMove[],
+): Pick<ProjectScopeGuardrailWarning, "message" | "access_changes"> {
+	const accessChanges = moves.map((move) =>
+		spaceAccessChange(db, {
+			fromScopeId: move.previousScopeId,
+			toScopeId: move.scopeId,
+			localDeviceId: deviceId,
+			memoryCount: move.memoryCount,
+		}),
+	);
+	return {
+		message: accessChanges
+			.map((change) =>
+				describeSpaceAccessChange(change, {
+					from: spaceLabel(db, change.from_scope_id),
+					to: spaceLabel(db, change.to_scope_id),
+				}),
+			)
+			.join(" "),
+		access_changes: accessChanges,
+	};
+}
+
+/** The counted moves in a stable order: by old Space, then by new Space. */
+function countedScopeMoves(changes: ReadonlyMap<string, number>): Required<ScopeMove>[] {
+	return [...changes].sort(byChangeKey).map(([change, memoryCount]) => {
+		const [previousScopeId, scopeId] = JSON.parse(change) as [string, string];
+		return { previousScopeId, scopeId, memoryCount };
+	});
+}
+
+/** Moves grouped by the Space they end in, keeping the order of each group's first move. */
+function movesByDestination(moves: readonly Required<ScopeMove>[]): Required<ScopeMove>[][] {
+	const groups = new Map<string, Required<ScopeMove>[]>();
+	for (const move of moves) groups.set(move.scopeId, [...(groups.get(move.scopeId) ?? []), move]);
+	return [...groups.values()];
+}
+
+function byChangeKey(left: [string, number], right: [string, number]): number {
+	return left[0] < right[0] ? -1 : Number(left[0] > right[0]);
 }
 
 function mappingConfirmationState(mappings: ProjectScopeSettingsMapping[]): string {
@@ -1510,15 +1576,12 @@ export function analyzeProjectScopeMappingDeletionGuardrails(
 		oldMappings,
 		oldMappings.filter((row) => row.id !== id),
 	);
-	return [...changes].sort().map((change) => {
-		const [previousScopeId, scopeId] = JSON.parse(change) as [string, string];
+	return countedScopeMoves(changes).map((move) => {
+		const { previousScopeId, scopeId } = move;
 		return withGuardrailConfirmationToken({
 			code: "scope_reassignment_old_copies",
 			severity: "warning",
-			message:
-				previousScopeId === LOCAL_DEFAULT_SCOPE_ID
-					? "Removing this Local assignment shares existing memories through the fallback Sharing domain. Review access before continuing; old copies may remain on devices and backups."
-					: "Removing this assignment moves existing memories into a fallback scope. Review access before continuing; old copies may remain on devices and backups.",
+			...scopeMovesAccess(db, deviceId, [move]),
 			requires_confirmation: true,
 			mapping_id: id,
 			previous_scope_id: previousScopeId,
@@ -1689,13 +1752,14 @@ function mappingTransitionGuardrailWarnings(
 		oldMappings,
 		mappings,
 	);
-	return [...changes].sort().map((change) => {
-		const [previousScopeId, scopeId] = JSON.parse(change) as [string, string];
+	// One warning per Space the memories end in. Warnings are deduplicated without regard to
+	// the Space they leave, so each warning carries every move into its Space.
+	return movesByDestination(countedScopeMoves(changes)).map((moves) => {
+		const [{ previousScopeId, scopeId }] = moves as [Required<ScopeMove>, ...Required<ScopeMove>[]];
 		return {
 			code: "scope_reassignment_old_copies",
 			severity: "warning",
-			message:
-				"Assigning this mapping changes the Sharing domain for existing memories. Review access before continuing; old copies may remain on devices and backups.",
+			...scopeMovesAccess(db, deviceId, moves),
 			requires_confirmation: true,
 			mapping_id: draft.mappingId,
 			previous_scope_id: previousScopeId,
@@ -1742,15 +1806,12 @@ function analyzeProjectScopeMappingDraftGuardrails(
 	}
 	warnings.push(...mappingTransitionGuardrailWarnings(db, draft, scopes, mappings));
 	if (draft.scopeId && draft.existing && draft.existing.scope_id !== draft.scopeId) {
-		const oldScope = scopeDisplayName(
-			scopesById.get(draft.existing.scope_id),
-			draft.existing.scope_id,
-		);
-		const newScope = scopeDisplayName(scopesById.get(draft.scopeId), draft.scopeId);
 		warnings.push({
 			code: "scope_reassignment_old_copies",
 			severity: "warning",
-			message: `Changing this project from ${oldScope} to ${newScope} updates future sync authorization. Online compatible peers should converge after syncing, but offline devices, backups, copied databases, malicious peers, or old versions may retain old copies.`,
+			...scopeMovesAccess(db, draft.deviceId, [
+				{ previousScopeId: draft.existing.scope_id, scopeId: draft.scopeId },
+			]),
 			requires_confirmation: true,
 			scope_id: draft.scopeId,
 			previous_scope_id: draft.existing.scope_id,
