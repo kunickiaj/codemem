@@ -7,6 +7,27 @@ import type {
 
 const revocationSql = `${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}
 		OR ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}`;
+/** The error for a Project invitation that names an Identity another device already uses. */
+export const PROJECT_INVITE_IDENTITY_IN_USE = "recipient_identity_in_use";
+// The joining device names its own Identity, and nothing signs that name. So an Identity
+// that any group's enrollment or the ownership record gives to another device is refused,
+// unless this device already holds it under this key. Disabled enrollments count: a
+// disabled device still belongs to its Identity. The same device ID under another key is
+// another device, except in the invitation's own group, where the enrollment check in
+// the eligibility guard already refuses the key and names that refusal.
+// The Identity, device ID and key text are bound once, in that order, because D1 allows
+// 100 bound values in a statement and the invitation write repeats this guard.
+const identityClaimedSql = (groupId: "pi.group_id" | "?") => `EXISTS (SELECT 1
+		FROM (SELECT ? AS identity_id, ? AS device_id, ? AS public_key) claim
+		WHERE (EXISTS (SELECT 1 FROM enrolled_devices ce
+				WHERE ce.identity_id = claim.identity_id
+				AND (ce.device_id <> claim.device_id
+					OR (ce.public_key <> claim.public_key AND ce.group_id <> ${groupId})))
+			OR EXISTS (SELECT 1 FROM coordinator_device_ownership_bindings co
+				WHERE co.identity_id = claim.identity_id AND co.device_id <> claim.device_id))
+		AND NOT EXISTS (SELECT 1 FROM enrolled_devices he
+			WHERE he.identity_id = claim.identity_id AND he.device_id = claim.device_id
+			AND he.public_key = claim.public_key))`;
 // Pin the reviewed Project intent and the enrollment used to derive the seed key.
 // Every writer owns this guard: a zero-row batch statement does not stop its siblings.
 const eligibilitySql = `EXISTS (SELECT 1 FROM coordinator_invites pi
@@ -25,6 +46,7 @@ const eligibilitySql = `EXISTS (SELECT 1 FROM coordinator_invites pi
 			WHERE re.group_id = pi.group_id AND re.device_id = ?
 			AND (re.public_key <> ? OR re.fingerprint <> ?
 				OR (re.identity_id IS NOT NULL AND re.identity_id <> ?)))
+		AND NOT ${identityClaimedSql("pi.group_id")}
 		AND NOT (${revocationSql}))`;
 const bindingSql = `EXISTS (SELECT 1 FROM coordinator_invites bi
 	WHERE bi.invite_id = ? AND bi.consumed_at IS NOT NULL
@@ -44,6 +66,7 @@ export function projectInviteGuardEvidence(
 		invite.inviter_device_id ?? null,
 		keyIds.inviter,
 	];
+	const identityClaim = [opts.recipientActorId, opts.deviceId, opts.publicKey];
 	const eligibilityValues = [
 		invite.invite_id,
 		invite.group_id,
@@ -64,11 +87,14 @@ export function projectInviteGuardEvidence(
 		opts.publicKey,
 		opts.fingerprint,
 		opts.recipientActorId,
+		...identityClaim,
 		...revocationValues,
 	];
 	return {
 		revocationSql,
 		revocationValues,
+		identityClaimedSql: identityClaimedSql("?"),
+		identityClaimedValues: [...identityClaim, invite.group_id],
 		eligibilitySql,
 		eligibilityValues,
 		boundEligibilitySql: `${eligibilitySql} AND ${bindingSql}`,

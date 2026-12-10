@@ -119,6 +119,8 @@ function errorMessage(cause: unknown, fallback: string): string {
 				"Enter a human-readable Identity name instead of an internal identifier.",
 			recipient_display_name_required: "Enter an Identity display name.",
 			recipient_display_name_too_long: "Use an Identity display name with 120 characters or fewer.",
+			recipient_identity_in_use:
+				"Another device already uses this Identity. On that device, choose Add a device and accept that invitation here. Then accept this invitation again.",
 		};
 		return guidance[cause.errorCode] ?? fallback;
 	}

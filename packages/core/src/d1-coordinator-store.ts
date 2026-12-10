@@ -247,7 +247,10 @@ import {
 	type CoordinatorProjectInventoryStore,
 	ProjectInventoryOperations,
 } from "./coordinator-project-inventory.js";
-import { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
+import {
+	PROJECT_INVITE_IDENTITY_IN_USE,
+	projectInviteGuardEvidence,
+} from "./coordinator-project-invite-guards.js";
 import {
 	type ProjectMoveOperations,
 	projectMoveOperations,
@@ -1076,7 +1079,7 @@ async function rejectStaleRecipientInviteEvidence(
 		"deviceId" | "publicKey" | "fingerprint" | "identityId"
 	>,
 	recipientKeyId: string | null,
-	options: { owned?: boolean } = {},
+	options: { owned?: boolean; identityInUse?: boolean } = {},
 ): Promise<never> {
 	const current = await firstRow<{ public_key: string }>(
 		db
@@ -1115,6 +1118,7 @@ async function rejectStaleRecipientInviteEvidence(
 	if (state.archived_at) throw new Error("group_archived");
 	if (options.owned) throw new Error("device_ownership_requires_verified_identity");
 	validateRecipientInviteBinding(state, opts, { requireBinding: false });
+	if (options.identityInUse) throw new Error(PROJECT_INVITE_IDENTITY_IN_USE);
 	throw new Error("invite_acceptance_incomplete");
 }
 
@@ -1132,8 +1136,14 @@ function prepareProjectInviteDecision(
 	const enrollmentValues = enrollmentSql === "1" ? [] : [initial.group_id, opts.deviceId];
 	return db
 		.prepare(`SELECT (${guard.revocationSql}) AS revoked, (${guard.ownershipSql}) AS owned,
-		(${sql} AND ${enrollmentSql}) AS eligible`)
-		.bind(...guard.revocationValues, ...guard.ownershipValues, ...values, ...enrollmentValues);
+		(${sql} AND ${enrollmentSql}) AS eligible, ${guard.identityClaimedSql} AS claimed`)
+		.bind(
+			...guard.revocationValues,
+			...guard.ownershipValues,
+			...values,
+			...enrollmentValues,
+			...guard.identityClaimedValues,
+		);
 }
 
 async function prepareProjectInviteGuards(
@@ -1249,7 +1259,7 @@ function projectInviteEligibility(
 	}): Promise<void> => {
 		const state = await readRecipientInviteDecision(
 			() => prepareProjectInviteDecision(db, initial, opts, guard, options),
-			["revoked", "owned", "eligible"],
+			["revoked", "owned", "eligible", "claimed"],
 		);
 		if (state.revoked === 1) throw new Error("device_revoked");
 		if (state.owned === 0 && options.checkRemoval !== false)
@@ -1258,6 +1268,7 @@ function projectInviteEligibility(
 			if (state.owned === 0) validateRecipientEnrollmentTuple(enrollment, participantOpts);
 			await rejectStaleRecipientInviteEvidence(db, initial, participantOpts, recipientKeyId, {
 				owned: state.owned === 1,
+				identityInUse: state.claimed === 1,
 			});
 		}
 	};

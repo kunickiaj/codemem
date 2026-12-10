@@ -1084,6 +1084,10 @@ it.each([
 		"Enter a human-readable device name instead of an internal identifier.",
 	],
 	[
+		"recipient_identity_in_use",
+		"Another device already uses this Identity. On that device, choose Add a device and accept that invitation here. Then accept this invitation again.",
+	],
+	[
 		"project_sync_enablement_failed",
 		"The invitation was accepted, but Project setup could not be enabled because the codemem config is not writable. Make the config writable, then check Sync to finish setup.",
 	],

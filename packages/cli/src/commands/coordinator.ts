@@ -102,6 +102,8 @@ function formatImportInviteError(error: unknown): string {
 			return "Recipient Identity name is required. Rerun with --recipient-name <name>.";
 		case "recipient_display_name_too_long":
 			return "Recipient Identity name is too long. Rerun with --recipient-name <name> using 120 characters or fewer.";
+		case "recipient_identity_in_use":
+			return "Another device already uses this Identity. On that device, run codemem coordinator invitation create --add-device and accept that invitation here. Then accept this invitation again.";
 		case "device_display_name_invalid":
 			return "Device name is invalid. Rerun with --device-name <name>.";
 		case "device_display_name_required":

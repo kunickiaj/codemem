@@ -67,11 +67,16 @@ describe("native D1 without device removal storage", () => {
 				? await recipientInvite(f, "team_member")
 				: await projectInvite(f);
 		if (state === "enrolled") await f.store.enrollDevice(invite.group_id, input);
-		// Act: the insert form for a new device, the update form for an enrolled one.
+		// Act: the insert form for a new device, the update form for an enrolled one. Each
+		// Project case names its own Identity, because the cases share one database and an
+		// Identity that an earlier case's device holds is refused.
 		const result =
 			"inviteKind" in input
 				? await f.store.consumeRecipientInvite(input)
-				: await f.store.consumeProjectInvite(input);
+				: await f.store.consumeProjectInvite({
+						...input,
+						recipientActorId: `${input.deviceId}-identity`,
+					});
 		// Assert
 		expect(result.status).toBe("accepted");
 		const { results } = await db
