@@ -90,6 +90,21 @@ const legacyEnrollmentRowGuardSql = (guard: string) => `public_key = ?
 AND (? IS NULL OR identity_id IS NULL OR identity_id = ?)
 AND ${guard}`;
 
+/** Bind group and device. True while the group's enrollment of the device is turned off. */
+const LEGACY_ENROLLMENT_DISABLED_SQL = `EXISTS (SELECT 1 FROM enrolled_devices
+WHERE group_id = ? AND device_id = ? AND enabled = 0)`;
+
+/**
+ * What an invitation acceptance may do to an enrollment that already exists: refresh a
+ * row that is on and already has the joining key. It never turns a disabled device
+ * back on and never replaces a key, because the invitations that reach this write can
+ * be used many times. Only an admin enrollment or an approved join request does either.
+ */
+function invitationRowGuardSql(input: LegacyEnrollmentWrite): string {
+	if (input.inviteId === undefined) return "";
+	return input.publicKey === input.currentPublicKey ? "enabled = 1 AND " : "0 AND ";
+}
+
 /** A captured enrollment: the source match holds only while the row keeps the captured key. */
 const legacyEnrollmentUpdateSql = (
 	keyId: RemovalColumnSql,
@@ -199,6 +214,9 @@ export function legacyEnrollmentDenialStatement(
 ): LegacyEnrollmentStatement {
 	const removal = legacyEnrollmentRemoval(input);
 	const invite = legacyEnrollmentInvite(input);
+	// The removal fence is absent on a schema without removal storage. The write refuses
+	// a disabled row for an invitation there too, so its refusal is named there too.
+	const invited = input.inviteId !== undefined;
 	return {
 		sql: `SELECT CASE
 WHEN ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL} THEN 'device_revoked'
@@ -206,6 +224,7 @@ WHEN ${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL} OR ${DEVICE_OWNERSHIP_SUBJECT_EXISTS
 THEN 'device_ownership_requires_verified_identity'
  ${invite ? `WHEN NOT (${invite.eligible.sql}) THEN COALESCE((${invite.denial.sql}), 'invite_invalid')` : ""}
  ${removal ? `WHEN NOT (${removal.sql}) THEN 'device_removed'` : ""}
+ ${invited ? `WHEN ${LEGACY_ENROLLMENT_DISABLED_SQL} THEN 'device_disabled'` : ""}
 WHEN NOT ${LEGACY_ENROLLMENT_SOURCE_MATCH_SQL} THEN 'device_ownership_authorization_unavailable'
 ELSE 'invite_identity_conflict' END AS denial`,
 		values: [
@@ -214,6 +233,7 @@ ELSE 'invite_identity_conflict' END AS denial`,
 			...legacyEnrollmentOwnershipValues(input),
 			...(invite ? [...invite.eligible.values, ...invite.denial.values] : []),
 			...(removal?.values ?? []),
+			...(invited ? [input.groupId, input.deviceId] : []),
 			...legacyEnrollmentSourceValues(input),
 		],
 	};
@@ -263,7 +283,7 @@ export function legacyEnrollmentWriteStatements(
 		];
 	}
 	const row = [groupId, deviceId, currentPublicKey, input.identityId, input.identityId, ...guards];
-	const rowGuard = legacyEnrollmentRowGuardSql(guard);
+	const rowGuard = `${invitationRowGuardSql(input)}${legacyEnrollmentRowGuardSql(guard)}`;
 	const assignments = [input.publicKey, input.fingerprint, input.identityId, input.displayName];
 	if (input.storeKeyId && changesKeyTextOnly(input)) {
 		return [
@@ -421,6 +441,7 @@ export function legacyDeviceDenial(row: unknown): string {
 		if (
 			denial === "device_revoked" ||
 			denial === "device_removed" ||
+			denial === "device_disabled" ||
 			denial === "device_ownership_requires_verified_identity" ||
 			denial === "invite_invalid" ||
 			denial === "invite_identity_conflict"
@@ -436,6 +457,7 @@ export function legacyDeviceAuthorizationFailure(error: unknown): never {
 		error instanceof Error &&
 		[
 			"device_revoked",
+			"device_disabled",
 			"device_ownership_requires_verified_identity",
 			"invite_invalid",
 			"invite_identity_conflict",

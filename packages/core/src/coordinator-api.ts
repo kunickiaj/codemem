@@ -685,13 +685,13 @@ async function readRequestBytes(c: Context, maxBytes = MAX_BODY_BYTES): Promise<
 	return combined;
 }
 
+/** Refusals that name the state of the device itself. Each answers 403. */
+const DEVICE_REFUSALS = new Set(["device_revoked", "device_removed", "device_disabled"]);
+
 function deviceRevokedResponse(c: Context, error: unknown): Response {
 	const ownership = deviceOwnershipErrorResponse(c, error);
 	if (ownership) return ownership;
-	if (
-		error instanceof Error &&
-		(error.message === "device_revoked" || error.message === "device_removed")
-	) {
+	if (error instanceof Error && DEVICE_REFUSALS.has(error.message)) {
 		return c.json({ error: error.message }, 403);
 	}
 	throw error;
@@ -808,8 +808,10 @@ async function acceptEnrollmentInvitation(
 	if (group.archived_at) return c.json({ error: "group_archived" }, 409);
 
 	const reply = { ok: true, group_id: groupId, policy };
-	if (await store.getEnrollment(groupId, input.deviceId))
-		return c.json({ ...reply, status: "already_enrolled" });
+	const enrollment = await store.getEnrollment(groupId, input.deviceId, true);
+	// An admin turned this device off, and a legacy invitation does not turn it back on.
+	if (enrollment && !enrollment.enabled) return c.json({ error: "device_disabled" }, 403);
+	if (enrollment) return c.json({ ...reply, status: "already_enrolled" });
 	if (policy === "approval_required") {
 		const request = await store.createJoinRequest({ ...input, groupId, inviteId });
 		return c.json({ ...reply, status: "pending", request_id: request.request_id });
