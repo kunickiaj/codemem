@@ -7,6 +7,7 @@
 
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { adminSecretMatches } from "./coordinator-admin-secret.js";
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
 import { registerCoordinatorAuthControllerReviewRoutes } from "./coordinator-auth-controller-review-route.js";
 import {
@@ -464,7 +465,7 @@ function authorizeAdmin(
 	if (!expected) return { ok: false, error: "admin_not_configured" };
 	const provided = (headerValue ?? "").trim();
 	if (!provided) return { ok: false, error: "missing_admin_header" };
-	if (provided !== expected) return { ok: false, error: "invalid_admin_secret" };
+	if (!adminSecretMatches(provided, expected)) return { ok: false, error: "invalid_admin_secret" };
 	return { ok: true, error: "ok" };
 }
 
