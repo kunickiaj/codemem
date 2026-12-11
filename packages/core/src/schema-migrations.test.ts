@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	applySchemaMigrations,
 	assertSchemaMigrationsOrdered,
+	assertStoreUsableByThisCodemem,
 	SCHEMA_MIGRATIONS,
 	type SchemaMigration,
+	StoreNeedsNewerCodememError,
 } from "./schema-migrations.js";
 
 let db: InstanceType<typeof Database>;
@@ -35,6 +37,28 @@ describe("applySchemaMigrations", () => {
 	it("writes nothing to a store when the list is empty", () => {
 		expect(applySchemaMigrations(db, [])).toEqual([]);
 		expect(tables()).toEqual([]);
+	});
+
+	it("records when each step ran and whether it blocks earlier releases", () => {
+		const before = new Date().toISOString();
+
+		applySchemaMigrations(db, [first, { ...second, blocksOlderReleases: true }]);
+
+		const rows = db
+			.prepare("SELECT applied_at, blocks_older_releases FROM schema_migrations ORDER BY id")
+			.all() as { applied_at: string; blocks_older_releases: number }[];
+		expect(rows.map((row) => row.blocks_older_releases)).toEqual([0, 1]);
+		for (const row of rows) {
+			expect(new Date(row.applied_at).toISOString()).toBe(row.applied_at);
+			expect(row.applied_at >= before).toBe(true);
+		}
+	});
+
+	it("runs every step on a store whose ledger exists and is empty", () => {
+		applySchemaMigrations(db, [first]);
+		db.exec("DELETE FROM schema_migrations; DROP TABLE first");
+
+		expect(applySchemaMigrations(db, [first, second])).toEqual([1, 2]);
 	});
 
 	it("runs every step in order on a store with no ledger and records each", () => {
@@ -82,7 +106,9 @@ describe("applySchemaMigrations", () => {
 			},
 		};
 
-		expect(() => applySchemaMigrations(db, [first, second, failing])).toThrow("step failed");
+		expect(() => applySchemaMigrations(db, [first, second, failing])).toThrow(
+			'schema_migration_failed: step 3 "fails": step failed',
+		);
 
 		expect(tables()).toEqual(["first", "schema_migrations"]);
 		expect(ledger()).toEqual([{ id: 1, name: "create_first" }]);
@@ -117,6 +143,19 @@ describe("applySchemaMigrations", () => {
 		expect(db.prepare("SELECT total_changes()").pluck().get()).toBe(changes);
 	});
 
+	it("keeps the step's own error as the cause of the failure it reports", () => {
+		const cause = new Error("no such column: x");
+		const failing: SchemaMigration = {
+			id: 1,
+			name: "fails",
+			up: () => {
+				throw cause;
+			},
+		};
+
+		expect(() => applySchemaMigrations(db, [failing])).toThrow(expect.objectContaining({ cause }));
+	});
+
 	it("finds nothing to run after another connection ran the steps", () => {
 		const directory = mkdtempSync(join(tmpdir(), "schema-migrations-"));
 		const one = new Database(join(directory, "store.sqlite"));
@@ -130,6 +169,40 @@ describe("applySchemaMigrations", () => {
 			two.close();
 			rmSync(directory, { recursive: true });
 		}
+	});
+});
+
+describe("a store that a newer codemem changed", () => {
+	const blocking = { ...third, blocksOlderReleases: true };
+
+	it("refuses to run when a step this list lacks blocks earlier releases", () => {
+		applySchemaMigrations(db, [first, second, blocking]);
+
+		expect(() => applySchemaMigrations(db, [first, second])).toThrow(StoreNeedsNewerCodememError);
+		expect(() => applySchemaMigrations(db, [first, second])).toThrow(
+			"A newer codemem changed this store (schema step 3, create_third) and this version cannot use it. Upgrade this codemem to the newest release.",
+		);
+	});
+
+	it("refuses even when this list is empty", () => {
+		applySchemaMigrations(db, [{ ...first, blocksOlderReleases: true }]);
+
+		expect(() => applySchemaMigrations(db, [])).toThrow(StoreNeedsNewerCodememError);
+		expect(() => assertStoreUsableByThisCodemem(db, [])).toThrow(StoreNeedsNewerCodememError);
+	});
+
+	it("accepts the store once this list knows the blocking step", () => {
+		applySchemaMigrations(db, [first, second, blocking]);
+
+		expect(() => assertStoreUsableByThisCodemem(db, [first, second, blocking])).not.toThrow();
+		expect(applySchemaMigrations(db, [first, second, blocking])).toEqual([]);
+	});
+
+	it("accepts a store with newer steps that block nothing, and one with no ledger", () => {
+		expect(() => assertStoreUsableByThisCodemem(db, [])).not.toThrow();
+		applySchemaMigrations(db, [first, second]);
+
+		expect(() => assertStoreUsableByThisCodemem(db, [first])).not.toThrow();
 	});
 });
 

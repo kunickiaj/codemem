@@ -955,13 +955,13 @@ export function bootstrapSchema(db: Database): void {
 		assertBootstrapTablesCreated(db);
 		db.pragma(`user_version = ${SCHEMA_VERSION}`);
 	}).immediate();
-	// A new store takes the same numbered steps as an upgraded one.
-	applySchemaMigrations(db);
 
 	// sqlite-vec support is optional/best-effort. Keep it outside the core
 	// bootstrap transaction so an unavailable extension cannot produce a
 	// half-successful core schema, and cannot prevent first-run stats/setup.
 	ensureVectorSchema(db);
+	// Last, as on an upgraded store, where the steps follow the whole baseline repair.
+	applySchemaMigrations(db);
 }
 
 function ensureSyncPeerManualAddressesColumn(db: Database): void {

@@ -60,7 +60,7 @@ import {
 	ensureSyncPeerSignatureStateSchema,
 } from "./schema-bootstrap.js";
 import { columnExists, tableExists } from "./schema-lookups.js";
-import { applySchemaMigrations } from "./schema-migrations.js";
+import { applySchemaMigrations, assertStoreUsableByThisCodemem } from "./schema-migrations.js";
 import { ensureSyncStatusIndexes } from "./sync-status-indexes.js";
 import { ensureSyncTransferActivitySchema } from "./sync-transfer-activity.js";
 import { ensureSyncPeerTransportPolicySchema } from "./sync-transport-policy.js";
@@ -252,6 +252,7 @@ export function connect(dbPath: string = DEFAULT_DB_PATH): DatabaseType {
 
 		ensureSchemaBootstrapped(db);
 		if (!configureWal) return db;
+		assertStoreUsableByThisCodemem(db);
 		ensureRawEventFlushClaimSchema(db);
 
 		// In-memory databases cannot use WAL (SQLite reports "memory") and have
@@ -343,6 +344,7 @@ export function assertSchemaReadyReadOnly(
 				"Running in read-only compatibility mode.",
 		);
 	}
+	assertStoreUsableByThisCodemem(db);
 	const missing = REQUIRED_TABLES.filter((t) => !tableExists(db, t));
 	if (missing.length > 0) {
 		throw new Error(
