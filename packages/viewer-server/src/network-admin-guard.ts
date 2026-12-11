@@ -12,7 +12,11 @@
  *   operation, a Project invitation, and bootstrap grants;
  * - every request that changes something under /api/sync or /api/config;
  * - changes to a memory's visibility, Project or ownership, which decide who receives it;
+ * - forgetting a memory, through its route or the memory tool, because it cannot be undone;
  * - the observer model check, which calls the model provider with the stored key.
+ *
+ * Saving a memory stays open: capture already lets a host add content, and a host on
+ * another machine saves through this viewer.
  *
  * The person running the viewer can allow all of it with CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN.
  * That switch is an environment variable and never a config key, so nothing that writes
@@ -26,7 +30,7 @@ export const VIEWER_NETWORK_ADMIN_ENV = "CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN";
 export const VIEWER_NETWORK_ADMIN_DISABLED = "viewer_network_admin_disabled";
 
 const MESSAGE =
-	"This Viewer listens on the network, so sharing, invitations, sync settings and config are not available here. Use a Viewer on the same machine or the codemem CLI.";
+	"This Viewer listens on the network, so it does not change sharing or settings, show invitations, or forget memories. Use a Viewer on the same machine or the codemem CLI.";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /** Refused whatever the method: these use the admin secret or return an invitation link. */
@@ -48,8 +52,12 @@ const CHANGES = [
 	"/api/memories/visibility",
 	"/api/memories/project",
 	"/api/memories/ownership/*",
+	"/api/memories/forget",
 	"/api/observer-model-check",
 ];
+
+/** Memory tools refused when called through /api/memory-tools/:name. */
+const REFUSED_TOOLS = new Set(["memory_forget"]);
 
 export interface NetworkAdminGuardOptions {
 	/** The listener the viewer is bound to. */
@@ -87,6 +95,13 @@ export function registerNetworkAdminGuard(
 	const changes = createMiddleware(async (c, next) =>
 		changesState(c) && refused() ? refuse(c) : next(),
 	);
+	// The tool route answers errors as { error: { code, message } }, so this one does too.
+	const tools = createMiddleware(async (c, next) =>
+		REFUSED_TOOLS.has(c.req.param("name") ?? "") && refused()
+			? c.json({ error: { code: VIEWER_NETWORK_ADMIN_DISABLED, message: MESSAGE } }, 403)
+			: next(),
+	);
 	for (const path of EVERY_REQUEST) app.use(path, everyRequest);
 	for (const path of CHANGES) app.use(path, changes);
+	app.use("/api/memory-tools/:name", tools);
 }

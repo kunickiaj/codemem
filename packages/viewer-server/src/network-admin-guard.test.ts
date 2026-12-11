@@ -13,7 +13,7 @@ const LOCAL: Listener = { host: "127.0.0.1", port: PORT, address: "127.0.0.1" };
 const REFUSAL = {
 	error: "viewer_network_admin_disabled",
 	message:
-		"This Viewer listens on the network, so sharing, invitations, sync settings and config are not available here. Use a Viewer on the same machine or the codemem CLI.",
+		"This Viewer listens on the network, so it does not change sharing or settings, show invitations, or forget memories. Use a Viewer on the same machine or the codemem CLI.",
 };
 
 /** The guard alone, with a handler behind every path that answers 204. */
@@ -45,6 +45,7 @@ const CHANGES = [
 	["POST", "/api/memories/visibility"],
 	["POST", "/api/memories/project"],
 	["POST", "/api/memories/ownership/preview"],
+	["POST", "/api/memories/forget"],
 	["POST", "/api/observer-model-check"],
 ] as const;
 /** Reads that use the admin secret or return an invitation link. */
@@ -71,7 +72,9 @@ const OPEN = [
 	["POST", "/api/raw-events"],
 	["POST", "/api/claude-hooks"],
 	["POST", "/api/memories/remember"],
-	["POST", "/api/memory-tools/search"],
+	["POST", "/api/memory-tools/memory_search"],
+	["POST", "/api/memory-tools/memory_remember"],
+	["POST", "/api/memories/expand"],
 	["POST", "/api/pack"],
 	["GET", "/api/health"],
 ] as const;
@@ -107,6 +110,31 @@ describe("a viewer that listens on the network", () => {
 
 		expect((await send("POST", "/api/sync/run")).status).toBe(403);
 		expect((await send("GET", "/api/coordinator/admin/devices")).status).toBe(403);
+	});
+});
+
+describe("the forget tool on a viewer that listens on the network", () => {
+	const TOOL_REFUSAL = { error: { code: REFUSAL.error, message: REFUSAL.message } };
+
+	it.each(["/api/memory-tools/memory_forget", "/api/memory-tools/memory%5Fforget"])(
+		"refuses %s in the shape the tool route answers errors",
+		async (path) => {
+			const { send, handler } = guarded(NETWORK);
+
+			const response = await send("POST", path);
+
+			expect(response.status).toBe(403);
+			expect(await response.json()).toEqual(TOOL_REFUSAL);
+			expect(handler).not.toHaveBeenCalled();
+		},
+	);
+
+	it("answers it on a viewer that listens on this machine, and with the switch on", async () => {
+		const local = guarded(LOCAL);
+		const allowed = guarded(NETWORK, { [VIEWER_NETWORK_ADMIN_ENV]: "1" });
+
+		expect((await local.send("POST", "/api/memory-tools/memory_forget")).status).toBe(204);
+		expect((await allowed.send("POST", "/api/memory-tools/memory_forget")).status).toBe(204);
 	});
 });
 
@@ -164,6 +192,7 @@ describe("the viewer app", () => {
 		["POST", "/api/memories/visibility"],
 		["POST", "/api/memories/project"],
 		["POST", "/api/memories/ownership/preview"],
+		["POST", "/api/memories/forget"],
 		["POST", "/api/observer-model-check"],
 	])("refuses %s %s on a network listener before any route runs", async (method, path) => {
 		vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "");
@@ -173,6 +202,32 @@ describe("the viewer app", () => {
 
 		expect(response.status).toBe(403);
 		expect(await response.json()).toEqual(REFUSAL);
+		expect(storeFactory).not.toHaveBeenCalled();
+	});
+
+	it("refuses the forget tool on a network listener before the tool runs", async () => {
+		vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "");
+		const memoryToolCall = vi.fn();
+		const storeFactory = vi.fn<() => MemoryStore>(() => {
+			throw new Error("Synthetic store is deliberately unavailable");
+		});
+		const app = createApp({
+			storeFactory,
+			memoryToolCall,
+			viewerAuthority: { getListenerAddress: () => NETWORK },
+		});
+
+		const response = await app.request(`http://192.0.2.10:${PORT}/api/memory-tools/memory_forget`, {
+			method: "POST",
+			headers: { Host: `192.0.2.10:${PORT}` },
+			body: "{}",
+		});
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toEqual({
+			error: { code: REFUSAL.error, message: REFUSAL.message },
+		});
+		expect(memoryToolCall).not.toHaveBeenCalled();
 		expect(storeFactory).not.toHaveBeenCalled();
 	});
 

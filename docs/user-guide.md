@@ -497,6 +497,9 @@ hooks and memory tools. It answers `403` with `viewer_network_admin_disabled` fo
 - every request that changes something under `/api/sync` or `/api/config`, which
   covers Teams, Spaces, invitations, pairing, Identities and settings;
 - changes to a memory's visibility, Project or ownership, which decide who receives it;
+- forgetting a memory, through its route or the `memory_forget` tool. Saving a memory
+  still works, so a session on another machine can save through this viewer but
+  cannot forget;
 - the observer model check, which calls the model provider with the stored key.
 
 Make those changes from a viewer on the same machine as its browser, or with the
