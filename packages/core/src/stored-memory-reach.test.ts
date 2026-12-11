@@ -1,0 +1,111 @@
+import { describe, expect, it, vi } from "vitest";
+import { type MemoryReachColumns, storedMemoryReach } from "./sync-replication.js";
+
+const TEAM = "space-team";
+const AUTHOR = "actor-author";
+const PERSONAL = `personal:${AUTHOR}`;
+
+function memory(
+	fields: Partial<MemoryReachColumns> & { metadata?: unknown } = {},
+): MemoryReachColumns {
+	const { metadata, ...columns } = fields;
+	return {
+		visibility: "shared",
+		workspace_id: null,
+		workspace_kind: null,
+		actor_id: AUTHOR,
+		metadata_json: metadata === undefined ? "{}" : JSON.stringify(metadata),
+		...columns,
+	};
+}
+
+const SHARED = { private: false, reachesMembers: true };
+const PRIVATE_STAYS = { private: true, reachesMembers: false };
+
+describe("storedMemoryReach in a shared Space", () => {
+	it.each([
+		["a shared memory", memory()],
+		["a memory with no visibility anywhere", memory({ visibility: null })],
+		[
+			"a memory whose metadata says shared",
+			memory({ visibility: null, metadata: { visibility: "shared" } }),
+		],
+		[
+			"a memory whose metadata is not an object",
+			memory({ visibility: null, metadata: ["private"] }),
+		],
+		[
+			"a memory whose metadata is not JSON",
+			memory({ visibility: null, metadata_json: "{not json" }),
+		],
+	])("sends %s to the Space's members", (_name, row) => {
+		expect(storedMemoryReach(row, TEAM)).toEqual(SHARED);
+	});
+
+	it.each([
+		["visibility private", memory({ visibility: "private" })],
+		["visibility personal", memory({ visibility: "personal" })],
+		["visibility in another case", memory({ visibility: " Private " })],
+		["a visibility it does not know", memory({ visibility: "team-only" })],
+		[
+			"private in its metadata only",
+			memory({ visibility: null, metadata: { visibility: "private" } }),
+		],
+		[
+			"a metadata visibility that is a number",
+			memory({ visibility: null, metadata: { visibility: 1 } }),
+		],
+		[
+			"a metadata visibility that is a boolean",
+			memory({ visibility: null, metadata: { visibility: false } }),
+		],
+		["a personal workspace kind", memory({ workspace_kind: "personal" })],
+		[
+			"a personal workspace kind in its metadata",
+			memory({ metadata: { workspace_kind: "personal" } }),
+		],
+		["a personal workspace ID", memory({ workspace_id: PERSONAL })],
+		["a personal workspace ID in its metadata", memory({ metadata: { workspace_id: PERSONAL } })],
+		["private with no author", memory({ visibility: "private", actor_id: null })],
+		[
+			"private with the author in its metadata",
+			memory({ visibility: "private", actor_id: null, metadata: { actor_id: AUTHOR } }),
+		],
+		[
+			"a personal workspace of one person and the author ID of another",
+			memory({ visibility: "private", workspace_id: "personal:someone-else" }),
+		],
+	])("keeps a memory with %s from every other device", (_name, row) => {
+		expect(storedMemoryReach(row, TEAM)).toEqual(PRIVATE_STAYS);
+	});
+});
+
+describe("storedMemoryReach on metadata that is not JSON", () => {
+	it("logs nothing, because the check reads every memory this device wrote", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		storedMemoryReach(memory({ visibility: null, metadata_json: "{not json" }), TEAM);
+
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
+	});
+});
+
+describe("storedMemoryReach in a personal Space", () => {
+	it("sends its author's private memory to that Space's members", () => {
+		expect(storedMemoryReach(memory({ visibility: "private" }), PERSONAL)).toEqual({
+			private: true,
+			reachesMembers: true,
+		});
+	});
+
+	it("keeps another author's private memory from that Space's members", () => {
+		expect(
+			storedMemoryReach(memory({ visibility: "private", actor_id: "someone-else" }), PERSONAL),
+		).toEqual(PRIVATE_STAYS);
+	});
+
+	it("treats a shared memory filed there as that Space's own", () => {
+		expect(storedMemoryReach(memory(), PERSONAL)).toEqual({ private: true, reachesMembers: true });
+	});
+});

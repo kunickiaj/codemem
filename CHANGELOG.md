@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The check before a Project changes Space says how many of the memories are private and that the devices in the new Space receive the shared ones. Before, it counted private memories among those every device would receive. When every memory is private, it says no other device receives them.
+
 ### Security
 
 - A device uses a coordinator URL only when it is `https://`, or `http://` for a coordinator on the same machine. `codemem sync connect` and invitation creation refuse any other URL, an invitation that points to one is refused before anything is sent, and the coordinator admin secret is never sent to one. Requests to the coordinator no longer follow redirects. A device that already has a plain-http coordinator on another host configured, or a URL with no scheme, stops using the coordinator until `sync_coordinator_url` is changed, and `codemem sync doctor` says why. To keep using plain http on a network you trust, set `CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP=1` for each device. See [Exposing the coordinator](docs/coordinator-deployment.md#exposing-the-coordinator).

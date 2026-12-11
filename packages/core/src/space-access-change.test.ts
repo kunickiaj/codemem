@@ -75,10 +75,12 @@ describe("who gains and stops receiving memories between two Spaces", () => {
 			from_scope_id: "space-work",
 			to_scope_id: "space-home",
 			memory_count: 12,
+			private_memory_count: null,
 			gaining_devices: [{ device_id: "device-pi", name: "pi" }],
 			losing_devices: [{ device_id: "device-laptop", name: "laptop" }],
 			shared_with_others: true,
 			members_known: true,
+			recipients_known: true,
 		});
 		expect(describeSpaceAccessChange(change, { from: "Work", to: "Home" })).toBe(
 			"12 memories this device wrote move from Work to Home. pi will receive them. laptop stops receiving them. Copies already on that device stay.",
@@ -119,7 +121,7 @@ describe("who gains and stops receiving memories between two Spaces", () => {
 		]);
 		// A peer with no recorded name is shown by the start of its ID.
 		expect(describeSpaceAccessChange(change, { from: "Local", to: "Home" })).toBe(
-			"Any memories this device wrote move from Local to Home. device-n and pi will receive them.",
+			"Any memories this device wrote move from Local to Home. device-n and pi will receive the ones that are not private.",
 		);
 	});
 
@@ -342,10 +344,12 @@ describe("the check before a Project changes Space", () => {
 						from_scope_id: LOCAL_DEFAULT_SCOPE_ID,
 						to_scope_id: "space-home",
 						memory_count: 3,
+						private_memory_count: 0,
 						gaining_devices: [{ device_id: "device-pi", name: "pi" }],
 						losing_devices: [],
 						shared_with_others: true,
 						members_known: true,
+						recipients_known: true,
 					},
 				],
 			}),

@@ -2748,6 +2748,74 @@ function personalScopeAuthorizationRequirement(
 	return { required: true, scopeId };
 }
 
+/**
+ * Whether a memory is private, and the personal Space it belongs to (null when no single
+ * one applies). A private memory is sent to a peer only with a grant for that Space.
+ */
+export function memoryPersonalScopeRequirement(
+	op: Pick<ReplicationOp, "scope_id">,
+	payload: Record<string, unknown> | null,
+): { private: boolean; scopeId: string | null } {
+	const requirement = personalScopeAuthorizationRequirement(op, payload);
+	return {
+		private: requirement.required || !syncVisibilityAllowed(payload),
+		scopeId: requirement.scopeId,
+	};
+}
+
+/** The columns of a stored memory that decide which devices it reaches. */
+export interface MemoryReachColumns {
+	visibility: string | null;
+	workspace_id: string | null;
+	workspace_kind: string | null;
+	actor_id: string | null;
+	metadata_json: string | null;
+}
+
+/**
+ * A stored memory's metadata as sync payloads carry it: the object, or {} when the text
+ * is not one. Silent, because the caller reads every memory this device wrote.
+ */
+function storedMetadataObject(text: string | null): Record<string, unknown> {
+	if (!text) return {};
+	try {
+		const parsed: unknown = JSON.parse(text);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+		return parsed as Record<string, unknown>;
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * How outgoing ops treat a stored memory filed in `scopeId`: whether it is private, and
+ * whether the Space's members receive it. Ops never carry a private memory through a
+ * Space other than its author's personal Space, whatever grant the peer holds, so such
+ * a memory reaches no other device. The check before a Project changes Space counts
+ * memories with this.
+ */
+export function storedMemoryReach(
+	row: MemoryReachColumns,
+	scopeId: string,
+): { private: boolean; reachesMembers: boolean } {
+	const metadata = storedMetadataObject(row.metadata_json);
+	const requirement = memoryPersonalScopeRequirement(
+		{ scope_id: scopeId },
+		{
+			scope_id: scopeId,
+			visibility: row.visibility,
+			workspace_id: row.workspace_id,
+			workspace_kind: row.workspace_kind,
+			actor_id: row.actor_id,
+			metadata_json: metadata,
+		},
+	);
+	return {
+		private: requirement.private,
+		reachesMembers: !requirement.private || requirement.scopeId === scopeId,
+	};
+}
+
 export function replicationOpRequiresPersonalScopeAuthorization(
 	op: Pick<ReplicationOp, "scope_id">,
 	payload: Record<string, unknown> | null,
@@ -2988,8 +3056,7 @@ function storedCopyRefusal(
 	if (storedCopyWithheld(copy, duplicated))
 		return { reason: "scope_filter", scope_id: copy.scopeId };
 	if (
-		(replicationOpRequiresPersonalScopeAuthorization(scope, copy.payload) ||
-			!syncVisibilityAllowed(copy.payload)) &&
+		memoryPersonalScopeRequirement(scope, copy.payload).private &&
 		!peerCanSyncPrivateOpByPersonalScopeGrant(db, scope, copy.payload, peerDeviceId)
 	) {
 		const visibility = copy.payload.visibility;
