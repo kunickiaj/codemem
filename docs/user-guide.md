@@ -450,6 +450,7 @@ The local service runs the viewer, sync, raw-event ingestion, and maintenance.
 - codemem relies on listener-based Host validation, loopback-origin checks, and local-process assumptions. It does not provide general-purpose viewer authentication.
 - Binding the viewer to `0.0.0.0`, putting it behind a reverse proxy, or exposing it through a tunnel can make local APIs reachable in ways the current trust model was not built for.
 - Treat the viewer as a local tool. If you must expose it beyond loopback, add your own auth and network restrictions first.
+- A viewer that listens on a network address does not change sharing, sync settings or config, and does not use the coordinator admin secret. See [A viewer on a network address](#a-viewer-on-a-network-address).
 - This warning applies to the viewer HTTP service, not the separate sync/coordinator listeners documented elsewhere.
 - Viewer JavaScript and Lucide icons are bundled locally, so loading icons does not contact a CDN. Fonts may still load from Google Fonts.
 
@@ -475,13 +476,38 @@ even when the configured hostname is a custom DNS name. When that name binds to
 loopback, allowed names include the configured name, the actual IP, and
 `localhost`. A configured `localhost` keeps its IPv4 and IPv6 aliases.
 
-Explicit non-loopback binds, including `0.0.0.0` and `::`, retain their existing
-behavior and require authentication and network restrictions outside the viewer.
+Explicit non-loopback binds, including `0.0.0.0` and `::`, skip the Host check
+and require authentication and network restrictions outside the viewer.
 The loopback Host check does not make external exposure safe. Embedders calling
 `createApp` can supply `viewerAuthority.getListenerAddress` with the trusted
 configured `host`, actual bound `port`, and optional actual bound IP `address`.
 When supplied, `address` determines loopback classification and must be a valid
 IP address. Callbacks without it retain classification by configured host.
+
+### A viewer on a network address
+
+A viewer bound to anything other than loopback, such as `0.0.0.0` in a container,
+answers any program that can reach its port. It keeps serving reads, capture from
+hooks and memory tools. It answers `403` with `viewer_network_admin_disabled` for:
+
+- every request under `/api/coordinator/admin`, reads included, because those use
+  the coordinator admin secret and list other people's devices;
+- every request that changes something under `/api/sync` or `/api/config`, which
+  covers Teams, Spaces, invitations, pairing, Identities and settings.
+
+Make those changes from a viewer on the same machine as its browser, or with the
+CLI, which works inside a container:
+
+```fish
+docker exec -it codemem-viewer codemem coordinator invitation accept '<invite>'
+```
+
+To allow them on a network listener, start the viewer with
+`CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN=1` in its environment. Do that only when
+everything that can reach the port is trusted. It is an environment variable and
+not a config key, so nothing that writes config can turn it on. A published port
+on `127.0.0.1` of a Docker host still reaches a listener bound to `0.0.0.0`
+inside the container, so the rule applies there too.
 The app otherwise uses
 `accountLink.getListenerAddress` when present. A configured callback that is
 unavailable, throws, or returns an invalid listener causes requests to receive

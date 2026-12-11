@@ -74,6 +74,18 @@ function listenerPolicy(
 	}
 }
 
+/**
+ * Where the listener can be reached from: only this machine, or the network. Null when the
+ * listener cannot be read, which callers must not treat as this machine.
+ */
+export function viewerListenerReach(
+	options: ViewerAuthorityOptions,
+): "this_machine" | "network" | null {
+	const policy = listenerPolicy(options);
+	if (!policy) return null;
+	return policy.aliases ? "this_machine" : "network";
+}
+
 function parseHost(host: string, protocol: string): URL | null {
 	// URL parsing alone accepts userinfo, paths, whitespace, and numeric shorthand.
 	const match = /^(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::([0-9]+))?$/.exec(host);
