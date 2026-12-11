@@ -15,6 +15,11 @@
  * - forgetting a memory, through its route or the memory tool, because it cannot be undone;
  * - the join requests in the sync status, which are read with the admin secret. The status
  *   itself is still answered, without them;
+ *
+ * The lists of paths below give those callers a clear answer. They are not what keeps the
+ * admin secret from them: every request on such a listener also runs inside
+ * `runWithoutCoordinatorAdmin`, so a route that is missing from the lists, or added
+ * later, still cannot send the secret.
  * - the observer model check, which calls the model provider with the stored key.
  *
  * Saving a memory stays open: capture already lets a host add content, and a host on
@@ -24,6 +29,7 @@
  * That switch is an environment variable and never a config key, so nothing that writes
  * config, the viewer included, can turn it on.
  */
+import { runWithoutCoordinatorAdmin } from "@codemem/core";
 import type { Context, Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import { type ViewerAuthorityOptions, viewerListenerReach } from "./viewer-authority.js";
@@ -39,6 +45,8 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const EVERY_REQUEST = [
 	"/api/coordinator/admin",
 	"/api/coordinator/admin/*",
+	"/api/sync/devices/removals",
+	"/api/sync/recipient-policy/v1/device-inventory",
 	"/api/sync/share-operations/:operationId",
 	"/api/sync/share-operations/:operationId/*",
 	"/api/sync/project-invites/*",
@@ -120,6 +128,10 @@ export function registerNetworkAdminGuard(
 		if (refused()) c.set(ADMIN_READS_REFUSED as never, true as never);
 		await next();
 	});
+	const withoutAdminSecret = createMiddleware(async (_c, next) =>
+		refused() ? runWithoutCoordinatorAdmin(() => next()) : next(),
+	);
+	app.use("*", withoutAdminSecret);
 	for (const path of WITHOUT_ADMIN_READS) app.use(path, withoutAdminReads);
 	for (const path of EVERY_REQUEST) app.use(path, everyRequest);
 	for (const path of CHANGES) app.use(path, changes);

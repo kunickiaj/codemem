@@ -148,6 +148,11 @@ export {
 	isPeerTrustBindingCompatible,
 	RemoteCoordinatorRequestError,
 } from "./coordinator-actions.js";
+export {
+	CoordinatorAdminRefusedError,
+	coordinatorAdminRefusedHere,
+	runWithoutCoordinatorAdmin,
+} from "./coordinator-admin-context.js";
 export type {
 	CoordinatorRequestVerifier,
 	CoordinatorRuntimeDeps,

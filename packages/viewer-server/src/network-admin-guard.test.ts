@@ -1,4 +1,4 @@
-import type { MemoryStore } from "@codemem/core";
+import { coordinatorAdminRefusedHere, type MemoryStore } from "@codemem/core";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
@@ -54,6 +54,8 @@ const SECRET_READS = [
 	["GET", `/api/sync/project-invites/share_${"a".repeat(40)}`],
 	["GET", "/api/sync/bootstrap-grants"],
 	["GET", "/api/sync/bootstrap-grants?group_id=group-a"],
+	["GET", "/api/sync/devices/removals"],
+	["GET", "/api/sync/recipient-policy/v1/device-inventory"],
 ] as const;
 const ADMIN = [
 	["GET", "/api/coordinator/admin"],
@@ -110,6 +112,41 @@ describe("a viewer that listens on the network", () => {
 
 		expect((await send("POST", "/api/sync/run")).status).toBe(403);
 		expect((await send("GET", "/api/coordinator/admin/devices")).status).toBe(403);
+	});
+});
+
+describe("the coordinator admin secret on a viewer that listens on the network", () => {
+	/** The guard with a handler that reports whether it may send the admin secret. */
+	function adminUse(listener: Listener, env: NodeJS.ProcessEnv = {}) {
+		const app = new Hono();
+		registerNetworkAdminGuard(app, {
+			viewerAuthority: { getListenerAddress: () => listener },
+			env,
+		});
+		app.all("*", async (c) => {
+			await new Promise((resolve) => setTimeout(resolve, 1));
+			return c.json({ refused: coordinatorAdminRefusedHere() });
+		});
+		return async (method: string, path: string) =>
+			(await app.request(`http://192.0.2.10:${PORT}${path}`, { method })).json();
+	}
+
+	it.each(OPEN.filter(([method]) => method !== "HEAD"))(
+		"cannot be sent by the route behind %s %s",
+		async (method, path) => {
+			expect(await adminUse(NETWORK)(method, path)).toEqual({ refused: true });
+		},
+	);
+
+	it("cannot be sent by a route nobody listed", async () => {
+		expect(await adminUse(NETWORK)("GET", "/api/added-later")).toEqual({ refused: true });
+	});
+
+	it("can be sent on this machine, and on the network with the switch on", async () => {
+		const allowed = adminUse(NETWORK, { [VIEWER_NETWORK_ADMIN_ENV]: "1" });
+
+		expect(await adminUse(LOCAL)("GET", "/api/sync/peers")).toEqual({ refused: false });
+		expect(await allowed("GET", "/api/sync/peers")).toEqual({ refused: false });
 	});
 });
 
@@ -189,6 +226,8 @@ describe("the viewer app", () => {
 		["GET", `/api/sync/share-operations/share_${"a".repeat(40)}`],
 		["GET", `/api/sync/project-invites/share_${"a".repeat(40)}`],
 		["GET", "/api/sync/bootstrap-grants"],
+		["GET", "/api/sync/devices/removals"],
+		["GET", "/api/sync/recipient-policy/v1/device-inventory"],
 		["POST", "/api/memories/visibility"],
 		["POST", "/api/memories/project"],
 		["POST", "/api/memories/ownership/preview"],

@@ -5,6 +5,10 @@
  * Ported from codemem/sync/http_client.py.
  */
 
+import {
+	CoordinatorAdminRefusedError,
+	coordinatorAdminRefusedHere,
+} from "./coordinator-admin-context.js";
 import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
 
 // ---------------------------------------------------------------------------
@@ -163,14 +167,16 @@ function requestRedirectPolicy(
 
 /**
  * The coordinator admin secret is never sent to a URL the device refuses as a
- * coordinator, such as plain http to another host. Every sender goes through this
- * request helper, so the rule holds whichever code built the URL.
+ * coordinator, such as plain http to another host, and never for work that runs inside
+ * `runWithoutCoordinatorAdmin`. Every sender goes through this request helper, so both
+ * rules hold whichever code built the request.
  */
 function assertAdminSecretDestination(url: string, headers: Record<string, string>): void {
 	const carriesAdminSecret = Object.keys(headers).some(
 		(name) => name.toLowerCase() === "x-codemem-coordinator-admin",
 	);
 	if (!carriesAdminSecret) return;
+	if (coordinatorAdminRefusedHere()) throw new CoordinatorAdminRefusedError();
 	assertCoordinatorUrlAccepted(url);
 }
 

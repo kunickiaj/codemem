@@ -493,7 +493,8 @@ hooks and memory tools. It answers `403` with `viewer_network_admin_disabled` fo
 - every request under `/api/coordinator/admin`, reads included, because those use
   the coordinator admin secret and list other people's devices;
 - the other reads that use the admin secret or return an invitation link: one share
-  operation, a Project invitation, and bootstrap grants;
+  operation, a Project invitation, bootstrap grants, removed devices, and the device
+  inventory;
 - every request that changes something under `/api/sync` or `/api/config`, which
   covers Teams, Spaces, invitations, pairing, Identities and settings;
 - changes to a memory's visibility, Project or ownership, which decide who receives it;
@@ -503,7 +504,9 @@ hooks and memory tools. It answers `403` with `viewer_network_admin_disabled` fo
 - the observer model check, which calls the model provider with the stored key.
 
 The sync status is still answered there, without the coordinator's join requests, which
-are read with the admin secret.
+are read with the admin secret. Beyond these refusals, no request to such a viewer can
+make it send the admin secret: the one helper that sends it refuses for the whole
+request.
 
 Make those changes from a viewer on the same machine as its browser, or with the
 CLI, which works inside a container:
