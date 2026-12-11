@@ -17,10 +17,10 @@ import {
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { sqliteD1 } from "../../core/src/coordinator-auth-store-test-fixtures.js";
 import {
 	D1CoordinatorStore,
 	type D1DatabaseLike,
-	type D1PreparedStatementLike,
 } from "../../core/src/internal/cloudflare-coordinator.js";
 import { createCloudflareCoordinatorWorker } from "./index.js";
 
@@ -61,14 +61,6 @@ function legacyCompletionMemberships(boundedId: (prefix: string, index: number) 
 	}));
 	return { memberships, keyedMemberships };
 }
-
-type SqliteStatement = {
-	reader: boolean;
-	get: (...values: unknown[]) => unknown;
-	run: (...values: unknown[]) => { changes: number };
-	all: (...values: unknown[]) => unknown[];
-	raw: (value: boolean) => { all: (...values: unknown[]) => unknown[] };
-};
 
 function seedLegacyCompletionScopes(
 	db: SqliteDatabase,
@@ -442,63 +434,6 @@ describe("auth-controller migration 0016 (SQLite-backed schema checks)", () => {
 	});
 });
 
-class SqliteD1Statement implements D1PreparedStatementLike {
-	private bound: unknown[] = [];
-
-	constructor(private readonly statement: SqliteStatement) {}
-
-	bind(...values: unknown[]): D1PreparedStatementLike {
-		this.bound = values;
-		return this;
-	}
-
-	async first<T = unknown>(): Promise<T | null> {
-		return (this.statement.get(...this.bound) as T | undefined) ?? null;
-	}
-
-	async run(): Promise<unknown> {
-		const result = this.statement.run(...this.bound);
-		return { meta: { changes: result.changes } };
-	}
-
-	executeRunSync(): unknown {
-		if (this.statement.reader) {
-			return { results: this.statement.all(...this.bound), meta: { changes: 0 } };
-		}
-		const result = this.statement.run(...this.bound);
-		return { meta: { changes: result.changes } };
-	}
-
-	async all<T = unknown>(): Promise<{ results?: T[] }> {
-		return { results: this.statement.all(...this.bound) as T[] };
-	}
-
-	async raw<T = unknown>(): Promise<T[]> {
-		return this.statement.raw(true).all(...this.bound) as T[];
-	}
-}
-
-class SqliteD1Database implements D1DatabaseLike {
-	constructor(private readonly db: SqliteDatabase) {}
-
-	prepare(query: string): D1PreparedStatementLike {
-		return new SqliteD1Statement(this.db.prepare(query) as unknown as SqliteStatement);
-	}
-
-	async batch(statements: D1PreparedStatementLike[]): Promise<unknown[]> {
-		return this.db.transaction(() => {
-			const results: unknown[] = [];
-			for (const statement of statements) {
-				if (!(statement instanceof SqliteD1Statement)) {
-					throw new Error("Unsupported D1 statement test double.");
-				}
-				results.push(statement.executeRunSync());
-			}
-			return results;
-		})();
-	}
-}
-
 describe("Project move routes", () => {
 	let tmpDir: string;
 	let db: SqliteDatabase;
@@ -508,7 +443,7 @@ describe("Project move routes", () => {
 		tmpDir = mkdtempSync(join(tmpdir(), "cloudflare-project-moves-test-"));
 		db = new Database(join(tmpDir, "coordinator.sqlite"));
 		db.exec(readFileSync(join(import.meta.dirname, "../schema.sql"), "utf8"));
-		d1db = new SqliteD1Database(db);
+		d1db = sqliteD1(db);
 	});
 
 	afterEach(() => {
@@ -567,7 +502,7 @@ describe("createCloudflareCoordinatorWorker", () => {
 		`);
 		schemaSql = readFileSync(join(import.meta.dirname, "../schema.sql"), "utf8");
 		db.exec(schemaSql);
-		d1db = new SqliteD1Database(db);
+		d1db = sqliteD1(db);
 	});
 
 	it("migration 0010 preserves audit history and adds immutable effect receipts", () => {

@@ -5,10 +5,6 @@ import {
 	fingerprintPublicKey,
 	SIGNATURE_VERSION,
 } from "@codemem/core";
-import type {
-	D1DatabaseLike,
-	D1PreparedStatementLike,
-} from "@codemem/core/internal/cloudflare-coordinator";
 import * as coordinator from "@codemem/core/internal/cloudflare-coordinator";
 import { D1CoordinatorStore } from "@codemem/core/internal/cloudflare-coordinator";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -159,35 +155,7 @@ it("scheduled disabled cleanup checks V2 capability without querying absent exte
 // Local SQLite implements the D1 boundary; provider discovery never leaves this process.
 function databaseFixture(options: { v2?: boolean } = {}) {
 	const db = options.v2 ? connectV2Coordinator() : connectCoordinator(":memory:");
-	function prepare(query: string): D1PreparedStatementLike {
-		const statement = db.prepare(query);
-		let bound: unknown[] = [];
-		return {
-			bind(...values: unknown[]) {
-				bound = values;
-				return this;
-			},
-			async first<T>() {
-				return (statement.get(...bound) as T | undefined) ?? null;
-			},
-			async all<T>() {
-				return { results: statement.all(...bound) as T[] };
-			},
-			async raw<T>() {
-				return statement.raw(true).all(...bound) as T[];
-			},
-			async run() {
-				if (statement.reader) return { results: statement.all(...bound), meta: { changes: 0 } };
-				return { meta: { changes: statement.run(...bound).changes } };
-			},
-		};
-	}
-	const binding: D1DatabaseLike = {
-		prepare,
-		async batch(statements) {
-			return Promise.all(statements.map((statement) => statement.run()));
-		},
-	};
+	const binding = sqliteD1(db);
 	return { db, binding };
 }
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Database as DatabaseType, Statement } from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import { connectCoordinator } from "./better-sqlite-coordinator-store.js";
-import { workerSchemaSql } from "./coordinator-auth-store-test-fixtures.js";
+import { assertWithinD1Limits, workerSchemaSql } from "./coordinator-auth-store-test-fixtures.js";
 import {
 	COORDINATOR_LEGACY_TEAM_COMPLETION_MAX_BYTES,
 	type CoordinatorLegacyTeamCompletionManifestV1,
@@ -51,6 +51,7 @@ class SqliteD1Statement implements D1PreparedStatementLike {
 	constructor(private readonly statement: Statement) {}
 
 	bind(...values: unknown[]): D1PreparedStatementLike {
+		assertWithinD1Limits(this.statement.source, values);
 		this.bound = values;
 		return this;
 	}
@@ -84,6 +85,7 @@ class SqliteD1Database implements D1DatabaseLike {
 	constructor(protected readonly db: DatabaseType) {}
 
 	prepare(query: string): D1PreparedStatementLike {
+		assertWithinD1Limits(query);
 		return new SqliteD1Statement(this.db.prepare(query));
 	}
 
