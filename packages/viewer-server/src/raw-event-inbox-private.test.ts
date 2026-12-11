@@ -41,7 +41,7 @@ async function queuedBytes(body: unknown): Promise<string> {
 	const app = createApp({ storeFactory: () => store, rawEventInbox: inbox });
 	const response = await app.request("/api/raw-events", {
 		method: "POST",
-		headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1:38888" },
+		headers: { "Content-Type": "application/json", Origin: "http://localhost" },
 		body: JSON.stringify(body),
 	});
 	expect(response.status).toBe(202);

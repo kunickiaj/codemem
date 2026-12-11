@@ -367,19 +367,24 @@ describe("account CSRF and route isolation", () => {
 		expect(storeFactory).not.toHaveBeenCalled();
 	});
 
-	it("preserves non-account loopback CORS and does not leak the session into HTML", async () => {
+	it("keeps non-account CORS to the viewer's own origin and does not leak the session into HTML", async () => {
 		// Arrange
 		const { app, storeFactory } = fixture();
 		const token = await tokenFor(app);
 		// Act
 		const preflight = await request(app, "/api/unrelated", {
 			method: "OPTIONS",
+			headers: { Origin: ORIGIN },
+		});
+		const otherPort = await request(app, "/api/unrelated", {
+			method: "OPTIONS",
 			headers: { Origin: "http://localhost:7338" },
 		});
 		const html = await request(app, "/");
 		// Assert
 		expect(preflight.status).toBe(204);
-		expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("http://localhost:7338");
+		expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
+		expect(otherPort.headers.get("Access-Control-Allow-Origin")).toBeNull();
 		expect(html.status).toBe(200);
 		expect(await html.text()).not.toContain(token);
 		expect(storeFactory).not.toHaveBeenCalled();

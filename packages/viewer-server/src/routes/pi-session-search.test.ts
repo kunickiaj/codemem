@@ -88,7 +88,7 @@ function createTestApp() {
 function jsonHeaders(): Record<string, string> {
 	return {
 		"Content-Type": "application/json",
-		Origin: "http://127.0.0.1:38888",
+		Origin: "http://localhost",
 	};
 }
 

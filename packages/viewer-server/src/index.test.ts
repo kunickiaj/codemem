@@ -1234,7 +1234,7 @@ function postViewerJson(
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",
-			Origin: "http://127.0.0.1:38888",
+			Origin: "http://localhost",
 			...headers,
 		},
 		body: JSON.stringify(body),
@@ -1250,7 +1250,7 @@ async function assertViewerPackBuilderOptions(): Promise<void> {
 		const builder = vi.spyOn(store, "buildMemoryPackAsync");
 		const request = new Request("http://localhost/api/pack", {
 			method: "POST",
-			headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1:38888" },
+			headers: { "Content-Type": "application/json", Origin: "http://localhost" },
 			body: JSON.stringify({
 				context: "focused viewer pack",
 				limit: 4,
@@ -2587,7 +2587,7 @@ describe("viewer-server", () => {
 					method: "PATCH",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({
 						displayName: "New Team",
@@ -4320,10 +4320,10 @@ describe("viewer-server", () => {
 				});
 				expect(missingOriginCrossSite.status).toBe(403);
 				const viewerResponse = await app.request("/api/sync/team-setup/v1", {
-					headers: { Origin: "http://127.0.0.1:38888" },
+					headers: { Origin: "http://localhost" },
 				});
 				expect(viewerResponse.status).toBe(200);
-				const ipv6ViewerResponse = await app.request("/api/sync/team-setup/v1", {
+				const ipv6ViewerResponse = await app.request("http://[::1]:38888/api/sync/team-setup/v1", {
 					headers: { Origin: "http://[::1]:38888" },
 				});
 				expect(ipv6ViewerResponse.status).toBe(200);
@@ -4331,11 +4331,11 @@ describe("viewer-server", () => {
 					`/api/sync/team-setup/v1/${candidateRef}/devices/${core.legacyTeamDeviceRef(candidateRef, rawDeviceId)}/decision`,
 					{
 						method: "OPTIONS",
-						headers: { Origin: "http://127.0.0.1:38888" },
+						headers: { Origin: "http://localhost" },
 					},
 				);
 				expect(preflight.status).toBe(204);
-				expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("http://127.0.0.1:38888");
+				expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("http://localhost");
 				expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain("PUT");
 				const crossOriginPut = await app.request(
 					`/api/sync/team-setup/v1/${candidateRef}/devices/${core.legacyTeamDeviceRef(candidateRef, rawDeviceId)}/decision`,
@@ -4698,7 +4698,7 @@ describe("viewer-server", () => {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					Origin: "http://127.0.0.1:38888",
+					Origin: "http://localhost",
 				},
 				body,
 				duplex: "half",
@@ -5103,7 +5103,7 @@ describe("viewer-server", () => {
 						method: "POST",
 						headers: {
 							"Content-Type": "application/json",
-							Origin: "http://127.0.0.1:38888",
+							Origin: "http://localhost",
 						},
 						body: "{",
 					});
@@ -6900,7 +6900,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: memoryId, project: "new-project" }),
 				});
@@ -6938,7 +6938,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: memoryId, project: "   " }),
 				});
@@ -6975,7 +6975,7 @@ describe("viewer-server", () => {
 						method: "POST",
 						headers: {
 							"Content-Type": "application/json",
-							Origin: "http://127.0.0.1:38888",
+							Origin: "http://localhost",
 						},
 						body: JSON.stringify(body),
 					});
@@ -7011,7 +7011,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: memoryId }),
 				});
@@ -7050,7 +7050,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: memoryId }),
 				});
@@ -7064,7 +7064,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: memoryId }),
 				});
@@ -7098,7 +7098,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: memoryId }),
 				});
@@ -7131,7 +7131,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: memoryId }),
 				});
@@ -7149,7 +7149,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: "abc" }),
 				});
@@ -7160,7 +7160,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: 99999 }),
 				});
@@ -7750,7 +7750,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: "{",
 				});
@@ -8879,7 +8879,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: JSON.stringify({ memory_id: 999, visibility: "shared" }),
 				});
@@ -8907,7 +8907,7 @@ describe("viewer-server", () => {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						Origin: "http://127.0.0.1:38888",
+						Origin: "http://localhost",
 					},
 					body: "{bad json",
 				});
