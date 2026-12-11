@@ -13,6 +13,8 @@
  * - every request that changes something under /api/sync or /api/config;
  * - changes to a memory's visibility, Project or ownership, which decide who receives it;
  * - forgetting a memory, through its route or the memory tool, because it cannot be undone;
+ * - the join requests in the sync status, which are read with the admin secret. The status
+ *   itself is still answered, without them;
  * - the observer model check, which calls the model provider with the stored key.
  *
  * Saving a memory stays open: capture already lets a host add content, and a host on
@@ -55,6 +57,19 @@ const CHANGES = [
 	"/api/memories/forget",
 	"/api/observer-model-check",
 ];
+
+/** Reads that stay open and leave out what they would fetch with the admin secret. */
+const WITHOUT_ADMIN_READS = ["/api/sync/status"];
+const ADMIN_READS_REFUSED = "viewerNetworkAdminReadsRefused";
+
+/**
+ * True when the request reached a viewer on a network listener that has not allowed
+ * admin from the network. A read that stays open asks this before it uses the
+ * coordinator admin secret.
+ */
+export function networkAdminReadsRefused(c: Context): boolean {
+	return c.get(ADMIN_READS_REFUSED as never) === true;
+}
 
 /** Memory tools refused when called through /api/memory-tools/:name. */
 const REFUSED_TOOLS = new Set(["memory_forget"]);
@@ -101,6 +116,11 @@ export function registerNetworkAdminGuard(
 			? c.json({ error: { code: VIEWER_NETWORK_ADMIN_DISABLED, message: MESSAGE } }, 403)
 			: next(),
 	);
+	const withoutAdminReads = createMiddleware(async (c, next) => {
+		if (refused()) c.set(ADMIN_READS_REFUSED as never, true as never);
+		await next();
+	});
+	for (const path of WITHOUT_ADMIN_READS) app.use(path, withoutAdminReads);
 	for (const path of EVERY_REQUEST) app.use(path, everyRequest);
 	for (const path of CHANGES) app.use(path, changes);
 	app.use("/api/memory-tools/:name", tools);

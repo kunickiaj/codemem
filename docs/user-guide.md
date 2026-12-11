@@ -502,6 +502,9 @@ hooks and memory tools. It answers `403` with `viewer_network_admin_disabled` fo
   cannot forget;
 - the observer model check, which calls the model provider with the stored key.
 
+The sync status is still answered there, without the coordinator's join requests, which
+are read with the admin secret.
+
 Make those changes from a viewer on the same machine as its browser, or with the
 CLI, which works inside a container:
 

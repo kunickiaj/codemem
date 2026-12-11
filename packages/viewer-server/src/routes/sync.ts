@@ -305,6 +305,7 @@ import { and, desc, eq, ne } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Context, Hono } from "hono";
 import { queryBool, queryInt, safeJsonList } from "../helpers.js";
+import { networkAdminReadsRefused } from "../network-admin-guard.js";
 import type { InMemoryRequestRateLimiter } from "../request-rate-limit.js";
 import { readInventoryWithRejoinEvidence } from "./device-rejoin-evidence.js";
 import { deviceRenameRoutes, listAllEnrollments } from "./device-rename.js";
@@ -5137,10 +5138,11 @@ function sharingReviewProject(query: Record<string, string>): string | null | un
 	return query.project || null;
 }
 
-function syncStatusQuery(query: Record<string, string>) {
+function syncStatusQuery(query: Record<string, string>, options: { adminReads: boolean }) {
 	return {
 		showDiagnostics: queryBool(query.includeDiagnostics),
-		includeJoinRequests: queryBool(query.includeJoinRequests),
+		// Join requests are read with the coordinator admin secret.
+		includeJoinRequests: options.adminReads && queryBool(query.includeJoinRequests),
 		includeSemanticIndex: query.includeSemanticIndex !== "false",
 		sharingReviewProject: sharingReviewProject(query),
 	};
@@ -8783,7 +8785,7 @@ export function syncRoutes(
 		const loadDiagnosticKey = createPeerScopeDiagnosticKeyLoader();
 		const response = await buildSyncStatusResponse({
 			store: getStore(),
-			...syncStatusQuery(c.req.query()),
+			...syncStatusQuery(c.req.query(), { adminReads: !networkAdminReadsRefused(c) }),
 			getSyncRuntimeStatus,
 			operations: {
 				cleanupDiagnostics,
