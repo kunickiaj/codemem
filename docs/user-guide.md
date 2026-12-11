@@ -450,7 +450,7 @@ The local service runs the viewer, sync, raw-event ingestion, and maintenance.
 - codemem relies on listener-based Host validation, loopback-origin checks, and local-process assumptions. It does not provide general-purpose viewer authentication.
 - Binding the viewer to `0.0.0.0`, putting it behind a reverse proxy, or exposing it through a tunnel can make local APIs reachable in ways the current trust model was not built for.
 - Treat the viewer as a local tool. If you must expose it beyond loopback, add your own auth and network restrictions first.
-- A viewer that listens on a network address does not change sharing, sync settings or config, and does not use the coordinator admin secret. See [A viewer on a network address](#a-viewer-on-a-network-address).
+- A viewer that listens on a network address does not change sharing, sync settings or config, does not show invitation links, and does not use the coordinator admin secret. See [A viewer on a network address](#a-viewer-on-a-network-address).
 - This warning applies to the viewer HTTP service, not the separate sync/coordinator listeners documented elsewhere.
 - Viewer JavaScript and Lucide icons are bundled locally, so loading icons does not contact a CDN. Fonts may still load from Google Fonts.
 
@@ -492,8 +492,12 @@ hooks and memory tools. It answers `403` with `viewer_network_admin_disabled` fo
 
 - every request under `/api/coordinator/admin`, reads included, because those use
   the coordinator admin secret and list other people's devices;
+- the other reads that use the admin secret or return an invitation link: one share
+  operation, a Project invitation, and bootstrap grants;
 - every request that changes something under `/api/sync` or `/api/config`, which
-  covers Teams, Spaces, invitations, pairing, Identities and settings.
+  covers Teams, Spaces, invitations, pairing, Identities and settings;
+- changes to a memory's visibility, Project or ownership, which decide who receives it;
+- the observer model check, which calls the model provider with the stored key.
 
 Make those changes from a viewer on the same machine as its browser, or with the
 CLI, which works inside a container:

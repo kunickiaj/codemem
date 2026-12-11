@@ -79,7 +79,7 @@ the viewer publicly unless you add your own authentication layer.
 
 Inside the container the viewer listens on `0.0.0.0`, so it treats every caller as the
 network: it serves reads, capture and memory tools, and refuses to change sharing, sync
-settings or config, or to run coordinator admin actions. Make those changes with the CLI
+settings or config, to show invitation links, or to run coordinator admin actions. Make those changes with the CLI
 inside the container (see [Sync address advertisement](#sync-address-advertisement) for
 an example), or from a viewer on another device. To allow them in this viewer, set
 `CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN=1` in `.env`. Do that only when everything that can

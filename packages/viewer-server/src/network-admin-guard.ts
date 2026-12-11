@@ -2,15 +2,19 @@
  * What a viewer refuses when it listens beyond this machine.
  *
  * Such a viewer answers any program on the network that can reach its port. It keeps
- * serving reads, capture and memory tools, which is what a container that serves other
- * hosts is for. It does not change who receives memories, and it does not spend the
- * coordinator admin secret for a caller it cannot identify:
+ * serving reads, capture and the memory tools a host uses, which is what a container
+ * that serves other hosts is for. It does not change who receives memories, hand out
+ * invitation links, or spend its credentials for a caller it cannot identify. It refuses:
  *
  * - every request under /api/coordinator/admin, reads included, because they use the
  *   admin secret and list other people's devices;
- * - every request that changes something under /api/sync or /api/config.
+ * - the other reads that use the admin secret or return an invitation link: one share
+ *   operation, a Project invitation, and bootstrap grants;
+ * - every request that changes something under /api/sync or /api/config;
+ * - changes to a memory's visibility, Project or ownership, which decide who receives it;
+ * - the observer model check, which calls the model provider with the stored key.
  *
- * The person running the viewer can allow both with CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN.
+ * The person running the viewer can allow all of it with CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN.
  * That switch is an environment variable and never a config key, so nothing that writes
  * config, the viewer included, can turn it on.
  */
@@ -22,8 +26,30 @@ export const VIEWER_NETWORK_ADMIN_ENV = "CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN";
 export const VIEWER_NETWORK_ADMIN_DISABLED = "viewer_network_admin_disabled";
 
 const MESSAGE =
-	"This Viewer listens on the network, so sharing, sync settings and config can't be changed here. Change them from a Viewer on the same machine or with the codemem CLI.";
+	"This Viewer listens on the network, so sharing, invitations, sync settings and config are not available here. Use a Viewer on the same machine or the codemem CLI.";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** Refused whatever the method: these use the admin secret or return an invitation link. */
+const EVERY_REQUEST = [
+	"/api/coordinator/admin",
+	"/api/coordinator/admin/*",
+	"/api/sync/share-operations/:operationId",
+	"/api/sync/share-operations/:operationId/*",
+	"/api/sync/project-invites/*",
+	"/api/sync/bootstrap-grants",
+	"/api/sync/bootstrap-grants/*",
+];
+
+/** Refused when the request changes something. Reads under these stay open. */
+const CHANGES = [
+	"/api/sync/*",
+	"/api/config",
+	"/api/config/*",
+	"/api/memories/visibility",
+	"/api/memories/project",
+	"/api/memories/ownership/*",
+	"/api/observer-model-check",
+];
 
 export interface NetworkAdminGuardOptions {
 	/** The listener the viewer is bound to. */
@@ -61,9 +87,6 @@ export function registerNetworkAdminGuard(
 	const changes = createMiddleware(async (c, next) =>
 		changesState(c) && refused() ? refuse(c) : next(),
 	);
-	app.use("/api/coordinator/admin", everyRequest);
-	app.use("/api/coordinator/admin/*", everyRequest);
-	app.use("/api/sync/*", changes);
-	app.use("/api/config", changes);
-	app.use("/api/config/*", changes);
+	for (const path of EVERY_REQUEST) app.use(path, everyRequest);
+	for (const path of CHANGES) app.use(path, changes);
 }

@@ -13,7 +13,7 @@ const LOCAL: Listener = { host: "127.0.0.1", port: PORT, address: "127.0.0.1" };
 const REFUSAL = {
 	error: "viewer_network_admin_disabled",
 	message:
-		"This Viewer listens on the network, so sharing, sync settings and config can't be changed here. Change them from a Viewer on the same machine or with the codemem CLI.",
+		"This Viewer listens on the network, so sharing, invitations, sync settings and config are not available here. Use a Viewer on the same machine or the codemem CLI.",
 };
 
 /** The guard alone, with a handler behind every path that answers 204. */
@@ -42,6 +42,17 @@ const CHANGES = [
 	["POST", "/api/config/apply-observer"],
 	["GET", `${TEAM_SETUP_ROUTE_PREFIX}/candidates`],
 	["HEAD", `${TEAM_SETUP_ROUTE_PREFIX}/candidates`],
+	["POST", "/api/memories/visibility"],
+	["POST", "/api/memories/project"],
+	["POST", "/api/memories/ownership/preview"],
+	["POST", "/api/observer-model-check"],
+] as const;
+/** Reads that use the admin secret or return an invitation link. */
+const SECRET_READS = [
+	["GET", `/api/sync/share-operations/share_${"a".repeat(40)}`],
+	["GET", `/api/sync/project-invites/share_${"a".repeat(40)}`],
+	["GET", "/api/sync/bootstrap-grants"],
+	["GET", "/api/sync/bootstrap-grants?group_id=group-a"],
 ] as const;
 const ADMIN = [
 	["GET", "/api/coordinator/admin"],
@@ -52,6 +63,8 @@ const ADMIN = [
 const OPEN = [
 	["GET", "/api/sync/status"],
 	["GET", "/api/sync/peers"],
+	["GET", "/api/sync/share-operations"],
+	["GET", "/api/memories/timeline"],
 	["HEAD", "/api/sync/status"],
 	["GET", "/api/config"],
 	["GET", "/api/coordinator/status"],
@@ -64,15 +77,18 @@ const OPEN = [
 ] as const;
 
 describe("a viewer that listens on the network", () => {
-	it.each([...CHANGES, ...ADMIN])("refuses %s %s before its handler", async (method, path) => {
-		const { send, handler } = guarded(NETWORK);
+	it.each([...CHANGES, ...ADMIN, ...SECRET_READS])(
+		"refuses %s %s before its handler",
+		async (method, path) => {
+			const { send, handler } = guarded(NETWORK);
 
-		const response = await send(method, path);
+			const response = await send(method, path);
 
-		expect(response.status).toBe(403);
-		if (method !== "HEAD") expect(await response.json()).toEqual(REFUSAL);
-		expect(handler).not.toHaveBeenCalled();
-	});
+			expect(response.status).toBe(403);
+			if (method !== "HEAD") expect(await response.json()).toEqual(REFUSAL);
+			expect(handler).not.toHaveBeenCalled();
+		},
+	);
 
 	it.each(OPEN)("still answers %s %s", async (method, path) => {
 		const { send, handler } = guarded(NETWORK);
@@ -110,7 +126,7 @@ describe("the switch that allows admin from the network", () => {
 });
 
 describe("a viewer that listens on this machine only", () => {
-	it.each([...CHANGES, ...ADMIN])("answers %s %s", async (method, path) => {
+	it.each([...CHANGES, ...ADMIN, ...SECRET_READS])("answers %s %s", async (method, path) => {
 		const { send, handler } = guarded(LOCAL);
 
 		expect((await send(method, path)).status).toBe(204);
@@ -142,6 +158,13 @@ describe("the viewer app", () => {
 		["POST", "/api/config"],
 		["POST", "/api/coordinator/admin/devices/device-a/disable"],
 		["GET", "/api/coordinator/admin/devices?group_id=group-a"],
+		["GET", `/api/sync/share-operations/share_${"a".repeat(40)}`],
+		["GET", `/api/sync/project-invites/share_${"a".repeat(40)}`],
+		["GET", "/api/sync/bootstrap-grants"],
+		["POST", "/api/memories/visibility"],
+		["POST", "/api/memories/project"],
+		["POST", "/api/memories/ownership/preview"],
+		["POST", "/api/observer-model-check"],
 	])("refuses %s %s on a network listener before any route runs", async (method, path) => {
 		vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "");
 		const { send, storeFactory } = viewer(NETWORK);
