@@ -32,6 +32,7 @@ import {
 	describeSpaceAccessChange,
 	type SpaceAccessChange,
 	spaceAccessChange,
+	spaceAccessChangeFacts,
 	spaceLabel,
 } from "./space-access-change.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
@@ -511,6 +512,8 @@ function isHomeDirectoryRootPattern(pattern: string): boolean {
 
 function guardrailConfirmationToken(warning: ProjectScopeGuardrailWarning): string {
 	const payload = JSON.stringify({
+		// Absent for a warning that states no access change, which keeps its token as it was.
+		access_changes: warning.access_changes?.map(spaceAccessChangeFacts),
 		code: warning.code,
 		conflict_state: warning.conflict_state ?? null,
 		mapping_id: warning.mapping_id ?? null,

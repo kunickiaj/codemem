@@ -176,6 +176,24 @@ function deviceNames(db: Database): Map<string, string> {
 	);
 }
 
+/**
+ * Everything a change tells the person, with device IDs in place of names. A confirmation
+ * is bound to this, so it stops being valid when a count or a device list changes.
+ */
+export function spaceAccessChangeFacts(change: SpaceAccessChange): unknown[] {
+	return [
+		change.from_scope_id,
+		change.to_scope_id,
+		change.memory_count,
+		change.private_memory_count,
+		change.gaining_devices.map((device) => device.device_id),
+		change.losing_devices.map((device) => device.device_id),
+		change.shared_with_others,
+		change.members_known,
+		change.recipients_known,
+	];
+}
+
 /** The private count, never more than the memories that move. Null when not counted. */
 function clampedPrivateCount(input: SpaceAccessChangeInput): number | null {
 	if (input.memoryCount == null || input.privateMemoryCount == null) return null;

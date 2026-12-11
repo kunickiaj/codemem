@@ -1,6 +1,11 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { analyzeProjectScopeMappingChangeGuardrails } from "./project-scope-settings.js";
+import {
+	analyzeProjectScopeMappingChangeGuardrails,
+	analyzeProjectScopeMappingDeletionGuardrails,
+	deleteProjectScopeSettingsMapping,
+	upsertProjectScopeSettingsMapping,
+} from "./project-scope-settings.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -247,5 +252,51 @@ describe("the check before a Project changes Space counts private memories", () 
 		expect(warning?.message).toMatch(
 			/^2 private memories this device wrote move from .+ to Home\. No other device receives them\.$/,
 		);
+	});
+
+	const makeFirstMemoryShared = () =>
+		db.prepare("UPDATE memory_items SET visibility = 'shared' WHERE import_key = 'key:0'").run();
+
+	it("asks for a new confirmation when a private memory became shared after the check", async () => {
+		seedSpace("space-home", "Home", ["device-laptop"]);
+		await refreshTestScopeRows(db);
+		seedMemories([{ visibility: "private" }, { visibility: "private" }]);
+		const before = await check();
+		const unchanged = await check();
+
+		makeFirstMemoryShared();
+		const after = await check();
+
+		expect(before?.confirmation_token).toBeTruthy();
+		expect(unchanged?.confirmation_token).toBe(before?.confirmation_token);
+		expect(after?.message).toContain("device-laptop will receive the 1 shared one.");
+		expect(after?.confirmation_token).not.toBe(before?.confirmation_token);
+	});
+
+	it("refuses to remove a Project's Space on a confirmation given before a private memory became shared", async () => {
+		seedSpace("space-home", "Home", ["device-laptop"]);
+		await refreshTestScopeRows(db);
+		const mapping = upsertProjectScopeSettingsMapping(db, {
+			workspace_identity: REMOTE,
+			project_pattern: "api",
+			scope_id: "space-home",
+		});
+		seedMemories([{ visibility: "private" }, { visibility: "private" }]);
+		db.prepare("UPDATE memory_items SET scope_id = 'space-home'").run();
+		const [warning] = analyzeProjectScopeMappingDeletionGuardrails(db, mapping.id, SELF);
+		const confirmed = [warning?.confirmation_token ?? ""];
+
+		makeFirstMemoryShared();
+		const remove = () =>
+			deleteProjectScopeSettingsMapping(db, mapping.id, {
+				deviceId: SELF,
+				confirmedGuardrailTokens: confirmed,
+			});
+
+		expect(warning?.message).toMatch(/No other device receives them\.$/);
+		expect(remove).toThrow("guardrail_confirmation_required");
+		expect(db.prepare("SELECT DISTINCT scope_id FROM memory_items").pluck().all()).toEqual([
+			"space-home",
+		]);
 	});
 });
