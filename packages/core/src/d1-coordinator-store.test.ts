@@ -9,7 +9,10 @@ import {
 	COORDINATOR_LEGACY_TEAM_COMPLETION_MAX_BYTES,
 	type CoordinatorLegacyTeamCompletionManifestV1,
 } from "./coordinator-legacy-team-completion.js";
-import { runCoordinatorStoreContract } from "./coordinator-store-test-harness.js";
+import {
+	coordinatorStoreContractRowEdits,
+	runCoordinatorStoreContract,
+} from "./coordinator-store-test-harness.js";
 import {
 	D1CoordinatorStore,
 	type D1DatabaseLike,
@@ -354,27 +357,7 @@ describe("D1CoordinatorStore", () => {
 		const { store, db, cleanup } = setupStore();
 		return {
 			store,
-			clearInviteReviewedIntent: (inviteId: string) => {
-				db.prepare(
-					"UPDATE coordinator_invites SET reviewed_intent_json = NULL WHERE invite_id = ?",
-				).run(inviteId);
-			},
-			setInviteAssignedIdentity: (inviteId: string, identityId: string | null) => {
-				db.prepare(
-					"UPDATE coordinator_invites SET assigned_identity_id = ? WHERE invite_id = ?",
-				).run(identityId, inviteId);
-			},
-			setEnrollmentIdentity: (groupId: string, deviceId: string, identityId: string | null) => {
-				db.prepare(
-					"UPDATE enrolled_devices SET identity_id = ? WHERE group_id = ? AND device_id = ?",
-				).run(identityId, groupId, deviceId);
-			},
-			revokeInvite: (inviteId: string, revokedAt: string) => {
-				db.prepare("UPDATE coordinator_invites SET revoked_at = ? WHERE invite_id = ?").run(
-					revokedAt,
-					inviteId,
-				);
-			},
+			...coordinatorStoreContractRowEdits((sql, ...values) => db.prepare(sql).run(...values)),
 			cleanup,
 		};
 	});
