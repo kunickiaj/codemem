@@ -128,6 +128,8 @@ async function joinedFixture(
 		}),
 	);
 	vi.stubEnv("CODEMEM_ACTOR_ID", undefined);
+	// These devices reach their discovery coordinator over plain http by choice.
+	vi.stubEnv("CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP", "1");
 	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", undefined);
 	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", undefined);
 	for (const [name, value] of Object.entries({

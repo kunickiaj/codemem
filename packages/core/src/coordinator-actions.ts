@@ -66,6 +66,7 @@ import type {
 	CoordinatorScopeMembership,
 } from "./coordinator-store-contract.js";
 import { isCoordinatorAssignedIdentityId } from "./coordinator-store-contract.js";
+import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
 import { connect, type Database, resolveDbPath } from "./db.js";
 import { initDatabase } from "./maintenance.js";
 import {
@@ -531,6 +532,16 @@ export async function coordinatorQualifyOwnerAction(opts: {
 		// Fixed diagnostics only: no remote body, credential, transport message or cause.
 		throw new RemoteCoordinatorRequestError(error.status, code);
 	}
+}
+
+/**
+ * The coordinator address an invitation carries. The people who receive the
+ * invitation refuse an address their devices will not use, so it is refused here.
+ */
+function inviteCoordinatorUrl(value: string): string {
+	if (!value) throw new Error("Coordinator URL required.");
+	assertCoordinatorUrlAccepted(value);
+	return value;
 }
 
 function inviteUrlWarnings(rawUrl: string | null | undefined): string[] {
@@ -2086,7 +2097,7 @@ export async function coordinatorCreateInviteAction(opts: {
 				policy: opts.policy,
 				expires_at: expiresAt,
 				created_by: opts.createdBy ?? null,
-				coordinator_url: opts.coordinatorUrl || remote,
+				coordinator_url: inviteCoordinatorUrl(opts.coordinatorUrl || remote),
 				operation_id: opts.operationId ?? null,
 				reviewed_project_set_digest: opts.reviewedProjectSetDigest ?? null,
 				inviter_actor_id: opts.inviterActorId ?? null,
@@ -2128,7 +2139,7 @@ export async function coordinatorCreateInviteAction(opts: {
 	const resolvedCoordinatorUrl = String(
 		opts.coordinatorUrl ?? readCodememConfigFile().sync_coordinator_url ?? "",
 	).trim();
-	if (!resolvedCoordinatorUrl) throw new Error("Coordinator URL required.");
+	inviteCoordinatorUrl(resolvedCoordinatorUrl);
 	const store = new BetterSqliteCoordinatorStore(opts.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
 	try {
 		const group = await store.getGroup(opts.groupId);
@@ -2250,6 +2261,7 @@ export async function coordinatorCreateAddDeviceInviteAction(opts: {
 		}),
 		bodyBytes,
 		timeoutS: 3,
+		redirect: "error",
 	});
 	if (status < 200 || status >= 300) {
 		const detail = typeof response?.error === "string" ? response.error : "unknown";

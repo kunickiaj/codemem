@@ -1844,7 +1844,7 @@ describe("coordinator local admin actions", () => {
 		await coordinatorCreateGroupAction({ groupId: "team-a", dbPath });
 		const invite = await coordinatorCreateInviteAction({
 			groupId: "team-a",
-			coordinatorUrl: "http://100.103.98.49:7347",
+			coordinatorUrl: "https://100.103.98.49:7347",
 			policy: "auto_admit",
 			ttlHours: 24,
 			dbPath,
@@ -3422,7 +3422,7 @@ describe("coordinator local admin actions", () => {
 		await coordinatorCreateGroupAction({ groupId: "team-a", dbPath });
 		const invite = await coordinatorCreateInviteAction({
 			groupId: "team-a",
-			coordinatorUrl: "http://[fd7a:115c:a1e0::1234]:7347",
+			coordinatorUrl: "https://[fd7a:115c:a1e0::1234]:7347",
 			policy: "auto_admit",
 			ttlHours: 24,
 			dbPath,
@@ -3436,7 +3436,7 @@ describe("coordinator local admin actions", () => {
 		await coordinatorCreateGroupAction({ groupId: "team-a", dbPath });
 		const invite = await coordinatorCreateInviteAction({
 			groupId: "team-a",
-			coordinatorUrl: "http://[fe80::1]:7347",
+			coordinatorUrl: "https://[fe80::1]:7347",
 			policy: "auto_admit",
 			ttlHours: 24,
 			dbPath,

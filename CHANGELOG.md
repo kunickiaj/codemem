@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Security
+
+- A device uses a coordinator URL only when it is `https://`, or `http://` for a coordinator on the same machine. `codemem sync connect` and invitation creation refuse any other URL, an invitation that points to one is refused before anything is sent, and the coordinator admin secret is never sent to one. Requests to the coordinator no longer follow redirects. A device that already has a plain-http coordinator on another host configured, or a URL with no scheme, stops using the coordinator until `sync_coordinator_url` is changed, and `codemem sync doctor` says why. To keep using plain http on a network you trust, set `CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP=1` for each device. See [Exposing the coordinator](docs/coordinator-deployment.md#exposing-the-coordinator).
+- The viewer accepts browser requests that change something only from its own page. A page that another program serves on a different localhost port can no longer use the viewer's API or read its answers. ([#3198](https://github.com/kunickiaj/codemem/pull/3198))
+
 ## [0.50.6] - 2026-12-10
 
 0.50.6 closes three gaps in who can join a coordinator group and under whose name, keeps Team exclusions through a merge, and says which devices gain or lose memories before a Project changes Space. Two of the fixes run on the coordinator, so deploy the coordinator as well as upgrading devices.

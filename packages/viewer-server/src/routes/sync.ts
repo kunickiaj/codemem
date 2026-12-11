@@ -60,6 +60,7 @@ import {
 	COORDINATOR_FREE_WITNESS_UNAVAILABLE,
 	COORDINATOR_JOIN_CONFIRMATION_REQUIRED,
 	CoordinatorReciprocalApprovalRequestChangedError,
+	CoordinatorUrlRefusedError,
 	canonicalRepositoryProjectIdentity,
 	canonicalWorkspaceIdentity,
 	claimRecipientPolicyActorMutations,
@@ -103,6 +104,7 @@ import {
 	createCoordinatorReciprocalApproval,
 	createProjectReaders,
 	DEFAULT_TIME_WINDOW_S,
+	decodeInviteForImport,
 	decodeInvitePayload,
 	defaultSpaceScopeIdForGroup,
 	deleteProjectScopeSettingsMapping,
@@ -1087,6 +1089,8 @@ function projectInviteAcceptanceFailure(error: unknown): {
 	const detailByCode: Record<string, string> = {
 		invite_already_bound:
 			"This invitation was accepted by another device. Ask the owner to create a new invitation.",
+		invite_coordinator_url_refused:
+			"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
 		invite_expired: "This invitation expired. Ask the owner to create a new invitation.",
 		invite_identity_conflict:
 			"This invitation does not match this Identity. Ask the owner to create a new invitation for this recipient.",
@@ -1328,6 +1332,7 @@ const SAFE_RECIPIENT_INVITE_ERRORS = new Set([
 	"device_display_name_required",
 	"device_display_name_too_long",
 	"invite_already_bound",
+	"invite_coordinator_url_refused",
 	"invite_expired",
 	"invite_identity_conflict",
 	"invite_invalid",
@@ -2107,6 +2112,7 @@ export interface CoordinatorEnrollmentMaintenanceFailure {
 
 function coordinatorEnrollmentFailureCode(error: unknown): string {
 	if (error instanceof LocalIdentitySupersededError) return error.code;
+	if (error instanceof CoordinatorUrlRefusedError) return error.refusal;
 	const message = (error instanceof Error ? error.message : String(error)).trim();
 	const httpStatus = message.match(/\((\d{3})(?::|\))/u)?.[1];
 	if (httpStatus) return `http_${httpStatus}`;
@@ -3725,6 +3731,7 @@ async function lookupBootstrapGrant(
 				keysDir: syncKeysDir(),
 			}),
 			timeoutS,
+			redirect: "error",
 		});
 		if (status === 200) return signedPayload;
 	}
@@ -9988,7 +9995,8 @@ export function syncRoutes(
 		const body = await parseViewerJsonBody(c);
 		if (!body || typeof body.invite !== "string") return c.json({ error: "invite_invalid" }, 400);
 		try {
-			const payload = decodeInvitePayload(extractInvitePayload(body.invite));
+			// Refuses an invitation whose coordinator address this device will not use.
+			const payload = decodeInviteForImport(body.invite);
 			const recipientInvite = payload.kind === "team_member" || payload.kind === "add_device";
 			if (recipientInvite) ensureStableStoreDeviceIdentity(store);
 			else ensureStableStoreIdentity(store);

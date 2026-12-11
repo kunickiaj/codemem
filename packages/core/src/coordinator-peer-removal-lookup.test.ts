@@ -639,3 +639,19 @@ describe("coordinator removal lookup with key evidence", () => {
 		expect(bindingStatus("bound-only")).toBe("removed");
 	});
 });
+
+// The answer removes pairings, so it must come from the coordinator that was asked.
+it("does not follow a redirect when it asks which paired devices were removed", async () => {
+	stubCoordinator(() => valid());
+	const coordinator = globalThis.fetch;
+	const redirects: (RequestRedirect | undefined)[] = [];
+	vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => {
+		if (!String(input).includes("/v1/presence")) redirects.push(init?.redirect);
+		return coordinator(input, init);
+	});
+
+	await refresh();
+
+	expect(redirects.length).toBeGreaterThan(0);
+	expect(redirects.every((redirect) => redirect === "error")).toBe(true);
+});

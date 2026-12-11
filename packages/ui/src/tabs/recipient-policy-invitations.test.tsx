@@ -1084,6 +1084,10 @@ it.each([
 		"Enter a human-readable device name instead of an internal identifier.",
 	],
 	[
+		"invite_coordinator_url_refused",
+		"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
+	],
+	[
 		"recipient_identity_in_use",
 		"Another device already uses this Identity. On that device, choose Add a device and accept that invitation here. Then accept this invitation again.",
 	],
@@ -1156,6 +1160,10 @@ it.each([
 	[
 		"invite_identity_conflict",
 		"This device already belongs to a different Identity. Use a fresh device or ask the owner for the correct invitation.",
+	],
+	[
+		"invite_coordinator_url_refused",
+		"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
 	],
 ] as const)("shows contextual guidance for %s", async (code, guidance) => {
 	vi.mocked(api.inspectCoordinatorInvite).mockRejectedValue(new Error(code));

@@ -171,14 +171,39 @@ docker exec coordinator codemem coordinator group create my-team --db-path /data
 
 ## Exposing the coordinator
 
-If your teammates are not on the same LAN, you need to make the coordinator reachable. Two recommended options:
+Devices reach the coordinator over HTTPS. `codemem coordinator serve` speaks plain
+HTTP, so put something that terminates TLS in front of it, such as Tailscale Funnel,
+Cloudflare Tunnel or a reverse proxy. Two recommended options follow.
 
-Clients must reach the coordinator over HTTPS once a group has moved its Projects
-to their own boundaries. Devices in such a group renew their transfer window only
-from an HTTPS coordinator URL, and `codemem sync doctor` reports one that is not.
-Whatever terminates TLS in front of the coordinator, such as Tailscale Funnel,
-Cloudflare Tunnel or a reverse proxy, is trusted as much as the coordinator: it
-can rewrite membership answers, so run it on infrastructure you control.
+A device uses a coordinator URL only when it starts with `https://`, or with
+`http://` for a coordinator on the same machine (`127.0.0.1`, `::1` or `localhost`).
+A coordinator URL carries the admin secret and invitation tokens, and a device takes
+other devices' keys from the coordinator's answers, so plain HTTP lets anyone on the
+network path read and change them. With any other URL:
+
+- `codemem sync connect` and `codemem coordinator invitation create` refuse it.
+- An invitation that points to it is refused before anything is sent.
+- A device that already has it configured stops using the coordinator, and
+  `codemem sync doctor` says why. Change `sync_coordinator_url` to the `https://`
+  address. A URL with no scheme, such as `coord.example.com`, is refused too.
+
+Whatever terminates TLS in front of the coordinator is trusted as much as the
+coordinator: it can rewrite membership answers, so run it on infrastructure you
+control.
+
+### Plain HTTP on a network you trust
+
+To use a plain `http://` coordinator on another host anyway, for example in a
+Docker test network, set this in the environment of every device that talks to it:
+
+```fish
+set -x CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP 1
+```
+
+It is an environment variable and not a config key, so the viewer and an invitation
+cannot turn it on. The URL still needs its `http://` in front. A group that has moved
+its Projects to their own boundaries renews its transfer window only from an HTTPS
+coordinator, with or without this setting.
 
 ### Tailscale Funnel
 

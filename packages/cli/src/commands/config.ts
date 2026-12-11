@@ -1,4 +1,5 @@
 import {
+	assertCoordinatorUrlAccepted,
 	type ConfigResolutionResult,
 	getCodememConfigPath,
 	getWorkspaceCodememConfigPath,
@@ -49,7 +50,11 @@ function buildWorkspaceConfigPatch(opts: WorkspaceConfigOptions): Record<string,
 	if (syncPort != null) patch.sync_port = syncPort;
 	const syncInterval = parseIntegerOption(opts.syncIntervalS, "--sync-interval-s");
 	if (syncInterval != null) patch.sync_interval_s = syncInterval;
-	if (opts.coordinatorUrl?.trim()) patch.sync_coordinator_url = opts.coordinatorUrl.trim();
+	const coordinatorUrl = opts.coordinatorUrl?.trim();
+	if (coordinatorUrl) {
+		assertCoordinatorUrlAccepted(coordinatorUrl);
+		patch.sync_coordinator_url = coordinatorUrl;
+	}
 	if (opts.coordinatorGroup?.trim()) patch.sync_coordinator_group = opts.coordinatorGroup.trim();
 	return patch;
 }

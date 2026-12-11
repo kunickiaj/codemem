@@ -1,3 +1,4 @@
+import { type CoordinatorUrlRefusal, coordinatorUrlRefusal } from "./coordinator-url-policy.js";
 import { getCodememEnvOverrides, readCodememConfigFile } from "./observer-config.js";
 
 type ConfigRecord = Record<string, unknown>;
@@ -81,7 +82,13 @@ export interface CoordinatorSyncConfig {
 	/** `sync_space_migration: "on"`: take part in moving this device's Spaces into Projects. */
 	syncSpaceMigrationEnabled?: boolean;
 	syncOpsLimit: number;
+	/** Empty when no coordinator is configured, and when the configured URL is refused. */
 	syncCoordinatorUrl: string;
+	/**
+	 * Why the configured coordinator URL is not used, such as plain http to another
+	 * host. The device then behaves as if no coordinator were configured.
+	 */
+	syncCoordinatorUrlRefusal?: CoordinatorUrlRefusal | null;
 	syncCoordinatorGroup: string;
 	syncCoordinatorGroups: string[];
 	syncCoordinatorTimeoutS: number;
@@ -137,6 +144,10 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncCoordinatorGroups.push(syncCoordinatorGroup);
 	}
 	const testNamedAttachment = readTestNamedAttachment(raw, syncCoordinatorGroups);
+	const configuredCoordinatorUrl = clean(raw.sync_coordinator_url);
+	const syncCoordinatorUrlRefusal = configuredCoordinatorUrl
+		? coordinatorUrlRefusal(configuredCoordinatorUrl)
+		: null;
 	return {
 		syncEnabled: parseBoolOr(raw.sync_enabled, false),
 		syncHost: clean(raw.sync_host) || "0.0.0.0",
@@ -164,7 +175,8 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncSpaceMigrationEnabled:
 			!testNamedAttachment && clean(raw.sync_space_migration).toLowerCase() === "on",
 		syncOpsLimit: Math.max(1, Math.min(1000, parseIntOr(raw.sync_ops_limit, 500))),
-		syncCoordinatorUrl: clean(raw.sync_coordinator_url),
+		syncCoordinatorUrl: syncCoordinatorUrlRefusal ? "" : configuredCoordinatorUrl,
+		syncCoordinatorUrlRefusal,
 		syncCoordinatorGroup,
 		syncCoordinatorGroups,
 		syncCoordinatorTimeoutS: parseIntOr(raw.sync_coordinator_timeout_s, 3),

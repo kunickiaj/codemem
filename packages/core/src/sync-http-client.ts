@@ -5,6 +5,8 @@
  * Ported from codemem/sync/http_client.py.
  */
 
+import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
+
 // ---------------------------------------------------------------------------
 // URL helpers
 // ---------------------------------------------------------------------------
@@ -159,6 +161,19 @@ function requestRedirectPolicy(
 	return redirect ?? "follow";
 }
 
+/**
+ * The coordinator admin secret is never sent to a URL the device refuses as a
+ * coordinator, such as plain http to another host. Every sender goes through this
+ * request helper, so the rule holds whichever code built the URL.
+ */
+function assertAdminSecretDestination(url: string, headers: Record<string, string>): void {
+	const carriesAdminSecret = Object.keys(headers).some(
+		(name) => name.toLowerCase() === "x-codemem-coordinator-admin",
+	);
+	if (!carriesAdminSecret) return;
+	assertCoordinatorUrlAccepted(url);
+}
+
 function buildRequestHeaders(options: {
 	headers?: Record<string, string>;
 	bodyBytes?: Uint8Array;
@@ -197,6 +212,7 @@ export async function requestJson(
 	}
 
 	const requestHeaders = buildRequestHeaders({ headers, bodyBytes });
+	assertAdminSecretDestination(url, requestHeaders);
 	const requestBody = (bodyBytes ?? null) as RequestInit["body"] | null;
 
 	const response = await fetch(url, {

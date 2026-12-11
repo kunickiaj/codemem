@@ -35,7 +35,7 @@ async function seed(noiseActive: boolean) {
 	writeFileSync(
 		config,
 		JSON.stringify({
-			sync_coordinator_url: "http://coord.invalid",
+			sync_coordinator_url: "https://coord.invalid",
 			sync_coordinator_groups: ["g1"],
 		}),
 	);
