@@ -27,7 +27,7 @@ function testDirectory(): string {
 function postRawEvent(app: ReturnType<typeof createApp>, body: unknown): Promise<Response> {
 	return app.request("/api/raw-events", {
 		method: "POST",
-		headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1:38888" },
+		headers: { "Content-Type": "application/json", Origin: "http://localhost" },
 		body: JSON.stringify(body),
 	});
 }
@@ -224,7 +224,7 @@ describe("queue-first raw-event routes", () => {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					Origin: "http://127.0.0.1:38888",
+					Origin: "http://localhost",
 				},
 				body: JSON.stringify({
 					hook_event_name: "UserPromptSubmit",
@@ -261,7 +261,7 @@ describe("queue-first raw-event routes", () => {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
-				Origin: "http://127.0.0.1:38888",
+				Origin: "http://localhost",
 				"X-Codemem-Boundary-Flush": "1",
 			},
 			body: JSON.stringify({
@@ -300,7 +300,7 @@ describe("queue-first raw-event routes", () => {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					Origin: "http://127.0.0.1:38888",
+					Origin: "http://localhost",
 				},
 				body: JSON.stringify({
 					piEvent,

@@ -1,11 +1,12 @@
 /**
  * CORS and cross-origin protection middleware.
  *
- * Ports Python's reject_cross_origin() logic from codemem/viewer_http.py.
- * GETs are allowed from any origin by default (viewer is local-only).
- * Callers can mark side-effecting GET path prefixes as unsafe.
- * Mutations (POST/DELETE/PATCH/PUT) require an Origin header matching a
- * loopback address, or are rejected with 403.
+ * GETs are allowed from any origin by default, and a page on another origin cannot
+ * read their answers, because no CORS header is sent for it. Callers can mark
+ * side-effecting GET path prefixes as unsafe. Mutations (POST/DELETE/PATCH/PUT) from a
+ * browser must come from the viewer's own page: a loopback Origin with the host and
+ * port the request itself names. A page that another program serves on a different
+ * localhost port is a different origin and is refused.
  */
 
 import type { Context, Next } from "hono";
@@ -30,43 +31,58 @@ function isLoopbackOrigin(origin: string): boolean {
 	return LOOPBACK_HOSTS.has(hostname);
 }
 
+/**
+ * True when `value`, an Origin or Referer header, names the viewer's own page: a
+ * loopback URL whose host and port are the ones this request was sent to. The
+ * authority guard has already checked that host against the listener.
+ */
+function isOwnOrigin(c: Context, value: string): boolean {
+	if (!isLoopbackOrigin(value)) return false;
+	try {
+		const url = new URL(value);
+		const requestHost = c.req.header("Host") ?? new URL(c.req.url).host;
+		// Parsed with the same scheme, so both sides drop a default port alike.
+		return new URL(`${url.protocol}//${requestHost}`).host === url.host;
+	} catch {
+		return false;
+	}
+}
+
 /** HTTP methods that mutate state and require origin validation. */
 const UNSAFE_METHODS = new Set(["POST", "DELETE", "PATCH", "PUT"]);
 
 /**
  * Check whether a missing-Origin request looks like a cross-site browser
- * request. Matches Python's `_is_unsafe_missing_origin()`:
+ * request:
  *
- *   - Sec-Fetch-Site present and NOT same-origin/same-site/none → unsafe
- *   - Referer present and NOT loopback → unsafe
+ *   - Sec-Fetch-Site present and NOT same-origin/none → unsafe. Two localhost
+ *     ports are the same site, so same-site does not pass.
+ *   - Referer present and NOT the viewer's own page → unsafe
  *   - Otherwise → safe (CLI / programmatic caller, no browser context)
  */
 function isUnsafeMissingOrigin(c: Context): boolean {
 	const secFetchSite = (c.req.header("Sec-Fetch-Site") ?? "").trim().toLowerCase();
-	if (secFetchSite && !["same-origin", "same-site", "none"].includes(secFetchSite)) {
+	if (secFetchSite && !["same-origin", "none"].includes(secFetchSite)) {
 		return true;
 	}
 	const referer = c.req.header("Referer");
 	if (!referer) return false;
-	return !isLoopbackOrigin(referer);
+	return !isOwnOrigin(c, referer);
 }
 
 /**
  * Cross-origin protection middleware.
  *
- * Ports Python's `reject_cross_origin(missing_origin_policy="reject_if_unsafe")`:
- *
  * - GET/HEAD/OPTIONS: allowed from any origin unless the caller marks a
  *   side-effecting GET path prefix as unsafe.
  * - POST/DELETE/PATCH/PUT:
- *   - Origin present + loopback → allowed (browser on localhost)
- *   - Origin present + non-loopback → rejected 403
+ *   - Origin present + the viewer's own page → allowed
+ *   - Origin present + any other origin, loopback or not → rejected 403
  *   - No Origin + no suspicious browser signals → allowed (CLI callers)
  *   - No Origin + suspicious Sec-Fetch-Site/Referer → rejected 403
  *
- * For same-origin requests (no Origin header) on safe methods, no
- * Access-Control-Allow-Origin is set — the browser doesn't need it.
- * For valid loopback origins, ACAO is echoed back.
+ * Access-Control-Allow-Origin is echoed only for the viewer's own origin, so no
+ * other page can read an answer.
  */
 export function originGuard(options?: { unsafeGetPathPrefixes?: readonly string[] }) {
 	return createMiddleware(async (c: Context, next: Next) => {
@@ -78,11 +94,11 @@ export function originGuard(options?: { unsafeGetPathPrefixes?: readonly string[
 
 		if (UNSAFE_METHODS.has(method) || unsafeGet) {
 			if (origin) {
-				// Origin present — must be loopback
-				if (!isLoopbackOrigin(origin)) {
+				// Origin present — must be the viewer's own page
+				if (!isOwnOrigin(c, origin)) {
 					return c.json({ error: "forbidden" }, 403);
 				}
-				// Valid loopback origin — echo it for CORS
+				// The viewer's own origin — echo it for CORS
 				c.header("Access-Control-Allow-Origin", origin);
 				c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
 				c.header("Access-Control-Allow-Headers", "Content-Type");
@@ -94,14 +110,14 @@ export function originGuard(options?: { unsafeGetPathPrefixes?: readonly string[
 				}
 				// CLI / programmatic caller — no CORS headers needed
 			}
-		} else if (origin && isLoopbackOrigin(origin)) {
+		} else if (origin && isOwnOrigin(c, origin)) {
 			// Safe method with valid origin — echo for preflight
 			c.header("Access-Control-Allow-Origin", origin);
 			c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
 			c.header("Access-Control-Allow-Headers", "Content-Type");
 		}
-		// No origin or non-loopback on safe method: no ACAO header set.
-		// Browser enforces same-origin; we don't set permissive headers.
+		// No origin, or another origin, on a safe method: no ACAO header set.
+		// The browser then keeps that page from reading the answer.
 
 		await next();
 	});
@@ -109,7 +125,7 @@ export function originGuard(options?: { unsafeGetPathPrefixes?: readonly string[
 
 /**
  * Handle OPTIONS preflight requests.
- * Returns 204 with appropriate CORS headers for loopback origins.
+ * Returns 204, with CORS headers only for the viewer's own origin.
  */
 export function preflightHandler() {
 	return createMiddleware(async (c: Context, next: Next) => {
@@ -118,7 +134,7 @@ export function preflightHandler() {
 			return;
 		}
 		const origin = c.req.header("Origin");
-		if (origin && isLoopbackOrigin(origin)) {
+		if (origin && isOwnOrigin(c, origin)) {
 			c.header("Access-Control-Allow-Origin", origin);
 			c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
 			c.header("Access-Control-Allow-Headers", "Content-Type");

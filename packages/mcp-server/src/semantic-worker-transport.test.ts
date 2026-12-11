@@ -62,7 +62,7 @@ async function tool(name: string, args: Record<string, unknown>) {
 function postPack(body: Record<string, unknown>) {
 	return app.request("/api/pack", {
 		method: "POST",
-		headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1:38888" },
+		headers: { "Content-Type": "application/json", Origin: "http://localhost" },
 		body: JSON.stringify(body),
 	});
 }

@@ -86,7 +86,7 @@ function createTestApp(opts?: { sweeper?: Partial<RawEventSweeper> | null }) {
 function jsonHeaders(): Record<string, string> {
 	return {
 		"Content-Type": "application/json",
-		Origin: "http://127.0.0.1:38888",
+		Origin: "http://localhost",
 	};
 }
 
