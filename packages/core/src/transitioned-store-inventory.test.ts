@@ -94,6 +94,7 @@ const reviewedMetadata: Record<string, string> = {
 		"Retrieval diagnostics. Queries are stored as a hash and length. Working-set file paths come from the editor, not from memories.",
 	retrieval_exposures: "Memory IDs and ranks shown by a retrieval.",
 	schema_compat_state: "Applied schema version.",
+	schema_migrations: "Numbers, names and times of applied schema steps.",
 	scope_membership_authorization_evidence: "Signed membership evidence.",
 	scope_membership_cache_state: "Refresh times and errors.",
 	scope_membership_removal_state: "Removal generation.",

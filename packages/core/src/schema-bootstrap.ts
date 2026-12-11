@@ -15,6 +15,7 @@ import { ensurePeerProjectFilterRetentionSchema } from "./peer-project-filter-re
 import { ensurePeerRemovalCheckState } from "./peer-removal-check-state.js";
 import { ensureProjectInventoryIndex } from "./project-inventory-index.js";
 import { ensureRawEventFlushClaimSchema } from "./raw-event-flush-claim-schema.js";
+import { applySchemaMigrations } from "./schema-migrations.js";
 import { summaryLikeSqlPredicate } from "./summary-memory.js";
 import { ensureSyncStatusIndexes } from "./sync-status-indexes.js";
 import { ensureSyncPeerTransportPolicySchema } from "./sync-transport-policy.js";
@@ -959,6 +960,8 @@ export function bootstrapSchema(db: Database): void {
 	// bootstrap transaction so an unavailable extension cannot produce a
 	// half-successful core schema, and cannot prevent first-run stats/setup.
 	ensureVectorSchema(db);
+	// Last, as on an upgraded store, where the steps follow the whole baseline repair.
+	applySchemaMigrations(db);
 }
 
 function ensureSyncPeerManualAddressesColumn(db: Database): void {
