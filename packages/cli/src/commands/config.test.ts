@@ -119,7 +119,7 @@ describe("buildWorkspaceConfigPatch", () => {
 				syncHost: "0.0.0.0",
 				syncPort: "47337",
 				syncIntervalS: "5",
-				coordinatorUrl: "http://coord.example.test:47347",
+				coordinatorUrl: "https://coord.example.test:47347",
 				coordinatorGroup: "team-a",
 			}),
 		).toEqual({
@@ -127,10 +127,19 @@ describe("buildWorkspaceConfigPatch", () => {
 			sync_host: "0.0.0.0",
 			sync_port: 47337,
 			sync_interval_s: 5,
-			sync_coordinator_url: "http://coord.example.test:47347",
+			sync_coordinator_url: "https://coord.example.test:47347",
 			sync_coordinator_group: "team-a",
 		});
 	});
+
+	it.each(["http://coord.example.test:47347", "coord.example.test:47347"])(
+		"refuses %s as a coordinator URL",
+		(coordinatorUrl) => {
+			expect(() => buildWorkspaceConfigPatch({ workspaceId: "pilot-1", coordinatorUrl })).toThrow(
+				"The coordinator URL must",
+			);
+		},
+	);
 
 	it("ignores unset values and preserves disable-sync", () => {
 		expect(

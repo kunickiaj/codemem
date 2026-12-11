@@ -297,6 +297,7 @@ export {
 	type CoordinatorInviteReview,
 	type CoordinatorInviteReviewOptions,
 	coordinatorReviewInviteAction,
+	decodeInviteForImport,
 } from "./coordinator-invite-review.js";
 export type { InviteTokenLookupFence } from "./coordinator-invite-token-fence.js";
 export {
@@ -460,6 +461,16 @@ export {
 export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 export type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
+export {
+	assertCoordinatorUrlAccepted,
+	type CoordinatorUrlRefusal,
+	CoordinatorUrlRefusedError,
+	coordinatorUrlRefusal,
+	describeCoordinatorUrlRefusal,
+	INSECURE_COORDINATOR_HTTP_ENV,
+	INVITE_COORDINATOR_URL_REFUSED,
+	insecureCoordinatorHttpAllowed,
+} from "./coordinator-url-policy.js";
 export type { Database } from "./db.js";
 export {
 	assertSchemaReady,

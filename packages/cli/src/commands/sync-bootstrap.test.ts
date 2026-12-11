@@ -152,7 +152,7 @@ it("pins with the grant in plaintext, then bootstraps over Noise", async () => {
 	writeFileSync(
 		config,
 		JSON.stringify({
-			sync_coordinator_url: "http://coord.invalid",
+			sync_coordinator_url: "https://coord.invalid",
 			sync_coordinator_groups: ["g1"],
 		}),
 	);

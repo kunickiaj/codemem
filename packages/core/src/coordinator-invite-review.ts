@@ -9,6 +9,7 @@ import {
 	type CoordinatorRecipientInviteKind,
 	recipientInviteAuthoritativeIdentityId,
 } from "./coordinator-store-contract.js";
+import { coordinatorUrlRefusal, INVITE_COORDINATOR_URL_REFUSED } from "./coordinator-url-policy.js";
 import { resolveDbPath } from "./db.js";
 import { openDeviceDatabase } from "./device-database-open.js";
 import { readCodememConfigFile, readCodememConfigFileAtPath } from "./observer-config.js";
@@ -57,12 +58,22 @@ export interface CoordinatorInviteReview {
 	reviewed_onboarding_digest: string;
 }
 
+/**
+ * Decodes an invitation for review or acceptance. Both contact the invitation's
+ * coordinator and send it the token, so an invitation whose coordinator address this
+ * device will not use is refused here, before either does.
+ */
 export function decodeInviteForImport(inviteValue: string): InvitePayload {
+	let payload: InvitePayload;
 	try {
-		return decodeInvitePayload(extractInvitePayload(inviteValue));
+		payload = decodeInvitePayload(extractInvitePayload(inviteValue));
 	} catch {
 		throw new Error("invite_invalid");
 	}
+	const coordinatorUrl = String(payload.coordinator_url ?? "").trim();
+	if (coordinatorUrl && coordinatorUrlRefusal(coordinatorUrl))
+		throw new Error(INVITE_COORDINATOR_URL_REFUSED);
+	return payload;
 }
 
 export function isRecipientInvite(payload: InvitePayload): boolean {

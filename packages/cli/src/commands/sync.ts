@@ -8,7 +8,9 @@ import net from "node:net";
 
 import * as p from "@clack/prompts";
 import {
+	assertCoordinatorUrlAccepted,
 	DeviceIdentityError,
+	describeCoordinatorUrlRefusal,
 	ensureDeviceIdentity,
 	expandUserPath,
 	getCodememConfigPath,
@@ -436,15 +438,21 @@ function doctorMdnsLabel(source: "env" | "config" | null): string {
 }
 
 /**
- * A transitioned group renews its transfer window only from an HTTPS coordinator.
- * Records an issue when the configured URL is not HTTPS.
+ * Records an issue when this device refuses the configured coordinator URL, and when
+ * plain HTTP was allowed for it but a transitioned group, which renews its transfer
+ * window only from an HTTPS coordinator, needs HTTPS anyway.
  */
 function checkCoordinatorTransport(
 	db: MemoryStore["db"],
 	config: Record<string, unknown>,
 	issues: string[],
 ): "ok" | "https_required" {
-	const url = readCoordinatorSyncConfig(config).syncCoordinatorUrl;
+	const { syncCoordinatorUrl: url, syncCoordinatorUrlRefusal: refusal } =
+		readCoordinatorSyncConfig(config);
+	if (refusal) {
+		issues.push(describeCoordinatorUrlRefusal(refusal));
+		return "https_required";
+	}
 	if (!transitionedCoordinatorNeedsHttps(db, url)) return "ok";
 	issues.push("transitioned groups need an HTTPS coordinator");
 	return "https_required";
@@ -1014,6 +1022,8 @@ addDbOption(connectCmd);
 connectCmd.action((url: string, opts: SyncConnectOptions) => {
 	const nextUrl = url.trim();
 	try {
+		// An empty URL disconnects. Any other must be one this device will use.
+		if (nextUrl) assertCoordinatorUrlAccepted(nextUrl);
 		mutateCliConfig((config) => {
 			if (!nextUrl) rememberCoordinatorBeforeDisconnect(config, opts);
 			config.sync_coordinator_url = nextUrl;

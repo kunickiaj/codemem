@@ -248,6 +248,7 @@ const PROJECT_INVITE_ACCEPTANCE_ERROR_CODES = new Set([
 	"device_display_name_required",
 	"device_display_name_too_long",
 	"invite_already_bound",
+	"invite_coordinator_url_refused",
 	"invite_expired",
 	"invite_identity_conflict",
 	"invite_invalid",

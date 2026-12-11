@@ -126,6 +126,20 @@ function readyContext(
 	return { ...context, contextId };
 }
 
+/**
+ * Why account setup cannot use the configured coordinator, or null when it can. A
+ * URL this device refuses reads as empty, and it is a wrong URL, not a missing one.
+ */
+function coordinatorSetupProblem(
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	found: { groups: readonly string[]; origin: string | null },
+): "coordinator_not_configured" | "coordinator_url_invalid" | null {
+	if (found.groups.length === 0) return "coordinator_not_configured";
+	if (config.syncCoordinatorUrlRefusal) return "coordinator_url_invalid";
+	if (!config.syncCoordinatorUrl) return "coordinator_not_configured";
+	return found.origin ? null : "coordinator_url_invalid";
+}
+
 function readContext(options: AccountContextReaderOptions, groupId?: string): AccountContextResult {
 	const raw = options.readConfig();
 	const config = readCoordinatorSyncConfig(raw);
@@ -143,9 +157,8 @@ function readContext(options: AccountContextReaderOptions, groupId?: string): Ac
 		coordinator: origin ? { origin } : null,
 		context: null,
 	};
-	if (!config.syncCoordinatorUrl || groups.length === 0)
-		return { ...base, setup: "coordinator_not_configured" };
-	if (!origin) return { ...base, setup: "coordinator_url_invalid" };
+	const problem = coordinatorSetupProblem(config, { groups, origin });
+	if (problem || !origin) return { ...base, setup: problem ?? "coordinator_url_invalid" };
 	if (!selectedGroupId) return { ...base, setup: "group_selection_required" };
 	let context: ReturnType<typeof readyContext>;
 	try {

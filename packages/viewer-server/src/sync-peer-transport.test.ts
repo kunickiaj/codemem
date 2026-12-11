@@ -236,7 +236,7 @@ it("pins with a grant in plaintext, then clears the grant only after a Noise sta
 	writeFileSync(
 		config,
 		JSON.stringify({
-			sync_coordinator_url: "http://coord.invalid",
+			sync_coordinator_url: "https://coord.invalid",
 			sync_coordinator_groups: ["g1"],
 		}),
 	);

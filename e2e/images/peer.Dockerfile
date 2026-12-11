@@ -2,6 +2,9 @@ FROM node:24-bookworm-slim
 
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
+# The test fleet reaches its coordinator at http://coordinator:7347 on the compose
+# network. Devices refuse plain http to another host unless this is set.
+ENV CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP=1
 
 RUN corepack enable
 

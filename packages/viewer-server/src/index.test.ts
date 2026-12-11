@@ -600,7 +600,7 @@ function createTeamSetupAdminApp(options: AppOptions) {
 	return createTestApp({
 		readCoordinatorConfig: () =>
 			core.readCoordinatorSyncConfig({
-				sync_coordinator_url: "localhost:8787/",
+				sync_coordinator_url: "http://localhost:8787/",
 				sync_coordinator_groups: ["group-alpha"],
 				sync_coordinator_admin_secret: "test-secret",
 			}),
@@ -2610,7 +2610,7 @@ describe("viewer-server", () => {
 				loadLegacyTeamConfiguredGroupSnapshots: loadSnapshots,
 				readCoordinatorConfig: () =>
 					core.readCoordinatorSyncConfig({
-						sync_coordinator_url: coordinatorId,
+						sync_coordinator_url: `http://${coordinatorId}`,
 						sync_coordinator_groups: [groupId],
 						sync_coordinator_admin_secret: "test-secret",
 					}),
@@ -19616,7 +19616,7 @@ describe("viewer-server", () => {
 			writeFileSync(
 				configPath,
 				JSON.stringify({
-					sync_coordinator_url: "http://100.103.98.49:7347",
+					sync_coordinator_url: "https://100.103.98.49:7347",
 					sync_coordinator_group: "team-a",
 					sync_coordinator_admin_secret: "secret",
 				}),
@@ -21833,7 +21833,7 @@ async function openNewPersonSetup() {
 		]),
 		readCoordinatorConfig: () =>
 			core.readCoordinatorSyncConfig({
-				sync_coordinator_url: newPersonCoordinatorId,
+				sync_coordinator_url: `http://${newPersonCoordinatorId}`,
 				sync_coordinator_groups: [newPersonGroupId],
 				sync_coordinator_admin_secret: "test-secret",
 			}),

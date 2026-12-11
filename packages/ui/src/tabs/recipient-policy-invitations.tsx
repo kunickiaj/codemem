@@ -88,6 +88,23 @@ function normalizeProjectShareAcceptance(result: ImportInviteResult): ProjectSha
 	};
 }
 
+/** What to tell the person for each refusal of a Team or add-device invitation. */
+const RECIPIENT_INVITE_GUIDANCE: Record<string, string> = {
+	reviewed_onboarding_stale: "Invitation details changed. Review them again before creating it.",
+	recipient_invite_review_unavailable:
+		"The invitation review is unavailable. Ask the owner to create a new invitation.",
+	recipient_invite_intent_mismatch:
+		"The invitation details do not match the reviewed access. Ask the owner to create a new invitation.",
+	invite_identity_conflict:
+		"This device already belongs to a different Identity. Use a fresh device or ask the owner for the correct invitation.",
+	recipient_display_name_invalid:
+		"Enter a human-readable Identity name instead of an internal identifier.",
+	recipient_display_name_required: "Enter an Identity display name before accepting.",
+	recipient_display_name_too_long: "Use an Identity display name with 120 characters or fewer.",
+	invite_coordinator_url_refused:
+		"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
+};
+
 function errorMessage(cause: unknown, fallback: string): string {
 	if (!(cause instanceof Error)) return fallback;
 	if (cause instanceof api.ProjectInviteAcceptanceError) {
@@ -98,6 +115,8 @@ function errorMessage(cause: unknown, fallback: string): string {
 			device_display_name_too_long: "Use a device display name with 120 characters or fewer.",
 			invite_already_bound:
 				"This invitation was accepted by another device. Ask the owner to create a new invitation.",
+			invite_coordinator_url_refused:
+				"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
 			invite_expired: "This invitation expired. Ask the owner to create a new invitation.",
 			invite_identity_conflict:
 				"This invitation does not match this Identity. Ask the owner to create a new invitation for this recipient.",
@@ -124,28 +143,9 @@ function errorMessage(cause: unknown, fallback: string): string {
 		};
 		return guidance[cause.errorCode] ?? fallback;
 	}
-	if (cause.message === "reviewed_onboarding_stale") {
-		return "Invitation details changed. Review them again before creating it.";
-	}
-	if (cause.message === "recipient_invite_review_unavailable") {
-		return "The invitation review is unavailable. Ask the owner to create a new invitation.";
-	}
-	if (cause.message === "recipient_invite_intent_mismatch") {
-		return "The invitation details do not match the reviewed access. Ask the owner to create a new invitation.";
-	}
-	if (cause.message === "invite_identity_conflict") {
-		return "This device already belongs to a different Identity. Use a fresh device or ask the owner for the correct invitation.";
-	}
-	if (cause.message === "recipient_display_name_invalid") {
-		return "Enter a human-readable Identity name instead of an internal identifier.";
-	}
-	if (cause.message === "recipient_display_name_required") {
-		return "Enter an Identity display name before accepting.";
-	}
-	if (cause.message === "recipient_display_name_too_long") {
-		return "Use an Identity display name with 120 characters or fewer.";
-	}
-	return fallback;
+	return Object.hasOwn(RECIPIENT_INVITE_GUIDANCE, cause.message)
+		? (RECIPIENT_INVITE_GUIDANCE[cause.message] ?? fallback)
+		: fallback;
 }
 
 function memoryLabel(count: number): string {

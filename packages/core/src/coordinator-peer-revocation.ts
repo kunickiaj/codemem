@@ -74,8 +74,6 @@ type SignedRequest = {
 	groupId: string;
 	keysDir?: string;
 	removedFromGroups?: string[];
-	/** Fail on a redirect, so the answer comes from the coordinator and group that were asked. */
-	redirect?: "error";
 	/** Accept only a reply that keeps the coordinator's whole contract and answers every device. */
 	completeReply?: true;
 	/** When the whole check must be over, on this machine's clock. */
@@ -270,7 +268,9 @@ async function checkBatch(
 		body,
 		bodyBytes,
 		timeoutS: batchTimeoutS(config, request.deadlineMs),
-		redirect: request.redirect,
+		// Never across a redirect: the answer removes pairings, so it must come from
+		// the coordinator that was asked, over the transport that was asked for.
+		redirect: "error",
 	});
 	if (status === 403 && response?.error === "device_removed")
 		request.removedFromGroups?.push(request.groupId);
@@ -465,7 +465,7 @@ export async function fetchDeviceBlocksAndRemovalsForGroup(
 	});
 	const answer: DeviceBlocksAndRemovals = { blocked: [], keyRemoved: [], removedUnattributed: [] };
 	for (const batch of batchesOf(entries)) {
-		const strict = { ...request, redirect: "error", completeReply: true } as const;
+		const strict = { ...request, completeReply: true } as const;
 		const reply = await checkBatch(store, config, strict, batch);
 		const attributed = new Set([...reply.keyRemoved, ...reply.keyEnrolled]);
 		answer.blocked.push(...reply.revoked);

@@ -334,6 +334,7 @@ export async function registerCoordinatorPresence(
 			body: groupPayload,
 			bodyBytes,
 			timeoutS: Math.max(1, config.syncCoordinatorTimeoutS),
+			redirect: "error",
 		});
 		if (status !== 200 || !response) {
 			const detail = typeof response?.error === "string" ? response.error : "unknown";
@@ -367,6 +368,7 @@ export async function lookupCoordinatorPeers(
 		const [status, response] = await requestJson("GET", url, {
 			headers,
 			timeoutS: Math.max(1, config.syncCoordinatorTimeoutS),
+			redirect: "error",
 		});
 		if (status !== 200 || !response) {
 			const detail = typeof response?.error === "string" ? response.error : "unknown";
@@ -1184,6 +1186,7 @@ export async function listCoordinatorReciprocalApprovals(
 		const [status, response] = await requestJson("GET", url, {
 			headers,
 			timeoutS: Math.max(1, config.syncCoordinatorTimeoutS),
+			redirect: "error",
 		});
 		if (status !== 200 || !response) {
 			const detail = typeof response?.error === "string" ? response.error : "unknown";
@@ -1245,6 +1248,7 @@ export async function createCoordinatorReciprocalApproval(
 		body: payload,
 		bodyBytes,
 		timeoutS: Math.max(1, config.syncCoordinatorTimeoutS),
+		redirect: "error",
 	});
 	if (status !== 200 || !response || !response.request || typeof response.request !== "object") {
 		const detail = typeof response?.error === "string" ? response.error : "unknown";

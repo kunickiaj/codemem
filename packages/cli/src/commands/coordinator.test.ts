@@ -189,6 +189,7 @@ describe("coordinator import-invite", () => {
 		["recipient_display_name_too_long", "--recipient-name"],
 		["recipient_identity_in_use", "--add-device"],
 		["device_disabled", "codemem coordinator device enable"],
+		["invite_coordinator_url_refused", "https:// coordinator"],
 		["device_display_name_invalid", "--device-name"],
 		["device_display_name_required", "--device-name"],
 		["device_display_name_too_long", "--device-name"],

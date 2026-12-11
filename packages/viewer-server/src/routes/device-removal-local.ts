@@ -13,16 +13,21 @@ import {
 
 type LocalStore = Pick<MemoryStore, "db" | "deviceId">;
 
-/** A malformed setting must never authorize a local-only removal. */
+/** A coordinator URL this device refuses is still a configured coordinator. */
+function namesCoordinator(config: ReturnType<typeof readCoordinatorSyncConfig>): boolean {
+	return Boolean(config.syncCoordinatorUrl.trim() || config.syncCoordinatorUrlRefusal);
+}
+
+/** A malformed or refused setting must never authorize a local-only removal. */
 export function hasNoRemovalCoordinator(readConfig?: typeof readCoordinatorSyncConfig): boolean {
-	if (readConfig?.().syncCoordinatorUrl.trim()) return false;
+	if (readConfig && namesCoordinator(readConfig())) return false;
 	// An effective-settings reader may have treated a damaged file as empty.
 	const config = readCodememConfigFileForMutation(getCodememConfigPath());
 	if (config.status !== "missing" && config.status !== "valid") return false;
 	const data = config.status === "valid" ? config.data : {};
 	const url = data.sync_coordinator_url;
 	if (url !== undefined && typeof url !== "string") return false;
-	return !readCoordinatorSyncConfig(data).syncCoordinatorUrl;
+	return !namesCoordinator(readCoordinatorSyncConfig(data));
 }
 
 /**

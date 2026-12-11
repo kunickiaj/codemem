@@ -83,6 +83,8 @@ it.each([
 	async (scheme, mode, warn) => {
 		connect(dbPath).close();
 		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", undefined);
+		// A device uses a plain-http coordinator on another host only with this switch.
+		vi.stubEnv("CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP", "1");
 		writeFileSync(
 			configPath,
 			JSON.stringify({
