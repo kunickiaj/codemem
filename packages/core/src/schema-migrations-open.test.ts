@@ -11,6 +11,7 @@ vi.mock("./schema-migrations.js", async (original) => ({
 
 import { loadSqliteVec } from "./database-runtime-primitives.js";
 import { connect, connectReadOnly, ensureAdditiveSchemaCompatibility } from "./db.js";
+import { openDeviceDatabase, withOfflineDeviceDatabase } from "./device-database-open.js";
 import { bootstrapSchema } from "./schema-bootstrap.js";
 import { applySchemaMigrations, StoreNeedsNewerCodememError } from "./schema-migrations.js";
 
@@ -83,5 +84,17 @@ describe("opening a store that a newer codemem changed in a way this one cannot 
 
 	it("refuses to open it read-only", () => {
 		expect(() => connectReadOnly(path)).toThrow(StoreNeedsNewerCodememError);
+	});
+
+	it("refuses a handle opened without the store's setup", () => {
+		expect(() => openDeviceDatabase(path)).toThrow(StoreNeedsNewerCodememError);
+		expect(() => openDeviceDatabase(path, { readonly: true })).toThrow(StoreNeedsNewerCodememError);
+	});
+
+	it("refuses offline maintenance before it does any work", () => {
+		const work = vi.fn();
+
+		expect(() => withOfflineDeviceDatabase(path, work)).toThrow(StoreNeedsNewerCodememError);
+		expect(work).not.toHaveBeenCalled();
 	});
 });

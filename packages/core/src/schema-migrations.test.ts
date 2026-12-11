@@ -191,6 +191,19 @@ describe("a store that a newer codemem changed", () => {
 		expect(() => assertStoreUsableByThisCodemem(db, [])).toThrow(StoreNeedsNewerCodememError);
 	});
 
+	it("refuses when the blocking step arrived while this codemem waited to run its own", () => {
+		// `every` is the runner's last look at the store before it takes the write lock.
+		// The newer codemem runs its steps at that moment.
+		const steps = Object.assign([first, second], {
+			every(this: SchemaMigration[], test: (step: SchemaMigration) => boolean) {
+				applySchemaMigrations(db, [first, second, blocking]);
+				return Array.prototype.every.call(this, test);
+			},
+		});
+
+		expect(() => applySchemaMigrations(db, steps)).toThrow(StoreNeedsNewerCodememError);
+	});
+
 	it("accepts the store once this list knows the blocking step", () => {
 		applySchemaMigrations(db, [first, second, blocking]);
 

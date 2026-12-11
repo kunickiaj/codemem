@@ -20,6 +20,9 @@ export interface SchemaMigration {
 	 * True when a codemem that does not know this step must not open the store after it,
 	 * because the step changes something earlier releases read or write. Leave it out for
 	 * a change earlier releases cannot notice, such as a new table.
+	 *
+	 * Every open checks this, and so does each sync pass. A viewer or MCP server of an
+	 * earlier release that already has the store open keeps using it until it restarts.
 	 */
 	blocksOlderReleases?: boolean;
 	/**
@@ -113,7 +116,7 @@ function assertNoBlockingNewerStep(
 
 /**
  * Throws `StoreNeedsNewerCodememError` when a newer codemem changed the store in a way
- * this one cannot use. Reads only, so every open can call it, read-only ones included.
+ * this one cannot use. Reads only. `device-database-open.ts` calls it for every handle.
  */
 export function assertStoreUsableByThisCodemem(
 	db: Database,
@@ -188,6 +191,7 @@ export function applySchemaMigrations(
 			db.exec(LEDGER_DDL);
 			// Read again: another process can have run them while this one waited.
 			const current = recordedSteps(db);
+			assertNoBlockingNewerStep(current, migrations);
 			assertSameHistory(current, migrations);
 			const pending = migrations.filter((migration) => !current.has(migration.id));
 			for (const migration of pending) runStep(db, migration);
