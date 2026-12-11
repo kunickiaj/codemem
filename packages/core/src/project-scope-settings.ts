@@ -32,10 +32,16 @@ import {
 	describeSpaceAccessChange,
 	type SpaceAccessChange,
 	spaceAccessChange,
+	spaceAccessChangeFacts,
 	spaceLabel,
 } from "./space-access-change.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
-import { recordAccessCleanupOp, recordReplicationOp } from "./sync-replication.js";
+import {
+	type MemoryReachColumns,
+	recordAccessCleanupOp,
+	recordReplicationOp,
+	storedMemoryReach,
+} from "./sync-replication.js";
 
 export interface SharingDomainSettingsScope {
 	scope_id: string;
@@ -506,6 +512,8 @@ function isHomeDirectoryRootPattern(pattern: string): boolean {
 
 function guardrailConfirmationToken(warning: ProjectScopeGuardrailWarning): string {
 	const payload = JSON.stringify({
+		// Absent for a warning that states no access change, which keeps its token as it was.
+		access_changes: warning.access_changes?.map(spaceAccessChangeFacts),
 		code: warning.code,
 		conflict_state: warning.conflict_state ?? null,
 		mapping_id: warning.mapping_id ?? null,
@@ -1076,7 +1084,10 @@ type PreviewMemoryScopeRow = Pick<
 	| "git_branch"
 	| "git_remote"
 	| "project"
-> & { session_id: number };
+> & { session_id: number; memory_metadata_json: string | null } & Omit<
+		MemoryReachColumns,
+		"workspace_id" | "metadata_json"
+	>;
 
 function resolveSourceOwnedMemoryScope(
 	row: PreviewMemoryScopeRow | SourceOwnedMemoryScopeRow,
@@ -1355,6 +1366,8 @@ function sourceOwnedMemoryRowsForScopePreview(db: Database, deviceId: string) {
 	const source = sourceOwnedMemoryScopeQuery(deviceId);
 	const rows = db.prepare(
 		`SELECT mi.id, mi.session_id, mi.scope_id, mi.workspace_id,
+		        mi.visibility, mi.workspace_kind, mi.actor_id,
+		        mi.metadata_json AS memory_metadata_json,
 		        s.metadata_json AS session_metadata_json, s.cwd, s.git_branch, s.git_remote, s.project
 		 ${source.fromAndWhere}`,
 	);
@@ -1397,13 +1410,52 @@ function previewRepositoryIdentityResolver(identities: ReadonlyMap<string, strin
 	};
 }
 
+/** How many memories make one move, and how many of them are private. */
+interface MoveCount {
+	memoryCount: number;
+	privateMemoryCount: number;
+	/**
+	 * False while every shared memory reaches the members of both Spaces and every
+	 * private one reaches no other device in either. True when a memory breaks that,
+	 * which takes a personal Space on one side of the move. The device lists of the two
+	 * Spaces then do not say who receives it.
+	 */
+	reachDiffers: boolean;
+}
+
+/** Adds one memory that moves from `oldScopeId` to `newScopeId` to the count of that move. */
+function countMove(
+	changes: Map<string, MoveCount>,
+	row: PreviewMemoryScopeRow,
+	move: { oldScopeId: string; newScopeId: string },
+): void {
+	const change = JSON.stringify([move.oldScopeId, move.newScopeId]);
+	const columns = { ...row, metadata_json: row.memory_metadata_json };
+	const before = storedMemoryReach(columns, move.oldScopeId);
+	const after = storedMemoryReach(columns, move.newScopeId);
+	const membersReceive = !after.private;
+	const count = changes.get(change) ?? {
+		memoryCount: 0,
+		privateMemoryCount: 0,
+		reachDiffers: false,
+	};
+	changes.set(change, {
+		memoryCount: count.memoryCount + 1,
+		privateMemoryCount: count.privateMemoryCount + Number(after.private),
+		reachDiffers:
+			count.reachDiffers ||
+			before.reachesMembers !== membersReceive ||
+			after.reachesMembers !== membersReceive,
+	});
+}
+
 function changedScopesAfterMappingTransition(
 	db: Database,
 	id: number,
 	deviceId: string,
 	oldMappings: ProjectScopeSettingsMapping[],
 	newMappings: ProjectScopeSettingsMapping[],
-): Map<string, number> {
+): Map<string, MoveCount> {
 	const identities = repositoryIdentitiesByWorkspace(db, {
 		knownRepositoryIdentities: knownRepositoryIdentitiesForMappings([
 			...oldMappings,
@@ -1419,7 +1471,7 @@ function changedScopesAfterMappingTransition(
 	const oldConflicts = new Map<string, boolean>();
 	const newConflicts = new Map<string, boolean>();
 	// Each old and new Space pair, with how many of this device's memories make that move.
-	const changes = new Map<string, number>();
+	const changes = new Map<string, MoveCount>();
 	const mappingIds = new Set([id]);
 	const repositoryIdentity = previewRepositoryIdentityResolver(identities);
 	for (const row of sourceOwnedMemoryRowsForScopePreview(db, deviceId)) {
@@ -1451,8 +1503,7 @@ function changedScopesAfterMappingTransition(
 		)
 			continue;
 		if (after.scopeId === oldScopeId) continue;
-		const change = JSON.stringify([oldScopeId, after.scopeId]);
-		changes.set(change, (changes.get(change) ?? 0) + 1);
+		countMove(changes, row, { oldScopeId, newScopeId: after.scopeId });
 	}
 	return changes;
 }
@@ -1461,6 +1512,8 @@ interface ScopeMove {
 	previousScopeId: string;
 	scopeId: string;
 	memoryCount?: number;
+	privateMemoryCount?: number;
+	reachDiffers?: boolean;
 }
 
 /** The message and device lists for memories that move between Spaces, one entry per move. */
@@ -1475,6 +1528,8 @@ function scopeMovesAccess(
 			toScopeId: move.scopeId,
 			localDeviceId: deviceId,
 			memoryCount: move.memoryCount,
+			privateMemoryCount: move.privateMemoryCount,
+			reachDiffers: move.reachDiffers,
 		}),
 	);
 	return {
@@ -1491,10 +1546,16 @@ function scopeMovesAccess(
 }
 
 /** The counted moves in a stable order: by old Space, then by new Space. */
-function countedScopeMoves(changes: ReadonlyMap<string, number>): Required<ScopeMove>[] {
-	return [...changes].sort(byChangeKey).map(([change, memoryCount]) => {
+function countedScopeMoves(changes: ReadonlyMap<string, MoveCount>): Required<ScopeMove>[] {
+	return [...changes].sort(byChangeKey).map(([change, count]) => {
 		const [previousScopeId, scopeId] = JSON.parse(change) as [string, string];
-		return { previousScopeId, scopeId, memoryCount };
+		return {
+			previousScopeId,
+			scopeId,
+			memoryCount: count.memoryCount,
+			privateMemoryCount: count.privateMemoryCount,
+			reachDiffers: count.reachDiffers,
+		};
 	});
 }
 
@@ -1505,7 +1566,7 @@ function movesByDestination(moves: readonly Required<ScopeMove>[]): Required<Sco
 	return [...groups.values()];
 }
 
-function byChangeKey(left: [string, number], right: [string, number]): number {
+function byChangeKey(left: [string, unknown], right: [string, unknown]): number {
 	return left[0] < right[0] ? -1 : Number(left[0] > right[0]);
 }
 

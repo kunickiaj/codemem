@@ -8,6 +8,9 @@
  * refresh, so it counts toward who gains and never toward who already had access.
  * Per-pairing Project filters are not applied, so a listed device is one that can receive
  * the memories, from this device or from another member.
+ *
+ * A private memory filed in a shared Space reaches no other device, so the counts say how
+ * many of the memories are private and the device lists apply to the rest.
  */
 
 import { storeHasCoordinatorHistory } from "./coordinator-history.js";
@@ -32,6 +35,11 @@ export interface SpaceAccessChange {
 	to_scope_id: string;
 	/** Memories this device wrote that change Space. Null when they were not counted. */
 	memory_count: number | null;
+	/**
+	 * How many of them are private. No other device receives those, in the old Space or
+	 * the new one. Null when they were not counted.
+	 */
+	private_memory_count: number | null;
 	/** Members of the new Space that are not members of the old one. */
 	gaining_devices: SpaceAccessDevice[];
 	/** Members of the old Space that are not members of the new one. */
@@ -44,6 +52,12 @@ export interface SpaceAccessChange {
 	 * device lists can then be incomplete.
 	 */
 	members_known: boolean;
+	/**
+	 * False when some memory that moves does not go to the members of the Space it is
+	 * filed in, which takes a personal Space on one side of the move. The device lists
+	 * then do not say which devices receive the memories.
+	 */
+	recipients_known: boolean;
 }
 
 export interface SpaceAccessChangeInput {
@@ -52,6 +66,9 @@ export interface SpaceAccessChangeInput {
 	/** This device, which is left out of both lists. Read from the store when omitted. */
 	localDeviceId?: string | null;
 	memoryCount?: number | null;
+	privateMemoryCount?: number | null;
+	/** True when some memory that moves does not go to the members of the Space it is filed in. */
+	reachDiffers?: boolean;
 }
 
 interface SpaceMembers {
@@ -159,6 +176,30 @@ function deviceNames(db: Database): Map<string, string> {
 	);
 }
 
+/**
+ * Everything a change tells the person, with device IDs in place of names. A confirmation
+ * is bound to this, so it stops being valid when a count or a device list changes.
+ */
+export function spaceAccessChangeFacts(change: SpaceAccessChange): unknown[] {
+	return [
+		change.from_scope_id,
+		change.to_scope_id,
+		change.memory_count,
+		change.private_memory_count,
+		change.gaining_devices.map((device) => device.device_id),
+		change.losing_devices.map((device) => device.device_id),
+		change.shared_with_others,
+		change.members_known,
+		change.recipients_known,
+	];
+}
+
+/** The private count, never more than the memories that move. Null when not counted. */
+function clampedPrivateCount(input: SpaceAccessChangeInput): number | null {
+	if (input.memoryCount == null || input.privateMemoryCount == null) return null;
+	return Math.max(0, Math.min(input.privateMemoryCount, input.memoryCount));
+}
+
 export function spaceAccessChange(db: Database, input: SpaceAccessChangeInput): SpaceAccessChange {
 	const self = input.localDeviceId ?? localDeviceId(db);
 	const from = spaceMembers(db, input.fromScopeId, self);
@@ -173,12 +214,14 @@ export function spaceAccessChange(db: Database, input: SpaceAccessChangeInput): 
 		from_scope_id: input.fromScopeId,
 		to_scope_id: input.toScopeId,
 		memory_count: input.memoryCount ?? null,
+		private_memory_count: clampedPrivateCount(input),
 		gaining_devices: named(
 			[...canReceiveNew].filter((deviceId) => !hadAccess.has(deviceId)).sort(),
 		),
 		losing_devices: named(from.receiving.filter((deviceId) => !canReceiveNew.has(deviceId))),
 		shared_with_others: hadAccess.size > 0 || canReceiveNew.size > 0,
 		members_known: from.known && to.known,
+		recipients_known: !input.reachDiffers,
 	};
 }
 
@@ -204,31 +247,69 @@ function deviceList(devices: readonly SpaceAccessDevice[]): string {
 	return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-function movedSentence(count: number | null, from: string, to: string): string {
-	if (count === null) return `Any memories this device wrote move from ${from} to ${to}.`;
-	if (count === 1) return `1 memory this device wrote moves from ${from} to ${to}.`;
-	return `${count.toLocaleString("en-US")} memories this device wrote move from ${from} to ${to}.`;
+function count(value: number): string {
+	return value.toLocaleString("en-US");
+}
+
+function movedSentence(change: SpaceAccessChange, from: string, to: string): string {
+	const total = change.memory_count;
+	const privateCount = change.private_memory_count ?? 0;
+	if (total === null) return `Any memories this device wrote move from ${from} to ${to}.`;
+	const where = `from ${from} to ${to}`;
+	if (privateCount > 0 && privateCount === total) {
+		const what = total === 1 ? "1 private memory" : `${count(total)} private memories`;
+		return `${what} this device wrote ${total === 1 ? "moves" : "move"} ${where}.`;
+	}
+	const moved =
+		total === 1
+			? `1 memory this device wrote moves ${where}`
+			: `${count(total)} memories this device wrote move ${where}`;
+	return privateCount > 0 ? `${moved}, ${count(privateCount)} of them private.` : `${moved}.`;
+}
+
+/**
+ * How to name, as the object of a sentence, the memories the listed devices receive, or
+ * null when they receive none because every memory that moves is private.
+ */
+function receivedObject(change: SpaceAccessChange): string | null {
+	const total = change.memory_count;
+	// Not counted: some of the memories can be private, and those reach no other device.
+	if (total === null) return "the ones that are not private";
+	const privateMemories = change.private_memory_count ?? 0;
+	const shared = total - privateMemories;
+	if (shared === 0) return null;
+	if (privateMemories === 0) return total === 1 ? "it" : "them";
+	return shared === 1 ? "the 1 shared one" : `the ${count(shared)} shared ones`;
 }
 
 function gainSentence(change: SpaceAccessChange): string {
-	if (!change.gaining_devices.length) return "";
-	const object = change.memory_count === 1 ? "it" : "them";
+	const object = receivedObject(change);
+	if (!change.recipients_known || !change.gaining_devices.length || !object) return "";
 	return `${deviceList(change.gaining_devices)} will receive ${object}.`;
 }
 
 function lossSentence(change: SpaceAccessChange): string {
-	const count = change.losing_devices.length;
-	if (!count) return "";
-	const one = count === 1;
-	const object = change.memory_count === 1 ? "it" : "them";
+	const object = receivedObject(change);
+	const devices = change.losing_devices.length;
+	if (!change.recipients_known || !devices || !object) return "";
+	const one = devices === 1;
 	const verb = one ? "stops" : "stop";
 	const place = one ? "that device" : "those devices";
 	return `${deviceList(change.losing_devices)} ${verb} receiving ${object}. Copies already on ${place} stay.`;
 }
 
 function membershipSentence(change: SpaceAccessChange): string {
+	if (!change.recipients_known) {
+		return "This device can't tell which devices receive these memories.";
+	}
 	if (!change.members_known) {
 		return "This device can't tell who receives one of these Spaces, so other devices can be affected.";
+	}
+	// Every memory that moves is private, so membership of either Space changes nothing.
+	if (receivedObject(change) === null) {
+		return change.memory_count === 1
+			? "No other device receives it."
+			: "No other device receives them.";
 	}
 	if (change.gaining_devices.length || change.losing_devices.length) return "";
 	if (!change.shared_with_others) return "No other device receives either Space.";
@@ -241,7 +322,7 @@ export function describeSpaceAccessChange(
 	labels: { from: string; to: string },
 ): string {
 	return [
-		movedSentence(change.memory_count, labels.from, labels.to),
+		movedSentence(change, labels.from, labels.to),
 		gainSentence(change),
 		lossSentence(change),
 		membershipSentence(change),
