@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.50.6] - 2026-12-10
+
+0.50.6 closes three gaps in who can join a coordinator group and under whose name, keeps Team exclusions through a merge, and says which devices gain or lose memories before a Project changes Space. Two of the fixes run on the coordinator, so deploy the coordinator as well as upgrading devices.
+
+### Added
+
+- Before a Project's Space changes, the check in Projects says how many memories move and which devices start or stop receiving them. ([#3192](https://github.com/kunickiaj/codemem/pull/3192))
+
+### Security
+
+- The coordinator refuses a Project invitation whose acceptance names an Identity that another device already uses. A new device joins an existing Identity through an add-device invitation or sign-in, and the Viewer and the CLI say so when an acceptance is refused. This takes effect once the coordinator runs 0.50.6. ([#3193](https://github.com/kunickiaj/codemem/pull/3193))
+- A device that an admin turned off in a coordinator group stays off when it accepts a legacy invitation again, and such an acceptance can no longer replace an enrolled device's key. `codemem coordinator device enable` is still how a device is turned back on. This takes effect once the coordinator runs 0.50.6. ([#3195](https://github.com/kunickiaj/codemem/pull/3195))
+- The coordinator compares the admin secret in constant time on every admin route. ([#3194](https://github.com/kunickiaj/codemem/pull/3194))
+
+### Fixed
+
+- Merging two people keeps the Team exclusions of the devices that move. Before, a Team that takes all of a member's devices started sending to a device its owner had excluded. ([#3196](https://github.com/kunickiaj/codemem/pull/3196))
+
 ## [0.50.5] - 2026-12-09
 
 0.50.5 lets a Team admin choose which member devices receive a Team, and fixes sync and Sharing problems found while bringing several devices in two Teams onto 0.50.
