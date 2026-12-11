@@ -1,73 +1,16 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Database as DatabaseType, Statement } from "better-sqlite3";
+import type { Database as DatabaseType } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectCoordinator } from "./better-sqlite-coordinator-store.js";
 import type { CoordinatorRequestVerifier } from "./coordinator-api.js";
+import { sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
 import { createD1CoordinatorApp } from "./d1-coordinator-runtime.js";
-import {
-	D1CoordinatorStore,
-	type D1DatabaseLike,
-	type D1PreparedStatementLike,
-} from "./d1-coordinator-store.js";
+import { D1CoordinatorStore, type D1DatabaseLike } from "./d1-coordinator-store.js";
 import { connect } from "./db.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 import { initTestSchema } from "./test-utils.js";
-
-class SqliteD1Statement implements D1PreparedStatementLike {
-	private bound: unknown[] = [];
-
-	constructor(private readonly statement: Statement) {}
-
-	bind(...values: unknown[]): D1PreparedStatementLike {
-		this.bound = values;
-		return this;
-	}
-
-	async first<T = unknown>(): Promise<T | null> {
-		return (this.statement.get(...this.bound) as T | undefined) ?? null;
-	}
-
-	async run(): Promise<unknown> {
-		const result = this.statement.run(...this.bound);
-		return { meta: { changes: result.changes } };
-	}
-
-	executeRunSync(): unknown {
-		const result = this.statement.run(...this.bound);
-		return { meta: { changes: result.changes } };
-	}
-
-	async all<T = unknown>(): Promise<{ results?: T[] }> {
-		return { results: this.statement.all(...this.bound) as T[] };
-	}
-
-	async raw<T = unknown>(): Promise<T[]> {
-		return this.statement.raw(true).all(...this.bound) as T[];
-	}
-}
-
-class SqliteD1Database implements D1DatabaseLike {
-	constructor(private readonly db: DatabaseType) {}
-
-	prepare(query: string): D1PreparedStatementLike {
-		return new SqliteD1Statement(this.db.prepare(query));
-	}
-
-	async batch(statements: D1PreparedStatementLike[]): Promise<unknown[]> {
-		return this.db.transaction(() => {
-			const results: unknown[] = [];
-			for (const statement of statements) {
-				if (!(statement instanceof SqliteD1Statement)) {
-					throw new Error("Unsupported D1 statement test double.");
-				}
-				results.push(statement.executeRunSync());
-			}
-			return results;
-		})();
-	}
-}
 
 describe("createD1CoordinatorApp", () => {
 	let tmpDir: string;
@@ -77,7 +20,7 @@ describe("createD1CoordinatorApp", () => {
 	beforeEach(() => {
 		tmpDir = mkdtempSync(join(tmpdir(), "d1-coord-runtime-test-"));
 		db = connectCoordinator(join(tmpDir, "coordinator.sqlite"));
-		d1db = new SqliteD1Database(db);
+		d1db = sqliteD1(db);
 	});
 
 	afterEach(() => {

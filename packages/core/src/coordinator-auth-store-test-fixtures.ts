@@ -14,17 +14,51 @@ export type Store = BetterSqliteCoordinatorStore | D1CoordinatorStore;
 export type Backend = "SQLite" | "D1";
 export type Fixture = { store: Store; db: SqliteDatabase };
 
-// The existing D1 suite's adapter is private. Keep this local equivalent small:
-// every statement runs against SQLite and batch preserves D1 atomicity.
-export function sqliteD1(
-	db: SqliteDatabase,
-	hooks: {
-		beforeFirst?: () => void;
-		beforeRead?: (query: string, values: readonly unknown[]) => void;
-		beforeWrite?: (query: string, values: readonly unknown[]) => void;
-		beforeBatch?: (statements: readonly { query: string; values: readonly unknown[] }[]) => void;
-	} = {},
-): D1DatabaseLike {
+/** D1 refuses a statement with more bound values than this. */
+export const D1_MAX_BOUND_VALUES = 100;
+/** D1 refuses a statement longer than this many bytes. */
+export const D1_MAX_STATEMENT_BYTES = 100_000;
+
+/**
+ * Throws when D1 would refuse the statement for its size. SQLite accepts 32,766 bound
+ * values and far longer statements, so a stand-in that skips this passes statements the
+ * deployed coordinator cannot run.
+ */
+export function assertWithinD1Limits(query: string, values: readonly unknown[] = []): void {
+	if (values.length > D1_MAX_BOUND_VALUES) {
+		throw new Error(
+			`D1 allows ${D1_MAX_BOUND_VALUES} bound values per statement; this one binds ${values.length}.`,
+		);
+	}
+	const bytes = Buffer.byteLength(query, "utf8");
+	if (bytes > D1_MAX_STATEMENT_BYTES) {
+		throw new Error(
+			`D1 allows statements of ${D1_MAX_STATEMENT_BYTES} bytes; this one has ${bytes}.`,
+		);
+	}
+}
+
+/** Callbacks a test uses to watch or interrupt what the stand-in runs. */
+interface SqliteD1Hooks {
+	beforeFirst?: () => void;
+	beforeRead?: (query: string, values: readonly unknown[]) => void;
+	beforeWrite?: (query: string, values: readonly unknown[]) => void;
+	beforeBatch?: (statements: readonly { query: string; values: readonly unknown[] }[]) => void;
+}
+
+/** Calls what the stand-in recorded for a statement it prepared. */
+function recorded<T>(
+	records: WeakMap<D1PreparedStatementLike, () => T>,
+	statement: D1PreparedStatementLike,
+): T {
+	const read = records.get(statement);
+	if (!read) throw new Error("Unknown test statement");
+	return read();
+}
+
+// A D1 binding over SQLite for tests: every statement runs against SQLite, batch keeps
+// D1's atomicity, and a statement over D1's size limits is refused.
+export function sqliteD1(db: SqliteDatabase, hooks: SqliteD1Hooks = {}): D1DatabaseLike {
 	const executions = new WeakMap<D1PreparedStatementLike, () => unknown>();
 	const bindings = new WeakMap<
 		D1PreparedStatementLike,
@@ -32,6 +66,7 @@ export function sqliteD1(
 	>();
 	return {
 		prepare(query) {
+			assertWithinD1Limits(query);
 			let values: unknown[] = [];
 			const run = () => {
 				// D1 prepares at execution: earlier statements in the same atomic
@@ -46,6 +81,7 @@ export function sqliteD1(
 			};
 			const adapter: D1PreparedStatementLike = {
 				bind(...bound) {
+					assertWithinD1Limits(query, bound);
 					values = bound;
 					return adapter;
 				},
@@ -73,20 +109,8 @@ export function sqliteD1(
 			return adapter;
 		},
 		async batch(statements) {
-			hooks.beforeBatch?.(
-				statements.map((statement) => {
-					const binding = bindings.get(statement);
-					if (!binding) throw new Error("Unknown test statement");
-					return binding();
-				}),
-			);
-			return db.transaction(() =>
-				statements.map((statement) => {
-					const run = executions.get(statement);
-					if (!run) throw new Error("Unknown test statement");
-					return run();
-				}),
-			)();
+			hooks.beforeBatch?.(statements.map((statement) => recorded(bindings, statement)));
+			return db.transaction(() => statements.map((statement) => recorded(executions, statement)))();
 		},
 	};
 }
