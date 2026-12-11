@@ -108,9 +108,58 @@ export interface CoordinatorStoreHarnessContext<
 	cleanup: () => Promise<void> | void;
 }
 
+type ContractRowEdits = Pick<
+	CoordinatorStoreHarnessContext,
+	| "clearInviteReviewedIntent"
+	| "setInviteAssignedIdentity"
+	| "setEnrollmentIdentity"
+	| "revokeInvite"
+>;
+
+/** The row edits the contract makes behind the store's back, for a store whose tables SQL reaches. */
+export function coordinatorStoreContractRowEdits(
+	run: (sql: string, ...values: (string | null)[]) => Promise<unknown> | unknown,
+): ContractRowEdits {
+	return {
+		clearInviteReviewedIntent: async (inviteId) => {
+			await run(
+				"UPDATE coordinator_invites SET reviewed_intent_json = NULL WHERE invite_id = ?",
+				inviteId,
+			);
+		},
+		setInviteAssignedIdentity: async (inviteId, identityId) => {
+			await run(
+				"UPDATE coordinator_invites SET assigned_identity_id = ? WHERE invite_id = ?",
+				identityId,
+				inviteId,
+			);
+		},
+		setEnrollmentIdentity: async (groupId, deviceId, identityId) => {
+			await run(
+				"UPDATE enrolled_devices SET identity_id = ? WHERE group_id = ? AND device_id = ?",
+				identityId,
+				groupId,
+				deviceId,
+			);
+		},
+		revokeInvite: async (inviteId, revokedAt) => {
+			await run(
+				"UPDATE coordinator_invites SET revoked_at = ? WHERE invite_id = ?",
+				revokedAt,
+				inviteId,
+			);
+		},
+	};
+}
+
+/** What a store's test file gives the contract for each test: now, or after it has reset a shared database. */
+type ContractSetup<TStore extends CoordinatorStore> = () =>
+	| CoordinatorStoreHarnessContext<TStore>
+	| Promise<CoordinatorStoreHarnessContext<TStore>>;
+
 export function runCoordinatorStoreContract<TStore extends CoordinatorStore>(
 	label: string,
-	setup: () => CoordinatorStoreHarnessContext<TStore>,
+	setup: ContractSetup<TStore>,
 ): void {
 	describe(label, () => {
 		let effectSequence = 0;
@@ -120,7 +169,7 @@ export function runCoordinatorStoreContract<TStore extends CoordinatorStore>(
 		async function withContext(
 			run: (ctx: CoordinatorStoreHarnessContext<TStore>) => Promise<void> | void,
 		) {
-			const ctx = setup();
+			const ctx = await setup();
 			try {
 				await run(ctx);
 			} finally {
