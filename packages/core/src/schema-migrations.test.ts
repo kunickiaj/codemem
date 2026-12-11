@@ -1,0 +1,157 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	applySchemaMigrations,
+	assertSchemaMigrationsOrdered,
+	SCHEMA_MIGRATIONS,
+	type SchemaMigration,
+} from "./schema-migrations.js";
+
+let db: InstanceType<typeof Database>;
+beforeEach(() => {
+	db = new Database(":memory:");
+});
+afterEach(() => db.close());
+
+const tables = () =>
+	db
+		.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+		.pluck()
+		.all() as string[];
+const ledger = () => db.prepare("SELECT id, name FROM schema_migrations ORDER BY id").all();
+const createTable = (id: number, table: string): SchemaMigration => ({
+	id,
+	name: `create_${table}`,
+	up: (store) => store.exec(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY)`),
+});
+const first = createTable(1, "first");
+const second = createTable(2, "second");
+const third = createTable(3, "third");
+
+describe("applySchemaMigrations", () => {
+	it("writes nothing to a store when the list is empty", () => {
+		expect(applySchemaMigrations(db, [])).toEqual([]);
+		expect(tables()).toEqual([]);
+	});
+
+	it("runs every step in order on a store with no ledger and records each", () => {
+		const order: number[] = [];
+		const tracked = [first, second].map((step) => ({
+			...step,
+			up: (store: InstanceType<typeof Database>) => {
+				order.push(step.id);
+				step.up(store);
+			},
+		}));
+
+		expect(applySchemaMigrations(db, tracked)).toEqual([1, 2]);
+
+		expect(order).toEqual([1, 2]);
+		expect(tables()).toEqual(["first", "schema_migrations", "second"]);
+		expect(ledger()).toEqual([
+			{ id: 1, name: "create_first" },
+			{ id: 2, name: "create_second" },
+		]);
+	});
+
+	it("runs a step once, however often the store is opened", () => {
+		applySchemaMigrations(db, [first]);
+		const changes = db.prepare("SELECT total_changes()").pluck().get();
+
+		expect(applySchemaMigrations(db, [first])).toEqual([]);
+		expect(db.prepare("SELECT total_changes()").pluck().get()).toBe(changes);
+	});
+
+	it("runs only the steps a store lacks when a later release adds some", () => {
+		applySchemaMigrations(db, [first]);
+
+		expect(applySchemaMigrations(db, [first, second, third])).toEqual([2, 3]);
+		expect(tables()).toEqual(["first", "schema_migrations", "second", "third"]);
+	});
+
+	it("keeps none of the pending steps when one of them fails", () => {
+		applySchemaMigrations(db, [first]);
+		const failing: SchemaMigration = {
+			id: 3,
+			name: "fails",
+			up: () => {
+				throw new Error("step failed");
+			},
+		};
+
+		expect(() => applySchemaMigrations(db, [first, second, failing])).toThrow("step failed");
+
+		expect(tables()).toEqual(["first", "schema_migrations"]);
+		expect(ledger()).toEqual([{ id: 1, name: "create_first" }]);
+		expect(applySchemaMigrations(db, [first, second, third])).toEqual([2, 3]);
+	});
+
+	it("refuses a store whose record names another change for a number", () => {
+		applySchemaMigrations(db, [first]);
+		const renamed = { ...first, name: "create_something_else" };
+
+		expect(() => applySchemaMigrations(db, [renamed, second])).toThrow(
+			'schema_migrations_ledger_mismatch: step 1 is recorded as "create_first" and this codemem calls it "create_something_else"',
+		);
+		expect(tables()).toEqual(["first", "schema_migrations"]);
+	});
+
+	it("refuses a store whose record skips a number", () => {
+		applySchemaMigrations(db, [first, second]);
+		db.prepare("DELETE FROM schema_migrations WHERE id = 1").run();
+
+		expect(() => applySchemaMigrations(db, [first, second, third])).toThrow(
+			"schema_migrations_ledger_gap: step 1",
+		);
+		expect(tables()).not.toContain("third");
+	});
+
+	it("runs nothing on a store that a later release has taken further", () => {
+		applySchemaMigrations(db, [first, second, third]);
+		const changes = db.prepare("SELECT total_changes()").pluck().get();
+
+		expect(applySchemaMigrations(db, [first, second])).toEqual([]);
+		expect(db.prepare("SELECT total_changes()").pluck().get()).toBe(changes);
+	});
+
+	it("finds nothing to run after another connection ran the steps", () => {
+		const directory = mkdtempSync(join(tmpdir(), "schema-migrations-"));
+		const one = new Database(join(directory, "store.sqlite"));
+		const two = new Database(join(directory, "store.sqlite"));
+		try {
+			expect(applySchemaMigrations(one, [first, second])).toEqual([1, 2]);
+			expect(applySchemaMigrations(two, [first, second])).toEqual([]);
+			expect(two.prepare("SELECT COUNT(*) FROM schema_migrations").pluck().get()).toBe(2);
+		} finally {
+			one.close();
+			two.close();
+			rmSync(directory, { recursive: true });
+		}
+	});
+});
+
+describe("assertSchemaMigrationsOrdered", () => {
+	it.each([
+		["a list that starts above 1", [second]],
+		["a list that skips a number", [first, third]],
+		["a list that repeats a number", [first, { ...second, id: 1 }]],
+		["a list out of order", [second, first]],
+	])("refuses %s before it touches the store", (_name, steps) => {
+		expect(() => applySchemaMigrations(db, steps)).toThrow(/^schema_migrations_out_of_order/);
+		expect(tables()).toEqual([]);
+	});
+
+	it.each([
+		["two steps with one name", [first, { ...second, name: first.name }]],
+		["a step with no name", [{ ...first, name: "" }]],
+	])("refuses %s", (_name, steps) => {
+		expect(() => assertSchemaMigrationsOrdered(steps)).toThrow(/^schema_migrations_name_invalid/);
+	});
+
+	it("accepts the released list", () => {
+		expect(() => assertSchemaMigrationsOrdered(SCHEMA_MIGRATIONS)).not.toThrow();
+	});
+});

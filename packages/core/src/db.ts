@@ -60,6 +60,7 @@ import {
 	ensureSyncPeerSignatureStateSchema,
 } from "./schema-bootstrap.js";
 import { columnExists, tableExists } from "./schema-lookups.js";
+import { applySchemaMigrations } from "./schema-migrations.js";
 import { ensureSyncStatusIndexes } from "./sync-status-indexes.js";
 import { ensureSyncTransferActivitySchema } from "./sync-transfer-activity.js";
 import { ensureSyncPeerTransportPolicySchema } from "./sync-transport-policy.js";
@@ -1228,6 +1229,8 @@ export function ensureAdditiveSchemaCompatibility(db: DatabaseType): void {
 		promoteLegacySchemaVersion(db);
 		markSchemaCompatApplied(db);
 	}
+	// After the baseline above is in place, which every numbered step builds on.
+	applySchemaMigrations(db);
 	deleteLeftoverReplicationCursors(db);
 }
 

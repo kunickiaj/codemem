@@ -15,6 +15,7 @@ import { ensurePeerProjectFilterRetentionSchema } from "./peer-project-filter-re
 import { ensurePeerRemovalCheckState } from "./peer-removal-check-state.js";
 import { ensureProjectInventoryIndex } from "./project-inventory-index.js";
 import { ensureRawEventFlushClaimSchema } from "./raw-event-flush-claim-schema.js";
+import { applySchemaMigrations } from "./schema-migrations.js";
 import { summaryLikeSqlPredicate } from "./summary-memory.js";
 import { ensureSyncStatusIndexes } from "./sync-status-indexes.js";
 import { ensureSyncPeerTransportPolicySchema } from "./sync-transport-policy.js";
@@ -954,6 +955,8 @@ export function bootstrapSchema(db: Database): void {
 		assertBootstrapTablesCreated(db);
 		db.pragma(`user_version = ${SCHEMA_VERSION}`);
 	}).immediate();
+	// A new store takes the same numbered steps as an upgraded one.
+	applySchemaMigrations(db);
 
 	// sqlite-vec support is optional/best-effort. Keep it outside the core
 	// bootstrap transaction so an unavailable extension cannot produce a
