@@ -187,9 +187,9 @@ The memories then sync with the people in the Space you move them to.
 ### Move shared Projects to per-Project sharing
 
 Before 0.50, a Team could share multiple Projects through one older shared setup. Per-Project sharing gives
-each Project its own sharing. Codemem no longer starts these moves: use
-[Move Spaces into Projects](#move-spaces-into-projects) instead. A device still finishes a move the coordinator
-recorded during the beta. Once a Project moves, codemem can't move it back to the older shared setup.
+each Project its own sharing. Codemem no longer starts or finishes these moves: use
+[Move Spaces into Projects](#move-spaces-into-projects) instead. Finish a move started in the 0.50.0 beta on 0.50.7
+before you upgrade past it.
 
 #### Check each device first
 
@@ -255,52 +255,6 @@ it back, unpair one device that holds it and pair it again: in **Devices**, use 
 with it, or run `codemem sync peers remove <device>` and pair again. Unpairing deletes this device's sync progress
 for that device, so the next sync copies each shared Project from it again, including the memories this device
 wrote.
-
-#### Finish a move started in the beta
-
-Codemem doesn't start new moves, and the coordinator no longer accepts move requests, including from devices
-still running the beta. If you already started a move during the beta, upgrade the devices that hold the
-coordinator admin secret first. Keep the existing setting on for devices that still need to adopt a move the
-coordinator committed. Upgrade any admin device still running the beta: until you do, it sends a move request the
-coordinator refuses on every sync, and it never starts the move.
-
-With the setting on, a device that starts checks the coordinator for Project moves before it answers other devices
-or sends them anything. It waits for that check for up to 15 seconds. `codemem sync once` and **Sync now** check
-first too, and move this device's memories in Projects that have moved before they contact any other device.
-`codemem sync once` does that even while the service is stopped. Until a device has moved the memories it wrote in
-a Project that has moved, it doesn't send them to other devices through the older shared setup, so a device that
-was offline during a move doesn't leak them to someone who lost access. Other memories in the older shared setup
-keep syncing while those wait.
-
-#### Limits of beta moves
-
-- **A Project moves only after a device has worked in it with a Git remote that codemem can send.** That's the
-  admin device, or another device with the setting on that reported it during the beta. Until then its memories
-  keep syncing through the older shared setup, and **Projects** lists copies it can't match to a Project.
-- **A new memory with no Project stays on the device that wrote it.** It isn't shared. Only memories that older
-  releases already shared without a Project move, as **Unassigned**.
-- **A person removed from a Team can still receive Projects that haven't moved**, through the older shared setup.
-  After a Project moves, deactivating a person or removing them from the Team takes their devices
-  off it on the next pass, unless they still receive it through another share.
-- **Sharing with a person covers their active devices.** This can include a device taken off the older shared
-  setup by hand. The report lists each added device as `<device> will start receiving this Project.` Remove a
-  device in **Devices** to keep it out.
-- **A device needs an active person to receive a moved Project.** Normally an unlinked device makes the Project
-  wait until you link or remove it. A deactivated person's device is left out without making the Project wait.
-  If a device without an active person joins during the move, the admin device removes it from the Project
-  afterwards.
-- **The admin device that requested a move finishes it.** If that device is lost before it finishes, open the
-  Project on another admin device so it can identify the Project and finish the move.
-- **An admin device finishes a move it requested even with migration off.** A move another admin device
-  requested finishes only with migration on.
-- **A device that loses access before it finishes moving its own memories keeps them locally, unsent.** They
-  move and sync if the Project is shared with that device again.
-- **Two Git addresses that differ only by a custom port can look like the same repository.** If both appear in
-  the same group, codemem leaves any unmoved Project in its older shared setup.
-- **A Project already moved in one coordinator group can stay in its older setup in another.** The same admin
-  device can't assign it to both.
-- **Memories this device already stored more than once stay duplicated.** The move leaves those copies as they
-  are, and sync sends none of them until all but one are removed. `codemem sync duplicates` lists them.
 
 ## Coordinator authentication and account-management upgrades
 

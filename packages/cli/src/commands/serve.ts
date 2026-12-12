@@ -20,7 +20,6 @@ import {
 	readSpaceMigrationSelection,
 	readViewerWriterLockOwner,
 	recordConfiguredCoordinatorHistory,
-	refreshProjectMovesBeforeSync,
 	resolveCodememConfigPath,
 	resolveDbPath,
 	resolveKeyPaths,
@@ -1178,7 +1177,6 @@ function startServeSyncDaemon(options: {
 	status.detail = "Starting sync in background";
 	void relay?.refresh();
 	void runSyncDaemon({
-		projectMovesStartupAttempted: true,
 		spaceMigrationSelection: syncConfig.spaceMigrationSelection,
 		dbPath: resolveDbPath(options.invocation.dbPath ?? undefined),
 		intervalS: syncConfig.syncIntervalS,
@@ -1416,11 +1414,6 @@ async function startupSyncConfig(config: Record<string, unknown>, store: MemoryS
 	if (selection) {
 		// A restart must hold the selected Spaces before opening any sync transport.
 		holdSelectedSpaces(store.db, selection);
-	} else {
-		await refreshProjectMovesBeforeSync(store.db, syncConfig, {
-			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
-			dbPath: store.dbPath,
-		});
 	}
 	return syncConfig;
 }

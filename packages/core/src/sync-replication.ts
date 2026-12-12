@@ -65,10 +65,6 @@ import {
 	projectMoveDeletionEvidence,
 	retainPersonMoveDelete,
 } from "./project-move-deletion-evidence.js";
-import {
-	createOutgoingProjectMoveCheck,
-	type OutgoingProjectMoveCheck,
-} from "./project-move-device.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -1796,7 +1792,6 @@ function snapshotItemForPeer(
 	importKey: string,
 	options: LoadMemorySnapshotPageForPeerOptions,
 	duplicated: ReadonlySet<string>,
-	projectMovePending?: OutgoingProjectMoveCheck,
 ): SyncMemorySnapshotItem | null {
 	const payload = unretiredSnapshotPayload(db, row.memory, options.sourceDeviceId);
 	if (!payload) return null;
@@ -1806,8 +1801,7 @@ function snapshotItemForPeer(
 		project: row.sessionProject,
 		scopeId: cleanText(row.memory.scope_id),
 	};
-	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, projectMovePending))
-		return null;
+	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated)) return null;
 	if (snapshotCopyCutoffRefuses(db, copy.scopeId, row.memory.id, importKey, options)) return null;
 	const deleted = Boolean(row.memory.deleted_at) || row.memory.active === 0;
 	const clock = [
@@ -2046,7 +2040,6 @@ function readMemorySnapshotPage(
 		limit,
 		maxBytes: options.maxBytes ?? SYNC_PAGE_MAX_BYTES,
 		receipts,
-		projectMovePending: createOutgoingProjectMoveCheck(db),
 	};
 	const rowsAfter = scopedSnapshotRowsReader(db, effectiveScopeId);
 	// Scan at least a page's worth of rows to limit keyset round trips.
@@ -2102,7 +2095,6 @@ interface ScopedSnapshotFill {
 	limit: number;
 	maxBytes: number;
 	receipts: ReturnType<typeof scopedSnapshotReceiptWindow>;
-	projectMovePending: OutgoingProjectMoveCheck;
 }
 
 function fillScopedSnapshotBatch(
@@ -2115,14 +2107,7 @@ function fillScopedSnapshotBatch(
 	for (const [index, row] of rows.entries()) {
 		const importKey = String(row.memory.import_key ?? "").trim();
 		if (!importKey) continue;
-		const raw = snapshotItemForPeer(
-			db,
-			row,
-			importKey,
-			options,
-			duplicated,
-			page.projectMovePending,
-		);
+		const raw = snapshotItemForPeer(db, row, importKey, options, duplicated);
 		const candidate =
 			raw && (page.receipts ? page.receipts.prepare(raw) : { item: raw, pin: undefined });
 		if (candidate) {
@@ -3047,11 +3032,8 @@ function storedCopyRefusal(
 	copy: StoredMemoryCopy,
 	peerDeviceId: string | null,
 	duplicated: ReadonlySet<string>,
-	projectMovePending?: OutgoingProjectMoveCheck,
 ): OutboundRefusal | null {
 	const scope = { scope_id: copy.scopeId };
-	if (copy.scopeId && projectMovePending?.(copy.scopeId, copy.memoryId))
-		return { reason: "scope_filter", scope_id: copy.scopeId, projectMoveHeld: true };
 	if (storedCopyWithheld(copy, duplicated))
 		return { reason: "scope_filter", scope_id: copy.scopeId };
 	if (
@@ -3225,7 +3207,6 @@ interface OutboundPage {
 	duplicated: Set<string>;
 	localDeviceId: string | null;
 	coordinatorFree: CoordinatorFreeWindow;
-	projectMovePending: OutgoingProjectMoveCheck;
 	/** Scope authorization, read once per device and scope for the page. */
 	authorize: PeerScopeAuthorizationLookup;
 }
@@ -3263,7 +3244,6 @@ function outboundPage(
 		duplicated: duplicatedCopyKeys(db, memories),
 		localDeviceId: options.localDeviceId ?? null,
 		coordinatorFree: lane ? { open: lane.peerEligible() } : null,
-		projectMovePending: createOutgoingProjectMoveCheck(db),
 		authorize: pageAuthorizationLookup(db),
 	};
 }
@@ -3365,7 +3345,7 @@ function outboundDecision(
 		scopeId: cleanText(copy.row.scope_id),
 	};
 	const refusal =
-		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated, page.projectMovePending) ??
+		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated) ??
 		coordinatorFreeCopyRefusal(db, page, copy.row);
 	if (refusal) return { refusal };
 	return { op: { ...op, payload_json: toJson(currentOpPayload(op, payload, copy)) } };

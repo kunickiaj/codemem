@@ -9,7 +9,6 @@ import { connect } from "./db.js";
 import { relayPeerScopes } from "./relay-peer-reachability.js";
 import {
 	refreshConfiguredScopeMembershipCache,
-	refreshProjectMovesBeforeSync,
 	refreshScopeMembershipCache,
 } from "./scope-membership-cache.js";
 import {
@@ -87,7 +86,7 @@ beforeEach(async () => {
 	};
 	request.mockImplementation(
 		async (_method, url) =>
-			[200, url.includes("/members?") ? snapshot : catalogueOrMoves(url)] as Awaited<
+			[200, url.includes("/members?") ? snapshot : catalogue()] as Awaited<
 				ReturnType<typeof requestJson>
 			>,
 	);
@@ -96,8 +95,7 @@ beforeEach(async () => {
 	request.mockClear();
 });
 
-function catalogueOrMoves(url: string) {
-	if (url.includes("/project-moves?")) return { moves: [] };
+function catalogue() {
 	return { version: 1, items: [scope] };
 }
 
@@ -109,53 +107,8 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-describe("Project move startup refresh", () => {
-	it.each([404, 501, 503])(
-		"treats a coordinator without a move log (%i) as no moves",
-		async (status) => {
-			request.mockImplementation(async (_method, url) => {
-				if (url.includes("/project-moves?")) return [status, { error: "unavailable" }];
-				return [200, url.includes("/members?") ? snapshot : catalogueOrMoves(url)] as Awaited<
-					ReturnType<typeof requestJson>
-				>;
-			});
-			expect(
-				(
-					await refreshConfiguredScopeMembershipCache(
-						db,
-						{ ...config, syncBoundaryMigrationEnabled: true },
-						{ keysDir, dbPath },
-					)
-				).status,
-			).toBe("refreshed");
-			expect(request.mock.calls.some(([, url]) => url.includes("/project-moves?"))).toBe(true);
-		},
-	);
-
-	it.each(["failure", "timeout"])(
-		"starts after the first refresh attempt ends in %s",
-		async (outcome) => {
-			request.mockImplementation(async (_method, _url, options) => {
-				if (outcome === "failure") throw new Error("coordinator offline");
-				const signal = options?.signal;
-				if (!signal) throw new Error("missing refresh deadline");
-				return new Promise((_resolve, reject) =>
-					signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-				);
-			});
-			await refreshProjectMovesBeforeSync(
-				db,
-				{ ...config, syncBoundaryMigrationEnabled: true },
-				{ keysDir, dbPath, timeoutMs: 50 },
-			);
-			expect(request).toHaveBeenCalledOnce();
-			if (outcome === "timeout") expect(request.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
-		},
-	);
-});
-
 describe("on-demand scope authorization", () => {
-	it("reads the group's move log with the current device's signature", async () => {
+	it("does not read the group's Project move log", async () => {
 		const older = { ...scope, scope_id: "team:group-a:default", kind: "team_default" };
 		const sourceSnapshot = {
 			...snapshot,
@@ -169,7 +122,6 @@ describe("on-demand scope authorization", () => {
 			})),
 		};
 		request.mockImplementation(async (_method, url) => {
-			if (url.includes("/v1/project-moves?")) return [200, { moves: [] }];
 			if (url.includes("/members?"))
 				return [200, url.includes(encodeURIComponent(older.scope_id)) ? sourceSnapshot : snapshot];
 			return [200, { version: 1, items: [scope, older] }];
@@ -179,24 +131,14 @@ describe("on-demand scope authorization", () => {
 			(await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath })).status,
 		).toBe("refreshed");
 
-		expect(request).toHaveBeenCalledWith(
-			"GET",
-			`${coordinatorId}/v1/project-moves?group_id=group-a`,
-			expect.objectContaining({
-				redirect: "error",
-				headers: expect.objectContaining({
-					"X-Opencode-Device": db.prepare("SELECT device_id FROM sync_device").pluck().get(),
-					"X-Opencode-Signature": expect.stringMatching(/^v2:/u),
-				}),
-			}),
-		);
+		expect(request.mock.calls.some(([, url]) => url.includes("/project-moves"))).toBe(false);
 	});
 
 	it("revalidates the 61-second stale cache before the next 120-second daemon tick", async () => {
 		vi.setSystemTime(new Date(Date.parse(cacheTime) + 61_000));
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
 		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath, onlyIfStale: true });
-		expect(request).toHaveBeenCalledTimes(3);
+		expect(request).toHaveBeenCalledTimes(2);
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(1);
 	});
 
@@ -209,7 +151,7 @@ describe("on-demand scope authorization", () => {
 
 	it("preserves the daemon's unconditional refresh behavior", async () => {
 		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
-		expect(request).toHaveBeenCalledTimes(3);
+		expect(request).toHaveBeenCalledTimes(2);
 	});
 
 	it("ignores stale cache records for authorities that are not configured", async () => {
@@ -248,7 +190,7 @@ describe("on-demand scope authorization", () => {
 			items: snapshot.items.filter((item) => item.membership.device_id !== "peer-a"),
 		};
 		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath, onlyIfStale: true });
-		expect(request).toHaveBeenCalledTimes(3);
+		expect(request).toHaveBeenCalledTimes(2);
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(0);
 	});
 
@@ -273,7 +215,7 @@ describe("on-demand refresh of a transitioned group", () => {
 	function echoingCoordinator() {
 		request.mockImplementation(async (_method, url, options) => {
 			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
-			const body = url.includes("/members?") ? snapshot : catalogueOrMoves(url);
+			const body = url.includes("/members?") ? snapshot : catalogue();
 			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
 		});
 	}
@@ -297,7 +239,7 @@ describe("on-demand refresh of a transitioned group", () => {
 			onlyIfStale: true,
 		});
 		expect(result.status).toBe("refreshed");
-		expect(request).toHaveBeenCalledTimes(3);
+		expect(request).toHaveBeenCalledTimes(2);
 		expect(relayPeerScopes(db, "peer-a", coordinatorId)).toHaveLength(1);
 		request.mockClear();
 		await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath, onlyIfStale: true });
@@ -332,7 +274,7 @@ describe("a transitioned group's refresh over plain HTTP", () => {
 		// Anyone on the path can copy the request's nonce into an earlier answer.
 		request.mockImplementation(async (_method, url, options) => {
 			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
-			const body = url.includes("/members?") ? snapshot : catalogueOrMoves(url);
+			const body = url.includes("/members?") ? snapshot : catalogue();
 			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
 		});
 		const result = await refreshScopeMembershipCache(db, {
@@ -370,7 +312,7 @@ describe("a transitioned group under a coordinator URL override", () => {
 		// Every answer names the scope's original authority and echoes the request's nonce.
 		request.mockImplementation(async (_method, url, options) => {
 			const nonce = (options?.headers as Record<string, string> | undefined)?.["X-Opencode-Nonce"];
-			const body = url.includes("/members?") ? snapshot : catalogueOrMoves(url);
+			const body = url.includes("/members?") ? snapshot : catalogue();
 			return [200, { ...body, request_nonce: nonce }] as Awaited<ReturnType<typeof requestJson>>;
 		});
 	});

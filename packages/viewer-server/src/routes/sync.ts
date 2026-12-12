@@ -125,7 +125,6 @@ import {
 	getEffectiveCachedScopeAuthorization,
 	getRecipientPolicyAuthorityState,
 	getSyncResetState,
-	hasLocalProjectMoves,
 	type InboundScopeRejectionPeerSummary,
 	inviteTokenDigest,
 	isCoordinatorAdminDevice,
@@ -211,7 +210,6 @@ import {
 	recordSyncTransferObservation,
 	refreshAuthorizedCoordinatorPeerTrust,
 	refreshConfiguredScopeMembershipCache,
-	refreshProjectMovesBeforeSync,
 	rejectInboundScopeFailures,
 	removePeerFromThisDevice,
 	renameRecipientPolicyTeam,
@@ -221,7 +219,6 @@ import {
 	resolveRecipientPolicyReview,
 	resolveRecipientPolicyReviewBulk,
 	resolveVisibleScopeIds,
-	restampLocalProjectMoves,
 	runSyncPass,
 	SCOPE_MEMBERSHIP_REVOCATION_LIMITATION,
 	SYNC_AUTHORIZATION_REFRESH_HEADER,
@@ -336,20 +333,6 @@ interface ManualSyncOptions {
 	readonly config: ReturnType<typeof readCoordinatorSyncConfig>;
 	readonly runRefresh: ManualCoordinatorRefresh;
 	refreshFailed: boolean;
-	projectMovesChecked?: boolean;
-}
-
-async function prepareManualProjectMoves(store: MemoryStore, options: ManualSyncOptions) {
-	if (options.projectMovesChecked) return;
-	options.projectMovesChecked = true;
-	if (!options.config.syncBoundaryMigrationEnabled && !hasLocalProjectMoves(store.db)) return;
-	await options.runRefresh(async () => {
-		await refreshProjectMovesBeforeSync(store.db, options.config, {
-			keysDir: syncKeysDir(),
-			dbPath: store.dbPath,
-		});
-		await restampLocalProjectMoves(store);
-	});
 }
 
 async function refreshManualSyncAuthorization(store: MemoryStore, options: ManualSyncOptions) {
@@ -377,10 +360,8 @@ async function manualSyncReachability(
 	const { resolver } = options;
 	let route: ReturnType<SyncPeerReachabilityResolver["forPeer"]>;
 	try {
-		await prepareManualProjectMoves(store, options);
 		if (!resolver) return undefined;
-		if (!options.config.syncBoundaryMigrationEnabled)
-			await refreshManualSyncAuthorization(store, options);
+		await refreshManualSyncAuthorization(store, options);
 		route = resolver.forPeer(store.db, peerId);
 	} catch {
 		route = resolver?.routeOnFailure?.(store.db, peerId);

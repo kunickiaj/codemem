@@ -28,14 +28,10 @@ import {
 	readCommittedAttachmentKeys,
 	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
-import { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
 import * as schema from "./schema.js";
-import {
-	refreshConfiguredScopeMembershipCache,
-	refreshProjectMovesBeforeSync,
-} from "./scope-membership-cache.js";
+import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import {
 	advanceSpaceMigrationDevice,
@@ -74,8 +70,6 @@ export interface SyncDaemonOptions {
 	host?: string;
 	port?: number;
 	intervalS?: number;
-	/** The Viewer awaited the startup attempt before opening its listeners. */
-	projectMovesStartupAttempted?: boolean;
 	/** Pinned to the same explicit test selection as the service listeners. */
 	spaceMigrationSelection?: SpaceMigrationSelection;
 	dbPath?: string;
@@ -539,18 +533,6 @@ export function namedAttachmentRoute(
  * 5. Waits for abort signal to stop
  * 6. Cleans up on exit
  */
-async function syncDaemonStartupIdentity(
-	db: Database,
-	dbPath: string,
-	keysDir: string | undefined,
-	options?: SyncDaemonOptions,
-): Promise<string> {
-	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
-	if (!options?.projectMovesStartupAttempted)
-		await refreshProjectMovesBeforeSync(db, undefined, { keysDir, dbPath });
-	return deviceId;
-}
-
 export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> {
 	const intervalS = options?.intervalS ?? 120;
 	const dbPath = resolveDbPath(options?.dbPath);
@@ -566,7 +548,7 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 	let mdnsHandle: { close(): void } | null = null;
 	try {
 		try {
-			const deviceId = await syncDaemonStartupIdentity(db, dbPath, keysDir, options);
+			const [deviceId] = ensureDeviceIdentity(db, { keysDir });
 
 			// Start mDNS advertising if enabled
 			if (mdnsEnabled() && options?.port) {
@@ -771,7 +753,6 @@ async function runCoordinatorPhase(
 async function restampDeviceProjects(context: SyncDaemonTickContext) {
 	if (getSyncDaemonPhase(context.db) === "needs_attention") return;
 	await restampNamedProjects(context.db);
-	await restampBoundaryProjects(context);
 }
 
 /** File rows from moved Spaces, including late arrivals, under their committed Projects. */
@@ -790,17 +771,6 @@ async function restampNamedProjects(db: Database) {
 		process.stderr.write(
 			`[codemem] sync: removed ${repaired} duplicate Space ${repaired === 1 ? "copy" : "copies"} of moved Project memories\n`,
 		);
-}
-
-async function restampBoundaryProjects({ db, dbPath, keysDir }: SyncDaemonTickContext) {
-	if (!hasLocalProjectMoves(db)) return;
-	const { MemoryStore } = await import("./store.js");
-	const store = new MemoryStore(dbPath, { keysDir });
-	try {
-		await restampLocalProjectMoves(store);
-	} finally {
-		store.close();
-	}
 }
 
 /**

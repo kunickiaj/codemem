@@ -35,7 +35,7 @@ interface Copy {
 	updated_at: string;
 }
 
-export type MoveArrival = MoveFacts["incoming"] & { key: string; storedId?: number };
+export type MoveArrival = MoveFacts["incoming"] & { key: string };
 
 export interface MoveArrivalPlan {
 	action: MoveOutcome["action"];
@@ -45,7 +45,6 @@ export interface MoveArrivalPlan {
 	copyScopeId: string | null;
 	restoreLive?: boolean;
 	heldDeleteClock?: MoveClock;
-	discardStoredArrival?: true;
 	discardCopyIds?: number[];
 }
 
@@ -146,7 +145,6 @@ function planStoredMove(
 		verifiedOrigin,
 		durableDeletion: retainedMoveDeletion(db, item, held, authorized, verifiedOrigin),
 		authorizeDelete: !!deletion,
-		cleanup: item.storedId !== undefined,
 		pairs: authorized,
 	});
 	return storedOutcome(item, outcome);
@@ -168,7 +166,6 @@ function storedOutcome(item: MoveArrival, outcome: MoveOutcome): MoveArrivalPlan
 		copyScopeId: outcome.copy?.scopeId ?? null,
 		restoreLive: item.state === "live" && !!outcome.copy && outcome.copy.state !== "live",
 		heldDeleteClock: outcome.copy?.state === "deleted" ? outcome.copy.clock : undefined,
-		discardStoredArrival: outcome.discardStoredArrival,
 		discardCopyIds: outcome.discardCopyIds,
 	};
 }
@@ -225,8 +222,8 @@ function readMoveCopies(
 ): Copy[] {
 	const scopes = new Set(pairs.flatMap(({ source, boundary }) => [source, boundary]));
 	const copies = db
-		.prepare(`SELECT ${COPY_COLUMNS} FROM memory_items WHERE import_key = ? AND id IS NOT ?`)
-		.all(item.key, item.storedId ?? null) as Copy[];
+		.prepare(`SELECT ${COPY_COLUMNS} FROM memory_items WHERE import_key = ?`)
+		.all(item.key) as Copy[];
 	return copies.filter(({ scope_id }) => scopes.has(scope_id));
 }
 
@@ -329,68 +326,4 @@ export function deleteMoveCopy(db: Database, id: number): void {
 	snapshotSessionExportKeysForMemoryIds(db, [id]);
 	clearMemoryRefs(db, id);
 	db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
-}
-
-type CleanupCopy = Copy & { import_key: string };
-
-function moveCleanupCandidates(db: Database, source: string, boundary: string): CleanupCopy[] {
-	const retained = tableExists(db, "memory_tombstones");
-	const retainedCandidates = retained
-		? `OR EXISTS (
-		SELECT 1 FROM memory_tombstones t WHERE t.import_key = b.import_key
-		AND t.author_device_id = b.origin_device_id AND t.scope_id IN (?, ?))`
-		: "";
-	const current = db
-		.prepare(`SELECT ${COPY_COLUMNS}, import_key FROM memory_items b
-		WHERE b.scope_id IN (?, ?) AND b.import_key IS NOT NULL AND (
-		 (b.scope_id = ? AND EXISTS (SELECT 1 FROM memory_items s WHERE s.scope_id = ?
-		  AND s.import_key = b.import_key AND s.origin_device_id = b.origin_device_id))
-		 ${retainedCandidates})`)
-		.all(
-			source,
-			boundary,
-			boundary,
-			source,
-			...(retained ? [source, boundary] : []),
-		) as CleanupCopy[];
-	const identity = (row: CleanupCopy) => JSON.stringify([row.import_key, row.origin_device_id]);
-	const withBoundary = new Set(current.filter((row) => row.scope_id === boundary).map(identity));
-	return current.filter((row) => row.scope_id !== source || !withBoundary.has(identity(row)));
-}
-
-function applyMoveCleanup(db: Database, row: CleanupCopy, plan: MoveArrivalPlan) {
-	for (const id of plan.discardCopyIds ?? []) deleteMoveCopy(db, id);
-	if (plan.discardStoredArrival) {
-		deleteMoveCopy(db, row.id);
-		return;
-	}
-	if (plan.copyId === null) return;
-	if (plan.action === "move" || plan.action === "none") {
-		keepMoveCopy(db, plan);
-		deleteMoveCopy(db, row.id);
-	} else if (plan.action === "apply" || plan.action === "both") {
-		deleteMoveCopy(db, plan.copyId);
-	}
-}
-
-/** Treat each received boundary row (or a lone source row with deletion history) as the arrival. */
-export function reconcilePreviouslyPulledProjectMove(
-	db: Database,
-	source: string,
-	boundary: string,
-) {
-	for (const row of moveCleanupCandidates(db, source, boundary)) {
-		const version = storedMoveVersion(db, row.import_key, row);
-		const plan = decideProjectMoveArrival(
-			db,
-			{
-				...version,
-				kind: version.state === "deleted" ? "delete" : "upsert",
-				key: row.import_key,
-				storedId: row.id,
-			},
-			[{ source, boundary }],
-		);
-		if (plan) applyMoveCleanup(db, row, plan);
-	}
 }

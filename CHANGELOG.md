@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- Devices no longer finish or adopt the automatic Project moves of the 0.50.0 beta (`sync_boundary_migration`), and no longer check the coordinator for them before syncing. If any device still has a beta Project move that hasn't finished, let it finish on 0.50.7 before you upgrade that device. To move a Space's Projects, use `codemem sync migration` (see [Move Spaces into Projects](docs/user-guide.md#move-spaces-into-projects)).
+
 ## [0.50.7] - 2026-12-11
 
 0.50.7 tightens what a viewer and a device accept from the network, and corrects the count of memories other devices receive when a Project changes Space. A device now uses a coordinator only over https, the viewer takes browser changes only from its own page, and a viewer that listens on a network address no longer changes sharing or settings. Two of these can stop a setup that worked before: a plain-http coordinator on another host, and a viewer in a container, which listens on a network address. The entries below say what to change. Nothing in this release changes the coordinator, so no coordinator deploy is needed.

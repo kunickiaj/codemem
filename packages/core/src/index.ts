@@ -1184,7 +1184,6 @@ export {
 export { normalizeProjectLabel } from "./project-label.js";
 export { readLocalProjectMigrationReport } from "./project-migration-report.js";
 export { listProjectMoveIssues, type ProjectMoveIssue } from "./project-move-admin.js";
-export { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
 export {
 	listProjectMoveInventory,
 	type ProjectMoveUnmatchedReceived,
@@ -1556,7 +1555,6 @@ export {
 	getEffectiveCachedScopeAuthorization,
 	listCachedScopesForDevice,
 	refreshConfiguredScopeMembershipCache,
-	refreshProjectMovesBeforeSync,
 	refreshScopeMembershipCache,
 	upsertCachedScopeMemberships,
 } from "./scope-membership-cache.js";
