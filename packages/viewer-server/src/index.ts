@@ -24,6 +24,7 @@ import { type AccountLinkOptions, createAccountGuard } from "./account/guard.js"
 import type { createAccountOwnerRecoveryService } from "./account/owner-recovery-service.js";
 import type { AccountStatusOptions } from "./account/status.js";
 import { originGuard, preflightHandler } from "./middleware.js";
+import { registerNetworkAdminGuard } from "./network-admin-guard.js";
 import type { RawEventInbox } from "./raw-event-inbox.js";
 import { accountOperationRoutes } from "./routes/account-operations.js";
 import { accountOwnerRecoveryRoutes } from "./routes/account-owner-recovery.js";
@@ -294,6 +295,15 @@ function registerConfigRoutes(
 	);
 }
 
+/** Preflight, the origin guard, and what a network listener refuses. Before every route. */
+function registerRequestGuards(app: Hono, opts?: AppOptions): void {
+	const unsafeGetPathPrefixes = [TEAM_SETUP_ROUTE_PREFIX];
+	app.use("*", preflightHandler());
+	app.use("*", originGuard({ unsafeGetPathPrefixes }));
+	const viewerAuthority = opts?.viewerAuthority ?? opts?.accountLink;
+	registerNetworkAdminGuard(app, viewerAuthority && { viewerAuthority, unsafeGetPathPrefixes });
+}
+
 function registerViewerBoundary(app: Hono, opts?: AppOptions): void {
 	const options = opts?.accountLink;
 	const account = options ? createAccountGuard(options) : null;
@@ -412,9 +422,7 @@ export function createApp(opts?: AppOptions) {
 	const app = new Hono();
 	registerViewerBoundary(app, opts);
 
-	// CORS / origin guard
-	app.use("*", preflightHandler());
-	app.use("*", originGuard({ unsafeGetPathPrefixes: [TEAM_SETUP_ROUTE_PREFIX] }));
+	registerRequestGuards(app, opts);
 
 	registerViewerTargetGuards({ app, storeFactory });
 

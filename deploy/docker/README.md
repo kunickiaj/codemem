@@ -77,6 +77,14 @@ Then add the custom connector in Claude with the same URL configured as
 The viewer port is intentionally bound to `127.0.0.1` on the Docker host. Do not expose
 the viewer publicly unless you add your own authentication layer.
 
+Inside the container the viewer listens on `0.0.0.0`, so it treats every caller as the
+network: it serves reads, capture and memory tools, and refuses to change sharing, sync
+settings or config, to show invitation links, or to run coordinator admin actions. Make those changes with the CLI
+inside the container (see [Sync address advertisement](#sync-address-advertisement) for
+an example), or from a viewer on another device. To allow them in this viewer, set
+`CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN=1` in `.env`. Do that only when everything that can
+reach the published port and the compose network is trusted.
+
 ## Sync address advertisement
 
 When Docker runs in bridge mode, codemem's automatic address discovery sees container
