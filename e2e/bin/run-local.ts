@@ -14,6 +14,7 @@ import { runProjectSharingScenario } from "../scenarios/project-sharing.js";
 import { runProjectWithdrawalScenario } from "../scenarios/project-withdrawal.js";
 import { runSharingDomainsScenario } from "../scenarios/sharing-domains.js";
 import { runSmokeScenario } from "../scenarios/smoke.js";
+import { runSpaceMigrationScenario } from "../scenarios/space-migration.js";
 import { runViewerOnboardingScenario } from "../scenarios/viewer-onboarding.js";
 
 const scenarios = {
@@ -31,6 +32,7 @@ const scenarios = {
 	projectWithdrawal: runProjectWithdrawalScenario,
 	sharingDomains: runSharingDomainsScenario,
 	smoke: runSmokeScenario,
+	spaceMigration: runSpaceMigrationScenario,
 	viewerOnboarding: runViewerOnboardingScenario,
 } as const;
 

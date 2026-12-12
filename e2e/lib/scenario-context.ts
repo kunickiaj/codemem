@@ -38,6 +38,7 @@ export function createScenarioContext(name: string): ScenarioContext {
 		composeFiles: [
 			resolve("docker-compose.e2e.yml"),
 			...(useLocalFixture ? [resolve("docker-compose.e2e-quiescence.yml")] : []),
+			...(name === "spaceMigration" ? [resolve("docker-compose.e2e-space-migration.yml")] : []),
 		],
 		artifactsDir,
 		projectName: projectNameForScenario(quiescenceOnly ? `${name}-quiescence` : projectName),
