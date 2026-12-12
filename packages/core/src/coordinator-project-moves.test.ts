@@ -5,9 +5,7 @@ import {
 	PROJECT_MOVES_MIGRATION_NAME,
 	PROJECT_MOVES_SCHEMA_SQL,
 	PROJECT_MOVES_STORAGE_PRESENT_SQL,
-	unassignedProjectIdentity,
 } from "./coordinator-project-moves.js";
-import { managedProjectScopeId } from "./managed-project-scope.js";
 
 const normalize = (sql: string) => sql.replace(/\s+/gu, " ").trim();
 
@@ -48,11 +46,4 @@ describe("project move log storage", () => {
 			"project_move_immutable",
 		);
 	});
-});
-
-it("gives each scope's Unassigned memories their own boundary", () => {
-	const a = managedProjectScopeId("g1", unassignedProjectIdentity("team:g1:a"));
-	expect(a).toMatch(/^managed-project:[0-9a-f]{64}$/u);
-	expect(a).not.toBe(managedProjectScopeId("g1", unassignedProjectIdentity("team:g1:b")));
-	expect(a).not.toBe(managedProjectScopeId("g2", unassignedProjectIdentity("team:g1:a")));
 });

@@ -1,33 +1,15 @@
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
-import {
-	type CoordinatorProjectMoveStore,
-	PROJECT_MOVES_STORAGE_PRESENT_SQL,
-	type ProjectMove,
-	type ProjectMoveGrantedDevice,
-} from "./coordinator-project-moves.js";
 
 /*
- * The coordinator's log of Project moves (docs/contracts/coordinator-project-moves.md), and the
- * scope provisioning the Space migration shares with the moves. The coordinator no longer takes
- * move requests. It lists the moves it logged, which devices still finish and adopt.
+ * The scope provisioning a Space migration uses to create a Project: a new `managed_project`
+ * scope with the older Space's authorized members. The automatic Project moves of the 0.50.0
+ * beta wrote the same statements.
  */
 
 const AUDIT_ACTOR = "project_move";
 
 type Statement = Parameters<DeviceRemovalBackend["batch"]>[0][number];
 
-interface MoveRow {
-	boundary_scope_id: string;
-	group_id: string;
-	source_scope_id: string;
-	committed_by_device_id: string;
-	granted_devices_json: string;
-	excluded_devices_json: string;
-	created_at: string;
-}
-
-const LIST_MOVES_SQL = `SELECT * FROM coordinator_project_moves WHERE group_id = ?
-	ORDER BY created_at, boundary_scope_id`;
 // An active older coordinator scope of the group, in a group that is not archived.
 const SOURCE_SCOPE = `FROM coordinator_scopes s JOIN groups g ON g.group_id = s.group_id
 	WHERE s.scope_id = ? AND s.group_id = ? AND s.status = 'active' AND s.authority_type = 'coordinator'
@@ -110,51 +92,4 @@ export function projectMoveProvisioningStatements(input: {
 			],
 		},
 	};
-}
-
-function rows<T>(result: unknown): T[] {
-	const found = (result as { results?: unknown } | null)?.results;
-	if (!Array.isArray(found)) throw new Error("project_move_incomplete");
-	return found as T[];
-}
-
-function first<T>(result: unknown): T | null {
-	return rows<T>(result)[0] ?? null;
-}
-
-function moveFromRow(row: MoveRow): ProjectMove {
-	return {
-		version: 1,
-		group_id: row.group_id,
-		boundary_scope_id: row.boundary_scope_id,
-		source_scope_id: row.source_scope_id,
-		committed_by_device_id: row.committed_by_device_id,
-		granted_devices: JSON.parse(row.granted_devices_json) as ProjectMoveGrantedDevice[],
-		excluded_devices: JSON.parse(row.excluded_devices_json) as string[],
-		created_at: row.created_at,
-	};
-}
-
-export class ProjectMoveOperations implements CoordinatorProjectMoveStore {
-	constructor(private readonly backend: DeviceRemovalBackend) {}
-
-	private async storagePresent(): Promise<boolean> {
-		const result = await this.backend.all({
-			sql: PROJECT_MOVES_STORAGE_PRESENT_SQL,
-			values: [],
-			read: true,
-		});
-		return first<{ present: number }>(result)?.present === 1;
-	}
-
-	async listProjectMoves(groupId: string): Promise<ProjectMove[] | null> {
-		if (!(await this.storagePresent())) return null;
-		const result = await this.backend.all({ sql: LIST_MOVES_SQL, values: [groupId], read: true });
-		return rows<MoveRow>(result).map(moveFromRow);
-	}
-}
-
-/** A store's move log. */
-export function projectMoveOperations(backend: DeviceRemovalBackend): ProjectMoveOperations {
-	return new ProjectMoveOperations(backend);
 }

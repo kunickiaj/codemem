@@ -12,8 +12,6 @@ import type {
 	CoordinatorLegacyTeamCompletionRecord,
 	CoordinatorLegacyTeamCompletionWriteResult,
 } from "./coordinator-legacy-team-completion.js";
-import type { CoordinatorProjectInventoryStore } from "./coordinator-project-inventory.js";
-import type { CoordinatorProjectMoveStore } from "./coordinator-project-moves.js";
 import type {
 	AttachmentKey,
 	SourceAttachmentAckProof,
@@ -566,8 +564,6 @@ export interface CoordinatorListReciprocalApprovalsInput {
 export interface CoordinatorStore
 	extends CoordinatorDeviceRevocationStore,
 		CoordinatorDeviceRemovalStore,
-		CoordinatorProjectMoveStore,
-		CoordinatorProjectInventoryStore,
 		CoordinatorTeamMemberRemovalStore,
 		CoordinatorTeamGroupBindingStore,
 		CoordinatorInviteRevocationStore,

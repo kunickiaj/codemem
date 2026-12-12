@@ -148,7 +148,7 @@ async function prepare(fixture: Awaited<ReturnType<typeof seed>>) {
 }
 
 function verifyReads(withRoute: WithHistoryRoute) {
-	it("reads only authorized source history without caching and preserves the legacy list", () =>
+	it("reads only authorized source history without caching, and answers the retired move list with 404", () =>
 		withRoute(async (fixture) => {
 			const f = await seed(fixture, "route-history-read");
 			const empty = await f.read(f.scopeId);
@@ -186,8 +186,7 @@ function verifyReads(withRoute: WithHistoryRoute) {
 				entries: [],
 			});
 			const legacy = await f.send(f.legacy, signed(f.member, f.legacy).init);
-			expect(legacy.status).toBe(200);
-			expect(await legacy.json()).toEqual({ moves: [] });
+			expect(legacy.status).toBe(404);
 		}));
 }
 
@@ -376,9 +375,7 @@ export function registerSourceAckRouteContract(withRoute: WithHistoryRoute) {
 			expect(await stored()).toMatchObject({
 				results: [{ device_id: f.member.id, key_id: f.member.keyId }],
 			});
-			expect(await (await f.send(f.legacy, signed(f.member, f.legacy).init)).json()).toEqual({
-				moves: [],
-			});
+			expect((await f.send(f.legacy, signed(f.member, f.legacy).init)).status).toBe(404);
 		}));
 }
 
@@ -454,9 +451,7 @@ function verifyExpiryRecovery(withRoute: WithHistoryRoute) {
 			expect(await f.attempt()).toMatchObject({
 				results: [{ ...before.results[0], state: "cancelled" }],
 			});
-			expect(await (await f.send(f.legacy, signed(f.member, f.legacy).init)).json()).toEqual({
-				moves: [],
-			});
+			expect((await f.send(f.legacy, signed(f.member, f.legacy).init)).status).toBe(404);
 		}));
 }
 

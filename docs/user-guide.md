@@ -26,8 +26,8 @@ other. Devices that both use relay can keep using it during the upgrade.
 | `0055_seal_invite_tokens.sql` | Columns for each invitation token's ciphertext and the ID of the key that sealed it. |
 | `0056_add_readiness_preparations.sql` | An unused group column from the retired Project migration readiness protocol. |
 | `0057_bind_boundary_readiness.sql` | An unused group column and tables from the retired Project migration readiness protocol. |
-| `0058_add_project_moves.sql` | The log of Projects moved to their own sharing boundaries. |
-| `0059_add_project_inventory.sql` | Lists that devices report so an admin can discover Projects opened on other devices. |
+| `0058_add_project_moves.sql` | The log of the automatic Project moves, which are retired. Nothing uses it. |
+| `0059_add_project_inventory.sql` | Project lists for the retired automatic Project moves. Nothing uses it. |
 | `0060_add_source_attachments.sql` | Records for a later Project cutover. Applying this migration doesn't start one. |
 
 If you've already applied the beta.5 migrations, `0058` and `0059` are the two new migrations for `0.50.0-beta.6`.
