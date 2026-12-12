@@ -27,11 +27,9 @@ import {
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
 	refreshConfiguredScopeMembershipCache,
-	refreshProjectMovesBeforeSync,
 	rememberPeerProjectFilterManagement,
 	removePeerFromThisDevice,
 	resolveDbPath,
-	restampLocalProjectMoves,
 	runSyncPass,
 	schema,
 	syncPassPreflight,
@@ -281,20 +279,14 @@ addDeprecatedLifecycleCommand("restart");
 // ---- sync once ----
 
 /**
- * Migration checks every configured group before sync. Otherwise, only a
- * transitioned group needs a refresh to open this process's transfer window.
- * Sync still runs if the coordinator cannot be reached.
+ * Only a transitioned group, or a pinned legacy source, needs a refresh to open this
+ * process's transfer window. Sync still runs if the coordinator cannot be reached.
  */
 async function refreshBeforeSyncOnce(
 	store: MemoryStore,
 	keysDir: string | undefined,
 	options: { json: boolean },
 ): Promise<void> {
-	const config = readCoordinatorSyncConfig();
-	if (config.syncBoundaryMigrationEnabled) {
-		await refreshProjectMovesBeforeSync(store.db, config, { keysDir, dbPath: store.dbPath });
-		return;
-	}
 	if (!legacySourceTransportScopes(store.db)?.size && !hasTransitionedGroup(store.db)) return;
 	try {
 		await refreshConfiguredScopeMembershipCache(store.db, undefined, {
@@ -316,14 +308,6 @@ async function prepareSyncOnce(
 	options: { json: boolean },
 ): Promise<void> {
 	await refreshBeforeSyncOnce(store, keysDir, options);
-	try {
-		await restampLocalProjectMoves(store);
-	} catch (error) {
-		if (!options.json)
-			p.log.warn(
-				`Could not finish local Project moves before syncing: ${error instanceof Error ? error.message : String(error)}`,
-			);
-	}
 }
 
 /** The peers `sync once` targets: the named peer by device ID or unique name, or all of them. */

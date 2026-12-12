@@ -17,8 +17,6 @@ vi.mock("@codemem/core", async (importOriginal) => ({
 		coordinatorId: null,
 		groups: [],
 	})),
-	refreshProjectMovesBeforeSync: vi.fn(async () => {}),
-	restampLocalProjectMoves: vi.fn(async () => {}),
 	runSyncPass: vi.fn(),
 }));
 
@@ -313,35 +311,6 @@ describe("manual sync resolver failures", () => {
 });
 
 describe("manual sync authorization refresh", () => {
-	it("checks Project moves before a manual peer pass without a relay resolver", async () => {
-		vi.mocked(core.readCoordinatorSyncConfig).mockReturnValueOnce({
-			...core.readCoordinatorSyncConfig(),
-			syncBoundaryMigrationEnabled: true,
-		});
-		const refresh = vi.mocked(core.refreshProjectMovesBeforeSync);
-		const restamp = vi.mocked(core.restampLocalProjectMoves);
-		const refreshReady = Promise.withResolvers<void>();
-		const restampReady = Promise.withResolvers<void>();
-		refresh.mockReturnValueOnce(refreshReady.promise);
-		restamp.mockReturnValueOnce(restampReady.promise);
-		const request = fixture().run();
-		try {
-			await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
-			expect(restamp).not.toHaveBeenCalled();
-			expect(runSyncPass).not.toHaveBeenCalled();
-			refreshReady.resolve();
-			await vi.waitFor(() => expect(restamp).toHaveBeenCalledOnce());
-			expect(runSyncPass).not.toHaveBeenCalled();
-			restampReady.resolve();
-			expect((await request).status).toBe(200);
-			expect(runSyncPass).toHaveBeenCalledOnce();
-		} finally {
-			refreshReady.resolve();
-			restampReady.resolve();
-			await request;
-		}
-	});
-
 	it("runs the manual authorization refresh inside the foreground queue before choosing a route", async () => {
 		const events: string[] = [];
 		const routes = resolver();

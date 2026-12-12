@@ -27,7 +27,6 @@ import {
 	putRecipientPolicyDenyOverlay,
 } from "./recipient-policy-reconciliation.js";
 import {
-	fetchCoordinatorProjectMoveLog,
 	fetchCoordinatorSourceHistory,
 	getCachedScopeAuthorization,
 	listCachedScopesForDevice,
@@ -332,14 +331,9 @@ async function prepareHistoryFixture(fixture: SignedScopeFixture) {
 }
 
 describe("explicit signed source history read", () => {
-	it("returns the matched context without installing it, and preserves the old Project move read", () =>
+	it("returns the matched context without installing it", () =>
 		withSignedScope(async (fixture) => {
-			const { local, keysDir, fetch, deviceId } = fixture;
-			expect(
-				await fetchCoordinatorProjectMoveLog(local, fixtureCoordinatorUrl, historyTarget.groupId, {
-					keysDir,
-				}),
-			).toEqual({ moves: [] });
+			const { local, fetch, deviceId } = fixture;
 			const empty = await readSourceHistory(fixture);
 			if (!empty) throw new Error("fixture history unavailable");
 			expect(empty.history).toMatchObject({

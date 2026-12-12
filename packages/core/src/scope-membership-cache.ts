@@ -22,7 +22,6 @@ import {
 	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
 import { sendProjectInventory } from "./project-inventory-client.js";
-import { adoptProjectMoves, parseProjectMoves } from "./project-move-device.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
 	listCachedScopesForDevice,
@@ -80,7 +79,6 @@ export interface ScopeMembershipRequest {
 
 export interface ScopeMembershipCacheFetchers {
 	listScopes(groupId: string, request: ScopeMembershipRequest): Promise<ScopeMembershipCatalog>;
-	listProjectMoves?(groupId: string): Promise<unknown>;
 	readSourceHistory?(request: Readonly<LegacySourceHistoryRequest>): Promise<unknown>;
 	getScopeSnapshot(
 		groupId: string,
@@ -248,27 +246,6 @@ function signedCoordinatorGet(
 	});
 }
 
-export function fetchCoordinatorProjectMoveLog(
-	db: Database,
-	baseUrl: string,
-	groupId: string,
-	options: {
-		keysDir?: string | null;
-		dbPath?: string;
-		allowUnavailable?: boolean;
-		signal?: AbortSignal;
-	},
-) {
-	return signedCoordinatorGet(
-		db,
-		`${baseUrl}${PROJECT_MOVES_PATH}?group_id=${encodeURIComponent(groupId)}`,
-		newRequest(),
-		options.keysDir,
-		options.dbPath,
-		{ allowUnavailable: options.allowUnavailable === true, signal: options.signal },
-	);
-}
-
 export interface FetchedLegacySourceHistory {
 	request: LegacySourceHistoryRequest;
 	history: RequestBoundLegacySourceHistory;
@@ -328,8 +305,6 @@ function authenticatedFetchers(
 	const get = (url: string, request: ScopeMembershipRequest) =>
 		signedCoordinatorGet(db, url, request, opts.keysDir, opts.dbPath, { signal: opts.signal });
 	return {
-		listProjectMoves: (groupId) =>
-			fetchCoordinatorProjectMoveLog(db, baseUrl, groupId, { ...opts, allowUnavailable: true }),
 		readSourceHistory: (request) => signedCoordinatorSourceHistoryGet(db, baseUrl, request, opts),
 		listScopes: async (groupId, request) =>
 			(await get(
@@ -351,11 +326,6 @@ function defaultFetchers(
 	if (clean(opts.remoteUrl)) return authenticatedFetchers(db, opts);
 	// A coordinator file read in this process has no transport, so its answers are this request's.
 	return {
-		listProjectMoves: (groupId) =>
-			withLocalCoordinator(opts, async (store) => {
-				const moves = await store.listProjectMoves(groupId);
-				return moves ? { moves } : null;
-			}),
 		listScopes: (groupId, request) =>
 			withLocalCoordinator(opts, async (store) => ({
 				version: 1,
@@ -655,7 +625,6 @@ async function refreshScopeGroup(
 			return {
 				revision: expectedRevision,
 				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
-				remapProjects: opts.syncBoundaryMigrationEnabled === true,
 			};
 		};
 		if (!legacySources.size) opts.signal?.throwIfAborted();
@@ -663,13 +632,13 @@ async function refreshScopeGroup(
 		const expected = legacySources.size ? db.transaction(begin).immediate() : begin();
 		opts.signal?.throwIfAborted();
 		requireTransitionedTransport(db, authority, opts);
-		const snapshot = await gatherCurrentSnapshots(fetchers, authority, expected.remapProjects, {
+		const snapshot = await gatherCurrentSnapshots(fetchers, authority, {
 			signal: opts.signal,
 			legacySources,
 		});
 		opts.signal?.throwIfAborted();
 		const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
-		await publishRefreshedInventory(db, authority, opts, error, snapshot.moves);
+		await publishRefreshedInventory(db, authority, opts, error);
 		const membershipCount = snapshot.batches.reduce(
 			(count, batch) => count + batch.memberships.length,
 			0,
@@ -696,21 +665,13 @@ async function publishRefreshedInventory(
 	authority: ScopeMembershipCacheAuthority,
 	opts: RefreshScopeMembershipCacheOptions,
 	refreshError: string | null,
-	moves: Awaited<ReturnType<typeof readMovesForSnapshot>>,
 ) {
-	if (
-		refreshError ||
-		moves === null ||
-		!opts.syncBoundaryMigrationEnabled ||
-		opts.fetchers ||
-		!clean(opts.remoteUrl)
-	)
+	if (refreshError || !opts.syncBoundaryMigrationEnabled || opts.fetchers || !clean(opts.remoteUrl))
 		return;
 	const remote = coordinatorUrl(opts);
 	if (normalizedCoordinatorId(remote) !== normalizedCoordinatorId(authority.coordinatorId)) return;
 	// Discovery failure does not invalidate the authorization snapshot.
-	const logged = new Set(moves.map(({ boundary_scope_id }) => boundary_scope_id));
-	await sendProjectInventory(db, { ...authority, coordinatorId: remote }, opts, logged).catch(
+	await sendProjectInventory(db, { ...authority, coordinatorId: remote }, opts, new Set()).catch(
 		() => {},
 	);
 }
@@ -771,7 +732,6 @@ const newRequest = (): ScopeMembershipRequest => ({ nonce: randomBytes(16).toStr
 async function gatherCurrentSnapshots(
 	fetchers: ScopeMembershipCacheFetchers,
 	authority: ScopeMembershipCacheAuthority,
-	remapProjects: boolean,
 	{ signal, legacySources }: { signal?: AbortSignal; legacySources: ReadonlySet<string> },
 ) {
 	const catalogRequest = newRequest();
@@ -789,11 +749,10 @@ async function gatherCurrentSnapshots(
 		);
 	}
 	signal?.throwIfAborted();
-	const moves = await readMovesForSnapshot(fetchers, authority.groupId, batches, remapProjects);
 	const histories = bound
 		? await readSelectedSourceHistories(fetchers, authority.groupId, batches, legacySources, signal)
 		: [];
-	return { batches, bound, moves, histories };
+	return { batches, bound, histories };
 }
 
 async function readSelectedSourceHistories(
@@ -818,25 +777,6 @@ async function readSelectedSourceHistories(
 		}
 	}
 	return histories;
-}
-
-async function readMovesForSnapshot(
-	fetchers: ScopeMembershipCacheFetchers,
-	groupId: string,
-	batches: CurrentScopeBatch[],
-	remapProjects: boolean,
-) {
-	if (
-		!fetchers.listProjectMoves ||
-		(!remapProjects && !batches.some(({ scope }) => scope.kind === "managed_project"))
-	)
-		return null;
-	const response = await fetchers.listProjectMoves(groupId);
-	if (response === null) return null;
-	const moves = parseProjectMoves(response, groupId);
-	const entries = (response as { moves: unknown[] }).moves;
-	if (remapProjects && moves.length !== entries.length) return null;
-	return moves;
 }
 
 /**
@@ -917,12 +857,11 @@ function migrateSnapshotMembershipAuthority(db: Database, batch: CurrentScopeBat
 
 function persistCurrentSnapshots(
 	db: Database,
-	{ batches, moves, histories }: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
+	{ batches, histories }: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
 	authority: ScopeMembershipCacheAuthority,
 	timestamp: string,
-	expected: { revision: number; removalGeneration: number; remapProjects: boolean },
+	expected: { revision: number; removalGeneration: number },
 ): string | null {
-	const storedMoves = moves ?? [];
 	return db
 		.transaction(() => {
 			if (readRefreshRevision(db, authority) !== expected.revision)
@@ -956,10 +895,7 @@ function persistCurrentSnapshots(
 			} catch {
 				throw new Error("Scope authorization evidence unavailable.");
 			}
-			if (!error) {
-				adoptProjectMoves(db, authority, storedMoves, { remapProjects: expected.remapProjects });
-				installRefreshedHistories(db, histories);
-			}
+			if (!error) installRefreshedHistories(db, histories);
 			recordRefreshState(db, { ...authority, ok: error === null, error, now: timestamp });
 			return error;
 		})
@@ -1060,17 +996,4 @@ function configuredLegacySources(
 		result.set(pin.group_id, ids);
 	}
 	return result;
-}
-
-export const PROJECT_MOVE_STARTUP_REFRESH_TIMEOUT_MS = 15_000;
-
-/** Try once before sync begins. Expired requests cannot publish a late adoption. */
-export async function refreshProjectMovesBeforeSync(
-	db: Database,
-	config = readCoordinatorSyncConfig(),
-	options: { keysDir?: string | null; dbPath?: string; timeoutMs?: number } = {},
-): Promise<void> {
-	if (!config.syncBoundaryMigrationEnabled || !coordinatorEnabled(config)) return;
-	const signal = AbortSignal.timeout(options.timeoutMs ?? PROJECT_MOVE_STARTUP_REFRESH_TIMEOUT_MS);
-	await refreshConfiguredScopeMembershipCache(db, config, { ...options, signal }).catch(() => {});
 }
