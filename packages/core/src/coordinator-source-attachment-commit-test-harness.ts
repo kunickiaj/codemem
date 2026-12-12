@@ -19,6 +19,8 @@ const sender = { deviceId: "sender", keyId: "b".repeat(64), sourceGeneration: 1 
 const recipient = { deviceId: "recipient", keyId: "c".repeat(64), sourceGeneration: 1 };
 const refusal = (reason: string) => ({ kind: "refused", reason });
 
+type Exec = ReturnType<typeof commands>["exec"];
+
 function commands(backend: DeviceRemovalBackend) {
 	const exec = (sql: string, ...values: Binding[]) => backend.batch([{ sql, values }]);
 	const query = async (sql: string, ...values: Binding[]) => {
@@ -298,7 +300,13 @@ async function createFixture(
 	backend: DeviceRemovalBackend,
 	name: string,
 	destinationChar: string,
-	{ excluded = [] }: { excluded?: string[] } = {},
+	{
+		excluded = [],
+		arrange,
+	}: {
+		excluded?: string[];
+		arrange?: (exec: Exec, sourceScopeId: string) => Promise<unknown>;
+	} = {},
 ) {
 	const { key: existingKey, ops } = await seed(backend, name);
 	const key = {
@@ -316,6 +324,7 @@ async function createFixture(
 		VALUES (?, 'recipient', 'owner', 1, 'seed')`,
 		sourceScopeId,
 	);
+	await arrange?.(exec, sourceScopeId);
 	const options = { createDestination: true };
 	const previewed = await ops.preview(key, owner.adminDeviceId, options);
 	if (previewed?.audience.destination !== "absent")
@@ -583,6 +592,87 @@ function verifyCreateWithExclusions(withBackend: WithBackend) {
 	);
 }
 
+/*
+ * A source member the coordinator may not authorize for scope sync. The created Project must
+ * leave it out: preview leaves it off the roster, and the grants the commit copies from the
+ * source are checked against that roster.
+ */
+type Outsider = { deviceId: string; keyId: string };
+const REVOKE = `INSERT INTO coordinator_device_revocations(subject_kind, subject_value, revocation_id,
+	evidence_group_id, evidence_device_id, evidence_public_key, evidence_fingerprint, created_at)
+	VALUES (?, ?, ?, 'g', 'admin', 'pk', 'fp', 'seed')`;
+// Each case has its own device and key: D1 runs the cases in one database, and a revocation
+// applies in every group.
+const UNAUTHORIZED_MEMBERS: [string, (exec: Exec, outsider: Outsider) => Promise<unknown>][] = [
+	["a revoked device", (exec, { deviceId }) => exec(REVOKE, "device_id", deviceId, deviceId)],
+	["a revoked key", (exec, { keyId }) => exec(REVOKE, "ed25519_key", keyId, keyId)],
+	[
+		"a disabled enrollment",
+		(exec, { deviceId }) =>
+			exec("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = ?", deviceId),
+	],
+	[
+		"a stale membership epoch",
+		(exec, { deviceId }) =>
+			exec(
+				"UPDATE coordinator_scope_memberships SET membership_epoch = 0 WHERE device_id = ?",
+				deviceId,
+			),
+	],
+	[
+		"a key that isn't SSH Ed25519",
+		(exec, { deviceId }) =>
+			exec("UPDATE enrolled_devices SET key_id = '' WHERE device_id = ?", deviceId),
+	],
+];
+
+function verifyCreateWithoutUnauthorizedMember(withBackend: WithBackend) {
+	it.each(UNAUTHORIZED_MEMBERS.map(([name, change], index) => [name, change, index] as const))(
+		"creates the Project without a source member with %s",
+		(name, change, index) =>
+			withBackend(async (backend) => {
+				// The fixture's group is named after it.
+				const groupId = `create-unauthorized-${index}`;
+				const outsider = {
+					deviceId: `outsider-${index}`,
+					keyId: String(index).padStart(64, "d"),
+				};
+				const f = await createFixture(backend, groupId, "89abc".charAt(index), {
+					arrange: async (exec, sourceScopeId) => {
+						await exec(
+							`INSERT INTO enrolled_devices(group_id, device_id, public_key, fingerprint, key_id, created_at)
+							VALUES (?, ?, 'fixture-outsider', 'fp-outsider', ?, 'seed')`,
+							groupId,
+							outsider.deviceId,
+							outsider.keyId,
+						);
+						await exec(
+							`INSERT INTO coordinator_scope_memberships(scope_id, device_id, membership_epoch, updated_at)
+							VALUES (?, ?, 1, 'seed')`,
+							sourceScopeId,
+							outsider.deviceId,
+						);
+						await change(exec, outsider);
+					},
+				});
+				expect(
+					f.approval.audience.source.members.map(([id]) => id),
+					name,
+				).not.toContain(outsider.deviceId);
+				await f.acknowledge();
+				expect(await f.ops.commit(f.key, owner.adminDeviceId)).toMatchObject({
+					kind: "committed",
+				});
+				const created = await f.snapshot();
+				assertCreated(f, created);
+				expect(created.grants.map((grant) => (grant as { device_id: string }).device_id)).toEqual([
+					recipient.deviceId,
+					sender.deviceId,
+				]);
+			}),
+	);
+}
+
 export function registerAttachmentCommitContract(withBackend: WithBackend) {
 	verifyCreateWithExclusions(withBackend);
 	verifyAck(withBackend);
@@ -596,4 +686,5 @@ export function registerAttachmentCommitContract(withBackend: WithBackend) {
 	verifyCreateSourceChurn(withBackend);
 	verifyExactGrantWrite(withBackend);
 	verifyCreateRollbackAndReplay(withBackend);
+	verifyCreateWithoutUnauthorizedMember(withBackend);
 }

@@ -3,14 +3,16 @@
 **Scope:** The coordinator side of moving each shared Project from an older scope
 (`team`, `team_default`, `org`, `client`) to its own `managed_project` boundary,
 the mechanism new shares already use (ADR 0007 Decision 2). The move is
-automatic and one-way. No build sends a move yet.
+one-way.
 
-The admin device asks the coordinator to move one Project at a time. In one
-transaction the coordinator creates the Project's boundary, gives it the older
-scope's authorized members with the roles they hold there, and logs the move.
-Each device then reads the log, maps its copy of the Project to the boundary and
-moves its own memories. Nothing undoes a move. The D1 backup taken before the
-deploy is the safety net.
+During the 0.50 beta an admin device could ask the coordinator to move one
+Project at a time. In one transaction the coordinator created the Project's
+boundary, gave it the older scope's authorized members with the roles they held
+there, and logged the move. The coordinator no longer takes move requests: the
+admin route was removed, and a request to it answers 404. Spaces move into
+Projects through the Space migration instead (see the user guide). Devices still
+read the log, finish the moves it holds, map their copy of each Project to its
+boundary and move their own memories. Nothing undoes a move.
 
 ## Trust model
 
@@ -41,101 +43,9 @@ any new share (`managedProjectScopeId`). Memories with no Project in an older
 scope move as one more Project of that scope, shown as "Unassigned". Its
 identity is `unassignedProjectIdentity(source_scope_id)`.
 
-**Version gate.** A Project moves only when every authorized member of its older
-scope lists the sync feature `project_boundary_migration_v1` in its stored
-presence, which a device does once it runs the code that moves its own
-memories. Otherwise the move is refused with `devices_not_updated` and the
-devices that don't list it yet, so the Viewer can say what it is waiting for.
-The gate trusts stored presence: a device that downgrades after it listed the
-feature still counts as updated, which is acceptable because downgrading below
-0.50 is unsupported. Excluded devices are not copied, so they are not gated.
+## Move record
 
-## Move
-
-`POST /v1/admin/groups/:group_id/project-moves` with the admin secret:
-
-```json
-{
-  "source_scope_id": "team:g1:default",
-  "boundary_scope_id": "managed-project:<64 hex>",
-  "device_id": "dev-admin",
-  "excluded_device_ids": ["dev-b"],
-  "team_removal_seq": 12
-}
-```
-
-`excluded_device_ids` is required and may be empty: an array of at most 1,000
-device ID strings, each non-empty. Duplicates count once. These are authorized
-members of the older scope that must not be copied, such as devices of people
-removed from the Team or deactivated. The admin device computes the list from the
-roster it enforces, and the coordinator does not check it. An ID that is not an
-authorized member is ignored. Anything else answers 400
-`excluded_device_ids_invalid`.
-
-`team_removal_seq` is required: the group's highest Team removal sequence
-(`removal_seq`) the admin device had applied when it built
-`excluded_device_ids`, or 0 when the group has none. Team removals don't revoke
-the older scope's membership rows, so a removal recorded after the admin device
-read its roster could otherwise still be copied. A move whose group has a
-different highest sequence is refused with `team_removals_changed`, and the
-admin device rebuilds the list on its next pass. A value that is not a
-non-negative integer answers 400 `team_removal_seq_required`.
-
-It writes only when all of these hold inside its transaction:
-
-- `device_id` has an enabled enrollment in the group and is not revoked. Its
-  key ID is filled in, so its key can be checked against revocations. Otherwise
-  the move is refused with `device_keys_missing` naming that device, or with
-  `device_not_enrolled` when its key isn't SSH Ed25519.
-- The group's highest Team removal sequence equals `team_removal_seq`.
-- The older scope is an active coordinator scope of the group, not itself a
-  boundary, with at least one authorized member that is not excluded: an active
-  membership at the scope's epoch, an enabled enrollment, and no revocation of
-  the device or its key.
-- Every such member has a filled key ID, so its key can be checked against
-  revocations. Otherwise the move is refused with `device_keys_missing` and those
-  devices, and it waits like the version gate until the key IDs are filled in.
-  The coordinator fills them as devices make signed revocation checks, and a
-  SQLite coordinator also fills them when it starts. The copy is never partial.
-- A member whose key isn't SSH Ed25519 has an empty key ID that no fill changes.
-  It can't sign a request, and the coordinator's scope authorization already
-  leaves it out, so the move leaves it out too, doesn't wait for it, and logs it
-  in `excluded_devices`.
-- A removal record doesn't change what the move copies. A removal deletes the
-  device's enrollment in that group only. An enrollment of the same device in
-  another group survives with its key ID and is copied like any other member, so
-  it keeps the access it has now. A member whose key ID is unfilled can't match a
-  removal record: a removal needs every key ID filled, and afterwards the
-  enrollment triggers refuse an unfilled one.
-- No scope and no membership row exists for the boundary yet. A logged move of
-  the same boundary from the same group and older scope is returned with
-  `"repeated": true` and nothing is written, whatever exclusions the repeat
-  names.
-- Every authorized member that is not excluded passes the version gate.
-
-The transaction then creates the boundary (epoch 1, labelled with its own ID).
-One `INSERT ... SELECT` reads the older scope's authorized members as they are at
-that moment and makes those that are not excluded the boundary's only active
-members, with their roles. The transaction writes one membership audit row each
-(`actor_type` `project_move`) and logs the move with the granted and the
-excluded members. It reads and writes nothing of readiness.
-
-| Status | Body |
-| --- | --- |
-| 200 | `{ "move": {…}, "repeated": false }` |
-| 409 | `{ "error": "project_move_refused", "reason": "<refusal>", "device_ids": [] }` |
-| 400 | `{ "error": "<field>_required" }`, `excluded_device_ids_invalid` or `team_removal_seq_required` |
-| 503 | `{ "error": "project_moves_unavailable" }` |
-
-Refusals: `boundary_scope_invalid`, `device_not_enrolled`,
-`source_scope_invalid`, `source_has_no_members`, `boundary_exists`,
-`team_removals_changed`, `device_keys_missing`, `devices_not_updated` and
-`changed_during_commit`, which means something the
-move read changed before its write and the caller may ask again.
-`device_keys_missing` and `devices_not_updated` name their devices in
-`device_ids`.
-
-A move record:
+Each logged move reads:
 
 ```json
 {
@@ -150,6 +60,10 @@ A move record:
 }
 ```
 
+`granted_devices` are the older scope's members the move copied, with their
+roles. `excluded_devices` are the members the request excluded and members
+without an SSH Ed25519 key.
+
 ## What the admin device records
 
 A person removed from a Team stops receiving its Projects once they move, unless
@@ -162,28 +76,20 @@ the information this device already has. The daemon refreshes every 120 seconds
 by default (`sync_interval_s`). A memory written after a move is logged and
 before the device's next refresh can still go out through the older setup.
 
-Before asking the coordinator to move a Project, the admin device saves the
-Project identity and older setup in a local `requested` record. The request
-pauses membership reconciliation and boundary provisioning. Sync still treats
-the Project as unmoved until the coordinator confirms it. The admin checks that
-it can repoint the Project mapping and calculates exclusions and the Team
-removal sequence each time it sends the request. Before retrying, the admin
-reads the group's move log for that pass. If the log confirms the move, the
-admin refreshes Team removals and reads the boundary's current membership.
-It does not send another request. If the log
-cannot be read, the admin keeps the request without sending or discarding it.
-If the log shows no move, the admin resends the request only while migration
-is on and drops it otherwise.
-Once a current log shows no move, a refusal or a plan that rules out the move
-discards the request.
+An admin device that sent a move request during the beta saved the Project
+identity and older setup in a local `requested` record first. The record pauses
+membership reconciliation and boundary provisioning. Each pass, the admin reads
+the group's move log. If the log shows the move, the admin finishes it as
+below. If the log cannot be read, the admin keeps the record. If the log shows
+no move, the admin drops the record, since it sends no requests anymore. With
+migration on, an admin device also finishes a logged move it adopted without
+having requested it.
 
-After the coordinator confirms a new or repeated move, the admin refreshes
-Team removals before reading the boundary's current members. The same rules
-apply before the request and during finalization. An explicit Team link can
-carry over. An assumed Team link carries over only if every active member has
-an eligible device on the scope. If the current plan would have blocked the
-request, the admin finishes with direct shares for the people whose devices
-are still members, reactivating existing direct recipient rows as needed.
+To finish a move, the admin refreshes Team removals before reading the
+boundary's current members. An explicit Team link can carry over. An assumed
+Team link carries over only if every active member has an eligible device on
+the scope. If the current plan would block the move, the admin finishes with
+direct shares for the people whose devices are still members, reactivating existing direct recipient rows as needed.
 Only this fallback retires an existing Team recipient that the plan rules
 out. The admin does not add a direct
 share for someone removed from the linked Team or deactivated. Existing
@@ -220,9 +126,8 @@ Recipients are people and Teams, never devices:
   Team as recipient. An assumed Team must already be represented on the scope.
 - A device in the scope that is bound to a person outside the Team keeps access
   through a direct share with that person.
-- A scope that authorizes a device bound to no person waits, like the version
-  gate, until the device is linked to a person or removed. The admin device
-  checks this before it asks for a move.
+- A scope that authorizes a device bound to no person is reported until the
+  device is linked to a person or removed.
 - A Project found in two older scopes is held in 0.50 and listed in the report,
   so each boundary has exactly one older scope in the log.
 
@@ -335,10 +240,7 @@ requests. A Project the admin device could find only through a teammate's list
 stays in its older setup.
 
 The coordinator checks the reporter's current enrollment and source membership on
-write and read. A reporter can leave after the read without changing who
-receives the Project: the move transaction copies the source’s current members
-and does not rely on the reporter. `0059_add_project_inventory.sql` adds the
-inventory on D1.
+write and read. `0059_add_project_inventory.sql` adds the inventory on D1.
 The coordinator leaves out entries for logged moves when writing and reading
 an inventory, even if a reporter submitted an older list.
 Different spellings of the same repository in a group wait for review, even when

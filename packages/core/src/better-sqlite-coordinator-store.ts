@@ -329,7 +329,6 @@ import {
 	type ProjectMoveOperations,
 	projectMoveOperations,
 } from "./coordinator-project-move-commit.js";
-import type { CommitProjectMoveInput } from "./coordinator-project-moves.js";
 import {
 	PROJECT_MOVES_SCHEMA_SQL,
 	PROJECT_MOVES_STORAGE_PRESENT_SQL,
@@ -1395,7 +1394,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		const ledgerBackend = sqliteLedgerBackend(() => this.db);
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
-		this.projectMoves = projectMoveOperations(ledgerBackend, options.authClock);
+		this.projectMoves = projectMoveOperations(ledgerBackend);
 		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend);
 		this.projectInventory = new ProjectInventoryOperations(ledgerBackend);
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
@@ -2298,10 +2297,6 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 
 	async fillEnrollmentKeyIds(options?: CoordinatorFillEnrollmentKeyIdsOptions) {
 		return this.deviceRemovals.fillEnrollmentKeyIds(options);
-	}
-
-	commitProjectMove(input: CommitProjectMoveInput) {
-		return this.projectMoves.commitProjectMove(input);
 	}
 
 	listProjectMoves(groupId: string) {
