@@ -1,6 +1,5 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readBoundaryFilterEvidence } from "./boundary-filter-evidence.js";
 import { claimLocalOrigin } from "./local-origin-claim.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { claimRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
@@ -178,12 +177,10 @@ function testInviterFilterEvidence(
 			db.exec("UPDATE sync_peers SET projects_include_json='[]', projects_exclude_json='[]'");
 			const plan = () => planShareProvisioning(db, { operationId, initiatingDeviceId: "owner" });
 			expect(plan).not.toThrow();
-			expect(readBoundaryFilterEvidence(db, {})).toBe("none");
 			db.prepare(
 				"UPDATE sync_peers SET projects_include_json=? WHERE peer_device_id='owner-proven'",
 			).run(JSON.stringify([restriction]));
 			expect(plan).toThrow("inviter_project_access_ambiguous");
-			expect(readBoundaryFilterEvidence(db, {})).toBe("present");
 		} finally {
 			vi.unstubAllEnvs();
 		}

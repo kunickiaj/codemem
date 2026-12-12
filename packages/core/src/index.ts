@@ -1182,7 +1182,6 @@ export {
 	normalizeProjectInviteSummaries,
 } from "./project-invite-identity.js";
 export { normalizeProjectLabel } from "./project-label.js";
-export { readLocalProjectMigrationReport } from "./project-migration-report.js";
 export { listProjectMoveIssues, type ProjectMoveIssue } from "./project-move-admin.js";
 export {
 	listProjectMoveInventory,

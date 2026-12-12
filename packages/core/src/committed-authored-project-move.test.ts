@@ -20,7 +20,6 @@ import {
 	getOrCreateOpaqueProjectAssignment,
 	persistPrivateProjectAssignment,
 } from "./opaque-project-assignment.js";
-import { projectMoveBackupInfo } from "./project-move-device.js";
 import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import {
@@ -45,6 +44,8 @@ import {
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
+/** The backup a device writes beside its store before it moves any memory. */
+const backupPath = (db: { name: string }) => `${db.name}.before-project-moves.sqlite`;
 const request = {
 	groupId: "group-a",
 	sourceScopeId: "fixture-legacy-source",
@@ -264,9 +265,9 @@ it("moves verified authored rows once, preserves opaque-name evidence and stamps
 	expect(scopeOf(authored)).toBe(f.key.destinationScopeId);
 	expect(residual.map(scopeOf)).toEqual(residual.map(() => request.sourceScopeId));
 	expect(relabeled.map(scopeOf)).toEqual(relabeled.map(() => f.key.destinationScopeId));
-	const backup = projectMoveBackupInfo(db);
-	expect(backup?.size_bytes).toBeGreaterThan(0);
-	expect(lstatSync(backup?.path ?? "").mode & 0o777).toBe(0o600);
+	const backup = lstatSync(backupPath(db));
+	expect(backup.isFile() && backup.size).toBeGreaterThan(0);
+	expect(backup.mode & 0o777).toBe(0o600);
 	expect(ops()).toHaveLength(2);
 	const [wire] = filterReplicationOpsForSyncWithStatus(
 		db,
@@ -965,7 +966,7 @@ it.each(["wrong key", "paused", "stale history", "denied destination"] as const)
 		).rejects.toThrow("named_attachment_unavailable");
 		expect(scopeOf(authored)).toBe(request.sourceScopeId);
 		expect(ops()).toEqual([]);
-		expect(projectMoveBackupInfo(db)).toBeNull();
+		expect(lstatSync(backupPath(db), { throwIfNoEntry: false })).toBeUndefined();
 	},
 );
 
