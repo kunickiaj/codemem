@@ -4,9 +4,9 @@
     "args": [
       "-y",
       "--package",
-      "codemem@0.50.6",
+      "codemem@0.50.7",
       "--package",
-      "@codemem/embeddings@0.50.6",
+      "@codemem/embeddings@0.50.7",
       "codemem",
       "mcp"
     ],
