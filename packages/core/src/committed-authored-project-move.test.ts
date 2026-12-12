@@ -31,6 +31,7 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { advanceSpaceMigrationDevice } from "./space-migration-device.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import {
 	applyReplicationOps,
@@ -41,7 +42,6 @@ import {
 	recordScopeReassignment,
 	setReplicationCursor,
 } from "./sync-replication.js";
-import { advanceTestNamedAttachmentDevice } from "./test-named-attachment-device.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
@@ -60,7 +60,7 @@ it("advances a committed assignment and counts the rows left at the selected sou
 	const authored = addCopy(1);
 	const replica = addCopy(2, { author: peer });
 	const otherProject = addCopy(3, { memoryProject: "Other", sessionProject: "Other" });
-	const result = await advanceTestNamedAttachmentDevice(
+	const result = await advanceSpaceMigrationDevice(
 		{ db, dbPath: join(directory, "device.sqlite") },
 		{
 			groupId: request.groupId,

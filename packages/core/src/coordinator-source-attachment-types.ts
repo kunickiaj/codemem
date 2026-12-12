@@ -60,7 +60,7 @@ export type SourceAttachmentAckResult =
 
 export type SourceAttachmentRecoveryAction = "inspect" | "cancel_expired";
 
-export interface TestAttachmentCandidate {
+export interface SourceAttachmentCandidate {
 	key: AttachmentKey;
 	createDestination: boolean;
 	/**
@@ -70,15 +70,15 @@ export interface TestAttachmentCandidate {
 	excludedDeviceIds?: string[];
 }
 
-export type TestAttachmentApprovalRequest = TestAttachmentCandidate &
+export type SourceAttachmentApprovalRequest = SourceAttachmentCandidate &
 	({ action: "preview" } | { action: "prepare"; approvedManifest: string });
 
-export type TestAttachmentApprovalResult =
+export type SourceAttachmentApprovalResult =
 	| { kind: "preview"; manifest: string }
 	| { kind: "prepared"; sourceGeneration: number; expiresAtMs: number }
 	| { kind: "refused"; reason: "approval_unavailable" | "approval_changed" | "prepare_conflict" };
 
-export interface TestAttachmentCommitRequest extends TestAttachmentCandidate {
+export interface SourceAttachmentCommitRequest extends SourceAttachmentCandidate {
 	action: "commit";
 	sourceGeneration: number;
 	recipientDeviceIds: string[] | null;

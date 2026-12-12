@@ -303,7 +303,7 @@ export async function registerCoordinatorPresence(
 			sync_features: [
 				...coordinatorPresenceSyncFeatures(config),
 				// Only a device that will actually acknowledge Space moves claims the capability.
-				...(config.testNamedAttachment || spaceMigrationActive(store.db, config)
+				...(config.spaceMigrationSelection || spaceMigrationActive(store.db, config)
 					? ["project_source_attachment_v2"]
 					: []),
 			],

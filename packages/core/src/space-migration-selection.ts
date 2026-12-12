@@ -1,7 +1,4 @@
-import type {
-	CoordinatorSyncConfig,
-	TestNamedAttachmentSelection,
-} from "./coordinator-sync-config.js";
+import type { CoordinatorSyncConfig, SpaceMigrationSelection } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { tableExists } from "./schema-lookups.js";
 import { normalizedCoordinatorId } from "./sync-http-client.js";
@@ -16,7 +13,7 @@ export function readSpaceMigrationSelection(
 		CoordinatorSyncConfig,
 		"syncSpaceMigrationEnabled" | "syncCoordinatorUrl" | "syncCoordinatorGroups"
 	>,
-): TestNamedAttachmentSelection | undefined {
+): SpaceMigrationSelection | undefined {
 	if (!config.syncSpaceMigrationEnabled) return;
 	const [groupId, extra] = config.syncCoordinatorGroups ?? [];
 	const coordinatorId = normalizedCoordinatorId(config.syncCoordinatorUrl ?? "");
@@ -51,10 +48,10 @@ export function readSpaceMigrationSelection(
 	};
 }
 
-let participating: TestNamedAttachmentSelection | undefined;
+let participating: SpaceMigrationSelection | undefined;
 
 /** Records the Space migration selection this process's sync runs with, or clears it. */
-export function markSpaceMigrationParticipation(selection?: TestNamedAttachmentSelection): void {
+export function markSpaceMigrationParticipation(selection?: SpaceMigrationSelection): void {
 	participating = selection?.spaceMigration ? selection : undefined;
 }
 

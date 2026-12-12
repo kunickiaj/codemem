@@ -2765,15 +2765,15 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		return this.sourceAttachments.readSourceHistory(groupId, sourceScopeId);
 	}
 
-	previewOrPrepareTestAttachment(
-		...args: Parameters<NonNullable<CoordinatorStore["previewOrPrepareTestAttachment"]>>
+	previewOrPrepareSourceAttachment(
+		...args: Parameters<NonNullable<CoordinatorStore["previewOrPrepareSourceAttachment"]>>
 	) {
-		return this.sourceAttachments.previewOrPrepareTestCandidate(...args);
+		return this.sourceAttachments.previewOrPrepareCandidate(...args);
 	}
 
-	commitTestAttachment(
-		request: Parameters<NonNullable<CoordinatorStore["commitTestAttachment"]>>[0],
-		{ deviceId, keyId }: Parameters<NonNullable<CoordinatorStore["commitTestAttachment"]>>[1],
+	commitSourceAttachment(
+		request: Parameters<NonNullable<CoordinatorStore["commitSourceAttachment"]>>[0],
+		{ deviceId, keyId }: Parameters<NonNullable<CoordinatorStore["commitSourceAttachment"]>>[1],
 	) {
 		return this.sourceAttachments.commit(request.key, deviceId, request, {
 			sourceGeneration: request.sourceGeneration,

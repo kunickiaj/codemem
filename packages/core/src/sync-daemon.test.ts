@@ -63,16 +63,16 @@ const namedFixtureConfig = {
 it("requires an explicit fixture gate and a single coordinator group", () => {
 	try {
 		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", undefined);
-		expect(parseSyncConfig(namedFixtureConfig).testNamedAttachment).toBeUndefined();
+		expect(parseSyncConfig(namedFixtureConfig).spaceMigrationSelection).toBeUndefined();
 		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
-		expect(parseSyncConfig(namedFixtureConfig).testNamedAttachment?.sourceScopeIds).toEqual(
+		expect(parseSyncConfig(namedFixtureConfig).spaceMigrationSelection?.sourceScopeIds).toEqual(
 			new Set(["fixture-source"]),
 		);
 		expect(
 			parseSyncConfig({
 				...namedFixtureConfig,
 				sync_coordinator_groups: ["fixture-group", "other"],
-			}).testNamedAttachment,
+			}).spaceMigrationSelection,
 		).toBeUndefined();
 	} finally {
 		vi.unstubAllEnvs();
@@ -124,7 +124,7 @@ it("installs a private assignment during the normal tick and keeps the source pa
 	try {
 		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
 		const config = parseSyncConfig(namedFixtureConfig);
-		const selection = config.testNamedAttachment;
+		const selection = config.spaceMigrationSelection;
 		if (!selection) throw new Error("fixture selection missing");
 		configMock.mockReturnValue(config);
 		vi.mocked(coordinatorEnabled).mockReturnValue(true);

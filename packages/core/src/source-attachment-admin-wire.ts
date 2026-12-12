@@ -1,8 +1,8 @@
 import {
 	readAttachmentWireKey,
-	type TestAttachmentApprovalRequest,
-	type TestAttachmentCandidate,
-	type TestAttachmentCommitRequest,
+	type SourceAttachmentApprovalRequest,
+	type SourceAttachmentCandidate,
+	type SourceAttachmentCommitRequest,
 } from "./coordinator-source-attachment-types.js";
 
 export const TEST_SOURCE_ATTACHMENT_ADMIN_PATH = "/v1/project-moves/test-attachment";
@@ -11,16 +11,16 @@ export const SOURCE_ATTACHMENT_ADMIN_PATH = "/v1/project-moves/source-attachment
 
 const MAX_EXCLUDED_DEVICES = 64;
 
-export function readTestAttachmentAdminRequest(
+export function readSourceAttachmentAdminRequest(
 	data: Record<string, unknown> | null,
-): TestAttachmentApprovalRequest | TestAttachmentCommitRequest | null {
+): SourceAttachmentApprovalRequest | SourceAttachmentCommitRequest | null {
 	if (!data) return null;
 	const key = readAttachmentWireKey(data);
 	const { action, create_destination, recipient_device_ids, approved_manifest } = data;
 	if (!key || (create_destination !== undefined && create_destination !== true)) return null;
 	const excluded = readExcluded(data, { createDestination: create_destination === true });
 	if (!excluded) return null;
-	const candidate: TestAttachmentCandidate = {
+	const candidate: SourceAttachmentCandidate = {
 		key,
 		createDestination: create_destination === true,
 		...(excluded.ids.length && { excludedDeviceIds: excluded.ids }),
@@ -58,9 +58,9 @@ function readExcluded(
 
 function readCommit(
 	data: Record<string, unknown>,
-	candidate: TestAttachmentCandidate,
+	candidate: SourceAttachmentCandidate,
 	fields: number,
-): TestAttachmentCommitRequest | null {
+): SourceAttachmentCommitRequest | null {
 	const { source_generation: generation, recipient_device_ids: recipients } = data;
 	// The prepared approval already binds the exclusions. A commit names its recipients instead.
 	if (
