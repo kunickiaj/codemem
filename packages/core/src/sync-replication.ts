@@ -5262,7 +5262,8 @@ function rejectUnretiredScopeFailures(
  * Its clock would be compared against one copy and the others left to diverge,
  * so it applies to none of them until all but one are removed. A cleanup notice
  * still applies, since it only removes copies. Local-only copies the op must leave
- * alone don't count, since it never changes them.
+ * alone don't count, since it never changes them. Neither do copies outside the
+ * scope an old-side move leaves, when that scope holds exactly one live copy.
  */
 function opTargetsAmbiguousCopies(
 	db: Database,
@@ -5279,7 +5280,49 @@ function opTargetsAmbiguousCopies(
 	const kept = sender
 		? protectedLocalCopyIds(db, op.entity_id, { deviceId: sender, localDeviceId })
 		: [];
+	if (oldSideMoveCopyId(db, op, kept) !== null) return false;
 	return copies - kept.length > 1;
+}
+
+/**
+ * The copy an old-side move retires: the only copy in the scope the move leaves, when it is
+ * live and the sender may change it. The op names that scope, so a copy of the same memory in
+ * another scope, such as the one a snapshot of the destination filed, leaves its target clear.
+ * Null for any other op, and when that scope holds no copy, more than one, or only a deleted
+ * one. The local default scope keeps the ordinary lookup, since its copies can lack a scope.
+ */
+function oldSideMoveCopyId(
+	db: Database,
+	op: ReplicationOp,
+	kept: readonly number[],
+): number | null {
+	const move = op.entity_type === "memory_item" ? projectReassignment(op) : null;
+	if (move?.side !== "old" || move.old_scope_id === DEFAULT_SYNC_SCOPE_ID) return null;
+	const rows = (
+		db
+			.prepare(
+				"SELECT id, active, deleted_at FROM memory_items WHERE import_key = ? AND scope_id = ?",
+			)
+			.all(op.entity_id, move.old_scope_id) as Array<{
+			id: number;
+			active: number | null;
+			deleted_at: string | null;
+		}>
+	).filter((row) => !kept.includes(row.id));
+	const [only, ...others] = rows;
+	if (!only || others.length > 0 || only.active !== 1 || only.deleted_at !== null) return null;
+	return only.id;
+}
+
+/** The copy an old-side move changes: the one it names by scope, or the usual lookup. */
+function oldSideCopyPredicate(
+	db: Database,
+	op: ReplicationOp,
+	move: MoveArrivalPlan | null,
+	kept: readonly number[],
+) {
+	const named = move ? null : oldSideMoveCopyId(db, op, kept);
+	return named === null ? inboundCopyPredicate(op, move, kept) : eq(schema.memoryItems.id, named);
 }
 
 /** The peer an inbound op comes from, or null for a local apply. */
@@ -6172,7 +6215,7 @@ function applyReplicationOpsInternal(
 							scope_id: schema.memoryItems.scope_id,
 						})
 						.from(schema.memoryItems)
-						.where(inboundCopyPredicate(op, move, kept))
+						.where(oldSideCopyPredicate(db, op, move, kept))
 						.get();
 					if (
 						!current ||
