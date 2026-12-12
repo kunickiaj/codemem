@@ -2,15 +2,24 @@
 
 ## [Unreleased]
 
+## [0.50.7] - 2026-12-11
+
+0.50.7 tightens what a viewer and a device accept from the network, and corrects the count of memories other devices receive when a Project changes Space. A device now uses a coordinator only over https, the viewer takes browser changes only from its own page, and a viewer that listens on a network address no longer changes sharing or settings. Two of these can stop a setup that worked before: a plain-http coordinator on another host, and a viewer in a container, which listens on a network address. The entries below say what to change. Nothing in this release changes the coordinator, so no coordinator deploy is needed.
+
 ### Fixed
 
-- The check before a Project changes Space says how many of the memories are private and that the devices in the new Space receive the shared ones. Before, it counted private memories among those every device would receive. When every memory is private, it says no other device receives them.
+- The check before a Project changes Space says how many of the memories are private and that the devices in the new Space receive the shared ones. Before, it counted private memories among those every device would receive. When every memory is private, it says no other device receives them. ([#3200](https://github.com/kunickiaj/codemem/pull/3200))
 
 ### Security
 
-- A device uses a coordinator URL only when it is `https://`, or `http://` for a coordinator on the same machine. `codemem sync connect` and invitation creation refuse any other URL, an invitation that points to one is refused before anything is sent, and the coordinator admin secret is never sent to one. Requests to the coordinator no longer follow redirects. A device that already has a plain-http coordinator on another host configured, or a URL with no scheme, stops using the coordinator until `sync_coordinator_url` is changed, and `codemem sync doctor` says why. To keep using plain http on a network you trust, set `CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP=1` for each device. See [Exposing the coordinator](docs/coordinator-deployment.md#exposing-the-coordinator).
-- A viewer that listens on a network address, such as `0.0.0.0` in a container, no longer changes sharing, sync settings or config for a caller on that network, no longer shows invitation links, and no longer runs coordinator admin actions for one. It also refuses changes to a memory's visibility or Project there, and refuses to forget a memory, so the forget tool of a session on another machine stops working against such a viewer. Other reads, capture, saving and the other memory tools still work, and the viewer says above its tabs that it is read-only for those. Make those changes from a viewer on the same machine or with the CLI, or set `CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN=1` for a viewer whose network you trust. The Docker example leaves it off. See [A viewer on a network address](docs/user-guide.md#a-viewer-on-a-network-address).
+- A device uses a coordinator URL only when it is `https://`, or `http://` for a coordinator on the same machine. `codemem sync connect` and invitation creation refuse any other URL, an invitation that points to one is refused before anything is sent, and the coordinator admin secret is never sent to one. Requests to the coordinator no longer follow redirects. A device that already has a plain-http coordinator on another host configured, or a URL with no scheme, stops using the coordinator until `sync_coordinator_url` is changed, and `codemem sync doctor` says why. To keep using plain http on a network you trust, set `CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP=1` for each device. See [Exposing the coordinator](docs/coordinator-deployment.md#exposing-the-coordinator). ([#3199](https://github.com/kunickiaj/codemem/pull/3199))
+- A viewer that listens on a network address, such as `0.0.0.0` in a container, no longer changes sharing, sync settings or config for a caller on that network, no longer shows invitation links, and no longer runs coordinator admin actions for one. It also refuses changes to a memory's visibility or Project there, and refuses to forget a memory, so the forget tool of a session on another machine stops working against such a viewer. Other reads, capture, saving and the other memory tools still work, and the viewer says above its tabs that it is read-only for those. Make those changes from a viewer on the same machine or with the CLI, or set `CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN=1` for a viewer whose network you trust. The Docker example leaves it off. See [A viewer on a network address](docs/user-guide.md#a-viewer-on-a-network-address). ([#3206](https://github.com/kunickiaj/codemem/pull/3206)) ([#3207](https://github.com/kunickiaj/codemem/pull/3207))
 - The viewer accepts browser requests that change something only from its own page. A page that another program serves on a different localhost port can no longer use the viewer's API or read its answers. ([#3198](https://github.com/kunickiaj/codemem/pull/3198))
+
+### Internal
+
+- Groundwork for ordered changes to the device store's schema: later changes run as numbered steps that a store records, in one transaction, and a step can mark a store as one an earlier release must not open. No step exists yet, so no store changes. ([#3205](https://github.com/kunickiaj/codemem/pull/3205))
+- Coordinator tests: the SQLite stand-in for D1 refuses statements D1 would refuse for size, the base store contract runs on local D1, one test compares a migrated coordinator with one created from `schema.sql`, and new migration numbers must be unique and in sequence. ([#3201](https://github.com/kunickiaj/codemem/pull/3201), [#3202](https://github.com/kunickiaj/codemem/pull/3202), [#3203](https://github.com/kunickiaj/codemem/pull/3203), [#3204](https://github.com/kunickiaj/codemem/pull/3204))
 
 ## [0.50.6] - 2026-12-10
 
@@ -808,7 +817,9 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.5...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.7...HEAD
+[0.50.7]: https://github.com/kunickiaj/codemem/compare/v0.50.6...v0.50.7
+[0.50.6]: https://github.com/kunickiaj/codemem/compare/v0.50.5...v0.50.6
 [0.50.5]: https://github.com/kunickiaj/codemem/compare/v0.50.4...v0.50.5
 [0.50.4]: https://github.com/kunickiaj/codemem/compare/v0.50.3...v0.50.4
 [0.50.4-rc.6]: https://github.com/kunickiaj/codemem/compare/v0.50.4-rc.5...v0.50.4-rc.6

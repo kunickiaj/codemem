@@ -1,6 +1,6 @@
 {
 	"name": "@codemem/mcp",
-	"version": "0.50.6",
+	"version": "0.50.7",
 	"type": "module",
 	"types": "./dist/index.d.ts",
 	"exports": {
