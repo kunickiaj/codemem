@@ -20,11 +20,7 @@ import {
 	getOrCreateOpaqueProjectAssignment,
 	persistPrivateProjectAssignment,
 } from "./opaque-project-assignment.js";
-import {
-	projectMoveBackupInfo,
-	restampAllCommittedNamedAttachments,
-	restampCommittedNamedAttachment,
-} from "./project-move-device.js";
+import { projectMoveBackupInfo } from "./project-move-device.js";
 import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import {
@@ -32,6 +28,10 @@ import {
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
 import { advanceSpaceMigrationDevice } from "./space-migration-device.js";
+import {
+	restampAllCommittedNamedAttachments,
+	restampCommittedNamedAttachment,
+} from "./space-migration-restamp.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import {
 	applyReplicationOps,

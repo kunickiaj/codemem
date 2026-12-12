@@ -25,10 +25,10 @@ import {
 	readPrivateProjectIntent,
 	renewCancelledProjectAttempt,
 } from "./opaque-project-assignment.js";
-import { restampCommittedNamedAttachment } from "./project-move-device.js";
 import { acknowledgeInstalledProjectAssignment } from "./source-attachment-ack.js";
 import { SOURCE_ATTACHMENT_ADMIN_PATH } from "./source-attachment-admin-wire.js";
 import { SOURCE_ATTACHMENT_RECOVERY_PATH } from "./source-attachment-recovery-wire.js";
+import { restampCommittedNamedAttachment } from "./space-migration-restamp.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { type RequestJsonExecutor, requestJson } from "./sync-http-client.js";
 import {

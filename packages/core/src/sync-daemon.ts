@@ -28,11 +28,7 @@ import {
 	readCommittedAttachmentKeys,
 	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
-import {
-	hasLocalProjectMoves,
-	restampAllCommittedNamedAttachments,
-	restampLocalProjectMoves,
-} from "./project-move-device.js";
+import { hasLocalProjectMoves, restampLocalProjectMoves } from "./project-move-device.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
 import * as schema from "./schema.js";
@@ -45,6 +41,7 @@ import {
 	advanceSpaceMigrationDevice,
 	type RelayAssignmentRoute,
 } from "./space-migration-device.js";
+import { restampAllCommittedNamedAttachments } from "./space-migration-restamp.js";
 import { markSpaceMigrationParticipation } from "./space-migration-selection.js";
 import { advertiseMdns, mdnsEnabled } from "./sync-discovery.js";
 import { buildBaseUrl } from "./sync-http-client.js";

@@ -48,7 +48,6 @@ import {
 	projectMoveDeletionEvidence,
 	retainSnapshotMoveDelete,
 } from "./project-move-deletion-evidence.js";
-import { arrivalDestination } from "./project-move-device.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import * as schema from "./schema.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
@@ -58,6 +57,7 @@ import {
 	crossScopeSnapshotContext,
 	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
+import { arrivalDestination } from "./space-migration-restamp.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import {
