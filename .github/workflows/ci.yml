@@ -335,11 +335,15 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      - name: Run packed artifact smoke test
-        run: |
-          pnpm --filter @codemem/opencode-plugin test:packed-artifact:prepared
-          pnpm --filter @codemem/opencode-plugin test:opencode-v2-contract
-          pnpm --filter codemem test:packed-artifact
+      # Three steps, so a run that stops shows which script it was in.
+      - name: Run packed plugin smoke test
+        run: pnpm --filter @codemem/opencode-plugin test:packed-artifact:prepared
+
+      - name: Run OpenCode 2 host contract test
+        run: pnpm --filter @codemem/opencode-plugin test:opencode-v2-contract
+
+      - name: Run packed CLI smoke test
+        run: pnpm --filter codemem test:packed-artifact
 
   # Not a required check. Installs on Node 26 are supported (engines: node >=24.15.0), while
   # development (mise.toml) and the required jobs use Node 24. This job reports Node 26
