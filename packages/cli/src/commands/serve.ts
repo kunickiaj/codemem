@@ -26,8 +26,8 @@ import {
 	resolveKeyPaths,
 	runProjectMoves,
 	runSyncDaemon,
+	type SpaceMigrationSelection,
 	type SyncDaemonTickCallback,
-	type TestNamedAttachmentSelection,
 	VERSION,
 	type ViewerWriterLock,
 	viewerPidFilePaths,
@@ -1181,7 +1181,7 @@ function startServeSyncDaemon(options: {
 	void relay?.refresh();
 	void runSyncDaemon({
 		projectMovesStartupAttempted: true,
-		testNamedAttachment: syncConfig.testNamedAttachment,
+		spaceMigrationSelection: syncConfig.spaceMigrationSelection,
 		dbPath: resolveDbPath(options.invocation.dbPath ?? undefined),
 		intervalS: syncConfig.syncIntervalS,
 		host: syncConfig.syncHost,
@@ -1357,7 +1357,7 @@ async function openViewerStore(
  * every older Space this device is in, so it never narrows the listener or relay routes.
  */
 export function fixtureSourceScopeIds(
-	selection?: TestNamedAttachmentSelection,
+	selection?: SpaceMigrationSelection,
 ): ReadonlySet<string> | undefined {
 	return selection && !selection.spaceMigration ? selection.sourceScopeIds : undefined;
 }
@@ -1374,11 +1374,11 @@ export function syncListenerOptions(
 	appOpts: import("@codemem/server").AppOptions & { storeFactory: () => MemoryStore },
 	syncConfig: Pick<
 		ReturnType<typeof readCoordinatorSyncConfig>,
-		"syncHost" | "syncPort" | "testNamedAttachment"
+		"syncHost" | "syncPort" | "spaceMigrationSelection"
 	>,
 ) {
 	const limiter = serverModule.createSyncListenerLimiter();
-	const scopeIds = fixtureSourceScopeIds(syncConfig.testNamedAttachment);
+	const scopeIds = fixtureSourceScopeIds(syncConfig.spaceMigrationSelection);
 	const syncApp = serverModule.createSyncApp({
 		...appOpts,
 		...(scopeIds && {
@@ -1400,7 +1400,7 @@ export function syncListenerOptions(
 				keysDir,
 				...(scopeIds && { legacySourceScopeIds: scopeIds }),
 				// The admin device serves the Project name to the move's other devices.
-				...(syncConfig.testNamedAttachment && { privateProjectAssignment: true }),
+				...(syncConfig.spaceMigrationSelection && { privateProjectAssignment: true }),
 			},
 		}),
 	};
@@ -1410,11 +1410,11 @@ async function startupSyncConfig(config: Record<string, unknown>, store: MemoryS
 	const read = readCoordinatorSyncConfig(config);
 	if (!read.syncEnabled) return read;
 	// A Space migration selects every older Space this device belongs to at startup.
-	const selection = read.testNamedAttachment ?? readSpaceMigrationSelection(store.db, read);
-	const syncConfig = selection ? { ...read, testNamedAttachment: selection } : read;
+	const selection = read.spaceMigrationSelection ?? readSpaceMigrationSelection(store.db, read);
+	const syncConfig = selection ? { ...read, spaceMigrationSelection: selection } : read;
 	// Only a test fixture pins Spaces. Pins an earlier Space migration release left behind would
 	// keep this device's sync on relay and refuse Space snapshots.
-	if (!read.testNamedAttachment) clearLegacySourceTransportPins(store.db);
+	if (!read.spaceMigrationSelection) clearLegacySourceTransportPins(store.db);
 	if (selection) {
 		// A restart must hold the selected Spaces before opening any sync transport.
 		holdSelectedSpaces(store.db, selection);
@@ -1431,7 +1431,7 @@ async function startupSyncConfig(config: Record<string, unknown>, store: MemoryS
 export function serveRelayOptions(
 	store: MemoryStore,
 	config: Record<string, unknown>,
-	testNamedAttachment: ReturnType<typeof readCoordinatorSyncConfig>["testNamedAttachment"],
+	spaceMigrationSelection: ReturnType<typeof readCoordinatorSyncConfig>["spaceMigrationSelection"],
 	signal: AbortSignal,
 ): import("@codemem/server").ViewerRelayReachabilityOptions {
 	return {
@@ -1439,9 +1439,9 @@ export function serveRelayOptions(
 		config,
 		keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
 		signal,
-		legacySourceScopeIds: fixtureSourceScopeIds(testNamedAttachment),
+		legacySourceScopeIds: fixtureSourceScopeIds(spaceMigrationSelection),
 		// The admin device serves the Project name to the move's relay-only devices too.
-		...(testNamedAttachment && { privateProjectAssignment: true }),
+		...(spaceMigrationSelection && { privateProjectAssignment: true }),
 		log: logRelay,
 	};
 }
@@ -1453,13 +1453,17 @@ function createServeSyncTransports(
 	syncConfig: ReturnType<typeof readCoordinatorSyncConfig>,
 	signal: AbortSignal,
 ) {
-	const { testNamedAttachment } = syncConfig;
+	const { spaceMigrationSelection } = syncConfig;
 	const relay = syncConfig.syncEnabled
 		? server.createViewerRelayReachability(
-				serveRelayOptions(store, config, testNamedAttachment, signal),
+				serveRelayOptions(store, config, spaceMigrationSelection, signal),
 			)
 		: null;
-	const coordinatorRefresh = createServeCoordinatorRefresh({ store, signal, testNamedAttachment });
+	const coordinatorRefresh = createServeCoordinatorRefresh({
+		store,
+		signal,
+		spaceMigrationSelection,
+	});
 	return { relay, coordinatorRefresh };
 }
 

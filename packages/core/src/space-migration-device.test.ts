@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { TestNamedAttachmentSelection } from "./coordinator-sync-config.js";
+import type { SpaceMigrationSelection } from "./coordinator-sync-config.js";
 import { verifiedLocalKeyId } from "./device-retirement.js";
 import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
 import {
@@ -20,6 +20,10 @@ import {
 	readPrivateProjectAssignment,
 } from "./opaque-project-assignment.js";
 import {
+	advanceSpaceMigrationDevice,
+	type RelayAssignmentRoute,
+} from "./space-migration-device.js";
+import {
 	markSpaceMigrationParticipation,
 	readSpaceMigrationSelection,
 	spaceMigrationActive,
@@ -30,10 +34,6 @@ import { holdSelectedSpaces } from "./sync-daemon.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { getSyncResetState } from "./sync-replication.js";
-import {
-	advanceTestNamedAttachmentDevice,
-	type RelayAssignmentRoute,
-} from "./test-named-attachment-device.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 
 const groupId = "fixture-group";
@@ -209,7 +209,7 @@ function preparedMove(initiator?: { deviceId: string; keyId: string }) {
 	return key;
 }
 
-function selection(spaceMigration: boolean): TestNamedAttachmentSelection {
+function selection(spaceMigration: boolean): SpaceMigrationSelection {
 	return {
 		groupId,
 		coordinatorUrl,
@@ -228,7 +228,7 @@ it("acknowledges a prepared Space move once it holds the Project name and its ow
 	});
 	const context = { db, dbPath: db.name, keysDir: join(directory, "keys"), ackRequestExecutor };
 
-	expect(await advanceTestNamedAttachmentDevice(context, selection(true))).toMatchObject({
+	expect(await advanceSpaceMigrationDevice(context, selection(true))).toMatchObject({
 		acknowledged: 1,
 		waitingForAssignment: 0,
 	});
@@ -241,7 +241,7 @@ it("leaves acknowledgment to a test fixture's explicit step", async () => {
 	const ackRequestExecutor = vi.fn<RequestJsonExecutor>(async () => [503, null]);
 	const context = { db, dbPath: db.name, keysDir: join(directory, "keys"), ackRequestExecutor };
 
-	expect(await advanceTestNamedAttachmentDevice(context, selection(false))).toMatchObject({
+	expect(await advanceSpaceMigrationDevice(context, selection(false))).toMatchObject({
 		acknowledged: 0,
 		waitingForVerifiedDrain: 1,
 	});
@@ -253,7 +253,7 @@ it("does not count a refused acknowledgment", async () => {
 	const ackRequestExecutor = vi.fn<RequestJsonExecutor>(async () => [409, { error: "refused" }]);
 	const context = { db, dbPath: db.name, keysDir: join(directory, "keys"), ackRequestExecutor };
 
-	expect(await advanceTestNamedAttachmentDevice(context, selection(true))).toMatchObject({
+	expect(await advanceSpaceMigrationDevice(context, selection(true))).toMatchObject({
 		acknowledged: 0,
 	});
 	expect(ackRequestExecutor).toHaveBeenCalledOnce();
@@ -273,7 +273,7 @@ it("fetches the Project name over relay when the admin device has no direct addr
 	const context = { db, dbPath: db.name, keysDir: join(directory, "keys"), relayRoute };
 
 	// Act
-	const result = await advanceTestNamedAttachmentDevice(context, selection(true));
+	const result = await advanceSpaceMigrationDevice(context, selection(true));
 
 	// Assert: one pull, over a relay channel pinned to the admin device's key.
 	expect(result).toMatchObject({ waitingForAssignment: 1 });
@@ -299,7 +299,7 @@ it("does not fetch the Project name over relay from an admin device without a pi
 	const relayRoute = vi.fn<RelayAssignmentRoute>();
 	const context = { db, dbPath: db.name, keysDir: join(directory, "keys"), relayRoute };
 
-	expect(await advanceTestNamedAttachmentDevice(context, selection(true))).toMatchObject({
+	expect(await advanceSpaceMigrationDevice(context, selection(true))).toMatchObject({
 		waitingForAssignment: 1,
 	});
 	expect(relayRoute).not.toHaveBeenCalled();

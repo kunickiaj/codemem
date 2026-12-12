@@ -461,7 +461,7 @@ export {
 	coordinatorAdminReadiness,
 	isCoordinatorAdminDevice,
 	readBoundaryMigrationMode,
-	type TestNamedAttachmentSelection,
+	type SpaceMigrationSelection,
 } from "./coordinator-sync-config.js";
 export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";

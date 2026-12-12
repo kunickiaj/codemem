@@ -1,5 +1,5 @@
 import type { AttachmentKey } from "./coordinator-source-attachment-types.js";
-import type { TestNamedAttachmentSelection } from "./coordinator-sync-config.js";
+import type { SpaceMigrationSelection } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { verifiedLocalKeyId } from "./device-retirement.js";
 import { currentPeerPin, directNoiseConnectionFactory } from "./direct-noise-client.js";
@@ -186,7 +186,7 @@ async function acknowledgeSpaceMove(
 async function advancePreparedAssignment(
 	context: DeviceContext,
 	key: AttachmentKey,
-	selection: TestNamedAttachmentSelection,
+	selection: SpaceMigrationSelection,
 ): Promise<"waitingForAssignment" | "waitingForVerifiedDrain" | "acknowledged"> {
 	await installPreparedAssignment(context, key);
 	if (!readPrivateProjectAssignment(context.db, key)) return "waitingForAssignment";
@@ -197,9 +197,9 @@ async function advancePreparedAssignment(
 }
 
 /** Device phases only. A test fixture acknowledges explicitly. A Space migration does it here. */
-export async function advanceTestNamedAttachmentDevice(
+export async function advanceSpaceMigrationDevice(
 	context: Omit<DeviceContext, "deviceId">,
-	selection: TestNamedAttachmentSelection,
+	selection: SpaceMigrationSelection,
 ) {
 	const { db } = context;
 	const deviceId = db

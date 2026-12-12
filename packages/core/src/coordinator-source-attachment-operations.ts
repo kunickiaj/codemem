@@ -22,12 +22,12 @@ import {
 	readAttachmentWireKey,
 	type SourceAttachmentAckProof,
 	type SourceAttachmentAckResult,
+	type SourceAttachmentApprovalRequest,
+	type SourceAttachmentApprovalResult,
+	type SourceAttachmentCandidate,
 	type SourceAttachmentCommitResult,
 	type SourceAttachmentRecoveryAction,
 	type SourceAttachmentRecoveryResult,
-	type TestAttachmentApprovalRequest,
-	type TestAttachmentApprovalResult,
-	type TestAttachmentCandidate,
 } from "./coordinator-source-attachment-types.js";
 import {
 	type LegacySourceHistory,
@@ -279,7 +279,7 @@ function reviewedGeneration(manifest: string): number | null {
  * Existing destinations keep their exact roster. An absent destination uses the source roster,
  * less any excluded source members. The initiator always stays in the new Project.
  */
-function testAudienceAuthorizes(
+function audienceAuthorizes(
 	audience: CoordinatorAttachmentEvidence,
 	{ actor, keyId, excluded }: { actor: string; keyId: string; excluded: readonly string[] },
 ) {
@@ -307,8 +307,8 @@ function validExclusions(audience: CoordinatorAttachmentEvidence, excluded: read
 	);
 }
 
-function testApprovalManifest(
-	candidate: TestAttachmentCandidate,
+function approvalManifest(
+	candidate: SourceAttachmentCandidate,
 	generation: number,
 	audience: CoordinatorAttachmentEvidence,
 ) {
@@ -323,8 +323,8 @@ function testApprovalManifest(
 	});
 }
 
-function guardTestApproval(
-	candidate: TestAttachmentCandidate,
+function guardApproval(
+	candidate: SourceAttachmentCandidate,
 	deviceId: string,
 	audience: string,
 	generation: number,
@@ -448,10 +448,10 @@ export class SourceAttachmentOperations {
 			: null;
 	}
 
-	async previewOrPrepareTestCandidate(
-		request: TestAttachmentApprovalRequest,
+	async previewOrPrepareCandidate(
+		request: SourceAttachmentApprovalRequest,
 		proof: { deviceId: string; keyId: string },
-	): Promise<TestAttachmentApprovalResult> {
+	): Promise<SourceAttachmentApprovalResult> {
 		const { key, createDestination } = request;
 		if (createDestination && !/^managed-project:[a-f0-9]{64}$/u.test(key.destinationScopeId))
 			return refuse("approval_unavailable");
@@ -461,39 +461,33 @@ export class SourceAttachmentOperations {
 		if (!snapshot) return refuse("approval_unavailable");
 		const audience = JSON.parse(snapshot.audience) as CoordinatorAttachmentEvidence;
 		const excluded = request.excludedDeviceIds ?? [];
-		if (!testAudienceAuthorizes(audience, { actor: proof.deviceId, keyId: proof.keyId, excluded }))
+		if (!audienceAuthorizes(audience, { actor: proof.deviceId, keyId: proof.keyId, excluded }))
 			return refuse("approval_unavailable");
 		if (request.action === "preview")
 			return {
 				kind: "preview",
-				manifest: testApprovalManifest(request, snapshot.source_generation, audience),
+				manifest: approvalManifest(request, snapshot.source_generation, audience),
 			};
 		const generation = reviewedGeneration(request.approvedManifest);
 		if (
 			generation === null ||
-			testApprovalManifest(request, generation, audience) !== request.approvedManifest
+			approvalManifest(request, generation, audience) !== request.approvedManifest
 		)
 			return refuse("approval_changed");
-		return this.prepareTestCandidate(
-			request,
-			proof.deviceId,
-			snapshot.audience,
-			audience,
-			generation,
-		);
+		return this.prepareCandidate(request, proof.deviceId, snapshot.audience, audience, generation);
 	}
 
-	private async prepareTestCandidate(
-		candidate: TestAttachmentCandidate,
+	private async prepareCandidate(
+		candidate: SourceAttachmentCandidate,
 		deviceId: string,
 		rawAudience: string,
 		audience: CoordinatorAttachmentEvidence,
 		generation: number,
-	): Promise<TestAttachmentApprovalResult> {
+	): Promise<SourceAttachmentApprovalResult> {
 		const { key } = candidate;
 		try {
 			const statements = [
-				guardTestApproval(candidate, deviceId, rawAudience, generation),
+				guardApproval(candidate, deviceId, rawAudience, generation),
 				...prepareStatements(
 					key,
 					deviceId,

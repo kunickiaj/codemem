@@ -18,12 +18,12 @@ import type {
 	AttachmentKey,
 	SourceAttachmentAckProof,
 	SourceAttachmentAckResult,
+	SourceAttachmentApprovalRequest,
+	SourceAttachmentApprovalResult,
+	SourceAttachmentCommitRequest,
 	SourceAttachmentCommitResult,
 	SourceAttachmentRecoveryAction,
 	SourceAttachmentRecoveryResult,
-	TestAttachmentApprovalRequest,
-	TestAttachmentApprovalResult,
-	TestAttachmentCommitRequest,
 } from "./coordinator-source-attachment-types.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
@@ -586,12 +586,12 @@ export interface CoordinatorStore
 		action: SourceAttachmentRecoveryAction,
 		proof: SourceAttachmentAckProof,
 	): Promise<SourceAttachmentRecoveryResult>;
-	previewOrPrepareTestAttachment?(
-		request: TestAttachmentApprovalRequest,
+	previewOrPrepareSourceAttachment?(
+		request: SourceAttachmentApprovalRequest,
 		proof: { deviceId: string; keyId: string },
-	): Promise<TestAttachmentApprovalResult>;
-	commitTestAttachment?(
-		request: TestAttachmentCommitRequest,
+	): Promise<SourceAttachmentApprovalResult>;
+	commitSourceAttachment?(
+		request: SourceAttachmentCommitRequest,
 		proof: {
 			deviceId: string;
 			keyId: string;

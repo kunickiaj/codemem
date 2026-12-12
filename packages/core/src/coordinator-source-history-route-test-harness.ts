@@ -756,7 +756,7 @@ function verifyTestPrepareBatch(withRoute: WithHistoryRoute) {
 				},
 			});
 			expect(
-				await operations.previewOrPrepareTestCandidate(
+				await operations.previewOrPrepareCandidate(
 					{ action: "prepare", key: f.key, createDestination: false, approvedManifest },
 					{ deviceId: f.member.id, keyId: f.member.keyId },
 				),

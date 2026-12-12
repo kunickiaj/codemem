@@ -46,7 +46,7 @@ it.each([
 	syncListenerOptions(
 		serverModule as unknown as Parameters<typeof syncListenerOptions>[0],
 		{ storeFactory: vi.fn() } as unknown as Parameters<typeof syncListenerOptions>[1],
-		{ syncHost: "127.0.0.1", syncPort: 7337, testNamedAttachment: selection },
+		{ syncHost: "127.0.0.1", syncPort: 7337, spaceMigrationSelection: selection },
 	);
 
 	// A Space migration names every older Space, so narrowing would put all sync on relay.

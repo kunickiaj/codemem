@@ -21,7 +21,7 @@ import {
 	SOURCE_ATTACHMENT_ACK_PATH,
 } from "./source-attachment-ack-wire.js";
 import {
-	readTestAttachmentAdminRequest,
+	readSourceAttachmentAdminRequest,
 	SOURCE_ATTACHMENT_ADMIN_PATH,
 	TEST_SOURCE_ATTACHMENT_ADMIN_PATH,
 } from "./source-attachment-admin-wire.js";
@@ -234,7 +234,7 @@ async function sourceAttachmentAdmin(c: Context, deps: ProjectMoveRouteDeps): Pr
 	if (new URL(c.req.url).search) return c.json({ error: "invalid_source_approval" }, 400);
 	const raw = await deps.readRequestBytes(c, MAX_BODY_BYTES);
 	if (!raw) return c.json({ error: "body_too_large" }, 413);
-	const request = readTestAttachmentAdminRequest(deps.parseJsonObject(raw));
+	const request = readSourceAttachmentAdminRequest(deps.parseJsonObject(raw));
 	if (!request) return c.json({ error: "invalid_source_approval" }, 400);
 	const store = deps.storeFactory();
 	try {
@@ -249,8 +249,8 @@ async function sourceAttachmentAdmin(c: Context, deps: ProjectMoveRouteDeps): Pr
 		};
 		const result =
 			request.action === "commit"
-				? await store.commitTestAttachment?.(request, proof)
-				: await store.previewOrPrepareTestAttachment?.(request, proof);
+				? await store.commitSourceAttachment?.(request, proof)
+				: await store.previewOrPrepareSourceAttachment?.(request, proof);
 		if (!result) return c.json({ error: "source_approval_unavailable" }, 503);
 		if (result.kind === "refused") return c.json({ error: result.reason }, 409);
 		return c.json({ ...result, request_nonce: nonce });
