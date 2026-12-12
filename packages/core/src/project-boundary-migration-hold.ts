@@ -7,8 +7,9 @@ import {
 export const PROJECT_MOVE_RECIPIENTS_PENDING = "project_move_recipients_pending";
 
 /*
- * While a Project is held, reconciliation leaves copied devices alone.
- * The admin clears the hold in the transaction that records the recipients.
+ * While a Project is held, reconciliation leaves copied devices alone. An admin device
+ * of an earlier release cleared the hold when it recorded a move's recipients. Nothing
+ * clears holds anymore, and stores keep the ones that were cleared.
  *
  * The hold is not a stored flag. A Project with a migration record is held
  * unless the hold was cleared at the record's current generation. A newer
@@ -26,7 +27,7 @@ const RECORD_COLUMNS = [
 ];
 const HOLD_COLUMNS = ["hold_cleared_generation", "hold_cleared_reason", "hold_cleared_at"];
 
-/** The reason stored when the hold was cleared. */
+/** The reason an earlier release stored when it cleared the hold. */
 export type MigrationHoldClearReason =
 	| "empty_plan"
 	| "summary_confirmed"
@@ -49,32 +50,10 @@ export interface ProjectBoundaryMigrationHold {
 	clearedAt: string | null;
 }
 
-export interface ClearProjectBoundaryMigrationHoldInput {
-	boundaryScopeId: string;
-	/** The generation the caller read. A hold on any other generation stays set. */
-	generation: number;
-	reason: MigrationHoldClearReason;
-	now?: string;
-}
-
 interface HoldRow extends ProjectBoundaryMigrationRecordRow {
 	hold_cleared_generation: number | null;
 	hold_cleared_reason: string | null;
 	hold_cleared_at: string | null;
-}
-
-function isCleanId(value: unknown): value is string {
-	return typeof value === "string" && value.length > 0 && value.trim() === value;
-}
-
-function assertValidTarget(input: { boundaryScopeId: string; generation: number }): void {
-	if (
-		!isCleanId(input.boundaryScopeId) ||
-		!Number.isSafeInteger(input.generation) ||
-		input.generation < 1
-	) {
-		throw new Error("project_boundary_migration_hold_invalid");
-	}
 }
 
 /** The additive schema step is fail-open, so a database can hold records without these columns. */
@@ -128,40 +107,4 @@ export function getProjectBoundaryMigrationHold(
 ): ProjectBoundaryMigrationHold | null {
 	const row = readRow(db, boundaryScopeId);
 	return row ? holdFromRow(row) : null;
-}
-
-/**
- * Clears the hold for the generation the caller read. Returns whether the hold
- * is clear at that generation afterwards. A newer record, an unreadable row, or
- * a database without the hold columns leaves the Project held. The first reason
- * a hold was cleared for is kept. The read and the write share one write
- * transaction, so a newer record cannot arrive between them.
- */
-export function clearProjectBoundaryMigrationHold(
-	db: Database,
-	input: ClearProjectBoundaryMigrationHoldInput,
-): boolean {
-	assertValidTarget(input);
-	if (!CLEAR_REASONS.includes(input.reason)) {
-		throw new Error("project_boundary_migration_hold_invalid");
-	}
-	if (!tableExists(db, TABLE) || !holdColumnsExist(db)) return false;
-	return db
-		.transaction(() => {
-			const hold = getProjectBoundaryMigrationHold(db, input.boundaryScopeId);
-			if (hold?.generation !== input.generation) return false;
-			if (!hold.held) return true;
-			db.prepare(
-				`UPDATE ${TABLE}
-			 SET hold_cleared_generation = generation, hold_cleared_reason = ?, hold_cleared_at = ?
-			 WHERE boundary_scope_id = ? AND generation = ?`,
-			).run(
-				input.reason,
-				input.now ?? new Date().toISOString(),
-				input.boundaryScopeId,
-				input.generation,
-			);
-			return true;
-		})
-		.immediate();
 }

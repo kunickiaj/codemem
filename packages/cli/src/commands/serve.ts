@@ -24,7 +24,6 @@ import {
 	resolveCodememConfigPath,
 	resolveDbPath,
 	resolveKeyPaths,
-	runProjectMoves,
 	runSyncDaemon,
 	type SpaceMigrationSelection,
 	type SyncDaemonTickCallback,
@@ -788,7 +787,6 @@ function createServeCoordinatorMaintenanceDependencies(
 		reconcileConfiguredCoordinatorEnrollment: server.reconcileConfiguredCoordinatorEnrollment,
 		convertLegacyPairingAssignments: server.convertLegacyPairingAssignmentsOperation,
 		reconcileRecipientPolicyProjects: async (store, options) => {
-			await runProjectMoves(store.db, readCoordinatorSyncConfig(), store.deviceId);
 			return server.reconcileRecipientPolicyProjectsOperation(store, {
 				...options,
 				effects: server.createRecipientPolicyReconcilerEffects(store),

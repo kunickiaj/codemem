@@ -13,7 +13,6 @@ import {
 } from "./coordinator-project-move-test-harness.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { connect } from "./db.js";
-import { projectMoveAdminEffects } from "./project-move-admin.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 
 /** The atomic batch the stores use, over the fixture's database. */
@@ -69,7 +68,7 @@ describe.each(["SQLite", "D1"] as const)("%s coordinator without move storage", 
 });
 
 it.each(["off", "on"] as const)(
-	"refuses a move request but lists logged moves with migration %s",
+	"refuses a move request but keeps logged moves with migration %s",
 	async (mode) => {
 		const directory = mkdtempSync(join(tmpdir(), "project-move-gate-"));
 		const db = connect(":memory:");
@@ -126,8 +125,7 @@ it.each(["off", "on"] as const)(
 					committed_by_device_id, granted_devices_json, excluded_devices_json, created_at)
 					VALUES (?, 'g', 'older', ?, ?, '[]', '2026-11-29T12:00:00.000Z')`)
 				.run(boundary, deviceId, JSON.stringify([{ device_id: deviceId, role: "member" }]));
-			const effects = projectMoveAdminEffects(config);
-			expect((await effects.readMoveLog(db, "g"))?.moves).toEqual([
+			expect(await store.listProjectMoves("g")).toEqual([
 				expect.objectContaining({ boundary_scope_id: boundary, source_scope_id: "older" }),
 			]);
 		} finally {
