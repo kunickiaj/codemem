@@ -14,9 +14,9 @@ import {
 	readPrivateProjectAssignment,
 	readPrivateProjectIntent,
 } from "./opaque-project-assignment.js";
-import { restampCommittedNamedAttachment } from "./project-move-device.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { acknowledgeInstalledProjectAssignment } from "./source-attachment-ack.js";
+import { restampCommittedNamedAttachment } from "./space-migration-restamp.js";
 import {
 	pullPreparedProjectAssignment,
 	type ScopedChannelSyncOptions,

@@ -66,8 +66,6 @@ import {
 	retainPersonMoveDelete,
 } from "./project-move-deletion-evidence.js";
 import {
-	arrivalDestination,
-	committedNamedDestination,
 	createOutgoingProjectMoveCheck,
 	type OutgoingProjectMoveCheck,
 } from "./project-move-device.js";
@@ -91,6 +89,7 @@ import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
+import { arrivalDestination, committedNamedDestination } from "./space-migration-restamp.js";
 import { SyncEntryTooLargeError, syncEntryBytes } from "./sync-entry-size.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
