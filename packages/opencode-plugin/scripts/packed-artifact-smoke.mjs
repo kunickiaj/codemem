@@ -29,13 +29,35 @@ function fail(message, result) {
 	throw new Error(message);
 }
 
+// No step should take this long. A command that does is stopped and named, so a hang
+// fails with the step it was in rather than running into the job's time limit.
+const COMMAND_TIMEOUT_MS = 5 * 60_000;
+
+/** One timestamped line per stage, so a stopped run shows where it was. */
+function stage(message) {
+	process.stdout.write(`[packed-artifact-smoke ${new Date().toISOString()}] ${message}\n`);
+}
+
+function describeCommand(command, args) {
+	const text = [command, ...args].join(" ");
+	return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+}
+
 function run(command, args, cwd = packageRoot, env = process.env) {
+	const label = describeCommand(command, args);
+	const started = Date.now();
+	stage(`start: ${label}`);
 	const result = spawnSync(command, args, {
 		cwd,
 		encoding: "utf8",
 		env,
+		timeout: COMMAND_TIMEOUT_MS,
 	});
-	if (result.status !== 0) fail(`Command failed: ${command} ${args.join(" ")}`, result);
+	const seconds = ((Date.now() - started) / 1000).toFixed(1);
+	if (result.error?.code === "ETIMEDOUT")
+		fail(`Command did not finish in ${COMMAND_TIMEOUT_MS / 60_000} minutes: ${label}`, result);
+	if (result.status !== 0) fail(`Command failed after ${seconds}s: ${label}`, result);
+	stage(`done in ${seconds}s: ${label}`);
 	return result;
 }
 
@@ -78,6 +100,7 @@ async function stopHost(child) {
 }
 
 async function exerciseV1Host(opencode, cwd, env, activationLog) {
+	stage(`start: OpenCode 1 host in ${cwd}`);
 	const child = spawn(opencode, ["serve", "--hostname", "127.0.0.1"], { cwd, env });
 	let output = "";
 	child.stdout.setEncoding("utf8");
@@ -122,6 +145,7 @@ async function exerciseV1Host(opencode, cwd, env, activationLog) {
 		return { activated: existsSync(activationLog), output };
 	} finally {
 		await stopHost(child);
+		stage(`stopped: OpenCode 1 host in ${cwd}`);
 	}
 }
 

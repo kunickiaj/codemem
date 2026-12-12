@@ -577,11 +577,11 @@ describe("required OpenCode host workflow contract", () => {
 		);
 		assert.match(
 			packedJob,
-			/^ {10}pnpm --filter @codemem\/opencode-plugin test:packed-artifact:prepared$/m,
+			/^ {8}run: pnpm --filter @codemem\/opencode-plugin test:packed-artifact:prepared$/m,
 		);
 		assert.doesNotMatch(
 			packedJob,
-			/^ {10}pnpm --filter @codemem\/opencode-plugin test:packed-artifact$/m,
+			/^ {8}run: pnpm --filter @codemem\/opencode-plugin test:packed-artifact$/m,
 		);
 		assert.match(packedJob, /^ {8}run: pnpm run build$/m);
 		assert.ok(buildIndex >= 0 && preparedIndex > buildIndex);
@@ -589,10 +589,10 @@ describe("required OpenCode host workflow contract", () => {
 		assert.ok(packedJob.indexOf("uses: actions/checkout@") < buildIndex);
 		assert.match(
 			packedJob,
-			/^ {10}pnpm --filter @codemem\/opencode-plugin test:opencode-v2-contract$/m,
+			/^ {8}run: pnpm --filter @codemem\/opencode-plugin test:opencode-v2-contract$/m,
 		);
 		assert.match(packedJob, /pnpm install --frozen-lockfile/u);
-		assert.match(packedJob, /^ {10}pnpm --filter codemem test:packed-artifact$/m);
+		assert.match(packedJob, /^ {8}run: pnpm --filter codemem test:packed-artifact$/m);
 		assert.doesNotMatch(packedJob, /^\s*(?:if|continue-on-error):/m);
 		assert.doesNotMatch(ciWorkflow, /CODEMEM_OPENCODE_V2_VERSION|@opencode\/(?:cli|plugin)@beta/u);
 	});
