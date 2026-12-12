@@ -24,10 +24,8 @@ import {
 	isOlderScope,
 	needsAttention,
 } from "./project-move-device.js";
-import {
-	getEffectiveCachedScopeAuthorization,
-	pinnedKeyBinding,
-} from "./scope-membership-cache-read.js";
+import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
+import { pinnedPeerAuthorized, repairMovedSpaceCopy } from "./space-migration-duplicate-repair.js";
 import type { MemoryStore } from "./store.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import type { RecordScopeReassignmentInput } from "./sync-replication.js";
@@ -43,6 +41,8 @@ type NamedMoveCounts = {
 	/** Otherwise eligible rows with a same-key sibling in the source scope. */
 	duplicateCopy: number;
 	conflictingName: number;
+	/** Space copies retired because the Project copy shows their author moved them. */
+	repaired: number;
 };
 type NamedSourceRow = {
 	id: number;
@@ -295,21 +295,9 @@ function audienceInProject({ db, deviceId }: NamedAttachmentStore, key: Attachme
 		.pluck()
 		.all(key.sourceScopeId);
 	const listed = readCommittedLegacyAssignment(db, key)?.participantDeviceIds ?? [];
-	const peerKey = db.prepare<
-		[string],
-		{ pinned_fingerprint: string | null; public_key: string | null }
-	>("SELECT pinned_fingerprint, public_key FROM sync_peers WHERE peer_device_id = ?");
-	return [...new Set([...listed, ...current])].every((member) => {
-		if (member === deviceId) return true;
-		const pin = peerKey.get(member);
-		const binding = pin && pinnedKeyBinding(pin);
-		if (!binding) return false;
-		return getEffectiveCachedScopeAuthorization(db, {
-			deviceId: member,
-			scopeId: key.destinationScopeId,
-			...binding,
-		}).authorized;
-	});
+	return [...new Set([...listed, ...current])].every(
+		(member) => member === deviceId || pinnedPeerAuthorized(db, member, key.destinationScopeId),
+	);
 }
 
 function relabelNamedRow(db: Database, key: AttachmentKey, row: NamedSourceRow) {
@@ -365,6 +353,7 @@ async function sweepCommittedNamedAttachment(
 		relabeled: 0,
 		duplicateCopy: 0,
 		conflictingName: 0,
+		repaired: 0,
 	};
 	let after = startAfter;
 	for (;;) {
@@ -435,7 +424,13 @@ export async function restampAllCommittedNamedAttachments(
 	store: NamedAttachmentStore,
 	write: NamedReassignmentWriter,
 ): Promise<NamedMoveCounts> {
-	const total: NamedMoveCounts = { moved: 0, relabeled: 0, duplicateCopy: 0, conflictingName: 0 };
+	const total: NamedMoveCounts = {
+		moved: 0,
+		relabeled: 0,
+		duplicateCopy: 0,
+		conflictingName: 0,
+		repaired: 0,
+	};
 	const cursors = sweepCursors(store.db);
 	for (const key of readCommittedAttachmentKeys(store.db)) {
 		if (!store.db.transaction(() => readReadyNamedAssignment(store, key))()) continue;
@@ -472,13 +467,22 @@ function namedMoveBatch(
 	);
 	const sameAudience = spaceAudienceMatchesProject(store, key);
 	for (const row of rows) {
+		const sameScopeCopy = duplicated.has(copyScopeKey(row.import_key, key.sourceScopeId));
 		const decision = namedRowDecision(store, row, assignment, {
 			sameAudience,
 			duplicateCopy:
-				duplicated.has(copyScopeKey(row.import_key, key.sourceScopeId)) ||
-				Boolean(destinationCopy.get(row.import_key, key.destinationScopeId)),
+				sameScopeCopy || Boolean(destinationCopy.get(row.import_key, key.destinationScopeId)),
 		});
 		if (!decision) continue;
+		// A Space copy beside its moved Project copy, left by a skipped old-side move.
+		if (
+			decision === "duplicateCopy" &&
+			!sameScopeCopy &&
+			repairMovedSpaceCopy(db, store.deviceId, key, row.id)
+		) {
+			counts.repaired++;
+			continue;
+		}
 		if (decision === "moved") moveNamedRow(store, key, row, assignment.proof, write);
 		if (decision === "relabeled") relabelNamedRow(db, key, row);
 		counts[decision]++;

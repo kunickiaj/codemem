@@ -224,6 +224,7 @@ it("creates the Project with the Space's members, minus a filtered-out device, o
 		kind: "moved",
 		recipients: [adminId, "nas"].toSorted(),
 		excluded: ["work"],
+		repaired: 0,
 	});
 	expect(polls).toBe(1);
 	const key = readOpaqueProjectAssignment(db, {
