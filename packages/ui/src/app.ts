@@ -32,6 +32,7 @@ import { $, $button } from "./lib/dom";
 import { friendlyError } from "./lib/form";
 import { initializeViewerIcons } from "./lib/icons";
 import { runManualSync } from "./lib/manual-sync";
+import { applyNetworkViewerNotice } from "./lib/network-viewer-notice";
 import { isReadTimeout, type ReadRequestOptions, waitForAbort } from "./lib/read-request";
 import { createRefreshSessionOwner, type RefreshSession } from "./lib/refresh-session";
 import { SHARING_HANDOFF_EVENT, type SharingHandoff } from "./lib/sharing-handoff";
@@ -117,6 +118,7 @@ function setRuntimeLabel(version: string, commit: string | null) {
 async function loadRuntimeLabel() {
 	try {
 		const runtime = await api.loadRuntimeInfo();
+		applyNetworkViewerNotice(runtime);
 		if (!runtime?.version) return;
 		const commit = __CODEMEM_GIT_COMMIT__ || null;
 		setRuntimeLabel(runtime.version, commit);

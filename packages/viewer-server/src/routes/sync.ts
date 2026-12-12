@@ -305,7 +305,7 @@ import { and, desc, eq, ne } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Context, Hono } from "hono";
 import { queryBool, queryInt, safeJsonList } from "../helpers.js";
-import { networkAdminReadsRefused } from "../network-admin-guard.js";
+import { networkAdminRefused } from "../network-admin-guard.js";
 import type { InMemoryRequestRateLimiter } from "../request-rate-limit.js";
 import { readInventoryWithRejoinEvidence } from "./device-rejoin-evidence.js";
 import { deviceRenameRoutes, listAllEnrollments } from "./device-rename.js";
@@ -8785,7 +8785,7 @@ export function syncRoutes(
 		const loadDiagnosticKey = createPeerScopeDiagnosticKeyLoader();
 		const response = await buildSyncStatusResponse({
 			store: getStore(),
-			...syncStatusQuery(c.req.query(), { adminReads: !networkAdminReadsRefused(c) }),
+			...syncStatusQuery(c.req.query(), { adminReads: !networkAdminRefused(c) }),
 			getSyncRuntimeStatus,
 			operations: {
 				cleanupDiagnostics,

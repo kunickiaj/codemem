@@ -57,6 +57,8 @@ export interface SyncRunResponse {
 
 export interface RuntimeInfo {
 	version: string;
+	/** True when this Viewer listens on a network address and refuses changes. */
+	network_admin_disabled?: boolean;
 }
 
 export interface ViewerStatus {
