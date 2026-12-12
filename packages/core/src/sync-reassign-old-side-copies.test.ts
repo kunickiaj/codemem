@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import {
 	applyReplicationOps,
@@ -8,7 +9,7 @@ import {
 	recordScopeReassignment,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, initTestSchemaWithPeers } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 /*
@@ -133,6 +134,19 @@ describe("an old-side move on a receiver holding another copy of the memory", ()
 		]);
 		expect(stored(db, sides.oldSide)).toBe(true);
 	});
+});
+
+describe("copies an old-side move leaves alone", () => {
+	let db: Db;
+	let sides: ReturnType<typeof authorMove>;
+
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+		sides = authorMove();
+	});
+
+	afterEach(() => db.close());
 
 	it("leaves a Space copy alone when the Space is local and this device wrote the copy", () => {
 		db.prepare(
@@ -158,6 +172,26 @@ describe("an old-side move on a receiver holding another copy of the memory", ()
 		expect(result).toMatchObject({ applied: 0, skipped: 1, errors: [] });
 		expect(copies(db)).toEqual(before);
 		expect(stored(db, fromDefault.oldSide)).toBe(false);
+	});
+
+	it("still skips an old side that another device sent for the author's copy", () => {
+		holdCopy(db, SPACE);
+		holdCopy(db, PROJECT);
+		const before = copies(db);
+		const forged = {
+			...sides.oldSide,
+			op_id: "forged-old-side",
+			device_id: "device-other",
+			clock_device_id: "device-other",
+		};
+
+		const result = applyReplicationOps(db, [forged], RECEIVER, undefined, {
+			activityPeerDeviceId: "device-other",
+		});
+
+		expect(result).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+		expect(copies(db)).toEqual(before);
+		expect(stored(db, forged)).toBe(false);
 	});
 
 	it("changes nothing when the same op arrives again", () => {
@@ -199,7 +233,7 @@ describe("an old-side move on a receiver holding another copy of the memory", ()
 		expect(stored(db, sides.oldSide)).toBe(false);
 	});
 
-	it("skips the new side without storing it, as before", () => {
+	it("skips the new side without storing it while the Space copy is still live", () => {
 		holdCopy(db, SPACE);
 		holdCopy(db, PROJECT);
 		const before = copies(db);
@@ -238,6 +272,227 @@ describe("an old-side move on a receiver holding another copy of the memory", ()
 
 		expect(copies(db).filter(({ active }) => active === 1)).toEqual([
 			expect.objectContaining({ scope_id: PROJECT }),
+		]);
+		expect(stored(db, sides.oldSide)).toBe(true);
+	});
+});
+
+/** A later op from the author on its Project copy, built from the move's new side. */
+function laterProjectOp(
+	newSide: ReplicationOp,
+	opType: "upsert" | "delete",
+	{ rev, title }: { rev: number; title?: string },
+): ReplicationOp {
+	const payload = JSON.parse(newSide.payload_json ?? "{}") as Record<string, unknown>;
+	delete payload.side;
+	return {
+		...newSide,
+		op_id: `${opType}-${rev}`,
+		op_type: opType,
+		clock_rev: rev,
+		clock_updated_at: `2026-12-01T10:0${rev}:00.000Z`,
+		payload_json: opType === "delete" ? null : JSON.stringify({ ...payload, title }),
+	};
+}
+
+describe("later ops from the author after the old side retired the Space copy", () => {
+	let db: Db;
+	let sides: ReturnType<typeof authorMove>;
+	let spaceCopy: number;
+	let projectCopy: number;
+
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+		sides = authorMove();
+		spaceCopy = holdCopy(db, SPACE);
+		projectCopy = holdCopy(db, PROJECT);
+		receive(db, sides.oldSide);
+	});
+
+	afterEach(() => db.close());
+
+	function row(id: number) {
+		return db
+			.prepare("SELECT scope_id, active, title, rev FROM memory_items WHERE id = ?")
+			.get(id) as { scope_id: string; active: number; title: string; rev: number };
+	}
+
+	it("stores the new side and leaves the retired Space copy retired", () => {
+		const retired = row(spaceCopy);
+
+		const result = receive(db, sides.newSide);
+
+		expect(result.errors).toEqual([]);
+		expect(result.skipped).toBe(0);
+		expect(stored(db, sides.newSide)).toBe(true);
+		expect(row(spaceCopy)).toEqual(retired);
+		expect(row(projectCopy)).toMatchObject({ scope_id: PROJECT, active: 1 });
+	});
+
+	it("applies a later edit to the Project copy", () => {
+		const retired = row(spaceCopy);
+		const edit = laterProjectOp(sides.newSide, "upsert", { rev: 4, title: "edited" });
+
+		const result = receive(db, edit);
+
+		expect(result).toMatchObject({ applied: 1, skipped: 0, errors: [] });
+		expect(stored(db, edit)).toBe(true);
+		expect(row(projectCopy)).toMatchObject({ scope_id: PROJECT, active: 1, title: "edited" });
+		expect(row(spaceCopy)).toEqual(retired);
+	});
+
+	it("applies a later delete to the Project copy", () => {
+		const retired = row(spaceCopy);
+		const deletion = laterProjectOp(sides.newSide, "delete", { rev: 5 });
+
+		const result = receive(db, deletion);
+
+		expect(result).toMatchObject({ applied: 1, skipped: 0, errors: [] });
+		expect(stored(db, deletion)).toBe(true);
+		expect(row(projectCopy)).toMatchObject({ scope_id: PROJECT, active: 0 });
+		expect(row(spaceCopy)).toEqual(retired);
+	});
+});
+
+describe("later ops beside a duplicate that no move retired", () => {
+	let db: Db;
+
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+	});
+
+	afterEach(() => db.close());
+
+	const retiredMarker = {
+		operation_id: "space-move",
+		memory_id: KEY,
+		old_scope_id: SPACE,
+		new_scope_id: PROJECT,
+		revision: 3,
+		side: "old",
+	};
+
+	it.each([
+		{ name: "the new side's marker", scope: SPACE, marker: { ...retiredMarker, side: "new" } },
+		{ name: "another revision", scope: SPACE, marker: { ...retiredMarker, revision: 2 } },
+		{ name: "a move out of another scope", scope: "other-space", marker: retiredMarker },
+		{ name: "a move into its own scope", scope: PROJECT, marker: retiredMarker },
+		{
+			name: "the same scope on both ends",
+			scope: SPACE,
+			marker: { ...retiredMarker, new_scope_id: SPACE },
+		},
+		{
+			name: "another memory",
+			scope: SPACE,
+			marker: { ...retiredMarker, memory_id: "memory:other" },
+		},
+		{ name: "an old-side move but is still live", scope: SPACE, marker: retiredMarker, live: true },
+	] as Array<{ name: string; scope: string; marker: Record<string, unknown>; live?: boolean }>)(
+		"still skips an edit beside a copy whose move record has $name",
+		({ scope, marker, live = false }) => {
+			const { newSide } = authorMove();
+			const deleted = holdCopy(db, scope, { active: live });
+			db.prepare("UPDATE memory_items SET rev = 3, metadata_json = ? WHERE id = ?").run(
+				JSON.stringify({ last_scope_reassignment: marker }),
+				deleted,
+			);
+			holdCopy(db, scope === PROJECT ? SPACE : PROJECT);
+			const before = copies(db);
+			const edit = laterProjectOp(newSide, "upsert", { rev: 4, title: "edited" });
+
+			const result = receive(db, edit);
+
+			expect(result).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+			expect(copies(db)).toEqual(before);
+			expect(stored(db, edit)).toBe(false);
+		},
+	);
+
+	it("still skips an edit when the other copy was deleted some other way", () => {
+		const { newSide } = authorMove();
+		holdCopy(db, SPACE, { active: false });
+		holdCopy(db, PROJECT);
+		const before = copies(db);
+		const edit = laterProjectOp(newSide, "upsert", { rev: 4, title: "edited" });
+
+		const result = receive(db, edit);
+
+		expect(result).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+		expect(copies(db)).toEqual(before);
+		expect(stored(db, edit)).toBe(false);
+	});
+});
+
+/** A receiver with the scope check on, in both scopes. The author is in the Space, and maybe the Project. */
+async function validatingReceiver({ authorInProject }: { authorInProject: boolean }): Promise<Db> {
+	const db = new Database(":memory:");
+	initTestSchemaWithPeers(db, [AUTHOR]);
+	for (const scopeId of [SPACE, PROJECT])
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+			coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', 'group-1', 1, 'active', ?, ?)`).run(
+			scopeId,
+			scopeId,
+			NOW,
+			NOW,
+		);
+	const members: Array<[string, string]> = [
+		[SPACE, AUTHOR],
+		[SPACE, RECEIVER],
+		[PROJECT, RECEIVER],
+		...(authorInProject ? ([[PROJECT, AUTHOR]] as Array<[string, string]>) : []),
+	];
+	for (const [scopeId, deviceId] of members)
+		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+			membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(
+			scopeId,
+			deviceId,
+			NOW,
+		);
+	await refreshTestScopeRows(db);
+	holdCopy(db, SPACE);
+	holdCopy(db, PROJECT);
+	return db;
+}
+
+describe("the two-copy state with the scope check on", () => {
+	let db: Db;
+	let sides: ReturnType<typeof authorMove>;
+	const validation = { inboundScopeValidation: { peerDeviceId: AUTHOR } };
+
+	beforeEach(() => {
+		sides = authorMove();
+	});
+
+	afterEach(() => db.close());
+
+	it.each(["old", "new"] as const)(
+		"rejects the %s side from an author outside the Project: nothing applied or stored",
+		async (side) => {
+			db = await validatingReceiver({ authorInProject: false });
+			const op = side === "old" ? sides.oldSide : sides.newSide;
+			const before = copies(db);
+
+			const result = applyReplicationOps(db, [op], RECEIVER, undefined, validation);
+
+			expect(result).toMatchObject({ applied: 0, rejected: 1 });
+			expect(copies(db)).toEqual(before);
+			expect(stored(db, op)).toBe(false);
+		},
+	);
+
+	it("applies the old side from an author in the Project", async () => {
+		db = await validatingReceiver({ authorInProject: true });
+
+		const result = applyReplicationOps(db, [sides.oldSide], RECEIVER, undefined, validation);
+
+		expect(result).toMatchObject({ applied: 1, rejected: 0, errors: [] });
+		expect(copies(db).map(({ scope_id, active }) => [scope_id, active])).toEqual([
+			[SPACE, 0],
+			[PROJECT, 1],
 		]);
 		expect(stored(db, sides.oldSide)).toBe(true);
 	});

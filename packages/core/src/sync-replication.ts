@@ -5261,9 +5261,10 @@ function rejectUnretiredScopeFailures(
  * Whether an op would change a memory this device stores more than one copy of.
  * Its clock would be compared against one copy and the others left to diverge,
  * so it applies to none of them until all but one are removed. A cleanup notice
- * still applies, since it only removes copies. Local-only copies the op must leave
- * alone don't count, since it never changes them. Neither do copies outside the
- * scope an old-side move leaves, when that scope holds exactly one live copy.
+ * still applies, since it only removes copies. Copies the op leaves alone don't
+ * count, since it never changes them: protected local copies, and copies a move
+ * retired beside a live one. Neither do copies outside the scope an old-side move
+ * leaves, when that scope holds exactly one live copy from the op's author.
  */
 function opTargetsAmbiguousCopies(
 	db: Database,
@@ -5276,20 +5277,76 @@ function opTargetsAmbiguousCopies(
 		db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck().get(op.entity_id),
 	);
 	if (copies <= 1) return false;
-	const sender = inboundSender(options);
-	const kept = sender
-		? protectedLocalCopyIds(db, op.entity_id, { deviceId: sender, localDeviceId })
-		: [];
+	const kept = untouchedCopyIds(db, op.entity_id, inboundSender(options), localDeviceId);
 	if (oldSideMoveCopyId(db, op, kept) !== null) return false;
 	return copies - kept.length > 1;
 }
 
+/** The copies of a memory an op from `sender` leaves alone. A local apply has no sender. */
+function untouchedCopyIds(
+	db: Database,
+	importKey: string,
+	sender: string | null,
+	localDeviceId: string,
+): number[] {
+	const kept = sender
+		? protectedLocalCopyIds(db, importKey, { deviceId: sender, localDeviceId })
+		: [];
+	return [...kept, ...moveRetiredCopyIds(db, importKey, kept)];
+}
+
+type StoredCopy = {
+	id: number;
+	scope_id: string | null;
+	active: number | null;
+	deleted_at: string | null;
+	rev: number | null;
+	metadata_json: string | null;
+};
+
+/**
+ * Copies an old-side move retired while another copy of the memory lives on. They record that
+ * the memory left their scope, so later ops go to the live copy. A retired copy that is the only
+ * one stays a target: the move's new side files it in its new scope.
+ */
+function moveRetiredCopyIds(db: Database, importKey: string, kept: readonly number[]): number[] {
+	const candidates = (
+		db
+			.prepare(
+				"SELECT id, scope_id, active, deleted_at, rev, metadata_json FROM memory_items WHERE import_key = ?",
+			)
+			.all(importKey) as StoredCopy[]
+	).filter((row) => !kept.includes(row.id));
+	const retired = candidates.filter((row) => retiredByOldSideMove(row, importKey));
+	return retired.length < candidates.length ? retired.map((row) => row.id) : [];
+}
+
+/**
+ * What the old-side apply leaves on the copy it retires: inactive and deleted, at the move's
+ * revision, with the move out of the copy's own scope as `last_scope_reassignment`.
+ */
+function retiredByOldSideMove(row: StoredCopy, importKey: string): boolean {
+	if (row.active !== 0 || row.deleted_at === null || !row.scope_id) return false;
+	const marker = fromJson(row.metadata_json).last_scope_reassignment;
+	if (!marker || typeof marker !== "object" || Array.isArray(marker)) return false;
+	const move = marker as Record<string, unknown>;
+	return (
+		move.side === "old" &&
+		move.memory_id === importKey &&
+		move.old_scope_id === row.scope_id &&
+		typeof move.new_scope_id === "string" &&
+		move.new_scope_id !== row.scope_id &&
+		move.revision === row.rev
+	);
+}
+
 /**
  * The copy an old-side move retires: the only copy in the scope the move leaves, when it is
- * live and the sender may change it. The op names that scope, so a copy of the same memory in
- * another scope, such as the one a snapshot of the destination filed, leaves its target clear.
- * Null for any other op, and when that scope holds no copy, more than one, or only a deleted
- * one. The local default scope keeps the ordinary lookup, since its copies can lack a scope.
+ * live, the op's author wrote it, and the sender may change it. The op names that scope, so a
+ * copy of the same memory in another scope, such as the one a snapshot of the destination
+ * filed, leaves its target clear. Null for any other op, and when that scope holds no copy,
+ * more than one, only a deleted one, or one another device wrote. The local default scope keeps
+ * the ordinary lookup, since its copies can lack a scope.
  */
 function oldSideMoveCopyId(
 	db: Database,
@@ -5301,17 +5358,19 @@ function oldSideMoveCopyId(
 	const rows = (
 		db
 			.prepare(
-				"SELECT id, active, deleted_at FROM memory_items WHERE import_key = ? AND scope_id = ?",
+				`SELECT id, active, deleted_at, origin_device_id FROM memory_items
+				WHERE import_key = ? AND scope_id = ?`,
 			)
 			.all(op.entity_id, move.old_scope_id) as Array<{
 			id: number;
 			active: number | null;
 			deleted_at: string | null;
+			origin_device_id: string | null;
 		}>
 	).filter((row) => !kept.includes(row.id));
 	const [only, ...others] = rows;
 	if (!only || others.length > 0 || only.active !== 1 || only.deleted_at !== null) return null;
-	return only.id;
+	return cleanText(only.origin_device_id) === cleanText(op.clock_device_id) ? only.id : null;
 }
 
 /** The copy an old-side move changes: the one it names by scope, or the usual lookup. */
@@ -6131,11 +6190,10 @@ function inboundApplyTarget(
 	receiptPlan?: MoveArrivalPlan,
 ): { move: MoveArrivalPlan | null; kept: number[] } {
 	const move = inboundApplyMovePlan(db, op, options, receiptPlan);
-	const sender = inboundSender(options);
-	if (!sender || move) return { move, kept: [] };
+	if (move) return { move, kept: [] };
 	return {
 		move,
-		kept: protectedLocalCopyIds(db, op.entity_id, { deviceId: sender, localDeviceId }),
+		kept: untouchedCopyIds(db, op.entity_id, inboundSender(options), localDeviceId),
 	};
 }
 
