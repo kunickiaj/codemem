@@ -2,7 +2,6 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wakeRecipientPoliciesForProjectIdentities } from "./device-identity-binding.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
-import { clearProjectBoundaryMigrationHold } from "./project-boundary-migration-hold.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import {
 	provisionRecipientPolicyBoundary,
@@ -310,14 +309,12 @@ describe("migration hold before recipient-policy boundary provisioning", () => {
 		expect(mappings(db)).toEqual([]);
 		expect(scopeOf(db, memoryId)).toBe("local-default");
 
-		expect(
-			clearProjectBoundaryMigrationHold(db, {
-				boundaryScopeId: BOUNDARY,
-				generation: 1,
-				reason: "recipients_changed",
-				now: at(),
-			}),
-		).toBe(true);
+		// What an earlier release's admin device stored when it recorded the recipients.
+		db.prepare(`UPDATE project_boundary_migrations SET hold_cleared_generation = 1,
+			hold_cleared_reason = 'recipients_changed', hold_cleared_at = ? WHERE boundary_scope_id = ?`).run(
+			at(),
+			BOUNDARY,
+		);
 		const released = await reconcile(db, effects, "worker-released");
 		expect(released.safeErrorCode).toBeNull();
 		expect(boundary.createOrGetBoundary).toHaveBeenCalledOnce();
