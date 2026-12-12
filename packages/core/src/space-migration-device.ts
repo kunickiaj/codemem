@@ -151,13 +151,13 @@ async function installPreparedAssignment(context: DeviceContext, key: Attachment
 async function moveInstalledAssignment(context: DeviceContext, key: AttachmentKey) {
 	try {
 		const counts = await restampCommittedNamedAttachment(context, key, recordScopeReassignment);
-		return counts.moved + counts.relabeled;
+		return { moved: counts.moved + counts.relabeled, repaired: counts.repaired };
 	} catch (error) {
 		if (
 			error instanceof Error &&
 			(error.message === "named_attachment_unavailable" || error.message === "transfer_paused")
 		)
-			return 0;
+			return { moved: 0, repaired: 0 };
 		throw error;
 	}
 }
@@ -208,6 +208,7 @@ export async function advanceSpaceMigrationDevice(
 		.get();
 	const result = {
 		moved: 0,
+		repaired: 0,
 		remainingRows: 0,
 		waitingForAssignment: 0,
 		waitingForVerifiedDrain: 0,
@@ -221,7 +222,9 @@ export async function advanceSpaceMigrationDevice(
 			sourceScopeId,
 		)) {
 			if (state === "committed") {
-				result.moved += await moveInstalledAssignment({ ...context, deviceId }, key);
+				const counts = await moveInstalledAssignment({ ...context, deviceId }, key);
+				result.moved += counts.moved;
+				result.repaired += counts.repaired;
 				continue;
 			}
 			result[await advancePreparedAssignment({ ...context, deviceId }, key, selection)]++;
