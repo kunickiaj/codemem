@@ -51,20 +51,15 @@ export const PROJECT_MOVES_STORAGE_PRESENT_SQL = `SELECT (
 	AND EXISTS (SELECT 1 FROM sqlite_master
 		WHERE type = 'trigger' AND name = 'coordinator_project_move_no_delete')) AS present`;
 
-/** The admin request that moves one Project. */
-export const PROJECT_MOVE_COMMIT_PATH = "/v1/admin/groups/:group_id/project-moves";
 /** The device-signed read of every move in the caller's group. */
 export const PROJECT_MOVES_PATH = "/v1/project-moves";
 
 /**
- * The sync feature a device lists in presence once it runs the code that moves
- * its own memories. A Project moves only when every authorized member of its
- * older scope lists it.
+ * The sync feature of a device that runs the code that moves its own memories. Peers still
+ * exchange it. Coordinator presence leaves it out: the coordinator read it only to gate a
+ * requested move, and it no longer takes move requests.
  */
 export const PROJECT_MOVE_SYNC_FEATURE = "project_boundary_migration_v1";
-
-/** The most device IDs one move request can exclude. */
-export const MAX_PROJECT_MOVE_EXCLUSIONS = 1000;
 
 /**
  * Memories with no Project in an older scope move as one more Project of that
@@ -95,54 +90,7 @@ export interface ProjectMove {
 	created_at: string;
 }
 
-export interface CommitProjectMoveInput {
-	groupId: string;
-	sourceScopeId: string;
-	/** A `managed-project:` scope ID: the Project's, or the scope's Unassigned boundary. */
-	boundaryScopeId: string;
-	/** The admin device that asks. It must be enrolled and enabled in the group. */
-	deviceId: string;
-	/**
-	 * Authorized members of the older scope that must not be copied, such as
-	 * devices of people removed from the Team or deactivated. The admin device
-	 * computes them from the roster it enforces. An ID that is not a member is
-	 * ignored. At most MAX_PROJECT_MOVE_EXCLUSIONS.
-	 */
-	excludedDeviceIds: readonly string[];
-	/**
-	 * The group's highest Team removal sequence (`removal_seq`) the admin device
-	 * had applied when it built `excludedDeviceIds`, 0 for none. A move whose
-	 * group has recorded a removal since is refused with `team_removals_changed`.
-	 */
-	teamRemovalSeq: number;
-}
-
-/**
- * Why a move wrote nothing. Every condition is checked again inside the write
- * transaction. `changed_during_commit` means something it read changed before
- * the write, and the caller may ask again.
- */
-export type ProjectMoveRefusal =
-	| "boundary_scope_invalid"
-	| "device_not_enrolled"
-	| "source_scope_invalid"
-	| "source_has_no_members"
-	| "boundary_exists"
-	| "team_removals_changed"
-	| "device_keys_missing"
-	| "devices_not_updated"
-	| "changed_during_commit";
-
-export type CommitProjectMoveResult =
-	/** `repeated` is true when the log already held this move. Nothing was written. */
-	| { kind: "moved"; move: ProjectMove; repeated: boolean }
-	/** `deviceIds` names the source members a key or version refusal is about. */
-	| { kind: "refused"; reason: ProjectMoveRefusal; deviceIds: string[] }
-	/** The coordinator's database has no move storage yet. */
-	| { kind: "unavailable" };
-
 export interface CoordinatorProjectMoveStore {
-	commitProjectMove(input: CommitProjectMoveInput): Promise<CommitProjectMoveResult>;
 	/** Every move of the group, oldest first. Null when the storage is not installed. */
 	listProjectMoves(groupId: string): Promise<ProjectMove[] | null>;
 }
