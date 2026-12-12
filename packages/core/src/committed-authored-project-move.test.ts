@@ -259,6 +259,7 @@ it("moves verified authored rows once, preserves opaque-name evidence and stamps
 		relabeled: 4,
 		duplicateCopy: 0,
 		conflictingName: 1,
+		repaired: 0,
 	});
 	expect(scopeOf(authored)).toBe(f.key.destinationScopeId);
 	expect(residual.map(scopeOf)).toEqual(residual.map(() => request.sourceScopeId));

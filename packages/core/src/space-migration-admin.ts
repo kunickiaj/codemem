@@ -46,7 +46,14 @@ export interface SpaceProjectPlan {
 }
 
 export type SpaceProjectOutcome =
-	| { kind: "moved"; recipients: string[]; excluded: string[]; moved: number; relabeled: number }
+	| {
+			kind: "moved";
+			recipients: string[];
+			excluded: string[];
+			moved: number;
+			relabeled: number;
+			repaired: number;
+	  }
 	| { kind: "already_moved" }
 	| { kind: "waiting_for_devices"; reason: string }
 	| { kind: "refused"; reason: string };
@@ -372,10 +379,10 @@ async function refileLocalCopies(options: SpaceMigrationOptions, key: Attachment
 			key,
 			recordScopeReassignment,
 		);
-		return { moved: counts.moved, relabeled: counts.relabeled };
+		return { moved: counts.moved, relabeled: counts.relabeled, repaired: counts.repaired };
 	} catch (error) {
 		if (error instanceof Error && error.message === "named_attachment_unavailable")
-			return { moved: 0, relabeled: 0 };
+			return { moved: 0, relabeled: 0, repaired: 0 };
 		throw error;
 	}
 }

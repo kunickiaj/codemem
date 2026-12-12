@@ -781,8 +781,15 @@ async function restampNamedProjects(db: Database) {
 		.prepare<[], string>("SELECT device_id FROM sync_device LIMIT 1")
 		.pluck()
 		.get();
-	if (deviceId)
-		await restampAllCommittedNamedAttachments({ db, deviceId }, recordScopeReassignment);
+	if (!deviceId) return;
+	const { repaired } = await restampAllCommittedNamedAttachments(
+		{ db, deviceId },
+		recordScopeReassignment,
+	);
+	if (repaired > 0)
+		process.stderr.write(
+			`[codemem] sync: removed ${repaired} duplicate Space ${repaired === 1 ? "copy" : "copies"} of moved Project memories\n`,
+		);
 }
 
 async function restampBoundaryProjects({ db, dbPath, keysDir }: SyncDaemonTickContext) {
