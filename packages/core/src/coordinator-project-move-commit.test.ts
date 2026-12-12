@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createBetterSqliteCoordinatorApp } from "./better-sqlite-coordinator-runtime.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import {
@@ -7,6 +11,10 @@ import {
 	projectMoveHarness,
 	registerProjectMoveContract,
 } from "./coordinator-project-move-test-harness.js";
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import { connect } from "./db.js";
+import { projectMoveAdminEffects } from "./project-move-admin.js";
+import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 
 /** The atomic batch the stores use, over the fixture's database. */
 function sqliteBackend(db: Database.Database): DeviceRemovalBackend {
@@ -47,20 +55,11 @@ describe.each(["SQLite", "D1"] as const)("%s Project move contract", (backend) =
 });
 
 describe.each(["SQLite", "D1"] as const)("%s coordinator without move storage", (backend) => {
-	it("answers unavailable and lists nothing", async () => {
+	it("lists nothing", async () => {
 		const f = setupStore(backend, { authClock: () => PROJECT_MOVE_CLOCK_MS });
 		try {
 			f.db.exec(`DROP TRIGGER coordinator_project_move_no_update;
 				DROP TRIGGER coordinator_project_move_no_delete; DROP TABLE coordinator_project_moves;`);
-			const input = {
-				groupId: "g",
-				sourceScopeId: "s",
-				boundaryScopeId: `managed-project:${"a".repeat(64)}`,
-				deviceId: "d",
-				excludedDeviceIds: [],
-				teamRemovalSeq: 0,
-			};
-			expect(await f.store.commitProjectMove(input)).toEqual({ kind: "unavailable" });
 			expect(await f.store.listProjectMoves("g")).toBeNull();
 		} finally {
 			await f.store.close();
@@ -68,3 +67,75 @@ describe.each(["SQLite", "D1"] as const)("%s coordinator without move storage", 
 		}
 	});
 });
+
+it.each(["off", "on"] as const)(
+	"refuses a move request but lists logged moves with migration %s",
+	async (mode) => {
+		const directory = mkdtempSync(join(tmpdir(), "project-move-gate-"));
+		const db = connect(":memory:");
+		const coordinatorPath = join(directory, "coordinator.sqlite");
+		const { store, db: coordinatorDb } = setupStore("SQLite", { databasePath: coordinatorPath });
+		const keysDir = join(directory, "keys");
+		vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", undefined);
+		vi.stubEnv("CODEMEM_KEYS_DIR", keysDir);
+		const config = readCoordinatorSyncConfig({
+			sync_coordinator_url: "https://coordinator.example",
+			sync_coordinator_group: "g",
+			sync_coordinator_admin_secret: "test-admin",
+			sync_boundary_migration: mode,
+		});
+		const app = createBetterSqliteCoordinatorApp({
+			dbPath: coordinatorPath,
+			runtime: {
+				adminSecret: () => config.syncCoordinatorAdminSecret,
+				now: () => new Date().toISOString(),
+			},
+		});
+		const fetch = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async (url, init) => app.request(new Request(url, init)));
+		try {
+			const [deviceId, fingerprint] = ensureDeviceIdentity(db, { keysDir });
+			await store.createGroup("g");
+			await store.enrollDevice("g", {
+				deviceId,
+				publicKey: loadPublicKey(keysDir) ?? "",
+				fingerprint,
+			});
+			const boundary = `managed-project:${"a".repeat(64)}`;
+
+			// The request a released admin device would send, before 0.50 stopped sending them.
+			const refused = await app.request("/v1/admin/groups/g/project-moves", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"X-Codemem-Coordinator-Admin": config.syncCoordinatorAdminSecret,
+				},
+				body: JSON.stringify({
+					source_scope_id: "older",
+					boundary_scope_id: boundary,
+					device_id: deviceId,
+					excluded_device_ids: [],
+					team_removal_seq: 0,
+				}),
+			});
+			expect(refused.status).toBe(404);
+
+			coordinatorDb
+				.prepare(`INSERT INTO coordinator_project_moves(boundary_scope_id, group_id, source_scope_id,
+					committed_by_device_id, granted_devices_json, excluded_devices_json, created_at)
+					VALUES (?, 'g', 'older', ?, ?, '[]', '2026-11-29T12:00:00.000Z')`)
+				.run(boundary, deviceId, JSON.stringify([{ device_id: deviceId, role: "member" }]));
+			const effects = projectMoveAdminEffects(config);
+			expect((await effects.readMoveLog(db, "g"))?.moves).toEqual([
+				expect.objectContaining({ boundary_scope_id: boundary, source_scope_id: "older" }),
+			]);
+		} finally {
+			fetch.mockRestore();
+			vi.unstubAllEnvs();
+			db.close();
+			await store.close();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	},
+);
