@@ -16,10 +16,7 @@ import {
 	type PeerRemovalLookup,
 	type PeerRevocationCheckStatus,
 } from "./coordinator-peer-revocation.js";
-import {
-	PROJECT_MOVE_REQUESTS_RELEASED,
-	PROJECT_MOVE_SYNC_FEATURE,
-} from "./coordinator-project-moves.js";
+import { PROJECT_MOVE_SYNC_FEATURE } from "./coordinator-project-moves.js";
 import {
 	clearCoordinatorDeviceRemoved,
 	recordCoordinatorDeviceRemoved,
@@ -269,13 +266,14 @@ export function advertisedSyncAddresses(config: CoordinatorSyncConfig): string[]
 	return [...new Set(addresses)];
 }
 
+/**
+ * The sync features presence lists. Devices no longer take part in requested Project moves, so
+ * they never claim that feature, whatever the migration setting.
+ */
 export function coordinatorPresenceSyncFeatures(
-	config: Pick<CoordinatorSyncConfig, "syncBoundaryMigrationEnabled">,
 	features: readonly SyncFeature[] = LOCAL_SYNC_FEATURES,
 ): readonly SyncFeature[] {
-	return PROJECT_MOVE_REQUESTS_RELEASED && config.syncBoundaryMigrationEnabled
-		? features
-		: features.filter((feature) => feature !== PROJECT_MOVE_SYNC_FEATURE);
+	return features.filter((feature) => feature !== PROJECT_MOVE_SYNC_FEATURE);
 }
 
 export async function registerCoordinatorPresence(
@@ -301,7 +299,7 @@ export async function registerCoordinatorPresence(
 		capabilities: {
 			sync_capability: LOCAL_SYNC_CAPABILITY,
 			sync_features: [
-				...coordinatorPresenceSyncFeatures(config),
+				...coordinatorPresenceSyncFeatures(),
 				// Only a device that will actually acknowledge Space moves claims the capability.
 				...(config.spaceMigrationSelection || spaceMigrationActive(store.db, config)
 					? ["project_source_attachment_v2"]

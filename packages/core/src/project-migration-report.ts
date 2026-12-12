@@ -23,7 +23,6 @@ import {
 	type ProjectMoveUnmatchedReceived,
 	planProjectMove,
 } from "./project-move-plan.js";
-import { listProjectMoveWaitIssues } from "./project-move-waits.js";
 import { columnExists } from "./schema-lookups.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { buildBaseUrl } from "./sync-http-client.js";
@@ -88,12 +87,10 @@ function inventory(
 export function readLocalProjectMigrationReport(db: Database, config: Record<string, unknown>) {
 	const report = migrationReport(db, config);
 	const backup = projectMoveBackupInfo(db);
-	const waiting = listProjectMoveWaitIssues(db).map(displayReportProject);
 	const receiverChanges = listInventoryReceiverChanges(db).map(displayReportProject);
 	return {
 		...report,
 		...(backup ? { backup } : {}),
-		...(waiting.length ? { waiting_for_devices: waiting } : {}),
 		...(receiverChanges.length ? { recipient_changes: receiverChanges } : {}),
 		...(report.mode === "on" && coordinatorRefreshIncomplete(db)
 			? { coordinator_refresh_incomplete: true as const }

@@ -13,7 +13,6 @@ import {
 	type ProjectReadWorkerJob,
 	sameInventoryIdentityGeneration,
 } from "./project-inventory-worker-proof.js";
-import { mergeProjectMoveIssues } from "./project-move-admin.js";
 import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
 import type { MemoryStore } from "./store.js";
@@ -77,13 +76,12 @@ function waitForRead(worker: Worker, signal: AbortSignal): Promise<ProjectReadRe
 	});
 }
 
-function inventoryDelivery(store: MemoryStore, result: Inventory, isCurrent: () => boolean) {
+function inventoryDelivery(result: Inventory, isCurrent: () => boolean) {
 	const { listing, migration } = result;
 	return {
 		listing,
 		unmatchedReceived: migration?.unmatchedReceived ?? [],
-		// Some migration issues exist only on the Viewer store's connection.
-		migrationIssues: migration ? mergeProjectMoveIssues(store.db, migration.issues) : [],
+		migrationIssues: migration?.issues ?? [],
 		isCurrent,
 	};
 }
@@ -152,12 +150,12 @@ export function createProjectReaders() {
 	) {
 		if (signal.aborted) return null;
 		if (store.db.memory) {
-			return inventoryDelivery(store, readProjectInventory(store.db, input), () => true);
+			return inventoryDelivery(readProjectInventory(store.db, input), () => true);
 		}
 		const read = await readFromFile(store, { kind: "inventory", input }, signal);
 		if (read?.result.kind !== "inventory") return null;
 		try {
-			return inventoryDelivery(store, read.result.value, read.isCurrent);
+			return inventoryDelivery(read.result.value, read.isCurrent);
 		} catch {
 			return null;
 		}
