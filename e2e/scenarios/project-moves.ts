@@ -30,16 +30,13 @@ import { waitFor } from "../lib/wait.js";
  * holding memories it wrote before the upgrade: one in the third Project and one
  * without a Project.
  *
- * The scenario checks that, with the old migration setting still on, sync in the
- * older scope continues and no Project moves. With CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE=1 it runs the named attachment
+ * The scenario checks that after the devices restart, sync in the older scope
+ * continues and no Project moves. With CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE=1 it runs the named attachment
  * rehearsal instead.
  */
 
 const GROUP = "moves-group";
-/**
- * Devices reach the coordinator over HTTPS, as in production: a device sends
- * its list of Projects, and the admin device reads the lists, only over HTTPS.
- */
+/** Devices reach the coordinator over HTTPS, as in production. */
 const COORDINATOR = COORDINATOR_HTTPS_URL;
 const SOURCE = "scope-moves-team";
 const DB = ["--db-path", "/data/mem.sqlite"];
@@ -129,7 +126,6 @@ function boundaries(ctx: ScenarioContext, artifact: string): Map<string, string[
 function config(
 	ctx: ScenarioContext,
 	service: Peer,
-	migration: "off" | "on",
 	artifact: string,
 	{ named = false }: { named?: boolean } = {},
 ) {
@@ -145,7 +141,6 @@ function config(
 			sync_coordinator_url: COORDINATOR,
 			sync_coordinator_group: GROUP,
 			sync_device_name: `${PEOPLE[service]}'s device`,
-			sync_boundary_migration: migration,
 			...(process.env.CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE === "1" && { sync_relay_enabled: false }),
 			...(named && { sync_test_named_source_scope: SOURCE }),
 			...(service === "peer-a" ? { sync_coordinator_admin_secret: ADMIN_SECRET } : {}),
@@ -305,7 +300,7 @@ async function connectDevices(ctx: ScenarioContext): Promise<Record<Peer, PeerId
 			["domain", "grant", GROUP, SOURCE, device_id, "--effect-id", `e2e-grant-${peer}`],
 			`05-grant-${peer}`,
 		);
-		config(ctx, peer, "off", `06-config-${peer}`);
+		config(ctx, peer, `06-config-${peer}`);
 	}
 	for (const peer of PEERS) {
 		startServer(ctx, peer, `07-start-${peer}`, { env: TLS_ENV });
@@ -404,7 +399,7 @@ async function rehearseNamedAttachment(ctx: ScenarioContext, ids: Record<Peer, P
 	const stopped = quiesceProjectMoveFixture(ctx, ids, "13-legacy-senders");
 	for (const peer of PEERS) {
 		assertStatus(ctx.compose.start(peer, `13-candidate-container-${peer}`).status, 0, `${peer} candidate sandbox failed`);
-		config(ctx, peer, "off", `13-candidate-config-${peer}`, { named: true });
+		config(ctx, peer, `13-candidate-config-${peer}`, { named: true });
 	}
 	configureRehearsalOldFilter(ctx, ids, { active: false });
 	verifyIdleCandidateFixture(ctx, stopped, "13-candidate-idle");
@@ -458,7 +453,7 @@ function checkNamedResult(state: DeviceSummary, before: string[], peer: Peer) {
 export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Project moves: one older Team scope with three Projects and memories without a Project, on four devices with a store upgraded from 0.49.1. With the old migration setting still on, sync continues and no Project moves.",
+		"Project moves: one older Team scope with three Projects and memories without a Project, on four devices with a store upgraded from 0.49.1. After a restart, sync continues and no Project moves.",
 	);
 	ctx.compose.down("00-compose-down-pre", true);
 	ctx.compose.up(["coordinator", ...PEERS], "01-compose-up");
@@ -477,7 +472,6 @@ export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<voi
 
 async function verifyUpgradeWithoutCutover(ctx: ScenarioContext, before: readonly string[]) {
 	for (const peer of PEERS) {
-		config(ctx, peer, "on", `15-retained-beta-config-${peer}`);
 		await restart(ctx, peer, `15-upgrade-${peer}`);
 	}
 	const title = "legacy-sync-after-upgrade";

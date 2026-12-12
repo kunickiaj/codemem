@@ -144,7 +144,6 @@ function presenceCacheKey(store: PresenceStoreLike, config: CoordinatorSyncConfi
 		config.syncPort,
 		config.syncAdvertise,
 		config.syncCoordinatorPresenceTtlS,
-		config.syncBoundaryMigrationEnabled === true,
 	].join("|");
 }
 

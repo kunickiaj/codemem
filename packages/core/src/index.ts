@@ -456,11 +456,9 @@ export {
 	recipientInviteAuthoritativeIdentityId,
 } from "./coordinator-store-contract.js";
 export {
-	type BoundaryMigrationMode,
 	type CoordinatorAdminReadiness,
 	coordinatorAdminReadiness,
 	isCoordinatorAdminDevice,
-	readBoundaryMigrationMode,
 	type SpaceMigrationSelection,
 } from "./coordinator-sync-config.js";
 export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
