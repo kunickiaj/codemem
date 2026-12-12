@@ -7,7 +7,6 @@ import { createProjectInventoryReader, createProjectReaders, MemoryStore } from 
 import { createApp } from "../packages/viewer-server/dist/index.js";
 
 const PROJECTS = "/api/sync/projects";
-const MIGRATION_DETAILS = `${PROJECTS}/migration-details`;
 const REVIEW = "/api/sync/recipient-policy/v1/review";
 const REVIEW_UNAVAILABLE = { error: "recipient_policy_review_unavailable" };
 const REPOSITORY = "https://example.test/acme/api.git";
@@ -99,7 +98,7 @@ async function readProjects(app, query = "") {
 	return response.json();
 }
 
-test("the built Viewer runs file-backed Projects inventory and migration reads off its connection", async (t) => {
+test("the built Viewer runs file-backed Projects inventory off its connection and ignores old move notices", async (t) => {
 	const inMemory = openStore(t, ":memory:");
 	const store = openStore(t, databasePath(t));
 	seedStore(inMemory);
@@ -113,26 +112,13 @@ test("the built Viewer runs file-backed Projects inventory and migration reads o
 	assert.equal(full.total, 1);
 	assert.equal(full.projects[0].memory_count, 1);
 	assert.equal(full.projects[0].sharing.length, 1);
-	assert.deepEqual(full.migration_issues, [RECEIVER_NOTICE]);
-	assert.deepEqual(full.migration_unmatched_received, [{
-		sourceScopeId: "fixture-older-scope",
-		label: "Older scope",
-		memoryCount: 1,
-	}]);
-	const page = "?status=local_only&offset=1&limit=1&include_migration_details=false";
+	assert.equal(full.migration_issues, undefined);
+	assert.equal(full.migration_unmatched_received, undefined);
+	const page = "?status=local_only&offset=1&limit=1";
 	const paged = await readProjects(fileBacked, page);
 	assert.deepEqual(paged, await readProjects(inline, page));
 	assert.equal(paged.total, 2);
 	assert.equal(paged.offset, 1);
-	assert.equal(paged.migration_issues, undefined);
-	assert.equal(paged.migration_unmatched_received, undefined);
-
-	const migration = await fileBacked.request(MIGRATION_DETAILS);
-	assert.equal(migration.status, 200);
-	assert.deepEqual(await migration.json(), {
-		migration_issues: full.migration_issues,
-		migration_unmatched_received: full.migration_unmatched_received,
-	});
 	const fileReview = await fileBacked.request(REVIEW);
 	const inlineReview = await inline.request(REVIEW);
 	assert.equal(fileReview.status, 200);
@@ -141,19 +127,19 @@ test("the built Viewer runs file-backed Projects inventory and migration reads o
 	assert.deepEqual(forbidden, []);
 });
 
-test("the built Sharing Review uses the same two slots as Projects and sequenced migration notices", async (t) => {
+test("the built Sharing Review uses the same two slots as Projects", async (t) => {
 	const store = openStore(t, databasePath(t));
 	const app = createApp({ storeFactory: () => store });
 	const firstReview = app.request(REVIEW);
-	const projects = app.request(`${PROJECTS}?include_migration_details=false`);
+	const projects = app.request(PROJECTS);
 	const excess = await app.request(REVIEW);
 
 	assert.equal(excess.status, 503);
 	assert.deepEqual(await excess.json(), REVIEW_UNAVAILABLE);
 	assert.equal((await projects).status, 200);
-	const migration = app.request(MIGRATION_DETAILS);
+	const next = app.request(PROJECTS);
 	assert.equal((await firstReview).status, 200);
-	assert.equal((await migration).status, 200);
+	assert.equal((await next).status, 200);
 });
 
 test("the built Viewer discards an aborted Sharing Review and serves the next request", async (t) => {
@@ -174,7 +160,7 @@ test("the built Viewer discards an aborted Sharing Review and serves the next re
 test("the built reader refuses excess requests and cancels an admitted worker", async (t) => {
 	const store = openStore(t, databasePath(t));
 	const read = createProjectInventoryReader();
-	const request = { filters: {}, includeMigrationDetails: false };
+	const request = { filters: {} };
 	const abort = new AbortController();
 	const keep = new AbortController();
 	const first = read(store, request, abort.signal);
@@ -207,7 +193,6 @@ test("the built Viewer refuses a changed file without reading inventory on the m
 
 	for (const [endpoint, expected] of [
 		[PROJECTS, { error: "project_inventory_unavailable" }],
-		[MIGRATION_DETAILS, { error: "project_inventory_unavailable" }],
 		[REVIEW, REVIEW_UNAVAILABLE],
 	]) {
 		const response = await app.request(endpoint);

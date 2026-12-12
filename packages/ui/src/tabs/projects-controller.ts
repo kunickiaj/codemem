@@ -1,7 +1,6 @@
 import * as api from "../lib/api";
 import type {
 	LegacyTeamSetupSummaryResponseV1,
-	ProjectMigrationDetails,
 	ProjectScopeGuardrailWarning,
 	ProjectScopeInventoryProject,
 	RecipientPolicyBlockedItemV1,
@@ -92,8 +91,6 @@ let coordinatorGroupNamesCurrent = false;
 let projectShareInventoryReady = false;
 let projectsLoadGeneration = 0;
 let latestProjectsLoad: Promise<boolean> | null = null;
-let projectMigrationLoad = Promise.resolve();
-let projectMigrationDetails: ProjectMigrationDetails = {};
 let projectsUserNavigationGeneration = 0;
 let teamSetupEntryLoadGeneration = 0;
 let recipientPolicyRepairInFlight: Promise<void> | null = null;
@@ -952,8 +949,6 @@ function projectsInventoryViewModel(): ProjectsInventoryViewModel {
 	const selectedIds = [...selectedProjectIds].sort();
 	return {
 		rows: projectClusters(latestInventoryResult.projects).map(inventoryRowViewModel),
-		migrationIssues: projectMigrationDetails.migration_issues,
-		migrationUnmatchedReceived: projectMigrationDetails.migration_unmatched_received,
 		recipientPolicyReady: recipientPolicyIntentDisplayReady,
 		shareInventoryReady: projectShareInventoryReady,
 		scopeLabels: Object.fromEntries(
@@ -1130,7 +1125,6 @@ async function loadShareChoicesPage(
 		if (!page.hidden_empty_count && !page.hidden_unnamed_count) return page;
 	}
 	return api.loadProjectScopeInventory({
-		include_migration_details: false,
 		limit: lastLimit,
 		offset,
 		signal: options.signal,
@@ -1166,7 +1160,6 @@ function loadProjectInventoryPage(
 ) {
 	return api.loadProjectScopeInventory({
 		include_empty: false,
-		include_migration_details: false,
 		limit: lastLimit,
 		offset: filters.offset,
 		q: filters.query || undefined,
@@ -1462,42 +1455,6 @@ function renderProjectsLoadFailure(error: unknown, meta: HTMLElement): void {
 	);
 }
 
-function hasProjectMigrationNotices(details: ProjectMigrationDetails): boolean {
-	return Boolean(details.migration_issues?.length || details.migration_unmatched_received?.length);
-}
-
-function scheduleProjectMigrationDetails(input: {
-	loadGeneration: number;
-	options: ProjectsDataLoadOptions;
-	userFilters: ProjectInventoryFilters;
-}): void {
-	const navigationGeneration = projectsUserNavigationGeneration;
-	const actor = state.viewerActorId;
-	const tab = state.activeTab;
-	const isCurrentContext = () =>
-		!input.options.signal?.aborted &&
-		projectsUserNavigationGeneration === navigationGeneration &&
-		state.viewerActorId === actor &&
-		state.activeTab === tab &&
-		projectInventoryFiltersAreCurrent(input.userFilters);
-	// Only one notice read runs at a time, leaving a worker slot for the next inventory refresh.
-	projectMigrationLoad = projectMigrationLoad
-		.then(async () => {
-			if (!isCurrentContext() || input.loadGeneration !== projectsLoadGeneration) return;
-			const details = await api.loadProjectMigrationDetails({ signal: input.options.signal });
-			if (!isCurrentContext()) return;
-			const shouldRender =
-				hasProjectMigrationNotices(details) || hasProjectMigrationNotices(projectMigrationDetails);
-			projectMigrationDetails = details;
-			if (!shouldRender) return;
-			renderCurrentProjectInventory();
-			notifyProjectInventoryChanged();
-		})
-		.catch(() => {
-			// Keep the last successful notices and leave the inventory and sharing choices usable.
-		});
-}
-
 async function completeProjectSharingLoad(input: {
 	resources: ProjectsResources;
 	page: Awaited<ProjectsResources["visible"]>;
@@ -1509,8 +1466,6 @@ async function completeProjectSharingLoad(input: {
 	teamSetupSummaryPromise: Promise<TeamSetupSummaryResult>;
 }): Promise<boolean> {
 	const { choices, review } = input.resources.loadSharing();
-	// Wait for sharing's last inventory request, but don't wait for Sharing Review.
-	void choices.then(() => scheduleProjectMigrationDetails(input));
 	const sharing = await Promise.all([choices, review]);
 	if (!isCurrentProjectsLoad(input.loadGeneration, input.options)) {
 		return supersededProjectsLoad(input.options, input.teamSetupSummaryPromise);
@@ -1715,7 +1670,6 @@ export function initProjectsTab(
 	projectsLoadGeneration += 1;
 	projectsUserNavigationGeneration += 1;
 	hasProjectInventoryResult = false;
-	projectMigrationDetails = {};
 	const status = el<HTMLSelectElement>("projectsStatusFilter");
 	if (status && status.options.length === 0) {
 		status.append(...STATUS_OPTIONS.map(([value, label]) => new Option(label, value)));

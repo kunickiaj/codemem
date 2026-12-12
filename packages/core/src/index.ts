@@ -1182,11 +1182,6 @@ export {
 	normalizeProjectInviteSummaries,
 } from "./project-invite-identity.js";
 export { normalizeProjectLabel } from "./project-label.js";
-export { listProjectMoveIssues, type ProjectMoveIssue } from "./project-move-admin.js";
-export {
-	listProjectMoveInventory,
-	type ProjectMoveUnmatchedReceived,
-} from "./project-move-plan.js";
 export type { ResumeProjectScopeSyncResult } from "./project-scope-resume.js";
 export { resumeProjectScopeSync } from "./project-scope-resume.js";
 export type {
