@@ -32,6 +32,8 @@ function fail(message, result) {
 // No step should take this long. A command that does is stopped and named, so a hang
 // fails with the step it was in rather than running into the job's time limit.
 const COMMAND_TIMEOUT_MS = 5 * 60_000;
+// A healthy OpenCode 1 host answers each probe in a few seconds.
+const HOST_PROBE_TIMEOUT_MS = 2 * 60_000;
 
 /** One timestamped line per stage, so a stopped run shows where it was. */
 function stage(message) {
@@ -132,8 +134,17 @@ async function exerciseV1Host(opencode, cwd, env, activationLog) {
 		const authorization = `Basic ${Buffer.from(`opencode:${env.OPENCODE_SERVER_PASSWORD}`).toString("base64")}`;
 		for (const path of probePaths) {
 			try {
-				await fetch(`${baseURL}${path}`, { headers: { Authorization: authorization } });
-			} catch {
+				await fetch(`${baseURL}${path}`, {
+					headers: { Authorization: authorization },
+					signal: AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS),
+				});
+			} catch (error) {
+				// A stalled host must fail loudly: returning activated=false would let the
+				// sabotaged-plugin check pass without proving anything.
+				if (error?.name === "TimeoutError")
+					throw new Error(
+						`OpenCode 1 host in ${cwd} did not answer ${path} within ${HOST_PROBE_TIMEOUT_MS / 1000}s\n${output}`,
+					);
 				// Continue probing until the server has initialized the plugin runtime.
 			}
 			if (existsSync(activationLog)) break;
@@ -308,6 +319,13 @@ try {
 		CODEMEM_PLUGIN_LOG: v1ActivationLog,
 		CODEMEM_BACKEND_UPDATE_POLICY: "off",
 		OPENCODE_SERVER_PASSWORD: randomBytes(32).toString("base64url"),
+		// Before loading plugins, OpenCode 1 waits for an in-process npm install of
+		// @opencode-ai/plugin into each config directory. Under its Bun runtime that
+		// registry request can stall until npm's fetch timeout and retries run out
+		// (about 16 minutes). Offline mode makes the install fail at once. OpenCode
+		// logs the failure and continues, and neither plugin under test needs it.
+		npm_config_offline: "true",
+		OPENCODE_DISABLE_MODELS_FETCH: "1",
 	};
 	delete v1Env.OPENCODE_CONFIG;
 	delete v1Env.OPENCODE_CONFIG_DIR;
