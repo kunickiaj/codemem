@@ -15,10 +15,11 @@ import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 import { getSyncResetState, loadMemorySnapshotPageForPeer } from "./sync-replication.js";
 
-vi.mock("./coordinator-project-moves.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("./coordinator-project-moves.js")>()),
-	PROJECT_MOVE_REQUESTS_RELEASED: true,
-}));
+/*
+ * A Project move that a 0.50.0 beta coordinator logged, carried through a real coordinator
+ * app: the admin device recovers it from the signed move log, the teammate restamps its
+ * memories, and a snapshot carries them to the admin device on the boundary.
+ */
 
 const group = "group";
 const source = "older";
@@ -54,7 +55,7 @@ async function device(root: string, name: string, coordinator: BetterSqliteCoord
 	await registerCoordinatorPresence(store, config(), { keysDir });
 	const refresh = () =>
 		refreshConfiguredScopeMembershipCache(store.db, config(), { keysDir, dbPath: store.dbPath });
-	return { store, id, refresh };
+	return { store, id, keysDir, refresh };
 }
 
 function bind(store: MemoryStore, id: string, name: string) {
@@ -105,6 +106,45 @@ function transfer(
 	});
 }
 
+/**
+ * What a beta coordinator's move wrote in one transaction: the boundary scope, the granted
+ * members of the older scope, and the log row. The coordinator no longer writes these itself.
+ */
+function logMove(
+	coordinator: BetterSqliteCoordinatorStore,
+	project: string,
+	committedBy: string,
+	granted: string[],
+	excluded: string[] = [],
+) {
+	const boundary = managedProjectScopeId(group, project);
+	coordinator.db
+		.prepare(`INSERT INTO coordinator_scopes(scope_id, label, kind, authority_type, coordinator_id,
+		group_id, membership_epoch, status, created_at, updated_at)
+		VALUES (?, ?, 'managed_project', 'coordinator', ?, ?, 1, 'active', ?, ?)`)
+		.run(boundary, boundary, url, group, now, now);
+	const grant =
+		coordinator.db.prepare(`INSERT INTO coordinator_scope_memberships(scope_id, device_id,
+		role, status, membership_epoch, coordinator_id, group_id, updated_at)
+		VALUES (?, ?, 'member', 'active', 1, ?, ?, ?)`);
+	for (const deviceId of granted) grant.run(boundary, deviceId, url, group, now);
+	coordinator.db
+		.prepare(`INSERT INTO coordinator_project_moves(boundary_scope_id, group_id, source_scope_id,
+		committed_by_device_id, granted_devices_json, excluded_devices_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		.run(
+			boundary,
+			group,
+			source,
+			committedBy,
+			JSON.stringify(granted.toSorted().map((device_id) => ({ device_id, role: "member" }))),
+			JSON.stringify(excluded.toSorted()),
+			now,
+		);
+	return boundary;
+}
+
+/** The admin device asked for the move and lost the reply after the coordinator logged it. */
 async function moveFromTeammate(
 	coordinator: BetterSqliteCoordinatorStore,
 	admin: Awaited<ReturnType<typeof device>>,
@@ -119,39 +159,20 @@ async function moveFromTeammate(
 	]);
 	await admin.refresh();
 	const boundary = managedProjectScopeId(group, project);
-	const effects = projectMoveAdminEffects(config());
+	admin.store.db
+		.prepare(`INSERT INTO project_boundary_migrations(boundary_scope_id, source_scope_id, state,
+		generation, admin_intent_json, created_at, updated_at) VALUES (?, ?, 'requested', 1, ?, ?, ?)`)
+		.run(boundary, source, JSON.stringify(project), now, now);
+	logMove(coordinator, project, admin.id, [admin.id, author.id]);
 	const intent = () =>
 		admin.store.db
 			.prepare(`SELECT source_scope_id, state, admin_intent_json
 				FROM project_boundary_migrations WHERE boundary_scope_id = ?`)
 			.get(boundary);
-	await runProjectMoves(admin.store.db, config(), admin.id, {
-		...effects,
-		async move(input) {
-			expect(intent()).toEqual({
-				source_scope_id: source,
-				state: "requested",
-				admin_intent_json: JSON.stringify(project),
-			});
-			expect(await effects.move(input)).toMatchObject({ kind: "moved" });
-			return { kind: "unavailable" };
-		},
-	});
-	expect(intent()).toMatchObject({
-		state: "requested",
-		admin_intent_json: JSON.stringify(project),
-	});
-	expect(await coordinator.listProjectMoves(group)).toContainEqual(
-		expect.objectContaining({ boundary_scope_id: boundary }),
-	);
 	expect(await coordinator.listProjectInventory(group)).toEqual([]);
-	await runProjectMoves(admin.store.db, config(), admin.id, {
-		...effects,
-		readMoveLog: async () => ({ moves: await coordinator.listProjectMoves(group) }),
-		move: vi.fn(async () => {
-			throw new Error("Move was already committed.");
-		}),
-	});
+	// The admin device reads the move log through the signed GET, with its own key.
+	vi.stubEnv("CODEMEM_KEYS_DIR", admin.keysDir);
+	await runProjectMoves(admin.store.db, config(), admin.id, projectMoveAdminEffects(config()));
 	expect(intent()).toMatchObject({ state: "committed", admin_intent_json: null });
 	await author.refresh();
 	await admin.refresh();
@@ -235,16 +256,7 @@ async function checkExcludedReporter(
 	write(author.store, author.id, project, "excluded");
 	await author.refresh();
 	expect(await coordinator.listProjectInventory(group)).toHaveLength(1);
-	expect(
-		await coordinator.commitProjectMove({
-			groupId: group,
-			boundaryScopeId: managedProjectScopeId(group, project),
-			sourceScopeId: source,
-			deviceId: admin.id,
-			excludedDeviceIds: [author.id],
-			teamRemovalSeq: 0,
-		}),
-	).toMatchObject({ kind: "moved" });
+	logMove(coordinator, project, admin.id, [admin.id], [author.id]);
 	expect.soft(await coordinator.listProjectInventory(group)).toEqual([]);
 	await author.refresh();
 	expect(

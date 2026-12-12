@@ -1,20 +1,9 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	connect,
-	connectReadOnly,
-	listProjectMoveIssues,
-	readCoordinatorSyncConfig,
-	runProjectMoves,
-} from "@codemem/core";
+import { connect } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildSyncMigrationCommand } from "./sync-migration.js";
-
-vi.mock("../../../core/src/coordinator-project-moves.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../../../core/src/coordinator-project-moves.js")>()),
-	PROJECT_MOVE_REQUESTS_RELEASED: true,
-}));
 
 let directory: string;
 let dbPath: string;
@@ -329,74 +318,4 @@ it("prints one line each for the devices that would start and stop receiving a P
 		"Tablet will stop receiving this Project.",
 	]);
 	expect(fetch).not.toHaveBeenCalled();
-});
-
-it("reports the latest waiting device after reopening the store and drops it after the move", async () => {
-	vi.stubEnv("CODEMEM_SYNC_BOUNDARY_MIGRATION", "on");
-	const raw = {
-		sync_coordinator_url: "https://coordinator.example",
-		sync_coordinator_group: "test",
-		sync_coordinator_admin_secret: "test-admin",
-	};
-	writeFileSync(configPath, JSON.stringify(raw));
-	const db = connect(dbPath);
-	try {
-		db.exec(`INSERT INTO replication_scopes(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
-			VALUES ('old','Older setup','team','coordinator','https://coordinator.example','test','now','now');
-			INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,created_at,updated_at)
-			VALUES ('https://git.example/org/journal.git','https://git.example/org/journal.git','old','now','now');
-			INSERT INTO sessions(started_at,git_remote) VALUES ('now','https://git.example/org/journal.git');
-			INSERT INTO actors(actor_id,display_name,status,created_at,updated_at) VALUES ('pat','Pat','active','now','now');
-			INSERT INTO identity_devices(device_id,identity_id,display_name,status,provenance,revision,migration_state,idempotency_key,created_at,updated_at)
-			VALUES ('desktop','pat','Desktop','active','test','1','native','desktop','now','now'),
-			       ('laptop','pat','Office Laptop','active','test','1','native','laptop','now','now');`);
-		const config = readCoordinatorSyncConfig(raw);
-		const access = {
-			authorized: ["desktop", "laptop"],
-			enrollments: new Map(
-				["desktop", "laptop"].map((id) => [id, { enabled: true, identityId: "pat" }]),
-			),
-		};
-		const pass = (move: NonNullable<Parameters<typeof runProjectMoves>[3]>["move"]) =>
-			runProjectMoves(db, config, "desktop", {
-				readAccess: async () => access,
-				readMoveLog: async () => ({ moves: [] }),
-				readTeamRemovals: async () => [],
-				move,
-			});
-		await pass(async () => ({ kind: "devices_not_updated", deviceIds: ["desktop"] }));
-		await pass(async () => ({ kind: "device_keys_missing", deviceIds: ["laptop"] }));
-
-		const reopened = connectReadOnly(dbPath);
-		try {
-			expect(listProjectMoveIssues(reopened)).toMatchObject([
-				{ reason: "device_keys_missing", devices: [{ deviceId: "laptop", name: "Office Laptop" }] },
-			]);
-		} finally {
-			reopened.close();
-		}
-		const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-		const textReport = async () => {
-			output.mockClear();
-			await buildSyncMigrationCommand().parseAsync(
-				["status", "--db-path", dbPath, "--config", configPath],
-				{ from: "user" },
-			);
-			return output.mock.calls.map(([chunk]) => String(chunk)).join("");
-		};
-		expect(await textReport()).toContain(
-			"Waiting for Office Laptop to finish setup. This clears when the device next syncs.",
-		);
-		await pass(async () => ({
-			kind: "moved",
-			deviceIds: access.authorized,
-			excludedDeviceIds: [],
-			createdAt: "2026-11-28T00:00:00Z",
-		}));
-		expect(await textReport()).not.toContain("Office Laptop");
-		expect(db.prepare("SELECT COUNT(*) FROM project_move_waits").pluck().get()).toBe(0);
-		expect(fetch).not.toHaveBeenCalled();
-	} finally {
-		db.close();
-	}
 });

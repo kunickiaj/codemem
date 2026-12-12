@@ -1,5 +1,5 @@
 import type { Database } from "./db.js";
-import { readProjectMoveIssueSnapshot } from "./project-move-admin.js";
+import { listProjectMoveIssues } from "./project-move-admin.js";
 import { listProjectMoveInventory } from "./project-move-plan.js";
 import { listProjectScopeInventory } from "./project-scope-settings.js";
 import { readRepositoryIdentitySnapshot } from "./repository-mapping-aliases.js";
@@ -21,7 +21,7 @@ function readMigrationDetails(
 	return {
 		unmatchedReceived: listProjectMoveInventory(db, { repositoryIdentitySnapshot })
 			.unmatchedReceived,
-		issues: readProjectMoveIssueSnapshot(db),
+		issues: listProjectMoveIssues(db),
 	};
 }
 

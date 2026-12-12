@@ -6,11 +6,6 @@ import {
 	createHistoricalStore,
 	releases,
 } from "../../packages/core/src/project-migration-history-test-fixtures.js";
-import {
-	PROJECT_MOVE_REQUESTS_RELEASED,
-	unassignedProjectIdentity,
-} from "../../packages/core/src/coordinator-project-moves.js";
-import { managedProjectScopeId } from "../../packages/core/src/managed-project-scope.js";
 import { assert, assertStatus } from "../lib/assert.js";
 import {
 	ADMIN_SECRET,
@@ -23,25 +18,22 @@ import {
 import { quiesceProjectMoveFixture, verifyIdleCandidateFixture } from "../lib/project-move-quiescence.js";
 import { COORDINATOR_HTTPS_URL, serveCoordinatorOverHttps, TLS_ENV } from "../lib/coordinator-https.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
-import { request, startServer, waitForServer } from "../lib/viewer.js";
+import { startServer, waitForServer } from "../lib/viewer.js";
 import { waitFor } from "../lib/wait.js";
 
 /*
- * Every shared Project moves from an older Team scope to its own boundary.
+ * Devices no longer request Project moves out of an older Team scope.
  *
  * Four devices, one per person: Ana's device (peer-a) is the admin device, Ben
  * (peer-b) and Ana write, Cam's device (peer-c) only receives, and Dee (peer-d)
- * is removed from the Team before the switch while the coordinator still has
- * Dee's membership row in the older scope. peer-b starts from a store in the
- * released 0.49.1 shape, holding memories it wrote before the upgrade: one in
- * the third Project and one without a Project.
+ * is a fourth member. peer-b starts from a store in the released 0.49.1 shape,
+ * holding memories it wrote before the upgrade: one in the third Project and one
+ * without a Project.
  *
- * The scenario checks, in order: the report with the setting off, the version
- * gate while Cam's device is still off, the move once it turns on, Ben's device
- * catching up after being offline during the move, a Project created after the
- * move through a pattern mapping, memories without a Project, and a restore of
- * Ben's device from its backup. After each
- * step it asserts what every device can read and that no memory has two rows.
+ * The scenario checks that the report still lists the older scope's Projects and
+ * that, with the setting on, sync in the older scope continues and no Project
+ * moves. With CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE=1 it runs the named attachment
+ * rehearsal instead.
  */
 
 const GROUP = "moves-group";
@@ -59,17 +51,9 @@ const PROJECTS = {
 	fresh: "https://example.invalid/e2e/new-fresh.git",
 } as const;
 const NEW_PROJECT_PATTERN = "https://example.invalid/e2e/new-*";
-/** The Projects of the older scope, and its memories without a Project, by identity. */
-const MOVED_IDENTITIES = [
-	PROJECTS.one,
-	PROJECTS.two,
-	PROJECTS.three,
-	unassignedProjectIdentity(SOURCE),
-];
 const PEOPLE = { "peer-a": "Ana", "peer-b": "Ben", "peer-c": "Cam", "peer-d": "Dee" } as const;
 type Peer = keyof typeof PEOPLE;
 const PEERS = Object.keys(PEOPLE) as Peer[];
-const TEAM = ["peer-a", "peer-b", "peer-c"] as const satisfies readonly Peer[];
 
 interface DeviceSummary {
 	device_id: string;
@@ -77,13 +61,6 @@ interface DeviceSummary {
 	readable: string[];
 	duplicates: string[];
 	memberships: Array<{ scope_id: string; kind: string; status: string }>;
-}
-
-interface ProjectMoveIssue {
-	projectIdentity: string;
-	reason: string;
-	devices: Array<{ deviceId: string; name: string }>;
-	people?: string[];
 }
 
 function tsx(ctx: ScenarioContext, service: string, args: string[], artifact: string): string {
@@ -190,32 +167,6 @@ function summaries(ctx: ScenarioContext, artifact: string): Record<Peer, DeviceS
 	return Object.fromEntries(
 		PEERS.map((peer) => [peer, fixture(ctx, peer, "summary", `${artifact}-${peer}`)]),
 	) as Record<Peer, DeviceSummary>;
-}
-
-/** The Project each memory the scenario writes belongs to, by title. */
-const PROJECT_OF_TITLE: Readonly<Record<string, string>> = {
-	"one-a": PROJECTS.one,
-	"two-a": PROJECTS.two,
-	"two-b": PROJECTS.two,
-	"two-b-offline": PROJECTS.two,
-	"three-b-0491": PROJECTS.three,
-	"unassigned-b-0491": unassignedProjectIdentity(SOURCE),
-	"fresh-b": PROJECTS.fresh,
-	"fresh-b-after": PROJECTS.fresh,
-};
-
-/** Asserts that each memory is on its own Project's boundary. */
-function assertOnBoundaries(summary: DeviceSummary, titles: readonly string[], peer: Peer) {
-	for (const title of titles) {
-		const project = PROJECT_OF_TITLE[title];
-		assert(project, `the scenario doesn't know the Project of ${title}`);
-		const expected = managedProjectScopeId(GROUP, project);
-		const row = summary.rows.find((candidate) => candidate.title === title);
-		assert(
-			row?.scope_id === expected,
-			`${peer} holds ${title} in ${row?.scope_id ?? "no row"}, expected ${expected}`,
-		);
-	}
 }
 
 function assertNoDuplicates(all: Record<Peer, DeviceSummary>, label: string) {
@@ -383,40 +334,6 @@ async function connectDevices(ctx: ScenarioContext): Promise<Record<Peer, PeerId
 	return identities;
 }
 
-/** Ana's admin device removes Dee from the Team through the Viewer, as an admin would. */
-async function removeDee(ctx: ScenarioContext) {
-	const path = "/api/sync/recipient-policy/v1/teams/team-moves/member-removals";
-	const preview = await request<{ state: string; expectedDigest: string }>(
-		ctx,
-		"peer-a",
-		`${path}/preview`,
-		"13-remove-dee-preview",
-		{ identityId: "person-dee" },
-	);
-	assert(preview.body.state === "ready", `Dee's removal preview: ${JSON.stringify(preview.body)}`);
-	const commit = await request<{ state: string }>(
-		ctx,
-		"peer-a",
-		`${path}/commit`,
-		"13-remove-dee-commit",
-		{ identityId: "person-dee", expectedDigest: preview.body.expectedDigest, revokeInvitationIds: [] },
-	);
-	assert(commit.body.state === "removed", `Dee's removal: ${JSON.stringify(commit.body)}`);
-}
-
-/** Ana's Projects screen: each Project's move status, and copies it can't place. */
-async function migrationState(ctx: ScenarioContext, artifact: string) {
-	const projects = await request<{
-		migration_issues?: ProjectMoveIssue[];
-		migration_unmatched_received?: Array<{ sourceScopeId: string; memoryCount: number }>;
-	}>(ctx, "peer-a", "/api/sync/projects?limit=50", artifact);
-	assert(projects.status === 200, `peer-a Projects failed: ${JSON.stringify(projects.body)}`);
-	return {
-		issues: projects.body.migration_issues ?? [],
-		unmatched: projects.body.migration_unmatched_received ?? [],
-	};
-}
-
 function report(ctx: ScenarioContext, artifact: string): string {
 	const result = ctx.compose.exec(
 		"peer-a",
@@ -553,7 +470,7 @@ function checkNamedResult(state: DeviceSummary, before: string[], peer: Peer) {
 export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Project moves: one older Team scope with three Projects and memories without a Project moves to per-Project boundaries on four devices, through the report, the version gate, a device offline during the move, a removed person, a Project created after the move, and a store upgraded from 0.49.1.",
+		"Project moves: one older Team scope with three Projects and memories without a Project, on four devices with a store upgraded from 0.49.1. The report lists the Projects, sync continues, and no Project moves.",
 	);
 	ctx.compose.down("00-compose-down-pre", true);
 	ctx.compose.up(["coordinator", ...PEERS], "01-compose-up");
@@ -567,400 +484,7 @@ export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<voi
 		await rehearseNamedAttachment(ctx, ids, before);
 		return;
 	}
-	if (!PROJECT_MOVE_REQUESTS_RELEASED) {
-		await verifyUpgradeWithoutCutover(ctx, before);
-		return;
-	}
-	const device = (peer: Peer) => ids[peer].device_id;
-	// A failed check here is recorded and the run goes on, so one run reports
-	// every scenario. The run still fails at the end.
-	const failures: string[] = [];
-	const softly = async (check: () => unknown) => {
-		try {
-			await check();
-		} catch (error) {
-			failures.push(error instanceof Error ? error.message : String(error));
-		}
-	};
-	// What Dee's device reads, exactly. Dee was removed from the Team before the switch.
-	const assertDeeReads = (
-		all: Record<Peer, DeviceSummary>,
-		expected: readonly string[],
-		when: string,
-	) => {
-		const readable = JSON.stringify(all["peer-d"].readable);
-		assert(
-			readable === JSON.stringify([...expected].sort()),
-			`${when}, Dee's device reads ${readable}, expected ${JSON.stringify([...expected].sort())}`,
-		);
-	};
-	const deeReads = (all: Record<Peer, DeviceSummary>, expected: readonly string[], when: string) =>
-		softly(() => assertDeeReads(all, expected, when));
-
-	// Act: Ana removes Dee from the Team. The coordinator keeps Dee's row in the
-	// older scope, so only the devices that applied the removal stop syncing with Dee.
-	await removeDee(ctx);
-
-	// Assert (1): with the setting off, the report prints each Project's mapping
-	// and recipients, and nothing moves.
-	const offReport = report(ctx, "14-report-off");
-	for (const name of ["moves-one", "moves-two", "moves-three", "Unassigned"])
-		assert(offReport.includes(name), `the report doesn't name ${name}:\n${offReport}`);
-	assert(offReport.includes("Moves Team"), `the report doesn't name the Team:\n${offReport}`);
-	assert(boundaries(ctx, "14-boundaries-off").size === 0, "a Project moved with the setting off");
-
-	// Act (2): every device but Cam's turns the setting on.
-	for (const peer of ["peer-a", "peer-b", "peer-d"] as const) {
-		config(ctx, peer, "on", `15-config-on-${peer}`);
-		await restart(ctx, peer, `15-restart-${peer}`);
-	}
-
-	// Assert (3): the older scope's Team link is only assumed, and Dee was removed
-	// from the Team, so the Viewer holds every Project and names Dee.
-	await waitFor(
-		async () => {
-			const { issues } = await migrationState(ctx, "16-issues-held-for-dee");
-			const held = issues
-				.filter(
-					({ reason, people }) =>
-						reason === "removed_from_assumed_team" && JSON.stringify(people) === '["Dee"]',
-				)
-				.map(({ projectIdentity }) => projectIdentity)
-				.sort();
-			assert(
-				issues.length === MOVED_IDENTITIES.length &&
-					JSON.stringify(held) === JSON.stringify([...MOVED_IDENTITIES].sort()),
-				`expected the four Projects held for Dee: ${JSON.stringify(issues)}`,
-			);
-		},
-		{ description: "Viewer holds the Projects for Dee", timeoutMs: 180_000, intervalMs: 5_000 },
-	);
-	assert(boundaries(ctx, "16-boundaries-held").size === 0, "a Project moved while held for Dee");
-
-	// Act (3): Ana deactivates Dee, as the Viewer asks.
-	const deactivated = await request<{ ok?: boolean }>(
-		ctx,
-		"peer-a",
-		"/api/sync/actors/deactivate",
-		"16-deactivate-dee",
-		{ actor_id: "person-dee" },
-	);
-	assert(deactivated.body.ok === true, `Dee's deactivation: ${JSON.stringify(deactivated.body)}`);
-
-	let waitingUnmatched: Array<{ sourceScopeId: string; memoryCount: number }> = [];
-	// Assert (2): the Viewer lists exactly the four Projects, each waiting for
-	// Cam's device alone, and counts Ben's copies on Ana's device that name no
-	// Project it can identify. Nothing moves.
-	await waitFor(
-		async () => {
-			const { issues, unmatched } = await migrationState(ctx, "16-issues-waiting");
-			const waiting = issues
-				.filter(
-					({ reason, devices }) =>
-						reason === "devices_not_updated" &&
-						JSON.stringify(devices.map(({ deviceId }) => deviceId)) ===
-							JSON.stringify([device("peer-c")]),
-				)
-				.map(({ projectIdentity }) => projectIdentity)
-				.sort();
-			assert(
-				issues.length === MOVED_IDENTITIES.length &&
-					JSON.stringify(waiting) === JSON.stringify([...MOVED_IDENTITIES].sort()),
-				`expected the four Projects waiting for Cam's device: ${JSON.stringify(issues)}`,
-			);
-			waitingUnmatched = unmatched;
-		},
-		{ description: "Viewer names Cam's device", timeoutMs: 180_000, intervalMs: 5_000 },
-	);
-	// two-b and three-b-0491 reached Ana's device without their git remote.
-	await softly(() =>
-		assert(
-			JSON.stringify(waitingUnmatched.map(({ sourceScopeId, memoryCount }) => [sourceScopeId, memoryCount])) ===
-				JSON.stringify([[SOURCE, 2]]),
-			`expected 2 unmatched copies in the older scope: ${JSON.stringify(waitingUnmatched)}`,
-		),
-	);
-	const waitingReport = report(ctx, "16-report-waiting");
-	await softly(() =>
-		assert(
-			waitingReport.includes("Cam's device"),
-			`the report doesn't name Cam's device:\n${waitingReport}`,
-		),
-	);
-	assert(boundaries(ctx, "16-boundaries-waiting").size === 0, "a Project moved past the gate");
-
-	// Arrange (6): Ben's device goes offline after advertising the setting, and
-	// writes in the second Project while the others move.
-	await restart(ctx, "peer-b", "17-b-offline", false);
-	fixture(ctx, "peer-b", "write", "17-b-offline-two", { project: PROJECTS.two, title: "two-b-offline" });
-
-	// Act (2): Cam's device turns the setting on.
-	config(ctx, "peer-c", "on", "18-config-on-peer-c");
-	await restart(ctx, "peer-c", "18-restart-peer-c");
-
-	// Assert (1, 3): every Project, and the memories without a Project, get their
-	// own boundary shared with Ana, Ben and Cam. Dee's device is on none.
-	const team = TEAM.map(device).sort();
-	const expectedBoundaries = MOVED_IDENTITIES.map((identity) => managedProjectScopeId(GROUP, identity));
-	let moved = new Map<string, string[]>();
-	await waitFor(
-		async () => {
-			moved = boundaries(ctx, "19-boundaries");
-			for (const scopeId of expectedBoundaries)
-				assert(
-					JSON.stringify(moved.get(scopeId)) === JSON.stringify(team),
-					`${scopeId} is shared with ${JSON.stringify(moved.get(scopeId))}`,
-				);
-		},
-		{ description: "every Project moves", timeoutMs: 240_000, intervalMs: 5_000 },
-	);
-	await softly(() => {
-		const extra = [...moved.keys()].filter((scopeId) => !expectedBoundaries.includes(scopeId));
-		assert(extra.length === 0, `boundaries for Projects that don't exist: ${JSON.stringify(extra)}`);
-	});
-	// Each device restamps only what it wrote, after it reads the move log, so
-	// Ana's memories move on their own and Ben's wait for Ben's device.
-	let afterMove = summaries(ctx, "20-moved-first");
-	await waitFor(
-		async () => {
-			afterMove = await waitForReadable(
-				ctx,
-				{ "peer-a": before, "peer-c": before, "peer-d": before },
-				"20-moved",
-			);
-			for (const peer of ["peer-a", "peer-c"] as const)
-				assertOnBoundaries(afterMove[peer], ["one-a", "two-a"], peer);
-		},
-		{ description: "Ana's memories move", timeoutMs: 240_000, intervalMs: 5_000 },
-	);
-	assert(
-		!afterMove["peer-d"].memberships.some(({ kind }) => kind === "managed_project"),
-		`Dee's device is on a boundary: ${JSON.stringify(afterMove["peer-d"].memberships)}`,
-	);
-
-	// Act + Assert (6): Ben's device comes back. Its memories, including the one
-	// written offline and the ones from before the upgrade, arrive once and move.
-	await restart(ctx, "peer-b", "21-b-online");
-	const withOffline = [...before, "two-b-offline"];
-	let caughtUp: Record<Peer, DeviceSummary> | null = null;
-	await softly(() =>
-		waitFor(
-			async () => {
-				caughtUp = await waitForReadable(
-					ctx,
-					{ "peer-a": withOffline, "peer-b": withOffline, "peer-c": withOffline },
-					"22-b-caught-up",
-				);
-				for (const peer of TEAM) assertOnBoundaries(caughtUp[peer], withOffline, peer);
-			},
-			{ description: "Ben's memories move", timeoutMs: 240_000, intervalMs: 5_000 },
-		),
-	);
-	// (3) Nothing written after the switch in a Project that has moved reaches
-	// Dee's device, including what Ben wrote offline.
-	await deeReads(caughtUp ?? summaries(ctx, "22-dee"), before, "after Ben's device returns");
-
-	// Act + Assert (4): Ben starts a new Project that his pattern mapping puts in
-	// the older scope. Ana's admin device has never opened it. Ben's device reports
-	// it to the coordinator, and the admin device's next pass moves it to its own
-	// boundary, shared with the Team's devices.
-	fixture(ctx, "peer-b", "write", "23-b-fresh", { project: PROJECTS.fresh, title: "fresh-b" });
-	const freshBoundary = managedProjectScopeId(GROUP, PROJECTS.fresh);
-	await softly(() =>
-		waitFor(
-			async () => {
-				const members = boundaries(ctx, "24-boundaries-fresh").get(freshBoundary);
-				assert(
-					JSON.stringify(members) === JSON.stringify(team),
-					`the new Project's boundary ${freshBoundary} is shared with ${JSON.stringify(members)}`,
-				);
-			},
-			{ description: "the new Project moves", timeoutMs: 240_000, intervalMs: 5_000 },
-		),
-	);
-	const withFresh = [...withOffline, "fresh-b"];
-	await softly(() =>
-		waitFor(
-			async () => {
-				const delivered = await waitForReadable(
-					ctx,
-					{ "peer-a": withFresh, "peer-b": withFresh, "peer-c": withFresh },
-					"25-fresh-delivered",
-				);
-				for (const peer of TEAM) assertOnBoundaries(delivered[peer], withFresh, peer);
-			},
-			{ description: "the new Project's memory moves", timeoutMs: 240_000, intervalMs: 5_000 },
-		),
-	);
-	// A memory Ben writes in the new Project after its move reaches the Team's
-	// devices on its boundary, and not Dee's.
-	fixture(ctx, "peer-b", "write", "25-b-fresh-after", {
-		project: PROJECTS.fresh,
-		title: "fresh-b-after",
-	});
-	const withAfterMove = [...withFresh, "fresh-b-after"];
-	await softly(() =>
-		waitFor(
-			async () => {
-				const delivered = await waitForReadable(
-					ctx,
-					{ "peer-a": withAfterMove, "peer-b": withAfterMove, "peer-c": withAfterMove },
-					"25-fresh-after-delivered",
-				);
-				for (const peer of TEAM) assertOnBoundaries(delivered[peer], ["fresh-b-after"], peer);
-			},
-			{ description: "the later memory arrives", timeoutMs: 240_000, intervalMs: 5_000 },
-		),
-	);
-	// Known limit in 0.50: a person removed from a Team still receives Projects that
-	// haven't moved. The coordinator keeps Dee's membership in the older scope,
-	// which syncs the new Project until it moves, so fresh-b, written before the
-	// move, may or may not reach Dee's device: that depends on whether Dee's device
-	// pulls before the move. So this checks only what must hold either way: nothing
-	// written after the move reaches Dee's device, and it's on no boundary.
-	const deeAfterNewProject = (all: Record<Peer, DeviceSummary>, when: string) => {
-		const withFreshB = [...before, "fresh-b"].sort();
-		const readable = JSON.stringify(all["peer-d"].readable);
-		assert(
-			readable === JSON.stringify([...before].sort()) || readable === JSON.stringify(withFreshB),
-			`${when}, Dee's device reads ${readable}, expected the memories from before the switch, with or without fresh-b`,
-		);
-		assert(
-			!all["peer-d"].memberships.some(({ kind }) => kind === "managed_project"),
-			`${when}, Dee's device is on a boundary: ${JSON.stringify(all["peer-d"].memberships)}`,
-		);
-	};
-	await softly(() => deeAfterNewProject(summaries(ctx, "25-dee"), "after the new Project"));
-
-	// Act + Assert (5): a memory without a Project written after the move stays
-	// on its device. The one from before the move is on its own boundary.
-	fixture(ctx, "peer-a", "write", "26-a-no-project", { project: "none", title: "no-project-a" });
-	const final = await waitForReadable(
-		ctx,
-		{
-			"peer-a": [...withAfterMove, "no-project-a"],
-			"peer-b": withAfterMove,
-			"peer-c": withAfterMove,
-		},
-		"27-final",
-	);
-	assert(
-		final["peer-a"].rows.find(({ title }) => title === "no-project-a")?.scope_id === "local-default",
-		"the memory without a Project left the device",
-	);
-	await softly(() => deeAfterNewProject(final, "at the end"));
-	const { issues: remainingIssues, unmatched: remainingUnmatched } = await migrationState(
-		ctx,
-		"28-issues-final",
-	);
-	// Every copy has moved, so nothing is left in the older scope to place.
-	await softly(() =>
-		assert(
-			remainingUnmatched.length === 0,
-			`Ana's device still has unplaced copies: ${JSON.stringify(remainingUnmatched)}`,
-		),
-	);
-	await softly(() =>
-		assert(
-			remainingIssues.length === 0,
-			`the Viewer still reports Project move issues: ${JSON.stringify(remainingIssues)}`,
-		),
-	);
-
-	// Act + Assert (8): Ben's device goes back to the backup it wrote before its
-	// first move. It catches up again: it reads what it read before, each memory
-	// once and on its Project's boundary, the others don't change, and nothing is
-	// deleted anywhere.
-	const beforeRestore = summaries(ctx, "28-before-restore");
-	await restart(ctx, "peer-b", "28-b-offline-for-restore", false);
-	const backup = "/data/mem.sqlite.before-project-moves.sqlite";
-	const restore = ctx.compose.exec(
-		"peer-b",
-		[
-			"sh",
-			"-c",
-			`test -f ${backup} && rm -f /data/mem.sqlite-wal /data/mem.sqlite-shm && cp ${backup} /data/mem.sqlite`,
-		],
-		"28-b-restore-backup",
-		60_000,
-	);
-	assertStatus(restore.status, 0, `Ben's device has no backup to restore: ${restore.stderr}`);
-	// (8, sync once) With no service running, `codemem sync once` moves Ben's own
-	// memories again before it contacts any device. Its exit status isn't checked,
-	// because a pass with one device can fail while the restored device catches up
-	// on a Project boundary.
-	ctx.compose.exec(
-		"peer-b",
-		["env", ...TLS_ENV, ...CLI_PREFIX, "sync", "once", ...DB, "--json"],
-		"29-b-sync-once",
-		180_000,
-		true,
-	);
-	const benOwn = ["two-b", "two-b-offline", "three-b-0491", "unassigned-b-0491"];
-	await softly(() => {
-		const restamped = fixture(ctx, "peer-b", "summary", "29-b-after-sync-once");
-		assertOnBoundaries(restamped, benOwn, "peer-b");
-		assert(
-			restamped.duplicates.length === 0,
-			`sync once left two rows of ${restamped.duplicates.join(", ")}`,
-		);
-	});
-	startServer(ctx, "peer-b", "29-b-restored-start", { env: TLS_ENV });
-	await waitForServer(ctx, "peer-b", "29-b-restored-ready");
-	// The backup predates Ben's sync progress on every Project boundary, so the
-	// first passes copy each boundary in full from the other devices. That brings
-	// back fresh-b and fresh-b-after, which Ben wrote after the backup, with no
-	// extra step. A memory written after the backup in a Project still on the older
-	// scope wouldn't come back this way, because a device accepts only changes the
-	// device it syncs with wrote, and Ben's progress there predates the backup.
-	const benExpected = beforeRestore["peer-b"].readable;
-	await softly(() =>
-		waitFor(
-			async () => {
-				const restored = await waitForReadable(ctx, { "peer-b": benExpected }, "30-b-restored");
-				assertOnBoundaries(restored["peer-b"], withAfterMove, "peer-b");
-			},
-			{ description: "Ben's restored device catches up", timeoutMs: 300_000, intervalMs: 5_000 },
-		),
-	);
-	const afterRestore = summaries(ctx, "31-after-restore");
-	for (const peer of ["peer-a", "peer-c", "peer-d"] as const)
-		await softly(() =>
-			assert(
-				JSON.stringify(afterRestore[peer].rows) === JSON.stringify(beforeRestore[peer].rows),
-				`${peer} changed after Ben's restore: ${JSON.stringify(beforeRestore[peer].rows)} became ${JSON.stringify(afterRestore[peer].rows)}`,
-			),
-		);
-	for (const peer of PEERS)
-		await softly(() => {
-			const lost = beforeRestore[peer].rows
-				.map(({ title }) => title)
-				.filter((title) => !afterRestore[peer].rows.some((row) => row.title === title));
-			assert(lost.length === 0, `${peer} lost ${JSON.stringify(lost)} after Ben's restore`);
-		});
-	await softly(() =>
-		assert(
-			["fresh-b", "fresh-b-after"].every(
-				(late) => afterRestore["peer-b"].rows.filter(({ title }) => title === late).length === 1,
-			) &&
-				afterRestore["peer-b"].duplicates.length === 0,
-			`Ben's restored device holds ${JSON.stringify(afterRestore["peer-b"].rows)}`,
-		),
-	);
-
-	for (const peer of PEERS)
-		ctx.compose.copyFromContainer(
-			`${peer}:/data/mem.sqlite`,
-			`${ctx.artifactsDir}/db/${peer}-project-moves.sqlite`,
-			`29-copy-${peer}`,
-		);
-	ctx.compose.copyFromContainer(
-		"coordinator:/data/coordinator.sqlite",
-		`${ctx.artifactsDir}/db/coordinator-project-moves.sqlite`,
-		"29-copy-coordinator",
-	);
-	if (failures.length > 0) throw new Error(failures.join("\n\n"));
-	if (!ctx.keepStackOnFailure) ctx.compose.down("30-compose-down-post");
+	await verifyUpgradeWithoutCutover(ctx, before);
 }
 
 async function verifyUpgradeWithoutCutover(ctx: ScenarioContext, before: readonly string[]) {

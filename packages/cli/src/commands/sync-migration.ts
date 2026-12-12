@@ -36,7 +36,7 @@ type ReportProject = NonNullable<
 	Extract<MigrationReport, { state: "local_report" }>["project_moves"]
 >[number];
 
-function plannedProjectLines(project: ReportProject, deviceWait: boolean): string[] {
+function plannedProjectLines(project: ReportProject): string[] {
 	const { projectName, plan, multipleSources, mappingConflict } = project;
 	const notice = inventoryIssueText(project);
 	if (notice) return [`${projectName}: ${notice}`];
@@ -44,16 +44,14 @@ function plannedProjectLines(project: ReportProject, deviceWait: boolean): strin
 	if (!plan) return [`${projectName}: Add a Git remote to identify this Project.`];
 	if (mappingConflict)
 		return [`${projectName}: ${STAYS} this device already shares it another way.`];
-	if (plan.teamInAnotherGroup && !deviceWait)
+	if (plan.teamInAnotherGroup)
 		return [`${projectName}: ${STAYS} its Team belongs to another coordinator group.`];
 	return [
 		`${projectName}: ${recipientNames(plan.recipients)}`,
-		...teamPlanNotices(plan, deviceWait),
-		...(deviceWait
-			? []
-			: plan.unlinkedDevices.map(
-					({ name }) => `  In Devices, link ${name} to a person or remove it.`,
-				)),
+		...teamPlanNotices(plan),
+		...plan.unlinkedDevices.map(
+			({ name }) => `  In Devices, link ${name} to a person or remove it.`,
+		),
 		...plan.newReceivers.map(({ name }) => `  ${name} will start receiving this Project.`),
 		...plan.excludedDevices.map(({ name }) => `  ${name} will stop receiving this Project.`),
 	];
@@ -86,9 +84,6 @@ function reportText(report: MigrationReport): string {
 		case "local_report": {
 			const counts = report.projects;
 			const moves = report.project_moves;
-			const waiting = new Set(
-				report.waiting_for_devices?.map(({ projectIdentity }) => projectIdentity),
-			);
 			const observed = counts
 				? `Locally authored rows in older setups: ${counts.own_source_rows}.`
 				: "The local Project inventory is unavailable.";
@@ -108,9 +103,7 @@ function reportText(report: MigrationReport): string {
 							: ""),
 				),
 				`Local filter evidence: ${report.local_filters}. Other devices have not been checked.`,
-				...(moves ?? []).flatMap((project) =>
-					plannedProjectLines(project, waiting.has(project.projectIdentity)),
-				),
+				...(moves ?? []).flatMap(plannedProjectLines),
 				report.maintenance_window,
 				report.storage_fence,
 			]
@@ -120,20 +113,16 @@ function reportText(report: MigrationReport): string {
 	}
 }
 
-function teamPlanNotices(
-	plan: {
-		skippedAssumedTeam?: string;
-		formerTeamMembers?: string[];
-		needsAttention: boolean;
-	},
-	deviceWait: boolean,
-) {
+function teamPlanNotices(plan: {
+	skippedAssumedTeam?: string;
+	formerTeamMembers?: string[];
+	needsAttention: boolean;
+}) {
 	const lines: string[] = [];
 	if (plan.skippedAssumedTeam)
 		lines.push(
 			`  ${plan.skippedAssumedTeam} is not a recipient because some Team members do not receive this Project.`,
 		);
-	if (deviceWait) return lines;
 	if (plan.formerTeamMembers?.length)
 		lines.push(
 			`  Share this Project directly with ${plan.formerTeamMembers.join(", ")} or deactivate them.`,
@@ -159,12 +148,6 @@ function reportOutput(report: MigrationReport): string {
 		report.coordinator_refresh_incomplete && "The last coordinator refresh did not finish.",
 		report.mode === "on" &&
 			"On startup, this device gives the coordinator up to 15 seconds to check for Project moves before syncing. If the check fails, syncing starts anyway.",
-		...(report.waiting_for_devices ?? []).map(({ projectName, reason, devices }) => {
-			const names = devices.map(({ name }) => name).join(", ");
-			if (reason === "devices_not_updated")
-				return `${projectName}: Waiting for ${names}. Update Codemem there and turn on Project migration.`;
-			return `${projectName}: Waiting for ${names} to finish setup. This clears when ${devices.length === 1 ? "the device next syncs" : "the devices next sync"}.`;
-		}),
 		report.backup &&
 			`Project migration backup: ${report.backup.path} (${report.backup.size_bytes} bytes).`,
 	]

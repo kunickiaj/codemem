@@ -9,12 +9,7 @@ import { recordProjectBoundaryMigration } from "./project-boundary-migration-rec
 import { mappedProjectInventory } from "./project-inventory-client.js";
 import { projectRepositoryAddress } from "./project-inventory-repository.js";
 import { readLocalProjectMigrationReport } from "./project-migration-report.js";
-import {
-	listProjectMoveIssues,
-	type ProjectMoveAdminEffects,
-	projectMoveAdminEffects,
-	runProjectMoves,
-} from "./project-move-admin.js";
+import { type ProjectMoveAdminEffects, runProjectMoves } from "./project-move-admin.js";
 import {
 	type RecipientPolicyReconcilerEffects,
 	reconcileRecipientPolicyProject,
@@ -32,13 +27,10 @@ import { MemoryStore } from "./store.js";
 import { teamMemberRemovalRefusesScope } from "./team-member-removal-admission.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 
-const releaseGate = vi.hoisted(() => ({ allowRequests: true }));
-vi.mock("./coordinator-project-moves.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("./coordinator-project-moves.js")>()),
-	get PROJECT_MOVE_REQUESTS_RELEASED() {
-		return releaseGate.allowRequests;
-	},
-}));
+/*
+ * Devices no longer request Project moves. An admin device still finishes moves the coordinator
+ * logged: one this device recorded as committed, or an intent an earlier release left behind.
+ */
 
 const NOW = "2026-11-28T10:00:00.000Z";
 const URL = "https://coordinator.example";
@@ -118,6 +110,93 @@ afterEach(() => {
 	store.close();
 });
 
+function enrollments() {
+	const bindings = db
+		.prepare("SELECT device_id AS deviceId, identity_id AS identityId FROM identity_devices")
+		.all() as Array<{ deviceId: string; identityId: string }>;
+	return new Map(
+		bindings.map(({ deviceId, identityId }) => [deviceId, { enabled: true, identityId }]),
+	);
+}
+
+/**
+ * The coordinator's view: each scope's members and each logged move's source. A logged move's
+ * granted devices are its boundary's members.
+ */
+function coordinator(authorized = TEAM_DEVICES) {
+	const memberships = new Map<string, Set<string>>();
+	const sources = new Map<string, string>();
+	const members = (scopeId: string) =>
+		scopeId === SOURCE ? authorized : [...(memberships.get(scopeId) ?? [])];
+	const effects = {
+		readMoveLog: vi.fn(async (_db: Database, groupId: string) => ({
+			moves: [...sources].map(([id, source]) => ({
+				version: 1,
+				group_id: groupId,
+				source_scope_id: source,
+				boundary_scope_id: id,
+				committed_by_device_id: ADMIN,
+				created_at: NOW,
+				granted_devices: members(id).map((device_id) => ({ device_id, role: "member" })),
+				excluded_devices: [],
+			})),
+		})),
+		readTeamRemovals: vi.fn<ProjectMoveAdminEffects["readTeamRemovals"]>(async () => []),
+		readAccess: vi.fn<ProjectMoveAdminEffects["readAccess"]>(async (source) => ({
+			authorized: members(source.scope_id),
+			enrollments: new Map([
+				...authorized.map((id) => [id, { enabled: true, identityId: null }] as const),
+				...enrollments(),
+			]),
+		})),
+	};
+	return { effects, memberships, sources };
+}
+
+/** The coordinator logged `project`'s move with `deviceIds`, which the coordinator copied. */
+function logMove(
+	remote: ReturnType<typeof coordinator>,
+	project: string,
+	{ deviceIds = TEAM_DEVICES, source = SOURCE }: { deviceIds?: string[]; source?: string } = {},
+) {
+	remote.memberships.set(boundary(project), new Set(deviceIds));
+	remote.sources.set(boundary(project), source);
+}
+
+/** This device adopted the logged move, as a refresh does, without its recipients yet. */
+function recordCommitted(project: string, source = SOURCE) {
+	recordProjectBoundaryMigration(db, {
+		boundaryScopeId: boundary(project),
+		sourceScopeId: source,
+		state: "committed",
+		generation: 1,
+		now: NOW,
+	});
+}
+
+/** A move request an earlier release recorded before sending it. */
+function recordIntent(project: string, source = SOURCE) {
+	db.prepare(`INSERT INTO project_boundary_migrations
+		(boundary_scope_id,source_scope_id,state,generation,admin_intent_json,created_at,updated_at)
+		VALUES (?,?,'requested',1,?,?,?)`).run(
+		boundary(project),
+		source,
+		JSON.stringify(project),
+		NOW,
+		NOW,
+	);
+}
+
+/** The coordinator logged the move and this device adopted it. */
+function moved(
+	remote: ReturnType<typeof coordinator>,
+	project: string,
+	options: { deviceIds?: string[]; source?: string } = {},
+) {
+	logMove(remote, project, options);
+	recordCommitted(project, options.source);
+}
+
 it("replaces a higher-priority repository alias and writes new memories to the boundary", async () => {
 	const [project] = PROJECTS;
 	const alias = "/workspace/project-alias";
@@ -131,7 +210,9 @@ it("replaces a higher-priority repository alias and writes new memories to the b
 	db.prepare("UPDATE project_scope_mappings SET priority = 10 WHERE workspace_identity = ?").run(
 		alias,
 	);
-	await runProjectMoves(db, config, ADMIN, coordinator().effects);
+	const remote = coordinator();
+	moved(remote, project);
+	await runProjectMoves(db, config, ADMIN, remote.effects);
 	const id = store.remember(session, "discovery", "New memory", "Written after the move.");
 	expect(db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(id)).toBe(
 		boundary(project),
@@ -141,319 +222,166 @@ it("replaces a higher-priority repository alias and writes new memories to the b
 	).toEqual([{ workspace_identity: project, scope_id: boundary(project) }]);
 });
 
-it.each(["new", "repeated"])(
-	"records recipients from the copied members on a %s response",
-	async (reply) => {
-		const [project] = PROJECTS;
-		mapProject(project);
-		bind("formerly-copied");
-		bind("newly-copied");
-		const remote = coordinator([...TEAM_DEVICES, "formerly-copied"]);
-		if (reply === "repeated") {
-			remote.move.mockRejectedValueOnce(new Error("reply lost"));
-			await runProjectMoves(db, config, ADMIN, remote.effects);
-		}
-		remote.move.mockResolvedValueOnce({
-			kind: "moved",
-			deviceIds: [...TEAM_DEVICES, "newly-copied"],
-			excludedDeviceIds: [],
-			createdAt: NOW,
-		});
-		remote.memberships.set(boundary(project), new Set([...TEAM_DEVICES, "newly-copied"]));
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(recipients()).toEqual([
-			{ project, kind: "identity", recipient: "person-newly-copied" },
-			{ project, kind: "team", recipient: "team" },
-		]);
-	},
-);
-
-it("rebuilds the exclusions and removal sequence on a retry", async () => {
+it("records recipients from the devices the coordinator copied", async () => {
 	const [project] = PROJECTS;
 	mapProject(project);
-	recordExplicitSetupTarget(project);
-	const remote = coordinator();
-	remote.move.mockRejectedValueOnce(new Error("request not sent"));
+	bind("formerly-copied");
+	bind("newly-copied");
+	const remote = coordinator([...TEAM_DEVICES, "formerly-copied"]);
+	moved(remote, project, { deviceIds: [...TEAM_DEVICES, "newly-copied"] });
 	await runProjectMoves(db, config, ADMIN, remote.effects);
-	removeTeamMember();
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).toHaveBeenLastCalledWith(
-		expect.objectContaining({
-			excludedDeviceIds: ["c"],
-			teamRemovalSeq: teamRemoval.removal_seq,
-		}),
-	);
-	expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
-});
-
-it("discards a requested move if fresh access no longer permits sending it", async () => {
-	const [project] = PROJECTS;
-	mapProject(project);
-	const devices = [...TEAM_DEVICES];
-	const remote = coordinator(devices);
-	remote.move.mockRejectedValueOnce(new Error("request not sent"));
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	devices.push("now-unlinked");
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).toHaveBeenCalledOnce();
-	expect(db.prepare("SELECT state FROM project_boundary_migrations").all()).toEqual([]);
-});
-
-it("finishes a copy from this pass's move log when the reply was lost and the source plan now blocks", async () => {
-	const [project] = PROJECTS;
-	mapProject(project);
-	bind("independent");
-	const devices = [...TEAM_DEVICES, "independent"];
-	const remote = coordinator(devices);
-	const commit = remote.move.getMockImplementation();
-	if (!commit) throw new Error("Coordinator fixture has no commit handler");
-	remote.move.mockImplementationOnce(async (request) => {
-		await commit(request);
-		throw new Error("reply lost after commit");
-	});
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	devices.push("now-unlinked");
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).toHaveBeenCalledOnce();
 	expect(recipients()).toEqual([
-		{ project, kind: "identity", recipient: "person-independent" },
+		{ project, kind: "identity", recipient: "person-newly-copied" },
 		{ project, kind: "team", recipient: "team" },
 	]);
-	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
 });
 
-it("keeps the intent without sending or discarding it when this pass cannot read the move log", async () => {
-	const [project] = PROJECTS;
-	mapProject(project);
-	const remote = coordinator();
-	remote.move.mockRejectedValueOnce(new Error("request not sent"));
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	remote.effects.readMoveLog.mockRejectedValueOnce(new Error("move log unavailable"));
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).toHaveBeenCalledOnce();
-	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
-	expect(recipients()).toEqual([]);
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).toHaveBeenCalledTimes(2);
-	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
-});
-
-describe("when Project migration is turned off", () => {
-	const off = readCoordinatorSyncConfig({ ...RAW_CONFIG, sync_boundary_migration: "off" });
-
-	async function requestWithoutCommit(project: string, remote: ReturnType<typeof coordinator>) {
-		mapProject(project);
-		remote.move.mockRejectedValueOnce(new Error("request not sent"));
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
-	}
-
-	it.each(["off", "report"])(
-		"drops an uncommitted request in %s mode and ends the skip",
-		async (mode) => {
-			const [project] = PROJECTS;
-			const remote = coordinator();
-			await requestWithoutCommit(project, remote);
-
-			const disabled = readCoordinatorSyncConfig({ ...RAW_CONFIG, sync_boundary_migration: mode });
-			await runProjectMoves(db, disabled, ADMIN, remote.effects);
-
-			expect(remote.move).toHaveBeenCalledOnce();
-			expect(getProjectBoundaryMigrationHold(db, boundary(project))).toBeNull();
-		},
-	);
-
-	it("finalizes the logged move and drops the uncommitted request in the same pass", async () => {
-		const [uncommitted, committed] = PROJECTS;
-		const remote = coordinator();
-		await requestWithoutCommit(uncommitted, remote);
-		mapProject(committed);
-		const commit = remote.move.getMockImplementation();
-		if (!commit) throw new Error("Coordinator fixture has no commit handler");
-		remote.move.mockRejectedValueOnce(new Error("request still not sent"));
-		remote.move.mockImplementationOnce(async (request) => {
-			await commit(request);
-			throw new Error("reply lost after commit");
-		});
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(getProjectBoundaryMigrationHold(db, boundary(committed))?.held).toBe(true);
-		expect(recipients()).toEqual([]);
-
-		await runProjectMoves(db, off, ADMIN, remote.effects);
-
-		expect(recipients()).toEqual([{ project: committed, kind: "team", recipient: "team" }]);
-		expect(
-			db
-				.prepare("SELECT scope_id FROM project_scope_mappings WHERE workspace_identity = ?")
-				.pluck()
-				.get(committed),
-		).toBe(boundary(committed));
-		expect(getProjectBoundaryMigrationHold(db, boundary(committed))?.held).toBe(false);
-		expect(getProjectBoundaryMigrationHold(db, boundary(uncommitted))).toBeNull();
-		expect(remote.move).toHaveBeenCalledTimes(3);
-	});
-
-	it("keeps the request while the log is unavailable and drops it once the log is readable", async () => {
-		const [project] = PROJECTS;
-		const remote = coordinator();
-		await requestWithoutCommit(project, remote);
-		remote.effects.readMoveLog.mockRejectedValueOnce(new Error("move log unavailable"));
-
-		await runProjectMoves(db, off, ADMIN, remote.effects);
-		expect(remote.move).toHaveBeenCalledOnce();
-		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
-
-		await runProjectMoves(db, off, ADMIN, remote.effects);
-		expect(remote.move).toHaveBeenCalledOnce();
-		expect(getProjectBoundaryMigrationHold(db, boundary(project))).toBeNull();
-	});
-
-	it("plans and sends a new request after migration is turned back on", async () => {
-		const [project] = PROJECTS;
-		const remote = coordinator();
-		await requestWithoutCommit(project, remote);
-		await runProjectMoves(db, off, ADMIN, remote.effects);
-		remote.move.mockClear();
-		remote.effects.readMoveLog.mockClear();
-
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-
-		expect(remote.effects.readMoveLog).not.toHaveBeenCalled();
-		expect(remote.move).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({ boundaryScopeId: boundary(project), sourceScopeId: SOURCE }),
-		);
-		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
-		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
-	});
-});
-
-it("starts no new move in the upgrade release even when beta configuration requests one", async () => {
+it("starts no move for a mapped Project the coordinator never logged", async () => {
 	mapProject(PROJECTS[0]);
 	const remote = coordinator();
-	const readInventory = vi.fn();
-	releaseGate.allowRequests = false;
-	try {
-		await runProjectMoves(db, config, ADMIN, { ...remote.effects, readInventory });
-		expect(remote.move).not.toHaveBeenCalled();
-		expect(readInventory).not.toHaveBeenCalled();
-		expect(getProjectBoundaryMigrationHold(db, boundary(PROJECTS[0]))).toBeNull();
-	} finally {
-		releaseGate.allowRequests = true;
-	}
+	await runProjectMoves(db, config, ADMIN, remote.effects);
+	expect(remote.effects.readAccess).not.toHaveBeenCalled();
+	expect(getProjectBoundaryMigrationHold(db, boundary(PROJECTS[0]))).toBeNull();
+	expect(recipients()).toEqual([]);
 });
 
-it("finishes a logged beta move on another admin device without posting a move", async () => {
+it("finishes a logged move on an admin device that did not request it", async () => {
 	const [project] = PROJECTS;
 	const id = boundary(project);
 	const remote = coordinator();
 	mapProject(project);
 	adoptBoundary(project);
-	recordProjectBoundaryMigration(db, {
-		boundaryScopeId: id,
-		sourceScopeId: SOURCE,
-		state: "committed",
-		generation: 1,
-		now: NOW,
-	});
-	releaseGate.allowRequests = false;
-	try {
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(getProjectBoundaryMigrationHold(db, id)?.held).toBe(true);
-		expect(recipients()).toEqual([]);
+	recordCommitted(project);
+	remote.sources.set(id, SOURCE);
+	await runProjectMoves(db, config, ADMIN, remote.effects);
+	expect(getProjectBoundaryMigrationHold(db, id)?.held).toBe(true);
+	expect(recipients()).toEqual([]);
 
-		remote.memberships.set(id, new Set(TEAM_DEVICES));
-		await runProjectMoves(db, config, ADMIN, remote.effects);
+	remote.memberships.set(id, new Set(TEAM_DEVICES));
+	await runProjectMoves(db, config, ADMIN, remote.effects);
 
-		expect(remote.move).not.toHaveBeenCalled();
-		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
-		expect(getProjectBoundaryMigrationHold(db, id)?.held).toBe(false);
-	} finally {
-		releaseGate.allowRequests = true;
-	}
+	expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
+	expect(getProjectBoundaryMigrationHold(db, id)?.held).toBe(false);
 });
 
-it.each(["before the request", "before recording recipients"])(
-	"keeps the mapping and recipient skip safe when a conflict appears %s",
-	async (when) => {
+describe("a move request an earlier release recorded", () => {
+	it("finishes when the log shows the move, even if the source plan now blocks", async () => {
+		const [project] = PROJECTS;
+		mapProject(project);
+		bind("independent");
+		const remote = coordinator([...TEAM_DEVICES, "independent", "now-unlinked"]);
+		recordIntent(project);
+		logMove(remote, project, { deviceIds: [...TEAM_DEVICES, "independent"] });
+		await runProjectMoves(db, config, ADMIN, remote.effects);
+		expect(recipients()).toEqual([
+			{ project, kind: "identity", recipient: "person-independent" },
+			{ project, kind: "team", recipient: "team" },
+		]);
+		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
+		expect(
+			db.prepare("SELECT state, admin_intent_json FROM project_boundary_migrations").all(),
+		).toEqual([{ state: "committed", admin_intent_json: null }]);
+	});
+
+	it("finishes after the mappings are gone", async () => {
 		const [project] = PROJECTS;
 		mapProject(project);
 		const remote = coordinator();
-		const addConflict = () => mapProject(project, "local-default");
-		if (when === "before the request") {
-			addConflict();
-			await runProjectMoves(db, config, ADMIN, remote.effects);
-			expect(remote.move).not.toHaveBeenCalled();
-			expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "mapping_conflict" }]);
-			return;
-		}
-		const commit = remote.move.getMockImplementation();
-		if (!commit) throw new Error("Coordinator fixture has no commit handler");
-		remote.move.mockImplementationOnce(async (request) => {
-			const result = await commit(request);
-			addConflict();
-			return result;
-		});
+		recordIntent(project);
+		logMove(remote, project);
+		db.exec("DELETE FROM project_scope_mappings");
 		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(recipients()).toEqual([]);
-		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(recipients()).toEqual([]);
-		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
-		db.exec("DELETE FROM project_scope_mappings WHERE scope_id = 'local-default'");
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(remote.move).toHaveBeenCalledOnce();
 		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
 		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
-	},
-);
+		adoptBoundary(project);
+		const pass = reconcile(project, remote.memberships);
+		expect((await pass.result).safeErrorCode).toBeNull();
+		expect(remote.memberships.get(boundary(project))).toEqual(new Set(TEAM_DEVICES));
+	});
 
-function enrollments() {
-	const bindings = db
-		.prepare("SELECT device_id AS deviceId, identity_id AS identityId FROM identity_devices")
-		.all() as Array<{ deviceId: string; identityId: string }>;
-	return new Map(
-		bindings.map(({ deviceId, identityId }) => [deviceId, { enabled: true, identityId }]),
-	);
-}
+	it.each(["on", "off", "report"])(
+		"keeps an unlogged request while the log is unreadable, then drops it (%s)",
+		async (mode) => {
+			const [project] = PROJECTS;
+			mapProject(project);
+			const remote = coordinator();
+			recordIntent(project);
+			const settings = readCoordinatorSyncConfig({ ...RAW_CONFIG, sync_boundary_migration: mode });
+			remote.effects.readMoveLog.mockRejectedValueOnce(new Error("move log unavailable"));
 
-function coordinator(authorized = TEAM_DEVICES) {
-	const memberships = new Map<string, Set<string>>();
-	const sourceMembers = (scopeId: string) =>
-		scopeId === SOURCE ? authorized : [...(memberships.get(scopeId) ?? [])];
-	const move = vi.fn<ProjectMoveAdminEffects["move"]>(
-		async ({ sourceScopeId, boundaryScopeId, excludedDeviceIds }) => {
-			const active = sourceMembers(sourceScopeId);
-			const excluded = active.filter((id) => excludedDeviceIds.includes(id));
-			const deviceIds = active.filter((id) => !excluded.includes(id));
-			memberships.set(boundaryScopeId, new Set(deviceIds));
-			return { kind: "moved", deviceIds, excludedDeviceIds: excluded, createdAt: NOW };
+			await runProjectMoves(db, settings, ADMIN, remote.effects);
+			expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
+
+			await runProjectMoves(db, settings, ADMIN, remote.effects);
+			expect(getProjectBoundaryMigrationHold(db, boundary(project))).toBeNull();
+			expect(recipients()).toEqual([]);
 		},
 	);
-	const effects = {
-		readMoveLog: vi.fn(async (_db: Database, groupId: string) => ({
-			moves: [...memberships].map(([id, members]) => ({
-				version: 1,
-				group_id: groupId,
-				source_scope_id: SOURCE,
-				boundary_scope_id: id,
-				committed_by_device_id: ADMIN,
-				created_at: NOW,
-				granted_devices: [...members].map((device_id) => ({ device_id, role: "member" })),
-				excluded_devices: [],
-			})),
-		})),
-		readTeamRemovals: vi.fn<ProjectMoveAdminEffects["readTeamRemovals"]>(async () => []),
-		readAccess: vi.fn<ProjectMoveAdminEffects["readAccess"]>(async (source) => ({
-			authorized: sourceMembers(source.scope_id),
-			enrollments: new Map([
-				...authorized.map((id) => [id, { enabled: true, identityId: null }] as const),
-				...enrollments(),
-			]),
-		})),
-		move,
-	};
-	return { effects, memberships, move };
-}
+
+	it("finalizes a logged request and drops an unlogged one in the same pass", async () => {
+		const [unlogged, logged] = PROJECTS;
+		mapProject(unlogged);
+		mapProject(logged);
+		const remote = coordinator();
+		recordIntent(unlogged);
+		recordIntent(logged);
+		logMove(remote, logged);
+		const off = readCoordinatorSyncConfig({ ...RAW_CONFIG, sync_boundary_migration: "off" });
+
+		await runProjectMoves(db, off, ADMIN, remote.effects);
+
+		expect(recipients()).toEqual([{ project: logged, kind: "team", recipient: "team" }]);
+		expect(
+			db
+				.prepare("SELECT scope_id FROM project_scope_mappings WHERE workspace_identity = ?")
+				.pluck()
+				.get(logged),
+		).toBe(boundary(logged));
+		expect(getProjectBoundaryMigrationHold(db, boundary(logged))?.held).toBe(false);
+		expect(getProjectBoundaryMigrationHold(db, boundary(unlogged))).toBeNull();
+	});
+
+	it("retires a second admin's request when another older setup won the move", async () => {
+		const [project] = PROJECTS;
+		const winningDb = db;
+		const other = connect(":memory:");
+		const remote = coordinator();
+		try {
+			db = other;
+			scope("other-source", "client");
+			mapProject(project, "other-source");
+			for (const device of TEAM_DEVICES) bind(device);
+			recordIntent(project, "other-source");
+			logMove(remote, project);
+			await runProjectMoves(other, config, "b", remote.effects);
+			expect(
+				other.prepare("SELECT admin_intent_json FROM project_boundary_migrations").all(),
+			).toEqual([]);
+			expect(recipients()).toEqual([]);
+		} finally {
+			db = winningDb;
+			other.close();
+		}
+	});
+});
+
+it("keeps the mapping and recipient skip safe when a conflict appears before recording recipients", async () => {
+	const [project] = PROJECTS;
+	mapProject(project);
+	const remote = coordinator();
+	moved(remote, project);
+	mapProject(project, "local-default");
+	await runProjectMoves(db, config, ADMIN, remote.effects);
+	expect(recipients()).toEqual([]);
+	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
+	await runProjectMoves(db, config, ADMIN, remote.effects);
+	expect(recipients()).toEqual([]);
+	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(true);
+	db.exec("DELETE FROM project_scope_mappings WHERE scope_id = 'local-default'");
+	await runProjectMoves(db, config, ADMIN, remote.effects);
+	expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
+	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
+});
 
 describe("finalization preserves Project access", () => {
 	it("reactivates a selected Team recipient on the normal path", async () => {
@@ -464,6 +392,7 @@ describe("finalization preserves Project access", () => {
 			"UPDATE project_recipients SET status = 'revoked' WHERE idempotency_key = 'share'",
 		).run();
 		const remote = coordinator();
+		moved(remote, project);
 		await runProjectMoves(db, config, ADMIN, remote.effects);
 		expect(
 			db
@@ -484,15 +413,10 @@ describe("finalization preserves Project access", () => {
 			const [project] = PROJECTS;
 			mapProject(project);
 			const remote = coordinator();
-			const commit = remote.move.getMockImplementation();
-			if (!commit) throw new Error("Coordinator fixture has no commit handler");
-			remote.move.mockImplementationOnce(async (request) => {
-				const result = await commit(request);
-				db.prepare(
-					"UPDATE actors SET status = ?, merged_into_actor_id = ? WHERE actor_id = 'person-c'",
-				).run(status, status === "merged" ? "person-b" : null);
-				return result;
-			});
+			moved(remote, project);
+			db.prepare(
+				"UPDATE actors SET status = ?, merged_into_actor_id = ? WHERE actor_id = 'person-c'",
+			).run(status, status === "merged" ? "person-b" : null);
 			await runProjectMoves(db, config, ADMIN, remote.effects);
 			expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
 			adoptBoundary(project);
@@ -500,14 +424,12 @@ describe("finalization preserves Project access", () => {
 		},
 	);
 
+	/** The coordinator copied only two of the Team's three devices. */
 	function fallback(project: string) {
 		mapProject(project);
 		shareTeam(project);
 		const remote = coordinator();
-		remote.move.mockImplementationOnce(async () => {
-			remote.memberships.set(boundary(project), new Set(["a", "b"]));
-			return { kind: "moved", deviceIds: TEAM_DEVICES, excludedDeviceIds: [], createdAt: NOW };
-		});
+		moved(remote, project, { deviceIds: ["a", "b"] });
 		return remote;
 	}
 
@@ -547,6 +469,7 @@ describe("finalization preserves Project access", () => {
 			NOW,
 		);
 		const remote = coordinator();
+		moved(remote, project);
 		await runProjectMoves(db, config, ADMIN, remote.effects);
 		expect(
 			db
@@ -573,7 +496,6 @@ describe("finalization preserves Project access", () => {
 
 		db.exec("DROP TRIGGER ignore_fallback_recipient");
 		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(remote.move).toHaveBeenCalledOnce();
 		expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
 		await expectReconciled(project, remote, ["a", "b"]);
 	});
@@ -600,13 +522,7 @@ it("does not restore a revoked boundary member from an older move log", async ()
 	mapProject(project);
 	bind("outside");
 	const remote = coordinator([...TEAM_DEVICES, "outside"]);
-	const commit = remote.move.getMockImplementation();
-	if (!commit) throw new Error("Coordinator fixture has no commit handler");
-	remote.move.mockImplementationOnce(async (request) => {
-		await commit(request);
-		throw new Error("reply lost");
-	});
-	await runProjectMoves(db, config, ADMIN, remote.effects);
+	moved(remote, project, { deviceIds: [...TEAM_DEVICES, "outside"] });
 	const log = await remote.effects.readMoveLog(db, "test");
 	remote.effects.readMoveLog.mockResolvedValueOnce(log);
 	remote.memberships.get(boundary(project))?.delete("outside");
@@ -615,10 +531,11 @@ it("does not restore a revoked boundary member from an older move log", async ()
 	await expectReconciled(project, remote, TEAM_DEVICES);
 });
 
-it("does not infer a Team before moving when some active members do not receive the Project", async () => {
+it("does not infer a Team when some active members do not receive the Project", async () => {
 	const [project] = PROJECTS;
 	mapProject(project);
 	const remote = coordinator(["a", "b"]);
+	moved(remote, project, { deviceIds: ["a", "b"] });
 	await runProjectMoves(db, config, ADMIN, remote.effects);
 	expect(recipients()).toEqual(
 		["a", "b"].map((id) => ({
@@ -636,10 +553,7 @@ it.each([false, true])(
 		mapProject(project);
 		if (existingTeam) shareTeam(project);
 		const remote = coordinator();
-		remote.move.mockImplementationOnce(async () => {
-			remote.memberships.set(boundary(project), new Set(["a", "b"]));
-			return { kind: "moved", deviceIds: TEAM_DEVICES, excludedDeviceIds: [], createdAt: NOW };
-		});
+		moved(remote, project, { deviceIds: ["a", "b"] });
 		await runProjectMoves(db, config, ADMIN, remote.effects);
 		expect(recipients()).toEqual(
 			["a", "b"].map((id) => ({
@@ -652,27 +566,17 @@ it.each([false, true])(
 	},
 );
 
-it("waits before moving an assumed Team's Project while a former member still receives it", async () => {
-	const [project] = PROJECTS;
-	mapProject(project);
-	removeTeamMember();
-	const remote = coordinator();
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).not.toHaveBeenCalled();
-	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "removed_from_assumed_team" }]);
-});
-
-it("refreshes removals before finalizing with direct shares when an assumed Team would block the move", async () => {
+it("refreshes removals before finalizing with direct shares when an assumed Team would block", async () => {
 	const [project] = PROJECTS;
 	mapProject(project);
 	const remote = coordinator();
+	moved(remote, project);
 	remote.effects.readTeamRemovals.mockResolvedValueOnce([teamRemoval]);
 	await runProjectMoves(db, config, ADMIN, remote.effects);
 	expect(remote.effects.readTeamRemovals).toHaveBeenCalledOnce();
 	expect(remote.effects.readTeamRemovals.mock.invocationCallOrder[0]).toBeLessThan(
-		remote.effects.readAccess.mock.invocationCallOrder[1] ?? 0,
+		remote.effects.readAccess.mock.invocationCallOrder[0] ?? 0,
 	);
-	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "removed_from_assumed_team" }]);
 	expect(recipients()).toEqual(
 		["a", "b"].map((id) => ({
 			project,
@@ -693,39 +597,10 @@ it("keeps an explicit device exclusion on a migration-created direct share", asy
 		team_id, device_id, decision, assignment_version, provenance, revision, created_at, updated_at
 		) VALUES ('team', 'outside-laptop', 'excluded', 0, 'test', '1', ?, ?)`).run(NOW, NOW);
 	const remote = coordinator([...TEAM_DEVICES, "outside"]);
+	moved(remote, project, { deviceIds: [...TEAM_DEVICES, "outside"] });
 	await runProjectMoves(db, config, ADMIN, remote.effects);
 	expect(recipients()).toContainEqual({ project, kind: "identity", recipient: "person-outside" });
 	await expectReconciled(project, remote, [...TEAM_DEVICES, "outside"]);
-});
-
-it("retires a second admin's intent when another older setup won the move", async () => {
-	const [project] = PROJECTS;
-	const winningDb = db;
-	const other = connect(":memory:");
-	const remote = coordinator();
-	try {
-		db = other;
-		scope("other-source", "client");
-		mapProject(project, "other-source");
-		for (const device of TEAM_DEVICES) bind(device);
-		remote.memberships.set("other-source", new Set(TEAM_DEVICES));
-		remote.move.mockRejectedValueOnce(new Error("reply lost"));
-		await runProjectMoves(other, config, "b", remote.effects);
-		expect(getProjectBoundaryMigrationHold(other, boundary(project))?.held).toBeDefined();
-		db = winningDb;
-		mapProject(project);
-		await runProjectMoves(winningDb, config, ADMIN, remote.effects);
-		db = other;
-		await runProjectMoves(other, config, "b", remote.effects);
-		expect(
-			other.prepare("SELECT admin_intent_json FROM project_boundary_migrations").all(),
-		).toEqual([]);
-		expect(recipients()).toEqual([]);
-		expect(remote.move).toHaveBeenCalledTimes(2);
-	} finally {
-		db = winningDb;
-		other.close();
-	}
 });
 
 function boundary(project: string) {
@@ -837,12 +712,8 @@ it.each([false, true])(
 		expect(report()?.[0]?.plan?.excludedDevices.map(({ deviceId }) => deviceId)).toEqual(
 			direct ? [] : [extra],
 		);
+		moved(remote, project, { deviceIds: direct ? authorized : TEAM_DEVICES });
 		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(remote.move).toHaveBeenCalledWith(
-			expect.objectContaining({
-				excludedDeviceIds: direct ? [] : [extra],
-			}),
-		);
 		expect(recipients().filter((row) => (row as { kind: string }).kind === "identity")).toEqual(
 			direct ? [{ project, kind: "identity", recipient: "person-a" }] : [],
 		);
@@ -850,19 +721,17 @@ it.each([false, true])(
 	},
 );
 
-it("moves three Projects to their own boundaries without changing the Team's devices", async () => {
-	for (const project of PROJECTS) mapProject(project);
+it("finishes three logged moves without changing the Team's devices", async () => {
 	const remote = coordinator();
+	for (const project of PROJECTS) {
+		mapProject(project);
+		moved(remote, project);
+	}
 	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move.mock.calls.map(([input]) => input.boundaryScopeId)).toEqual(
-		PROJECTS.map(boundary),
-	);
 	expect(recipients()).toEqual(
 		PROJECTS.map((project) => ({ project, kind: "team", recipient: "team" })),
 	);
 	for (const project of PROJECTS) await expectReconciled(project, remote, TEAM_DEVICES);
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).toHaveBeenCalledTimes(3);
 });
 
 it.each(["independent grants", "all Team members represented", "explicit setup target"] as const)(
@@ -901,6 +770,7 @@ it.each(["independent grants", "all Team members represented", "explicit setup t
 		expect(plan?.newReceivers.map(({ deviceId }) => deviceId)).toEqual(
 			scenario === "explicit setup target" ? ["b", "c"] : [],
 		);
+		moved(remote, project, { source, deviceIds: authorized });
 		await runProjectMoves(db, config, ADMIN, remote.effects);
 		expect(recipients()).toEqual([
 			...(!useTeam ? [{ project, kind: "identity", recipient: "person-a" }] : []),
@@ -911,7 +781,7 @@ it.each(["independent grants", "all Team members represented", "explicit setup t
 	},
 );
 
-it("counts received copies without a Project identity and never requests a move for them", async () => {
+it("counts received copies without a Project identity", () => {
 	const [project] = PROJECTS;
 	mapProject(project);
 	mapProject("unmapped:stored");
@@ -919,122 +789,10 @@ it("counts received copies without a Project identity and never requests a move 
 		INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,scope_id)
 		VALUES (1,'note','one','body','now','now','${SOURCE}'),
 		       (1,'note','two','body','now','now','${SOURCE}');`);
-	const remote = coordinator();
-	remote.move.mockResolvedValue({ kind: "devices_not_updated", deviceIds: ["b"] });
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move.mock.calls.map(([input]) => input.boundaryScopeId)).toEqual([
-		boundary(project),
-	]);
-	const status = readLocalProjectMigrationReport(db, RAW_CONFIG);
-	expect(status).toMatchObject({
+	expect(readLocalProjectMigrationReport(db, RAW_CONFIG)).toMatchObject({
 		project_moves: [{ projectIdentity: project }],
 		unmatched_received: [{ sourceScopeId: SOURCE, label: "Older sharing setup", memoryCount: 2 }],
 	});
-	expect(listProjectMoveIssues(db).map(({ projectIdentity }) => projectIdentity)).toEqual([
-		project,
-	]);
-});
-
-it("shows a stored device wait instead of an attention notice for the same Project", async () => {
-	mapProject(PROJECTS[0]);
-	const remote = coordinator();
-	remote.move.mockResolvedValueOnce({ kind: "devices_not_updated", deviceIds: ["b"] });
-	remote.move.mockResolvedValueOnce({ kind: "refused" });
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(listProjectMoveIssues(db).map(({ reason }) => reason)).toEqual(["devices_not_updated"]);
-});
-
-it("moves a teammate-only Project and another Project reported on the next pass", async () => {
-	const inventory = [PROJECTS[0], PROJECTS[1]].map((project) => ({
-		source_scope_id: SOURCE,
-		style: "url" as const,
-		address: project,
-		device_id: "b",
-		display_name: "api",
-	}));
-	const { effects, move } = coordinator();
-	const readInventory = vi
-		.fn()
-		.mockResolvedValueOnce(inventory.slice(0, 1))
-		.mockResolvedValueOnce(inventory);
-	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
-	expect(move).toHaveBeenCalledTimes(1);
-	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
-	expect(move).toHaveBeenCalledTimes(2);
-	expect(recipients()).toEqual(
-		PROJECTS.slice(0, 2).map((project) => ({ project, kind: "team", recipient: "team" })),
-	);
-	for (const project of PROJECTS.slice(0, 2))
-		expect(
-			db
-				.prepare("SELECT scope_id FROM project_scope_mappings WHERE workspace_identity = ?")
-				.pluck()
-				.get(project),
-		).toBe(boundary(project));
-});
-
-it("holds two spellings of one repository across older scopes in the group", async () => {
-	const other = "team:test:alias";
-	scope(other);
-	const { effects, move, memberships } = coordinator();
-	memberships.set(other, new Set(TEAM_DEVICES));
-	const readInventory = async () => [
-		{
-			address: "https://git.example/org/api.git",
-			style: "url" as const,
-			device_id: "b",
-			source_scope_id: SOURCE,
-		},
-		{
-			address: "GIT.EXAMPLE:org/api/",
-			style: "git_scp" as const,
-			device_id: "c",
-			source_scope_id: other,
-		},
-	];
-	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
-	expect(move).not.toHaveBeenCalled();
-	expect(listProjectMoveIssues(db)).toHaveLength(2);
-	for (const issue of listProjectMoveIssues(db))
-		expect(issue).toMatchObject({
-			reason: "repository_alias_conflict",
-			devices: [{ name: "Device b" }, { name: "Device c" }],
-		});
-});
-
-it("holds an alias learned after the other spelling already moved", async () => {
-	const { effects, move } = coordinator();
-	const first = {
-		address: "https://git.example/org/api.git",
-		style: "url" as const,
-		device_id: "b",
-		source_scope_id: SOURCE,
-	};
-	const alias = {
-		...first,
-		address: "git.example:org/api.git",
-		style: "git_scp" as const,
-		device_id: "c",
-	};
-	const readInventory = vi.fn().mockResolvedValueOnce([first]).mockResolvedValueOnce([alias]);
-	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
-	expect(move).toHaveBeenCalledTimes(1);
-	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
-	expect(move).toHaveBeenCalledTimes(1);
-	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "repository_alias_conflict" }]);
-});
-
-it("holds a reported Project rather than overwriting another local mapping", async () => {
-	const address = PROJECTS[0];
-	mapProject(address, "local-default");
-	const { effects, move } = coordinator();
-	const readInventory = async () => [
-		{ address, style: "url" as const, source_scope_id: SOURCE, device_id: "b" },
-	];
-	await runProjectMoves(db, config, ADMIN, { ...effects, readInventory });
-	expect(move).not.toHaveBeenCalled();
-	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "mapping_conflict" }]);
 });
 
 it("does not report a workspace ID that happens to look like a Git address", () => {
@@ -1044,50 +802,15 @@ it("does not report a workspace ID that happens to look like a Git address", () 
 	expect(mappedProjectInventory(db, GROUP)).toEqual([]);
 });
 
-it("holds a recorded remote that looks secret without showing its value in the report", async () => {
+it("reports a recorded remote that looks secret without showing its value", () => {
 	const credential = "Q7zTy19xW4vKpR82nL6sBcE3";
 	const project = `https://git.example/org/${credential}.git`;
 	mapProject(project);
 	db.prepare("INSERT INTO sessions(started_at,git_remote) VALUES (?,?)").run(NOW, project);
-	const { effects, move } = coordinator();
-	await runProjectMoves(db, config, ADMIN, effects);
-	expect(move).not.toHaveBeenCalled();
-	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "remote_looks_secret" }]);
 	const snapshot = readLocalProjectMigrationReport(db, RAW_CONFIG);
 	expect(JSON.stringify(snapshot)).not.toContain(credential);
 	expect(snapshot).toMatchObject({ project_moves: [{ issue: { reason: "remote_looks_secret" } }] });
 });
-
-it.each(["assumed", "explicit"] as const)(
-	"applies the %s Team rule to an inventory-only Project",
-	async (link) => {
-		const [project] = PROJECTS;
-		const active = [ADMIN, "b"];
-		const remote = coordinator(active);
-		if (link === "explicit") recordExplicitSetupTarget(project);
-		const readInventory = async () => [
-			{ address: project, source_scope_id: SOURCE, style: "url" as const, device_id: "b" },
-		];
-		await runProjectMoves(db, config, ADMIN, { ...remote.effects, readInventory });
-		if (link === "assumed") {
-			expect(recipients()).toEqual([
-				{ project, kind: "identity", recipient: "person-a" },
-				{ project, kind: "identity", recipient: "person-b" },
-			]);
-			await expectReconciled(project, remote, active);
-			expect(listProjectMoveIssues(db)).toEqual([]);
-			return;
-		}
-		expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
-		await expectReconciled(project, remote, TEAM_DEVICES);
-		expect(listProjectMoveIssues(db)).toMatchObject([
-			{ projectIdentity: project, reason: "new_receivers", devices: [{ name: "Device c" }] },
-		]);
-		expect(readLocalProjectMigrationReport(db, RAW_CONFIG)).toMatchObject({
-			recipient_changes: [{ projectIdentity: project, devices: [{ name: "Device c" }] }],
-		});
-	},
-);
 
 it("keeps the device outside the Team and adds only the new devices of the mapped people", async () => {
 	const project = PROJECTS[0];
@@ -1104,6 +827,7 @@ it("keeps the device outside the Team and adds only the new devices of the mappe
 		"team-laptop",
 	]);
 	expect(recipients()).toEqual([]);
+	moved(remote, project, { deviceIds: original });
 	await runProjectMoves(db, config, ADMIN, remote.effects);
 	expect(recipients()).toEqual([
 		{ project, kind: "identity", recipient: "person-outside" },
@@ -1168,19 +892,11 @@ it("revokes a copied device normally if its person was deactivated before recipi
 	const id = boundary(project);
 	mapProject(project);
 	const remote = coordinator();
-	const deactivate = (person: string) =>
-		db.prepare("UPDATE actors SET status = 'deactivated' WHERE actor_id = ?").run(person);
-	remote.move.mockImplementation(async () => {
-		remote.memberships.set(id, new Set(TEAM_DEVICES));
-		deactivate("person-b");
-		return { kind: "moved", deviceIds: TEAM_DEVICES, excludedDeviceIds: [], createdAt: NOW };
-	});
+	moved(remote, project);
+	db.prepare("UPDATE actors SET status = 'deactivated' WHERE actor_id = 'person-b'").run();
 	await runProjectMoves(db, config, ADMIN, remote.effects);
 	expect(getProjectBoundaryMigrationHold(db, id)?.held).toBe(false);
-	expect(remote.effects.readAccess.mock.calls.map(([source]) => source.scope_id)).toEqual([
-		SOURCE,
-		id,
-	]);
+	expect(remote.effects.readAccess.mock.calls.map(([source]) => source.scope_id)).toEqual([id]);
 	expect(remote.effects.readTeamRemovals).toHaveBeenCalledOnce();
 	adoptBoundary(project);
 
@@ -1229,8 +945,8 @@ it.each([
 	).toBe("active");
 	expect(report()?.[0]?.plan?.excludedDevices).toEqual([{ deviceId: "c", name: "Device c" }]);
 	const remote = coordinator();
+	moved(remote, project, { deviceIds: ["a", "b"] });
 	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move.mock.calls[0]?.[0].excludedDeviceIds).toEqual(["c"]);
 	expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
 	await expectReconciled(project, remote, ["a", "b"]);
 });
@@ -1238,7 +954,7 @@ it.each([
 it.each([
 	["keeps a direct share after a Team removal", "direct-share"],
 	["revokes a copied membership after deactivation", "deactivated"],
-] as const)("%s during a move", async (_, change) => {
+] as const)("%s between the move and recording its recipients", async (_, change) => {
 	const [project] = PROJECTS;
 	mapProject(project);
 	if (change === "direct-share") {
@@ -1251,23 +967,11 @@ it.each([
 		);
 	}
 	const remote = coordinator();
-	const committed = Promise.withResolvers<void>();
-	const respond = Promise.withResolvers<void>();
-	const move = remote.move.getMockImplementation();
-	if (!move) throw new Error("missing test coordinator move");
-	remote.move.mockImplementationOnce(async (input) => {
-		const result = await move(input);
-		committed.resolve();
-		await respond.promise;
-		return result;
-	});
-	const moving = runProjectMoves(db, config, ADMIN, remote.effects);
-	await committed.promise;
+	moved(remote, project);
 	if (change === "direct-share") removeTeamMember();
 	if (change === "deactivated")
 		db.prepare("UPDATE actors SET status = 'deactivated' WHERE actor_id = 'person-c'").run();
-	respond.resolve();
-	await moving;
+	await runProjectMoves(db, config, ADMIN, remote.effects);
 
 	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
 	expect(remote.memberships.get(boundary(project))).toEqual(new Set(TEAM_DEVICES));
@@ -1285,12 +989,9 @@ it.each([
 	expect(remote.memberships.get(boundary(project))).toEqual(new Set(["a", "b"]));
 });
 
-it("reports Projects with migration off without requesting a move", async () => {
+it("reports Projects with migration off", () => {
 	mapProject(PROJECTS[0]);
 	const off = { ...RAW_CONFIG, sync_boundary_migration: "off" };
-	const remote = coordinator();
-	await runProjectMoves(db, readCoordinatorSyncConfig(off), ADMIN, remote.effects);
-	expect.soft(remote.move).not.toHaveBeenCalled();
 	expect(readLocalProjectMigrationReport(db, off)).toMatchObject({
 		mode: "off",
 		state: "local_report",
@@ -1298,54 +999,34 @@ it("reports Projects with migration off without requesting a move", async () => 
 	});
 });
 
-it("names an unlinked device without moving any Project in its sharing setup", async () => {
+it("names an unlinked device in the report", () => {
 	for (const project of PROJECTS) mapProject(project);
 	member("unlinked");
 	db.prepare(
 		"INSERT INTO sync_peers(peer_device_id,name,created_at) VALUES ('unlinked','Office Mac',?)",
 	).run(NOW);
-	const remote = coordinator([...TEAM_DEVICES, "unlinked"]);
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).not.toHaveBeenCalled();
-	expect(recipients()).toEqual([]);
 	expect(report()?.[0]?.plan?.unlinkedDevices).toEqual([
 		{ deviceId: "unlinked", name: "Office Mac" },
 	]);
-	expect(listProjectMoveIssues(db)).toEqual(
-		PROJECTS.map((projectIdentity) => ({
-			projectIdentity,
-			projectName: projectIdentity,
-			reason: "unlinked_devices",
-			devices: [{ deviceId: "unlinked", name: "Office Mac" }],
-		})),
-	);
 });
 
-it("lists a Project in two older sharing setups and leaves its sharing unchanged", async () => {
+it("lists a Project in two older sharing setups", () => {
 	scope("other", "client");
 	mapProject(PROJECTS[0]);
 	mapProject(PROJECTS[0], "other");
-	const remote = coordinator();
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).not.toHaveBeenCalled();
 	expect(report()).toEqual([
 		expect.objectContaining({ projectIdentity: PROJECTS[0], multipleSources: true, plan: null }),
 	]);
-	expect(listProjectMoveIssues(db)[0]?.reason).toBe("multiple_sources");
 });
 
-it("holds a Project whose Team is linked to a different coordinator group", async () => {
+it("reports a Project whose Team is linked to a different coordinator group", () => {
 	const [project] = PROJECTS;
 	mapProject(project);
 	shareTeam(project);
 	db.prepare(
 		"UPDATE policy_team_coordinator_links SET group_id = 'other' WHERE team_id = 'team'",
 	).run();
-	const remote = coordinator();
-	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move).not.toHaveBeenCalled();
 	expect(report()?.[0]?.plan).toMatchObject({ teamInAnotherGroup: true });
-	expect(listProjectMoveIssues(db)[0]?.reason).toBe("team_in_another_group");
 });
 
 it("uses the reserved Unassigned identity for a memory without a Project", async () => {
@@ -1357,112 +1038,9 @@ it("uses the reserved Unassigned identity for a memory without a Project", async
 	expect(report()).toEqual([
 		expect.objectContaining({ projectIdentity: project, projectName: "Unassigned" }),
 	]);
+	moved(remote, project);
 	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.move.mock.calls[0]?.[0].boundaryScopeId).toBe(boundary(project));
 	expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
-});
-
-it.each(["devices_not_updated", "device_keys_missing"] as const)(
-	"names the device when the coordinator refuses a move with %s",
-	async (reason) => {
-		mapProject(PROJECTS[0]);
-		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			Response.json(
-				{
-					error: "project_move_refused",
-					reason,
-					device_ids: ["b"],
-				},
-				{ status: 409 },
-			),
-		);
-		await runProjectMoves(db, config, ADMIN, {
-			...coordinator().effects,
-			move: projectMoveAdminEffects(config).move,
-		});
-		expect(fetch).toHaveBeenCalledWith(
-			`${URL}/v1/admin/groups/test/project-moves`,
-			expect.objectContaining({ method: "POST", redirect: "error" }),
-		);
-		expect(await new Response(fetch.mock.calls[0]?.[1]?.body).json()).toEqual({
-			source_scope_id: SOURCE,
-			boundary_scope_id: boundary(PROJECTS[0]),
-			device_id: ADMIN,
-			excluded_device_ids: [],
-			team_removal_seq: 0,
-		});
-		expect(listProjectMoveIssues(db)).toEqual([
-			expect.objectContaining({
-				reason,
-				devices: [{ deviceId: "b", name: "Device b" }],
-			}),
-		]);
-		expect(recipients()).toEqual([]);
-	},
-);
-
-it("rebuilds the exclusion list and sends the applied sequence after Team removals change", async () => {
-	const [project] = PROJECTS;
-	mapProject(project);
-	recordExplicitSetupTarget(project);
-	const removal = {
-		removal_seq: 12,
-		group_id: "test",
-		team_id: "team",
-		identity_id: "person-c",
-		removed_at: NOW,
-		removed_by_device_id: ADMIN,
-	};
-	applyTeamMemberRemovals(db, {
-		coordinatorId: URL,
-		groupId: "other",
-		now: NOW,
-		removals: [{ ...removal, group_id: "other", removal_seq: 99 }],
-	});
-	const fetch = vi
-		.spyOn(globalThis, "fetch")
-		.mockResolvedValueOnce(removalsChanged())
-		.mockResolvedValueOnce(loggedMoveResponse(project, ["c"]));
-	const readTeamRemovals = vi.fn(async () => [removal]);
-	const remote = coordinator();
-	remote.memberships.set(boundary(project), new Set(["a", "b"]));
-	const effects = {
-		...remote.effects,
-		move: projectMoveAdminEffects(config).move,
-		readTeamRemovals,
-	};
-	await runProjectMoves(db, config, ADMIN, effects);
-	await runProjectMoves(db, config, ADMIN, effects);
-	const requests = await Promise.all(
-		fetch.mock.calls.map(([, init]) => new Response(init?.body).json()),
-	);
-	expect(requests).toEqual([
-		expect.objectContaining({ team_removal_seq: 0, excluded_device_ids: [] }),
-		expect.objectContaining({ team_removal_seq: 12, excluded_device_ids: ["c"] }),
-	]);
-	expect(readTeamRemovals).toHaveBeenCalledTimes(2);
-	expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
-});
-
-function removalsChanged() {
-	return Response.json(
-		{ error: "project_move_refused", reason: "team_removals_changed", device_ids: [] },
-		{ status: 409 },
-	);
-}
-
-it("leaves the Project in place when Team removals change on every retry", async () => {
-	mapProject(PROJECTS[0]);
-	const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => removalsChanged());
-	const readTeamRemovals = vi.fn(async () => []);
-	await runProjectMoves(db, config, ADMIN, {
-		...coordinator().effects,
-		move: projectMoveAdminEffects(config).move,
-		readTeamRemovals,
-	});
-	expect(fetch).toHaveBeenCalledOnce();
-	expect(readTeamRemovals).toHaveBeenCalledOnce();
-	expect(recipients()).toEqual([]);
 });
 
 it("skips ordinary reconciliation on a committed boundary until recipients exist", async () => {
@@ -1470,13 +1048,7 @@ it("skips ordinary reconciliation on a committed boundary until recipients exist
 	const id = boundary(project);
 	const remote = coordinator();
 	adoptBoundary(project);
-	recordProjectBoundaryMigration(db, {
-		boundaryScopeId: id,
-		sourceScopeId: SOURCE,
-		state: "committed",
-		generation: 1,
-		now: NOW,
-	});
+	recordCommitted(project);
 	remote.memberships.set(id, new Set(TEAM_DEVICES));
 	expect((await reconcile(project, remote.memberships).result).status).toBe("waiting");
 	db.prepare("UPDATE actors SET status = 'deactivated' WHERE actor_id = 'person-b'").run();
@@ -1495,15 +1067,8 @@ it("lets ordinary reconciliation revoke a copied device missing from the earlier
 	const project = PROJECTS[0];
 	mapProject(project);
 	const remote = coordinator();
-	remote.move.mockResolvedValue({
-		kind: "moved",
-		createdAt: NOW,
-		deviceIds: [...TEAM_DEVICES, "new-unlinked"],
-		excludedDeviceIds: [],
-	});
-	remote.memberships.set(boundary(project), new Set([...TEAM_DEVICES, "new-unlinked"]));
+	moved(remote, project, { deviceIds: [...TEAM_DEVICES, "new-unlinked"] });
 	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(listProjectMoveIssues(db)).toMatchObject([{ reason: "unlinked_devices" }]);
 	expect(recipients()).toEqual(
 		TEAM_DEVICES.map((id) => ({
 			project,
@@ -1520,73 +1085,14 @@ it("lets ordinary reconciliation revoke a copied device missing from the earlier
 	);
 });
 
-function loggedMoveResponse(project: string, excluded_devices: string[] = []) {
-	return Response.json({
-		repeated: true,
-		move: {
-			version: 1,
-			group_id: "test",
-			source_scope_id: SOURCE,
-			boundary_scope_id: boundary(project),
-			committed_by_device_id: ADMIN,
-			created_at: NOW,
-			granted_devices: TEAM_DEVICES.filter((id) => !excluded_devices.includes(id)).map(
-				(device_id) => ({ device_id, role: "member" }),
-			),
-			excluded_devices,
-		},
-	});
-}
-
-it("finishes a logged move after losing the reply, even with no mapping or memory", async () => {
-	const project = PROJECTS[0];
-	mapProject(project);
-	vi.spyOn(globalThis, "fetch")
-		.mockRejectedValueOnce(new Error("response lost"))
-		.mockResolvedValueOnce(loggedMoveResponse(project));
-	const remote = coordinator();
-	remote.memberships.set(boundary(project), new Set(TEAM_DEVICES));
-	const effects = { ...remote.effects, move: projectMoveAdminEffects(config).move };
-	await runProjectMoves(db, config, ADMIN, effects);
-	expect(recipients()).toEqual([]);
-	db.exec("DELETE FROM project_scope_mappings");
-	await runProjectMoves(db, config, ADMIN, effects);
-	expect(recipients()).toEqual([{ project, kind: "team", recipient: "team" }]);
-	expect(getProjectBoundaryMigrationHold(db, boundary(project))?.held).toBe(false);
-	adoptBoundary(project);
-	const pass = reconcile(project, remote.memberships);
-	expect((await pass.result).safeErrorCode).toBeNull();
-	expect(remote.memberships.get(boundary(project))).toEqual(new Set(TEAM_DEVICES));
-});
-
-it.each(["moved", "refused"] as const)(
-	"resumes an unsent request and clears its intent on %s",
-	async (outcome) => {
-		const [project] = PROJECTS;
-		mapProject(project);
-		const remote = coordinator();
-		remote.move.mockRejectedValueOnce(new Error("stopped before sending"));
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(db.prepare("SELECT state FROM project_boundary_migrations").pluck().all()).toEqual([
-			"requested",
-		]);
-		expect(recipients()).toEqual([]);
-		if (outcome === "refused") remote.move.mockResolvedValueOnce({ kind: "refused" });
-		await runProjectMoves(db, config, ADMIN, remote.effects);
-		expect(
-			db.prepare("SELECT state, admin_intent_json FROM project_boundary_migrations").all(),
-		).toEqual(outcome === "moved" ? [{ state: "committed", admin_intent_json: null }] : []);
-	},
-);
-
 it("rolls back recipients and mapping if ending the skip fails", async () => {
 	const [project] = PROJECTS;
 	const remote = coordinator();
 	mapProject(project);
+	moved(remote, project);
 	db.exec(`CREATE TRIGGER fail_clear_move BEFORE UPDATE OF hold_cleared_generation ON project_boundary_migrations
 		BEGIN SELECT RAISE(ABORT, 'test cut power'); END`);
 	await runProjectMoves(db, config, ADMIN, remote.effects);
-	expect(remote.memberships.get(boundary(project))).toEqual(new Set(TEAM_DEVICES));
 	expect(recipients()).toEqual([]);
 	expect(db.prepare("SELECT scope_id FROM project_scope_mappings").pluck().all()).toEqual([SOURCE]);
 	expect(db.prepare("SELECT state FROM project_boundary_migrations").pluck().all()).toEqual([

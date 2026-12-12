@@ -3,7 +3,6 @@ import {
 	PROJECT_INVENTORY_MAX_ITEMS,
 	PROJECT_INVENTORY_PATH,
 	type ProjectInventoryEntry,
-	parseInventoryEntry,
 	type ReportedProject,
 } from "./coordinator-project-inventory.js";
 import { type Database, tableExists } from "./db.js";
@@ -133,26 +132,7 @@ export async function sendProjectInventory(
 	});
 }
 
-export function parseReportedProjects(value: unknown): ReportedProject[] {
-	if (!Array.isArray(value)) throw new Error("project_inventory_invalid");
-	return value.map((item) => {
-		const entry = parseInventoryEntry(item);
-		if (!entry || typeof item.device_id !== "string" || !item.device_id)
-			throw new Error("project_inventory_invalid");
-		return { ...entry, device_id: item.device_id as string };
-	});
-}
-
 export type GroupProjectInventory = Authority & { projects: ReportedProject[] };
-
-export function saveProjectInventory(db: Database, reports: GroupProjectInventory[]) {
-	db.exec(`CREATE TABLE IF NOT EXISTS project_move_inventory (
-		id INTEGER PRIMARY KEY CHECK (id = 1), reports_json TEXT NOT NULL
-	)`);
-	db.prepare("INSERT OR REPLACE INTO project_move_inventory VALUES (1, ?)").run(
-		JSON.stringify(reports),
-	);
-}
 
 export function readSavedProjectInventory(db: Database): GroupProjectInventory[] {
 	if (!tableExists(db, "project_move_inventory")) return [];

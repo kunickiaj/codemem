@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { coordinatorPresenceSyncFeatures } from "./coordinator-runtime.js";
-import { readBoundaryMigrationMode, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import { readBoundaryMigrationMode } from "./coordinator-sync-config.js";
 import { getCodememEnvOverrides } from "./observer-config.js";
 import { LOCAL_SYNC_FEATURES, supportsSyncFeature } from "./sync-capability.js";
 
@@ -51,11 +51,10 @@ describe("the boundary migration rollout mode", () => {
 		).toBe(true);
 	});
 
-	it("does not advertise support for starting new Project moves in the upgrade release", () => {
+	it("never advertises support for requested Project moves", () => {
 		const feature = "project_boundary_migration_v1";
-		const enabled = readCoordinatorSyncConfig({ sync_boundary_migration: "on" });
-		expect(coordinatorPresenceSyncFeatures(readCoordinatorSyncConfig({}), [feature])).toEqual([]);
-		expect(coordinatorPresenceSyncFeatures(enabled, [])).toEqual([]);
-		expect(coordinatorPresenceSyncFeatures(enabled, LOCAL_SYNC_FEATURES)).not.toContain(feature);
+		expect(coordinatorPresenceSyncFeatures([feature])).toEqual([]);
+		expect(LOCAL_SYNC_FEATURES).toContain(feature);
+		expect(coordinatorPresenceSyncFeatures(LOCAL_SYNC_FEATURES)).not.toContain(feature);
 	});
 });
