@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +21,7 @@ import {
 	writePeerConfig,
 } from "../lib/coordinator.js";
 import { quiesceProjectMoveFixture, verifyIdleCandidateFixture } from "../lib/project-move-quiescence.js";
+import { COORDINATOR_HTTPS_URL, serveCoordinatorOverHttps, TLS_ENV } from "../lib/coordinator-https.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
 import { request, startServer, waitForServer } from "../lib/viewer.js";
 import { waitFor } from "../lib/wait.js";
@@ -49,10 +49,7 @@ const GROUP = "moves-group";
  * Devices reach the coordinator over HTTPS, as in production: a device sends
  * its list of Projects, and the admin device reads the lists, only over HTTPS.
  */
-const COORDINATOR = "https://coordinator:7443";
-const CA_PATH = "/config/coordinator-ca.pem";
-/** Each device process trusts the coordinator's self-signed certificate. */
-const TLS_ENV = [`NODE_EXTRA_CA_CERTS=${CA_PATH}`];
+const COORDINATOR = COORDINATOR_HTTPS_URL;
 const SOURCE = "scope-moves-team";
 const DB = ["--db-path", "/data/mem.sqlite"];
 const PROJECTS = {
@@ -311,90 +308,12 @@ function installReleasedStore(ctx: ScenarioContext, identity: PeerIdentity) {
 	}
 }
 
-/**
- * Puts TLS in front of the coordinator with a certificate for `coordinator`
- * made for this run, and gives each device the certificate to trust.
- */
-async function serveCoordinatorOverHttps(ctx: ScenarioContext) {
-	const directory = mkdtempSync(join(tmpdir(), "codemem-moves-tls-"));
-	try {
-		const key = join(directory, "key.pem");
-		const cert = join(directory, "cert.pem");
-		const made = spawnSync(
-			"openssl",
-			[
-				"req",
-				"-x509",
-				"-newkey",
-				"rsa:2048",
-				"-nodes",
-				"-days",
-				"1",
-				"-subj",
-				"/CN=coordinator",
-				"-addext",
-				"subjectAltName=DNS:coordinator",
-				"-keyout",
-				key,
-				"-out",
-				cert,
-			],
-			{ encoding: "utf8" },
-		);
-		assertStatus(made.status, 0, `openssl couldn't make the coordinator certificate: ${made.stderr}`);
-		ctx.compose.copyToContainer(key, "coordinator:/data/tls-key.pem", "03-tls-key");
-		ctx.compose.copyToContainer(cert, "coordinator:/data/tls-cert.pem", "03-tls-cert");
-		for (const peer of PEERS) ctx.compose.copyToContainer(cert, `${peer}:${CA_PATH}`, `03-tls-ca-${peer}`);
-	} finally {
-		rmSync(directory, { recursive: true, force: true });
-	}
-	// Passes each TLS connection through to the coordinator's plain listener.
-	const proxy = [
-		"import { readFileSync } from 'node:fs';",
-		"import { connect } from 'node:net';",
-		"import { createServer } from 'node:tls';",
-		"const options = { key: readFileSync('/data/tls-key.pem'), cert: readFileSync('/data/tls-cert.pem') };",
-		"createServer(options, (client) => {",
-		"  const upstream = connect(7347, '127.0.0.1');",
-		"  client.pipe(upstream).pipe(client);",
-		"  client.on('error', () => upstream.destroy());",
-		"  upstream.on('error', () => client.destroy());",
-		"}).listen(7443, '0.0.0.0');",
-	].join("\n");
-	assertStatus(
-		ctx.compose.execDetached("coordinator", ["node", "--input-type=module", "-e", proxy], "03-tls-proxy")
-			.status,
-		0,
-		"the coordinator's TLS proxy didn't start",
-	);
-	await waitFor(
-		async () => {
-			const probe = ctx.compose.exec(
-				"peer-a",
-				[
-					"env",
-					...TLS_ENV,
-					"node",
-					"--input-type=module",
-					"-e",
-					`const res = await fetch('${COORDINATOR}/v1/admin/devices?group_id=healthcheck', { headers: { 'X-Codemem-Coordinator-Admin': '${ADMIN_SECRET}' } }); process.exit(res.status === 200 || res.status === 400 ? 0 : 1);`,
-				],
-				"03-tls-probe",
-				30_000,
-				true,
-			);
-			assertStatus(probe.status, 0, `peer-a can't reach ${COORDINATOR}: ${probe.stderr}`);
-		},
-		{ description: "the coordinator answers over HTTPS", timeoutMs: 60_000, intervalMs: 2_000 },
-	);
-}
-
 async function connectDevices(ctx: ScenarioContext): Promise<Record<Peer, PeerIdentity>> {
 	const identities = Object.fromEntries(
 		PEERS.map((peer) => [peer, readPeerIdentity(ctx, peer, `02-identity-${peer}`)]),
 	) as Record<Peer, PeerIdentity>;
 	installReleasedStore(ctx, identities["peer-b"]);
-	await serveCoordinatorOverHttps(ctx);
+	await serveCoordinatorOverHttps(ctx, PEERS, "03");
 
 	coordinator(ctx, ["group", "create", GROUP, "--name", "Moves"], "04-group");
 	coordinator(

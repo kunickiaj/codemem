@@ -486,6 +486,9 @@ jobs:
           - name: Sharing Domains
             script: e2e:sharing-domains
             artifact: sharing-domains
+          - name: Space Migration
+            script: e2e:space-migration
+            artifact: space-migration
           - name: Viewer Onboarding
             script: e2e:viewer-onboarding
             artifact: viewer-onboarding

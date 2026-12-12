@@ -1,0 +1,6 @@
+# The Space migration scenario runs the coordinator with Space-to-Project moves on,
+# as the user guide asks of a `codemem coordinator serve` deployment.
+services:
+  coordinator:
+    environment:
+      CODEMEM_PROJECT_MOVES_ENABLED: "true"
