@@ -11,7 +11,8 @@ import {
 	type MemoryStore,
 	VERSION,
 } from "@codemem/core";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import { networkAdminRefused } from "../network-admin-guard.js";
 
 function maintenanceJobSortKey(job: {
 	started_at: string | null;
@@ -387,6 +388,11 @@ function usageCacheKey(store: MemoryStore, projectFilter: string | null): string
 	return `${store.dbPath}|${store.actorId}|${store.deviceId}|${projectFilter ?? ""}|${visibilityGeneration}`;
 }
 
+/** The running version, and whether this viewer refuses changes because it listens on the network. */
+function runtimeInfo(c: Context) {
+	return c.json({ version: VERSION, network_admin_disabled: networkAdminRefused(c) });
+}
+
 /**
  * Create stats routes. The store factory is called per-request to get a
  * fresh connection (matching the Python viewer pattern).
@@ -441,11 +447,7 @@ export function statsRoutes(getStore: () => MemoryStore) {
 		});
 	});
 
-	app.get("/api/runtime", (c) => {
-		return c.json({
-			version: VERSION,
-		});
-	});
+	app.get("/api/runtime", runtimeInfo);
 
 	app.get("/api/usage", (c) => {
 		const store = getStore();

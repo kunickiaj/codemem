@@ -66,17 +66,19 @@ const CHANGES = [
 	"/api/observer-model-check",
 ];
 
-/** Reads that stay open and leave out what they would fetch with the admin secret. */
-const WITHOUT_ADMIN_READS = ["/api/sync/status"];
-const ADMIN_READS_REFUSED = "viewerNetworkAdminReadsRefused";
+/**
+ * Reads that stay open and need to know the viewer is refusing: the sync status leaves
+ * out what it would fetch with the admin secret, and the runtime read tells the page.
+ */
+const MARKED = ["/api/sync/status", "/api/runtime"];
+const ADMIN_REFUSED = "viewerNetworkAdminRefused";
 
 /**
  * True when the request reached a viewer on a network listener that has not allowed
- * admin from the network. A read that stays open asks this before it uses the
- * coordinator admin secret.
+ * admin from the network. Only the reads in `MARKED` can ask.
  */
-export function networkAdminReadsRefused(c: Context): boolean {
-	return c.get(ADMIN_READS_REFUSED as never) === true;
+export function networkAdminRefused(c: Context): boolean {
+	return c.get(ADMIN_REFUSED as never) === true;
 }
 
 /** Memory tools refused when called through /api/memory-tools/:name. */
@@ -124,15 +126,15 @@ export function registerNetworkAdminGuard(
 			? c.json({ error: { code: VIEWER_NETWORK_ADMIN_DISABLED, message: MESSAGE } }, 403)
 			: next(),
 	);
-	const withoutAdminReads = createMiddleware(async (c, next) => {
-		if (refused()) c.set(ADMIN_READS_REFUSED as never, true as never);
+	const marked = createMiddleware(async (c, next) => {
+		if (refused()) c.set(ADMIN_REFUSED as never, true as never);
 		await next();
 	});
 	const withoutAdminSecret = createMiddleware(async (_c, next) =>
 		refused() ? runWithoutCoordinatorAdmin(() => next()) : next(),
 	);
 	app.use("*", withoutAdminSecret);
-	for (const path of WITHOUT_ADMIN_READS) app.use(path, withoutAdminReads);
+	for (const path of MARKED) app.use(path, marked);
 	for (const path of EVERY_REQUEST) app.use(path, everyRequest);
 	for (const path of CHANGES) app.use(path, changes);
 	app.use("/api/memory-tools/:name", tools);

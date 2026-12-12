@@ -279,6 +279,30 @@ describe("the viewer app", () => {
 		expect(await response.text()).not.toContain("viewer_network_admin_disabled");
 	});
 
+	it("tells the page on a network listener that it refuses changes", async () => {
+		vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "");
+		const refusing = await viewer(NETWORK).send("GET", "/api/runtime");
+		vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "1");
+		const allowed = await viewer(NETWORK).send("GET", "/api/runtime");
+
+		expect(await refusing.json()).toMatchObject({ network_admin_disabled: true });
+		expect(await allowed.json()).toMatchObject({ network_admin_disabled: false });
+	});
+
+	it("tells the page on this machine that it refuses nothing", async () => {
+		vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "");
+		const app = createApp({
+			storeFactory: () => ({}) as MemoryStore,
+			viewerAuthority: { getListenerAddress: () => LOCAL },
+		});
+
+		const response = await app.request(`http://127.0.0.1:${PORT}/api/runtime`, {
+			headers: { Host: `127.0.0.1:${PORT}` },
+		});
+
+		expect(await response.json()).toMatchObject({ network_admin_disabled: false });
+	});
+
 	it("keeps reads open on a network listener", async () => {
 		vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "");
 		const { send, storeFactory } = viewer(NETWORK);

@@ -508,8 +508,9 @@ are read with the admin secret. Beyond these refusals, no request to such a view
 make it send the admin secret: the one helper that sends it refuses for the whole
 request.
 
-Make those changes from a viewer on the same machine as its browser, or with the
-CLI, which works inside a container:
+The viewer shows one notice above its tabs while this applies, and `/api/runtime`
+reports it as `network_admin_disabled`. Make those changes from a viewer on the same
+machine as its browser, or with the CLI, which works inside a container:
 
 ```fish
 docker exec -it codemem-viewer codemem coordinator invitation accept '<invite>'

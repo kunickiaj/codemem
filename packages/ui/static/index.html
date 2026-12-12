@@ -248,6 +248,19 @@
       .operation-status[data-tone="warning"] { border-color: var(--status-degraded); }
       #devices-commit-status[data-tone="warning"] { color: var(--status-degraded); }
 
+      .network-viewer-notice {
+        width: calc(min(1100px, 100%) - 2 * var(--sp-6));
+        margin: var(--sp-4) auto 0;
+        padding: var(--sp-2) var(--sp-3);
+        border: 1px solid var(--status-degraded);
+        border-radius: var(--radius-sm);
+        background: var(--surface-2);
+        color: var(--text-primary);
+        font-size: var(--font-size-sm);
+        box-sizing: border-box;
+      }
+      .network-viewer-notice[hidden] { display: none; }
+
       /* ── Tab bar ───────────────────────────────────────────── */
 
       .tab-bar {
@@ -5169,6 +5182,9 @@
       <button class="tab-btn" id="tabBtn-health">Health</button>
       <button class="tab-btn" id="tabBtn-advanced">Advanced</button>
     </nav>
+    <div class="network-viewer-notice" id="networkViewerNotice" role="status" hidden>
+      This Viewer listens on a network address, so it can't change sharing or settings, or forget memories. Use the codemem CLI on this device.
+    </div>
     <div id="toastRoot"></div>
     <div id="recipientPolicyManagementMount"></div>
     <div id="legacyTeamSetupMount"></div>
