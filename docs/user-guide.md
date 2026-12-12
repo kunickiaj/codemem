@@ -187,8 +187,9 @@ The memories then sync with the people in the Space you move them to.
 ### Move shared Projects to per-Project sharing
 
 Before 0.50, a Team could share multiple Projects through one older shared setup. Per-Project sharing gives
-each Project its own sharing. Keep migration off in 0.50.0 and wait for the 0.50.x update before starting a
-move. Once a Project moves, codemem can't move it back to the older shared setup.
+each Project its own sharing. Codemem no longer starts these moves: use
+[Move Spaces into Projects](#move-spaces-into-projects) instead. A device still finishes a move the coordinator
+recorded during the beta. Once a Project moves, codemem can't move it back to the older shared setup.
 
 #### Check each device first
 
@@ -222,18 +223,16 @@ warnings a Project has. `codemem sync migration status` can show some of the sam
 
 | Notice | What it means | What to do |
 | --- | --- | --- |
-| `Waiting for <device>. Update Codemem there and turn on Project migration.` | The device hasn't updated or hasn't turned on migration. | Update Codemem there. Leave migration off until the cutover update. |
-| `Waiting for <device> to finish setup. This clears when the device next syncs.` | The coordinator hasn't finished recording that device's key. | Let the device sync. |
 | `In Devices, link <device> to a person or remove it.` | The device has access through the older shared setup but has no active person linked to it. | Link or remove the device in **Devices**. |
 | `Add a Git remote to identify this Project.` | The report has no Git remote to identify the Project. | Add a Git remote that isn't a local path, and open the Project again. |
-| `Add a Git remote in a supported form to move this Project.` | The Project has no Git remote that codemem can list. | This is a preview. Wait for the cutover update before starting a move. |
+| `Add a Git remote in a supported form to move this Project.` | The Project has no Git remote that codemem can list. | No action is needed. |
 | `Stays in its older sharing setup because it was found in more than one.` | More than one older shared setup shares this Project. | No action is needed in this beta. |
 | `Stays in its older sharing setup because its Team belongs to another coordinator group.` | The Project and its Team belong to different coordinator groups. | No action is needed in this beta. |
 | `Share this Project directly with <person> or deactivate them.` | A former Team member still has access through an older setup that codemem could only infer belonged to the Team. | Share directly to keep their access, or deactivate them with **Remove from all sharing** under **Advanced → Sync → Manual device and identity controls**. |
 | `Stays in its older sharing setup because <devices> identify the same repository in different ways.` | Devices list different Git addresses for what appears to be the same repository. | If it's the same repository, use the same Git address on those devices. |
 | `Stays in its older sharing setup because its Git address looks like it contains a secret. Codemem didn't send it.` | Part of the address looks like a credential. | Check the Git remote address and remove any secrets. |
 | `Stays in its older sharing setup because this device already shares it another way.` | The admin device's Project settings already send its memories elsewhere. | Review the Project's sharing settings on the admin device. |
-| `Stays in its older sharing setup because its current access couldn't be confirmed.` | Recipients conflict, a device is linked differently on the coordinator, the coordinator refused the move, or a read failed. | Check sharing, device links, and the coordinator connection. codemem can try again on a later pass. |
+| `Stays in its older sharing setup because its current access couldn't be confirmed.` | Recipients conflict, a device is linked differently on the coordinator, or a read failed. | Check sharing, device links, and the coordinator connection. codemem can try again on a later pass. |
 | `Open this Project on <devices> so Codemem can identify it.` or `Open this Project on a device that wrote its memories so Codemem can identify it.` | codemem doesn't have enough information to identify the Project. | Open it on the named device or one that wrote its memories, with migration on. |
 | `<older shared setup>: <n> memories from other devices can’t be matched to a Project yet.` Sometimes followed by `Open the Project on <devices> so Codemem can identify it.` | This device received memories without enough information to match them to a Project. | If the notice names a device, open the Project there with migration on. |
 | `<Team> is not a recipient because some Team members do not receive this Project.` (CLI only) | codemem won't carry over inferred Team sharing that would add people. | No action is needed if the preview matches who should receive the Project. |
@@ -259,9 +258,11 @@ wrote.
 
 #### Finish a move started in the beta
 
-0.50.0 does not start new moves. If you already started a move during the beta, upgrade the devices that hold
-the coordinator admin secret first. Keep the existing setting on for devices that still need to adopt a move
-the coordinator committed. Devices still running the beta may start new moves if migration is on there.
+Codemem doesn't start new moves, and the coordinator no longer accepts move requests, including from devices
+still running the beta. If you already started a move during the beta, upgrade the devices that hold the
+coordinator admin secret first. Keep the existing setting on for devices that still need to adopt a move the
+coordinator committed. Upgrade any admin device still running the beta: until you do, it sends a move request the
+coordinator refuses on every sync, and it never starts the move.
 
 With the setting on, a device that starts checks the coordinator for Project moves before it answers other devices
 or sends them anything. It waits for that check for up to 15 seconds. `codemem sync once` and **Sync now** check
@@ -290,17 +291,14 @@ keep syncing while those wait.
   afterwards.
 - **The admin device that requested a move finishes it.** If that device is lost before it finishes, open the
   Project on another admin device so it can identify the Project and finish the move.
-- **Turning migration off stops new requests.** The admin device still finishes moves the coordinator already
-  recorded.
+- **An admin device finishes a move it requested even with migration off.** A move another admin device
+  requested finishes only with migration on.
 - **A device that loses access before it finishes moving its own memories keeps them locally, unsent.** They
   move and sync if the Project is shared with that device again.
 - **Two Git addresses that differ only by a custom port can look like the same repository.** If both appear in
   the same group, codemem leaves any unmoved Project in its older shared setup.
 - **A Project already moved in one coordinator group can stay in its older setup in another.** The same admin
   device can't assign it to both.
-- **Very large Project lists can stop new moves.** For example, a couple dozen devices each listing hundreds
-  of Projects can exceed what the admin device can read. It starts no new moves on a pass when it can't read
-  the lists.
 - **Memories this device already stored more than once stay duplicated.** The move leaves those copies as they
   are, and sync sends none of them until all but one are removed. `codemem sync duplicates` lists them.
 
