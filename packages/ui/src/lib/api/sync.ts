@@ -3,7 +3,6 @@
  * the manual sync-now trigger. Every request in this file hits
  * /api/sync/* or /api/sync/run/* on the viewer. */
 
-import type { ProjectMoveIssue, ProjectMoveUnmatchedReceived } from "@codemem/core";
 import {
 	RECIPIENT_POLICY_TEAM_CREATE_ERROR_CODES,
 	RECIPIENT_POLICY_TEAM_RENAME_ERROR_CODES,
@@ -643,12 +642,7 @@ export interface ShareOperationList {
 	items: ShareOperationReadModel[];
 }
 
-export interface ProjectMigrationDetails {
-	migration_issues?: ProjectMoveIssue[];
-	migration_unmatched_received?: ProjectMoveUnmatchedReceived[];
-}
-
-export interface ProjectScopeInventoryResult extends ProjectMigrationDetails {
+export interface ProjectScopeInventoryResult {
 	projects: ProjectScopeInventoryProject[];
 	total: number;
 	limit: number;
@@ -2112,7 +2106,6 @@ export async function loadSharingDomainSettings(
 
 export async function loadProjectScopeInventory(
 	input: {
-		include_migration_details?: boolean;
 		identity_source?: string;
 		/** False leaves out empty Projects that the server can hide (see pruneEmptyProjects in core). */
 		include_empty?: boolean;
@@ -2134,12 +2127,6 @@ export async function loadProjectScopeInventory(
 	return fetchJson<ProjectScopeInventoryResult>(`/api/sync/projects${query ? `?${query}` : ""}`, {
 		signal,
 	});
-}
-
-export function loadProjectMigrationDetails(
-	options: ReadRequestOptions = {},
-): Promise<ProjectMigrationDetails> {
-	return fetchJson<ProjectMigrationDetails>("/api/sync/projects/migration-details", options);
 }
 
 async function projectInviteRequest<T>(

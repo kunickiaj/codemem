@@ -147,7 +147,6 @@ export {
 	loadLegacyTeamSetupDetail,
 	loadLegacyTeamSetupSummary,
 	loadPairing,
-	loadProjectMigrationDetails,
 	loadProjectScopeInventory,
 	loadRecipientPolicyIntent,
 	loadRecipientPolicyReconciliationStatus,

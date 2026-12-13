@@ -76,14 +76,8 @@ function waitForRead(worker: Worker, signal: AbortSignal): Promise<ProjectReadRe
 	});
 }
 
-function inventoryDelivery(result: Inventory, isCurrent: () => boolean) {
-	const { listing, migration } = result;
-	return {
-		listing,
-		unmatchedReceived: migration?.unmatchedReceived ?? [],
-		migrationIssues: migration?.issues ?? [],
-		isCurrent,
-	};
+function inventoryDelivery({ listing }: Inventory, isCurrent: () => boolean) {
+	return { listing, isCurrent };
 }
 
 function captureProjectRead(store: MemoryStore, request: ProjectReadRequest) {

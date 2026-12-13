@@ -7660,18 +7660,7 @@ function includeEmptyProjectsParam(value: string | undefined): boolean {
 
 type ProjectReaders = ReturnType<typeof createProjectReaders>;
 type ProjectInventoryReader = ProjectReaders["readInventory"];
-type ProjectInventoryDelivery = NonNullable<Awaited<ReturnType<ProjectInventoryReader>>>;
 const PROJECT_INVENTORY_UNAVAILABLE = { error: "project_inventory_unavailable" };
-
-function serializeProjectMigrationDetails({
-	migrationIssues,
-	unmatchedReceived,
-}: ProjectInventoryDelivery) {
-	return {
-		...(migrationIssues.length > 0 ? { migration_issues: migrationIssues } : {}),
-		...(unmatchedReceived.length ? { migration_unmatched_received: unmatchedReceived } : {}),
-	};
-}
 
 async function projectScopeInventoryRoute(
 	c: Context,
@@ -7691,7 +7680,6 @@ async function projectScopeInventoryRoute(
 				scopeId: c.req.query("scope_id"),
 				status: c.req.query("status"),
 			},
-			includeMigrationDetails: c.req.query("include_migration_details") !== "false",
 		},
 		signal,
 	);
@@ -7705,20 +7693,7 @@ async function projectScopeInventoryRoute(
 	);
 	const payload = serializeProjectScopeInventory(store, inventory, sharingByProject);
 	if (signal.aborted || !result.isCurrent()) return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
-	return c.json({ ...payload, ...serializeProjectMigrationDetails(result) });
-}
-
-async function projectMigrationDetailsRoute(
-	c: Context,
-	store: MemoryStore,
-	readInventory: ProjectInventoryReader,
-) {
-	const signal = c.req.raw.signal;
-	const result = await readInventory(store, { migrationOnly: true }, signal);
-	if (!result || signal.aborted || !result.isCurrent()) {
-		return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
-	}
-	return c.json(serializeProjectMigrationDetails(result));
+	return c.json(payload);
 }
 
 async function recipientPolicyReviewRoute(
@@ -7738,9 +7713,6 @@ async function recipientPolicyReviewRoute(
 function registerProjectReadRoutes(app: Hono, getStore: StoreFactory) {
 	const { readInventory, readRecipientPolicyReview } = createProjectReaders();
 	app.get("/api/sync/projects", (c) => projectScopeInventoryRoute(c, getStore(), readInventory));
-	app.get("/api/sync/projects/migration-details", (c) =>
-		projectMigrationDetailsRoute(c, getStore(), readInventory),
-	);
 	app.get("/api/sync/recipient-policy/v1/review", (c) =>
 		recipientPolicyReviewRoute(c, getStore(), readRecipientPolicyReview),
 	);
