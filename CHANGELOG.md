@@ -2,15 +2,28 @@
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-13
+
+0.51.0 fixes a Space migration that left a second live copy of moved memories on other devices, and removes the 0.50.0 beta's automatic Project moves. `codemem sync migration move` is now the only way to move a Project out of a Space. Devices that already hold such a duplicate retire it once after upgrading. The coordinator is already deployed at this version.
+
 ### Fixed
 
-- `codemem sync migration move` waits when the coordinator rate-limits it while it waits for devices to confirm, for as long as the coordinator asks, instead of stopping with `rate_limited`. A limit that outlasts the wait ends the move as waiting, with the attempt still prepared, and running the command again resumes it.
+- After `codemem sync migration move`, a device that received the moved Project as a snapshot before the author's move message kept the old Space copy live, so recall showed the memory twice. The old copy is now retired, and later edits, deletes and moves reach the moved copy. ([#3213](https://github.com/kunickiaj/codemem/pull/3213))
+- Devices that already hold such a duplicate retire the old Space copy at the first sync sweep after the service starts, when the moved copy proves that its author moved and delivered it. The service logs `removed N duplicate Space copies of moved Project memories`, and `codemem sync migration move` reports a `repaired` count. ([#3215](https://github.com/kunickiaj/codemem/pull/3215))
+- `codemem sync migration move` waits when the coordinator rate-limits it while it waits for devices to confirm, for as long as the coordinator asks, instead of stopping with `rate_limited`. A limit that outlasts the wait ends the move as waiting, with the attempt still prepared, and running the command again resumes it. ([#3225](https://github.com/kunickiaj/codemem/pull/3225))
 
 ### Removed
 
+- Devices no longer ask the coordinator to move a Project, and the coordinator no longer accepts those requests. No stable release sent them. A 0.50.0 beta admin device that still sends one gets 404 and keeps its request until it is upgraded. ([#3217](https://github.com/kunickiaj/codemem/pull/3217), [#3218](https://github.com/kunickiaj/codemem/pull/3218))
 - Devices no longer finish or adopt the automatic Project moves of the 0.50.0 beta (`sync_boundary_migration`), and no longer check the coordinator for them before syncing. If any device still has a beta Project move that hasn't finished, let it finish on 0.50.7 before you upgrade that device or the coordinator, because finishing needs the move list the coordinator no longer serves. Upgrade any 0.50.0 beta admin device to 0.50.7 and let it sync before you upgrade the coordinator or that device past this release: 0.50.7 drops a move request the coordinator never logged, and after this release nothing does, so that Project's recipient sync on that device stops with `project_move_recipients_pending`. To move a Space's Projects, use `codemem sync migration` (see [Move Spaces into Projects](docs/user-guide.md#move-spaces-into-projects)).
 - `codemem sync migration status`, the Project move notices in **Projects**, and the `sync_boundary_migration` setting are gone. Devices no longer send their Project lists to the coordinator.
-- The coordinator answers the automatic Project moves' routes with 404: the group's move list (`GET /v1/project-moves` without `source_scope_id`) and the Project inventory routes. Devices from 0.50.4 to 0.50.7 read the 404 as no moves and keep syncing. The Space migration's routes under `/v1/project-moves/` don't change.
+- The coordinator answers the automatic Project moves' routes with 404: the group's move list (`GET /v1/project-moves` without `source_scope_id`) and the Project inventory routes. Devices from 0.50.4 to 0.50.7 read the 404 as no moves and keep syncing. The Space migration's routes under `/v1/project-moves/` don't change. ([#3219](https://github.com/kunickiaj/codemem/pull/3219) to [#3224](https://github.com/kunickiaj/codemem/pull/3224))
+
+### Internal
+
+- The packaged plugin smoke test no longer stalls for about 16 minutes while OpenCode 1 waits on an npm install. ([#3216](https://github.com/kunickiaj/codemem/pull/3216))
+- An end-to-end scenario covers the Space migration through the CLI and the sync service. ([#3214](https://github.com/kunickiaj/codemem/pull/3214))
+- The Space migration's code no longer uses test names for production paths, and its coordinator route and device restamp live in files of their own. ([#3209](https://github.com/kunickiaj/codemem/pull/3209), [#3210](https://github.com/kunickiaj/codemem/pull/3210), [#3211](https://github.com/kunickiaj/codemem/pull/3211))
 
 ## [0.50.7] - 2026-12-11
 
@@ -827,7 +840,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.50.7...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.51.0...HEAD
+[0.51.0]: https://github.com/kunickiaj/codemem/compare/v0.50.7...v0.51.0
 [0.50.7]: https://github.com/kunickiaj/codemem/compare/v0.50.6...v0.50.7
 [0.50.6]: https://github.com/kunickiaj/codemem/compare/v0.50.5...v0.50.6
 [0.50.5]: https://github.com/kunickiaj/codemem/compare/v0.50.4...v0.50.5
