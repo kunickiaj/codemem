@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `codemem sync migration move` waits when the coordinator rate-limits it while it waits for devices to confirm, for as long as the coordinator asks, instead of stopping with `rate_limited`. A limit that outlasts the wait ends the move as waiting, with the attempt still prepared, and running the command again resumes it.
+
 ### Removed
 
 - Devices no longer finish or adopt the automatic Project moves of the 0.50.0 beta (`sync_boundary_migration`), and no longer check the coordinator for them before syncing. If any device still has a beta Project move that hasn't finished, let it finish on 0.50.7 before you upgrade that device or the coordinator, because finishing needs the move list the coordinator no longer serves. Upgrade any 0.50.0 beta admin device to 0.50.7 and let it sync before you upgrade the coordinator or that device past this release: 0.50.7 drops a move request the coordinator never logged, and after this release nothing does, so that Project's recipient sync on that device stops with `project_move_recipients_pending`. To move a Space's Projects, use `codemem sync migration` (see [Move Spaces into Projects](docs/user-guide.md#move-spaces-into-projects)).

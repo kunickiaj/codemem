@@ -185,6 +185,8 @@ function outcomeText(store: MemoryStore, name: string | null, outcome: SpaceProj
 		case "already_moved":
 			return `${label}: already moved.`;
 		case "waiting_for_devices":
+			if (outcome.reason === "rate_limited")
+				return `${label}: not moved. The coordinator is limiting requests from this device. Run this again in a few minutes, or cancel with: codemem sync migration cancel.`;
 			return `${label}: not moved. Some devices in this Space haven't confirmed. Each must run this Codemem version with "sync_space_migration": "on" and be online. Run this again after they sync, or cancel with: codemem sync migration cancel.`;
 		case "refused":
 			return `${label}: not moved (${outcome.reason}).`;

@@ -295,6 +295,86 @@ it("resumes the attempt it already prepared once the waiting device confirms", a
 	).toBe(1);
 });
 
+/** Answers the first `times` commit requests with the coordinator's 429, then passes requests on. */
+function rateLimitedCommits(times: number, retryAfterS: number | null): RequestJsonExecutor {
+	let left = times;
+	return async (method, url, opts) => {
+		const body = opts?.bodyBytes ? JSON.parse(Buffer.from(opts.bodyBytes).toString("utf8")) : null;
+		if (body?.action === "commit" && left > 0) {
+			left--;
+			return [
+				429,
+				{ error: "rate_limited", ...(retryAfterS !== null && { retry_after_s: retryAfterS }) },
+			];
+		}
+		return requestExecutor(method, url, opts);
+	};
+}
+
+/** A clock that only the move's own waits advance. */
+function fakeClock() {
+	let at = 0;
+	const waits: number[] = [];
+	return {
+		waits,
+		now: () => at,
+		sleep: async (ms: number) => {
+			waits.push(ms);
+			at += ms;
+		},
+	};
+}
+
+it("waits out the coordinator's rate limit before committing", async () => {
+	const clock = fakeClock();
+	const result = await moveSpaceProject(
+		options({
+			requestExecutor: rateLimitedCommits(2, 7),
+			waitMs: 60_000,
+			pollMs: 10_000,
+			...clock,
+		}),
+		"garden",
+	);
+
+	expect(result).toMatchObject({ kind: "moved", recipients: [adminId] });
+	expect(clock.waits).toEqual([7_000, 7_000]);
+});
+
+it("waits the poll interval for a 429 without a retry time", async () => {
+	const clock = fakeClock();
+	const result = await moveSpaceProject(
+		options({
+			requestExecutor: rateLimitedCommits(1, null),
+			waitMs: 60_000,
+			pollMs: 10_000,
+			...clock,
+		}),
+		"garden",
+	);
+
+	expect(result).toMatchObject({ kind: "moved" });
+	expect(clock.waits).toEqual([10_000]);
+});
+
+it("stops waiting like any other timeout when the rate limit outlasts the wait", async () => {
+	const clock = fakeClock();
+	const result = await moveSpaceProject(
+		options({
+			requestExecutor: rateLimitedCommits(Number.POSITIVE_INFINITY, 30),
+			waitMs: 60_000,
+			pollMs: 10_000,
+			...clock,
+		}),
+		"garden",
+	);
+
+	expect(result).toEqual({ kind: "waiting_for_devices", reason: "rate_limited" });
+	expect(clock.waits).toEqual([30_000, 30_000]);
+	expect(readLegacySourceHistoryState(db, space)).toMatchObject({ kind: "prepared" });
+	expect(await moveSpaceProject(options(), "garden")).toMatchObject({ kind: "moved" });
+});
+
 it("refuses when a device joins between the previews and its filters were never checked", async () => {
 	await otherDevice("work");
 	insertTestPeer(db, "work");
