@@ -3,8 +3,6 @@ import { getCodememEnvOverrides, readCodememConfigFile } from "./observer-config
 
 type ConfigRecord = Record<string, unknown>;
 
-export type BoundaryMigrationMode = "off" | "report" | "on";
-
 export interface SpaceMigrationSelection {
 	readonly groupId: string;
 	readonly coordinatorUrl: string;
@@ -78,7 +76,6 @@ export interface CoordinatorSyncConfig {
 	syncAllowLegacyPlaintext: boolean;
 	syncProjectsInclude: string[];
 	syncProjectsExclude: string[];
-	syncBoundaryMigrationEnabled?: boolean;
 	/** `sync_space_migration: "on"`: take part in moving this device's Spaces into Projects. */
 	syncSpaceMigrationEnabled?: boolean;
 	syncOpsLimit: number;
@@ -123,19 +120,6 @@ export function readRelayClientSettings(config?: ConfigRecord): RelayClientSetti
 	};
 }
 
-/**
- * Only `on` enables Project moves. Invalid settings disable migration.
- */
-export function readBoundaryMigrationMode(config?: ConfigRecord): BoundaryMigrationMode {
-	return parseBoundaryMigrationMode(readRawSyncConfig(config).sync_boundary_migration);
-}
-
-function parseBoundaryMigrationMode(value: unknown): BoundaryMigrationMode {
-	const mode = clean(value).toLowerCase();
-	if (mode === "report" || mode === "on") return mode;
-	return "off";
-}
-
 export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyncConfig {
 	const raw = readRawSyncConfig(config);
 	const syncCoordinatorGroup = clean(raw.sync_coordinator_group);
@@ -170,8 +154,6 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncAllowLegacyPlaintext: parseBoolOr(raw.sync_allow_legacy_plaintext, false),
 		syncProjectsInclude: parseStringList(raw.sync_projects_include),
 		syncProjectsExclude: parseStringList(raw.sync_projects_exclude),
-		syncBoundaryMigrationEnabled:
-			!spaceMigrationSelection && parseBoundaryMigrationMode(raw.sync_boundary_migration) === "on",
 		syncSpaceMigrationEnabled:
 			!spaceMigrationSelection && clean(raw.sync_space_migration).toLowerCase() === "on",
 		syncOpsLimit: Math.max(1, Math.min(1000, parseIntOr(raw.sync_ops_limit, 500))),

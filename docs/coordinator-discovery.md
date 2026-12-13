@@ -77,8 +77,9 @@ Backward compatibility:
 ### Project migration setting
 
 `sync_boundary_migration` (or `CODEMEM_SYNC_BOUNDARY_MIGRATION`) turned on the automatic Project moves of the
-0.50.0 beta. Devices no longer finish or adopt those moves, and `codemem sync migration status` is gone. To move a
-Space's Projects, see [Move Spaces into Projects](user-guide.md#move-spaces-into-projects).
+0.50.0 beta. Devices now ignore it: they no longer finish or adopt those moves or list their Projects to the
+coordinator, and `codemem sync migration status` is gone. To move a Space's Projects, see
+[Move Spaces into Projects](user-guide.md#move-spaces-into-projects).
 
 An install that has only used basic peer sync needs no Project migration. Pairing
 connects two devices. It does not give either device access to local Project history.

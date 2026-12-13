@@ -21,7 +21,6 @@ import {
 	stagedLegacySourceIds,
 	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
-import { sendProjectInventory } from "./project-inventory-client.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
 	listCachedScopesForDevice,
@@ -39,7 +38,7 @@ import {
 	type ScopeMembershipSnapshot,
 } from "./scope-membership-snapshot.js";
 import { buildAuthHeaders } from "./sync-auth.js";
-import { buildBaseUrl, normalizedCoordinatorId, requestJson } from "./sync-http-client.js";
+import { buildBaseUrl, requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 
 export {
@@ -89,7 +88,6 @@ export interface ScopeMembershipCacheFetchers {
 
 export interface RefreshScopeMembershipCacheOptions {
 	groupIds: string[];
-	syncBoundaryMigrationEnabled?: boolean;
 	/** Only these declared legacy sources are held and read for this refresh. */
 	legacySourcesByGroup?: ReadonlyMap<string, ReadonlySet<string>>;
 	coordinatorId?: string | null;
@@ -638,7 +636,6 @@ async function refreshScopeGroup(
 		});
 		opts.signal?.throwIfAborted();
 		const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
-		await publishRefreshedInventory(db, authority, opts, error);
 		const membershipCount = snapshot.batches.reduce(
 			(count, batch) => count + batch.memberships.length,
 			0,
@@ -658,22 +655,6 @@ async function refreshScopeGroup(
 		);
 		return { groupId, status: "stale", scopeCount: 0, membershipCount: 0, error: message };
 	}
-}
-
-async function publishRefreshedInventory(
-	db: Database,
-	authority: ScopeMembershipCacheAuthority,
-	opts: RefreshScopeMembershipCacheOptions,
-	refreshError: string | null,
-) {
-	if (refreshError || !opts.syncBoundaryMigrationEnabled || opts.fetchers || !clean(opts.remoteUrl))
-		return;
-	const remote = coordinatorUrl(opts);
-	if (normalizedCoordinatorId(remote) !== normalizedCoordinatorId(authority.coordinatorId)) return;
-	// Discovery failure does not invalidate the authorization snapshot.
-	await sendProjectInventory(db, { ...authority, coordinatorId: remote }, opts, new Set()).catch(
-		() => {},
-	);
 }
 
 /**
@@ -960,7 +941,6 @@ export async function refreshConfiguredScopeMembershipCache(
 	return refreshScopeMembershipCache(db, {
 		groupIds: syncConfig.syncCoordinatorGroups,
 		legacySourcesByGroup: sources,
-		syncBoundaryMigrationEnabled: syncConfig.syncBoundaryMigrationEnabled,
 		coordinatorId,
 		remoteUrl: syncConfig.syncCoordinatorUrl,
 		adminSecret: syncConfig.syncCoordinatorAdminSecret,
