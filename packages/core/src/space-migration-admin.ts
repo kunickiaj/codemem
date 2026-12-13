@@ -295,32 +295,58 @@ function sameDevices(left: readonly string[], right: readonly string[]): boolean
 
 const WAITING = new Set(["missing_acknowledgments", "unsupported_participants"]);
 
+type CommitResult = { committed: true } | { waiting: string } | { refused: string };
+
+/**
+ * What one commit answer means: a result, or how long to wait before asking again. The
+ * coordinator sends a 429's wait as `retry_after_s` in the body as well as `Retry-After`. The
+ * admin shares its per-device request budget with its own sync service, so a rate limit while
+ * the move polls only means "later". A wait past the deadline ends the move as waiting, and
+ * the attempt stays prepared.
+ */
+function commitStep(
+	{ status, body }: { status: number; body: Json | null },
+	timing: { now: number; deadline: number; pollMs: number },
+): CommitResult | { waitMs: number } {
+	if (status === 200) return { committed: true };
+	if (status === 429) {
+		const seconds = body?.retry_after_s;
+		const waitMs =
+			typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+				? Math.ceil(seconds * 1000)
+				: timing.pollMs;
+		return timing.now + waitMs > timing.deadline ? { waiting: "rate_limited" } : { waitMs };
+	}
+	const reason = errorOf(body);
+	if (!WAITING.has(reason)) return { refused: reason };
+	return timing.now >= timing.deadline ? { waiting: reason } : { waitMs: timing.pollMs };
+}
+
 async function commitWhenAcknowledged(
 	options: SpaceMigrationOptions,
 	coordinator: Coordinator,
 	key: AttachmentKey,
 	prepared: { sourceGeneration: number; recipients: string[] },
-): Promise<{ committed: true } | { waiting: string } | { refused: string }> {
+): Promise<CommitResult> {
 	const now = options.now ?? Date.now;
 	const wait = options.sleep ?? sleep;
 	const deadline = now() + (options.waitMs ?? 9 * 60_000);
+	const pollMs = options.pollMs ?? 10_000;
 	for (;;) {
 		// Filters can change while the move waits. The commit must still match them.
 		const current = resumePrepared(options, key);
 		if (current && "recipients" in current && !sameDevices(current.recipients, prepared.recipients))
 			return { refused: "project_filters_changed" };
-		const { status, body } = await coordinator.post(SOURCE_ATTACHMENT_ADMIN_PATH, {
+		const answer = await coordinator.post(SOURCE_ATTACHMENT_ADMIN_PATH, {
 			...attachmentWireKey(key),
 			create_destination: true,
 			recipient_device_ids: prepared.recipients,
 			source_generation: prepared.sourceGeneration,
 			action: "commit",
 		});
-		if (status === 200) return { committed: true };
-		const reason = errorOf(body);
-		if (!WAITING.has(reason)) return { refused: reason };
-		if (now() >= deadline) return { waiting: reason };
-		await wait(options.pollMs ?? 10_000);
+		const step = commitStep(answer, { now: now(), deadline, pollMs });
+		if (!("waitMs" in step)) return step;
+		await wait(step.waitMs);
 	}
 }
 

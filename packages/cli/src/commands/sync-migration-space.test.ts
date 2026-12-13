@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as p from "@clack/prompts";
 import * as core from "@codemem/core";
 import { ensureDeviceIdentity, loadPublicKey, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -91,6 +92,16 @@ function run(...args: string[]) {
 			from: "user",
 		})
 		.then(() => JSON.parse(lines.at(-1) ?? "null"));
+}
+
+/** Runs a command without --json and returns what it told the person. */
+async function runText(...args: string[]) {
+	const info = vi.spyOn(p.log, "info").mockImplementation(() => {});
+	await buildSyncMigrationCommand().parseAsync(
+		[...args, "--db-path", dbPath, "--config", configPath],
+		{ from: "user" },
+	);
+	return info.mock.calls.map(([line]) => line);
 }
 
 function remember(scopeId: string, project: string) {
@@ -219,6 +230,18 @@ it("stops at a refused Project and reports it instead of starting the next", asy
 		results: [{ project: "chores", outcome: { kind: "refused", reason: "attempt_expired" } }],
 	});
 	expect(move).toHaveBeenCalledOnce();
+	expect(process.exitCode).toBe(1);
+});
+
+it("tells the person to try again later when the coordinator rate-limits the move", async () => {
+	remember("space-home", "garden");
+	vi.spyOn(core, "moveSpaceProject").mockResolvedValue({
+		kind: "waiting_for_devices",
+		reason: "rate_limited",
+	});
+	expect(await runText("move", "Home")).toEqual([
+		"garden: not moved. The coordinator is limiting requests from this device. Run this again in a few minutes, or cancel with: codemem sync migration cancel.",
+	]);
 	expect(process.exitCode).toBe(1);
 });
 
