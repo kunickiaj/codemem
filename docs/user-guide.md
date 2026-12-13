@@ -6,8 +6,7 @@ Upgrade the CLI and the OpenCode plugin or Pi extension together, then restart t
 A coordinator needs its own upgrade, described below, before devices use what 0.50.0 adds: Teams, removing a
 person or a device, rejoining after a removal, and invitation tokens encrypted at rest.
 
-Keep Project migration off while you upgrade. The move from legacy Spaces to Projects is planned for a
-0.50.x update. `codemem sync migration status` reads this device's history without changing sharing.
+To move legacy Spaces into Projects after the upgrade, see [Move Spaces into Projects](#move-spaces-into-projects).
 Direct sync requires compatible clients by default, so upgrade devices that sync directly with each
 other. Devices that both use relay can keep using it during the upgrade.
 
@@ -184,77 +183,11 @@ codemem sync migration refile garden --from "Home" --to "Side Projects"
 
 The memories then sync with the people in the Space you move them to.
 
-### Move shared Projects to per-Project sharing
-
-Before 0.50, a Team could share multiple Projects through one older shared setup. Per-Project sharing gives
-each Project its own sharing. Codemem no longer starts or finishes these moves: use
-[Move Spaces into Projects](#move-spaces-into-projects) instead. Finish a move started in the 0.50.0 beta on 0.50.7
-before you upgrade past it.
-
-#### Check each device first
-
-Run this on every device that shares Projects with your Team, with the setting still off:
-
-```fish
-codemem sync migration status
-```
-
-It reads only this device's database. It sends nothing and changes no sharing. It shows who would receive each
-Project based on the information saved on this device, for example:
-
-```text
-codemem: Platform Team
-  Dee's laptop will stop receiving this Project.
-```
-
-- `<Project>: <Team or people>` names who receives the Project after it moves.
-- `<device> will start receiving this Project.` or `<device> will stop receiving this Project.` names a device
-  whose access would change.
-- A line asking you to take action or explaining why sharing stays as it is means the Project can't move yet.
-  See [Projects that haven't moved yet](#projects-that-havent-moved-yet).
-- `Project migration backup: <path> (<size> bytes).` appears once this device has written its backup.
-
-`--json` prints the same report as JSON.
-
-#### Projects that haven't moved yet
-
-On the admin device, use the **Sharing warnings** filter in **Projects**. The **Warnings** badge shows how many
-warnings a Project has. `codemem sync migration status` can show some of the same notices.
-
-| Notice | What it means | What to do |
-| --- | --- | --- |
-| `In Devices, link <device> to a person or remove it.` | The device has access through the older shared setup but has no active person linked to it. | Link or remove the device in **Devices**. |
-| `Add a Git remote to identify this Project.` | The report has no Git remote to identify the Project. | Add a Git remote that isn't a local path, and open the Project again. |
-| `Add a Git remote in a supported form to move this Project.` | The Project has no Git remote that codemem can list. | No action is needed. |
-| `Stays in its older sharing setup because it was found in more than one.` | More than one older shared setup shares this Project. | No action is needed in this beta. |
-| `Stays in its older sharing setup because its Team belongs to another coordinator group.` | The Project and its Team belong to different coordinator groups. | No action is needed in this beta. |
-| `Share this Project directly with <person> or deactivate them.` | A former Team member still has access through an older setup that codemem could only infer belonged to the Team. | Share directly to keep their access, or deactivate them with **Remove from all sharing** under **Advanced → Sync → Manual device and identity controls**. |
-| `Stays in its older sharing setup because <devices> identify the same repository in different ways.` | Devices list different Git addresses for what appears to be the same repository. | If it's the same repository, use the same Git address on those devices. |
-| `Stays in its older sharing setup because its Git address looks like it contains a secret. Codemem didn't send it.` | Part of the address looks like a credential. | Check the Git remote address and remove any secrets. |
-| `Stays in its older sharing setup because this device already shares it another way.` | The admin device's Project settings already send its memories elsewhere. | Review the Project's sharing settings on the admin device. |
-| `Stays in its older sharing setup because its current access couldn't be confirmed.` | Recipients conflict, a device is linked differently on the coordinator, or a read failed. | Check sharing, device links, and the coordinator connection. codemem can try again on a later pass. |
-| `Open this Project on <devices> so Codemem can identify it.` or `Open this Project on a device that wrote its memories so Codemem can identify it.` | codemem doesn't have enough information to identify the Project. | Open it on the named device or one that wrote its memories, with migration on. |
-| `<older shared setup>: <n> memories from other devices can’t be matched to a Project yet.` Sometimes followed by `Open the Project on <devices> so Codemem can identify it.` | This device received memories without enough information to match them to a Project. | If the notice names a device, open the Project there with migration on. |
-| `<Team> is not a recipient because some Team members do not receive this Project.` (CLI only) | codemem won't carry over inferred Team sharing that would add people. | No action is needed if the preview matches who should receive the Project. |
-| `Use an HTTPS coordinator address so devices can list their Projects. With HTTP, Projects the admin device can find only through those lists stay in their older sharing setups.` (CLI only) | With migration on, the device skips Project lists over HTTP. | Use the coordinator's HTTPS address. |
-
-#### The backup
-
-Before a device moves any of its memories for the first time, it writes a copy of its store next to the store,
-named after it with `.before-project-moves.sqlite` added. With the default store that's
+Before a device files any of its memories under a new Project for the first time, it writes a copy of its store
+next to the store, named after it with `.before-project-moves.sqlite` added. With the default store that's
 `~/.codemem/mem.sqlite.before-project-moves.sqlite`. Only your user can read it. The device writes it once and
-never deletes it, and it refuses to move memories if it can't write it. Delete it yourself once you're satisfied.
-Restoring it doesn't move any Project back. To restore it, stop the service, delete the store's `-wal` and `-shm`
-files if they exist, copy the backup over the store, and start the service or run `codemem sync once`. The restored device moves its memories again and catches up
-with the others. Memories it wrote after the backup in a Project that has moved come back too, because its first
-sync copies each moved Project in full from the other devices.
-
-A memory it wrote after the backup in a Project still on the older shared setup doesn't come back by itself,
-although other devices keep it, because a device accepts only changes that the device it syncs with wrote. To get
-it back, unpair one device that holds it and pair it again: in **Devices**, use **Unpair device…** and then pair
-with it, or run `codemem sync peers remove <device>` and pair again. Unpairing deletes this device's sync progress
-for that device, so the next sync copies each shared Project from it again, including the memories this device
-wrote.
+never deletes it, and it doesn't move memories if it can't write it. Delete it yourself once you're satisfied.
+Restoring it doesn't move any Project back.
 
 ## Coordinator authentication and account-management upgrades
 
@@ -1502,8 +1435,8 @@ For a mixed personal/work laptop using advanced manual mappings, start conservat
 
 Do not treat coordinator-group membership as data access. A coordinator group can help discover and administer devices, but a device still needs Project access through a direct recipient or Team policy before it can receive those memories.
 
-A Project on an older shared setup follows that setup's access rules until it moves to per-Project sharing.
-See [Move shared Projects to per-Project sharing](#move-shared-projects-to-per-project-sharing).
+A Project in an older Space follows that Space's access rules until it moves into its own Project.
+See [Move Spaces into Projects](#move-spaces-into-projects).
 
 ### Upgrade maintenance / Sharing-domain backfill
 

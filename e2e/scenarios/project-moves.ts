@@ -22,7 +22,7 @@ import { startServer, waitForServer } from "../lib/viewer.js";
 import { waitFor } from "../lib/wait.js";
 
 /*
- * Devices no longer request Project moves out of an older Team scope.
+ * Devices no longer move Projects out of an older Team scope.
  *
  * Four devices, one per person: Ana's device (peer-a) is the admin device, Ben
  * (peer-b) and Ana write, Cam's device (peer-c) only receives, and Dee (peer-d)
@@ -30,9 +30,8 @@ import { waitFor } from "../lib/wait.js";
  * holding memories it wrote before the upgrade: one in the third Project and one
  * without a Project.
  *
- * The scenario checks that the report still lists the older scope's Projects and
- * that, with the setting on, sync in the older scope continues and no Project
- * moves. With CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE=1 it runs the named attachment
+ * The scenario checks that, with the old migration setting still on, sync in the
+ * older scope continues and no Project moves. With CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE=1 it runs the named attachment
  * rehearsal instead.
  */
 
@@ -334,17 +333,6 @@ async function connectDevices(ctx: ScenarioContext): Promise<Record<Peer, PeerId
 	return identities;
 }
 
-function report(ctx: ScenarioContext, artifact: string): string {
-	const result = ctx.compose.exec(
-		"peer-a",
-		[...CLI_PREFIX, "sync", "migration", "status", ...DB],
-		artifact,
-		120_000,
-	);
-	assertStatus(result.status, 0, `peer-a migration report failed: ${result.stderr}`);
-	return `${result.stdout}\n${result.stderr}`;
-}
-
 function configureRehearsalOldFilter(
 	ctx: ScenarioContext,
 	ids: Record<Peer, PeerIdentity>,
@@ -470,7 +458,7 @@ function checkNamedResult(state: DeviceSummary, before: string[], peer: Peer) {
 export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Project moves: one older Team scope with three Projects and memories without a Project, on four devices with a store upgraded from 0.49.1. The report lists the Projects, sync continues, and no Project moves.",
+		"Project moves: one older Team scope with three Projects and memories without a Project, on four devices with a store upgraded from 0.49.1. With the old migration setting still on, sync continues and no Project moves.",
 	);
 	ctx.compose.down("00-compose-down-pre", true);
 	ctx.compose.up(["coordinator", ...PEERS], "01-compose-up");
@@ -488,8 +476,6 @@ export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<voi
 }
 
 async function verifyUpgradeWithoutCutover(ctx: ScenarioContext, before: readonly string[]) {
-	const initial = report(ctx, "14-upgrade-release-report");
-	assert(initial.includes("moves-one"), "Upgrade report lost the legacy Project");
 	for (const peer of PEERS) {
 		config(ctx, peer, "on", `15-retained-beta-config-${peer}`);
 		await restart(ctx, peer, `15-upgrade-${peer}`);

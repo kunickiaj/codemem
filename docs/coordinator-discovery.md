@@ -74,37 +74,17 @@ Backward compatibility:
 - when `sync_coordinator_groups` is set, the first entry becomes the legacy single-group value for compatibility with
   older surfaces
 
-### Project migration report
+### Project migration setting
 
-0.50.0 starts no new Project moves and does not advertise that capability in
-coordinator presence. For users who already started a move in the beta,
-`sync_boundary_migration=on` still lets the device adopt moves the coordinator
-already committed. It defaults to `off` and can be overridden with
-`CODEMEM_SYNC_BOUNDARY_MIGRATION`. With migration off, the device still records
-moves so it can reconcile received copies. It does not remap new Projects.
-Projects it already remapped continue moving their local memories to the new
-boundary. The `codemem sync migration status` command works
-at either setting and lists the planned recipients and devices that would start
-or stop receiving each Project.
-The report and Projects can still show differences in who would receive the
-history after a future cutover.
-
-Use `--json` for counts or `--db-path` and `--config` to inspect a particular install.
-The report sends no requests and does not change sharing. It uses the membership
-information on this device, which may be older than the coordinator's records.
-`projects: null` means the inventory is unavailable. `local_filters`
-includes restrictions on pairings, retained pairing settings, active group templates
-and effective config settings. `unknown` means the report could not classify them.
+`sync_boundary_migration` (or `CODEMEM_SYNC_BOUNDARY_MIGRATION`) turned on the automatic Project moves of the
+0.50.0 beta. Devices no longer finish or adopt those moves, and `codemem sync migration status` is gone. To move a
+Space's Projects, see [Move Spaces into Projects](user-guide.md#move-spaces-into-projects).
 
 An install that has only used basic peer sync needs no Project migration. Pairing
 connects two devices. It does not give either device access to local Project history.
 Teams, verified identities, linking a device to a person and choosing a person as a
 recipient require a coordinator. A managed install does not become a basic peer
 install when its coordinator goes offline.
-
-Values are case-insensitive and trimmed. Invalid nonempty settings select `off`.
-An empty environment value leaves the saved setting in effect, as with other sync
-settings.
 
 ## Built-in coordinator service
 

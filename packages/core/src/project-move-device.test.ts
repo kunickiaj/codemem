@@ -21,7 +21,6 @@ import {
 	planProjectMove,
 } from "./project-move-arrival-plan.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
-import { planProjectRemap, recordedRepositories } from "./project-move-device.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -194,7 +193,6 @@ async function announce(
 
 /** The committed record, and the boundary mapping, an earlier release's adoption wrote. */
 function recordMove(to = boundary, { remap = true }: { remap?: boolean } = {}) {
-	const move = { source_scope_id: source, boundary_scope_id: to };
 	if (
 		listProjectBoundaryMigrationRecords(db()).some(({ boundaryScopeId }) => boundaryScopeId === to)
 	)
@@ -206,7 +204,11 @@ function recordMove(to = boundary, { remap = true }: { remap?: boolean } = {}) {
 		generation: 1,
 		additionalSourceScopeIds: [],
 	});
-	if (remap) planProjectRemap(db(), move, groupId, recordedRepositories(db()))?.();
+	if (remap)
+		db()
+			.prepare(`UPDATE project_scope_mappings SET scope_id = ?, source = 'project_boundary_migration'
+			WHERE workspace_identity = ? AND scope_id = ?`)
+			.run(to, project, source);
 }
 
 const scopeOf = (id: number) =>
