@@ -2086,3 +2086,177 @@ describe("MemoryStore.explain", () => {
 		expect(result.errors.find((e) => e.code === "PROJECT_MISMATCH")).toBeUndefined();
 	});
 });
+
+// ---------------------------------------------------------------------------
+// CJK substring fallback: unicode61 indexes a CJK run as one token, so MATCH
+// cannot find a term inside a longer run. Seeds below embed the query term in a
+// longer run on purpose; otherwise FTS would answer and the fallback never runs.
+// ---------------------------------------------------------------------------
+
+describe("expandQuery CJK tokens", () => {
+	it("keeps CJK tokens instead of dropping them", () => {
+		expect(expandQuery("溢出")).toBe("溢出");
+		expect(expandQuery("内存 溢出")).toBe("内存 OR 溢出");
+	});
+
+	it("still filters ASCII FTS operators", () => {
+		expect(expandQuery("or not")).toBe("");
+	});
+});
+
+describe("CJK substring fallback", () => {
+	let directory: string;
+	let store: MemoryStore;
+
+	beforeEach(() => {
+		directory = mkdtempSync(join(tmpdir(), "codemem-cjk-"));
+		store = new MemoryStore(join(directory, "test.sqlite"), {
+			keysDir: join(directory, "keys"),
+		});
+	});
+
+	afterEach(() => {
+		store.close();
+		rmSync(directory, { recursive: true, force: true });
+	});
+
+	it("matches a CJK term inside a longer indexed run", () => {
+		const id = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "内存溢出问题处理",
+			body: "unrelated",
+		});
+
+		const results = store.search("溢出");
+
+		expect(results.map((item) => item.id)).toEqual([id]);
+		// Exact title weight proves the substring path ran: bm25 is never 1.0.
+		expect(results[0]?.score).toBe(1);
+	});
+
+	it("scores body-only hits below title hits", () => {
+		const id = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "unrelated",
+			body: "派发路由规则",
+		});
+
+		const results = store.search("派发路由");
+
+		expect(results.map((item) => item.id)).toEqual([id]);
+		expect(results[0]?.score).toBeCloseTo(0.6);
+	});
+
+	it("splits mixed CJK and ASCII on script boundaries", () => {
+		const id = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "修复hook乱码后的注入",
+			body: "unrelated",
+		});
+
+		const results = store.search("修复hook乱码");
+
+		expect(results.map((item) => item.id)).toEqual([id]);
+		// Three title terms: 修复 + hook + 乱码.
+		expect(results[0]?.score).toBe(3);
+	});
+
+	it("ORs terms instead of requiring all of them", () => {
+		const first = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "内存溢出问题",
+			body: "unrelated",
+		});
+		const second = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "派发路由设计",
+			body: "unrelated",
+		});
+
+		const ids = store
+			.search("溢出 派发")
+			.map((item) => item.id)
+			.sort((a, b) => a - b);
+
+		expect(ids).toEqual([first, second].sort((a, b) => a - b));
+	});
+
+	it("decomposes long Han runs into bigrams", () => {
+		const id = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "unrelated",
+			body: "内存溢出问题处理完毕",
+		});
+
+		expect(store.search("内存溢出问题").map((item) => item.id)).toContain(id);
+	});
+
+	it("applies kind filters in the fallback path", () => {
+		const bug = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "内存溢出问题处理",
+			body: "unrelated",
+			kind: "bugfix",
+		});
+		insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "内存溢出问题复现",
+			body: "unrelated",
+			kind: "discovery",
+		});
+
+		expect(store.search("溢出", 10, { kind: "bugfix" }).map((item) => item.id)).toEqual([bug]);
+	});
+
+	it("treats LIKE metacharacters as literals", () => {
+		const literal = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "配置 a_b 说明",
+			body: "unrelated",
+		});
+		insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "配置 axb 说明",
+			body: "unrelated",
+		});
+
+		// A LIKE-based implementation would let _ match any single character.
+		expect(store.search("a_b").map((item) => item.id)).toEqual([literal]);
+	});
+
+	it("keeps a single-character CJK query", () => {
+		const id = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "债务上限谈判",
+			body: "unrelated",
+		});
+
+		expect(store.search("债").map((item) => item.id)).toEqual([id]);
+	});
+
+	it("does not fall back for non-CJK queries", () => {
+		insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "数据库迁移",
+			body: "database migration notes",
+		});
+
+		expect(store.search("xyznonexistent")).toEqual([]);
+	});
+
+	it("returns no results on an empty store", () => {
+		expect(store.search("溢出")).toEqual([]);
+	});
+
+	it("trims fallback results to the requested limit", () => {
+		for (let index = 0; index < 6; index += 1) {
+			insertScopedMemory(store, {
+				scopeId: "local-default",
+				title: `内存溢出问题记录${index}`,
+				body: "unrelated",
+			});
+		}
+
+		expect(store.search("溢出", 3)).toHaveLength(3);
+	});
+});
