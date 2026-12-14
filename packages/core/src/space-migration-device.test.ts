@@ -19,6 +19,7 @@ import {
 	getOrCreateOpaqueProjectAssignment,
 	readPrivateProjectAssignment,
 } from "./opaque-project-assignment.js";
+import { isOlderScope } from "./project-move-device.js";
 import {
 	advanceSpaceMigrationDevice,
 	type RelayAssignmentRoute,
@@ -88,8 +89,6 @@ const enabled = {
 it("selects only the older Spaces this device belongs to on its coordinator and group", () => {
 	addScope(source);
 	addScope("second-space", { coordinator: `${coordinatorUrl}/` });
-	addScope("managed-project:project", { kind: "managed_project" });
-	addScope("personal:me", { kind: "personal" });
 	addScope("not-a-member", { member: false });
 	addScope("other-group", { group: "other-group" });
 	addScope("other-coordinator", { coordinator: "https://elsewhere.example.test" });
@@ -100,6 +99,28 @@ it("selects only the older Spaces this device belongs to on its coordinator and 
 		sourceScopeIds: new Set([source, "second-space"]),
 		spaceMigration: true,
 	});
+});
+
+it.each([
+	{ scopeId: "ordinary-space", kind: "team", eligible: true },
+	{ scopeId: "older-default-space", kind: "team_default", eligible: true },
+	{ scopeId: "older-user-space", kind: "user", eligible: true },
+	{ scopeId: "opaque-project", kind: "managed_project", eligible: false },
+	{ scopeId: "opaque-personal", kind: "personal", eligible: false },
+	{ scopeId: "local-default", kind: "team", eligible: false },
+	{ scopeId: "legacy-shared-review", kind: "team", eligible: false },
+	{ scopeId: "personal:me", kind: "team", eligible: false },
+	{ scopeId: "managed-project:project", kind: "team", eligible: false },
+])("checks $kind source $scopeId for both selection and restamp", ({ scopeId, kind, eligible }) => {
+	// Keep authority and membership fixed so an excluded kind or ID has no second reason to fail.
+	addScope(scopeId, { kind });
+	const authority = { coordinatorId: coordinatorUrl, groupId };
+
+	const selection = readSpaceMigrationSelection(db, enabled);
+	const restampSource = isOlderScope(db, scopeId, authority);
+
+	expect(selection?.sourceScopeIds).toEqual(eligible ? new Set([scopeId]) : undefined);
+	expect(restampSource).toBe(eligible);
 });
 
 it.each([

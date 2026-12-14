@@ -2,12 +2,14 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CoordinatorLegacyTeamCompletionManifestV1 } from "./coordinator-legacy-team-completion.js";
 import { applyLegacyTeamSetupCompletionManifest } from "./legacy-team-setup-completion-manifest.js";
+import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
 import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
 import { recordTeamRecoveryExclusions } from "./team-recovery-exclusions.js";
 import {
 	DESKTOP,
 	insertActor,
+	insertScope,
 	inviteMember,
 	keepScopeProof,
 	LAPTOP,
@@ -134,6 +136,51 @@ describe("Team recovery exclusions", () => {
 			"device-b",
 		]);
 	});
+
+	it.each([
+		{ kind: "team", source: "another-space", devices: ["device-b"] },
+		{ kind: "team_default", source: "another-space", devices: ["device-b"] },
+		{ kind: "user", source: "another-space", devices: ["device-a", "device-b"] },
+		{ kind: "user", source: "scope-engineering", devices: ["device-b"] },
+	])(
+		"derive $devices for a Project moved from $kind source $source",
+		({ kind, source, devices }) => {
+			// The completed Team setup explicitly targeted only scope-engineering.
+			if (source !== "scope-engineering") insertScope(db, source, TARGET.groupId);
+			run("UPDATE replication_scopes SET kind = ? WHERE scope_id = ?", kind, source);
+			const boundaryScopeId = "managed-project:api";
+			run(
+				`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id, source, created_at, updated_at)
+			 VALUES (?, ?, ?, 'project_boundary_migration', ?, ?)`,
+				PROJECT,
+				PROJECT,
+				boundaryScopeId,
+				NOW,
+				NOW,
+			);
+			recordProjectBoundaryMigration(db, {
+				boundaryScopeId,
+				sourceScopeId: source,
+				state: "committed",
+				generation: 1,
+				now: NOW,
+			});
+			shareDirectly("identity-a");
+			shareDirectly("identity-b");
+			run(
+				`UPDATE project_recipients SET provenance = 'project_boundary_migration', migration_state = 'completed'
+			 WHERE recipient_kind = 'identity'`,
+			);
+			run("UPDATE project_recipients SET status = 'revoked' WHERE recipient_kind = 'team'");
+
+			const derived = deriveRecipientPolicyEffectiveDevicesFromDatabase(db, PROJECT);
+
+			expect(derived).toMatchObject({
+				status: "eligible",
+				devices: devices.map((deviceId) => ({ deviceId, sources: [{ kind: "direct_identity" }] })),
+			});
+		},
+	);
 
 	it("keep later reconciliation from quarantining the Team over the device the manifest still lists", async () => {
 		// Act: the coordinator's copy still includes the Laptop, and the roster no longer has it.
