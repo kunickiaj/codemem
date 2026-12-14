@@ -2,7 +2,7 @@ import type { Database } from "better-sqlite3";
 import { safeLabel } from "./legacy-team-setup-label-policy.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
-import { placementId, readVerifiedSpacePlacement } from "./space-placement-source.test-support.js";
+import { placementId, readVerifiedSpacePlacement } from "./space-placement-source.js";
 
 interface ProjectLabel {
 	id: string;
@@ -14,6 +14,8 @@ interface SpaceProject extends ProjectLabel {
 }
 
 interface Space extends ProjectLabel {
+	/** Coverage of the eligible shared rows in this verified Space. */
+	placementEvidence: "complete" | "incomplete";
 	projects: readonly SpaceProject[];
 }
 
@@ -28,6 +30,7 @@ interface SpaceRow {
 	label: string;
 	coordinator_id: string | null;
 	group_id: string | null;
+	manifest_issuer_device_id: string | null;
 }
 
 function readSpaces(db: Database, visible: readonly string[]): SpaceRow[] {
@@ -36,7 +39,7 @@ function readSpaces(db: Database, visible: readonly string[]): SpaceRow[] {
 	// when their kind has been recorded with a different value.
 	return db
 		.prepare<[string, string, string], SpaceRow>(
-			`SELECT scope_id, label, coordinator_id, group_id
+			`SELECT scope_id, label, coordinator_id, group_id, manifest_issuer_device_id
 			FROM replication_scopes
 			WHERE scope_id IN (SELECT value FROM json_each(?))
 			  AND authority_type = 'coordinator' AND status = 'active'
@@ -60,11 +63,21 @@ function readSharedTotals(db: Database, scopeIds: readonly string[]): ReadonlyMa
 	return new Map(rows.map((row) => [placementId("space", row.scope_id), row.count]));
 }
 
-function displaySpaceLabel(row: SpaceRow): string {
-	const forbidden = [row.scope_id, row.coordinator_id, row.group_id]
-		.map((id) => id?.trim().normalize("NFKC").toLowerCase())
-		.filter((id): id is string => Boolean(id));
-	return safeLabel(row.label, "Unnamed Space", new Set(forbidden));
+function placementLabelForbiddenIds(
+	spaces: readonly SpaceRow[],
+	deviceId: string,
+): ReadonlySet<string> {
+	const ids = spaces.flatMap((row) => [
+		row.scope_id,
+		row.coordinator_id,
+		row.group_id,
+		row.manifest_issuer_device_id,
+	]);
+	return new Set(
+		[deviceId, ...ids]
+			.map((id) => id?.trim().normalize("NFKC").toLowerCase())
+			.filter((id): id is string => Boolean(id)),
+	);
 }
 
 type Evidence = ReturnType<typeof readVerifiedSpacePlacement>;
@@ -83,8 +96,11 @@ function panelFromEvidence(
 	spaces: readonly SpaceRow[],
 	evidence: Evidence,
 	sharedTotals: ReadonlyMap<string, number>,
+	forbiddenIds: ReadonlySet<string>,
 ): SpacePlacementPanel {
 	const known = coveredCounts(evidence);
+	const complete = (spaceId: string) =>
+		(known.get(spaceId) ?? 0) === (sharedTotals.get(spaceId) ?? 0);
 	const reviewProjects: ProjectLabel[] = [];
 	const projectsBySpace = new Map<string, SpaceProject[]>();
 	for (const { projectId: id, placements } of evidence) {
@@ -97,7 +113,7 @@ function panelFromEvidence(
 			projects.push({
 				id,
 				label,
-				memoryCount: known.get(spaceId) === sharedTotals.get(spaceId) ? memoryCount : null,
+				memoryCount: complete(spaceId) ? memoryCount : null,
 			});
 			projectsBySpace.set(spaceId, projects);
 		}
@@ -105,7 +121,12 @@ function panelFromEvidence(
 	return {
 		spaces: spaces.map((row) => {
 			const id = placementId("space", row.scope_id);
-			return { id, label: displaySpaceLabel(row), projects: projectsBySpace.get(id) ?? [] };
+			return {
+				id,
+				label: safeLabel(row.label, "Unnamed Space", forbiddenIds),
+				placementEvidence: complete(id) ? "complete" : "incomplete",
+				projects: projectsBySpace.get(id) ?? [],
+			};
 		}),
 		localProjects: [],
 		reviewProjects,
@@ -113,8 +134,9 @@ function panelFromEvidence(
 }
 
 /**
- * Test-only panel projection. The key or loader must come from the runtime's
+ * Internal panel projection. The key or loader must come from the runtime's
  * signing identity. Visibility and evidence come from the same read snapshot.
+ * No visible Spaces is only a lack of positive evidence, not a complete inventory.
  */
 export function readSpacePlacementPanel(
 	db: Database,
@@ -125,8 +147,9 @@ export function readSpacePlacementPanel(
 			const visible = resolveVisibleScopeIds(db, runtime.deviceId, runtime);
 			const spaces = readSpaces(db, visible);
 			const scopeIds = spaces.map(({ scope_id }) => scope_id);
-			const evidence = readVerifiedSpacePlacement(db, new Set(scopeIds));
-			return panelFromEvidence(spaces, evidence, readSharedTotals(db, scopeIds));
+			const forbiddenIds = placementLabelForbiddenIds(spaces, runtime.deviceId);
+			const evidence = readVerifiedSpacePlacement(db, new Set(scopeIds), forbiddenIds);
+			return panelFromEvidence(spaces, evidence, readSharedTotals(db, scopeIds), forbiddenIds);
 		})
 		.deferred();
 }

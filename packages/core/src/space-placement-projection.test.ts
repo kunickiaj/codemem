@@ -7,7 +7,7 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { refreshManagedScopeFixture } from "./managed-scope-test-fixtures.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
-import { readSpacePlacementPanel } from "./space-placement-projection.test-support.js";
+import { readSpacePlacementPanel } from "./space-placement-projection.js";
 import { initTestSchema } from "./test-utils.js";
 
 const DEVICE = "placement-device";
@@ -128,10 +128,16 @@ it("projects verified active Spaces, distinguishes an empty Space, and excludes 
 	expect(visibleBeforeProjection).toContain("scope-system");
 	expect(readSpacePlacementPanel(db, runtime)).toEqual({
 		spaces: [
-			{ id: expect.stringMatching(HASH), label: "Empty", projects: [] },
+			{
+				id: expect.stringMatching(HASH),
+				label: "Empty",
+				placementEvidence: "complete",
+				projects: [],
+			},
 			{
 				id: expect.stringMatching(HASH),
 				label: "North",
+				placementEvidence: "complete",
 				projects: [{ id: expect.stringMatching(HASH), label: "Ledger", memoryCount: 1 }],
 			},
 		],
@@ -189,7 +195,14 @@ it("does not fabricate a Project from unprojected memories or use a binding ID a
 	sharedMemory(FIRST, null);
 
 	expect(readSpacePlacementPanel(db, { deviceId: DEVICE, expectedPublicKey })).toEqual({
-		spaces: [{ id: expect.stringMatching(HASH), label: "Unnamed Space", projects: [] }],
+		spaces: [
+			{
+				id: expect.stringMatching(HASH),
+				label: "Unnamed Space",
+				placementEvidence: "incomplete",
+				projects: [],
+			},
+		],
 		localProjects: [],
 		reviewProjects: [],
 	});

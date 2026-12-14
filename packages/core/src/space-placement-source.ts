@@ -53,7 +53,10 @@ export function placementId(kind: "space" | "project", value: string): string {
 	return createHash("sha256").update(`${kind}\0${value}`).digest("hex");
 }
 
-function groupPlacementEvidence(rows: readonly PlacementRow[]): ProjectEvidence[] {
+function groupPlacementEvidence(
+	rows: readonly PlacementRow[],
+	forbiddenIds: ReadonlySet<string>,
+): ProjectEvidence[] {
 	const projects = new Map<string, Map<string, PlacementCount>>();
 	for (const row of rows) {
 		const name = cleanProjectIdentity(row.name);
@@ -66,8 +69,9 @@ function groupPlacementEvidence(rows: readonly PlacementRow[]): ProjectEvidence[
 
 		const spaces = projects.get(identity.value) ?? new Map<string, PlacementCount>();
 		const evidence = spaces.get(row.scope_id) ?? { count: 0, labels: new Set<string>() };
+		const safeName = safeLabel(name, "", forbiddenIds);
 		const label = safeLabel(
-			name,
+			safeName,
 			"",
 			new Set([row.scope_id.toLowerCase(), identity.value.toLowerCase()]),
 		);
@@ -87,17 +91,18 @@ function groupPlacementEvidence(rows: readonly PlacementRow[]): ProjectEvidence[
 }
 
 /**
- * Test-only source. The caller must supply actual Space IDs already verified
+ * Internal source. The caller must supply actual Space IDs already verified
  * for the runtime key. No global alias evidence, name matching, or local-only
  * inference can expand the result. Counts cover only rows with usable evidence.
  */
 export function readVerifiedSpacePlacement(
 	db: Database,
 	verifiedSpaceScopeIds: ReadonlySet<string>,
+	forbiddenIds: ReadonlySet<string> = new Set(),
 ): readonly ProjectEvidence[] {
 	const scopeIds = [...verifiedSpaceScopeIds].filter(
 		(id) => id.trim() && id !== LOCAL_DEFAULT_SCOPE_ID && id !== LEGACY_SHARED_REVIEW_SCOPE_ID,
 	);
 	if (!scopeIds.length) return [];
-	return groupPlacementEvidence(readPlacementRows(db, scopeIds));
+	return groupPlacementEvidence(readPlacementRows(db, scopeIds), forbiddenIds);
 }
