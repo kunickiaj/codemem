@@ -89,12 +89,23 @@ function isFlag(value: number): boolean {
 	return value === 0 || value === 1;
 }
 
-async function checkEnrollment(row: AudienceEnrollment, coordinatorId: string): Promise<Check> {
+async function checkEnrollment(
+	row: AudienceEnrollment,
+	coordinatorId: string,
+	groupPlacement?: { ownerIdentityId: string; pin: AudiencePin },
+): Promise<Check> {
 	const { enabled, deviceRevoked, keyRevoked, removed } = row;
 	if (![enabled, deviceRevoked, keyRevoked, removed].every(isFlag)) return "unavailable";
-	if (enabled === 0 || deviceRevoked === 1) return "inactive";
+	const disabledOrRevoked = enabled === 0 || deviceRevoked === 1;
+	// Inactivity alone does not resolve a stored group placement.
+	if (!groupPlacement && disabledOrRevoked) return "inactive";
+	if (
+		groupPlacement &&
+		(groupPlacement.ownerIdentityId !== row.ownerIdentityId || !samePins(groupPlacement.pin, row))
+	)
+		return "unavailable";
 	// An enabled enrollment alongside its unlifted removal does not show a final state.
-	if (removed === 1) return "unavailable";
+	if (removed === 1 && !disabledOrRevoked) return "unavailable";
 	if (
 		!isAudienceId(row.ownershipBindingId) ||
 		!isAudienceId(row.identityId) ||
@@ -104,7 +115,7 @@ async function checkEnrollment(row: AudienceEnrollment, coordinatorId: string): 
 		!(await matchesEnrollmentKeyEvidence(row, row.keyFingerprint))
 	)
 		return "unavailable";
-	return keyRevoked === 1 ? "inactive" : "current";
+	return disabledOrRevoked || keyRevoked === 1 ? "inactive" : "current";
 }
 
 function samePins(pin: AudiencePin, row: AudienceEnrollment): boolean {
@@ -124,10 +135,11 @@ async function expandPins(
 		if (!validPin(pin)) return null;
 		const row = inventory.get(pin.deviceId);
 		if (!row) return null;
-		const status = await checkEnrollment(row, coordinatorId);
+		const groupPlacement = ownerIdentityId === undefined ? undefined : { ownerIdentityId, pin };
+		const status = await checkEnrollment(row, coordinatorId, groupPlacement);
 		if (status === "inactive") continue;
-		if (status !== "current" || !samePins(pin, row)) return null;
-		if (ownerIdentityId !== undefined && ownerIdentityId !== row.ownerIdentityId) return null;
+		if (status !== "current") return null;
+		if (!groupPlacement && !samePins(pin, row)) return null;
 		devices.push(row.deviceId);
 	}
 	return devices;

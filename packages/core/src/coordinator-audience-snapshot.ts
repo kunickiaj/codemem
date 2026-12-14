@@ -7,6 +7,7 @@ import {
 	type AudienceTeam,
 	isAudienceId,
 } from "./coordinator-audience-expansion.js";
+import { planCoordinatorDeviceGroupRead } from "./coordinator-device-group-read.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import {
 	READ_ACTIVE_COORDINATOR_SPACE_SQL,
@@ -19,11 +20,19 @@ import { teamRosterReadResult, teamRosterReadStatements } from "./coordinator-te
 import { TEAM_ROSTER_STORAGE_PRESENT_SQL } from "./coordinator-team-roster-schema.js";
 
 type Statement = Parameters<DeviceRemovalBackend["batch"]>[0][number];
-type BoundaryTarget = AudienceBoundary & { readonly teamIds: readonly string[] };
+type DeviceGroupTarget = Parameters<typeof planCoordinatorDeviceGroupRead>[0];
+type BoundaryTarget = AudienceBoundary & {
+	readonly teamIds: readonly string[];
+	readonly deviceGroupTargets: readonly DeviceGroupTarget[];
+};
+type FixtureRecovery = ReadonlyMap<string, AudienceRecovery>;
 
 interface AudienceSnapshotPlan {
 	readonly statements: readonly Statement[];
-	decode(results: readonly unknown[], supplement?: Supplement): AudienceSnapshot | null;
+	decode(
+		results: readonly unknown[],
+		fixtureRecoveryByTeam?: FixtureRecovery,
+	): AudienceSnapshot | null;
 }
 
 const ENROLLMENTS = `SELECT e.device_id AS deviceId, e.identity_id AS identityId,
@@ -79,12 +88,6 @@ function removalIdentities(result: unknown, groupId: string, teamId: string): st
 	});
 }
 
-interface Supplement {
-	// Both collections must come from sibling results of the SAME batch as the core reads.
-	readonly deviceGroups?: readonly AudienceDeviceGroup[];
-	readonly recoveryByTeam?: ReadonlyMap<string, AudienceRecovery>;
-}
-
 function readTeam(
 	results: readonly unknown[],
 	groupId: string,
@@ -105,10 +108,20 @@ function readTeam(
 	};
 }
 
+function planGroupReads(targets: readonly DeviceGroupTarget[]) {
+	const unique = new Map<string, ReturnType<typeof planCoordinatorDeviceGroupRead>>();
+	for (const target of targets) {
+		const key = JSON.stringify([target.ownerIdentityId, target.deviceGroupId]);
+		if (!unique.has(key)) unique.set(key, planCoordinatorDeviceGroupRead(target));
+	}
+	return [...unique.values()];
+}
+
 /**
- * Compose these reads with any baseline, device-group and recovery reads in
- * one SQLite transaction or D1 batch. `decode` only consumes captured results.
- * Neither operation mutates state or produces authority for a later write.
+ * Compose these reads with the membership baseline and fixture Team recovery in
+ * one SQLite transaction or D1 batch. Group storage is currently fixture-only.
+ * Group owner IDs scope the lookup without authorizing the caller or verifying
+ * enrollment. Neither operation produces authority for a later write.
  */
 export function planCoordinatorAudienceSnapshot(target: BoundaryTarget): AudienceSnapshotPlan {
 	const { scopeId, groupId, coordinatorId } = target;
@@ -116,7 +129,8 @@ export function planCoordinatorAudienceSnapshot(target: BoundaryTarget): Audienc
 	if (![scopeId, groupId, coordinatorId, ...teamIds].every(isAudienceId))
 		throw new Error("audience_boundary_invalid");
 	const boundary = { scopeId, groupId, coordinatorId };
-	const statements = [
+	const groupReads = planGroupReads(target.deviceGroupTargets);
+	const coreStatements = [
 		select(READ_ACTIVE_COORDINATOR_SPACE_SQL, scopeId, groupId, coordinatorId),
 		select(ENROLLMENTS, groupId),
 		select(IDENTITIES, coordinatorId),
@@ -126,14 +140,26 @@ export function planCoordinatorAudienceSnapshot(target: BoundaryTarget): Audienc
 			select(REMOVALS, groupId, teamId),
 		]),
 	];
+	const statements = [...coreStatements, ...groupReads.map(({ statement }) => statement)];
 	return {
 		statements,
-		// The supplement accepts only test fixtures. Live input requires authoritative
-		// reads bound to the scope, owner, and revision.
-		decode(results: readonly unknown[], supplement: Supplement = {}): AudienceSnapshot | null {
+		// Team recovery evidence still comes from fixture results of the same batch.
+		decode(results, fixtureRecoveryByTeam): AudienceSnapshot | null {
 			if (results.length !== statements.length) return null;
 			try {
-				return decodeSnapshot(results, boundary, teamIds, supplement);
+				const deviceGroups: AudienceDeviceGroup[] = [];
+				for (const [index, read] of groupReads.entries()) {
+					const result = read.decode(results[coreStatements.length + index]);
+					if (result.kind !== "verified") return null;
+					deviceGroups.push(result.group);
+				}
+				return decodeSnapshot(
+					results.slice(0, coreStatements.length),
+					boundary,
+					teamIds,
+					deviceGroups,
+					fixtureRecoveryByTeam,
+				);
 			} catch {
 				return null;
 			}
@@ -145,7 +171,8 @@ function decodeSnapshot(
 	results: readonly unknown[],
 	boundary: AudienceBoundary,
 	teamIds: readonly string[],
-	supplement: Supplement,
+	deviceGroups: readonly AudienceDeviceGroup[],
+	fixtureRecoveryByTeam: FixtureRecovery | undefined,
 ): AudienceSnapshot | null {
 	const [scope, extra] = rows<Record<string, unknown>>(results[0]);
 	if (!scope || extra) return null;
@@ -161,13 +188,13 @@ function decodeSnapshot(
 		({ identityId }) => identityId,
 	);
 	if (!ledgerIdentityIds.every(isAudienceId)) return null;
-	const teams = decodeTeams(results.slice(3), boundary.groupId, teamIds, supplement);
+	const teams = decodeTeams(results.slice(3), boundary.groupId, teamIds, fixtureRecoveryByTeam);
 	return {
 		...boundary,
 		enrollments,
 		ledgerIdentityIds,
 		teams,
-		deviceGroups: supplement.deviceGroups ?? [],
+		deviceGroups,
 	};
 }
 
@@ -175,7 +202,7 @@ function decodeTeams(
 	results: readonly unknown[],
 	groupId: string,
 	teamIds: readonly string[],
-	supplement: Supplement,
+	fixtureRecoveryByTeam: FixtureRecovery | undefined,
 ): AudienceTeam[] {
 	if (teamIds.length === 0) return [];
 	const storage = results.slice(0, TEAM_STORAGE.length);
@@ -188,7 +215,7 @@ function decodeTeams(
 		return [];
 	return teamIds.flatMap((teamId, index) => {
 		const start = TEAM_STORAGE.length + index * 4;
-		const recovery = supplement.recoveryByTeam?.get(teamId) ?? null;
+		const recovery = fixtureRecoveryByTeam?.get(teamId) ?? null;
 		const team = readTeam(results.slice(start, start + 4), groupId, teamId, recovery);
 		return team ? [team] : [];
 	});
