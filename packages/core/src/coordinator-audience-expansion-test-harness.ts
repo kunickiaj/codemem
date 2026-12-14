@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
 	type AccessPreviewFixture,
 	revoke,
@@ -8,13 +8,15 @@ import {
 } from "./coordinator-access-preview-test-harness.js";
 import {
 	type AudienceBoundary,
-	type AudienceDeviceGroup,
 	type AudiencePin,
 	type AudienceRecovery,
 	type CoordinatorAudienceEntry,
 	expandCoordinatorAudience,
 } from "./coordinator-audience-expansion.js";
-import { planCoordinatorAudienceSnapshot } from "./coordinator-audience-snapshot.js";
+import {
+	planFixtureAudienceRead,
+	previewCoordinatorAudienceForTests,
+} from "./coordinator-audience-plan-test-support.js";
 
 type Fixture = AccessPreviewFixture;
 type Scope = Awaited<ReturnType<typeof seedScope>>;
@@ -98,37 +100,8 @@ async function capture(
 	boundary: AudienceBoundary,
 	audience: readonly CoordinatorAudienceEntry[],
 ) {
-	const plan = planCoordinatorAudienceSnapshot({
-		...boundary,
-		teamIds: audience.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
-	});
-	const values = [boundary.scopeId];
-	const results = await db.batch([
-		...plan.statements,
-		{
-			sql: `SELECT owner_id, device_group_id, pins FROM audience_fixture_groups WHERE scope_id = ?`,
-			values,
-			read: true,
-		},
-		{
-			sql: `SELECT team_id, evidence FROM audience_fixture_recovery WHERE scope_id = ?`,
-			values,
-			read: true,
-		},
-	]);
-	const [groups, recovery] = results.slice(-2) as [
-		{ results: { owner_id: string; device_group_id: string; pins: string }[] },
-		{ results: { team_id: string; evidence: string }[] },
-	];
-	const deviceGroups: AudienceDeviceGroup[] = groups.results.map((row) => ({
-		ownerIdentityId: row.owner_id,
-		deviceGroupId: row.device_group_id,
-		pins: JSON.parse(row.pins),
-	}));
-	const recoveryByTeam = new Map<string, AudienceRecovery>(
-		recovery.results.map((row) => [row.team_id, JSON.parse(row.evidence)]),
-	);
-	return plan.decode(results.slice(0, -2), { deviceGroups, recoveryByTeam });
+	const plan = planFixtureAudienceRead(boundary, audience);
+	return plan.decode(await db.batch(plan.statements));
 }
 
 async function derive(
@@ -244,6 +217,224 @@ function registerDeviceGroups(run: Run) {
 }
 
 const VERIFIED = { kind: "verified", deniedDeviceIds: [] } as const;
+
+type PlanInput = Parameters<typeof previewCoordinatorAudienceForTests>[1];
+const NO_PREVIEW = { kind: "unavailable", memoryCounts: null };
+
+async function previewPlanWithoutChanges(db: Fixture, input: PlanInput) {
+	const before = await snapshot(db, ["audience_fixture_groups", "audience_fixture_recovery"]);
+	let batches = 0;
+	const outcome = await previewCoordinatorAudienceForTests(
+		{
+			batch(statements) {
+				batches++;
+				expect(statements.every(({ read, sql }) => read && /^SELECT\b/u.test(sql))).toBe(true);
+				return db.batch(statements);
+			},
+		},
+		input,
+	);
+	expect(batches).toBe(1);
+	expect(await snapshot(db, ["audience_fixture_groups", "audience_fixture_recovery"])).toEqual(
+		before,
+	);
+	return outcome;
+}
+
+function registerAudiencePlanOverlap(run: Run) {
+	it("compares actual live membership against one exact set from overlapping Team, Identity and group entries", () =>
+		run(async (db, scope, key) => {
+			const kept = await seedDevice(db, scope, "kept", key(), { membership: true });
+			const lost = await seedDevice(db, scope, "lost", key(), { membership: true });
+			const identityGain = await seedDevice(db, scope, "gain-a", key(), {
+				identityId: kept.identityId,
+			});
+			const groupGain = await seedDevice(db, scope, "gain-b", key());
+			const teamGain = await seedDevice(db, scope, "gain-c", key());
+			const foreignGroupDevice = await seedDevice(db, scope, "foreign-owner", key());
+			const revoked = await seedDevice(db, scope, "revoked", key(), { membership: true });
+			await revoke(db, revoked, "ed25519_key");
+			await db.query("INSERT INTO request_nonces VALUES (?, 'seen', 'then')", kept.deviceId);
+			await seedGroup(db, scope, groupGain.identityId, [groupGain.entry]);
+			await seedGroup(db, scope, foreignGroupDevice.identityId, [foreignGroupDevice.entry]);
+			const teamId = `${db.prefix}-team`;
+			await seedTeam(db, scope, teamId, teamGain, "reviewed_allowlist", VERIFIED);
+			await seedChoice(db, teamId, teamGain.entry, "included");
+			const audience = [
+				group(groupGain.identityId),
+				team(teamId),
+				identity(kept.identityId),
+				groupGain.entry,
+				team(teamId),
+			];
+			expect(
+				await previewPlanWithoutChanges(db, {
+					...scope,
+					desiredAudience: audience,
+					expectedMembership: { scopeEpoch: 2, deviceIds: [lost.deviceId, kept.deviceId] },
+				}),
+			).toEqual({
+				kind: "test_preview",
+				plan: {
+					boundary: {
+						scopeId: scope.scopeId,
+						groupId: scope.groupId,
+						coordinatorId: scope.coordinatorId,
+					},
+					audience,
+					current: { scopeEpoch: 2, deviceIds: [kept.deviceId, lost.deviceId] },
+					proposedDeviceIds: [
+						identityGain.deviceId,
+						groupGain.deviceId,
+						teamGain.deviceId,
+						kept.deviceId,
+					],
+				},
+				preview: {
+					kind: "preview",
+					gainingDeviceIds: [identityGain.deviceId, groupGain.deviceId, teamGain.deviceId],
+					losingDeviceIds: [lost.deviceId],
+					deviceCounts: { current: 2, proposed: 4, gaining: 3, losing: 1 },
+					memoryCounts: null,
+				},
+			});
+		}));
+}
+
+function registerAudiencePlanEmpty(run: Run) {
+	it("reports losses for an explicit empty audience and for a verified empty owner group", () =>
+		run(async (db, scope, key) => {
+			const a = await seedDevice(db, scope, "a", key(), { membership: true });
+			await seedGroup(db, scope, a.identityId, []);
+			for (const desiredAudience of [[], [group(a.identityId)]]) {
+				expect(await previewPlanWithoutChanges(db, { ...scope, desiredAudience })).toMatchObject({
+					kind: "test_preview",
+					plan: { proposedDeviceIds: [] },
+					preview: {
+						gainingDeviceIds: [],
+						losingDeviceIds: [a.deviceId],
+						deviceCounts: { current: 1, proposed: 0, gaining: 0, losing: 1 },
+						memoryCounts: null,
+					},
+				});
+			}
+		}));
+}
+
+function registerAudiencePlanFailures(run: Run) {
+	it("requires both the expected membership epoch and device set to match", () =>
+		run(async (db, scope, key) => {
+			const a = await seedDevice(db, scope, "a", key(), { membership: true });
+			await db.query("INSERT INTO request_nonces VALUES (?, 'seen', 'then')", a.deviceId);
+			for (const expectedMembership of [
+				{ scopeEpoch: 1, deviceIds: [a.deviceId] },
+				{ scopeEpoch: 2, deviceIds: [] },
+			]) {
+				expect(
+					await previewPlanWithoutChanges(db, {
+						...scope,
+						desiredAudience: [],
+						expectedMembership,
+					}),
+				).toEqual(NO_PREVIEW);
+			}
+		}));
+
+	it("reports no diff on missing group or recovery authority or a stale group pin", () =>
+		run(async (db, scope, key) => {
+			const a = await seedDevice(db, scope, "a", key(), { membership: true });
+			const teamId = `${db.prefix}-team`;
+			await seedTeam(db, scope, teamId, a, "person_all_devices", null);
+			await seedGroup(db, scope, a.identityId, [{ ...a.entry, ownershipBindingId: "stale" }]);
+			for (const incomplete of [
+				team(teamId),
+				group(a.identityId),
+				group("unknown"),
+				identity("unknown"),
+			]) {
+				expect(
+					await previewPlanWithoutChanges(db, { ...scope, desiredAudience: [a.entry, incomplete] }),
+				).toEqual(NO_PREVIEW);
+			}
+		}));
+
+	it("does not mistake a membership with missing enrollment for an empty baseline", () =>
+		run(async (db, scope, key) => {
+			await seedDevice(db, scope, "a", key(), { membership: true, otherGroup: true });
+			expect(await previewPlanWithoutChanges(db, { ...scope, desiredAudience: [] })).toEqual(
+				NO_PREVIEW,
+			);
+		}));
+
+	it("does not treat a recovery fixture alone as an adopted Team", () =>
+		run(async (db, scope, key) => {
+			await seedDevice(db, scope, "a", key(), { membership: true });
+			const teamId = `${db.prefix}-team`;
+			await db.query(
+				"INSERT INTO audience_fixture_recovery VALUES (?, ?, ?)",
+				scope.scopeId,
+				teamId,
+				JSON.stringify(VERIFIED),
+			);
+			expect(
+				await previewPlanWithoutChanges(db, { ...scope, desiredAudience: [team(teamId)] }),
+			).toEqual(NO_PREVIEW);
+		}));
+}
+
+function registerAudiencePlanSnapshot(run: Run) {
+	it("reports no diff when the transaction result is missing a read", () =>
+		run(async (db, scope, key) => {
+			await seedDevice(db, scope, "a", key(), { membership: true });
+			const truncated: Fixture = {
+				...db,
+				batch: async (statements) => (await db.batch(statements)).slice(0, -1),
+			};
+			expect(await previewPlanWithoutChanges(truncated, { ...scope, desiredAudience: [] })).toEqual(
+				NO_PREVIEW,
+			);
+		}));
+
+	it("uses both sides of the captured comparison after memberships and enrollments change", () =>
+		run(async (db, scope, key) => {
+			const a = await seedDevice(db, scope, "a", key(), { membership: true });
+			const b = await seedDevice(db, scope, "b", key());
+			const input = { ...scope, desiredAudience: [identity(b.identityId)] };
+			let batches = 0;
+			const outcome = await previewCoordinatorAudienceForTests(
+				{
+					async batch(statements) {
+						batches++;
+						const captured = await db.batch(statements);
+						// Simulate changes immediately after the transaction, before decoding.
+						await db.query(
+							"UPDATE coordinator_scopes SET membership_epoch = 3 WHERE scope_id = ?",
+							scope.scopeId,
+						);
+						await db.query(
+							"UPDATE enrolled_devices SET enabled = 0 WHERE device_id = ?",
+							b.deviceId,
+						);
+						return captured;
+					},
+				},
+				input,
+			);
+			expect(batches).toBe(1);
+			expect(outcome).toMatchObject({
+				kind: "test_preview",
+				plan: {
+					current: { scopeEpoch: 2, deviceIds: [a.deviceId] },
+					proposedDeviceIds: [b.deviceId],
+				},
+				preview: { gainingDeviceIds: [b.deviceId], losingDeviceIds: [a.deviceId] },
+			});
+			expect(await previewPlanWithoutChanges(db, input)).toMatchObject({
+				kind: "test_preview",
+				plan: { current: { scopeEpoch: 3, deviceIds: [] }, proposedDeviceIds: [] },
+			});
+		}));
+}
 
 function registerTeamModes(run: Run) {
 	it.each(["person_all_devices", "reviewed_allowlist"] as const)(
@@ -372,4 +563,10 @@ export function registerAudienceExpansionTests(
 	registerTeamModes(run);
 	registerMalformedRecovery(run);
 	registerTeamNegatives(run);
+	describe("audience plan", () => {
+		registerAudiencePlanOverlap(run);
+		registerAudiencePlanEmpty(run);
+		registerAudiencePlanFailures(run);
+		registerAudiencePlanSnapshot(run);
+	});
 }
