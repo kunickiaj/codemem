@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { connectCoordinator, initializeBaseSchema } from "./better-sqlite-coordinator-store.js";
 import { TeamRosterOperations } from "./coordinator-team-roster.js";
+import { registerTeamRosterCurrentChoicesTests } from "./coordinator-team-roster-current-choices-test-harness.js";
 import {
 	TEAM_ROSTER_MIGRATION_NAME,
 	TEAM_ROSTER_SCHEMA_SQL,
@@ -43,6 +44,7 @@ describe("SQLite Team roster storage", () => {
 		}
 	});
 	registerTeamRosterContract(test);
+	registerTeamRosterCurrentChoicesTests(test);
 });
 
 const TEAM = { teamId: "team-old", groupId: "group-old" };
