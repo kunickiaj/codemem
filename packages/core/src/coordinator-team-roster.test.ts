@@ -9,25 +9,11 @@ import {
 	TEAM_ROSTER_MIGRATION_NAME,
 	TEAM_ROSTER_SCHEMA_SQL,
 } from "./coordinator-team-roster-schema.js";
+import { sqliteRosterBatch } from "./coordinator-team-roster-sqlite-test-fixture.js";
 import {
 	registerTeamRosterContract,
 	teamRosterHarness,
 } from "./coordinator-team-roster-test-harness.js";
-
-function sqliteBatch(db: Database.Database): ConstructorParameters<typeof TeamRosterOperations>[0] {
-	return {
-		batch: async (statements) =>
-			db
-				.transaction(() =>
-					statements.map(({ sql, values, read }) => {
-						const prepared = db.prepare(sql);
-						if (read) return { results: prepared.all(...values) };
-						return { meta: { changes: prepared.run(...values).changes } };
-					}),
-				)
-				.immediate(),
-	};
-}
 
 describe("SQLite Team roster storage", () => {
 	const test = teamRosterHarness(async (use) => {
@@ -36,7 +22,7 @@ describe("SQLite Team roster storage", () => {
 			initializeBaseSchema(db);
 			await use({
 				prefix: "sqlite-roster",
-				...sqliteBatch(db),
+				...sqliteRosterBatch(db),
 			});
 		} finally {
 			db.close();
@@ -96,7 +82,7 @@ it("reopens a populated SQLite predecessor with the same empty roster schema as 
 		expect(rosterDefinitions(upgraded)).toHaveLength(3);
 		expect(rosterDefinitions(upgraded)).toEqual(rosterDefinitions(fresh));
 		expect(oldState(upgraded)).toEqual(before);
-		expect(await new TeamRosterOperations(sqliteBatch(upgraded)).read(TEAM)).toBeNull();
+		expect(await new TeamRosterOperations(sqliteRosterBatch(upgraded)).read(TEAM)).toBeNull();
 	} finally {
 		if (predecessor.open) predecessor.close();
 		upgraded?.close();
@@ -118,7 +104,7 @@ it.each([
 		try {
 			db.exec("DROP TABLE coordinator_team_device_choices");
 			if (replacement) db.exec(replacement);
-			const store = new TeamRosterOperations(sqliteBatch(db));
+			const store = new TeamRosterOperations(sqliteRosterBatch(db));
 			const contents = {
 				deviceMode: "person_all_devices",
 				memberIdentityIds: [],
