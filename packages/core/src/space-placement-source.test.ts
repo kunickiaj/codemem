@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
-import { readVerifiedSpacePlacement } from "./space-placement-source.test-support.js";
+import { readVerifiedSpacePlacement } from "./space-placement-source.js";
 
 const SPACE_A = "scope-alpha";
 const SPACE_B = "scope-beta";

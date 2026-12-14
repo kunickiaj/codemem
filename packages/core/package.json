@@ -29,6 +29,11 @@
 			"import": "./dist/internal/relay-host.js",
 			"types": "./dist/internal/relay-host.d.ts"
 		},
+		"./internal/space-placement": {
+			"source": "./src/internal/space-placement.ts",
+			"import": "./dist/internal/space-placement.js",
+			"types": "./dist/internal/space-placement.d.ts"
+		},
 		"./internal/cloudflare-coordinator": {
 			"source": "./src/internal/cloudflare-coordinator.ts",
 			"import": "./dist/internal/cloudflare-coordinator.js",

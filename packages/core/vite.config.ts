@@ -28,6 +28,7 @@ export default defineConfig({
 				),
 				"internal/relay-runtime": resolve(import.meta.dirname, "src/internal/relay-runtime.ts"),
 				"internal/relay-host": resolve(import.meta.dirname, "src/internal/relay-host.ts"),
+				"internal/space-placement": resolve(import.meta.dirname, "src/internal/space-placement.ts"),
 			},
 			formats: ["es"],
 			fileName: (_format, entryName) => `${entryName}.js`,
