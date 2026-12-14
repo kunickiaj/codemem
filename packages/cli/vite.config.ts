@@ -28,6 +28,10 @@ export default defineConfig({
 				find: "@codemem/core/internal/relay-runtime",
 				replacement: resolve(import.meta.dirname, "../core/src/internal/relay-runtime.ts"),
 			},
+			{
+				find: "@codemem/core/internal/space-placement",
+				replacement: resolve(import.meta.dirname, "../core/src/internal/space-placement.ts"),
+			},
 			{ find: "@codemem/core", replacement: resolve(import.meta.dirname, "../core/src/index.ts") },
 			// Exact match only: `@codemem/mcp/stdio` and `/http` keep their own resolution.
 			{
