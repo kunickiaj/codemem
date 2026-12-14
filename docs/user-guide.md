@@ -29,6 +29,7 @@ other. Devices that both use relay can keep using it during the upgrade.
 | `0058_add_project_moves.sql` | The log of the automatic Project moves, which are retired. Nothing uses it. |
 | `0059_add_project_inventory.sql` | Project lists for the retired automatic Project moves. Nothing uses it. |
 | `0060_add_source_attachments.sql` | Records for a later Project cutover. Applying this migration doesn't start one. |
+| `0061_add_team_rosters.sql` | Empty tables for Team rosters. Applying this migration does not adopt any Teams or change access. |
 
 If you've already applied the beta.5 migrations, `0058` and `0059` are the two new migrations for `0.50.0-beta.6`.
 
@@ -74,7 +75,7 @@ and accepting an invitation keeps working. After recording the floor, roll back 
 
 ### Self-hosted coordinator (SQLite)
 
-`codemem coordinator serve` adds the same storage as migrations `0048` through `0060` when it opens its database
+`codemem coordinator serve` adds the same storage as migrations `0048` through `0061` when it opens its database
 file. It also fills the enrollment key IDs and the token digests, so there is no migration command to run.
 
 1. Stop the 0.49.1 coordinator before you start 0.50.0 on the same database, and never open that database with

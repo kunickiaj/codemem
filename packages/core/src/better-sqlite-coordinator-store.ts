@@ -417,6 +417,10 @@ import {
 	TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL,
 	TeamMemberRemovalOperations,
 } from "./coordinator-team-member-removals.js";
+import {
+	TEAM_ROSTER_SCHEMA_SQL,
+	TEAM_ROSTER_STORAGE_PRESENT_SQL,
+} from "./coordinator-team-roster-schema.js";
 import { readCodememConfigFile } from "./observer-config.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -1206,6 +1210,8 @@ function initializePostStageStorage(db: DatabaseType): void {
 	if (db.prepare(PROJECT_INVENTORY_PRESENT).pluck().get() !== 1) db.exec(PROJECT_INVENTORY_SCHEMA);
 	if (db.prepare(SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(SOURCE_ATTACHMENT_SCHEMA_STATEMENTS.join(";\n"))).immediate();
+	if (db.prepare(TEAM_ROSTER_STORAGE_PRESENT_SQL).pluck().get() !== 1)
+		db.transaction(() => db.exec(TEAM_ROSTER_SCHEMA_SQL)).immediate();
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }

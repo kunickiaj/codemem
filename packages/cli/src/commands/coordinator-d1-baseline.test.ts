@@ -48,6 +48,7 @@ it("says that each migration after 0047 is recorded only when its objects exist"
 		"0058_add_project_moves.sql",
 		"0059_add_project_inventory.sql",
 		"0060_add_source_attachments.sql",
+		"0061_add_team_rosters.sql",
 	];
 	const unconditional = coordinatorD1BaselineMigrations("current").length - conditional.length;
 	expect(current?.[0]).toBe(
