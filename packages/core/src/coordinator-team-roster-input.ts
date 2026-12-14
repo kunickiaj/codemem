@@ -1,11 +1,12 @@
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 
-// Provisional until first exposure. Check actual Team sizes (legacy setup
-// supports 500 devices) and measure storage capacity before picking wire limits.
-export const TEAM_ROSTER_MAX_BODY_BYTES = 64 * 1024;
-export const TEAM_ROSTER_MAX_MEMBERS = 32;
-export const TEAM_ROSTER_MAX_DEVICE_CHOICES = 32;
+// Match the legacy setup device ceiling. Allow fully escaped JSON for both
+// full lists. Storage re-encodes the decoded lists, so wire escaping does not
+// grow the SQL bindings. These are roster input limits, not fan-out limits.
+export const TEAM_ROSTER_MAX_BODY_BYTES = 3 * 1024 * 1024;
+export const TEAM_ROSTER_MAX_MEMBERS = 500;
+export const TEAM_ROSTER_MAX_DEVICE_CHOICES = 500;
 
 const REQUEST_FIELDS = [
 	"team_id",

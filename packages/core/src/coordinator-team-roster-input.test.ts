@@ -3,8 +3,8 @@ import {
 	parseTeamRosterRequest,
 	TEAM_ROSTER_MAX_BODY_BYTES,
 	TEAM_ROSTER_MAX_DEVICE_CHOICES,
-	TEAM_ROSTER_MAX_MEMBERS,
 } from "./coordinator-team-roster-input.js";
+import { LEGACY_TEAM_SETUP_MAX_DEVICES } from "./legacy-team-setup-limits.js";
 
 const CHOICE = {
 	device_id: "device:a",
@@ -114,28 +114,31 @@ describe("Team roster request", () => {
 				],
 			},
 		],
-		[
-			"too many members",
-			{
-				...REQUEST,
-				member_identity_ids: Array.from(
-					{ length: TEAM_ROSTER_MAX_MEMBERS + 1 },
-					(_, i) => `identity:${i}`,
-				),
-			},
-		],
-		[
-			"too many choices",
-			{
-				...REQUEST,
-				device_choices: Array.from({ length: TEAM_ROSTER_MAX_DEVICE_CHOICES + 1 }, (_, i) => ({
-					...CHOICE,
-					device_id: `device:${i}`,
-				})),
-			},
-		],
 	])("rejects %s", (_label, input) => {
 		expect(parse(input)).toEqual(INVALID);
+	});
+
+	it("accepts 500 members and rejects the 501st", () => {
+		const ids = Array.from({ length: 501 }, (_, i) => `identity:${i}`);
+		expect(parse({ ...REQUEST, member_identity_ids: ids.slice(0, 500) })).toMatchObject({
+			ok: true,
+		});
+		expect(parse({ ...REQUEST, member_identity_ids: ids })).toEqual(INVALID);
+	});
+
+	it("accepts 500 device choices and rejects the 501st", () => {
+		const choices = Array.from({ length: 501 }, (_, i) => ({
+			...CHOICE,
+			device_id: `device:${i}`,
+		}));
+		expect(parse({ ...REQUEST, device_choices: choices.slice(0, 500) })).toMatchObject({
+			ok: true,
+		});
+		expect(parse({ ...REQUEST, device_choices: choices })).toEqual(INVALID);
+	});
+
+	it("matches the legacy Team setup device limit", () => {
+		expect(TEAM_ROSTER_MAX_DEVICE_CHOICES).toBe(LEGACY_TEAM_SETUP_MAX_DEVICES);
 	});
 });
 
@@ -210,6 +213,7 @@ describe("Team roster wire bytes", () => {
 	});
 
 	it("caps raw bytes before parsing, including a multibyte ID and trailing whitespace", () => {
+		expect(TEAM_ROSTER_MAX_BODY_BYTES).toBe(3 * 1024 * 1024);
 		const json = JSON.stringify({ ...REQUEST, team_id: "團隊" });
 		const exact = json + " ".repeat(TEAM_ROSTER_MAX_BODY_BYTES - encode(json).byteLength);
 		expect(parseTeamRosterRequest(encode(exact))).toMatchObject({ ok: true });
