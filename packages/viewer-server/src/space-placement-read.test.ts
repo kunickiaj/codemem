@@ -4,13 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	connect,
-	coordinatorAdminRefusedHere,
 	initTestSchema,
 	MemoryStore,
 	putRecipientPolicyDenyOverlay,
 	readCodememConfigFile,
 } from "@codemem/core";
-import { Hono } from "hono";
+import type { Hono } from "hono";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	enrollFixtureSigningKey,
@@ -18,12 +17,8 @@ import {
 } from "../../core/src/managed-scope-test-fixtures.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "../../core/src/project.js";
 import { createApp } from "./index.js";
-import { originGuard, preflightHandler } from "./middleware.js";
-import { registerNetworkAdminGuard, VIEWER_NETWORK_ADMIN_ENV } from "./network-admin-guard.js";
-import { spacePlacementGetHandler } from "./routes/space-placement.js";
-import { installRecipientAccessChangeGate } from "./routes/sync.js";
-import { TEAM_SETUP_ROUTE_PREFIX } from "./routes/team-setup.js";
-import { type ViewerAuthorityOptions, viewerAuthorityGuard } from "./viewer-authority.js";
+import { VIEWER_NETWORK_ADMIN_ENV } from "./network-admin-guard.js";
+import { SPACE_PLACEMENT_PATH } from "./routes/space-placement.js";
 
 const DEVICE = "fixture-device";
 const COORDINATOR = "https://coordinator.example.test";
@@ -33,7 +28,6 @@ const EMPTY = "fixture-empty-scope";
 const HIDDEN = "fixture-hidden-scope";
 const REPO = "https://git.example.test/org/ledger.git";
 const TIME = "2026-12-01T00:00:00.000Z";
-const PATH = "/api/sync/space-placement";
 const HOST = "127.0.0.1:38888";
 const UNAVAILABLE = { error: "space_placement_unavailable" };
 
@@ -52,6 +46,8 @@ beforeEach(async () => {
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
 	vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, undefined);
+	writeFileSync(join(directory, "index.html"), "<title>Fixture Viewer</title>");
+	vi.stubEnv("CODEMEM_VIEWER_STATIC_DIR", directory);
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(() => {
@@ -111,17 +107,13 @@ function addMemory(scopeId: string, name: string, repository: string | null = RE
 }
 
 function disposableViewer({ network = false } = {}) {
-	const listener = { host: network ? "0.0.0.0" : "127.0.0.1", port: 38888 };
-	const viewerAuthority: ViewerAuthorityOptions = { getListenerAddress: () => listener };
-	const app = new Hono();
-	const unsafeGetPathPrefixes = [TEAM_SETUP_ROUTE_PREFIX];
-	app.use("*", viewerAuthorityGuard(viewerAuthority));
-	app.use("*", preflightHandler());
-	app.use("*", originGuard({ unsafeGetPathPrefixes }));
-	registerNetworkAdminGuard(app, { viewerAuthority, unsafeGetPathPrefixes });
+	const host = network ? "0.0.0.0" : "127.0.0.1";
 	const getStore = vi.fn(() => store);
-	installRecipientAccessChangeGate(app, getStore);
-	app.get(PATH, spacePlacementGetHandler(getStore));
+	const app = createApp({
+		spacePlacementPreview: true,
+		storeFactory: getStore,
+		viewerAuthority: { getListenerAddress: () => ({ host, address: host, port: 38888 }) },
+	});
 	return { app, getStore };
 }
 
@@ -145,7 +137,9 @@ async function readWithoutWrites(
 	const keysBefore = keySnapshot();
 	store.db.pragma("query_only = ON");
 	try {
-		const response = await app.request(`http://${HOST}${PATH}${suffix}`, { headers });
+		const response = await app.request(`http://${HOST}${SPACE_PLACEMENT_PATH}${suffix}`, {
+			headers,
+		});
 		expect(store.db.serialize().equals(before)).toBe(true);
 		expect(keySnapshot()).toEqual(keysBefore);
 		expect(globalThis.fetch).not.toHaveBeenCalled();
@@ -325,24 +319,25 @@ it("checks loopback authority before reading the store and withholds cross-origi
 	expect(response.headers.has("Access-Control-Allow-Origin")).toBe(false);
 });
 
-it("inherits the network Viewer's read policy and admin-secret suppression", async () => {
+it("does not call the placement handler on the network Viewer, even with its admin override", async () => {
+	vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "1");
 	const { app, getStore } = disposableViewer({ network: true });
-	getStore.mockImplementation(() => {
-		expect(coordinatorAdminRefusedHere()).toBe(true);
-		return store;
-	});
 	const response = await readWithoutWrites(app);
-
-	expect(response.status).toBe(200);
-	expect(getStore).toHaveBeenCalledOnce();
-});
-
-it("does not register the handler in the normal Viewer", async () => {
-	writeFileSync(join(directory, "index.html"), "<title>Fixture Viewer</title>");
-	vi.stubEnv("CODEMEM_VIEWER_STATIC_DIR", directory);
-	const getStore = vi.fn(() => store);
-	const response = await readWithoutWrites(createApp({ storeFactory: getStore }));
 
 	expect(response.status).toBe(404);
 	expect(getStore).not.toHaveBeenCalled();
 });
+
+it.each(["127.0.0.1", "0.0.0.0"])(
+	"does not register placement in the normal Viewer on %s",
+	async (host) => {
+		const getStore = vi.fn(() => store);
+		const viewerAuthority = { getListenerAddress: () => ({ host, address: host, port: 38888 }) };
+		const response = await readWithoutWrites(
+			createApp({ storeFactory: getStore, viewerAuthority }),
+		);
+
+		expect(response.status).toBe(404);
+		expect(getStore).not.toHaveBeenCalled();
+	},
+);

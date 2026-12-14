@@ -45,6 +45,7 @@ function loopbackAliases(hostname: string): readonly string[] | null {
 
 function listenerPolicy(
 	options: ViewerAuthorityOptions,
+	{ requireBoundAddress = false }: { requireBoundAddress?: boolean } = {},
 ): { aliases: readonly string[] | null; port: number } | null {
 	try {
 		const address = options.getListenerAddress();
@@ -54,6 +55,7 @@ function listenerPolicy(
 		const hostname = listenerHostname(address.host);
 		if (!hostname) return null;
 		if (address.address === undefined) {
+			if (requireBoundAddress) return null;
 			return { aliases: loopbackAliases(hostname), port: address.port };
 		}
 		if (typeof address.address !== "string" || !isIP(address.address)) return null;
@@ -80,8 +82,9 @@ function listenerPolicy(
  */
 export function viewerListenerReach(
 	options: ViewerAuthorityOptions,
+	policyOptions?: { requireBoundAddress?: boolean },
 ): "this_machine" | "network" | null {
-	const policy = listenerPolicy(options);
+	const policy = listenerPolicy(options, policyOptions);
 	if (!policy) return null;
 	return policy.aliases ? "this_machine" : "network";
 }

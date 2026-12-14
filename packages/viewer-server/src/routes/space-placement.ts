@@ -2,9 +2,10 @@ import type { MemoryStore } from "@codemem/core";
 import { readSpacePlacementPanel } from "@codemem/core/internal/space-placement";
 import type { Context } from "hono";
 
+export const SPACE_PLACEMENT_PATH = "/api/sync/space-placement";
 const UNAVAILABLE = { error: "space_placement_unavailable" };
 
-/** Unregistered. Mount only behind the Viewer request guards in disposable apps. */
+/** Read using the Viewer store's actual identity, after request authorization. */
 export function spacePlacementGetHandler(getStore: () => MemoryStore) {
 	return (c: Context) => {
 		c.header("Cache-Control", "no-store");
