@@ -1,4 +1,10 @@
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import {
+	currentTeamRosterChoiceEvidenceRead,
+	currentTeamRosterChoicesPredicate,
+	type TeamRosterChoiceEvidence,
+	verifyTeamRosterChoiceEvidence,
+} from "./coordinator-team-roster-choice-evidence.js";
 import { TEAM_ROSTER_STORAGE_PRESENT_SQL } from "./coordinator-team-roster-schema.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 
@@ -6,6 +12,8 @@ interface TeamGroup {
 	teamId: string;
 	groupId: string;
 }
+
+type ChoiceTarget = TeamGroup & { coordinatorId: string };
 
 interface TeamRosterChoice {
 	deviceId: string;
@@ -31,6 +39,8 @@ export type TeamRoster = TeamGroup & RosterHeader & TeamRosterContents;
 
 type Batch = Pick<DeviceRemovalBackend, "batch">;
 type Statement = Parameters<Batch["batch"]>[0][number];
+type EvidencePredicate = ReturnType<typeof currentTeamRosterChoicesPredicate>;
+type RosterWrite = { adoptedByDeviceId: string } | { expectedRevision: number };
 
 const BINDING_SOURCE = "FROM coordinator_team_group_bindings WHERE team_id = ? AND group_id = ?";
 const BOUND_TEAM = `SELECT team_id ${BINDING_SOURCE}`;
@@ -44,8 +54,7 @@ const HEADER = `SELECT revision, device_mode AS deviceMode,
 
 const ADOPT = `INSERT INTO coordinator_teams
  (team_id, revision, device_mode, adopted_by_device_id, adopted_at)
- SELECT team_id, 0, ?, ?, ? ${BINDING_SOURCE}
- ON CONFLICT (team_id) DO NOTHING`;
+ SELECT team_id, 0, ?, ?, ? ${BINDING_SOURCE}`;
 
 const WRITE_REVISION = `UPDATE coordinator_teams SET revision = revision + 1, device_mode = ?
  WHERE team_id = (${BOUND_TEAM}) AND revision = ?`;
@@ -101,6 +110,21 @@ export function teamRosterReadResult(
 	};
 }
 
+function writeRevision(write: RosterWrite): number {
+	if ("adoptedByDeviceId" in write) {
+		if (!isStrictRecipientPolicyId(write.adoptedByDeviceId)) throw new Error("invalid_input");
+		return 0;
+	}
+	const { expectedRevision } = write;
+	if (
+		!Number.isSafeInteger(expectedRevision) ||
+		expectedRevision < 1 ||
+		expectedRevision === Number.MAX_SAFE_INTEGER
+	)
+		throw new Error("invalid_input");
+	return expectedRevision;
+}
+
 function checkWrite(results: unknown[], revision: number): number {
 	const [write, binding, roster] = results.slice(-3);
 	const changes = (write as { meta?: { changes?: unknown } } | null)?.meta?.changes;
@@ -112,41 +136,81 @@ function checkWrite(results: unknown[], revision: number): number {
 	throw new Error("team_roster_revision_conflict");
 }
 
+function rosterMutation(evidence?: EvidencePredicate) {
+	return (sql: string, values: Statement["values"]): Statement => {
+		if (!evidence) return { sql, values };
+		return { sql: `${sql} AND (${evidence.sql})`, values: [...values, ...evidence.values] };
+	};
+}
+
 function replaceContents(
 	target: [string, string],
 	revision: number,
 	contents: TeamRosterContents,
+	mutation: ReturnType<typeof rosterMutation>,
 ): Statement[] {
 	const current = [...target, revision];
 	return [
-		{
-			sql: `DELETE FROM coordinator_team_members WHERE team_id = ? AND EXISTS (${CURRENT_REVISION})`,
-			values: [target[0], ...current],
-		},
-		{
-			sql: `DELETE FROM coordinator_team_device_choices WHERE team_id = ? AND EXISTS (${CURRENT_REVISION})`,
-			values: [target[0], ...current],
-		},
-		{
-			sql: `INSERT INTO coordinator_team_members (team_id, identity_id)
+		mutation(
+			`DELETE FROM coordinator_team_members WHERE team_id = ? AND EXISTS (${CURRENT_REVISION})`,
+			[target[0], ...current],
+		),
+		mutation(
+			`DELETE FROM coordinator_team_device_choices WHERE team_id = ? AND EXISTS (${CURRENT_REVISION})`,
+			[target[0], ...current],
+		),
+		mutation(
+			`INSERT INTO coordinator_team_members (team_id, identity_id)
 			 SELECT ?, value FROM json_each(?) WHERE EXISTS (${CURRENT_REVISION})`,
-			values: [target[0], JSON.stringify(contents.memberIdentityIds), ...current],
-		},
-		{
-			sql: `INSERT INTO coordinator_team_device_choices
+			[target[0], JSON.stringify(contents.memberIdentityIds), ...current],
+		),
+		mutation(
+			`INSERT INTO coordinator_team_device_choices
 			 (team_id, device_id, ownership_binding_id, key_fingerprint, decision)
 			 SELECT ?, value ->> '$.deviceId', value ->> '$.ownershipBindingId',
 			  value ->> '$.keyFingerprint', value ->> '$.decision'
 			 FROM json_each(?) WHERE EXISTS (${CURRENT_REVISION})`,
-			values: [target[0], JSON.stringify(contents.deviceChoices), ...current],
-		},
-		{ sql: WRITE_REVISION, values: [contents.deviceMode, ...current] },
+			[target[0], JSON.stringify(contents.deviceChoices), ...current],
+		),
+		mutation(WRITE_REVISION, [contents.deviceMode, ...current]),
 		{ sql: BOUND_TEAM, values: target, read: true },
 		{ sql: ROSTER, values: target, read: true },
 	];
 }
 
-/** Internal storage only. Choice pins record intent; they do not verify ownership or grant access. */
+function snapshotContents(contents: TeamRosterContents): TeamRosterContents {
+	return {
+		deviceMode: contents.deviceMode,
+		memberIdentityIds: [...contents.memberIdentityIds],
+		deviceChoices: Array.from(
+			contents.deviceChoices,
+			({ deviceId, ownershipBindingId, keyFingerprint, decision }) => ({
+				deviceId,
+				ownershipBindingId,
+				keyFingerprint,
+				decision,
+			}),
+		),
+	};
+}
+
+async function verifyChoice(
+	{ deviceId, ownershipBindingId, keyFingerprint }: TeamRosterChoice,
+	result: unknown,
+) {
+	const found = rows<TeamRosterChoiceEvidence>(result);
+	const evidence = await verifyTeamRosterChoiceEvidence(
+		found.length === 1 ? (found[0] ?? null) : null,
+		keyFingerprint,
+	);
+	// JSON extraction in SQLite need not preserve text after an embedded NUL.
+	// Ownership IDs already have a database constraint against it.
+	if (!evidence || evidence.publicKey.includes("\0")) throw new Error("team_roster_stale_evidence");
+	const { identityId, keyId, publicKey } = evidence;
+	return { deviceId, ownershipBindingId, keyFingerprint, identityId, keyId, publicKey };
+}
+
+/** Internal storage only. Plain writes record pins without verifying them. No write grants access. */
 export class TeamRosterOperations {
 	constructor(
 		private readonly backend: Batch,
@@ -176,17 +240,7 @@ export class TeamRosterOperations {
 	}
 
 	async adopt(target: TeamGroup, contents: TeamRosterContents, deviceId: string): Promise<number> {
-		const binding = key(target);
-		if (!isStrictRecipientPolicyId(deviceId)) throw new Error("invalid_input");
-		const adoptedAt = new Date(this.clock()).toISOString();
-		await this.requireStorage();
-		// Revision zero exists only inside the adoption batch. A second adoption
-		// cannot match it, even if it submitted the same device, time and roster.
-		const results = await this.runBatch([
-			{ sql: ADOPT, values: [contents.deviceMode, deviceId, adoptedAt, ...binding] },
-			...replaceContents(binding, 0, contents),
-		]);
-		return checkWrite(results, 0);
+		return this.writeRoster(target, contents, { adoptedByDeviceId: deviceId });
 	}
 
 	async edit(
@@ -194,17 +248,99 @@ export class TeamRosterOperations {
 		expectedRevision: number,
 		contents: TeamRosterContents,
 	): Promise<number> {
+		return this.writeRoster(target, contents, { expectedRevision });
+	}
+
+	/** Dormant: verifies only active choice pins. Does not verify the adopter or record a nonce. */
+	async adoptWithCurrentChoices(
+		target: ChoiceTarget,
+		contents: TeamRosterContents,
+		deviceId: string,
+	): Promise<number> {
+		return this.writeWithCurrentChoices(target, contents, { adoptedByDeviceId: deviceId });
+	}
+
+	/** Dormant: rejects stale pins, including exclusions. Historical exclusions need a policy. */
+	async editWithCurrentChoices(
+		target: ChoiceTarget,
+		expectedRevision: number,
+		contents: TeamRosterContents,
+	): Promise<number> {
+		return this.writeWithCurrentChoices(target, contents, { expectedRevision });
+	}
+
+	private async readChoiceEvidence(
+		{ groupId, coordinatorId }: ChoiceTarget,
+		choices: TeamRosterContents["deviceChoices"],
+	): Promise<EvidencePredicate> {
+		const reads = choices.map((choice) => {
+			const { sql, values } = currentTeamRosterChoiceEvidenceRead({
+				...choice,
+				groupId,
+				coordinatorId,
+			});
+			return { sql, values: [...values], read: true };
+		});
+		const results = reads.length ? await this.runBatch(reads) : [];
+		const verified = await Promise.all(
+			choices.map((choice, index) => verifyChoice(choice, results[index])),
+		);
+		return currentTeamRosterChoicesPredicate(groupId, coordinatorId, verified);
+	}
+
+	private async writeWithCurrentChoices(
+		target: ChoiceTarget,
+		input: TeamRosterContents,
+		write: RosterWrite,
+	): Promise<number> {
+		const { teamId, groupId, coordinatorId } = target;
+		if (!isStrictRecipientPolicyId(coordinatorId)) throw new Error("invalid_input");
+		// Use the same pins for verification and storage even across asynchronous reads.
+		const contents = snapshotContents(input);
+		return this.writeRoster({ teamId, groupId }, contents, write, { coordinatorId });
+	}
+
+	private async writeRoster(
+		target: TeamGroup,
+		contents: TeamRosterContents,
+		write: RosterWrite,
+		check?: { coordinatorId: string },
+	): Promise<number> {
 		const binding = key(target);
-		if (
-			!Number.isSafeInteger(expectedRevision) ||
-			expectedRevision < 1 ||
-			expectedRevision === Number.MAX_SAFE_INTEGER
-		)
-			throw new Error("invalid_input");
+		const revision = writeRevision(write);
+		const adoptedAt = revision === 0 ? new Date(this.clock()).toISOString() : "";
 		await this.requireStorage();
-		// D1 cannot branch between statements. Each child write checks the
-		// previous revision, and only the final write advances it.
-		const results = await this.runBatch(replaceContents(binding, expectedRevision, contents));
-		return checkWrite(results, expectedRevision);
+		const evidence = check
+			? await this.readChoiceEvidence({ ...target, ...check }, contents.deviceChoices)
+			: undefined;
+		const mutation = rosterMutation(evidence);
+		const statements: Statement[] = [];
+		if (evidence) {
+			statements.push({
+				sql: `SELECT (${evidence.sql}) AS current`,
+				values: [...evidence.values],
+				read: true,
+			});
+		}
+		if ("adoptedByDeviceId" in write) {
+			// Only this batch can see revision zero. A second adoption cannot match it.
+			const insert = mutation(ADOPT, [
+				contents.deviceMode,
+				write.adoptedByDeviceId,
+				adoptedAt,
+				...binding,
+			]);
+			statements.push({ ...insert, sql: `${insert.sql} ON CONFLICT (team_id) DO NOTHING` });
+		}
+		// The batch's own writes do not change the evidence. Every mutation also
+		// checks the team binding and only the last write advances the revision.
+		statements.push(...replaceContents(binding, revision, contents, mutation));
+		const results = await this.runBatch(statements);
+		if (evidence) {
+			const current = rows<{ current: number }>(results[0])[0]?.current;
+			if (current === 0) throw new Error("team_roster_stale_evidence");
+			if (current !== 1) throw new Error("team_roster_incomplete");
+		}
+		return checkWrite(results, revision);
 	}
 }
