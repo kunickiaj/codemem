@@ -5,6 +5,7 @@ import { Chip } from "../components/primitives/chip";
 import { TextInput } from "../components/primitives/text-input";
 import { RelativeTime } from "../components/RelativeTime";
 import type { AccountView } from "../lib/api/account";
+import { hasSpacePlacementPreview } from "../lib/api/space-placement";
 import type {
 	DeviceIdentityInventoryV1,
 	LegacyTeamSetupPendingCandidateSummaryV1,
@@ -43,6 +44,7 @@ import {
 	type TeamMemberRemovalActions,
 } from "./recipient-policy-team-member-removal";
 import { RecipientPolicyTeamSettings } from "./recipient-policy-team-settings";
+import { SharingSpaces } from "./sharing-spaces";
 import { teamSetupRecoveryReason } from "./team-setup-recovery";
 
 export interface RecipientPolicySharingOptions {
@@ -1403,6 +1405,7 @@ function RecipientPolicySharing(props: {
 					disabled until a refresh succeeds.
 				</p>
 			) : null}
+			{hasSpacePlacementPreview() && <SharingSpaces />}
 			<div
 				aria-label="Sharing views"
 				className="recipient-policy-sharing-tabs recipient-policy-sharing-responsive-tabs"

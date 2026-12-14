@@ -2,7 +2,6 @@ import { mkdtempSync, readFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { connect, initTestSchema, MemoryStore, readCodememConfigFile } from "@codemem/core";
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshManagedScopeFixture } from "../../core/src/managed-scope-test-fixtures.js";
@@ -14,52 +13,13 @@ import {
 	SPACE_PLACEMENT_TEST_PATH,
 } from "../../viewer-server/src/space-placement-loopback-test-fixture.js";
 import type { ViewerAuthorityOptions } from "../../viewer-server/src/viewer-authority.js";
-import {
-	SpacesPanel,
-	type SpacesPanelData,
-	type SpacesPanelState,
-} from "../src/components/spaces-panel.js";
+import { mountRecipientPolicySharing } from "../src/tabs/recipient-policy-sharing.js";
 
 const DEVICE = "fixture-space-device";
 const TIME = "2026-12-01T00:00:00.000Z";
 const REPOSITORY = "https://git.example.test/org/ledger.git";
 
-type ReadPlacement = () => Promise<Response>;
-
-function LoopbackSpacesPanel({ read }: { read: ReadPlacement }) {
-	const [state, setState] = useState<SpacesPanelState>({ status: "loading" });
-	const [attempt, setAttempt] = useState(0);
-	useEffect(() => {
-		let current = true;
-		const load = async () => {
-			try {
-				const response = await read();
-				if (!response.ok) throw new Error("Placement read failed");
-				const { spaces, reviewProjects } = (await response.json()) as Omit<
-					SpacesPanelData,
-					"localProjects"
-				>;
-				if (current)
-					setState({ status: "ready", data: { spaces, reviewProjects, localProjects: [] } });
-			} catch {
-				if (current) setState({ status: "unavailable" });
-			}
-		};
-		void load();
-		return () => {
-			current = false;
-		};
-	}, [attempt, read]);
-	return (
-		<SpacesPanel
-			state={state}
-			onRetry={() => {
-				setState({ status: "loading" });
-				setAttempt((previous) => previous + 1);
-			}}
-		/>
-	);
-}
+const CAPABILITY = 'meta[name="codemem-internal-space-placement"]';
 
 function addScope(db: MemoryStore["db"], id: string, label: string) {
 	db.prepare(
@@ -105,12 +65,48 @@ async function seedStore(dbPath: string, keysDir: string) {
 	}
 }
 
+async function mountSharingFromViewerShell(root: HTMLElement, origin: string) {
+	const loopbackFetch = globalThis.fetch;
+	const html = await loopbackFetch(`${origin}/`);
+	expect(html.status).toBe(200);
+	expect(html.headers.get("Cache-Control")).toBe("no-store");
+	const shell = new DOMParser().parseFromString(await html.text(), "text/html");
+	const marker = shell.head.querySelector(CAPABILITY);
+	if (marker) document.head.append(marker);
+
+	const responses: number[] = [];
+	const placementRead = vi.fn(async (init?: RequestInit) => {
+		const response = await loopbackFetch(`${origin}${SPACE_PLACEMENT_TEST_PATH}`, init);
+		responses.push(response.status);
+		return response;
+	});
+	vi.stubGlobal("fetch", (path: string, init?: RequestInit) =>
+		path === SPACE_PLACEMENT_TEST_PATH
+			? placementRead(init)
+			: Promise.resolve(new Response(null, { status: 404 })),
+	);
+	act(() =>
+		mountRecipientPolicySharing(root, [], {
+			version: 1,
+			identities: [],
+			teams: [],
+			teamMemberships: [],
+			identityDevices: [],
+			projectRecipients: [],
+		}),
+	);
+	return { responses, placementRead };
+}
+
 describe("Spaces placement over a disposable loopback Viewer", () => {
 	let root: HTMLDivElement;
 	let store: MemoryStore;
 	let keysDir: string;
 	let viewer: Awaited<ReturnType<typeof listenForPlacementTest>> | undefined;
-	const status = () => root.querySelector('[role="status"]')?.textContent;
+	const panel = () => root.querySelector<HTMLElement>(".spaces-panel");
+	const status = () => panel()?.querySelector('[role="status"]')?.textContent;
+	const summaries = () =>
+		Array.from(panel()?.querySelectorAll("summary") ?? [], (node) => node.textContent);
 
 	beforeEach(async () => {
 		vi.stubEnv("CODEMEM_DEVICE_ID", undefined);
@@ -139,60 +135,59 @@ describe("Spaces placement over a disposable loopback Viewer", () => {
 			act(() => render(null, root));
 			root.remove();
 		}
+		document.head.querySelector(CAPABILITY)?.remove();
 		try {
 			await viewer?.close();
 		} finally {
 			viewer = undefined;
 			await store?.closeAsync();
 			vi.unstubAllEnvs();
+			vi.unstubAllGlobals();
 		}
 	});
 
-	async function mountViewer() {
-		const started = await listenForPlacementTest(() => store);
-		viewer = started;
-		const responses: number[] = [];
-		await act(() =>
-			render(
-				<LoopbackSpacesPanel
-					read={async () => {
-						const response = await fetch(`${started.origin}${SPACE_PLACEMENT_TEST_PATH}`);
-						responses.push(response.status);
-						return response;
-					}}
-				/>,
-				root,
-			),
-		);
-		return responses;
+	async function mountViewer(options?: { enabled?: boolean }) {
+		viewer = await listenForPlacementTest(() => store, options);
+		return mountSharingFromViewerShell(root, viewer.origin);
 	}
+
+	it("keeps the existing Sharing views and does not probe placement without the capability", async () => {
+		const { placementRead } = await mountViewer({ enabled: false });
+		expect(document.head.querySelector(CAPABILITY)).toBeNull();
+		expect(panel()).toBeNull();
+		expect(
+			[...root.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent?.trim()),
+		).toEqual(["Teams 0", "Identities 0", "From other devices 0", "Invitations"]);
+		expect(placementRead).not.toHaveBeenCalled();
+	});
 
 	it("renders unavailable without an empty inventory, then reads verified placement on retry", async () => {
 		const key = join(keysDir, "device.key");
 		renameSync(key, `${key}.held`);
-		const responses = await mountViewer();
+		const { responses } = await mountViewer();
+		expect(status()).toBe("Loading Spaces…");
+		expect(
+			[...root.querySelectorAll("h2")].filter((heading) => heading.textContent === "Spaces"),
+		).toHaveLength(1);
 		await vi.waitFor(() => expect(status()).toBe("Could not load Spaces."));
 		expect(responses).toEqual([503]);
 		expect(root.textContent).not.toContain("No Spaces yet");
 
 		renameSync(`${key}.held`, key);
-		const retry = root.querySelector("button");
+		const retry = panel()?.querySelector("button");
 		expect(retry?.textContent).toBe("Retry");
 		act(() => retry?.click());
-		await vi.waitFor(() => expect(root.querySelectorAll("summary")).toHaveLength(2));
+		await vi.waitFor(() => expect(panel()?.querySelectorAll("summary")).toHaveLength(2));
 
 		expect(responses).toEqual([503, 200]);
-		expect([...root.querySelectorAll("summary")].map((node) => node.textContent)).toEqual([
-			"North 1 project",
-			"South 1 project",
-		]);
-		root.querySelector("summary")?.click();
-		expect(root.querySelector("details[open] li")?.textContent).toBe("Ledger · 1 memory");
-		expect(root.querySelector("h3")?.textContent).toBe("Review");
-		expect(root.querySelector("h3")?.parentElement?.querySelector("li")?.textContent).toBe(
+		expect(summaries()).toEqual(["North 1 project", "South 1 project"]);
+		panel()?.querySelector("summary")?.click();
+		expect(panel()?.querySelector("details[open] li")?.textContent).toBe("Ledger · 1 memory");
+		expect(panel()?.querySelector("h3")?.textContent).toBe("Review");
+		expect(panel()?.querySelector("h3")?.parentElement?.querySelector("li")?.textContent).toBe(
 			"Ledger",
 		);
-		expect(root.textContent).not.toMatch(/Hidden|This device only|Could not load Spaces/);
+		expect(panel()?.textContent).not.toMatch(/Hidden|This device only|Could not load Spaces/);
 	});
 
 	it("shows verified projects without presenting incomplete project or memory counts as zero", async () => {
@@ -200,15 +195,12 @@ describe("Spaces placement over a disposable loopback Viewer", () => {
 		store.db.prepare("DELETE FROM memory_items WHERE scope_id = ?").run("fixture-south");
 		addMemory(store.db, "fixture-south", "Unproven South", null);
 		await mountViewer();
-		await vi.waitFor(() => expect(root.querySelectorAll("summary")).toHaveLength(2));
+		await vi.waitFor(() => expect(panel()?.querySelectorAll("summary")).toHaveLength(2));
 
-		expect([...root.querySelectorAll("summary")].map((node) => node.textContent)).toEqual([
-			"North",
-			"South",
-		]);
-		expect(root.querySelector("details li")?.textContent).toBe("Ledger");
-		expect(root.textContent).toContain("Project counts are unavailable.");
-		expect(root.textContent).not.toMatch(/0 projects|No projects|0 memories|Unproven/);
+		expect(summaries()).toEqual(["North", "South"]);
+		expect(panel()?.querySelector("details li")?.textContent).toBe("Ledger");
+		expect(panel()?.textContent).toContain("Project counts are unavailable.");
+		expect(panel()?.textContent).not.toMatch(/0 projects|No projects|0 memories|Unproven/);
 	});
 });
 
@@ -229,8 +221,13 @@ it.each<{ listener: Listener; status: number }>([
 	const response = await app.request(`http://${authority}${SPACE_PLACEMENT_TEST_PATH}`, {
 		headers: { Host: authority, "X-Forwarded-Host": authority, "X-Forwarded-For": "127.0.0.1" },
 	});
+	const shell = await app.request(`http://${authority}/?spacePlacementPreview=true`, {
+		headers: { Host: authority, "X-Forwarded-Host": authority, "X-Forwarded-For": "127.0.0.1" },
+	});
 
 	expect(response.status).toBe(status);
+	expect(shell.status).toBe(listener ? 200 : 403);
+	expect(await shell.text()).not.toContain("codemem-internal-space-placement");
 	expect(getStore).not.toHaveBeenCalled();
 });
 
@@ -276,5 +273,11 @@ it.each(["GET", "OPTIONS"])(
 
 		expect(getStore).not.toHaveBeenCalled();
 		expect(response.status).toBe(403);
+		const shell = await app.request("http://example.test:38888/", {
+			method,
+			headers: { Host: "example.test:38888", "X-Forwarded-Host": "127.0.0.1:38888" },
+		});
+		expect(shell.status).toBe(403);
+		expect(await shell.text()).not.toContain("codemem-internal-space-placement");
 	},
 );

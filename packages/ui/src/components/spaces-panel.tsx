@@ -138,7 +138,7 @@ function SpacesContent({ state, onRetry }: SpacesPanelProps) {
 export function SpacesPanel(props: SpacesPanelProps) {
 	const headingId = useId();
 	return (
-		<section className="card" aria-labelledby={headingId}>
+		<section className="card spaces-panel" aria-labelledby={headingId}>
 			<h2 id={headingId}>Spaces</h2>
 			<SpacesContent {...props} />
 		</section>
