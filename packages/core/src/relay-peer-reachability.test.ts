@@ -21,6 +21,8 @@ const SCOPES = [
 	{ scopeId: "space-a", groupId: "group-1", kind: "managed_project" },
 	{ scopeId: "space-c", groupId: "group-1", kind: "managed_project" },
 	{ scopeId: "space-d", groupId: "group-1", kind: "user" },
+	{ scopeId: "space-e", groupId: "group-1", kind: "personal" },
+	{ scopeId: "space-f", groupId: "group-1", kind: "team_default" },
 ];
 
 async function seedSharedSpaces(db: InstanceType<typeof Database>): Promise<void> {
@@ -42,7 +44,7 @@ async function seedSharedSpaces(db: InstanceType<typeof Database>): Promise<void
 			cacheTime,
 			cacheTime,
 		);
-		// "space-c" is local-only, so the loner shares nothing and the peer shares two Spaces.
+		// "space-c" is local-only. The peer shares all other Spaces, even the kinds relay skips.
 		const members = scopeId === "space-c" ? ["local"] : ["local", "peer"];
 		for (const deviceId of members) {
 			db.prepare(
@@ -107,8 +109,6 @@ afterEach(() => {
 });
 
 describe("relay peer reachability", () => {
-	// space-b is a coordinator team Space and space-d another kind, so relay carries the
-	// first and skips the second, while Project-only callers still see only space-a.
 	it("lists every shared Project and team Space in scope ID order", () => {
 		expect(relayPeerScopes(db, "peer", COORDINATOR)).toEqual([
 			{ scopeId: "space-a", groupId: "group-1" },
@@ -123,6 +123,29 @@ describe("relay peer reachability", () => {
 			peerPublicKey: CANONICAL_PUBLIC_KEY,
 		});
 		expect(projectsOnly.scopes).toEqual([{ scopeId: "space-a", groupId: "group-1" }]);
+	});
+
+	it("skips user, personal, and team_default Spaces despite fresh authorization", () => {
+		const query = {
+			localDeviceId: "local",
+			peerDeviceId: "peer",
+			coordinatorId: COORDINATOR,
+			peerGroupIds: null,
+			peerPublicKey: CANONICAL_PUBLIC_KEY,
+			kinds: ["user", "personal", "team_default"],
+		};
+
+		const authorized = sharedManagedScopes(db, query).scopes;
+		const routed = relayPeerScopes(db, "peer", COORDINATOR);
+
+		expect(authorized).toEqual([
+			{ scopeId: "space-d", groupId: "group-1" },
+			{ scopeId: "space-e", groupId: "group-1" },
+			{ scopeId: "space-f", groupId: "group-1" },
+		]);
+		expect(
+			routed.filter(({ scopeId }) => authorized.some((scope) => scope.scopeId === scopeId)),
+		).toEqual([]);
 	});
 
 	it("rotates shared Spaces across ticks and routes each through its group's client", () => {
