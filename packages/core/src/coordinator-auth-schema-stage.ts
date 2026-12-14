@@ -1,11 +1,9 @@
 import {
-	ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL,
 	ACCOUNT_UNLINK_MIGRATION_STATEMENTS,
-	AUTH_V2_SCHEMA_READINESS_SQL,
+	authBaselineReadinessSql,
 	CONNECTION_SCHEMA_PRESENCE_SQL,
 	hasPriorAccountSchema,
 	PRIOR_ACCOUNT_CONNECTION_MIGRATION_STATEMENTS,
-	PRIOR_ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL,
 	readConnectionSchemaState,
 } from "./coordinator-account-connection-schema.js";
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
@@ -114,11 +112,11 @@ export async function readCoordinatorAuthSchemaStage(
 	return legacy?.recognized === 1 ? "legacy" : "unknown";
 }
 
-const STAGE_GUARD_SQL: Readonly<Record<"v2" | "prior_extension" | "current", string>> = {
-	v2: `((${AUTH_V2_SCHEMA_READINESS_SQL})=10) AND NOT (${CONNECTION_SCHEMA_PRESENCE_SQL})`,
-	prior_extension: `(${PRIOR_ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL})=1`,
-	current: `(${ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL})=1`,
-};
+function stageGuardSql(stage: "v2" | "prior_extension" | "current"): string {
+	const readiness = authBaselineReadinessSql(stage);
+	if (stage === "v2") return `((${readiness})=10) AND NOT (${CONNECTION_SCHEMA_PRESENCE_SQL})`;
+	return `(${readiness})=1`;
+}
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 /** The last numbered migration a database at each baseline stage contains. */
@@ -229,7 +227,7 @@ export function coordinatorAuthStageBaselineSql(
 	ledger = "d1_migrations",
 ): string {
 	const names = coordinatorD1BaselineMigrations(stage);
-	return `INSERT INTO ${ledger} (name) SELECT column1 FROM (VALUES ${names.map((n) => `(${quote(n)})`).join(",")}) WHERE (${STAGE_GUARD_SQL[stage]}) AND ${BASE_INVENTORY_SQL} AND ${POST_STAGE_GUARD_SQL} AND column1 NOT IN (SELECT name FROM ${ledger})`;
+	return `INSERT INTO ${ledger} (name) SELECT column1 FROM (VALUES ${names.map((n) => `(${quote(n)})`).join(",")}) WHERE (${stageGuardSql(stage)}) AND ${BASE_INVENTORY_SQL} AND ${POST_STAGE_GUARD_SQL} AND column1 NOT IN (SELECT name FROM ${ledger})`;
 }
 
 const statementFile = (header: string[], statements: readonly string[]) =>

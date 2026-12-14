@@ -101,10 +101,39 @@ function canonicalProofSql(
 	return `rtrim(replace(replace(replace(replace(replace(${sql}, 'IF NOT EXISTS', ''), ' ', ''), char(10), ''), char(13), ''), char(9), ''), char(59))`;
 }
 
+function expectedDdlExpression(
+	definition: string,
+	literals: readonly string[],
+	compactBaseline: boolean,
+): string {
+	// Fold only the known ASCII constant for the UTF-8 D1 ledger baseline. Keep
+	// the same replacement order as canonicalProofSql and leave live SQL alone.
+	const fold = compactBaseline && /^[ -~\n\r\t]+$/u.test(definition);
+	let expected = definition;
+	if (fold) {
+		for (const [index, literal] of literals.entries())
+			expected = expected.replaceAll(literal, `literal_${index}`);
+		expected = expected
+			.replaceAll("IF NOT EXISTS", "")
+			.replace(/[ \n\r\t]/gu, "")
+			.replace(/;+$/u, "");
+	}
+	// Keep trigger-body semicolons out of the exported SQL and cutover statements.
+	const hex = [...expected]
+		.map((character) => character.charCodeAt(0).toString(16).padStart(2, "0"))
+		.join("");
+	const expression = `CAST(X'${hex}' AS TEXT)`;
+	return fold ? expression : canonicalProofSql(expression, literals);
+}
+
 /** Same effective-definition checks for SQLite, D1 readiness and explicit cutover. */
 export function authSchemaDefinitionCheck(
 	definition: string,
-	options: { auxiliaryObjects?: number; literals?: readonly string[] } = {},
+	options: {
+		auxiliaryObjects?: number;
+		literals?: readonly string[];
+		compactBaseline?: boolean;
+	} = {},
 ) {
 	definition = definition.replace(/^(?:\s|--[^\n]*\n)*/u, "").replace(/;\s*$/u, "");
 	// Headers of this repository's frozen declarations only, not a DDL parser.
@@ -112,22 +141,22 @@ export function authSchemaDefinitionCheck(
 		definition,
 	);
 	if (!header?.[1] || !header[2]) throw new Error("auth_device_claim_definition_invalid");
-	// Encode the known ASCII DDL so trigger-body semicolons cannot split cutover statements.
-	const hex = [...definition]
-		.map((character) => character.charCodeAt(0).toString(16).padStart(2, "0"))
-		.join("");
 	let auxiliaryCheck = "";
 	if (options.auxiliaryObjects !== undefined)
 		auxiliaryCheck = ` AND (SELECT count(*) FROM sqlite_master WHERE tbl_name = ${quoteSql(header[2])} COLLATE NOCASE AND type IN ('index','trigger') AND sql IS NOT NULL) = ${options.auxiliaryObjects}`;
 	const literals = options.literals ?? [...new Set(definition.match(/'(?:[^']|'')*'/gu))];
 	return {
 		name: header[2],
-		matches: `EXISTS (SELECT 1 FROM sqlite_master WHERE type = ${quoteSql(header[1].toLowerCase().replace("unique ", ""))} AND name = ${quoteSql(header[2])} COLLATE NOCASE AND ${canonicalProofSql("sql", literals)} = ${canonicalProofSql(`CAST(X'${hex}' AS TEXT)`, literals)}${auxiliaryCheck})`,
+		matches: `EXISTS (SELECT 1 FROM sqlite_master WHERE type = ${quoteSql(header[1].toLowerCase().replace("unique ", ""))} AND name = ${quoteSql(header[2])} COLLATE NOCASE AND ${canonicalProofSql("sql", literals)} = ${expectedDdlExpression(definition, literals, options.compactBaseline ?? false)}${auxiliaryCheck})`,
 	};
 }
-export const authDeviceClaimDefinitionChecks = (auxiliaryObjects = 3) =>
+export const authDeviceClaimDefinitionChecks = (
+	auxiliaryObjects = 3,
+	options: { compactBaseline?: boolean } = {},
+) =>
 	proofDefinitions.map((definition, index) =>
 		authSchemaDefinitionCheck(definition, {
+			...options,
 			auxiliaryObjects: index === 0 ? auxiliaryObjects : undefined,
 			literals: proofLiterals,
 		}),
