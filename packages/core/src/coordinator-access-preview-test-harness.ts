@@ -7,10 +7,12 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 type Input = Parameters<typeof previewCoordinatorAccess>[1];
 type Backend = Parameters<typeof previewCoordinatorAccess>[0];
 
-interface Fixture extends Backend {
+export interface AccessPreviewFixture extends Backend {
 	prefix: string;
 	query(sql: string, ...values: (string | number | null)[]): Promise<unknown[]>;
 }
+
+type Fixture = AccessPreviewFixture;
 
 const snapshotTables = [
 	"groups",
@@ -23,10 +25,12 @@ const snapshotTables = [
 	"request_nonces",
 ];
 
-async function snapshot(db: Fixture) {
+export async function snapshot(db: Fixture, extraTables: readonly string[] = []) {
 	const schema = await db.query("SELECT * FROM sqlite_schema ORDER BY type, name");
 	const records = await Promise.all(
-		snapshotTables.map((table) => db.query(`SELECT * FROM ${table} ORDER BY rowid`)),
+		[...snapshotTables, ...extraTables].map((table) =>
+			db.query(`SELECT * FROM ${table} ORDER BY rowid`),
+		),
 	);
 	return { schema, records };
 }
@@ -38,7 +42,7 @@ function publicKeyFixture(index: number) {
 	return `ssh-ed25519 ${Buffer.concat([header, bytes]).toString("base64")} synthetic`;
 }
 
-async function seedScope(db: Fixture) {
+export async function seedScope(db: Fixture) {
 	const input = {
 		scopeId: `${db.prefix}-space`,
 		groupId: `${db.prefix}-group`,
@@ -62,20 +66,27 @@ async function seedScope(db: Fixture) {
 
 type Scope = Awaited<ReturnType<typeof seedScope>>;
 
-async function seedDevice(
+export async function seedDevice(
 	db: Fixture,
 	scope: Scope,
 	suffix: string,
 	keyByte: number,
-	options: { membership?: boolean; otherGroup?: boolean; omitBinding?: boolean } = {},
+	options: {
+		membership?: boolean;
+		otherGroup?: boolean;
+		omitBinding?: boolean;
+		identityId?: string;
+		coordinatorId?: string;
+		keyIdOverride?: string;
+	} = {},
 ) {
 	const groupId = options.otherGroup ? scope.otherGroup : scope.groupId;
 	const deviceId = `${db.prefix}-${suffix}`;
 	const ownershipBindingId = `${deviceId}-binding`;
-	const identityId = `${deviceId}-identity`;
+	const identityId = options.identityId ?? `${deviceId}-identity`;
 	const publicKey = publicKeyFixture(keyByte);
 	const keyFingerprint = fingerprintPublicKey(publicKey);
-	const keyId = await ed25519KeyIdForRevocation(publicKey);
+	const keyId = options.keyIdOverride ?? (await ed25519KeyIdForRevocation(publicKey));
 	if (!keyId) throw new Error("invalid synthetic fixture key");
 	await db.query(
 		`INSERT INTO enrolled_devices (group_id, device_id, public_key, fingerprint, key_id,
@@ -95,7 +106,7 @@ async function seedDevice(
 			deviceId,
 			keyId,
 			identityId,
-			scope.coordinatorId,
+			options.coordinatorId ?? scope.coordinatorId,
 			ownershipBindingId,
 		);
 	}
@@ -108,12 +119,12 @@ async function seedDevice(
 		);
 	}
 	const entry = { kind: "device" as const, deviceId, ownershipBindingId, keyFingerprint };
-	return { entry, publicKey, keyId, groupId, deviceId };
+	return { entry, publicKey, keyId, groupId, deviceId, identityId };
 }
 
 type Device = Awaited<ReturnType<typeof seedDevice>>;
 
-function revoke(db: Fixture, device: Device, kind: "device_id" | "ed25519_key") {
+export function revoke(db: Fixture, device: Device, kind: "device_id" | "ed25519_key") {
 	return db.query(
 		`INSERT INTO coordinator_device_revocations
 		 (subject_kind, subject_value, revocation_id, evidence_group_id, evidence_device_id,

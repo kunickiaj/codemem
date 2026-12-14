@@ -1,11 +1,11 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, vi } from "vitest";
 import { registerAccessPreviewTests } from "../../core/src/coordinator-access-preview-test-harness.js";
+import { registerAudienceExpansionTests } from "../../core/src/coordinator-audience-expansion-test-harness.js";
 
 let sequence = 0;
 
-describe("native local D1 coordinator access preview", () => {
-	registerAccessPreviewTests(async (use) => {
+const withLocalD1: Parameters<typeof registerAccessPreviewTests>[0] = async (use) => {
 		const db = env.COORDINATOR_DB;
 		const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network forbidden"));
 		try {
@@ -33,5 +33,7 @@ describe("native local D1 coordinator access preview", () => {
 		} finally {
 			fetch.mockRestore();
 		}
-	});
-});
+};
+
+describe("native local D1 coordinator access preview", () => registerAccessPreviewTests(withLocalD1));
+describe("native local D1 coordinator audience expansion", () => registerAudienceExpansionTests(withLocalD1));
