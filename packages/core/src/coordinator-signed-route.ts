@@ -37,7 +37,10 @@ export interface CoordinatorSignedRouteDeps
 /** The signed caller's enrollment in the group, or the denial to answer with. */
 export async function signedCaller(
 	c: Context,
-	deps: CoordinatorSignedRouteDeps,
+	deps: Pick<
+		CoordinatorSignedRouteDeps,
+		"authorizeRequest" | "authErrorStatus" | "rateLimitedResponse"
+	>,
 	store: CoordinatorStore,
 	groupId: string,
 	body: Uint8Array = new Uint8Array(),

@@ -509,7 +509,7 @@ async function removedDeviceDenial(
 	}
 }
 
-async function authorizeRequest(
+export async function authorizeRequest(
 	store: CoordinatorStore,
 	runtime: CoordinatorRuntimeDeps,
 	requestVerifier: CoordinatorRequestVerifier,
@@ -599,7 +599,7 @@ async function authorizeRequest(
 	return { ok: true, error: "ok", enrollment };
 }
 
-function authErrorStatus(error: string): 401 | 403 | 409 {
+export function authErrorStatus(error: string): 401 | 403 | 409 {
 	if (error === "device_disabled" || error === "device_revoked" || error === "device_removed")
 		return 403;
 	if (error === "group_archived") return 409;
@@ -651,7 +651,10 @@ async function bootstrapAuthorizationResponse(
 // App factory
 // ---------------------------------------------------------------------------
 
-async function readRequestBytes(c: Context, maxBytes = MAX_BODY_BYTES): Promise<Uint8Array | null> {
+export async function readRequestBytes(
+	c: Context,
+	maxBytes = MAX_BODY_BYTES,
+): Promise<Uint8Array | null> {
 	const contentLength = Number.parseInt(c.req.header("content-length") ?? "", 10);
 	if (Number.isFinite(contentLength) && contentLength > maxBytes) {
 		return null;

@@ -1,0 +1,114 @@
+import { env } from "cloudflare:workers";
+import type { D1Database } from "@cloudflare/workers-types";
+import { expect, it } from "vitest";
+import {
+	COORDINATOR,
+	createFixtureTables,
+	disposableApp,
+	type FixtureSql,
+	fixtureDevice,
+	ROUTE,
+	seedFixture,
+} from "../../core/src/coordinator-managed-transfer-test-fixture.js";
+import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
+import { managedTransferRequestBody } from "../../core/src/managed-transfer-permission-contract.js";
+import { checkManagedTransferPermission } from "../../core/src/managed-transfer-permission.js";
+import { verifyCloudflareCoordinatorRequest } from "../src/request-verifier.js";
+
+async function fixture() {
+	const db = (env as { COORDINATOR_DB: D1Database }).COORDINATOR_DB;
+	const sql: FixtureSql = {
+		run: async (text, ...bind) => {
+			await db
+				.prepare(text)
+				.bind(...bind)
+				.run();
+		},
+		first: async (text, ...bind) =>
+			await db
+				.prepare(text)
+				.bind(...bind)
+				.first(),
+	};
+	const storeFactory = () => new D1CoordinatorStore(db);
+	const suffix = crypto.randomUUID();
+	const groupId = `transfer-${suffix}`;
+	const sender = await fixtureDevice(`sender-${suffix}`);
+	const receiver = await fixtureDevice(`receiver-${suffix}`);
+	await createFixtureTables(sql);
+	const store = storeFactory();
+	const context = await seedFixture(sql, store, {
+		groupId,
+		sender: sender.device,
+		receiver: receiver.device,
+	});
+	await store.close();
+	const buildApp = () =>
+		disposableApp({ storeFactory, sql, verify: verifyCloudflareCoordinatorRequest });
+	return { sql, groupId, context, sender, receiver, buildApp };
+}
+
+it("uses real D1 state and independent signed requests from both endpoints", async () => {
+	const { sql, groupId, context, sender, receiver, buildApp } = await fixture();
+	const app = buildApp();
+	const query = (requester: "sender" | "receiver") => {
+		const endpoint = requester === "sender" ? sender : receiver;
+		return checkManagedTransferPermission({
+			config: {
+				syncCoordinatorUrl: COORDINATOR,
+				syncCoordinatorGroups: [groupId],
+				syncCoordinatorTimeoutS: 3,
+			},
+			context,
+			requester,
+			device: endpoint.device,
+			sign: endpoint.sign,
+			endpointPath: ROUTE,
+			readRevisionFloor: () => 9,
+			fetch: async (input, init) => {
+				expect(init?.redirect).toBe("error");
+				// Workerd disallows redirect:"error" on Request construction. This dispatch
+				// calls the local app once and never makes or follows a network request.
+				const request = new Request(input, {
+					method: init?.method,
+					headers: init?.headers,
+					body: init?.body,
+				});
+				return app.fetch(request);
+			},
+		});
+	};
+	expect(await query("sender")).toBe("allow");
+	expect(await query("receiver")).toBe("allow");
+	await sql.run(
+		"UPDATE fixture_managed_window SET decision = 'deny' WHERE scope_id = ?",
+		context.scopeId,
+	);
+	expect(await query("sender")).toBe("deny");
+	expect(await query("receiver")).toBe("deny");
+	await sql.run(
+		"UPDATE fixture_managed_scope SET revision = 10 WHERE scope_id = ?",
+		context.scopeId,
+	);
+	expect(await query("receiver")).toBe("unavailable");
+});
+
+it("rejects replay after reopening the app with only the D1 database", async () => {
+	const { context, sender, buildApp } = await fixture();
+	const url = `${COORDINATOR}${ROUTE}`;
+	const body = managedTransferRequestBody(context, "sender");
+	const headers = sender.sign({
+		method: "POST",
+		url,
+		bodyBytes: Buffer.from(body),
+		deviceId: sender.device.deviceId,
+	});
+	const request = () =>
+		new Request(url, {
+			method: "POST",
+			body,
+			headers: { ...headers, "Content-Type": "application/json" },
+		});
+	expect((await buildApp().fetch(request())).status).toBe(200);
+	expect((await buildApp().fetch(request())).status).toBe(401);
+});
