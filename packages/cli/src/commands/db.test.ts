@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
-import { initDatabase, MemoryStore } from "@codemem/core";
+import { connect, initDatabase, MemoryStore, MIN_COMPATIBLE_SCHEMA } from "@codemem/core";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,11 +12,39 @@ vi.mock("@clack/prompts", async (importOriginal) => {
 });
 
 import { registerRootCommands } from "../command-tree.js";
+import { createDatabasePruneHistoryCommand } from "./db.js";
 import { maintenanceCommand } from "./maintenance.js";
 
 const database = maintenanceCommand.commands.find((command) => command.name() === "database");
 const memory = maintenanceCommand.commands.find((command) => command.name() === "memory");
 const backfills = maintenanceCommand.commands.find((command) => command.name() === "backfill");
+
+it("reports an unsupported schema when pruning history and still allows a preview", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "codemem-prune-history-"));
+	const dbPath = join(directory, "test.sqlite");
+	const exitCode = process.exitCode;
+	const error = vi.spyOn(p.log, "error").mockImplementation(() => {});
+	try {
+		const db = connect(dbPath);
+		try {
+			db.pragma(`user_version = ${MIN_COMPATIBLE_SCHEMA - 1}`);
+		} finally {
+			db.close();
+		}
+		await createDatabasePruneHistoryCommand().parseAsync(["--db-path", dbPath, "--dry-run"], {
+			from: "user",
+		});
+		expect(error).not.toHaveBeenCalled();
+
+		await createDatabasePruneHistoryCommand().parseAsync(["--db-path", dbPath], { from: "user" });
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("older than minimum compatible"));
+		expect(process.exitCode).toBe(1);
+	} finally {
+		process.exitCode = exitCode;
+		error.mockRestore();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
 
 describe("maintenance project repair behavior", () => {
 	it.each([

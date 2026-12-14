@@ -18,7 +18,7 @@
 
 import type { Database as SqliteDatabase } from "better-sqlite3";
 import { partitionDelegatedBriefEvents } from "./capture-context.js";
-import { connect, resolveDbPath } from "./db.js";
+import { connectForWrite, resolveDbPath } from "./db.js";
 import { normalizeEventsForSessionContext } from "./ingest-transcript.js";
 import type { SessionContext } from "./ingest-types.js";
 import {
@@ -445,7 +445,7 @@ export class SessionContextBackfillRunner {
 		if (!this.active || this.signal?.aborted) return;
 		let db: SqliteDatabase | null = null;
 		try {
-			db = connect(this.dbPath) as SqliteDatabase;
+			db = connectForWrite(this.dbPath);
 			const hasMoreWork = await runSessionContextBackfillPass(db, { batchSize: this.batchSize });
 			if (!hasMoreWork) {
 				this.active = false;

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, initTestSchema } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SCHEMA_MIGRATIONS, type SchemaMigration } from "../../../core/src/schema-migrations.js";
 import {
 	claudeHookIngestCommand,
 	directEnqueue,
@@ -246,6 +247,43 @@ it("direct enqueue bootstraps fresh databases on demand", () => {
 		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("repairs the baseline and runs pending schema steps before direct enqueue", () => {
+	const dbPath = join(sandboxDir, "existing.sqlite");
+	const existing = connect(dbPath);
+	existing.exec("DROP TABLE project_boundary_migrations");
+	existing.close();
+
+	const steps = SCHEMA_MIGRATIONS as SchemaMigration[];
+	const id = steps.length + 1;
+	steps.push({
+		id,
+		name: "test_hook_schema_step",
+		up(db) {
+			db.exec(`CREATE TABLE test_hook_migration AS
+				SELECT
+					(SELECT COUNT(*) FROM project_boundary_migrations) AS boundaries_before_ingest,
+					(SELECT COUNT(*) FROM raw_events) AS events_before_ingest`);
+		},
+	});
+	try {
+		expect(
+			directEnqueue({ hook_event_name: "SessionStart", session_id: "migrated-hook" }, dbPath),
+		).toEqual({ inserted: 1, skipped: 0 });
+		const db = connect(dbPath);
+		try {
+			expect(db.prepare("SELECT * FROM test_hook_migration").get()).toEqual({
+				boundaries_before_ingest: 0,
+				events_before_ingest: 0,
+			});
+			expect(db.prepare("SELECT COUNT(*) FROM raw_events").pluck().get()).toBe(1);
+		} finally {
+			db.close();
+		}
+	} finally {
+		steps.pop();
 	}
 });
 

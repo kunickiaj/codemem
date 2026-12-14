@@ -1,5 +1,5 @@
 import type { Database as SqliteDatabase } from "better-sqlite3";
-import { connect, isEmbeddingDisabled, loadSqliteVec, resolveDbPath } from "./db.js";
+import { connectForWrite, isEmbeddingDisabled, loadSqliteVec, resolveDbPath } from "./db.js";
 import {
 	DEFAULT_EMBEDDING_VECTOR_IDENTITY_LABEL,
 	type EmbeddingClient,
@@ -2043,7 +2043,7 @@ export class VectorModelMigrationRunner {
 		let db: SqliteDatabase | null = null;
 		let owner: MigrationPassOwner | null = null;
 		try {
-			db = connect(this.dbPath) as SqliteDatabase;
+			db = connectForWrite(this.dbPath);
 			owner = { job: getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB), failureHandled: false };
 			loadSqliteVec(db);
 			this.lastTickWasIdle = await this.runPassesWithinBudget(db, owner);

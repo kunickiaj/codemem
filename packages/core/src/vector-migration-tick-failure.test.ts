@@ -80,7 +80,7 @@ beforeEach(() => {
 		progressTotal: 3,
 		metadata: { job_generation: 1, pending_upsert_memory_ids: [1, 2, 3], queue_revision: 1 },
 	});
-	vi.spyOn(database, "connect").mockReturnValue(db);
+	vi.spyOn(database, "connectForWrite").mockReturnValue(db);
 	vi.spyOn(database, "loadSqliteVec").mockImplementation(() => undefined);
 	vi.spyOn(database, "isEmbeddingDisabled").mockReturnValue(false);
 	// Keep the synthetic connection available to inspect durable state after stop().

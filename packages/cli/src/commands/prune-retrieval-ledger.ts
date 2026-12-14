@@ -6,6 +6,7 @@
 import * as p from "@clack/prompts";
 import {
 	connect,
+	connectForWrite,
 	DEFAULT_LEDGER_RETENTION_BATCH_SIZE,
 	NON_SELECTED_EXPOSURE_RETENTION_DAYS,
 	type RetrievalLedgerStats,
@@ -111,7 +112,8 @@ async function runPruneRetrievalLedger(opts: PruneLedgerOpts): Promise<void> {
 	}
 	let db: ReturnType<typeof connect> | null = null;
 	try {
-		db = connect(resolveDbPath(resolveDbOpt(opts)));
+		const path = resolveDbPath(resolveDbOpt(opts));
+		db = opts.dryRun ? connect(path) : connectForWrite(path);
 		const before = retrievalLedgerStats(db);
 		if (!opts.json) {
 			p.intro("codemem maintenance database prune-retrieval-ledger");

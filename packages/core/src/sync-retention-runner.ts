@@ -1,7 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { readCoordinatorSyncConfig } from "./coordinator-runtime.js";
-import { connect, resolveDbPath } from "./db.js";
+import { connectForWrite, resolveDbPath } from "./db.js";
 import { readCodememConfigFile } from "./observer-config.js";
 import * as schema from "./schema.js";
 import {
@@ -67,8 +67,7 @@ export function listRetentionScopeIds(db: Database): string[] {
 			(col) => col.name === "scope_id",
 		);
 	// Only union over tables that exist AND carry a scope_id column. The v2 state
-	// tables are additive and may be absent on a legacy DB opened via the CLI
-	// prune path (raw connect(), which doesn't run the additive-compat shim) —
+	// tables are additive and may be absent on a legacy DB opened for pruning —
 	// and scope_id itself is additive, so even `replication_ops` (a core table)
 	// predates it: an old DB can have the table without the column. Skipping a
 	// source can never drop a scope: anything not enumerated is implicitly the
@@ -256,7 +255,7 @@ export class SyncRetentionRunner {
 	private async runOnce(): Promise<void> {
 		if (!this.active || this.signal?.aborted) return;
 		const config = readCoordinatorSyncConfig(readCodememConfigFile());
-		const db = connect(this.dbPath) as Database;
+		const db = connectForWrite(this.dbPath);
 		try {
 			await runSyncRetentionPass(db, { ...config, signal: this.signal });
 		} finally {

@@ -60,7 +60,7 @@ import {
 	ensureSyncPeerSignatureStateSchema,
 } from "./schema-bootstrap.js";
 import { columnExists, tableExists } from "./schema-lookups.js";
-import { applySchemaMigrations } from "./schema-migrations.js";
+import { applySchemaMigrations, hasPendingSchemaMigrations } from "./schema-migrations.js";
 import { ensureSyncStatusIndexes } from "./sync-status-indexes.js";
 import { ensureSyncTransferActivitySchema } from "./sync-transfer-activity.js";
 import { ensureSyncPeerTransportPolicySchema } from "./sync-transport-policy.js";
@@ -240,6 +240,35 @@ export function migrateLegacyDbPath(dbPath: string): void {
  * opening a brand-new or otherwise uninitialized writable database.
  */
 export function connect(dbPath: string = DEFAULT_DB_PATH): DatabaseType {
+	return connectWithValidation(dbPath);
+}
+
+/**
+ * Open for direct writes. Validate the existing schema before repair, then put
+ * the baseline in place before any pending numbered step can run.
+ */
+export function connectForWrite(
+	dbPath: string = DEFAULT_DB_PATH,
+	options: { beforeSchemaRepair?: (db: DatabaseType) => void } = {},
+): DatabaseType {
+	const db = connectWithValidation(dbPath, assertSchemaReady);
+	try {
+		if (hasPendingSchemaMigrations(db)) {
+			// A caller can require evidence from the existing store before repair changes it.
+			options.beforeSchemaRepair?.(db);
+			ensureAdditiveSchemaCompatibility(db);
+		}
+		return db;
+	} catch (error) {
+		db.close();
+		throw error;
+	}
+}
+
+function connectWithValidation(
+	dbPath: string,
+	validate?: (db: DatabaseType) => void,
+): DatabaseType {
 	assertNotRealCodememPath(dbPath, "store");
 	migrateLegacyDbPath(dbPath);
 	mkdirSync(dirname(dbPath), { recursive: true });
@@ -251,6 +280,7 @@ export function connect(dbPath: string = DEFAULT_DB_PATH): DatabaseType {
 		const configureWal = canAutoBootstrapSchema(db) || hasBootstrappedCodememSchema(db);
 
 		ensureSchemaBootstrapped(db);
+		validate?.(db);
 		if (!configureWal) return db;
 		ensureRawEventFlushClaimSchema(db);
 

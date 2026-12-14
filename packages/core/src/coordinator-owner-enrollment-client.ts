@@ -22,7 +22,7 @@ import {
 	ownerEnrollmentFinalMessage,
 	verifyOwnerEnrollmentSignature,
 } from "./coordinator-owner-enrollment-proof.js";
-import { connect, type Database, tableExists } from "./db.js";
+import { connectForWrite, type Database, tableExists } from "./db.js";
 import { assignIdentityDeviceInTransaction } from "./identity-device-assignment.js";
 import { atomicReplaceConfigFile, writeCodememConfigFile } from "./observer-config.js";
 import {
@@ -239,7 +239,7 @@ export function initializeOwnerPilotProfile(
 		groupId: "",
 		openBrowser: () => undefined,
 	});
-	const db = connect(paths.db);
+	const db = connectForWrite(paths.db, { beforeSchemaRepair: assertFresh });
 	try {
 		assertFresh(db);
 		const [deviceId] = ensureDeviceIdentity(db, { keysDir: paths.keys });
@@ -819,7 +819,7 @@ async function run(options: OwnerEnrollmentOptions): Promise<OwnerEnrollmentRece
 		? prepareProfile(options)
 		: initializeOwnerPilotProfile(options.profileDir);
 	if (options.resume && !existsSync(paths.retained)) return fail();
-	const db = connect(paths.db);
+	const db = connectForWrite(paths.db, { beforeSchemaRepair: assertFresh });
 	try {
 		const {
 			deviceId,

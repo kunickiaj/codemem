@@ -283,7 +283,7 @@ describe("runner cadence after legacy cleanup", () => {
 			const before = vectorMetadata();
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 			const connect = vi
-				.spyOn(database, "connect")
+				.spyOn(database, "connectForWrite")
 				.mockImplementation(() => new Database(join(directory, "synthetic.sqlite")));
 			const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
 			const runner = new VectorModelMigrationRunner({

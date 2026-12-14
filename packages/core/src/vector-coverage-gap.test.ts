@@ -125,7 +125,7 @@ beforeEach(() => {
 	directory = mkdtempSync(join(tmpdir(), "codemem-vector-gap-"));
 	dbPath = join(directory, "gap.sqlite");
 	runner = null;
-	vi.spyOn(database, "connect").mockImplementation(() => new Database(dbPath));
+	vi.spyOn(database, "connectForWrite").mockImplementation(() => new Database(dbPath));
 	vi.mocked(embeddings.getEmbeddingClient).mockResolvedValue(testClient("4.2.0") as never);
 	vi.mocked(embeddings.embedTexts).mockImplementation(async (texts) =>
 		texts.map(() => new Float32Array(384)),

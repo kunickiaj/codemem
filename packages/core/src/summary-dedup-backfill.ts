@@ -19,7 +19,7 @@
  */
 
 import type { Database as SqliteDatabase } from "better-sqlite3";
-import { connect, fromJson, resolveDbPath, toJson } from "./db.js";
+import { connectForWrite, fromJson, resolveDbPath, toJson } from "./db.js";
 import {
 	completeMaintenanceJob,
 	failMaintenanceJob,
@@ -360,7 +360,7 @@ export class SummaryDedupBackfillRunner {
 		if (!this.active || this.signal?.aborted) return;
 		let db: SqliteDatabase | null = null;
 		try {
-			db = connect(this.dbPath) as SqliteDatabase;
+			db = connectForWrite(this.dbPath);
 			const hasMoreWork = await runSummaryDedupBackfillPass(db, {
 				batchSize: this.batchSize,
 				deviceId: this.deviceId,

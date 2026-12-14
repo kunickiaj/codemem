@@ -7,6 +7,8 @@ import {
 	backfillNarrativeFromBody,
 	backfillTagsText,
 	connect,
+	connectForWrite,
+	type Database,
 	deactivateLowSignalMemories,
 	dedupNearDuplicateMemories,
 	getRawEventStatus,
@@ -164,21 +166,28 @@ export function createDatabasePruneHistoryCommand(name = "prune-history"): Comma
 		.option("--batch-runtime-ms <ms>", "max runtime per batch in ms", "2000")
 		.option("--vacuum", "run VACUUM explicitly after prune completes");
 	addDbOption(pruneReplCmd);
-	return pruneReplCmd.action(runDatabasePruneHistory);
+	return pruneReplCmd.action((opts: PruneHistoryOpts) => {
+		try {
+			const dbPath = resolveDbPath(resolveDbOpt(opts));
+			const db = opts.dryRun ? connect(dbPath) : connectForWrite(dbPath);
+			runDatabasePruneHistory(opts, dbPath, db);
+		} catch (error) {
+			p.log.error(error instanceof Error ? error.message : String(error));
+			process.exitCode = 1;
+		}
+	});
 }
 
-const runDatabasePruneHistory = (
-	opts: DbOpts & {
-		dryRun?: boolean;
-		maxAgeDays: string;
-		maxSizeMb: string;
-		batchOps: string;
-		batchRuntimeMs: string;
-		vacuum?: boolean;
-	},
-) => {
-	const dbPath = resolveDbPath(resolveDbOpt(opts));
-	const db = connect(dbPath);
+type PruneHistoryOpts = DbOpts & {
+	dryRun?: boolean;
+	maxAgeDays: string;
+	maxSizeMb: string;
+	batchOps: string;
+	batchRuntimeMs: string;
+	vacuum?: boolean;
+};
+
+const runDatabasePruneHistory = (opts: PruneHistoryOpts, dbPath: string, db: Database) => {
 	let dbOpen = true;
 	try {
 		const maxAgeDays = Number.parseInt(opts.maxAgeDays, 10) || 30;
