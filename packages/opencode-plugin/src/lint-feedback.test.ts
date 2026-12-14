@@ -387,6 +387,7 @@ describe("lint feedback configured paths", () => {
 			".opencode/plugins/**/*.js",
 			"packages/**/vite.config.ts",
 			"packages/ui/playwright*.config.ts",
+			"packages/ui/loopback-tests/**/*.test.tsx",
 			"packages/ui/visual/**/*.ts",
 			"packages/ui/scripts/visual-*.mjs",
 			"plugins/claude/scripts/ingest-hook.mjs",
@@ -471,5 +472,23 @@ describe("lint feedback configured paths", () => {
 		expect(removedPaths.map((candidate) => resolveWorktreePath(repositoryRoot, candidate))).toEqual(
 			removedPaths.map(() => undefined),
 		);
+	});
+});
+
+describe("lint feedback UI loopback paths", () => {
+	it.each([
+		"packages/ui/loopback-tests/spaces-panel-loopback.test.tsx",
+		"packages/ui/loopback-tests/nested/spaces.test.tsx",
+	])("admits configured UI loopback test %s", (candidate) => {
+		expect(resolveWorktreePath(repositoryRoot, candidate)).toBe(candidate);
+	});
+
+	it.each([
+		"packages/core/loopback-tests/spaces.test.tsx",
+		"packages/ui/loopback-tests-other/spaces.test.tsx",
+		"packages/ui/loopback-tests/spaces.test.ts",
+		"packages/ui/loopback-tests/spaces.tsx",
+	])("rejects nearby but unconfigured UI loopback path %s", (candidate) => {
+		expect(resolveWorktreePath(repositoryRoot, candidate)).toBeUndefined();
 	});
 });

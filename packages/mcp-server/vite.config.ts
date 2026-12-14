@@ -10,6 +10,10 @@ export default defineConfig({
 				import.meta.dirname,
 				"../core/src/internal/relay-runtime.ts",
 			),
+			"@codemem/core/internal/space-placement": resolve(
+				import.meta.dirname,
+				"../core/src/internal/space-placement.ts",
+			),
 			"@codemem/core": resolve(import.meta.dirname, "../core/src/index.ts"),
 			"@codemem/memory-tools": resolve(import.meta.dirname, "../memory-tools/src/index.ts"),
 			"@codemem/server": resolve(import.meta.dirname, "../viewer-server/src/index.ts"),

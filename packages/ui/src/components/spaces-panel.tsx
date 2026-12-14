@@ -2,7 +2,12 @@ import { useId } from "preact/hooks";
 
 type ProjectLabel = { id: string; label: string };
 type SpaceProject = ProjectLabel & { memoryCount: number | null };
-type Space = { id: string; label: string; projects: readonly SpaceProject[] };
+type Space = {
+	id: string;
+	label: string;
+	placementEvidence?: "complete" | "incomplete";
+	projects: readonly SpaceProject[];
+};
 
 export type SpacesPanelData = {
 	spaces: readonly Space[];
@@ -45,6 +50,7 @@ function ProjectList({ projects }: { projects: readonly SpaceProject[] }) {
 }
 
 function SpaceDisclosure({ space }: { space: Space }) {
+	const incomplete = space.placementEvidence === "incomplete";
 	return (
 		<details
 			className="settings-config-details"
@@ -56,13 +62,16 @@ function SpaceDisclosure({ space }: { space: Space }) {
 		>
 			<summary style={{ paddingBlock: "var(--sp-1)", minHeight: "24px" }}>
 				<strong style={{ color: "var(--text-primary)" }}>{space.label}</strong>
-				<span className="mono" style={{ marginInlineStart: "var(--sp-2)" }}>
-					{" "}
-					{countLabel(space.projects.length, "project", "projects")}
-				</span>
+				{!incomplete && (
+					<span className="mono" style={{ marginInlineStart: "var(--sp-2)" }}>
+						{" "}
+						{countLabel(space.projects.length, "project", "projects")}
+					</span>
+				)}
 			</summary>
 			<div style={{ paddingBlockEnd: "var(--sp-2)" }}>
-				<ProjectList projects={space.projects} />
+				{incomplete && <p className="section-meta">Project counts are unavailable.</p>}
+				{(!incomplete || space.projects.length > 0) && <ProjectList projects={space.projects} />}
 			</div>
 		</details>
 	);

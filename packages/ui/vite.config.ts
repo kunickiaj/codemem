@@ -89,6 +89,18 @@ const unitTestAliases = [
 	// In-process Viewer fixtures use workspace source without a separate Core build.
 	{ find: /^@codemem\/core$/, replacement: resolve(import.meta.dirname, "../core/src/index.ts") },
 	{
+		find: "@codemem/core/internal/space-placement",
+		replacement: resolve(import.meta.dirname, "../core/src/internal/space-placement.ts"),
+	},
+	{
+		find: "@codemem/core/internal/relay-runtime",
+		replacement: resolve(import.meta.dirname, "../core/src/internal/relay-runtime.ts"),
+	},
+	{
+		find: "@codemem/memory-tools",
+		replacement: resolve(import.meta.dirname, "../memory-tools/src/index.ts"),
+	},
+	{
 		find: "react-remove-scroll",
 		replacement: resolve(import.meta.dirname, "src/menu-test-scroll-lock.tsx"),
 	},

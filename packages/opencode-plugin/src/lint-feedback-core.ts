@@ -160,6 +160,7 @@ function isConfiguredLintPath(relativePath: string): boolean {
 	if (/^\.opencode\/plugins\/.+\.js$/.test(relativePath)) return true;
 	if (/^packages\/.+\/vite\.config\.ts$/.test(relativePath)) return true;
 	if (/^packages\/ui\/playwright[^/]*\.config\.ts$/.test(relativePath)) return true;
+	if (/^packages\/ui\/loopback-tests\/.*\.test\.tsx$/.test(relativePath)) return true;
 	if (/^packages\/ui\/visual\/.+\.ts$/.test(relativePath)) return true;
 	if (/^packages\/ui\/scripts\/visual-[^/]*\.mjs$/.test(relativePath)) return true;
 	if (relativePath === "plugins/claude/scripts/pre-read-hook.mjs") return true;
