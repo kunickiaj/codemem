@@ -62,6 +62,45 @@ function rows<T>(result: unknown): T[] {
 	return value as T[];
 }
 
+/** Read these together with any other evidence that must match this roster revision. */
+export function teamRosterReadStatements(target: TeamGroup): Statement[] {
+	const values = key(target);
+	return [
+		{ sql: HEADER, values, read: true },
+		{
+			sql: `SELECT identity_id FROM coordinator_team_members
+			 JOIN coordinator_teams AS team USING (team_id) ${READ_SCOPE}
+			 ORDER BY identity_id`,
+			values,
+			read: true,
+		},
+		{
+			sql: `SELECT device_id AS deviceId, ownership_binding_id AS ownershipBindingId,
+			  key_fingerprint AS keyFingerprint, decision FROM coordinator_team_device_choices
+			 JOIN coordinator_teams AS team USING (team_id) ${READ_SCOPE}
+			 ORDER BY device_id`,
+			values,
+			read: true,
+		},
+	];
+}
+
+export function teamRosterReadResult(
+	target: TeamGroup,
+	results: readonly unknown[],
+): TeamRoster | null {
+	const [header, members, choices] = results;
+	const [roster, extra] = rows<RosterHeader>(header);
+	if (!roster || extra) return null;
+	return {
+		teamId: target.teamId,
+		groupId: target.groupId,
+		...roster,
+		memberIdentityIds: rows<{ identity_id: string }>(members).map((row) => row.identity_id),
+		deviceChoices: rows<TeamRosterChoice>(choices),
+	};
+}
+
 function checkWrite(results: unknown[], revision: number): number {
 	const [write, binding, roster] = results.slice(-3);
 	const changes = (write as { meta?: { changes?: unknown } } | null)?.meta?.changes;
@@ -130,35 +169,10 @@ export class TeamRosterOperations {
 
 	/** A missing or wrong-group roster returns null. An adopted roster may have no members. */
 	async read(target: TeamGroup): Promise<TeamRoster | null> {
-		const values = key(target);
+		const [teamId, groupId] = key(target);
+		const captured = { teamId, groupId };
 		await this.requireStorage();
-		const [header, members, choices] = await this.runBatch([
-			{ sql: HEADER, values, read: true },
-			{
-				sql: `SELECT identity_id FROM coordinator_team_members
-				 JOIN coordinator_teams AS team USING (team_id) ${READ_SCOPE}
-				 ORDER BY identity_id`,
-				values,
-				read: true,
-			},
-			{
-				sql: `SELECT device_id AS deviceId, ownership_binding_id AS ownershipBindingId,
-				  key_fingerprint AS keyFingerprint, decision FROM coordinator_team_device_choices
-				 JOIN coordinator_teams AS team USING (team_id) ${READ_SCOPE}
-				 ORDER BY device_id`,
-				values,
-				read: true,
-			},
-		]);
-		const roster = rows<RosterHeader>(header)[0];
-		if (!roster) return null;
-		return {
-			teamId: values[0],
-			groupId: values[1],
-			...roster,
-			memberIdentityIds: rows<{ identity_id: string }>(members).map((row) => row.identity_id),
-			deviceChoices: rows<TeamRosterChoice>(choices),
-		};
+		return teamRosterReadResult(captured, await this.runBatch(teamRosterReadStatements(captured)));
 	}
 
 	async adopt(target: TeamGroup, contents: TeamRosterContents, deviceId: string): Promise<number> {

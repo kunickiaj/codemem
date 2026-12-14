@@ -2,6 +2,7 @@ import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import {
 	isCurrentScopeMember,
 	MEMBERSHIP_FIELDS,
+	READ_ACTIVE_COORDINATOR_SPACE_SQL,
 	requireScopeAuthorizationRecord,
 	SCOPE_FIELDS,
 } from "./coordinator-scope-authorization.js";
@@ -54,11 +55,6 @@ interface MembershipRow extends CoordinatorScopeMembership {
 	deviceRevoked: number;
 	keyRevoked: number;
 }
-
-const SCOPE_SQL = `SELECT s.* FROM coordinator_scopes s JOIN groups g ON g.group_id = s.group_id
- WHERE s.scope_id = ? AND s.group_id = ? AND s.coordinator_id = ?
- AND s.status = 'active' AND s.authority_type = 'coordinator'
- AND s.kind IN ('user', 'team', 'team_default', 'org', 'client') AND g.archived_at IS NULL`;
 
 // Keep the membership row even when enrollment is absent. Dropping it in the
 // join would make an incomplete baseline look like an empty one.
@@ -197,7 +193,11 @@ export async function previewCoordinatorAccess(
 			deviceIds: [...input.expectedMembership.deviceIds],
 		};
 		const [scopeResult, memberResult, ...proposed] = await backend.batch([
-			{ sql: SCOPE_SQL, values: [scopeId, groupId, coordinatorId], read: true },
+			{
+				sql: READ_ACTIVE_COORDINATOR_SPACE_SQL,
+				values: [scopeId, groupId, coordinatorId],
+				read: true,
+			},
 			{ sql: MEMBERS_SQL, values: [groupId, scopeId], read: true },
 			...entries.map((entry) => {
 				const { sql, values } = currentTeamRosterChoiceEvidenceRead({
