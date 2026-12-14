@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import { registerTeamRosterCurrentChoicesTests } from "../../core/src/coordinator-team-roster-current-choices-test-harness.js";
 import { TeamRosterOperations } from "../../core/src/coordinator-team-roster.js";
 import { TEAM_ROSTER_MIGRATION_NAME } from "../../core/src/coordinator-team-roster-schema.js";
 import {
@@ -31,6 +32,7 @@ describe("native D1 Team roster storage", () => {
 		}
 	});
 	registerTeamRosterContract(test);
+	registerTeamRosterCurrentChoicesTests(test);
 });
 
 const rosterDefinitions = (db: D1Database) =>
