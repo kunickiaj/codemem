@@ -17,6 +17,11 @@ import {
 	planFixtureAudienceRead,
 	previewCoordinatorAudienceForTests,
 } from "./coordinator-audience-plan-test-support.js";
+import {
+	DEVICE_GROUP_FIXTURE_SCHEMA,
+	INSERT_GROUP,
+	INSERT_PLACEMENT,
+} from "./coordinator-device-group-test-harness.js";
 
 type Fixture = AccessPreviewFixture;
 type Scope = Awaited<ReturnType<typeof seedScope>>;
@@ -27,25 +32,28 @@ const UNAVAILABLE = { kind: "unavailable" };
 const complete = (...deviceIds: string[]) => ({ kind: "complete", deviceIds });
 const identity = (identityId: string) => ({ kind: "identity", identityId }) as const;
 const team = (teamId: string) => ({ kind: "team", teamId }) as const;
-const group = (ownerIdentityId: string) =>
-	({ kind: "device_group", deviceGroupId: "machines", ownerIdentityId }) as const;
+const group = (ownerIdentityId: string, deviceGroupId = "machines") =>
+	({ kind: "device_group", deviceGroupId, ownerIdentityId }) as const;
 
-async function seedSupplementTables(db: Fixture) {
-	// Disposable fixtures for authorities the coordinator does not yet have.
-	await db.query(`CREATE TABLE IF NOT EXISTS audience_fixture_groups (
-		scope_id TEXT, owner_id TEXT, device_group_id TEXT, pins TEXT,
-		PRIMARY KEY (scope_id, owner_id, device_group_id))`);
+async function seedAudienceTables(db: Fixture) {
+	for (const sql of DEVICE_GROUP_FIXTURE_SCHEMA) await db.query(sql);
+	// Team recovery still has no coordinator authority in this preview.
 	await db.query(`CREATE TABLE IF NOT EXISTS audience_fixture_recovery (
 		scope_id TEXT, team_id TEXT, evidence TEXT, PRIMARY KEY (scope_id, team_id))`);
 }
 
-async function seedGroup(db: Fixture, scope: Scope, ownerIdentityId: string, pins: AudiencePin[]) {
-	await db.query(
-		"INSERT INTO audience_fixture_groups VALUES (?, ?, 'machines', ?)",
-		scope.scopeId,
-		ownerIdentityId,
-		JSON.stringify(pins),
-	);
+async function seedGroup(db: Fixture, ownerIdentityId: string, pins: AudiencePin[]) {
+	await db.query(INSERT_GROUP, ownerIdentityId, "machines", "Machines");
+	for (const pin of pins) {
+		await db.query(
+			INSERT_PLACEMENT,
+			ownerIdentityId,
+			"machines",
+			pin.deviceId,
+			pin.ownershipBindingId,
+			pin.keyFingerprint,
+		);
+	}
 }
 
 async function seedTeam(
@@ -104,24 +112,26 @@ async function capture(
 	return plan.decode(await db.batch(plan.statements));
 }
 
+const AUDIENCE_TABLES = [
+	"coordinator_teams",
+	"coordinator_team_members",
+	"coordinator_team_device_choices",
+	"coordinator_team_group_bindings",
+	"coordinator_team_member_removals",
+	"coordinator_device_removals",
+	"coordinator_device_groups",
+	"coordinator_device_group_members",
+	"audience_fixture_recovery",
+];
+
 async function derive(
 	db: Fixture,
 	boundary: AudienceBoundary,
 	audience: readonly CoordinatorAudienceEntry[],
 ) {
-	const tables = [
-		"coordinator_teams",
-		"coordinator_team_members",
-		"coordinator_team_device_choices",
-		"coordinator_team_group_bindings",
-		"coordinator_team_member_removals",
-		"coordinator_device_removals",
-		"audience_fixture_groups",
-		"audience_fixture_recovery",
-	];
-	const before = await snapshot(db, tables);
+	const before = await snapshot(db, AUDIENCE_TABLES);
 	const result = await expandCoordinatorAudience(await capture(db, boundary, audience), audience);
-	expect(await snapshot(db, tables)).toEqual(before);
+	expect(await snapshot(db, AUDIENCE_TABLES)).toEqual(before);
 	return result;
 }
 
@@ -189,8 +199,8 @@ function registerDeviceGroups(run: Run) {
 		run(async (db, scope, key) => {
 			const a = await seedDevice(db, scope, "a", key());
 			const b = await seedDevice(db, scope, "b", key());
-			await seedGroup(db, scope, a.identityId, [a.entry]);
-			await seedGroup(db, scope, b.identityId, []);
+			await seedGroup(db, a.identityId, [a.entry]);
+			await seedGroup(db, b.identityId, []);
 			expect(await derive(db, scope, [group(a.identityId), a.entry])).toEqual(complete(a.deviceId));
 			expect(await derive(db, scope, [group(b.identityId)])).toEqual(complete());
 			expect(await derive(db, scope, [group("unknown")])).toEqual(UNAVAILABLE);
@@ -208,7 +218,7 @@ function registerDeviceGroups(run: Run) {
 			const device = await seedDevice(db, scope, "a", key());
 			if (revoked) await revoke(db, device, "device_id");
 			const ownerIdentityId = owner ?? device.identityId;
-			await seedGroup(db, scope, ownerIdentityId, [{ ...device.entry, ...pin }]);
+			await seedGroup(db, ownerIdentityId, [{ ...device.entry, ...pin }]);
 			expect(await derive(db, scope, [group(ownerIdentityId)])).toEqual(
 				revoked ? complete() : UNAVAILABLE,
 			);
@@ -222,22 +232,20 @@ type PlanInput = Parameters<typeof previewCoordinatorAudienceForTests>[1];
 const NO_PREVIEW = { kind: "unavailable", memoryCounts: null };
 
 async function previewPlanWithoutChanges(db: Fixture, input: PlanInput) {
-	const before = await snapshot(db, ["audience_fixture_groups", "audience_fixture_recovery"]);
-	let batches = 0;
+	const before = await snapshot(db, AUDIENCE_TABLES);
+	const batches: Parameters<Fixture["batch"]>[0][] = [];
 	const outcome = await previewCoordinatorAudienceForTests(
 		{
 			batch(statements) {
-				batches++;
-				expect(statements.every(({ read, sql }) => read && /^SELECT\b/u.test(sql))).toBe(true);
+				batches.push(statements);
 				return db.batch(statements);
 			},
 		},
 		input,
 	);
-	expect(batches).toBe(1);
-	expect(await snapshot(db, ["audience_fixture_groups", "audience_fixture_recovery"])).toEqual(
-		before,
-	);
+	expect(batches).toHaveLength(1);
+	expect(batches.flat().every(({ read, sql }) => read && /^SELECT\b/u.test(sql))).toBe(true);
+	expect(await snapshot(db, AUDIENCE_TABLES)).toEqual(before);
 	return outcome;
 }
 
@@ -250,13 +258,13 @@ function registerAudiencePlanOverlap(run: Run) {
 				identityId: kept.identityId,
 			});
 			const groupGain = await seedDevice(db, scope, "gain-b", key());
+			await seedDevice(db, scope, "unplaced", key(), { identityId: groupGain.identityId });
 			const teamGain = await seedDevice(db, scope, "gain-c", key());
-			const foreignGroupDevice = await seedDevice(db, scope, "foreign-owner", key());
 			const revoked = await seedDevice(db, scope, "revoked", key(), { membership: true });
 			await revoke(db, revoked, "ed25519_key");
 			await db.query("INSERT INTO request_nonces VALUES (?, 'seen', 'then')", kept.deviceId);
-			await seedGroup(db, scope, groupGain.identityId, [groupGain.entry]);
-			await seedGroup(db, scope, foreignGroupDevice.identityId, [foreignGroupDevice.entry]);
+			await seedGroup(db, groupGain.identityId, [groupGain.entry]);
+			await seedGroup(db, lost.identityId, [lost.entry]);
 			const teamId = `${db.prefix}-team`;
 			await seedTeam(db, scope, teamId, teamGain, "reviewed_allowlist", VERIFIED);
 			await seedChoice(db, teamId, teamGain.entry, "included");
@@ -264,9 +272,11 @@ function registerAudiencePlanOverlap(run: Run) {
 				group(groupGain.identityId),
 				team(teamId),
 				identity(kept.identityId),
-				groupGain.entry,
+				identityGain.entry,
 				team(teamId),
+				group(groupGain.identityId),
 			];
+			const gains = [identityGain.deviceId, groupGain.deviceId, teamGain.deviceId];
 			expect(
 				await previewPlanWithoutChanges(db, {
 					...scope,
@@ -283,16 +293,11 @@ function registerAudiencePlanOverlap(run: Run) {
 					},
 					audience,
 					current: { scopeEpoch: 2, deviceIds: [kept.deviceId, lost.deviceId] },
-					proposedDeviceIds: [
-						identityGain.deviceId,
-						groupGain.deviceId,
-						teamGain.deviceId,
-						kept.deviceId,
-					],
+					proposedDeviceIds: [...gains, kept.deviceId],
 				},
 				preview: {
 					kind: "preview",
-					gainingDeviceIds: [identityGain.deviceId, groupGain.deviceId, teamGain.deviceId],
+					gainingDeviceIds: gains,
 					losingDeviceIds: [lost.deviceId],
 					deviceCounts: { current: 2, proposed: 4, gaining: 3, losing: 1 },
 					memoryCounts: null,
@@ -305,7 +310,7 @@ function registerAudiencePlanEmpty(run: Run) {
 	it("reports losses for an explicit empty audience and for a verified empty owner group", () =>
 		run(async (db, scope, key) => {
 			const a = await seedDevice(db, scope, "a", key(), { membership: true });
-			await seedGroup(db, scope, a.identityId, []);
+			await seedGroup(db, a.identityId, []);
 			for (const desiredAudience of [[], [group(a.identityId)]]) {
 				expect(await previewPlanWithoutChanges(db, { ...scope, desiredAudience })).toMatchObject({
 					kind: "test_preview",
@@ -340,18 +345,12 @@ function registerAudiencePlanFailures(run: Run) {
 			}
 		}));
 
-	it("reports no diff on missing group or recovery authority or a stale group pin", () =>
+	it("reports no diff on missing group, identity or recovery authority", () =>
 		run(async (db, scope, key) => {
 			const a = await seedDevice(db, scope, "a", key(), { membership: true });
 			const teamId = `${db.prefix}-team`;
 			await seedTeam(db, scope, teamId, a, "person_all_devices", null);
-			await seedGroup(db, scope, a.identityId, [{ ...a.entry, ownershipBindingId: "stale" }]);
-			for (const incomplete of [
-				team(teamId),
-				group(a.identityId),
-				group("unknown"),
-				identity("unknown"),
-			]) {
+			for (const incomplete of [team(teamId), group(a.identityId), identity("unknown")]) {
 				expect(
 					await previewPlanWithoutChanges(db, { ...scope, desiredAudience: [a.entry, incomplete] }),
 				).toEqual(NO_PREVIEW);
@@ -382,7 +381,113 @@ function registerAudiencePlanFailures(run: Run) {
 		}));
 }
 
-function registerAudiencePlanSnapshot(run: Run) {
+function registerAudiencePlanGroupFailures(run: Run) {
+	const cases: {
+		name: string;
+		device?: Parameters<typeof seedDevice>[4];
+		pin?: Partial<AudiencePin>;
+		wrong?: "reference_owner" | "reference_group" | "placement_owner";
+		enrollmentOwner?: (current: Device) => string | null;
+	}[] = [
+		{ name: "wrong owner reference", wrong: "reference_owner" },
+		{ name: "wrong group reference", wrong: "reference_group" },
+		{ name: "placement under the wrong owner", wrong: "placement_owner" },
+		{ name: "mismatched enrollment owner", enrollmentOwner: (current) => current.identityId },
+		{
+			name: "an unbound legacy enrollment",
+			device: { omitBinding: true },
+			enrollmentOwner: () => null,
+		},
+		{ name: "missing enrollment in the scope group", device: { otherGroup: true } },
+		{ name: "missing ownership binding", device: { omitBinding: true } },
+		{ name: "ownership bound to another coordinator", device: { coordinatorId: "foreign" } },
+		{ name: "stale binding pin", pin: { ownershipBindingId: "old-binding" } },
+		{ name: "stale key pin", pin: { keyFingerprint: "f".repeat(64) } },
+	];
+	it.each(cases)(
+		"reports no recipient diff for a group with $name",
+		({ device, pin, wrong, enrollmentOwner }) =>
+			run(async (db, scope, key) => {
+				const current = await seedDevice(db, scope, "current", key(), { membership: true });
+				const candidate = await seedDevice(db, scope, "candidate", key(), device);
+				await db.query("INSERT INTO request_nonces VALUES (?, 'seen', 'then')", current.deviceId);
+				const owner = wrong === "placement_owner" ? current.identityId : candidate.identityId;
+				await seedGroup(db, owner, [{ ...candidate.entry, ...pin }]);
+				if (enrollmentOwner)
+					await db.query(
+						"UPDATE enrolled_devices SET identity_id = ? WHERE device_id = ?",
+						enrollmentOwner(current),
+						candidate.deviceId,
+					);
+				const reference = group(
+					wrong === "reference_owner" ? current.identityId : owner,
+					wrong === "reference_group" ? "other-machines" : undefined,
+				);
+				expect(
+					await previewPlanWithoutChanges(db, {
+						...scope,
+						desiredAudience: [current.entry, reference],
+					}),
+				).toEqual(NO_PREVIEW);
+			}),
+	);
+}
+
+function registerAudiencePlanInactiveGroups(run: Run) {
+	const cases: {
+		name: string;
+		pin?: Partial<AudiencePin>;
+		omitBinding?: boolean;
+		wrongOwner?: boolean;
+		conflicting?: boolean;
+		verified?: boolean;
+	}[] = [
+		{ name: "current", verified: true },
+		{ name: "stale binding", pin: { ownershipBindingId: "old-binding" } },
+		{ name: "stale fingerprint", pin: { keyFingerprint: "f".repeat(64) } },
+		{ name: "wrong owner", wrongOwner: true },
+		{ name: "missing binding", omitBinding: true },
+		{ name: "conflicting enrollment", conflicting: true },
+	];
+	describe.each(["disabled", "device_id", "ed25519_key"] as const)("%s group device", (status) => {
+		it.each(cases)("checks $name placement evidence before dropping the device", (evidence) =>
+			run(async (db, scope, key) => {
+				const current = await seedDevice(db, scope, "current", key(), { membership: true });
+				const candidate = await seedDevice(db, scope, "candidate", key(), {
+					omitBinding: evidence.omitBinding,
+				});
+				await db.query("INSERT INTO request_nonces VALUES (?, 'seen', 'then')", current.deviceId);
+				if (status === "disabled")
+					await db.query(
+						"UPDATE enrolled_devices SET enabled = 0 WHERE device_id = ?",
+						candidate.deviceId,
+					);
+				else await revoke(db, candidate, status);
+				if (evidence.conflicting)
+					await db.query(
+						"UPDATE enrolled_devices SET identity_id = ? WHERE device_id = ?",
+						current.identityId,
+						candidate.deviceId,
+					);
+				const owner = evidence.wrongOwner ? current.identityId : candidate.identityId;
+				await seedGroup(db, owner, [{ ...candidate.entry, ...evidence.pin }]);
+				const outcome = await previewPlanWithoutChanges(db, {
+					...scope,
+					desiredAudience: [group(owner)],
+				});
+				if (!evidence.verified) expect(outcome).toEqual(NO_PREVIEW);
+				else
+					expect(outcome).toMatchObject({
+						kind: "test_preview",
+						plan: { proposedDeviceIds: [] },
+						preview: { gainingDeviceIds: [], losingDeviceIds: [current.deviceId] },
+					});
+			}),
+		);
+	});
+}
+
+function registerAudiencePlanIncompleteBatch(run: Run) {
 	it("reports no diff when the transaction result is missing a read", () =>
 		run(async (db, scope, key) => {
 			await seedDevice(db, scope, "a", key(), { membership: true });
@@ -394,12 +499,16 @@ function registerAudiencePlanSnapshot(run: Run) {
 				NO_PREVIEW,
 			);
 		}));
+}
 
-	it("uses both sides of the captured comparison after memberships and enrollments change", () =>
+function registerAudiencePlanSnapshot(run: Run) {
+	it("uses captured membership, enrollment and placements after all three change", () =>
 		run(async (db, scope, key) => {
 			const a = await seedDevice(db, scope, "a", key(), { membership: true });
 			const b = await seedDevice(db, scope, "b", key());
-			const input = { ...scope, desiredAudience: [identity(b.identityId)] };
+			const c = await seedDevice(db, scope, "c", key(), { identityId: b.identityId });
+			await seedGroup(db, b.identityId, [b.entry]);
+			const input = { ...scope, desiredAudience: [group(b.identityId)] };
 			let batches = 0;
 			const outcome = await previewCoordinatorAudienceForTests(
 				{
@@ -414,6 +523,18 @@ function registerAudiencePlanSnapshot(run: Run) {
 						await db.query(
 							"UPDATE enrolled_devices SET enabled = 0 WHERE device_id = ?",
 							b.deviceId,
+						);
+						await db.query(
+							"DELETE FROM coordinator_device_group_members WHERE device_id = ?",
+							b.deviceId,
+						);
+						await db.query(
+							INSERT_PLACEMENT,
+							b.identityId,
+							"machines",
+							c.deviceId,
+							c.entry.ownershipBindingId,
+							c.entry.keyFingerprint,
 						);
 						return captured;
 					},
@@ -431,7 +552,7 @@ function registerAudiencePlanSnapshot(run: Run) {
 			});
 			expect(await previewPlanWithoutChanges(db, input)).toMatchObject({
 				kind: "test_preview",
-				plan: { current: { scopeEpoch: 3, deviceIds: [] }, proposedDeviceIds: [] },
+				plan: { current: { scopeEpoch: 3, deviceIds: [] }, proposedDeviceIds: [c.deviceId] },
 			});
 		}));
 }
@@ -555,7 +676,7 @@ export function registerAudienceExpansionTests(
 	let key = 2_000;
 	const run: Run = (test) =>
 		withFixture(async (db) => {
-			await seedSupplementTables(db);
+			await seedAudienceTables(db);
 			await test(db, await seedScope(db), () => ++key);
 		});
 	registerIdentity(run);
@@ -567,6 +688,9 @@ export function registerAudienceExpansionTests(
 		registerAudiencePlanOverlap(run);
 		registerAudiencePlanEmpty(run);
 		registerAudiencePlanFailures(run);
+		registerAudiencePlanGroupFailures(run);
+		registerAudiencePlanInactiveGroups(run);
+		registerAudiencePlanIncompleteBatch(run);
 		registerAudiencePlanSnapshot(run);
 	});
 }

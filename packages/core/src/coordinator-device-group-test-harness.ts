@@ -2,14 +2,14 @@ import { expect, it } from "vitest";
 import { planCoordinatorDeviceGroupRead } from "./coordinator-device-group-read.js";
 
 // Fixture owner IDs are lookup keys. They do not authenticate callers or verify current ownership.
-const GROUP_SCHEMA = [
-	`CREATE TABLE coordinator_device_groups (
+export const DEVICE_GROUP_FIXTURE_SCHEMA = [
+	`CREATE TABLE IF NOT EXISTS coordinator_device_groups (
 	 owner_identity_id TEXT NOT NULL,
 	 device_group_id TEXT NOT NULL,
 	 label TEXT NOT NULL CHECK (length(trim(label)) > 0),
 	 PRIMARY KEY (owner_identity_id, device_group_id)
 	) STRICT`,
-	`CREATE TABLE coordinator_device_group_members (
+	`CREATE TABLE IF NOT EXISTS coordinator_device_group_members (
 	 owner_identity_id TEXT NOT NULL,
 	 device_group_id TEXT NOT NULL,
 	 device_id TEXT NOT NULL,
@@ -38,14 +38,14 @@ const PINS = [
 	{ deviceId: "device-a", ownershipBindingId: "stored-binding-a", keyFingerprint: FINGERPRINT },
 	{ deviceId: "device-z", ownershipBindingId: "stored-binding-z", keyFingerprint: "b1".repeat(32) },
 ];
-const INSERT_GROUP = `INSERT INTO coordinator_device_groups
+export const INSERT_GROUP = `INSERT INTO coordinator_device_groups
  (owner_identity_id, device_group_id, label) VALUES (?, ?, ?)`;
-const INSERT_PLACEMENT = `INSERT INTO coordinator_device_group_members
+export const INSERT_PLACEMENT = `INSERT INTO coordinator_device_group_members
  (owner_identity_id, device_group_id, device_id, ownership_binding_id, key_fingerprint)
  VALUES (?, ?, ?, ?, ?)`;
 
 async function seedGroups(db: FixtureDatabase): Promise<void> {
-	for (const sql of GROUP_SCHEMA) await db.write(sql);
+	for (const sql of DEVICE_GROUP_FIXTURE_SCHEMA) await db.write(sql);
 	await db.write(INSERT_GROUP, OWNER, "home", "Home");
 	await db.write(INSERT_GROUP, OWNER, "empty", "Empty");
 	await db.write(INSERT_GROUP, OTHER, "home", "Other home");

@@ -8,7 +8,6 @@ import {
 } from "./coordinator-access-preview.js";
 import {
 	type AudienceBoundary,
-	type AudienceDeviceGroup,
 	type AudienceRecovery,
 	type AudienceSnapshot,
 	type CoordinatorAudienceEntry,
@@ -33,15 +32,11 @@ export function planFixtureAudienceRead(
 	const plan = planCoordinatorAudienceSnapshot({
 		...boundary,
 		teamIds: audience.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
+		deviceGroupTargets: audience.filter((entry) => entry.kind === "device_group"),
 	});
 	const values = [boundary.scopeId];
 	const statements = [
 		...plan.statements,
-		{
-			sql: `SELECT owner_id, device_group_id, pins FROM audience_fixture_groups WHERE scope_id = ?`,
-			values,
-			read: true,
-		},
 		{
 			sql: `SELECT team_id, evidence FROM audience_fixture_recovery WHERE scope_id = ?`,
 			values,
@@ -52,19 +47,11 @@ export function planFixtureAudienceRead(
 		statements,
 		decode(results: readonly unknown[]) {
 			if (results.length !== statements.length) return null;
-			const groups = fixtureRows<{ owner_id: string; device_group_id: string; pins: string }>(
-				results.at(-2),
-			);
 			const recovery = fixtureRows<{ team_id: string; evidence: string }>(results.at(-1));
-			const deviceGroups: AudienceDeviceGroup[] = groups.map((row) => ({
-				ownerIdentityId: row.owner_id,
-				deviceGroupId: row.device_group_id,
-				pins: JSON.parse(row.pins),
-			}));
 			const recoveryByTeam = new Map<string, AudienceRecovery>(
 				recovery.map((row) => [row.team_id, JSON.parse(row.evidence)]),
 			);
-			return plan.decode(results.slice(0, -2), { deviceGroups, recoveryByTeam });
+			return plan.decode(results.slice(0, -1), recoveryByTeam);
 		},
 	};
 }
@@ -89,7 +76,7 @@ type AudiencePlanResult =
 			preview: ReturnType<typeof diffCoordinatorAccess>;
 	  };
 
-/** Test fixtures stand in for group and recovery authority. This plan cannot authorize a write. */
+/** Dormant preview against disposable group storage and fixture recovery. It cannot authorize a write. */
 export async function previewCoordinatorAudienceForTests(
 	backend: Pick<DeviceRemovalBackend, "batch">,
 	input: AudiencePlanInput,
