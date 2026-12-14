@@ -1,5 +1,5 @@
 import type { Database as SqliteDatabase } from "better-sqlite3";
-import { connect, resolveDbPath } from "./db.js";
+import { connectForWrite, resolveDbPath } from "./db.js";
 import { applyMemoryDedupKeyUpdates, planMemoryDedupKeys } from "./maintenance.js";
 import {
 	completeMaintenanceJob,
@@ -270,7 +270,7 @@ export class DedupKeyBackfillRunner {
 		if (!this.active || this.signal?.aborted) return;
 		let db: SqliteDatabase | null = null;
 		try {
-			db = connect(this.dbPath) as SqliteDatabase;
+			db = connectForWrite(this.dbPath);
 			const hasMoreWork = await runDedupKeyBackfillPass(db, { batchSize: this.batchSize });
 			if (!hasMoreWork) {
 				this.active = false;

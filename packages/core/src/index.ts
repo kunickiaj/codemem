@@ -478,6 +478,7 @@ export type { Database } from "./db.js";
 export {
 	assertSchemaReady,
 	connect,
+	connectForWrite,
 	connectReadOnly,
 	DEFAULT_DB_PATH,
 	fromJson,

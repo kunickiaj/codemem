@@ -8,7 +8,7 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Database } from "better-sqlite3";
-import { connect, resolveDbPath } from "./db.js";
+import { connectForWrite, resolveDbPath } from "./db.js";
 
 /** Work allowed in one pass before it stops and leaves the rest to the next pass. */
 export const DEFAULT_RETENTION_MAX_RUNTIME_MS = 5_000;
@@ -147,7 +147,7 @@ export abstract class PeriodicRetentionRunner {
 		if (this.signal?.aborted) return false;
 		let db: Database | null = null;
 		try {
-			db = connect(this.dbPath) as Database;
+			db = connectForWrite(this.dbPath);
 			const outcome = await this.runPass(db);
 			this.failing = false;
 			if (outcome.purged > 0) this.logger.step(outcome.summary);

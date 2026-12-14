@@ -146,6 +146,20 @@ function assertSameHistory(
 	}
 }
 
+function checkedHistory(db: Database, migrations: readonly SchemaMigration[]) {
+	assertSchemaMigrationsOrdered(migrations);
+	const recorded = recordedSteps(db);
+	assertNoBlockingNewerStep(recorded, migrations);
+	assertSameHistory(recorded, migrations);
+	return recorded;
+}
+
+/** Read-only check so direct writers skip baseline repair on an up-to-date store. */
+export function hasPendingSchemaMigrations(db: Database): boolean {
+	const recorded = checkedHistory(db, SCHEMA_MIGRATIONS);
+	return SCHEMA_MIGRATIONS.some((migration) => !recorded.has(migration.id));
+}
+
 /** Runs one step and records it. A failure names the step, which a raw SQLite error does not. */
 function runStep(db: Database, migration: SchemaMigration): void {
 	try {
@@ -181,10 +195,7 @@ export function applySchemaMigrations(
 	db: Database,
 	migrations: readonly SchemaMigration[] = SCHEMA_MIGRATIONS,
 ): number[] {
-	assertSchemaMigrationsOrdered(migrations);
-	const recorded = recordedSteps(db);
-	assertNoBlockingNewerStep(recorded, migrations);
-	assertSameHistory(recorded, migrations);
+	const recorded = checkedHistory(db, migrations);
 	if (migrations.every((migration) => recorded.has(migration.id))) return [];
 	return db
 		.transaction(() => {

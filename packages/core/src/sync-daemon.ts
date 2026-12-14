@@ -22,7 +22,12 @@ import {
 } from "./coordinator-runtime.js";
 import type { SpaceMigrationSelection } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
-import { connect as connectDb, ensureAdditiveSchemaCompatibility, resolveDbPath } from "./db.js";
+import {
+	connect as connectDb,
+	connectForWrite,
+	ensureAdditiveSchemaCompatibility,
+	resolveDbPath,
+} from "./db.js";
 import {
 	pinLegacySourceTransport,
 	readCommittedAttachmentKeys,
@@ -544,7 +549,7 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 	onPhaseChange?.("starting");
 
 	// Ensure device identity
-	const db = connectDb(dbPath);
+	const db = connectForWrite(dbPath);
 	let mdnsHandle: { close(): void } | null = null;
 	try {
 		try {
@@ -637,7 +642,7 @@ export function createLongTickPresenceRenewal(
 		renewing ??= (async () => {
 			let db: Database | undefined;
 			try {
-				db = connectDb(dbPath);
+				db = connectForWrite(dbPath);
 				await register({ db, dbPath }, readCoordinatorSyncConfig(), { keysDir });
 			} catch {
 				// The next interval or tick tries again.

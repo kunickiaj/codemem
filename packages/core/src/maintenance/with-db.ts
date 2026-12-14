@@ -4,6 +4,7 @@
 import {
 	assertSchemaReady,
 	connect,
+	connectForWrite,
 	connectReadOnly,
 	type Database,
 	resolveDbPath,
@@ -34,6 +35,20 @@ export function withReadOnlyDb<T>(
 ): T {
 	const resolvedPath = resolveDbPath(dbPath);
 	const db = connectReadOnly(resolvedPath);
+	try {
+		return fn(db, resolvedPath);
+	} finally {
+		db.close();
+	}
+}
+
+/** Open for a maintenance mutation, applying pending schema steps before the callback. */
+export function withWritableDb<T>(
+	dbPath: string | undefined,
+	fn: (db: Database, resolvedPath: string) => T,
+): T {
+	const resolvedPath = resolveDbPath(dbPath);
+	const db = connectForWrite(resolvedPath);
 	try {
 		return fn(db, resolvedPath);
 	} finally {

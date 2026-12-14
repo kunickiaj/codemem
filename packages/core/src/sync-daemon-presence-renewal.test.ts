@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { registerCoordinatorPresence } from "./coordinator-runtime.js";
-import { createLongTickPresenceRenewal, scheduledDaemonTick } from "./sync-daemon.js";
+import { connect } from "./db.js";
+import { SCHEMA_MIGRATIONS, type SchemaMigration } from "./schema-migrations.js";
+import {
+	createLongTickPresenceRenewal,
+	runSyncDaemon,
+	scheduledDaemonTick,
+} from "./sync-daemon.js";
 
 type Register = typeof registerCoordinatorPresence;
 
@@ -54,6 +60,57 @@ it("registers presence on its own connection and doesn't overlap renewals", asyn
 	finish();
 	await third;
 });
+
+it.each(["startup", "presence renewal"])(
+	"runs pending schema steps before daemon %s writes",
+	async (entrypoint) => {
+		const db = connect(dbPath);
+		try {
+			db.exec("DROP TABLE project_boundary_migrations");
+		} finally {
+			db.close();
+		}
+		const steps = SCHEMA_MIGRATIONS as SchemaMigration[];
+		steps.push({
+			id: steps.length + 1,
+			name: "test_daemon_before_identity",
+			up(store) {
+				store.exec(`CREATE TABLE daemon_migration_snapshot AS SELECT
+					(SELECT COUNT(*) FROM project_boundary_migrations) AS boundaries,
+					(SELECT COUNT(*) FROM sync_device) AS identities,
+					(SELECT COUNT(*) FROM sqlite_master WHERE name = 'test_presence_write') AS presence_writes`);
+			},
+		});
+		const keysDir = join(directory, "keys");
+		try {
+			if (entrypoint === "startup") {
+				await runSyncDaemon({ dbPath, keysDir, signal: AbortSignal.abort() });
+			} else {
+				const register = vi.fn<Register>(async (store) => {
+					store.db.exec("CREATE TABLE test_presence_write (id INTEGER PRIMARY KEY)");
+					return null;
+				});
+				await createLongTickPresenceRenewal(dbPath, keysDir, register)();
+				expect(register).toHaveBeenCalledOnce();
+			}
+			const reopened = connect(dbPath);
+			try {
+				expect(reopened.prepare("SELECT * FROM daemon_migration_snapshot").get()).toEqual({
+					boundaries: 0,
+					identities: 0,
+					presence_writes: 0,
+				});
+				if (entrypoint === "startup") {
+					expect(reopened.prepare("SELECT COUNT(*) FROM sync_device").pluck().get()).toBe(1);
+				}
+			} finally {
+				reopened.close();
+			}
+		} finally {
+			steps.pop();
+		}
+	},
+);
 
 it.each([
 	["a rejected request", () => Promise.reject(new Error("coordinator presence failed (503)"))],

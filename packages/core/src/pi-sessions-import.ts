@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 import { type Dirent, readdirSync, readFileSync, type Stats, statSync } from "node:fs";
 import { join } from "node:path";
-import { connect, type Database } from "./db.js";
+import { connectForWrite, type Database } from "./db.js";
 import { buildRawEventEnvelopeFromPiEvent, type PiHookRawEventEnvelope } from "./pi-hooks.js";
 import { resolvePiAgentDir } from "./pi-observer-config.js";
 import { ingestRawEvents } from "./raw-event-ingest.js";
@@ -445,10 +445,10 @@ export function importPiSessions(options: ImportPiSessionsOptions): PiImportSumm
 		inserted: 0,
 		skipped: 0,
 	};
-	const db = connect(options.dbPath);
-	ensurePiImportStateTable(db);
-	const state = createPiImportState(db);
+	const db = connectForWrite(options.dbPath);
 	try {
+		ensurePiImportStateTable(db);
+		const state = createPiImportState(db);
 		for (const file of files) {
 			const progress = importPiSessionFile(db, file, state);
 			if (progress.status === "imported") summary.filesImported += 1;

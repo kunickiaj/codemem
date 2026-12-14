@@ -48,6 +48,18 @@ describe("device store connections", () => {
 		expect(constructors.filter((path) => !Object.hasOwn(reviewedConstructors, path))).toEqual([]);
 	});
 
+	it("runs both owner pilot writes through the writer opener after checking profile freshness", () => {
+		const source = readFileSync(
+			join(import.meta.dirname, "coordinator-owner-enrollment-client.ts"),
+			"utf8",
+		);
+		const opens = source.match(/\b(?:connect|connectForWrite)\(paths\.db[^;\n]*/g);
+		expect(opens).toEqual([
+			"connectForWrite(paths.db, { beforeSchemaRepair: assertFresh })",
+			"connectForWrite(paths.db, { beforeSchemaRepair: assertFresh })",
+		]);
+	});
+
 	describe("shape", () => {
 		let home: string;
 		let path: string;

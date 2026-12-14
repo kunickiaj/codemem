@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import {
 	assertSchemaReady,
 	connect,
+	connectForWrite,
 	type Database,
 	fromJson,
 	resolveDbPath,
@@ -1229,10 +1230,11 @@ export function importMemories(payload: ExportPayload, opts: ImportOptions = {})
 	const { sessionsData, sessionsById, memoriesData, summariesData, promptsData } =
 		importableRecords(payload);
 
-	const db = connect(resolveDbPath(opts.dbPath));
+	const path = resolveDbPath(opts.dbPath);
+	const db = opts.dryRun ? connect(path) : connectForWrite(path);
 	try {
-		assertSchemaReady(db);
 		if (opts.dryRun) {
+			assertSchemaReady(db);
 			validateImportScopes(db, memoriesData, resolveImportDeviceId(db), opts.remapProject ?? null);
 			return {
 				sessions: sessionsData.length,

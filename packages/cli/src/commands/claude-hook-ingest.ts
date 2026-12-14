@@ -14,9 +14,8 @@
 import { readFileSync } from "node:fs";
 import {
 	buildRawEventEnvelopeFromHook,
-	connect,
+	connectForWrite,
 	DEFAULT_RAW_EVENT_FLUSH_MAX_EVENTS,
-	ensureSchemaBootstrapped,
 	flushRawEvents,
 	ingestRawEvents,
 	loadSqliteVec,
@@ -238,18 +237,13 @@ export function directEnqueue(
 	const envelope = buildRawEventEnvelopeFromHook(payload, TRUSTED_HOOK_MAPPER_OPTIONS);
 	if (!envelope) return { inserted: 0, skipped: 1 };
 
-	const db = connect(dbPath);
+	const db = connectForWrite(dbPath);
 	try {
 		try {
 			loadSqliteVec(db);
 		} catch {
 			// sqlite-vec not available — non-fatal for raw event enqueue
 		}
-		// Auto-bootstrap fresh databases before touching raw_events. The MCP
-		// server's MemoryStore constructor normally bootstraps first, but
-		// hooks can race its startup (claude-hook-ingest is a separate CLI
-		// process) so we can't rely on that ordering.
-		ensureSchemaBootstrapped(db);
 		const result = ingestRawEvents({ db }, envelope);
 		return { inserted: result.inserted, skipped: result.skipped };
 	} finally {

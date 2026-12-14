@@ -11,7 +11,7 @@ import {
 } from "../db.js";
 import { ensureMaintenanceJobsSchema } from "../maintenance-jobs.js";
 import { applyRawEventRelinkPlanWithDb } from "./relink.js";
-import { withDb } from "./with-db.js";
+import { withWritableDb } from "./with-db.js";
 
 export function initDatabase(dbPath?: string): { path: string; sizeBytes: number } {
 	const resolvedPath = resolveDbPath(dbPath);
@@ -35,7 +35,7 @@ export function initDatabase(dbPath?: string): { path: string; sizeBytes: number
 }
 
 export function vacuumDatabase(dbPath?: string): { path: string; sizeBytes: number } {
-	return withDb(dbPath, (db, resolvedPath) => {
+	return withWritableDb(dbPath, (db, resolvedPath) => {
 		db.exec("VACUUM");
 		const stats = statSync(resolvedPath);
 		return { path: resolvedPath, sizeBytes: stats.size };

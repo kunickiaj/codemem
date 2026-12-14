@@ -110,7 +110,7 @@ beforeEach(() => {
 	directory = mkdtempSync(join(tmpdir(), "codemem-vector-cadence-"));
 	dbPath = join(directory, "cadence.sqlite");
 	runner = null;
-	vi.spyOn(database, "connect").mockImplementation(() => new Database(dbPath));
+	vi.spyOn(database, "connectForWrite").mockImplementation(() => new Database(dbPath));
 	vi.mocked(embeddings.getEmbeddingClient).mockResolvedValue(TEST_CLIENT as never);
 	vi.mocked(embeddings.embedTexts).mockImplementation(async (texts) => {
 		await new Promise((resolve) => setTimeout(resolve, EMBED_MS_PER_MEMORY * texts.length));
@@ -223,7 +223,7 @@ describe("a database that stays locked", () => {
 		seedQueuedIncrementalJob({ memories: 4 });
 		const failure = new Error("model exploded");
 		vi.mocked(embeddings.getEmbeddingClient).mockRejectedValue(failure);
-		vi.mocked(database.connect).mockImplementation(() => {
+		vi.mocked(database.connectForWrite).mockImplementation(() => {
 			const db = new Database(dbPath);
 			const prepare = db.prepare.bind(db);
 			vi.spyOn(db, "prepare").mockImplementation((sql: string) => {

@@ -16,9 +16,8 @@ import { join } from "node:path";
 import {
 	buildPiFlushSignalFromEvent,
 	buildRawEventEnvelopeFromPiEvent,
-	connect,
+	connectForWrite,
 	DEFAULT_RAW_EVENT_FLUSH_MAX_EVENTS,
-	ensureSchemaBootstrapped,
 	flushRawEvents,
 	ingestRawEvents,
 	loadSqliteVec,
@@ -174,17 +173,13 @@ export function directEnqueuePiHook(
 
 	// Attribution contract (D3): source is always the envelope's literal
 	// "pi" — ingestRawEvents derives it from the envelope, never a default.
-	const db = connect(dbPath);
+	const db = connectForWrite(dbPath);
 	try {
 		try {
 			loadSqliteVec(db);
 		} catch {
 			// sqlite-vec is not required for raw-event enqueue.
 		}
-		// Auto-bootstrap fresh databases before touching raw_events. The viewer
-		// server's MemoryStore constructor normally bootstraps first, but hooks
-		// can race its startup (pi-hook-ingest is a separate CLI process).
-		ensureSchemaBootstrapped(db);
 		const result = ingestRawEvents({ db }, envelope);
 		return { inserted: result.inserted, skipped: result.skipped };
 	} finally {

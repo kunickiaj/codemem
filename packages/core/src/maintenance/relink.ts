@@ -17,7 +17,7 @@ import type {
 	RawEventRelinkReport,
 	RawEventRelinkReportOptions,
 } from "./types.js";
-import { withDb } from "./with-db.js";
+import { withDb, withWritableDb } from "./with-db.js";
 
 function hasOutOfGroupBridgeRows(
 	db: Database,
@@ -437,5 +437,5 @@ export function applyRawEventRelinkPlan(
 	dbPath?: string,
 	opts: RawEventRelinkApplyOptions = {},
 ): RawEventRelinkApplyResult {
-	return withDb(dbPath, (db) => applyRawEventRelinkPlanWithDb(db, opts));
+	return withWritableDb(dbPath, (db) => applyRawEventRelinkPlanWithDb(db, opts));
 }

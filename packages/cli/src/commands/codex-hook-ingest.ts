@@ -7,8 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
 	buildRawEventEnvelopeFromCodexHook,
-	connect,
-	ensureSchemaBootstrapped,
+	connectForWrite,
 	ingestRawEvents,
 	loadSqliteVec,
 	resolveDbPath,
@@ -253,14 +252,13 @@ export function directEnqueueCodexHook(
 	const envelope = buildRawEventEnvelopeFromCodexHook(payload, TRUSTED_HOOK_MAPPER_OPTIONS);
 	if (!envelope) return { inserted: 0, skipped: 1 };
 
-	const db = connect(dbPath);
+	const db = connectForWrite(dbPath);
 	try {
 		try {
 			loadSqliteVec(db);
 		} catch {
 			// sqlite-vec is not required for raw-event enqueue.
 		}
-		ensureSchemaBootstrapped(db);
 		const result = ingestRawEvents({ db }, envelope);
 		return { inserted: result.inserted, skipped: result.skipped };
 	} finally {
