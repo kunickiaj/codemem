@@ -3453,6 +3453,36 @@ describe("createCoordinatorApp dependency injection", () => {
 	});
 });
 
+it.each([
+	["scope_membership_managed", 409],
+	["scope_membership_authority_unavailable", 503],
+] as const)("surfaces %s for both ordinary membership routes", async (code, status) => {
+	const deny = async () => {
+		throw new CoordinatorMembershipError(code);
+	};
+	const store = createMockStore({
+		getGroup: vi.fn(async () => sharingGroupFixture()),
+		listScopes: vi.fn(async () => [
+			sharingDomainFixture({ scope_id: "scope-acme", group_id: "g1" }),
+		]),
+		grantScopeMembership: vi.fn(deny),
+		revokeScopeMembership: vi.fn(deny),
+	});
+	const app = createSharingAdminApp(() => store);
+	for (const suffix of ["", "/device-a/revoke"]) {
+		const res = await app.request(`/v1/admin/groups/g1/scopes/scope-acme/members${suffix}`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"X-Codemem-Coordinator-Admin": "test-secret",
+			},
+			body: JSON.stringify({ effect_id: "fenced-effect", device_id: "device-a" }),
+		});
+		expect(res.status).toBe(status);
+		expect(await res.json()).toEqual({ error: code });
+	}
+});
+
 describe("guarded nonce API result mapping", () => {
 	it("rejects a nonstring stored public key without coercing it or invoking signature and nonce guards", async () => {
 		// Arrange: this intentionally corrupt mock represents an invalid legacy database field.
