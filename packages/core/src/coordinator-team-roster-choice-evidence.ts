@@ -60,12 +60,18 @@ export async function readCurrentTeamRosterChoiceEvidence(
 	target: ChoiceEvidenceTarget,
 ): Promise<TeamRosterChoiceEvidence | null> {
 	const statement = currentTeamRosterChoiceEvidenceRead(target);
-	const { keyFingerprint } = target;
 	const row = await read(statement);
-	if (!row || typeof row.publicKey !== "string") return null;
+	return row && (await matchesEnrollmentKeyEvidence(row, target.keyFingerprint)) ? row : null;
+}
+
+export async function matchesEnrollmentKeyEvidence(
+	{ publicKey, keyId }: { publicKey: unknown; keyId: unknown },
+	keyFingerprint: unknown,
+): Promise<boolean> {
 	// The fingerprint pins exact enrolled text. The ledger and revocations use
 	// the canonical key ID. Neither hash can stand in for the other.
-	if (fingerprintPublicKey(row.publicKey) !== keyFingerprint) return null;
-	const keyId = await ed25519KeyIdForRevocation(row.publicKey);
-	return keyId && keyId === row.keyId ? row : null;
+	if (typeof publicKey !== "string" || fingerprintPublicKey(publicKey) !== keyFingerprint)
+		return false;
+	const canonicalId = await ed25519KeyIdForRevocation(publicKey);
+	return canonicalId !== null && canonicalId === keyId;
 }
