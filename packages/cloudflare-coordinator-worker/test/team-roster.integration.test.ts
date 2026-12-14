@@ -1,6 +1,12 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import {
+	parseTeamRosterRequest,
+	TEAM_ROSTER_MAX_BODY_BYTES,
+	TEAM_ROSTER_MAX_DEVICE_CHOICES,
+	TEAM_ROSTER_MAX_MEMBERS,
+} from "../../core/src/coordinator-team-roster-input.js";
 import { TeamRosterOperations } from "../../core/src/coordinator-team-roster.js";
 import { TEAM_ROSTER_MIGRATION_NAME } from "../../core/src/coordinator-team-roster-schema.js";
 import {
@@ -31,6 +37,75 @@ describe("native D1 Team roster storage", () => {
 		}
 	});
 	registerTeamRosterContract(test);
+});
+
+function fullAdoptionBody() {
+	// Three-byte characters have the highest UTF-8 cost per UTF-16 unit allowed in an ID.
+	const largeId = (index: number, units = 256) => String.fromCharCode(0x4e00 + index).repeat(units);
+	const json = JSON.stringify({
+		team_id: largeId(0),
+		group_id: largeId(1),
+		expected_revision: null,
+		dry_run: false,
+		device_mode: "person_all_devices",
+		// Keep both lists full. Maximum-width member IDs as well would exceed the body cap.
+		member_identity_ids: Array.from({ length: TEAM_ROSTER_MAX_MEMBERS }, (_, i) =>
+			largeId(2 + i, 64),
+		),
+		device_choices: Array.from({ length: TEAM_ROSTER_MAX_DEVICE_CHOICES }, (_, i) => ({
+			device_id: largeId(2 + TEAM_ROSTER_MAX_MEMBERS + i),
+			ownership_binding_id: largeId(
+				2 + TEAM_ROSTER_MAX_MEMBERS + TEAM_ROSTER_MAX_DEVICE_CHOICES + i,
+			),
+			key_fingerprint: "a".repeat(64),
+			decision: "excluded",
+		})),
+	});
+	const encoder = new TextEncoder();
+	const padding = TEAM_ROSTER_MAX_BODY_BYTES - encoder.encode(json).byteLength;
+	return encoder.encode(json + " ".repeat(padding));
+}
+
+it("stores a maximum-size proposal in local D1 within the bind limit", async () => {
+	const db = env.COORDINATOR_DB;
+	const body = fullAdoptionBody();
+	expect(body.byteLength).toBe(TEAM_ROSTER_MAX_BODY_BYTES);
+	const parsed = parseTeamRosterRequest(body);
+	if (!parsed.ok) throw new Error(`maximum-size fixture rejected: ${parsed.error}`);
+	const { target, contents } = parsed.input;
+	await db.batch([
+		db.prepare("INSERT INTO groups (group_id, created_at) VALUES (?, 'then')").bind(target.groupId),
+		db.prepare(`INSERT INTO coordinator_team_group_bindings (team_id, group_id, bound_at, source)
+		 VALUES (?, ?, 'then', 'admin')`).bind(target.teamId, target.groupId),
+	]);
+	const native = d1Batch(db);
+	const store = new TeamRosterOperations({
+		batch(statements) {
+			for (const { values } of statements) expect(values.length).toBeLessThanOrEqual(100);
+			return native.batch(statements);
+		},
+	});
+
+	// This is a storage-only check. It deliberately supplies no grant or owner evidence.
+	await expect(store.adopt(target, contents, "test-device")).resolves.toBe(1);
+	expect(await store.read(target)).toMatchObject(contents);
+});
+
+it("parses a numeric edit revision in the native D1 worker runtime", () => {
+	const body = `{
+		"team_id": "team-edit",
+		"group_id": "group-edit",
+		"expected_revision": 1e0,
+		"dry_run": false,
+		"device_mode": "reviewed_allowlist",
+		"member_identity_ids": [],
+		"device_choices": []
+	}`;
+
+	expect(parseTeamRosterRequest(new TextEncoder().encode(body))).toMatchObject({
+		ok: true,
+		input: { expectedRevision: 1 },
+	});
 });
 
 const rosterDefinitions = (db: D1Database) =>
