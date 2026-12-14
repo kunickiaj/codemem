@@ -52,6 +52,10 @@ import {
 	TEAM_MEMBER_REMOVAL_MIGRATION_NAME,
 	TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL,
 } from "./coordinator-team-member-removals.js";
+import {
+	TEAM_ROSTER_MIGRATION_NAME,
+	TEAM_ROSTER_STORAGE_PRESENT_SQL,
+} from "./coordinator-team-roster-schema.js";
 
 /**
  * Coordinator auth schema stages that numbered D1 migrations move between, in order:
@@ -148,6 +152,7 @@ const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Obj
 	[PROJECT_MOVES_MIGRATION_NAME]: PROJECT_MOVES_STORAGE_PRESENT_SQL,
 	[PROJECT_INVENTORY_MIGRATION]: PROJECT_INVENTORY_PRESENT,
 	[SOURCE_ATTACHMENT_MIGRATION_NAME]: SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
+	[TEAM_ROSTER_MIGRATION_NAME]: TEAM_ROSTER_STORAGE_PRESENT_SQL,
 });
 
 /**

@@ -13,6 +13,7 @@ import {
 	coordinatorD1BaselineMigrations,
 	readCoordinatorAuthSchemaStage,
 } from "./coordinator-auth-schema-stage.js";
+import { D1_MAX_STATEMENT_BYTES } from "./coordinator-auth-store-test-fixtures.js";
 import {
 	COORDINATOR_D1_BASE_INVENTORY,
 	COORDINATOR_D1_MIGRATION_NAMES,
@@ -29,6 +30,7 @@ import {
 } from "./coordinator-source-attachment-storage.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import { TEAM_MEMBER_REMOVAL_MIGRATION_NAME } from "./coordinator-team-member-removals.js";
+import { TEAM_ROSTER_MIGRATION_NAME } from "./coordinator-team-roster-schema.js";
 
 const migrations = new URL("../../cloudflare-coordinator-worker/migrations/", import.meta.url);
 const numbered = readdirSync(migrations)
@@ -245,6 +247,24 @@ const qualificationObjects = (source: Database.Database) =>
 	);
 
 describe("ledger baseline of migrations after the last auth stage", () => {
+	it("records the roster migration only when all three table definitions match", () => {
+		const db = chainThrough(SOURCE_ATTACHMENT_MIGRATION_NAME);
+		db.exec(ledger);
+		const baseline = coordinatorAuthStageBaselineSql("current");
+		db.exec(baseline);
+		expect(names(db)).not.toContain(TEAM_ROSTER_MIGRATION_NAME);
+
+		db.exec("CREATE TABLE coordinator_team_device_choices (team_id TEXT)");
+		apply(db, TEAM_ROSTER_MIGRATION_NAME);
+		db.exec(baseline);
+		expect(names(db)).not.toContain(TEAM_ROSTER_MIGRATION_NAME);
+
+		db.exec("DROP TABLE coordinator_team_device_choices");
+		apply(db, TEAM_ROSTER_MIGRATION_NAME);
+		db.exec(baseline);
+		expect(names(db)).toContain(TEAM_ROSTER_MIGRATION_NAME);
+	});
+
 	it("does not baseline source attachment storage without the immutable assignment guard", () => {
 		const db = chainThrough("0059_add_project_inventory.sql");
 		db.exec(ledger);
@@ -345,6 +365,12 @@ describe("ledger baseline of migrations after the last auth stage", () => {
 });
 
 describe("guarded ledger baseline", () => {
+	it("fits the current baseline in one D1 statement", () => {
+		const bytes = Buffer.byteLength(coordinatorAuthStageBaselineSql("current"), "utf8");
+
+		expect(bytes).toBeLessThanOrEqual(D1_MAX_STATEMENT_BYTES);
+	});
+
 	it("baselines a fresh Worker schema without prerequisite repairs", () => {
 		const db = fromWorkerSchema();
 		expect(qualificationObjects(db)).toEqual(qualificationObjects(current()));

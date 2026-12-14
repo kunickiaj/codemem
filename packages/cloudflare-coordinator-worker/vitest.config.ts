@@ -1,11 +1,16 @@
 import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-pool-workers";
 import { configDefaults, defineConfig } from "vitest/config";
+import { unstable_splitSqlQuery } from "wrangler";
 import { TEST_CONFIG_TRIGGERS } from "../../scripts/test-rerun-triggers.mjs";
 
 export default defineConfig(async () => {
 	const migrations = await readD1Migrations(path.join(import.meta.dirname, "migrations"));
+	const freshSchemaQueries = unstable_splitSqlQuery(
+		readFileSync(path.join(import.meta.dirname, "schema.sql"), "utf8"),
+	);
 	// A disposable relay service key generated per run. No key material is committed.
 	const { privateKey: relayPrivateKey } = generateKeyPairSync("ed25519");
 	const relayServiceKey = relayPrivateKey
@@ -40,6 +45,10 @@ export default defineConfig(async () => {
 				// Test-only entry adds the quota Durable Object without changing production config.
 				main: path.resolve(import.meta.dirname, "test/relay-quota-do-worker.ts"),
 				miniflare: {
+					d1Databases: {
+						TEAM_ROSTER_FRESH_DB: "test-team-roster-fresh",
+						TEAM_ROSTER_UPGRADE_DB: "test-team-roster-upgrade",
+					},
 					durableObjects: {
 						RELAY_QUOTA_TEST: { className: "RelayQuotaTestObject", useSQLite: true },
 						RELAY_REALM_TEST: { className: "RelayRealmTestObject", useSQLite: true },
@@ -52,6 +61,7 @@ export default defineConfig(async () => {
 						// A disposable invitation token key generated per run, like the relay key.
 						CODEMEM_INVITE_TOKEN_KEY: randomBytes(32).toString("hex"),
 						TEST_MIGRATIONS: migrations,
+						TEST_FRESH_SCHEMA_QUERIES: freshSchemaQueries,
 						// Relay settings for the test realm object only. Production sets none of these.
 						CODEMEM_RELAY_AUTHORITY_URL: "https://coordinator.example.test",
 						CODEMEM_RELAY_GROUPS: JSON.stringify(["relay-test-group", "relay-other-group"]),
@@ -75,6 +85,7 @@ export default defineConfig(async () => {
 				"**/pnpm-workspace.yaml",
 				"**/tsconfig*.json",
 				"**/migrations/**",
+				"**/schema.sql",
 				"**/wrangler.jsonc",
 				"**/test/apply-migrations.ts",
 				"**/test/relay-quota-do-worker.ts",

@@ -1,4 +1,5 @@
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import { TEAM_ROSTER_STORAGE_PRESENT_SQL } from "./coordinator-team-roster-schema.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 
 interface TeamGroup {
@@ -119,9 +120,18 @@ export class TeamRosterOperations {
 		return results;
 	}
 
+	private async requireStorage(): Promise<void> {
+		const [availability] = await this.runBatch([
+			{ sql: TEAM_ROSTER_STORAGE_PRESENT_SQL, values: [], read: true },
+		]);
+		if (rows<{ present: number }>(availability)[0]?.present !== 1)
+			throw new Error("team_roster_unavailable");
+	}
+
 	/** A missing or wrong-group roster returns null. An adopted roster may have no members. */
 	async read(target: TeamGroup): Promise<TeamRoster | null> {
 		const values = key(target);
+		await this.requireStorage();
 		const [header, members, choices] = await this.runBatch([
 			{ sql: HEADER, values, read: true },
 			{
@@ -155,6 +165,7 @@ export class TeamRosterOperations {
 		const binding = key(target);
 		if (!isStrictRecipientPolicyId(deviceId)) throw new Error("invalid_input");
 		const adoptedAt = new Date(this.clock()).toISOString();
+		await this.requireStorage();
 		// Revision zero exists only inside the adoption batch. A second adoption
 		// cannot match it, even if it submitted the same device, time and roster.
 		const results = await this.runBatch([
@@ -176,6 +187,7 @@ export class TeamRosterOperations {
 			expectedRevision === Number.MAX_SAFE_INTEGER
 		)
 			throw new Error("invalid_input");
+		await this.requireStorage();
 		// D1 cannot branch between statements. Each child write checks the
 		// previous revision, and only the final write advances it.
 		const results = await this.runBatch(replaceContents(binding, expectedRevision, contents));

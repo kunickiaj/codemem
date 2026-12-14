@@ -1,30 +1,6 @@
 import { expect, it } from "vitest";
 import { type TeamRosterContents, TeamRosterOperations } from "./coordinator-team-roster.js";
-
-/** Disposable tables only. The coordinator does not install this schema. */
-export const TEAM_ROSTER_FIXTURE_DDL = [
-	`CREATE TABLE IF NOT EXISTS coordinator_teams (
-	 team_id TEXT PRIMARY KEY NOT NULL REFERENCES coordinator_team_group_bindings(team_id),
-	 revision INTEGER NOT NULL CHECK (revision BETWEEN 0 AND 9007199254740991),
-	 device_mode TEXT NOT NULL CHECK (device_mode IN ('person_all_devices', 'reviewed_allowlist')),
-	 adopted_by_device_id TEXT NOT NULL,
-	 adopted_at TEXT NOT NULL
-	) STRICT`,
-	`CREATE TABLE IF NOT EXISTS coordinator_team_members (
-	 team_id TEXT NOT NULL REFERENCES coordinator_teams(team_id),
-	 identity_id TEXT NOT NULL CHECK (length(trim(identity_id)) > 0 AND instr(identity_id, char(0)) = 0),
-	 PRIMARY KEY (team_id, identity_id)
-	) STRICT`,
-	`CREATE TABLE IF NOT EXISTS coordinator_team_device_choices (
-	 team_id TEXT NOT NULL REFERENCES coordinator_teams(team_id),
-	 device_id TEXT NOT NULL CHECK (length(trim(device_id)) > 0 AND instr(device_id, char(0)) = 0),
-	 ownership_binding_id TEXT NOT NULL CHECK (length(trim(ownership_binding_id)) > 0 AND instr(ownership_binding_id, char(0)) = 0),
-	 key_fingerprint TEXT NOT NULL CHECK (length(key_fingerprint) = 64
-	  AND key_fingerprint NOT GLOB '*[^a-f0-9]*' AND instr(key_fingerprint, char(0)) = 0),
-	 decision TEXT NOT NULL CHECK (decision IN ('included', 'excluded')),
-	 PRIMARY KEY (team_id, device_id)
-	) STRICT`,
-] as const;
+import { TEAM_ROSTER_STORAGE_PRESENT_SQL } from "./coordinator-team-roster-schema.js";
 
 type Batch = ConstructorParameters<typeof TeamRosterOperations>[0];
 type Statement = Parameters<Batch["batch"]>[0][number];
@@ -68,7 +44,6 @@ async function world(fixture: Fixture) {
 	const b = { groupId: `${fixture.prefix}-b`, teamId: `${fixture.prefix}-team-b` };
 	const scopeId = `${fixture.prefix}-scope`;
 	await fixture.batch([
-		...TEAM_ROSTER_FIXTURE_DDL.map((sql) => write(sql)),
 		...[a, b].flatMap(({ groupId, teamId }) => [
 			write("INSERT INTO groups (group_id, created_at) VALUES (?, ?)", groupId, ADOPTION_TIME),
 			write(
@@ -331,7 +306,12 @@ function registerWriteRejections(test: Test): void {
 
 function rosterWithAlteredResults(fixture: Fixture, alter: (results: unknown[]) => unknown[]) {
 	return new TeamRosterOperations({
-		batch: async (statements) => alter(await fixture.batch(statements)),
+		batch: async (statements) => {
+			const results = await fixture.batch(statements);
+			if (statements.length === 1 && statements[0]?.sql === TEAM_ROSTER_STORAGE_PRESENT_SQL)
+				return results;
+			return alter(results);
+		},
 	});
 }
 
