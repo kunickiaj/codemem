@@ -1,0 +1,71 @@
+import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
+import type { TeamRosterContents } from "./coordinator-team-roster.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
+type ChoicePins = Omit<TeamRosterContents["deviceChoices"][number], "decision">;
+
+interface ChoiceEvidenceTarget extends ChoicePins {
+	readonly coordinatorId: string;
+	readonly groupId: string;
+}
+
+export interface TeamRosterChoiceEvidence {
+	readonly identityId: string;
+	readonly keyId: string;
+	readonly publicKey: string;
+}
+
+interface ChoiceEvidenceRead {
+	readonly sql: string;
+	readonly values: readonly string[];
+}
+
+type ReadChoiceEvidence = (
+	statement: ChoiceEvidenceRead,
+) => TeamRosterChoiceEvidence | null | Promise<TeamRosterChoiceEvidence | null>;
+
+// A future apply can embed this read in its write predicates and require the
+// same public key, canonical key ID and Identity that this check verified.
+const CURRENT_CHOICE_SQL = `SELECT b.identity_id AS identityId, b.key_id AS keyId,
+ e.public_key AS publicKey
+ FROM enrolled_devices e
+ JOIN groups g ON g.group_id = e.group_id
+ JOIN coordinator_device_ownership_bindings b ON b.device_id = e.device_id
+  AND b.identity_id = e.identity_id AND b.key_id = e.key_id
+ WHERE e.group_id = ? AND e.device_id = ? AND e.fingerprint = ?
+  AND b.coordinator_id = ? AND b.binding_id = ?
+  AND g.archived_at IS NULL AND e.enabled = 1
+  AND NOT EXISTS (
+    SELECT 1 FROM coordinator_device_revocations r
+    WHERE (r.subject_kind = 'device_id' AND r.subject_value = e.device_id)
+       OR (r.subject_kind = 'ed25519_key' AND r.subject_value = b.key_id)
+  )`;
+
+export function currentTeamRosterChoiceEvidenceRead(
+	target: ChoiceEvidenceTarget,
+): ChoiceEvidenceRead {
+	const { coordinatorId, groupId, deviceId, ownershipBindingId, keyFingerprint } = target;
+	return {
+		sql: CURRENT_CHOICE_SQL,
+		values: [groupId, deviceId, keyFingerprint, coordinatorId, ownershipBindingId],
+	};
+}
+
+/**
+ * Reads current evidence for one set of pins. This check authorizes nothing
+ * and does not interpret the choice decision or historical exclusions.
+ */
+export async function readCurrentTeamRosterChoiceEvidence(
+	read: ReadChoiceEvidence,
+	target: ChoiceEvidenceTarget,
+): Promise<TeamRosterChoiceEvidence | null> {
+	const statement = currentTeamRosterChoiceEvidenceRead(target);
+	const { keyFingerprint } = target;
+	const row = await read(statement);
+	if (!row || typeof row.publicKey !== "string") return null;
+	// The fingerprint pins exact enrolled text. The ledger and revocations use
+	// the canonical key ID. Neither hash can stand in for the other.
+	if (fingerprintPublicKey(row.publicKey) !== keyFingerprint) return null;
+	const keyId = await ed25519KeyIdForRevocation(row.publicKey);
+	return keyId && keyId === row.keyId ? row : null;
+}
