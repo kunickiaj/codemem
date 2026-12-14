@@ -70,7 +70,7 @@ For anonymous command callbacks, the matcher adds the enclosing factory name to 
 
 OpenCode 2 support is pinned and host-tested against 2.4.3. Its tool hooks make feedback visible in the successful tool result and isolate overlapping calls by session and call ID. OpenCode 2 exposes no shell post-execution hook, so shell-driven file changes bypass immediate feedback; run `pnpm lint:delta -- --base <ref>` at a stable checkpoint. Hook limitations never replace or disable the required CI ratchet.
 
-The repository-only scope includes `packages/ui/playwright*.config.ts`, `packages/ui/visual/**/*.ts`, and `packages/ui/scripts/visual-*.mjs`, matching Biome's UI visual tooling includes.
+The repository-only scope mirrors Biome's includes for UI tests and tools: `packages/ui/loopback-tests/**/*.test.tsx`, `packages/ui/playwright*.config.ts`, `packages/ui/visual/**/*.ts`, and `packages/ui/scripts/visual-*.mjs`.
 
 This hook is contributor tooling only. Neither the repository wrapper nor `src/lint-feedback.ts` is included in the published `@codemem/opencode-plugin` package, so installing codemem does not activate it. Restart OpenCode after changing the checkout's plugin configuration.
 
