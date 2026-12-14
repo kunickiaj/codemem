@@ -3,6 +3,7 @@ import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 type ChoicePins = Omit<TeamRosterContents["deviceChoices"][number], "decision">;
+type VerifiedChoice = ChoicePins & TeamRosterChoiceEvidence;
 
 interface ChoiceEvidenceTarget extends ChoicePins {
 	readonly coordinatorId: string;
@@ -24,17 +25,11 @@ type ReadChoiceEvidence = (
 	statement: ChoiceEvidenceRead,
 ) => TeamRosterChoiceEvidence | null | Promise<TeamRosterChoiceEvidence | null>;
 
-// A future apply can embed this read in its write predicates and require the
-// same public key, canonical key ID and Identity that this check verified.
-const CURRENT_CHOICE_SQL = `SELECT b.identity_id AS identityId, b.key_id AS keyId,
- e.public_key AS publicKey
- FROM enrolled_devices e
+const CURRENT_CHOICE_SOURCE = `FROM enrolled_devices e
  JOIN groups g ON g.group_id = e.group_id
  JOIN coordinator_device_ownership_bindings b ON b.device_id = e.device_id
   AND b.identity_id = e.identity_id AND b.key_id = e.key_id
- WHERE e.group_id = ? AND e.device_id = ? AND e.fingerprint = ?
-  AND b.coordinator_id = ? AND b.binding_id = ?
-  AND g.archived_at IS NULL AND e.enabled = 1
+ WHERE g.archived_at IS NULL AND e.enabled = 1
   AND NOT EXISTS (
     SELECT 1 FROM coordinator_device_revocations r
     WHERE (r.subject_kind = 'device_id' AND r.subject_value = e.device_id)
@@ -46,8 +41,36 @@ export function currentTeamRosterChoiceEvidenceRead(
 ): ChoiceEvidenceRead {
 	const { coordinatorId, groupId, deviceId, ownershipBindingId, keyFingerprint } = target;
 	return {
-		sql: CURRENT_CHOICE_SQL,
+		sql: `SELECT b.identity_id AS identityId, b.key_id AS keyId, e.public_key AS publicKey
+		 ${CURRENT_CHOICE_SOURCE}
+		 AND e.group_id = ? AND e.device_id = ? AND e.fingerprint = ?
+		 AND b.coordinator_id = ? AND b.binding_id = ?`,
 		values: [groupId, deviceId, keyFingerprint, coordinatorId, ownershipBindingId],
+	};
+}
+
+// Reuse the active-enrollment predicate in the transaction. Bind all choices
+// as one value so the number of SQL parameters stays fixed at roster size.
+export function currentTeamRosterChoicesPredicate(
+	groupId: string,
+	coordinatorId: string,
+	choices: readonly VerifiedChoice[],
+): ChoiceEvidenceRead {
+	return {
+		sql: `NOT EXISTS (
+		 SELECT 1 FROM json_each(?) AS pin
+		 WHERE NOT EXISTS (
+		  SELECT 1 ${CURRENT_CHOICE_SOURCE}
+		  AND e.group_id = ? AND b.coordinator_id = ?
+		  AND e.device_id = pin.value ->> '$.deviceId'
+		  AND e.fingerprint = pin.value ->> '$.keyFingerprint'
+		  AND b.binding_id = pin.value ->> '$.ownershipBindingId'
+		  AND b.identity_id = pin.value ->> '$.identityId'
+		  AND b.key_id = pin.value ->> '$.keyId'
+		  AND e.public_key COLLATE BINARY = pin.value ->> '$.publicKey'
+		 )
+		)`,
+		values: [JSON.stringify(choices), groupId, coordinatorId],
 	};
 }
 
@@ -62,6 +85,13 @@ export async function readCurrentTeamRosterChoiceEvidence(
 	const statement = currentTeamRosterChoiceEvidenceRead(target);
 	const { keyFingerprint } = target;
 	const row = await read(statement);
+	return verifyTeamRosterChoiceEvidence(row, keyFingerprint);
+}
+
+export async function verifyTeamRosterChoiceEvidence(
+	row: TeamRosterChoiceEvidence | null,
+	keyFingerprint: string,
+): Promise<TeamRosterChoiceEvidence | null> {
 	if (!row || typeof row.publicKey !== "string") return null;
 	// The fingerprint pins exact enrolled text. The ledger and revocations use
 	// the canonical key ID. Neither hash can stand in for the other.
