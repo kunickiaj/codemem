@@ -23,7 +23,7 @@ interface PinnedDeviceEntry {
 	readonly keyFingerprint: string;
 }
 
-interface MembershipSnapshot {
+export interface MembershipSnapshot {
 	readonly scopeEpoch: number;
 	readonly deviceIds: readonly string[];
 }
@@ -37,15 +37,17 @@ interface AccessPreviewInput {
 	readonly expectedMembership?: MembershipSnapshot;
 }
 
+interface AccessPreview {
+	kind: "preview";
+	gainingDeviceIds: string[];
+	losingDeviceIds: string[];
+	deviceCounts: { current: number; proposed: number; gaining: number; losing: number };
+	memoryCounts: null;
+}
+
 type AccessPreviewResult =
-	| { kind: "unavailable" | "stale_membership"; memoryCounts: null }
-	| {
-			kind: "preview";
-			gainingDeviceIds: string[];
-			losingDeviceIds: string[];
-			deviceCounts: { current: number; proposed: number; gaining: number; losing: number };
-			memoryCounts: null;
-	  };
+	| AccessPreview
+	| { kind: "unavailable" | "stale_membership"; memoryCounts: null };
 
 interface MembershipRow extends CoordinatorScopeMembership {
 	enabled: number | null;
@@ -85,12 +87,15 @@ function validInput(input: AccessPreviewInput): boolean {
 	if (!Array.isArray(desiredAudience)) return false;
 	if (!Array.from(desiredAudience).every(validEntry)) return false;
 	if (!validIds(desiredAudience.map(({ deviceId }) => deviceId))) return false;
-	if (expectedMembership === undefined) return true;
+	return expectedMembership === undefined || isValidMembershipSnapshot(expectedMembership);
+}
+
+export function isValidMembershipSnapshot(expected: MembershipSnapshot): boolean {
 	return (
-		expectedMembership !== null &&
-		Number.isSafeInteger(expectedMembership.scopeEpoch) &&
-		expectedMembership.scopeEpoch >= 0 &&
-		validIds(expectedMembership.deviceIds)
+		expected !== null &&
+		Number.isSafeInteger(expected.scopeEpoch) &&
+		expected.scopeEpoch >= 0 &&
+		validIds(expected.deviceIds)
 	);
 }
 
@@ -105,9 +110,10 @@ function validEntry(entry: PinnedDeviceEntry): boolean {
 }
 
 function rows<T>(result: unknown): T[] {
-	const value = (result as { results?: unknown } | null)?.results;
-	if (!Array.isArray(value)) throw new Error("access_preview_incomplete");
-	return value as T[];
+	const output = result as { success?: boolean; results?: unknown } | null;
+	if (output?.success === false || !Array.isArray(output?.results))
+		throw new Error("access_preview_incomplete");
+	return output.results as T[];
 }
 
 async function isLiveMember(scope: CoordinatorScope, member: MembershipRow): Promise<boolean> {
@@ -125,7 +131,10 @@ async function isLiveMember(scope: CoordinatorScope, member: MembershipRow): Pro
 	return true;
 }
 
-function diff(current: string[], proposed: string[]): AccessPreviewResult {
+export function diffCoordinatorAccess(
+	current: readonly string[],
+	proposed: readonly string[],
+): AccessPreview {
 	const before = new Set(current);
 	const after = new Set(proposed);
 	const gainingDeviceIds = proposed.filter((id) => !before.has(id)).sort(compareCodepoints);
@@ -161,17 +170,35 @@ async function verifiedProposal(
 	return matches.every(Boolean);
 }
 
-function matchesMembership(
+export function matchesMembership(
 	expected: MembershipSnapshot,
-	scope: CoordinatorScope,
-	current: string[],
+	current: MembershipSnapshot,
 ): boolean {
-	const ids = new Set(current);
+	const ids = new Set(current.deviceIds);
 	return (
-		expected.scopeEpoch === scope.membership_epoch &&
+		expected.scopeEpoch === current.scopeEpoch &&
 		expected.deviceIds.length === ids.size &&
 		expected.deviceIds.every((id) => ids.has(id))
 	);
+}
+
+export function coordinatorAccessMembershipRead(groupId: string, scopeId: string) {
+	return { sql: MEMBERS_SQL, values: [groupId, scopeId], read: true };
+}
+
+/** Decode only sibling results from the same transaction as the proposal. */
+export async function readCoordinatorAccessMembership(
+	scopeResult: unknown,
+	memberResult: unknown,
+): Promise<MembershipSnapshot> {
+	const [scope, extra] = rows<CoordinatorScope>(scopeResult);
+	if (!scope || extra) throw new Error("access_preview_incomplete");
+	requireScopeAuthorizationRecord(scope, SCOPE_FIELDS);
+	const members = rows<MembershipRow>(memberResult);
+	const live = await Promise.all(members.map((member) => isLiveMember(scope, member)));
+	const deviceIds = members.filter((_, index) => live[index]).map(({ device_id }) => device_id);
+	if (!validIds(deviceIds)) throw new Error("access_preview_incomplete");
+	return { scopeEpoch: scope.membership_epoch, deviceIds: deviceIds.sort(compareCodepoints) };
 }
 
 /**
@@ -198,7 +225,7 @@ export async function previewCoordinatorAccess(
 				values: [scopeId, groupId, coordinatorId],
 				read: true,
 			},
-			{ sql: MEMBERS_SQL, values: [groupId, scopeId], read: true },
+			coordinatorAccessMembershipRead(groupId, scopeId),
 			...entries.map((entry) => {
 				const { sql, values } = currentTeamRosterChoiceEvidenceRead({
 					...entry,
@@ -208,17 +235,11 @@ export async function previewCoordinatorAccess(
 				return { sql, values: [...values], read: true };
 			}),
 		]);
-		const [scope, extra] = rows<CoordinatorScope>(scopeResult);
-		if (!scope || extra) return UNAVAILABLE;
-		requireScopeAuthorizationRecord(scope, SCOPE_FIELDS);
-		const members = rows<MembershipRow>(memberResult);
-		const live = await Promise.all(members.map((member) => isLiveMember(scope, member)));
-		const current = members.filter((_, index) => live[index]).map(({ device_id }) => device_id);
-		if (!validIds(current)) return UNAVAILABLE;
-		if (expected && !matchesMembership(expected, scope, current)) return STALE;
+		const current = await readCoordinatorAccessMembership(scopeResult, memberResult);
+		if (expected && !matchesMembership(expected, current)) return STALE;
 		if (!(await verifiedProposal(entries, proposed))) return UNAVAILABLE;
-		return diff(
-			current,
+		return diffCoordinatorAccess(
+			current.deviceIds,
 			entries.map(({ deviceId }) => deviceId),
 		);
 	} catch {
