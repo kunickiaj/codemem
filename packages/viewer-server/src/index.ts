@@ -252,7 +252,7 @@ function registerThinHostRoutes(
 	app.route("/", packTransportRoutes(storeFactory, { capabilities }));
 }
 
-function registerStaticRoutes(app: Hono): void {
+function registerStaticRoutes(app: Hono, canPreviewSpacePlacement?: () => boolean): void {
 	const staticRoot =
 		process.env.CODEMEM_VIEWER_STATIC_DIR ?? join(import.meta.dirname ?? ".", "../static");
 
@@ -276,12 +276,18 @@ function registerStaticRoutes(app: Hono): void {
 		);
 	}
 	const indexHtml = readFileSync(indexPath, "utf-8");
+	const previewHtml = canPreviewSpacePlacement
+		? indexHtml.replace(
+				"<!-- viewer-internal-capabilities -->",
+				'<meta name="codemem-internal-space-placement" content="enabled">',
+			)
+		: indexHtml;
 	app.get("*", (c) => {
 		if (c.req.path.startsWith("/api/")) {
 			return c.json({ error: "not found" }, 404);
 		}
 		c.header("Cache-Control", "no-store");
-		return c.html(indexHtml);
+		return c.html(canPreviewSpacePlacement?.() ? previewHtml : indexHtml);
 	});
 }
 
@@ -350,17 +356,16 @@ function registerSpacePlacementPreview(
 	app: Hono,
 	storeFactory: () => MemoryStore,
 	opts?: AppOptions,
-) {
+): (() => boolean) | undefined {
 	const authority = opts?.viewerAuthority;
 	// Account guards protect the account routes, but grant no authority for this read.
 	if (opts?.spacePlacementPreview !== true || opts.accountLink || !authority) return;
+	// The app is constructed before its socket binds. Check the actual address at request time.
+	const allowed = () =>
+		viewerListenerReach(authority, { requireBoundAddress: true }) === "this_machine";
 	const read = spacePlacementGetHandler(storeFactory);
-	app.get(SPACE_PLACEMENT_PATH, (c, next) => {
-		// The app is constructed before its socket binds. Check the actual address at request time.
-		if (viewerListenerReach(authority, { requireBoundAddress: true }) !== "this_machine")
-			return next();
-		return read(c);
-	});
+	app.get(SPACE_PLACEMENT_PATH, (c, next) => (allowed() ? read(c) : next()));
+	return allowed;
 }
 
 function registerViewerSyncRoutes(
@@ -449,7 +454,7 @@ export function createApp(opts?: AppOptions) {
 	registerRequestGuards(app, opts);
 
 	registerViewerTargetGuards({ app, storeFactory });
-	registerSpacePlacementPreview(app, storeFactory, opts);
+	const canPreviewSpacePlacement = registerSpacePlacementPreview(app, storeFactory, opts);
 
 	// API routes
 	app.route("/", healthRoutes(storeFactory));
@@ -491,7 +496,7 @@ export function createApp(opts?: AppOptions) {
 	);
 	app.route("/", updateStatusRoutes({ getUpdateStatus: opts?.getUpdateStatus }));
 
-	registerStaticRoutes(app);
+	registerStaticRoutes(app, canPreviewSpacePlacement);
 
 	return app;
 }

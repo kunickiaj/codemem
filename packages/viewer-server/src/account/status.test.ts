@@ -133,6 +133,9 @@ it.each([
 	f.readContext.mockClear();
 	f.readRemoteStatus.mockClear();
 
+	const shell = await f.app.request(`${ORIGIN}/?spacePlacementPreview=true`, { headers });
+	expect(shell.status).toBe(200);
+	expect(await shell.text()).not.toContain("codemem-internal-space-placement");
 	const response = await f.app.request(`${ORIGIN}${SPACE_PLACEMENT_PATH}`, {
 		headers: { ...headers, "X-Codemem-Account-Csrf": f.csrfToken },
 	});

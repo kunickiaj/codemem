@@ -17,10 +17,17 @@ export function createDisposablePlacementApp(
 	return createApp({ viewerAuthority, storeFactory: getStore, spacePlacementPreview: enabled });
 }
 
-export async function listenForPlacementTest(getStore: () => MemoryStore) {
+export async function listenForPlacementTest(
+	getStore: () => MemoryStore,
+	options?: { enabled?: boolean },
+) {
 	const host = "127.0.0.1";
 	let listener: BoundListener | null = null;
-	const app = createDisposablePlacementApp({ getListenerAddress: () => listener }, getStore);
+	const app = createDisposablePlacementApp(
+		{ getListenerAddress: () => listener },
+		getStore,
+		options,
+	);
 	const server = serve({
 		hostname: host,
 		port: 0,
