@@ -184,7 +184,7 @@ const SEARCH_QUERY_STOP_WORDS = new Set([
  * and joins multiple tokens with OR for broader matching.
  */
 export function expandQuery(query: string): string {
-	const rawTokens = query.match(/[A-Za-z0-9_]+/g);
+	const rawTokens = query.match(/[\p{L}\p{N}_]+/gu);
 	if (!rawTokens) return "";
 	const operatorFiltered = rawTokens.filter((token) => {
 		const lowered = token.toLowerCase();
@@ -198,6 +198,49 @@ export function expandQuery(query: string): string {
 	if (effectiveTokens.length === 0) return "";
 	if (effectiveTokens.length === 1) return effectiveTokens[0] as string;
 	return effectiveTokens.join(" OR ");
+}
+
+/**
+ * Scripts the FTS5 unicode61 tokenizer keeps as one token per run.
+ *
+ * A CJK run like "内存溢出问题" is indexed as a single token, so a query token
+ * such as "溢出" never matches it through MATCH. Those queries need a substring
+ * fallback instead.
+ */
+const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const QUERY_SEGMENT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|[A-Za-z0-9_]+/gu;
+const LONG_HAN_RUN = 4;
+const MAX_FALLBACK_TERMS = 12;
+
+function hasCjkQuery(query: string): boolean {
+	return CJK_SCRIPT_RE.test(query);
+}
+
+/**
+ * Split a query into substring-fallback terms.
+ *
+ * Segments on script boundaries so "修复hook乱码" becomes three terms, and
+ * decomposes long Han runs into 2-grams because the whole run would require an
+ * exact substring match.
+ */
+function substringTerms(query: string): string[] {
+	const segments = query.match(QUERY_SEGMENT_RE) ?? [];
+	const terms: string[] = [];
+	for (const segment of segments) {
+		if (/^[\p{Script=Han}]+$/u.test(segment) && segment.length > LONG_HAN_RUN) {
+			for (let index = 0; index + 1 < segment.length; index += 1) {
+				terms.push(segment.slice(index, index + 2));
+			}
+			continue;
+		}
+		if (segment.length >= 2) terms.push(segment);
+	}
+	const unique = [...new Set(terms)];
+	if (unique.length === 0) {
+		const single = query.trim();
+		return single.length === 1 ? [single] : [];
+	}
+	return unique.slice(0, MAX_FALLBACK_TERMS);
 }
 
 /**
@@ -955,7 +998,18 @@ export function search(
 	summarySessionId?: number | null,
 ): MemoryResult[] {
 	const effectiveQuery = sanitizeSearchQuery(query).clean_query;
-	const primary = searchOnce(store, effectiveQuery, limit, filters, eligible, summarySessionId);
+	let primary = searchOnce(store, effectiveQuery, limit, filters, eligible, summarySessionId);
+	if (primary.length === 0 && hasCjkQuery(effectiveQuery)) {
+		primary = searchFallbackResults(
+			store,
+			effectiveQuery,
+			substringTerms(effectiveQuery),
+			limit,
+			filters,
+			eligible,
+			summarySessionId,
+		);
+	}
 	const withShared = applySharedWidening(
 		store,
 		primary,
@@ -1089,6 +1143,101 @@ function fileHintCandidateIds(
 	return queryPathHints(query).flatMap((path) =>
 		findByFile(store.db, path, options, scopeContext).map((row) => row.id),
 	);
+}
+
+/**
+ * instr() score expression: one CASE per term and column so hits accumulate.
+ *
+ * Column weights mirror the bm25 weights of the lexical path (1.0 / 1.0 / 0.25,
+ * flattened to 1.0 / 0.6 / 0.4 to keep the title hit ahead of a body-only hit).
+ */
+function fallbackScoreExpression(terms: string[]): string {
+	const columnScore = (column: string, weight: number): string =>
+		terms
+			.map(
+				() =>
+					`CASE WHEN instr(lower(COALESCE(memory_items.${column}, '')), lower(?)) > 0 THEN ${weight} ELSE 0 END`,
+			)
+			.join(" + ");
+	return `(${columnScore("title", 1.0)}) + (${columnScore("body_text", 0.6)}) + (${columnScore("tags_text", 0.4)})`;
+}
+
+/** OR-joined substring test: a row qualifies when any term hits any column. */
+function fallbackMatchClause(terms: string[]): string {
+	return terms
+		.map(
+			() => `(
+			instr(lower(COALESCE(memory_items.title, '')), lower(?)) > 0
+		 OR instr(lower(COALESCE(memory_items.body_text, '')), lower(?)) > 0
+		 OR instr(lower(COALESCE(memory_items.tags_text, '')), lower(?)) > 0
+		)`,
+		)
+		.join(" OR ");
+}
+
+/**
+ * Substring fallback for queries the FTS5 tokenizer cannot match (CJK runs).
+ *
+ * Uses instr() instead of LIKE: it is a literal substring test, so %, _ and \
+ * in the query need no escaping. Terms are OR-joined for candidate recall and
+ * every column hit adds to the score, mirroring the OR semantics of the lexical
+ * path. Filters and continuity clauses are the same ones the FTS path binds.
+ */
+function searchFallbackResults(
+	store: StoreHandle,
+	query: string,
+	terms: string[],
+	limit: number,
+	filters?: MemoryFilters,
+	eligible: (item: MemoryResult) => boolean = () => true,
+	summarySessionId?: number | null,
+): MemoryResult[] {
+	if (terms.length === 0) return [];
+	const effectiveLimit = Math.max(1, Math.trunc(limit));
+	const queryLimit = Math.min(Math.max(effectiveLimit * 4, effectiveLimit + 8), 200);
+
+	const scopeContext = ownershipFilterContext(store);
+	const filterResult = buildFilterClausesWithContext(filters, scopeContext);
+	const continuityFilter = summaryContinuityFilter(summarySessionId);
+	const joinClause = filterResult.joinSessions
+		? "JOIN sessions ON sessions.id = memory_items.session_id"
+		: "";
+
+	// lower() keeps ASCII matching case-insensitive; it is a no-op for CJK.
+	const params: unknown[] = [
+		...terms,
+		...terms,
+		...terms,
+		// Placeholders bind in SQL text order: every SELECT placeholder precedes the
+		// WHERE ones, so these groups are concatenated, never interleaved per term.
+		...terms.flatMap((term) => [term, term, term]),
+		...filterResult.params,
+		...continuityFilter.params,
+		queryLimit,
+	];
+
+	const whereClauses = [
+		"memory_items.active = 1",
+		`(${fallbackMatchClause(terms)})`,
+		...filterResult.clauses,
+		...continuityFilter.clauses,
+	];
+
+	const sql = `
+		SELECT memory_items.*,
+			${fallbackScoreExpression(terms)} AS score,
+			(1.0 / (1.0 + ((julianday('now') - julianday(memory_items.created_at)) / 7.0))) AS recency
+		FROM memory_items
+		${joinClause}
+		WHERE ${whereClauses.join(" AND ")}
+		ORDER BY (score * 1.5 + recency) DESC, memory_items.created_at DESC, memory_items.id DESC
+		LIMIT ?
+	`;
+
+	const rows = store.db.prepare(sql).all(...params) as Record<string, unknown>[];
+	const preserveFilteredKind = typeof filters?.kind === "string" && filters.kind.trim().length > 0;
+	const results = rows.map((row) => rowToMemoryResult(row, preserveFilteredKind)).filter(eligible);
+	return rerankResults(store, results, effectiveLimit, filters, query);
 }
 
 function searchOnce(
