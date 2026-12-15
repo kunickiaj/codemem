@@ -332,7 +332,9 @@ describe("compact baseline ledger parity", () => {
 			const original = compact.replace(authBaselineReadinessSql(stage), runtimeReadiness[stage]);
 			expect(original).not.toBe(compact);
 			const outcome = baselineOutcome(db, compact);
-			expect(outcome).toEqual(baselineOutcome(db, original));
+			// The expanded reference runs only on local SQLite and can exceed D1's SQL limit.
+			if (!process.env.CODEMEM_D1_STATEMENT_CAPTURE_DIR)
+				expect(outcome).toEqual(baselineOutcome(db, original));
 			if (stage !== "current") continue;
 			if (fixture === "malformed auth trigger") expect(outcome).toEqual({ changes: 0, names: [] });
 			if (fixture === "partial post-stage inventory") {
