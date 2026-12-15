@@ -13,6 +13,10 @@ import {
 	MANAGED_SCOPE_MIGRATION_NAME,
 	MANAGED_SCOPE_STORAGE_PRESENT_SQL,
 } from "../../core/src/coordinator-managed-scope-schema.js";
+import {
+	MANAGED_TRANSFER_WINDOW_MIGRATION,
+	MANAGED_TRANSFER_WINDOW_PRESENT_SQL,
+} from "../../core/src/coordinator-managed-transfer-window-schema.js";
 
 async function batch(db: D1Database, statements: readonly string[]) {
 	const results = await db.batch(statements.map((sql) => db.prepare(sql)));
@@ -40,7 +44,32 @@ it("adds empty storage to populated native D1 with the same definitions as a pri
 	expect([definitions]).toEqual(await batch(fresh, [MANAGED_DEFINITIONS_SQL]));
 	expect(await batch(db, EMPTY_STORAGE_QUERIES)).toEqual([[], [], []]);
 	expect(await batch(db, PRIOR_ROWS_QUERIES)).toEqual(before);
+	await checkWindowUpgrade(db, fresh);
 });
+
+async function checkWindowUpgrade(db: D1Database, fresh: D1Database) {
+	const definition = "SELECT sql FROM main.sqlite_schema WHERE name='coordinator_managed_transfer_windows'";
+	await db.prepare("INSERT INTO coordinator_managed_scopes VALUES ('space-a','coord-a','group-a',1)").run();
+	const preserved = [...PRIOR_ROWS_QUERIES, ...EMPTY_STORAGE_QUERIES];
+	const before = await batch(db, preserved);
+	const migration = env.TEST_MIGRATIONS.filter(({ name }) => name === MANAGED_TRANSFER_WINDOW_MIGRATION);
+	expect(migration).toHaveLength(1);
+	await applyD1Migrations(db, migration);
+	expect(await batch(db, [MANAGED_TRANSFER_WINDOW_PRESENT_SQL, definition])).toEqual(
+		await batch(fresh, [MANAGED_TRANSFER_WINDOW_PRESENT_SQL, definition]),
+	);
+	expect(await batch(db, [MANAGED_TRANSFER_WINDOW_PRESENT_SQL, "SELECT * FROM coordinator_managed_transfer_windows"]))
+		.toEqual([[{ present: 1 }], []]);
+	expect(await batch(db, preserved)).toEqual(before);
+	const insert = "INSERT INTO coordinator_managed_transfer_windows VALUES ('space-a',?, 'group-a', ?, ?, ?)";
+	const digest = "a".repeat(64);
+	await expect(db.prepare(insert).bind("other-coord", digest, "{}", "allow").run()).rejects.toThrow(/FOREIGN KEY/u);
+	await expect(db.prepare(insert).bind("coord-a", digest, "not-json", "allow").run()).rejects.toThrow(/CHECK/u);
+	await expect(db.prepare(insert).bind("coord-a", "bad", "{}", "allow").run()).rejects.toThrow(/CHECK/u);
+	await expect(db.prepare(insert).bind("coord-a", digest, "{}", "unknown").run()).rejects.toThrow(/CHECK/u);
+	expect((await db.prepare(insert).bind("coord-a", digest, "{}", "allow").run()).meta.changes).toBe(1);
+	await expect(db.prepare(insert).bind("coord-a", digest, "{}", "deny").run()).rejects.toThrow(/UNIQUE/u);
+}
 
 it("preserves the exact veto and its historical evidence across ordinary native D1 writes", async () => {
 	const db = env.COORDINATOR_DB;

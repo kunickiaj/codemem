@@ -30,6 +30,10 @@ import {
 	ENROLLMENT_REMOVAL_MIGRATION_NAME,
 } from "./coordinator-device-removal.js";
 import { MANAGED_SCOPE_MIGRATION_NAME } from "./coordinator-managed-scope-schema.js";
+import {
+	MANAGED_TRANSFER_WINDOW_MIGRATION,
+	MANAGED_TRANSFER_WINDOW_SCHEMA_SQL,
+} from "./coordinator-managed-transfer-window-schema.js";
 import { nativeBackend } from "./coordinator-owner-enrollment-start-test-fixtures.js";
 import {
 	SOURCE_ATTACHMENT_MIGRATION_NAME,
@@ -336,11 +340,12 @@ describe("compact baseline ledger parity", () => {
 });
 
 it("records 0062 only when all managed scope definitions match", () => {
+	const throughScope = baselined.filter((name) => name <= MANAGED_SCOPE_MIGRATION_NAME);
 	const db = chainThrough(TEAM_ROSTER_MIGRATION_NAME);
 	db.exec(ledger);
 	const baseline = coordinatorAuthStageBaselineSql("current");
 	db.exec(baseline);
-	expect(names(db)).toEqual(baselined.filter((name) => name !== MANAGED_SCOPE_MIGRATION_NAME));
+	expect(names(db)).toEqual(throughScope.filter((name) => name !== MANAGED_SCOPE_MIGRATION_NAME));
 
 	apply(db, MANAGED_SCOPE_MIGRATION_NAME);
 	db.exec("DROP TABLE coordinator_preserved_scope_vetoes");
@@ -354,6 +359,28 @@ it("records 0062 only when all managed scope definitions match", () => {
 
 	db.exec("DROP TABLE coordinator_preserved_scope_vetoes");
 	apply(db, MANAGED_SCOPE_MIGRATION_NAME);
+	db.exec(baseline);
+	expect(names(db)).toEqual(throughScope);
+});
+
+it("records 0063 only when the managed scope and transfer window definitions both match", () => {
+	expect(migrationText(MANAGED_TRANSFER_WINDOW_MIGRATION)).toBe(MANAGED_TRANSFER_WINDOW_SCHEMA_SQL);
+	const db = chainThrough(MANAGED_SCOPE_MIGRATION_NAME);
+	db.exec(ledger);
+	const baseline = coordinatorAuthStageBaselineSql("current");
+	apply(db, MANAGED_TRANSFER_WINDOW_MIGRATION);
+	db.exec("DROP TABLE coordinator_preserved_scope_vetoes");
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_TRANSFER_WINDOW_MIGRATION);
+
+	apply(db, MANAGED_SCOPE_MIGRATION_NAME);
+	db.exec("DROP TABLE coordinator_managed_transfer_windows");
+	db.exec(migrationText(MANAGED_TRANSFER_WINDOW_MIGRATION).replace("16384", "16385"));
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_TRANSFER_WINDOW_MIGRATION);
+
+	db.exec("DROP TABLE coordinator_managed_transfer_windows");
+	apply(db, MANAGED_TRANSFER_WINDOW_MIGRATION);
 	db.exec(baseline);
 	expect(names(db)).toEqual(baselined);
 });

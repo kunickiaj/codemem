@@ -47,6 +47,7 @@ const EXPECTED_COORDINATOR_TABLES = [
 	"coordinator_join_requests",
 	"coordinator_legacy_team_completions",
 	"coordinator_managed_scopes",
+	"coordinator_managed_transfer_windows",
 	"coordinator_metadata",
 	"coordinator_owner_enrollment_attempts",
 	"coordinator_preserved_scope_vetoes",

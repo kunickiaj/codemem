@@ -303,6 +303,10 @@ import {
 	MANAGED_SCOPE_STORAGE_PRESENT_SQL,
 } from "./coordinator-managed-scope-schema.js";
 import {
+	MANAGED_TRANSFER_WINDOW_PRESENT_SQL,
+	MANAGED_TRANSFER_WINDOW_SCHEMA_SQL,
+} from "./coordinator-managed-transfer-window-schema.js";
+import {
 	assertMatchingMembershipEffectReceipt,
 	type CoordinatorMembershipEffectReceipt,
 	CoordinatorMembershipError,
@@ -1253,6 +1257,8 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(TEAM_ROSTER_SCHEMA_SQL)).immediate();
 	if (db.prepare(MANAGED_SCOPE_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(MANAGED_SCOPE_SCHEMA_SQL)).immediate();
+	if (db.prepare(MANAGED_TRANSFER_WINDOW_PRESENT_SQL).pluck().get() !== 1)
+		db.transaction(() => db.exec(MANAGED_TRANSFER_WINDOW_SCHEMA_SQL)).immediate();
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }
