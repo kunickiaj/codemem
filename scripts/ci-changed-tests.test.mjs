@@ -257,7 +257,7 @@ describe("test config changes", () => {
 	// Vitest matches its forceRerunTriggers against absolute changed paths with picomatch.
 	const require = createRequire(createRequire(import.meta.url).resolve("vitest/package.json"));
 	const picomatch = require("picomatch");
-	const triggered = (patterns, path) => picomatch(patterns)(join(root, path));
+	const triggered = (patterns, path) => picomatch(patterns, { dot: true })(join(root, path));
 
 	it("run every test when a test config, setup file or the selection changes", () => {
 		for (const path of [

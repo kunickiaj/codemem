@@ -85,7 +85,7 @@ export async function startDurableObjectHost(fixture: Fixture): Promise<RelayHos
 	const mf = new Miniflare(convertV4MiniflareOptions(workerOptions(fixture, bundle(join(fixture.runDir, "bundle")))));
 	const port = Number(new URL(await mf.ready).port);
 	const db = await mf.getD1Database("COORDINATOR_DB");
-	const { readD1Migrations } = await import("@cloudflare/vitest-pool-workers");
+	const { readD1Migrations } = await import("@cloudflare/vitest-plugin");
 	for (const migration of await readD1Migrations(join(workerDir, "migrations")))
 		await db.batch(migration.queries.map((sql: string) => db.prepare(sql)));
 	await seedDirectory(new D1CoordinatorStore(db as never) as never, fixture, core.fingerprintPublicKey);

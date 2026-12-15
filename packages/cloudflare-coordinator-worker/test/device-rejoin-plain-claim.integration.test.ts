@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import type { D1Migration } from "@cloudflare/vitest-pool-workers";
+import type { D1Migration } from "@cloudflare/vitest-plugin";
 import { afterEach, expect, it, vi } from "vitest";
 import { importBrowserCsrfKey } from "../../core/src/coordinator-browser-csrf.js";
 import { type CloudflareCoordinatorEnv, createCloudflareCoordinatorWorker } from "../src/index.js";
