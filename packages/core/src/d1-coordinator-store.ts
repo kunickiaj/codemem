@@ -74,7 +74,7 @@ import type {
 	CoordinatorAuthLinkHeadlessCreateInput,
 	CoordinatorAuthLinkHeadlessFinalizeInput,
 } from "./coordinator-auth-link-headless.js";
-import { isSnapshotChanged, requireReadBatch } from "./coordinator-auth-read-set.js";
+import { isSnapshotChanged, requireReadBatch, snapshotGuard } from "./coordinator-auth-read-set.js";
 import {
 	assertCoordinatorAuthSchema,
 	CoordinatorAuthSchemaUpgradeRequiredError,
@@ -193,6 +193,12 @@ import {
 	legacyEnrollmentWritten,
 	legacyProjectInviteOwnershipEvidence,
 } from "./coordinator-legacy-device-ownership.js";
+import {
+	assertLegacyMembershipFence,
+	legacyMembershipFenceStorage,
+	legacyMembershipFenceUnavailable,
+	legacyMembershipFenceVerdict,
+} from "./coordinator-legacy-membership-fence.js";
 import {
 	LEGACY_OWNER_INPUT_SQL,
 	LEGACY_OWNER_KEYS_SQL,
@@ -577,14 +583,63 @@ function prepareRevokeEffectReceipt(
 		);
 }
 
-async function runAuditedBatch(
+async function readLegacyMembershipFence(
 	db: D1DatabaseLike,
+	scopeId: string | null,
+	effectId?: string,
+): Promise<{ verdict: AuthLinkStatement; receipt: CoordinatorMembershipEffectReceipt | null }> {
+	const read = async <T>({ sql, values }: AuthLinkStatement): Promise<T | null> => {
+		try {
+			return await db
+				.prepare(sql)
+				.bind(...values)
+				.first<T>();
+		} catch {
+			throw legacyMembershipFenceUnavailable();
+		}
+	};
+	const layout = await read<{ storage: string }>(legacyMembershipFenceStorage());
+	const verdict = legacyMembershipFenceVerdict(layout?.storage, scopeId);
+	if (effectId === undefined) {
+		assertLegacyMembershipFence((await read<{ verdict: string }>(verdict))?.verdict);
+		return { verdict, receipt: null };
+	}
+	// An immutable old receipt may be replayed only alongside current legacy authority.
+	const row = await read<{ verdict: string } & CoordinatorMembershipEffectReceipt>({
+		sql: `SELECT fence.verdict, receipt.* FROM (${verdict.sql}) fence
+		 LEFT JOIN coordinator_scope_membership_effect_receipts receipt
+		  ON fence.verdict = 'legacy' AND receipt.effect_id = ?`,
+		values: [...verdict.values, effectId],
+	});
+	assertLegacyMembershipFence(row?.verdict);
+	return { verdict, receipt: row?.effect_id == null ? null : row };
+}
+
+async function runLegacyMembershipBatch(
+	db: D1DatabaseLike,
+	scopeId: string,
+	verdict: AuthLinkStatement,
 	statements: D1PreparedStatementLike[],
-): Promise<unknown[]> {
+): Promise<void> {
 	if (!db.batch) {
 		throw new Error("D1 batch support is required for audited scope membership changes.");
 	}
-	return db.batch(statements);
+	const guard = snapshotGuard({
+		sql: `(${verdict.sql}) = 'legacy'`,
+		values: verdict.values,
+	});
+	const prepareGuard = () => db.prepare(guard.sql).bind(...guard.values);
+	try {
+		// Recheck before any write, including a no-op revoke receipt. The final
+		// guard also rolls back the batch if one of its writes changed a marker.
+		await db.batch([prepareGuard(), ...statements, prepareGuard()]);
+	} catch (error) {
+		const { verdict: current } = await readLegacyMembershipFence(db, scopeId);
+		if (current.sql !== verdict.sql || isSnapshotChanged(error)) {
+			throw legacyMembershipFenceUnavailable();
+		}
+		throw error;
+	}
 }
 
 function batchResultChanges(result: unknown): number {
@@ -4281,12 +4336,16 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	): Promise<CoordinatorScopeMembership> {
 		const effectId = normalizeMembershipEffectId(opts.effectId);
 		const requestJson = grantMembershipEffectRequestJson(opts);
-		const priorReceipt = await getMembershipEffectReceipt(this.db, effectId);
+		const scopeId = clean(opts.scopeId);
+		const { verdict, receipt: priorReceipt } = await readLegacyMembershipFence(
+			this.db,
+			scopeId,
+			effectId,
+		);
 		if (priorReceipt) {
 			assertMatchingMembershipEffectReceipt(priorReceipt, "grant", requestJson);
 			return membershipFromEffectReceipt(priorReceipt);
 		}
-		const scopeId = clean(opts.scopeId);
 		const deviceId = clean(opts.deviceId);
 		const scope = scopeId ? await this.getScope(scopeId) : null;
 		if (!scope) throw new CoordinatorMembershipError("scope_not_found");
@@ -4301,7 +4360,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		}
 		const now = nowISO();
 		const write = membershipGrantStatement(normalized, { effectId, now });
-		await runAuditedBatch(this.db, [
+		await runLegacyMembershipBatch(this.db, normalized.scopeId, verdict, [
 			this.db.prepare(write.sql).bind(...write.values),
 			prepareGrantEffectReceipt(this.db, {
 				effectId,
@@ -4337,7 +4396,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		if (!scopeId || !deviceId) throw new Error("scopeId and deviceId are required.");
 		const effectId = normalizeMembershipEffectId(opts.effectId);
 		const requestJson = revokeMembershipEffectRequestJson(opts);
-		const priorReceipt = await getMembershipEffectReceipt(this.db, effectId);
+		const { verdict, receipt: priorReceipt } = await readLegacyMembershipFence(
+			this.db,
+			scopeId,
+			effectId,
+		);
 		if (priorReceipt) {
 			assertMatchingMembershipEffectReceipt(priorReceipt, "revoke", requestJson);
 			return priorReceipt.outcome_applied === 1;
@@ -4400,23 +4463,37 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			createdAt: now,
 		});
 		try {
-			await runAuditedBatch(this.db, [updateStatement, receiptStatement, auditStatement]);
+			await runLegacyMembershipBatch(this.db, scopeId, verdict, [
+				updateStatement,
+				receiptStatement,
+				auditStatement,
+			]);
 		} catch (err) {
-			const current = await this.getScopeMembership(scopeId, deviceId);
-			if (
-				existing &&
-				(!current ||
-					current.membership_epoch !== existing.membership_epoch ||
-					current.status !== existing.status)
-			) {
-				return false;
-			}
-			throw err;
+			return this.handleMembershipRevokeRace(err, scopeId, deviceId, existing);
 		}
 		const receipt = await getMembershipEffectReceipt(this.db, effectId);
 		if (!receipt) throw new Error("scope membership revoke receipt was not persisted.");
 		assertMatchingMembershipEffectReceipt(receipt, "revoke", requestJson);
 		return receipt.outcome_applied === 1;
+	}
+
+	private async handleMembershipRevokeRace(
+		error: unknown,
+		scopeId: string,
+		deviceId: string,
+		existing: CoordinatorScopeMembership | null,
+	): Promise<false> {
+		if (error instanceof CoordinatorMembershipError) throw error;
+		const current = await this.getScopeMembership(scopeId, deviceId);
+		if (
+			existing &&
+			(!current ||
+				current.membership_epoch !== existing.membership_epoch ||
+				current.status !== existing.status)
+		) {
+			return false;
+		}
+		throw error;
 	}
 
 	async listScopeMemberships(

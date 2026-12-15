@@ -101,6 +101,15 @@ test("staticLimits flags more than 100 parameters and more than 100,000 bytes", 
 
 // ---- per-statement verdicts ----
 
+test("only the local membership fence fixture may create its temporary shadow table", () => {
+	const sql = "CREATE TEMP TABLE coordinator_managed_scopes (scope_id TEXT)";
+	const origin = [{ file: "coordinator-legacy-membership-fence.test.ts", function: "exec" }];
+	assert.notEqual(exclusionFor(sql, origin), null);
+	assert.equal(exclusionFor(sql, [{ file: "d1-coordinator-store.ts", function: "exec" }]), null);
+	assert.equal(exclusionFor(sql.replace("TEMP ", ""), origin), null);
+	assert.equal(exclusionFor("UPDATE coordinator_managed_scopes SET revision = ?", origin), null);
+});
+
 const attempt = (sql, schema, outcome, origin = []) => ({ sql, schema, outcome, origin });
 const none = { exclusions: [] };
 

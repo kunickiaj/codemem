@@ -7,6 +7,12 @@ import type {
 import type { CoordinatorRemoveDeviceEnrollmentsInput } from "./coordinator-device-removal-commit.js";
 import type { CoordinatorListDeviceRemovalsInput } from "./coordinator-device-removal-list.js";
 import type { CoordinatorDeviceRemovalPreviewInput } from "./coordinator-device-removal-target.js";
+import {
+	assertLegacyMembershipFence,
+	legacyMembershipFenceStorage,
+	legacyMembershipFenceUnavailable,
+	legacyMembershipFenceVerdict,
+} from "./coordinator-legacy-membership-fence.js";
 import { membershipGrantStatement } from "./coordinator-membership-enrollment.js";
 import type { CoordinatorPeerRemovalLookupInput } from "./coordinator-peer-removal-query.js";
 import { scopePolicyUpdate } from "./coordinator-scope-policy-update.js";
@@ -525,6 +531,35 @@ function insertMembershipAuditSync(
 		input.current.manifest_hash,
 		input.createdAt,
 	);
+}
+
+function inLegacyMembershipTransaction<T>(
+	db: DatabaseType,
+	scopeId: string | null,
+	apply: () => T,
+): T {
+	const read = ({ sql, values }: AuthLinkStatement): unknown => {
+		try {
+			return db
+				.prepare(sql)
+				.pluck()
+				.get(...values);
+		} catch {
+			throw legacyMembershipFenceUnavailable();
+		}
+	};
+	return db
+		.transaction(() => {
+			const options = { checkTemp: true } as const;
+			const storage = read(legacyMembershipFenceStorage(options));
+			const verdict = legacyMembershipFenceVerdict(storage, scopeId, options);
+			assertLegacyMembershipFence(read(verdict));
+			const result = apply();
+			// No receipt can escape if a write in this transaction changed the marker.
+			assertLegacyMembershipFence(read(verdict));
+			return result;
+		})
+		.immediate();
 }
 
 function getMembershipEffectReceiptSync(
@@ -3955,13 +3990,13 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	): Promise<CoordinatorScopeMembership> {
 		const effectId = normalizeMembershipEffectId(opts.effectId);
 		const requestJson = grantMembershipEffectRequestJson(opts);
-		const grantScopeMembershipTransaction = () => {
+		const scopeId = clean(opts.scopeId);
+		return inLegacyMembershipTransaction(this.db, scopeId, () => {
 			const receipt = getMembershipEffectReceiptSync(this.db, effectId);
 			if (receipt) {
 				assertMatchingMembershipEffectReceipt(receipt, "grant", requestJson);
 				return membershipFromEffectReceipt(receipt);
 			}
-			const scopeId = clean(opts.scopeId);
 			const deviceId = clean(opts.deviceId);
 			const scope = scopeId ? this.getScopeSync(scopeId) : null;
 			if (!scope) throw new CoordinatorMembershipError("scope_not_found");
@@ -4002,8 +4037,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				createdAt: now,
 			});
 			return membership;
-		};
-		return this.db.transaction(grantScopeMembershipTransaction).immediate();
+		});
 	}
 
 	async revokeScopeMembership(opts: CoordinatorRevokeScopeMembershipInput): Promise<boolean> {
@@ -4012,82 +4046,80 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		if (!scopeId || !deviceId) throw new Error("scopeId and deviceId are required.");
 		const effectId = normalizeMembershipEffectId(opts.effectId);
 		const requestJson = revokeMembershipEffectRequestJson(opts);
-		return this.db
-			.transaction(() => {
-				const receipt = getMembershipEffectReceiptSync(this.db, effectId);
-				if (receipt) {
-					assertMatchingMembershipEffectReceipt(receipt, "revoke", requestJson);
-					return receipt.outcome_applied === 1;
-				}
-				const membershipEpoch =
-					opts.membershipEpoch == null ? null : normalizeEpoch(opts.membershipEpoch);
-				const requestedGroupId = clean(opts.groupId);
-				const scope = requestedGroupId ? this.getScopeSync(scopeId) : null;
-				if (requestedGroupId && requestedGroupId !== scope?.group_id) {
-					throw new CoordinatorMembershipError("scope_group_mismatch");
-				}
-				const existing = this.getScopeMembershipSync(scopeId, deviceId);
-				const now = nowISO();
-				if (!existing) {
-					insertMembershipEffectReceiptSync(this.db, {
-						effectId,
-						action: "revoke",
-						requestJson,
-						applied: false,
-						scopeId,
-						deviceId,
-						membership: null,
-						createdAt: now,
-					});
-					return false;
-				}
-				if (membershipEpoch != null && membershipEpoch <= existing.membership_epoch) {
-					throw new Error("membershipEpoch must increase on revoke.");
-				}
-				const result = this.db
-					.prepare(`UPDATE coordinator_scope_memberships
+		return inLegacyMembershipTransaction(this.db, scopeId, () => {
+			const receipt = getMembershipEffectReceiptSync(this.db, effectId);
+			if (receipt) {
+				assertMatchingMembershipEffectReceipt(receipt, "revoke", requestJson);
+				return receipt.outcome_applied === 1;
+			}
+			const membershipEpoch =
+				opts.membershipEpoch == null ? null : normalizeEpoch(opts.membershipEpoch);
+			const requestedGroupId = clean(opts.groupId);
+			const scope = requestedGroupId ? this.getScopeSync(scopeId) : null;
+			if (requestedGroupId && requestedGroupId !== scope?.group_id) {
+				throw new CoordinatorMembershipError("scope_group_mismatch");
+			}
+			const existing = this.getScopeMembershipSync(scopeId, deviceId);
+			const now = nowISO();
+			if (!existing) {
+				insertMembershipEffectReceiptSync(this.db, {
+					effectId,
+					action: "revoke",
+					requestJson,
+					applied: false,
+					scopeId,
+					deviceId,
+					membership: null,
+					createdAt: now,
+				});
+				return false;
+			}
+			if (membershipEpoch != null && membershipEpoch <= existing.membership_epoch) {
+				throw new Error("membershipEpoch must increase on revoke.");
+			}
+			const result = this.db
+				.prepare(`UPDATE coordinator_scope_memberships
 						 SET status = 'revoked',
 							 membership_epoch = CASE WHEN ? IS NULL THEN membership_epoch + 1 ELSE ? END,
 							 manifest_hash = COALESCE(?, manifest_hash),
 							 signed_manifest_json = COALESCE(?, signed_manifest_json),
 							 updated_at = ?
 						 WHERE scope_id = ? AND device_id = ? AND membership_epoch = ? AND status = ?`)
-					.run(
-						membershipEpoch,
-						membershipEpoch,
-						clean(opts.manifestHash),
-						clean(opts.signedManifestJson),
-						now,
-						scopeId,
-						deviceId,
-						existing.membership_epoch,
-						existing.status,
-					);
-				if (result.changes <= 0) return false;
-				const membership = this.getScopeMembershipSync(scopeId, deviceId);
-				if (!membership) throw new Error("scope membership revoke was not applied.");
-				insertMembershipAuditSync(this.db, {
-					effectId,
-					action: "revoke",
-					current: membership,
-					previous: existing,
-					actorType: clean(opts.actorType),
-					actorId: clean(opts.actorId),
-					createdAt: now,
-				});
-				insertMembershipEffectReceiptSync(this.db, {
-					effectId,
-					action: "revoke",
-					requestJson,
-					applied: true,
+				.run(
+					membershipEpoch,
+					membershipEpoch,
+					clean(opts.manifestHash),
+					clean(opts.signedManifestJson),
+					now,
 					scopeId,
 					deviceId,
-					membership,
-					createdAt: now,
-				});
-				return true;
-			})
-			.immediate();
+					existing.membership_epoch,
+					existing.status,
+				);
+			if (result.changes <= 0) return false;
+			const membership = this.getScopeMembershipSync(scopeId, deviceId);
+			if (!membership) throw new Error("scope membership revoke was not applied.");
+			insertMembershipAuditSync(this.db, {
+				effectId,
+				action: "revoke",
+				current: membership,
+				previous: existing,
+				actorType: clean(opts.actorType),
+				actorId: clean(opts.actorId),
+				createdAt: now,
+			});
+			insertMembershipEffectReceiptSync(this.db, {
+				effectId,
+				action: "revoke",
+				requestJson,
+				applied: true,
+				scopeId,
+				deviceId,
+				membership,
+				createdAt: now,
+			});
+			return true;
+		});
 	}
 
 	async listScopeMemberships(

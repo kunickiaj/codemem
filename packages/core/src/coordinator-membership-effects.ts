@@ -10,12 +10,16 @@ export type CoordinatorMembershipErrorCode =
 	| "device_not_enrolled"
 	| "scope_group_mismatch"
 	| "scope_inactive"
+	| "scope_membership_authority_unavailable"
+	| "scope_membership_managed"
 	| "scope_not_found";
 
 const MEMBERSHIP_ERROR_MESSAGES: Record<CoordinatorMembershipErrorCode, string> = {
 	device_not_enrolled: "device must be enrolled and enabled in the scope group.",
 	scope_group_mismatch: "membership groupId must match the scope groupId.",
 	scope_inactive: "scope is not active.",
+	scope_membership_authority_unavailable: "scope_membership_authority_unavailable",
+	scope_membership_managed: "scope_membership_managed",
 	scope_not_found: "scopeId must reference an existing scope.",
 };
 
