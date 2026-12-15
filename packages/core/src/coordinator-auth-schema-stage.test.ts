@@ -29,6 +29,10 @@ import {
 	DEVICE_REMOVAL_MIGRATION_NAME,
 	ENROLLMENT_REMOVAL_MIGRATION_NAME,
 } from "./coordinator-device-removal.js";
+import {
+	MANAGED_MEMBER_APPROVAL_MIGRATION,
+	MANAGED_MEMBER_APPROVAL_SCHEMA,
+} from "./coordinator-managed-member-approval-schema.js";
 import { MANAGED_SCOPE_MIGRATION_NAME } from "./coordinator-managed-scope-schema.js";
 import {
 	MANAGED_TRANSFER_WINDOW_MIGRATION,
@@ -381,6 +385,24 @@ it("records 0063 only when the managed scope and transfer window definitions bot
 
 	db.exec("DROP TABLE coordinator_managed_transfer_windows");
 	apply(db, MANAGED_TRANSFER_WINDOW_MIGRATION);
+	db.exec(baseline);
+	expect(names(db)).toEqual(baselined.filter((name) => name <= MANAGED_TRANSFER_WINDOW_MIGRATION));
+});
+
+it("records 0064 only when the approval table and its managed scope storage match", () => {
+	expect(migrationText(MANAGED_MEMBER_APPROVAL_MIGRATION)).toBe(MANAGED_MEMBER_APPROVAL_SCHEMA);
+	const db = chainThrough(MANAGED_TRANSFER_WINDOW_MIGRATION);
+	db.exec(ledger);
+	const baseline = coordinatorAuthStageBaselineSql("current");
+	db.exec(migrationText(MANAGED_MEMBER_APPROVAL_MIGRATION).replace("8192", "8193"));
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_MEMBER_APPROVAL_MIGRATION);
+	db.exec("DROP TABLE coordinator_managed_member_revocation_approvals");
+	apply(db, MANAGED_MEMBER_APPROVAL_MIGRATION);
+	db.exec("DROP TABLE coordinator_preserved_scope_vetoes");
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_MEMBER_APPROVAL_MIGRATION);
+	apply(db, MANAGED_SCOPE_MIGRATION_NAME);
 	db.exec(baseline);
 	expect(names(db)).toEqual(baselined);
 });

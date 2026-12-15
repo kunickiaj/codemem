@@ -2,6 +2,10 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import {
+	MANAGED_MEMBER_APPROVAL_MIGRATION,
+	MANAGED_MEMBER_APPROVAL_PRESENT,
+} from "../../core/src/coordinator-managed-member-approval-schema.js";
+import {
 	checkVetoConstraints,
 	checkVetoPersistence,
 	EMPTY_STORAGE_QUERIES,
@@ -45,7 +49,29 @@ it("adds empty storage to populated native D1 with the same definitions as a pri
 	expect(await batch(db, EMPTY_STORAGE_QUERIES)).toEqual([[], [], []]);
 	expect(await batch(db, PRIOR_ROWS_QUERIES)).toEqual(before);
 	await checkWindowUpgrade(db, fresh);
+	await checkApprovalUpgrade(db, fresh);
 });
+
+async function checkApprovalUpgrade(db: D1Database, fresh: D1Database) {
+	const prior = [...PRIOR_ROWS_QUERIES, ...EMPTY_STORAGE_QUERIES, "SELECT * FROM coordinator_managed_transfer_windows"];
+	const before = await batch(db, prior);
+	const definition = "SELECT sql FROM main.sqlite_schema WHERE name='coordinator_managed_member_revocation_approvals'";
+	expect(await batch(db, [MANAGED_MEMBER_APPROVAL_PRESENT, definition])).toEqual([[{ present: 0 }], []]);
+	const migration = env.TEST_MIGRATIONS.filter(({ name }) => name === MANAGED_MEMBER_APPROVAL_MIGRATION);
+	expect(migration).toHaveLength(1);
+	await applyD1Migrations(db, migration);
+	expect(await batch(db, [MANAGED_MEMBER_APPROVAL_PRESENT, definition])).toEqual(
+		await batch(fresh, [MANAGED_MEMBER_APPROVAL_PRESENT, definition]),
+	);
+	expect(await batch(db, [MANAGED_MEMBER_APPROVAL_PRESENT, "SELECT * FROM coordinator_managed_member_revocation_approvals"]))
+		.toEqual([[{ present: 1 }], []]);
+	expect(await batch(db, prior)).toEqual(before);
+	const insert = "INSERT INTO coordinator_managed_member_revocation_approvals VALUES ('review-a','space-a',?,'group-a',?,?)";
+	await expect(db.prepare(insert).bind("other-coord", "{}", "pending").run()).rejects.toThrow(/FOREIGN KEY/u);
+	await expect(db.prepare(insert).bind("coord-a", "{", "pending").run()).rejects.toThrow(/CHECK/u);
+	await expect(db.prepare(insert).bind("coord-a", "{}", "unknown").run()).rejects.toThrow(/CHECK/u);
+	expect((await db.prepare(insert).bind("coord-a", "{}", "pending").run()).meta.changes).toBe(1);
+}
 
 async function checkWindowUpgrade(db: D1Database, fresh: D1Database) {
 	const definition = "SELECT sql FROM main.sqlite_schema WHERE name='coordinator_managed_transfer_windows'";
