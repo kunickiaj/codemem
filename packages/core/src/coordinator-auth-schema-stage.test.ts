@@ -35,6 +35,10 @@ import {
 } from "./coordinator-managed-member-approval-schema.js";
 import { MANAGED_SCOPE_MIGRATION_NAME } from "./coordinator-managed-scope-schema.js";
 import {
+	MANAGED_TRANSFER_DRAIN_MIGRATION,
+	MANAGED_TRANSFER_DRAIN_SCHEMA_SQL,
+} from "./coordinator-managed-transfer-drain-schema.js";
+import {
 	MANAGED_TRANSFER_WINDOW_MIGRATION,
 	MANAGED_TRANSFER_WINDOW_SCHEMA_SQL,
 } from "./coordinator-managed-transfer-window-schema.js";
@@ -405,6 +409,36 @@ it("records 0064 only when the approval table and its managed scope storage matc
 	db.exec(baseline);
 	expect(names(db)).not.toContain(MANAGED_MEMBER_APPROVAL_MIGRATION);
 	apply(db, MANAGED_SCOPE_MIGRATION_NAME);
+	db.exec(baseline);
+	expect(names(db)).toEqual(baselined.filter((name) => name <= MANAGED_MEMBER_APPROVAL_MIGRATION));
+});
+
+it("records 0065 only when both drain tables and the active permit index match", () => {
+	expect(migrationText(MANAGED_TRANSFER_DRAIN_MIGRATION)).toBe(MANAGED_TRANSFER_DRAIN_SCHEMA_SQL);
+	const db = chainThrough(MANAGED_MEMBER_APPROVAL_MIGRATION);
+	db.exec(ledger);
+	const baseline = coordinatorAuthStageBaselineSql("current");
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_TRANSFER_DRAIN_MIGRATION);
+	apply(db, MANAGED_TRANSFER_DRAIN_MIGRATION);
+	db.exec("DROP INDEX coordinator_managed_transfer_active_permits");
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_TRANSFER_DRAIN_MIGRATION);
+	db.exec(
+		migrationText(MANAGED_TRANSFER_DRAIN_MIGRATION).replace(
+			"WHERE completed = 0",
+			"WHERE completed = 1",
+		),
+	);
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_TRANSFER_DRAIN_MIGRATION);
+	db.exec("DROP INDEX coordinator_managed_transfer_active_permits");
+	apply(db, MANAGED_TRANSFER_DRAIN_MIGRATION);
+	db.exec(`CREATE TRIGGER fixture_drain_trigger BEFORE UPDATE ON coordinator_managed_transfer_permits
+		BEGIN SELECT 1; END`);
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_TRANSFER_DRAIN_MIGRATION);
+	db.exec("DROP TRIGGER fixture_drain_trigger");
 	db.exec(baseline);
 	expect(names(db)).toEqual(baselined);
 });

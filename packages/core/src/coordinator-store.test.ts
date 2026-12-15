@@ -48,6 +48,8 @@ const EXPECTED_COORDINATOR_TABLES = [
 	"coordinator_legacy_team_completions",
 	"coordinator_managed_member_revocation_approvals",
 	"coordinator_managed_scopes",
+	"coordinator_managed_transfer_drains",
+	"coordinator_managed_transfer_permits",
 	"coordinator_managed_transfer_windows",
 	"coordinator_metadata",
 	"coordinator_owner_enrollment_attempts",

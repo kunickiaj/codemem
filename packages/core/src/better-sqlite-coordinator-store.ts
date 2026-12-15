@@ -307,6 +307,10 @@ import {
 	MANAGED_SCOPE_STORAGE_PRESENT_SQL,
 } from "./coordinator-managed-scope-schema.js";
 import {
+	MANAGED_TRANSFER_DRAIN_PRESENT_SQL,
+	MANAGED_TRANSFER_DRAIN_SCHEMA_SQL,
+} from "./coordinator-managed-transfer-drain-schema.js";
+import {
 	MANAGED_TRANSFER_WINDOW_PRESENT_SQL,
 	MANAGED_TRANSFER_WINDOW_SCHEMA_SQL,
 } from "./coordinator-managed-transfer-window-schema.js";
@@ -1265,6 +1269,8 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(MANAGED_TRANSFER_WINDOW_SCHEMA_SQL)).immediate();
 	if (db.prepare(MANAGED_MEMBER_APPROVAL_PRESENT).pluck().get() !== 1)
 		db.transaction(() => db.exec(MANAGED_MEMBER_APPROVAL_SCHEMA)).immediate();
+	if (db.prepare(MANAGED_TRANSFER_DRAIN_PRESENT_SQL).pluck().get() !== 1)
+		db.transaction(() => db.exec(MANAGED_TRANSFER_DRAIN_SCHEMA_SQL)).immediate();
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }

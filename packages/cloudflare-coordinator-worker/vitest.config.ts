@@ -48,6 +48,8 @@ export default defineConfig(async () => {
 					d1Databases: {
 						MANAGED_SCOPE_FRESH_DB: "test-managed-scope-fresh",
 						MANAGED_SCOPE_UPGRADE_DB: "test-managed-scope-upgrade",
+						MANAGED_DRAIN_FRESH_DB: "test-managed-drain-fresh",
+						MANAGED_DRAIN_UPGRADE_DB: "test-managed-drain-upgrade",
 						TEAM_ROSTER_FRESH_DB: "test-team-roster-fresh",
 						TEAM_ROSTER_UPGRADE_DB: "test-team-roster-upgrade",
 					},
