@@ -242,6 +242,12 @@ export const EXCLUSIONS = [
 		reason: "test injects a failure with a temp trigger on local SQLite",
 	},
 	{
+		file: "coordinator-legacy-membership-fence.test.ts",
+		function: "exec",
+		sql: /^CREATE TEMP TABLE coordinator_managed_scopes \(scope_id TEXT\)$/u,
+		reason: "local SQLite test shadows the main marker table; D1 disallows temporary tables",
+	},
+	{
 		file: "coordinator-auth-store-test-fixtures.ts",
 		function: "run",
 		sql: /\b(?:record_suppressed_winner|fail_resolution_write)\(/u,
