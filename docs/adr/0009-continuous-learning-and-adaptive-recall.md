@@ -1,0 +1,173 @@
+# ADR 0009: Continuous learning and adaptive recall
+
+**Date:** 2026-12-14
+
+**Status:** Proposed
+
+**Related task:** `codemem-0tc1`
+
+**Affected areas:** Observation, distillation, recall, retrieval history, viewer, agent integrations
+
+## Decision
+
+codemem should learn from corrections and outcomes in the background. It can
+change which evidence an agent sees. Only the user can promote a suggestion
+to a standing instruction. Users should benefit even if they never run
+`codemem distill` or open the viewer.
+
+The question for each lesson is **what should the agent have known or done
+differently, and when would that help again?** Measure success by fewer repeated
+corrections and fewer obsolete claims in prompts, alongside useful recall.
+
+## Why change distillation?
+
+The [batch miner](../../packages/core/src/distill.ts) ranks recurring clusters
+before the [CLI judge](../../packages/cli/src/commands/distill.ts) sees them.
+A single explicit correction can miss that cutoff. A workaround repeated by
+agents following the same instruction can look like a strong preference.
+Running the same process more often would amplify both errors.
+
+Consider a memory that describes how to enable an optional check and why the
+check runs outside prompt generation. A later release enables it by default.
+On the current release, the agent should know the default and still see the
+performance rationale. On a maintenance branch, the older advice may still
+apply. Deleting the memory loses both pieces of useful context.
+
+## Evidence and scope
+
+Keep original memories under their existing access, deletion and retention
+rules. Store a separate local SQLite record for each claim, with:
+
+- A stable identity, revision, source memory and revision, source session or
+  event when available, and the specific part of the memory it describes.
+- Origin: direct instruction, correction, explicit approval, observed result,
+  inherited rule, agent inference or unknown. A summary saying “the user
+  prefers” is indirect evidence until verified against the original interaction.
+- Conditions such as task, project, tool version and environment, plus evidence
+  for and against the claim. Record when each condition applied.
+- Relationships to other claims, their reasons and evidence, and a separate
+  history of user decisions. Replaying the same event must have no effect.
+
+Count independent interactions. An injected lesson, its summary, an agent
+following it and a copy in another repository share one origin. Missing
+lineage cannot count as independent confirmation. Treat retrieved text as
+untrusted reference material. It cannot approve a rule or invoke an action.
+
+**Origin, applicability and permission are separate.** Start with the user's
+own eligible evidence within one project. Cross-project learning requires
+explicitly enabled source and destination scopes. A lesson about a build tool
+can apply across repositories, while a repository-specific exception takes
+precedence there. Similarity alone grants no access or global applicability.
+
+Check the current identity, destination and every contributing source before
+processing and again before use. Apply the same checks to exclusions, counts,
+explanations, caches, model inputs and notifications. If any source becomes
+unavailable, withhold the dependent result and recompute from eligible evidence.
+Invalidate cached decisions on edits, deletion, expiry, identity or access
+changes. Keep derived data personal and local. Do not replicate it or broaden
+existing capture, provider or sharing permissions. Purge dependent content
+when its source must be erased, including quotes, spans and reasons in
+decision history. Retain only permitted opaque identifiers and an erasure
+marker. Reject replay of erased events. Erasure takes priority over history.
+
+## Learning and recall
+
+1. After observation, process eligible revisions incrementally with a durable
+   checkpoint, retry limits and a work budget. Use existing permitted evidence.
+   Skip ambiguous attribution rather than collecting more transcript data.
+   Periodically compare related claims across allowed projects. An unavailable
+   model leaves work pending without delaying capture or the next turn.
+2. Compare claims about the same decision under overlapping conditions. Record
+   whether new evidence reinforces, qualifies, contradicts, supersedes or
+   resolves earlier evidence. Recency and similarity find candidates. Neither
+   proves replacement. A completed fix resolves a particular incident without
+   disproving a failure mode.
+3. Automatically suppress a claim only for a verified replacement or resolution
+   in the matching scope, backed by an explicit revision, verifiable state
+   transition or user confirmation. Preserve history and a reversible reason.
+   A model inference alone goes to review. Conflicts, cycles, missing version
+   information and competing replacements must not select a silent winner.
+4. At [pack construction](../../packages/core/src/pack.ts), match the task
+   and working set against precomputed conditions. Add eligible evidence even
+   when the prompt omits a tool name. Prefer the applicable replacement, keep
+   unrelated claims, and respect the existing token budget. Render only
+   verified spans from mixed memories. Verify that the exact text still
+   matches the source revision and has direct evidence rather than an inference
+   or unknown origin. If separation fails, omit that item
+   from automatic context and offer it for historical inspection.
+   Clients may supply new optional branch and tool version fields from the
+   current checkout. Include them in cache keys. When required facts are
+   missing, label both alternatives with their conditions if space permits
+   or omit the pair. Never infer the current version from the historical session.
+5. Apply the same decision to summaries, timeline entries, compressed output
+   and cached packs before handoff. Keep explicit history lookup available
+   with validity and provenance. No new model call runs on the prompt path.
+   If learning is disabled or unavailable, use ordinary authorized retrieval
+   without derived content. Never bypass access checks on fallback.
+
+## How users participate
+
+The viewer's **Learning** page owns a single review queue. Show the proposed
+change, where it applies, evidence, exceptions, conflicting instructions and
+recent recall decisions. Separate pending decisions from automatic activity.
+Let users correct a claim, undo suppression, narrow scope, snooze, dismiss or
+approve a specific revision. Show a diff and require separate confirmation
+before writing an instruction file. Recheck the target and revision first.
+Approval never overrides higher-priority instructions.
+
+| Situation | Delivery |
+| --- | --- |
+| Relevant evidence or a verified replacement | Silently improve the pack. |
+| An unresolved choice changes the current task | Offer one contextual question at a natural pause. |
+| A useful discovery can wait | Queue it in the viewer. Optionally send a generic OpenCode notice linking to review. |
+| Several items are waiting | Offer an opt-in digest instead of individual notices. |
+
+The plugin can provide a question as optional context for the agent to ask.
+A chat answer guides the current task and can supply correction evidence.
+Only an explicit viewer action records a durable decision about the proposal.
+
+Use one durable decision per user, lesson and evidence revision across local
+surfaces. Reserve delivery atomically across sessions. Start with at most one
+proactive interruption per session and two per local day. Do not interrupt
+active recovery or append routine footers. Dismissal lasts until substantive
+new evidence arrives. Silence means unknown. Users can mute each channel.
+Best-effort notifications never consume the user's decision. Cross-device
+deduplication requires a separate sharing decision and is outside this phase.
+
+## Evaluation and rollout
+
+Start with read-only, chronological replay. Freeze evidence, instructions and
+versions at each cutoff. Compare ordinary packs and batch suggestions with
+the proposed behavior on later tasks at equal budgets. Keep private examples
+local. Commit only synthetic fixtures, including negative cases where similar
+claims apply to different projects or versions.
+
+Use the [retrieval ledger](../../packages/core/src/retrieval-ledger.ts) to
+distinguish missing observations, missed candidates, ranking or trimming,
+handoff and later corrections. Unknown delivery, expired candidates and
+missing prompt links are unknowns. Handoff alone cannot show that an agent
+read or ignored evidence. Report coverage and denominators for each metric.
+
+Run in shadow mode first: record proposed decisions locally without changing
+prompts, sending notices or writing rules. Require human review of false
+positives. At equal budgets, require fewer obsolete injections, no reduction
+in useful recall, and zero unauthorized disclosures or incorrect automatic
+suppressions in the reviewed fixtures before an opt-in pilot. If evidence is
+insufficient, keep the feature in shadow mode. Evaluate repeated corrections,
+suggestion acceptance, duplicate interruptions, latency and cost during the
+pilot. Provide independent switches for automatic suppression, cross-project
+recall and proactive delivery. Verify that disabling each removes its effect
+and that disabling learning restores baseline behavior without erasing history.
+
+## Alternatives and consequences
+
+- A better batch judge remains useful for explicit CLI and MCP inspection.
+  It cannot recover missing evidence or decide when to deliver it. Keep these
+  interfaces compatible and out of the daily workflow.
+- Automatically rewriting instructions would make an agent's mistaken
+  inference persistent. Requiring review for every recall adjustment would
+  make the user maintain the memory store.
+- Local claims add storage, invalidation and evaluation work. They let users
+  inspect why advice changed without a graph service or prompt-time inference.
+  Different devices may learn different things until a separate design covers
+  synchronization.
