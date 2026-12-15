@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { Database } from "./db.js";
 import { estimateTokens, type PackArtifacts } from "./pack.js";
+import { parsePackCheckout } from "./pack-checkout.js";
 import { sanitizeSearchQuery } from "./query-sanitizer.js";
 import {
 	getRetrievalAttempt,
@@ -10,6 +11,7 @@ import {
 	MAX_RETRIEVAL_SELECTED_EXPOSURES,
 	type RecordRetrievalAttemptInput,
 	type RetrievalExposureInput,
+	type RetrievalFilterSummary,
 	type RetrievalLedgerFailureReason,
 	type RetrievalLedgerWriteOutcome,
 	tryRecordRetrievalAttempt,
@@ -172,10 +174,11 @@ function exposures(db: Database, artifacts: PackArtifacts): RetrievalExposureInp
 	});
 }
 
-function filterSummary(filters?: MemoryFilters): Omit<MemoryFilters, "working_set_paths"> {
+function filterSummary(filters?: MemoryFilters): RetrievalFilterSummary {
 	if (!filters) return {};
 	const output: Record<string, unknown> = { ...filters };
 	delete output.working_set_paths;
+	delete output.checkout;
 	for (const [key, value] of Object.entries(output)) {
 		if (typeof value === "string" && isAbsolutePath(value)) {
 			delete output[key];
@@ -183,7 +186,7 @@ function filterSummary(filters?: MemoryFilters): Omit<MemoryFilters, "working_se
 			output[key] = value.filter((item) => typeof item !== "string" || !isAbsolutePath(item));
 		}
 	}
-	return output as unknown as Omit<MemoryFilters, "working_set_paths">;
+	return output as unknown as RetrievalFilterSummary;
 }
 
 function promptPackArtifactFields(
@@ -241,6 +244,7 @@ export function promptPackArtifactFingerprint(
 	artifacts: PackArtifacts,
 ): string {
 	const fingerprintArtifact = {
+		...(filters?.checkout !== undefined ? { checkout: parsePackCheckout(filters.checkout) } : {}),
 		ledger: promptPackArtifactFields(db, query, filters, artifacts),
 		packTextHashSha256: createHash("sha256").update(artifacts.response.pack_text).digest("hex"),
 	};

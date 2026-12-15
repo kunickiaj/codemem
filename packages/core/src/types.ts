@@ -727,6 +727,7 @@ export interface MemoryResult {
 // ---------------------------------------------------------------------------
 
 export interface MemoryFilters {
+	checkout?: import("./pack-checkout.js").PackCheckout;
 	kind?: string;
 	session_id?: number;
 	since?: string;

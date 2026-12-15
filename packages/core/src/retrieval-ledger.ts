@@ -39,7 +39,7 @@ export type RetrievalStatus = "succeeded" | "no_results" | "skipped" | "failed" 
 export type RetrievalDeliveryStatus = "not_attempted" | "handed_off" | "failed" | "unknown";
 export type RetrievalDisposition = "selected" | "dropped" | "deduped" | "trimmed" | "compressed";
 
-export type RetrievalFilterSummary = Omit<MemoryFilters, "working_set_paths">;
+export type RetrievalFilterSummary = Omit<MemoryFilters, "working_set_paths" | "checkout">;
 /** Accept trace evidence on write; persisted/read summaries use flat numeric fields. */
 export type RetrievalScoreSummary = Partial<PackTraceCandidateScores & PackFusionEvidence>;
 

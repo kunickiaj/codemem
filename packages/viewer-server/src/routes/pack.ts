@@ -14,6 +14,7 @@ import {
 	clonePromptPackAttempt,
 	isAutomaticRecallMeasurement,
 	PROMPT_TRANSPORT_PROTOCOL_RANGE,
+	packCheckoutSchema,
 	promptPackArtifactFingerprint,
 	recordAutomaticRecall,
 	recordPromptPackArtifacts,
@@ -127,6 +128,7 @@ const packRequestPayloadSchema = z.strictObject({
 		})
 		.nullish(),
 	all_projects: z.boolean({ error: "all_projects must be a boolean" }).nullish(),
+	checkout: packCheckoutSchema.optional(),
 	working_set_files: z
 		.array(
 			z.string({ error: "working_set_files must be an array of repository-relative strings" }),
@@ -316,6 +318,7 @@ function packRequestArgs(request: ValidatedPackRequest, signal: AbortSignal) {
 function packSchemaError(error: z.ZodError): string {
 	const issue = error.issues[0];
 	if (!issue) return "request body must be an object";
+	if (issue.path[0] === "checkout") return "invalid checkout conditions";
 	if (issue.code !== "unrecognized_keys") {
 		return issue.path.length === 0 ? "request body must be an object" : issue.message;
 	}
@@ -352,6 +355,7 @@ function packFilters(request: PackRequestPayload, workingSetFiles: string[]): Me
 		);
 	}
 	if (workingSetFiles.length > 0) filters.working_set_paths = workingSetFiles;
+	if (request.checkout) filters.checkout = request.checkout;
 	return filters;
 }
 

@@ -19,6 +19,7 @@ import { automaticSummarySession } from "./automatic-continuity.js";
 import type { Database } from "./db.js";
 import { buildFilterClausesWithContext } from "./filters.js";
 import { inferMemoryRole, readArtifactClass } from "./memory-quality.js";
+import { parsePackCheckout } from "./pack-checkout.js";
 import { fusePackCandidates } from "./pack-fusion.js";
 import type { PackDeliveryGuard } from "./pack-worker/pack-delivery-proof.js";
 import { projectBasename } from "./project.js";
@@ -2766,6 +2767,8 @@ function buildPackArtifacts(
 		recordUsage: true,
 	},
 ): PackArtifacts {
+	// Preserve inherited scope filters. A shallow copy can lose project or ownership getters.
+	if (filters?.checkout !== undefined) parsePackCheckout(filters.checkout);
 	const retrievalStage = retrievePackCandidates(
 		store,
 		context,
