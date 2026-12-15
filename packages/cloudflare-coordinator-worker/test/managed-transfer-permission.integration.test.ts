@@ -3,10 +3,10 @@ import { env } from "cloudflare:workers";
 import type { D1Database } from "@cloudflare/workers-types";
 import { expect, it } from "vitest";
 import {
-	applyManagedTransferPermit,
 	drainedManagedRevisionUpdate,
 	startManagedTransferDrain,
 } from "../../core/src/coordinator-managed-transfer-drain.js";
+import { managedTransferStoreAuthority } from "../../core/src/coordinator-managed-transfer-permission.js";
 import {
 	COORDINATOR,
 	createFixtureTables,
@@ -14,12 +14,9 @@ import {
 	type FixtureSql,
 	fixtureDevice,
 	ROUTE,
+	seedCommittedTransferWindow,
 	seedFixture,
 } from "../../core/src/coordinator-managed-transfer-test-fixture.js";
-import {
-	committedManagedTransferAuthority,
-	managedTransferWindowRecord,
-} from "../../core/src/coordinator-managed-transfer-window.js";
 import { createD1AuthLinkBackend, D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 import { managedTransferRequestBody, type ManagedTransferPermitCommand } from "../../core/src/managed-transfer-permission-contract.js";
 import { checkManagedTransferPermission } from "../../core/src/managed-transfer-permission.js";
@@ -61,19 +58,8 @@ async function fixture() {
 it("binds signed acquire and complete requests to real native D1 permits", async () => {
 	const { db, sql, context, sender, receiver, buildApp } = await fixture();
 	const backend = createD1AuthLinkBackend(db);
-	if (!backend.readBatch) throw new Error("Expected native D1 batch support");
-	const { scopeId, coordinatorId, groupId, authorityRevision } = context;
-	await sql.run("INSERT INTO coordinator_managed_scopes VALUES (?,?,?,?)",
-		scopeId, coordinatorId, groupId, authorityRevision);
-	await sql.run("INSERT INTO coordinator_team_group_bindings VALUES (?,?,?,?)",
-		`team-${groupId}`, groupId, new Date().toISOString(), "admin");
-	const { digest, json } = managedTransferWindowRecord(context);
-	await sql.run("INSERT INTO coordinator_managed_transfer_windows VALUES (?,?,?,?,?,'allow')",
-		scopeId, coordinatorId, groupId, digest, json);
-	const app = buildApp({
-		readCurrent: committedManagedTransferAuthority(backend.readBatch),
-		applyPermit: (_store, request) => applyManagedTransferPermit(backend, request),
-	});
+	await seedCommittedTransferWindow(sql, context);
+	const app = buildApp(managedTransferStoreAuthority);
 	const call = async (role: "sender" | "receiver", permit: ManagedTransferPermitCommand,
 		endpoint = role === "sender" ? sender : receiver, window = context) => {
 		const url = `${COORDINATOR}${ROUTE}`;
@@ -99,7 +85,7 @@ it("binds signed acquire and complete requests to real native D1 permits", async
 	expect((await call("receiver", complete)).status).toBe(503);
 	expect((await call("sender", complete, sender, { ...context, requestHash: "b".repeat(64) })).status).toBe(503);
 	expect(await backend.run(advance)).toBe(0);
-	await sql.run("UPDATE coordinator_managed_transfer_windows SET decision='deny' WHERE scope_id=?", scopeId);
+	await sql.run("UPDATE coordinator_managed_transfer_windows SET decision='deny' WHERE scope_id=?", context.scopeId);
 	expect((await call("sender", complete)).status).toBe(200);
 	expect((await call("sender", complete)).status).toBe(503);
 	expect(await backend.run(advance)).toBe(1);

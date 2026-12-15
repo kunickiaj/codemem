@@ -57,6 +57,17 @@ export interface ManagedTransferAuthorityDeps
 	) => Promise<boolean>;
 }
 
+/** Use only the store's committed authority and exact permit operations. */
+export const managedTransferStoreAuthority: Pick<
+	ManagedTransferAuthorityDeps,
+	"readCurrent" | "applyPermit"
+> = {
+	readCurrent: async (store, request) =>
+		(await store.readCommittedManagedTransferPermission?.(request)) ?? null,
+	applyPermit: async (store, request) =>
+		(await store.applyManagedTransferPermit?.(request)) === true,
+};
+
 function parseRequest(raw: Uint8Array): ManagedTransferPermissionRequest | null {
 	try {
 		const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);

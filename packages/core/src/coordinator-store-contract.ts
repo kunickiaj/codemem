@@ -12,6 +12,7 @@ import type {
 	CoordinatorLegacyTeamCompletionRecord,
 	CoordinatorLegacyTeamCompletionWriteResult,
 } from "./coordinator-legacy-team-completion.js";
+import type { ManagedTransferAuthoritySnapshot } from "./coordinator-managed-transfer-permission.js";
 import type {
 	AttachmentKey,
 	SourceAttachmentAckProof,
@@ -26,6 +27,7 @@ import type {
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
 import type { LegacySourceHistory } from "./legacy-source-history.js";
+import type { ManagedTransferPermissionRequest } from "./managed-transfer-permission-contract.js";
 import type { RecipientReviewedIntentV1 } from "./recipient-reviewed-intent.js";
 
 /**
@@ -667,6 +669,11 @@ export interface CoordinatorStore
 	getScopeAuthorization(
 		input: CoordinatorScopeAuthorizationInput,
 	): Promise<CoordinatorScopeAuthorizationResult>;
+	readCommittedManagedTransferPermission?(
+		request: ManagedTransferPermissionRequest,
+	): Promise<ManagedTransferAuthoritySnapshot | null>;
+	/** Accept commands only from the handler after it authenticates the endpoint's role. */
+	applyManagedTransferPermit?(request: ManagedTransferPermissionRequest): Promise<boolean>;
 	grantScopeMembership(
 		opts: CoordinatorGrantScopeMembershipInput,
 	): Promise<CoordinatorScopeMembership>;

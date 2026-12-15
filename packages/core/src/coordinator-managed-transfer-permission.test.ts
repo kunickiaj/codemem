@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBetterSqliteCoordinatorApp } from "./better-sqlite-coordinator-runtime.js";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
+import { managedTransferStoreAuthority } from "./coordinator-managed-transfer-permission.js";
 import {
 	COORDINATOR,
 	createFixtureTables,
@@ -11,6 +12,7 @@ import {
 	type FixtureSql,
 	fixtureDevice,
 	ROUTE,
+	seedCommittedTransferWindow,
 	seedFixture,
 	seedWindow,
 } from "./coordinator-managed-transfer-test-fixture.js";
@@ -164,6 +166,26 @@ it("returns only the decision, exact signed request digest, nonce and revisions"
 
 const acquire = { action: "acquire", permitId: "a".repeat(32) } as const;
 const complete = { ...acquire, action: "complete" } as const;
+
+it("uses the SQLite store for signed permits and refuses a same-connection temporary trigger", async () => {
+	await seedCommittedTransferWindow(sql, context);
+	const body = managedTransferRequestBody(context, "sender", acquire);
+	const app = appWith(managedTransferStoreAuthority);
+	const request = { ...context, version: 1, requester: "sender", permit: acquire } as const;
+	store.db.exec(`CREATE TEMP TRIGGER fixture_window_temp AFTER UPDATE
+		ON main.coordinator_managed_transfer_windows BEGIN SELECT 1; END;`);
+	expect(await store.readCommittedManagedTransferPermission(request)).toBeNull();
+	expect(await store.applyManagedTransferPermit(request)).toBe(false);
+	store.db.exec("DROP TRIGGER fixture_window_temp");
+
+	const response = await app.fetch(signed(body));
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({ decision: "allow" });
+	expect((await app.fetch(signed(body))).status).toBe(503);
+	const completion = managedTransferRequestBody(context, "sender", complete);
+	expect((await app.fetch(signed(completion))).status).toBe(200);
+	expect((await app.fetch(signed(completion))).status).toBe(503);
+});
 
 it("binds permit acquisition to the authenticated role and the full signed body", async () => {
 	const applyPermit = vi.fn().mockResolvedValue(true);

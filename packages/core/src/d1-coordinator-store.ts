@@ -4501,6 +4501,16 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		return readManagedCurrentScope(createRawD1AuthLinkBackend(this.db).readBatch, input);
 	}
 
+	readCommittedManagedTransferPermission(request: ManagedTransferPermissionRequest) {
+		const { readBatch } = createRawD1AuthLinkBackend(this.db);
+		if (!readBatch) return Promise.resolve(null);
+		return committedManagedTransferAuthority(readBatch)(this, request);
+	}
+
+	applyManagedTransferPermit(request: ManagedTransferPermissionRequest): Promise<boolean> {
+		return applyManagedTransferPermit(createRawD1AuthLinkBackend(this.db), request);
+	}
+
 	async listScopeMemberships(
 		scopeId: string,
 		includeRevoked = false,
@@ -5021,3 +5031,6 @@ import {
 	type ManagedCurrentScopeResult,
 	readManagedCurrentScope,
 } from "./coordinator-managed-current-scope.js";
+import { applyManagedTransferPermit } from "./coordinator-managed-transfer-drain.js";
+import { committedManagedTransferAuthority } from "./coordinator-managed-transfer-window.js";
+import type { ManagedTransferPermissionRequest } from "./managed-transfer-permission-contract.js";
