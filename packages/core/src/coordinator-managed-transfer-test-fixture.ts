@@ -11,6 +11,7 @@ import {
 	type ManagedTransferAuthorityDeps,
 	managedTransferPermission,
 } from "./coordinator-managed-transfer-permission.js";
+import { managedTransferWindowRecord } from "./coordinator-managed-transfer-window.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 import type {
 	ManagedTransferContext,
@@ -173,6 +174,36 @@ export async function seedFixture(
 	} as const;
 	await seedWindow(sql, context);
 	return context;
+}
+
+export async function seedCommittedTransferWindow(
+	sql: FixtureSql,
+	context: ManagedTransferContext,
+) {
+	const { scopeId, coordinatorId, groupId, authorityRevision } = context;
+	await sql.run(
+		"INSERT INTO coordinator_managed_scopes VALUES (?,?,?,?)",
+		scopeId,
+		coordinatorId,
+		groupId,
+		authorityRevision,
+	);
+	await sql.run(
+		"INSERT INTO coordinator_team_group_bindings VALUES (?,?,?,?)",
+		`team-${groupId}`,
+		groupId,
+		new Date().toISOString(),
+		"admin",
+	);
+	const { digest, json } = managedTransferWindowRecord(context);
+	await sql.run(
+		"INSERT INTO coordinator_managed_transfer_windows VALUES (?,?,?,?,?,'allow')",
+		scopeId,
+		coordinatorId,
+		groupId,
+		digest,
+		json,
+	);
 }
 
 export async function seedWindow(sql: FixtureSql, ctx: ManagedTransferContext): Promise<void> {

@@ -4146,6 +4146,21 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		});
 	}
 
+	readCommittedManagedTransferPermission(request: ManagedTransferPermissionRequest) {
+		const { readBatch } = this.schemaBackend;
+		if (!readBatch) return Promise.resolve(null);
+		return committedManagedTransferAuthority(readBatch, { checkTemporaryTriggers: true })(
+			this,
+			request,
+		);
+	}
+
+	applyManagedTransferPermit(request: ManagedTransferPermissionRequest): Promise<boolean> {
+		return applyManagedTransferPermit(this.schemaBackend, request, {
+			checkTemporaryTriggers: true,
+		});
+	}
+
 	async listScopeMemberships(
 		scopeId: string,
 		includeRevoked = false,
@@ -4608,3 +4623,6 @@ import {
 	type ManagedCurrentScopeResult,
 	readManagedCurrentScope,
 } from "./coordinator-managed-current-scope.js";
+import { applyManagedTransferPermit } from "./coordinator-managed-transfer-drain.js";
+import { committedManagedTransferAuthority } from "./coordinator-managed-transfer-window.js";
+import type { ManagedTransferPermissionRequest } from "./managed-transfer-permission-contract.js";
