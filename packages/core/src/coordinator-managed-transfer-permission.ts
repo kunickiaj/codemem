@@ -47,7 +47,10 @@ export interface ManagedTransferAuthorityDeps
 		store: CoordinatorStore,
 		request: ManagedTransferPermissionRequest,
 	): Promise<ManagedTransferAuthoritySnapshot | null>;
-	/** Apply an exact permit command only after the handler authenticates its role. */
+	/**
+	 * The handler authenticates the role first. The adapter must bind the permit ID,
+	 * requester, scope, revision and context digest before reporting success.
+	 */
 	applyPermit?: (
 		store: CoordinatorStore,
 		request: ManagedTransferPermissionRequest & { readonly permit: ManagedTransferPermitCommand },

@@ -215,7 +215,16 @@ it("forwards exact completion only after authenticating the permit holder", asyn
 	expect(applyPermit).not.toHaveBeenCalled();
 	expect((await appWith().fetch(signed(body))).status).toBe(503);
 	expect((await app.fetch(signed(body))).status).toBe(503);
-	expect((await app.fetch(signed(body))).status).toBe(200);
+	const request = signed(body);
+	const response = await app.fetch(request);
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({
+		decision: "allow",
+		authorityRevision: context.authorityRevision,
+		membershipEpoch: context.membershipEpoch,
+		requestNonce: request.headers.get("X-Opencode-Nonce"),
+		requestDigest: createHash("sha256").update(body).digest("hex"),
+	});
 	expect(applyPermit.mock.calls.map(([, request]) => request)).toEqual([
 		JSON.parse(body),
 		JSON.parse(body),
