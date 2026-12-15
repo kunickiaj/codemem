@@ -8,8 +8,10 @@ import {
 	type ManagedTransferDevicePin,
 	type ManagedTransferPermissionReply,
 	type ManagedTransferPermissionRequest,
+	type ManagedTransferPermitCommand,
 	managedTransferRequestBody,
 	validManagedTransferContext,
+	validManagedTransferPermitCommand,
 } from "./managed-transfer-permission-contract.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -45,6 +47,11 @@ export interface ManagedTransferAuthorityDeps
 		store: CoordinatorStore,
 		request: ManagedTransferPermissionRequest,
 	): Promise<ManagedTransferAuthoritySnapshot | null>;
+	/** Apply an exact permit command only after the handler authenticates its role. */
+	applyPermit?: (
+		store: CoordinatorStore,
+		request: ManagedTransferPermissionRequest & { readonly permit: ManagedTransferPermitCommand },
+	) => Promise<boolean>;
 }
 
 function parseRequest(raw: Uint8Array): ManagedTransferPermissionRequest | null {
@@ -55,9 +62,10 @@ function parseRequest(raw: Uint8Array): ManagedTransferPermissionRequest | null 
 			value?.version !== 1 ||
 			(value.requester !== "sender" && value.requester !== "receiver") ||
 			!validManagedTransferContext(value) ||
+			(value.permit !== undefined && !validManagedTransferPermitCommand(value.permit)) ||
 			// The existing verifier emits exactly this v1 encoding. Reject duplicate fields
 			// and alternate encodings instead of signing one interpretation and using another.
-			managedTransferRequestBody(value, value.requester) !== text
+			managedTransferRequestBody(value, value.requester, value.permit) !== text
 		)
 			return null;
 		return value;
@@ -93,7 +101,7 @@ async function currentDecision(
 	if (
 		!snapshot ||
 		(snapshot.decision !== "allow" && snapshot.decision !== "deny") ||
-		managedTransferRequestBody(snapshot.context, request.requester) !==
+		managedTransferRequestBody(snapshot.context, request.requester, request.permit) !==
 			new TextDecoder().decode(body)
 	)
 		return null;
@@ -105,14 +113,54 @@ async function currentDecision(
 		enrollmentMatches(snapshot.receiverEnrollment, request.receiver, request.groupId),
 	]);
 	if (!senderMatches || !receiverMatches) return null;
+	return decisionReply(snapshot.context, snapshot.decision, body, nonce);
+}
+
+function decisionReply(
+	context: ManagedTransferContext,
+	decision: ManagedTransferPermissionReply["decision"],
+	body: Uint8Array,
+	nonce: string,
+): ManagedTransferPermissionReply {
 	return {
 		version: 1,
 		requestNonce: nonce,
 		requestDigest: createHash("sha256").update(body).digest("hex"),
-		authorityRevision: snapshot.context.authorityRevision,
-		membershipEpoch: snapshot.context.membershipEpoch,
-		decision: snapshot.decision,
+		authorityRevision: context.authorityRevision,
+		membershipEpoch: context.membershipEpoch,
+		decision,
 	};
+}
+
+async function transferReply(
+	deps: ManagedTransferAuthorityDeps,
+	store: CoordinatorStore,
+	request: ManagedTransferPermissionRequest,
+	body: Uint8Array,
+	caller: CoordinatorEnrollment,
+	nonce: string,
+): Promise<ManagedTransferPermissionReply | null> {
+	const { permit } = request;
+	if (permit && !deps.applyPermit) return null;
+	if (permit?.action === "complete") {
+		// An admitted effect must finish even if the window no longer allows another effect.
+		if ((await deps.applyPermit?.(store, { ...request, permit })) !== true) return null;
+		return decisionReply(request, "allow", body, nonce);
+	}
+	const reply = await currentDecision(
+		await deps.readCurrent(store, request),
+		body,
+		request,
+		caller,
+		nonce,
+	);
+	if (
+		permit &&
+		reply?.decision === "allow" &&
+		(await deps.applyPermit?.(store, { ...request, permit })) !== true
+	)
+		return null;
+	return reply;
 }
 
 function unavailable(c: Context) {
@@ -127,8 +175,7 @@ function invalid(c: Context, deps: ManagedTransferAuthorityDeps, status: 400 | 4
 }
 
 /**
- * Unmounted handler. The nonce admission and authority read do not fence a concurrent
- * policy mutation against a later release or apply on either endpoint.
+ * Unmounted handler. A permission read without a permit does not admit a transfer effect.
  */
 export async function managedTransferPermission(
 	c: Context,
@@ -158,8 +205,7 @@ export async function managedTransferPermission(
 			if (caller instanceof Response) return caller;
 			if (!(await enrollmentMatches(caller, request[request.requester], request.groupId)))
 				return unavailable(c);
-			const snapshot = await deps.readCurrent(store, request);
-			const reply = await currentDecision(snapshot, body, request, caller, nonce);
+			const reply = await transferReply(deps, store, request, body, caller, nonce);
 			return reply ? c.json(reply, 200) : unavailable(c);
 		} finally {
 			await store.close();

@@ -7,7 +7,10 @@ import {
 	readRequestBytes,
 } from "./coordinator-api.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
-import { managedTransferPermission } from "./coordinator-managed-transfer-permission.js";
+import {
+	type ManagedTransferAuthorityDeps,
+	managedTransferPermission,
+} from "./coordinator-managed-transfer-permission.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 import type {
 	ManagedTransferContext,
@@ -244,6 +247,7 @@ export function disposableApp(options: {
 	sql: FixtureSql;
 	verify: CoordinatorRequestVerifier;
 	onRead?: () => void;
+	applyPermit?: ManagedTransferAuthorityDeps["applyPermit"];
 	authLimit?: number;
 }) {
 	const app = new Hono();
@@ -253,6 +257,7 @@ export function disposableApp(options: {
 		managedTransferPermission(c, {
 			storeFactory: options.storeFactory,
 			coordinatorId: COORDINATOR,
+			applyPermit: options.applyPermit,
 			authErrorStatus,
 			readRequestBytes,
 			authorizeRequest: (store, request) =>
