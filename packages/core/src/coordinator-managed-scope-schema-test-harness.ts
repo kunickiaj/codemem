@@ -11,7 +11,8 @@ const SCHEMA_OBJECTS = "SELECT name, type, sql FROM sqlite_schema";
 export const MANAGED_DEFINITIONS_SQL = `${SCHEMA_OBJECTS}
  WHERE tbl_name IN (${TABLE_NAMES}) AND sql IS NOT NULL ORDER BY name`;
 export const PRIOR_DEFINITIONS_SQL = `${SCHEMA_OBJECTS}
- WHERE tbl_name NOT IN (${TABLE_NAMES}, 'coordinator_managed_transfer_windows', 'd1_migrations', 'sqlite_sequence') ORDER BY name`;
+ WHERE tbl_name NOT IN (${TABLE_NAMES}, 'coordinator_managed_transfer_windows',
+ 'coordinator_managed_member_revocation_approvals', 'd1_migrations', 'sqlite_sequence') ORDER BY name`;
 export const EMPTY_STORAGE_QUERIES = MANAGED_TABLES.map((table) => `SELECT * FROM ${table}`);
 
 export const SEED_PRIOR_ROWS = [

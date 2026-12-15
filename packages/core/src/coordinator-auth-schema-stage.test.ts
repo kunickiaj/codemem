@@ -29,6 +29,10 @@ import {
 	DEVICE_REMOVAL_MIGRATION_NAME,
 	ENROLLMENT_REMOVAL_MIGRATION_NAME,
 } from "./coordinator-device-removal.js";
+import {
+	MANAGED_MEMBER_APPROVAL_MIGRATION,
+	MANAGED_MEMBER_APPROVAL_SCHEMA,
+} from "./coordinator-managed-member-approval-schema.js";
 import { MANAGED_SCOPE_MIGRATION_NAME } from "./coordinator-managed-scope-schema.js";
 import {
 	MANAGED_TRANSFER_WINDOW_MIGRATION,
@@ -328,7 +332,9 @@ describe("compact baseline ledger parity", () => {
 			const original = compact.replace(authBaselineReadinessSql(stage), runtimeReadiness[stage]);
 			expect(original).not.toBe(compact);
 			const outcome = baselineOutcome(db, compact);
-			expect(outcome).toEqual(baselineOutcome(db, original));
+			// The expanded reference runs only on local SQLite and can exceed D1's SQL limit.
+			if (!process.env.CODEMEM_D1_STATEMENT_CAPTURE_DIR)
+				expect(outcome).toEqual(baselineOutcome(db, original));
 			if (stage !== "current") continue;
 			if (fixture === "malformed auth trigger") expect(outcome).toEqual({ changes: 0, names: [] });
 			if (fixture === "partial post-stage inventory") {
@@ -381,6 +387,24 @@ it("records 0063 only when the managed scope and transfer window definitions bot
 
 	db.exec("DROP TABLE coordinator_managed_transfer_windows");
 	apply(db, MANAGED_TRANSFER_WINDOW_MIGRATION);
+	db.exec(baseline);
+	expect(names(db)).toEqual(baselined.filter((name) => name <= MANAGED_TRANSFER_WINDOW_MIGRATION));
+});
+
+it("records 0064 only when the approval table and its managed scope storage match", () => {
+	expect(migrationText(MANAGED_MEMBER_APPROVAL_MIGRATION)).toBe(MANAGED_MEMBER_APPROVAL_SCHEMA);
+	const db = chainThrough(MANAGED_TRANSFER_WINDOW_MIGRATION);
+	db.exec(ledger);
+	const baseline = coordinatorAuthStageBaselineSql("current");
+	db.exec(migrationText(MANAGED_MEMBER_APPROVAL_MIGRATION).replace("8192", "8193"));
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_MEMBER_APPROVAL_MIGRATION);
+	db.exec("DROP TABLE coordinator_managed_member_revocation_approvals");
+	apply(db, MANAGED_MEMBER_APPROVAL_MIGRATION);
+	db.exec("DROP TABLE coordinator_preserved_scope_vetoes");
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_MEMBER_APPROVAL_MIGRATION);
+	apply(db, MANAGED_SCOPE_MIGRATION_NAME);
 	db.exec(baseline);
 	expect(names(db)).toEqual(baselined);
 });
