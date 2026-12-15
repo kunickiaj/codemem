@@ -248,6 +248,12 @@ export const EXCLUSIONS = [
 		reason: "local SQLite test shadows the main marker table; D1 disallows temporary tables",
 	},
 	{
+		file: "coordinator-managed-current-scope.test.ts",
+		function: "run",
+		sql: /^CREATE TEMP TRIGGER managed_unexpected AFTER UPDATE\s+ON coordinator_managed_scopes BEGIN SELECT 1; END$/u,
+		reason: "local SQLite test installs a temporary trigger on the main marker table",
+	},
+	{
 		file: "coordinator-auth-store-test-fixtures.ts",
 		function: "run",
 		sql: /\b(?:record_suppressed_winner|fail_resolution_write)\(/u,

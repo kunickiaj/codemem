@@ -101,6 +101,14 @@ test("staticLimits flags more than 100 parameters and more than 100,000 bytes", 
 
 // ---- per-statement verdicts ----
 
+test("excludes only the SQLite current-scope temporary trigger fixture", () => {
+	const sql = "CREATE TEMP TRIGGER managed_unexpected AFTER UPDATE\n ON coordinator_managed_scopes BEGIN SELECT 1; END";
+	const origin = [{ file: "coordinator-managed-current-scope.test.ts", function: "run" }];
+	assert.notEqual(exclusionFor(sql, origin), null);
+	assert.equal(exclusionFor(sql, []), null);
+	assert.equal(exclusionFor(sql.replace("TEMP ", ""), origin), null);
+});
+
 test("only the local membership fence fixture may create its temporary shadow table", () => {
 	const sql = "CREATE TEMP TABLE coordinator_managed_scopes (scope_id TEXT)";
 	const origin = [{ file: "coordinator-legacy-membership-fence.test.ts", function: "exec" }];
