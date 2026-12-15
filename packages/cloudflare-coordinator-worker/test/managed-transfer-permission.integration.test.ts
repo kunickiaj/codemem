@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { env } from "cloudflare:workers";
 import type { D1Database } from "@cloudflare/workers-types";
 import { expect, it } from "vitest";
@@ -73,13 +74,18 @@ it("binds signed acquire and complete requests to real native D1 permits", async
 		readCurrent: committedManagedTransferAuthority(backend.readBatch),
 		applyPermit: (_store, request) => applyManagedTransferPermit(backend, request),
 	});
-	const call = (role: "sender" | "receiver", permit: ManagedTransferPermitCommand,
+	const call = async (role: "sender" | "receiver", permit: ManagedTransferPermitCommand,
 		endpoint = role === "sender" ? sender : receiver, window = context) => {
 		const url = `${COORDINATOR}${ROUTE}`;
 		const body = managedTransferRequestBody(window, role, permit);
 		const headers = endpoint.sign({ method: "POST", url, deviceId: endpoint.device.deviceId, bodyBytes: Buffer.from(body) });
-		return app.fetch(new Request(url, { method: "POST", body,
+		const response = await app.fetch(new Request(url, { method: "POST", body,
 			headers: { ...headers, "Content-Type": "application/json" } }));
+		if (response.ok) expect(await response.json()).toMatchObject({
+			decision: "allow",
+			requestDigest: createHash("sha256").update(body).digest("hex"),
+		});
+		return response;
 	};
 	const acquire = { action: "acquire", permitId: "a".repeat(32) } as const;
 	const complete = { ...acquire, action: "complete" } as const;
