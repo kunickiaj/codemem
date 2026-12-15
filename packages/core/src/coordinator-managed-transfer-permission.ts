@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Context } from "hono";
+import type { Context, Hono } from "hono";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
@@ -14,8 +14,34 @@ import {
 	validManagedTransferPermitCommand,
 } from "./managed-transfer-permission-contract.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
+import { normalizedCoordinatorId } from "./sync-http-client.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
+export const MANAGED_TRANSFER_PERMISSION_PATH = "/v1/managed-transfers/permission";
+
+export interface ManagedTransferRouteOptions {
+	enabled: true;
+	coordinatorId: string;
+}
+
+export function registerManagedTransferPermissionRoute(
+	app: Hono,
+	deps: Omit<ManagedTransferAuthorityDeps, "coordinatorId" | "readCurrent" | "applyPermit">,
+	options: ManagedTransferRouteOptions | undefined,
+): void {
+	if (options?.enabled !== true) return;
+	const { coordinatorId } = options;
+	if (
+		typeof coordinatorId !== "string" ||
+		!coordinatorId.startsWith("https://") ||
+		coordinatorId.includes("?") ||
+		normalizedCoordinatorId(coordinatorId) !== coordinatorId
+	)
+		throw new Error("Invalid managed transfer coordinator ID.");
+	app.post(MANAGED_TRANSFER_PERMISSION_PATH, (c) =>
+		managedTransferPermission(c, { ...deps, ...managedTransferStoreAuthority, coordinatorId }),
+	);
+}
 
 export interface ManagedTransferAuthoritySnapshot {
 	/** Exact window and pins derived from current authority, including the current revisions. */
@@ -189,7 +215,7 @@ function invalid(c: Context, deps: ManagedTransferAuthorityDeps, status: 400 | 4
 }
 
 /**
- * Unmounted handler. A permission read without a permit does not admit a transfer effect.
+ * A permission read without a permit does not admit a transfer effect.
  */
 export async function managedTransferPermission(
 	c: Context,

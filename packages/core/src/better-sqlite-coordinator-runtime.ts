@@ -5,6 +5,7 @@ import {
 import {
 	type CoordinatorRequestVerifier,
 	type CoordinatorRuntimeDeps,
+	type CreateCoordinatorAppOptions,
 	createCoordinatorApp,
 } from "./coordinator-api.js";
 import type { CoordinatorDeviceRevocationContext } from "./coordinator-device-revocation-route.js";
@@ -29,6 +30,7 @@ export interface CreateBetterSqliteCoordinatorAppOptions {
 	sourceAttachmentAck?: boolean;
 	sourceAttachmentAdmin?: boolean;
 	testSourceAttachmentRecovery?: boolean;
+	managedTransfers?: CreateCoordinatorAppOptions["managedTransfers"];
 	/**
 	 * Health for one relay group, or a list with one entry per served group. Every
 	 * entry must share one authority. Each group gets its own monitor and realm
@@ -56,6 +58,7 @@ export function createBetterSqliteCoordinatorApp(
 		sourceAttachmentAck: opts.sourceAttachmentAck,
 		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
 		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
+		managedTransfers: opts.managedTransfers,
 		relayHealth,
 		relayHealthProbes: healthGroups(opts.relayHealth)
 			.filter((group) => group.enabled)

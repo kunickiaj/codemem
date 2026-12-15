@@ -6,7 +6,7 @@ import {
 	drainedManagedRevisionUpdate,
 	startManagedTransferDrain,
 } from "../../core/src/coordinator-managed-transfer-drain.js";
-import { managedTransferStoreAuthority } from "../../core/src/coordinator-managed-transfer-permission.js";
+import { MANAGED_TRANSFER_PERMISSION_PATH } from "../../core/src/coordinator-managed-transfer-permission.js";
 import {
 	COORDINATOR,
 	createFixtureTables,
@@ -18,6 +18,7 @@ import {
 	seedFixture,
 } from "../../core/src/coordinator-managed-transfer-test-fixture.js";
 import { createD1AuthLinkBackend, D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
+import { createD1CoordinatorApp } from "../../core/src/d1-coordinator-runtime.js";
 import { managedTransferRequestBody, type ManagedTransferPermitCommand } from "../../core/src/managed-transfer-permission-contract.js";
 import { checkManagedTransferPermission } from "../../core/src/managed-transfer-permission.js";
 import { verifyCloudflareCoordinatorRequest } from "../src/request-verifier.js";
@@ -50,22 +51,27 @@ async function fixture() {
 		receiver: receiver.device,
 	});
 	await store.close();
-	const buildApp = (authority: Pick<Parameters<typeof disposableApp>[0], "readCurrent" | "applyPermit"> = {}) =>
-		disposableApp({ storeFactory, sql, verify: verifyCloudflareCoordinatorRequest, ...authority });
+	const buildApp = () =>
+		disposableApp({ storeFactory, sql, verify: verifyCloudflareCoordinatorRequest });
 	return { db, sql, groupId, context, sender, receiver, buildApp };
 }
 
-it("binds signed acquire and complete requests to real native D1 permits", async () => {
-	const { db, sql, context, sender, receiver, buildApp } = await fixture();
+it("mounts the real native D1 permit handler only on opt-in", async () => {
+	const { db, sql, context, sender, receiver } = await fixture();
 	const backend = createD1AuthLinkBackend(db);
 	await seedCommittedTransferWindow(sql, context);
-	const app = buildApp(managedTransferStoreAuthority);
+	const runtime = { db, requestVerifier: verifyCloudflareCoordinatorRequest };
+	const disabled = createD1CoordinatorApp(runtime);
+	const app = createD1CoordinatorApp({
+		...runtime,
+		managedTransfers: { enabled: true, coordinatorId: COORDINATOR },
+	});
 	const call = async (role: "sender" | "receiver", permit: ManagedTransferPermitCommand,
-		endpoint = role === "sender" ? sender : receiver, window = context) => {
-		const url = `${COORDINATOR}${ROUTE}`;
+		endpoint = role === "sender" ? sender : receiver, window = context, target = app) => {
+		const url = `${COORDINATOR}${MANAGED_TRANSFER_PERMISSION_PATH}`;
 		const body = managedTransferRequestBody(window, role, permit);
 		const headers = endpoint.sign({ method: "POST", url, deviceId: endpoint.device.deviceId, bodyBytes: Buffer.from(body) });
-		const response = await app.fetch(new Request(url, { method: "POST", body,
+		const response = await target.fetch(new Request(url, { method: "POST", body,
 			headers: { ...headers, "Content-Type": "application/json" } }));
 		if (response.ok) expect(await response.json()).toMatchObject({
 			decision: "allow",
@@ -77,6 +83,7 @@ it("binds signed acquire and complete requests to real native D1 permits", async
 	const complete = { ...acquire, action: "complete" } as const;
 	const advance = drainedManagedRevisionUpdate(context);
 	if (!advance) throw new Error("Expected a valid fixture revision");
+	expect((await call("sender", acquire, sender, context, disabled)).status).toBe(404);
 	expect((await call("receiver", acquire, sender)).status).toBe(503);
 	expect((await call("sender", acquire)).status).toBe(200);
 	expect((await call("sender", acquire)).status).toBe(503);

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBetterSqliteCoordinatorApp } from "./better-sqlite-coordinator-runtime.js";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
-import { managedTransferStoreAuthority } from "./coordinator-managed-transfer-permission.js";
+import { MANAGED_TRANSFER_PERMISSION_PATH } from "./coordinator-managed-transfer-permission.js";
 import {
 	COORDINATOR,
 	createFixtureTables,
@@ -79,17 +79,18 @@ function appWith(overrides: Partial<Parameters<typeof disposableApp>[0]> = {}) {
 
 function signed(
 	body: string,
-	options: { timestamp?: string; signer?: "sender" | "receiver" } = {},
+	options: { timestamp?: string; signer?: "sender" | "receiver"; target?: string } = {},
 ) {
 	const signer = endpoints[options.signer ?? "sender"];
+	const target = options.target ?? url;
 	const headers = signer.sign({
 		method: "POST",
-		url,
+		url: target,
 		deviceId: signer.device.deviceId,
 		bodyBytes: Buffer.from(body),
 		timestamp: options.timestamp,
 	});
-	return new Request(url, {
+	return new Request(target, {
 		method: "POST",
 		body,
 		headers: { ...headers, "Content-Type": "application/json" },
@@ -167,10 +168,18 @@ it("returns only the decision, exact signed request digest, nonce and revisions"
 const acquire = { action: "acquire", permitId: "a".repeat(32) } as const;
 const complete = { ...acquire, action: "complete" } as const;
 
-it("uses the SQLite store for signed permits and refuses a same-connection temporary trigger", async () => {
+it("mounts signed SQLite permits only on opt-in and refuses a same-connection temporary trigger", async () => {
 	await seedCommittedTransferWindow(sql, context);
 	const body = managedTransferRequestBody(context, "sender", acquire);
-	const app = appWith(managedTransferStoreAuthority);
+	const target = `${COORDINATOR}${MANAGED_TRANSFER_PERMISSION_PATH}`;
+	const runtime = { adminSecret: () => null, now: () => new Date().toISOString() };
+	const disabled = createBetterSqliteCoordinatorApp({ dbPath, runtime });
+	expect((await disabled.fetch(signed(body, { target }))).status).toBe(404);
+	const app = createBetterSqliteCoordinatorApp({
+		dbPath,
+		runtime,
+		managedTransfers: { enabled: true, coordinatorId: COORDINATOR },
+	});
 	const request = { ...context, version: 1, requester: "sender", permit: acquire } as const;
 	store.db.exec(`CREATE TEMP TRIGGER fixture_window_temp AFTER UPDATE
 		ON main.coordinator_managed_transfer_windows BEGIN SELECT 1; END;`);
@@ -178,14 +187,29 @@ it("uses the SQLite store for signed permits and refuses a same-connection tempo
 	expect(await store.applyManagedTransferPermit(request)).toBe(false);
 	store.db.exec("DROP TRIGGER fixture_window_temp");
 
-	const response = await app.fetch(signed(body));
+	const signedAcquire = signed(body, { target });
+	const replay = signedAcquire.clone();
+	const response = await app.fetch(signedAcquire);
 	expect(response.status).toBe(200);
 	expect(await response.json()).toMatchObject({ decision: "allow" });
-	expect((await app.fetch(signed(body))).status).toBe(503);
+	expect((await app.fetch(replay)).status).toBe(401);
+	expect((await app.fetch(signed(body, { target }))).status).toBe(503);
 	const completion = managedTransferRequestBody(context, "sender", complete);
-	expect((await app.fetch(signed(completion))).status).toBe(200);
-	expect((await app.fetch(signed(completion))).status).toBe(503);
+	expect((await app.fetch(signed(completion, { target }))).status).toBe(200);
+	expect((await app.fetch(signed(completion, { target }))).status).toBe(503);
 });
+
+it.each(["http://coordinator.example.test", `${COORDINATOR}/`, `${COORDINATOR}?debug=1`])(
+	"rejects a noncanonical managed transfer coordinator ID: %s",
+	(coordinatorId) => {
+		expect(() =>
+			createBetterSqliteCoordinatorApp({
+				dbPath,
+				managedTransfers: { enabled: true, coordinatorId },
+			}),
+		).toThrow("Invalid managed transfer coordinator ID.");
+	},
+);
 
 it("binds permit acquisition to the authenticated role and the full signed body", async () => {
 	const applyPermit = vi.fn().mockResolvedValue(true);
