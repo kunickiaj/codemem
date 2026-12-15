@@ -93,6 +93,7 @@ it("classifies every repository migration without replaying unrelated storage as
 		"0062_add_managed_scope_storage.sql",
 		"0063_add_managed_transfer_windows.sql",
 		"0064_add_managed_member_approvals.sql",
+		"0065_add_managed_transfer_drain.sql",
 		...Object.values(COORDINATOR_AUTH_STAGE_MIGRATIONS),
 	];
 	// Act

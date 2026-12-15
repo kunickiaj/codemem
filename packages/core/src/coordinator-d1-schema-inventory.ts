@@ -72,6 +72,7 @@ export const COORDINATOR_D1_MIGRATION_NAMES: readonly string[] = Object.freeze([
 	"0062_add_managed_scope_storage.sql",
 	"0063_add_managed_transfer_windows.sql",
 	"0064_add_managed_member_approvals.sql",
+	"0065_add_managed_transfer_drain.sql",
 ]);
 
 /** Every V2 table and column, including auth tables, required by every baseline stage. */
