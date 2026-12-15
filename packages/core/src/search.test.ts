@@ -9,6 +9,7 @@ import { resolveVisibleScopeIds } from "./scope-visibility.js";
 import {
 	expandQuery,
 	kindBonus,
+	MAX_FALLBACK_CANDIDATE_ROWS,
 	ownershipFilterContext,
 	recencyScore,
 	rerankResults,
@@ -2259,4 +2260,97 @@ describe("CJK substring fallback", () => {
 
 		expect(store.search("溢出", 3)).toHaveLength(3);
 	});
+});
+
+describe("CJK substring fallback bounds", () => {
+	let directory: string;
+	let store: MemoryStore;
+
+	beforeEach(() => {
+		directory = mkdtempSync(join(tmpdir(), "codemem-cjk-bounds-"));
+		store = new MemoryStore(join(directory, "test.sqlite"), {
+			keysDir: join(directory, "keys"),
+		});
+	});
+
+	afterEach(() => {
+		store.close();
+		rmSync(directory, { recursive: true, force: true });
+	});
+
+	it("does not let an ignored FTS operator supply the only fallback match", () => {
+		const orbs = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "unrelated title",
+			body: "colorful orbs everywhere",
+		});
+		const dispatch = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "派发路由规则说明",
+			body: "unrelated",
+		});
+
+		const results = store.search("派发路由 OR");
+
+		// Only the dispatch row may match: "or" is an operator expandQuery
+		// drops, so the substring path must not qualify the orbs row on the
+		// "or" inside "colorful orbs". Title score 1.0 proves the hit came
+		// from the substring path, not FTS.
+		expect(results.map((item) => item.id)).toEqual([dispatch]);
+		expect(results[0]?.score).toBe(1);
+		expect(results.map((item) => item.id)).not.toContain(orbs);
+	});
+
+	it("honors project filters in the fallback candidate step", () => {
+		const sessionId = insertTestSession(store.db);
+		store.db.prepare("UPDATE sessions SET project = ? WHERE id = ?").run("proj-a", sessionId);
+		const inProject = insertScopedMemory(store, {
+			scopeId: "local-default",
+			sessionId,
+			title: "内存溢出问题处理",
+			body: "unrelated",
+		});
+		insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "内存溢出复现记录",
+			body: "unrelated",
+		});
+
+		expect(store.search("溢出", 10, { project: "proj-a" }).map((item) => item.id)).toEqual([
+			inProject,
+		]);
+		expect(store.search("溢出", 10, { project: "proj-b" })).toEqual([]);
+	});
+
+	it("bounds the fallback scan to the newest candidate window on a large store", () => {
+		const sessionId = insertTestSession(store.db);
+		const filler = "x".repeat(2048);
+		const insert = store.db.prepare(
+			`INSERT INTO memory_items(session_id, kind, title, body_text, confidence,
+					tags_text, active, created_at, updated_at, metadata_json, rev, visibility, scope_id)
+				 VALUES (?, 'discovery', ?, ?, 0.5, '', 1, ?, ?, '{}', 1, 'shared', 'local-default')`,
+		);
+		const oldestCreated = "2026-01-01T00:00:00.000Z";
+		const newestCreated = "2026-12-01T00:00:00.000Z";
+		// The needle sits in the oldest row: newest-first the candidate
+		// walk exhausts its byte/row budget long before reaching it, so
+		// the fallback must return nothing instead of scanning the store.
+		store.db.transaction(() => {
+			insert.run(sessionId, "内存溢出问题处理", filler, oldestCreated, oldestCreated);
+			const total = MAX_FALLBACK_CANDIDATE_ROWS + 50;
+			for (let index = 1; index < total; index += 1) {
+				insert.run(sessionId, `filler row ${index}`, filler, newestCreated, newestCreated);
+			}
+		})();
+
+		expect(store.search("溢出")).toEqual([]);
+
+		const newestNeedle = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "内存溢出问题记录",
+			body: "unrelated",
+			createdAt: "2026-12-02T00:00:00.000Z",
+		});
+		expect(store.search("溢出").map((item) => item.id)).toContain(newestNeedle);
+	}, 30_000);
 });

@@ -211,6 +211,17 @@ const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const QUERY_SEGMENT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|[A-Za-z0-9_]+/gu;
 const LONG_HAN_RUN = 4;
 const MAX_FALLBACK_TERMS = 12;
+/**
+ * Work budget for the substring fallback's candidate scan. The fallback's
+ * instr() tests are a linear scan over title/body/tags text, so the candidate
+ * set is bounded before any term matching: at most this many newest rows
+ * (created_at order, matching the (active, created_at) index) and at most
+ * this many scanned text bytes. Anything outside the window is simply not
+ * substring-matched — the indexed FTS path is unaffected. Exports exist for
+ * the large-store regression test.
+ */
+export const MAX_FALLBACK_CANDIDATE_ROWS = 5000;
+export const MAX_FALLBACK_SCAN_BYTES = 8 * 1024 * 1024;
 
 function hasCjkQuery(query: string): boolean {
 	return CJK_SCRIPT_RE.test(query);
@@ -223,6 +234,14 @@ function hasCjkQuery(query: string): boolean {
  * decomposes long Han runs into 2-grams because the whole run would require an
  * exact substring match.
  */
+/** ASCII parity with expandQuery: FTS operators and stop words must not
+ * become substring terms (whole-segment, case-insensitive comparison). */
+function isIgnoredAsciiSegment(segment: string): boolean {
+	if (!/^[A-Za-z0-9_]+$/u.test(segment)) return false;
+	const lowered = segment.toLowerCase();
+	return FTS5_OPERATORS.has(lowered) || SEARCH_QUERY_STOP_WORDS.has(lowered);
+}
+
 function substringTerms(query: string): string[] {
 	const segments = query.match(QUERY_SEGMENT_RE) ?? [];
 	const terms: string[] = [];
@@ -233,7 +252,7 @@ function substringTerms(query: string): string[] {
 			}
 			continue;
 		}
-		if (segment.length >= 2) terms.push(segment);
+		if (segment.length >= 2 && !isIgnoredAsciiSegment(segment)) terms.push(segment);
 	}
 	const unique = [...new Set(terms)];
 	if (unique.length === 0) {
@@ -1150,13 +1169,15 @@ function fileHintCandidateIds(
  *
  * Column weights mirror the bm25 weights of the lexical path (1.0 / 1.0 / 0.25,
  * flattened to 1.0 / 0.6 / 0.4 to keep the title hit ahead of a body-only hit).
+ * Terms bind by name (@f0..@fN) so the same placeholder can be reused in the
+ * score expression and the match clause without positional drift.
  */
 function fallbackScoreExpression(terms: string[]): string {
 	const columnScore = (column: string, weight: number): string =>
 		terms
 			.map(
-				() =>
-					`CASE WHEN instr(lower(COALESCE(memory_items.${column}, '')), lower(?)) > 0 THEN ${weight} ELSE 0 END`,
+				(_, index) =>
+					`CASE WHEN instr(lower(COALESCE(memory_items.${column}, '')), lower(@f${index})) > 0 THEN ${weight} ELSE 0 END`,
 			)
 			.join(" + ");
 	return `(${columnScore("title", 1.0)}) + (${columnScore("body_text", 0.6)}) + (${columnScore("tags_text", 0.4)})`;
@@ -1166,10 +1187,10 @@ function fallbackScoreExpression(terms: string[]): string {
 function fallbackMatchClause(terms: string[]): string {
 	return terms
 		.map(
-			() => `(
-			instr(lower(COALESCE(memory_items.title, '')), lower(?)) > 0
-		 OR instr(lower(COALESCE(memory_items.body_text, '')), lower(?)) > 0
-		 OR instr(lower(COALESCE(memory_items.tags_text, '')), lower(?)) > 0
+			(_, index) => `(
+			instr(lower(COALESCE(memory_items.title, '')), lower(@f${index})) > 0
+			 OR instr(lower(COALESCE(memory_items.body_text, '')), lower(@f${index})) > 0
+			 OR instr(lower(COALESCE(memory_items.tags_text, '')), lower(@f${index})) > 0
 		)`,
 		)
 		.join(" OR ");
@@ -1182,6 +1203,15 @@ function fallbackMatchClause(terms: string[]): string {
  * in the query need no escaping. Terms are OR-joined for candidate recall and
  * every column hit adds to the score, mirroring the OR semantics of the lexical
  * path. Filters and continuity clauses are the same ones the FTS path binds.
+ *
+ * Work is bounded before any term matching: a candidate-id step first walks the
+ * filtered rows in created_at order (index order, no sort), stopping at
+ * MAX_FALLBACK_CANDIDATE_ROWS rows or MAX_FALLBACK_SCAN_BYTES of scanned text,
+ * whichever comes first. Only those candidates pay the instr() cost, so a miss
+ * on a large store stays proportional to the budget instead of the whole corpus.
+ * Matches beyond the window are not returned by this path; the indexed FTS path
+ * is unaffected. The candidate step is deliberately separate so a future union
+ * of FTS and substring results can reuse the same bounded candidate set.
  */
 function searchFallbackResults(
 	store: StoreHandle,
@@ -1203,38 +1233,55 @@ function searchFallbackResults(
 		? "JOIN sessions ON sessions.id = memory_items.session_id"
 		: "";
 
-	// lower() keeps ASCII matching case-insensitive; it is a no-op for CJK.
-	const params: unknown[] = [
-		...terms,
-		...terms,
-		...terms,
-		// Placeholders bind in SQL text order: every SELECT placeholder precedes the
-		// WHERE ones, so these groups are concatenated, never interleaved per term.
-		...terms.flatMap((term) => [term, term, term]),
+	// Candidate step: newest-first walk over filtered rows using the
+	// (created_at, id) index order; stop at the row and byte budgets.
+	const candidateSql = `
+		SELECT memory_items.id AS id,
+		(length(COALESCE(memory_items.title, ''))
+		+ length(COALESCE(memory_items.body_text, ''))
+		+ length(COALESCE(memory_items.tags_text, ''))) AS bytes
+		FROM memory_items
+		${joinClause}
+		WHERE ${["memory_items.active = 1", ...filterResult.clauses, ...continuityFilter.clauses].join(
+			" AND ",
+		)}
+		ORDER BY memory_items.created_at DESC, memory_items.id DESC
+	`;
+	const candidateIds: number[] = [];
+	let scannedBytes = 0;
+	const candidateStmt = store.db.prepare(candidateSql);
+	for (const row of candidateStmt.iterate(
 		...filterResult.params,
 		...continuityFilter.params,
-		queryLimit,
-	];
+	) as unknown as Iterable<{ id: number; bytes: number }>) {
+		if (candidateIds.length >= MAX_FALLBACK_CANDIDATE_ROWS) break;
+		candidateIds.push(row.id);
+		scannedBytes += row.bytes ?? 0;
+		if (scannedBytes >= MAX_FALLBACK_SCAN_BYTES) break;
+	}
+	if (candidateIds.length === 0) return [];
 
-	const whereClauses = [
-		"memory_items.active = 1",
-		`(${fallbackMatchClause(terms)})`,
-		...filterResult.clauses,
-		...continuityFilter.clauses,
-	];
+	// Named placeholders keep term/id binding independent of clause layout.
+	const params: Record<string, unknown> = { lim: queryLimit };
+	terms.forEach((term, index) => {
+		params[`f${index}`] = term;
+	});
+	candidateIds.forEach((id, index) => {
+		params[`id${index}`] = id;
+	});
+	const idPlaceholders = candidateIds.map((_, index) => `@id${index}`).join(", ");
 
 	const sql = `
 		SELECT memory_items.*,
 			${fallbackScoreExpression(terms)} AS score,
 			(1.0 / (1.0 + ((julianday('now') - julianday(memory_items.created_at)) / 7.0))) AS recency
 		FROM memory_items
-		${joinClause}
-		WHERE ${whereClauses.join(" AND ")}
+		WHERE memory_items.id IN (${idPlaceholders}) AND (${fallbackMatchClause(terms)})
 		ORDER BY (score * 1.5 + recency) DESC, memory_items.created_at DESC, memory_items.id DESC
-		LIMIT ?
+		LIMIT @lim
 	`;
 
-	const rows = store.db.prepare(sql).all(...params) as Record<string, unknown>[];
+	const rows = store.db.prepare(sql).all(params) as Record<string, unknown>[];
 	const preserveFilteredKind = typeof filters?.kind === "string" && filters.kind.trim().length > 0;
 	const results = rows.map((row) => rowToMemoryResult(row, preserveFilteredKind)).filter(eligible);
 	return rerankResults(store, results, effectiveLimit, filters, query);
