@@ -22,7 +22,8 @@ export async function resetDeviceRemovals(
 ): Promise<void> {
 	const migration = migrations.find((entry) => entry.name === REMOVAL_MIGRATION);
 	if (!migration) throw new Error("Missing device removal migration");
-	const create = migration.queries.filter((sql) => /^\s*CREATE /iu.test(sql));
+	// The Workers test plugin can preserve comments before the statement.
+	const create = migration.queries.filter((sql) => /^\s*(?:--[^\n]*\n\s*)*CREATE\b/iu.test(sql));
 	await db.batch(
 		[
 			...dropEnrollmentTriggers,
