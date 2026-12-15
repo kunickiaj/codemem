@@ -4122,6 +4122,12 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		});
 	}
 
+	readManagedCurrentScope(input: ManagedCurrentScopeInput): Promise<ManagedCurrentScopeResult> {
+		return readManagedCurrentScope(this.schemaBackend.readBatch, input, {
+			checkTemporaryTriggers: true,
+		});
+	}
+
 	async listScopeMemberships(
 		scopeId: string,
 		includeRevoked = false,
@@ -4579,3 +4585,8 @@ import {
 	liftInvitationRemovals,
 	withInvitationRemovalGuard,
 } from "./coordinator-invitation-removal.js";
+import {
+	type ManagedCurrentScopeInput,
+	type ManagedCurrentScopeResult,
+	readManagedCurrentScope,
+} from "./coordinator-managed-current-scope.js";

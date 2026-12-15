@@ -4496,6 +4496,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		throw error;
 	}
 
+	readManagedCurrentScope(input: ManagedCurrentScopeInput): Promise<ManagedCurrentScopeResult> {
+		// Use the primary database binding without a D1 read-replica session.
+		return readManagedCurrentScope(createRawD1AuthLinkBackend(this.db).readBatch, input);
+	}
+
 	async listScopeMemberships(
 		scopeId: string,
 		includeRevoked = false,
@@ -5011,3 +5016,8 @@ import {
 	joinRequestRemovalFence,
 	withInvitationRemovalGuard,
 } from "./coordinator-invitation-removal.js";
+import {
+	type ManagedCurrentScopeInput,
+	type ManagedCurrentScopeResult,
+	readManagedCurrentScope,
+} from "./coordinator-managed-current-scope.js";

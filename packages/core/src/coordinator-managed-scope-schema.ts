@@ -49,9 +49,17 @@ export const MANAGED_SCOPE_SCHEMA_SQL = `${Object.values(TABLES)
 	.join("\n\n")}\n`;
 
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+const managedTableNames = Object.keys(TABLES).map(quote).join(", ");
 
-/** Missing or different storage is unavailable, even if some tables have the expected names. */
-export const MANAGED_SCOPE_STORAGE_PRESENT_SQL = `SELECT (COUNT(*) = ${Object.keys(TABLES).length}) AS present
- FROM sqlite_schema WHERE type = 'table' AND (name, sql) IN (VALUES ${Object.entries(TABLES)
+/** A trigger on these tables can change the meaning of a committed revision or veto. */
+export const MANAGED_SCOPE_STORAGE_PRESENT_SQL = `SELECT (COUNT(*) = ${Object.keys(TABLES).length}
+ AND NOT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger'
+ AND tbl_name IN (${managedTableNames}))) AS present
+ FROM main.sqlite_schema WHERE type = 'table' AND (name, sql) IN (VALUES ${Object.entries(TABLES)
 		.map(([name, sql]) => `(${quote(name)}, ${quote(sql)})`)
 		.join(",\n")})`;
+
+/** SQLite connections can also install a temporary trigger on a main-schema table. */
+export const SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL = `SELECT present AND NOT EXISTS (
+ SELECT 1 FROM temp.sqlite_schema WHERE type = 'trigger' AND tbl_name IN (${managedTableNames})
+ ) AS present FROM (${MANAGED_SCOPE_STORAGE_PRESENT_SQL})`;

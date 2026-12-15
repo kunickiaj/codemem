@@ -22,10 +22,11 @@ export const SCOPE_FIELDS = [
 ] as const;
 
 /** The precise active Space boundary used by dormant read-only audience tools. */
+export const COORDINATOR_SPACE_KINDS_SQL = "('user', 'team', 'team_default', 'org', 'client')";
 export const READ_ACTIVE_COORDINATOR_SPACE_SQL = `SELECT s.* FROM coordinator_scopes s JOIN groups g ON g.group_id = s.group_id
  WHERE s.scope_id = ? AND s.group_id = ? AND s.coordinator_id = ?
  AND s.status = 'active' AND s.authority_type = 'coordinator'
- AND s.kind IN ('user', 'team', 'team_default', 'org', 'client') AND g.archived_at IS NULL`;
+ AND s.kind IN ${COORDINATOR_SPACE_KINDS_SQL} AND g.archived_at IS NULL`;
 
 export const MEMBERSHIP_FIELDS = [
 	"scope_id",
