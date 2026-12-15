@@ -14,7 +14,7 @@ import {
 	validManagedTransferPermitCommand,
 } from "./managed-transfer-permission-contract.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { normalizedCoordinatorId } from "./sync-http-client.js";
+import { normalizedCoordinatorId } from "./sync-url.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
 export const MANAGED_TRANSFER_PERMISSION_PATH = "/v1/managed-transfers/permission";
