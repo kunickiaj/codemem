@@ -248,6 +248,7 @@ export function disposableApp(options: {
 	verify: CoordinatorRequestVerifier;
 	onRead?: () => void;
 	applyPermit?: ManagedTransferAuthorityDeps["applyPermit"];
+	readCurrent?: ManagedTransferAuthorityDeps["readCurrent"];
 	authLimit?: number;
 }) {
 	const app = new Hono();
@@ -271,34 +272,36 @@ export function disposableApp(options: {
 				c.header("Retry-After", String(retryAfterS));
 				return c.json({ error: "rate_limited" }, 429);
 			},
-			readCurrent: async (_store, req) => {
-				options.onRead?.();
-				const row = await options.sql.first(
-					CURRENT,
-					req.coordinatorId,
-					req.groupId,
-					req.scopeId,
-					req.requestHash,
-				);
-				if (!row || (row.decision !== "allow" && row.decision !== "deny")) return null;
-				return {
-					context: {
-						coordinatorId: String(row.coordinatorId),
-						groupId: String(row.groupId),
-						scopeId: String(row.scopeId),
-						authorityRevision: Number(row.authorityRevision),
-						membershipEpoch: Number(row.membershipEpoch),
-						requestHash: String(row.requestHash),
-						path: row.path as ManagedTransferContext["path"],
-						sender: parseField<ManagedTransferDevicePin>(row, "sender"),
-						receiver: parseField<ManagedTransferDevicePin>(row, "receiver"),
-						window: parseField<ManagedTransferContext["window"]>(row, "window_json"),
-					},
-					senderEnrollment: parseField<CoordinatorEnrollment>(row, "senderEnrollment"),
-					receiverEnrollment: parseField<CoordinatorEnrollment>(row, "receiverEnrollment"),
-					decision: row.decision,
-				};
-			},
+			readCurrent:
+				options.readCurrent ??
+				(async (_store, req) => {
+					options.onRead?.();
+					const row = await options.sql.first(
+						CURRENT,
+						req.coordinatorId,
+						req.groupId,
+						req.scopeId,
+						req.requestHash,
+					);
+					if (!row || (row.decision !== "allow" && row.decision !== "deny")) return null;
+					return {
+						context: {
+							coordinatorId: String(row.coordinatorId),
+							groupId: String(row.groupId),
+							scopeId: String(row.scopeId),
+							authorityRevision: Number(row.authorityRevision),
+							membershipEpoch: Number(row.membershipEpoch),
+							requestHash: String(row.requestHash),
+							path: row.path as ManagedTransferContext["path"],
+							sender: parseField<ManagedTransferDevicePin>(row, "sender"),
+							receiver: parseField<ManagedTransferDevicePin>(row, "receiver"),
+							window: parseField<ManagedTransferContext["window"]>(row, "window_json"),
+						},
+						senderEnrollment: parseField<CoordinatorEnrollment>(row, "senderEnrollment"),
+						receiverEnrollment: parseField<CoordinatorEnrollment>(row, "receiverEnrollment"),
+						decision: row.decision,
+					};
+				}),
 		}),
 	);
 	return app;
