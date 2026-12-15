@@ -4,7 +4,13 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectCoordinator, initializeBaseSchema } from "./better-sqlite-coordinator-store.js";
-import { readConnectionSchemaState } from "./coordinator-account-connection-schema.js";
+import {
+	ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL,
+	AUTH_V2_SCHEMA_READINESS_SQL,
+	authBaselineReadinessSql,
+	PRIOR_ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL,
+	readConnectionSchemaState,
+} from "./coordinator-account-connection-schema.js";
 import { prepareHistoricalAccountDatabase } from "./coordinator-auth-historical-test-fixture.js";
 import {
 	COORDINATOR_AUTH_STAGE_MIGRATION_SQL,
@@ -246,6 +252,88 @@ const qualificationObjects = (source: Database.Database) =>
 			name === "coordinator_owner_enrollment_qualifications" ||
 			name.startsWith("owner_enrollment_qualification_"),
 	);
+
+const runtimeReadiness = {
+	v2: AUTH_V2_SCHEMA_READINESS_SQL,
+	prior_extension: PRIOR_ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL,
+	current: ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL,
+};
+
+describe("compact baseline DDL constants", () => {
+	it.each(["v2", "prior_extension", "current"] as const)(
+		"changes only the right-hand DDL expressions for %s",
+		(stage) => {
+			const db = new Database(":memory:");
+			databases.push(db);
+			const compact = authBaselineReadinessSql(stage);
+			const expectedExpressions = compact.matchAll(/ = (CAST\(X'[0-9a-f]+' AS TEXT\))/gu);
+			const expanded = runtimeReadiness[stage].replace(
+				/ = (rtrim\(replace\([^\n]+?, char\(59\)\))/gu,
+				(_match, original: string) => {
+					const folded = expectedExpressions.next().value?.[1];
+					if (!folded) throw new Error("missing folded DDL expression");
+					const sameBytes = db.prepare(`SELECT hex(${original}) IS hex(${folded})`).pluck();
+					expect(sameBytes.get()).toBe(1);
+					return ` = ${folded}`;
+				},
+			);
+			expect(expanded).not.toBe(runtimeReadiness[stage]);
+			expect(expanded).toBe(compact);
+			expect(expectedExpressions.next().done).toBe(true);
+		},
+	);
+});
+
+function baselineOutcome(db: Database.Database, statement: string) {
+	// Roll back successful inserts before trying the other statement on the same ledger.
+	db.exec("SAVEPOINT baseline_comparison");
+	try {
+		const result = db.prepare(statement).run();
+		return { changes: result.changes, names: names(db) };
+	} catch (error) {
+		if (!(error instanceof Database.SqliteError)) throw error;
+		return { error: error.message, code: error.code, names: names(db) };
+	} finally {
+		db.exec("ROLLBACK TO baseline_comparison; RELEASE baseline_comparison");
+	}
+}
+
+describe("compact baseline ledger parity", () => {
+	it.each([
+		["fresh Worker", fromWorkerSchema],
+		["partial post-stage inventory", () => chainThrough(DEVICE_REMOVAL_MIGRATION_NAME)],
+		[
+			"malformed auth trigger",
+			() => {
+				const db = current();
+				db.exec("DROP TRIGGER coordinator_auth_device_claims_immutable_delete");
+				db.exec(`CREATE TRIGGER coordinator_auth_device_claims_immutable_delete
+				BEFORE DELETE ON coordinator_auth_device_claims
+				BEGIN SELECT RAISE(ABORT, 'auth_device_claim_immutablE'); END`);
+				return db;
+			},
+		],
+		["V2", () => chainThrough(authorityCutover)],
+		["prior extension", () => chainThrough(accountConnections)],
+		["current", current],
+	] as const)("preserves every stage's ledger result on %s", (fixture, makeDb) => {
+		const db = makeDb();
+		db.exec(ledger);
+		for (const stage of ["v2", "prior_extension", "current"] as const) {
+			const compact = coordinatorAuthStageBaselineSql(stage);
+			const original = compact.replace(authBaselineReadinessSql(stage), runtimeReadiness[stage]);
+			expect(original).not.toBe(compact);
+			const outcome = baselineOutcome(db, compact);
+			expect(outcome).toEqual(baselineOutcome(db, original));
+			if (stage !== "current") continue;
+			if (fixture === "malformed auth trigger") expect(outcome).toEqual({ changes: 0, names: [] });
+			if (fixture === "partial post-stage inventory") {
+				const installed = numbered.filter((name) => name <= DEVICE_REMOVAL_MIGRATION_NAME);
+				expect(outcome).toEqual({ changes: installed.length, names: installed });
+			}
+		}
+	});
+});
 
 it("records 0062 only when all managed scope definitions match", () => {
 	const db = chainThrough(TEAM_ROSTER_MIGRATION_NAME);

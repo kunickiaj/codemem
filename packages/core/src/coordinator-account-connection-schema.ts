@@ -91,22 +91,24 @@ function columnCounts(extended: boolean): string {
 		)
 		.join(" AND ");
 }
-function v2Readiness(auxiliaryObjects: number): string {
+type ReadinessOptions = { compactBaseline?: boolean };
+
+function v2Readiness(auxiliaryObjects: number, options: ReadinessOptions = {}): string {
 	return `SELECT
  (SELECT count(*) FROM pragma_table_info('coordinator_auth_link_attempts') WHERE lower(name) = 'authority_kind')
  + (SELECT count(*) FROM pragma_table_info('coordinator_auth_account_links') WHERE lower(name) IN ('authority_kind','device_claim_id'))
  + (SELECT count(*) FROM pragma_table_info('coordinator_auth_link_audit_log') WHERE lower(name) IN ('authority_kind','device_claim_id'))
  + (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'coordinator_auth_link_profiles')
- + ${authDeviceClaimDefinitionChecks(auxiliaryObjects)
+ + ${authDeviceClaimDefinitionChecks(auxiliaryObjects, options)
 		.map(({ matches }) => `(${matches})`)
 		.join(" + ")} AS ready`;
 }
 /** The old 10-count contract stays unchanged; its exact 3-auxiliary fence remains. */
 export const AUTH_V2_SCHEMA_READINESS_SQL = v2Readiness(3);
 const creates = extensions.filter((s) => s.startsWith("CREATE"));
-const definitions = creates.map((s) => {
+const connectionDefinitions = creates.map((s) => {
 	const table = /^CREATE TABLE (\w+)/u.exec(s)?.[1];
-	if (!table) return authSchemaDefinitionCheck(s);
+	if (!table) return { sql: s };
 	const final =
 		table === "coordinator_auth_account_connection_history"
 			? s.replace(
@@ -115,7 +117,7 @@ const definitions = creates.map((s) => {
 				)
 			: s;
 	const auxiliaryObjects = creates.filter((ddl) => /\bON (\w+)/u.exec(ddl)?.[1] === table).length;
-	return authSchemaDefinitionCheck(final, { auxiliaryObjects });
+	return { sql: final, auxiliaryObjects };
 });
 const reservedObjects = `(name GLOB 'account_connection_*' OR name GLOB 'account_change_*' OR name GLOB 'connection_*' OR name GLOB 'coordinator_auth_account_connection_*' OR name = 'coordinator_account_change_attempts' OR name = 'coordinator_auth_account_associations' OR name = 'coordinator_auth_link_change_attempts')`;
 export const CONNECTION_SCHEMA_PRESENCE_SQL = `SELECT (EXISTS (SELECT 1 FROM sqlite_master WHERE ${reservedObjects}) OR ${additions.map((a) => `EXISTS (SELECT 1 FROM pragma_table_info(${quote(a.table)}) WHERE lower(name)=${quote(a.name)})`).join(" OR ")}) AS present`;
@@ -127,29 +129,45 @@ const knownCoordinators = `SELECT coordinator_id FROM coordinator_auth_account_l
 const rowsValid = `NOT EXISTS (SELECT 1 FROM coordinator_auth_account_links WHERE typeof(signin_floor)<>'integer' OR signin_floor<0 OR signin_floor>9007199254740991)
  AND NOT EXISTS (SELECT 1 FROM coordinator_auth_browser_transactions WHERE start_order IS NOT NULL AND (typeof(start_order)<>'integer' OR start_order<1 OR start_order>9007199254740991))
  AND NOT EXISTS (SELECT 1 FROM (SELECT coordinator_id FROM coordinator_auth_account_links UNION SELECT coordinator_id FROM coordinator_auth_browser_transactions UNION SELECT coordinator_id FROM coordinator_auth_sessions) c LEFT JOIN coordinator_auth_account_connection_orders o ON o.coordinator_id=c.coordinator_id WHERE o.last_order IS NULL OR o.last_order<1)`;
-const priorObjectCheck = `NOT EXISTS (SELECT 1 FROM sqlite_master WHERE ${reservedObjects} AND name NOT IN (${definitions.map((d) => quote(d.name)).join(",")}))`;
-const checks = [
-	...definitions.map((d) => d.matches),
-	...inventory,
-	columnCounts(true),
-	`(${v2Readiness(4)})=10`,
-	priorObjectCheck,
-	rowsValid,
-];
 // VALUES avoids D1's compound-SELECT term limit without omitting any check.
 const readiness = (checks: string[]) =>
 	`SELECT min(column1) AS ready FROM (VALUES ${checks.map((s) => `(CASE WHEN ${s} THEN 1 ELSE 0 END)`).join(",")})`;
-const legacyReadySql = readiness(checks);
 const unlinkGuard = accountArchiveReceiptGuard(BROWSER_ACCOUNT_ARCHIVE_GUARD);
-const newDefinitions = [...ACCOUNT_UNLINK_SCHEMA_STATEMENTS, unlinkGuard].map((s) =>
-	authSchemaDefinitionCheck(s, s.startsWith("CREATE TABLE") ? { auxiliaryObjects: 4 } : undefined),
-);
-const oldGuardCheck = authSchemaDefinitionCheck(BROWSER_ACCOUNT_ARCHIVE_GUARD).matches;
-const currentChecks = checks.filter((s) => s !== oldGuardCheck && s !== priorObjectCheck);
-currentChecks.push(
-	...newDefinitions.map((d) => d.matches),
-	`NOT EXISTS (SELECT 1 FROM sqlite_master WHERE ${reservedObjects} AND name NOT IN (${[...definitions, ...newDefinitions].map((d) => quote(d.name)).join(",")}))`,
-);
+const knownObjects = (definitions: readonly { name: string }[]) =>
+	`NOT EXISTS (SELECT 1 FROM sqlite_master WHERE ${reservedObjects} AND name NOT IN (${definitions.map((d) => quote(d.name)).join(",")}))`;
+function connectionChecks(stage: "prior_extension" | "current", options: ReadinessOptions = {}) {
+	const definitions = connectionDefinitions.map(({ sql, auxiliaryObjects }) =>
+		authSchemaDefinitionCheck(sql, { ...options, auxiliaryObjects }),
+	);
+	const common = [...inventory, columnCounts(true), `(${v2Readiness(4, options)})=10`];
+	if (stage === "prior_extension")
+		return [...definitions.map((d) => d.matches), ...common, knownObjects(definitions), rowsValid];
+
+	const oldGuardCheck = authSchemaDefinitionCheck(BROWSER_ACCOUNT_ARCHIVE_GUARD, options).matches;
+	const newDefinitions = [...ACCOUNT_UNLINK_SCHEMA_STATEMENTS, unlinkGuard].map((s) =>
+		authSchemaDefinitionCheck(s, {
+			...options,
+			auxiliaryObjects: s.startsWith("CREATE TABLE") ? 4 : undefined,
+		}),
+	);
+	return [
+		...definitions.map((d) => d.matches).filter((s) => s !== oldGuardCheck),
+		...common,
+		rowsValid,
+		...newDefinitions.map((d) => d.matches),
+		knownObjects([...definitions, ...newDefinitions]),
+	];
+}
+
+/** Only the exported D1 baseline needs compact readiness SQL. */
+export function authBaselineReadinessSql(stage: "v2" | "prior_extension" | "current"): string {
+	const options = { compactBaseline: true };
+	if (stage === "v2") return v2Readiness(3, options);
+	return readiness(connectionChecks(stage, options));
+}
+
+const legacyReadySql = readiness(connectionChecks("prior_extension"));
+const currentChecks = connectionChecks("current");
 const readySql = readiness(currentChecks);
 /** Scalar readiness of the exact prior (pre-unlink) account extension. */
 export const PRIOR_ACCOUNT_CONNECTION_SCHEMA_READINESS_SQL = legacyReadySql;
