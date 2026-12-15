@@ -91,6 +91,7 @@ it("classifies every repository migration without replaying unrelated storage as
 		...excludedRelayAdmission,
 		"0061_add_team_rosters.sql",
 		"0062_add_managed_scope_storage.sql",
+		"0063_add_managed_transfer_windows.sql",
 		...Object.values(COORDINATOR_AUTH_STAGE_MIGRATIONS),
 	];
 	// Act
