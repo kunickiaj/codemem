@@ -1,6 +1,12 @@
+import { createHash } from "node:crypto";
 import { env } from "cloudflare:workers";
 import type { D1Database } from "@cloudflare/workers-types";
 import { expect, it } from "vitest";
+import {
+	applyManagedTransferPermit,
+	drainedManagedRevisionUpdate,
+	startManagedTransferDrain,
+} from "../../core/src/coordinator-managed-transfer-drain.js";
 import {
 	COORDINATOR,
 	createFixtureTables,
@@ -10,8 +16,12 @@ import {
 	ROUTE,
 	seedFixture,
 } from "../../core/src/coordinator-managed-transfer-test-fixture.js";
-import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
-import { managedTransferRequestBody } from "../../core/src/managed-transfer-permission-contract.js";
+import {
+	committedManagedTransferAuthority,
+	managedTransferWindowRecord,
+} from "../../core/src/coordinator-managed-transfer-window.js";
+import { createD1AuthLinkBackend, D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
+import { managedTransferRequestBody, type ManagedTransferPermitCommand } from "../../core/src/managed-transfer-permission-contract.js";
 import { checkManagedTransferPermission } from "../../core/src/managed-transfer-permission.js";
 import { verifyCloudflareCoordinatorRequest } from "../src/request-verifier.js";
 
@@ -43,10 +53,57 @@ async function fixture() {
 		receiver: receiver.device,
 	});
 	await store.close();
-	const buildApp = () =>
-		disposableApp({ storeFactory, sql, verify: verifyCloudflareCoordinatorRequest });
-	return { sql, groupId, context, sender, receiver, buildApp };
+	const buildApp = (authority: Pick<Parameters<typeof disposableApp>[0], "readCurrent" | "applyPermit"> = {}) =>
+		disposableApp({ storeFactory, sql, verify: verifyCloudflareCoordinatorRequest, ...authority });
+	return { db, sql, groupId, context, sender, receiver, buildApp };
 }
+
+it("binds signed acquire and complete requests to real native D1 permits", async () => {
+	const { db, sql, context, sender, receiver, buildApp } = await fixture();
+	const backend = createD1AuthLinkBackend(db);
+	if (!backend.readBatch) throw new Error("Expected native D1 batch support");
+	const { scopeId, coordinatorId, groupId, authorityRevision } = context;
+	await sql.run("INSERT INTO coordinator_managed_scopes VALUES (?,?,?,?)",
+		scopeId, coordinatorId, groupId, authorityRevision);
+	await sql.run("INSERT INTO coordinator_team_group_bindings VALUES (?,?,?,?)",
+		`team-${groupId}`, groupId, new Date().toISOString(), "admin");
+	const { digest, json } = managedTransferWindowRecord(context);
+	await sql.run("INSERT INTO coordinator_managed_transfer_windows VALUES (?,?,?,?,?,'allow')",
+		scopeId, coordinatorId, groupId, digest, json);
+	const app = buildApp({
+		readCurrent: committedManagedTransferAuthority(backend.readBatch),
+		applyPermit: (_store, request) => applyManagedTransferPermit(backend, request),
+	});
+	const call = async (role: "sender" | "receiver", permit: ManagedTransferPermitCommand,
+		endpoint = role === "sender" ? sender : receiver, window = context) => {
+		const url = `${COORDINATOR}${ROUTE}`;
+		const body = managedTransferRequestBody(window, role, permit);
+		const headers = endpoint.sign({ method: "POST", url, deviceId: endpoint.device.deviceId, bodyBytes: Buffer.from(body) });
+		const response = await app.fetch(new Request(url, { method: "POST", body,
+			headers: { ...headers, "Content-Type": "application/json" } }));
+		if (response.ok) expect(await response.json()).toMatchObject({
+			decision: "allow",
+			requestDigest: createHash("sha256").update(body).digest("hex"),
+		});
+		return response;
+	};
+	const acquire = { action: "acquire", permitId: "a".repeat(32) } as const;
+	const complete = { ...acquire, action: "complete" } as const;
+	const advance = drainedManagedRevisionUpdate(context);
+	if (!advance) throw new Error("Expected a valid fixture revision");
+	expect((await call("receiver", acquire, sender)).status).toBe(503);
+	expect((await call("sender", acquire)).status).toBe(200);
+	expect((await call("sender", acquire)).status).toBe(503);
+	expect(await startManagedTransferDrain(backend.run, context)).toBe(true);
+	expect((await call("receiver", { ...acquire, permitId: "b".repeat(32) })).status).toBe(503);
+	expect((await call("receiver", complete)).status).toBe(503);
+	expect((await call("sender", complete, sender, { ...context, requestHash: "b".repeat(64) })).status).toBe(503);
+	expect(await backend.run(advance)).toBe(0);
+	await sql.run("UPDATE coordinator_managed_transfer_windows SET decision='deny' WHERE scope_id=?", scopeId);
+	expect((await call("sender", complete)).status).toBe(200);
+	expect((await call("sender", complete)).status).toBe(503);
+	expect(await backend.run(advance)).toBe(1);
+});
 
 it("uses real D1 state and independent signed requests from both endpoints", async () => {
 	const { sql, groupId, context, sender, receiver, buildApp } = await fixture();

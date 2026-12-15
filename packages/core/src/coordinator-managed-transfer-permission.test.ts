@@ -162,6 +162,92 @@ it("returns only the decision, exact signed request digest, nonce and revisions"
 	});
 });
 
+const acquire = { action: "acquire", permitId: "a".repeat(32) } as const;
+const complete = { ...acquire, action: "complete" } as const;
+
+it("binds permit acquisition to the authenticated role and the full signed body", async () => {
+	const applyPermit = vi.fn().mockResolvedValue(true);
+	const app = appWith({ applyPermit });
+	const body = managedTransferRequestBody(context, "receiver", acquire);
+	expect((await app.fetch(signed(body))).status).toBe(503);
+	const request = signed(body, { signer: "receiver" });
+	const tampered = new Request(url, {
+		method: "POST",
+		headers: request.headers,
+		body: managedTransferRequestBody(context, "receiver", complete),
+	});
+	expect((await app.fetch(tampered)).status).toBe(401);
+	expect(applyPermit).not.toHaveBeenCalled();
+	const response = await app.fetch(request);
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({
+		decision: "allow",
+		requestNonce: request.headers.get("X-Opencode-Nonce"),
+		requestDigest: createHash("sha256").update(body).digest("hex"),
+	});
+	expect(applyPermit.mock.calls.map(([, request]) => request)).toEqual([JSON.parse(body)]);
+});
+
+it("withholds allow when permit control is absent or refuses acquisition", async () => {
+	const body = managedTransferRequestBody(context, "sender", acquire);
+	expect((await appWith().fetch(signed(body))).status).toBe(503);
+	const applyPermit = vi.fn().mockResolvedValue(false);
+	expect((await appWith({ applyPermit }).fetch(signed(body))).status).toBe(503);
+	expect(applyPermit).toHaveBeenCalledTimes(1);
+});
+
+it("returns stored denial without dispatching acquisition", async () => {
+	await sql.run("UPDATE fixture_managed_window SET decision = 'deny'");
+	const applyPermit = vi.fn().mockResolvedValue(true);
+	const body = managedTransferRequestBody(context, "sender", acquire);
+	const response = await appWith({ applyPermit }).fetch(signed(body));
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({ decision: "deny" });
+	expect(applyPermit).not.toHaveBeenCalled();
+});
+
+it("forwards exact completion only after authenticating the permit holder", async () => {
+	const onRead = vi.fn();
+	const applyPermit = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+	const app = appWith({ onRead, applyPermit });
+	const body = managedTransferRequestBody(context, "sender", complete);
+	expect((await app.fetch(signed(body, { signer: "receiver" }))).status).toBe(503);
+	expect(applyPermit).not.toHaveBeenCalled();
+	expect((await appWith().fetch(signed(body))).status).toBe(503);
+	expect((await app.fetch(signed(body))).status).toBe(503);
+	const request = signed(body);
+	const response = await app.fetch(request);
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({
+		decision: "allow",
+		authorityRevision: context.authorityRevision,
+		membershipEpoch: context.membershipEpoch,
+		requestNonce: request.headers.get("X-Opencode-Nonce"),
+		requestDigest: createHash("sha256").update(body).digest("hex"),
+	});
+	expect(applyPermit.mock.calls.map(([, request]) => request)).toEqual([
+		JSON.parse(body),
+		JSON.parse(body),
+	]);
+	expect(onRead).not.toHaveBeenCalled();
+});
+
+it("rejects noncanonical permit commands before reading or changing authority", async () => {
+	const onRead = vi.fn();
+	const applyPermit = vi.fn();
+	const app = appWith({ onRead, applyPermit });
+	const canonical = managedTransferRequestBody(context, "sender", acquire);
+	for (const body of [
+		canonical.replace('"acquire"', '"other"'),
+		canonical.replace(acquire.permitId, "short"),
+		canonical.replace('"action":', '"action":"complete","action":'),
+	]) {
+		expect((await app.fetch(signed(body))).status).toBe(400);
+	}
+	expect(onRead).not.toHaveBeenCalled();
+	expect(applyPermit).not.toHaveBeenCalled();
+});
+
 it.each([
 	["unknown scope", "DELETE FROM coordinator_scopes"],
 	["legacy scope", "DELETE FROM fixture_managed_scope"],

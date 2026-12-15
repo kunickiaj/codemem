@@ -14,6 +14,7 @@ import {
 	type ManagedTransferPermissionRequest,
 	type ManagedTransferScope,
 	validManagedTransferContext,
+	validManagedTransferPermitCommand,
 } from "./managed-transfer-permission-contract.js";
 
 type Run = AuthLinkBackend["run"];
@@ -24,6 +25,19 @@ export type ManagedTransferPermit = {
 	readonly requester: ManagedTransferPermissionRequest["requester"];
 	readonly context: ManagedTransferContext;
 };
+
+/** Dispatch only after the signed handler authenticates the requesting role. */
+export async function applyManagedTransferPermit(
+	backend: ManagedTransferDrainBackend,
+	request: ManagedTransferPermissionRequest,
+	options: ManagedAuthorityReadOptions = {},
+): Promise<boolean> {
+	const { permit, requester } = request;
+	if (!permit || !validManagedTransferPermitCommand(permit)) return false;
+	const exact = { permitId: permit.permitId, requester, context: request };
+	if (permit.action === "acquire") return acquireManagedTransferPermit(backend, exact, options);
+	return completeManagedTransferPermit(backend.run, exact, options);
+}
 
 function validPermit(permit: ManagedTransferPermit): boolean {
 	return (

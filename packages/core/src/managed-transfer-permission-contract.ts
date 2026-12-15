@@ -37,9 +37,23 @@ export interface ManagedTransferContext extends ManagedTransferScope {
 	readonly window: ManagedTransferWindow;
 }
 
+export interface ManagedTransferPermitCommand {
+	readonly action: "acquire" | "complete";
+	readonly permitId: string;
+}
+
+export function validManagedTransferPermitCommand(value: ManagedTransferPermitCommand): boolean {
+	return (
+		(value?.action === "acquire" || value?.action === "complete") &&
+		typeof value.permitId === "string" &&
+		/^[a-f0-9]{32}$/u.test(value.permitId)
+	);
+}
+
 export interface ManagedTransferPermissionRequest extends ManagedTransferContext {
 	readonly version: 1;
 	readonly requester: "sender" | "receiver";
+	readonly permit?: ManagedTransferPermitCommand;
 }
 
 /**
@@ -143,6 +157,7 @@ function copyWindow(window: ManagedTransferWindow): ManagedTransferWindow {
 export function managedTransferRequestBody(
 	context: ManagedTransferContext,
 	requester: ManagedTransferPermissionRequest["requester"],
+	permit?: ManagedTransferPermitCommand,
 ): string {
 	const request: ManagedTransferPermissionRequest = {
 		version: 1,
@@ -157,6 +172,7 @@ export function managedTransferRequestBody(
 		path: context.path,
 		requestHash: context.requestHash,
 		window: copyWindow(context.window),
+		...(permit && { permit: { action: permit.action, permitId: permit.permitId } }),
 	};
 	return JSON.stringify(request);
 }
