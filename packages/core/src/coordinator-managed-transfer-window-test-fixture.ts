@@ -9,7 +9,7 @@ import {
 } from "./coordinator-managed-transfer-window.js";
 import type { ManagedTransferPermissionRequest } from "./managed-transfer-permission-contract.js";
 
-async function windowRequest(
+export async function windowRequest(
 	fixture: ManagedCurrentScopeFixture,
 ): Promise<ManagedTransferPermissionRequest> {
 	const pair = await fixture.read(currentScopeInput);

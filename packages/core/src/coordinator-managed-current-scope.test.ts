@@ -12,6 +12,10 @@ import {
 	seedCurrentScope,
 	UNEXPECTED_TRIGGER,
 } from "./coordinator-managed-current-scope-test-fixture.js";
+import {
+	checkPermitDrain,
+	seedAllowedWindow,
+} from "./coordinator-managed-transfer-drain-test-fixture.js";
 import { checkCommittedWindow } from "./coordinator-managed-transfer-window-test-fixture.js";
 
 let store: BetterSqliteCoordinatorStore;
@@ -32,6 +36,26 @@ afterEach(async () => store.close());
 
 const read = () => fixture.read(currentScopeInput);
 const unavailable = { kind: "unavailable" };
+
+it("rechecks SQLite permit authority at admission and blocks revision advances until the drain finishes", async () => {
+	const context = await seedAllowedWindow(fixture);
+	await checkPermitDrain(
+		{
+			readBatch: async <T>(statements: AuthLinkStatement[]) =>
+				store.db
+					.transaction(() =>
+						statements.map(({ sql, values }) => store.db.prepare(sql).all(...values) as T[]),
+					)
+					.deferred(),
+			run: async ({ sql, values }) => store.db.prepare(sql).run(...values).changes,
+		},
+		context,
+	);
+	expect(await read()).toMatchObject({
+		kind: "current",
+		authorityRevision: context.authorityRevision + 1,
+	});
+});
 
 it("reads an exact committed window with its current SQLite pair and refuses temporary triggers", async () => {
 	const readBatch = async <T>(statements: AuthLinkStatement[]) =>
