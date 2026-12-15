@@ -1,5 +1,7 @@
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
+import type { AuthLinkStatement } from "../../core/src/coordinator-auth-link.js";
+import { checkCommittedWindow } from "../../core/src/coordinator-managed-transfer-window-test-fixture.js";
 import {
 	addHistory,
 	addVeto,
@@ -65,6 +67,13 @@ it("reads managed scope evidence in one native D1 batch, without follow-up queri
 		sender: sender.pin,
 		receiver: receiver.pin,
 	});
+	await checkCommittedWindow(fixture, store, async <T>(statements: AuthLinkStatement[]) => {
+		expect(statements).toHaveLength(7);
+		const results = await db.batch<T>(statements.map(({ sql, values }) => db.prepare(sql).bind(...values)));
+		for (const result of results) expect(result.meta.changes).toBe(0);
+		return results.map(({ results }) => results);
+	});
+	await fixture.run("DELETE FROM coordinator_managed_transfer_windows WHERE scope_id=?", currentScopeInput.scopeId);
 
 	await addHistory(fixture, "receiver");
 	await addVeto(fixture, { deviceId: "receiver", scopeId: "other-space" });

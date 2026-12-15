@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import { readManagedCurrentScope } from "./coordinator-managed-current-scope.js";
 import {
 	addHistory,
@@ -11,6 +12,7 @@ import {
 	seedCurrentScope,
 	UNEXPECTED_TRIGGER,
 } from "./coordinator-managed-current-scope-test-fixture.js";
+import { checkCommittedWindow } from "./coordinator-managed-transfer-window-test-fixture.js";
 
 let store: BetterSqliteCoordinatorStore;
 let fixture: ManagedCurrentScopeFixture;
@@ -30,6 +32,22 @@ afterEach(async () => store.close());
 
 const read = () => fixture.read(currentScopeInput);
 const unavailable = { kind: "unavailable" };
+
+it("reads an exact committed window with its current SQLite pair and refuses temporary triggers", async () => {
+	const readBatch = async <T>(statements: AuthLinkStatement[]) =>
+		store.db
+			.transaction(() =>
+				statements.map(({ sql, values }) => store.db.prepare(sql).all(...values) as T[]),
+			)
+			.deferred();
+	const { read } = await checkCommittedWindow(fixture, store, readBatch, {
+		checkTemporaryTriggers: true,
+	});
+	expect(await read()).toMatchObject({ decision: "deny" });
+	store.db.exec(`CREATE TEMP TRIGGER fixture_window_temp AFTER UPDATE
+		ON main.coordinator_managed_transfer_windows BEGIN SELECT 1; END;`);
+	expect(await read()).toBeNull();
+});
 
 it("captures exact pins and revisions with read-only statements inside one SQLite transaction", async () => {
 	const prepare = store.db.prepare.bind(store.db);
