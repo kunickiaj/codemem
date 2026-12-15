@@ -23,6 +23,7 @@ import {
 	DEVICE_REMOVAL_MIGRATION_NAME,
 	ENROLLMENT_REMOVAL_MIGRATION_NAME,
 } from "./coordinator-device-removal.js";
+import { MANAGED_SCOPE_MIGRATION_NAME } from "./coordinator-managed-scope-schema.js";
 import { nativeBackend } from "./coordinator-owner-enrollment-start-test-fixtures.js";
 import {
 	SOURCE_ATTACHMENT_MIGRATION_NAME,
@@ -246,6 +247,29 @@ const qualificationObjects = (source: Database.Database) =>
 			name.startsWith("owner_enrollment_qualification_"),
 	);
 
+it("records 0062 only when all managed scope definitions match", () => {
+	const db = chainThrough(TEAM_ROSTER_MIGRATION_NAME);
+	db.exec(ledger);
+	const baseline = coordinatorAuthStageBaselineSql("current");
+	db.exec(baseline);
+	expect(names(db)).toEqual(baselined.filter((name) => name !== MANAGED_SCOPE_MIGRATION_NAME));
+
+	apply(db, MANAGED_SCOPE_MIGRATION_NAME);
+	db.exec("DROP TABLE coordinator_preserved_scope_vetoes");
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_SCOPE_MIGRATION_NAME);
+
+	// Keep every column and the foreign keys, but weaken one constraint.
+	db.exec(migrationText(MANAGED_SCOPE_MIGRATION_NAME).replaceAll("BETWEEN 1 AND", "BETWEEN 0 AND"));
+	db.exec(baseline);
+	expect(names(db)).not.toContain(MANAGED_SCOPE_MIGRATION_NAME);
+
+	db.exec("DROP TABLE coordinator_preserved_scope_vetoes");
+	apply(db, MANAGED_SCOPE_MIGRATION_NAME);
+	db.exec(baseline);
+	expect(names(db)).toEqual(baselined);
+});
+
 describe("ledger baseline of migrations after the last auth stage", () => {
 	it("records the roster migration only when all three table definitions match", () => {
 		const db = chainThrough(SOURCE_ATTACHMENT_MIGRATION_NAME);
@@ -365,10 +389,10 @@ describe("ledger baseline of migrations after the last auth stage", () => {
 });
 
 describe("guarded ledger baseline", () => {
-	it("fits the current baseline in one D1 statement", () => {
+	it("leaves at least 3,000 bytes in the current D1 baseline statement", () => {
 		const bytes = Buffer.byteLength(coordinatorAuthStageBaselineSql("current"), "utf8");
 
-		expect(bytes).toBeLessThanOrEqual(D1_MAX_STATEMENT_BYTES);
+		expect(bytes).toBeLessThanOrEqual(D1_MAX_STATEMENT_BYTES - 3_000);
 	});
 
 	it("baselines a fresh Worker schema without prerequisite repairs", () => {

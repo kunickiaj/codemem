@@ -30,6 +30,7 @@ other. Devices that both use relay can keep using it during the upgrade.
 | `0059_add_project_inventory.sql` | Project lists for the retired automatic Project moves. Nothing uses it. |
 | `0060_add_source_attachments.sql` | Records for a later Project cutover. Applying this migration doesn't start one. |
 | `0061_add_team_rosters.sql` | Empty tables for Team rosters. Applying this migration does not adopt any Teams or change access. |
+| `0062_add_managed_scope_storage.sql` | Empty tables for managed Space revisions, historical Team recovery denials and preserved Space vetoes. Applying this migration does not switch authority or change access. |
 
 If you've already applied the beta.5 migrations, `0058` and `0059` are the two new migrations for `0.50.0-beta.6`.
 

@@ -14,6 +14,8 @@ declare module "cloudflare:workers" {
 		TEST_FRESH_SCHEMA_QUERIES: string[];
 		TEAM_ROSTER_FRESH_DB: D1Database;
 		TEAM_ROSTER_UPGRADE_DB: D1Database;
+		MANAGED_SCOPE_FRESH_DB: D1Database;
+		MANAGED_SCOPE_UPGRADE_DB: D1Database;
 		RELAY_QUOTA_TEST: DurableObjectNamespace<RelayQuotaTestObject>;
 		RELAY_REALM_TEST: DurableObjectNamespace<RelayRealmTestObject>;
 		RELAY_REALM_PRODUCTION: DurableObjectNamespace<RelayRealm>;

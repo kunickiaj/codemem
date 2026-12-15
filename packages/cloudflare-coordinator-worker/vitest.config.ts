@@ -46,6 +46,8 @@ export default defineConfig(async () => {
 				main: path.resolve(import.meta.dirname, "test/relay-quota-do-worker.ts"),
 				miniflare: {
 					d1Databases: {
+						MANAGED_SCOPE_FRESH_DB: "test-managed-scope-fresh",
+						MANAGED_SCOPE_UPGRADE_DB: "test-managed-scope-upgrade",
 						TEAM_ROSTER_FRESH_DB: "test-team-roster-fresh",
 						TEAM_ROSTER_UPGRADE_DB: "test-team-roster-upgrade",
 					},

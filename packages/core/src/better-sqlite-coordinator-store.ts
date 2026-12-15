@@ -293,6 +293,10 @@ import {
 	requireCoordinatorLegacyTeamCompletionTeamBinding,
 } from "./coordinator-legacy-team-completion.js";
 import {
+	MANAGED_SCOPE_SCHEMA_SQL,
+	MANAGED_SCOPE_STORAGE_PRESENT_SQL,
+} from "./coordinator-managed-scope-schema.js";
+import {
 	assertMatchingMembershipEffectReceipt,
 	type CoordinatorMembershipEffectReceipt,
 	CoordinatorMembershipError,
@@ -1212,6 +1216,8 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(SOURCE_ATTACHMENT_SCHEMA_STATEMENTS.join(";\n"))).immediate();
 	if (db.prepare(TEAM_ROSTER_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(TEAM_ROSTER_SCHEMA_SQL)).immediate();
+	if (db.prepare(MANAGED_SCOPE_STORAGE_PRESENT_SQL).pluck().get() !== 1)
+		db.transaction(() => db.exec(MANAGED_SCOPE_SCHEMA_SQL)).immediate();
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }
