@@ -718,6 +718,25 @@ history in the same transaction so an older approval cannot resurface.
 Shadow proposals are read-only. A review decision never writes an instruction
 file or enables adaptive recall.
 
+`POST /api/account/learning` requires a loopback listener, the viewer's own
+origin and an account CSRF token. Like the rest of the local account API,
+it trusts programs running as the same operating system user. The request
+specifies the exact `repositoryIdentity` and an `operation`:
+
+- `list` returns up to 20 eligible items. Pass `next` as `after` for another page.
+- `detail` takes a `displayRevision` and returns the passages, original
+  conditions, and current decision state, including any narrower scope.
+- `decide` takes that revision, `expectedVersion`, a random 32-byte
+  `requestToken` encoded as lowercase hex, and a `decision`. Retry an
+  interrupted submission with the same token and payload. Approval also
+  requires the `approvalToken` from the full detail for that revision and version.
+- After a correction or scope change, `preview` takes the revision and
+  `expectedVersion`. It returns the full detail for a new revision. Show the
+  amended lesson and its evidence before offering approval.
+
+If the viewer receives a 409, discard the displayed evidence and reload the
+queue. The response does not distinguish a revoked source from a stale revision.
+
 ## Periodic work on the Viewer's event loop
 
 The sync daemon and the raw-event sweeper run inside the Viewer process, and

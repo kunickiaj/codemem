@@ -1,3 +1,4 @@
+import type { reviewLearning } from "@codemem/core";
 import { Hono } from "hono";
 import { z } from "zod";
 import { type ViewerAuthorityOptions, viewerListenerReach } from "../viewer-authority.js";
@@ -27,13 +28,19 @@ const decision = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("correct"), correction: label }),
 ]);
 const operation = z.discriminatedUnion("kind", [
-	z.strictObject({ kind: z.literal("list") }),
+	z.strictObject({ kind: z.literal("list"), after: handle.optional() }),
+	z.strictObject({
+		kind: z.literal("preview"),
+		displayRevision: handle,
+		expectedVersion: z.number().int().nonnegative(),
+	}),
 	z.strictObject({ kind: z.literal("detail"), displayRevision: handle }),
 	z.strictObject({
 		kind: z.literal("decide"),
 		displayRevision: handle,
 		expectedVersion: z.number().int().nonnegative(),
 		requestToken: handle,
+		approvalToken: handle.optional(),
 		decision,
 	}),
 ]);
@@ -47,17 +54,19 @@ export type LearningRequest = z.infer<typeof requestSchema>;
 /** Mount only behind createAccountGuard. The service checks ownership and evidence after body I/O. */
 export function accountLearningRoutes(
 	authority: ViewerAuthorityOptions,
-	dispatch: (request: LearningRequest) => object | null,
-) {
+	dispatch: (request: LearningRequest) => Awaited<ReturnType<typeof reviewLearning>>,
+): Hono {
+	const isLocal = () =>
+		viewerListenerReach(authority, { requireBoundAddress: true }) === "this_machine";
 	return new Hono().post("/api/account/learning", async (c) => {
 		const request = c.req.raw;
+		if (!isLocal()) return c.json({ error: "account_local_viewer_required" }, 403);
 		if (request.url.includes("?")) return c.json({ error: "invalid_learning_request" }, 400);
 		const body = await readAccountBody(request, ["repositoryIdentity", "operation"], [], 8192);
 		const parsed = requestSchema.safeParse(body);
 		if (!parsed.success || request.signal.aborted)
 			return c.json({ error: "invalid_learning_request" }, 400);
-		if (viewerListenerReach(authority, { requireBoundAddress: true }) !== "this_machine")
-			return c.json({ error: "account_local_viewer_required" }, 403);
+		if (!isLocal()) return c.json({ error: "account_local_viewer_required" }, 403);
 		try {
 			const result = dispatch(parsed.data);
 			// Don't distinguish an unknown revision from one that is no longer eligible.

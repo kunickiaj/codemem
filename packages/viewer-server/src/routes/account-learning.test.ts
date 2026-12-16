@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { expect, it, vi } from "vitest";
 import { createAccountGuard } from "../account/guard.js";
 import { viewerAuthorityGuard } from "../viewer-authority.js";
-import { accountLearningRoutes, type LearningRequest } from "./account-learning.js";
+import { accountLearningRoutes } from "./account-learning.js";
 
 const host = "127.0.0.1:7337";
 const origin = `http://${host}`;
@@ -20,7 +20,10 @@ async function fixture() {
 	const listener = { host: "127.0.0.1", port: 7337, address: "127.0.0.1" };
 	const authority = { getListenerAddress: vi.fn((): typeof listener | null => listener) };
 	const account = createAccountGuard({ getListenerAddress: () => listener });
-	const dispatch = vi.fn<(request: LearningRequest) => object | null>(() => ({ items: [] }));
+	const dispatch = vi.fn<Parameters<typeof accountLearningRoutes>[1]>(() => ({
+		items: [],
+		next: null,
+	}));
 	const app = new Hono();
 	app.use("*", account.middleware);
 	app.use("*", viewerAuthorityGuard(authority));
@@ -36,7 +39,7 @@ async function fixture() {
 	const post = (body: string) => app.request(endpoint, { method: "POST", headers, body });
 	const submit = (operation: unknown, overrides = {}) =>
 		post(JSON.stringify({ repositoryIdentity: "fixture", operation, ...overrides }));
-	return { post, submit, headers, dispatch, authority, listener };
+	return { app, post, submit, headers, dispatch, authority, listener };
 }
 
 it.each([
@@ -53,7 +56,7 @@ it.each([
 	const response = await submit(operation);
 	expect(response.status).toBe(200);
 	expect(response.headers.get("Cache-Control")).toBe("no-store");
-	expect(await response.json()).toEqual({ items: [] });
+	expect(await response.json()).toEqual({ items: [], next: null });
 	expect(dispatch).toHaveBeenCalledWith({ repositoryIdentity: "fixture", operation });
 });
 
@@ -69,13 +72,27 @@ it("rejects foreign sites and invalid CSRF before reading or deciding", async ()
 	expect(dispatch).not.toHaveBeenCalled();
 });
 
-it("checks the actual bound address again after reading the body", async () => {
-	const { authority, listener, submit, dispatch } = await fixture();
-	authority.getListenerAddress.mockReturnValueOnce(listener).mockReturnValue({
-		...listener,
-		address: "0.0.0.0",
-	});
-	expect((await submit(decide)).status).toBe(403);
+it.each(["before", "after"])("checks the bound address %s reading the body", async (when) => {
+	const { authority, listener, headers, dispatch } = await fixture();
+	const app = accountLearningRoutes(authority, dispatch);
+	const body = JSON.stringify({ repositoryIdentity: "fixture", operation: decide });
+	const request = new Request(endpoint, { method: "POST", headers, body });
+	authority.getListenerAddress.mockImplementation(() =>
+		when === "before" || request.bodyUsed ? { ...listener, address: "0.0.0.0" } : listener,
+	);
+	expect((await app.fetch(request)).status).toBe(403);
+	expect(request.bodyUsed).toBe(when === "after");
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("rejects queries, non-JSON bodies and aborted requests before dispatch", async () => {
+	const { app, headers, dispatch } = await fixture();
+	const body = JSON.stringify({ repositoryIdentity: "fixture", operation: decide });
+	const init = { method: "POST", headers, body };
+	expect((await app.request(`${endpoint}?after=1`, init)).status).toBe(400);
+	expect((await app.request(endpoint, { ...init, signal: AbortSignal.abort() })).status).toBe(400);
+	headers.set("Content-Type", "text/plain");
+	expect((await app.request(endpoint, init)).status).toBe(400);
 	expect(dispatch).not.toHaveBeenCalled();
 });
 

@@ -190,7 +190,7 @@ function replaceHead(
 	owner: string,
 	previous: Head | undefined,
 	next: Head,
-	input: Registration,
+	input: Pick<LearningReviewProposal, "dependencies">,
 ) {
 	if (previous) {
 		db.prepare(
@@ -392,7 +392,32 @@ function recordCurrentDecision(
 	return updated.state;
 }
 
-/** Local infrastructure only. No decision application, queue delivery, or source text. */
+/** A correction or narrowing needs its own display before the reviewer can approve it. */
+export function previewAmendment(
+	db: Db,
+	read: Reads,
+	repositoryIdentity: string,
+	displayRevision: string,
+	expectedVersion: number,
+) {
+	const current = loadState(db, read, displayRevision, repositoryIdentity, Date.now());
+	if (!current?.state.approvalNeedsRefresh || current.state.version !== expectedVersion)
+		return null;
+	if (current.state.channel !== "review") return null;
+	const previous = db
+		.prepare<[string, string], Head>(
+			`SELECT ${HEAD_COLUMNS} FROM project_learning_review_proposals
+		WHERE owner_stamp = ? AND display_revision = ? AND is_current = 1`,
+		)
+		.get(read.ownerStamp, displayRevision);
+	const display = readDisplay(db, read, displayRevision, repositoryIdentity);
+	if (!previous || !display) return null;
+	const next = { ...previous, displayRevision: randomBytes(32).toString("hex") };
+	replaceHead(db, read.ownerStamp, previous, next, display.proposal);
+	return next.displayRevision;
+}
+
+/** Internal storage operations. They do not apply decisions to recall or write files. */
 export function beginLearningReview(store: PackDeliveryStore, repositoryIdentity: string) {
 	const access = beginLearningAccess(store, repositoryIdentity);
 	return {
@@ -416,12 +441,27 @@ export function beginLearningReview(store: PackDeliveryStore, repositoryIdentity
 					loadState(store.db, read, displayRevision, repositoryIdentity, Date.now())?.state ?? null,
 			);
 		},
-		recordDecision(input: LearningReviewDecisionInput) {
+		recordDecision(input: LearningReviewDecisionInput, viewer?: { approvalToken?: string }) {
 			const normalized = normalizeReviewDecision(input);
 			if (store.db.inTransaction) throw new Error("learning_review_requires_immediate_transaction");
-			return access.useShadowReads((read) =>
-				recordCurrentDecision(store.db, read, normalized, repositoryIdentity),
-			);
+			return access.useShadowReads((read) => {
+				if (
+					viewer &&
+					normalized.decision.action === "approve" &&
+					viewer.approvalToken !==
+						reviewApprovalToken(
+							read.ownerStamp,
+							normalized.displayRevision,
+							normalized.expectedVersion,
+						)
+				)
+					return null;
+				return recordCurrentDecision(store.db, read, normalized, repositoryIdentity);
+			});
 		},
 	};
+}
+
+export function reviewApprovalToken(owner: string, revision: string, version: number) {
+	return opaque(owner, "review-full-detail", revision, version);
 }
