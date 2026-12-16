@@ -145,7 +145,7 @@ it.each([
 it.each(["foreign", "erased"] as const)(
 	"does not spend a slot on a local-scope %s row",
 	async (kind) => {
-		const pass = async (hidden: boolean) => {
+		const pass = async ({ hidden }: { hidden: boolean }) => {
 			if (hidden && kind === "foreign") {
 				const { link } = add("Foreign");
 				store.db
@@ -168,10 +168,10 @@ it.each(["foreign", "erased"] as const)(
 			expect(provider).toHaveBeenCalledExactlyOnceWith("Visible", expect.any(AbortSignal));
 			return results;
 		};
-		const baseline = await pass(false);
+		const baseline = await pass({ hidden: false });
 		store.close();
 		store = open("with-hidden");
-		expect(await pass(true)).toEqual(baseline);
+		expect(await pass({ hidden: true })).toEqual(baseline);
 		expect(baseline[1]?.status).toBe("caught_up");
 	},
 );
