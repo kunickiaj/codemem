@@ -204,26 +204,38 @@ export function expandQuery(query: string): string {
  * Scripts the FTS5 unicode61 tokenizer keeps as one token per run.
  *
  * A CJK run like "内存溢出问题" is indexed as a single token, so a query token
- * such as "溢出" never matches it through MATCH. Those queries need a substring
+ * such as "溢出" never matches it through MATCH. Hangul runs behave the same
+ * way ("검색" inside "한국어검색기능"). Those queries need a substring
  * fallback instead.
  */
-const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const QUERY_SEGMENT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|[A-Za-z0-9_]+/gu;
-const LONG_HAN_RUN = 4;
+const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const QUERY_SEGMENT_RE =
+	/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|[A-Za-z0-9_]+/gu;
+const LONG_SCRIPT_RUN = 4;
 const MAX_FALLBACK_TERMS = 12;
 /**
- * Work budget for the substring fallback's candidate scan. The fallback's
- * instr() tests are a linear scan over title/body/tags text, so the candidate
- * set is bounded before any term matching: at most this many newest rows
- * (created_at order, matching the (active, created_at) index) and at most
- * this many scanned text bytes. Anything outside the window is simply not
- * substring-matched — the indexed FTS path is unaffected. Exports exist for
- * the large-store regression test.
+ * Work budget for the substring fallback. The fallback's instr() tests are a
+ * linear scan over title/body/tags text, so the work per query is bounded
+ * before any term matching, in visits rather than matches:
+ *   1. Visits: at most this many newest rows overall are examined
+ *      (created_at order, matching the (created_at, id) index). The cap is
+ *      applied BEFORE filters, so a selective filtered miss (e.g. a project
+ *      with no rows) cannot walk the whole store: visits stay constant no
+ *      matter how selective the filters are.
+ *   2. Candidates: at most this many newest rows pass the filters — by
+ *      construction at most the visit count.
+ *   3. Bytes: at most this many bytes of title/body/tags text, counted with
+ *      octet_length() (SQLite length() counts characters, which understates
+ *      multibyte text) and enforced as a cumulative budget in SQL, so the
+ *      row that crosses the limit is excluded before any term matching.
+ * Anything outside the window is simply not substring-matched — the indexed
+ * FTS path is unaffected. Exports exist for the large-store regression tests.
  */
-export const MAX_FALLBACK_CANDIDATE_ROWS = 5000;
+export const MAX_FALLBACK_VISIT_ROWS = 5000;
+export const MAX_FALLBACK_CANDIDATE_ROWS = MAX_FALLBACK_VISIT_ROWS;
 export const MAX_FALLBACK_SCAN_BYTES = 8 * 1024 * 1024;
 
-function hasCjkQuery(query: string): boolean {
+function hasFallbackScriptQuery(query: string): boolean {
 	return CJK_SCRIPT_RE.test(query);
 }
 
@@ -242,11 +254,23 @@ function isIgnoredAsciiSegment(segment: string): boolean {
 	return FTS5_OPERATORS.has(lowered) || SEARCH_QUERY_STOP_WORDS.has(lowered);
 }
 
+/** Evenly spread `cap` picks across items so head and tail both survive. */
+function spreadCap<T>(items: T[], cap: number): T[] {
+	if (items.length <= cap) return items;
+	const picked: T[] = [];
+	for (let slot = 0; slot < cap; slot += 1) {
+		const index = Math.round((slot * (items.length - 1)) / (cap - 1));
+		const item = items[index];
+		if (item !== undefined && !picked.includes(item)) picked.push(item);
+	}
+	return picked;
+}
+
 function substringTerms(query: string): string[] {
 	const segments = query.match(QUERY_SEGMENT_RE) ?? [];
 	const terms: string[] = [];
 	for (const segment of segments) {
-		if (/^[\p{Script=Han}]+$/u.test(segment) && segment.length > LONG_HAN_RUN) {
+		if (/^[\p{Script=Han}\p{Script=Hangul}]+$/u.test(segment) && segment.length > LONG_SCRIPT_RUN) {
 			for (let index = 0; index + 1 < segment.length; index += 1) {
 				terms.push(segment.slice(index, index + 2));
 			}
@@ -259,7 +283,9 @@ function substringTerms(query: string): string[] {
 		const single = query.trim();
 		return single.length === 1 ? [single] : [];
 	}
-	return unique.slice(0, MAX_FALLBACK_TERMS);
+	// Spread the allowance across the whole query instead of keeping only the
+	// head: a row matching solely a late fragment must still be reachable.
+	return spreadCap(unique, MAX_FALLBACK_TERMS);
 }
 
 /**
@@ -1018,7 +1044,7 @@ export function search(
 ): MemoryResult[] {
 	const effectiveQuery = sanitizeSearchQuery(query).clean_query;
 	let primary = searchOnce(store, effectiveQuery, limit, filters, eligible, summarySessionId);
-	if (primary.length === 0 && hasCjkQuery(effectiveQuery)) {
+	if (primary.length === 0 && hasFallbackScriptQuery(effectiveQuery)) {
 		primary = searchFallbackResults(
 			store,
 			effectiveQuery,
@@ -1204,14 +1230,15 @@ function fallbackMatchClause(terms: string[]): string {
  * every column hit adds to the score, mirroring the OR semantics of the lexical
  * path. Filters and continuity clauses are the same ones the FTS path binds.
  *
- * Work is bounded before any term matching: a candidate-id step first walks the
- * filtered rows in created_at order (index order, no sort), stopping at
- * MAX_FALLBACK_CANDIDATE_ROWS rows or MAX_FALLBACK_SCAN_BYTES of scanned text,
- * whichever comes first. Only those candidates pay the instr() cost, so a miss
- * on a large store stays proportional to the budget instead of the whole corpus.
- * Matches beyond the window are not returned by this path; the indexed FTS path
- * is unaffected. The candidate step is deliberately separate so a future union
- * of FTS and substring results can reuse the same bounded candidate set.
+ * Work is bounded before any term matching, in a single statement (one read
+ * snapshot): a newest-rows subquery caps rows VISITED at
+ * MAX_FALLBACK_VISIT_ROWS before filters run, so a selective filtered miss
+ * costs O(visit cap) instead of walking the newest-first stream to
+ * exhaustion. Filters then apply inside that window, and a cumulative
+ * octet_length() window budget (MAX_FALLBACK_SCAN_BYTES) excludes the row
+ * that crosses the byte limit before it reaches term matching. Only rows
+ * inside both budgets pay the instr() cost. Matches beyond the window are
+ * not returned by this path; the indexed FTS path is unaffected.
  */
 function searchFallbackResults(
 	store: StoreHandle,
@@ -1233,50 +1260,59 @@ function searchFallbackResults(
 		? "JOIN sessions ON sessions.id = memory_items.session_id"
 		: "";
 
-	// Candidate step: newest-first walk over filtered rows using the
-	// (created_at, id) index order; stop at the row and byte budgets.
-	const candidateSql = `
-		SELECT memory_items.id AS id,
-		(length(COALESCE(memory_items.title, ''))
-		+ length(COALESCE(memory_items.body_text, ''))
-		+ length(COALESCE(memory_items.tags_text, ''))) AS bytes
-		FROM memory_items
-		${joinClause}
-		WHERE ${["memory_items.active = 1", ...filterResult.clauses, ...continuityFilter.clauses].join(
-			" AND ",
-		)}
-		ORDER BY memory_items.created_at DESC, memory_items.id DESC
-	`;
-	const candidateIds: number[] = [];
-	let scannedBytes = 0;
-	const candidateStmt = store.db.prepare(candidateSql);
-	for (const row of candidateStmt.iterate(
-		...filterResult.params,
-		...continuityFilter.params,
-	) as unknown as Iterable<{ id: number; bytes: number }>) {
-		if (candidateIds.length >= MAX_FALLBACK_CANDIDATE_ROWS) break;
-		candidateIds.push(row.id);
-		scannedBytes += row.bytes ?? 0;
-		if (scannedBytes >= MAX_FALLBACK_SCAN_BYTES) break;
-	}
-	if (candidateIds.length === 0) return [];
-
-	// Named placeholders keep term/id binding independent of clause layout.
-	const params: Record<string, unknown> = { lim: queryLimit };
+	// Single statement, single read snapshot: candidate selection (visit cap,
+	// filters, cumulative byte budget) and the result fetch read the same row
+	// versions, so a row another connection deactivates or rescopes mid-query
+	// can never be returned in a version that no longer passes the filters.
+	// Filter clauses bind positionally (?); this statement binds by name so
+	// the term placeholders (@fN) can be reused across score/match clauses.
+	const allFilterClauses = [...filterResult.clauses, ...continuityFilter.clauses];
+	const allFilterParams: unknown[] = [...filterResult.params, ...continuityFilter.params];
+	const params: Record<string, unknown> = {
+		visitCap: MAX_FALLBACK_VISIT_ROWS,
+		maxBytes: MAX_FALLBACK_SCAN_BYTES,
+		lim: queryLimit,
+	};
+	let filterParamIndex = 0;
+	const namedFilterClauses = allFilterClauses.map((clause) =>
+		clause.replace(/\?/g, () => {
+			const name = `w${filterParamIndex}`;
+			params[name] = allFilterParams[filterParamIndex];
+			filterParamIndex += 1;
+			return `@${name}`;
+		}),
+	);
 	terms.forEach((term, index) => {
 		params[`f${index}`] = term;
 	});
-	candidateIds.forEach((id, index) => {
-		params[`id${index}`] = id;
-	});
-	const idPlaceholders = candidateIds.map((_, index) => `@id${index}`).join(", ");
+	const byteExpr = `(octet_length(COALESCE(memory_items.title, ''))
+		+ octet_length(COALESCE(memory_items.body_text, ''))
+		+ octet_length(COALESCE(memory_items.tags_text, '')))`;
+	const whereFilters = ["memory_items.active = 1", ...namedFilterClauses].join(" AND ");
 
 	const sql = `
+		WITH newest AS (
+			SELECT memory_items.id AS id
+			FROM memory_items
+			ORDER BY memory_items.created_at DESC, memory_items.id DESC
+			LIMIT @visitCap
+		),
+		candidates AS (
+			SELECT memory_items.*,
+				SUM(${byteExpr}) OVER (
+					ORDER BY memory_items.created_at DESC, memory_items.id DESC
+					ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+				) AS cum_bytes
+			FROM newest
+			JOIN memory_items ON memory_items.id = newest.id
+			${joinClause}
+			WHERE ${whereFilters}
+		)
 		SELECT memory_items.*,
 			${fallbackScoreExpression(terms)} AS score,
 			(1.0 / (1.0 + ((julianday('now') - julianday(memory_items.created_at)) / 7.0))) AS recency
-		FROM memory_items
-		WHERE memory_items.id IN (${idPlaceholders}) AND (${fallbackMatchClause(terms)})
+		FROM candidates AS memory_items
+		WHERE cum_bytes <= @maxBytes AND (${fallbackMatchClause(terms)})
 		ORDER BY (score * 1.5 + recency) DESC, memory_items.created_at DESC, memory_items.id DESC
 		LIMIT @lim
 	`;

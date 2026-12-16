@@ -2354,3 +2354,136 @@ describe("CJK substring fallback bounds", () => {
 		expect(store.search("溢出").map((item) => item.id)).toContain(newestNeedle);
 	}, 30_000);
 });
+
+describe("CJK substring fallback visit and byte budgets", () => {
+	let directory: string;
+	let store: MemoryStore;
+
+	beforeEach(() => {
+		directory = mkdtempSync(join(tmpdir(), "codemem-cjk-budgets-"));
+		store = new MemoryStore(join(directory, "test.sqlite"), {
+			keysDir: join(directory, "keys"),
+		});
+	});
+
+	afterEach(() => {
+		store.close();
+		rmSync(directory, { recursive: true, force: true });
+	});
+	it("caps fallback visits before filtering on a selective project miss", () => {
+		const sessionA = insertTestSession(store.db);
+		store.db.prepare("UPDATE sessions SET project = ? WHERE id = ?").run("proj-a", sessionA);
+		const sessionB = insertTestSession(store.db);
+		store.db.prepare("UPDATE sessions SET project = ? WHERE id = ?").run("proj-b", sessionB);
+		const insert = store.db.prepare(
+			`INSERT INTO memory_items(session_id, kind, title, body_text, confidence,
+					tags_text, active, created_at, updated_at, metadata_json, rev, visibility, scope_id)
+				 VALUES (?, 'discovery', ?, ?, 0.5, '', 1, ?, ?, '{}', 1, 'shared', 'local-default')`,
+		);
+		const oldestCreated = "2026-01-01T00:00:00.000Z";
+		const newestCreated = "2026-12-01T00:00:00.000Z";
+		store.db.transaction(() => {
+			// The needle is in proj-b but older than the newest-visit window.
+			// Visits are capped BEFORE filters (MAX_FALLBACK_CANDIDATE_ROWS is
+			// the visit cap), so this selective miss cannot walk the whole
+			// store newest-first looking for proj-b rows.
+			insert.run(sessionB, "内存溢出问题处理", "unrelated", oldestCreated, oldestCreated);
+			const total = MAX_FALLBACK_CANDIDATE_ROWS + 50;
+			for (let index = 1; index < total; index += 1) {
+				insert.run(sessionA, `filler row ${index}`, "unrelated", newestCreated, newestCreated);
+			}
+		})();
+
+		expect(store.search("溢出", 10, { project: "proj-b" })).toEqual([]);
+	}, 30_000);
+
+	it("enforces the fallback byte budget in octets, excluding the crossing row", () => {
+		const sessionId = insertTestSession(store.db);
+		// ~2.9M CJK chars is 2.9M characters (under a char-counted budget) but
+		// ~8.7MB of octets (over the 8MiB budget). The term matches at the very
+		// start of the body, so a char-counted budget — or one that admits the
+		// row crossing the limit — would wrongly return this row.
+		const body = `溢出${"中".repeat(2_900_000)}`;
+		store.db
+			.prepare(
+				`INSERT INTO memory_items(session_id, kind, title, body_text, confidence,
+					tags_text, active, created_at, updated_at, metadata_json, rev, visibility, scope_id)
+			 VALUES (?, 'discovery', ?, ?, 0.5, '', 1, ?, ?, '{}', 1, 'shared', 'local-default')`,
+			)
+			.run(
+				sessionId,
+				"内存相关的记录",
+				body,
+				"2026-12-01T00:00:00.000Z",
+				"2026-12-01T00:00:00.000Z",
+			);
+
+		expect(store.search("溢出")).toEqual([]);
+	}, 30_000);
+
+	it("does not return inactive rows from the fallback fetch", () => {
+		const sessionId = insertTestSession(store.db);
+		store.db
+			.prepare(
+				`INSERT INTO memory_items(session_id, kind, title, body_text, confidence,
+					tags_text, active, created_at, updated_at, metadata_json, rev, visibility, scope_id)
+			 VALUES (?, 'discovery', ?, ?, 0.5, '', 0, ?, ?, '{}', 1, 'shared', 'local-default')`,
+			)
+			.run(
+				sessionId,
+				"内存溢出问题处理",
+				"unrelated",
+				"2026-12-01T00:00:00.000Z",
+				"2026-12-01T00:00:00.000Z",
+			);
+
+		// Candidate selection and result fetch share one statement/snapshot,
+		// so the fetch cannot resurrect a row the filters reject.
+		expect(store.search("溢出")).toEqual([]);
+	});
+});
+
+describe("CJK substring fallback term selection", () => {
+	let directory: string;
+	let store: MemoryStore;
+
+	beforeEach(() => {
+		directory = mkdtempSync(join(tmpdir(), "codemem-cjk-terms-"));
+		store = new MemoryStore(join(directory, "test.sqlite"), {
+			keysDir: join(directory, "keys"),
+		});
+	});
+
+	afterEach(() => {
+		store.close();
+		rmSync(directory, { recursive: true, force: true });
+	});
+
+	it("matches a Hangul term inside a longer indexed run", () => {
+		const id = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "한국어검색기능 개선 기록",
+			body: "unrelated",
+		});
+
+		// unicode61 indexes the whole Hangul run as one token, so MATCH cannot
+		// answer "검색"; the fallback must run for Hangul queries too.
+		const results = store.search("검색");
+		expect(results.map((item) => item.id)).toEqual([id]);
+		expect(results[0]?.score).toBe(1);
+		// Longer Hangul runs decompose into bigrams like Han runs (4 title hits).
+		expect(store.search("한국어검색")[0]?.score).toBe(4);
+	});
+
+	it("keeps tail bigrams when the fallback term cap trims the head", () => {
+		const id = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "unrelated",
+			body: "终局落点在柳青完成时确认",
+		});
+
+		// 14-char query -> 13 bigrams, over the 12-term cap. This row contains
+		// only the last bigram (柳青); a head-only cap would miss it entirely.
+		expect(store.search("春夏秋冬梅兰竹菊松柏枫杨柳青").map((item) => item.id)).toEqual([id]);
+	});
+});
