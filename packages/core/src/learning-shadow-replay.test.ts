@@ -1,0 +1,409 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beginLearningAccess } from "./learning-access.js";
+import {
+	type LearningApplicability,
+	type LearningProvenance,
+	recordLearningApplicability,
+} from "./learning-claim-store.js";
+import {
+	type LearningShadowAuthority,
+	type LearningShadowReplayRequest,
+	replayLearningShadowPack,
+} from "./learning-shadow-replay.js";
+import type { LearningEventLink } from "./learning-signals.js";
+import { buildMemoryPackWithTrace } from "./pack.js";
+import { packArtifactMemoryIds } from "./pack-memory-ids.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { MemoryStore } from "./store.js";
+import type { MemoryItemResponse } from "./types.js";
+
+const REPO = "synthetic/shadow-repo";
+const NOW = "2026-04-01T00:00:00.000Z";
+const END = "2026-04-02T00:00:00.000Z";
+const AUTOMATIC = { source: "opencode", hostSessionId: "shadow-replay-fixture" } as const;
+const RENDERING = { compressionMode: "off" } as const;
+const GENERAL: LearningApplicability = {
+	version: 1,
+	validFrom: NOW,
+	validUntil: null,
+	projectKey: REPO,
+	taskKey: null,
+	tool: null,
+	toolVersion: null,
+	branch: null,
+	environment: null,
+};
+const REQUEST: LearningShadowReplayRequest = {
+	repositoryIdentity: REPO,
+	conditions: { taskKey: "validation", tool: "inspect", toolVersion: "2" },
+	workingSetPaths: ["src/validate.ts"],
+	rendering: RENDERING,
+};
+const OLD = "Enable checks manually.";
+const NEW = "Checks run by default.";
+const RATIONALE = "Keep prompt generation fast.";
+
+let store: MemoryStore;
+let access: ReturnType<typeof beginLearningAccess>;
+let session: number;
+let originals: Map<string, LearningEventLink>;
+
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(NOW));
+	store = new MemoryStore(":memory:");
+	session = store.getOrCreateSessionForOpencodeSession({
+		opencodeSessionId: AUTOMATIC.hostSessionId,
+		project: "fixture",
+	});
+	store.db
+		.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?")
+		.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: REPO }), session);
+	access = beginLearningAccess(store, REPO);
+	originals = new Map();
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+	store.close();
+});
+
+function memory(title: string, text: string, options: { file?: string } = {}) {
+	const id = store.remember(
+		session,
+		"decision",
+		title,
+		text,
+		0.9,
+		[],
+		{
+			visibility: "private",
+			actor_id: store.actorId,
+			files_modified: options.file ? [options.file] : [],
+		},
+		{ replicate: false, onCreated: () => {} },
+	);
+	const item = store.get(id);
+	if (!item?.import_key) throw new Error("Expected import key");
+	return item;
+}
+
+function record(
+	item: MemoryItemResponse,
+	key: string,
+	excerpt: string,
+	options: {
+		applicability?: LearningApplicability;
+		replaces?: string;
+		evidence?: LearningProvenance;
+	} = {},
+) {
+	const start = item.body_text.indexOf(excerpt);
+	if (!item.import_key || start < 0) throw new Error("Expected exact text in fixture");
+	const span = {
+		memoryImportKey: item.import_key,
+		memoryRev: item.rev,
+		field: "body_text" as const,
+		start,
+		end: start + excerpt.length,
+	};
+	const source: LearningProvenance = {
+		span,
+		origin: "correction",
+		eventId: key,
+		rootInteractionId: key,
+		sessionKey: null,
+	};
+	const evidence = options.evidence ?? source;
+	const sourceProofs = [source, evidence].map((item) => {
+		const observed = access.readSource(item.span, item);
+		if (!observed) throw new Error("Expected fixture proof");
+		return observed.proof;
+	});
+	const id = access.write({
+		claim: { claimKey: key, claimRev: 1, source },
+		applicability: [options.applicability ?? GENERAL],
+		sourceProofs,
+		evidence: [{ stance: "supports", source: evidence }],
+		relationships: options.replaces
+			? [
+					{
+						toRevisionId: options.replaces,
+						evidenceIndex: 0,
+						kind: "supersedes",
+						reasonCode: "explicit_revision",
+					},
+				]
+			: [],
+	});
+	originals.set(id, {
+		span,
+		eventId: key,
+		rootInteractionId: key,
+		excerpt,
+		actor: "user",
+		kind: "correction",
+	});
+	return { id, source };
+}
+
+function authority(validUntil: string | null = null): LearningShadowAuthority {
+	return {
+		claim: (_source, id) => ({ incidentKey: null, original: originals.get(id) ?? null }),
+		separable: () => true,
+		link: ({ relationship, fromVersion, toVersion }) => ({
+			validUntil,
+			proof: {
+				fromRevisionId: relationship.fromRevisionId,
+				toRevisionId: relationship.toRevisionId,
+				evidenceId: relationship.evidenceId,
+				kind: "supersedes",
+				fromApplicabilityVersion: fromVersion,
+				toApplicabilityVersion: toVersion,
+				basis: "explicit_revision",
+				proofId: "independent-fixture-proof",
+			},
+		}),
+	};
+}
+
+function baseline(query = "Shipping checklist", limit = 1) {
+	return buildMemoryPackWithTrace(
+		store,
+		query,
+		limit,
+		null,
+		undefined,
+		undefined,
+		RENDERING,
+		AUTOMATIC,
+	);
+}
+
+function replacement(options: { expires?: string; evidence?: LearningProvenance } = {}) {
+	const old = memory("Shipping checklist", `${OLD} ${RATIONALE} Unverified trailing text.`);
+	const newer = memory("Validation default", NEW);
+	const previous = record(old, "old", OLD);
+	record(old, "rationale", RATIONALE);
+	const successor = record(newer, "new", NEW, {
+		replaces: previous.id,
+		evidence: options.evidence,
+		applicability: {
+			...GENERAL,
+			tool: "inspect",
+			toolVersion: "2",
+			validUntil: options.expires ?? null,
+		},
+	});
+	return { old, newer, successor, base: baseline() };
+}
+
+test.each(["task", "working set"] as const)(
+	"adds a precomputed %s match outside top K without the tool word",
+	(match) => {
+		const ordinary = memory("Shipping checklist", "Keep the deploy window short.");
+		const replacement = memory("Validation default", NEW, {
+			file: match === "working set" ? "src/validate.ts" : undefined,
+		});
+		record(replacement, "new", NEW, {
+			applicability: {
+				...GENERAL,
+				taskKey: match === "task" ? "validation" : null,
+				tool: "inspect",
+				toolVersion: "2",
+			},
+		});
+		const base = baseline();
+		expect(packArtifactMemoryIds(base)).not.toContain(replacement.id);
+		const before = JSON.stringify(base);
+		const counts = () =>
+			store.db
+				.prepare(`SELECT
+		(SELECT count(*) FROM usage_events) AS usage, (SELECT count(*) FROM learning_source_refs) AS refs`)
+				.get();
+		const prior = counts();
+		const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+		expect(shadow?.item_ids).toEqual([ordinary.id, replacement.id]);
+		expect(shadow?.pack_text).toContain(NEW);
+		expect(shadow?.pack_text).toContain("Keep the deploy window short.");
+		expect(JSON.stringify(base)).toBe(before);
+		expect(counts()).toEqual(prior);
+		const noMatch = {
+			...REQUEST,
+			workingSetPaths: ["src/validation.ts"],
+			conditions: { ...REQUEST.conditions, taskKey: "deploy" },
+		};
+		expect(replayLearningShadowPack(store, base, noMatch, authority())?.item_ids).toEqual([
+			ordinary.id,
+		]);
+	},
+);
+
+test("walks incoming replacement edges and preserves other claims on the same memory", () => {
+	const { old, newer, successor, base } = replacement();
+	const latest = memory("Independent later validation", "Checks are now always on.");
+	record(latest, "latest", "Checks are now always on.", {
+		replaces: successor.id,
+		applicability: { ...GENERAL, tool: "inspect", toolVersion: "2" },
+	});
+	expect(packArtifactMemoryIds(base)).not.toContain(newer.id);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.item_ids).toEqual([old.id, latest.id]);
+	expect(shadow?.pack_text).toContain(RATIONALE);
+	expect(shadow?.pack_text).toContain("Checks are now always on.");
+	expect(shadow?.pack_text).not.toMatch(
+		/Enable checks manually|Checks run by default|Unverified trailing/,
+	);
+});
+
+test("revalidates outgoing endpoints and their sibling claims even when only the successor was retrieved", () => {
+	const { old, newer } = replacement();
+	const base = baseline("Validation default");
+	expect(base.response.item_ids).toContain(newer.id);
+	expect(base.response.item_ids).not.toContain(old.id);
+	const verifier = authority();
+	const claim = vi.fn(verifier.claim);
+	const link = vi.fn(verifier.link);
+	expect(
+		replayLearningShadowPack(store, base, REQUEST, { ...verifier, claim, link })?.item_ids,
+	).toEqual([newer.id]);
+	expect(
+		claim.mock.calls.filter(([source]) => source.span.memoryImportKey === old.import_key),
+	).toHaveLength(2);
+	expect(link).toHaveBeenCalledTimes(1);
+});
+
+test("changing current checkout facts and disabling an active proof both recompute from the same baseline", () => {
+	const { base, newer } = replacement();
+	const verifier = authority();
+	expect(replayLearningShadowPack(store, base, REQUEST, verifier)?.item_ids).toContain(newer.id);
+	const withVersion = (toolVersion: string | null) => ({
+		...REQUEST,
+		conditions: { ...REQUEST.conditions, toolVersion },
+	});
+	const v1 = replayLearningShadowPack(store, base, withVersion("1"), verifier);
+	expect(v1?.pack_text).toContain(OLD);
+	expect(v1?.pack_text).not.toContain(NEW);
+	const missing = replayLearningShadowPack(store, base, withVersion(null), verifier);
+	expect(missing?.pack_text).toContain(RATIONALE);
+	expect(missing?.pack_text).not.toMatch(/Enable checks manually|Checks run by default/);
+	const withdrawn = replayLearningShadowPack(store, base, REQUEST, {
+		...verifier,
+		link: () => null,
+	});
+	expect(withdrawn?.pack_text).toContain(OLD);
+	expect(withdrawn?.item_ids).not.toContain(newer.id);
+});
+
+test("stale cached text cannot reenter through ordinary fallback after source revision invalidation", () => {
+	const { old, base } = replacement();
+	expect(base.response.pack_text).toContain(OLD);
+	store.db
+		.prepare("UPDATE memory_items SET body_text = ?, rev = rev + 1 WHERE id = ?")
+		.run("New unverified body.", old.id);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.item_ids).toEqual([]);
+	expect(shadow?.pack_text).not.toMatch(/Enable checks manually|New unverified body/);
+});
+
+test("ambiguous current applicability versions make replay unavailable", () => {
+	const { successor, base } = replacement();
+	recordLearningApplicability(store.db, successor.id, {
+		...GENERAL,
+		version: 2,
+		tool: "inspect",
+		toolVersion: "2",
+	});
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())).toBeNull();
+});
+
+test("raw current text is no substitute for an independently verified excerpt", () => {
+	const { successor, base, newer } = replacement();
+	originals.delete(successor.id);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.item_ids).not.toContain(newer.id);
+	expect(shadow?.pack_text).toContain(RATIONALE);
+	expect(shadow?.pack_text).not.toMatch(/Enable checks manually|Checks run by default/);
+});
+
+test("withdrawal of contributing evidence invalidates replay even when both endpoint memories remain readable", () => {
+	const evidence = record(
+		memory("Independent attestation", "Separate proof evidence."),
+		"evidence",
+		"Separate proof evidence.",
+	);
+	const { newer, base } = replacement({ evidence: evidence.source });
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())?.item_ids).toContain(newer.id);
+	store.db
+		.prepare(
+			"UPDATE memory_items SET scope_id = 'withdrawn' WHERE id = (SELECT id FROM memory_items WHERE import_key = ?)",
+		)
+		.run(evidence.source.span.memoryImportKey);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.item_ids).not.toContain(newer.id);
+	expect(shadow?.pack_text).not.toMatch(/Separate proof evidence|Unverified trailing/);
+});
+
+test("ordinary baseline hints are reauthorized in the exact repository before reuse", () => {
+	const ordinary = memory("Shipping checklist", "Allowed ordinary instruction.");
+	const base = baseline();
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())?.pack_text).toContain(
+		"Allowed ordinary instruction.",
+	);
+	store.db
+		.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?")
+		.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: "different/shadow-repo" }), session);
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())?.item_ids).not.toContain(
+		ordinary.id,
+	);
+});
+
+test.each(["applicability", "proof"] as const)(
+	"%s expiry stops suppression at the exclusive end, including mid-build",
+	(basis) => {
+		const { base } = replacement({ expires: basis === "applicability" ? END : undefined });
+		const verifier = authority(basis === "proof" ? END : null);
+		expect(replayLearningShadowPack(store, base, REQUEST, verifier)?.pack_text).toContain(NEW);
+		const crossesExpiry: LearningShadowAuthority = {
+			...verifier,
+			separable: () => {
+				vi.setSystemTime(new Date(END));
+				return true;
+			},
+		};
+		expect(replayLearningShadowPack(store, base, REQUEST, crossesExpiry)).toBeNull();
+		const expired = replayLearningShadowPack(store, base, REQUEST, verifier);
+		expect(expired?.pack_text).toContain(OLD);
+		expect(expired?.pack_text).not.toContain(NEW);
+	},
+);
+
+test("an identity change during the guarded build refuses the result", () => {
+	const { base } = replacement();
+	const current = vi.spyOn(store, "hasCurrentIdentity");
+	const verifier = {
+		...authority(),
+		separable: () => {
+			current.mockReturnValue(false);
+			return true;
+		},
+	};
+	expect(() => replayLearningShadowPack(store, base, REQUEST, verifier)).toThrow();
+});
+
+test("an oversized graph fails closed before calling the independent verifier", () => {
+	const { old, base } = replacement();
+	store.db
+		.prepare(`
+		WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<129)
+		INSERT INTO learning_claim_revisions(revision_id,claim_key,claim_rev,memory_import_key,memory_rev,field,span_start,span_end,origin)
+		SELECT 'extra-'||n, 'extra-'||n, 1, ?, 1, 'body_text', 0, 1, 'unknown' FROM ids
+	`)
+		.run(old.import_key);
+	const verify = vi.fn(authority().claim);
+	expect(
+		replayLearningShadowPack(store, base, REQUEST, { ...authority(), claim: verify }),
+	).toBeNull();
+	expect(verify).not.toHaveBeenCalled();
+});
