@@ -11,6 +11,7 @@
 
 import type { Database } from "better-sqlite3";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
+import { installLearningRetrySchema } from "./learning-retry-schema.js";
 import { repositoryIdentitySql } from "./project.js";
 
 export interface SchemaMigration {
@@ -366,6 +367,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				END;
 			`);
 		},
+	},
+	{
+		id: 4,
+		name: "local_learning_retry_slots",
+		// Only the unreleased shadow harness consumed inline retries. Earlier
+		// releases never run this processor, so ordinary clients can still open.
+		up: installLearningRetrySchema,
 	},
 ];
 

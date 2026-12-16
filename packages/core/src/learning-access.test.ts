@@ -884,6 +884,12 @@ it("installs migration 2 on a store that transitioned before it had learning era
 		DROP TABLE project_learning_review_decisions;
 		DROP TABLE project_learning_review_dependencies;
 		DROP TABLE project_learning_review_proposals;
+		DROP TRIGGER project_learning_purge_erased_retry;
+		DROP TRIGGER project_learning_purge_changed_retry;
+		DROP TABLE project_learning_retry_slots;
+		DROP TRIGGER project_learning_checkpoint_insert_generation;
+		DROP TRIGGER project_learning_checkpoint_update_generation;
+		ALTER TABLE learning_checkpoints DROP COLUMN last_write_generation;
 		DROP TRIGGER project_learning_guard_memory_insert;
 		DROP TRIGGER project_learning_guard_memory_update;
 		DROP TRIGGER project_learning_guard_session_insert;

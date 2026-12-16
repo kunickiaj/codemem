@@ -19,6 +19,7 @@ import {
 	recordLearningClaimRelationship,
 	recordLearningClaimRevision,
 } from "./learning-claim-store.js";
+import { learningProcessorKey } from "./learning-retry-schema.js";
 import type { LearningSignal, LearningSpan } from "./learning-signals.js";
 import { hasRecordedLocalCreation } from "./memory-creation-provenance.js";
 import { retainedMemoryTombstoneClock } from "./memory-tombstones.js";
@@ -36,7 +37,18 @@ import { ownershipFilterContext } from "./search.js";
 type CheckpointAdvance = Parameters<typeof advanceLearningCheckpoint>[2] & {
 	processorKey: string;
 	scanned?: ScanRow;
+	retry?: null;
 };
+
+type StoredRetry = {
+	id: number;
+	rev: number;
+	failures: number;
+	at?: number;
+	bindingStamp: string;
+};
+type RetryState = Omit<StoredRetry, "bindingStamp"> & { bindingStamp?: string };
+type RetryFallback = { inherited: RetryState; firstFailure: StoredRetry };
 
 export interface LearningBatch {
 	claim: LearningClaimRevisionInput;
@@ -126,7 +138,7 @@ class LearningAccess {
 	}
 
 	private checkpointKey(processorKey: string) {
-		return { processorKey: this.token("learning-processor", processorKey), scopeKey: this.owner };
+		return { processorKey: learningProcessorKey(this.storeId, processorKey), scopeKey: this.owner };
 	}
 
 	private sourceRow(span: SourcePointer): SourceRow | undefined {
@@ -394,6 +406,16 @@ class LearningAccess {
 	}
 
 	private advance(checkpoint: CheckpointAdvance) {
+		this.advanceCursor(checkpoint);
+		if (checkpoint.retry === null) {
+			this.db
+				.prepare(`DELETE FROM project_learning_retry_slots
+					WHERE processor_key = @processorKey AND scope_key = @scopeKey`)
+				.run(this.checkpointKey(checkpoint.processorKey));
+		}
+	}
+
+	private advanceCursor(checkpoint: CheckpointAdvance) {
 		const key = this.checkpointKey(checkpoint.processorKey);
 		if (advanceLearningCheckpoint(this.db, key, checkpoint) !== "advanced")
 			throw new Error("learning_checkpoint_conflict");
@@ -409,6 +431,49 @@ class LearningAccess {
 				.get(scanned)
 		)
 			throw new Error("learning_checkpoint_conflict");
+	}
+
+	retryBindingStamp(proof: LearningSourceProof): string {
+		return this.token("learning-retry-binding", proof.proof);
+	}
+
+	private storeRetry(
+		key: ReturnType<LearningAccess["checkpointKey"]>,
+		proposed: StoredRetry,
+		binding: LearningSourceProof,
+		fallback?: RetryFallback,
+	) {
+		const [event, root] = this.matchingProof(binding.source, [binding.proof]) ?? [];
+		// Receipt loss can clear even a bound slot during a provider call
+		// without advancing the checkpoint generation.
+		const state =
+			fallback && !isDeepStrictEqual(this.readRetry(key), fallback.inherited)
+				? fallback.firstFailure
+				: proposed;
+		if (
+			!event?.eventToken ||
+			!root?.eventToken ||
+			event.memoryId !== state.id ||
+			binding.source.span.memoryRev !== state.rev ||
+			this.retryBindingStamp(binding) !== state.bindingStamp
+		)
+			throw new Error(UNAVAILABLE);
+		this.db
+			.prepare(`INSERT INTO project_learning_retry_slots
+				(processor_key, scope_key, memory_id, memory_rev, binding_stamp, event_token, root_token, failures, retry_at)
+				VALUES (@processorKey, @scopeKey, @id, @rev, @bindingStamp, @eventToken, @rootToken, @failures, @at)
+				ON CONFLICT (processor_key, scope_key) DO UPDATE SET memory_id = excluded.memory_id,
+					memory_rev = excluded.memory_rev, binding_stamp = excluded.binding_stamp,
+					event_token = excluded.event_token, root_token = excluded.root_token,
+					failures = excluded.failures, retry_at = excluded.retry_at`)
+			.run({
+				...key,
+				...state,
+				eventToken: event.eventToken,
+				rootToken: root.eventToken,
+				at: state.at ?? null,
+			});
+		return state;
 	}
 
 	/** Metadata only. The scan is not a grant to read or send a source. */
@@ -616,8 +681,62 @@ class LearningAccess {
 		});
 	}
 
+	writeRetryCheckpoint(
+		checkpoint: CheckpointAdvance & { expectedSlot?: RetryState | null },
+		retry: StoredRetry,
+		binding: LearningSourceProof,
+		fallback?: RetryFallback,
+	) {
+		return this.current(() => {
+			const key = this.checkpointKey(checkpoint.processorKey);
+			// A receipt can disappear without advancing the scan generation.
+			if (
+				"expectedSlot" in checkpoint &&
+				!isDeepStrictEqual(this.readRetry(key) ?? null, checkpoint.expectedSlot)
+			)
+				throw new Error("learning_checkpoint_conflict");
+			this.advanceCursor(checkpoint);
+			return this.storeRetry(key, retry, binding, fallback);
+		});
+	}
+
 	readCheckpoint(processorKey: string) {
 		return this.current(() => readLearningCheckpoint(this.db, this.checkpointKey(processorKey)));
+	}
+
+	readShadowProgress(processorKey: string) {
+		return this.current(() => {
+			const key = this.checkpointKey(processorKey);
+			const checkpoint = readLearningCheckpoint(this.db, key);
+			const retry = this.readRetry(key);
+			const lastWrite = this.db
+				.prepare<typeof key, { generation: number }>(
+					`SELECT last_write_generation AS generation FROM learning_checkpoints
+				WHERE processor_key = @processorKey AND scope_key = @scopeKey`,
+				)
+				.get(key);
+			return {
+				checkpoint,
+				retry,
+				lastWriteGeneration: lastWrite?.generation ?? 0,
+			};
+		});
+	}
+
+	private readRetry(key: ReturnType<LearningAccess["checkpointKey"]>) {
+		const row = this.db
+			.prepare<
+				typeof key,
+				Omit<StoredRetry, "at" | "bindingStamp"> & {
+					at: number | null;
+					bindingStamp: string | null;
+				}
+			>(
+				`SELECT memory_id AS id, memory_rev AS rev, failures, retry_at AS at, binding_stamp AS bindingStamp
+				FROM project_learning_retry_slots WHERE processor_key = @processorKey AND scope_key = @scopeKey`,
+			)
+			.get(key);
+		return readRetryState(row);
 	}
 
 	private shadowMemory(id: number) {
@@ -691,6 +810,23 @@ class LearningAccess {
 			}
 		});
 	}
+}
+
+function readRetryState(
+	row:
+		| (Omit<StoredRetry, "at" | "bindingStamp"> & {
+				at: number | null;
+				bindingStamp: string | null;
+		  })
+		| undefined,
+): RetryState | undefined {
+	if (!row) return;
+	const { at, bindingStamp, ...state } = row;
+	return {
+		...state,
+		...(at === null ? {} : { at }),
+		...(bindingStamp === null ? {} : { bindingStamp }),
+	};
 }
 
 function containsSpan(row: SourceRow, { field, start, end }: LearningSpan) {
