@@ -256,39 +256,43 @@ function budgetStandardPack(
 	timelineItems: MemoryResult[],
 	observationItems: MemoryResult[],
 	clusterState: ClusterCompressionState,
-	options: { tokenBudget: number; includeRelatedIds: boolean },
+	options: {
+		tokenBudget: number;
+		includeRelatedIds: boolean;
+		preferredIds?: ReadonlySet<number>;
+		overflow?: "skip";
+	},
 ): [MemoryResult[], MemoryResult[], MemoryResult[]] {
-	const budgetedSummary: MemoryResult[] = [];
-	for (const item of summaryItems) {
-		const candidate = renderStandardPack([...budgetedSummary, item], [], [], clusterState, options);
-		if (!fitsTokenBudget(candidate, options.tokenBudget)) break;
-		budgetedSummary.push(item);
+	const { preferredIds, ...budget } = options;
+	const preferred = (item: MemoryResult) => preferredIds?.has(item.id) === true;
+	// Shadow replay reserves space for verified replacements across section boundaries.
+	const budgeted: [MemoryResult[], MemoryResult[], MemoryResult[]] = preferredIds?.size
+		? budgetStandardPack(
+				summaryItems.filter(preferred),
+				timelineItems.filter(preferred),
+				observationItems.filter(preferred),
+				clusterState,
+				{ ...budget, overflow: "skip" },
+			)
+		: [[], [], []];
+	const sections = [summaryItems, timelineItems, observationItems] as const;
+	for (const index of [0, 1, 2] as const) {
+		const admitted = budgeted[index];
+		for (const item of sections[index]) {
+			if (preferred(item)) continue;
+			admitted.push(item);
+			const candidate = renderStandardPack(...budgeted, clusterState, budget);
+			if (fitsTokenBudget(candidate, budget.tokenBudget)) continue;
+			admitted.pop();
+			if (budget.overflow !== "skip") break;
+		}
+		if (preferredIds?.size) {
+			// Reservation changes admission priority, not the frozen section order.
+			const selected = new Set(admitted);
+			budgeted[index] = sections[index].filter((item) => selected.has(item));
+		}
 	}
-	const budgetedTimeline: MemoryResult[] = [];
-	for (const item of timelineItems) {
-		const candidate = renderStandardPack(
-			budgetedSummary,
-			[...budgetedTimeline, item],
-			[],
-			clusterState,
-			options,
-		);
-		if (!fitsTokenBudget(candidate, options.tokenBudget)) break;
-		budgetedTimeline.push(item);
-	}
-	const budgetedObservations: MemoryResult[] = [];
-	for (const item of observationItems) {
-		const candidate = renderStandardPack(
-			budgetedSummary,
-			budgetedTimeline,
-			[...budgetedObservations, item],
-			clusterState,
-			options,
-		);
-		if (!fitsTokenBudget(candidate, options.tokenBudget)) break;
-		budgetedObservations.push(item);
-	}
-	return [budgetedSummary, budgetedTimeline, budgetedObservations];
+	return budgeted;
 }
 
 function fitsTokenBudget(text: string, tokenBudget: number): boolean {
@@ -428,10 +432,14 @@ interface ClusterCompressionState {
  * Collapse exact duplicates: same kind+title+body → keep first (canonical).
  * Tracks duplicate IDs so support_count can report how many were collapsed.
  */
-function collapseExactDuplicates(items: MemoryResult[], state: DedupeState): MemoryResult[] {
+function collapseExactDuplicates(
+	items: MemoryResult[],
+	state: DedupeState,
+	preserveIds?: ReadonlySet<number>,
+): MemoryResult[] {
 	const collapsed: MemoryResult[] = [];
 	for (const item of items) {
-		const key = exactDedupeKey(item);
+		const key = preserveIds?.has(item.id) ? null : exactDedupeKey(item);
 		if (key === null) {
 			collapsed.push(item);
 			continue;
@@ -1931,6 +1939,7 @@ interface PackAssemblyStage {
 	compactDetailCount: number;
 	compressionMode: PackCompressionMode;
 	candidateExposures: PackCandidateExposure[];
+	preferredIds?: ReadonlySet<number>;
 }
 
 function packTraceMode(retrieval: PackRetrievalStage): PackTraceMode {
@@ -2027,6 +2036,7 @@ function dedupeAndCompressPackSections(
 	modeLabel: PackTraceMode,
 	compressionMode: PackCompressionMode,
 	compact: boolean,
+	preserveIds?: ReadonlySet<number>,
 ): {
 	summaryItems: MemoryResult[];
 	timelineItems: MemoryResult[];
@@ -2038,9 +2048,9 @@ function dedupeAndCompressPackSections(
 		canonicalByKey: new Map(),
 		duplicateIds: new Map(),
 	};
-	const dedupedSummary = collapseExactDuplicates(summaryItems, dedupeState);
-	const dedupedTimeline = collapseExactDuplicates(timelineItems, dedupeState);
-	const dedupedObservations = collapseExactDuplicates(observationItems, dedupeState);
+	const dedupedSummary = collapseExactDuplicates(summaryItems, dedupeState, preserveIds);
+	const dedupedTimeline = collapseExactDuplicates(timelineItems, dedupeState, preserveIds);
+	const dedupedObservations = collapseExactDuplicates(observationItems, dedupeState, preserveIds);
 	const clusterState: ClusterCompressionState = {
 		compressedByRepresentative: new Map(),
 		representativeByCompressedId: new Map(),
@@ -2056,7 +2066,11 @@ function dedupeAndCompressPackSections(
 				]),
 			).values(),
 		];
-		compressClusters(compressionPool, modeLabel, clusterState);
+		compressClusters(
+			preserveIds ? compressionPool.filter(({ id }) => !preserveIds.has(id)) : compressionPool,
+			modeLabel,
+			clusterState,
+		);
 	}
 	const compressedIds = new Set(flattenCompressedIds(clusterState));
 	return {
@@ -2123,22 +2137,62 @@ function compactPackCandidates(assembly: PackAssemblyStage): MemoryResult[] {
 	];
 }
 
+function reservePreferredCompact(
+	preferred: MemoryResult[],
+	detailCount: number,
+	clusterState: ClusterCompressionState,
+	tokenBudget: number,
+) {
+	const items: MemoryResult[] = [];
+	const detailIds = new Set<number>();
+	// Make room for preferred index entries before spending their budget on optional detail.
+	for (const item of preferred) {
+		const index = renderCompactPack([...items, item], detailIds, clusterState);
+		if (fitsTokenBudget(index, tokenBudget)) items.push(item);
+	}
+	for (const item of items) {
+		if (detailIds.size >= detailCount) break;
+		const trial = renderCompactPack(items, new Set(detailIds).add(item.id), clusterState);
+		if (fitsTokenBudget(trial, tokenBudget)) detailIds.add(item.id);
+	}
+	return { items, detailIds };
+}
+
+function compactDetailIds(
+	candidates: MemoryResult[],
+	detailCount: number,
+	preferredIds?: ReadonlySet<number>,
+) {
+	const details = preferredIds?.size
+		? [...candidates].sort(
+				(a, b) => Number(preferredIds.has(b.id)) - Number(preferredIds.has(a.id)),
+			)
+		: candidates;
+	return new Set(details.slice(0, detailCount).map((item) => item.id));
+}
+
 function budgetCompactPack(
 	candidates: MemoryResult[],
 	detailCount: number,
 	clusterState: ClusterCompressionState,
 	tokenBudget: number | null,
+	preferredIds?: ReadonlySet<number>,
 ): { items: MemoryResult[]; detailIds: Set<number> } {
 	if (tokenBudget == null || tokenBudget <= 0) {
 		return {
 			items: candidates,
-			detailIds: new Set(candidates.slice(0, detailCount).map((item) => item.id)),
+			detailIds: compactDetailIds(candidates, detailCount, preferredIds),
 		};
 	}
-	const items: MemoryResult[] = [];
-	const detailIds = new Set<number>();
-	let detailSlots = detailCount;
+	const { items, detailIds } = reservePreferredCompact(
+		preferredIds?.size ? candidates.filter(({ id }) => preferredIds.has(id)) : [],
+		detailCount,
+		clusterState,
+		tokenBudget,
+	);
+	let detailSlots = detailCount - detailIds.size;
 	for (const item of candidates) {
+		if (preferredIds?.has(item.id)) continue;
 		if (detailSlots > 0) {
 			const nextDetailIds = new Set(detailIds).add(item.id);
 			const detailedPack = renderCompactPack([...items, item], nextDetailIds, clusterState);
@@ -2152,6 +2206,10 @@ function budgetCompactPack(
 		const indexedPack = renderCompactPack([...items, item], detailIds, clusterState);
 		if (fitsTokenBudget(indexedPack, tokenBudget)) items.push(item);
 	}
+	if (preferredIds?.size) {
+		const selected = new Set(items);
+		return { items: candidates.filter((item) => selected.has(item)), detailIds };
+	}
 	return { items, detailIds };
 }
 
@@ -2164,6 +2222,7 @@ function renderCompactPackSections(
 		assembly.compactDetailCount,
 		assembly.clusterState,
 		tokenBudget,
+		assembly.preferredIds,
 	);
 	const renderedItems: RenderedPackItem[] = [];
 	const packText = enforceTokenBudget(
@@ -2193,7 +2252,11 @@ function renderStandardPackSections(
 			assembly.timelineItems,
 			assembly.observationItems,
 			assembly.clusterState,
-			{ tokenBudget, includeRelatedIds: assembly.compressionMode === "ids" },
+			{
+				tokenBudget,
+				includeRelatedIds: assembly.compressionMode === "ids",
+				preferredIds: assembly.preferredIds,
+			},
 		);
 	}
 	const renderedItems: RenderedPackItem[] = [];
@@ -2588,6 +2651,50 @@ function packTraceSections(render: PackRenderStage): PackTraceSections {
 		summary: render.budgetedSummary.map((item) => item.id),
 		timeline: render.budgetedTimeline.map((item) => item.id),
 		observations: render.budgetedObservations.map((item) => item.id),
+	};
+}
+
+/** Internal renderer for shadow replay. Callers supply freshly built sections, never a baseline's rows. */
+export function renderFrozenShadowSections(
+	sections: Record<PackTraceSection, MemoryResult[]>,
+	options: {
+		mode: PackTraceMode;
+		tokenBudget: number | null;
+		compact?: boolean;
+		compactDetailCount?: number;
+		compressionMode: PackCompressionMode;
+		preserveIds: ReadonlySet<number>;
+		preferredIds: ReadonlySet<number>;
+	},
+) {
+	const compact = options.compact ?? false;
+	const assembly: PackAssemblyStage = {
+		...dedupeAndCompressPackSections(
+			sections.summary,
+			sections.timeline,
+			sections.observations,
+			options.mode,
+			options.compressionMode,
+			compact,
+			options.preserveIds,
+		),
+		modeLabel: options.mode,
+		compact,
+		compactDetailCount: options.compactDetailCount ?? DEFAULT_COMPACT_DETAIL_COUNT,
+		compressionMode: options.compressionMode,
+		candidateExposures: [],
+		preferredIds: options.preferredIds,
+	};
+	const render = renderPackSections(assembly, options.tokenBudget);
+	const selected = selectPackItems([], assembly, render);
+	const emitted = render.packText !== "";
+	return {
+		pack_text: render.packText,
+		pack_tokens: render.packTokens,
+		items: emitted ? selected.allItems.map((item) => ({ ...item, metadata: {} })) : [],
+		item_ids: emitted ? selected.allItemIds : [],
+		rendered_items: emitted ? render.renderedItems : [],
+		sections: emitted ? packTraceSections(render) : { summary: [], timeline: [], observations: [] },
 	};
 }
 

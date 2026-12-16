@@ -199,6 +199,7 @@ function withheldRevisions(
 	versions: ReadonlyMap<string, number>,
 ) {
 	const withheld = unknownContextRevisions(decisions, context);
+	const preferred = new Set<string>();
 	for (const decision of decisions) {
 		if (decision.action !== "suppress" || matchScope(decision.scope, context) !== "known") continue;
 		const { fromRevisionId, toRevisionId } = decision.relationship;
@@ -207,9 +208,10 @@ function withheldRevisions(
 			versions.get(toRevisionId) === decision.proof.toApplicabilityVersion
 		) {
 			withheld.add(toRevisionId);
+			preferred.add(fromRevisionId);
 		}
 	}
-	return withheld;
+	return { withheld, preferred };
 }
 
 /**
@@ -218,11 +220,14 @@ function withheldRevisions(
  * does not rebuild the relationship graph. The renderer may use only returned excerpts and
  * opaque locators, never backfill omitted text or metadata from the originals.
  */
-export function projectLearningShadowSpans(
-	input: LearningShadowInput,
-): readonly LearningShadowSpan[] {
+export function projectLearningShadow(input: LearningShadowInput): {
+	spans: readonly LearningShadowSpan[];
+	preferredRevisions: ReadonlySet<string>;
+} {
 	const { sources, context, decisions } = input;
-	if (!context.projectKey.trim() || !isTimestamp(context.at)) return [];
+	if (!context.projectKey.trim() || !isTimestamp(context.at)) {
+		return { spans: [], preferredRevisions: new Set() };
+	}
 	const repeatedSources = duplicates(
 		sources.map(({ observation }) => observation.import_key ?? ""),
 	);
@@ -235,6 +240,20 @@ export function projectLearningShadowSpans(
 			: verifySource(source, context, repeatedRevisions),
 	);
 	const versions = new Map(verified.map(({ revisionId, version }) => [revisionId, version]));
-	const withheld = withheldRevisions(decisions, context, versions);
-	return verified.flatMap(({ span }) => (span && !withheld.has(span.revisionId) ? [span] : []));
+	const { withheld, preferred } = withheldRevisions(decisions, context, versions);
+	const spans = verified.flatMap(({ span }) =>
+		span && !withheld.has(span.revisionId) ? [span] : [],
+	);
+	return {
+		spans,
+		preferredRevisions: new Set(
+			spans.map(({ revisionId }) => revisionId).filter((id) => preferred.has(id)),
+		),
+	};
+}
+
+export function projectLearningShadowSpans(
+	input: LearningShadowInput,
+): readonly LearningShadowSpan[] {
+	return projectLearningShadow(input).spans;
 }
