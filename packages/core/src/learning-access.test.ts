@@ -735,6 +735,25 @@ it.each(["legacy", "converted"])(
 		write(access, batch(target));
 		const selected = access.select(CLAIM_KEY);
 		expect(selected).toHaveLength(1);
+		const session = store.db
+			.prepare<[], { id: number }>(
+				"SELECT session_id AS id FROM memory_items WHERE import_key = 'skipped-target'",
+			)
+			.get();
+		if (!session) throw new Error("Missing fixture session");
+		const capture = (title: string) =>
+			store.remember(
+				session.id,
+				"decision",
+				title,
+				"Local fixture",
+				0.5,
+				[],
+				{},
+				{ replicate: false },
+			);
+		// Exercise the same connection before and after a different writer commits.
+		capture("Warm capture");
 		const memories = shape === "converted" ? "project_memory_items" : "memory_items";
 		const raw = new Database(path, { fileMustExist: true });
 		try {
@@ -752,6 +771,7 @@ it.each(["legacy", "converted"])(
 			expect(access.readSource(target.span, target)).toBeNull();
 			expect(access.select(CLAIM_KEY)).toEqual([]);
 			expect(access.useSelection(CLAIM_KEY, selected, () => "obsolete")).toBeNull();
+			expect(() => capture("Unrelated capture")).toThrow("learning_source_replacement");
 			expect(() =>
 				raw.exec(`INSERT ${keyedInserts(memories)}
 				SELECT 101, session_id, kind, title, body_text, created_at, updated_at,
@@ -760,6 +780,71 @@ it.each(["legacy", "converted"])(
 		} finally {
 			raw.close();
 		}
+	},
+);
+
+it.each(["legacy", "converted"])(
+	"rejects capture after an unobserved same-connection deletion with unchanged versions in %s format",
+	(shape) => {
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+		}
+		const target = fixtureDedupSource("local-target");
+		write(beginLearningAccess(store, REPO), batch(target));
+		const db = store.db;
+		const session = db
+			.prepare<[], { session_id: number }>(
+				"SELECT session_id FROM memory_items WHERE import_key = 'local-target'",
+			)
+			.get();
+		if (!session) throw new Error("Missing fixture session");
+		const capture = (title: string) =>
+			store.remember(
+				session.session_id,
+				"decision",
+				title,
+				"Local fixture",
+				0.5,
+				[],
+				{},
+				{ replicate: false },
+			);
+		capture("Warm local capture");
+		const version = db.pragma("schema_version", { simple: true });
+		const data = db.pragma("data_version", { simple: true });
+		const table = shape === "converted" ? "project_memory_items" : "memory_items";
+		const triggers = db
+			.prepare<[string], { name: string; sql: string }>(
+				"SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ? ORDER BY rowid",
+			)
+			.all(table);
+		db.transaction(() => {
+			// Warm the same outer transaction that will see the missing source.
+			capture("First batch capture");
+			capture("Second batch capture");
+			// Simulate a writer with triggers disabled on this disposable handle. Restore
+			// the schema cookie so neither SQLite version exposes the missing source.
+			for (const { name } of triggers) db.exec(`DROP TRIGGER "${name.replaceAll('"', '""')}"`);
+			expect(
+				db.prepare("DELETE FROM memory_items WHERE import_key = 'local-target'").run().changes,
+			).toBe(1);
+			for (const { sql } of triggers) db.exec(sql);
+			db.unsafeMode(true);
+			try {
+				db.pragma(`schema_version = ${version}`);
+			} finally {
+				db.unsafeMode(false);
+			}
+			expect(db.pragma("schema_version", { simple: true })).toBe(version);
+			expect(db.pragma("data_version", { simple: true })).toBe(data);
+			expect(() => capture("Later batch capture")).toThrow("learning_source_replacement");
+		}).immediate();
+		expect(db.pragma("schema_version", { simple: true })).toBe(version);
+		expect(db.pragma("data_version", { simple: true })).toBe(data);
+		expect(db.prepare("SELECT 1 FROM learning_source_refs").get()).toBeDefined();
+		expect(() => capture("After local deletion")).toThrow("learning_source_replacement");
 	},
 );
 
