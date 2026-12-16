@@ -11,6 +11,7 @@ export type LearningChannel = (typeof channels)[number];
 type PreferenceChange = { channel: LearningChannel; enabled: boolean };
 export type LearningPreferenceOperation =
 	| { kind: "preferences" }
+	| { kind: "setAdaptive"; binding: string; enabled: boolean }
 	| ({ kind: "setPreference"; ownerBinding: string } & PreferenceChange);
 
 export interface LearningInterruption {
@@ -123,6 +124,29 @@ function reserveCurrent(
 	return [...selection.fresh.values()];
 }
 
+function adaptivePreference(
+	store: PackDeliveryStore,
+	ownerBinding: string,
+	operation: LearningPreferenceOperation,
+) {
+	const row = store.db
+		.prepare<[], { version: number; enabled: number }>(
+			"SELECT version,enabled FROM local_adaptive_learning WHERE id=1",
+		)
+		.get();
+	const version = row?.version ?? 0;
+	const binding = (v: number) => key(ownerBinding, "adaptive-learning", String(v));
+	if (operation.kind !== "setAdaptive")
+		return { binding: binding(version), enabled: row?.enabled === 1 };
+	if (operation.binding !== binding(version)) return null;
+	// Keep the disabled row so an old tab cannot replay its original opt-in.
+	store.db
+		.prepare(`INSERT INTO local_adaptive_learning(id,enabled,version)
+		VALUES(1,?,1) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,version=version+1`)
+		.run(Number(operation.enabled));
+	return { binding: binding(version + 1), enabled: operation.enabled };
+}
+
 /** Internal only. A slot permits one attempt, never a delivery or acceptance claim. */
 export function beginLearningDelivery(store: PackDeliveryStore) {
 	const guard = beginPackDelivery(store);
@@ -165,7 +189,9 @@ export function beginLearningDelivery(store: PackDeliveryStore) {
 					if (operation.ownerBinding !== ownerBinding) return null;
 					set(operation);
 				}
-				return { ownerBinding, enabledChannels: list() };
+				const adaptive = adaptivePreference(store, ownerBinding, operation);
+				if (!adaptive) return null;
+				return { ownerBinding, enabledChannels: list(), adaptive };
 			});
 		},
 		reserve(request: LearningInterruption) {

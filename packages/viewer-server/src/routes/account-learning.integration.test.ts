@@ -55,11 +55,29 @@ async function viewer() {
 		});
 }
 
+it("sets adaptive learning without a project and rejects stale toggles across off/on cycles", async () => {
+	const post = await viewer();
+	const read = async () => (await post({ kind: "preferences" }, null)).json();
+	const initial = await read();
+	const enable = { kind: "setAdaptive", enabled: true, binding: initial.adaptive.binding };
+	expect((await post(enable)).status).toBe(400);
+	expect((await post(enable, null)).status).toBe(200);
+	const current = await read();
+	expect(current.adaptive.enabled).toBe(true);
+	expect(current.enabledChannels).toEqual([]);
+	expect(
+		(await post({ ...enable, enabled: false, binding: current.adaptive.binding }, null)).status,
+	).toBe(200);
+	expect((await post(enable, null)).status).toBe(409);
+	expect((await read()).adaptive.enabled).toBe(false);
+});
+
 it("keeps delivery preferences muted by default and does not reserve or deliver anything", async () => {
 	const post = await viewer();
 	const preferences = { kind: "preferences" };
 	const initial = await (await post(preferences, null)).json();
 	expect(initial).toEqual({
+		adaptive: { enabled: false, binding: expect.stringMatching(/^[a-f0-9]{64}$/) },
 		ownerBinding: expect.stringMatching(/^[a-f0-9]{64}$/),
 		enabledChannels: [],
 	});
@@ -111,6 +129,10 @@ it("rejects delayed writes for another owner and across an owner round trip", as
 	expect((await post(set, null)).status).toBe(409);
 	expect(await (await post(preferences, null)).json()).toMatchObject({ enabledChannels: [] });
 	switchOwner(original, 2);
+	expect(
+		(await post({ kind: "setAdaptive", binding: before.adaptive.binding, enabled: true }, null))
+			.status,
+	).toBe(409);
 	expect((await post({ ...set, enabled: false }, null)).status).toBe(409);
 	const restored = await (await post(preferences, null)).json();
 	expect(restored.ownerBinding).not.toBe(before.ownerBinding);

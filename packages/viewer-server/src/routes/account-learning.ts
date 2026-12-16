@@ -101,6 +101,7 @@ const requestSchema = z.union([
 	z.strictObject({
 		operation: z.discriminatedUnion("kind", [
 			z.strictObject({ kind: z.literal("preferences") }),
+			z.strictObject({ kind: z.literal("setAdaptive"), binding: handle, enabled: z.boolean() }),
 			z.strictObject({
 				kind: z.literal("setPreference"),
 				ownerBinding: handle,

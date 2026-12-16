@@ -79,9 +79,20 @@ export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
 export type LearningPreferenceRequest = {
 	operation:
 		| { kind: "preferences" }
+		| { kind: "setAdaptive"; enabled: boolean; binding: string }
 		| { kind: "setPreference"; ownerBinding: string; channel: DeliveryChannel; enabled: boolean };
 };
-export type LearningPreferences = { ownerBinding: string; enabledChannels: DeliveryChannel[] };
+export type LearningPreferences = {
+	ownerBinding: string;
+	enabledChannels: DeliveryChannel[];
+	adaptive?: AdaptivePreference;
+};
+
+type AdaptivePreference = { enabled: boolean; binding: string };
+function validAdaptive(value: unknown): value is AdaptivePreference {
+	const data = object(value);
+	return typeof data.enabled === "boolean" && handle(data.binding);
+}
 
 function deliveryChannel(value: unknown): value is DeliveryChannel {
 	return DELIVERY_CHANNELS.some((channel) => value === channel);
@@ -91,9 +102,15 @@ export async function learningPreferences(
 	body: LearningPreferenceRequest,
 	signal: AbortSignal,
 ): Promise<LearningPreferences> {
-	const { ownerBinding, enabledChannels } = object(await requestLearning(body, signal));
+	const {
+		ownerBinding,
+		enabledChannels,
+		adaptive: raw,
+	} = object(await requestLearning(body, signal));
+	const adaptive = validAdaptive(raw) ? raw : undefined;
 	if (
 		!handle(ownerBinding) ||
+		(raw !== undefined && !adaptive) ||
 		!Array.isArray(enabledChannels) ||
 		!enabledChannels.every(deliveryChannel) ||
 		new Set(enabledChannels).size !== enabledChannels.length
@@ -101,7 +118,14 @@ export async function learningPreferences(
 		throw new AccountRequestError(0, "invalid_response");
 	if (body.operation.kind === "setPreference" && ownerBinding !== body.operation.ownerBinding)
 		throw new AccountRequestError(409, "request_failed");
-	return { ownerBinding, enabledChannels };
+	if (
+		body.operation.kind === "setAdaptive" &&
+		(!adaptive ||
+			adaptive.enabled !== body.operation.enabled ||
+			adaptive.binding === body.operation.binding)
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	return { ownerBinding, enabledChannels, ...(adaptive && { adaptive }) };
 }
 export type LearningItem = Revision & {
 	channel: Channel;
