@@ -102,6 +102,17 @@ async function execute(
 		.immediate();
 }
 
+function comparisonSchedule(options: LearningShadowMaintenanceOptions, rescanEveryMs: number) {
+	let compareAt = -Infinity;
+	return (status: Batch["status"]) => {
+		if (!options.comparison || status === "cancelled" || status === "conflict") return false;
+		const now = options.clock.now();
+		if (status !== "caught_up" && now < compareAt) return false;
+		compareAt = now + rescanEveryMs;
+		return true;
+	};
+}
+
 /** Inert until the owner explicitly calls start or tick. No CLI, config, or provider wiring. */
 export function createLearningShadowMaintenance(
 	store: PackDeliveryStore,
@@ -118,18 +129,16 @@ export function createLearningShadowMaintenance(
 	let running = false;
 	let cancel: (() => void) | undefined;
 	let active: Promise<Report | undefined> | undefined;
-	let compareAt = -Infinity;
+	const comparisonDue = comparisonSchedule(options, rescanEveryMs);
 
-	function comparisonDue(status: Batch["status"]) {
-		if (!options.comparison || status === "cancelled" || status === "conflict") return false;
-		const now = clock.now();
-		if (status !== "caught_up" && now < compareAt) return false;
-		compareAt = now + rescanEveryMs;
-		return true;
-	}
-
-	function tick(request: { resumeExhausted?: boolean } = {}) {
+	function tick(request: { resumeExhausted?: boolean } = {}): Promise<Report | undefined> {
 		if (!enabled()) return Promise.resolve(undefined);
+		if (active && request.resumeExhausted) {
+			// A scheduled poll cannot consume a concurrent explicit retry request.
+			return active.then((report) =>
+				report?.batch.status === "retry_exhausted" ? tick(request) : report,
+			);
+		}
 		active ??= execute(
 			store,
 			options,
@@ -152,8 +161,12 @@ export function createLearningShadowMaintenance(
 				if (report) schedule(nextDelay(report.batch, clock.now(), poll));
 			} catch {
 				// Host callbacks and provider internals may carry private data in errors.
-				if (enabled()) options.onError?.();
 				schedule(poll);
+				try {
+					if (enabled()) options.onError?.();
+				} catch {
+					// Notification failures must not expose host details or stop polling.
+				}
 			}
 		});
 	}
