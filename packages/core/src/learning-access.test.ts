@@ -438,6 +438,34 @@ it("rechecks delivery identity and applicability expiry before use", () => {
 	expect(() => access.useSelection(CLAIM_KEY, selected, () => true)).toThrow();
 });
 
+it("keeps an attested copy out of ordinary replay when erasure leaves only its proof anchor", () => {
+	const access = beginLearningAccess(store, REPO);
+	const original = source("original");
+	const copy = {
+		...source("copy"),
+		eventId: original.eventId,
+		rootInteractionId: original.rootInteractionId,
+	};
+	const id = store.db
+		.prepare<[], number>("SELECT id FROM memory_items WHERE import_key = 'copy'")
+		.pluck()
+		.get();
+	if (!id) throw new Error("Missing copy");
+	const tracked = () => access.useShadowReads((read) => read.memory(id)?.tracked);
+	expect(tracked()).toBe(false);
+	expect(access.readSource(original.span, original)).not.toBeNull();
+	expect(access.readSource(copy.span, copy)).not.toBeNull();
+	expect(tracked()).toBe(true);
+	store.db.exec("DELETE FROM memory_items WHERE import_key = 'original'");
+	expect(access.readSource(copy.span, copy)).toBeNull();
+	expect(
+		store.db
+			.prepare("SELECT revision_id, event_token FROM learning_source_refs WHERE memory_id = ?")
+			.all(id),
+	).toEqual([{ revision_id: "", event_token: "" }]);
+	expect(tracked()).toBe(true);
+});
+
 it.each(["hard", "soft"])(
 	"purges multi-source derivations and rejects erased replay after a %s delete",
 	(mode) => {

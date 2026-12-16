@@ -616,7 +616,8 @@ class LearningAccess {
 			FROM memory_items WHERE id = ?`)
 			.get(id);
 		if (!extras) return null;
-		// Invalidation retains source bindings. A scan receipt alone never bound a claim.
+		// Only scan receipts are safe to ignore. An empty-ID proof anchor may be
+		// the last link to erased evidence on a surviving copy, even without a claim.
 		const tracked =
 			this.db
 				.prepare(`SELECT 1 FROM learning_source_refs WHERE memory_id = ? AND revision_id NOT GLOB ?
