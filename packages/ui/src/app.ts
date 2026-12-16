@@ -340,7 +340,7 @@ function setRefreshStatus(rs: RefreshState, detail?: string) {
 const ACTIVE_POLL_MS = 5_000;
 const UNFOCUSED_POLL_MS = 30_000;
 const HEALTH_DETAIL_POLL_MS = 30_000;
-type RefreshOptions = { automatic?: boolean };
+type RefreshOptions = { automatic?: boolean; regainedFocus?: boolean };
 let lastHealthDetailStartedAt: number | null = null;
 
 function stopPolling() {
@@ -381,7 +381,6 @@ document.addEventListener("visibilitychange", () => {
 });
 
 window.addEventListener("blur", () => {
-	learning?.leave();
 	stopPolling();
 	startPolling();
 });
@@ -390,7 +389,8 @@ window.addEventListener("focus", () => {
 	if (!canResumeRefresh() || reconnecting) return;
 	stopPolling();
 	startPolling();
-	refresh();
+	if (state.activeTab === "learning") refresh({ automatic: true, regainedFocus: true });
+	else refresh();
 });
 
 /* ── Tab routing ─────────────────────────────────────────── */
@@ -882,6 +882,7 @@ async function loadGlobalRefreshData(session: RefreshSession): Promise<void> {
 	await Promise.all([
 		refreshViewerStatus({ signal: session.signal }).then(() => {
 			if (actorId !== null && state.viewerActorId !== actorId && state.activeTab === "learning") {
+				refreshSessions.cancel();
 				learning?.leave();
 				refresh();
 			}
@@ -893,7 +894,8 @@ async function loadGlobalRefreshData(session: RefreshSession): Promise<void> {
 
 function refreshLearning(session: RefreshSession, options: RefreshOptions) {
 	if (!learning || state.activeTab !== "learning") return Promise.resolve(true);
-	if (options.automatic && Date.now() - lastLearningRefresh < 30_000) return Promise.resolve(true);
+	if (options.automatic && !options.regainedFocus && Date.now() - lastLearningRefresh < 30_000)
+		return Promise.resolve(true);
 	lastLearningRefresh = Date.now();
 	return options.automatic ? learning.revalidate(session.signal) : learning.refresh(session.signal);
 }
