@@ -14,6 +14,7 @@ import {
 	filterReplicationOpsForSyncWithStatus,
 	type LoadReplicationOpsForPeerOptions,
 	loadReplicationOpsForPeer,
+	memoryPersonalScopeRequirement,
 	replicationOpRequiresPersonalScopeAuthorization,
 	SYNC_PAGE_MAX_BYTES,
 	scopesWrittenByInboundOp,
@@ -63,7 +64,11 @@ function prepareManagedRelease(
 			applyScopeFilter: true,
 		});
 		// A changed page needs a new window. Do not acknowledge any omitted operation.
-		if (allowed.length !== page.ops.length) throw new TransferPausedError(scopeId);
+		if (
+			allowed.length !== page.ops.length ||
+			!ordinaryPage(allowed, scopeId, sender.deviceId, window)
+		)
+			throw new TransferPausedError(scopeId);
 		return {
 			reset_required: false as const,
 			page: signManagedOperationPage(
@@ -121,14 +126,20 @@ function ordinaryPage(
 }
 
 function sharedOperation(op: ApplyArgs[1][number]): boolean {
-	if (op.payload_json === null) return false;
+	if (op.payload_json === null) {
+		return (
+			op.entity_type === "memory_item" &&
+			op.op_type === "delete" &&
+			!replicationOpRequiresPersonalScopeAuthorization(op, null)
+		);
+	}
 	try {
 		const payload = JSON.parse(op.payload_json);
 		return (
 			payload !== null &&
 			typeof payload === "object" &&
 			!Array.isArray(payload) &&
-			!replicationOpRequiresPersonalScopeAuthorization(op, payload)
+			!memoryPersonalScopeRequirement(op, payload).private
 		);
 	} catch {
 		return false;
