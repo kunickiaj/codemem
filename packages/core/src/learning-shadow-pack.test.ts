@@ -320,6 +320,21 @@ test.each([false, true])(
 	},
 );
 
+test("reserving a replacement preserves frozen section order when both entries fit", () => {
+	const { old, current, frozen } = snapshot();
+	const ordered: LearningShadowPackSnapshot = {
+		...frozen,
+		memories: [tracked(current, ["observations"]), tracked(old, ["observations"])],
+		sectionOrder: { summary: [], timeline: [], observations: [old.id, current.id] },
+	};
+	const unlimited = render(buildMemoryPackWithTrace(store, QUERY, 1, null), ordered);
+	const budgeted = render(buildMemoryPackWithTrace(store, QUERY, 1, 512), ordered);
+	expect(unlimited.item_ids).toEqual([old.id, current.id]);
+	expect(budgeted.item_ids).toEqual(unlimited.item_ids);
+	expect(budgeted.pack_text).toBe(unlimited.pack_text);
+	assertRenderedOffsets(budgeted);
+});
+
 test("a preferred standard entry that cannot fit does not block the next preferred entry", () => {
 	const frozen = twoReplacements("Run the complete set of checks. ".repeat(9).trim(), CURRENT);
 	const baseline = buildMemoryPackWithTrace(store, QUERY, 1, 24);

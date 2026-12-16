@@ -286,6 +286,11 @@ function budgetStandardPack(
 			admitted.pop();
 			if (budget.overflow !== "skip") break;
 		}
+		if (preferredIds?.size) {
+			// Reservation changes admission priority, not the frozen section order.
+			const selected = new Set(admitted);
+			budgeted[index] = sections[index].filter((item) => selected.has(item));
+		}
 	}
 	return budgeted;
 }
