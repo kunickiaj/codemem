@@ -9,6 +9,11 @@ import type { LearningEventLink } from "./learning-signals.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import {
+	applySchemaMigrations,
+	assertStoreUsableByThisCodemem,
+	SCHEMA_MIGRATIONS,
+} from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
 
 const REPO = "fixture/repository";
@@ -808,6 +813,10 @@ it.each(["legacy", "converted"])(
 		writeLegacyRetry(item, { failures: 8 });
 		store.close();
 		store = open();
+		// An ordinary client that knows step 3 must leave the staged slot intact.
+		const previous = SCHEMA_MIGRATIONS.slice(0, 3);
+		expect(() => assertStoreUsableByThisCodemem(store.db, previous)).not.toThrow();
+		expect(applySchemaMigrations(store.db, previous)).toEqual([]);
 		expect(saved()?.cursorKey).toBe('{"after":null}');
 		expect(retry()).toEqual({ id: item.id, rev: item.link.span.memoryRev, failures: 8 });
 		erase(unrelated.id);

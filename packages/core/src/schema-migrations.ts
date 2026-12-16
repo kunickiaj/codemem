@@ -371,6 +371,8 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 	{
 		id: 4,
 		name: "local_learning_retry_slots",
+		// Only the unreleased shadow harness consumed inline retries. Earlier
+		// releases never run this processor, so ordinary clients can still open.
 		up: installLearningRetrySchema,
 	},
 ];
