@@ -593,6 +593,52 @@ is unchanged. Other processes assemble packs on their own thread, as before.
   source the thread is started through the tsx loader, because `store.ts` and
   its imports use TypeScript syntax that Node's type stripping rejects.
 
+### Local learning shadow replay
+
+Internal evaluations can call `replayLearningShadowPack` with an actual baseline pack,
+the exact recorded repository identity, current checkout conditions, and a working set
+of recorded file paths. Replay can add a verified claim outside the baseline's top
+results when its task key or file matches and its conditions apply. Blank or missing
+checkout facts stay unknown. Standard sections retain their baseline membership and
+order for reauthorized rows, and replay never copies their text from the baseline.
+Replay reauthorizes each compressed member independently. It projects verified
+excerpts from tracked members in the original section and recomputes ordinary
+groups from current rows, so a withdrawn member leaves no related ID.
+
+Replay checks the current Identity and repository in one SQLite transaction. It
+re-reads baseline IDs, both directions of the claim graph, and sibling claims on
+each source memory. A separate, synchronous verifier in the same transaction must
+supply exact original excerpts, active relationship proofs, and whether excerpts
+can stand on their own. Stored text and relationship reason codes supply no proof.
+Missing facts about a replacement or contradiction can hide both alternatives
+and earlier advice that depends on them. Uncertain reinforcement leaves
+independently applicable guidance visible.
+Ordinary rows must also qualify as local sources. Evaluations exclude shared
+and synced rows from useful recall comparisons. A retained learning source
+reference blocks ordinary fallback even after invalidation removes its claim.
+A scan receipt alone does not block fallback. When a worker records a claim before
+its conditions are known, replay withholds that memory but keeps unrelated guidance.
+If the claim has a sibling or a relationship, replay stops rather than resolve an
+incomplete graph.
+
+Replay scans up to 512 candidate IDs. Contextual hints must have a matching exact
+excerpt before they count toward the 128-memory limit. Replay only traverses the
+claim graph from accepted seeds. It limits that graph to 128 revisions and 256
+relationships, and accepts up to 32 working-set paths. An incomplete or oversized
+graph, competing active applicability versions, or a condition or proof that expires
+during assembly prevents a shadow result.
+The verifier currently has synthetic test fixtures only. Replay supports one local
+repository and does not write usage, cache output, or feed any production transport.
+
+The [frozen comparison](../packages/core/src/learning-shadow.eval.test.ts) did
+not meet the pilot criteria. Across four synthetic prompts with 512 tokens each,
+ordinary and shadow packs both included all six useful facts and one of three
+obsolete facts. In the version 2 case, replay removed the verified manual setup
+instruction, but an unlinked copy still told the reader to enable the check.
+Text similarity alone cannot prove that the replacement also applies to the copy.
+The evaluation checks pack contents before delivery. It cannot measure what an
+agent used or whether a later correction was necessary.
+
 ## Periodic work on the Viewer's event loop
 
 The sync daemon and the raw-event sweeper run inside the Viewer process, and
