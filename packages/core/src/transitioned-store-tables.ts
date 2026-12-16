@@ -1,5 +1,6 @@
 import type { Database, Statement } from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
+import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import {
 	invalidatedLearningTables,
 	physicalSql,
@@ -128,12 +129,7 @@ CREATE TRIGGER project_memory_items_ai AFTER INSERT ON project_memory_items BEGI
 	INSERT INTO project_memory_fts(rowid,title,body_text,tags_text)
 	VALUES(new.id,new.title,new.body_text,new.tags_text);
 END;
-CREATE TRIGGER project_memory_items_au AFTER UPDATE ON project_memory_items BEGIN
-	INSERT INTO project_memory_fts(project_memory_fts,rowid,title,body_text,tags_text)
-	VALUES('delete',old.id,old.title,old.body_text,old.tags_text);
-	INSERT INTO project_memory_fts(rowid,title,body_text,tags_text)
-	VALUES(new.id,new.title,new.body_text,new.tags_text);
-END;
+${physicalSql(MEMORY_FTS_UPDATE_V8)}
 CREATE TRIGGER project_memory_items_ad AFTER DELETE ON project_memory_items BEGIN
 	INSERT INTO project_memory_fts(project_memory_fts,rowid,title,body_text,tags_text)
 	VALUES('delete',old.id,old.title,old.body_text,old.tags_text);

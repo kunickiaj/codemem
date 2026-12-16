@@ -54,6 +54,7 @@ import {
 	accountCaptureWrite,
 	accountSessionWrite,
 	captureTransaction,
+	retireCaptureSummary,
 	withCaptureBatch,
 } from "./learning-capture.js";
 import { REMEMBER_MEMORY_KINDS } from "./memory-kinds.js";
@@ -175,16 +176,19 @@ export function supersedePriorObserverSummaries(
 		if (meta.source !== "observer_summary") continue;
 		meta.superseded_at = now;
 		meta.clock_device_id = store.deviceId;
-		d.update(schema.memoryItems)
-			.set({
-				active: 0,
-				deleted_at: now,
-				updated_at: now,
-				metadata_json: toJson(meta),
-				rev: (row.rev ?? 0) + 1,
-			})
-			.where(eq(schema.memoryItems.id, row.id))
-			.run();
+		retireCaptureSummary(store.db, () =>
+			d
+				.update(schema.memoryItems)
+				.set({
+					active: 0,
+					deleted_at: now,
+					updated_at: now,
+					metadata_json: toJson(meta),
+					rev: (row.rev ?? 0) + 1,
+				})
+				.where(eq(schema.memoryItems.id, row.id))
+				.run(),
+		);
 		try {
 			recordReplicationOp(store.db, {
 				memoryId: row.id,
@@ -205,6 +209,7 @@ export function supersedePriorObserverSummaries(
  * since peers already learned of the soft-delete from the primary supersede.
  */
 function markSupersededBy(
+	store: MemoryStore,
 	d: ReturnType<typeof drizzle>,
 	supersededIds: number[],
 	replacementId: number,
@@ -219,10 +224,12 @@ function markSupersededBy(
 		if (!row) continue;
 		const meta = fromJson(row.metadata_json);
 		meta.superseded_by = replacementId;
-		d.update(schema.memoryItems)
+		const result = d
+			.update(schema.memoryItems)
 			.set({ metadata_json: toJson(meta) })
 			.where(eq(schema.memoryItems.id, id))
 			.run();
+		accountCaptureWrite(store.db, result);
 	}
 }
 
@@ -1498,7 +1505,7 @@ function persistIngestPlan(
 						replicate: !stage.historicalRecovery,
 					},
 				);
-				if (supersededIds.length > 0) markSupersededBy(stage.d, supersededIds, memoryId);
+				if (supersededIds.length > 0) markSupersededBy(store, stage.d, supersededIds, memoryId);
 			}
 		});
 		recordObserverUsage(

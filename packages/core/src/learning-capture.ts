@@ -101,6 +101,38 @@ function changes(db: Database): bigint {
 	return db.prepare<[], bigint>("SELECT total_changes()").safeIntegers().pluck().get() as bigint;
 }
 
+function corpusEpoch(db: Database): bigint | undefined {
+	try {
+		return db
+			.prepare<[], bigint>(
+				"SELECT epoch FROM vector_corpus_epoch WHERE id = 1 AND typeof(epoch) = 'integer'",
+			)
+			.safeIntegers()
+			.pluck()
+			.get();
+	} catch {
+		// The epoch table is optional. Without it the next insert must verify again.
+		return undefined;
+	}
+}
+
+/** The full UPDATE guard still runs. Only reuse its result when the retirement
+ * and its vector invalidation explain every write, including trigger effects. */
+export function retireCaptureSummary(db: Database, retire: () => { changes: number }): void {
+	const batch = batches.get(db);
+	const prior = batch?.check;
+	if (!batch || !prior?.token || prior.expected !== changes(db)) {
+		retire();
+		return;
+	}
+	batch.check = undefined;
+	const before = corpusEpoch(db);
+	const result = retire();
+	if (before === undefined || result.changes !== 1 || corpusEpoch(db) !== before + 1n) return;
+	const expected = prior.expected + BigInt(result.changes) + 1n;
+	if (changes(db) === expected) batch.check = { token: prior.token, expected };
+}
+
 export function insertWithCaptureCheck(db: Database, insert: () => number): number {
 	const batch = batches.get(db);
 	if (!batch || !db.inTransaction) return insert();

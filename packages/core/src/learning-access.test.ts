@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type IngestOptions, ingest } from "./ingest-pipeline.js";
+import { type IngestOptions, ingest, supersedePriorObserverSummaries } from "./ingest-pipeline.js";
 import { beginLearningAccess } from "./learning-access.js";
 import {
 	captureTransaction,
@@ -18,6 +19,8 @@ import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import * as schema from "./schema.js";
+import { bootstrapSchema } from "./schema-bootstrap.js";
 import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
 
@@ -1013,6 +1016,98 @@ it.each(["legacy", "converted"])(
 	},
 );
 
+function reopenCaptureStore(shape: string) {
+	store.close();
+	if (shape === "converted") prepareOfflineScopeServingStore(path, PREPARATION, []);
+	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+}
+
+it.each(["legacy", "converted", "converted upgrade", "repeat bootstrap"])(
+	"indexes only changed content and row keys after migration 8 (%s)",
+	(shape) => {
+		if (shape === "converted upgrade") reopenCaptureStore("converted");
+		if (shape !== "converted") {
+			// Simulate the unconditional trigger on a store that last ran step 7.
+			store.db.exec(`DELETE FROM schema_migrations WHERE id = 8;
+				DROP TRIGGER memory_items_au;
+				CREATE TRIGGER memory_items_au AFTER UPDATE ON memory_items BEGIN
+					INSERT INTO memory_fts(memory_fts,rowid,title,body_text,tags_text)
+					VALUES('delete',old.id,old.title,old.body_text,old.tags_text);
+					INSERT INTO memory_fts(rowid,title,body_text,tags_text)
+					VALUES(new.id,new.title,new.body_text,new.tags_text);
+				END`);
+		}
+		reopenCaptureStore(shape);
+		const db = store.db;
+		if (shape === "repeat bootstrap") bootstrapSchema(db);
+		expect(db.prepare("SELECT id FROM schema_migrations WHERE id = 8").pluck().get()).toBe(8);
+		db.exec(`INSERT INTO sessions(id,started_at) VALUES(1,'2026');
+			INSERT INTO memory_items(id,session_id,kind,title,body_text,tags_text,created_at,updated_at)
+			VALUES(1,1,'decision','alpha','bravo','charlie','2026','2026')`);
+		const search = (term: string) =>
+			db.prepare("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?").pluck().all(term);
+		const total = db.prepare("SELECT total_changes()").pluck();
+		const before = Number(total.get());
+		db.exec("UPDATE memory_items SET metadata_json='{}', title=title WHERE id=1");
+		expect(Number(total.get()) - before).toBe(1);
+		db.exec("UPDATE memory_items SET rowid=2 WHERE id=1");
+		expect(search("alpha AND bravo AND charlie")).toEqual([2]);
+		db.exec(`UPDATE memory_items SET title='delta' WHERE id=2;
+			UPDATE memory_items SET body_text='echo' WHERE id=2;
+			UPDATE memory_items SET tags_text=NULL WHERE id=2`);
+		expect(search("alpha OR bravo OR charlie")).toEqual([]);
+		expect(search("delta AND echo")).toEqual([2]);
+		db.exec(`SAVEPOINT undo; UPDATE memory_items SET tags_text='foxtrot' WHERE id=2`);
+		expect(search("foxtrot")).toEqual([2]);
+		db.exec("ROLLBACK TO undo; RELEASE undo");
+		expect(search("foxtrot")).toEqual([]);
+		db.exec("INSERT INTO memory_fts(memory_fts,rank) VALUES('integrity-check',1)");
+	},
+);
+
+it.each(["legacy", "converted"])("rechecks unexpected retirement writes in %s format", (shape) => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	reopenCaptureStore(shape);
+	const db = store.db;
+	const orm = drizzle(db, { schema });
+	db.exec("INSERT INTO sessions(id,started_at) VALUES(1,'2026')");
+	const trace = traceCaptureChecks();
+	const replace = (name: string) =>
+		captureTransaction(db, () => {
+			store.remember(1, "decision", `Observation ${name}`, "Context");
+			supersedePriorObserverSummaries(store, orm, 1);
+			store.remember(1, "session_summary", `Summary ${name}`, "Body", 0.5, [], {
+				source: "observer_summary",
+			});
+		});
+	replace("initial");
+	replace("ordinary");
+	expect(trace()).toEqual([0, 1, 1, 1]);
+	db.exec(`CREATE TEMP TABLE side(id INTEGER);
+		CREATE TEMP TRIGGER extra_retire AFTER UPDATE OF active ON memory_items
+		BEGIN INSERT INTO side VALUES(OLD.id); END`);
+	replace("extra");
+	expect(trace().at(-1)).toBe(0);
+	// Even a delta of two cannot authorize reuse if the epoch didn't advance.
+	db.exec("DROP TRIGGER vector_corpus_epoch_update");
+	replace("missing epoch bump");
+	expect(trace().at(-1)).toBe(0);
+	db.exec(`CREATE TEMP TRIGGER orphan_retire BEFORE UPDATE OF active ON memory_items
+		BEGIN INSERT INTO learning_source_refs VALUES(999999,'',hex(zeroblob(32)),hex(zeroblob(32)),hex(zeroblob(32)),''); END`);
+	expect(() =>
+		captureTransaction(db, () => {
+			store.remember(1, "decision", "Before orphan", "Context");
+			supersedePriorObserverSummaries(store, orm, 1);
+		}),
+	).toThrow("learning_source_replacement");
+	expect(
+		db
+			.prepare("SELECT title FROM memory_items WHERE active=1 AND kind='session_summary'")
+			.pluck()
+			.all(),
+	).toEqual(["Summary missing epoch bump"]);
+});
+
 function traceCaptureChecks() {
 	// Observe the choice before the insert's change counter snapshot. No writes
 	// between captures, and a failed transaction rolls back its trace too.
@@ -1076,47 +1171,69 @@ it.each(["legacy", "converted"])(
 	},
 );
 
+function flush(name: string, stream?: string) {
+	return ingest(
+		{
+			cwd: directory,
+			project: REPO,
+			events: [
+				{ type: "user_prompt", prompt_text: `Investigate worker ${name}`, timestamp: CLOCK },
+				{
+					type: "tool.execute.after",
+					tool: "read",
+					args: { filePath: "queue.ts" },
+					result: "Shared deadline",
+					timestamp: CLOCK,
+				},
+			],
+			sessionContext: stream
+				? { source: "opencode", streamId: stream, flusher: "raw_events", opencodeSessionId: stream }
+				: { source: "opencode", streamId: name },
+		},
+		store,
+		{
+			storeSummary: Boolean(stream),
+			observer: {
+				observe: async () => ({
+					raw: `<observation><type>discovery</type><title>Worker ${name} shares the queue deadline</title>
+					<narrative>The shared deadline affects all retries on worker ${name}.</narrative></observation>
+					${stream ? `<summary><request>Investigate worker ${name}</request><completed>Found the shared deadline for ${name}.</completed></summary>` : ""}`,
+					parsed: null,
+					provider: "test",
+					model: "fixture",
+				}),
+				getStatus: () => ({
+					provider: "test",
+					model: "fixture",
+					runtime: "test",
+					auth: { source: "none", type: "none", hasToken: false },
+				}),
+			},
+		} as unknown as IngestOptions,
+	);
+}
+
+it("reuses checks across continued ingest unless a summary audit writes extra rows", async () => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	vi.stubEnv("CODEMEM_CAPTURE_ROUTING", "0");
+	const trace = traceCaptureChecks();
+	await flush("alpha", "shared");
+	await flush("beta", "shared");
+	await flush("gamma", "shared");
+	expect(trace()).toEqual([0, 1, 1, 1, 1, 1]);
+	store.db.exec(`CREATE TEMP TABLE audited(id INTEGER);
+		CREATE TEMP TRIGGER audit_side_effect AFTER UPDATE OF metadata_json ON memory_items
+		WHEN json_extract(NEW.metadata_json,'$.superseded_by') IS NOT NULL
+		BEGIN INSERT INTO audited VALUES(NEW.id); END`);
+	await flush("delta", "shared");
+	await flush("epsilon", "shared");
+	expect(trace().slice(-4)).toEqual([1, 1, 0, 1]);
+});
+
 it("reuses the first insert across real ingest commits but rechecks after a peer write", async () => {
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	vi.stubEnv("CODEMEM_CAPTURE_ROUTING", "0");
 	const trace = traceCaptureChecks();
-	const flush = (name: string) =>
-		ingest(
-			{
-				cwd: directory,
-				project: REPO,
-				events: [
-					{ type: "user_prompt", prompt_text: `Investigate worker ${name}`, timestamp: CLOCK },
-					{
-						type: "tool.execute.after",
-						tool: "read",
-						args: { filePath: "queue.ts" },
-						result: "Shared deadline",
-						timestamp: CLOCK,
-					},
-				],
-				sessionContext: { source: "opencode", streamId: name },
-			},
-			store,
-			{
-				storeSummary: false,
-				observer: {
-					observe: async () => ({
-						raw: `<observation><type>discovery</type><title>Worker ${name} shares the queue deadline</title>
-					<narrative>The shared deadline affects all retries on worker ${name}.</narrative></observation>`,
-						parsed: null,
-						provider: "test",
-						model: "fixture",
-					}),
-					getStatus: () => ({
-						provider: "test",
-						model: "fixture",
-						runtime: "test",
-						auth: { source: "none", type: "none", hasToken: false },
-					}),
-				},
-			} as unknown as IngestOptions,
-		);
 	await flush("alpha");
 	await flush("beta");
 	expect(trace()).toEqual([0, 1]);
