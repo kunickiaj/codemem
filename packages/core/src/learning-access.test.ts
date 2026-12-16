@@ -19,6 +19,8 @@ import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { flushRawEvents } from "./raw-event-flush.js";
+import { ingestRawEvents } from "./raw-event-ingest.js";
 import * as schema from "./schema.js";
 import { bootstrapSchema } from "./schema-bootstrap.js";
 import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
@@ -1171,6 +1173,28 @@ it.each(["legacy", "converted"])(
 	},
 );
 
+function observerOptions(name: string, stream?: string) {
+	return {
+		storeSummary: Boolean(stream),
+		observer: {
+			observe: async () => ({
+				raw: `<observation><type>discovery</type><title>Worker ${name} shares the queue deadline</title>
+				<narrative>The shared deadline affects all retries on worker ${name}.</narrative></observation>
+				${stream ? `<summary><request>Investigate worker ${name}</request><completed>Found the shared deadline for ${name}.</completed></summary>` : ""}`,
+				parsed: null,
+				provider: "test",
+				model: "fixture",
+			}),
+			getStatus: () => ({
+				provider: "test",
+				model: "fixture",
+				runtime: "test",
+				auth: { source: "none", type: "none", hasToken: false },
+			}),
+		},
+	} as unknown as IngestOptions;
+}
+
 function flush(name: string, stream?: string) {
 	return ingest(
 		{
@@ -1191,27 +1215,134 @@ function flush(name: string, stream?: string) {
 				: { source: "opencode", streamId: name },
 		},
 		store,
-		{
-			storeSummary: Boolean(stream),
-			observer: {
-				observe: async () => ({
-					raw: `<observation><type>discovery</type><title>Worker ${name} shares the queue deadline</title>
-					<narrative>The shared deadline affects all retries on worker ${name}.</narrative></observation>
-					${stream ? `<summary><request>Investigate worker ${name}</request><completed>Found the shared deadline for ${name}.</completed></summary>` : ""}`,
-					parsed: null,
-					provider: "test",
-					model: "fixture",
-				}),
-				getStatus: () => ({
-					provider: "test",
-					model: "fixture",
-					runtime: "test",
-					auth: { source: "none", type: "none", hasToken: false },
-				}),
-			},
-		} as unknown as IngestOptions,
+		observerOptions(name, stream),
 	);
 }
+
+const rawStream = "capture-check-stream";
+type RecordingMode = "single" | "batch" | "envelope";
+function recordEvents(name: string, mode: RecordingMode) {
+	const events = [
+		{ type: "user_prompt", prompt_text: `Investigate worker ${name}` },
+		{
+			type: "tool.execute.after",
+			tool: "read",
+			args: { filePath: "queue.ts" },
+			result: "Shared deadline",
+		},
+		{ type: "assistant_message", assistant_text: `Worker ${name} shares a deadline.` },
+	].map((payload) => ({
+		event_id: `${name}-${payload.type}`,
+		event_type: payload.type,
+		payload,
+		ts_wall_ms: Date.parse(CLOCK),
+	}));
+	if (mode === "batch") {
+		expect(store.recordRawEventsBatch(rawStream, events).inserted).toBe(3);
+		return;
+	}
+	for (const event of events) {
+		if (mode === "envelope") {
+			const request = { ...event, source: "opencode", session_stream_id: rawStream };
+			expect(ingestRawEvents(store, request).inserted).toBe(1);
+			expect(ingestRawEvents(store, request).skipped).toBe(1);
+			continue;
+		}
+		expect(
+			store.recordRawEvent({
+				opencodeSessionId: rawStream,
+				eventId: event.event_id,
+				eventType: event.event_type,
+				payload: event.payload,
+				tsWallMs: event.ts_wall_ms,
+			}),
+		).toBe(true);
+	}
+}
+
+async function captureEvents(name: string, mode: RecordingMode = "envelope") {
+	recordEvents(name, mode);
+	const result = await flushRawEvents(store, observerOptions(name, rawStream), {
+		opencodeSessionId: rawStream,
+		source: "opencode",
+		cwd: directory,
+		project: REPO,
+		startedAt: CLOCK,
+		maxEvents: null,
+	});
+	expect(result).toEqual({ flushed: 3, updatedState: 1 });
+}
+
+it.each(["legacy", "converted"])(
+	"reuses verification across owned raw flushes in %s storage",
+	async (shape) => {
+		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+		vi.stubEnv("CODEMEM_CAPTURE_ROUTING", "0");
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+		}
+		const trace = traceCaptureChecks();
+		await captureEvents("alpha");
+		await captureEvents("beta", "batch");
+		await captureEvents("single", "single");
+		await captureEvents("gamma");
+		expect(trace()).toEqual([0, 1, 1, 1, 1, 1, 1, 1]);
+		const peer = new Database(path, { fileMustExist: true });
+		try {
+			peer.exec(`UPDATE ${shape === "converted" ? "project_" : ""}sessions SET ended_at='peer'`);
+		} finally {
+			peer.close();
+		}
+		await captureEvents("delta");
+		expect(trace().slice(-2)).toEqual([0, 1]);
+		expect(
+			store.db.prepare("SELECT count(*) FROM project_learning_capture_check").pluck().get(),
+		).toBe(0);
+	},
+);
+
+it("rejects a raw flush when an event trigger creates an orphan after verification", async () => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	vi.stubEnv("CODEMEM_CAPTURE_ROUTING", "0");
+	await captureEvents("alpha");
+	store.db.exec(`CREATE TEMP TRIGGER orphan_event AFTER INSERT ON raw_events
+		WHEN NEW.event_type='user_prompt' BEGIN
+		INSERT INTO learning_source_refs VALUES(999999,'',hex(zeroblob(32)),hex(zeroblob(32)),hex(zeroblob(32)),''); END`);
+	await expect(captureEvents("beta")).rejects.toThrow("learning_source_replacement");
+	expect(store.rawEventFlushState(rawStream)).toBe(2);
+});
+
+it("invalidates raw flush reuse on unaccounted writes, claim and completion side effects and rollback", async () => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	vi.stubEnv("CODEMEM_CAPTURE_ROUTING", "0");
+	const trace = traceCaptureChecks();
+	await captureEvents("alpha");
+	store.db.exec(`CREATE TEMP TABLE audit(id INTEGER);
+		CREATE TEMP TRIGGER extra_claim AFTER UPDATE OF status ON raw_event_flush_batches
+		WHEN NEW.status='claimed' BEGIN INSERT INTO audit VALUES(NEW.id); END`);
+	await captureEvents("beta");
+	expect(trace().slice(-2)).toEqual([0, 1]);
+	store.db.exec(`DROP TRIGGER extra_claim;
+		CREATE TEMP TRIGGER extra_cursor AFTER UPDATE OF last_flushed_event_seq ON raw_event_sessions
+		BEGIN INSERT INTO audit VALUES(1); END`);
+	await captureEvents("gamma");
+	store.db.exec("DROP TRIGGER extra_cursor");
+	await captureEvents("delta");
+	expect(trace().slice(-4)).toEqual([1, 1, 0, 1]);
+	expect(() =>
+		store.db.transaction(() => {
+			recordEvents("rolled-back", "batch");
+			throw new Error("discard raw batch");
+		})(),
+	).toThrow("discard raw batch");
+	await captureEvents("epsilon");
+	expect(trace().slice(-2)).toEqual([0, 1]);
+	store.db.exec("INSERT INTO audit VALUES(2)");
+	await captureEvents("zeta");
+	expect(trace().slice(-2)).toEqual([0, 1]);
+});
 
 it("reuses checks across continued ingest unless a summary audit writes extra rows", async () => {
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");

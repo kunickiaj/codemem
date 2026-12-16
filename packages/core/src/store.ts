@@ -38,9 +38,12 @@ import {
 } from "./db.js";
 import { buildFilterBranchesWithContext, type OwnershipFilterContext } from "./filters.js";
 import {
+	accountCaptureWrite,
+	accountRawEventWrite,
 	accountSessionWrite,
 	captureTransaction,
 	insertWithCaptureCheck,
+	rawEventTransaction,
 } from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
 import {
@@ -2835,6 +2838,7 @@ export class MemoryStore {
 			.get();
 
 		if (!row) throw new Error("Failed to create flush batch");
+		accountRawEventWrite(this.db, 1);
 		// Canonicalize legacy DB statuses to match Python's _RAW_EVENT_QUEUE_DB_TO_CANONICAL
 		const rawStatus = String(row.status);
 		const canonicalStatus =
@@ -2888,6 +2892,7 @@ export class MemoryStore {
 			)
 			.returning({ id: schema.rawEventFlushBatches.id })
 			.get();
+		if (row) accountRawEventWrite(this.db, 1);
 		return row != null;
 	}
 
@@ -2949,7 +2954,7 @@ export class MemoryStore {
 				.run();
 		} else {
 			// Clear error details for non-failure statuses
-			this.d
+			const updated = this.d
 				.update(schema.rawEventFlushBatches)
 				.set({
 					status,
@@ -2967,6 +2972,7 @@ export class MemoryStore {
 				})
 				.where(eq(schema.rawEventFlushBatches.id, batchId))
 				.run();
+			if (status === "completed") accountCaptureWrite(this.db, updated);
 		}
 	}
 
@@ -3019,7 +3025,7 @@ export class MemoryStore {
 	): void {
 		const [s, sid] = this.normalizeStreamIdentity(source, opencodeSessionId);
 		const now = new Date().toISOString();
-		this.d
+		const cursor = this.d
 			.insert(schema.rawEventSessions)
 			.values({
 				opencode_session_id: sid,
@@ -3036,6 +3042,7 @@ export class MemoryStore {
 				},
 			})
 			.run();
+		accountCaptureWrite(this.db, cursor);
 	}
 
 	// Raw event ingestion methods (ports for POST /api/raw-events)
@@ -3052,7 +3059,7 @@ export class MemoryStore {
 	): void {
 		const now = nowIso();
 		const skippedEvents = skippedInvalid + skippedDuplicate + skippedConflict;
-		this.d
+		const sample = this.d
 			.insert(schema.rawEventIngestSamples)
 			.values({
 				created_at: now,
@@ -3062,7 +3069,7 @@ export class MemoryStore {
 				skipped_conflict: skippedConflict,
 			})
 			.run();
-		this.d
+		const stats = this.d
 			.insert(schema.rawEventIngestStats)
 			.values({
 				id: 1,
@@ -3085,6 +3092,7 @@ export class MemoryStore {
 				},
 			})
 			.run();
+		accountRawEventWrite(this.db, sample.changes + stats.changes);
 	}
 
 	/**
@@ -3110,7 +3118,7 @@ export class MemoryStore {
 			opts.opencodeSessionId,
 		);
 
-		return this.db.transaction(() => {
+		const record = () => {
 			const now = nowIso();
 
 			// Check for duplicate
@@ -3130,50 +3138,10 @@ export class MemoryStore {
 				return false;
 			}
 
-			// Ensure session row exists
-			const sessionRow = this.d
-				.select({ one: sql<number>`1` })
-				.from(schema.rawEventSessions)
-				.where(
-					and(
-						eq(schema.rawEventSessions.source, source),
-						eq(schema.rawEventSessions.stream_id, streamId),
-					),
-				)
-				.get();
-			if (sessionRow == null) {
-				this.d
-					.insert(schema.rawEventSessions)
-					.values({
-						opencode_session_id: streamId,
-						source,
-						stream_id: streamId,
-						updated_at: now,
-					})
-					.run();
-			}
+			this.ensureRawEventSession(source, streamId, now);
+			const eventSeq = this.allocateRawEventSeqRange(source, streamId, 1, now);
 
-			// Allocate event_seq
-			const seqRow = this.d
-				.update(schema.rawEventSessions)
-				.set({
-					last_received_event_seq: sql`${schema.rawEventSessions.last_received_event_seq} + 1`,
-					updated_at: now,
-				})
-				.where(
-					and(
-						eq(schema.rawEventSessions.source, source),
-						eq(schema.rawEventSessions.stream_id, streamId),
-					),
-				)
-				.returning({
-					last_received_event_seq: schema.rawEventSessions.last_received_event_seq,
-				})
-				.get();
-			if (!seqRow) throw new Error("Failed to allocate raw event seq");
-			const eventSeq = Number(seqRow.last_received_event_seq);
-
-			this.d
+			const inserted = this.d
 				.insert(schema.rawEvents)
 				.values({
 					source,
@@ -3196,9 +3164,11 @@ export class MemoryStore {
 					created_at: now,
 				})
 				.run();
+			accountRawEventWrite(this.db, inserted.changes);
 			this.updateRawEventIngestStats(1, 0, 0, 0);
 			return true;
-		})();
+		};
+		return rawEventTransaction(this.db, record, "deferred");
 	}
 
 	private ensureRawEventSession(source: string, streamId: string, updatedAt: string): void {
@@ -3213,7 +3183,7 @@ export class MemoryStore {
 			)
 			.get();
 		if (exists != null) return;
-		this.d
+		const created = this.d
 			.insert(schema.rawEventSessions)
 			.values({
 				opencode_session_id: streamId,
@@ -3222,6 +3192,7 @@ export class MemoryStore {
 				updated_at: updatedAt,
 			})
 			.run();
+		accountRawEventWrite(this.db, created.changes);
 	}
 
 	private normalizeRawEventBatch(events: Record<string, unknown>[]): NormalizedRawEventBatch {
@@ -3307,6 +3278,7 @@ export class MemoryStore {
 			.returning({ last_received_event_seq: schema.rawEventSessions.last_received_event_seq })
 			.get();
 		if (!seqRow) throw new Error("Failed to allocate raw event seq");
+		accountRawEventWrite(this.db, 1);
 		return Number(seqRow.last_received_event_seq) - count + 1;
 	}
 
@@ -3338,6 +3310,7 @@ export class MemoryStore {
 			created_at: createdAt,
 		}));
 		const result = this.d.insert(schema.rawEvents).values(rows).onConflictDoNothing().run();
+		accountRawEventWrite(this.db, result.changes);
 		return Number(result.changes ?? 0);
 	}
 
@@ -3398,55 +3371,47 @@ export class MemoryStore {
 		if (!opencodeSessionId.trim()) throw new Error("opencode_session_id is required");
 		const [source, streamId] = this.normalizeStreamIdentity("opencode", opencodeSessionId);
 
-		return this.db
-			.transaction(() => {
-				const now = nowIso();
-				this.ensureRawEventSession(source, streamId, now);
-				const normalized = this.normalizeRawEventBatch(events);
-				if (normalized.events.length === 0) {
-					return this.completeRawEventBatch(
-						0,
-						normalized.skippedInvalid,
-						normalized.skippedDuplicate,
-						0,
-					);
-				}
-
-				const candidates = this.newRawEventBatchItems(source, streamId, normalized.events);
-				const skippedDuplicate = normalized.skippedDuplicate + candidates.skippedDuplicate;
-				if (candidates.events.length === 0) {
-					return this.completeRawEventBatch(0, normalized.skippedInvalid, skippedDuplicate, 0);
-				}
-
-				const startSeq = this.allocateRawEventSeqRange(
-					source,
-					streamId,
-					candidates.events.length,
-					now,
-				);
-				const inserted = this.insertRawEventBatch(
-					source,
-					streamId,
-					candidates.events,
-					startSeq,
-					now,
-				);
-				const skippedConflict = this.reconcileRawSeq(
-					inserted,
-					candidates.events.length,
-					startSeq - 1,
-					source,
-					streamId,
-					now,
-				);
+		return rawEventTransaction(this.db, () => {
+			const now = nowIso();
+			this.ensureRawEventSession(source, streamId, now);
+			const normalized = this.normalizeRawEventBatch(events);
+			if (normalized.events.length === 0) {
 				return this.completeRawEventBatch(
-					inserted,
+					0,
 					normalized.skippedInvalid,
-					skippedDuplicate,
-					skippedConflict,
+					normalized.skippedDuplicate,
+					0,
 				);
-			})
-			.immediate();
+			}
+
+			const candidates = this.newRawEventBatchItems(source, streamId, normalized.events);
+			const skippedDuplicate = normalized.skippedDuplicate + candidates.skippedDuplicate;
+			if (candidates.events.length === 0) {
+				return this.completeRawEventBatch(0, normalized.skippedInvalid, skippedDuplicate, 0);
+			}
+
+			const startSeq = this.allocateRawEventSeqRange(
+				source,
+				streamId,
+				candidates.events.length,
+				now,
+			);
+			const inserted = this.insertRawEventBatch(source, streamId, candidates.events, startSeq, now);
+			const skippedConflict = this.reconcileRawSeq(
+				inserted,
+				candidates.events.length,
+				startSeq - 1,
+				source,
+				streamId,
+				now,
+			);
+			return this.completeRawEventBatch(
+				inserted,
+				normalized.skippedInvalid,
+				skippedDuplicate,
+				skippedConflict,
+			);
+		});
 	}
 
 	/**
