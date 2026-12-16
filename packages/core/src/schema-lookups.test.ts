@@ -30,6 +30,23 @@ afterEach(() => {
 });
 
 describe("tableExists and columnExists", () => {
+	it("reuse two statements but read the current schema across nested rollbacks", () => {
+		const compiled = lookupsCompiled(db, () => {
+			db.transaction(() => {
+				expect(columnExists(db, "notes", "body")).toBe(false);
+				db.exec("SAVEPOINT edit");
+				db.exec("ALTER TABLE notes ADD COLUMN body TEXT");
+				db.exec("CREATE TABLE draft(id INTEGER PRIMARY KEY)");
+				expect(columnExists(db, "notes", "body")).toBe(true);
+				expect(tableExists(db, "draft")).toBe(true);
+				db.exec("ROLLBACK TO edit; RELEASE edit");
+				expect(columnExists(db, "notes", "body")).toBe(false);
+				expect(tableExists(db, "draft")).toBe(false);
+			})();
+		});
+		expect(compiled).toBe(2);
+	});
+
 	it("answer for tables and columns that exist and that do not", () => {
 		expect(tableExists(db, "notes")).toBe(true);
 		expect(tableExists(db, "missing")).toBe(false);
@@ -115,6 +132,20 @@ describe("schema changes from another connection", () => {
 
 		expect(tableExists(viewer, "later")).toBe(true);
 		expect(columnExists(viewer, "notes", "title")).toBe(true);
+	});
+
+	it("reuse statements across snapshots without retaining the previous answers", () => {
+		const compiled = lookupsCompiled(viewer, () => {
+			viewer.transaction(() => {
+				expect(columnExists(viewer, "notes", "title")).toBe(false);
+				worker.exec("ALTER TABLE notes ADD COLUMN title TEXT");
+				expect(columnExists(viewer, "notes", "title")).toBe(false);
+			})();
+			viewer.transaction(() => {
+				expect(columnExists(viewer, "notes", "title")).toBe(true);
+			})();
+		});
+		expect(compiled).toBe(2);
 	});
 
 	it("do not bring back an answer from a rolled-back transaction", () => {

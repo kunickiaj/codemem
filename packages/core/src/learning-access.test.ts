@@ -591,6 +591,63 @@ it("preserves opaque barriers across Project storage conversion and erases new c
 	expect(store.db.prepare("SELECT * FROM learning_claim_revisions").all()).toHaveLength(1);
 });
 
+it("rebuilds the source statement when the ownership predicate changes", () => {
+	const item = source("local");
+	const access = beginLearningAccess(store, REPO);
+	const peers = vi.spyOn(store, "sameActorPeerIds").mockReturnValue([]);
+	const prepare = vi.spyOn(store.db, "prepare");
+	try {
+		expect(access.readSource(item.span, item)?.text).toBe("fixture");
+		peers.mockReturnValue(["another-device"]);
+		expect(access.readSource(item.span, item)?.text).toBe("fixture");
+		const queries = prepare.mock.calls.filter(([sql]) =>
+			sql.includes("SELECT memory_items.id, memory_items.session_id, memory_items.rev"),
+		);
+		expect(queries).toHaveLength(2);
+		expect(queries[0]?.[0]).not.toBe(queries[1]?.[0]);
+	} finally {
+		prepare.mockRestore();
+		peers.mockRestore();
+	}
+});
+
+it("reuses source statements while rechecking withdrawal, rollback and erasure", () => {
+	const original = source("original");
+	const copy = source("copy", { event: original.eventId ?? undefined });
+	const imported = source("imported");
+	source("unrelated");
+	store.db.transaction(() => recordForeignMemoryRevision(store.db, "unrelated", "import"))();
+	const access = beginLearningAccess(store, REPO);
+	const read = () => access.readSource(original.span, original);
+	const prepare = vi.spyOn(store.db, "prepare");
+	try {
+		expect(read()?.text).toBe("fixture");
+		store.db.exec("SAVEPOINT withdraw");
+		store.db
+			.prepare("UPDATE memory_items SET scope_id = 'withdrawn' WHERE import_key = ?")
+			.run("original");
+		expect(read()).toBeNull();
+		store.db.exec("ROLLBACK TO withdraw; RELEASE withdraw");
+		expect(read()?.text).toBe("fixture");
+		expect(access.readSource(copy.span, copy)?.text).toBe("fixture");
+		store.db.prepare("DELETE FROM memory_items WHERE import_key = ?").run("original");
+		expect(read()).toBeNull();
+		expect(access.readSource(copy.span, copy)).toBeNull();
+		expect(access.readSource(imported.span, imported)?.text).toBe("fixture");
+		for (const fragment of [
+			"SELECT memory_items.id, memory_items.session_id, memory_items.rev",
+			"SELECT 1 FROM memory_foreign_revisions WHERE entity_id",
+			"SELECT 1 FROM learning_erasure_markers WHERE token",
+		]) {
+			expect(prepare.mock.calls.filter(([sql]) => sql.includes(fragment)).length, fragment).toBe(1);
+		}
+	} finally {
+		prepare.mockRestore();
+	}
+	store.db.transaction(() => recordForeignMemoryRevision(store.db, "imported", "import"))();
+	expect(access.readSource(imported.span, imported)).toBeNull();
+});
+
 it("blocks replay if the source is erased while processing is still in flight", () => {
 	const access = beginLearningAccess(store, REPO);
 	const incoming = source("in-flight");
