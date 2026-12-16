@@ -5,6 +5,7 @@ import {
 } from "./learning-shadow-comparison.js";
 import { type LearningShadowOptions, runLearningShadowPass } from "./learning-shadow-worker.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 
 type Batch = ReturnType<Awaited<ReturnType<typeof runLearningShadowPass>>["read"]>;
 type Report = { batch: Batch; decisions: readonly LearningClaimDecision[] };
@@ -68,6 +69,12 @@ function nextDelay(batch: Batch, now: number, poll: number) {
 	}
 }
 
+function ignoreRetiredOwner(signal: AbortSignal) {
+	return (error: unknown): undefined => {
+		if (!(signal.aborted && error instanceof SemanticIdentityChangedError)) throw error;
+	};
+}
+
 async function execute(
 	store: PackDeliveryStore,
 	options: LearningShadowMaintenanceOptions,
@@ -113,6 +120,14 @@ function comparisonSchedule(options: LearningShadowMaintenanceOptions, rescanEve
 	};
 }
 
+function notifyFailure(options: LearningShadowMaintenanceOptions) {
+	try {
+		options.onError?.();
+	} catch {
+		// Notification failures must not expose host details or stop polling.
+	}
+}
+
 /** Inert until the owner explicitly calls start or tick. No CLI, config, or provider wiring. */
 export function createLearningShadowMaintenance(
 	store: PackDeliveryStore,
@@ -146,9 +161,11 @@ export function createLearningShadowMaintenance(
 			rescanEveryMs,
 			request.resumeExhausted === true,
 			comparisonDue,
-		).finally(() => {
-			active = undefined;
-		});
+		)
+			.catch(ignoreRetiredOwner(signal))
+			.finally(() => {
+				active = undefined;
+			});
 		return active;
 	}
 
@@ -162,11 +179,7 @@ export function createLearningShadowMaintenance(
 			} catch {
 				// Host callbacks and provider internals may carry private data in errors.
 				schedule(poll);
-				try {
-					if (enabled()) options.onError?.();
-				} catch {
-					// Notification failures must not expose host details or stop polling.
-				}
+				if (enabled()) notifyFailure(options);
 			}
 		});
 	}

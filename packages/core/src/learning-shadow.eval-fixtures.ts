@@ -98,6 +98,7 @@ type DirectAct = { excerpt: string } & (
 );
 type Attestation = {
 	day: Day;
+	originalDay?: Day;
 	key: string;
 	act: DirectAct;
 	scope?: Pick<LearningApplicability, "taskKey" | "toolVersion">;
@@ -142,9 +143,9 @@ function recordAct(store: MemoryStore, rows: Observations, entry: Attestation, r
 		start,
 		end: start + excerpt.length,
 	};
-	// Setup and rationale came from one act. The Jan 2 echo has no independent
-	// act, so it contributes neither a second root nor another suppression edge.
-	const lineage = { eventId: `event-${entry.day}`, rootInteractionId: `root-${entry.day}` };
+	// A separately verified copy still contributes only the original interaction.
+	const day = entry.originalDay ?? entry.day;
+	const lineage = { eventId: `event-${day}`, rootInteractionId: `root-${day}` };
 	const original: LearningEventLink = { ...entry.act, ...lineage, span };
 	const observed = access.readSource(span, lineage, excerpt);
 	if (!observed) throw new Error(`Ineligible fixture evidence: ${entry.key}`);
@@ -185,13 +186,38 @@ function recordAct(store: MemoryStore, rows: Observations, entry: Attestation, r
 	return { revisionId, original, source, row };
 }
 
-export function attestFrozenActs(store: MemoryStore, rows: Observations) {
+function recordVerifiedCopy(store: MemoryStore, rows: Observations) {
+	const copy = recordAct(store, rows, {
+		...setup,
+		day: "2026-01-02",
+		originalDay: setup.day,
+		key: "manual-copy",
+	});
+	recordAct(store, rows, transition, copy.revisionId);
+	return copy;
+}
+
+export function attestFrozenActs(
+	store: MemoryStore,
+	rows: Observations,
+	options: { verifiedCopy?: true } = {},
+) {
 	const old = recordAct(store, rows, setup);
 	const newer = recordAct(store, rows, transition, old.revisionId);
+	const replaced = new Set([old.revisionId]);
 	const acts = [old, newer, ...otherActs.map((act) => recordAct(store, rows, act))];
+	// Only the counterfactual supplies an exact copy binding and an independent
+	// attestation that the Jan 3 transition also replaces the copied passage.
+	if (options.verifiedCopy) {
+		const copy = recordVerifiedCopy(store, rows);
+		replaced.add(copy.revisionId);
+		acts.push(copy);
+	}
 	const byRevision = new Map(acts.map((act) => [act.revisionId, act]));
-	const [edge] = readLearningClaimRelationships(store.db, newer.revisionId);
-	if (!edge || edge.toRevisionId !== old.revisionId || edge.kind !== "supersedes") {
+	const edges = readLearningClaimRelationships(store.db, newer.revisionId).filter(
+		(edge) => replaced.has(edge.toRevisionId) && edge.kind === "supersedes",
+	);
+	if (edges.length !== replaced.size) {
 		throw new Error("Missing synthetic state transition");
 	}
 	return {
@@ -208,11 +234,12 @@ export function attestFrozenActs(store: MemoryStore, rows: Observations) {
 			);
 		},
 		link({ relationship, evidence, fromVersion, toVersion, at }) {
+			const edge = edges.find((candidate) => isDeepStrictEqual(candidate, relationship));
 			if (
 				at !== cutoff ||
 				fromVersion !== 1 ||
 				toVersion !== 1 ||
-				!isDeepStrictEqual(relationship, edge) ||
+				!edge ||
 				evidence.evidenceId !== edge.evidenceId ||
 				evidence.stance !== "supports" ||
 				!isDeepStrictEqual(evidence.source, newer.source)

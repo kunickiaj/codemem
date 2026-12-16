@@ -59,6 +59,13 @@ const reviewedMetadata: Record<string, string> = {
 		"Import keys, scopes and author devices of accepted deletes, with their clocks.",
 	opencode_sessions: "Raw stream to session ID mapping.",
 	outcome_evidence: "Measured outcome values and references.",
+	project_learning_delivery_channels: "Local owner preferences for proactive learning channels.",
+	project_learning_delivery_slots:
+		"Opaque local session and evidence reservations by calendar day.",
+	project_learning_confirmations:
+		"Private local confirmation locators, opaque digests, and applicability. No confirmed passage bytes.",
+	project_learning_retry_slots:
+		"Private numeric retry state with opaque source and processor bindings.",
 	peer_project_filter_management: "Migration marker.",
 	peer_project_filter_retention: "Retained per-peer Project filters.",
 	pi_import_state: "Imported Pi session file sizes and times.",
@@ -80,6 +87,12 @@ const reviewedMetadata: Record<string, string> = {
 	project_recipients: "Project recipients.",
 	project_scope_mappings: "Workspace patterns to scope IDs.",
 	project_scope_withdrawals: "Withdrawn Project scopes.",
+	project_learning_review_proposals:
+		"Opaque review identities under a stable private name in both store shapes.",
+	project_learning_review_dependencies:
+		"Opaque links. The claim deletion trigger purges the dependent proposal.",
+	project_learning_review_decisions:
+		"Local decisions, including user corrections and narrowed conditions.",
 	raw_event_ingest_samples: "Ingest counters.",
 	raw_event_ingest_stats: "Ingest counters.",
 	raw_event_sessions:

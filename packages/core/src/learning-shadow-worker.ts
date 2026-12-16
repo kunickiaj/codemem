@@ -7,12 +7,13 @@ import {
 	type LearningSourceRevision,
 } from "./learning-access.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import { SHADOW_LEARNING_PROCESSOR as PROCESSOR } from "./learning-retry-schema.js";
 import {
 	extractLearningSignals,
 	type LearningCandidate,
 	type LearningEventLink,
 } from "./learning-signals.js";
-import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import type { PackDeliveryGuard, PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 type Access = ReturnType<typeof beginLearningAccess>;
 type Revision = NonNullable<ReturnType<Access["nextRevision"]>>;
@@ -33,12 +34,17 @@ type Attempt =
 			applicability?: LearningApplicability;
 			at: string;
 	  }
-	| { decision: "retry"; binding: LearningSourceProof; retry: Retry }
-	| { decision: "wait"; binding: LearningSourceProof; retry: Retry };
+	| {
+			decision: "retry";
+			binding: LearningSourceProof;
+			retry: StoredRetry;
+			fallback?: RetryFallback;
+	  }
+	| { decision: "wait"; binding: LearningSourceProof; retry: StoredRetry };
 
-const PROCESSOR = "shadow-revisions-v1";
 const MAX_EXCERPT = 16_384;
 const MAX_LINKS = 32;
+const CONFIRMATION_PROCESSOR = "shadow-confirmed-revisions-v1";
 
 export interface LearningShadowOptions {
 	enabled?: boolean;
@@ -58,10 +64,16 @@ export interface LearningShadowOptions {
 	signal?: AbortSignal;
 	/** Set only by offline maintenance. Normal forward batches never rewind on a schedule. */
 	rescanEveryMs?: number;
+	/** Internal maintenance mode. Visits explicit receipts and never calls a provider. */
+	confirmedReceiptsOnly?: true;
+	/** Permanent owner proof held by the injected host. */
+	ownerGuard?: PackDeliveryGuard;
 }
 
 type Budget = { rows: number; signal: AbortSignal; stop: () => Stop | undefined };
-type Retry = { id: number; rev: number; failures: number; at?: number };
+type Retry = NonNullable<ReturnType<Access["readShadowProgress"]>["retry"]>;
+type StoredRetry = Retry & { bindingStamp: string };
+type RetryFallback = NonNullable<Parameters<Access["writeRetryCheckpoint"]>[3]>;
 type Cursor = {
 	after: LearningScanPosition | null;
 	retry?: Retry;
@@ -69,18 +81,27 @@ type Cursor = {
 	sweepThrough?: LearningScanPosition;
 };
 type Progress = {
+	processorKey: string;
 	generation: number;
 	cursor: Cursor;
+	inlineRetry?: boolean;
 	restart?: boolean;
 	scheduleChanged?: boolean;
 };
 
-function savedProgress(access: Access): Progress {
-	const saved = access.readCheckpoint(PROCESSOR);
+function savedProgress(
+	access: Access,
+	processorKey: string,
+): Progress & { lastWriteGeneration: number } {
+	const { checkpoint: saved, retry, lastWriteGeneration } = access.readShadowProgress(processorKey);
+	const cursor: Cursor = saved?.cursorKey ? JSON.parse(saved.cursorKey) : { after: null };
 	return {
 		generation: saved?.generation ?? 0,
-		cursor: saved?.cursorKey ? JSON.parse(saved.cursorKey) : { after: null },
+		processorKey,
+		cursor: { ...cursor, retry: retry ?? cursor.retry },
+		inlineRetry: !retry && !!cursor.retry,
 		restart: saved?.cursorKey === null,
+		lastWriteGeneration,
 	};
 }
 
@@ -155,15 +176,31 @@ function retryFor(cursor: Cursor, revision: Revision) {
 	if (retry?.id === revision.id && retry.rev === revision.memoryRev) return retry;
 }
 
-function nextRetry(revision: Revision, now: number, previous?: Retry): Retry {
+function nextRetry(
+	revision: Revision,
+	now: number,
+	bindingStamp: string,
+	previous?: StoredRetry,
+): StoredRetry {
 	const failures = previous?.at === undefined ? 1 : previous.failures + 1;
 	const at = failures < 8 ? now + Math.min(1_000 * 2 ** (failures - 1), 60_000) : undefined;
 	return {
 		id: revision.id,
 		rev: revision.memoryRev,
 		failures,
+		bindingStamp,
 		...(at === undefined ? {} : { at }),
 	};
+}
+
+function inheritedRetryFallback(
+	revision: Revision,
+	now: number,
+	bindingStamp: string,
+	retry?: Retry,
+): RetryFallback | undefined {
+	if (retry?.at === undefined) return;
+	return { inherited: retry, firstFailure: nextRetry(revision, now, bindingStamp) };
 }
 
 function waits(retry: Retry | undefined, options: LearningShadowOptions) {
@@ -181,14 +218,14 @@ async function attempt(
 ): Promise<Attempt> {
 	const { memoryImportKey, memoryRev } = revision;
 	const sourceRef = { memoryImportKey, memoryRev };
-	const read = access.readObservation(sourceRef);
+	const read = access.readObservation(sourceRef, options);
 	if (!read) return { decision: "ignore" };
 	const supplied = options.trustedLinks?.(sourceRef) ?? [];
 	if (supplied.length > MAX_LINKS) return { decision: "ignore" };
 	const links = supplied.filter((link) => link.span.memoryImportKey === memoryImportKey);
 	const act = exactShadowAct(read.observation, links);
 	if (!act) {
-		if (prior) return { decision: "ignore" };
+		if (prior || options.confirmedReceiptsOnly) return { decision: "ignore" };
 		const lineages = links.map(({ eventId, rootInteractionId }) => ({
 			eventId,
 			rootInteractionId,
@@ -220,18 +257,27 @@ async function attemptAttested(
 	const applicability =
 		suppliedScope?.projectKey === options.repositoryIdentity ? { ...suppliedScope } : undefined;
 	if (prior && !applicability) return { decision: "ignore" };
-	const waiting = waits(retry, options);
-	const provider = options.provider;
-	const handoff = access.startAttestedSource(act.signal, act.excerpt, (text, binding) => {
-		const response =
-			prior || waiting || budget.stop() ? null : askProvider(provider, text, budget.signal);
-		return { binding, response };
+	// Read the caller's clock before revalidating the source for provider access.
+	const delay = waits(retry, options);
+	const start = (text: string, binding: LearningSourceProof) => {
+		if (options.confirmedReceiptsOnly && !binding.confirmationScope) return null;
+		const bindingStamp = access.retryBindingStamp(binding);
+		const currentRetry =
+			retry && (!retry.bindingStamp || retry.bindingStamp === bindingStamp)
+				? { ...retry, bindingStamp }
+				: undefined;
+		const waiting = !!currentRetry && delay;
+		const response = startDecision(options, budget, { text, binding, prior, waiting });
+		return { binding, bindingStamp, currentRetry, waiting, response };
+	};
+	const handoff = access.startAttestedSource(act.signal, act.excerpt, start, {
+		confirmedReceiptsOnly: options.confirmedReceiptsOnly,
 	});
 	if (!handoff) return { decision: "ignore" };
 	const decision = handoff.response ? await handoff.response : null;
 	if (budget.stop()) return { decision: "ignore" };
-	const { binding } = handoff;
-	if (waiting && retry) return { decision: "wait", binding, retry };
+	const { binding, bindingStamp, currentRetry, waiting } = handoff;
+	if (waiting && currentRetry) return { decision: "wait", binding, retry: currentRetry };
 	if (decision === "skip") return { decision, binding };
 	const now = (options.now ?? Date.now)();
 	const at = new Date(now).toISOString();
@@ -240,7 +286,32 @@ async function attemptAttested(
 			? { decision: "scope", binding, applicability, at }
 			: { decision: "ignore" };
 	if (decision === "record") return { decision, binding, applicability, at };
-	return { decision: "retry", binding, retry: nextRetry(revision, now, retry) };
+	return {
+		decision: "retry",
+		binding,
+		retry: nextRetry(revision, now, bindingStamp, currentRetry),
+		fallback: inheritedRetryFallback(revision, now, bindingStamp, retry),
+	};
+}
+
+function startDecision(
+	options: LearningShadowOptions,
+	budget: Budget,
+	{
+		text,
+		binding,
+		prior,
+		waiting,
+	}: {
+		text: string;
+		binding: LearningSourceProof;
+		prior?: LearningProvenance;
+		waiting: boolean;
+	},
+) {
+	if (prior || waiting || budget.stop()) return null;
+	if (options.confirmedReceiptsOnly) return binding.confirmationScope ? ("record" as const) : null;
+	return askProvider(options.provider, text, budget.signal);
 }
 
 type Committable = Exclude<Attempt, { decision: "wait" }>;
@@ -253,7 +324,8 @@ function writeClaim(
 	checkpoint: Advance,
 ): Contribution | undefined {
 	const { source, proof } = work.binding;
-	const scope = activeScope(work.applicability, work.at);
+	const scope = activeScope(work.binding.confirmationScope ?? work.applicability, work.at);
+	if (work.binding.confirmationScope && !scope) throw new Error("learning_sources_unavailable");
 	if (work.decision === "scope" && !scope) {
 		access.writeCheckpoint(checkpoint, work.binding);
 		return;
@@ -273,34 +345,54 @@ function persist(
 	key: string,
 	work: Committable,
 	checkpoint: Advance,
-): Contribution | undefined | null {
+): Contribution | { kind: "retry"; retry: StoredRetry } | undefined | null {
 	try {
-		switch (work.decision) {
-			case "record":
-			case "scope":
-				return writeClaim(access, key, work, checkpoint);
-			case "ignore":
-				access.writeCheckpoint(checkpoint);
-				return;
-			case "retry":
-				access.writeCheckpoint(checkpoint, work.binding);
-				return;
-			default:
-				if (!access.writeCheckpoint(checkpoint, work.binding, { remember: true })) return;
-				return { kind: work.decision === "skip" ? "skipped" : "unknown", binding: work.binding };
-		}
+		const commit = () => persistDecision(access, key, work, checkpoint);
+		if ("binding" in work && "source" in work.binding)
+			return access.withCurrentConfirmation(work.binding, commit);
+		return commit();
 	} catch (error) {
-		if (!(error instanceof Error) || error.message !== "learning_sources_unavailable") throw error;
+		if (!unavailable(error)) throw error;
 		return null;
 	}
 }
 
+function persistDecision(
+	access: Access,
+	key: string,
+	work: Committable,
+	checkpoint: Advance,
+): Contribution | { kind: "retry"; retry: StoredRetry } | undefined {
+	switch (work.decision) {
+		case "record":
+		case "scope":
+			return writeClaim(access, key, work, checkpoint);
+		case "ignore":
+			access.writeCheckpoint(checkpoint);
+			return;
+		case "retry":
+			return {
+				kind: "retry",
+				retry: access.writeRetryCheckpoint(checkpoint, work.retry, work.binding, work.fallback),
+			};
+		default:
+			if (!access.writeCheckpoint(checkpoint, work.binding, { remember: true })) return;
+			return { kind: work.decision === "skip" ? "skipped" : "unknown", binding: work.binding };
+	}
+}
+
+function unavailable(error: unknown) {
+	return error instanceof Error && error.message === "learning_sources_unavailable";
+}
+
 function checkpoint(progress: Progress, cursor: Cursor, scanned?: Revision): Advance {
+	const { retry, ...position } = cursor;
 	return {
-		processorKey: PROCESSOR,
+		processorKey: progress.processorKey,
 		expectedGeneration: progress.generation,
-		cursorKey: JSON.stringify(cursor),
+		cursorKey: JSON.stringify(position),
 		scanned,
+		retry: progress.cursor.retry && !retry ? null : undefined,
 	};
 }
 
@@ -317,16 +409,16 @@ function save(
 	outOfOrder: boolean,
 ) {
 	const advance = (progress: Progress, cursor: Cursor) => {
-		const retry = work.decision === "retry" ? work.retry : undefined;
-		const next = retry ? { ...progress.cursor, retry } : cursor;
+		const next = work.decision === "retry" ? progress.cursor : cursor;
 		const done = persist(access, key, work, checkpoint(progress, next, revision));
-		const unavailable = done === null;
-		if (unavailable) access.writeCheckpoint(checkpoint(progress, cursor, revision));
+		if (done === null) access.writeCheckpoint(checkpoint(progress, cursor, revision));
+		const pending = done?.kind === "retry" ? done.retry : undefined;
 		return {
 			generation: progress.generation + 1,
-			cursor: unavailable ? cursor : next,
-			done,
-			pending: unavailable ? undefined : retry,
+			processorKey: progress.processorKey,
+			cursor: pending ? { ...next, retry: pending } : cursor,
+			done: done?.kind === "retry" ? undefined : done,
+			pending,
 		};
 	};
 	const retry = retryFor(previous.cursor, revision) ? undefined : previous.cursor.retry;
@@ -338,21 +430,31 @@ function save(
 		});
 	} catch (error) {
 		if (!conflict(error)) throw error;
-		const fresh = savedProgress(access);
-		if (fresh.generation === previous.generation || !fresh.restart) throw error;
-		// Global erasure can reset this checkpoint even if this source is still permitted.
-		// Commit under the new generation without swallowing the restart or resending the excerpt.
+		const fresh = savedProgress(access, previous.processorKey);
+		if (
+			!fresh.restart ||
+			fresh.generation <= previous.generation ||
+			fresh.lastWriteGeneration > previous.generation
+		)
+			throw error;
+		// Only erasure resets intervened. Preserve the rewind and revalidate the
+		// binding when committing the completed attempt under the new generation.
 		return advance(fresh, { after: null });
 	}
 }
 
-type Wait = { binding: LearningSourceProof; retry: Retry };
+type Wait = { binding: LearningSourceProof; retry: StoredRetry };
 type ScanStep = { status: Status } | { progress: Progress; wait?: Wait };
 
-function priorityRetry(access: Access, cursor: Cursor, head: Revision | undefined) {
+function priorityRetry(
+	access: Access,
+	cursor: Cursor,
+	head: Revision | undefined,
+	options: LearningShadowOptions,
+) {
 	const { retry } = cursor;
 	if (retry && (!head || !retryFor(cursor, head)))
-		return { revision: access.findRetryRevision(retry.id, retry.rev) };
+		return { revision: access.findRetryRevision(retry.id, retry.rev, options) };
 }
 
 function clearRetry(access: Access, progress: Progress, budget: Budget): ScanStep {
@@ -360,7 +462,9 @@ function clearRetry(access: Access, progress: Progress, budget: Budget): ScanSte
 	if (status) return { status };
 	const cursor = { ...progress.cursor, retry: undefined };
 	access.writeCheckpoint(checkpoint(progress, cursor));
-	return { progress: { generation: progress.generation + 1, cursor } };
+	return {
+		progress: { processorKey: progress.processorKey, generation: progress.generation + 1, cursor },
+	};
 }
 
 function currentCoverage(access: Access, rows: Contribution[], wait?: Wait) {
@@ -379,6 +483,42 @@ function summary(access: Access, rows: Contribution[], status: Status) {
 	return { status, coverage: currentCoverage(access, rows).coverage };
 }
 
+function saveWait(access: Access, progress: Progress, revision: Revision, wait: Wait): ScanStep {
+	if (progress.cursor.retry?.bindingStamp) return { progress, wait };
+	// Bind a staged retry only after proving the current source and event.
+	const cursor = { ...progress.cursor, retry: wait.retry };
+	try {
+		const expectedSlot = progress.inlineRetry ? null : progress.cursor.retry;
+		access.withCurrentConfirmation(wait.binding, () =>
+			access.writeRetryCheckpoint(
+				{ ...checkpoint(progress, cursor, revision), expectedSlot },
+				wait.retry,
+				wait.binding,
+			),
+		);
+	} catch (error) {
+		if (unavailable(error)) return { status: "conflict" };
+		throw error;
+	}
+	return {
+		progress: { processorKey: progress.processorKey, generation: progress.generation + 1, cursor },
+		wait,
+	};
+}
+
+function revisionWork(access: Access, revision: Revision, options: LearningShadowOptions) {
+	if (options.confirmedReceiptsOnly) {
+		const key = JSON.stringify([
+			CONFIRMATION_PROCESSOR,
+			revision.memoryImportKey,
+			revision.memoryRev,
+		]);
+		return { key, existing: access.priorProcessing(key, revision)[0] };
+	}
+	const key = shadowRevisionKey(revision);
+	return { key, existing: access.priorProcessing(key)[0] };
+}
+
 async function advanceOne(
 	access: Access,
 	options: LearningShadowOptions,
@@ -386,16 +526,15 @@ async function advanceOne(
 	progress: Progress,
 	counted: Contribution[],
 ): Promise<ScanStep> {
-	const head = access.nextRevision(progress.cursor.after);
+	const head = access.nextRevision(progress.cursor.after, options);
 	if (progress.cursor.sweepThrough && beyondSweep(head, progress.cursor.sweepThrough))
 		return finishSweep(access, options, progress, budget, head);
 	// The durable retry slot belongs to its revision until it resolves or disappears.
-	const priority = priorityRetry(access, progress.cursor, head);
+	const priority = priorityRetry(access, progress.cursor, head, options);
 	if (priority && !priority.revision) return clearRetry(access, progress, budget);
 	const revision = priority?.revision ?? head;
 	if (!revision) return endOfScan(access, options, progress, budget);
-	const key = shadowRevisionKey(revision);
-	const [existing] = access.priorProcessing(key);
+	const { key, existing } = revisionWork(access, revision, options);
 	const work =
 		existing && (!options.trustedApplicability || existing.scoped)
 			? ({ decision: "ignore" } as const)
@@ -409,17 +548,21 @@ async function advanceOne(
 				);
 	const status = budget.stop();
 	if (status) return { status };
-	if (work.decision === "wait") return { progress, wait: work };
+	if (work.decision === "wait") return saveWait(access, progress, revision, work);
 	const saved = save(access, revision, key, work, progress, priority !== undefined);
 	if (saved.done) counted.push(saved.done);
-	const wait = saved.pending && work.decision === "retry" ? work : undefined;
+	const wait =
+		saved.pending && work.decision === "retry"
+			? { binding: work.binding, retry: saved.pending }
+			: undefined;
 	return { progress: saved, wait };
 }
 
-function finishWait(access: Access, counted: Contribution[], wait?: Wait) {
+function finishWait(access: Access, processorKey: string, counted: Contribution[], wait?: Wait) {
 	if (!wait) return;
 	const { coverage, waiting } = currentCoverage(access, counted, wait);
-	if (!waiting || !isDeepStrictEqual(waiting, savedProgress(access).cursor.retry)) return;
+	if (!waiting || !isDeepStrictEqual(waiting, savedProgress(access, processorKey).cursor.retry))
+		return;
 	if (waiting.at === undefined) return { status: "retry_exhausted" as const, coverage };
 	return { status: "provider_pending" as const, coverage, retryAt: waiting.at };
 }
@@ -470,7 +613,10 @@ function finishSweep(
 	access.writeCheckpoint(
 		checkpoint(progress, forward ? { ...cursor, rescanAt: undefined } : cursor),
 	);
-	return { progress: { generation: progress.generation + 1, cursor }, wait: undefined };
+	return {
+		progress: { processorKey: progress.processorKey, generation: progress.generation + 1, cursor },
+		wait: undefined,
+	};
 }
 
 function endOfScan(
@@ -500,8 +646,9 @@ async function runBatch(
 	access: Access,
 	options: LearningShadowOptions,
 	budget: Budget,
+	processorKey: string,
 ): Promise<{ status: Status; counted: Contribution[]; wait?: Wait }> {
-	let progress = startScan(savedProgress(access), options);
+	let progress = startScan(savedProgress(access, processorKey), options);
 	const counted: Contribution[] = [];
 	try {
 		// Receipts and currently ineligible keys do not consume visible batch slots.
@@ -513,8 +660,10 @@ async function runBatch(
 			const next = await advanceOne(access, options, budget, progress, counted);
 			if ("status" in next) return { status: next.status, counted };
 			progress = next.progress;
-			const waiting = finishWait(access, counted, next.wait);
+			const waiting = finishWait(access, processorKey, counted, next.wait);
 			if (waiting) return { status: waiting.status, counted, wait: next.wait };
+			// A rejected wait leaves stale progress. Resume from storage on the next pass.
+			if (next.wait) return { status: "conflict", counted };
 		}
 		return { status: "budget_exhausted", counted };
 	} catch (error) {
@@ -548,22 +697,29 @@ export async function runLearningShadowPass(
 	const deadline = AbortSignal.timeout(ms);
 	const cancellation = options.signal;
 	const signal = cancellation ? AbortSignal.any([cancellation, deadline]) : deadline;
-	const access = beginLearningAccess(store, options.repositoryIdentity);
-	const { status, counted, wait } = await runBatch(access, options, {
-		rows: limit(options.batchSize, 16, 64),
-		signal,
-		stop: () => {
-			if (cancellation?.aborted) return "cancelled";
-			if (deadline.aborted || performance.now() >= end) return "budget_exhausted";
+	const access = beginLearningAccess(store, options.repositoryIdentity, options.ownerGuard);
+	const processorKey = options.confirmedReceiptsOnly ? CONFIRMATION_PROCESSOR : PROCESSOR;
+	const { status, counted, wait } = await runBatch(
+		access,
+		options,
+		{
+			rows: limit(options.batchSize, 16, 64),
+			signal,
+			stop: () => {
+				if (cancellation?.aborted) return "cancelled";
+				if (deadline.aborted || performance.now() >= end) return "budget_exhausted";
+			},
 		},
-	});
+		processorKey,
+	);
 	return {
 		status,
 		read: () =>
 			store.db
 				.transaction(() =>
 					wait
-						? (finishWait(access, counted, wait) ?? summary(access, counted, "conflict"))
+						? (finishWait(access, processorKey, counted, wait) ??
+							summary(access, counted, "conflict"))
 						: summary(access, counted, status),
 				)
 				.immediate(),

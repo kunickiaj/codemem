@@ -19,7 +19,21 @@ import {
 	recordLearningClaimRelationship,
 	recordLearningClaimRevision,
 } from "./learning-claim-store.js";
-import type { LearningSignal, LearningSpan } from "./learning-signals.js";
+import {
+	CONFIRMATION_EVENT_PREFIX,
+	confirmationScope,
+	findConfirmationCandidate,
+	findConfirmationEvent,
+	findConfirmationRevision,
+	findConfirmationSource,
+	insertConfirmation,
+	isConfirmationScopeCurrent,
+	type LearningConfirmationIds,
+	type LearningConfirmationInput,
+	normalizeConfirmation,
+} from "./learning-confirmation-store.js";
+import { learningProcessorKey, SHADOW_LEARNING_PROCESSOR } from "./learning-retry-schema.js";
+import type { LearningEventLink, LearningSignal, LearningSpan } from "./learning-signals.js";
 import { hasRecordedLocalCreation } from "./memory-creation-provenance.js";
 import { retainedMemoryTombstoneClock } from "./memory-tombstones.js";
 import {
@@ -33,10 +47,23 @@ import { tableExists } from "./schema-lookups.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { ownershipFilterContext } from "./search.js";
 
+type SourceSelection = { confirmedReceiptsOnly?: true };
+
 type CheckpointAdvance = Parameters<typeof advanceLearningCheckpoint>[2] & {
 	processorKey: string;
 	scanned?: ScanRow;
+	retry?: null;
 };
+
+type StoredRetry = {
+	id: number;
+	rev: number;
+	failures: number;
+	at?: number;
+	bindingStamp: string;
+};
+type RetryState = Omit<StoredRetry, "bindingStamp"> & { bindingStamp?: string };
+type RetryFallback = { inherited: RetryState; firstFailure: StoredRetry };
 
 export interface LearningBatch {
 	claim: LearningClaimRevisionInput;
@@ -72,7 +99,11 @@ export type LearningObservationProof = LearningSourceRevision & {
 	stamp: string;
 	lineages: readonly LearningLineage[];
 };
-export type LearningSourceProof = { source: LearningProvenance; proof: string };
+export type LearningSourceProof = {
+	source: LearningProvenance;
+	proof: string;
+	confirmationScope?: LearningApplicability;
+};
 type StartHandoff<T> = (
 	text: string,
 	proof: LearningSourceProof,
@@ -86,11 +117,16 @@ const UNAVAILABLE = "learning_sources_unavailable";
  * recorded repository identity of the destination, never a basename or search
  * filter. Callers must supply it from the trusted working context.
  */
-export function beginLearningAccess(store: PackDeliveryStore, repositoryIdentity: string) {
-	return new LearningAccess(store, repositoryIdentity);
+export function beginLearningAccess(
+	store: PackDeliveryStore,
+	repositoryIdentity: string,
+	ownerGuard?: PackDeliveryGuard,
+) {
+	return new LearningAccess(store, repositoryIdentity, ownerGuard);
 }
 
 const PROGRESS_PREFIX = "shadow-progress:";
+const PREVIEW_ANCHOR_OWNER = "0".repeat(64);
 
 class LearningAccess {
 	private readonly db;
@@ -102,10 +138,13 @@ class LearningAccess {
 	constructor(
 		private readonly store: PackDeliveryStore,
 		private readonly repositoryIdentity: string,
+		ownerGuard?: PackDeliveryGuard,
 	) {
 		this.db = store.db;
-		this.guard = beginPackDelivery(store);
+		this.guard = ownerGuard ?? beginPackDelivery(store);
+		ownerGuard?.assertCurrent();
 		const proof = captureDeliveryProof(store);
+		ownerGuard?.assertCurrent();
 		const storeId = this.db
 			.prepare("SELECT store_id FROM store_identity WHERE id = 1")
 			.pluck()
@@ -126,18 +165,23 @@ class LearningAccess {
 	}
 
 	private checkpointKey(processorKey: string) {
-		return { processorKey: this.token("learning-processor", processorKey), scopeKey: this.owner };
+		return { processorKey: learningProcessorKey(this.storeId, processorKey), scopeKey: this.owner };
 	}
 
-	private sourceRow(span: SourcePointer): SourceRow | undefined {
+	private sourceRow(
+		span: SourcePointer,
+		receiptScope?: LearningApplicability,
+	): SourceRow | undefined {
+		const canRead = () => !receiptScope || isConfirmationScopeCurrent(receiptScope);
+		if (!canRead()) return;
 		const { memoryImportKey, memoryRev } = span;
 		const { clauses, params } = buildFilterClausesWithContext(
 			{ ownership_scope: "mine" },
 			ownershipFilterContext(this.store),
 		);
-		const rows = this.db
-			.prepare<unknown[], SourceRow>(
-				`SELECT memory_items.id, memory_items.session_id, memory_items.rev, memory_items.title,
+		if (!canRead()) return;
+		const query = this.db.prepare<unknown[], SourceRow>(
+			`SELECT memory_items.id, memory_items.session_id, memory_items.rev, memory_items.title,
 			 memory_items.narrative, memory_items.body_text, memory_items.visibility,
 			 sessions.import_key AS session_key
 			 FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id
@@ -145,16 +189,17 @@ class LearningAccess {
 			 AND memory_items.active = 1 AND memory_items.deleted_at IS NULL
 			 AND memory_items.actor_id = ? AND memory_items.origin_device_id = ? AND memory_items.scope_id = ?
 			 AND ${REPOSITORY} = ? AND ${clauses.join(" AND ")} LIMIT 2`,
-			)
-			.all(
-				memoryImportKey,
-				memoryRev,
-				this.actor,
-				this.store.deviceId,
-				LOCAL_DEFAULT_SCOPE_ID,
-				this.repositoryIdentity,
-				...params,
-			);
+		);
+		if (!canRead()) return;
+		const rows = query.all(
+			memoryImportKey,
+			memoryRev,
+			this.actor,
+			this.store.deviceId,
+			LOCAL_DEFAULT_SCOPE_ID,
+			this.repositoryIdentity,
+			...params,
+		);
 		const row = rows[0];
 		if (!row || rows.length !== 1) return;
 		if (!hasRecordedLocalCreation(this.db, memoryImportKey)) return;
@@ -176,14 +221,18 @@ class LearningAccess {
 		return row;
 	}
 
-	private eligibleSource(span: SourcePointer, lineage: LearningLineage) {
+	private eligibleSource(
+		span: SourcePointer,
+		lineage: LearningLineage,
+		receiptScope?: LearningApplicability,
+	) {
 		if (
 			[lineage.eventId, lineage.rootInteractionId].some(
 				(id) => id !== null && typeof id !== "string",
 			)
 		)
 			return null;
-		const row = this.sourceRow(span);
+		const row = this.sourceRow(span, receiptScope);
 		if (!row) return null;
 		const sourceToken = this.token("learning-source", span.memoryImportKey);
 		const replayTokens = this.replayTokens(lineage);
@@ -207,7 +256,10 @@ class LearningAccess {
 	}
 
 	private bindings(source: LearningProvenance) {
-		const eligible = this.eligibleSource(source.span, source);
+		const required = this.requiresConfirmation(source);
+		const scope = required ? this.receiptAuthority(source)?.scope : undefined;
+		if (required && !scope) return [];
+		const eligible = this.eligibleSource(source.span, source, scope);
 		if (!eligible || (source.sessionKey !== null && source.sessionKey !== eligible.row.session_key))
 			return [];
 		return eligible.refs;
@@ -348,12 +400,13 @@ class LearningAccess {
 		);
 	}
 
-	private current<T>(use: () => T): T {
+	private current<T>(use: () => T, beforeCommit?: () => void): T {
 		return this.db
 			.transaction(() => {
 				this.guard.assertCurrent();
 				const result = use();
 				this.guard.assertCurrent();
+				beforeCommit?.();
 				return result;
 			})
 			.immediate();
@@ -394,6 +447,16 @@ class LearningAccess {
 	}
 
 	private advance(checkpoint: CheckpointAdvance) {
+		this.advanceCursor(checkpoint);
+		if (checkpoint.retry === null) {
+			this.db
+				.prepare(`DELETE FROM project_learning_retry_slots
+					WHERE processor_key = @processorKey AND scope_key = @scopeKey`)
+				.run(this.checkpointKey(checkpoint.processorKey));
+		}
+	}
+
+	private advanceCursor(checkpoint: CheckpointAdvance) {
 		const key = this.checkpointKey(checkpoint.processorKey);
 		if (advanceLearningCheckpoint(this.db, key, checkpoint) !== "advanced")
 			throw new Error("learning_checkpoint_conflict");
@@ -411,16 +474,70 @@ class LearningAccess {
 			throw new Error("learning_checkpoint_conflict");
 	}
 
+	retryBindingStamp(proof: LearningSourceProof): string {
+		return this.token("learning-retry-binding", proof.proof);
+	}
+
+	private storeRetry(
+		key: ReturnType<LearningAccess["checkpointKey"]>,
+		proposed: StoredRetry,
+		binding: LearningSourceProof,
+		fallback?: RetryFallback,
+	) {
+		const [event, root] = this.matchingProof(binding.source, [binding.proof]) ?? [];
+		// Receipt loss can clear even a bound slot during a provider call
+		// without advancing the checkpoint generation.
+		const state =
+			fallback && !isDeepStrictEqual(this.readRetry(key), fallback.inherited)
+				? fallback.firstFailure
+				: proposed;
+		if (
+			!event?.eventToken ||
+			!root?.eventToken ||
+			event.memoryId !== state.id ||
+			binding.source.span.memoryRev !== state.rev ||
+			this.retryBindingStamp(binding) !== state.bindingStamp
+		)
+			throw new Error(UNAVAILABLE);
+		this.db
+			.prepare(`INSERT INTO project_learning_retry_slots
+				(processor_key, scope_key, memory_id, memory_rev, binding_stamp, event_token, root_token, failures, retry_at)
+				VALUES (@processorKey, @scopeKey, @id, @rev, @bindingStamp, @eventToken, @rootToken, @failures, @at)
+				ON CONFLICT (processor_key, scope_key) DO UPDATE SET memory_id = excluded.memory_id,
+					memory_rev = excluded.memory_rev, binding_stamp = excluded.binding_stamp,
+					event_token = excluded.event_token, root_token = excluded.root_token,
+					failures = excluded.failures, retry_at = excluded.retry_at`)
+			.run({
+				...key,
+				...state,
+				eventToken: event.eventToken,
+				rootToken: root.eventToken,
+				at: state.at ?? null,
+			});
+		return state;
+	}
+
 	/** Metadata only. The scan is not a grant to read or send a source. */
-	nextRevision(after: LearningScanPosition | null) {
+	nextRevision(
+		after: LearningScanPosition | null,
+		{ confirmedReceiptsOnly }: SourceSelection = {},
+	) {
 		this.guard.assertCurrent();
-		const row = this.db.transaction(() => this.seekRevision(after)).deferred();
+		const row = this.db
+			.transaction(() =>
+				confirmedReceiptsOnly
+					? findConfirmationCandidate(this.db, this.owner, { after })
+					: this.seekRevision(after),
+			)
+			.deferred();
 		this.guard.assertCurrent();
 		return row;
 	}
 
 	/** A retry can move outside its scan range. This lookup grants no source access. */
-	findRetryRevision(id: number, rev: number) {
+	findRetryRevision(id: number, rev: number, { confirmedReceiptsOnly }: SourceSelection = {}) {
+		if (confirmedReceiptsOnly)
+			return this.current(() => findConfirmationCandidate(this.db, this.owner, { id, rev }));
 		return this.current(() =>
 			this.db
 				.prepare<[number, number], ScanRow>(
@@ -463,9 +580,20 @@ class LearningAccess {
 	}
 
 	/** Internal candidate selection only. The provider must use startAttestedSource. */
-	readObservation(revision: LearningSourceRevision) {
+	readObservation(
+		revision: LearningSourceRevision,
+		{ confirmedReceiptsOnly }: SourceSelection = {},
+	) {
 		return this.current(() => {
-			const eligible = this.eligibleSource(revision, { eventId: null, rootInteractionId: null });
+			const scope = confirmedReceiptsOnly
+				? this.activeConfirmationSource(revision)?.applicability
+				: undefined;
+			if (confirmedReceiptsOnly && !scope) return null;
+			const eligible = this.eligibleSource(
+				revision,
+				{ eventId: null, rootInteractionId: null },
+				scope,
+			);
 			if (!eligible) return null;
 			const { title, narrative, body_text, rev } = eligible.row;
 			const import_key = revision.memoryImportKey;
@@ -491,9 +619,10 @@ class LearningAccess {
 	}
 
 	private currentRefs(binding: LearningObservationProof | LearningSourceProof) {
-		return "source" in binding
-			? this.matchingProof(binding.source, [binding.proof])
-			: this.observationRefs(binding);
+		if (!("source" in binding)) return this.observationRefs(binding);
+		if (this.requiresConfirmation(binding.source) && !this.hasCurrentConfirmation(binding))
+			return null;
+		return this.matchingProof(binding.source, [binding.proof]);
 	}
 
 	currentContributions<T extends { binding: LearningObservationProof | LearningSourceProof }>(
@@ -510,20 +639,20 @@ class LearningAccess {
 	// A selection is useful to an internal resolver, but must not be delivered or
 	// used to suppress anything before useSelection re-reads it under the lock.
 	/** Supply verified lineage only. Use nulls until separate evidence links the event. */
-	readSource(span: LearningSpan, lineage: LearningLineage, excerpt?: string) {
+	readSource(
+		span: LearningSpan,
+		lineage: LearningLineage,
+		excerpt?: string,
+		receiptScope?: LearningApplicability,
+	) {
 		return this.current(() => {
-			const eligible = this.eligibleSource(span, lineage);
+			const eligible = this.eligibleSource(span, lineage, receiptScope);
 			if (!eligible) return null;
 			const text = eligible.row[span.field]?.slice(span.start, span.end) ?? "";
 			if (excerpt !== undefined && text !== excerpt) return null;
 			const anchor = eligible.refs[0];
 			if (!anchor) return null;
-			this.db
-				.prepare(`INSERT INTO learning_source_refs
-				(memory_id, revision_id, owner_stamp, source_stamp, source_token, event_token)
-				VALUES (@memoryId, '', @owner, hex(randomblob(32)), @sourceToken, '')
-				ON CONFLICT DO NOTHING`)
-				.run(anchor);
+			this.registerSourceAnchor(anchor);
 			const nonce = this.sourceNonce(anchor.memoryId);
 			if (!nonce) return null;
 			// Register the event before issuing a proof so erasure can win even
@@ -537,24 +666,292 @@ class LearningAccess {
 		});
 	}
 
+	private registerSourceAnchor(anchor: { memoryId: number; owner: string; sourceToken: string }) {
+		this.db
+			.prepare(`INSERT INTO learning_source_refs
+				(memory_id, revision_id, owner_stamp, source_stamp, source_token, event_token)
+				VALUES (@memoryId, '', @owner, hex(randomblob(32)), @sourceToken, '')
+				ON CONFLICT(memory_id, revision_id, event_token) DO UPDATE SET owner_stamp = excluded.owner_stamp
+				WHERE owner_stamp = '${PREVIEW_ANCHOR_OWNER}' AND excluded.owner_stamp <> owner_stamp`)
+			.run(anchor);
+	}
+
+	previewConfirmation(input: LearningConfirmationInput): string {
+		const request = normalizeConfirmation(input);
+		return this.current(() => this.confirmationPreview(request, this.confirmationSpan(request)));
+	}
+
+	confirmPassage(input: LearningConfirmationInput, previewToken: string): LearningConfirmationIds {
+		const request = normalizeConfirmation(input);
+		return this.current(
+			() => {
+				const span = this.confirmationSpan(request);
+				if (this.confirmationPreview(request, span) !== previewToken) throw new Error(UNAVAILABLE);
+				return this.writeConfirmation(request, span);
+			},
+			() => {
+				if (!isConfirmationScopeCurrent(request.applicability)) throw new Error(UNAVAILABLE);
+			},
+		);
+	}
+
+	private confirmationSpan(request: LearningConfirmationInput): LearningSpan {
+		if (request.repositoryIdentity !== this.repositoryIdentity) throw new Error(UNAVAILABLE);
+		const { memoryId, memoryRev, field, start, end } = request;
+		const memoryImportKey = this.db
+			.prepare<[number], { import_key: string | null }>(
+				"SELECT import_key FROM memory_items WHERE id = ?",
+			)
+			.get(memoryId)?.import_key;
+		if (!memoryImportKey) throw new Error(UNAVAILABLE);
+		const span = { memoryImportKey, memoryRev, field, start, end };
+		if (this.sourceRow(span)?.id !== memoryId) throw new Error(UNAVAILABLE);
+		return span;
+	}
+
+	private confirmationPreview(request: LearningConfirmationInput, span: LearningSpan): string {
+		// A nonce anchor prevents an edit followed by restoration from reviving
+		// an old preview. No event or root is registered until confirmation.
+		const lineage = { eventId: null, rootInteractionId: null };
+		const source = this.eligibleSource(span, lineage);
+		const anchor = source?.refs[0];
+		if (
+			!source ||
+			!anchor ||
+			source.row[span.field]?.slice(span.start, span.end) !== request.expectedExcerpt
+		)
+			throw new Error(UNAVAILABLE);
+		this.registerSourceAnchor({ ...anchor, owner: PREVIEW_ANCHOR_OWNER });
+		const nonce = this.sourceNonce(anchor.memoryId);
+		if (!nonce) throw new Error(UNAVAILABLE);
+		const proof = this.sourceProof(span, lineage, source.sourceStamp, nonce);
+		return this.token("learning-confirmation-preview", this.owner, proof, request);
+	}
+
+	private writeConfirmation(
+		request: LearningConfirmationInput,
+		span: LearningSpan,
+	): LearningConfirmationIds {
+		const { memoryId, memoryRev, requestKey } = request;
+		const ids = {
+			eventId:
+				CONFIRMATION_EVENT_PREFIX +
+				this.token("learning-confirmation-event", this.owner, requestKey),
+			rootInteractionId: this.token("learning-confirmation-root", this.owner, requestKey),
+		};
+		const scopeJson = JSON.stringify(request.applicability);
+		if (!confirmationScope(scopeJson, this.repositoryIdentity)) throw new Error(UNAVAILABLE);
+		const source = this.eligibleSource(span, ids, request.applicability);
+		if (source?.row.id !== memoryId) throw new Error(UNAVAILABLE);
+		const requestDigest = this.token("learning-confirmation-request", request);
+		const previous = findConfirmationEvent(this.db, this.owner, ids.eventId);
+		if (previous) {
+			if (previous.requestDigest !== requestDigest)
+				throw new Error("learning_confirmation_conflict");
+			if (!this.confirmationLink(previous)) throw new Error(UNAVAILABLE);
+			return ids;
+		}
+		if (findConfirmationRevision(this.db, this.owner, memoryId, memoryRev))
+			throw new Error("learning_confirmation_conflict");
+		const revisionToken = this.token(
+			"learning-confirmation-revision",
+			this.owner,
+			span.memoryImportKey,
+			memoryRev,
+		);
+		if (this.isErased([revisionToken])) throw new Error(UNAVAILABLE);
+		this.persistConfirmation(request, {
+			ids,
+			span,
+			scopeJson,
+			requestDigest,
+			revisionToken,
+		});
+		return ids;
+	}
+
+	private persistConfirmation(
+		request: LearningConfirmationInput,
+		receipt: {
+			ids: LearningConfirmationIds;
+			span: LearningSpan;
+			scopeJson: string;
+			requestDigest: string;
+			revisionToken: string;
+		},
+	) {
+		const { ids, span, ...digests } = receipt;
+		const observed = this.readSource(span, ids, request.expectedExcerpt, request.applicability);
+		const [eventToken, rootToken] = this.replayTokens(ids);
+		if (!observed || !eventToken || !rootToken) throw new Error(UNAVAILABLE);
+		insertConfirmation(this.db, {
+			...ids,
+			...digests,
+			memoryId: request.memoryId,
+			memoryRev: span.memoryRev,
+			field: span.field,
+			start: span.start,
+			end: span.end,
+			kind: request.kind,
+			owner: this.owner,
+			bindingDigest: this.token(
+				"learning-confirmation-proof",
+				observed.proof,
+				request.kind,
+				request.applicability,
+			),
+			eventToken,
+			rootToken,
+		});
+		// Confirmation does not change the memory's sort key. Rewind an existing
+		// scan in this transaction without clearing its independent retry slot.
+		const processorKey = SHADOW_LEARNING_PROCESSOR;
+		const checkpoint = readLearningCheckpoint(this.db, this.checkpointKey(processorKey));
+		if (checkpoint)
+			this.advanceCursor({
+				processorKey,
+				expectedGeneration: checkpoint.generation,
+				cursorKey: JSON.stringify({ after: null }),
+			});
+	}
+
+	private confirmationLink(
+		receipt: NonNullable<ReturnType<typeof findConfirmationEvent>>,
+		applicability = confirmationScope(receipt.scopeJson, this.repositoryIdentity),
+	): LearningEventLink | undefined {
+		if (!applicability) return;
+		const { eventId, rootInteractionId, memoryImportKey, memoryRev, field, start, end, kind } =
+			receipt;
+		const span = { memoryImportKey, memoryRev, field, start, end };
+		const source = this.eligibleSource(span, receipt, applicability);
+		if (source?.row.id !== receipt.memoryId || this.isErased([receipt.revisionToken])) return;
+		const nonce = this.sourceNonce(receipt.memoryId);
+		if (!nonce) return;
+		const proof = this.sourceProof(span, receipt, source.sourceStamp, nonce);
+		if (
+			this.token("learning-confirmation-proof", proof, kind, applicability) !==
+			receipt.bindingDigest
+		)
+			return;
+		const registered = this.db.prepare(
+			`SELECT 1 FROM learning_source_refs WHERE memory_id = ? AND revision_id = '' AND event_token = ?`,
+		);
+		if (source.refs.some(({ eventToken }) => !registered.get(receipt.memoryId, eventToken))) return;
+		const excerpt = source.row[field]?.slice(start, end);
+		if (!excerpt) return;
+		return { eventId, rootInteractionId, span, excerpt, actor: "user", kind };
+	}
+
+	/** Reconstruct a verified excerpt from the live source without minting a new proof or receipt. */
+	readConfirmation(revision: LearningSourceRevision) {
+		return this.current(() => {
+			const confirmed = this.activeConfirmationSource(revision);
+			if (!confirmed) return null;
+			const { receipt, applicability } = confirmed;
+			const link = this.confirmationLink(receipt, applicability);
+			return link ? { link, applicability } : null;
+		});
+	}
+
+	private activeConfirmationSource(revision: LearningSourceRevision) {
+		const receipt = findConfirmationSource(this.db, this.owner, revision);
+		if (!receipt || this.isErased([receipt.eventToken, receipt.rootToken, receipt.revisionToken]))
+			return;
+		const applicability = confirmationScope(receipt.scopeJson, this.repositoryIdentity);
+		if (applicability) return { receipt, applicability };
+	}
+
+	private receiptAuthority(signal: LearningSignal) {
+		if (!signal.eventId) return;
+		const receipt = findConfirmationEvent(this.db, this.owner, signal.eventId);
+		if (!receipt || this.isErased([receipt.eventToken, receipt.rootToken, receipt.revisionToken]))
+			return;
+		const { kind, rootInteractionId, memoryImportKey, memoryRev, field, start, end } = receipt;
+		if (
+			kind !== signal.origin ||
+			rootInteractionId !== signal.rootInteractionId ||
+			!isDeepStrictEqual({ memoryImportKey, memoryRev, field, start, end }, signal.span)
+		)
+			return;
+		const scope = confirmationScope(receipt.scopeJson, this.repositoryIdentity);
+		if (scope) return { receipt, scope };
+	}
+
+	private currentConfirmation(signal: LearningSignal) {
+		const authority = this.receiptAuthority(signal);
+		if (authority && this.confirmationLink(authority.receipt, authority.scope))
+			return authority.scope;
+	}
+
+	private requiresConfirmation(signal: LearningSignal) {
+		return signal.eventId?.startsWith(CONFIRMATION_EVENT_PREFIX) === true;
+	}
+
+	private hasCurrentConfirmation(binding: LearningSourceProof) {
+		const scope = this.currentConfirmation(binding.source);
+		return !!scope && isDeepStrictEqual(scope, binding.confirmationScope);
+	}
+
+	withCurrentConfirmation<T>(binding: LearningSourceProof, use: () => T): T {
+		if (!this.requiresConfirmation(binding.source)) return use();
+		const check = () => {
+			if (
+				!this.hasCurrentConfirmation(binding) ||
+				!binding.confirmationScope ||
+				!isConfirmationScopeCurrent(binding.confirmationScope)
+			)
+				throw new Error(UNAVAILABLE);
+		};
+		return this.current(() => {
+			check();
+			return use();
+		}, check);
+	}
+
 	/** Start synchronously under authorization. Put any promise in the returned value. */
 	startAttestedSource<T>(
 		signal: LearningSignal,
 		excerpt: string,
 		start: StartHandoff<T>,
+		options: SourceSelection = {},
 	): T | null {
 		if (!signal.eventId || !signal.rootInteractionId || signal.origin === "unknown") return null;
 		return this.current(() => {
-			const read = this.readSource(signal.span, signal, excerpt);
-			if (!read) return null;
-			const binding = { source: { ...signal, sessionKey: read.sessionKey }, proof: read.proof };
-			const receipt = this.db.prepare(
-				"SELECT 1 FROM learning_source_refs WHERE revision_id = ? LIMIT 1",
-			);
-			if (receipt.get(this.progressToken(binding))) return null;
+			const handoff = this.prepareSourceHandoff(signal, excerpt, options);
+			if (!handoff) return null;
+			const { text, binding } = handoff;
+			const scope = binding.confirmationScope;
 			this.guard.assertCurrent();
-			return start(read.text, binding);
+			if (scope && !isConfirmationScopeCurrent(scope)) return null;
+			return start(text, binding);
 		});
+	}
+
+	private prepareSourceHandoff(
+		signal: LearningSignal,
+		excerpt: string,
+		{ confirmedReceiptsOnly }: SourceSelection,
+	) {
+		const required = this.requiresConfirmation(signal);
+		if (confirmedReceiptsOnly && !required) return null;
+		const scope = required ? this.currentConfirmation(signal) : undefined;
+		if (required && !scope) return null;
+		const read = this.readSource(signal.span, signal, excerpt, scope);
+		if (!read) return null;
+		const confirmationScope = required ? this.currentConfirmation(signal) : undefined;
+		if (required && !confirmationScope) return null;
+		const binding = {
+			source: { ...signal, sessionKey: read.sessionKey },
+			proof: read.proof,
+			...(confirmationScope ? { confirmationScope } : {}),
+		};
+		// A synthetic skip is a scan receipt, not a denial of a current explicit act.
+		if (confirmedReceiptsOnly && confirmationScope) return { text: read.text, binding };
+		const receipt = this.db.prepare(
+			"SELECT 1 FROM learning_source_refs WHERE revision_id = ? LIMIT 1",
+		);
+		if (receipt.get(this.progressToken(binding))) return null;
+		return { text: read.text, binding };
 	}
 
 	select(claimKey: string) {
@@ -567,15 +964,18 @@ class LearningAccess {
 	}
 
 	/** Worker dedup only. Expiry of conditions does not make the original source a new act. */
-	priorProcessing(claimKey: string) {
-		return this.current(() =>
-			readLearningClaimRevisions(this.db, this.storageKey(claimKey)).flatMap(({ revisionId }) => {
-				const revision = this.boundRevision(revisionId);
-				return revision
-					? [{ source: revision.source, scoped: revision.applicability.length > 0 }]
-					: [];
-			}),
-		);
+	priorProcessing(claimKey: string, confirmedSource?: LearningSourceRevision) {
+		return this.current(() => {
+			if (confirmedSource && !this.activeConfirmationSource(confirmedSource)) return [];
+			return readLearningClaimRevisions(this.db, this.storageKey(claimKey)).flatMap(
+				({ revisionId }) => {
+					const revision = this.boundRevision(revisionId);
+					return revision
+						? [{ source: revision.source, scoped: revision.applicability.length > 0 }]
+						: [];
+				},
+			);
+		});
 	}
 
 	/** Deliver synchronously. Revalidate again after any async work before committing its result. */
@@ -616,8 +1016,62 @@ class LearningAccess {
 		});
 	}
 
+	writeRetryCheckpoint(
+		checkpoint: CheckpointAdvance & { expectedSlot?: RetryState | null },
+		retry: StoredRetry,
+		binding: LearningSourceProof,
+		fallback?: RetryFallback,
+	) {
+		return this.current(() => {
+			const key = this.checkpointKey(checkpoint.processorKey);
+			// A receipt can disappear without advancing the scan generation.
+			if (
+				"expectedSlot" in checkpoint &&
+				!isDeepStrictEqual(this.readRetry(key) ?? null, checkpoint.expectedSlot)
+			)
+				throw new Error("learning_checkpoint_conflict");
+			this.advanceCursor(checkpoint);
+			return this.storeRetry(key, retry, binding, fallback);
+		});
+	}
+
 	readCheckpoint(processorKey: string) {
 		return this.current(() => readLearningCheckpoint(this.db, this.checkpointKey(processorKey)));
+	}
+
+	readShadowProgress(processorKey: string) {
+		return this.current(() => {
+			const key = this.checkpointKey(processorKey);
+			const checkpoint = readLearningCheckpoint(this.db, key);
+			const retry = this.readRetry(key);
+			const lastWrite = this.db
+				.prepare<typeof key, { generation: number }>(
+					`SELECT last_write_generation AS generation FROM learning_checkpoints
+				WHERE processor_key = @processorKey AND scope_key = @scopeKey`,
+				)
+				.get(key);
+			return {
+				checkpoint,
+				retry,
+				lastWriteGeneration: lastWrite?.generation ?? 0,
+			};
+		});
+	}
+
+	private readRetry(key: ReturnType<LearningAccess["checkpointKey"]>) {
+		const row = this.db
+			.prepare<
+				typeof key,
+				Omit<StoredRetry, "at" | "bindingStamp"> & {
+					at: number | null;
+					bindingStamp: string | null;
+				}
+			>(
+				`SELECT memory_id AS id, memory_rev AS rev, failures, retry_at AS at, binding_stamp AS bindingStamp
+				FROM project_learning_retry_slots WHERE processor_key = @processorKey AND scope_key = @scopeKey`,
+			)
+			.get(key);
+		return readRetryState(row);
 	}
 
 	private shadowMemory(id: number) {
@@ -649,6 +1103,7 @@ class LearningAccess {
 		const tracked =
 			this.db
 				.prepare(`SELECT 1 FROM learning_source_refs WHERE memory_id = ? AND revision_id NOT GLOB ?
+			AND NOT (owner_stamp = '${PREVIEW_ANCHOR_OWNER}' AND revision_id = '' AND event_token = '')
 			UNION ALL SELECT 1 FROM learning_claim_revisions WHERE memory_import_key = ?
 			UNION ALL SELECT 1 FROM learning_claim_evidence WHERE memory_import_key = ? LIMIT 1`)
 				.get(id, `${PROGRESS_PREFIX}*`, key, key) != null;
@@ -668,13 +1123,54 @@ class LearningAccess {
 		if (excess) return null;
 		const revision = this.boundRevision(revisionId);
 		if (!revision) return null;
-		const source = this.sourceRow(revision.source.span);
+		const source = this.provenanceRow(revision.source);
 		return source ? { ...revision, memoryId: source.id } : null;
 	}
 
-	/** Use only synchronous reads within the guarded transaction. No source proofs are minted. */
+	private provenanceRow(source: LearningProvenance) {
+		const required = this.requiresConfirmation(source);
+		const scope = required ? this.receiptAuthority(source)?.scope : undefined;
+		if (required && !scope) return;
+		return this.sourceRow(source.span, scope);
+	}
+
+	private reviewExcerpt(source: LearningProvenance) {
+		const { span, origin } = source;
+		const row = this.provenanceRow(source);
+		const value = row?.[span.field];
+		if (!row || typeof value !== "string") return null;
+		return {
+			memoryId: row.id,
+			memoryRev: row.rev,
+			origin,
+			field: span.field,
+			start: span.start,
+			end: span.end,
+			excerpt: value.slice(span.start, span.end),
+		};
+	}
+
+	private reviewClaim(revisionId: string) {
+		const revision = this.shadowRevision(revisionId, 64);
+		if (!revision) return null;
+		const primary = this.reviewExcerpt(revision.source);
+		if (!primary) return null;
+		const evidence = [];
+		for (const { source, stance } of revision.evidence) {
+			const excerpt = this.reviewExcerpt(source);
+			if (!excerpt) return null;
+			evidence.push({ ...excerpt, stance });
+		}
+		return { primary, evidence, applicability: revision.applicability };
+	}
+
+	/** Keep source reads and dependent local review writes synchronous in one transaction. */
 	useShadowReads<T>(
 		use: (read: {
+			ownerStamp: string;
+			/** Stable only for deduplication. Authorization still requires ownerStamp. */
+			reviewIdentity: string;
+			reviewClaim: (id: string) => ReturnType<LearningAccess["reviewClaim"]>;
 			memory: (id: number) => ReturnType<LearningAccess["shadowMemory"]>;
 			revision: (id: string, rowLimit: number) => ReturnType<LearningAccess["shadowRevision"]>;
 		}) => T extends PromiseLike<unknown> ? never : T,
@@ -683,6 +1179,13 @@ class LearningAccess {
 			let reading = true;
 			try {
 				return use({
+					ownerStamp: this.owner,
+					reviewIdentity: this.token(
+						"learning-review-identity",
+						this.actor,
+						this.repositoryIdentity,
+					),
+					reviewClaim: (id) => (reading ? this.reviewClaim(id) : null),
 					memory: (id) => (reading ? this.shadowMemory(id) : null),
 					revision: (id, rowLimit) => (reading ? this.shadowRevision(id, rowLimit) : null),
 				});
@@ -691,6 +1194,23 @@ class LearningAccess {
 			}
 		});
 	}
+}
+
+function readRetryState(
+	row:
+		| (Omit<StoredRetry, "at" | "bindingStamp"> & {
+				at: number | null;
+				bindingStamp: string | null;
+		  })
+		| undefined,
+): RetryState | undefined {
+	if (!row) return;
+	const { at, bindingStamp, ...state } = row;
+	return {
+		...state,
+		...(at === null ? {} : { at }),
+		...(bindingStamp === null ? {} : { bindingStamp }),
+	};
 }
 
 function containsSpan(row: SourceRow, { field, start, end }: LearningSpan) {

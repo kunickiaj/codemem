@@ -639,6 +639,85 @@ Text similarity alone cannot prove that the replacement also applies to the copy
 The evaluation checks pack contents before delivery. It cannot measure what an
 agent used or whether a later correction was necessary.
 
+A separate synthetic replay gives the copied passage the original interaction
+ID and verifies that the version 2 change applies to both passages. Both
+manual instructions then disappear on version 2 and remain on version 1.
+Without the second replacement proof, the copy survives. The fixture supplies
+that proof separately. A Viewer confirmation alone cannot provide it, so the
+original pilot decision stands.
+
+### Local review interruptions
+
+Questions, notices and digests start muted. The internal reservation service
+checks the current review decision, source access and channel preference
+under one SQLite write lock. It skips active recovery and unknown recovery
+status. A session can reserve one interruption, and the same local user can
+reserve two per calendar day across all projects and channels. The day
+follows the local time zone of the process making the reservation.
+
+The service retains opaque keys for the session and the lesson's evidence
+after source erasure because an interruption may already have reached the user.
+Rewording a lesson or switching away from an account and back does not
+permit a second attempt. A reservation records neither delivery nor a user
+decision. The passive review queue does not consume this budget. No agent
+or notification channel sends these interruptions yet.
+
+### Cross-project replay
+
+The [synthetic transfer evaluation](../packages/core/src/learning-transfer.eval.test.ts)
+did not qualify for a pilot. At a budget of 512 tokens, the ordinary pack
+contained one of two useful passages. Adding a reviewed lesson from another
+project supplied the second, but both packs retained the same obsolete
+instruction. The experiment only adds a passage. It cannot test suppression.
+
+The test simulates separate consent for one direction, one reviewed revision
+and two exact repository identities. The destination must match the task,
+tool, version and environment, and a local exception takes precedence. The
+test checks 22 denials plus a baseline without consent. It creates no live
+grants and never sends the result to an agent.
+
+### Maintenance for explicit confirmations
+
+The maintenance runtime is inert for learning unless a trusted in-process caller
+injects `learningConfirmation: { enabled: true, repositoryIdentity }`. No CLI
+flag, configuration file, or environment variable enables it. The repository
+identity must match the local receipt's repository exactly.
+
+The runner starts from current confirmation receipts for that repository and
+owner. An identity change ends the runner. Even if the actor returns, a caller
+must provide a fresh injection. The runner uses a separate checkpoint and checks
+that a receipt is still active before reading its source, including on retries.
+Once a receipt expires, review and replay also withhold the recorded passage.
+A periodic sweep picks up receipts added to older memories. Ordinary
+memories without receipts are neither scanned by this runner nor marked as
+unknown. The worker checks access and receipt expiry again before recording.
+The decision is local and deterministic. A synthetic scan's earlier skip does
+not override a current explicit confirmation. The runner makes no provider calls and
+does not generate reviews or change recall. Shutdown cancels its timer and
+waits for any active pass before closing the store.
+
+### Local learning review
+
+The review queue distinguishes the passages a person saw from the evidence
+behind a lesson. A new passage retires the displayed revision, even if it
+comes from the same interaction. A decision on the old revision then fails.
+Replaying an identical passage leaves the display intact. A paraphrase with
+the same interaction roots, positions for or against the lesson, and scope
+keeps the same decision history.
+
+Each display shows all eligible passages for its claims, including repeated
+observations. Only independent roots count toward the evidence behind a
+decision. Each claim pins one version of its conditions. Adding a separate
+version or a relationship does not change the passages on that display.
+
+Proposals store references to claim revisions. The Viewer can request the
+exact passages only while the current owner can read every source, including
+opposing evidence. If one source becomes unavailable, the entire detail is
+unavailable. Deleting a claim removes the dependent proposals and decision
+history in the same transaction so an older approval cannot resurface.
+Shadow proposals are read-only. A review decision never writes an instruction
+file or enables adaptive recall.
+
 ## Periodic work on the Viewer's event loop
 
 The sync daemon and the raw-event sweeper run inside the Viewer process, and

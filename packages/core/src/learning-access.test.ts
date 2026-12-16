@@ -111,6 +111,40 @@ it("blocks the pre-erasure runtime at its store gate before it can convert the f
 	).toBeUndefined();
 });
 
+it("retires a review on added evidence and erases the decision with its source", () => {
+	const access = beginLearningAccess(store, REPO);
+	const draft = batch(source("review-source"));
+	const revision = write(access, draft);
+	const display = "a".repeat(64);
+	store.db
+		.prepare(`INSERT INTO project_learning_review_proposals
+		(display_revision, owner_stamp, lesson_id, evidence_id, display_stamp, channel, is_current)
+		VALUES (@display, @display, @display, @display, @display, 'review', 1)`)
+		.run({ display });
+	store.db
+		.prepare(`INSERT INTO project_learning_review_dependencies
+		(display_revision, claim_revision_id, applicability_version, role)
+		VALUES (?, ?, 1, 'supports')`)
+		.run(display, revision);
+	const decide = store.db.prepare(`INSERT INTO project_learning_review_decisions
+		(display_revision, owner_stamp, lesson_id, evidence_id, decision_version,
+		 request_token, payload_token, action, decided_at_ms, correction)
+		SELECT display_revision, owner_stamp, lesson_id, evidence_id, ?, ?, ?, 'correct', ?, 'Use check'
+		FROM project_learning_review_proposals WHERE display_revision = ?`);
+	decide.run(1, display, display, Date.parse(CLOCK), display);
+	write(access, { ...draft, evidence: [{ stance: "supports", source: source("new-passage") }] });
+	expect(() => decide.run(2, "b".repeat(64), display, Date.parse(CLOCK), display)).toThrow(
+		"learning_review_stale_revision",
+	);
+	const decisions = store.db
+		.prepare("SELECT count(*) FROM project_learning_review_decisions")
+		.pluck();
+	expect(decisions.get()).toBe(1);
+	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'review-source'").run();
+	expect(decisions.get()).toBe(0);
+	expect(store.db.pragma("foreign_key_check")).toEqual([]);
+});
+
 it("uses only the current owner and exact recorded repository for source reads or writes", () => {
 	const access = beginLearningAccess(store, REPO);
 	const mine = source("mine");
@@ -564,6 +598,8 @@ function rawReplacementCases(memories: string, sessions: string) {
 			`UPDATE OR REPLACE ${memories} SET ${alias} = (SELECT id ${target}) WHERE import_key = 'raw-update'`,
 			`UPDATE OR REPLACE ${sessions} SET ${alias} = (SELECT session_id ${target})
 			 WHERE id = (SELECT session_id FROM ${memories} WHERE import_key = 'raw-update')`,
+			`INSERT OR REPLACE INTO ${memories} (${alias}, session_id, kind, title, body_text, created_at, updated_at)
+			 SELECT id, session_id, kind, title, body_text, created_at, updated_at ${target}`,
 		]),
 		`REPLACE INTO ${memories} SELECT * ${target}`,
 		`REPLACE INTO ${sessions} SELECT * FROM ${sessions} WHERE id = (SELECT session_id ${target})`,
@@ -600,6 +636,7 @@ it.each(["legacy", "converted"])(
 		try {
 			raw.pragma("foreign_keys = OFF");
 			raw.pragma("recursive_triggers = OFF");
+			raw.pragma("trusted_schema = OFF");
 			const sessionId = raw
 				.prepare(`SELECT session_id FROM ${memories} WHERE import_key = 'raw-target'`)
 				.pluck()
@@ -628,9 +665,236 @@ it.each(["legacy", "converted"])(
 	},
 );
 
+function fixtureDedupSource(key: string) {
+	const item = source(key);
+	store.db
+		.prepare("UPDATE memory_items SET workspace_id = 'fixture', dedup_key = ? WHERE import_key = ?")
+		.run(key, key);
+	return item;
+}
+
+function keyedInserts(memories: string) {
+	return `INTO ${memories}
+		(id, session_id, kind, title, body_text, created_at, updated_at, visibility, workspace_id, dedup_key, active)`;
+}
+
+it.each([
+	["legacy", "NEW.session_id", ""],
+	["converted", "NEW.session_id", ""],
+	["legacy", "NEW.session_id + 1", "SELECT RAISE(IGNORE);"],
+	["converted", "NEW.session_id + 1", "SELECT RAISE(IGNORE);"],
+])(
+	"protects secondary-key victims through nested inserts in %s format (%s)",
+	(shape, nestedSession, ignoreOuter) => {
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+		}
+		const target = fixtureDedupSource("nested-target");
+		write(beginLearningAccess(store, REPO), batch(target));
+		const prefix = shape === "converted" ? "project_" : "";
+		const memories = `${prefix}memory_items`;
+		const raw = new Database(path, { fileMustExist: true });
+		try {
+			raw.pragma("foreign_keys = OFF");
+			raw.pragma("recursive_triggers = OFF");
+			raw.exec(`
+				CREATE TEMP TRIGGER nested_memory AFTER INSERT ON main.${memories} WHEN NEW.id = 100 BEGIN
+					INSERT ${keyedInserts(memories)}
+					VALUES (101, ${nestedSession}, NEW.kind, NEW.title, NEW.body_text, NEW.created_at,
+						NEW.updated_at, NEW.visibility, NEW.workspace_id, 'unrelated', 1);
+					${ignoreOuter}
+				END;
+			`);
+			expect(() =>
+				raw.exec(`INSERT OR REPLACE ${keyedInserts(memories)}
+					SELECT 100, session_id, kind, title, body_text, created_at, updated_at,
+						visibility, workspace_id, dedup_key, active
+					FROM ${memories} WHERE import_key = 'nested-target'`),
+			).toThrow("learning_source_replacement");
+			expect(raw.prepare(`SELECT import_key FROM ${memories}`).pluck().all()).toEqual([
+				"nested-target",
+			]);
+		} finally {
+			raw.close();
+		}
+	},
+);
+
+it.each(["legacy", "converted"])(
+	"fails closed if a local trigger skips all persistent insert checks in %s format",
+	(shape) => {
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+		}
+		const target = fixtureDedupSource("skipped-target");
+		const access = beginLearningAccess(store, REPO);
+		write(access, batch(target));
+		const selected = access.select(CLAIM_KEY);
+		expect(selected).toHaveLength(1);
+		const memories = shape === "converted" ? "project_memory_items" : "memory_items";
+		const raw = new Database(path, { fileMustExist: true });
+		try {
+			raw.pragma("foreign_keys = OFF");
+			raw.pragma("recursive_triggers = OFF");
+			raw.exec(`
+				CREATE TEMP TRIGGER skip_checks AFTER INSERT ON main.${memories} WHEN NEW.id = 100 BEGIN
+					SELECT RAISE(IGNORE);
+				END;
+				INSERT OR REPLACE ${keyedInserts(memories)}
+					SELECT 100, session_id, kind, title, body_text, created_at, updated_at,
+						visibility, workspace_id, dedup_key, active
+					FROM ${memories} WHERE import_key = 'skipped-target';
+			`);
+			expect(access.readSource(target.span, target)).toBeNull();
+			expect(access.select(CLAIM_KEY)).toEqual([]);
+			expect(access.useSelection(CLAIM_KEY, selected, () => "obsolete")).toBeNull();
+			expect(() =>
+				raw.exec(`INSERT ${keyedInserts(memories)}
+				SELECT 101, session_id, kind, title, body_text, created_at, updated_at,
+					visibility, workspace_id, 'unrelated', active FROM ${memories} WHERE id = 100`),
+			).toThrow("learning_source_replacement");
+		} finally {
+			raw.close();
+		}
+	},
+);
+
+it("protects equal REAL and INTEGER session values at the signed 64-bit boundary", () => {
+	const target = fixtureDedupSource("min-integer");
+	write(beginLearningAccess(store, REPO), batch(target));
+	const raw = new Database(path, { fileMustExist: true });
+	try {
+		raw.pragma("foreign_keys = OFF");
+		raw.pragma("recursive_triggers = OFF");
+		raw.exec("UPDATE memory_items SET session_id = -9223372036854775808.0");
+		expect(raw.prepare("SELECT typeof(session_id) FROM memory_items").pluck().get()).toBe("real");
+		expect(() =>
+			raw.exec(`INSERT OR REPLACE ${keyedInserts("memory_items")}
+			SELECT 100, -9223372036854775808, kind, title, body_text, created_at, updated_at,
+				visibility, workspace_id, dedup_key, active FROM memory_items`),
+		).toThrow("learning_source_replacement");
+	} finally {
+		raw.close();
+	}
+});
+
+it.each(["legacy", "converted"])(
+	"protects the final key and session after a nested update in %s format",
+	(shape) => {
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+		}
+		const target = fixtureDedupSource("nested-update");
+		write(beginLearningAccess(store, REPO), batch(target));
+		const memories = shape === "converted" ? "project_memory_items" : "memory_items";
+		const raw = new Database(path, { fileMustExist: true });
+		try {
+			raw.pragma("foreign_keys = OFF");
+			raw.pragma("recursive_triggers = OFF");
+			raw.exec(`
+				CREATE TEMP TRIGGER nested_key AFTER UPDATE OF session_id, dedup_key ON main.${memories}
+				WHEN NEW.dedup_key = 'intermediate' BEGIN
+					UPDATE ${memories} SET session_id = 200, dedup_key = 'final' WHERE id = NEW.id;
+				END;
+				UPDATE ${memories} SET session_id = 100, dedup_key = 'intermediate'
+				WHERE import_key = 'nested-update';
+			`);
+			expect(raw.prepare(`SELECT session_id, dedup_key FROM ${memories}`).get()).toEqual({
+				session_id: 200,
+				dedup_key: "final",
+			});
+			expect(() =>
+				raw.exec(`INSERT OR REPLACE ${keyedInserts(memories)}
+					SELECT 100, session_id, kind, title, body_text, created_at, updated_at,
+						visibility, workspace_id, dedup_key, active
+					FROM ${memories} WHERE import_key = 'nested-update'`),
+			).toThrow("learning_source_replacement");
+		} finally {
+			raw.close();
+		}
+	},
+);
+
+it("handles ignored rows, UPSERT, and nullable or inactive keys without false replacement errors", () => {
+	const target = fixtureDedupSource("tracked");
+	write(beginLearningAccess(store, REPO), batch(target));
+	const session = store.db.prepare("SELECT session_id FROM memory_items").pluck().get();
+	const insert = keyedInserts("memory_items");
+	const values = "(?, ?, 'decision', 'fixture', 'body', ?, ?, ?, ?, ?, ?)";
+	const valid = [session, CLOCK, CLOCK, "private", "fixture", "tracked", 1];
+	expect(
+		store.db
+			.prepare(`INSERT OR IGNORE ${insert} VALUES ${values}, ${values}`)
+			.run(100, ...valid, 101, ...valid.slice(0, -1), 0).changes,
+	).toBe(1);
+	expect(
+		store.db
+			.prepare(`INSERT ${insert} VALUES ${values}
+				ON CONFLICT(session_id, kind, visibility, workspace_id, dedup_key)
+				WHERE active = 1 AND dedup_key IS NOT NULL DO UPDATE SET updated_at = excluded.updated_at`)
+			.run(102, ...valid).changes,
+	).toBe(1);
+	const replace = store.db.prepare(`INSERT OR REPLACE ${insert} VALUES ${values}`);
+	expect(replace.run(103, session, CLOCK, CLOCK, null, "fixture", "tracked", 1).changes).toBe(1);
+	expect(replace.run(104, session, CLOCK, CLOCK, "private", null, "tracked", 1).changes).toBe(1);
+	expect(
+		replace.run(105, session, CLOCK, CLOCK, "private", "fixture", "tracked", null).changes,
+	).toBe(1);
+	expect(replace.run(106, session, CLOCK, CLOCK, "private", "fixture", null, 1).changes).toBe(1);
+	expect(
+		store.db.prepare("SELECT id FROM memory_items WHERE id >= 100 ORDER BY id").pluck().all(),
+	).toEqual([101, 103, 104, 105, 106]);
+});
+
+it.each(["primary", "secondary"])(
+	"rolls a multi-row replacement back when the later row displaces a tracked %s victim",
+	(tracked) => {
+		const primary = source("primary");
+		const secondary = fixtureDedupSource("secondary");
+		const access = beginLearningAccess(store, REPO);
+		write(access, batch(tracked === "primary" ? primary : secondary));
+		expect(() =>
+			store.db.exec(`
+		INSERT OR REPLACE ${keyedInserts("memory_items")}
+		SELECT 100, session_id, kind, title, body_text, created_at, updated_at,
+			visibility, workspace_id, 'unrelated', active FROM memory_items WHERE import_key = 'secondary'
+		UNION ALL
+		SELECT (SELECT id FROM memory_items WHERE import_key = 'primary'), session_id, kind, title,
+			body_text, created_at, updated_at, visibility, workspace_id, dedup_key, active
+		FROM memory_items WHERE import_key = 'secondary'
+	`),
+		).toThrow("learning_source_replacement");
+		expect(
+			store.db.prepare("SELECT import_key FROM memory_items ORDER BY id").pluck().all(),
+		).toEqual(["primary", "secondary"]);
+	},
+);
+
 it("installs migration 2 on a store that transitioned before it had learning erasure tables", () => {
 	// Restore this disposable fixture to the pre-step shape before converting it.
 	store.db.exec(`
+		DROP TABLE project_learning_delivery_channels;
+		DROP TABLE project_learning_delivery_slots;
+		DROP TRIGGER project_learning_purge_erased_confirmation;
+		DROP TRIGGER project_learning_purge_changed_confirmation;
+		DROP TABLE project_learning_confirmations;
+		DROP TRIGGER project_learning_review_added_passage;
+		DROP TRIGGER project_learning_review_purge_claim;
+		DROP TABLE project_learning_review_decisions;
+		DROP TABLE project_learning_review_dependencies;
+		DROP TABLE project_learning_review_proposals;
+		DROP TRIGGER project_learning_purge_erased_retry;
+		DROP TRIGGER project_learning_purge_changed_retry;
+		DROP TABLE project_learning_retry_slots;
+		DROP TRIGGER project_learning_checkpoint_insert_generation;
+		DROP TRIGGER project_learning_checkpoint_update_generation;
+		ALTER TABLE learning_checkpoints DROP COLUMN last_write_generation;
 		DROP TRIGGER project_learning_guard_memory_insert;
 		DROP TRIGGER project_learning_guard_memory_update;
 		DROP TRIGGER project_learning_guard_session_insert;
@@ -643,7 +907,7 @@ it("installs migration 2 on a store that transitioned before it had learning era
 		DROP TRIGGER project_learning_purge_revision;
 		DROP TABLE learning_source_refs;
 		DROP TABLE learning_erasure_markers;
-		DELETE FROM schema_migrations WHERE id = 2;
+		DELETE FROM schema_migrations WHERE id >= 2;
 	`);
 	store.close();
 	prepareOfflineScopeServingStore(path, PREPARATION, []);

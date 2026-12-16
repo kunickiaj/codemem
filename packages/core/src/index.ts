@@ -804,6 +804,10 @@ export {
 	SUPPORTED_OBSERVATION_KINDS,
 } from "./ingest-xml-parser.js";
 export { parsePositiveMemoryId, parseStrictInteger } from "./integers.js";
+export {
+	createLearningConfirmationMaintenance,
+	type LearningConfirmationMaintenanceOptions,
+} from "./learning-confirmation-maintenance.js";
 export type {
 	LegacyPairingAssignmentConversionInput,
 	LegacyPairingAssignmentConversionResult,
