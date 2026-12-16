@@ -1,4 +1,5 @@
 import { beginLearningAccess } from "./learning-access.js";
+import type { CorrectionScope, PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery, type LearningPreferenceOperation } from "./learning-delivery.js";
 import type { LearningReviewDecisionInput } from "./learning-review-actions.js";
 import { readLearningReviewDetail } from "./learning-review-display.js";
@@ -10,7 +11,17 @@ import {
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { tableExists } from "./schema-lookups.js";
 
+type PassageOperation = {
+	kind: "previewPassage" | "confirmPassage";
+	memoryId: number;
+	conditions: CorrectionScope;
+	change: ({ action: "suppress"; remove: string } | { action: "undo" }) & { position?: "trailing" };
+	memoryRev?: number;
+	previewToken?: string;
+};
+
 type Operation =
+	| PassageOperation
 	| { kind: "list"; after?: string }
 	| { kind: "detail"; displayRevision: string }
 	| { kind: "preview"; displayRevision: string; expectedVersion: number }
@@ -140,6 +151,70 @@ function listReviews(
 	return finishPage(items);
 }
 
+// Textareas collapse CRLF and CR to LF. Count the original code units so
+// both confirmation and undo sign the stored split, including its line endings.
+function storedSplit(body: string, input: string, position?: "trailing") {
+	const normalized = body.replace(/\r\n?/g, "\n");
+	const selected = input.replace(/\r\n?/g, "\n");
+	const trailing = position === "trailing";
+	const boundary = trailing ? normalized.length - selected.length - 1 : selected.length;
+	if (normalized[boundary] !== " ") return null;
+	if ((trailing ? normalized.slice(boundary + 1) : normalized.slice(0, boundary)) !== selected)
+		return null;
+	let end = 0;
+	for (let index = 0; index < boundary; index++) {
+		end += body.startsWith("\r\n", end) ? 2 : 1;
+	}
+	const first = body.slice(0, end);
+	const second = body.slice(end + 1);
+	if (!first.trim() || !second.trim()) return null;
+	return trailing ? { remove: second, retain: first } : { remove: first, retain: second };
+}
+
+function passageRequest(
+	access: ReturnType<typeof beginLearningAccess>,
+	operation: PassageOperation,
+) {
+	const { memoryId, conditions, change } = operation;
+	return access.useShadowReads((read): PassageCorrection | null => {
+		const row = read.memory(memoryId);
+		if (!row || row.tracked || row.narrative || row.facts || row.body_text.length > 16384)
+			return null;
+		const { body_text: body, rev: memoryRev } = row;
+		const { position, action } = change;
+		const base = { memoryId, memoryRev, conditions, action, position };
+		if (change.action === "undo") {
+			const active = read.correctedBody(memoryId, conditions, position ?? "opening");
+			if (!active) return null;
+			const remove =
+				position === "trailing" ? body.slice(active.length + 1) : body.slice(0, -active.length - 1);
+			return { ...base, remove, retain: active };
+		}
+		if (read.correctedBody(memoryId, conditions)) return null;
+		const split = storedSplit(body, change.remove, position);
+		return split && { ...base, ...split };
+	});
+}
+
+function reviewPassage(store: PackDeliveryStore, repository: string, operation: PassageOperation) {
+	try {
+		const access = beginLearningAccess(store, repository);
+		const request = passageRequest(access, operation);
+		if (!request) return null;
+		if (operation.kind === "previewPassage") return access.previewPassageCorrection(request);
+		if (!operation.previewToken || request.memoryRev !== operation.memoryRev) return null;
+		access.confirmPassageCorrection(request, operation.previewToken);
+		return { action: request.action, memoryId: request.memoryId, memoryRev: request.memoryRev };
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			["learning_sources_unavailable", "learning_correction_unavailable"].includes(error.message)
+		)
+			return null;
+		throw error;
+	}
+}
+
 /** Local viewer only. No caller-supplied owner, source proof, storage path or file operation. */
 export function reviewLearning(
 	store: PackDeliveryStore,
@@ -151,6 +226,7 @@ export function reviewLearning(
 	if (!("repositoryIdentity" in request))
 		return beginLearningDelivery(store).preferences(request.operation);
 	const { repositoryIdentity, operation } = request;
+	if ("change" in operation) return reviewPassage(store, repositoryIdentity, operation);
 	const review = beginLearningReview(store, repositoryIdentity);
 	if (operation.kind === "decide") return review.recordDecision(operation, operation);
 	return beginLearningAccess(store, repositoryIdentity).useShadowReads((read) => {

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MemoryStore, reviewLearning } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "../../../core/src/learning-access.js";
@@ -114,11 +117,10 @@ it("rejects delayed writes for another owner and across an owner round trip", as
 	expect(restored.enabledChannels).toEqual(["notice"]);
 });
 
-function seed(validUntil: string | null = null, title = "Other private material") {
+function ordinaryMemory(title: string, text = "Use the project wrapper.") {
 	const session = store.db
 		.prepare("INSERT INTO sessions(started_at, project, metadata_json) VALUES (?, 'fixture', ?)")
 		.run(now, JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repository }));
-	const text = "Use the project wrapper.";
 	const id = store.remember(
 		Number(session.lastInsertRowid),
 		"decision",
@@ -129,6 +131,155 @@ function seed(validUntil: string | null = null, title = "Other private material"
 		{ actor_id: store.actorId, visibility: "private" },
 		{ replicate: false },
 	);
+	return { id, text };
+}
+
+function passage(prefix?: string) {
+	const { id, text } = ordinaryMemory("Passage", prefix);
+	return {
+		kind: "previewPassage",
+		memoryId: id,
+		conditions: { taskKey: "build", tool: "wrapper", toolVersion: "2" },
+		change: { action: "suppress", remove: text },
+	};
+}
+
+it.each([
+	["multibyte", "界".repeat(4096)],
+	["mixed line endings", "First\r\nSecond\nThird\rLast"],
+])("preserves the exact stored split for %s through confirmation and undo", async (_, prefix) => {
+	const post = await viewer();
+	const draft = passage(prefix);
+	draft.change.remove = prefix.replace(/\r\n?/g, "\n");
+	const response = await post(draft);
+	expect(response.status).toBe(200);
+	const preview = await response.json();
+	expect(preview.remove).toBe(prefix);
+	expect(preview.retain).toBe("Unrelated private text");
+	const save = {
+		...draft,
+		kind: "confirmPassage",
+		memoryRev: preview.memoryRev,
+		previewToken: preview.token,
+	};
+	expect((await post(save)).status).toBe(200);
+	const change = { action: "undo" };
+	const restore = await (await post({ ...draft, change })).json();
+	expect(restore.remove).toBe(prefix);
+	expect(restore.retain).toBe(preview.retain);
+	expect((await post({ ...save, change, previewToken: restore.token })).status).toBe(200);
+});
+
+it("previews and undoes a trailing correction with original line endings", async () => {
+	const post = await viewer();
+	const draft = passage();
+	const retain = "Keep\r\nthis.";
+	const remove = "Omit\r\nthat.";
+	store.db
+		.prepare("UPDATE memory_items SET body_text=? WHERE id=?")
+		.run(`${retain} ${remove}`, draft.memoryId);
+	const change = { action: "suppress", position: "trailing", remove: "Omit\nthat." };
+	const preview = await (await post({ ...draft, change })).json();
+	expect(preview).toMatchObject({ position: "trailing", remove, retain });
+	const save = {
+		...draft,
+		kind: "confirmPassage",
+		memoryRev: preview.memoryRev,
+		previewToken: preview.token,
+	};
+	expect((await post({ ...save, change })).status).toBe(200);
+	const undo = { action: "undo", position: "trailing" };
+	expect((await post({ ...draft, change: { action: "undo" } })).ok).toBe(false);
+	const restore = await (await post({ ...draft, change: undo })).json();
+	expect(restore).toMatchObject({ position: "trailing", remove, retain });
+	expect((await post({ ...save, change: undo, previewToken: restore.token })).status).toBe(200);
+});
+
+it("requires separate confirmation for a correction and its undo across Viewer restarts", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "viewer-passage-"));
+	const reopen = async () => {
+		store.close();
+		store = new MemoryStore(join(directory, "fixture.sqlite"), {
+			keysDir: join(directory, "keys"),
+		});
+		return viewer();
+	};
+	try {
+		const post = await reopen();
+		const draft = passage();
+		const undo = { ...draft, change: { action: "undo" } };
+		const preview = await (await post(draft)).json();
+		expect(preview).toMatchObject({
+			repositoryIdentity: repository,
+			conditions: draft.conditions,
+			remove: draft.change.remove,
+			retain: "Unrelated private text",
+			title: "Passage",
+		});
+		expect((await post(undo)).status).toBe(409);
+		const confirm = {
+			...draft,
+			kind: "confirmPassage",
+			memoryRev: preview.memoryRev,
+			previewToken: preview.token,
+		};
+		expect((await post({ ...confirm, memoryRev: preview.memoryRev + 1 })).status).toBe(409);
+		expect(
+			(await post({ ...confirm, conditions: { ...draft.conditions, toolVersion: "1" } })).status,
+		).toBe(409);
+		expect((await post(confirm)).status).toBe(200);
+		const next = await reopen();
+		const restore = await (await next(undo)).json();
+		expect(restore).toMatchObject({
+			action: "undo",
+			remove: preview.remove,
+			retain: preview.retain,
+		});
+		const withdraw = { ...confirm, change: undo.change };
+		expect((await next(withdraw)).status).toBe(409);
+		expect((await next({ ...withdraw, previewToken: restore.token })).status).toBe(200);
+		const last = await reopen();
+		expect((await last(undo)).status).toBe(409);
+		expect((await last(confirm)).status).toBe(409);
+		expect((await last(draft)).status).toBe(200);
+		expect(store.get(draft.memoryId)?.body_text).toBe(`${preview.remove} ${preview.retain}`);
+	} finally {
+		store.close();
+		store = new MemoryStore(":memory:");
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+it("rejects stale or inaccessible passages without returning their contents", async () => {
+	const post = await viewer();
+	const draft = passage();
+	expect((await post(draft, "other")).status).toBe(409);
+	expect((await post({ ...draft, conditions: { tool: "wrapper" } })).status).toBe(400);
+	const preview = await (await post(draft)).json();
+	const save = {
+		...draft,
+		kind: "confirmPassage",
+		memoryRev: preview.memoryRev,
+		previewToken: preview.token,
+	};
+	ensureLocalIdentitySwitchSchema(store.db);
+	store.db
+		.prepare(
+			"INSERT OR REPLACE INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES(1,?,?,?)",
+		)
+		.run(store.actorId, 42, now);
+	expect((await post(save)).status).toBe(409);
+	const fresh = await (await post(draft)).json();
+	store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(draft.memoryId);
+	expect((await post({ ...save, previewToken: fresh.token })).status).toBe(409);
+	store.db.prepare("UPDATE memory_items SET active=0 WHERE id=?").run(draft.memoryId);
+	const denied = await post(draft);
+	expect(denied.status).toBe(409);
+	expect(await denied.json()).toEqual({ error: "learning_review_unavailable" });
+});
+
+function seed(validUntil: string | null = null, title = "Other private material") {
+	const { id, text } = ordinaryMemory(title);
 	const row = store.db
 		.prepare<[number], { memoryImportKey: string; memoryRev: number }>(
 			"SELECT import_key AS memoryImportKey, rev AS memoryRev FROM memory_items WHERE id = ?",
