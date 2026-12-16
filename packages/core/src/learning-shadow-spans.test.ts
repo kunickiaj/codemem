@@ -154,6 +154,75 @@ test.each(["both candidates", "replacement outside retrieval", "older advice out
 	},
 );
 
+function replacementChain(edges: [string, string][]) {
+	const request = { ...context, toolVersion: null };
+	const { mixed, newer } = replacementScenario(request);
+	const middle = memory("middle", "Use setup.", [claim("middle", "middle", "Use setup.")]);
+	const sources = [mixed, middle, newer];
+	for (const id of ["a", "b"]) {
+		if (edges.some(([from]) => from === id)) sources.push(memory(id, id, [claim(id, id, id)]));
+	}
+	const relationships: LearningClaimRelationship[] = edges.map(
+		([fromRevisionId, toRevisionId]) => ({
+			fromRevisionId,
+			toRevisionId,
+			kind: "supersedes",
+			evidenceId: `proof-${fromRevisionId}-${toRevisionId}`,
+			reasonCode: "explicit_revision",
+		}),
+	);
+	const decisions = resolveLearningClaims({
+		context: request,
+		claims: sources.flatMap((source) =>
+			source.claims.map((item) => ({
+				...item,
+				evidenceIds: relationships
+					.filter((link) => link.fromRevisionId === item.revisionId)
+					.map((link) => link.evidenceId),
+				incidentKey: null,
+			})),
+		),
+		relationships,
+		verifiedLinks: relationships.map((link) => ({
+			...link,
+			proofId: link.evidenceId,
+			basis: "explicit_revision",
+			fromApplicabilityVersion: 1,
+			toApplicabilityVersion: 1,
+		})),
+	});
+	return { sources, request, decisions };
+}
+
+test("missing version withholds earlier replacements in either decision order", () => {
+	const { sources, request, decisions } = replacementChain([
+		["middle", "old"],
+		["new", "middle"],
+	]);
+	expect(decisions.map((d) => d.reason)).toEqual(["unresolved_successor", "unknown_context"]);
+	for (const order of [decisions, [...decisions].reverse()]) {
+		const spans = projectLearningShadowSpans({ sources, context: request, decisions: order });
+		expect(spans.map((span) => span.revisionId)).toEqual(["rationale"]);
+	}
+});
+
+test("an unknown condition on a separate target does not propagate through competing successors", () => {
+	const { sources, request, decisions } = replacementChain([
+		["middle", "old"],
+		["a", "middle"],
+		["b", "middle"],
+		["middle", "new"],
+	]);
+	expect(decisions.map((d) => d.reason)).toEqual([
+		"unresolved_successor",
+		"competing_successors",
+		"competing_successors",
+		"unknown_context",
+	]);
+	const spans = projectLearningShadowSpans({ sources, context: request, decisions });
+	expect(spans.map((span) => span.revisionId)).toEqual(["old", "rationale", "a", "b"]);
+});
+
 test("an evidence-only replacement can support exclusion without adding text", () => {
 	const { input, mixed, newer } = replacementScenario();
 	const sources = [mixed, { ...newer, role: "evidence-only" }] as const;

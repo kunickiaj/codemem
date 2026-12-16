@@ -155,21 +155,47 @@ function verifySource(
 	});
 }
 
-function withheldRevisions(
+function unknownContextRevisions(
 	decisions: LearningShadowInput["decisions"],
 	context: LearningResolverContext,
-	versions: ReadonlyMap<string, number>,
 ) {
-	const withheld = new Set<string>();
+	const unknown = new Set<string>();
+	const unresolvedTargets = new Set<string>();
+	const predecessors = new Map<string, string[]>();
 	for (const decision of decisions) {
 		const match = matchScope(decision.scope, context);
 		if (match === "no") continue;
 		const { fromRevisionId, toRevisionId } = decision.relationship;
 		if (match === "unknown" || decision.reason === "unknown_context") {
-			withheld.add(fromRevisionId);
-			withheld.add(toRevisionId);
-		} else if (
-			decision.action === "suppress" &&
+			unknown.add(fromRevisionId);
+			unknown.add(toRevisionId);
+			unresolvedTargets.add(toRevisionId);
+		} else if (decision.reason === "unresolved_successor") {
+			const earlier = predecessors.get(fromRevisionId) ?? [];
+			earlier.push(toRevisionId);
+			predecessors.set(fromRevisionId, earlier);
+		}
+	}
+	// Only the target's successor is unknown. The source may replace other claims independently.
+	for (const id of unresolvedTargets) {
+		for (const earlier of predecessors.get(id) ?? []) {
+			unresolvedTargets.add(earlier);
+			unknown.add(earlier);
+		}
+	}
+	return unknown;
+}
+
+function withheldRevisions(
+	decisions: LearningShadowInput["decisions"],
+	context: LearningResolverContext,
+	versions: ReadonlyMap<string, number>,
+) {
+	const withheld = unknownContextRevisions(decisions, context);
+	for (const decision of decisions) {
+		if (decision.action !== "suppress" || matchScope(decision.scope, context) !== "known") continue;
+		const { fromRevisionId, toRevisionId } = decision.relationship;
+		if (
 			versions.get(fromRevisionId) === decision.proof.fromApplicabilityVersion &&
 			versions.get(toRevisionId) === decision.proof.toApplicabilityVersion
 		) {
