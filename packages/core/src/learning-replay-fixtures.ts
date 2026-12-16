@@ -31,8 +31,8 @@ export const replayProbes = [
 ] as const;
 
 type Probe = (typeof replayProbes)[number];
-const cutoff = "2026-01-10T00:00:00.000Z";
-const snapshot = events.filter(([day]) => `${day}T00:00:00.000Z` <= cutoff);
+export const cutoff = "2026-01-10T00:00:00.000Z";
+export const snapshot = events.filter(([day]) => `${day}T00:00:00.000Z` <= cutoff);
 const instructions = "Keep unrelated changes separate.";
 const budget = 512;
 const judgeReply = "LESSON: Configure the validation check.";
