@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
 import { verifyManagedSnapshotSignature } from "./managed-snapshot-page.js";
 import {
+	type ManagedTransferEffectResult,
 	type ManagedTransferPageBoundary,
 	runWithManagedTransferPermit,
 	type SignedManagedTransferPage,
@@ -158,8 +159,31 @@ export async function applyManagedSnapshotWithPermit(
 	if (!ops) throw new TransferPausedError(context.scopeId);
 	const captured = { ...boundary, permission: { ...boundary.permission, context } };
 	return runWithManagedTransferPermit(captured, "receiver", () =>
-		db.transaction(() => commitSnapshot(db, context, key, ops, scanner)).immediate(),
+		applySnapshotTransaction(db, () => commitSnapshot(db, context, key, ops, scanner)),
 	);
+}
+
+function applySnapshotTransaction<T>(
+	db: Database,
+	commit: () => T,
+): ManagedTransferEffectResult<T> {
+	if (db.inTransaction) throw new Error("Managed snapshot requires its own transaction.");
+	let callbackFailure: { error: unknown } | undefined;
+	const apply = db.transaction(() => {
+		try {
+			return commit();
+		} catch (error) {
+			callbackFailure = { error };
+			throw error;
+		}
+	});
+	try {
+		return { kind: "finished", result: apply.immediate() };
+	} catch (error) {
+		// Do not treat an error during commit or rollback as proof that nothing committed.
+		if (!callbackFailure || callbackFailure.error !== error || db.inTransaction) throw error;
+		return { kind: "no-effect", error };
+	}
 }
 
 function commitSnapshot(

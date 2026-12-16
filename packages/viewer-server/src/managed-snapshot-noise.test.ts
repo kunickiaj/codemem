@@ -20,6 +20,7 @@ import {
 import { managedTransferWindowRecord } from "../../core/src/coordinator-managed-transfer-window.js";
 import type { CoordinatorStore } from "../../core/src/coordinator-store-contract.js";
 import { D1CoordinatorStore, type D1DatabaseLike } from "../../core/src/d1-coordinator-store.js";
+import { publishManagedSnapshot } from "../../core/src/managed-snapshot-page.js";
 import {
 	managedSnapshotRequestBytes,
 	managedSnapshotTarget,
@@ -225,9 +226,11 @@ async function planPages(f: Peers, fixture: CoordinatorFixture) {
 	return { first, second, token, ids, sender, receiver, senderKeys };
 }
 
-async function buildPlans(f: Peers, fixture: CoordinatorFixture, secondPage: "allow" | "deny") {
+type Scenario = "complete" | "denied continuation" | "sender plan drift" | "receiver rollback";
+
+async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
 	const data = await planPages(f, fixture);
-	if (secondPage === "deny")
+	if (scenario === "denied continuation")
 		await fixture.sql.run(
 			"UPDATE coordinator_managed_transfer_windows SET decision='deny' WHERE scope_id=? AND context_digest=?",
 			SCOPE,
@@ -248,7 +251,11 @@ async function buildPlans(f: Peers, fixture: CoordinatorFixture, secondPage: "al
 		{ context: data.second, next: null, completion: completed[1] },
 	].map(({ context, next, completion }) => (role: "sender" | "receiver") => ({
 		enabled: true as const,
-		snapshotPage: { nextPageToken: next, limit: 1 },
+		snapshotPage: {
+			nextPageToken: next,
+			limit:
+				scenario === "sender plan drift" && role === "sender" && context === data.first ? 2 : 1,
+		},
 		permission: {
 			config: {
 				syncCoordinatorUrl: COORDINATOR,
@@ -296,12 +303,16 @@ async function recordSenderCommand(
 	else options.completion.reject(new Error("Sender completion refused"));
 }
 
-async function exercisePages(f: Peers, fixture: CoordinatorFixture, decision: "allow" | "deny") {
+async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
 	const { plans, sender, receiver, senderKeys, ids, observed, completed } = await buildPlans(
 		f,
 		fixture,
-		decision,
+		scenario,
 	);
+	if (scenario === "receiver rollback") {
+		f.client.db.exec(`CREATE TRIGGER fixture_snapshot_rollback AFTER INSERT ON memory_items
+			BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;`);
+	}
 	const byTarget = new Map(
 		plans.map((plan) => {
 			const senderPlan = plan("sender");
@@ -345,15 +356,20 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, decision: "a
 		);
 		expect(await fixture.readPermits()).toEqual([]);
 		const delivery = pullManagedDirectSnapshotSequence(endpoint, pages, f.client.scanner);
-		if (decision === "deny") {
-			await expect(delivery).rejects.toThrow();
-			expect(observed.continuation).toBe("deny");
-			await completed[0].promise;
-		} else {
+		if (scenario === "complete") {
 			expect((await delivery).map(({ applied }) => applied)).toEqual([1, 1]);
 			await Promise.all(completed.map(({ promise }) => promise));
+		} else {
+			await expect(delivery).rejects.toThrow();
+			if (scenario === "denied continuation") expect(observed.continuation).toBe("deny");
+			if (scenario !== "sender plan drift") await completed[0].promise;
 		}
-		const count = decision === "deny" ? 1 : 2;
+		const count = {
+			complete: 2,
+			"denied continuation": 1,
+			"sender plan drift": 0,
+			"receiver rollback": 0,
+		}[scenario];
 		expect(
 			f.client.db
 				.prepare("SELECT import_key FROM memory_items WHERE scope_id=? ORDER BY import_key")
@@ -365,9 +381,11 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, decision: "a
 				.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id=?")
 				.all(SCOPE),
 		).toEqual([]);
+		const cycles = scenario === "complete" ? 2 : 1;
+		const roles = scenario === "sender plan drift" ? ["sender"] : ["receiver", "sender"];
 		expect(await fixture.readPermits()).toEqual(
-			["receiver", "sender"].flatMap((requester) =>
-				Array.from({ length: count }, () => ({ requester, completed: 1 })),
+			roles.flatMap((requester) =>
+				Array.from({ length: cycles }, () => ({ requester, completed: 1 })),
 			),
 		);
 	} finally {
@@ -375,11 +393,10 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, decision: "a
 	}
 }
 
-it.each(
-	(["SQLite", "native D1"] as const).flatMap((engine) =>
-		(["allow", "deny"] as const).map((decision) => [engine, decision] as const),
-	),
-)("%s scoped snapshot delivery with second-page decision %s", async (engine, decision) => {
+async function withCoordinatorFixture(
+	engine: "SQLite" | "native D1",
+	work: (f: Peers, fixture: CoordinatorFixture) => Promise<void>,
+) {
 	const f = await passFixture();
 	try {
 		const fixture =
@@ -387,11 +404,44 @@ it.each(
 				? sqliteCoordinator(join(dirname(f.remote.peerKeysDir), "scoped-snapshot.sqlite"))
 				: await nativeD1Coordinator();
 		try {
-			await exercisePages(f, fixture, decision);
+			await work(f, fixture);
 		} finally {
 			await fixture.close();
 		}
 	} finally {
 		await f.cleanup();
 	}
-});
+}
+
+it.each(
+	(["SQLite", "native D1"] as const).flatMap((engine) =>
+		(["complete", "denied continuation", "sender plan drift", "receiver rollback"] as const).map(
+			(scenario) => [engine, scenario] as const,
+		),
+	),
+)("%s scoped snapshot delivery: %s", (engine, scenario) =>
+	withCoordinatorFixture(engine, (f, fixture) => exercisePages(f, fixture, scenario)),
+);
+
+it.each(["SQLite", "native D1"] as const)(
+	"%s keeps the permit open after an ambiguous handoff",
+	(engine) =>
+		withCoordinatorFixture(engine, async (f, fixture) => {
+			const { first, plans } = await buildPlans(f, fixture, "complete");
+			const sender = plans[0]?.("sender");
+			if (!sender) throw new Error("Missing fixture plan");
+			const requestBytes = managedSnapshotRequestBytes(managedSnapshotTarget(first));
+			await expect(
+				publishManagedSnapshot(
+					f.remote.store.db,
+					{ ...sender, requestBytes, requestNonce: "a".repeat(32) },
+					async (page) => {
+						expect(page.bytes.byteLength).toBeGreaterThan(0);
+						throw new Error("fixture connection interrupted during handoff");
+					},
+					sender.snapshotPage,
+				),
+			).rejects.toThrow("fixture connection interrupted during handoff");
+			expect(await fixture.readPermits()).toEqual([{ requester: "sender", completed: 0 }]);
+		}),
+);

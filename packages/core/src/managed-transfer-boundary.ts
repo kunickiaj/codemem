@@ -26,6 +26,10 @@ export interface ManagedTransferPageBoundary {
 	permission: Omit<CheckManagedTransferPermissionOptions, "requester">;
 }
 
+export type ManagedTransferEffectResult<T> =
+	| { kind: "finished"; result: T }
+	| { kind: "no-effect"; error: unknown };
+
 function effectStillAdmitted(permission: CheckManagedTransferPermissionOptions): boolean {
 	const { coordinatorId, groupId, scopeId, authorityRevision } = permission.context;
 	try {
@@ -40,7 +44,9 @@ function effectStillAdmitted(permission: CheckManagedTransferPermissionOptions):
 export async function runWithManagedTransferPermit<T>(
 	boundary: ManagedTransferPageBoundary,
 	requester: ManagedTransferPermissionRequest["requester"],
-	effect: (context: ManagedTransferContext) => T | Promise<T>,
+	effect: (
+		context: ManagedTransferContext,
+	) => ManagedTransferEffectResult<T> | Promise<ManagedTransferEffectResult<T>>,
 ): Promise<{ result: T; permitCompleted: boolean }> {
 	const { permission, requestBytes } = boundary;
 	if (
@@ -67,7 +73,9 @@ export async function runWithManagedTransferPermit<T>(
 		await complete();
 		throw new TransferPausedError(context.scopeId);
 	}
-	// A rejection may mean the effect is still running. It is not evidence of completion.
-	const result = await effect(context);
-	return { result, permitCompleted: await complete() };
+	// An unclassified rejection is not evidence that the effect finished.
+	const outcome = await effect(context);
+	const permitCompleted = await complete();
+	if (outcome.kind === "no-effect") throw outcome.error;
+	return { result: outcome.result, permitCompleted };
 }

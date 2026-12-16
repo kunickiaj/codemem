@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
 import {
+	type ManagedTransferEffectResult,
 	type ManagedTransferPageBoundary,
 	runWithManagedTransferPermit,
 	type SignedManagedTransferPage,
@@ -103,8 +104,20 @@ export function publishManagedSnapshot(
 		throw new TransferPausedError(context.scopeId);
 	const captured = { ...boundary, permission: { ...boundary.permission } };
 	const pagePlan = { ...plan };
-	return runWithManagedTransferPermit(captured, "sender", (context) =>
-		publish(signSnapshotPage(db, context, captured, pagePlan)),
+	return runWithManagedTransferPermit(
+		captured,
+		"sender",
+		async (context): Promise<ManagedTransferEffectResult<void>> => {
+			let page: SignedManagedTransferPage;
+			try {
+				page = signSnapshotPage(db, context, captured, pagePlan);
+			} catch (error) {
+				// No transport handoff was attempted.
+				return { kind: "no-effect", error };
+			}
+			await publish(page);
+			return { kind: "finished", result: undefined };
+		},
 	);
 }
 
