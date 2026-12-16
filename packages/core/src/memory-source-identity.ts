@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "./db.js";
+import { accountCaptureWrite } from "./learning-capture.js";
 import {
 	getOrCreateLocalCaptureId,
 	type LocalCreationContext,
@@ -78,13 +79,11 @@ function persistBinding(db: Database, binding: VerifiedMemorySource): VerifiedMe
 			throw new Error("memory_source_binding_conflict");
 		return existing;
 	}
-	db.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
-		VALUES (?, ?, ?, ?)`).run(
-		binding.entityId,
-		binding.sourceDeviceId,
-		binding.evidence,
-		new Date().toISOString(),
-	);
+	const result = db
+		.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
+		VALUES (?, ?, ?, ?)`)
+		.run(binding.entityId, binding.sourceDeviceId, binding.evidence, new Date().toISOString());
+	accountCaptureWrite(db, result);
 	return binding;
 }
 

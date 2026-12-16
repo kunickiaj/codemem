@@ -405,6 +405,50 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "local_learning_confirmations",
 		up: installLearningConfirmationSchema,
 	},
+	{
+		id: 7,
+		name: "local_learning_capture_check",
+		up(db) {
+			db.exec(`
+				CREATE TABLE project_learning_capture_check (
+					id INTEGER PRIMARY KEY CHECK (id = 1),
+					token TEXT NOT NULL,
+					verified_ids TEXT NOT NULL DEFAULT '[]',
+					phase TEXT NOT NULL,
+					before_count INTEGER
+				) STRICT;
+				DROP TRIGGER project_learning_guard_memory_insert;
+				CREATE TRIGGER project_learning_begin_capture BEFORE INSERT ON memory_items BEGIN
+					UPDATE project_learning_capture_check SET
+						before_count = CASE WHEN phase = 'reuse' THEN (SELECT count(*) FROM memory_items) END,
+						phase = CASE WHEN phase IN ('full','reuse') THEN 'checking' ELSE 'dirty' END;
+				END;
+				CREATE TRIGGER project_learning_dirty_capture BEFORE INSERT ON learning_source_refs
+				WHEN NOT EXISTS (SELECT 1 FROM memory_items WHERE id = NEW.memory_id)
+				BEGIN UPDATE project_learning_capture_check SET phase = 'dirty'; END;
+				CREATE TRIGGER project_learning_move_capture BEFORE UPDATE OF memory_id ON learning_source_refs
+				BEGIN UPDATE project_learning_capture_check SET phase = 'dirty'; END;
+				-- Raw inserts, reentry, and changes to the row count other than a single
+				-- addition must check every reference. REPLACE may skip delete triggers.
+				CREATE TRIGGER project_learning_guard_memory_insert AFTER INSERT ON memory_items BEGIN
+					SELECT CASE
+						WHEN EXISTS (SELECT 1 FROM learning_source_refs WHERE memory_id = NEW.id)
+						THEN RAISE(ABORT, 'learning_source_replacement')
+						WHEN NOT EXISTS (SELECT 1 FROM project_learning_capture_check
+							WHERE phase = 'checking' AND before_count IS NOT NULL
+							AND before_count + 1 = (SELECT count(*) FROM memory_items))
+						AND EXISTS (SELECT 1 FROM learning_source_refs LEFT JOIN memory_items
+							ON memory_items.id = memory_id WHERE memory_items.id IS NULL)
+						THEN RAISE(ABORT, 'learning_source_replacement')
+					END;
+					-- A nested row can require a full check without invalidating a
+					-- successful check for the outer row. Never reuse after reentry.
+					UPDATE project_learning_capture_check SET verified_ids = json_insert(verified_ids, '$[#]', NEW.id),
+						phase = CASE WHEN phase = 'checking' THEN 'verified' ELSE 'dirty' END;
+				END;
+			`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

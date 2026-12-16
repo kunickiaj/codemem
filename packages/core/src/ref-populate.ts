@@ -8,6 +8,7 @@
  */
 
 import type { Database as SqliteDatabase } from "better-sqlite3";
+import { accountCaptureWrite } from "./learning-capture.js";
 
 /**
  * Normalize a concept string for storage/lookup: trim whitespace and
@@ -48,13 +49,13 @@ export function populateMemoryRefs(
 	if (filesRead) {
 		for (const path of filesRead) {
 			if (typeof path !== "string" || !path) continue;
-			insertFileRef.run(memoryId, path, "read");
+			accountCaptureWrite(db, insertFileRef.run(memoryId, path, "read"));
 		}
 	}
 	if (filesModified) {
 		for (const path of filesModified) {
 			if (typeof path !== "string" || !path) continue;
-			insertFileRef.run(memoryId, path, "modified");
+			accountCaptureWrite(db, insertFileRef.run(memoryId, path, "modified"));
 		}
 	}
 	const insertConceptRef = db.prepare(
@@ -64,7 +65,7 @@ export function populateMemoryRefs(
 		for (const concept of concepts) {
 			if (typeof concept !== "string") continue;
 			const normalized = normalizeConcept(concept);
-			if (normalized) insertConceptRef.run(memoryId, normalized);
+			if (normalized) accountCaptureWrite(db, insertConceptRef.run(memoryId, normalized));
 		}
 	}
 }

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
+import { rewindCaptureCheck } from "./learning-capture-fixtures.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import type { LearningEventLink } from "./learning-signals.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
@@ -786,6 +787,7 @@ it("commits the next backoff after two unrelated resets during an in-flight retr
 
 function rewindRetryMigration() {
 	store.db.exec(`
+		${rewindCaptureCheck}
 		DROP TABLE project_learning_delivery_channels;
 		DROP TABLE project_learning_delivery_slots;
 		DROP TRIGGER project_learning_purge_erased_confirmation;

@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { accountCaptureWrite } from "./learning-capture.js";
 import { recordCopyCreatedHere } from "./memory-copy-provenance.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { tableExists as hasTable } from "./schema-lookups.js";
@@ -64,10 +65,13 @@ export function recordLocalCreationSnapshot(db: Database, memoryId: number): voi
 		fingerprintSql =
 			"(SELECT fingerprint FROM sync_device WHERE device_id = (SELECT source_device_id FROM memory_source_bindings WHERE entity_id = memory_items.import_key))";
 	}
-	db.prepare(`INSERT INTO memory_local_creation_snapshots(entity_id, scope_id, content_json, source_public_key, source_fingerprint, created_at)
+	const result = db
+		.prepare(`INSERT INTO memory_local_creation_snapshots(entity_id, scope_id, content_json, source_public_key, source_fingerprint, created_at)
 		SELECT import_key, scope_id, ${CREATION_CONTENT_SQL},
 		${publicKeySql}, ${fingerprintSql},
-		? FROM memory_items WHERE id = ?`).run(new Date().toISOString(), memoryId);
+		? FROM memory_items WHERE id = ?`)
+		.run(new Date().toISOString(), memoryId);
+	accountCaptureWrite(db, result);
 }
 
 /** The inbound write path, not peer-supplied clocks/origins, records permanent negative proof. */

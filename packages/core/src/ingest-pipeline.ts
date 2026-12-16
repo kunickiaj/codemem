@@ -50,6 +50,7 @@ import type {
 	ToolEvent,
 } from "./ingest-types.js";
 import { hasMeaningfulObservation } from "./ingest-xml-parser.js";
+import { withCaptureBatch } from "./learning-capture.js";
 import { REMEMBER_MEMORY_KINDS } from "./memory-kinds.js";
 import {
 	ObserverAuthError,
@@ -1460,37 +1461,39 @@ function persistIngestPlan(
 		if (stage.rawFlushPersistence)
 			requireRawEventFlushClaim(store, stage.rawFlushPersistence.claim);
 		store.assertSessionScopeWritable(stage.sessionId);
-		for (const [index, memory] of plan.memories.entries()) {
-			let supersededIds: number[] = [];
-			if (index === plan.summaryIndex) {
-				supersededIds = supersedePriorObserverSummaries(store, stage.d, stage.sessionId);
+		withCaptureBatch(store.db, () => {
+			for (const [index, memory] of plan.memories.entries()) {
+				let supersededIds: number[] = [];
+				if (index === plan.summaryIndex) {
+					supersededIds = supersedePriorObserverSummaries(store, stage.d, stage.sessionId);
+				}
+				const metadata = stage.historicalRecovery
+					? {
+							...memory.metadata,
+							visibility: "private",
+							workspace_kind: "personal",
+							workspace_id: `personal:${store.actorId}`,
+							actor_id: store.actorId,
+							recovered_at: new Date().toISOString(),
+						}
+					: memory.metadata;
+				const memoryId = store.rememberForUser(
+					stage.sessionId,
+					memory.kind,
+					memory.title,
+					memory.bodyText,
+					memory.confidence,
+					memory.tags,
+					metadata,
+					{
+						createdMemories,
+						createdAt: stage.historicalRecovery?.occurredAt,
+						replicate: !stage.historicalRecovery,
+					},
+				);
+				if (supersededIds.length > 0) markSupersededBy(stage.d, supersededIds, memoryId);
 			}
-			const metadata = stage.historicalRecovery
-				? {
-						...memory.metadata,
-						visibility: "private",
-						workspace_kind: "personal",
-						workspace_id: `personal:${store.actorId}`,
-						actor_id: store.actorId,
-						recovered_at: new Date().toISOString(),
-					}
-				: memory.metadata;
-			const memoryId = store.rememberForUser(
-				stage.sessionId,
-				memory.kind,
-				memory.title,
-				memory.bodyText,
-				memory.confidence,
-				memory.tags,
-				metadata,
-				{
-					createdMemories,
-					createdAt: stage.historicalRecovery?.occurredAt,
-					replicate: !stage.historicalRecovery,
-				},
-			);
-			if (supersededIds.length > 0) markSupersededBy(stage.d, supersededIds, memoryId);
-		}
+		});
 		recordObserverUsage(
 			store,
 			stage.sessionId,

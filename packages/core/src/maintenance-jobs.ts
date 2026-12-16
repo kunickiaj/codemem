@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { accountCaptureWrite } from "./learning-capture.js";
 
 export type MaintenanceJobStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
@@ -161,8 +162,9 @@ export function startMaintenanceJob(
 	const now = new Date().toISOString();
 	const status = input.status ?? "running";
 	const metadataJson = input.metadata ? JSON.stringify(input.metadata) : null;
-	db.prepare(
-		`INSERT INTO maintenance_jobs(
+	const result = db
+		.prepare(
+			`INSERT INTO maintenance_jobs(
 			kind, title, status, message, progress_current, progress_total,
 			progress_unit, metadata_json, started_at, updated_at, finished_at, error
 		) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, NULL)
@@ -178,17 +180,19 @@ export function startMaintenanceJob(
 			updated_at = excluded.updated_at,
 			finished_at = NULL,
 			error = NULL`,
-	).run(
-		input.kind,
-		input.title,
-		status,
-		input.message ?? null,
-		input.progressTotal ?? null,
-		input.progressUnit ?? "items",
-		metadataJson,
-		now,
-		now,
-	);
+		)
+		.run(
+			input.kind,
+			input.title,
+			status,
+			input.message ?? null,
+			input.progressTotal ?? null,
+			input.progressUnit ?? "items",
+			metadataJson,
+			now,
+			now,
+		);
+	accountCaptureWrite(db, result);
 	const job = getMaintenanceJob(db, input.kind);
 	if (!job) {
 		throw new Error(`Failed to start maintenance job: ${input.kind}`);
@@ -220,8 +224,9 @@ export function updateMaintenanceJob(
 			: nextStatus === "completed" || nextStatus === "cancelled" || transitioningToRunning
 				? null
 				: existing.error;
-	db.prepare(
-		`UPDATE maintenance_jobs
+	const result = db
+		.prepare(
+			`UPDATE maintenance_jobs
 		 SET status = ?,
 		     message = ?,
 		     progress_current = ?,
@@ -232,18 +237,20 @@ export function updateMaintenanceJob(
 		     finished_at = ?,
 		     error = ?
 		 WHERE kind = ?`,
-	).run(
-		nextStatus,
-		resolveMessage(input, existing),
-		input.progressCurrent ?? existing.progress.current,
-		input.progressTotal === undefined ? existing.progress.total : input.progressTotal,
-		input.progressUnit ?? existing.progress.unit,
-		resolveMetadataJson(input, existing),
-		now,
-		finishedAt,
-		error,
-		kind,
-	);
+		)
+		.run(
+			nextStatus,
+			resolveMessage(input, existing),
+			input.progressCurrent ?? existing.progress.current,
+			input.progressTotal === undefined ? existing.progress.total : input.progressTotal,
+			input.progressUnit ?? existing.progress.unit,
+			resolveMetadataJson(input, existing),
+			now,
+			finishedAt,
+			error,
+			kind,
+		);
+	accountCaptureWrite(db, result);
 	return getMaintenanceJob(db, kind);
 }
 

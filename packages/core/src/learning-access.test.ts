@@ -4,6 +4,8 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
+import { withCaptureBatch } from "./learning-capture.js";
+import { rewindCaptureCheck } from "./learning-capture-fixtures.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
@@ -820,31 +822,138 @@ it.each(["legacy", "converted"])(
 				"SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ? ORDER BY rowid",
 			)
 			.all(table);
-		db.transaction(() => {
-			// Warm the same outer transaction that will see the missing source.
-			capture("First batch capture");
-			capture("Second batch capture");
-			// Simulate a writer with triggers disabled on this disposable handle. Restore
-			// the schema cookie so neither SQLite version exposes the missing source.
-			for (const { name } of triggers) db.exec(`DROP TRIGGER "${name.replaceAll('"', '""')}"`);
-			expect(
-				db.prepare("DELETE FROM memory_items WHERE import_key = 'local-target'").run().changes,
-			).toBe(1);
-			for (const { sql } of triggers) db.exec(sql);
-			db.unsafeMode(true);
-			try {
-				db.pragma(`schema_version = ${version}`);
-			} finally {
-				db.unsafeMode(false);
-			}
-			expect(db.pragma("schema_version", { simple: true })).toBe(version);
-			expect(db.pragma("data_version", { simple: true })).toBe(data);
-			expect(() => capture("Later batch capture")).toThrow("learning_source_replacement");
-		}).immediate();
+		db.transaction(() =>
+			withCaptureBatch(db, () => {
+				// Warm the same outer transaction that will see the missing source.
+				capture("First batch capture");
+				capture("Second batch capture");
+				expect(
+					db.prepare("SELECT before_count FROM project_learning_capture_check").pluck().get(),
+				).toBeTypeOf("number");
+				// Simulate a writer with triggers disabled on this disposable handle. Restore
+				// the schema cookie so neither SQLite version exposes the missing source.
+				for (const { name } of triggers) db.exec(`DROP TRIGGER "${name.replaceAll('"', '""')}"`);
+				expect(
+					db.prepare("DELETE FROM memory_items WHERE import_key = 'local-target'").run().changes,
+				).toBe(1);
+				for (const { sql } of triggers) db.exec(sql);
+				db.unsafeMode(true);
+				try {
+					db.pragma(`schema_version = ${version}`);
+				} finally {
+					db.unsafeMode(false);
+				}
+				expect(db.pragma("schema_version", { simple: true })).toBe(version);
+				expect(db.pragma("data_version", { simple: true })).toBe(data);
+				expect(() => capture("Later batch capture")).toThrow("learning_source_replacement");
+			}),
+		).immediate();
+		expect(db.prepare("SELECT 1 FROM project_learning_capture_check").get()).toBeUndefined();
 		expect(db.pragma("schema_version", { simple: true })).toBe(version);
 		expect(db.pragma("data_version", { simple: true })).toBe(data);
 		expect(db.prepare("SELECT 1 FROM learning_source_refs").get()).toBeDefined();
 		expect(() => capture("After local deletion")).toThrow("learning_source_replacement");
+	},
+);
+
+it("rechecks a batch after an extra trigger write or a rollback and rejects skipped checks", () => {
+	fixtureDedupSource("batch-source");
+	const db = store.db;
+	const session = db
+		.prepare<[], { session_id: number }>(
+			"SELECT session_id FROM memory_items WHERE import_key = 'batch-source'",
+		)
+		.get();
+	if (!session) throw new Error("Missing batch session");
+	const capture = (title: string) =>
+		store.remember(session.session_id, "decision", title, "Local fixture", 0.5, [], {
+			files_read: ["src/queue.ts"],
+		});
+	const count = db.prepare("SELECT before_count FROM project_learning_capture_check").pluck();
+	db.transaction(() =>
+		withCaptureBatch(db, () => {
+			capture("Initial capture");
+			expect(count.get()).toBeNull();
+			capture("Accounted file reference");
+			expect(count.get()).toBeTypeOf("number");
+			db.exec(`CREATE TEMP TABLE extra_write(id INTEGER);
+			CREATE TEMP TRIGGER extra_ref AFTER INSERT ON memory_file_refs
+			BEGIN INSERT INTO extra_write VALUES(NEW.memory_id); END`);
+			capture("Trigger writes a second row");
+			db.exec("DROP TRIGGER extra_ref");
+			expect(db.prepare("SELECT 1 FROM extra_write").get()).toBeDefined();
+			capture("Unaccounted trigger effect");
+			expect(count.get()).toBeNull();
+			db.exec("SAVEPOINT discarded");
+			capture("Discarded capture");
+			expect(count.get()).toBeTypeOf("number");
+			db.exec("ROLLBACK TO discarded; RELEASE discarded");
+			capture("After savepoint rollback");
+			expect(count.get()).toBeNull();
+			db.exec(`CREATE TEMP TRIGGER ignore_capture AFTER INSERT ON memory_items
+			BEGIN SELECT RAISE(IGNORE); END`);
+			expect(() => capture("Skipped check")).toThrow("memory insert returned no id");
+			db.exec("DROP TRIGGER ignore_capture");
+			capture("After skipped check");
+			expect(count.get()).toBeNull();
+		}),
+	).immediate();
+	expect(count.get()).toBeUndefined();
+	expect(
+		db
+			.prepare("SELECT id FROM memory_items WHERE title IN ('Discarded capture', 'Skipped check')")
+			.all(),
+	).toEqual([]);
+});
+
+it.each(["before", "after"])(
+	"accepts a nested row with the same import key %s the outer check",
+	(order) => {
+		const target = fixtureDedupSource("nested-batch");
+		write(beginLearningAccess(store, REPO), batch(target));
+		const db = store.db;
+		const session = db
+			.prepare<[], { session_id: number }>(
+				"SELECT session_id FROM memory_items WHERE import_key = 'nested-batch'",
+			)
+			.get();
+		if (!session) throw new Error("Missing batch session");
+		const capture = (title: string) =>
+			store.remember(session.session_id, "decision", title, "Batch");
+		const guard = db
+			.prepare<[], { sql: string }>(
+				"SELECT sql FROM sqlite_schema WHERE name = 'project_learning_guard_memory_insert'",
+			)
+			.get();
+		if (!guard) throw new Error("Missing capture guard");
+		db.exec(`CREATE ${order === "before" ? "TEMP" : ""} TRIGGER add_related AFTER INSERT ON memory_items
+		WHEN NEW.title = 'Outer capture' BEGIN
+			INSERT INTO memory_items (import_key, session_id, kind, title, body_text, created_at,
+				updated_at, visibility, workspace_id, dedup_key, active) VALUES
+				(NEW.import_key, NEW.session_id, NEW.kind, 'Related capture', 'Batch', NEW.created_at,
+				NEW.updated_at, NEW.visibility, NEW.workspace_id, 'related', 1);
+		END`);
+		if (order === "after")
+			db.exec(`DROP TRIGGER project_learning_guard_memory_insert; ${guard.sql}`);
+		db.transaction(() =>
+			withCaptureBatch(db, () => {
+				capture("Warm capture");
+				capture("Outer capture");
+				capture("After nested capture");
+				expect(
+					db.prepare("SELECT before_count FROM project_learning_capture_check").pluck().get(),
+				).toBeNull();
+			}),
+		).immediate();
+		expect(
+			db
+				.prepare(
+					"SELECT title FROM memory_items WHERE title IN ('Outer capture','Related capture') ORDER BY title",
+				)
+				.pluck()
+				.all(),
+		).toEqual(["Outer capture", "Related capture"]);
+		expect(beginLearningAccess(store, REPO).select(CLAIM_KEY)).toHaveLength(1);
 	},
 );
 
@@ -964,6 +1073,7 @@ it.each(["primary", "secondary"])(
 it("installs migration 2 on a store that transitioned before it had learning erasure tables", () => {
 	// Restore this disposable fixture to the pre-step shape before converting it.
 	store.db.exec(`
+		${rewindCaptureCheck}
 		DROP TABLE project_learning_delivery_channels;
 		DROP TABLE project_learning_delivery_slots;
 		DROP TRIGGER project_learning_purge_erased_confirmation;

@@ -20,6 +20,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { Database } from "./db.js";
+import { accountCaptureWrite } from "./learning-capture.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { tableExists } from "./schema-lookups.js";
 
@@ -67,9 +68,10 @@ export function memoryCopyId(db: Database, memoryId: number): string {
 		.get(memoryId) as string | undefined;
 	if (existing) return existing;
 	const copyId = randomUUID();
-	db.prepare(
-		"INSERT INTO memory_copy_identities(memory_id, copy_id, created_at) VALUES (?, ?, ?)",
-	).run(memoryId, copyId, new Date().toISOString());
+	const result = db
+		.prepare("INSERT INTO memory_copy_identities(memory_id, copy_id, created_at) VALUES (?, ?, ?)")
+		.run(memoryId, copyId, new Date().toISOString());
+	accountCaptureWrite(db, result);
 	return copyId;
 }
 
@@ -77,10 +79,10 @@ export function memoryCopyId(db: Database, memoryId: number): string {
 export function recordOpCopy(db: Database, opId: string, memoryId: number): void {
 	if (!db.prepare("SELECT 1 FROM memory_items WHERE id = ?").get(memoryId)) return;
 	const copyId = memoryCopyId(db, memoryId);
-	db.prepare("INSERT OR IGNORE INTO replication_op_copies(op_id, copy_id) VALUES (?, ?)").run(
-		opId,
-		copyId,
-	);
+	const result = db
+		.prepare("INSERT OR IGNORE INTO replication_op_copies(op_id, copy_id) VALUES (?, ?)")
+		.run(opId, copyId);
+	accountCaptureWrite(db, result);
 }
 
 /** The copy an op was built from, or null for an op recorded before copies had identities. */
@@ -123,10 +125,10 @@ export function localAuthorSourceIds(db: Database, localDeviceId: string): strin
 export function recordCopyCreatedHere(db: Database, memoryId: number): void {
 	if (!db.inTransaction) throw new Error("memory_source_transaction_required");
 	const copyId = memoryCopyId(db, memoryId);
-	db.prepare("INSERT OR IGNORE INTO memory_copy_creations(copy_id, created_at) VALUES (?, ?)").run(
-		copyId,
-		new Date().toISOString(),
-	);
+	const result = db
+		.prepare("INSERT OR IGNORE INTO memory_copy_creations(copy_id, created_at) VALUES (?, ?)")
+		.run(copyId, new Date().toISOString());
+	accountCaptureWrite(db, result);
 }
 
 /** Whether this device created this stored copy: see the module comment. */
