@@ -687,6 +687,7 @@ The runner starts from current confirmation receipts for that repository and
 owner. An identity change ends the runner. Even if the actor returns, a caller
 must provide a fresh injection. The runner uses a separate checkpoint and checks
 that a receipt is still active before reading its source, including on retries.
+Once a receipt expires, review and replay also withhold the recorded passage.
 A periodic sweep picks up receipts added to older memories. Ordinary
 memories without receipts are neither scanned by this runner nor marked as
 unknown. The worker checks access and receipt expiry again before recording.

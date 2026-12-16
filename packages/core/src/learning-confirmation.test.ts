@@ -600,6 +600,20 @@ function localMaintenance(signal?: AbortSignal) {
 	return { runner, jobs };
 }
 
+it("withholds recorded passages from review and replay when confirmation expires", async () => {
+	confirm(expiring());
+	const { runner } = localMaintenance();
+	await runner.tick();
+	await runner.stop();
+	const id = store.db.prepare("SELECT revision_id FROM learning_claim_revisions").pluck().get();
+	const access = beginLearningAccess(store, REPO);
+	const read = () =>
+		access.useShadowReads(({ reviewClaim, revision }) => [reviewClaim(id), revision(id, 64)]);
+	expect(read()).toEqual([expect.anything(), expect.anything()]);
+	expire();
+	expect(read()).toEqual([null, null]);
+});
+
 it("only visits confirmed revisions and picks up later receipts on older rows", async () => {
 	const older = memory();
 	const newer = memory();

@@ -42,6 +42,23 @@ describe("maintenance worker learning injection", () => {
 		expect(createLearningConfirmationMaintenance).not.toHaveBeenCalled();
 	});
 
+	it("closes the store without leaving a timer when learning setup fails", () => {
+		const factory = vi.mocked(createLearningConfirmationMaintenance);
+		const before = vi.getTimerCount();
+		const failure = new Error("setup failed");
+		factory.mockImplementationOnce(() => {
+			throw failure;
+		});
+		expect(() =>
+			startMaintenanceWorkerRuntime({
+				dbPath: ":memory:",
+				learningConfirmation: { enabled: true, repositoryIdentity: "synthetic/repo" },
+			}),
+		).toThrow(failure);
+		expect.soft(factory.mock.calls[0]?.[0].db.open).toBe(false);
+		expect(vi.getTimerCount()).toBe(before);
+	});
+
 	it("starts the explicitly injected learning runner and stops it before closing the store", async () => {
 		const start = vi.fn();
 		const stop = vi.fn();
