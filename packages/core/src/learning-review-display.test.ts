@@ -66,7 +66,7 @@ function source(text: string) {
 	return { id, provenance, text };
 }
 
-function fixture() {
+function fixture(role: "supports" | "opposes" = "supports") {
 	const primary = source("Use the wrapper.");
 	const exception = source("Except in the sandbox.");
 	const access = beginLearningAccess(store, repository);
@@ -91,7 +91,7 @@ function fixture() {
 				{
 					claimRevisionId,
 					applicabilityVersion: channel === "review" ? 1 : null,
-					role: "supports",
+					role,
 				},
 			],
 		});
@@ -147,6 +147,13 @@ it("retires the displayed passages when another objection shares the same root",
 		2,
 	);
 	expect(approve(refreshed)?.status).toBe("approved");
+});
+
+it("shows an objection to an opposing claim as support for the lesson", () => {
+	const { exception, detail } = fixture("opposes");
+	expect(detail()?.claims).toMatchObject([
+		{ role: "opposes", evidence: [{ memoryId: exception.id, role: "supports" }] },
+	]);
 });
 
 it("returns only the exact current passages and scope with local evidence pointers", () => {

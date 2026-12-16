@@ -820,7 +820,7 @@ class LearningAccess {
 		return { primary, evidence, applicability: revision.applicability };
 	}
 
-	/** Use only synchronous reads within the guarded transaction. No source proofs are minted. */
+	/** Keep source reads and dependent local review writes synchronous in one transaction. */
 	useShadowReads<T>(
 		use: (read: {
 			ownerStamp: string;

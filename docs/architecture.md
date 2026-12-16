@@ -639,6 +639,28 @@ Text similarity alone cannot prove that the replacement also applies to the copy
 The evaluation checks pack contents before delivery. It cannot measure what an
 agent used or whether a later correction was necessary.
 
+### Local learning review
+
+The review queue distinguishes the passages a person saw from the evidence
+behind a lesson. A new passage retires the displayed revision, even if it
+comes from the same interaction. A decision on the old revision then fails.
+Replaying an identical passage leaves the display intact. A paraphrase with
+the same interaction roots, positions for or against the lesson, and scope
+keeps the same decision history.
+
+Each display shows all eligible passages for its claims, including repeated
+observations. Only independent roots count toward the evidence behind a
+decision. Each claim pins one version of its conditions. Adding a separate
+version or a relationship does not change the passages on that display.
+
+Proposals store references to claim revisions. The Viewer can request the
+exact passages only while the current owner can read every source, including
+opposing evidence. If one source becomes unavailable, the entire detail is
+unavailable. Deleting a claim removes the dependent proposals and decision
+history in the same transaction so an older approval cannot resurface.
+Shadow proposals are read-only. A review decision never writes an instruction
+file or enables adaptive recall.
+
 ## Periodic work on the Viewer's event loop
 
 The sync daemon and the raw-event sweeper run inside the Viewer process, and
