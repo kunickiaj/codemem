@@ -1,0 +1,424 @@
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { LearningDetail, LearningPage, LearningRequest } from "../lib/api/learning";
+import { createRefreshSessionOwner } from "../lib/refresh-session";
+import { createLearningTab } from "./learning";
+
+const id = "a".repeat(64);
+const amended = "b".repeat(64);
+const token = "c".repeat(64);
+const repositoryIdentity = "/first/fixture/.git";
+const evidence = { memoryId: 42, memoryRev: 3, origin: "correction", excerpt: "Use the wrapper." };
+const page: LearningPage = {
+	items: [
+		{
+			displayRevision: id,
+			channel: "review",
+			status: "pending",
+			version: 0,
+			title: "A wrapper lesson",
+			hasConflict: true,
+		},
+		{
+			displayRevision: amended,
+			channel: "shadow",
+			status: "pending",
+			version: 0,
+			title: "A shadow lesson",
+			hasConflict: false,
+		},
+	],
+	next: null,
+};
+const makeDetail = (overrides: Partial<LearningDetail> = {}): LearningDetail => ({
+	displayRevision: id,
+	channel: "review",
+	approvalToken: token,
+	state: {
+		displayRevision: id,
+		channel: "review",
+		version: 0,
+		status: "pending",
+		approvalNeedsRefresh: false,
+		correction: null,
+		scope: null,
+		snoozeUntilMs: null,
+	},
+	claims: [
+		{
+			role: "supports",
+			scope: null,
+			source: evidence,
+			evidence: [{ ...evidence, excerpt: "The wrapper fails in CI.", role: "opposes" }],
+		},
+	],
+	...overrides,
+});
+
+let root: HTMLElement;
+let tab: ReturnType<typeof createLearningTab>;
+let send: ReturnType<typeof vi.fn<(request: LearningRequest) => Response | Promise<Response>>>;
+const json = (data: unknown, status = 200) => Response.json(data, { status });
+
+beforeEach(() => {
+	root = document.createElement("main");
+	document.body.append(root);
+	tab = createLearningTab(root);
+	send = vi.fn(({ operation }) => {
+		if (operation.kind === "list") return json(page);
+		if (operation.kind === "decide")
+			return json({
+				...makeDetail().state,
+				displayRevision: operation.displayRevision,
+				version: operation.expectedVersion + 1,
+			});
+		return json(makeDetail());
+	});
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((url: string, options: RequestInit = {}) => {
+			if (url === "/api/account/session") return Promise.resolve(json({ csrfToken: "test-csrf" }));
+			if (url.startsWith("/api/sync/projects?"))
+				return Promise.resolve(
+					json({
+						projects: [
+							{ repository_identity: repositoryIdentity, display_project: "fixture" },
+							{ repository_identity: "/second/fixture/.git", display_project: "fixture" },
+							{ repository_identity: null, display_project: "missing identity" },
+						],
+						has_more: false,
+					}),
+				);
+			if (url !== "/api/account/learning") throw new Error("Unexpected request");
+			expect(new Headers(options.headers).get("X-Codemem-Account-Csrf")).toBe("test-csrf");
+			expect(options.cache).toBe("no-store");
+			return Promise.resolve(send(JSON.parse(String(options.body))));
+		}),
+	);
+});
+
+afterEach(() => {
+	tab.leave();
+	root.remove();
+	vi.unstubAllGlobals();
+});
+
+function choose(identity: string) {
+	const picker = root.querySelector("select");
+	if (!picker) throw new Error("Missing project picker");
+	picker.value = identity;
+	picker.dispatchEvent(new Event("change", { bubbles: true }));
+}
+function press(label: string) {
+	const button = [...root.querySelectorAll("button")].find((item) =>
+		item.textContent?.startsWith(label),
+	);
+	if (!button) throw new Error(`Missing button: ${label}`);
+	button.click();
+}
+const shown = (text: string) =>
+	vi.waitFor(() => expect(root.textContent).toContain(text), { interval: 5 });
+function poll() {
+	return tab.revalidate();
+}
+function field(name: string) {
+	const input = root.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+	if (!input?.form) throw new Error(`Missing field: ${name}`);
+	return input;
+}
+function save(input: HTMLInputElement) {
+	input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+}
+async function selectProject() {
+	await act(async () => {
+		await tab.refresh();
+	});
+	await act(async () => choose(repositoryIdentity));
+	await shown("A wrapper lesson");
+}
+
+it("uses exact inventory identities and displays loading and empty states", async () => {
+	let resolve!: (response: Response) => void;
+	send.mockReturnValueOnce(
+		new Promise<Response>((done) => {
+			resolve = done;
+		}),
+	);
+	await act(async () => {
+		await tab.refresh();
+	});
+	expect(root.querySelectorAll("option")).toHaveLength(3);
+	await act(async () => choose(repositoryIdentity));
+	expect(root.textContent).toContain("Loading Learning");
+	await vi.waitFor(() =>
+		expect(send).toHaveBeenCalledWith({ repositoryIdentity, operation: { kind: "list" } }),
+	);
+	await act(async () => resolve(json({ items: [], next: null })));
+	await shown("Needs review");
+	expect(root.textContent).toContain("No items.");
+});
+
+it("shows a full amended preview before approving its exact version and token", async () => {
+	const corrected = makeDetail();
+	corrected.approvalToken = null;
+	corrected.state = {
+		...corrected.state,
+		version: 1,
+		status: "corrected",
+		correction: "Use the wrapper in CI.",
+		approvalNeedsRefresh: true,
+	};
+	const preview = makeDetail({
+		displayRevision: amended,
+		state: { ...corrected.state, displayRevision: amended, approvalNeedsRefresh: false },
+	});
+	await selectProject();
+	expect(root.textContent).not.toContain("Approve lesson");
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	expect(document.activeElement?.id).toBe("learning-detail");
+	expect(root.textContent).toContain("The wrapper fails in CI.");
+	send.mockReturnValueOnce(json(corrected.state)).mockReturnValueOnce(json(corrected));
+	await act(async () => {
+		const field = root.querySelector<HTMLInputElement>('input[name="correction"]');
+		if (!field?.form) throw new Error("Missing correction form");
+		field.value = "Use the wrapper in CI.";
+		field.form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+	});
+	await shown("Review updated lesson");
+	expect(root.textContent).not.toContain("Approve lesson");
+	send.mockReturnValueOnce(json(preview));
+	await act(async () => press("Review updated lesson"));
+	await shown("Approve lesson");
+	expect(root.textContent).toContain("Use the wrapper in CI.");
+	expect(root.textContent).toContain("The wrapper fails in CI.");
+	await act(async () => press("Approve lesson"));
+	expect(send).toHaveBeenCalledWith({
+		repositoryIdentity,
+		operation: {
+			kind: "decide",
+			displayRevision: amended,
+			expectedVersion: 1,
+			approvalToken: token,
+			requestToken: expect.stringMatching(/^[a-f0-9]{64}$/),
+			decision: { action: "approve" },
+		},
+	});
+});
+
+it("clears evidence before retrying a stale dismissal and reloads without displaying it", async () => {
+	await selectProject();
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	send.mockReturnValueOnce(json({}, 409)).mockReturnValueOnce(json({ items: [], next: null }));
+	await act(async () => press("Dismiss"));
+	await shown("evidence changed");
+	expect(root.textContent).not.toContain(evidence.excerpt);
+	expect(root.textContent).toContain("evidence changed");
+	expect(send).toHaveBeenLastCalledWith({ repositoryIdentity, operation: { kind: "list" } });
+});
+
+it("keeps shadow previews read-only and drops the passages when refresh loses access", async () => {
+	await selectProject();
+	send.mockReturnValueOnce(
+		json(
+			makeDetail({
+				displayRevision: amended,
+				channel: "shadow",
+				approvalToken: null,
+				state: { ...makeDetail().state, displayRevision: amended, channel: "shadow" },
+			}),
+		),
+	);
+	await act(async () => press("Review evidence: A shadow lesson"));
+	await shown("Shadow previews are read-only.");
+	expect(root.textContent).toContain("Shadow previews are read-only.");
+	expect(root.textContent).not.toMatch(/Approve lesson|Dismiss|Correct lesson/);
+	send.mockReturnValueOnce(json({}, 403));
+	await act(async () => {
+		await tab.refresh();
+	});
+	expect(root.textContent).not.toContain(evidence.excerpt);
+	expect(root.textContent).toContain("local viewer with account access");
+});
+
+it("does not render a late detail response after leaving the tab", async () => {
+	await selectProject();
+	let resolve!: (response: Response) => void;
+	send.mockReturnValueOnce(
+		new Promise<Response>((done) => {
+			resolve = done;
+		}),
+	);
+	await act(async () => press("Review evidence"));
+	tab.leave();
+	await act(async () => resolve(json(makeDetail())));
+	expect(root.textContent).toBe("");
+});
+
+it("retries an interrupted decision with its original token and payload", async () => {
+	await selectProject();
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	send.mockRejectedValueOnce(new Error("Disconnected"));
+	await act(async () => press("Dismiss"));
+	await shown("Retry decision");
+	await act(async () => {
+		await poll();
+	});
+	const request = send.mock.lastCall?.[0];
+	expect(request?.operation.kind).toBe("decide");
+	expect(root.textContent).not.toContain(evidence.excerpt);
+	await act(async () => press("Retry decision"));
+	await shown("Decision saved.");
+	expect(send.mock.calls.filter(([{ operation }]) => operation.kind === "decide")).toEqual([
+		[request],
+		[request],
+	]);
+});
+
+it("keeps an editor during a matching poll and does not interrupt an in-flight save", async () => {
+	await selectProject();
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	const editor = field("correction");
+	editor.closest("details")?.setAttribute("open", "");
+	editor.focus();
+	editor.value = "Keep my draft.";
+	await act(async () => {
+		await poll();
+	});
+	expect(field("correction")).toBe(editor);
+	expect(editor.value).toBe("Keep my draft.");
+	expect(document.activeElement).toBe(editor);
+	let finish!: (response: Response) => void;
+	send.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(async () => save(editor));
+	const duringSave = send.mock.calls.length;
+	await act(async () => {
+		await poll();
+	});
+	expect(send).toHaveBeenCalledTimes(duringSave);
+	await act(async () => finish(json({ ...makeDetail().state, status: "corrected", version: 1 })));
+	await shown("Decision saved.");
+});
+
+it.each(["revoked", "revised"] as const)(
+	"clears %s evidence and the draft during revalidation",
+	async (change) => {
+		await selectProject();
+		await act(async () => press("Review evidence"));
+		await shown(evidence.excerpt);
+		field("correction").value = "Unsaved draft";
+		const fresh = makeDetail();
+		fresh.state.version = 1;
+		send.mockReturnValueOnce(change === "revoked" ? json({}, 409) : json(fresh));
+		await act(async () => {
+			await poll();
+		});
+		await shown("evidence changed");
+		expect(root.textContent).not.toContain(evidence.excerpt);
+		expect(root.querySelector('input[name="correction"]')).toBeNull();
+	},
+);
+
+it.each([false, true])(
+	"handles a refresh session timeout after a stalled detail read (left tab: %s)",
+	async (left) => {
+		await selectProject();
+		await act(async () => press("Review evidence"));
+		await shown(evidence.excerpt);
+		expect(root.textContent).toContain("Approve lesson");
+		const refresh = createRefreshSessionOwner(20);
+		let finish!: (response: Response) => void;
+		send.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		vi.useFakeTimers();
+		const session = refresh.begin();
+		try {
+			await act(async () => {
+				const stalled = tab.revalidate(session.signal);
+				if (left) {
+					vi.advanceTimersByTime(20);
+					tab.leave();
+				}
+				await vi.advanceTimersByTimeAsync(20);
+				expect(await stalled).toBe(false);
+				expect(session.isOwned()).toBe(true);
+				expect(session.signal.aborted).toBe(true);
+			});
+		} finally {
+			refresh.finish(session);
+			vi.useRealTimers();
+		}
+		await act(async () => finish(json(makeDetail())));
+		expect(root.textContent).not.toContain(evidence.excerpt);
+		expect(root.textContent).not.toContain("Approve lesson");
+		if (left) expect(root.textContent).toBe("");
+	},
+);
+
+it("ignores an ordinary refresh cancellation", async () => {
+	await selectProject();
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	const refresh = createRefreshSessionOwner();
+	const session = refresh.begin();
+	send.mockReturnValueOnce(new Promise(() => {}));
+	await act(async () => {
+		const stalled = tab.revalidate(session.signal);
+		refresh.cancel();
+		await stalled;
+	});
+	expect(root.textContent).toContain(evidence.excerpt);
+});
+
+it("rejects broader, conflicting and no-op scope edits locally, then sends a narrower scope", async () => {
+	const detail = makeDetail();
+	detail.claims[0].scope = {
+		validFrom: "2026-01-01T00:00:00.000Z",
+		validUntil: null,
+		taskKey: "build",
+	};
+	detail.state.scope = { branch: "stable" };
+	await selectProject();
+	send.mockReturnValueOnce(json(detail));
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	const task = field("taskKey");
+	const branch = field("branch");
+	const version = field("toolVersion");
+	for (const [input, value] of [
+		[task, "test"],
+		[branch, "main"],
+		[branch, "stable"],
+		[version, "3"],
+	] as const) {
+		input.value = value;
+		await act(async () => save(input));
+		expect(input.value).toBe(value);
+		expect(send.mock.calls.filter(([{ operation }]) => operation.kind === "decide")).toEqual([]);
+		input.value = "";
+	}
+	field("environment").value = "ci";
+	await act(async () => save(field("environment")));
+	await shown("Decision saved.");
+	expect(
+		send.mock.calls.find(([{ operation }]) => operation.kind === "decide")?.[0].operation,
+	).toMatchObject({ decision: { action: "narrow", scope: { environment: "ci" } } });
+});
+
+it("renders the exact passage and source revision without generic context links", async () => {
+	await selectProject();
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	expect(root.textContent).toContain("Memory #42 · Revision 3");
+	expect(root.querySelector('a[href*="/api/memory/"]')).toBeNull();
+});
