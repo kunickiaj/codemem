@@ -368,6 +368,35 @@ it("preserves monotonic checkpoint generations through erasure and restart", () 
 	expect(access.readCheckpoint("fixture")?.generation).toBe(3);
 });
 
+it.each(["2025-12-31T00:00:00.000Z", "2026-01-02T00:00:00.000Z"])(
+	"stores inactive claims and links at %s without selecting them outside their window",
+	(now) => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(now));
+		const access = beginLearningAccess(store, REPO);
+		const parent = write(access, {
+			...batch(source("parent"), "parent"),
+			applicability: [{ ...CONDITIONS, validUntil: "2026-01-02T00:00:00.000Z" }],
+			checkpoint: { processorKey: "fixture", expectedGeneration: 0, cursorKey: "saved" },
+		});
+		expect(access.readCheckpoint("fixture")).toEqual({ generation: 1, cursorKey: "saved" });
+		const correction = source("correction");
+		write(access, {
+			...batch(correction),
+			applicability: [],
+			evidence: [{ stance: "supports", source: correction }],
+			relationships: [
+				{ toRevisionId: parent, kind: "supersedes", evidenceIndex: 0, reasonCode: "corrected" },
+			],
+		});
+		expect(access.select("parent")).toEqual([]);
+		expect(access.select(CLAIM_KEY)[0]?.relationships).toEqual([]);
+		vi.setSystemTime(new Date(CLOCK));
+		expect(access.select("parent")).toHaveLength(1);
+		expect(access.select(CLAIM_KEY)[0]?.relationships).toHaveLength(1);
+	},
+);
+
 it("rechecks delivery identity and applicability expiry before use", () => {
 	vi.useFakeTimers();
 	vi.setSystemTime(new Date(CLOCK));

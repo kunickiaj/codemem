@@ -262,7 +262,7 @@ class LearningAccess {
 		return refs.every((ref) => query.get({ revisionId, ...ref }));
 	}
 
-	private readRevision(revisionId: string) {
+	private boundRevision(revisionId: string) {
 		const key = this.db
 			.prepare<[string], string>(
 				"SELECT claim_key FROM learning_claim_revisions WHERE revision_id = ?",
@@ -276,19 +276,24 @@ class LearningAccess {
 		if (!revision || !this.sourceStillBound(revisionId, revision.source)) return null;
 		const evidence = readLearningClaimEvidence(this.db, revisionId);
 		if (!evidence.every(({ source }) => this.sourceStillBound(revisionId, source))) return null;
-		const recorded = readLearningApplicability(this.db, revisionId);
-		const now = new Date().toISOString();
-		const applicability = recorded.filter(
-			(item) => item.validFrom <= now && (!item.validUntil || now < item.validUntil),
-		);
-		if (recorded.length && !applicability.length) return null;
 		return {
 			revisionId,
 			claimRev: revision.claimRev,
 			source: revision.source,
 			evidence,
-			applicability,
+			applicability: readLearningApplicability(this.db, revisionId),
 		};
+	}
+
+	private readRevision(revisionId: string) {
+		const revision = this.boundRevision(revisionId);
+		if (!revision) return null;
+		const now = new Date().toISOString();
+		const applicability = revision.applicability.filter(
+			(item) => item.validFrom <= now && (!item.validUntil || now < item.validUntil),
+		);
+		if (revision.applicability.length && !applicability.length) return null;
+		return { ...revision, applicability };
 	}
 
 	// Recomputing a claim can reuse its ID and offsets. Its source nonces rotate on invalidation.
@@ -359,10 +364,10 @@ class LearningAccess {
 		}
 		for (const { evidenceIndex, ...edge } of relationships) {
 			const evidenceId = evidenceIds[evidenceIndex];
-			if (!evidenceId || !this.readRevision(edge.toRevisionId)) throw new Error(UNAVAILABLE);
+			if (!evidenceId || !this.boundRevision(edge.toRevisionId)) throw new Error(UNAVAILABLE);
 			recordLearningClaimRelationship(db, { ...edge, evidenceId, fromRevisionId: revisionId });
 		}
-		if (!this.readRevision(revisionId)) throw new Error(UNAVAILABLE);
+		if (!this.boundRevision(revisionId)) throw new Error(UNAVAILABLE);
 		if (
 			checkpoint &&
 			advanceLearningCheckpoint(db, this.checkpointKey(checkpoint.processorKey), checkpoint) !==
