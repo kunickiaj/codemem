@@ -375,6 +375,30 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		// releases never run this processor, so ordinary clients can still open.
 		up: installLearningRetrySchema,
 	},
+	{
+		id: 5,
+		name: "local_learning_delivery",
+		up(db) {
+			// Retain only opaque deduplication keys. Withdrawal cannot refund an
+			// interruption that might already have reached the user.
+			db.exec(`
+				CREATE TABLE project_learning_delivery_slots (
+					owner_key TEXT NOT NULL,
+					session_key TEXT NOT NULL,
+					lesson_evidence_key TEXT NOT NULL,
+					local_day INTEGER NOT NULL,
+					PRIMARY KEY (owner_key, session_key),
+					UNIQUE (owner_key, lesson_evidence_key)
+				) STRICT;
+				CREATE INDEX idx_learning_delivery_day ON project_learning_delivery_slots(owner_key, local_day);
+				CREATE TABLE project_learning_delivery_channels (
+					owner_key TEXT NOT NULL,
+					channel TEXT NOT NULL CHECK (channel IN ('question','notice','digest')),
+					PRIMARY KEY (owner_key, channel)
+				) STRICT;
+			`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

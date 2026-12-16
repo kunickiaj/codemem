@@ -59,6 +59,9 @@ const reviewedMetadata: Record<string, string> = {
 		"Import keys, scopes and author devices of accepted deletes, with their clocks.",
 	opencode_sessions: "Raw stream to session ID mapping.",
 	outcome_evidence: "Measured outcome values and references.",
+	project_learning_delivery_channels: "Local owner preferences for proactive learning channels.",
+	project_learning_delivery_slots:
+		"Opaque local session and evidence reservations by calendar day.",
 	project_learning_retry_slots:
 		"Private numeric retry state with opaque source and processor bindings.",
 	peer_project_filter_management: "Migration marker.",
