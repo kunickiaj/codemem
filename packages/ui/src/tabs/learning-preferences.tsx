@@ -25,6 +25,10 @@ export class LearningPreferenceControls {
 
 	constructor(private repaint: () => void) {}
 
+	get ownerBinding() {
+		return this.snapshot?.ownerBinding;
+	}
+
 	clear() {
 		this.cancelRead();
 		this.write?.abort();
