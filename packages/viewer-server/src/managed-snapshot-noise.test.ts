@@ -20,6 +20,11 @@ import {
 import { managedTransferWindowRecord } from "../../core/src/coordinator-managed-transfer-window.js";
 import type { CoordinatorStore } from "../../core/src/coordinator-store-contract.js";
 import { D1CoordinatorStore, type D1DatabaseLike } from "../../core/src/d1-coordinator-store.js";
+import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+} from "../../core/src/legacy-source-history-store.js";
 import { publishManagedSnapshot } from "../../core/src/managed-snapshot-page.js";
 import {
 	managedSnapshotRequestBytes,
@@ -27,7 +32,12 @@ import {
 	pullManagedDirectSnapshotSequence,
 } from "../../core/src/managed-snapshot-peer-http.js";
 import { verifyAuthenticatedMemorySource } from "../../core/src/memory-source-identity.js";
+import {
+	getOrCreateOpaqueProjectAssignment,
+	persistPrivateProjectAssignment,
+} from "../../core/src/opaque-project-assignment.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { arrivalDestination } from "../../core/src/space-migration-restamp.js";
 import { verifySignature } from "../../core/src/sync-auth.js";
 import { fingerprintPublicKey } from "../../core/src/sync-fingerprint.js";
 import {
@@ -231,7 +241,10 @@ type Scenario =
 	| "denied continuation"
 	| "sender plan drift"
 	| "receiver rollback"
-	| "receiver commit failure";
+	| "receiver commit failure"
+	| "cross-Space arrival"
+	| "sender pin mismatch"
+	| "receiver pin mismatch";
 
 async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
 	const data = await planPages(f, fixture);
@@ -250,7 +263,7 @@ async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scena
 	});
 	const completed = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
 	for (const completion of completed) void completion.promise.catch(() => {});
-	const observed = { continuation: undefined as unknown };
+	const observed = { continuation: undefined as unknown, senderCalls: 0 };
 	const plans = [
 		{ context: data.first, next: data.token, completion: completed[0] },
 		{ context: data.second, next: null, completion: completed[1] },
@@ -267,12 +280,13 @@ async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scena
 				syncCoordinatorGroups: [GROUP],
 				syncCoordinatorTimeoutS: 3,
 			},
-			context,
+			context: mismatchedPagePin(context, role, scenario),
 			device: data[role],
 			keysDir: role === "sender" ? data.senderKeys : f.remote.peerKeysDir,
 			endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
 			readRevisionFloor: () => context.authorityRevision,
 			fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+				if (role === "sender") observed.senderCalls++;
 				const response = await coordinator.fetch(new Request(input, init));
 				if (role !== "sender") return response;
 				await recordSenderCommand(response, init, {
@@ -285,6 +299,105 @@ async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scena
 		},
 	}));
 	return { ...data, completed, observed, plans };
+}
+
+function mismatchedPagePin(
+	context: Awaited<ReturnType<typeof planPages>>["first"],
+	role: "sender" | "receiver",
+	scenario: Scenario,
+) {
+	const keyId = "f".repeat(64);
+	if (scenario === "sender pin mismatch" && role === "receiver")
+		return { ...context, sender: { ...context.sender, keyId } };
+	if (scenario === "receiver pin mismatch" && role === "sender")
+		return { ...context, receiver: { ...context.receiver, keyId } };
+	return context;
+}
+
+async function installCrossSpaceArrival(f: Peers, data: Awaited<ReturnType<typeof planPages>>) {
+	const { sender, receiver, ids } = data;
+	const db = f.client.db;
+	const project = "snapshot-routed-project";
+	f.remote.store.db
+		.prepare(
+			"UPDATE sessions SET project=? WHERE id IN (SELECT session_id FROM memory_items WHERE scope_id=?)",
+		)
+		.run(project, SCOPE);
+	const request = { groupId: GROUP, sourceScopeId: SCOPE, nonce: "fixture-snapshot-project" };
+	const install = (entries: LegacySourceHistoryEntry[]) =>
+		installAuthoritativeLegacySourceHistory(
+			db,
+			{
+				...request,
+				request_nonce: request.nonce,
+				version: 2,
+				complete: true,
+				sourceGeneration: entries.length,
+				entries,
+			},
+			request,
+		);
+	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+	install([]);
+	const { key } = getOrCreateOpaqueProjectAssignment(db, { ...request, projectName: project });
+	db.prepare(`INSERT INTO replication_scopes
+		(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+		VALUES (?,'Fixture destination','managed_project','coordinator',?,?,1,'active','fixture','fixture')`).run(
+		key.destinationScopeId,
+		COORDINATOR,
+		GROUP,
+	);
+	db.prepare(`INSERT INTO scope_memberships
+		(scope_id,device_id,role,status,membership_epoch,updated_at)
+		VALUES (?,?,'member','active',1,'fixture')`).run(key.destinationScopeId, receiver.deviceId);
+	await refreshTestScopeRows(
+		db,
+		{ [sender.deviceId]: sender.publicKey, [receiver.deviceId]: receiver.publicKey },
+		{
+			keysDir: f.remote.peerKeysDir,
+			now: new Date(),
+		},
+	);
+	const prepared: LegacySourceHistoryEntry = {
+		key,
+		sourceGeneration: 1,
+		state: "prepared",
+		initiatorDeviceId: receiver.deviceId,
+		initiatorKeyId: receiver.keyId,
+		participantDeviceIds: [receiver.deviceId, sender.deviceId],
+		createsDestination: true,
+	};
+	install([prepared]);
+	expect(
+		persistPrivateProjectAssignment(db, key, {
+			localDeviceId: receiver.deviceId,
+			initiatorDeviceId: receiver.deviceId,
+			initiatorKeyId: receiver.keyId,
+			sourceGeneration: 1,
+			projectName: project,
+		}),
+	).toBe(true);
+	install([{ ...prepared, state: "committed" }]);
+	for (const id of ids) {
+		expect(arrivalDestination({ db, deviceId: receiver.deviceId }, SCOPE, id, project)).toBe(
+			key.destinationScopeId,
+		);
+	}
+	let attempts = 0;
+	db.function("fixture_cross_space_insert", () => {
+		attempts++;
+		return 0;
+	});
+	db.exec(`CREATE TEMP TRIGGER observe_snapshot_destination AFTER INSERT ON main.memory_items
+		WHEN NEW.scope_id <> '${SCOPE}' BEGIN SELECT fixture_cross_space_insert(); END;`);
+	return () => {
+		expect(attempts).toBe(0);
+		expect(
+			db
+				.prepare("SELECT import_key FROM memory_items WHERE scope_id=?")
+				.all(key.destinationScopeId),
+		).toEqual([]);
+	};
 }
 
 async function recordSenderCommand(
@@ -323,11 +436,11 @@ function configureReceiverFailure(db: Peers["client"]["db"], scenario: Scenario)
 }
 
 async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
-	const { plans, sender, receiver, senderKeys, ids, observed, completed } = await buildPlans(
-		f,
-		fixture,
-		scenario,
-	);
+	const data = await buildPlans(f, fixture, scenario);
+	const { plans, sender, receiver, senderKeys, ids, observed, completed } = data;
+	const assertNoCrossSpaceWrite =
+		scenario === "cross-Space arrival" ? await installCrossSpaceArrival(f, data) : undefined;
+	const pinMismatch = scenario === "sender pin mismatch" || scenario === "receiver pin mismatch";
 	configureReceiverFailure(f.client.db, scenario);
 	const byTarget = new Map(
 		plans.map((plan) => {
@@ -380,7 +493,7 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 				scenario === "receiver commit failure" ? /FOREIGN KEY/u : undefined,
 			);
 			if (scenario === "denied continuation") expect(observed.continuation).toBe("deny");
-			if (scenario !== "sender plan drift") await completed[0].promise;
+			if (!pinMismatch && scenario !== "sender plan drift") await completed[0].promise;
 		}
 		const count = {
 			complete: 2,
@@ -388,6 +501,9 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 			"sender plan drift": 0,
 			"receiver rollback": 0,
 			"receiver commit failure": 0,
+			"cross-Space arrival": 0,
+			"sender pin mismatch": 0,
+			"receiver pin mismatch": 0,
 		}[scenario];
 		expect(
 			f.client.db
@@ -400,19 +516,24 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 				.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id=?")
 				.all(SCOPE),
 		).toEqual([]);
-		const cycles = scenario === "complete" ? 2 : 1;
-		const roles = scenario === "sender plan drift" ? ["sender"] : ["receiver", "sender"];
-		expect(await fixture.readPermits()).toEqual(
-			roles.flatMap((requester) =>
-				Array.from({ length: cycles }, () => ({
-					requester,
-					completed: Number(requester !== "receiver" || scenario !== "receiver commit failure"),
-				})),
-			),
-		);
+		expect(await fixture.readPermits()).toEqual(expectedPermits(scenario));
+		if (pinMismatch) expect(observed.senderCalls).toBe(0);
+		assertNoCrossSpaceWrite?.();
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
+}
+
+function expectedPermits(scenario: Scenario) {
+	if (scenario === "sender pin mismatch" || scenario === "receiver pin mismatch") return [];
+	const cycles = scenario === "complete" ? 2 : 1;
+	const roles = scenario === "sender plan drift" ? ["sender"] : ["receiver", "sender"];
+	return roles.flatMap((requester) =>
+		Array.from({ length: cycles }, () => ({
+			requester,
+			completed: Number(requester !== "receiver" || scenario !== "receiver commit failure"),
+		})),
+	);
 }
 
 async function withCoordinatorFixture(
@@ -444,6 +565,9 @@ it.each(
 				"sender plan drift",
 				"receiver rollback",
 				"receiver commit failure",
+				"cross-Space arrival",
+				"sender pin mismatch",
+				"receiver pin mismatch",
 			] as const
 		).map((scenario) => [engine, scenario] as const),
 	),
