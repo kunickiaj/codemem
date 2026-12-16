@@ -662,6 +662,23 @@ permit a second attempt. A reservation records neither delivery nor a user
 decision. The passive review queue does not consume this budget. No agent
 or notification channel sends these interruptions yet.
 
+### Proactive delivery decision: no-go
+
+The two-day synthetic replay in `learning-review-repository.test.ts` uses
+two SQLite clients. It reserves three of 21 opportunities: a question at a
+pause about an unresolved build command, a notice while idle, and a digest
+the next day. The daily totals are two and one. All three lessons remain
+pending. Delivery and acceptance are unknown for all three.
+
+None of the 18 negative cases reserved a slot: four muted attempts, eight
+timing, task or recovery mismatches, one wrong repository, one dismissal,
+two attempts to repeat the same evidence, one repeat session and one attempt
+over the daily limit. The test supplies the task, pause and conflict labels.
+It represents the digest with one proposal and does not verify deduplication
+across all members of a real digest. No human has judged the relevance of
+these three interruptions. Keep questions, notices and digests off until
+those checks pass and a reviewer approves the timing.
+
 ### Cross-project replay
 
 The [synthetic transfer evaluation](../packages/core/src/learning-transfer.eval.test.ts)

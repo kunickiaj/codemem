@@ -197,6 +197,89 @@ function interruption(lessonKey: string, repository = REPO): LearningInterruptio
 	};
 }
 
+type Timing = "working" | "pause" | "idle" | "unknown";
+type Opportunity = {
+	item: LearningInterruption;
+	timing: Timing;
+	task?: string;
+	unresolved?: true;
+};
+
+// Synthetic context only. The reservation service has no live task or pause signal.
+function shadowAttempt(client: MemoryStore, { item, timing, task, unresolved }: Opportunity) {
+	if (item.channel === "question") {
+		if (timing !== "pause" || task !== CONDITION.taskKey || !unresolved) return false;
+	} else if (timing !== "idle") return false;
+	return beginLearningDelivery(client).reserve(item);
+}
+
+function timingReplay() {
+	const choice = { ...interruption("build command"), channel: "question" as const };
+	const waiting = interruption("test instructions", OTHER);
+	const digest = { ...interruption("queued reviews"), channel: "digest" as const };
+	const dismissed = interruption("dismissed");
+	decide(dismissed.displayRevision);
+	const pause: Opportunity = { item: choice, timing: "pause", task: "build", unresolved: true };
+	const idle: Opportunity = { item: waiting, timing: "idle" };
+	const batch: Opportunity = { item: digest, timing: "idle" };
+	const negatives: Record<string, Opportunity> = {
+		"mid-command": { ...pause, timing: "working" },
+		"unknown timing": { ...pause, timing: "unknown" },
+		"unrelated task": { ...pause, task: "deploy" },
+		"resolved choice": { ...pause, unresolved: undefined },
+		"active recovery": { ...pause, item: { ...choice, recovery: "active" } },
+		"unknown recovery": { ...pause, item: { ...choice, recovery: "unknown" } },
+		"notice during work": { ...idle, timing: "working" },
+		"digest during work": { ...batch, timing: "working" },
+		"wrong repository": { ...idle, item: { ...waiting, repositoryIdentity: REPO } },
+		"dismissed lesson": { ...idle, item: { ...dismissed, expectedVersion: 1 } },
+	};
+	return { pause, idle, batch, negatives };
+}
+
+it("replays two local days of competing sessions without delivering any suggestions", () => {
+	const { pause, idle, batch, negatives } = timingReplay();
+	const peer = open();
+	try {
+		const delivery = beginLearningDelivery(store);
+		vi.setSystemTime(new Date(2026, 0, 3, 18));
+		for (const event of [pause, idle, batch]) expect(shadowAttempt(peer, event)).toBe(false);
+		for (const channel of ["question", "notice", "digest"] as const)
+			delivery.setChannel({ channel, enabled: true });
+		for (const [label, event] of Object.entries(negatives))
+			expect(shadowAttempt(peer, event), label).toBe(false);
+
+		expect(shadowAttempt(store, pause)).toBe(true);
+		const competing = { ...pause.item, channel: "notice" as const, sessionKey: "peer" };
+		expect(shadowAttempt(peer, { item: competing, timing: "idle" })).toBe(false);
+		const sameSession = { ...idle.item, sessionKey: pause.item.sessionKey };
+		expect(shadowAttempt(peer, { ...idle, item: sameSession })).toBe(false);
+		expect(shadowAttempt(peer, idle)).toBe(true);
+		expect(shadowAttempt(store, batch)).toBe(false);
+
+		vi.setSystemTime(new Date(2026, 0, 4, 9));
+		expect(shadowAttempt(peer, { item: competing, timing: "idle" })).toBe(false);
+		expect(shadowAttempt(store, batch)).toBe(true);
+		delivery.setChannel({ channel: "notice", enabled: false });
+		expect(shadowAttempt(peer, { item: interruption("later"), timing: "idle" })).toBe(false);
+		expect(
+			store.db
+				.prepare(`SELECT local_day, count(*) AS attempts
+			FROM project_learning_delivery_slots GROUP BY local_day ORDER BY local_day`)
+				.all(),
+		).toEqual([
+			{ local_day: 20260103, attempts: 2 },
+			{ local_day: 20260104, attempts: 1 },
+		]);
+		for (const { item } of [pause, idle, batch])
+			expect(review(item.repositoryIdentity).getState(item.displayRevision)?.status).toBe(
+				"pending",
+			);
+	} finally {
+		peer.close();
+	}
+});
+
 it("serializes competing clients and reserves only one attempt across channels", () => {
 	const item = interruption("first");
 	const other = open();
