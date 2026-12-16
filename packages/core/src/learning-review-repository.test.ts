@@ -411,6 +411,249 @@ it.each([true, false])(
 	},
 );
 
+it("expires snooze to pending without changing version or reviving an earlier approval", () => {
+	const { displayRevision } = register(input(claim(seed("Snoozed"))));
+	const repository = review();
+	const snoozeUntilMs = Date.parse(NOW) + 100;
+	const snooze = request(displayRevision, 1, { action: "snooze", snoozeUntilMs });
+	repository.recordDecision(request(displayRevision));
+	expect(repository.recordDecision(snooze)).toMatchObject({
+		status: "snoozed",
+		snoozeUntilMs,
+		version: 2,
+	});
+	expect(
+		repository.recordDecision(
+			request(displayRevision, 1, { action: "snooze", snoozeUntilMs: snoozeUntilMs + 1 }),
+		),
+	).toBeNull();
+	vi.setSystemTime(snoozeUntilMs);
+	expect(repository.getState(displayRevision)).toMatchObject({
+		status: "pending",
+		snoozeUntilMs: null,
+		version: 2,
+	});
+	expect(repository.recordDecision(snooze)).toMatchObject({ status: "pending", version: 2 });
+	expect(repository.recordDecision(request(displayRevision))).toBeNull();
+});
+
+it("retires a surviving head before erasure can reuse decision versions", () => {
+	const original = seed("Before", REPO, "shared-root");
+	const a = register(input(claim(original)));
+	const repository = review();
+	const dismiss = { action: "dismiss" } as const;
+	expect(repository.recordDecision(request(a.displayRevision, 0, dismiss))?.status).toBe(
+		"dismissed",
+	);
+	const draft = input(claim(seed("After", REPO, "shared-root")));
+	const b = register(draft);
+	expect(repository.getState(b.displayRevision)).toMatchObject({ status: "dismissed", version: 1 });
+	expect(register(draft)).toEqual(b);
+	const stale = request(b.displayRevision, 1);
+	expect(repository.recordDecision(stale)?.version).toBe(2);
+	store.db.prepare("UPDATE memory_items SET scope_id = 'withdrawn' WHERE id = ?").run(original.id);
+	expect(repository.getState(b.displayRevision)).toBeNull();
+	const c = register(draft);
+	expect(c.displayRevision).not.toBe(b.displayRevision);
+	expect(repository.recordDecision(request(c.displayRevision, 0, dismiss, 10))?.version).toBe(1);
+	expect(repository.recordDecision(stale)).toBeNull();
+	expect(repository.getState(c.displayRevision)).toMatchObject({ status: "dismissed", version: 1 });
+});
+
+it.each([
+	{ action: "correct", correction: "User draft" },
+	{ action: "narrow", scope: { branch: "stable" } },
+] as const)(
+	"recovers an equivalent head only on explicit re-registration after losing $action evidence",
+	(decision) => {
+		const original = seed("Original claim", REPO, "shared-root");
+		const repository = review();
+		const a = register(input(claim(original)));
+		expect(repository.recordDecision(request(a.displayRevision))?.status).toBe("approved");
+		expect(repository.recordDecision(request(a.displayRevision, 1, decision))?.version).toBe(2);
+		const draft = input(claim(seed("A copy", REPO, "shared-root")));
+		const b = register(draft);
+		expect(repository.getState(b.displayRevision)).toMatchObject({ version: 2, status: "pending" });
+		loseProvenance(original);
+		expect(repository.getCurrent(b.displayRevision)).not.toBeNull();
+		expect(repository.getState(b.displayRevision)).toBeNull();
+		expect(repository.recordDecision(request(b.displayRevision, 2))).toBeNull();
+
+		const recovered = register(draft);
+		expect(recovered.displayRevision).not.toBe(b.displayRevision);
+		expect(recovered.evidenceId).toBe(b.evidenceId);
+		expect(repository.getState(recovered.displayRevision)).toMatchObject({
+			version: 0,
+			status: "pending",
+			correction: null,
+			scope: null,
+			approvalNeedsRefresh: false,
+		});
+		expect(repository.recordDecision(request(b.displayRevision, 0))).toBeNull();
+		expect(
+			repository.recordDecision(request(recovered.displayRevision, 0, { action: "dismiss" })),
+		).toMatchObject({ version: 1, status: "dismissed" });
+	},
+);
+
+it("keeps an eligible dismissal when re-registering discards an unavailable control", () => {
+	const original = seed("Restricted source", REPO, "shared-root");
+	const repository = review();
+	const a = register(input(claim(original)));
+	repository.recordDecision(
+		request(a.displayRevision, 0, { action: "narrow", scope: { branch: "stable" } }),
+	);
+	const draft = input(claim(seed("Equivalent eligible source", REPO, "shared-root")));
+	const b = register(draft);
+	expect(
+		repository.recordDecision(request(b.displayRevision, 1, { action: "dismiss" }))?.status,
+	).toBe("dismissed");
+	loseProvenance(original);
+	const current = register(draft);
+	expect(current.displayRevision).not.toBe(b.displayRevision);
+	expect(repository.getState(b.displayRevision)).toBeNull();
+	expect(repository.getState(current.displayRevision)).toMatchObject({
+		version: 2,
+		status: "dismissed",
+		scope: null,
+	});
+});
+
+it("registers idempotently and keeps lesson, display and source text out of storage", () => {
+	const text = "Only the exact source holds this excerpt";
+	const request = input(claim(seed(text)));
+	const first = register(request);
+	expect(review().register(request)).toEqual(first);
+	expect(review().getCurrent(first.displayRevision)).toEqual(first);
+	expect(counts()).toEqual([1, 1, 0]);
+	const raw = JSON.stringify(
+		TABLES.map((table) => store.db.prepare(`SELECT * FROM ${table}`).all()),
+	);
+	for (const value of [text, request.lessonKey, request.presentationKey])
+		expect(raw).not.toContain(value);
+});
+
+it("rotates stale display handles without resetting dismissal for a paraphrase or a copy", () => {
+	const original = seed("Try the dry-run command first", REPO, "root-shared-act");
+	const earlierReader = review();
+	const one = register(input(claim(original)));
+	decide(one.displayRevision);
+	const copy = claim(seed("Check the preview before applying changes", REPO, "root-shared-act"), {
+		condition: { ...CONDITION, version: 2 },
+	});
+	const secondHandle = open();
+	let two: ReturnType<typeof register> | null;
+	try {
+		two = beginLearningReview(secondHandle, REPO).register(
+			input(copy, {
+				presentationKey: "paraphrased display",
+				dependencies: [{ claimRevisionId: copy, applicabilityVersion: 2, role: "supports" }],
+			}),
+		);
+	} finally {
+		secondHandle.close();
+	}
+	if (!two) throw new Error("Expected eligible paraphrase");
+	expect(two).toMatchObject({ lessonId: one.lessonId, evidenceId: one.evidenceId });
+	expect(two.displayRevision).not.toBe(one.displayRevision);
+	expect(earlierReader.getCurrent(one.displayRevision)).toBeNull();
+	expect(() => decide(one.displayRevision, "approve", 2)).toThrow("learning_review_stale_revision");
+	expect(
+		store.db.prepare(`SELECT evidence_id, action FROM project_learning_review_decisions`).all(),
+	).toEqual([{ evidence_id: two.evidenceId, action: "dismiss" }]);
+	const three = register(input(claim(original)));
+	expect(three.displayRevision).not.toBe(one.displayRevision);
+	expect(three.evidenceId).toBe(one.evidenceId);
+});
+
+it("deduplicates repeated roots but distinguishes independent evidence and changed conditions", () => {
+	const a = claim(seed("One act", REPO, "independent-a"));
+	const alias = claim(seed("Same act", REPO, "independent-a"));
+	const b = claim(seed("Another act", REPO, "independent-b"));
+	const dep = (revision: string) => ({
+		claimRevisionId: revision,
+		applicabilityVersion: 1,
+		role: "supports" as const,
+	});
+	const initial = register(input(a));
+	const duplicate = register(input(a, { dependencies: [dep(a), dep(alias)] }));
+	expect(duplicate.evidenceId).toBe(initial.evidenceId);
+	const next = register(input(a, { dependencies: [dep(a), { ...dep(b), role: "opposes" }] }));
+	expect(next.lessonId).toBe(initial.lessonId);
+	expect(next.evidenceId).not.toBe(initial.evidenceId);
+	const scoped = claim(seed("A different condition", REPO, "independent-a"), {
+		condition: { ...CONDITION, branch: "stable" },
+	});
+	expect(register(input(scoped)).evidenceId).not.toBe(initial.evidenceId);
+	expect(review().getCurrent(initial.displayRevision)).toBeNull();
+});
+
+it("does not reset dismissal when the same interaction comes back with a different direct origin", () => {
+	const a = claim(seed("Correction", REPO, "same-interaction"));
+	const observed = seed("Observed result", REPO, "same-interaction");
+	observed.source.origin = "observed_result";
+	const b = claim(observed);
+	const before = register(input(a));
+	decide(before.displayRevision);
+	const after = register(
+		input(b, {
+			dependencies: [...input(a).dependencies, ...input(b).dependencies],
+		}),
+	);
+	expect(after.evidenceId).toBe(before.evidenceId);
+	expect(
+		store.db.prepare("SELECT evidence_id FROM project_learning_review_decisions").pluck().all(),
+	).toEqual([after.evidenceId]);
+});
+
+it("refuses unbound, foreign-to-this-repo and expired evidence without exposing proposals", () => {
+	const local = claim(seed("Local"));
+	const unrelated = claim(seed("Other repository", OTHER));
+	expect(review().register(input(unrelated))).toBeNull();
+	expect(review().register(input("0".repeat(64)))).toBeNull();
+	const current = register(input(local));
+	expect(review(OTHER).getCurrent(current.displayRevision)).toBeNull();
+	vi.setSystemTime(new Date(END));
+	expect(review().getCurrent(current.displayRevision)).toBeNull();
+	expect(review().register(input(local))).toBeNull();
+});
+
+it("keeps shadow records separate and enforces displayed revision, sequence and snooze constraints", () => {
+	const unscoped = claim(seed("Shadow only"), { condition: null });
+	const shadow = register(
+		input(unscoped, {
+			channel: "shadow",
+			dependencies: [{ claimRevisionId: unscoped, applicabilityVersion: null, role: "supports" }],
+		}),
+	);
+	expect(() => decide(shadow.displayRevision)).toThrow("learning_review_stale_revision");
+	expect(review().register(input(unscoped))).toBeNull();
+	const scoped = claim(seed("Reviewable"));
+	const scopedShadow = register(input(scoped, { channel: "shadow" }));
+	const current = register(input(scoped));
+	expect(review().getCurrent(scopedShadow.displayRevision)?.channel).toBe("shadow");
+	expect(scopedShadow.lessonId).toBe(current.lessonId);
+	expect(scopedShadow.evidenceId).not.toBe(current.evidenceId);
+	expect(review().getState(scopedShadow.displayRevision)).toMatchObject({
+		channel: "shadow",
+		version: 0,
+	});
+	expect(review().recordDecision(request(scopedShadow.displayRevision))).toBeNull();
+	expect(() => decide(scopedShadow.displayRevision)).toThrow("learning_review_stale_revision");
+	expect(() => decide(current.displayRevision, "snooze")).toThrow("CHECK");
+	expect(() => decide(current.displayRevision, "dismiss", 1, null, "x".repeat(64))).toThrow(
+		"CHECK",
+	);
+	expect(() => decide(current.displayRevision, "dismiss", 2)).toThrow(
+		"learning_review_decision_version",
+	);
+	decide(current.displayRevision, "snooze", 1, Date.parse(END));
+	expect(() => decide(current.displayRevision, "dismiss", 2, null, "1".padStart(64, "0"))).toThrow(
+		"UNIQUE",
+	);
+	expect(counts()).toEqual([2, 2, 1]);
+});
+
 it.each(["erase", "withdraw", "remap"] as const)(
 	"purges proposals and decisions on nested evidence %s with raw foreign keys off",
 	(change) => {
