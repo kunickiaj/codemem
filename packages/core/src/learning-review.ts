@@ -1,4 +1,5 @@
 import { beginLearningAccess } from "./learning-access.js";
+import { beginLearningDelivery, type LearningPreferenceOperation } from "./learning-delivery.js";
 import type { LearningReviewDecisionInput } from "./learning-review-actions.js";
 import { readLearningReviewDetail } from "./learning-review-display.js";
 import {
@@ -142,9 +143,14 @@ function listReviews(
 /** Local viewer only. No caller-supplied owner, source proof, storage path or file operation. */
 export function reviewLearning(
 	store: PackDeliveryStore,
-	{ repositoryIdentity, operation }: { repositoryIdentity: string; operation: Operation },
+	request:
+		| { repositoryIdentity: string; operation: Operation }
+		| { operation: LearningPreferenceOperation },
 ) {
 	if (store.db.inTransaction || !store.hasCurrentIdentity()) return null;
+	if (!("repositoryIdentity" in request))
+		return beginLearningDelivery(store).preferences(request.operation);
+	const { repositoryIdentity, operation } = request;
 	const review = beginLearningReview(store, repositoryIdentity);
 	if (operation.kind === "decide") return review.recordDecision(operation, operation);
 	return beginLearningAccess(store, repositoryIdentity).useShadowReads((read) => {

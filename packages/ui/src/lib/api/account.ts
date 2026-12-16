@@ -4,7 +4,7 @@ import type {
 	RecoveryResult,
 	RecoverySelection,
 } from "../../tabs/account-owner-recovery-types";
-import type { LearningRequest } from "./learning";
+import type { LearningPreferenceRequest, LearningRequest } from "./learning";
 import {
 	type RecoveryProfileEnvelope,
 	validRecoveryEnvelope,
@@ -225,7 +225,8 @@ type AccountJsonBody =
 	| RecoveryPreviewRequest
 	| RecoveryConfirmation
 	| RecoveryImport
-	| LearningRequest;
+	| LearningRequest
+	| LearningPreferenceRequest;
 
 async function request<T>(
 	path: string,
@@ -268,7 +269,10 @@ export function getAccountStatus(groupId?: string, signal?: AbortSignal): Promis
 	);
 }
 
-export function requestLearning(body: LearningRequest, signal: AbortSignal): Promise<unknown> {
+export function requestLearning(
+	body: LearningRequest | LearningPreferenceRequest,
+	signal: AbortSignal,
+): Promise<unknown> {
 	return request("/api/account/learning", { method: "POST", body, signal });
 }
 

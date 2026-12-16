@@ -39,6 +39,35 @@ export type LearningRequest = {
 		| ({ kind: "preview" } & Versioned)
 		| LearningDecisionRequest;
 };
+export const DELIVERY_CHANNELS = ["question", "notice", "digest"] as const;
+export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
+export type LearningPreferenceRequest = {
+	operation:
+		| { kind: "preferences" }
+		| { kind: "setPreference"; ownerBinding: string; channel: DeliveryChannel; enabled: boolean };
+};
+export type LearningPreferences = { ownerBinding: string; enabledChannels: DeliveryChannel[] };
+
+function deliveryChannel(value: unknown): value is DeliveryChannel {
+	return DELIVERY_CHANNELS.some((channel) => value === channel);
+}
+
+export async function learningPreferences(
+	body: LearningPreferenceRequest,
+	signal: AbortSignal,
+): Promise<LearningPreferences> {
+	const { ownerBinding, enabledChannels } = object(await requestLearning(body, signal));
+	if (
+		!handle(ownerBinding) ||
+		!Array.isArray(enabledChannels) ||
+		!enabledChannels.every(deliveryChannel) ||
+		new Set(enabledChannels).size !== enabledChannels.length
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	if (body.operation.kind === "setPreference" && ownerBinding !== body.operation.ownerBinding)
+		throw new AccountRequestError(409, "request_failed");
+	return { ownerBinding, enabledChannels };
+}
 export type LearningItem = Revision & {
 	channel: Channel;
 	status: Status;
