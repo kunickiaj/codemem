@@ -10,6 +10,8 @@
  */
 
 import type { Database } from "better-sqlite3";
+import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
+import { repositoryIdentitySql } from "./project.js";
 
 export interface SchemaMigration {
 	/** Position in the list, counting from 1. A released step keeps its number and name. */
@@ -137,7 +139,138 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			`);
 		},
 	},
+	{
+		id: 2,
+		name: "local_learning_erasure",
+		blocksOlderReleases: true,
+		up(db) {
+			// Step 1 had no way to bind evidence to an eligible source. Discard any
+			// staged records rather than promote them into the protected store.
+			db.exec(`
+				DELETE FROM learning_claim_revisions;
+				DELETE FROM learning_checkpoints;
+
+				CREATE TABLE learning_source_refs (
+					memory_id INTEGER NOT NULL,
+					revision_id TEXT NOT NULL,
+					owner_stamp TEXT NOT NULL CHECK (length(owner_stamp) = 64),
+					source_stamp TEXT NOT NULL CHECK (length(source_stamp) = 64),
+					source_token TEXT NOT NULL CHECK (length(source_token) = 64),
+					event_token TEXT NOT NULL CHECK (length(event_token) IN (0, 64)),
+					PRIMARY KEY (memory_id, revision_id, event_token)
+				) STRICT;
+				CREATE INDEX idx_learning_source_refs_event ON learning_source_refs(event_token);
+				CREATE INDEX idx_learning_source_refs_revision ON learning_source_refs(revision_id);
+
+				CREATE TABLE learning_erasure_markers (
+					token TEXT PRIMARY KEY CHECK (length(token) = 64)
+				) STRICT;
+
+				CREATE TRIGGER project_learning_purge_revision AFTER DELETE ON learning_claim_revisions
+				BEGIN
+					DELETE FROM learning_claim_relationships
+						WHERE from_revision_id = OLD.revision_id OR to_revision_id = OLD.revision_id;
+					DELETE FROM learning_claim_evidence WHERE revision_id = OLD.revision_id;
+					DELETE FROM learning_claim_applicability WHERE revision_id = OLD.revision_id;
+				END;
+
+				CREATE TRIGGER project_learning_erase_deleted_memory AFTER DELETE ON memory_items
+					WHEN EXISTS (SELECT 1 FROM learning_source_refs WHERE memory_id = OLD.id)
+				BEGIN
+					${learningErasureBody("SELECT OLD.id")}
+				END;
+				CREATE TRIGGER project_learning_erase_unavailable_memory
+					AFTER UPDATE OF active, deleted_at, import_key ON memory_items
+					WHEN (NEW.deleted_at IS NOT NULL OR NEW.active IS NOT 1 OR NEW.import_key IS NOT OLD.import_key)
+						AND EXISTS (SELECT 1 FROM learning_source_refs WHERE memory_id = OLD.id)
+				BEGIN
+					${learningErasureBody("SELECT OLD.id")}
+				END;
+				CREATE TRIGGER project_learning_erase_deleted_session BEFORE DELETE ON sessions
+				WHEN EXISTS (SELECT 1 FROM memory_items JOIN learning_source_refs
+					ON memory_id = memory_items.id WHERE session_id = OLD.id)
+				BEGIN
+					${learningErasureBody(SESSION_MEMORY_IDS)}
+				END;
+
+				-- REPLACE skips delete triggers on ordinary raw connections.
+				-- AFTER INSERT runs for replacement inserts, not standard UPSERT updates.
+				CREATE TRIGGER project_learning_guard_memory_insert AFTER INSERT ON memory_items
+				WHEN EXISTS (SELECT 1 FROM learning_source_refs LEFT JOIN memory_items ON memory_items.id = memory_id
+					WHERE memory_items.id IS NULL OR memory_id = NEW.id)
+				BEGIN SELECT RAISE(ABORT, 'learning_source_replacement'); END;
+				-- UPDATE OF matches the spelling used by the writer, including rowid aliases.
+				CREATE TRIGGER project_learning_guard_memory_update
+				AFTER UPDATE OF id, rowid, oid, _rowid_, session_id, kind, visibility, workspace_id, dedup_key, active ON memory_items
+				WHEN EXISTS (SELECT 1 FROM learning_source_refs LEFT JOIN memory_items ON memory_items.id = memory_id
+					WHERE memory_items.id IS NULL OR (NEW.id IS NOT OLD.id AND memory_id = NEW.id))
+				BEGIN SELECT RAISE(ABORT, 'learning_source_replacement'); END;
+				CREATE TRIGGER project_learning_guard_session_insert AFTER INSERT ON sessions
+				WHEN EXISTS (SELECT 1 FROM memory_items JOIN learning_source_refs ON memory_id = memory_items.id
+					WHERE session_id = NEW.id)
+				BEGIN SELECT RAISE(ABORT, 'learning_source_replacement'); END;
+				CREATE TRIGGER project_learning_guard_session_update BEFORE UPDATE ON sessions
+				WHEN NEW.id IS NOT OLD.id AND EXISTS (
+					SELECT 1 FROM memory_items JOIN learning_source_refs ON memory_id = memory_items.id
+					WHERE session_id IN (OLD.id, NEW.id))
+				BEGIN SELECT RAISE(ABORT, 'learning_source_replacement'); END;
+				CREATE TRIGGER project_learning_invalidate_changed_memory
+					AFTER UPDATE OF rev, scope_id, actor_id, origin_device_id, title, body_text, narrative, session_id, visibility
+					ON memory_items
+					WHEN NEW.rev IS NOT OLD.rev OR NEW.scope_id IS NOT OLD.scope_id
+						OR NEW.actor_id IS NOT OLD.actor_id OR NEW.origin_device_id IS NOT OLD.origin_device_id
+						OR NEW.title IS NOT OLD.title
+						OR NEW.body_text IS NOT OLD.body_text OR NEW.narrative IS NOT OLD.narrative
+						OR NEW.session_id IS NOT OLD.session_id OR NEW.visibility IS NOT OLD.visibility
+				BEGIN
+					${invalidateLearningSources("SELECT OLD.id")}
+				END;
+				CREATE TRIGGER project_learning_invalidate_changed_repository AFTER UPDATE OF metadata_json, import_key ON sessions
+					WHEN NEW.import_key IS NOT OLD.import_key
+						OR (${repositoryIdentitySql("OLD.metadata_json")}) IS NOT (${repositoryIdentitySql("NEW.metadata_json")})
+				BEGIN
+					${invalidateLearningSources(SESSION_MEMORY_IDS)}
+				END;
+			`);
+		},
+	},
 ];
+
+// Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
+// no runtime functions. Keep refs after a claim is invalidated so erasing its
+// source later can still block a replay of the event.
+const SESSION_MEMORY_IDS = "SELECT id FROM memory_items WHERE session_id = OLD.id";
+
+const invalidateLearningSources = (sourceIds: string) => `
+	DELETE FROM learning_claim_revisions WHERE revision_id IN (
+		SELECT revision_id FROM learning_source_refs WHERE memory_id IN (${sourceIds})
+	);
+	UPDATE learning_source_refs SET source_stamp = hex(randomblob(32))
+	WHERE memory_id IN (${sourceIds}) AND revision_id = '' AND event_token = '';
+`;
+
+const learningErasureBody = (sourceIds: string) => `
+	INSERT INTO learning_erasure_markers (token)
+	SELECT token FROM (
+		SELECT source_token AS token FROM learning_source_refs WHERE memory_id IN (${sourceIds})
+		UNION
+		SELECT event_token FROM learning_source_refs WHERE memory_id IN (${sourceIds}) AND event_token <> ''
+	) AS erased
+	WHERE NOT EXISTS (SELECT 1 FROM learning_erasure_markers WHERE token = erased.token);
+
+	DELETE FROM learning_claim_revisions WHERE revision_id IN (
+		SELECT revision_id FROM learning_source_refs WHERE memory_id IN (${sourceIds})
+		UNION
+		SELECT revision_id FROM learning_source_refs
+		WHERE event_token IN (
+			SELECT event_token FROM learning_source_refs WHERE memory_id IN (${sourceIds}) AND event_token <> ''
+		)
+	);
+	UPDATE learning_checkpoints SET generation = generation + 1, cursor_key = '${LEARNING_RESTART_CURSOR}';
+	DELETE FROM learning_source_refs WHERE memory_id IN (${sourceIds}) OR event_token IN (
+		SELECT token FROM learning_erasure_markers
+	);
+`;
 
 const LEDGER_DDL = `CREATE TABLE IF NOT EXISTS schema_migrations (
 	id INTEGER PRIMARY KEY,

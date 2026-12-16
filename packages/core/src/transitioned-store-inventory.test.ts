@@ -167,6 +167,8 @@ const expectedMoved = [
 	"learning_claim_evidence",
 	"learning_claim_relationships",
 	"learning_checkpoints",
+	"learning_source_refs",
+	"learning_erasure_markers",
 ];
 
 /** Content-like columns that stay under a released name, with the reason. */
