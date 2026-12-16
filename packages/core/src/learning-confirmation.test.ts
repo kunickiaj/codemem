@@ -10,7 +10,7 @@ import {
 	recordLearningConfirmation,
 } from "./learning-confirmation.js";
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
-import { runLearningShadowBatch } from "./learning-shadow-worker.js";
+import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
@@ -302,6 +302,188 @@ it("rejects a delayed request after the original actor returns in a new generati
 	expect(() => confirm(request, token)).toThrow("learning_sources_unavailable");
 	expect(confirm(request).eventId).toBeTruthy();
 });
+
+it.each(["kind", "scope_json"])(
+	"withholds a receipt with a tampered %s from the worker",
+	async (column) => {
+		confirm(input());
+		const value = column === "kind" ? "correction" : JSON.stringify({ ...SCOPE, taskKey: null });
+		store.db.prepare(`UPDATE project_learning_confirmations SET ${column} = ?`).run(value);
+		const provider = vi.fn(() => "record" as const);
+		await runConfirmation(provider);
+		expect(provider).not.toHaveBeenCalled();
+	},
+);
+
+const EXPIRY = "2026-06-01T00:00:01.000Z";
+const expiring = () => ({ ...input(), applicability: { ...SCOPE, validUntil: EXPIRY } });
+const expire = () => vi.setSystemTime(new Date(EXPIRY));
+
+function runConfirmation(
+	provider: LearningShadowOptions["provider"],
+	overrides: Partial<LearningShadowOptions> = {},
+) {
+	return runLearningShadowBatch(store, {
+		enabled: true,
+		repositoryIdentity: REPO,
+		provider,
+		...adapter().worker,
+		...overrides,
+	});
+}
+
+it("rejects an expired exact retry", () => {
+	const request = expiring();
+	const token = preview(request);
+	confirm(request, token);
+	expire();
+	expect(() => confirm(request, token)).toThrow("learning_sources_unavailable");
+});
+
+it("rejects an exact retry that expires during confirmation's final identity check", () => {
+	const request = expiring();
+	const token = preview(request);
+	confirm(request, token);
+	const access = beginLearningAccess(store, REPO);
+	const original = store.hasCurrentIdentity.bind(store);
+	let checks = 0;
+	const identity = vi.spyOn(store, "hasCurrentIdentity").mockImplementation(() => {
+		const current = original();
+		if (++checks === 2) expire();
+		return current;
+	});
+	try {
+		expect(() => access.confirmPassage(request, token)).toThrow("learning_sources_unavailable");
+		expect(new Date().toISOString()).toBe(EXPIRY);
+	} finally {
+		identity.mockRestore();
+	}
+});
+
+it.each(["links", "applicability"])(
+	"does not call the provider if the receipt expires after %s are read",
+	async (stage) => {
+		confirm(expiring());
+		const worker = adapter().worker;
+		const provider = vi.fn(() => "record" as const);
+		await runConfirmation(provider, {
+			trustedLinks(revision) {
+				const links = worker.trustedLinks(revision);
+				if (stage === "links") expire();
+				return links;
+			},
+			trustedApplicability(act) {
+				const scope = worker.trustedApplicability(act);
+				if (stage === "applicability") expire();
+				return scope;
+			},
+		});
+		expect(provider).not.toHaveBeenCalled();
+	},
+);
+
+it("binds a preview to the exact request and invalidates it on edit and restoration", () => {
+	const item = memory();
+	const request = input(item);
+	const token = preview(request);
+	expect(() => confirm({ ...request, kind: "correction" }, token)).toThrow(
+		"learning_sources_unavailable",
+	);
+	expect(
+		beginLearningAccess(store, REPO).useShadowReads((read) => read.memory(item.id)?.tracked),
+	).toBe(false);
+	const edit = store.db.prepare("UPDATE memory_items SET body_text = ? WHERE id = ?");
+	edit.run(`${PREFIX}${EXCERPT.toLowerCase()}${SUFFIX}`, item.id);
+	edit.run(`${PREFIX}${EXCERPT}${SUFFIX}`, item.id);
+	expect(() => confirm(request, token)).toThrow("learning_sources_unavailable");
+	expect(receipts()).toEqual([]);
+	expect(confirm(request).eventId).toBeTruthy();
+});
+
+it.each(["record", "skip", "unavailable"] as const)(
+	"does not save %s from a provider when the receipt expired in flight",
+	async (decision) => {
+		confirm(expiring());
+		const deferred = Promise.withResolvers<typeof decision>();
+		const provider = vi.fn(() => deferred.promise);
+		const pending = runConfirmation(provider);
+		expect(provider).toHaveBeenCalledTimes(1);
+		expire();
+		deferred.resolve(decision);
+		expect(await pending).toMatchObject({
+			status: "caught_up",
+			coverage: { recorded: 0, skipped: 0 },
+		});
+		expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(0);
+		expect(
+			store.db.prepare("SELECT count(*) FROM project_learning_retry_slots").pluck().get(),
+		).toBe(0);
+	},
+);
+
+it("does not hand off a receipt that expires during the last identity check before provider start", async () => {
+	confirm(expiring());
+	const worker = adapter().worker;
+	const provider = vi.fn(() => "record" as const);
+	const original = store.hasCurrentIdentity.bind(store);
+	let checks: number | undefined;
+	const identity = vi.spyOn(store, "hasCurrentIdentity").mockImplementation(() => {
+		const current = original();
+		if (checks !== undefined && ++checks === 4) expire();
+		return current;
+	});
+	try {
+		await runConfirmation(provider, {
+			trustedApplicability(act) {
+				const scope = worker.trustedApplicability(act);
+				// After applicability: the outer lock check, both source-read
+				// checks, then the identity check immediately before handoff.
+				checks = 0;
+				return scope;
+			},
+		});
+		expect(new Date().toISOString()).toBe(EXPIRY);
+		expect(provider).not.toHaveBeenCalled();
+	} finally {
+		identity.mockRestore();
+	}
+});
+
+it.each([
+	["record", "SELECT count(*) FROM learning_claim_revisions"],
+	["skip", "SELECT count(*) FROM learning_source_refs WHERE revision_id GLOB 'shadow-progress:*'"],
+	["unavailable", "SELECT count(*) FROM project_learning_retry_slots"],
+] as const)(
+	"rolls back %s if the receipt expires during the final transaction identity check",
+	async (decision, sql) => {
+		confirm(expiring());
+		const count = store.db.prepare(sql).pluck();
+		const original = store.hasCurrentIdentity.bind(store);
+		let checksWithWrite = 0;
+		let sawWriteAfterExpiry = false;
+		const identity = vi.spyOn(store, "hasCurrentIdentity").mockImplementation(() => {
+			const current = original();
+			// The nested write and then the outer authorization transaction
+			// each check identity with the provisional result still visible.
+			if (Number(count.get()) > 0) {
+				if (checksWithWrite >= 2) sawWriteAfterExpiry = true;
+				if (store.db.inTransaction && ++checksWithWrite === 2) expire();
+			}
+			return current;
+		});
+		try {
+			const provider = vi.fn(() => decision);
+			const result = await runConfirmation(provider);
+			expect(provider).toHaveBeenCalledTimes(1);
+			expect(new Date().toISOString()).toBe(EXPIRY);
+			expect(sawWriteAfterExpiry).toBe(false);
+			expect(count.get()).toBe(0);
+			expect(result).toMatchObject({ status: "caught_up", coverage: { recorded: 0, skipped: 0 } });
+		} finally {
+			identity.mockRestore();
+		}
+	},
+);
 
 it("purges confirmed evidence on conversion and requires a new revision and act afterward", () => {
 	const item = memory();
