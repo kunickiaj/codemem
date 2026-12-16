@@ -379,6 +379,29 @@ test.each(["applicability", "proof"] as const)(
 	},
 );
 
+test("projects verified excerpts from tracked members hidden by baseline compression", () => {
+	const representative = memory("Shipping checklist workspace alpha", "First delivery note.");
+	const related = memory("Shipping checklist workspace beta", `${RATIONALE} Unverified tail.`);
+	record(related, "related", RATIONALE);
+	const rendering = { compressionMode: "ids" } as const;
+	const base = buildMemoryPackWithTrace(
+		store,
+		"Shipping checklist",
+		2,
+		null,
+		undefined,
+		undefined,
+		rendering,
+		AUTOMATIC,
+	);
+	expect(base.response.items[0]?.compressed_ids).toEqual([related.id]);
+	expect(base.trace.assembly.sections.timeline).toEqual([representative.id]);
+	const shadow = replayLearningShadowPack(store, base, { ...REQUEST, rendering }, authority());
+	expect(shadow?.sections.timeline).toEqual([representative.id, related.id]);
+	expect(shadow?.pack_text).toContain(RATIONALE);
+	expect(shadow?.pack_text).not.toContain("Unverified tail.");
+});
+
 test("an identity change during the guarded build refuses the result", () => {
 	const { base } = replacement();
 	const current = vi.spyOn(store, "hasCurrentIdentity");

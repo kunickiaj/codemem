@@ -382,11 +382,7 @@ function ordinaryCompressionSections(
 			ids.add(id);
 			// Prior membership is only an ID hint. The renderer recomputes every related group.
 			for (const member of related.get(id) ?? []) {
-				if (
-					baselineIds.has(member) &&
-					!placed.has(member) &&
-					memories.get(member)?.tracked === false
-				) {
+				if (baselineIds.has(member) && !placed.has(member) && memories.has(member)) {
 					ids.add(member);
 				}
 			}
@@ -467,9 +463,10 @@ function replayContext(request: LearningShadowReplayRequest): LearningResolverCo
 }
 
 /**
- * Local evaluation only. Treat baseline IDs as hints, re-read their current rows, and
- * build a separate shadow inside the same guarded read as graph resolution.
- * Null means replay is unavailable; callers must never hand off the shadow.
+ * Local evaluation only. Even ordinary baseline rows must qualify as local learning
+ * sources. Exclude shared and synced rows from comparisons of useful recall.
+ * Null means replay is unavailable. Identity changes and database contention can
+ * throw. Callers must never deliver the shadow.
  */
 export function replayLearningShadowPack(
 	store: PackDeliveryStore,
