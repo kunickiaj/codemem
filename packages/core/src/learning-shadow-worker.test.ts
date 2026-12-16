@@ -639,6 +639,42 @@ it.each(["eventId", "rootInteractionId"] as const)(
 	},
 );
 
+it("starts a separate retry budget for a newly attested act on the same revision", async () => {
+	const item = add("Reattested");
+	const provider = vi.fn<Provider>(() => "unavailable");
+	const settings = { provider, now: () => 0 };
+	await run(settings);
+	await run(settings);
+	expect(provider).toHaveBeenCalledTimes(1);
+	links.set(item.link.span.memoryImportKey, {
+		...item.link,
+		eventId: "new-event",
+		rootInteractionId: "new-root",
+	});
+	await run(settings);
+	expect(provider).toHaveBeenCalledTimes(2);
+	expect(retry()).toMatchObject({ id: item.id, failures: 1, at: 1000 });
+});
+
+it("reports a conflict when a staged wait loses its source proof during promotion", async () => {
+	const item = add("Staged");
+	beginLearningAccess(store, REPO).writeCheckpoint({
+		processorKey: PROCESSOR,
+		expectedGeneration: 0,
+		cursorKey: JSON.stringify({
+			after: null,
+			retry: { id: item.id, rev: item.link.span.memoryRev, failures: 8 },
+		}),
+	});
+	store.db.exec(`CREATE TEMP TRIGGER rotate_wait_proof AFTER UPDATE OF generation ON learning_checkpoints
+		BEGIN UPDATE learning_source_refs SET source_stamp = lower(hex(randomblob(32)))
+		WHERE revision_id = '' AND event_token = ''; END`);
+	const provider = vi.fn<Provider>(RECORD);
+	expect((await run({ provider })).status).toBe("conflict");
+	expect(provider).not.toHaveBeenCalled();
+	expect(saved()?.generation).toBe(1);
+});
+
 it("promotes an exhausted inline retry only after refreshing its source proof", async () => {
 	const item = add("Inline retry");
 	beginLearningAccess(store, REPO).writeCheckpoint({

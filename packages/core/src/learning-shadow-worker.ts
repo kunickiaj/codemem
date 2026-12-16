@@ -428,7 +428,13 @@ function saveWait(access: Access, progress: Progress, revision: Revision, wait: 
 	if (progress.cursor.retry?.bindingStamp) return { progress, wait };
 	// Bind a staged retry only after proving the current source and event.
 	const cursor = { ...progress.cursor, retry: wait.retry };
-	access.writeRetryCheckpoint(checkpoint(progress, cursor, revision), wait.retry, wait.binding);
+	try {
+		access.writeRetryCheckpoint(checkpoint(progress, cursor, revision), wait.retry, wait.binding);
+	} catch (error) {
+		if (error instanceof Error && error.message === "learning_sources_unavailable")
+			return { status: "conflict" };
+		throw error;
+	}
 	return { progress: { generation: progress.generation + 1, cursor }, wait };
 }
 
