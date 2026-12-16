@@ -379,6 +379,34 @@ test.each(["applicability", "proof"] as const)(
 	},
 );
 
+test("rechecks a duplicate's own scope when the representative does not apply", () => {
+	const first = memory("Shipping checklist", `${RATIONALE} Unverified tail.`);
+	const second = memory("Other checklist", first.body_text);
+	store.db.prepare("UPDATE memory_items SET title = ? WHERE id = ?").run(first.title, second.id);
+	const base = buildMemoryPackWithTrace(
+		store,
+		"Shipping checklist",
+		2,
+		null,
+		undefined,
+		undefined,
+		RENDERING,
+		AUTOMATIC,
+	);
+	const [representative, duplicate] =
+		base.response.items[0]?.id === first.id ? [first, second] : [second, first];
+	expect(base.response.item_ids).toEqual([representative.id]);
+	expect(base.response.items[0]?.duplicate_ids).toEqual([duplicate.id]);
+	record(representative, "restricted", RATIONALE, {
+		applicability: { ...GENERAL, branch: "other" },
+	});
+	record(duplicate, "general", RATIONALE);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.sections.timeline).toEqual([duplicate.id]);
+	expect(shadow?.pack_text).toContain(RATIONALE);
+	expect(shadow?.pack_text).not.toContain("Unverified tail.");
+});
+
 test("projects verified excerpts from tracked members hidden by baseline compression", () => {
 	const representative = memory("Shipping checklist workspace alpha", "First delivery note.");
 	const related = memory("Shipping checklist workspace beta", `${RATIONALE} Unverified tail.`);

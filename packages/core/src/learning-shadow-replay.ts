@@ -374,7 +374,10 @@ function ordinaryCompressionSections(
 	const { summary, timeline, observations } = baseline.trace.assembly.sections;
 	const placed = new Set([...summary, ...timeline, ...observations]);
 	const related = new Map(
-		baseline.response.items.map(({ id, compressed_ids }) => [id, compressed_ids]),
+		baseline.response.items.map(({ id, compressed_ids = [], duplicate_ids = [] }) => [
+			id,
+			[...compressed_ids, ...duplicate_ids],
+		]),
 	);
 	function includeMembers(section: readonly number[]) {
 		const ids = new Set<number>();
@@ -475,7 +478,8 @@ export function replayLearningShadowPack(
 	authority: LearningShadowAuthority,
 ): LearningShadowPack | null {
 	if (store.db.inTransaction) return null;
-	const ids = baseline.response.item_ids;
+	const { item_ids, items } = baseline.response;
+	const ids = item_ids.concat(items.flatMap((item) => item.duplicate_ids ?? []));
 	if (ids.length > MAX_HINTS || ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) return null;
 	const paths = request.workingSetPaths;
 	if (paths.length > MAX_WORKING_SET || paths.some((path) => !path.trim() || path.length > 4096))
