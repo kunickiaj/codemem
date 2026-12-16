@@ -5,6 +5,12 @@ import {
 	type LearningProvenance,
 	recordLearningApplicability,
 } from "./learning-claim-store.js";
+import {
+	learningConfirmationAdapter,
+	previewLearningConfirmation,
+	recordLearningConfirmation,
+} from "./learning-confirmation.js";
+import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import { createLearningShadowMaintenance } from "./learning-shadow-maintenance.js";
 import {
 	type LearningShadowAuthority,
@@ -209,6 +215,42 @@ test("scanning an ordinary memory without attribution does not exclude it from r
 	const replay = replayLearningShadowPack(store, base, REQUEST, authority());
 	expect(replay?.item_ids).toEqual(base.response.item_ids);
 	expect(replay?.pack_text).toBe(base.response.pack_text);
+});
+
+test("replays only the confirmed passage when independent separation is verified", async () => {
+	const omitted = "This adjoining passage was never confirmed.";
+	const item = memory("Shipping checklist", `${NEW} ${omitted}`);
+	const base = baseline();
+	const confirmation: LearningConfirmationInput = {
+		repositoryIdentity: REPO,
+		memoryId: item.id,
+		memoryRev: item.rev,
+		field: "body_text",
+		start: 0,
+		end: NEW.length,
+		expectedExcerpt: NEW,
+		kind: "explicit_request",
+		applicability: { ...GENERAL, taskKey: "validation" },
+		requestKey: "viewer-confirmed-replay",
+	};
+	recordLearningConfirmation(store, confirmation, previewLearningConfirmation(store, confirmation));
+	const { worker, replay } = learningConfirmationAdapter(store, REPO);
+	const result = await runLearningShadowBatch(store, {
+		enabled: true,
+		repositoryIdentity: REPO,
+		provider: () => "record",
+		...worker,
+	});
+	expect(result.coverage.recorded).toBe(1);
+	expect(replayLearningShadowPack(store, base, REQUEST, replay)?.pack_text).not.toContain(NEW);
+	const verifier = { ...replay, separable: () => true };
+	const shadow = replayLearningShadowPack(store, base, REQUEST, verifier);
+	expect(shadow?.pack_text).toContain(NEW);
+	expect(shadow?.pack_text).not.toContain(omitted);
+	store.db.exec("UPDATE learning_claim_applicability SET task_key = NULL");
+	expect(replayLearningShadowPack(store, base, REQUEST, verifier)?.pack_text).not.toContain(NEW);
+	store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(item.id);
+	expect(replayLearningShadowPack(store, base, REQUEST, verifier)?.pack_text).not.toContain(NEW);
 });
 
 test("maintenance records a scoped act and replay rechecks its exact excerpt", async () => {
