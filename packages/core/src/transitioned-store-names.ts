@@ -6,7 +6,8 @@
  * released client knows: memory text and its FTS index, embeddings, captured
  * transcripts and their flush records, prompts, summaries, artifacts, session
  * metadata (which keeps the first prompt), creation snapshots, extracted concept
- * and file references, replication op payloads and the sync identity. The
+ * and file references, replication op payloads, the sync identity and local
+ * learning records. The
  * inventory test in `transitioned-store-inventory.test.ts` fails when a table with
  * a content-like column is added without either appearing here or being reviewed
  * as metadata there.
@@ -35,6 +36,11 @@ export const transitionedNames = {
 	raw_event_flush_batches: "project_raw_event_flush_batches",
 	replication_ops: "project_replication_ops",
 	sync_device: "project_sync_device",
+	learning_claim_revisions: "project_learning_claim_revisions",
+	learning_claim_applicability: "project_learning_claim_applicability",
+	learning_claim_evidence: "project_learning_claim_evidence",
+	learning_claim_relationships: "project_learning_claim_relationships",
+	learning_checkpoints: "project_learning_checkpoints",
 } as const;
 
 export type TransitionedName = keyof typeof transitionedNames;
@@ -52,11 +58,21 @@ export const renamedRequiredTables = [
 	"sync_device",
 ] as const satisfies readonly TransitionedName[];
 
+/** Derived under the prior eligibility rules. Delete dependents before their sources. */
+export const invalidatedLearningTables = [
+	"learning_claim_relationships",
+	"learning_claim_applicability",
+	"learning_claim_evidence",
+	"learning_claim_revisions",
+	"learning_checkpoints",
+] as const satisfies readonly TransitionedName[];
+
 /** Ordinary tables renamed in place when present. Later creation uses the new name. */
 export const renamedOptionalTables = [
 	"memory_concept_refs",
 	"memory_file_refs",
 	"memory_local_creation_snapshots",
+	...invalidatedLearningTables,
 ] as const satisfies readonly TransitionedName[];
 
 const physicalByLogical = new Map<string, string>(Object.entries(transitionedNames));

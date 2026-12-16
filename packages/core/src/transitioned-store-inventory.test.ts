@@ -12,6 +12,14 @@ import { join, relative } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connect } from "./db.js";
+import {
+	advanceLearningCheckpoint,
+	readLearningClaimRevisions,
+	recordLearningApplicability,
+	recordLearningClaimEvidence,
+	recordLearningClaimRelationship,
+	recordLearningClaimRevision,
+} from "./learning-claim-store.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { MemoryStore } from "./store.js";
 
@@ -136,7 +144,7 @@ const reviewedMetadata: Record<string, string> = {
  * creation snapshots, embeddings (sqlite-vec tables with shadow tables and the
  * compatibility view), artifacts, prompts, summaries, session metadata (the first
  * prompt), captured transcripts and their flush records, replication op payloads,
- * and the sync identity.
+ * the sync identity, and private learning records.
  */
 const expectedMoved = [
 	"sessions",
@@ -154,6 +162,11 @@ const expectedMoved = [
 	"raw_event_flush_batches",
 	"replication_ops",
 	"sync_device",
+	"learning_claim_revisions",
+	"learning_claim_applicability",
+	"learning_claim_evidence",
+	"learning_claim_relationships",
+	"learning_checkpoints",
 ];
 
 /** Content-like columns that stay under a released name, with the reason. */
@@ -367,6 +380,76 @@ function seedContentCanaries(path: string, canary: string): void {
 	}
 }
 
+function seedLearningCanaries(db: Database.Database, claimKey: string): void {
+	const source = {
+		span: {
+			memoryImportKey: "entity-1",
+			memoryRev: 0,
+			field: "body_text" as const,
+			start: 0,
+			end: 1,
+		},
+		eventId: null,
+		rootInteractionId: null,
+		origin: "unknown" as const,
+		sessionKey: null,
+	};
+	const newer = recordLearningClaimRevision(db, { claimKey, claimRev: 2, source });
+	const older = recordLearningClaimRevision(db, { claimKey, claimRev: 1, source });
+	recordLearningApplicability(db, newer, {
+		version: 1,
+		projectKey: claimKey,
+		taskKey: null,
+		tool: null,
+		toolVersion: null,
+		branch: null,
+		environment: null,
+		validFrom: "2026-01-01T00:00:00.000Z",
+		validUntil: null,
+	});
+	const evidenceId = recordLearningClaimEvidence(db, newer, { stance: "supports", source });
+	recordLearningClaimRelationship(db, {
+		fromRevisionId: newer,
+		toRevisionId: older,
+		evidenceId,
+		kind: "qualifies",
+		reasonCode: "project_specific",
+	});
+	advanceLearningCheckpoint(
+		db,
+		{ processorKey: "extract", scopeKey: claimKey },
+		{
+			expectedGeneration: 0,
+			cursorKey: claimKey,
+		},
+	);
+	db.exec("ANALYZE learning_claim_revisions");
+}
+
+function expectNoPriorLearning(path: string): void {
+	const raw = new Database(path, { readonly: true });
+	try {
+		for (const table of expectedMoved.filter((name) => name.startsWith("learning_"))) {
+			expect(() => raw.prepare(`SELECT * FROM "${table}"`)).toThrow("no such table");
+			expect(raw.prepare(`SELECT * FROM "project_${table}"`).all()).toEqual([]);
+		}
+		expect(raw.prepare("SELECT * FROM sqlite_stat4 WHERE tbl GLOB '*learning_*'").all()).toEqual(
+			[],
+		);
+	} finally {
+		raw.close();
+	}
+}
+
+function expectLearningSample(db: Database.Database, claimKey: string): void {
+	expect(
+		db
+			.prepare(`SELECT 1 FROM sqlite_stat4
+		 WHERE tbl = 'learning_claim_revisions' AND instr(sample, CAST(? AS BLOB)) > 0`)
+			.get(claimKey),
+	).toBeDefined();
+}
+
 describe("a transitioned store", () => {
 	const canary = "c4n4ry-transcript-0fa1";
 	let home: string;
@@ -377,6 +460,36 @@ describe("a transitioned store", () => {
 		seedContentCanaries(path, canary);
 	});
 	afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+	it("discards learning derived under old eligibility and clears its planner samples", () => {
+		const claimKey = "fixture-private-learning-context";
+		const db = connect(path);
+		try {
+			seedLearningCanaries(db, claimKey);
+			expect(readLearningClaimRevisions(db, claimKey)).toHaveLength(2);
+			expectLearningSample(db, claimKey);
+		} finally {
+			db.close();
+		}
+		prepareOfflineScopeServingStore(
+			path,
+			{
+				coordinatorId: "fixture",
+				groupId: "team",
+				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+			},
+			[],
+		);
+		expectNoPriorLearning(path);
+		const current = connect(path);
+		try {
+			seedLearningCanaries(current, "fixture-new-eligible-context");
+			expect(readLearningClaimRevisions(current, claimKey)).toEqual([]);
+			expect(readLearningClaimRevisions(current, "fixture-new-eligible-context")).toHaveLength(2);
+		} finally {
+			current.close();
+		}
+	});
 
 	it("blocks released table reads without erasing sampled values that ANALYZE keeps on disk", () => {
 		prepareOfflineScopeServingStore(
