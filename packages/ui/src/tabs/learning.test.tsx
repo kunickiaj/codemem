@@ -256,6 +256,42 @@ it("does not render a late detail response after leaving the tab", async () => {
 	expect(root.textContent).toBe("");
 });
 
+it("keeps invalid correction text editable without sending it", async () => {
+	await selectProject();
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	const editor = field("correction");
+	editor.value = "Use the\u200d wrapper";
+	await act(async () => save(editor));
+	expect(field("correction").value).toBe(editor.value);
+	expect(root.querySelector('[role="alert"]')?.textContent).toContain("control");
+	expect(send.mock.lastCall?.[0].operation.kind).toBe("detail");
+});
+
+it.each([400, 500])(
+	"reports a failed decision separately from a load failure (%i)",
+	async (status) => {
+		await selectProject();
+		await act(async () => press("Review evidence"));
+		await shown(evidence.excerpt);
+		send.mockReturnValueOnce(json({}, status));
+		await act(async () => press("Dismiss"));
+		await shown(status === 400 ? "The decision was rejected." : "Retry decision");
+		expect(root.textContent).not.toContain("Could not load Learning");
+	},
+);
+
+it("polls the current page without returning to the first page", async () => {
+	send.mockReturnValueOnce(json({ ...page, next: amended }));
+	await selectProject();
+	await act(async () => press("Next page"));
+	await shown("A wrapper lesson");
+	await act(async () => {
+		await poll();
+	});
+	expect(send.mock.lastCall?.[0].operation).toEqual({ kind: "list", after: amended });
+});
+
 it("retries an interrupted decision with its original token and payload", async () => {
 	await selectProject();
 	await act(async () => press("Review evidence"));

@@ -1,3 +1,4 @@
+import { useState } from "preact/hooks";
 import {
 	type Decision,
 	type Excerpt,
@@ -125,6 +126,7 @@ function EditForms({
 	decide: (decision: Decision) => void;
 }) {
 	const [scopeError, setScopeError] = useState("");
+	const [correctionError, setCorrectionError] = useState("");
 	return (
 		<div className="learning-edit">
 			<details>
@@ -136,12 +138,16 @@ function EditForms({
 						const correction = String(
 							new FormData(event.currentTarget).get("correction") ?? "",
 						).trim();
-						if (correction) decide({ action: "correct", correction });
+						if (!correction) return setCorrectionError("Enter a correction.");
+						if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(correction))
+							return setCorrectionError("Remove control or formatting characters before saving.");
+						decide({ action: "correct", correction });
 					}}
 				>
 					<label>
 						Correction <input name="correction" required maxLength={256} />
 					</label>
+					{correctionError && <p role="alert">{correctionError}</p>}
 					<button className="settings-button" type="submit">
 						Save correction
 					</button>
@@ -283,5 +289,3 @@ export function LearningDetailView({
 		</section>
 	);
 }
-
-import { useState } from "preact/hooks";

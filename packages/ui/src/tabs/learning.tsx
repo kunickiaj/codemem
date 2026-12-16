@@ -46,10 +46,15 @@ function failure(error: unknown, pending: Decide | null) {
 			message: "Learning is available only in the local viewer with account access.",
 			pending: null,
 		};
-	if (pending && !status)
+	if (pending && (!status || status >= 500))
 		return {
 			message: "Could not confirm the decision. Retry to check whether it was saved.",
 			pending,
+		};
+	if (pending)
+		return {
+			message: "The decision was rejected. Refresh and review the lesson again.",
+			pending: null,
 		};
 	return { message: "Could not load Learning. Refresh to try again.", pending: null };
 }
@@ -58,6 +63,7 @@ class LearningTab {
 	private projects = new Map<string, string>();
 	private repository = "";
 	private page: LearningPage | null = null;
+	private pageAfter?: string;
 	private detail: LearningDetail | null = null;
 	private pending: Decide | null = null;
 	private active: Request | null = null;
@@ -66,7 +72,7 @@ class LearningTab {
 
 	constructor(private mount: HTMLElement) {}
 
-	private paint(focusDetail = true) {
+	private paint({ focusDetail = true } = {}) {
 		const { page, detail, pending, active } = this;
 		render(
 			<section
@@ -178,7 +184,10 @@ class LearningTab {
 			{ repositoryIdentity: this.repository, operation: { kind: "list", after } },
 			signal,
 		);
-		if (!signal.aborted) this.page = page;
+		if (!signal.aborted) {
+			this.page = page;
+			this.pageAfter = after;
+		}
 	}
 
 	private loadPage(after?: string) {
@@ -203,15 +212,27 @@ class LearningTab {
 		}, parent);
 	}
 
+	private async revalidatePage(signal: AbortSignal, parent?: AbortSignal) {
+		if (!this.page) return this.refresh(parent);
+		const projects = await waitForAbort(reviewProjects(signal), signal);
+		signal.throwIfAborted();
+		if (!projects.has(this.repository)) return this.refresh(parent);
+		this.projects = projects;
+		await waitForAbort(this.list(signal, this.pageAfter), signal);
+		signal.throwIfAborted();
+		this.paint({ focusDetail: false });
+		return true;
+	}
+
 	async revalidate(parent?: AbortSignal): Promise<boolean> {
 		// A poll must never replace a foreground operation or discard its retry payload.
 		if (this.active || this.pending || this.polling || parent?.aborted) return true;
 		const previous = this.detail;
-		if (!previous) return this.refresh(parent);
 		const read = createReadDeadline(undefined, parent);
 		this.polling = read;
-		const operation = { kind: "detail" as const, displayRevision: previous.displayRevision };
 		try {
+			if (!previous) return await this.revalidatePage(read.signal, parent);
+			const operation = { kind: "detail" as const, displayRevision: previous.displayRevision };
 			const fresh = await waitForAbort(
 				learningDetail(this.repository, operation, read.signal),
 				read.signal,
@@ -225,7 +246,7 @@ class LearningTab {
 			)
 				return this.refresh(parent, STALE);
 			this.detail = fresh;
-			this.paint(false);
+			this.paint({ focusDetail: false });
 			return true;
 		} catch (error) {
 			// A refresh deadline invalidates the displayed evidence. Navigation cancels ownership instead.
@@ -234,7 +255,7 @@ class LearningTab {
 			if (result.stale) return this.refresh(parent, STALE);
 			this.clear();
 			this.message = result.message;
-			this.paint(false);
+			this.paint({ focusDetail: false });
 			return false;
 		} finally {
 			read.dispose();
