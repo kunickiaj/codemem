@@ -709,9 +709,11 @@ A periodic sweep picks up receipts added to older memories. Ordinary
 memories without receipts are neither scanned by this runner nor marked as
 unknown. The worker checks access and receipt expiry again before recording.
 The decision is local and deterministic. A synthetic scan's earlier skip does
-not override a current explicit confirmation. The runner makes no provider calls and
-does not generate reviews or change recall. Shutdown cancels its timer and
-waits for any active pass before closing the store.
+not override a current explicit confirmation. The runner saves each new claim,
+its pending review and the checkpoint in one transaction. If the review cannot
+load its evidence, the transaction rolls back so the runner can retry the receipt.
+Preparing a review makes no provider calls and does not change recall. Shutdown
+cancels the timer and waits for any active pass before closing the store.
 
 ### Local learning review
 

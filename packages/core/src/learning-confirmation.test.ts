@@ -4,14 +4,19 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
+import * as confirmations from "./learning-confirmation.js";
 import {
 	learningConfirmationAdapter,
 	previewLearningConfirmation,
 	recordLearningConfirmation,
 } from "./learning-confirmation.js";
-import { createLearningConfirmationMaintenance } from "./learning-confirmation-maintenance.js";
+import {
+	createLearningConfirmationMaintenance,
+	createProjectLearningMaintenance,
+} from "./learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import type { PassageCorrection } from "./learning-correction-store.js";
+import { beginLearningDelivery } from "./learning-delivery.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
@@ -108,6 +113,120 @@ function input(item: { id: number; memoryRev: number } = memory()): LearningConf
 		requestKey: `request-${item.id}`,
 	};
 }
+
+const proposals = () =>
+	store.db
+		.prepare("SELECT display_revision FROM project_learning_review_proposals ORDER BY rowid")
+		.pluck()
+		.all();
+
+function toggleAdaptive() {
+	const delivery = beginLearningDelivery(store);
+	const previous = delivery.preferences({ kind: "preferences" })?.adaptive;
+	if (!previous) throw new Error("Missing learning preference");
+	expect(
+		delivery.preferences({
+			kind: "setAdaptive",
+			enabled: !previous.enabled,
+			binding: previous.binding,
+		})?.adaptive.enabled,
+	).toBe(!previous.enabled);
+}
+
+it("prepares only confirmed lessons across projects after opt-in and preserves reviews after opt-out", async () => {
+	vi.useFakeTimers();
+	const onError = vi.fn();
+	let worker = createProjectLearningMaintenance(store, { onError });
+	try {
+		memory();
+		confirm(input());
+		confirm({
+			...input(memory({ repository: OTHER })),
+			repositoryIdentity: OTHER,
+			applicability: { ...SCOPE, projectKey: OTHER },
+		});
+		worker.start();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toEqual([]);
+		toggleAdaptive();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toHaveLength(2);
+		await worker.stop();
+		store.close();
+		store = open();
+		confirm(input());
+		worker = createProjectLearningMaintenance(store, { onError });
+		worker.start();
+		await vi.advanceTimersByTimeAsync(1000);
+		const existing = proposals();
+		expect(existing).toHaveLength(3);
+		toggleAdaptive();
+		confirm(input());
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(proposals()).toEqual(existing);
+		expect(onError).not.toHaveBeenCalled();
+	} finally {
+		await worker.stop();
+	}
+});
+
+it("resumes global preparation with a fresh owner after a generation change", async () => {
+	vi.useFakeTimers();
+	ensureLocalIdentitySwitchSchema(store.db);
+	const change =
+		store.db.prepare(`INSERT INTO local_identity_generation(id,actor_id,generation,updated_at)
+		VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET actor_id=excluded.actor_id,generation=excluded.generation`);
+	change.run(store.actorId, 1, CLOCK);
+	toggleAdaptive();
+	confirm(input());
+	const worker = createProjectLearningMaintenance(store);
+	try {
+		worker.start();
+		change.run("other-actor", 2, CLOCK);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toEqual([]);
+		change.run(store.actorId, 3, CLOCK);
+		confirm(input());
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toHaveLength(1);
+	} finally {
+		await worker.stop();
+	}
+});
+
+it("retires an in-flight pass after off/on and retries under the new preference version", async () => {
+	vi.useFakeTimers();
+	toggleAdaptive();
+	confirm(input());
+	const onError = vi.fn();
+	const worker = createProjectLearningMaintenance(store, { onError });
+	const create = confirmations.learningConfirmationAdapter;
+	const factory = vi
+		.spyOn(confirmations, "learningConfirmationAdapter")
+		.mockImplementationOnce((...args) => {
+			const adapter = create(...args);
+			const links = adapter.worker.trustedLinks;
+			adapter.worker.trustedLinks = (revision) => {
+				const result = links(revision);
+				toggleAdaptive();
+				toggleAdaptive();
+				return result;
+			};
+			return adapter;
+		});
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(factory).toHaveBeenCalledOnce();
+		expect(proposals()).toEqual([]);
+		expect(onError).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toHaveLength(1);
+	} finally {
+		factory.mockRestore();
+		await worker.stop();
+	}
+});
 
 function correction(): PassageCorrection {
 	const item = memory({ text: PREFIX + EXCERPT });
@@ -800,6 +919,63 @@ function localMaintenance(signal?: AbortSignal) {
 	return { runner, jobs };
 }
 
+it("rolls back the claim and checkpoint when a review dependency cannot be stored", async () => {
+	confirm(input());
+	store.db.exec(`CREATE TEMP TRIGGER interrupt_review BEFORE INSERT ON project_learning_review_dependencies
+		BEGIN SELECT RAISE(IGNORE); END`);
+	await expect(runConfirmation(undefined, { confirmedReceiptsOnly: true })).rejects.toThrow(
+		"learning_confirmation_review_unavailable",
+	);
+	expect(
+		beginLearningAccess(store, REPO).readCheckpoint("shadow-confirmed-revisions-v1"),
+	).toBeNull();
+	expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(0);
+	expect(proposals()).toEqual([]);
+	store.close();
+	store = open();
+	const { runner } = localMaintenance();
+	try {
+		await runner.tick();
+		const original = proposals();
+		expect(original).toHaveLength(1);
+		vi.setSystemTime(Date.now() + 60000);
+		await runner.tick();
+		expect(proposals()).toEqual(original);
+	} finally {
+		await runner.stop();
+	}
+});
+
+it.each(["expired", "tampered", "withdrawn", "owner"] as const)(
+	"does not propose %s confirmations",
+	async (reason) => {
+		const request = expiring();
+		confirm(request);
+		const { runner } = localMaintenance();
+		try {
+			if (reason === "expired") expire();
+			if (reason === "tampered")
+				store.db.exec("UPDATE project_learning_confirmations SET kind='correction'");
+			if (reason === "withdrawn")
+				store.db
+					.prepare("UPDATE memory_items SET scope_id='withdrawn' WHERE id=?")
+					.run(request.memoryId);
+			if (reason === "owner") {
+				ensureLocalIdentitySwitchSchema(store.db);
+				store.db
+					.prepare(
+						"INSERT INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES(1,?,2,?)",
+					)
+					.run("other-owner", CLOCK);
+			}
+			await runner.tick();
+			expect(proposals()).toEqual([]);
+		} finally {
+			await runner.stop();
+		}
+	},
+);
+
 it("withholds recorded passages from review and replay when confirmation expires", async () => {
 	confirm(expiring());
 	const { runner } = localMaintenance();
@@ -961,6 +1137,12 @@ it.each(["before first tick", "after empty tick", "after populated tick"] as con
 		await runner.stop();
 	},
 );
+
+it("keeps a provider-recorded shadow claim out of the review queue", async () => {
+	confirm(input());
+	expect(await runConfirmation(() => "record")).toMatchObject({ coverage: { recorded: 1 } });
+	expect(proposals()).toEqual([]);
+});
 
 it("records a valid confirmation even if the synthetic worker previously skipped it", async () => {
 	confirm(input());
