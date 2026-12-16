@@ -31,9 +31,29 @@ export type LearningDecisionRequest = Versioned & {
 	requestToken: string;
 	approvalToken?: string;
 };
+export type PassageDraft = {
+	memoryId: number;
+	conditions: {
+		taskKey: string;
+		tool: string;
+		toolVersion: string;
+		branch?: string;
+		environment?: string;
+	};
+	change: ({ action: "suppress"; remove: string } | { action: "undo" }) & { position?: "trailing" };
+};
+export type PassagePreview = PassageDraft & {
+	memoryRev: number;
+	token: string;
+	title: string;
+	remove: string;
+	retain: string;
+};
 export type LearningRequest = {
 	repositoryIdentity: string;
 	operation:
+		| (PassageDraft & { kind: "previewPassage" })
+		| (PassageDraft & { kind: "confirmPassage"; memoryRev: number; previewToken: string })
 		| { kind: "list"; after?: string }
 		| ({ kind: "detail" } & Revision)
 		| ({ kind: "preview" } & Versioned)
@@ -111,6 +131,67 @@ const version = (value: unknown) =>
 	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const status = (value: unknown) => typeof value === "string" && Object.hasOwn(STATUS_LABELS, value);
 const channel = (value: unknown) => value === "review" || value === "shadow";
+
+export async function previewPassage(
+	repositoryIdentity: string,
+	draft: PassageDraft,
+	signal: AbortSignal,
+): Promise<PassagePreview> {
+	const sentConditions = Object.entries(draft.conditions).filter(
+		([, value]) => value !== undefined,
+	);
+	const response = object(
+		await requestLearning(
+			{ repositoryIdentity, operation: { ...draft, kind: "previewPassage" } },
+			signal,
+		),
+	);
+	const { title, memoryRev, token, remove, retain } = response;
+	const conditions = object(response.conditions);
+	if (
+		response.repositoryIdentity !== repositoryIdentity ||
+		response.memoryId !== draft.memoryId ||
+		response.action !== draft.change.action ||
+		response.position !== draft.change.position ||
+		typeof memoryRev !== "number" ||
+		!version(memoryRev) ||
+		!handle(token) ||
+		!text(title) ||
+		!text(remove) ||
+		!remove.trim() ||
+		!text(retain) ||
+		!retain.trim() ||
+		(draft.change.action === "suppress" &&
+			remove.replace(/\r\n?/g, "\n") !== draft.change.remove.replace(/\r\n?/g, "\n")) ||
+		Object.keys(conditions).length !== sentConditions.length ||
+		sentConditions.some(([key, value]) => conditions[key] !== value)
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	return { ...draft, title, memoryRev, token, remove, retain };
+}
+
+export async function confirmPassage(
+	repositoryIdentity: string,
+	preview: PassagePreview,
+	signal: AbortSignal,
+) {
+	const { memoryId, memoryRev, conditions, change, token } = preview;
+	const operation = {
+		kind: "confirmPassage" as const,
+		memoryId,
+		memoryRev,
+		conditions,
+		change,
+		previewToken: token,
+	};
+	const result = object(await requestLearning({ repositoryIdentity, operation }, signal));
+	if (
+		result.action !== change.action ||
+		result.memoryId !== memoryId ||
+		result.memoryRev !== memoryRev
+	)
+		throw new AccountRequestError(0, "invalid_response");
+}
 
 function validItem(value: unknown) {
 	const item = object(value);
