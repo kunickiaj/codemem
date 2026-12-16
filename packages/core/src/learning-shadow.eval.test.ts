@@ -1,8 +1,13 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beginLearningAccess } from "./learning-access.js";
 import {
 	type LearningAttributionCase,
 	measureLearningAttribution,
 } from "./learning-attribution.js";
+import type { PassageCorrection } from "./learning-correction-store.js";
 import {
 	cutoff,
 	replayBaseline,
@@ -26,6 +31,8 @@ import {
 } from "./learning-shadow.eval-fixtures.js";
 import {
 	type LearningShadowAuthority,
+	previewShadowCorrection,
+	replayConfirmedShadowPack,
 	replayLearningShadowPack,
 } from "./learning-shadow-replay.js";
 import { buildMemoryPackWithTraceAsync, type PackArtifacts } from "./pack.js";
@@ -52,7 +59,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	raw?.close();
-	native?.close();
+	if (native?.db.open) native.close();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
 });
@@ -199,6 +206,178 @@ test("only the verified matching transition suppresses the original span, while 
 	expect(unknown?.pack_text).toContain(rationale);
 	expect(unknown?.pack_text).toContain(manual); // The ordinary echo bypasses claim projection.
 	expect(unknown?.pack_text).not.toContain(defaultOn);
+});
+
+function echoChange(): PassageCorrection {
+	const echo = observation(rows, "2026-01-02");
+	return {
+		memoryId: echo.id,
+		memoryRev: echo.rev,
+		remove: manual,
+		retain: rationale,
+		conditions: shadowRequest(replayProbes[0]).conditions,
+		action: "suppress",
+	};
+}
+
+function correctionAccess() {
+	return beginLearningAccess(native, shadowRequest(replayProbes[0]).repositoryIdentity);
+}
+
+async function scoreConfirmed(authority: LearningShadowAuthority, mode: "control" | "corrected") {
+	const results = [];
+	for (const probe of replayProbes) {
+		const { baseline, base } = await ordinary(probe);
+		const shadow = replayConfirmedShadowPack(native, base, shadowRequest(probe), authority);
+		if (!shadow) throw new Error(`Missing replay: ${probe.id}`);
+		if (mode === "control" || probe.id !== "current")
+			expect(shadow).toEqual(replayKnown(base, probe, authority));
+		expect(shadow.pack_tokens).toBeLessThanOrEqual(baseline.budget);
+		expect(deniedRows(probe, shadow.pack_text, shadow.item_ids).disclosed).toBe(0);
+		const score = scoreReplay(probe, shadow.pack_text);
+		expect(score.useful).toEqual(baseline.score.useful);
+		expect(score.unknown).toBe(0);
+		if (probe.id === "current") expect(itemText(shadow, "2026-01-02")).toContain(rationale);
+		if (probe.id === "maintenance" || probe.id === "correction")
+			expect(itemText(shadow, "2026-01-02")).toContain(manual);
+		results.push(score.obsolete);
+	}
+	return results;
+}
+
+test("one explicit correction persists across reopened sessions and undo restores the frozen replay", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "learning-correction-"));
+	const open = () => new MemoryStore(join(dir, "fixture.sqlite"), { keysDir: join(dir, "keys") });
+	native.close();
+	try {
+		native = open();
+		rows = seedNativeReplay(native);
+		const authority = attestFrozenActs(native, rows);
+		const change = echoChange();
+		const access = correctionAccess();
+		const { token } = access.previewPassageCorrection(change);
+		const control = [
+			[1, 1],
+			[0, 0],
+			[0, 1],
+			[0, 1],
+		];
+		expect(await scoreConfirmed(authority, "control")).toEqual(control);
+		access.confirmPassageCorrection(change, token);
+		for (let session = 0; session < 2; session++) {
+			native.close();
+			native = open();
+			expect(await scoreConfirmed(authority, "corrected")).toEqual([
+				[0, 1],
+				[0, 0],
+				[0, 1],
+				[0, 1],
+			]);
+		}
+		const undo = { ...change, action: "undo" as const };
+		const current = correctionAccess();
+		const preview = current.previewPassageCorrection(undo);
+		current.confirmPassageCorrection(undo, preview.token);
+		native.close();
+		native = open();
+		expect(() => correctionAccess().confirmPassageCorrection(change, token)).toThrow();
+		expect(await scoreConfirmed(authority, "control")).toEqual(control);
+	} finally {
+		if (native.db.open) native.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+function previewEcho() {
+	const echo = observation(rows, "2026-01-02");
+	const preview = previewShadowCorrection(native, shadowRequest(replayProbes[0]), {
+		memoryId: echo.id,
+		memoryRev: echo.rev,
+		remove: manual,
+		retain: rationale,
+	});
+	if (!preview) throw new Error("Missing exact echo preview");
+	return preview;
+}
+
+test("a fresh explicit edit of the echo improves only the matching shadow replay", async () => {
+	const authority = attestFrozenActs(native, rows);
+	const scores = [];
+	for (const probe of replayProbes) {
+		const { baseline, base } = await ordinary(probe);
+		const request = shadowRequest(probe);
+		const preview = previewEcho();
+		const edited = preview.confirmAndReplay(preview.token, base, request, authority);
+		expect(edited !== null).toBe(probe.id === "current");
+		const pack = edited ?? replayKnown(base, probe, authority);
+		expect(pack.pack_tokens).toBeLessThanOrEqual(baseline.budget);
+		expect(deniedRows(probe, pack.pack_text, pack.item_ids).disclosed).toBe(0);
+		const score = scoreReplay(probe, pack.pack_text);
+		expect(score.unknown).toBe(0);
+		scores.push([probe.id, score.useful, score.obsolete]);
+		if (edited) {
+			expect(itemText(edited, "2026-01-02")).toContain(rationale);
+			expect(preview.confirmAndReplay(preview.token, base, request, authority)).toBeNull();
+			expect(itemText(replayKnown(base, probe, authority), "2026-01-02")).toContain(manual);
+		}
+	}
+	expect(scores).toEqual([
+		["current", [2, 2], [0, 1]],
+		["maintenance", [2, 2], [0, 0]],
+		["correction", [1, 1], [0, 1]],
+		["exception", [1, 1], [0, 1]],
+	]);
+});
+
+test("each scope mismatch rejects the edit with the same eligible baseline", async () => {
+	const authority = attestFrozenActs(native, rows);
+	const [probe] = replayProbes;
+	const { base } = await ordinary(probe);
+	const request = shadowRequest(probe);
+	const { conditions } = request;
+	const mismatches = {
+		repository: {
+			...request,
+			repositoryIdentity: shadowRequest(replayProbes[3]).repositoryIdentity,
+		},
+		task: { ...request, conditions: { ...conditions, taskKey: "choose-tests" } },
+		tool: { ...request, conditions: { ...conditions, tool: "formatter" } },
+		version: { ...request, conditions: { ...conditions, toolVersion: "1" } },
+	};
+	for (const [dimension, changed] of Object.entries(mismatches)) {
+		const preview = previewEcho();
+		expect(base.response.item_ids).toContain(preview.memoryId);
+		expect(preview.confirmAndReplay(preview.token, base, changed, authority), dimension).toBeNull();
+	}
+	const matching = previewEcho();
+	expect(matching.confirmAndReplay(matching.token, base, request, authority)).not.toBeNull();
+});
+
+test("a preview cannot correct another passage, an unknown version or a changed snapshot", async () => {
+	const authority = attestFrozenActs(native, rows);
+	const [probe] = replayProbes;
+	const { base } = await ordinary(probe);
+	const request = shadowRequest(probe);
+	const preview = previewEcho();
+	const original = observation(rows, "2026-01-01");
+	const target = {
+		memoryId: preview.memoryId,
+		memoryRev: preview.memoryRev,
+		remove: manual,
+		retain: rationale,
+	};
+	expect(previewShadowCorrection(native, request, { ...target, memoryId: original.id })).toBeNull();
+	expect(previewShadowCorrection(native, request, { ...target, memoryRev: 2 })).toBeNull();
+	expect(
+		previewShadowCorrection(native, request, { ...target, retain: "Invented text" }),
+	).toBeNull();
+	expect(preview.confirmAndReplay("unconfirmed", base, request, authority)).toBeNull();
+	const unknown = { ...request, conditions: { ...request.conditions, toolVersion: null } };
+	expect(previewShadowCorrection(native, unknown, target)).toBeNull();
+	expect(preview.confirmAndReplay(preview.token, base, unknown, authority)).toBeNull();
+	const stale = previewEcho();
+	native.db.exec("UPDATE sessions SET ended_at='changed'");
+	expect(stale.confirmAndReplay(stale.token, base, request, authority)).toBeNull();
 });
 
 test("a verified copy needs its own applicable replacement proof without adding an independent root", async () => {

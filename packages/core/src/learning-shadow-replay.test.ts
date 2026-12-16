@@ -543,6 +543,20 @@ test("a stale out-of-repository hint cannot consume a slot for 128 authorized co
 	expect(shadow?.item_ids).not.toContain(stale.id);
 });
 
+test("skips empty contextual discovery but rechecks baseline access", () => {
+	const ordinary = memory("Shipping checklist", "Keep the deploy window short.");
+	const base = baseline();
+	const request = { ...REQUEST, conditions: { taskKey: null }, workingSetPaths: [] };
+	const prepare = vi.spyOn(store.db, "prepare");
+	const replay = () => replayLearningShadowPack(store, base, request, authority());
+	expect(replay()?.item_ids).toEqual([ordinary.id]);
+	store.db.prepare("UPDATE memory_items SET scope_id = 'withdrawn' WHERE id = ?").run(ordinary.id);
+	const withdrawn = replay();
+	expect(withdrawn?.item_ids).toEqual([]);
+	expect(withdrawn?.pack_text).not.toContain("Keep the deploy window short.");
+	expect(prepare.mock.calls.some(([sql]) => sql.includes("AS file_match"))).toBe(false);
+});
+
 test.each(["task", "working set"] as const)(
 	"adds a precomputed %s match outside top K without the tool word",
 	(match) => {
@@ -567,6 +581,15 @@ test.each(["task", "working set"] as const)(
 		(SELECT count(*) FROM usage_events) AS usage, (SELECT count(*) FROM learning_source_refs) AS refs`)
 				.get();
 		const prior = counts();
+		const singleInput = {
+			...REQUEST,
+			conditions: { ...REQUEST.conditions, taskKey: match === "task" ? "validation" : null },
+			workingSetPaths: match === "working set" ? REQUEST.workingSetPaths : [],
+		};
+		expect(replayLearningShadowPack(store, base, singleInput, authority())?.item_ids).toEqual([
+			ordinary.id,
+			replacement.id,
+		]);
 		const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
 		expect(shadow?.item_ids).toEqual([ordinary.id, replacement.id]);
 		expect(shadow?.pack_text).toContain(NEW);

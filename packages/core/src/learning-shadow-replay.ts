@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Database } from "./db.js";
 import { beginLearningAccess } from "./learning-access.js";
 import type { LearningClaimEvidence, LearningClaimRelationship } from "./learning-claim-store.js";
@@ -72,6 +74,7 @@ function contextualMatches(
 	context: LearningResolverContext,
 	paths: readonly string[],
 ) {
+	if (context.taskKey == null && paths.length === 0) return new Map<number, boolean>();
 	const fileMatch = `EXISTS (
 		SELECT 1 FROM memory_file_refs f
 		WHERE f.memory_id = mi.id AND f.file_path IN (SELECT value FROM json_each(@paths))
@@ -465,6 +468,103 @@ function replayContext(request: LearningShadowReplayRequest): LearningResolverCo
 	};
 }
 
+function correctionStamp(db: Database) {
+	return {
+		local: db.prepare("SELECT total_changes()").safeIntegers().pluck().get(),
+		peer: db.pragma("data_version", { simple: true }),
+	};
+}
+
+type CorrectionTarget = { memoryId: number; memoryRev: number; remove: string; retain: string };
+type ShadowEdit = {
+	memoryId: number;
+	retain: string;
+	valid(owner: string, memory: Memory): boolean;
+};
+
+function correctionSnapshot(
+	store: PackDeliveryStore,
+	repository: string,
+	target: CorrectionTarget,
+) {
+	const { memoryId, memoryRev, remove, retain } = target;
+	return beginLearningAccess(store, repository).useShadowReads((read) => {
+		const memory = read.memory(memoryId);
+		if (
+			!memory ||
+			memory.tracked ||
+			memory.rev !== memoryRev ||
+			memory.body_text !== `${remove} ${retain}` ||
+			memory.narrative ||
+			memory.facts
+		)
+			return null;
+		return { memory, owner: read.ownerStamp, stamp: correctionStamp(store.db) };
+	});
+}
+
+/** A one-use local shadow edit. The user explicitly retains the displayed suffix
+ * as standalone guidance. This supplies no historical lineage or durable rule. */
+export function previewShadowCorrection(
+	store: PackDeliveryStore,
+	request: LearningShadowReplayRequest,
+	target: CorrectionTarget,
+) {
+	const { memoryId, memoryRev, remove, retain } = target;
+	const { repositoryIdentity } = request;
+	const conditions = structuredClone(request.conditions);
+	if (
+		store.db.inTransaction ||
+		!remove.trim() ||
+		!retain.trim() ||
+		!conditions.taskKey?.trim() ||
+		!conditions.tool?.trim() ||
+		!conditions.toolVersion?.trim()
+	)
+		return null;
+	const snapshot = correctionSnapshot(store, repositoryIdentity, {
+		memoryId,
+		memoryRev,
+		remove,
+		retain,
+	});
+	if (!snapshot) return null;
+	const token = randomUUID();
+	let consumed = false;
+	return {
+		token,
+		repositoryIdentity,
+		conditions: structuredClone(conditions),
+		memoryId,
+		memoryRev,
+		title: snapshot.memory.title,
+		remove,
+		retain,
+		confirmAndReplay(
+			confirmedToken: string,
+			baseline: Readonly<PackArtifacts>,
+			current: LearningShadowReplayRequest,
+			authority: LearningShadowAuthority,
+		) {
+			if (consumed || confirmedToken !== token) return null;
+			consumed = true;
+			if (
+				current.repositoryIdentity !== repositoryIdentity ||
+				!isDeepStrictEqual(current.conditions, conditions)
+			)
+				return null;
+			return replaySnapshot(store, baseline, current, authority, {
+				memoryId,
+				retain,
+				valid: (owner, memory) =>
+					owner === snapshot.owner &&
+					isDeepStrictEqual(memory, snapshot.memory) &&
+					isDeepStrictEqual(correctionStamp(store.db), snapshot.stamp),
+			});
+		},
+	};
+}
+
 /**
  * Local evaluation only. Even ordinary baseline rows must qualify as local learning
  * sources. Exclude shared and synced rows from comparisons of useful recall.
@@ -477,16 +577,140 @@ export function replayLearningShadowPack(
 	request: LearningShadowReplayRequest,
 	authority: LearningShadowAuthority,
 ): LearningShadowPack | null {
-	if (store.db.inTransaction) return null;
+	return replaySnapshot(store, baseline, request, authority);
+}
+
+/** Separate from the frozen control and the live prompt path. */
+export function replayConfirmedShadowPack(
+	store: PackDeliveryStore,
+	baseline: Readonly<PackArtifacts>,
+	request: LearningShadowReplayRequest,
+	authority: LearningShadowAuthority,
+	options: { unknownTask?: UnknownTaskMode } = {},
+) {
+	if (options.unknownTask) {
+		if (
+			request.conditions.taskKey !== null ||
+			!request.conditions.tool ||
+			!request.conditions.toolVersion
+		)
+			return null;
+		return replaySnapshot(store, baseline, request, authority, options.unknownTask);
+	}
+	return replaySnapshot(store, baseline, request, authority, "confirmed");
+}
+
+function disputedPrefix(graph: Graph, revisionId: string) {
+	const revision = graph.revisions.get(revisionId);
+	if (!revision) return null;
+	const { span } = revision.source;
+	if (span.field !== "body_text" || span.start !== 0) return null;
+	return graph.memories.get(revision.memoryId)?.body_text.slice(0, span.end);
+}
+
+function confirmedSuffix(
+	read: Reads,
+	memory: Memory | undefined,
+	prefix: string,
+	scope: LearningShadowReplayRequest["conditions"],
+) {
+	if (!memory || memory.tracked || !memory.body_text.startsWith(`${prefix} `)) return null;
+	const suffix = read.correctedBody(memory.id, scope, "opening");
+	return suffix && memory.body_text === `${prefix} ${suffix}` ? suffix : null;
+}
+
+// Projection already withholds both tracked claims for an unresolved pair.
+// A separate passage decision can show that an ordinary item is also disputed.
+// Withhold that whole item: its scoped edit cannot authorize a broader quote.
+function omitDisputedPassages(
+	edit: ReplayEdit | undefined,
+	read: Reads,
+	graph: Graph,
+	candidates: Set<number>,
+	decisions: LearningShadowPackSnapshot["learning"]["decisions"],
+	proofs: ReturnType<typeof activeProofs>,
+) {
+	if (!edit || typeof edit !== "string" || edit === "confirmed") return;
+	const verified = new Set(proofs.map(({ proof }) => edgeKey(proof)));
+	const retained = new Map<number, string>();
+	for (const { reason, relationship, scope } of decisions) {
+		if (reason !== "unknown_context" || !scope.taskKey || !verified.has(edgeKey(relationship)))
+			continue;
+		const prefix = disputedPrefix(graph, relationship.toRevisionId);
+		if (!prefix) continue;
+		for (const id of candidates) {
+			const suffix = confirmedSuffix(read, graph.memories.get(id), prefix, scope);
+			if (!suffix) continue;
+			retained.set(id, suffix);
+			candidates.delete(id);
+		}
+	}
+	if (edit === "omit" || graph.relationships.length !== 1 || proofs.length !== 1) return;
+	return { retained, proof: proofs[0]?.proof, mode: edit };
+}
+
+export type UnknownTaskMode = "omit" | "label" | "current";
+type ReplayEdit = ShadowEdit | "confirmed" | UnknownTaskMode;
+
+function applyShadowEdit(
+	memories: ReturnType<typeof memoryMappings>,
+	graph: Graph,
+	read: Reads,
+	conditions: LearningShadowReplayRequest["conditions"],
+	edit?: ReplayEdit,
+) {
+	if (!edit || (typeof edit === "string" && edit !== "confirmed")) return true;
+	if (edit === "confirmed") {
+		for (const [index, mapping] of memories.entries()) {
+			if (mapping.type !== "ordinary" || !mapping.sections.length) continue;
+			const body = read.correctedBody(mapping.id, conditions);
+			if (body) memories[index] = { ...mapping, current: { ...mapping.current, body_text: body } };
+		}
+		return true;
+	}
+	const memory = graph.memories.get(edit.memoryId);
+	const index = memories.findIndex(({ id }) => id === edit.memoryId);
+	const mapping = memories[index];
+	if (
+		!memory ||
+		mapping?.type !== "ordinary" ||
+		!mapping.sections.length ||
+		!edit.valid(read.ownerStamp, memory)
+	)
+		return false;
+	// Change only this authorized rendering before compression and budgeting.
+	memories[index] = { ...mapping, current: { ...mapping.current, body_text: edit.retain } };
+	return true;
+}
+
+function replayStillCurrent(graph: Graph, at: string, proofs: ReturnType<typeof activeProofs>) {
+	const now = new Date().toISOString();
+	if (crossedApplicabilityBoundary(graph, at, now)) return false;
+	return proofs.every(({ validUntil }) => validUntil === null || now < validUntil);
+}
+
+function validatedReplayIds(baseline: Readonly<PackArtifacts>, paths: readonly string[]) {
 	const { item_ids, items } = baseline.response;
 	const ids = item_ids.concat(items.flatMap((item) => item.duplicate_ids ?? []));
 	if (ids.length > MAX_HINTS || ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) return null;
-	const paths = request.workingSetPaths;
 	if (paths.length > MAX_WORKING_SET || paths.some((path) => !path.trim() || path.length > 4096))
 		return null;
+	return new Set(ids);
+}
+
+function replaySnapshot(
+	store: PackDeliveryStore,
+	baseline: Readonly<PackArtifacts>,
+	request: LearningShadowReplayRequest,
+	authority: LearningShadowAuthority,
+	correction?: ReplayEdit,
+): LearningShadowPack | null {
+	if (store.db.inTransaction) return null;
+	const paths = request.workingSetPaths;
+	const baselineIds = validatedReplayIds(baseline, paths);
+	if (!baselineIds) return null;
 	return beginLearningAccess(store, request.repositoryIdentity).useShadowReads((read) => {
 		const context = replayContext(request);
-		const baselineIds = new Set(ids);
 		const hints = contextualMatches(store, context, paths);
 		if (new Set([...baselineIds, ...hints.keys()]).size > MAX_HINTS) return null;
 		const seeds = prequalifyContext(store.db, read, baselineIds, hints, context, authority);
@@ -506,9 +730,20 @@ export function replayLearningShadowPack(
 			hints.has(id) ? matchingContextRevisions(source, hints.get(id) === true, context) : [],
 		);
 		const candidates = candidateMemories(graph, baselineIds, matching, decisions);
+		const alternatives = omitDisputedPassages(
+			correction,
+			read,
+			graph,
+			candidates,
+			decisions,
+			proofs,
+		);
 		const sectionOrder = ordinaryCompressionSections(baseline, graph.memories, baselineIds);
+		const memories = memoryMappings(graph, candidates, baselineIds, sectionOrder);
+		if (!applyShadowEdit(memories, graph, read, request.conditions, correction)) return null;
 		const result = buildLearningShadowPack(baseline, {
-			memories: memoryMappings(graph, candidates, baselineIds, sectionOrder),
+			alternatives,
+			memories,
 			learning: {
 				context,
 				sources: [...sources].map(([id, source]) => ({
@@ -520,10 +755,6 @@ export function replayLearningShadowPack(
 			rendering: request.rendering,
 			sectionOrder,
 		});
-		const now = new Date().toISOString();
-		if (crossedApplicabilityBoundary(graph, context.at, now)) return null;
-		return proofs.some(({ validUntil }) => validUntil !== null && now >= validUntil)
-			? null
-			: result;
+		return replayStillCurrent(graph, context.at, proofs) ? result : null;
 	});
 }

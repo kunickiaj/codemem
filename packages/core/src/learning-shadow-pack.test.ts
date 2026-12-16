@@ -140,6 +140,7 @@ function decisionFixture(
 	const replacement = directClaim(current, `replacement-${current.id}`, replacementText, {
 		...GENERAL,
 		taskKey: "validation",
+		tool: context.tool ?? null,
 		toolVersion: "2",
 	});
 	const relationship = {
@@ -194,6 +195,59 @@ function snapshot(context: LearningResolverContext = CONTEXT) {
 	};
 	return { old, current, frozen };
 }
+
+test.each([
+	["current", false],
+	["current", true],
+	["label", false],
+	["label", true],
+] as const)("renders the complete %s group or preserves omission (compact %s)", (mode, compact) => {
+	const { old, current, frozen } = snapshot({ ...CONTEXT, taskKey: null, tool: "lint" });
+	const decision = frozen.learning.decisions[0];
+	if (!decision) throw new Error("Missing conflict");
+	const proof = {
+		...decision.relationship,
+		fromApplicabilityVersion: 1,
+		toApplicabilityVersion: 1,
+		basis: "explicit_revision" as const,
+		proofId: "pair",
+	};
+	const other = remember("decision", "Separate advice", "Keep this unrelated instruction.");
+	const copy = remember("decision", "Independent copy", `${OLD} ${RATIONALE}`);
+	const omitted = {
+		...frozen,
+		rendering: { ...frozen.rendering, compact, compactDetailCount: 1 },
+		memories: [
+			tracked(old, ["observations"]),
+			tracked(current, ["observations"]),
+			ordinary(other, ["timeline"]),
+			ordinary(copy, []),
+		],
+		learning: {
+			...frozen.learning,
+			sources: frozen.learning.sources.map((source) => ({
+				...source,
+				claims: source.claims.filter((c) => !c.revisionId.startsWith("rationale-")),
+			})),
+		},
+	};
+	const labeled = {
+		...omitted,
+		alternatives: { mode, proof, retained: new Map([[copy.id, RATIONALE]]) },
+	};
+	const baseline = buildMemoryPackWithTrace(store, QUERY, 10, 512);
+	const full = render(baseline, labeled);
+	expect(full.pack_text).toContain(`For validation on lint 2: ${CURRENT}`);
+	expect(full.pack_text).toContain(`For validation on lint 2: ${RATIONALE}`);
+	expect(full.pack_text.includes(OLD)).toBe(mode === "label");
+	expect(full.item_ids.includes(old.id)).toBe(mode === "label");
+	expect(full.item_ids).toContain(other.id);
+	assertRenderedOffsets(full);
+	for (const budget of [full.pack_tokens - 1, Math.floor(full.pack_tokens / 2)]) {
+		baseline.response.metrics.token_budget = budget;
+		expect(render(baseline, labeled)).toEqual(render(baseline, omitted));
+	}
+});
 
 function twoReplacements(firstText: string, secondText: string): LearningShadowPackSnapshot {
 	const replacements = [firstText, secondText].map((text, index) => {
