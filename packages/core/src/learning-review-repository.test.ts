@@ -1,0 +1,524 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beginLearningAccess } from "./learning-access.js";
+import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import {
+	beginLearningReview,
+	type LearningReviewDecisionInput,
+	type LearningReviewInput,
+} from "./learning-review-repository.js";
+import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
+import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
+import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import {
+	applySchemaMigrations,
+	assertStoreUsableByThisCodemem,
+	SCHEMA_MIGRATIONS,
+} from "./schema-migrations.js";
+import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
+import { MemoryStore } from "./store.js";
+
+const REPO = "fixture/repository";
+const OTHER = "fixture/other";
+const NOW = "2026-01-01T00:00:00.000Z";
+const END = "2026-01-02T00:00:00.000Z";
+const PREPARATION = {
+	coordinatorId: "fixture",
+	groupId: "local",
+	generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+};
+const TABLES = [
+	"project_learning_review_proposals",
+	"project_learning_review_dependencies",
+	"project_learning_review_decisions",
+];
+const CONDITION: LearningApplicability = {
+	version: 1,
+	projectKey: REPO,
+	taskKey: "build",
+	branch: null,
+	tool: null,
+	toolVersion: null,
+	environment: null,
+	validFrom: NOW,
+	validUntil: END,
+};
+
+let directory: string;
+let path: string;
+let store: MemoryStore;
+const open = () => new MemoryStore(path, { keysDir: join(directory, "keys") });
+const counts = (db = store.db) =>
+	TABLES.map((table) => db.prepare(`SELECT count(*) FROM ${table}`).pluck().get());
+const review = (repository = REPO) => beginLearningReview(store, repository);
+
+beforeEach(() => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(NOW));
+	directory = mkdtempSync(join(tmpdir(), "learning-review-"));
+	path = join(directory, "review.sqlite");
+	store = open();
+});
+
+afterEach(() => {
+	if (store.db.open) store.close();
+	rmSync(directory, { recursive: true, force: true });
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
+});
+
+function seed(text: string, repository = REPO, rootInteractionId?: string) {
+	const sessionId = Number(
+		store.db
+			.prepare("INSERT INTO sessions(started_at, project, metadata_json) VALUES (?, 'fixture', ?)")
+			.run(NOW, JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repository })).lastInsertRowid,
+	);
+	const id = store.remember(
+		sessionId,
+		"decision",
+		`Review source ${sessionId}`,
+		text,
+		0.5,
+		[],
+		{
+			actor_id: store.actorId,
+			visibility: "private",
+		},
+		{ replicate: false },
+	);
+	const identity = store.db
+		.prepare<[number], { memoryImportKey: string; memoryRev: number }>(
+			"SELECT import_key AS memoryImportKey, rev AS memoryRev FROM memory_items WHERE id = ?",
+		)
+		.get(id);
+	if (!identity) throw new Error("Missing test source");
+	const source: LearningProvenance = {
+		span: { ...identity, field: "body_text", start: 0, end: text.length },
+		origin: "correction",
+		eventId: `event-${id}`,
+		rootInteractionId: rootInteractionId ?? `root-${id}`,
+		sessionKey: null,
+	};
+	return { id, source, repository, sessionId };
+}
+
+function claim(
+	primary: ReturnType<typeof seed>,
+	inputs: {
+		condition?: LearningApplicability | null;
+		evidence?: ReturnType<typeof seed>;
+	} = {},
+) {
+	const access = beginLearningAccess(store, primary.repository);
+	const { id, source, repository } = primary;
+	const sourceProofs = [primary, ...(inputs.evidence ? [inputs.evidence] : [])].map(
+		({ source: span }) => {
+			const read = access.readSource(span.span, span);
+			if (!read) throw new Error("Test source was ineligible");
+			return read.proof;
+		},
+	);
+	const scope =
+		inputs.condition === undefined ? { ...CONDITION, projectKey: repository } : inputs.condition;
+	return access.write({
+		claim: { claimKey: `fixture-${id}`, claimRev: 1, source },
+		sourceProofs,
+		evidence: inputs.evidence ? [{ stance: "opposes", source: inputs.evidence.source }] : [],
+		applicability: scope ? [scope] : [],
+	});
+}
+
+function input(
+	revisionId: string,
+	overrides: Partial<LearningReviewInput> = {},
+): LearningReviewInput {
+	return {
+		lessonKey: "private-lesson-label",
+		presentationKey: "private-display-label",
+		channel: "review",
+		dependencies: [{ claimRevisionId: revisionId, applicabilityVersion: 1, role: "supports" }],
+		...overrides,
+	};
+}
+
+function register(request: LearningReviewInput) {
+	const result = review().register(request);
+	if (!result) throw new Error("Expected eligible fixture proposal");
+	return result;
+}
+
+function decide(
+	display: string,
+	action = "dismiss",
+	version = 1,
+	snooze: number | null = null,
+	token = String(version).padStart(64, "0"),
+) {
+	return store.db
+		.prepare(`INSERT INTO project_learning_review_decisions
+		(display_revision, owner_stamp, lesson_id, evidence_id, decision_version, request_token, payload_token, action, decided_at_ms, snooze_until_ms)
+		SELECT display_revision, owner_stamp, lesson_id, evidence_id, ?, ?, ?, ?, ?, ?
+		FROM project_learning_review_proposals WHERE display_revision = ?`)
+		.run(version, token, "0".repeat(64), action, Date.now(), snooze, display);
+}
+
+const request = (
+	displayRevision: string,
+	expectedVersion = 0,
+	decision: LearningReviewDecisionInput["decision"] = { action: "approve" },
+	token = expectedVersion + 1,
+): LearningReviewDecisionInput => ({
+	displayRevision,
+	expectedVersion,
+	requestToken: token.toString(16).padStart(64, "0"),
+	decision,
+});
+
+it("rejects a direct decision exactly at the expiry of a linked applicability", () => {
+	const current = register(input(claim(seed("Scoped until the cutoff"))));
+	vi.setSystemTime(new Date(END));
+	expect(() => decide(current.displayRevision)).toThrow("learning_review_stale_revision");
+	expect(counts()).toEqual([1, 1, 0]);
+});
+
+it("samples the decision clock only after acquiring the write transaction", () => {
+	const current = register(input(claim(seed("Scope expires at lock acquisition"))));
+	const repository = review();
+	const clock = vi
+		.spyOn(Date, "now")
+		.mockImplementation(() => Date.parse(store.db.inTransaction ? END : NOW));
+	try {
+		expect(repository.recordDecision(request(current.displayRevision))).toBeNull();
+		expect(counts()).toEqual([1, 1, 0]);
+	} finally {
+		clock.mockRestore();
+	}
+	expect(() =>
+		store.db.transaction(() => repository.recordDecision(request(current.displayRevision)))(),
+	).toThrow("learning_review_requires_immediate_transaction");
+});
+
+it("refuses a decision from a repository opened before an owner generation switch", () => {
+	const current = register(input(claim(seed("Old owner"))));
+	const stale = review();
+	ensureLocalIdentitySwitchSchema(store.db);
+	store.db
+		.prepare(
+			"INSERT INTO local_identity_generation (id, actor_id, generation, updated_at) VALUES (1, ?, 2, ?)",
+		)
+		.run("replacement-owner", NOW);
+	expect(() => stale.recordDecision(request(current.displayRevision))).toThrow(
+		SemanticIdentityChangedError,
+	);
+	expect(() => stale.getCurrent(current.displayRevision)).toThrow(SemanticIdentityChangedError);
+	expect(counts()).toEqual([1, 1, 0]);
+});
+
+it("refuses a decision after nested evidence loses local provenance even if the display still exists", () => {
+	const nested = seed("Nested evidence");
+	const current = register(input(claim(seed("Primary claim"), { evidence: nested })));
+	store.db
+		.transaction(() =>
+			recordForeignMemoryRevision(store.db, nested.source.span.memoryImportKey, "import"),
+		)
+		.immediate();
+	expect(counts()).toEqual([1, 1, 0]);
+	expect(review().recordDecision(request(current.displayRevision))).toBeNull();
+	expect(counts()).toEqual([1, 1, 0]);
+});
+
+it("replays a current decision once and rejects incompatible reuse of the same request", () => {
+	const current = register(input(claim(seed("Review a current display"))));
+	const repository = review();
+	const first = repository.recordDecision(request(current.displayRevision));
+	expect(first).toMatchObject({
+		displayRevision: current.displayRevision,
+		status: "approved",
+		version: 1,
+	});
+	expect(repository.recordDecision(request(current.displayRevision))).toEqual(first);
+	expect(counts()).toEqual([1, 1, 1]);
+	expect(
+		repository.recordDecision(request(current.displayRevision, 0, { action: "dismiss" })),
+	).toBeNull();
+});
+
+it("rejects stale concurrent versions and does not replay a superseded approval", () => {
+	const current = register(input(claim(seed("Concurrent decisions"))));
+	const repository = review();
+	const secondHandle = open();
+	try {
+		const second = beginLearningReview(secondHandle, REPO);
+		const approve = request(current.displayRevision);
+		expect(second.getState(current.displayRevision)).toMatchObject({
+			status: "pending",
+			version: 0,
+		});
+		expect(repository.recordDecision(approve)).toMatchObject({ status: "approved", version: 1 });
+		expect(
+			second.recordDecision(request(current.displayRevision, 0, { action: "dismiss" }, 7)),
+		).toBeNull();
+		expect(
+			second.recordDecision(request(current.displayRevision, 1, { action: "undo" })),
+		).toMatchObject({ status: "pending", version: 2 });
+		expect(repository.recordDecision(approve)).toBeNull();
+		expect(repository.getState(current.displayRevision)).toMatchObject({
+			status: "pending",
+			version: 2,
+		});
+	} finally {
+		secondHandle.close();
+	}
+});
+
+it("binds corrections to a fresh review before approval and compares the full correction on retries", () => {
+	const draft = input(claim(seed("Original evidence")));
+	const first = register(draft);
+	const repository = review();
+	const correction = { action: "correct", correction: "Run check before deployment." } as const;
+	const correct = request(first.displayRevision, 0, correction);
+	expect(repository.recordDecision(correct)).toMatchObject({
+		status: "corrected",
+		version: 1,
+		correction: correction.correction,
+		approvalNeedsRefresh: true,
+	});
+	expect(repository.recordDecision(correct)?.version).toBe(1);
+	expect(
+		repository.recordDecision(
+			request(first.displayRevision, 0, { ...correction, correction: "Different text" }),
+		),
+	).toBeNull();
+	expect(repository.recordDecision(request(first.displayRevision, 1))).toBeNull();
+	const snoozeUntilMs = Date.parse(NOW) + 100;
+	repository.recordDecision(request(first.displayRevision, 1, { action: "snooze", snoozeUntilMs }));
+	vi.setSystemTime(snoozeUntilMs);
+	expect(repository.getState(first.displayRevision)).toMatchObject({
+		status: "pending",
+		approvalNeedsRefresh: true,
+	});
+	expect(repository.recordDecision(request(first.displayRevision, 2))).toBeNull();
+	const next = register({ ...draft, presentationKey: "review the correction" });
+	expect(repository.getState(next.displayRevision)).toMatchObject({
+		status: "pending",
+		correction: correction.correction,
+		approvalNeedsRefresh: false,
+		version: 2,
+	});
+	expect(repository.recordDecision(correct)).toBeNull();
+	expect(repository.recordDecision(request(next.displayRevision, 2))?.status).toBe("approved");
+	expect(
+		repository.recordDecision(request(next.displayRevision, 3, { action: "undo" })),
+	).toMatchObject({ status: "pending", correction: null, version: 4 });
+});
+
+it("strictly narrows scopes and preserves earlier restrictions when a later patch omits them", () => {
+	const draft = input(claim(seed("Scoped evidence")));
+	const first = register(draft);
+	const repository = review();
+	const narrow = (
+		version: number,
+		scope: { taskKey?: string; branch?: string; tool?: string; toolVersion?: string },
+	) =>
+		repository.recordDecision(request(first.displayRevision, version, { action: "narrow", scope }));
+	expect(narrow(0, { taskKey: "build" })).toBeNull();
+	expect(narrow(0, { taskKey: "test", branch: "main" })).toBeNull();
+	expect(narrow(0, { toolVersion: "1" })).toBeNull();
+	const move = { branch: "main", projectKey: OTHER };
+	expect(() => narrow(0, move)).toThrow("learning_review_invalid_decision");
+	expect(narrow(0, { branch: "main" })).toMatchObject({
+		status: "narrowed",
+		scope: { branch: "main" },
+		version: 1,
+	});
+	expect(narrow(0, { branch: "other" })).toBeNull();
+	expect(narrow(1, { branch: "other", tool: "builder" })).toBeNull();
+	const narrower = narrow(1, { tool: "builder", toolVersion: "3" });
+	expect(narrower).toMatchObject({
+		scope: { branch: "main", tool: "builder", toolVersion: "3" },
+		version: 2,
+	});
+	expect(narrow(1, { toolVersion: "3", tool: "builder" })).toEqual(narrower);
+	expect(narrow(1, { tool: "builder", toolVersion: "4" })).toBeNull();
+	expect(repository.recordDecision(request(first.displayRevision, 2))).toBeNull();
+	const next = register({ ...draft, presentationKey: "review the narrowed scope" });
+	expect(repository.getState(next.displayRevision)).toMatchObject({
+		status: "pending",
+		scope: { branch: "main", tool: "builder", toolVersion: "3" },
+		version: 2,
+	});
+	expect(repository.recordDecision(request(next.displayRevision, 2))?.status).toBe("approved");
+});
+
+function loseProvenance(source: ReturnType<typeof seed>) {
+	store.db
+		.transaction(() =>
+			recordForeignMemoryRevision(store.db, source.source.span.memoryImportKey, "import"),
+		)
+		.immediate();
+}
+
+it.each([true, false])(
+	"requires all cumulative narrowing sources to remain eligible (%s)",
+	(eligible) => {
+		const original = seed("First restriction", REPO, "shared-root");
+		const repository = review();
+		const first = register(input(claim(original)));
+		expect(
+			repository.recordDecision(
+				request(first.displayRevision, 0, {
+					action: "narrow",
+					scope: { branch: "stable" },
+				}),
+			)?.status,
+		).toBe("narrowed");
+		const draft = input(claim(seed("Second restriction", REPO, "shared-root")));
+		const second = register(draft);
+		expect(
+			repository.recordDecision(
+				request(second.displayRevision, 1, {
+					action: "narrow",
+					scope: { environment: "staging" },
+				}),
+			)?.scope,
+		).toEqual({ branch: "stable", environment: "staging" });
+		const current = register({ ...draft, presentationKey: "review both restrictions" });
+		const approve = request(current.displayRevision, 2);
+		if (!eligible) {
+			loseProvenance(original);
+			expect(repository.getCurrent(current.displayRevision)).not.toBeNull();
+			expect(repository.getState(current.displayRevision)).toBeNull();
+			expect(repository.recordDecision(approve)).toBeNull();
+			return;
+		}
+		expect(repository.getState(current.displayRevision)?.scope).toEqual({
+			branch: "stable",
+			environment: "staging",
+		});
+		expect(repository.recordDecision(approve)?.status).toBe("approved");
+		repository.recordDecision(request(current.displayRevision, 3, { action: "undo" }));
+		loseProvenance(original);
+		expect(repository.getState(current.displayRevision)).toMatchObject({
+			status: "pending",
+			scope: null,
+			version: 4,
+		});
+	},
+);
+
+it.each(["erase", "withdraw", "remap"] as const)(
+	"purges proposals and decisions on nested evidence %s with raw foreign keys off",
+	(change) => {
+		const supporting = seed("Claim source");
+		const opposing = seed("Linked opposing source");
+		const first = claim(supporting, { evidence: opposing });
+		const current = register(input(first));
+		decide(current.displayRevision);
+		const raw = new Database(path);
+		try {
+			raw.pragma("foreign_keys=OFF");
+			raw.pragma("recursive_triggers=OFF");
+			if (change === "erase") raw.prepare("DELETE FROM memory_items WHERE id = ?").run(opposing.id);
+			else if (change === "withdraw")
+				raw.prepare("UPDATE memory_items SET scope_id = 'withdrawn' WHERE id = ?").run(opposing.id);
+			else
+				raw
+					.prepare("UPDATE sessions SET metadata_json = '{}' WHERE id = ?")
+					.run(opposing.sessionId);
+			expect(counts(raw)).toEqual([0, 0, 0]);
+		} finally {
+			raw.close();
+		}
+		expect(review().getCurrent(current.displayRevision)).toBeNull();
+	},
+);
+
+it("cleans the whole decision stream if a later reversal loses its source", () => {
+	const first = seed("Original", REPO, "same-root-for-undo");
+	const second = seed("Paraphrase", REPO, "same-root-for-undo");
+	decide(register(input(claim(first))).displayRevision);
+	decide(register(input(claim(second))).displayRevision, "undo", 2);
+	store.db.prepare("UPDATE memory_items SET body_text = 'edited' WHERE id = ?").run(second.id);
+	expect(counts()).toEqual([1, 1, 0]);
+});
+
+it("purges the user-authored correction and restriction with their last eligible source", () => {
+	const source = seed("Source for amendments");
+	const { displayRevision } = register(input(claim(source)));
+	const repository = review();
+	const correction = "Use the new check.";
+	expect(
+		repository.recordDecision(request(displayRevision, 0, { action: "correct", correction }))
+			?.correction,
+	).toBe(correction);
+	expect(
+		repository.recordDecision(
+			request(displayRevision, 1, { action: "narrow", scope: { branch: "stable" } }),
+		)?.scope,
+	).toEqual({ branch: "stable" });
+	const payloads = store.db
+		.prepare(
+			"SELECT correction, scope_json FROM project_learning_review_decisions ORDER BY decision_version",
+		)
+		.all();
+	expect(payloads).toEqual([
+		{ correction, scope_json: null },
+		{ correction: null, scope_json: '{"branch":"stable"}' },
+	]);
+	store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(source.id);
+	expect(counts()).toEqual([0, 0, 0]);
+	expect(repository.getState(displayRevision)).toBeNull();
+});
+
+it("purges review data through the existing offline converter and still erases on the converted names", () => {
+	decide(register(input(claim(seed("Before transition")))).displayRevision);
+	store.close();
+	prepareOfflineScopeServingStore(path, PREPARATION, []);
+	store = open();
+	expect(counts()).toEqual([0, 0, 0]);
+	const converted = seed("After transition");
+	decide(register(input(claim(converted))).displayRevision);
+	store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(converted.id);
+	expect(counts()).toEqual([0, 0, 0]);
+	expect(store.db.pragma("foreign_key_check")).toEqual([]);
+});
+
+it.each([false, true])(
+	"adds step 3 without a gate on either storage shape (converted first: %s)",
+	(converted) => {
+		// Recreate a released step-2 fixture. No production file can take this path.
+		store.db.exec(`
+		DROP TRIGGER project_learning_purge_erased_retry;
+		DROP TRIGGER project_learning_purge_changed_retry;
+		DROP TABLE project_learning_retry_slots;
+		DROP TRIGGER project_learning_checkpoint_insert_generation;
+		DROP TRIGGER project_learning_checkpoint_update_generation;
+		ALTER TABLE learning_checkpoints DROP COLUMN last_write_generation;
+		DROP TRIGGER project_learning_review_added_passage;
+		DROP TRIGGER project_learning_review_purge_claim;
+		DROP TABLE project_learning_review_decisions;
+		DROP TABLE project_learning_review_dependencies;
+		DROP TABLE project_learning_review_proposals;
+		DELETE FROM schema_migrations WHERE id >= 3;`);
+		store.close();
+		if (converted) prepareOfflineScopeServingStore(path, PREPARATION, []);
+		store = open();
+		const previous = SCHEMA_MIGRATIONS.slice(0, 2);
+		expect(() => assertStoreUsableByThisCodemem(store.db, previous)).not.toThrow();
+		expect(applySchemaMigrations(store.db, previous)).toEqual([]);
+		expect(
+			store.db
+				.prepare("SELECT blocks_older_releases FROM schema_migrations WHERE id = 3")
+				.pluck()
+				.get(),
+		).toBe(0);
+		decide(register(input(claim(seed("On the upgraded schema")))).displayRevision);
+		expect(counts()).toEqual([1, 1, 1]);
+		expect(store.db.pragma("foreign_key_check")).toEqual([]);
+	},
+);
