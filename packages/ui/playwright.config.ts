@@ -62,6 +62,8 @@ export default defineConfig({
 		cwd: import.meta.dirname,
 		url: "http://127.0.0.1:38923/gallery.html",
 		reuseExistingServer: false,
+		// Let Vite release its command lock before the next Playwright run starts.
+		gracefulShutdown: { signal: "SIGINT", timeout: 5_000 },
 		timeout: 60_000,
 	},
 });
