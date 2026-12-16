@@ -1,9 +1,7 @@
 // Files that change how tests run rather than what they test. Vitest's import trace cannot
 // see them, so pull request test selection runs every test when one of them changes.
 //
-// Vitest's own defaults (`**/{vitest,vite}.config.*/**`) only match files inside a directory
-// named like a config, never the config file itself, and `**/vitest.*.config.*` does not
-// match `vitest.config.ts`. These patterns match the files.
+// Include named configs such as vitest.node.config.ts as well as the default config files.
 export const TEST_CONFIG_TRIGGERS = [
 	// Root and package test configs.
 	"**/vitest.config.*",

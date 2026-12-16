@@ -31,6 +31,7 @@ const parallelArgs = [
 	"exec",
 	"vitest",
 	"run",
+	"--maxWorkers=4",
 	"--testTimeout",
 	"10000",
 	"--exclude",
@@ -345,7 +346,7 @@ describe("CI test scheduling contract", () => {
 		);
 		assert.equal(scripts.test, "pnpm exec vitest run");
 		assert.equal(scripts["test:watch"], "pnpm exec vitest");
-		assert.match(config, /maxWorkers: process\.env\.CI \? 4 : undefined/u);
+		assert.doesNotMatch(config, /\bmaxWorkers\b/u);
 		assert.doesNotMatch(
 			scripts["test:ci"],
 			/testTimeout|passWithNoTests|--testNamePattern|--no-file-parallelism/u,
@@ -399,11 +400,11 @@ it("preserves complete parallel and isolated suite coverage through reusable ali
 	// Act
 	const parallel = scripts["test:ci:parallel"];
 	const isolated = scripts["test:ci:isolated"];
-	// Assert: only the parallel phase sets a longer default deadline.
+	// The CLI limit reaches every project. Only the parallel phase uses a longer deadline.
 	assert.equal(scripts["test:ci"], "pnpm run test:ci:parallel && pnpm run test:ci:isolated");
 	assert.equal(
 		parallel,
-		'pnpm exec vitest run --testTimeout 10000 --exclude "**/coordinator-legacy-completion-owner-proof.test.ts" --project "!cloudflare-coordinator-worker"',
+		'pnpm exec vitest run --maxWorkers=4 --testTimeout 10000 --exclude "**/coordinator-legacy-completion-owner-proof.test.ts" --project "!cloudflare-coordinator-worker"',
 	);
 	assert.equal(isolated, `pnpm exec vitest run ${heavyTest} --maxWorkers=1`);
 });

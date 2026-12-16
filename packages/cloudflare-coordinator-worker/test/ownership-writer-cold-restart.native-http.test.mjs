@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { readD1Migrations } from "@cloudflare/vitest-pool-workers";
+import { readD1Migrations } from "@cloudflare/vitest-plugin";
 // Node type stripping cannot follow the worker re-export's `.js` specifier, so load core's map directly.
 import { RELAY_ADMISSION_TABLE_KEYS } from "../../core/src/relay-admission-table-keys-test-fixtures.ts";
 

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { readD1Migrations } from "@cloudflare/vitest-pool-workers";
+import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { AUTH_LINK_AUTHORITY_CUTOVER_STATEMENTS } from "@codemem/core";
 
 const require = createRequire(new URL("../package.json", import.meta.url));

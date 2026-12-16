@@ -1,4 +1,4 @@
-import type { D1Migration } from "@cloudflare/vitest-pool-workers/config";
+import type { D1Migration } from "@cloudflare/vitest-plugin";
 import type { CloudflareCoordinatorEnv } from "../src/index.js";
 import type { RelayRealm } from "../src/relay-realm.js";
 import type { RelayHealthTestObject } from "./relay-health-do-object.js";
