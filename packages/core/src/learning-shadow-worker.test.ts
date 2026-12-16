@@ -67,6 +67,21 @@ it("persists the first rescan deadline for a legacy cursor across idle restart",
 	expect((await run(schedule)).coverage.recorded).toBe(1);
 });
 
+it("visits new evidence after the sweep boundary consumes the final visit", async () => {
+	for (const text of ["One", "Two", "Three"]) add(text);
+	let now = Date.parse(TIME);
+	const schedule = { now: () => now, rescanEveryMs: 100 };
+	await run(schedule);
+	add("Fourth");
+	now += 100;
+	expect((await run({ ...schedule, batchSize: 1 })).status).toBe("budget_exhausted");
+	store.close();
+	store = open();
+	now += 100;
+	expect((await run({ ...schedule, batchSize: 1 })).coverage.recorded).toBe(1);
+	expect(claims()).toHaveLength(4);
+});
+
 it("waits a full interval after a forward batch finishes an interrupted sweep", async () => {
 	const late = add("Late evidence");
 	links.clear();
