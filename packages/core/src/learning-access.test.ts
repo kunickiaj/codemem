@@ -3,8 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { type IngestOptions, ingest } from "./ingest-pipeline.js";
 import { beginLearningAccess } from "./learning-access.js";
-import { withCaptureBatch } from "./learning-capture.js";
+import {
+	captureTransaction,
+	insertWithCaptureCheck,
+	withCaptureBatch,
+} from "./learning-capture.js";
 import { rewindCaptureCheck } from "./learning-capture-fixtures.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
@@ -48,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.useRealTimers();
+	vi.unstubAllEnvs();
 	if (store.db.open) store.close();
 	rmSync(directory, { recursive: true, force: true });
 });
@@ -785,9 +791,14 @@ it.each(["legacy", "converted"])(
 	},
 );
 
-it.each(["legacy", "converted"])(
-	"rejects capture after an unobserved same-connection deletion with unchanged versions in %s format",
-	(shape) => {
+it.each([
+	["legacy", "batch"],
+	["converted", "batch"],
+	["legacy", "committed"],
+	["converted", "committed"],
+])(
+	"rejects capture after an unobserved same-connection deletion with unchanged versions in %s format (%s)",
+	(shape, mode) => {
 		if (shape === "converted") {
 			store.close();
 			prepareOfflineScopeServingStore(path, PREPARATION, []);
@@ -822,32 +833,38 @@ it.each(["legacy", "converted"])(
 				"SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ? ORDER BY rowid",
 			)
 			.all(table);
-		db.transaction(() =>
-			withCaptureBatch(db, () => {
-				// Warm the same outer transaction that will see the missing source.
-				capture("First batch capture");
-				capture("Second batch capture");
-				expect(
-					db.prepare("SELECT before_count FROM project_learning_capture_check").pluck().get(),
-				).toBeTypeOf("number");
-				// Simulate a writer with triggers disabled on this disposable handle. Restore
-				// the schema cookie so neither SQLite version exposes the missing source.
-				for (const { name } of triggers) db.exec(`DROP TRIGGER "${name.replaceAll('"', '""')}"`);
-				expect(
-					db.prepare("DELETE FROM memory_items WHERE import_key = 'local-target'").run().changes,
-				).toBe(1);
-				for (const { sql } of triggers) db.exec(sql);
-				db.unsafeMode(true);
-				try {
-					db.pragma(`schema_version = ${version}`);
-				} finally {
-					db.unsafeMode(false);
-				}
-				expect(db.pragma("schema_version", { simple: true })).toBe(version);
-				expect(db.pragma("data_version", { simple: true })).toBe(data);
-				expect(() => capture("Later batch capture")).toThrow("learning_source_replacement");
-			}),
-		).immediate();
+		const removeSource = () => {
+			// Simulate a writer with triggers disabled on this disposable handle. Restore
+			// the schema cookie so neither SQLite version exposes the missing source.
+			for (const { name } of triggers) db.exec(`DROP TRIGGER "${name.replaceAll('"', '""')}"`);
+			expect(
+				db.prepare("DELETE FROM memory_items WHERE import_key = 'local-target'").run().changes,
+			).toBe(1);
+			for (const { sql } of triggers) db.exec(sql);
+			db.unsafeMode(true);
+			try {
+				db.pragma(`schema_version = ${version}`);
+			} finally {
+				db.unsafeMode(false);
+			}
+		};
+		if (mode === "committed") {
+			db.transaction(removeSource).immediate();
+		} else {
+			db.transaction(() =>
+				withCaptureBatch(db, () => {
+					capture("First batch capture");
+					capture("Second batch capture");
+					expect(
+						db.prepare("SELECT before_count FROM project_learning_capture_check").pluck().get(),
+					).toBeTypeOf("number");
+					removeSource();
+					expect(db.pragma("schema_version", { simple: true })).toBe(version);
+					expect(db.pragma("data_version", { simple: true })).toBe(data);
+					expect(() => capture("Later batch capture")).toThrow("learning_source_replacement");
+				}),
+			).immediate();
+		}
 		expect(db.prepare("SELECT 1 FROM project_learning_capture_check").get()).toBeUndefined();
 		expect(db.pragma("schema_version", { simple: true })).toBe(version);
 		expect(db.pragma("data_version", { simple: true })).toBe(data);
@@ -956,6 +973,162 @@ it.each(["before", "after"])(
 		expect(beginLearningAccess(store, REPO).select(CLAIM_KEY)).toHaveLength(1);
 	},
 );
+
+it.each(["legacy", "converted"])(
+	"checks replacements on the first warm insert in %s format",
+	(shape) => {
+		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+		}
+		const source = fixtureDedupSource("warm-target");
+		const access = beginLearningAccess(store, REPO);
+		write(access, batch(source));
+		const db = store.db;
+		db.pragma("recursive_triggers = OFF");
+		const row = db
+			.prepare<[], { id: number; session_id: number }>(
+				"SELECT id, session_id FROM memory_items WHERE import_key = 'warm-target'",
+			)
+			.get();
+		if (!row) throw new Error("Missing replacement target");
+		for (const id of [row.id, row.id + 100]) {
+			store.remember(row.session_id, "decision", `Prime ${id}`, "Local fixture");
+			const replace = () =>
+				insertWithCaptureCheck(db, () => {
+					expect(db.prepare("SELECT phase FROM project_learning_capture_check").pluck().get()).toBe(
+						"reuse",
+					);
+					db.prepare(`INSERT OR REPLACE ${keyedInserts("memory_items")}
+				SELECT ?, session_id, kind, title, body_text, created_at, updated_at,
+					visibility, workspace_id, dedup_key, active
+				FROM memory_items WHERE import_key = 'warm-target'`).run(id);
+					return id;
+				});
+			expect(() => captureTransaction(db, replace)).toThrow("learning_source_replacement");
+			expect(access.select(CLAIM_KEY)).toHaveLength(1);
+		}
+	},
+);
+
+function traceCaptureChecks() {
+	// Observe the choice before the insert's change counter snapshot. No writes
+	// between captures, and a failed transaction rolls back its trace too.
+	store.db.exec(`CREATE TEMP TABLE capture_trace(reused INTEGER);
+		CREATE TEMP TRIGGER trace_capture AFTER UPDATE OF phase ON project_learning_capture_check
+		WHEN NEW.phase = 'verified' BEGIN
+			INSERT INTO capture_trace VALUES (NEW.before_count IS NOT NULL);
+		END`);
+	return () => store.db.prepare("SELECT reused FROM capture_trace ORDER BY rowid").pluck().all();
+}
+
+it.each(["legacy", "converted"])(
+	"publishes only successful owned capture commits in %s format",
+	(shape) => {
+		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+		}
+		const db = store.db;
+		const session = Number(
+			db.prepare("INSERT INTO sessions(started_at,project) VALUES (?,?)").run(CLOCK, REPO)
+				.lastInsertRowid,
+		);
+		const trace = traceCaptureChecks();
+		const capture = (title: string) => store.remember(session, "decision", title, "Body");
+		db.exec(`PRAGMA foreign_keys = ON;
+		CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY);
+		CREATE TEMP TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+		CREATE TEMP TRIGGER fail_commit AFTER INSERT ON memory_items WHEN NEW.title = 'Failed commit'
+		BEGIN INSERT INTO child VALUES (1); END;`);
+		capture("Cold start");
+		store.rememberForUser(session, "decision", "Owned capture", "Body");
+		expect(trace()).toEqual([0, 1]);
+		expect(() => capture("Failed commit")).toThrow(/FOREIGN KEY/);
+		expect(db.inTransaction).toBe(false);
+		expect(
+			db.prepare("SELECT id FROM memory_items WHERE title = 'Failed commit'").get(),
+		).toBeUndefined();
+		capture("After commit failure");
+		capture("Next capture");
+		expect(trace()).toEqual([0, 1, 0, 1]);
+		expect(() =>
+			db
+				.transaction(() => {
+					capture("Outer rollback");
+					throw new Error("discard capture");
+				})
+				.immediate(),
+		).toThrow("discard capture");
+		capture("After outer rollback");
+		store.endSession(session, { post: "complete" });
+		capture("After session write");
+		db.exec(`CREATE TEMP TRIGGER extra_session_write AFTER UPDATE ON sessions
+		BEGIN INSERT INTO parent VALUES(1); END`);
+		store.endSession(session, { post: "changed" });
+		capture("After extra write");
+		expect(trace()).toEqual([0, 1, 0, 1, 0, 1, 0]);
+		expect(db.prepare("SELECT 1 FROM project_learning_capture_check").get()).toBeUndefined();
+	},
+);
+
+it("reuses the first insert across real ingest commits but rechecks after a peer write", async () => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	vi.stubEnv("CODEMEM_CAPTURE_ROUTING", "0");
+	const trace = traceCaptureChecks();
+	const flush = (name: string) =>
+		ingest(
+			{
+				cwd: directory,
+				project: REPO,
+				events: [
+					{ type: "user_prompt", prompt_text: `Investigate worker ${name}`, timestamp: CLOCK },
+					{
+						type: "tool.execute.after",
+						tool: "read",
+						args: { filePath: "queue.ts" },
+						result: "Shared deadline",
+						timestamp: CLOCK,
+					},
+				],
+				sessionContext: { source: "opencode", streamId: name },
+			},
+			store,
+			{
+				storeSummary: false,
+				observer: {
+					observe: async () => ({
+						raw: `<observation><type>discovery</type><title>Worker ${name} shares the queue deadline</title>
+					<narrative>The shared deadline affects all retries on worker ${name}.</narrative></observation>`,
+						parsed: null,
+						provider: "test",
+						model: "fixture",
+					}),
+					getStatus: () => ({
+						provider: "test",
+						model: "fixture",
+						runtime: "test",
+						auth: { source: "none", type: "none", hasToken: false },
+					}),
+				},
+			} as unknown as IngestOptions,
+		);
+	await flush("alpha");
+	await flush("beta");
+	expect(trace()).toEqual([0, 1]);
+	const peer = new Database(path, { fileMustExist: true });
+	try {
+		peer.exec("UPDATE sessions SET ended_at = 'peer'");
+	} finally {
+		peer.close();
+	}
+	await flush("gamma");
+	expect(trace()).toEqual([0, 1, 0]);
+});
 
 it("protects equal REAL and INTEGER session values at the signed 64-bit boundary", () => {
 	const target = fixtureDedupSource("min-integer");

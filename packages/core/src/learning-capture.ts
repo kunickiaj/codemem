@@ -1,12 +1,83 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
+import { repositoryDiscoveryRevision } from "./repository-discovery-index.js";
 
 interface CaptureCheck {
-	token: string;
+	// A committed check has no live row in the transaction-local table.
+	token: string | null;
 	expected: bigint;
 }
 
-const batches = new WeakMap<Database, { check?: CaptureCheck }>();
+interface CommittedCheck {
+	version: number;
+	expected: bigint;
+	discovery: number | null;
+}
+
+interface Batch {
+	check?: CaptureCheck;
+}
+
+const batches = new WeakMap<Database, Batch>();
+const committed = new WeakMap<Database, CommittedCheck>();
+
+function finishCheck(db: Database, batch: Batch, version: number): CommittedCheck | undefined {
+	const check = batch.check;
+	if (check?.token) {
+		const receipt = db
+			.prepare("DELETE FROM project_learning_capture_check WHERE token = ? AND phase = 'verified'")
+			.run(check.token);
+		// Include the exact receipt deletion, never absorb an unexpected tail write.
+		const expected = check.expected + 1n;
+		if (receipt.changes === 1 && expected === changes(db)) {
+			return { version, expected, discovery: repositoryDiscoveryRevision(db) };
+		}
+	}
+	db.exec("DELETE FROM project_learning_capture_check");
+	return undefined;
+}
+
+/** Only publish after our own COMMIT succeeds. A nested RELEASE is not a commit. */
+export function captureTransaction<T>(db: Database, write: () => T): T {
+	if (db.inTransaction) return db.transaction(write).immediate();
+	const prior = committed.get(db);
+	committed.delete(db);
+	let next: CommittedCheck | undefined;
+	const result = db
+		.transaction(() => {
+			// data_version only detects *other* connections. Read it under the write lock.
+			const version = db.pragma("data_version", { simple: true }) as number;
+			const batch: Batch = {};
+			if (prior && prior.version === version && prior.expected === changes(db)) {
+				batch.check = { token: null, expected: prior.expected };
+			}
+			batches.set(db, batch);
+			try {
+				const value = write();
+				next = finishCheck(db, batch, version);
+				return value;
+			} finally {
+				batches.delete(db);
+			}
+		})
+		.immediate();
+	if (next && !db.inTransaction && next.expected === changes(db)) committed.set(db, next);
+	return result;
+}
+
+/** Only an autocommitted session write can advance the between-transaction count. */
+export function accountSessionWrite(db: Database, rows: number): void {
+	const prior = committed.get(db);
+	if (!prior) return;
+	committed.delete(db);
+	if (db.inTransaction || rows !== 1 || prior.discovery === null) return;
+	// The discovery trigger increments its revision for each new or edited session.
+	// Require evidence for that second write rather than allowing an arbitrary delta.
+	const discovery = repositoryDiscoveryRevision(db);
+	if (discovery !== prior.discovery + 1 || !Number.isSafeInteger(discovery)) return;
+	const expected = prior.expected + 2n;
+	if (expected === changes(db)) committed.set(db, { ...prior, expected, discovery });
+}
 
 /** Only the synchronous persistence loop shares checks. A savepoint is not a batch. */
 export function withCaptureBatch<T>(db: Database, persist: () => T): T {
@@ -37,11 +108,15 @@ export function insertWithCaptureCheck(db: Database, insert: () => number): numb
 	batch.check = undefined;
 	const token = randomUUID();
 	// Rollback restores the previous token, but SQLite never rewinds total_changes().
-	const reuse = prior && prior.expected === changes(db) ? prior.token : null;
-	db.prepare(`INSERT INTO project_learning_capture_check(id, token, phase) VALUES(1, ?, 'full')
+	const reuse = prior && prior.expected === changes(db) ? prior : undefined;
+	db.prepare(`INSERT INTO project_learning_capture_check(id, token, phase) VALUES(1, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET token = excluded.token, verified_ids = '[]',
 			phase = CASE WHEN phase = 'verified' AND token = ? THEN 'reuse' ELSE 'full' END,
-			before_count = NULL`).run(token, reuse);
+			before_count = NULL`).run(
+		token,
+		reuse?.token === null ? "reuse" : "full",
+		reuse?.token ?? null,
+	);
 	const id = insert();
 	// Flush deferred FTS writes before taking the counter snapshot.
 	db.exec("SAVEPOINT capture_flush; RELEASE capture_flush");

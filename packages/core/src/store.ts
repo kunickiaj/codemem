@@ -37,7 +37,11 @@ import {
 	toJsonNullable,
 } from "./db.js";
 import { buildFilterBranchesWithContext, type OwnershipFilterContext } from "./filters.js";
-import { insertWithCaptureCheck } from "./learning-capture.js";
+import {
+	accountSessionWrite,
+	captureTransaction,
+	insertWithCaptureCheck,
+} from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
 import {
 	recordForeignMemoryRevision,
@@ -1210,11 +1214,12 @@ export class MemoryStore {
 			if (typeof repositoryIdentity === "string" && repositoryIdentity) {
 				merged[REPOSITORY_IDENTITY_METADATA_KEY] = repositoryIdentity;
 			}
-			this.d
+			const ended = this.d
 				.update(schema.sessions)
 				.set({ ended_at: now, metadata_json: toJson(merged) })
 				.where(eq(schema.sessions.id, sessionId))
 				.run();
+			accountSessionWrite(this.db, ended.changes);
 		} else {
 			this.d
 				.update(schema.sessions)
@@ -1249,16 +1254,14 @@ export class MemoryStore {
 			throw new Error("rememberForUser requires createdMemories inside a caller-owned transaction");
 		}
 		const created: CreatedMemory[] = [];
-		const memoryId = this.db
-			.transaction(() => {
-				this.assertLocalIdentityCurrent();
-				this.assertSessionScopeWritable(sessionId, metadata);
-				return this.remember(sessionId, validKind, title, bodyText, confidence, tags, metadata, {
-					...options,
-					onCreated: (identity) => created.push(identity),
-				});
-			})
-			.immediate();
+		const memoryId = captureTransaction(this.db, () => {
+			this.assertLocalIdentityCurrent();
+			this.assertSessionScopeWritable(sessionId, metadata);
+			return this.remember(sessionId, validKind, title, bodyText, confidence, tags, metadata, {
+				...options,
+				onCreated: (identity) => created.push(identity),
+			});
+		});
 		if (options.createdMemories) options.createdMemories.push(...created);
 		if (!outerTransaction && !suppressVectors) this.enqueueCommittedVectorWrites(created);
 		return memoryId;
@@ -1384,60 +1387,58 @@ export class MemoryStore {
 		let created: CreatedMemory | { existingHit: DedupHit };
 		try {
 			// Take the write lock before source-identity reads to prevent a stale snapshot at the first insert.
-			created = this.db
-				.transaction(() => {
-					const locked = this.lockedWriteScope(sessionId, provenance, {
-						kind: validKind,
-						title: safeTitle,
-						dedupKey,
-						now,
-					});
-					scopeId = locked.scopeId;
-					if (locked.existingHit) return { existingHit: locked.existingHit };
-					const importKey = this.memoryCreationImportKey(metadata, metaPayload);
-					metaPayload.import_key = importKey;
-					const id = this.insertMemoryRow({
-						session_id: sessionId,
-						kind: validKind,
-						title: safeTitle,
-						subtitle,
-						body_text: safeBody,
-						confidence,
-						tags_text: tagsText,
-						active: 1,
-						created_at: createdAt,
-						updated_at: now,
-						metadata_json: toJson(metaPayload),
-						actor_id: provenance.actor_id,
-						actor_display_name: provenance.actor_display_name,
-						visibility: provenance.visibility,
-						workspace_id: provenance.workspace_id,
-						workspace_kind: provenance.workspace_kind,
-						origin_device_id: provenance.origin_device_id,
-						origin_source: provenance.origin_source,
-						trust_state: provenance.trust_state,
-						narrative,
-						facts: toJsonNullable(facts),
-						concepts: toJsonNullable(concepts),
-						files_read: toJsonNullable(filesRead),
-						files_modified: toJsonNullable(filesModified),
-						prompt_number: promptNumber,
-						user_prompt_id: userPromptId,
-						deleted_at: null,
-						rev: 1,
-						dedup_key: dedupKey,
-						import_key: importKey,
-						scope_id: scopeId,
-						project: sessionProject,
-					});
+			created = captureTransaction(this.db, () => {
+				const locked = this.lockedWriteScope(sessionId, provenance, {
+					kind: validKind,
+					title: safeTitle,
+					dedupKey,
+					now,
+				});
+				scopeId = locked.scopeId;
+				if (locked.existingHit) return { existingHit: locked.existingHit };
+				const importKey = this.memoryCreationImportKey(metadata, metaPayload);
+				metaPayload.import_key = importKey;
+				const id = this.insertMemoryRow({
+					session_id: sessionId,
+					kind: validKind,
+					title: safeTitle,
+					subtitle,
+					body_text: safeBody,
+					confidence,
+					tags_text: tagsText,
+					active: 1,
+					created_at: createdAt,
+					updated_at: now,
+					metadata_json: toJson(metaPayload),
+					actor_id: provenance.actor_id,
+					actor_display_name: provenance.actor_display_name,
+					visibility: provenance.visibility,
+					workspace_id: provenance.workspace_id,
+					workspace_kind: provenance.workspace_kind,
+					origin_device_id: provenance.origin_device_id,
+					origin_source: provenance.origin_source,
+					trust_state: provenance.trust_state,
+					narrative,
+					facts: toJsonNullable(facts),
+					concepts: toJsonNullable(concepts),
+					files_read: toJsonNullable(filesRead),
+					files_modified: toJsonNullable(filesModified),
+					prompt_number: promptNumber,
+					user_prompt_id: userPromptId,
+					deleted_at: null,
+					rev: 1,
+					dedup_key: dedupKey,
+					import_key: importKey,
+					scope_id: scopeId,
+					project: sessionProject,
+				});
 
-					populateMemoryRefs(this.db, id, filesRead, filesModified, concepts);
+				populateMemoryRefs(this.db, id, filesRead, filesModified, concepts);
 
-					this.recordNewMemoryWrite(id, metadata, options);
+				this.recordNewMemoryWrite(id, metadata, options);
 
-					return { memoryId: id, importKey };
-				})
-				.immediate();
+				return { memoryId: id, importKey };
+			});
 		} catch (error) {
 			if (!isSameSessionDedupConstraintError(error)) throw error;
 			const existingSameSessionHit = this.findExistingDuplicateMemory(
