@@ -1304,7 +1304,8 @@ function searchFallbackResults(
 					ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
 				) AS cum_bytes
 			FROM newest
-			JOIN memory_items ON memory_items.id = newest.id
+			-- Keep newest as the outer loop so a selective filter cannot scan the active index.
+			CROSS JOIN memory_items ON memory_items.id = newest.id
 			${joinClause}
 			WHERE ${whereFilters}
 		)
