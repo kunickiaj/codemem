@@ -13,7 +13,11 @@ import { loadSqliteVec } from "./database-runtime-primitives.js";
 import { connect, connectReadOnly, ensureAdditiveSchemaCompatibility } from "./db.js";
 import { openDeviceDatabase, withOfflineDeviceDatabase } from "./device-database-open.js";
 import { bootstrapSchema } from "./schema-bootstrap.js";
-import { applySchemaMigrations, StoreNeedsNewerCodememError } from "./schema-migrations.js";
+import {
+	applySchemaMigrations,
+	SCHEMA_MIGRATIONS,
+	StoreNeedsNewerCodememError,
+} from "./schema-migrations.js";
 
 let db: InstanceType<typeof Database>;
 beforeEach(() => {
@@ -72,8 +76,8 @@ describe("opening a store that a newer codemem changed in a way this one cannot 
 			blocks_older_releases INTEGER NOT NULL DEFAULT 0
 		)`);
 		store
-			.prepare("INSERT INTO schema_migrations VALUES (1, 'from_a_newer_release', ?, 1)")
-			.run("2026-12-11T00:00:00.000Z");
+			.prepare("INSERT INTO schema_migrations VALUES (?, 'from_a_newer_release', ?, 1)")
+			.run(SCHEMA_MIGRATIONS.length + 1, "2026-12-11T00:00:00.000Z");
 		store.close();
 	});
 	afterEach(() => rmSync(directory, { recursive: true }));
