@@ -1,6 +1,7 @@
 import type { Database, Statement } from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import {
+	invalidatedLearningTables,
 	physicalSql,
 	renamedOptionalTables,
 	renamedRequiredTables,
@@ -138,6 +139,16 @@ CREATE TRIGGER project_memory_items_ad AFTER DELETE ON project_memory_items BEGI
 	VALUES('delete',old.id,old.title,old.body_text,old.tags_text);
 END;`;
 
+function invalidateLearning(db: Database, objects: Map<string, SchemaRow>): void {
+	const hasStats = objects.has("sqlite_stat1") || objects.has("sqlite_stat4");
+	for (const name of invalidatedLearningTables) {
+		if (objects.get(name)?.type !== "table") continue;
+		physicalExec(db, `DELETE FROM "${name}"`);
+		// Index samples can contain prior context even after all rows have been deleted.
+		if (hasStats) physicalExec(db, `ANALYZE "${name}"`);
+	}
+}
+
 /** Caller owns the offline window and commits proof preparation in this transaction. */
 export function installTransitionedTables(db: Database): void {
 	if (!db.inTransaction || db.pragma("locking_mode", { simple: true }) !== "exclusive")
@@ -150,6 +161,7 @@ export function installTransitionedTables(db: Database): void {
 		throw new Error("Project storage conversion requires the current device store schema.");
 	// Renames reparse every schema entry, including the vector table and its view.
 	if ([...objects.values()].some(isVec0)) ensureVecModule(db);
+	invalidateLearning(db, objects);
 
 	// FTS5 stores the external-content table name as a module argument. RENAME
 	// updates ordinary references but does not retarget that argument.

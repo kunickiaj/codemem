@@ -40,7 +40,104 @@ export interface SchemaMigration {
 }
 
 /** Every step, oldest first. Append only. */
-export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [];
+export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
+	{
+		id: 1,
+		name: "local_learning_claims",
+		up(db) {
+			// Source references deliberately have no foreign keys to memories or sessions.
+			// A separate eligibility and erasure step owns their lifecycle.
+			db.exec(`
+				CREATE TABLE learning_claim_revisions (
+					revision_id TEXT PRIMARY KEY,
+					claim_key TEXT NOT NULL,
+					claim_rev INTEGER NOT NULL CHECK (claim_rev BETWEEN 0 AND 9007199254740991),
+					memory_import_key TEXT NOT NULL,
+					memory_rev INTEGER NOT NULL CHECK (memory_rev BETWEEN 0 AND 9007199254740991),
+					field TEXT NOT NULL CHECK (field IN ('title', 'narrative', 'body_text')),
+					span_start INTEGER NOT NULL CHECK (span_start >= 0),
+					span_end INTEGER NOT NULL CHECK (span_end BETWEEN span_start + 1 AND 9007199254740991),
+					session_key TEXT,
+					event_id TEXT,
+					root_interaction_id TEXT,
+					origin TEXT NOT NULL CHECK (origin IN (
+						'correction', 'explicit_request', 'explicit_approval', 'observed_result',
+						'inherited_policy', 'agent_inference', 'unknown'
+					)),
+					CHECK (event_id IS NOT NULL OR (origin = 'unknown' AND root_interaction_id IS NULL))
+				) STRICT;
+				CREATE INDEX idx_learning_claim_identity
+					ON learning_claim_revisions(claim_key, claim_rev, revision_id);
+				CREATE INDEX idx_learning_claim_source
+					ON learning_claim_revisions(memory_import_key, memory_rev);
+
+				CREATE TABLE learning_claim_applicability (
+					revision_id TEXT NOT NULL REFERENCES learning_claim_revisions ON DELETE CASCADE,
+					version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+					task_key TEXT,
+					project_key TEXT,
+					branch TEXT,
+					tool TEXT,
+					tool_version TEXT,
+					environment TEXT,
+					valid_from TEXT NOT NULL,
+					valid_until TEXT,
+					CHECK (tool_version IS NULL OR tool IS NOT NULL),
+					CHECK (valid_until IS NULL OR valid_from < valid_until),
+					PRIMARY KEY (revision_id, version)
+				) STRICT;
+
+				CREATE TABLE learning_claim_evidence (
+					revision_id TEXT NOT NULL REFERENCES learning_claim_revisions ON DELETE CASCADE,
+					evidence_id TEXT NOT NULL,
+					stance TEXT NOT NULL CHECK (stance IN ('supports', 'opposes')),
+					memory_import_key TEXT NOT NULL,
+					memory_rev INTEGER NOT NULL CHECK (memory_rev BETWEEN 0 AND 9007199254740991),
+					field TEXT NOT NULL CHECK (field IN ('title', 'narrative', 'body_text')),
+					span_start INTEGER NOT NULL CHECK (span_start >= 0),
+					span_end INTEGER NOT NULL CHECK (span_end BETWEEN span_start + 1 AND 9007199254740991),
+					session_key TEXT,
+					event_id TEXT,
+					root_interaction_id TEXT,
+					origin TEXT NOT NULL CHECK (origin IN (
+						'correction', 'explicit_request', 'explicit_approval', 'observed_result',
+						'inherited_policy', 'agent_inference', 'unknown'
+					)),
+					CHECK (event_id IS NOT NULL OR (origin = 'unknown' AND root_interaction_id IS NULL)),
+					PRIMARY KEY (revision_id, evidence_id)
+				) STRICT;
+				CREATE INDEX idx_learning_evidence_source
+					ON learning_claim_evidence(memory_import_key, memory_rev);
+
+				CREATE TABLE learning_claim_relationships (
+					from_revision_id TEXT NOT NULL,
+					to_revision_id TEXT NOT NULL REFERENCES learning_claim_revisions ON DELETE CASCADE,
+					kind TEXT NOT NULL CHECK (kind IN (
+						'reinforces', 'qualifies', 'contradicts', 'supersedes', 'resolves'
+					)),
+					evidence_id TEXT NOT NULL,
+					reason_code TEXT NOT NULL,
+					CHECK (from_revision_id <> to_revision_id),
+					PRIMARY KEY (from_revision_id, to_revision_id, kind, evidence_id),
+					FOREIGN KEY (from_revision_id, evidence_id)
+						REFERENCES learning_claim_evidence(revision_id, evidence_id) ON DELETE CASCADE
+				) STRICT;
+				CREATE INDEX idx_learning_relationship_target
+					ON learning_claim_relationships(to_revision_id);
+				CREATE INDEX idx_learning_relationship_evidence
+					ON learning_claim_relationships(from_revision_id, evidence_id);
+
+				CREATE TABLE learning_checkpoints (
+					processor_key TEXT NOT NULL,
+					scope_key TEXT NOT NULL,
+					generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 9007199254740991),
+					cursor_key TEXT NOT NULL,
+					PRIMARY KEY (processor_key, scope_key)
+				) STRICT;
+			`);
+		},
+	},
+];
 
 const LEDGER_DDL = `CREATE TABLE IF NOT EXISTS schema_migrations (
 	id INTEGER PRIMARY KEY,
