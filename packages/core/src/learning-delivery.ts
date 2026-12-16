@@ -47,26 +47,66 @@ function enabled(store: PackDeliveryStore, owner: string, channel: LearningChann
 		.get(owner, channel);
 }
 
-function reserveCurrent(store: PackDeliveryStore, owner: string, request: LearningInterruption) {
-	const { channel, sessionKey, displayRevision, expectedVersion, repositoryIdentity } = request;
+type Member = Pick<LearningInterruption, "displayRevision" | "expectedVersion">;
+type Context = Omit<LearningInterruption, keyof Member>;
+type ShadowDigest = Omit<Context, "channel"> & {
+	timing: "working" | "pause" | "idle" | "unknown";
+	members: readonly Member[];
+};
+
+function eligibleMembers(
+	store: PackDeliveryStore,
+	owner: string,
+	repository: string,
+	members: readonly Member[],
+) {
+	const review = beginLearningReview(store, repository);
+	const seen = store.db.prepare(`SELECT 1 FROM project_learning_delivery_slots
+		WHERE owner_key=@owner AND lesson_evidence_key=@evidence
+		UNION ALL SELECT 1 FROM project_learning_digest_members
+		WHERE owner_key=@owner AND lesson_evidence_key=@evidence LIMIT 1`);
+	const fresh = new Map<string, string>();
+	let expires = Infinity;
+	for (const { displayRevision, expectedVersion } of members) {
+		const proposal = review.pendingDelivery(displayRevision, expectedVersion);
+		if (!proposal) return null;
+		const evidence = key(owner, "lesson", proposal.lessonId, proposal.evidenceId);
+		if (fresh.has(evidence) || seen.get({ owner, evidence })) continue;
+		expires = Math.min(expires, proposal.expires);
+		fresh.set(evidence, displayRevision);
+	}
+	return { fresh, expires };
+}
+
+function reserveAdditional(store: PackDeliveryStore, owner: string, additional: string[]) {
+	if (!additional.length) return;
+	const insert = store.db.prepare(
+		"INSERT INTO project_learning_digest_members(owner_key,lesson_evidence_key) VALUES (?,?)",
+	);
+	for (const evidence of additional) {
+		if (insert.run(owner, evidence).changes !== 1) throw new Error("learning_digest_incomplete");
+	}
+}
+
+function reserveCurrent(
+	store: PackDeliveryStore,
+	owner: string,
+	request: Context,
+	members: readonly Member[],
+) {
+	const { channel, sessionKey, repositoryIdentity } = request;
 	if (request.recovery !== "clear" || !sessionKey.trim() || sessionKey !== sessionKey.trim())
-		return false;
-	if (!enabled(store, owner, channel)) return false;
-	const review = beginLearningReview(store, repositoryIdentity);
-	const proposal = review.getCurrent(displayRevision);
-	if (proposal?.channel !== "review") return false;
-	const state = review.getState(displayRevision);
-	if (
-		state?.status !== "pending" ||
-		state.version !== expectedVersion ||
-		state.approvalNeedsRefresh
-	)
-		return false;
+		return [];
+	if (!enabled(store, owner, channel)) return [];
+	const selection = eligibleMembers(store, owner, repositoryIdentity, members);
+	if (!selection || selection.fresh.size < Math.min(2, members.length)) return [];
+	const [first, ...additional] = selection.fresh.keys();
+	if (!first || !(Date.now() < selection.expires)) return [];
 	const reservation = {
 		owner,
 		day: localDay(),
 		session: key(owner, "session", sessionKey),
-		evidence: key(owner, "lesson", proposal.lessonId, proposal.evidenceId),
+		evidence: first,
 	};
 	const result = store.db
 		.prepare(`INSERT INTO project_learning_delivery_slots
@@ -76,7 +116,11 @@ function reserveCurrent(store: PackDeliveryStore, owner: string, request: Learni
 			WHERE owner_key = @owner AND local_day = @day) < 2
 		ON CONFLICT DO NOTHING`)
 		.run(reservation);
-	return result.changes === 1;
+	if (result.changes !== 1) return [];
+	reserveAdditional(store, owner, additional);
+	if (!(Date.now() < selection.expires) || localDay() !== reservation.day)
+		throw new Error("learning_delivery_window_changed");
+	return [...selection.fresh.values()];
 }
 
 /** Internal only. A slot permits one attempt, never a delivery or acceptance claim. */
@@ -125,7 +169,15 @@ export function beginLearningDelivery(store: PackDeliveryStore) {
 			});
 		},
 		reserve(request: LearningInterruption) {
-			return current(() => reserveCurrent(store, owner, request));
+			return current(() => reserveCurrent(store, owner, request, [request]).length === 1);
+		},
+		/** Shadow only. The returned handles are the entire reserved membership. */
+		reserveShadowDigest(request: ShadowDigest): string[] {
+			const { members, timing } = request;
+			if (timing !== "idle" || members.length < 2 || members.length > 20) return [];
+			return current(() =>
+				reserveCurrent(store, owner, { ...request, channel: "digest" }, members),
+			);
 		},
 	};
 }

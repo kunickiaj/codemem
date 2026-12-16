@@ -417,6 +417,25 @@ export function previewAmendment(
 	return next.displayRevision;
 }
 
+function pendingDelivery(current: ReturnType<typeof loadState>, expectedVersion: number) {
+	if (!current) return null;
+	const { state, stream, scopes } = current;
+	if (
+		state.channel !== "review" ||
+		state.status !== "pending" ||
+		state.version !== expectedVersion ||
+		state.approvalNeedsRefresh
+	)
+		return null;
+	return {
+		lessonId: stream.lessonId,
+		evidenceId: stream.evidenceId,
+		expires: Math.min(
+			...scopes.map((scope) => (scope.validUntil ? Date.parse(scope.validUntil) : Infinity)),
+		),
+	};
+}
+
 /** Internal storage operations. They do not apply decisions to recall or write files. */
 export function beginLearningReview(store: PackDeliveryStore, repositoryIdentity: string) {
 	const access = beginLearningAccess(store, repositoryIdentity);
@@ -440,6 +459,13 @@ export function beginLearningReview(store: PackDeliveryStore, repositoryIdentity
 				(read) =>
 					loadState(store.db, read, displayRevision, repositoryIdentity, Date.now())?.state ?? null,
 			);
+		},
+		pendingDelivery(displayRevision: string, expectedVersion: number) {
+			if (!REVIEW_HANDLE.test(displayRevision)) return null;
+			return access.useShadowReads((read) => {
+				const current = loadState(store.db, read, displayRevision, repositoryIdentity, Date.now());
+				return pendingDelivery(current, expectedVersion);
+			});
 		},
 		recordDecision(input: LearningReviewDecisionInput, viewer?: { approvalToken?: string }) {
 			const normalized = normalizeReviewDecision(input);

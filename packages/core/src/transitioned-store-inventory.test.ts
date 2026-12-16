@@ -67,6 +67,7 @@ const reviewedMetadata: Record<string, string> = {
 	project_learning_delivery_channels: "Local owner preferences for proactive learning channels.",
 	project_learning_delivery_slots:
 		"Opaque local session and evidence reservations by calendar day.",
+	project_learning_digest_members: "Opaque local evidence keys for additional digest members.",
 	project_learning_confirmations:
 		"Private local confirmation locators, opaque digests, and applicability. No confirmed passage bytes.",
 	project_learning_retry_slots:

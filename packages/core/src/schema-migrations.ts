@@ -520,6 +520,19 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			`);
 		},
 	},
+	{
+		id: 11,
+		name: "local_learning_digest_members",
+		up(db) {
+			// The first member occupies the session slot. Extra members need
+			// only a deduplication key, not another interruption or a roster.
+			db.exec(`CREATE TABLE project_learning_digest_members (
+				owner_key TEXT NOT NULL,
+				lesson_evidence_key TEXT NOT NULL,
+				PRIMARY KEY (owner_key, lesson_evidence_key)
+			) STRICT;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

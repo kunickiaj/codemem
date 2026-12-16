@@ -281,6 +281,108 @@ it("replays two local days of competing sessions without delivering any suggesti
 	}
 });
 
+function digest(sessionKey: string, ...members: LearningInterruption[]) {
+	return {
+		repositoryIdentity: REPO,
+		sessionKey,
+		members,
+		recovery: "clear" as const,
+		timing: "idle" as const,
+	};
+}
+
+it("charges one slot per shadow digest and skips overlapping evidence across clients and channels", () => {
+	const a = interruption("a"),
+		b = interruption("b"),
+		c = interruption("c"),
+		d = interruption("d");
+	const e = interruption("e"),
+		f = interruption("f");
+	const first = beginLearningDelivery(store);
+	for (const channel of ["question", "notice", "digest"] as const)
+		first.setChannel({ channel, enabled: true });
+	const peer = open();
+	try {
+		const second = beginLearningDelivery(peer);
+		peer.db.pragma("busy_timeout=0");
+		store.db
+			.transaction(() => {
+				expect(() => second.reserveShadowDigest(digest("race", b, a))).toThrow(/locked/);
+			})
+			.immediate();
+		expect(first.reserveShadowDigest(digest("one", a, b, a))).toEqual([
+			a.displayRevision,
+			b.displayRevision,
+		]);
+		expect(second.reserveShadowDigest(digest("retry", b, a))).toEqual([]);
+		expect(second.reserve(b)).toBe(false);
+		expect(second.reserve({ ...a, channel: "question" })).toBe(false);
+		expect(second.reserveShadowDigest(digest("one", c, d))).toEqual([]);
+		expect(second.reserveShadowDigest(digest("two", b, c, c))).toEqual([]);
+		expect(second.reserveShadowDigest(digest("two", b, d, c, a))).toEqual([
+			d.displayRevision,
+			c.displayRevision,
+		]);
+		expect(first.reserveShadowDigest(digest("three", e, f))).toEqual([]);
+		expect(first.reserve(interruption("other", OTHER))).toBe(false);
+	} finally {
+		peer.close();
+	}
+	store.close();
+	store = open();
+	vi.setSystemTime(Date.now() + 86400000);
+	const next = beginLearningDelivery(store);
+	for (const item of [a, b, c, d]) expect(next.reserve(item)).toBe(false);
+	expect(next.reserve(e)).toBe(true);
+	expect(next.reserveShadowDigest(digest("next", e, f))).toEqual([]);
+	const g = interruption("g");
+	expect(next.reserveShadowDigest(digest("next", e, f, g))).toEqual([
+		f.displayRevision,
+		g.displayRevision,
+	]);
+	const rows = store.db.prepare("SELECT * FROM project_learning_digest_members").all();
+	expect(rows).toHaveLength(3);
+	expect(JSON.stringify(rows)).not.toContain(b.displayRevision);
+	expect(review().getState(b.displayRevision)?.status).toBe("pending");
+});
+
+it("declines muted, mistimed, stale or inaccessible batches without charging fresh members", () => {
+	const a = interruption("alpha"),
+		b = interruption("beta"),
+		c = interruption("gamma");
+	const delivery = beginLearningDelivery(store);
+	const batch = digest("same", a, b);
+	const reserve = delivery.reserveShadowDigest;
+	expect(reserve(batch)).toEqual([]);
+	delivery.setChannel({ channel: "digest", enabled: true });
+	for (const timing of ["working", "pause", "unknown"] as const)
+		expect(reserve({ ...batch, timing })).toEqual([]);
+	for (const recovery of ["unknown", "active"] as const)
+		expect(reserve({ ...batch, recovery })).toEqual([]);
+	expect(reserve(digest("same", a))).toEqual([]);
+	expect(reserve(digest("same", a, b, ...Array(19).fill(a)))).toEqual([]);
+	expect(reserve(digest("same", a, b, interruption("foreign", OTHER)))).toEqual([]);
+	expect(reserve(digest("same", a, b, { ...c, expectedVersion: 1 }))).toEqual([]);
+	decide(c.displayRevision);
+	expect(reserve(digest("same", a, b, { ...c, expectedVersion: 1 }))).toEqual([]);
+	expect(reserve(batch)).toEqual([a.displayRevision, b.displayRevision]);
+});
+
+it("rolls back the slot and all extra keys if a later digest write is interrupted", () => {
+	const delivery = beginLearningDelivery(store);
+	delivery.setChannel({ channel: "digest", enabled: true });
+	const batch = digest("retry", interruption("red"), interruption("blue"), interruption("green"));
+	store.db.exec(`CREATE TEMP TRIGGER interrupt_digest BEFORE INSERT ON project_learning_digest_members
+		WHEN EXISTS (SELECT 1 FROM project_learning_digest_members)
+		BEGIN SELECT RAISE(IGNORE); END`);
+	expect(() => delivery.reserveShadowDigest(batch)).toThrow("learning_digest_incomplete");
+	store.close();
+	store = open();
+	expect(beginLearningDelivery(store).reserveShadowDigest(batch)).toEqual(
+		batch.members.map((item) => item.displayRevision),
+	);
+});
+
 it("serializes competing clients and reserves only one attempt across channels", () => {
 	const item = interruption("first");
 	const other = open();
