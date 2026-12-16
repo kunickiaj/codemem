@@ -497,6 +497,29 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			`);
 		},
 	},
+	{
+		id: 10,
+		name: "local_learning_replacement_decisions",
+		up(db) {
+			db.exec(`
+				CREATE TABLE project_learning_replacements (
+					from_revision_id TEXT NOT NULL,
+					to_revision_id TEXT NOT NULL,
+					evidence_id TEXT NOT NULL,
+					generation INTEGER NOT NULL CHECK(generation>0),
+					active INTEGER NOT NULL CHECK(active IN (0,1)),
+					proof TEXT NOT NULL,
+					PRIMARY KEY(from_revision_id,to_revision_id,evidence_id)
+				) STRICT;
+				CREATE TRIGGER project_learning_purge_replacement AFTER DELETE ON learning_claim_relationships
+				WHEN OLD.kind='supersedes'
+				BEGIN
+					DELETE FROM project_learning_replacements WHERE from_revision_id=OLD.from_revision_id
+						AND to_revision_id=OLD.to_revision_id AND evidence_id=OLD.evidence_id;
+				END;
+			`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
