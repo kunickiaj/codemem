@@ -189,7 +189,7 @@ function inheritedRetryFallback(
 	bindingStamp: string,
 	retry?: Retry,
 ): RetryFallback | undefined {
-	if (retry?.at === undefined || retry.bindingStamp) return;
+	if (retry?.at === undefined) return;
 	return { inherited: retry, firstFailure: nextRetry(revision, now, bindingStamp) };
 }
 

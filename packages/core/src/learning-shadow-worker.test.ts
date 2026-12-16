@@ -854,6 +854,31 @@ it.each(["shared root", "single source receipt"])(
 	},
 );
 
+it.each(["event_token", "root_token"])(
+	"does not inherit seven failures after losing the bound %s during a retry",
+	async (token) => {
+		const item = add("Bound retry");
+		let now = 0;
+		for (let count = 0; count < 7; count++) {
+			await run({ provider: () => "unavailable", now: () => now });
+			now = retry()?.at ?? 0;
+		}
+		expect(retry()).toMatchObject({ failures: 7, at: now });
+		const deferred = Promise.withResolvers<"unavailable">();
+		const provider = vi.fn<Provider>(() => deferred.promise);
+		const pending = run({ provider, now: () => now });
+		expect(provider).toHaveBeenCalledOnce();
+		store.db
+			.prepare(`DELETE FROM learning_source_refs WHERE memory_id = ?
+			AND event_token = (SELECT ${token} FROM project_learning_retry_slots)`)
+			.run(item.id);
+		expect(retry()).toBeUndefined();
+		deferred.resolve("unavailable");
+		expect(await pending).toMatchObject({ status: "provider_pending", retryAt: now + 1000 });
+		expect(retry()).toMatchObject({ failures: 1, at: now + 1000 });
+	},
+);
+
 it("does not restore a retry when a shared root is erased during an in-flight retry", async () => {
 	const item = add("In-flight");
 	const alias = add("Alias", OTHER);

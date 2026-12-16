@@ -444,8 +444,8 @@ class LearningAccess {
 		fallback?: RetryFallback,
 	) {
 		const [event, root] = this.matchingProof(binding.source, [binding.proof]) ?? [];
-		// Erasure or receipt loss can delete an unbound slot while a different
-		// attestation is in flight. Its old failures must not come back.
+		// Receipt loss can clear even a bound slot during a provider call
+		// without advancing the checkpoint generation.
 		const state =
 			fallback && !isDeepStrictEqual(this.readRetry(key), fallback.inherited)
 				? fallback.firstFailure
