@@ -791,9 +791,42 @@ class LearningAccess {
 		return source ? { ...revision, memoryId: source.id } : null;
 	}
 
+	private reviewExcerpt({ span, origin }: LearningProvenance) {
+		const row = this.sourceRow(span);
+		const value = row?.[span.field];
+		if (!row || typeof value !== "string") return null;
+		return {
+			memoryId: row.id,
+			memoryRev: row.rev,
+			origin,
+			field: span.field,
+			start: span.start,
+			end: span.end,
+			excerpt: value.slice(span.start, span.end),
+		};
+	}
+
+	private reviewClaim(revisionId: string) {
+		const revision = this.shadowRevision(revisionId, 64);
+		if (!revision) return null;
+		const primary = this.reviewExcerpt(revision.source);
+		if (!primary) return null;
+		const evidence = [];
+		for (const { source, stance } of revision.evidence) {
+			const excerpt = this.reviewExcerpt(source);
+			if (!excerpt) return null;
+			evidence.push({ ...excerpt, stance });
+		}
+		return { primary, evidence, applicability: revision.applicability };
+	}
+
 	/** Use only synchronous reads within the guarded transaction. No source proofs are minted. */
 	useShadowReads<T>(
 		use: (read: {
+			ownerStamp: string;
+			/** Stable only for deduplication. Authorization still requires ownerStamp. */
+			reviewIdentity: string;
+			reviewClaim: (id: string) => ReturnType<LearningAccess["reviewClaim"]>;
 			memory: (id: number) => ReturnType<LearningAccess["shadowMemory"]>;
 			revision: (id: string, rowLimit: number) => ReturnType<LearningAccess["shadowRevision"]>;
 		}) => T extends PromiseLike<unknown> ? never : T,
@@ -802,6 +835,13 @@ class LearningAccess {
 			let reading = true;
 			try {
 				return use({
+					ownerStamp: this.owner,
+					reviewIdentity: this.token(
+						"learning-review-identity",
+						this.actor,
+						this.repositoryIdentity,
+					),
+					reviewClaim: (id) => (reading ? this.reviewClaim(id) : null),
 					memory: (id) => (reading ? this.shadowMemory(id) : null),
 					revision: (id, rowLimit) => (reading ? this.shadowRevision(id, rowLimit) : null),
 				});
