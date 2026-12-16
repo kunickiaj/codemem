@@ -201,6 +201,28 @@ it("does not confer access for an unavailable source or infer a confirmation fro
 	]);
 });
 
+it("revisits an unknown revision on the next forward pass after confirmation", async () => {
+	const request = input();
+	const provider = vi.fn(() => "record" as const);
+	const scan = () =>
+		runLearningShadowBatch(store, {
+			enabled: true,
+			repositoryIdentity: REPO,
+			provider,
+			...adapter().worker,
+		});
+	expect((await scan()).coverage.unknown).toBe(1);
+	expect(provider).not.toHaveBeenCalled();
+	const token = preview(request);
+	confirm(request, token);
+	store.close();
+	store = open();
+	expect((await scan()).coverage.recorded).toBe(1);
+	confirm(request, token);
+	expect((await scan()).coverage.recorded).toBe(0);
+	expect(provider).toHaveBeenCalledExactlyOnceWith(EXCERPT, expect.any(AbortSignal));
+});
+
 it("invalidates a receipt on same-revision edits even when the passage is restored", () => {
 	const item = memory();
 	const request = input(item);

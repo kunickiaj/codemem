@@ -30,7 +30,7 @@ import {
 	type LearningConfirmationInput,
 	normalizeConfirmation,
 } from "./learning-confirmation-store.js";
-import { learningProcessorKey } from "./learning-retry-schema.js";
+import { learningProcessorKey, SHADOW_LEARNING_PROCESSOR } from "./learning-retry-schema.js";
 import type { LearningEventLink, LearningSignal, LearningSpan } from "./learning-signals.js";
 import { hasRecordedLocalCreation } from "./memory-creation-provenance.js";
 import { retainedMemoryTombstoneClock } from "./memory-tombstones.js";
@@ -753,6 +753,16 @@ class LearningAccess {
 			eventToken,
 			rootToken,
 		});
+		// Confirmation does not change the memory's sort key. Rewind an existing
+		// scan in this transaction without clearing its independent retry slot.
+		const processorKey = SHADOW_LEARNING_PROCESSOR;
+		const checkpoint = readLearningCheckpoint(this.db, this.checkpointKey(processorKey));
+		if (checkpoint)
+			this.advanceCursor({
+				processorKey,
+				expectedGeneration: checkpoint.generation,
+				cursorKey: JSON.stringify({ after: null }),
+			});
 	}
 
 	private confirmationLink(
