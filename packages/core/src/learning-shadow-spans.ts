@@ -163,6 +163,7 @@ function unknownContextRevisions(
 	const unresolvedTargets = new Set<string>();
 	const predecessors = new Map<string, string[]>();
 	for (const decision of decisions) {
+		if (decision.relationship.kind === "reinforces") continue;
 		const match = matchScope(decision.scope, context);
 		if (match === "no") continue;
 		const { fromRevisionId, toRevisionId } = decision.relationship;

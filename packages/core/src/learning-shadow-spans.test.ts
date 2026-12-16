@@ -81,7 +81,7 @@ function memory(
 	};
 }
 
-function replacementScenario(request = context) {
+function replacementScenario(request = context, kind: "supersedes" | "reinforces" = "supersedes") {
 	const obsolete = "Enable checks manually.";
 	const rationale = "Checks run outside prompt generation.";
 	const old = claim("mixed", "old", obsolete);
@@ -94,7 +94,7 @@ function replacementScenario(request = context) {
 	const relationship: LearningClaimRelationship = {
 		fromRevisionId: "new",
 		toRevisionId: "old",
-		kind: "supersedes",
+		kind,
 		evidenceId: "evidence",
 		reasonCode: "explicit_revision",
 	};
@@ -118,7 +118,7 @@ function replacementScenario(request = context) {
 		})),
 		context: request,
 		relationships: [relationship],
-		verifiedLinks: [proof],
+		verifiedLinks: kind === "supersedes" ? [proof] : [],
 	});
 	const input: LearningShadowInput = { sources: [mixed, newer], context: request, decisions };
 	return { input, mixed, newer, latest, independent, rationale };
@@ -134,6 +134,15 @@ test("projects the applicable replacement and unrelated exact span without copyi
 
 test("keeps old advice when the checkout is known to be outside the replacement's conditions", () => {
 	const { input } = replacementScenario({ ...context, toolVersion: "1" });
+	expect(projectLearningShadowSpans(input).map(({ revisionId }) => revisionId)).toEqual([
+		"old",
+		"rationale",
+	]);
+});
+
+test("unknown reinforcement scope leaves independently applicable advice visible", () => {
+	const { input } = replacementScenario({ ...context, toolVersion: null }, "reinforces");
+	expect(input.decisions[0]?.reason).toBe("unknown_context");
 	expect(projectLearningShadowSpans(input).map(({ revisionId }) => revisionId)).toEqual([
 		"old",
 		"rationale",
