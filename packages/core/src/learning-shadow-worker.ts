@@ -453,7 +453,9 @@ function finishSweep(
 	progress: Progress,
 	budget: Budget,
 ) {
-	const rescanAt = (options.now ?? Date.now)() + (options.rescanEveryMs ?? 0);
+	// Forward batches have no schedule. Let the next maintenance pass set its deadline.
+	const interval = options.rescanEveryMs;
+	const rescanAt = interval === undefined ? undefined : (options.now ?? Date.now)() + interval;
 	const stopped = budget.stop();
 	if (stopped) return { status: stopped };
 	// Consume only the old range before returning to forward work, even as new rows arrive.
@@ -498,7 +500,8 @@ async function runBatch(
 	const counted: Contribution[] = [];
 	try {
 		// Receipts and currently ineligible keys do not consume visible batch slots.
-		const visits = options.rescanEveryMs === undefined ? Infinity : budget.rows * 4;
+		const sweeping = options.rescanEveryMs !== undefined || progress.cursor.sweepThrough;
+		const visits = sweeping ? budget.rows * 4 : Infinity;
 		for (let index = 0; index < visits; index++) {
 			const stop = checkBudget(access, counted, budget);
 			if (stop) return { status: stop, counted };
