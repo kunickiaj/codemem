@@ -67,6 +67,42 @@ it("persists the first rescan deadline for a legacy cursor across idle restart",
 	expect((await run(schedule)).coverage.recorded).toBe(1);
 });
 
+it("waits a full interval after a forward batch finishes an interrupted sweep", async () => {
+	const late = add("Late evidence");
+	links.clear();
+	let now = Date.parse(TIME);
+	const schedule = { now: () => now, rescanEveryMs: 100 };
+	await run(schedule);
+	links.set(late.link.span.memoryImportKey, late.link);
+	now += 100;
+	expect((await run({ ...schedule, batchSize: 1 })).status).toBe("budget_exhausted");
+	expect((await run({ now: schedule.now })).status).toBe("caught_up");
+	const trustedApplicability = vi.fn(() => reviewScope);
+	await run({ ...schedule, trustedApplicability });
+	expect(trustedApplicability).not.toHaveBeenCalled();
+	now += 100;
+	await run({ ...schedule, trustedApplicability });
+	expect(trustedApplicability).toHaveBeenCalledTimes(1);
+});
+
+it("adds a newly active condition to the original claim without repeating inference", async () => {
+	add("Evidence with a late condition");
+	let now = Date.parse(TIME);
+	const provider = vi.fn<Provider>(RECORD);
+	const schedule = { provider, now: () => now, rescanEveryMs: 100 };
+	await run(schedule);
+	const count = () =>
+		store.db.prepare("SELECT count(*) FROM learning_claim_applicability").pluck().get();
+	now += 100;
+	await run({ ...schedule, trustedApplicability: () => ({ ...reviewScope, validFrom: NEXT }) });
+	expect(count()).toBe(0);
+	now += 100;
+	await run({ ...schedule, trustedApplicability: () => reviewScope });
+	expect(count()).toBe(1);
+	expect(claims()).toHaveLength(1);
+	expect(provider).toHaveBeenCalledTimes(1);
+});
+
 it.each(["backoff", "exhausted"] as const)(
 	"preserves %s when a retry moves beyond the sweep fence",
 	async (mode) => {
