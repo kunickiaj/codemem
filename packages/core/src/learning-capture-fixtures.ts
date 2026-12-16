@@ -1,0 +1,12 @@
+// Reconstruct the migration 2 insert check before replaying upgrades on disposable stores.
+export const rewindCaptureCheck = `
+	DROP TRIGGER project_learning_begin_capture;
+	DROP TRIGGER project_learning_dirty_capture;
+	DROP TRIGGER project_learning_move_capture;
+	DROP TRIGGER project_learning_guard_memory_insert;
+	DROP TABLE project_learning_capture_check;
+	CREATE TRIGGER project_learning_guard_memory_insert AFTER INSERT ON memory_items
+	WHEN EXISTS (SELECT 1 FROM learning_source_refs LEFT JOIN memory_items ON memory_items.id = memory_id
+		WHERE memory_items.id IS NULL OR memory_id = NEW.id)
+	BEGIN SELECT RAISE(ABORT, 'learning_source_replacement'); END;
+`;

@@ -37,6 +37,7 @@ import {
 	toJsonNullable,
 } from "./db.js";
 import { buildFilterBranchesWithContext, type OwnershipFilterContext } from "./filters.js";
+import { insertWithCaptureCheck } from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
 import {
 	recordForeignMemoryRevision,
@@ -1474,16 +1475,18 @@ export class MemoryStore {
 	}
 
 	private insertMemoryRow(values: typeof schema.memoryItems.$inferInsert): number {
-		const rows = this.d
-			.insert(schema.memoryItems)
-			.values(values)
-			.returning({
-				id: schema.memoryItems.id,
-			})
-			.all();
-		const id = rows[0]?.id;
-		if (id == null) throw new Error("memory insert returned no id");
-		return id;
+		return insertWithCaptureCheck(this.db, () => {
+			const rows = this.d
+				.insert(schema.memoryItems)
+				.values(values)
+				.returning({
+					id: schema.memoryItems.id,
+				})
+				.all();
+			const id = rows[0]?.id;
+			if (id == null) throw new Error("memory insert returned no id");
+			return id;
+		});
 	}
 
 	private scheduleRememberVectors(

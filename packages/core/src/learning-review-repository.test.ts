@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
+import { rewindCaptureCheck } from "./learning-capture-fixtures.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { beginLearningDelivery, type LearningInterruption } from "./learning-delivery.js";
 import { reviewLearning } from "./learning-review.js";
@@ -1000,6 +1001,7 @@ it.each([false, true])(
 	(converted) => {
 		// Recreate a released step-2 fixture. No production file can take this path.
 		store.db.exec(`
+		${rewindCaptureCheck}
 		DROP TABLE project_learning_delivery_channels;
 		DROP TABLE project_learning_delivery_slots;
 		DROP TRIGGER project_learning_purge_erased_confirmation;

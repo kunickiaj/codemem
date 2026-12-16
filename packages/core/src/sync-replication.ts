@@ -13,6 +13,7 @@ import { and, desc, eq, gt, isNotNull, isNull, like, notInArray, or, sql } from 
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
+import { accountCaptureWrite } from "./learning-capture.js";
 import {
 	hasCurrentLegacyAdmission,
 	type LegacySourceAdmission,
@@ -1202,23 +1203,28 @@ function insertReplicationOp(
 		payloadJson = null;
 	}
 
-	d.insert(schema.replicationOps)
-		.values({
-			op_id: opId,
-			entity_type: "memory_item",
-			entity_id: entityId,
-			op_type: opts.opType,
-			payload_json: payloadJson,
-			clock_rev: rev,
-			clock_updated_at: updatedAt,
-			clock_device_id: clockDeviceId,
-			device_id: opts.deviceId,
-			created_at: nextOwnOpStamp(db, opts.deviceId, now),
-			scope_id: scopeId,
-		})
-		.run();
-
+	writeReplicationRow(db, d, {
+		op_id: opId,
+		entity_type: "memory_item",
+		entity_id: entityId,
+		op_type: opts.opType,
+		payload_json: payloadJson,
+		clock_rev: rev,
+		clock_updated_at: updatedAt,
+		clock_device_id: clockDeviceId,
+		device_id: opts.deviceId,
+		created_at: nextOwnOpStamp(db, opts.deviceId, now),
+		scope_id: scopeId,
+	});
 	return opId;
+}
+
+function writeReplicationRow(
+	db: Database,
+	orm: ReturnType<typeof drizzle<typeof schema>>,
+	row: typeof schema.replicationOps.$inferInsert,
+): void {
+	accountCaptureWrite(db, orm.insert(schema.replicationOps).values(row).run());
 }
 
 function deterministicReassignOpId(
