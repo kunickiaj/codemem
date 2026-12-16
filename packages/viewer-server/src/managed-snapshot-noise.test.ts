@@ -647,7 +647,9 @@ type OperationsScenario =
 	| "upsert then delete"
 	| "missing plan"
 	| "missing drain storage"
-	| "rebuilt private payload";
+	| "rebuilt private payload"
+	| "sender reset required"
+	| "receiver apply rolls back";
 
 async function prepareOperations(f: Peers, fixture: CoordinatorFixture) {
 	const data = await planPages(f, fixture);
@@ -750,6 +752,19 @@ async function preparePrivateCopy(
 	expect(JSON.parse(allowed[0]?.payload_json ?? "null")).toMatchObject({ visibility: "private" });
 }
 
+async function configureOperationsScenario(
+	f: Peers,
+	fixture: CoordinatorFixture,
+	initial: Awaited<ReturnType<typeof prepareOperations>>,
+	scenario: OperationsScenario,
+) {
+	if (scenario === "missing drain storage")
+		await fixture.sql.run("DROP TABLE coordinator_managed_transfer_drains");
+	if (scenario === "rebuilt private payload") await preparePrivateCopy(f, initial);
+	if (scenario === "receiver apply rolls back")
+		configureReceiverFailure(f.client.db, "receiver rollback");
+}
+
 async function exerciseOperations(
 	f: Peers,
 	fixture: CoordinatorFixture,
@@ -758,9 +773,7 @@ async function exerciseOperations(
 	const initial = await prepareOperations(f, fixture);
 	const { sender, receiver, senderKeys } = initial;
 	let context = initial.context;
-	if (scenario === "missing drain storage")
-		await fixture.sql.run("DROP TABLE coordinator_managed_transfer_drains");
-	if (scenario === "rebuilt private payload") await preparePrivateCopy(f, initial);
+	await configureOperationsScenario(f, fixture, initial, scenario);
 	const coordinator = createCoordinatorApp({
 		managedTransfers: { enabled: true, coordinatorId: COORDINATOR },
 		runtime: { adminSecret: () => null, now: () => new Date().toISOString() },
@@ -813,7 +826,10 @@ async function exerciseOperations(
 						return null;
 					return {
 						boundary: boundary("sender"),
-						read: operationRead(sender.deviceId, context.window.afterCursor),
+						read: {
+							...operationRead(sender.deviceId, context.window.afterCursor),
+							generation: scenario === "sender reset required" ? 1 : 2,
+						},
 					};
 				},
 			},
@@ -835,11 +851,12 @@ async function exerciseOperations(
 			expectedPin: sender.publicKey,
 			keysDir: f.remote.peerKeysDir,
 		};
-		await assertLegacyOperationsOff(endpoint);
+		const execute = await assertLegacyOperationsOff(endpoint);
 		expect(calls).toEqual([]);
-		const delivery = pullManagedDirectOperations(endpoint, boundary("receiver"), f.client.scanner);
+		const deliver = () =>
+			pullManagedDirectOperations(endpoint, boundary("receiver"), f.client.scanner);
 		if (scenario === "complete" || scenario === "upsert then delete") {
-			await expect(delivery).resolves.toMatchObject({
+			await expect(deliver()).resolves.toMatchObject({
 				result: { applied: 1 },
 				permitCompleted: true,
 			});
@@ -859,21 +876,49 @@ async function exerciseOperations(
 				).resolves.toMatchObject({ result: { applied: 1 }, permitCompleted: true });
 				await senderDone.promise;
 			}
-		} else {
-			await expect(delivery).rejects.toThrow();
-			if (scenario === "rebuilt private payload") await senderDone.promise;
-			expect(calls).toEqual(
-				{
-					"missing drain storage": ["sender:acquire:503"],
-					"missing plan": [],
-					"rebuilt private payload": ["sender:acquire:200", "sender:complete:200"],
-				}[scenario],
-			);
-		}
+		} else
+			await assertOperationRefusal(scenario, {
+				deliver,
+				execute,
+				context,
+				senderDone: senderDone.promise,
+				calls,
+			});
 		await assertOperationState(f, fixture, scenario);
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
+}
+
+async function assertOperationRefusal(
+	scenario: Exclude<OperationsScenario, "complete" | "upsert then delete">,
+	input: {
+		deliver: () => Promise<unknown>;
+		execute: ReturnType<typeof createPeerHttpExecutor>;
+		context: ManagedTransferContext;
+		senderDone: Promise<void>;
+		calls: string[];
+	},
+) {
+	if (scenario === "sender reset required") {
+		const target = managedOperationTarget(input.context);
+		expect(
+			await input.execute("GET", `${DIRECT_NOISE_LOGICAL_ORIGIN}${target}`, {
+				headers: { "x-codemem-managed-operation-nonce": "a".repeat(32) },
+			}),
+		).toEqual([409, null]);
+	} else await expect(input.deliver()).rejects.toThrow();
+	if (scenario !== "missing plan" && scenario !== "missing drain storage") await input.senderDone;
+	const senderOnly = ["sender:acquire:200", "sender:complete:200"];
+	expect(input.calls.toSorted()).toEqual(
+		{
+			"missing drain storage": ["sender:acquire:503"],
+			"missing plan": [],
+			"rebuilt private payload": senderOnly,
+			"sender reset required": senderOnly,
+			"receiver apply rolls back": ["receiver:acquire:200", "receiver:complete:200", ...senderOnly],
+		}[scenario],
+	);
 }
 
 async function assertLegacyOperationsOff(
@@ -882,6 +927,7 @@ async function assertLegacyOperationsOff(
 	expect((await fetch(`http://127.0.0.1:${endpoint.port}/v1/ops`)).status).toBe(404);
 	const request = createPeerHttpExecutor({ factory: directNoiseConnectionFactory(endpoint) });
 	expect(await request("GET", `${DIRECT_NOISE_LOGICAL_ORIGIN}/v1/ops`)).toEqual([404, null]);
+	return request;
 }
 
 async function assertOperationState(
@@ -890,6 +936,13 @@ async function assertOperationState(
 	scenario: OperationsScenario,
 ) {
 	const delivered = scenario === "complete" || scenario === "upsert then delete";
+	const senderOnly = scenario === "rebuilt private payload" || scenario === "sender reset required";
+	const bothCompleted = delivered || scenario === "receiver apply rolls back";
+	if (!delivered) {
+		expect(
+			f.client.db.prepare("SELECT op_id FROM replication_ops WHERE scope_id=?").all(SCOPE),
+		).toEqual([]);
+	}
 	expect(
 		f.client.db.prepare("SELECT title, active FROM memory_items WHERE scope_id=?").all(SCOPE),
 	).toEqual(
@@ -909,9 +962,7 @@ async function assertOperationState(
 					length:
 						scenario === "upsert then delete"
 							? 2
-							: Number(
-									delivered || (scenario === "rebuilt private payload" && requester === "sender"),
-								),
+							: Number(bothCompleted || (senderOnly && requester === "sender")),
 				},
 				() => ({
 					requester,
@@ -931,6 +982,8 @@ it.each(
 				"missing plan",
 				"missing drain storage",
 				"rebuilt private payload",
+				"sender reset required",
+				"receiver apply rolls back",
 			] as const
 		).map((scenario) => [engine, scenario] as const),
 	),
