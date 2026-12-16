@@ -8,6 +8,7 @@ import {
 	previewAmendment,
 	reviewApprovalToken,
 } from "./learning-review-repository.js";
+import { reviewSource, type SourceOperation } from "./learning-source-review.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { tableExists } from "./schema-lookups.js";
 
@@ -21,6 +22,7 @@ type PassageOperation = {
 };
 
 type Operation =
+	| SourceOperation
 	| PassageOperation
 	| { kind: "list"; after?: string }
 	| { kind: "detail"; displayRevision: string }
@@ -226,6 +228,7 @@ export function reviewLearning(
 	if (!("repositoryIdentity" in request))
 		return beginLearningDelivery(store).preferences(request.operation);
 	const { repositoryIdentity, operation } = request;
+	if ("sourceKind" in operation) return reviewSource(store, repositoryIdentity, operation);
 	if ("change" in operation) return reviewPassage(store, repositoryIdentity, operation);
 	const review = beginLearningReview(store, repositoryIdentity);
 	if (operation.kind === "decide") return review.recordDecision(operation, operation);

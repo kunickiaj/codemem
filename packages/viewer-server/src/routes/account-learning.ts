@@ -49,7 +49,26 @@ const passage = {
 		z.strictObject({ action: z.literal("undo"), position: z.literal("trailing").optional() }),
 	]),
 };
+const source = {
+	memoryId: passage.memoryId,
+	conditions: passage.conditions,
+	sourceKind: z.enum(["correction", "explicit_request"]),
+	excerpt: z
+		.string()
+		.max(4096)
+		.refine((value) => !!value.trim() && !/[\0\p{Cs}]/u.test(value)),
+	validUntil: z.iso.datetime({ precision: 3 }).nullable(),
+};
 const operation = z.discriminatedUnion("kind", [
+	z.strictObject({ kind: z.literal("previewSource"), ...source }),
+	z.strictObject({
+		kind: z.literal("confirmSource"),
+		...source,
+		memoryRev: z.number().int().nonnegative(),
+		validFrom: z.iso.datetime({ precision: 3 }),
+		requestKey: z.uuid(),
+		previewToken: handle,
+	}),
 	z.strictObject({ kind: z.literal("previewPassage"), ...passage }),
 	z.strictObject({
 		kind: z.literal("confirmPassage"),
@@ -107,7 +126,10 @@ async function readLearningRequest(request: Request): Promise<LearningRequest | 
 	const parsed = requestSchema.safeParse(payload.body);
 	if (!parsed.success) return null;
 	const { kind } = parsed.data.operation;
-	if (payload.byteLength > 8192 && !["previewPassage", "confirmPassage"].includes(kind))
+	if (
+		payload.byteLength > 8192 &&
+		!["previewPassage", "confirmPassage", "previewSource", "confirmSource"].includes(kind)
+	)
 		return null;
 	return parsed.data;
 }
