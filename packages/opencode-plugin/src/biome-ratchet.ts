@@ -44,7 +44,9 @@ function unquoteYamlScalar(value: string): string {
 }
 
 function yamlSections(source: string, key: string, indentation: number): string[] {
-	const lines = source.split("\n");
+	// Windows checkouts materialize CRLF; a bare \n split leaves a trailing \r on
+	// every marker line, so no section ever matches.
+	const lines = source.split(/\r?\n/);
 	const marker = `${" ".repeat(indentation)}${key}:`;
 	const sections: string[] = [];
 	for (let start = 0; start < lines.length; start += 1) {

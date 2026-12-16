@@ -972,6 +972,21 @@ ${packageVersions.map((packageVersion) => `  '@biomejs/biome@${packageVersion}':
 				lockfile(SUPPORTED_BIOME_VERSION, [SUPPORTED_BIOME_VERSION, "2.6.0"]),
 			),
 		).toEqual([]);
+		// Windows checkouts hand the ratchet CRLF lockfiles.
+		expect(
+			compareBiomeToolPolicy(
+				lockfile(SUPPORTED_BIOME_VERSION),
+				lockfile(SUPPORTED_BIOME_VERSION).replaceAll("\n", "\r\n"),
+			),
+		).toEqual([]);
+		// pnpm config-dependency importers precede the workspace importers block.
+		const configImporters = "importers:\n\n  .:\n    configDependencies: {}\n\n";
+		expect(
+			compareBiomeToolPolicy(
+				configImporters + lockfile(SUPPORTED_BIOME_VERSION),
+				configImporters + lockfile(SUPPORTED_BIOME_VERSION),
+			),
+		).toEqual([]);
 		expect(compareBiomeToolPolicy(undefined, undefined)).toMatchObject([
 			{ kind: "coverage", path: "pnpm-lock.yaml" },
 		]);
