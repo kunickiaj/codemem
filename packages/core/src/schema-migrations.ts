@@ -13,6 +13,7 @@ import type { Database } from "better-sqlite3";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
+import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import { repositoryIdentitySql } from "./project.js";
 
 export interface SchemaMigration {
@@ -447,6 +448,14 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 						phase = CASE WHEN phase = 'checking' THEN 'verified' ELSE 'dirty' END;
 				END;
 			`);
+		},
+	},
+	{
+		id: 8,
+		name: "skip_unchanged_memory_fts_updates",
+		up(db) {
+			db.exec(`DROP TRIGGER IF EXISTS memory_items_au;
+				${MEMORY_FTS_UPDATE_V8}`);
 		},
 	},
 ];
