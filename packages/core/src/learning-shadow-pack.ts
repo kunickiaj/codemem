@@ -1,7 +1,9 @@
+import type { VerifiedLearningLink } from "./learning-resolver.js";
 import {
 	type LearningShadowInput,
 	type LearningShadowSpan,
 	projectLearningShadow,
+	projectLearningShadowSpans,
 } from "./learning-shadow-spans.js";
 import {
 	type PackArtifacts,
@@ -32,6 +34,12 @@ type ShadowMemory = Readonly<{
 	);
 
 export interface LearningShadowPackSnapshot {
+	/** A single revalidated edge and independently confirmed suffixes from this read. */
+	readonly alternatives?: {
+		mode: "label" | "current";
+		proof: VerifiedLearningLink | undefined;
+		retained: ReadonlyMap<number, string>;
+	};
 	readonly learning: LearningShadowInput;
 	/** Ordered by the caller's frozen retrieval and contextual matching. Map evidence-only rows too. */
 	readonly memories: readonly ShadowMemory[];
@@ -170,6 +178,104 @@ export type LearningShadowPack = Readonly<
 	{ channel: "learning-shadow" } & ReturnType<typeof renderFrozenShadowSections>
 >;
 
+function conditionalSpans({ learning, alternatives }: LearningShadowPackSnapshot) {
+	const { context, decisions, sources } = learning;
+	const decision = decisions[0];
+	const proof = alternatives?.proof;
+	if (
+		!proof ||
+		decisions.length !== 1 ||
+		decision?.reason !== "unknown_context" ||
+		context.taskKey !== null
+	)
+		return;
+	const { scope, relationship } = decision;
+	if (
+		relationship.kind !== "supersedes" ||
+		proof.kind !== relationship.kind ||
+		proof.evidenceId !== relationship.evidenceId ||
+		proof.fromRevisionId !== relationship.fromRevisionId ||
+		proof.toRevisionId !== relationship.toRevisionId
+	)
+		return;
+	const { taskKey, tool, toolVersion } = scope;
+	if (
+		!taskKey ||
+		!tool ||
+		!toolVersion ||
+		scope.environment ||
+		scope.branch ||
+		tool !== context.tool ||
+		toolVersion !== context.toolVersion
+	)
+		return;
+	if (![taskKey, tool, toolVersion].every((value) => /^[\w.-]{1,64}$/.test(value))) return;
+	// Verify quotability under the displayed condition only. The actual task
+	// remains unknown and neither revision wins the live resolver decision.
+	const spans = projectLearningShadowSpans({
+		sources,
+		context: { ...context, taskKey },
+		decisions: [],
+	});
+	const newer = spans.find((span) => span.revisionId === proof.fromRevisionId);
+	const older = spans.find((span) => span.revisionId === proof.toRevisionId);
+	if (!newer || !older) return;
+	return { newer, older, condition: `${taskKey} on ${tool} ${toolVersion}` };
+}
+
+function validLabels(rows: MemoryResult[], excluded: string | null) {
+	return rows.every(
+		({ title }) =>
+			!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(title) &&
+			(excluded === null || !title.includes(excluded)),
+	);
+}
+
+function labeledRows(snapshot: LearningShadowPackSnapshot) {
+	const pair = conditionalSpans(snapshot);
+	if (!pair || !snapshot.alternatives) return [];
+	const { newer, older, condition } = pair;
+	const currentOnly = snapshot.alternatives.mode === "current";
+	if (currentOnly && !snapshot.alternatives.retained.size) return [];
+	const rows: MemoryResult[] = [];
+	const add = (id: number, title: string) =>
+		rows.push(
+			freezeRow(id, {
+				kind: "note",
+				title,
+				body_text: "",
+				narrative: null,
+				facts: null,
+				confidence: 0,
+				created_at: "",
+			}),
+		);
+	for (const span of [newer, older]) {
+		const memory = snapshot.memories.find(
+			(item) => item.memoryImportKey === span.span.memoryImportKey,
+		);
+		if (!memory?.sections.length || memory.type !== "tracked") return [];
+		if (span === newer) add(memory.id, `For ${condition}: ${span.text}`);
+		else if (!currentOnly)
+			add(memory.id, `Earlier guidance, superseded for ${condition}: ${span.text}`);
+	}
+	for (const [id, text] of snapshot.alternatives.retained) {
+		add(id, `For ${condition}: ${text}`);
+	}
+	const excluded = currentOnly ? older.text : null;
+	return validLabels(rows, excluded) ? rows : [];
+}
+
+function includesLabels(pack: LearningShadowPack, rows: MemoryResult[]) {
+	return rows.every((row) =>
+		pack.rendered_items.some(
+			(item) =>
+				item.id === row.id &&
+				item.spans.some(({ start, end }) => pack.pack_text.slice(start, end).includes(row.title)),
+		),
+	);
+}
+
 /**
  * Compare against an actual baseline at the same budget. Only its mode and budget enter replay.
  * The caller must authorize and freeze all rows, verify the ID/revision mapping, and match the
@@ -181,15 +287,29 @@ export function buildLearningShadowPack(
 ): LearningShadowPack | null {
 	if (!validMappings(snapshot)) return null;
 	const { token_budget: tokenBudget, mode } = baseline.response.metrics;
-	const { sections, preserveIds, preferredIds } = shadowSections(snapshot);
-	return {
-		channel: "learning-shadow",
-		...renderFrozenShadowSections(sections, {
-			...snapshot.rendering,
-			tokenBudget,
-			mode,
-			preserveIds,
-			preferredIds,
-		}),
-	};
+	function render(labels: MemoryResult[]): LearningShadowPack {
+		const { sections, preserveIds, preferredIds } = shadowSections(snapshot);
+		for (const row of labels) {
+			sections.observations.push(row);
+			preserveIds.add(row.id);
+		}
+		return {
+			channel: "learning-shadow",
+			...renderFrozenShadowSections(sections, {
+				...snapshot.rendering,
+				tokenBudget,
+				mode,
+				preserveIds,
+				preferredIds,
+			}),
+		};
+	}
+	const omitted = render([]);
+	if (!snapshot.alternatives) return omitted;
+	const labels = labeledRows(snapshot);
+	if (!labels.length || labels.some((row) => omitted.item_ids.includes(row.id))) return omitted;
+	const labeled = render(labels);
+	if (!includesLabels(labeled, labels)) return omitted;
+	const retained = new Set(labeled.rendered_items.map((item) => item.fingerprint));
+	return omitted.rendered_items.every((item) => retained.has(item.fingerprint)) ? labeled : omitted;
 }
