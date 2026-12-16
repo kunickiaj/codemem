@@ -879,6 +879,8 @@ it.each(["primary", "secondary"])(
 it("installs migration 2 on a store that transitioned before it had learning erasure tables", () => {
 	// Restore this disposable fixture to the pre-step shape before converting it.
 	store.db.exec(`
+		DROP TABLE project_learning_delivery_channels;
+		DROP TABLE project_learning_delivery_slots;
 		DROP TRIGGER project_learning_review_added_passage;
 		DROP TRIGGER project_learning_review_purge_claim;
 		DROP TABLE project_learning_review_decisions;

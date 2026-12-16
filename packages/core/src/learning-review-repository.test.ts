@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import { beginLearningDelivery, type LearningInterruption } from "./learning-delivery.js";
 import {
 	beginLearningReview,
 	type LearningReviewDecisionInput,
@@ -177,6 +178,180 @@ const request = (
 	expectedVersion,
 	requestToken: token.toString(16).padStart(64, "0"),
 	decision,
+});
+
+function interruption(lessonKey: string, repository = REPO): LearningInterruption {
+	const revision = claim(seed(`Check ${lessonKey}`, repository), {
+		condition: { ...CONDITION, projectKey: repository, validUntil: null },
+	});
+	const proposal = review(repository).register(input(revision, { lessonKey }));
+	if (!proposal) throw new Error("Missing delivery fixture");
+	return {
+		repositoryIdentity: repository,
+		displayRevision: proposal.displayRevision,
+		expectedVersion: 0,
+		channel: "notice",
+		sessionKey: `session-${lessonKey}`,
+		recovery: "clear",
+	};
+}
+
+it("serializes competing clients and reserves only one attempt across channels", () => {
+	const item = interruption("first");
+	const other = open();
+	try {
+		const first = beginLearningDelivery(store);
+		const second = beginLearningDelivery(other);
+		first.setChannel({ channel: "notice", enabled: true });
+		second.setChannel({ channel: "question", enabled: true });
+		const alternative = { ...item, channel: "question" as const, sessionKey: "another" };
+		other.db.pragma("busy_timeout=0");
+		store.db
+			.transaction(() => {
+				expect(() => second.reserve(alternative)).toThrow(/locked/);
+				expect(() => first.reserve(item)).toThrow(
+					"learning_delivery_requires_immediate_transaction",
+				);
+			})
+			.immediate();
+		expect(first.reserve(item)).toBe(true);
+		expect(second.reserve(alternative)).toBe(false);
+		expect(first.reserve(item)).toBe(false);
+		expect(review().getState(item.displayRevision)).toMatchObject({
+			status: "pending",
+			version: 0,
+		});
+		const rows = store.db.prepare("SELECT * FROM project_learning_delivery_slots").all();
+		expect(rows).toHaveLength(1);
+		for (const raw of [item.sessionKey, item.displayRevision, REPO, "Check first"]) {
+			expect(JSON.stringify(rows)).not.toContain(raw);
+		}
+	} finally {
+		other.close();
+	}
+});
+
+it("shares the session and local calendar budget across repositories and channels", () => {
+	const delivery = beginLearningDelivery(store);
+	const first = interruption("one");
+	const second = { ...interruption("two", OTHER), channel: "digest" as const };
+	const third = interruption("three");
+	delivery.setChannel({ channel: "notice", enabled: true });
+	delivery.setChannel({ channel: "digest", enabled: true });
+	vi.setSystemTime(new Date(2026, 0, 2, 23, 59, 59));
+	expect(delivery.reserve(first)).toBe(true);
+	expect(delivery.reserve({ ...second, sessionKey: first.sessionKey })).toBe(false);
+	expect(delivery.reserve(second)).toBe(true);
+	expect(delivery.reserve(third)).toBe(false);
+	vi.setSystemTime(new Date(2026, 0, 3, 0, 0, 0));
+	expect(delivery.reserve({ ...third, sessionKey: first.sessionKey })).toBe(false);
+	expect(delivery.reserve({ ...second, sessionKey: "later" })).toBe(false);
+	expect(delivery.reserve(third)).toBe(true);
+});
+
+it("keeps muted and recovering sessions quiet without consuming a slot", () => {
+	const delivery = beginLearningDelivery(store);
+	const item = interruption("muted");
+	expect(delivery.enabledChannels()).toEqual([]);
+	expect(delivery.reserve(item)).toBe(false);
+	delivery.setChannel({ channel: "notice", enabled: true });
+	expect(delivery.reserve({ ...item, recovery: "active" })).toBe(false);
+	expect(delivery.reserve({ ...item, recovery: "unknown" })).toBe(false);
+	expect(delivery.reserve({ ...item, channel: "digest" })).toBe(false);
+	expect(delivery.reserve({ ...item, sessionKey: " " })).toBe(false);
+	delivery.setChannel({ channel: "notice", enabled: false });
+	expect(delivery.reserve(item)).toBe(false);
+	delivery.setChannel({ channel: "notice", enabled: true });
+	expect(delivery.reserve(item)).toBe(true);
+});
+
+it("checks snooze, dismissal, approval and current version before spending the budget", () => {
+	const delivery = beginLearningDelivery(store);
+	delivery.setChannel({ channel: "notice", enabled: true });
+	const item = interruption("waiting");
+	const deadline = Date.now() + 1000;
+	decide(item.displayRevision, "snooze", 1, deadline);
+	expect(delivery.reserve({ ...item, expectedVersion: 1 })).toBe(false);
+	vi.setSystemTime(deadline);
+	expect(delivery.reserve(item)).toBe(false);
+	expect(delivery.reserve({ ...item, expectedVersion: 1 })).toBe(true);
+	for (const [index, action] of ["dismiss", "approve"].entries()) {
+		const decided = interruption(action);
+		decide(decided.displayRevision, action, 1, null, String(index + 2).repeat(64));
+		expect(delivery.reserve({ ...decided, expectedVersion: 1 })).toBe(false);
+	}
+});
+
+it("deduplicates paraphrases but accepts new independent evidence for the same lesson", () => {
+	const delivery = beginLearningDelivery(store);
+	delivery.setChannel({ channel: "notice", enabled: true });
+	const first = register(input(claim(seed("Original", REPO, "shared"))));
+	const offer = (displayRevision: string, sessionKey: string) =>
+		delivery.reserve({
+			displayRevision,
+			sessionKey,
+			channel: "notice",
+			recovery: "clear",
+			repositoryIdentity: REPO,
+			expectedVersion: 0,
+		});
+	expect(offer(first.displayRevision, "initial")).toBe(true);
+	const copy = register(input(claim(seed("Paraphrase", REPO, "shared"))));
+	expect(offer(first.displayRevision, "next")).toBe(false);
+	expect(offer(copy.displayRevision, "next")).toBe(false);
+	const independent = register(input(claim(seed("Second act"))));
+	expect(offer(independent.displayRevision, "next")).toBe(true);
+});
+
+it("does not interrupt a returning actor again for the same lesson and evidence", () => {
+	const original = beginLearningDelivery(store);
+	original.setChannel({ channel: "notice", enabled: true });
+	const memory = seed("Same act");
+	const first = register(input(claim(memory)));
+	const item: LearningInterruption = {
+		repositoryIdentity: REPO,
+		displayRevision: first.displayRevision,
+		expectedVersion: 0,
+		sessionKey: "initial",
+		channel: "notice",
+		recovery: "clear",
+	};
+	expect(original.reserve(item)).toBe(true);
+	ensureLocalIdentitySwitchSchema(store.db);
+	store.db
+		.prepare(
+			"INSERT INTO local_identity_generation (id, actor_id, generation, updated_at) VALUES (1, ?, 2, ?)",
+		)
+		.run("replacement-owner", NOW);
+	expect(() => original.reserve(item)).toThrow(SemanticIdentityChangedError);
+	store.db
+		.prepare("UPDATE local_identity_generation SET actor_id=?, generation=3 WHERE id=1")
+		.run(store.actorId);
+	expect(review().getCurrent(first.displayRevision)).toBeNull();
+	const next = register(input(claim(memory)));
+	expect(next.displayRevision).not.toBe(first.displayRevision);
+	const returning = beginLearningDelivery(store);
+	expect(
+		returning.reserve({ ...item, displayRevision: next.displayRevision, sessionKey: "later" }),
+	).toBe(false);
+	expect(returning.reserve(interruption("new"))).toBe(true);
+});
+
+it("rejects expired, withdrawn and shadow evidence before reserving", () => {
+	const delivery = beginLearningDelivery(store);
+	delivery.setChannel({ channel: "notice", enabled: true });
+	const memory = seed("Withdrawn");
+	const revision = claim(memory);
+	const shadow = register(input(revision, { channel: "shadow" }));
+	const item = interruption("control");
+	expect(delivery.reserve({ ...item, displayRevision: shadow.displayRevision })).toBe(false);
+	const withdrawn = register(input(revision));
+	store.db.prepare("DELETE FROM memory_items WHERE id=?").run(memory.id);
+	expect(delivery.reserve({ ...item, displayRevision: withdrawn.displayRevision })).toBe(false);
+	const expired = register(input(claim(seed("Expired"))));
+	vi.setSystemTime(new Date(END));
+	expect(delivery.reserve({ ...item, displayRevision: expired.displayRevision })).toBe(false);
+	expect(delivery.reserve(item)).toBe(true);
 });
 
 it("rejects a direct decision exactly at the expiry of a linked applicability", () => {
@@ -736,6 +911,8 @@ it.each([false, true])(
 	(converted) => {
 		// Recreate a released step-2 fixture. No production file can take this path.
 		store.db.exec(`
+		DROP TABLE project_learning_delivery_channels;
+		DROP TABLE project_learning_delivery_slots;
 		DROP TRIGGER project_learning_purge_erased_retry;
 		DROP TRIGGER project_learning_purge_changed_retry;
 		DROP TABLE project_learning_retry_slots;

@@ -646,6 +646,20 @@ Without the second replacement proof, the copy survives. The fixture supplies
 that proof separately. A Viewer confirmation alone cannot provide it, so the
 original pilot decision stands.
 
+### Local review interruptions
+
+Questions, notices and digests start muted. The internal reservation service
+checks the current review decision, source access and channel preference
+under one SQLite write lock. It skips active recovery and unknown recovery
+status. A session can reserve one interruption, and the same local user can
+reserve two per calendar day across all projects and channels.
+
+The service keeps opaque keys for the session and the lesson's evidence.
+Rewording a lesson or switching away from an account and back does not
+permit a second attempt. A reservation records neither delivery nor a user
+decision. The passive review queue does not consume this budget. No agent
+or notification channel sends these interruptions yet.
+
 ### Cross-project replay
 
 The [synthetic transfer evaluation](../packages/core/src/learning-transfer.eval.test.ts)

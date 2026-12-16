@@ -786,13 +786,15 @@ it("commits the next backoff after two unrelated resets during an in-flight retr
 
 function rewindRetryMigration() {
 	store.db.exec(`
+		DROP TABLE project_learning_delivery_channels;
+		DROP TABLE project_learning_delivery_slots;
 		DROP TRIGGER project_learning_purge_erased_retry;
 		DROP TRIGGER project_learning_purge_changed_retry;
 		DROP TABLE project_learning_retry_slots;
 		DROP TRIGGER project_learning_checkpoint_insert_generation;
 		DROP TRIGGER project_learning_checkpoint_update_generation;
 		ALTER TABLE learning_checkpoints DROP COLUMN last_write_generation;
-		DELETE FROM schema_migrations WHERE name = 'local_learning_retry_slots';
+		DELETE FROM schema_migrations WHERE id >= 4;
 	`);
 }
 
