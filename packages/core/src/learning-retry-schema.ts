@@ -49,23 +49,25 @@ function stageLegacyRetries(db: Database): void {
 	const stage = db.prepare(`
 		INSERT INTO project_learning_retry_slots
 			(processor_key, scope_key, memory_id, memory_rev, failures, retry_at)
-		SELECT @processorKey, @scopeKey, id, rev, @failures, @at FROM memory_items
-		WHERE id = @id AND rev = @rev AND active = 1 AND deleted_at IS NULL
+		SELECT ?, ?, id, rev, ?, ? FROM memory_items
+		WHERE id = ? AND rev = ? AND active = 1 AND deleted_at IS NULL
 			AND EXISTS (SELECT 1 FROM learning_source_refs
-				WHERE memory_id = @id AND revision_id = '' AND event_token = '')
+				WHERE memory_id = memory_items.id AND revision_id = '' AND event_token = '')
 			AND EXISTS (SELECT 1 FROM learning_source_refs
-				WHERE memory_id = @id AND revision_id = '' AND owner_stamp = @scopeKey AND event_token <> '')
+				WHERE memory_id = memory_items.id AND revision_id = '' AND owner_stamp = ? AND event_token <> '')
 	`);
-	const stripRetry = db.prepare(`UPDATE learning_checkpoints SET cursor_key = @cursorKey
-		WHERE processor_key = @processorKey AND scope_key = @scopeKey`);
+	const stripRetry = db.prepare(`UPDATE learning_checkpoints SET cursor_key = ?
+		WHERE processor_key = ? AND scope_key = ?`);
 	for (const { scopeKey, cursorKey } of checkpoints) {
 		const cursor = parseLegacyCursor(cursorKey);
 		if (!cursor || !Object.hasOwn(cursor, "retry")) continue;
 		const { retry, ...position } = cursor;
 		const numeric = legacyRetry(retry);
-		if (numeric && /^[0-9a-f]{64}$/.test(scopeKey))
-			stage.run({ processorKey, scopeKey, ...numeric });
-		stripRetry.run({ processorKey, scopeKey, cursorKey: JSON.stringify(position) });
+		if (numeric && /^[0-9a-f]{64}$/.test(scopeKey)) {
+			const { failures, at, id, rev } = numeric;
+			stage.run(processorKey, scopeKey, failures, at, id, rev, scopeKey);
+		}
+		stripRetry.run(JSON.stringify(position), processorKey, scopeKey);
 	}
 }
 
