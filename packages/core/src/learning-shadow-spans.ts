@@ -171,20 +171,26 @@ function unknownContextRevisions(
 			unknown.add(fromRevisionId);
 			unknown.add(toRevisionId);
 			unresolvedTargets.add(toRevisionId);
+			// Contradictions affect both endpoints. Replacements only affect their target.
+			if (decision.relationship.kind === "contradicts") unresolvedTargets.add(fromRevisionId);
 		} else if (decision.reason === "unresolved_successor") {
 			const earlier = predecessors.get(fromRevisionId) ?? [];
 			earlier.push(toRevisionId);
 			predecessors.set(fromRevisionId, earlier);
 		}
 	}
-	// Only the target's successor is unknown. The source may replace other claims independently.
-	for (const id of unresolvedTargets) {
+	for (const id of includePredecessors(unresolvedTargets, predecessors)) unknown.add(id);
+	return unknown;
+}
+
+function includePredecessors(targets: Set<string>, predecessors: ReadonlyMap<string, string[]>) {
+	// Set iteration also visits newly discovered predecessors, once per revision.
+	for (const id of targets) {
 		for (const earlier of predecessors.get(id) ?? []) {
-			unresolvedTargets.add(earlier);
-			unknown.add(earlier);
+			targets.add(earlier);
 		}
 	}
-	return unknown;
+	return targets;
 }
 
 function withheldRevisions(
