@@ -10,6 +10,7 @@ import {
 	type LearningShadowReplayRequest,
 	replayLearningShadowPack,
 } from "./learning-shadow-replay.js";
+import { runLearningShadowBatch } from "./learning-shadow-worker.js";
 import type { LearningEventLink } from "./learning-signals.js";
 import { buildMemoryPackWithTrace } from "./pack.js";
 import { packArtifactMemoryIds } from "./pack-memory-ids.js";
@@ -198,6 +199,260 @@ function replacement(options: { expires?: string; evidence?: LearningProvenance 
 	});
 	return { old, newer, successor, base: baseline() };
 }
+
+test("scanning an ordinary memory without attribution does not exclude it from replay", async () => {
+	memory("Shipping checklist", "Keep the authorized checklist.");
+	const base = baseline();
+	const result = await runLearningShadowBatch(store, { enabled: true, repositoryIdentity: REPO });
+	expect(result.coverage.unknown).toBe(1);
+	const replay = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(replay?.item_ids).toEqual(base.response.item_ids);
+	expect(replay?.pack_text).toBe(base.response.pack_text);
+});
+
+test.each(["record", "skip", "unavailable"] as const)(
+	"an isolated worker result without verified conditions preserves unrelated guidance (%s)",
+	async (decision) => {
+		const item = memory("Shipping checklist setup", OLD);
+		const ordinary = memory("Shipping checklist validation", RATIONALE);
+		const base = baseline("Shipping checklist", 10);
+		expect(base.response.item_ids).toEqual(expect.arrayContaining([item.id, ordinary.id]));
+		const provider = vi.fn(() => decision);
+		await runLearningShadowBatch(store, {
+			enabled: true,
+			repositoryIdentity: REPO,
+			provider,
+			trustedLinks: (revision) => {
+				if (revision.memoryImportKey !== item.import_key) return [];
+				return [
+					{
+						actor: "user",
+						kind: "correction",
+						eventId: "correction",
+						rootInteractionId: "interaction",
+						span: { ...revision, field: "body_text", start: 0, end: OLD.length },
+						excerpt: OLD,
+					},
+				];
+			},
+		});
+		expect(provider).toHaveBeenCalledOnce();
+		const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+		expect(shadow?.item_ids).toEqual([ordinary.id]);
+		expect(shadow?.pack_text).toContain(RATIONALE);
+		expect(shadow?.pack_text).not.toContain(OLD);
+	},
+);
+
+test("a missing condition on a connected successor still makes replay unavailable", () => {
+	const { successor, base } = replacement();
+	store.db
+		.prepare("DELETE FROM learning_claim_applicability WHERE revision_id = ?")
+		.run(successor.id);
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())).toBeNull();
+});
+
+test("a missing condition cannot bypass overlap checks for a sibling excerpt", () => {
+	const item = memory("Shipping checklist", `${OLD} ${RATIONALE}`);
+	record(item, "complete", item.body_text);
+	const sibling = record(item, "partial", OLD);
+	store.db
+		.prepare("DELETE FROM learning_claim_applicability WHERE revision_id = ?")
+		.run(sibling.id);
+	expect(replayLearningShadowPack(store, baseline(), REQUEST, authority())).toBeNull();
+});
+
+test("ordinary replay preserves section memberships, order, text and token count", () => {
+	memory("Shipping checklist first", "First delivery note.");
+	memory("Shipping checklist second", "Second delivery note.");
+	const base = baseline(undefined, 2);
+	const { timeline, observations } = base.trace.assembly.sections;
+	expect(timeline).toHaveLength(2);
+	expect(observations).toEqual(timeline);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.sections).toEqual(base.trace.assembly.sections);
+	expect(shadow?.pack_text).toBe(base.response.pack_text);
+	expect(shadow?.pack_tokens).toBe(base.response.metrics.pack_tokens);
+});
+
+test("ordinary compressed replay recomputes related IDs and tokens from current authorized members", () => {
+	const representative = memory("Shipping checklist workspace alpha", "First delivery note.");
+	const related = memory("Shipping checklist workspace beta", "Second delivery note.");
+	const rendering = { compressionMode: "ids" } as const;
+	const base = buildMemoryPackWithTrace(
+		store,
+		"Shipping checklist",
+		2,
+		null,
+		undefined,
+		undefined,
+		rendering,
+		AUTOMATIC,
+	);
+	expect(base.response.items[0]?.compressed_ids).toEqual([related.id]);
+	expect(base.trace.assembly.sections.timeline).toEqual([representative.id]);
+	const request = { ...REQUEST, rendering };
+	const shadow = replayLearningShadowPack(store, base, request, authority());
+	expect(new Set(shadow?.item_ids)).toEqual(new Set(base.response.item_ids));
+	expect(shadow?.items[0]?.compressed_ids).toEqual([related.id]);
+	expect(shadow?.sections).toEqual(base.trace.assembly.sections);
+	expect(shadow?.pack_text).toBe(base.response.pack_text);
+	expect(shadow?.pack_tokens).toBe(base.response.metrics.pack_tokens);
+
+	store.db.prepare("UPDATE memory_items SET scope_id = 'withdrawn' WHERE id = ?").run(related.id);
+	store.db
+		.prepare("UPDATE memory_items SET body_text = ? WHERE id = ?")
+		.run("Current delivery note.", representative.id);
+	const withdrawn = replayLearningShadowPack(store, base, request, authority());
+	expect(withdrawn?.item_ids).toEqual([representative.id]);
+	expect(withdrawn?.items[0]?.compressed_ids).toBeUndefined();
+	expect(withdrawn?.pack_text).not.toContain("related:");
+	expect(withdrawn?.pack_text).not.toContain(`[${related.id}]`);
+	expect(withdrawn?.pack_text).toContain("Current delivery note.");
+	expect(withdrawn?.pack_tokens).toBeLessThan(base.response.metrics.pack_tokens);
+});
+
+test("an invalidated first timeline row does not move an observation into the timeline", () => {
+	for (let i = 1; i <= 4; i++) memory(`Shipping checklist ${i}`, `Delivery note ${i}.`);
+	const base = baseline(undefined, 4);
+	const { timeline, observations } = base.trace.assembly.sections;
+	expect(timeline).toHaveLength(3);
+	expect(observations).toHaveLength(1);
+	store.db.prepare("UPDATE memory_items SET scope_id = 'withdrawn' WHERE id = ?").run(timeline[0]);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.sections).toEqual({ summary: [], timeline: timeline.slice(1), observations });
+});
+
+test("replay retains the independent ordering of repeated rows across standard sections", () => {
+	const ranked = memory("Shipping checklist", "First delivery note.");
+	const recent = memory("Shipping checklist additional notes", "Second delivery note.");
+	store.db.prepare("UPDATE memory_items SET created_at = ? WHERE id = ?").run(END, recent.id);
+	const base = buildMemoryPackWithTrace(
+		store,
+		"Shipping checklist",
+		2,
+		null,
+		undefined,
+		undefined,
+		RENDERING,
+	);
+	expect(base.trace.assembly.sections.timeline).toEqual([ranked.id, recent.id]);
+	expect(base.trace.assembly.sections.observations).toEqual([recent.id, ranked.id]);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.sections).toEqual(base.trace.assembly.sections);
+	expect(shadow?.pack_text).toBe(base.response.pack_text);
+	expect(shadow?.pack_tokens).toBe(base.response.metrics.pack_tokens);
+});
+
+test("whitespace-only checkout facts withhold both alternatives", () => {
+	const { base } = replacement();
+	const request = { ...REQUEST, conditions: { ...REQUEST.conditions, toolVersion: " \t" } };
+	const shadow = replayLearningShadowPack(store, base, request, authority());
+	expect(shadow?.pack_text).toContain(RATIONALE);
+	expect(shadow?.pack_text).not.toMatch(/Enable checks manually|Checks run by default/);
+});
+
+test("an unattested claim cannot withhold an attested claim through an unknown condition", () => {
+	const { base, successor } = replacement();
+	const verifier = authority();
+	const request = { ...REQUEST, conditions: { ...REQUEST.conditions, toolVersion: null } };
+	const shadow = replayLearningShadowPack(store, base, request, {
+		...verifier,
+		claim: (source, id) => (id === successor.id ? null : verifier.claim(source, id)),
+	});
+	expect(shadow?.pack_text).toContain(OLD);
+	expect(shadow?.pack_text).toContain(RATIONALE);
+	expect(shadow?.pack_text).not.toContain(NEW);
+});
+
+test.each(["unattested", "condition mismatch", "no exact excerpt"] as const)(
+	"a %s task match cannot promote an otherwise unrelated verified sibling",
+	(reason) => {
+		memory("Shipping checklist", "Ordinary baseline instruction.");
+		const outside = memory("Outside baseline", `${NEW} ${RATIONALE}`);
+		const matched = record(outside, "matched", NEW, {
+			applicability: {
+				...GENERAL,
+				taskKey: "validation",
+				tool: "inspect",
+				toolVersion: reason === "condition mismatch" ? "1" : "2",
+			},
+		});
+		record(outside, "sibling", RATIONALE, { applicability: { ...GENERAL, taskKey: null } });
+		if (reason === "no exact excerpt") originals.delete(matched.id);
+		const verifier = authority();
+		const shadow = replayLearningShadowPack(store, baseline(), REQUEST, {
+			...verifier,
+			claim: (source, id) =>
+				reason === "unattested" && id === matched.id ? null : verifier.claim(source, id),
+		});
+		expect(shadow?.pack_text).toContain("Ordinary baseline instruction.");
+		expect(shadow?.item_ids).not.toContain(outside.id);
+		expect(shadow?.pack_text).not.toContain(RATIONALE);
+	},
+);
+
+function addContextualBatch() {
+	for (let i = 0; i < 128; i++) {
+		const excerpt = `Verified candidate number ${i}.`;
+		record(memory(`Contextual source ${i}`, excerpt), `candidate-${i}`, excerpt, {
+			applicability: { ...GENERAL, taskKey: "validation" },
+		});
+	}
+}
+
+test("unattested contextual matches cannot consume capacity needed by ordinary baseline rows", () => {
+	const ordinary = memory("Shipping checklist", "Ordinary baseline instruction.");
+	const base = baseline();
+	addContextualBatch();
+	const shadow = replayLearningShadowPack(store, base, REQUEST, {
+		...authority(),
+		claim: () => null,
+	});
+	expect(shadow?.item_ids).toEqual([ordinary.id]);
+	expect(shadow?.pack_text).toBe(base.response.pack_text);
+});
+
+test("an accepted contextual seed still fails closed if a connected source loses its binding", () => {
+	memory("Shipping checklist", "Ordinary baseline instruction.");
+	const prior = record(memory("Earlier contextual note", OLD), "prior-context", OLD);
+	const accepted = record(memory("Current contextual note", NEW), "current-context", NEW, {
+		replaces: prior.id,
+		applicability: { ...GENERAL, taskKey: "validation" },
+	});
+	const base = baseline();
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())?.pack_text).toContain(NEW);
+	store.db.prepare("DELETE FROM learning_source_refs WHERE revision_id = ?").run(prior.id);
+	expect(
+		store.db
+			.prepare("SELECT 1 FROM learning_claim_relationships WHERE from_revision_id = ?")
+			.get(accepted.id),
+	).toBeDefined();
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())).toBeNull();
+});
+
+test("a stale out-of-repository hint cannot consume a slot for 128 authorized contextual memories", () => {
+	const stale = memory("Shipping checklist", "Withdrawn context.");
+	const base = baseline();
+	expect(base.response.item_ids).toEqual([stale.id]);
+	const oldSession = session;
+	session = store.getOrCreateSessionForOpencodeSession({
+		opencodeSessionId: "contextual-cap-fixture",
+		project: "fixture",
+	});
+	const repoMetadata = (identity: string) =>
+		JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: identity });
+	store.db
+		.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?")
+		.run(repoMetadata("other/repo"), oldSession);
+	store.db
+		.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?")
+		.run(repoMetadata(REPO), session);
+	addContextualBatch();
+	const shadow = replayLearningShadowPack(store, base, REQUEST, authority());
+	expect(shadow?.item_ids).toHaveLength(128);
+	expect(shadow?.item_ids).not.toContain(stale.id);
+});
 
 test.each(["task", "working set"] as const)(
 	"adds a precomputed %s match outside top K without the tool word",
