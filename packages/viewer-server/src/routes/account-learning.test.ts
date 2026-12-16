@@ -96,6 +96,33 @@ it("rejects queries, non-JSON bodies and aborted requests before dispatch", asyn
 	expect(dispatch).not.toHaveBeenCalled();
 });
 
+it("gates preference requests through the same account guard without project or delivery authority", async () => {
+	const { post, dispatch, headers } = await fixture();
+	const operation = {
+		kind: "setPreference",
+		ownerBinding: displayRevision,
+		channel: "notice",
+		enabled: true,
+	};
+	const body = { operation };
+	for (const invalid of [
+		{ ...body, repositoryIdentity: "project-target" },
+		{ ...body, owner: "someone-else" },
+		{ operation: { ...operation, ownerBinding: undefined } },
+		{ operation: { ...operation, channel: "all" } },
+		{ operation: { ...operation, kind: "reserve" } },
+	])
+		expect((await post(JSON.stringify(invalid))).status).toBe(400);
+	expect(dispatch).not.toHaveBeenCalled();
+	const accepted = await post(JSON.stringify(body));
+	expect(accepted.status).toBe(200);
+	expect(accepted.headers.get("Cache-Control")).toBe("no-store");
+	expect(dispatch).toHaveBeenCalledExactlyOnceWith(body);
+	headers.delete("X-Codemem-Account-Csrf");
+	expect((await post(JSON.stringify(body))).status).toBe(403);
+	expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
 it("preserves long Git directory identities across review operations", async () => {
 	const { submit, dispatch } = await fixture();
 	const repositoryIdentity = `/${"project/".repeat(40)}.git`;

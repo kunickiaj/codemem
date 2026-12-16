@@ -1,6 +1,11 @@
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { LearningDetail, LearningPage, LearningRequest } from "../lib/api/learning";
+import type {
+	LearningDetail,
+	LearningPage,
+	LearningPreferenceRequest,
+	LearningRequest,
+} from "../lib/api/learning";
 import { createRefreshSessionOwner } from "../lib/refresh-session";
 import { createLearningTab } from "./learning";
 
@@ -58,12 +63,17 @@ const makeDetail = (overrides: Partial<LearningDetail> = {}): LearningDetail => 
 let root: HTMLElement;
 let tab: ReturnType<typeof createLearningTab>;
 let send: ReturnType<typeof vi.fn<(request: LearningRequest) => Response | Promise<Response>>>;
+let preferences: ReturnType<
+	typeof vi.fn<(request: LearningPreferenceRequest) => Response | Promise<Response>>
+>;
+const muted = { ownerBinding: "d".repeat(64), enabledChannels: [] };
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
 beforeEach(() => {
 	root = document.createElement("main");
 	document.body.append(root);
 	tab = createLearningTab(root);
+	preferences = vi.fn(() => json(muted));
 	send = vi.fn(({ operation }) => {
 		if (operation.kind === "list") return json(page);
 		if (operation.kind === "decide")
@@ -92,7 +102,8 @@ beforeEach(() => {
 			if (url !== "/api/account/learning") throw new Error("Unexpected request");
 			expect(new Headers(options.headers).get("X-Codemem-Account-Csrf")).toBe("test-csrf");
 			expect(options.cache).toBe("no-store");
-			return Promise.resolve(send(JSON.parse(String(options.body))));
+			const body: LearningRequest | LearningPreferenceRequest = JSON.parse(String(options.body));
+			return Promise.resolve("repositoryIdentity" in body ? send(body) : preferences(body));
 		}),
 	);
 });
@@ -109,6 +120,133 @@ function choose(identity: string) {
 	picker.value = identity;
 	picker.dispatchEvent(new Event("change", { bubbles: true }));
 }
+
+function checkbox(label: string) {
+	const input = [...root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+		(item) => item.labels?.[0]?.textContent?.trim() === label,
+	);
+	if (!input) throw new Error(`Missing preference: ${label}`);
+	return input;
+}
+
+it("offers labeled, native owner preferences while no repository is selected", async () => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	expect(send).not.toHaveBeenCalled();
+	expect(preferences).toHaveBeenCalledExactlyOnceWith({ operation: { kind: "preferences" } });
+	for (const label of ["Questions", "Notices", "Digests"])
+		expect(checkbox(label).checked).toBe(false);
+	const notices = checkbox("Notices");
+	notices.focus();
+	expect(document.activeElement).toBe(notices);
+	preferences.mockReturnValueOnce(json({ ...muted, enabledChannels: ["notice"] }));
+	await act(async () => notices.click());
+	await shown("Preference saved.");
+	expect(checkbox("Notices").checked).toBe(true);
+	expect(document.activeElement).toBe(notices);
+	expect(preferences).toHaveBeenLastCalledWith({
+		operation: {
+			kind: "setPreference",
+			channel: "notice",
+			enabled: true,
+			ownerBinding: muted.ownerBinding,
+		},
+	});
+	expect(root.textContent).toContain("do not enable notifications or agent prompts");
+});
+
+it("clears the previous owner's preferences after a stale write and reloads without retrying it", async () => {
+	preferences.mockReturnValueOnce(json({ ...muted, enabledChannels: ["notice"] }));
+	await act(async () => {
+		await tab.refresh();
+	});
+	expect(checkbox("Notices").checked).toBe(true);
+	const next = { ...muted, ownerBinding: "e".repeat(64), enabledChannels: ["digest"] };
+	preferences.mockReturnValueOnce(json({}, 409)).mockReturnValueOnce(json(next));
+	await act(async () => checkbox("Notices").click());
+	await vi.waitFor(() => expect(checkbox("Digests").checked).toBe(true));
+	expect(checkbox("Notices").checked).toBe(false);
+	expect(root.querySelector(".learning-preferences [role=status]")?.textContent).toContain(
+		"The local owner changed. Your preference was not saved.",
+	);
+	expect(
+		preferences.mock.calls.filter(([{ operation }]) => operation.kind === "setPreference"),
+	).toHaveLength(1);
+});
+
+it("reloads only the queue after a stale detail poll, without moving preference focus", async () => {
+	preferences.mockImplementation(() => json({ ...muted, enabledChannels: ["notice"] }));
+	await selectProject();
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	const focused = checkbox("Notices");
+	focused.focus();
+	const previousReads = preferences.mock.calls.length;
+	let finish!: (response: Response) => void;
+	preferences.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	send.mockReturnValueOnce(json({}, 409));
+	let refreshing: Promise<boolean> | undefined;
+	await act(async () => {
+		refreshing = tab.revalidate();
+	});
+	await shown("evidence changed");
+	expect(checkbox("Notices")).toBe(focused);
+	expect(document.activeElement).toBe(focused);
+	expect(preferences.mock.calls.length).toBe(previousReads + 1);
+	await act(async () => {
+		finish(json({ ...muted, enabledChannels: ["notice"] }));
+		await refreshing;
+	});
+});
+
+it("keeps focus and the same checkbox nodes, without stale values, after a failed preference poll", async () => {
+	preferences.mockReturnValueOnce(json({ ...muted, enabledChannels: ["notice"] }));
+	await act(async () => {
+		await tab.refresh();
+	});
+	const focused = checkbox("Notices");
+	focused.focus();
+	expect(focused.checked).toBe(true);
+	preferences.mockReturnValueOnce(json({}, 403));
+	await act(async () => {
+		await tab.revalidate();
+	});
+	expect(checkbox("Notices")).toBe(focused);
+	expect(document.activeElement).toBe(focused);
+	expect(focused.checked).toBe(false);
+	expect(focused.getAttribute("aria-disabled")).toBe("true");
+	await act(async () => focused.click());
+	expect(focused.checked).toBe(false);
+	expect(
+		preferences.mock.calls.filter(([{ operation }]) => operation.kind === "setPreference"),
+	).toHaveLength(0);
+});
+
+it("ignores an old owner response after leaving and then refreshing Learning", async () => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	let finish!: (response: Response) => void;
+	preferences.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(async () => {
+		void tab.revalidate();
+	});
+	tab.leave();
+	await act(async () => {
+		await tab.refresh();
+	});
+	await act(async () => finish(json({ ...muted, enabledChannels: ["notice"] })));
+	expect(checkbox("Notices").checked).toBe(false);
+});
 function press(label: string) {
 	const button = [...root.querySelectorAll("button")].find((item) =>
 		item.textContent?.startsWith(label),

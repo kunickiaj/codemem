@@ -12,6 +12,7 @@ import {
 } from "../lib/api/learning";
 import { loadProjectScopeInventory } from "../lib/api/sync";
 import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-request";
+import { LearningPreferenceControls } from "./learning-preferences";
 import { LearningDetailView, LearningQueue } from "./learning-view";
 
 type Decide = LearningDecisionRequest;
@@ -69,6 +70,7 @@ class LearningTab {
 	private active: Request | null = null;
 	private polling: Request | null = null;
 	private message = "";
+	private preferences = new LearningPreferenceControls(() => this.paint({ focusDetail: false }));
 
 	constructor(private mount: HTMLElement) {}
 
@@ -81,6 +83,7 @@ class LearningTab {
 				aria-busy={!!active}
 			>
 				<h2 id="learning-heading">Learning</h2>
+				{this.preferences.view()}
 				<div className="section-actions learning-toolbar">
 					<label>
 						Project{" "}
@@ -168,7 +171,7 @@ class LearningTab {
 			const result = failure(error, this.pending);
 			this.message = result.message;
 			this.pending = result.pending;
-			if (result.stale && recover) return this.refresh(parent, STALE);
+			if (result.stale && recover) return this.loadQueue(parent, STALE);
 			return false;
 		} finally {
 			read.dispose();
@@ -195,7 +198,13 @@ class LearningTab {
 		return this.run((signal) => this.list(signal, after));
 	}
 
-	refresh(parent?: AbortSignal, notice = "") {
+	async refresh(parent?: AbortSignal, notice = "") {
+		const prefs = this.preferences.refresh(parent, { reset: true });
+		const [ok] = await Promise.all([this.loadQueue(parent, notice), prefs]);
+		return ok;
+	}
+
+	private loadQueue(parent?: AbortSignal, notice = "") {
 		this.clear();
 		this.message = notice;
 		return this.run(async (signal) => {
@@ -213,10 +222,10 @@ class LearningTab {
 	}
 
 	private async revalidatePage(signal: AbortSignal, parent?: AbortSignal) {
-		if (!this.page) return this.refresh(parent);
+		if (!this.page) return this.loadQueue(parent);
 		const projects = await waitForAbort(reviewProjects(signal), signal);
 		signal.throwIfAborted();
-		if (!projects.has(this.repository)) return this.refresh(parent);
+		if (!projects.has(this.repository)) return this.loadQueue(parent);
 		this.projects = projects;
 		await waitForAbort(this.list(signal, this.pageAfter), signal);
 		signal.throwIfAborted();
@@ -225,6 +234,14 @@ class LearningTab {
 	}
 
 	async revalidate(parent?: AbortSignal): Promise<boolean> {
+		const [ok] = await Promise.all([
+			this.revalidateQueue(parent),
+			this.preferences.refresh(parent),
+		]);
+		return ok;
+	}
+
+	private async revalidateQueue(parent?: AbortSignal): Promise<boolean> {
 		// A poll must never replace a foreground operation or discard its retry payload.
 		if (this.active || this.pending || this.polling || parent?.aborted) return true;
 		const previous = this.detail;
@@ -244,7 +261,7 @@ class LearningTab {
 				fresh.channel !== previous.channel ||
 				JSON.stringify(fresh.claims) !== JSON.stringify(previous.claims)
 			)
-				return this.refresh(parent, STALE);
+				return this.loadQueue(parent, STALE);
 			this.detail = fresh;
 			this.paint({ focusDetail: false });
 			return true;
@@ -252,7 +269,7 @@ class LearningTab {
 			// A refresh deadline invalidates the displayed evidence. Navigation cancels ownership instead.
 			if (this.polling !== read || (parent?.aborted && !isReadTimeout(parent.reason))) return false;
 			const result = failure(error, null);
-			if (result.stale) return this.refresh(parent, STALE);
+			if (result.stale) return this.loadQueue(parent, STALE);
 			this.clear();
 			this.message = result.message;
 			this.paint({ focusDetail: false });
@@ -310,6 +327,7 @@ class LearningTab {
 
 	leave() {
 		this.clear();
+		this.preferences.clear();
 		this.projects.clear();
 		this.repository = "";
 		render(null, this.mount);

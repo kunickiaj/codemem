@@ -2,6 +2,7 @@ import { MemoryStore, reviewLearning } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "../../../core/src/learning-access.js";
 import { beginLearningReview } from "../../../core/src/learning-review-repository.js";
+import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
 import { recordForeignMemoryRevision } from "../../../core/src/memory-creation-provenance.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "../../../core/src/project.js";
 import { createApp } from "../index.js";
@@ -41,13 +42,77 @@ async function viewer() {
 		"Content-Type": "application/json",
 		"X-Codemem-Account-Csrf": (await session.json()).csrfToken,
 	};
-	return (operation: unknown, repositoryIdentity = repository) =>
+	return (operation: unknown, repositoryIdentity: string | null = repository) =>
 		app.request(`${origin}/api/account/learning`, {
 			method: "POST",
 			headers,
-			body: JSON.stringify({ repositoryIdentity, operation }),
+			body: JSON.stringify(
+				repositoryIdentity === null ? { operation } : { repositoryIdentity, operation },
+			),
 		});
 }
+
+it("keeps delivery preferences muted by default and does not reserve or deliver anything", async () => {
+	const post = await viewer();
+	const preferences = { kind: "preferences" };
+	const initial = await (await post(preferences, null)).json();
+	expect(initial).toEqual({
+		ownerBinding: expect.stringMatching(/^[a-f0-9]{64}$/),
+		enabledChannels: [],
+	});
+	for (const channel of ["question", "notice", "digest"]) {
+		const enabled = {
+			kind: "setPreference",
+			channel,
+			enabled: true,
+			ownerBinding: initial.ownerBinding,
+		};
+		expect(await (await post(enabled, null)).json()).toEqual({
+			...initial,
+			enabledChannels: [channel],
+		});
+		expect(await (await post(preferences, null)).json()).toEqual({
+			...initial,
+			enabledChannels: [channel],
+		});
+		expect(await (await post({ ...enabled, enabled: false }, null)).json()).toEqual(initial);
+	}
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_delivery_slots").pluck().get(),
+	).toBe(0);
+});
+
+it("rejects delayed writes for another owner and across an owner round trip", async () => {
+	const post = await viewer();
+	const preferences = { kind: "preferences" };
+	const before = await (await post(preferences, null)).json();
+	const set = {
+		kind: "setPreference",
+		channel: "notice",
+		enabled: true,
+		ownerBinding: before.ownerBinding,
+	};
+	expect((await post(set, null)).status).toBe(200);
+	const original = store.actorId;
+	ensureLocalIdentitySwitchSchema(store.db);
+	const switchOwner = (actor: string, generation: number) => {
+		store.db
+			.prepare(`INSERT INTO local_identity_generation (id, actor_id, generation, updated_at)
+			VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET actor_id = excluded.actor_id, generation = excluded.generation`)
+			.run(actor, generation, now);
+		store.actorId = actor;
+		vi.stubEnv("CODEMEM_ACTOR_ID", actor);
+	};
+	switchOwner("fixture-next-owner", 1);
+	expect(await (await post(preferences, null)).json()).toMatchObject({ enabledChannels: [] });
+	expect((await post(set, null)).status).toBe(409);
+	expect(await (await post(preferences, null)).json()).toMatchObject({ enabledChannels: [] });
+	switchOwner(original, 2);
+	expect((await post({ ...set, enabled: false }, null)).status).toBe(409);
+	const restored = await (await post(preferences, null)).json();
+	expect(restored.ownerBinding).not.toBe(before.ownerBinding);
+	expect(restored.enabledChannels).toEqual(["notice"]);
+});
 
 function seed(validUntil: string | null = null, title = "Other private material") {
 	const session = store.db

@@ -8,6 +8,10 @@ import {
 
 const channels = ["question", "notice", "digest"] as const;
 export type LearningChannel = (typeof channels)[number];
+type PreferenceChange = { channel: LearningChannel; enabled: boolean };
+export type LearningPreferenceOperation =
+	| { kind: "preferences" }
+	| ({ kind: "setPreference"; ownerBinding: string } & PreferenceChange);
 
 export interface LearningInterruption {
 	repositoryIdentity: string;
@@ -79,6 +83,13 @@ function reserveCurrent(store: PackDeliveryStore, owner: string, request: Learni
 export function beginLearningDelivery(store: PackDeliveryStore) {
 	const guard = beginPackDelivery(store);
 	const owner = deliveryOwner(store);
+	const list = () => channels.filter((channel) => enabled(store, owner, channel));
+	function set({ channel, enabled }: PreferenceChange) {
+		const sql = enabled
+			? "INSERT INTO project_learning_delivery_channels(owner_key,channel) VALUES (?,?) ON CONFLICT DO NOTHING"
+			: "DELETE FROM project_learning_delivery_channels WHERE owner_key = ? AND channel = ?";
+		store.db.prepare(sql).run(owner, channel);
+	}
 	function current<T>(use: () => T) {
 		if (store.db.inTransaction) throw new Error("learning_delivery_requires_immediate_transaction");
 		return store.db
@@ -92,14 +103,25 @@ export function beginLearningDelivery(store: PackDeliveryStore) {
 	}
 	return {
 		enabledChannels() {
-			return current(() => channels.filter((channel) => enabled(store, owner, channel)));
+			return current(list);
 		},
-		setChannel({ channel, enabled }: { channel: LearningChannel; enabled: boolean }) {
+		setChannel(change: PreferenceChange) {
+			return current(() => set(change));
+		},
+		preferences(operation: LearningPreferenceOperation) {
 			return current(() => {
-				const sql = enabled
-					? "INSERT INTO project_learning_delivery_channels(owner_key,channel) VALUES (?,?) ON CONFLICT DO NOTHING"
-					: "DELETE FROM project_learning_delivery_channels WHERE owner_key = ? AND channel = ?";
-				store.db.prepare(sql).run(owner, channel);
+				// The storage key survives an Identity round trip. The write binding does not.
+				const ownerBinding = key(
+					owner,
+					"viewer-preferences",
+					JSON.stringify(captureDeliveryProof(store)),
+					String(store.identityChangeCount?.() ?? 0),
+				);
+				if (operation.kind === "setPreference") {
+					if (operation.ownerBinding !== ownerBinding) return null;
+					set(operation);
+				}
+				return { ownerBinding, enabledChannels: list() };
 			});
 		},
 		reserve(request: LearningInterruption) {

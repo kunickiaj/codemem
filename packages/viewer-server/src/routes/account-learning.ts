@@ -48,7 +48,20 @@ const operation = z.discriminatedUnion("kind", [
 const repositoryIdentity = z
 	.string()
 	.refine((value) => value.trim().length > 0 && !/[\0\p{Cs}]/u.test(value));
-const requestSchema = z.strictObject({ repositoryIdentity, operation });
+const requestSchema = z.union([
+	z.strictObject({ repositoryIdentity, operation }),
+	z.strictObject({
+		operation: z.discriminatedUnion("kind", [
+			z.strictObject({ kind: z.literal("preferences") }),
+			z.strictObject({
+				kind: z.literal("setPreference"),
+				ownerBinding: handle,
+				channel: z.enum(["question", "notice", "digest"]),
+				enabled: z.boolean(),
+			}),
+		]),
+	}),
+]);
 export type LearningRequest = z.infer<typeof requestSchema>;
 
 /** Mount only behind createAccountGuard. The service checks ownership and evidence after body I/O. */
@@ -62,7 +75,7 @@ export function accountLearningRoutes(
 		const request = c.req.raw;
 		if (!isLocal()) return c.json({ error: "account_local_viewer_required" }, 403);
 		if (request.url.includes("?")) return c.json({ error: "invalid_learning_request" }, 400);
-		const body = await readAccountBody(request, ["repositoryIdentity", "operation"], [], 8192);
+		const body = await readAccountBody(request, ["operation"], ["repositoryIdentity"], 8192);
 		const parsed = requestSchema.safeParse(body);
 		if (!parsed.success || request.signal.aborted)
 			return c.json({ error: "invalid_learning_request" }, 400);

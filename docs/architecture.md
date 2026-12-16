@@ -750,6 +750,14 @@ Background checks preserve an open editor while its evidence and revision
 remain current. They leave submissions and pending retries alone. The detail
 shows the source memory ID and revision next to each authorized passage.
 
+**Delivery preferences** stores choices for questions, notices, and digests
+for the current local owner. All three start muted. These choices apply across
+projects on this device and do not enable delivery, notifications, or agent
+prompts. The viewer's loopback account endpoint reads them with `preferences`
+and saves one channel with `setPreference`. These operations take no
+`repositoryIdentity`. Writes require the opaque owner binding returned by the
+read, so a delayed write cannot change a different owner's preferences.
+
 ## Periodic work on the Viewer's event loop
 
 The sync daemon and the raw-event sweeper run inside the Viewer process, and
