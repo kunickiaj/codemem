@@ -388,7 +388,7 @@ async function advanceOne(
 ): Promise<ScanStep> {
 	const head = access.nextRevision(progress.cursor.after);
 	if (progress.cursor.sweepThrough && beyondSweep(head, progress.cursor.sweepThrough))
-		return finishSweep(access, options, progress, budget);
+		return finishSweep(access, options, progress, budget, head);
 	// The durable retry slot belongs to its revision until it resolves or disappears.
 	const priority = priorityRetry(access, progress.cursor, head);
 	if (priority && !priority.revision) return clearRetry(access, progress, budget);
@@ -452,6 +452,7 @@ function finishSweep(
 	options: LearningShadowOptions,
 	progress: Progress,
 	budget: Budget,
+	forward: Revision | undefined,
 ) {
 	// Forward batches have no schedule. Let the next maintenance pass set its deadline.
 	const interval = options.rescanEveryMs;
@@ -464,7 +465,11 @@ function finishSweep(
 		retry: progress.cursor.retry,
 		rescanAt,
 	};
-	access.writeCheckpoint(checkpoint(progress, cursor));
+	// If the batch stops at the fence, restart in forward mode even one interval later.
+	// The first forward write persists the deadline carried in memory.
+	access.writeCheckpoint(
+		checkpoint(progress, forward ? { ...cursor, rescanAt: undefined } : cursor),
+	);
 	return { progress: { generation: progress.generation + 1, cursor }, wait: undefined };
 }
 
