@@ -50,6 +50,7 @@
 		"generate:test-schema": "pnpm exec tsx scripts/generate-test-schema.ts"
 	},
 	"devDependencies": {
+		"@anomaly/tear": "0.3.1",
 		"@codemem/embeddings": "workspace:^",
 		"@types/better-sqlite3": "catalog:",
 		"@types/ws": "8.18.1",

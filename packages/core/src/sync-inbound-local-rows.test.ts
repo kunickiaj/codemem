@@ -1,3 +1,5 @@
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/vitest";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
@@ -26,8 +28,7 @@ const T = "2026-01-01T00:00:00Z";
 
 let db: InstanceType<typeof Database>;
 
-beforeEach(async () => {
-	db = new Database(":memory:");
+async function initInboundFixture(db: InstanceType<typeof Database>) {
 	initTestSchema(db);
 	insertTestPeer(db, PEER);
 	db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
@@ -48,11 +49,21 @@ beforeEach(async () => {
 			updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(PROJECT, deviceId, T);
 	}
 	await refreshTestScopeRows(db);
+}
+
+beforeEach(async () => {
+	db = new Database(":memory:");
+	await initInboundFixture(db);
 });
 
 afterEach(() => db.close());
 
-function holdRow(scopeId: string, origin: string, title = "Held") {
+function holdRow(
+	db: InstanceType<typeof Database>,
+	scopeId: string,
+	origin: string,
+	title = "Held",
+) {
 	const session = db
 		.prepare("INSERT INTO sessions(started_at, project) VALUES (?, 'fixture')")
 		.run(T).lastInsertRowid;
@@ -172,7 +183,7 @@ describe("a row this device created in a local-only scope", () => {
 	it.each(cases)(
 		"is not changed by a $name in $scopeId under $mode",
 		({ scopeId, options, name }) => {
-			holdRow(scopeId, LOCAL);
+			holdRow(db, scopeId, LOCAL);
 
 			const op = OPS[name](scopeId);
 			const result = apply(op, options);
@@ -182,7 +193,7 @@ describe("a row this device created in a local-only scope", () => {
 	);
 
 	it.each(MODES)("is not changed under %s even when it names the peer as origin", (_m, options) => {
-		holdRow(LOCAL_SCOPE, PEER);
+		holdRow(db, LOCAL_SCOPE, PEER);
 		recordLocalCreation();
 
 		const op = peerOp({});
@@ -192,14 +203,14 @@ describe("a row this device created in a local-only scope", () => {
 
 describe("the peer's own replica held in the local default scope", () => {
 	it.each(MODES)("is moved out by the peer's reassignment under %s", (_mode, options) => {
-		holdRow(DEFAULT_SYNC_SCOPE_ID, PEER);
+		holdRow(db, DEFAULT_SYNC_SCOPE_ID, PEER);
 
 		expect(apply(move("old", DEFAULT_SYNC_SCOPE_ID), options)).toMatchObject({ applied: 1 });
 		expect(row()).toEqual({ title: "Held", scope_id: DEFAULT_SYNC_SCOPE_ID, active: 0 });
 	});
 
 	it.each(MODES)("is brought into the Project by the peer's new side under %s", (_m, options) => {
-		holdRow(DEFAULT_SYNC_SCOPE_ID, PEER);
+		holdRow(db, DEFAULT_SYNC_SCOPE_ID, PEER);
 
 		expect(apply(move("new", DEFAULT_SYNC_SCOPE_ID), options)).toMatchObject({ applied: 1 });
 		expect(row()).toEqual({ title: "Moved", scope_id: PROJECT, active: 1 });
@@ -209,8 +220,8 @@ describe("the peer's own replica held in the local default scope", () => {
 describe("a memory held both in a local-only scope and in a shared Project", () => {
 	it.each(MODES)("takes the peer's delete on the Project copy only, under %s", (_m, options) => {
 		// Arrange: another device's memory, kept here in a local scope and in the Project.
-		holdRow(LOCAL_SCOPE, "third-device");
-		holdRow(PROJECT, "third-device", "Shared");
+		holdRow(db, LOCAL_SCOPE, "third-device");
+		holdRow(db, PROJECT, "third-device", "Shared");
 		const later = peerOp({
 			op_id: "peer-later",
 			entity_id: "other-key",
@@ -235,7 +246,7 @@ describe("a peer's delete of a memory held here only in a local-only scope", () 
 		"is remembered, so an older upsert can't bring it back, under %s",
 		(_m, options) => {
 			// Arrange: another device's memory, kept here only in a local scope.
-			holdRow(LOCAL_SCOPE, "third-device");
+			holdRow(db, LOCAL_SCOPE, "third-device");
 
 			// Act: the peer deletes it, then an older upsert of it arrives.
 			const deleted = apply(OPS.delete(), options);
@@ -250,6 +261,59 @@ describe("a peer's delete of a memory held here only in a local-only scope", () 
 			expect(row(LOCAL_SCOPE)).toEqual({ ...HELD, scope_id: LOCAL_SCOPE });
 			expect(row(PROJECT)).toBeUndefined();
 		},
+	);
+
+	propTest(
+		"preserves the protected local copy and rejects resurrection across delivery batches",
+		{ failureDir: ".tmp/tear-failures" },
+		property(
+			gen.record({
+				mode: gen.int({ min: 0, max: MODES.length - 1 }),
+				repeatDelete: gen.bool(),
+				upserts: gen.array(
+					gen.record({
+						revision: gen.int({ min: 2, max: 8 }),
+						joinPreviousBatch: gen.bool(),
+					}),
+					{ minLength: 1, maxLength: 4 },
+				),
+			}),
+			async ({ mode, repeatDelete, upserts }) => {
+				const batches = [[OPS.delete()]];
+				if (repeatDelete) batches.push([OPS.delete()]);
+				for (const { revision, joinPreviousBatch } of upserts) {
+					const upsert = peerOp({
+						op_id: `peer-older-${revision}`,
+						clock_rev: revision,
+						clock_updated_at: "2026-01-01T12:00:00Z",
+					});
+					const previous = batches.at(-1);
+					if (joinPreviousBatch && previous) previous.push(upsert);
+					else batches.push([upsert]);
+				}
+
+				const trialDb = new Database(":memory:");
+				try {
+					await initInboundFixture(trialDb);
+					holdRow(trialDb, LOCAL_SCOPE, "third-device");
+					const copies = trialDb.prepare(
+						"SELECT * FROM memory_items WHERE import_key = ? AND scope_id = ? ORDER BY id",
+					);
+					const protectedBefore = copies.all(KEY, LOCAL_SCOPE);
+					for (const batch of batches) {
+						applyReplicationOps(trialDb, batch, LOCAL, undefined, MODES[mode]?.[1]);
+						expect(copies.all(KEY, LOCAL_SCOPE), "protected local copy is unchanged").toEqual(
+							protectedBefore,
+						);
+						expect(copies.all(KEY, PROJECT), "no shared copy is recreated").toEqual([]);
+					}
+				} finally {
+					trialDb.close();
+				}
+			},
+		).example([
+			{ mode: 0, repeatDelete: false, upserts: [{ revision: 2, joinPreviousBatch: false }] },
+		]),
 	);
 });
 
