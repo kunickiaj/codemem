@@ -105,6 +105,12 @@ vi.mock("./tabs/health", () => ({
 	markHealthStatusUnchecked: mocks.markHealthStatusUnchecked,
 	refreshViewerStatus: mocks.refreshViewerStatus,
 }));
+const learning = vi.hoisted(() => ({
+	leave: vi.fn(),
+	refresh: vi.fn().mockResolvedValue(true),
+	revalidate: vi.fn().mockResolvedValue(true),
+}));
+vi.mock("./tabs/learning", () => ({ createLearningTab: () => learning }));
 vi.mock("./tabs/legacy-team-setup-dialog", () => ({
 	mountLegacyTeamSetupDialog: vi.fn(),
 	openLegacyTeamSetup: vi.fn(() => true),
@@ -764,6 +770,38 @@ describe("app focus-aware polling", () => {
 		vi.restoreAllMocks();
 		document.body.innerHTML = "";
 		window.location.hash = "";
+	});
+
+	async function openLearning() {
+		document.getElementById("tabBtn-learning")?.click();
+		await elapse(100);
+		expect(learning.refresh).toHaveBeenCalled();
+		vi.clearAllMocks();
+	}
+
+	it("rechecks the open Learning editor on window focus without discarding drafts", async () => {
+		await openLearning();
+		changeFocus(false);
+		changeFocus(true);
+		await elapse(100);
+		expect(learning.leave).not.toHaveBeenCalled();
+		expect(learning.refresh).not.toHaveBeenCalled();
+		expect(learning.revalidate).toHaveBeenCalledOnce();
+		document.getElementById("tabBtn-projects")?.click();
+		expect(learning.leave).toHaveBeenCalled();
+	});
+
+	it("clears Learning and reloads the queue when the viewer actor changes", async () => {
+		await openLearning();
+		const { state } = await import("./lib/state");
+		state.viewerActorId = "actor-one";
+		mocks.refreshViewerStatus.mockImplementationOnce(async () => {
+			state.viewerActorId = "actor-two";
+		});
+		changeFocus(true);
+		await elapse(200);
+		expect(learning.leave).toHaveBeenCalledOnce();
+		expect(learning.refresh).toHaveBeenCalledOnce();
 	});
 
 	it.each(["feed", "projects", "health", "sharing", "devices", "advanced"] as const)(

@@ -737,6 +737,19 @@ specifies the exact `repositoryIdentity` and an `operation`:
 If the viewer receives a 409, discard the displayed evidence and reload the
 queue. The response does not distinguish a revoked source from a stale revision.
 
+Open **Learning** and choose a project to see **Needs review** and **Recent
+activity**. The picker uses the repository identity from the project inventory,
+so projects with the same name remain separate. Open **Review evidence** to see
+the passages, opposing evidence, and conditions. After saving a correction or
+scope restriction, open **Review updated lesson** before approving it. Shadow
+previews have no decision controls.
+
+The tab keeps evidence and approval tokens in memory only. Manual refresh or
+leaving the tab clears the displayed passages and cancels pending reads.
+Background checks preserve an open editor while its evidence and revision
+remain current. They leave submissions and pending retries alone. The detail
+shows the source memory ID and revision next to each authorized passage.
+
 ## Periodic work on the Viewer's event loop
 
 The sync daemon and the raw-event sweeper run inside the Viewer process, and

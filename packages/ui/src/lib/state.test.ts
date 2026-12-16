@@ -24,7 +24,15 @@ describe("Viewer tab routing", () => {
 	});
 
 	it("orders canonical tabs around the promoted project workflow", () => {
-		expect(ALL_TAB_IDS).toEqual(["feed", "projects", "sharing", "devices", "health", "advanced"]);
+		expect(ALL_TAB_IDS).toEqual([
+			"feed",
+			"learning",
+			"projects",
+			"sharing",
+			"devices",
+			"health",
+			"advanced",
+		]);
 	});
 
 	it("clears the retired persisted pairing disclosure", () => {
@@ -37,7 +45,7 @@ describe("Viewer tab routing", () => {
 		expect(localStorage.getItem("codemem-sync-pairing")).toBeNull();
 	});
 
-	it.each(["feed", "projects", "sharing", "devices", "health", "advanced"])(
+	it.each(["feed", "learning", "projects", "sharing", "devices", "health", "advanced"])(
 		"recognizes #%s as a canonical route",
 		(tab) => {
 			expect(parseTabFromHash(`#${tab}`)).toBe(tab);

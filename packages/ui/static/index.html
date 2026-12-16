@@ -5137,6 +5137,22 @@
           transition-duration: 0.01ms !important;
         }
       }
+      .learning-review { overflow-wrap: anywhere; }
+      .learning-toolbar, .learning-actions { flex-wrap: wrap; }
+      .learning-toolbar label, .learning-toolbar select { max-width: 100%; }
+      .learning-toolbar select { width: min(100%, 34rem); }
+      .learning-queue { display: grid; gap: var(--sp-4); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .learning-items { list-style: none; padding: 0; }
+      .learning-items li, .learning-claim { border-top: 1px solid var(--border); padding: var(--sp-3) 0; }
+      .learning-badge { display: inline-block; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px 6px; font-size: var(--font-size-sm); }
+      .learning-passage { margin: var(--sp-3) 0; padding-inline-start: var(--sp-3); border-inline-start: 2px solid var(--border); }
+      .learning-passage blockquote { margin: var(--sp-2) 0; white-space: pre-wrap; }
+      .learning-scope div { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+      .learning-scope dt { font-weight: 600; }
+      .learning-scope dd { margin: 0; }
+      .learning-edit { margin-block: var(--sp-3); }
+      .learning-edit input { max-width: 100%; }
+      @media (max-width: 42rem) { .learning-queue { grid-template-columns: minmax(0, 1fr); } }
     </style>
   </head>
   <body>
@@ -5178,6 +5194,7 @@
     <!-- ── Tab bar ─────────────────────────────────────────── -->
     <nav class="tab-bar" aria-label="Main navigation">
       <button class="tab-btn active" id="tabBtn-feed" aria-current="page">Feed</button>
+      <button class="tab-btn" id="tabBtn-learning" type="button">Learning</button>
       <button class="tab-btn" id="tabBtn-projects">Projects</button>
       <button class="tab-btn" id="tabBtn-sharing">Sharing</button>
       <button class="tab-btn" id="tabBtn-devices">Devices</button>
@@ -5450,6 +5467,8 @@
         </div>
       </div>
     </div>
+
+    <div class="tab-panel" id="tab-learning" hidden><div id="learningMount"></div></div>
 
     <!-- ── Tab: Projects ───────────────────────────────────── -->
     <div class="tab-panel" id="tab-projects" hidden>
