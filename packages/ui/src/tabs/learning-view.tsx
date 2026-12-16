@@ -45,6 +45,7 @@ function QueueSection({
 							<button
 								type="button"
 								className="settings-button"
+								data-learning-revision={item.displayRevision}
 								onClick={() => open(item.displayRevision)}
 							>
 								Review evidence<span className="sr-only">: {item.title}</span>

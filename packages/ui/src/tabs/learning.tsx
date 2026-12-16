@@ -65,6 +65,7 @@ class LearningTab {
 	private repository = "";
 	private page: LearningPage | null = null;
 	private pageAfter?: string;
+	private queueOrigin: { displayRevision: string; after?: string } | null = null;
 	private detail: LearningDetail | null = null;
 	private pending: Decide | null = null;
 	private active: Request | null = null;
@@ -82,7 +83,9 @@ class LearningTab {
 				aria-labelledby="learning-heading"
 				aria-busy={!!active}
 			>
-				<h2 id="learning-heading">Learning</h2>
+				<h2 id="learning-heading" tabIndex={-1}>
+					Learning
+				</h2>
 				{this.preferences.view()}
 				<div className="section-actions learning-toolbar">
 					<label>
@@ -120,13 +123,20 @@ class LearningTab {
 				{page && (
 					<LearningQueue
 						page={page}
-						open={(displayRevision) => void this.show({ kind: "detail", displayRevision })}
+						open={(displayRevision) => {
+							this.queueOrigin = { displayRevision, after: this.pageAfter };
+							void this.show({ kind: "detail", displayRevision });
+						}}
 						more={() => void this.loadPage(page.next ?? undefined)}
 					/>
 				)}
 				{detail && (
 					<>
-						<button type="button" className="settings-button" onClick={() => void this.loadPage()}>
+						<button
+							type="button"
+							className="settings-button"
+							onClick={() => void this.backToQueue()}
+						>
 							Back to queue
 						</button>
 						<LearningDetailView
@@ -198,6 +208,21 @@ class LearningTab {
 		return this.run((signal) => this.list(signal, after));
 	}
 
+	private async backToQueue() {
+		const origin = this.queueOrigin;
+		const heading = this.mount.querySelector<HTMLElement>("#learning-heading");
+		heading?.focus();
+		// Keep focus on the heading if the originating row disappeared or the user moved on.
+		if (!(await this.loadPage(origin?.after)) || !origin || document.activeElement !== heading)
+			return;
+		const buttons = this.mount.querySelectorAll<HTMLButtonElement>(
+			"button[data-learning-revision]",
+		);
+		Array.from(buttons)
+			.find((button) => button.dataset.learningRevision === origin.displayRevision)
+			?.focus();
+	}
+
 	async refresh(parent?: AbortSignal, notice = "") {
 		const prefs = this.preferences.refresh(parent, { reset: true });
 		const [ok] = await Promise.all([this.loadQueue(parent, notice), prefs]);
@@ -206,6 +231,7 @@ class LearningTab {
 
 	private loadQueue(parent?: AbortSignal, notice = "") {
 		this.clear();
+		this.queueOrigin = null;
 		this.message = notice;
 		return this.run(async (signal) => {
 			const projects = await reviewProjects(signal);
@@ -327,6 +353,7 @@ class LearningTab {
 
 	leave() {
 		this.clear();
+		this.queueOrigin = null;
 		this.preferences.clear();
 		this.projects.clear();
 		this.repository = "";
