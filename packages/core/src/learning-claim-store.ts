@@ -219,6 +219,26 @@ export function readLearningClaimRevisions(
 	}));
 }
 
+/** Exact lookup. Unlike reading a claim history, this reads at most one row. */
+export function readLearningClaimRevision(
+	db: Database,
+	revisionId: string,
+): LearningClaimRevision | null {
+	type Row = Omit<LearningClaimRevision, "source"> & ProvenanceRow;
+	const row = db
+		.prepare<[string], Row>(
+			`SELECT ${REVISION_COLUMNS} FROM learning_claim_revisions WHERE revision_id = ?`,
+		)
+		.get(revisionId);
+	if (!row) return null;
+	return {
+		revisionId: row.revisionId,
+		claimKey: row.claimKey,
+		claimRev: row.claimRev,
+		source: fromProvenanceRow(row),
+	};
+}
+
 const APPLICABILITY_COLUMNS = `
 	version, task_key AS taskKey, project_key AS projectKey, branch, tool,
 	tool_version AS toolVersion, environment, valid_from AS validFrom, valid_until AS validUntil`;

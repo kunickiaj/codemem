@@ -12,6 +12,7 @@ import {
 	readLearningCheckpoint,
 	readLearningClaimEvidence,
 	readLearningClaimRelationships,
+	readLearningClaimRevision,
 	readLearningClaimRevisions,
 	recordLearningApplicability,
 	recordLearningClaimEvidence,
@@ -89,6 +90,8 @@ export function beginLearningAccess(store: PackDeliveryStore, repositoryIdentity
 	return new LearningAccess(store, repositoryIdentity);
 }
 
+const PROGRESS_PREFIX = "shadow-progress:";
+
 class LearningAccess {
 	private readonly db;
 	private readonly guard: PackDeliveryGuard;
@@ -127,6 +130,7 @@ class LearningAccess {
 	}
 
 	private sourceRow(span: SourcePointer): SourceRow | undefined {
+		const { memoryImportKey, memoryRev } = span;
 		const { clauses, params } = buildFilterClausesWithContext(
 			{ ownership_scope: "mine" },
 			ownershipFilterContext(this.store),
@@ -143,8 +147,8 @@ class LearningAccess {
 			 AND ${REPOSITORY} = ? AND ${clauses.join(" AND ")} LIMIT 2`,
 			)
 			.all(
-				span.memoryImportKey,
-				span.memoryRev,
+				memoryImportKey,
+				memoryRev,
 				this.actor,
 				this.store.deviceId,
 				LOCAL_DEFAULT_SCOPE_ID,
@@ -153,21 +157,21 @@ class LearningAccess {
 			);
 		const row = rows[0];
 		if (!row || rows.length !== 1) return;
-		if (!hasRecordedLocalCreation(this.db, span.memoryImportKey)) return;
+		if (!hasRecordedLocalCreation(this.db, memoryImportKey)) return;
 		if (
 			tableExists(this.db, "memory_foreign_revisions") &&
 			this.db
 				.prepare("SELECT 1 FROM memory_foreign_revisions WHERE entity_id = ?")
-				.get(span.memoryImportKey)
+				.get(memoryImportKey)
 		)
 			return;
 		const tombstone = retainedMemoryTombstoneClock(
 			this.db,
-			span.memoryImportKey,
+			memoryImportKey,
 			LOCAL_DEFAULT_SCOPE_ID,
 			this.store.deviceId,
 		);
-		if (tombstone && tombstone[0] >= span.memoryRev) return;
+		if (tombstone && tombstone[0] >= memoryRev) return;
 		if ("field" in span && !containsSpan(row, span)) return;
 		return row;
 	}
@@ -290,16 +294,7 @@ class LearningAccess {
 	}
 
 	private boundRevision(revisionId: string) {
-		const key = this.db
-			.prepare<[string], string>(
-				"SELECT claim_key FROM learning_claim_revisions WHERE revision_id = ?",
-			)
-			.pluck()
-			.get(revisionId);
-		if (!key) return null;
-		const revision = readLearningClaimRevisions(this.db, key).find(
-			(item) => item.revisionId === revisionId,
-		);
+		const revision = readLearningClaimRevision(this.db, revisionId);
 		if (!revision || !this.sourceStillBound(revisionId, revision.source)) return null;
 		const evidence = readLearningClaimEvidence(this.db, revisionId);
 		if (!evidence.every(({ source }) => this.sourceStillBound(revisionId, source))) return null;
@@ -312,17 +307,6 @@ class LearningAccess {
 		};
 	}
 
-	private readRevision(revisionId: string) {
-		const revision = this.boundRevision(revisionId);
-		if (!revision) return null;
-		const now = new Date().toISOString();
-		const applicability = revision.applicability.filter(
-			(item) => item.validFrom <= now && (!item.validUntil || now < item.validUntil),
-		);
-		if (revision.applicability.length && !applicability.length) return null;
-		return { ...revision, applicability };
-	}
-
 	// Recomputing a claim can reuse its ID and offsets. Its source nonces rotate on invalidation.
 	private selectionStamp(revisionId: string) {
 		const nonces = this.db
@@ -333,6 +317,17 @@ class LearningAccess {
 			.pluck()
 			.all(revisionId);
 		return this.token("learning-selection", revisionId, nonces);
+	}
+
+	private readRevision(revisionId: string) {
+		const revision = this.boundRevision(revisionId);
+		if (!revision) return null;
+		const now = new Date().toISOString();
+		const applicability = revision.applicability.filter(
+			(item) => item.validFrom <= now && (!item.validUntil || now < item.validUntil),
+		);
+		if (revision.applicability.length && !applicability.length) return null;
+		return { ...revision, applicability };
 	}
 
 	private read(claimKey: string) {
@@ -498,7 +493,7 @@ class LearningAccess {
 
 	private progressToken(input: LearningObservationProof | LearningSourceProof) {
 		const stamp = "source" in input ? input.proof : input.stamp;
-		return `shadow-progress:${this.token(this.owner, stamp)}`;
+		return `${PROGRESS_PREFIX}${this.token(this.owner, stamp)}`;
 	}
 
 	// A selection is useful to an internal resolver, but must not be delivered or
@@ -595,6 +590,78 @@ class LearningAccess {
 
 	readCheckpoint(processorKey: string) {
 		return this.current(() => readLearningCheckpoint(this.db, this.checkpointKey(processorKey)));
+	}
+
+	private shadowMemory(id: number) {
+		const identity = this.db
+			.prepare<[number], { import_key: string | null; rev: number }>(
+				"SELECT import_key, rev FROM memory_items WHERE id = ?",
+			)
+			.get(id);
+		if (!identity?.import_key) return null;
+		const key = identity.import_key;
+		const source = this.sourceRow({ memoryImportKey: key, memoryRev: identity.rev });
+		if (source?.id !== id || this.isErased([this.token("learning-source", key)])) return null;
+		const extras = this.db
+			.prepare<
+				[number],
+				{
+					kind: string;
+					confidence: number | null;
+					created_at: string;
+					facts: string | null;
+					metadata_json: string | null;
+				}
+			>(`SELECT kind, confidence, created_at, facts, metadata_json
+			FROM memory_items WHERE id = ?`)
+			.get(id);
+		if (!extras) return null;
+		// Only scan receipts are safe to ignore. An empty-ID proof anchor may be
+		// the last link to erased evidence on a surviving copy, even without a claim.
+		const tracked =
+			this.db
+				.prepare(`SELECT 1 FROM learning_source_refs WHERE memory_id = ? AND revision_id NOT GLOB ?
+			UNION ALL SELECT 1 FROM learning_claim_revisions WHERE memory_import_key = ?
+			UNION ALL SELECT 1 FROM learning_claim_evidence WHERE memory_import_key = ? LIMIT 1`)
+				.get(id, `${PROGRESS_PREFIX}*`, key, key) != null;
+		return { ...source, ...extras, import_key: key, tracked };
+	}
+
+	private shadowRevision(revisionId: string, rowLimit: number) {
+		const excess =
+			this.db
+				.prepare(`SELECT 1 FROM learning_claim_evidence WHERE revision_id = ?
+			LIMIT 1 OFFSET ?`)
+				.get(revisionId, rowLimit) ||
+			this.db
+				.prepare(`SELECT 1
+			FROM learning_claim_applicability WHERE revision_id = ? LIMIT 1 OFFSET ?`)
+				.get(revisionId, rowLimit);
+		if (excess) return null;
+		const revision = this.boundRevision(revisionId);
+		if (!revision) return null;
+		const source = this.sourceRow(revision.source.span);
+		return source ? { ...revision, memoryId: source.id } : null;
+	}
+
+	/** Use only synchronous reads within the guarded transaction. No source proofs are minted. */
+	useShadowReads<T>(
+		use: (read: {
+			memory: (id: number) => ReturnType<LearningAccess["shadowMemory"]>;
+			revision: (id: string, rowLimit: number) => ReturnType<LearningAccess["shadowRevision"]>;
+		}) => T extends PromiseLike<unknown> ? never : T,
+	): T {
+		return this.current(() => {
+			let reading = true;
+			try {
+				return use({
+					memory: (id) => (reading ? this.shadowMemory(id) : null),
+					revision: (id, rowLimit) => (reading ? this.shadowRevision(id, rowLimit) : null),
+				});
+			} finally {
+				reading = false;
+			}
+		});
 	}
 }
 
