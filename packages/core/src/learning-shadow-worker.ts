@@ -584,6 +584,8 @@ async function runBatch(
 			progress = next.progress;
 			const waiting = finishWait(access, counted, next.wait);
 			if (waiting) return { status: waiting.status, counted, wait: next.wait };
+			// A rejected wait leaves stale progress. Resume from storage on the next pass.
+			if (next.wait) return { status: "conflict", counted };
 		}
 		return { status: "budget_exhausted", counted };
 	} catch (error) {

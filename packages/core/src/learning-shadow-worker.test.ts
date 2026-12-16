@@ -661,6 +661,25 @@ it("starts a separate retry budget for a newly attested act on the same revision
 	expect(retry()).toMatchObject({ id: item.id, failures: 1, at: 1000 });
 });
 
+it.each(["event_token", "root_token"])(
+	"stops a bound wait when its %s disappears after progress is read",
+	async (token) => {
+		const item = add("Waiting retry");
+		await run({ provider: () => "unavailable", now: () => 0 });
+		const provider = vi.fn<Provider>(RECORD);
+		const settings = { provider, now: () => 100, batchSize: 1, rescanEveryMs: 1000 };
+		const pending = run(settings);
+		store.db
+			.prepare(`DELETE FROM learning_source_refs WHERE memory_id = ?
+				AND event_token = (SELECT ${token} FROM project_learning_retry_slots)`)
+			.run(item.id);
+		expect(retry()).toBeUndefined();
+		expect((await pending).status).toBe("conflict");
+		expect(provider).not.toHaveBeenCalled();
+		expect((await run(settings)).coverage.recorded).toBe(1);
+	},
+);
+
 it("reports a conflict when a staged wait loses its source proof during promotion", async () => {
 	const item = add("Staged");
 	beginLearningAccess(store, REPO).writeCheckpoint({
