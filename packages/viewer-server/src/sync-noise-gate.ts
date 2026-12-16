@@ -11,8 +11,11 @@ import {
 	DIRECT_NOISE_TRANSPORT_LABEL,
 	DIRECT_NOISE_UPGRADE_PROTOCOL,
 	legacySourceRelayChannelOptions,
+	MANAGED_OPERATION_PATH,
 	MANAGED_SNAPSHOT_PATH,
+	type ManagedOperationPublisherPlan,
 	type ManagedSnapshotLocalBoundary,
+	managedOperationPublisher,
 	managedSnapshotPublisher,
 	PEER_HTTP_LIMITS,
 	parseDirectNoiseUpgradeTarget,
@@ -63,6 +66,11 @@ export interface DirectNoiseGateOptions {
 	readonly managedSnapshot?: {
 		readonly enabled: true;
 		loadPlan(peerDeviceId: string, target: string): Promise<ManagedSnapshotLocalBoundary | null>;
+	};
+	/** Disposable, managed-only incremental listener. */
+	readonly managedOperations?: {
+		readonly enabled: true;
+		loadPlan(peerDeviceId: string, target: string): Promise<ManagedOperationPublisherPlan | null>;
 	};
 }
 
@@ -260,7 +268,9 @@ async function handshake(
 /** One exchange, holding a response reservation from dispatch until the response is written. */
 async function serveStream(context: GateContext, socket: Socket, duplex: Duplex, deviceId: string) {
 	let release: (() => void) | undefined;
-	const managed = context.options.managedSnapshot;
+	const managedOnly =
+		context.options.managedSnapshot?.enabled === true ||
+		context.options.managedOperations?.enabled === true;
 	try {
 		await servePeerHttpConnection(ownStream(socket, duplex), {
 			origin: DIRECT_NOISE_LOGICAL_ORIGIN,
@@ -268,31 +278,48 @@ async function serveStream(context: GateContext, socket: Socket, duplex: Duplex,
 				release = await context.budget.acquire(PEER_HTTP_LIMITS.responseBytes, request.signal);
 				return context.dispatch({ ...request, peerDeviceId: deviceId });
 			},
-			ownedDispatch:
-				managed?.enabled === true
-					? async (request, publish) => {
-							release = await context.budget.acquire(
-								PEER_HTTP_LIMITS.responseBytes,
-								request.signal,
-							);
-							const plan =
-								request.method === "GET" && new URL(request.url).pathname === MANAGED_SNAPSHOT_PATH
-									? await managed.loadPlan(deviceId, request.target)
-									: null;
-							if (plan?.permission.context.receiver.deviceId !== deviceId) {
-								await publish({ status: 404, bodyBytes: new Uint8Array() });
-								return;
-							}
-							await managedSnapshotPublisher(context.options.storeFactory().db, plan)(
-								request,
-								publish,
-							);
-						}
-					: undefined,
+			ownedDispatch: managedOnly
+				? async (request, publish) => {
+						release = await context.budget.acquire(PEER_HTTP_LIMITS.responseBytes, request.signal);
+						await serveManagedRequest(context, deviceId, request, publish);
+					}
+				: undefined,
 		});
 	} finally {
 		release?.();
 	}
+}
+
+async function serveManagedRequest(
+	context: GateContext,
+	deviceId: string,
+	...[request, publish]: Parameters<ReturnType<typeof managedSnapshotPublisher>>
+) {
+	const route = new URL(request.url).pathname;
+	const { managedSnapshot, managedOperations } = context.options;
+	if (
+		request.method === "GET" &&
+		route === MANAGED_SNAPSHOT_PATH &&
+		managedSnapshot?.enabled === true
+	) {
+		const plan = await managedSnapshot.loadPlan(deviceId, request.target);
+		if (plan?.permission.context.receiver.deviceId === deviceId) {
+			await managedSnapshotPublisher(context.options.storeFactory().db, plan)(request, publish);
+			return;
+		}
+	}
+	if (
+		request.method === "GET" &&
+		route === MANAGED_OPERATION_PATH &&
+		managedOperations?.enabled === true
+	) {
+		const plan = await managedOperations.loadPlan(deviceId, request.target);
+		if (plan?.boundary.permission.context.receiver.deviceId === deviceId) {
+			await managedOperationPublisher(context.options.storeFactory().db, plan)(request, publish);
+			return;
+		}
+	}
+	await publish({ status: 404, bodyBytes: new Uint8Array() });
 }
 
 async function handleUpgrade(

@@ -21,6 +21,11 @@ export {
 } from "../legacy-source-generation-wire.js";
 export { readPreparedLegacyAssignment } from "../legacy-source-history-store.js";
 export {
+	MANAGED_OPERATION_PATH,
+	type ManagedOperationPublisherPlan,
+	managedOperationPublisher,
+} from "../managed-operation-peer-http.js";
+export {
 	MANAGED_SNAPSHOT_PATH,
 	type ManagedSnapshotLocalBoundary,
 	managedSnapshotPublisher,

@@ -1,0 +1,214 @@
+import type { Database } from "./db.js";
+import { signManagedOperationPage, verifyManagedOperationPage } from "./managed-operation-page.js";
+import {
+	applyManagedTransferTransaction,
+	handOffManagedTransfer,
+	type ManagedTransferPageBoundary,
+	runWithManagedTransferPermit,
+	type SignedManagedTransferPage,
+} from "./managed-transfer-boundary.js";
+import type { ManagedTransferContext } from "./managed-transfer-permission-contract.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+import {
+	applyReplicationOps,
+	filterReplicationOpsForSyncWithStatus,
+	type LoadReplicationOpsForPeerOptions,
+	loadReplicationOpsForPeer,
+	memoryPersonalScopeRequirement,
+	replicationOpRequiresPersonalScopeAuthorization,
+	SYNC_PAGE_MAX_BYTES,
+	scopesWrittenByInboundOp,
+} from "./sync-replication.js";
+import { TransferPausedError } from "./transitioned-transfer-window.js";
+
+/** Publish under one permit. The callback must finish handing off bytes before it resolves. */
+export function publishManagedOperations(
+	db: Database,
+	options: LoadReplicationOpsForPeerOptions,
+	boundary: ManagedTransferPageBoundary,
+	publish: (page: ReturnType<ReturnType<typeof prepareManagedRelease>>) => Promise<void>,
+) {
+	const prepare = prepareManagedRelease(db, options, boundary);
+	return runWithManagedTransferPermit(boundary, "sender", (context) =>
+		handOffManagedTransfer(() => db.transaction(() => prepare(context)).deferred(), publish),
+	);
+}
+
+function prepareManagedRelease(
+	db: Database,
+	options: LoadReplicationOpsForPeerOptions,
+	boundary: ManagedTransferPageBoundary,
+) {
+	const read = { ...options };
+	const pageBoundary = { ...boundary, permission: { ...boundary.permission } };
+	return (context: ManagedTransferContext) => {
+		const { scopeId, sender, receiver, window } = context;
+		if (
+			window.kind !== "operations" ||
+			read.scopeId !== scopeId ||
+			read.deviceId !== sender.deviceId ||
+			(read.since ?? null) !== window.afterCursor ||
+			!matchesLocalScope(db, context) ||
+			!pairedPublicKey(db, receiver.deviceId, receiver.fingerprint)
+		)
+			throw new TransferPausedError(scopeId);
+		const page = loadReplicationOpsForPeer(db, read);
+		if (page.reset_required) return page;
+		if (
+			page.nextCursor !== window.throughCursor ||
+			!ordinaryPage(page.ops, scopeId, sender.deviceId, window)
+		)
+			throw new TransferPausedError(scopeId);
+		const [allowed] = filterReplicationOpsForSyncWithStatus(db, page.ops, receiver.deviceId, {
+			localDeviceId: sender.deviceId,
+			applyScopeFilter: true,
+		});
+		// A changed page needs a new window. Do not acknowledge any omitted operation.
+		if (
+			allowed.length !== page.ops.length ||
+			!ordinaryPage(allowed, scopeId, sender.deviceId, window)
+		)
+			throw new TransferPausedError(scopeId);
+		return {
+			reset_required: false as const,
+			page: signManagedOperationPage(
+				context,
+				{ ops: allowed, next_cursor: window.throughCursor },
+				pageBoundary,
+			),
+		};
+	};
+}
+
+type ApplyArgs = Parameters<typeof applyReplicationOps>;
+
+function matchesLocalScope(db: Database, context: ManagedTransferContext): boolean {
+	return !!db
+		.prepare(`SELECT 1 FROM replication_scopes
+		WHERE scope_id=? AND coordinator_id=? AND group_id=? AND membership_epoch=?
+		 AND authority_type='coordinator' AND status='active'`)
+		.get(context.scopeId, context.coordinatorId, context.groupId, context.membershipEpoch);
+}
+
+function pairedPublicKey(db: Database, deviceId: string, fingerprint: string): string | null {
+	const peer = db
+		.prepare("SELECT public_key, pinned_fingerprint FROM sync_peers WHERE peer_device_id = ?")
+		.get(deviceId) as { public_key: string | null; pinned_fingerprint: string | null } | undefined;
+	return peer?.public_key &&
+		peer.pinned_fingerprint === fingerprint &&
+		fingerprintPublicKey(peer.public_key) === fingerprint
+		? peer.public_key
+		: null;
+}
+
+function ordinaryPage(
+	ops: ApplyArgs[1],
+	scopeId: string,
+	author: string,
+	window: { afterCursor: string | null; throughCursor: string },
+): boolean {
+	let previous = window.afterCursor;
+	for (const op of ops) {
+		const cursor = `${op.created_at}|${op.op_id}`;
+		if (
+			op.scope_id !== scopeId ||
+			op.device_id !== author ||
+			op.clock_device_id !== author ||
+			(op.op_type !== "upsert" && op.op_type !== "delete") ||
+			!sharedOperation(op) ||
+			(previous !== null && cursor <= previous) ||
+			cursor > window.throughCursor
+		)
+			return false;
+		previous = cursor;
+	}
+	return ops.length > 0 && previous === window.throughCursor;
+}
+
+function sharedOperation(op: ApplyArgs[1][number]): boolean {
+	if (op.payload_json === null) {
+		return (
+			op.entity_type === "memory_item" &&
+			op.op_type === "delete" &&
+			!replicationOpRequiresPersonalScopeAuthorization(op, null)
+		);
+	}
+	try {
+		const payload = JSON.parse(op.payload_json);
+		return (
+			payload !== null &&
+			typeof payload === "object" &&
+			!Array.isArray(payload) &&
+			!memoryPersonalScopeRequirement(op, payload).private
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Apply only the authorized page, with the stored-copy scope check inside the write transaction. */
+interface ManagedApplyInput {
+	page: SignedManagedTransferPage;
+	localDeviceId: string;
+	peerDeviceId: string;
+	scanner?: ApplyArgs[3];
+}
+
+export async function applyManagedOperationsWithPermit(
+	db: Database,
+	input: ManagedApplyInput,
+	boundary: ManagedTransferPageBoundary,
+) {
+	return runWithManagedTransferPermit(
+		boundary,
+		"receiver",
+		prepareManagedApply(db, input, boundary),
+	);
+}
+
+function prepareManagedApply(
+	db: Database,
+	input: ManagedApplyInput,
+	boundary: ManagedTransferPageBoundary,
+) {
+	const { localDeviceId, peerDeviceId, scanner } = input;
+	if (input.page.bytes.byteLength > SYNC_PAGE_MAX_BYTES)
+		throw new TransferPausedError(boundary.permission.context.scopeId);
+	const envelope = { ...input.page, bytes: Uint8Array.from(input.page.bytes) };
+	const nonce = boundary.requestNonce;
+	return (context: ManagedTransferContext) => {
+		const { scopeId, sender, receiver, window } = context;
+		if (
+			window.kind !== "operations" ||
+			receiver.deviceId !== localDeviceId ||
+			sender.deviceId !== peerDeviceId
+		)
+			throw new TransferPausedError(scopeId);
+		return applyManagedTransferTransaction(db, () => {
+			if (!matchesLocalScope(db, context)) throw new TransferPausedError(scopeId);
+			const key = pairedPublicKey(db, sender.deviceId, sender.fingerprint);
+			const ops = key && verifyManagedOperationPage(context, envelope, nonce, key);
+			if (!ops || !ordinaryPage(ops, scopeId, sender.deviceId, window))
+				throw new TransferPausedError(scopeId);
+			if (
+				ops.some(
+					(op) =>
+						op.scope_id !== scopeId ||
+						[...scopesWrittenByInboundOp(db, op, peerDeviceId)].some((scope) => scope !== scopeId),
+				)
+			)
+				throw new TransferPausedError(scopeId);
+			const result = applyReplicationOps(db, ops, localDeviceId, scanner, {
+				activityPeerDeviceId: peerDeviceId,
+				requiredInboundWriteScope: scopeId,
+				inboundScopeValidation: {
+					enabled: true,
+					peerDeviceId: sender.deviceId,
+					pinnedFingerprint: sender.fingerprint,
+				},
+			});
+			if (result.rejected || result.errors.length) throw new TransferPausedError(scopeId);
+			return result;
+		});
+	};
+}
