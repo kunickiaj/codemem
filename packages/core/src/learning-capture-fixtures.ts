@@ -1,4 +1,7 @@
 export const rewindCorrections = `
+	DROP TRIGGER project_learning_purge_replacement;
+	DROP TABLE project_learning_replacements;
+	DELETE FROM schema_migrations WHERE id = 10;
 	DROP TRIGGER project_learning_change_correction_source;
 	DROP TRIGGER project_learning_erase_corrections;
 	DROP TRIGGER project_learning_invalidate_corrections;

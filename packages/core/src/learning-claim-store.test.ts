@@ -182,6 +182,33 @@ it("returns matching records from fresh and upgraded fixtures without touching m
 	expect(JSON.stringify(snapshot)).not.toContain(SOURCE_TEXT);
 });
 
+it("purges a replacement decision only when its supersession is removed", () => {
+	const db = migratedFixture();
+	seedMemory(db);
+	const revision = recordFixture(db);
+	db.exec(`
+		INSERT INTO project_learning_replacements
+			(from_revision_id, to_revision_id, evidence_id, generation, active, proof)
+		SELECT from_revision_id, to_revision_id, evidence_id, 1, 1, 'fixture'
+		FROM learning_claim_relationships WHERE kind = 'supersedes';
+		INSERT INTO learning_claim_relationships
+			(from_revision_id, to_revision_id, evidence_id, kind, reason_code)
+		SELECT from_revision_id, to_revision_id, evidence_id, 'qualifies', 'fixture'
+		FROM learning_claim_relationships WHERE kind = 'supersedes';
+		DELETE FROM learning_claim_relationships WHERE kind = 'qualifies';
+	`);
+	const count = db.prepare("SELECT count(*) FROM project_learning_replacements").pluck();
+	expect(count.get()).toBe(1);
+	db.exec("BEGIN; DELETE FROM learning_claim_relationships WHERE kind = 'supersedes'");
+	expect(count.get()).toBe(0);
+	db.exec("ROLLBACK");
+	expect(count.get()).toBe(1);
+	expect(readLearningClaimRelationships(db, revision)).toHaveLength(1);
+	db.prepare("DELETE FROM learning_claim_evidence WHERE revision_id = ?").run(revision);
+	expect(readLearningClaimRelationships(db, revision)).toEqual([]);
+	expect(count.get()).toBe(0);
+});
+
 it("retains local records across reopen and rejects the pre-erasure runtime", () => {
 	const directory = mkdtempSync(join(tmpdir(), "codemem-learning-claim-test-"));
 	const path = join(directory, "fixture.sqlite");

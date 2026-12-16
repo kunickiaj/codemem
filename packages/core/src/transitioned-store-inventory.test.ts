@@ -62,6 +62,8 @@ const reviewedMetadata: Record<string, string> = {
 	project_learning_capture_check: "Transaction-local insert verification, cleared before commit.",
 	project_learning_corrections:
 		"Local passage offsets and opaque bindings for reversible corrections.",
+	project_learning_replacements:
+		"Local confirmations of directed replacement edges and their withdrawal.",
 	project_learning_delivery_channels: "Local owner preferences for proactive learning channels.",
 	project_learning_delivery_slots:
 		"Opaque local session and evidence reservations by calendar day.",
