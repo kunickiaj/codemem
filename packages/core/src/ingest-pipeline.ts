@@ -50,7 +50,12 @@ import type {
 	ToolEvent,
 } from "./ingest-types.js";
 import { hasMeaningfulObservation } from "./ingest-xml-parser.js";
-import { withCaptureBatch } from "./learning-capture.js";
+import {
+	accountCaptureWrite,
+	accountSessionWrite,
+	captureTransaction,
+	withCaptureBatch,
+} from "./learning-capture.js";
 import { REMEMBER_MEMORY_KINDS } from "./memory-kinds.js";
 import {
 	ObserverAuthError,
@@ -596,7 +601,9 @@ function resolveIngestSessionId(
 ): number {
 	const { sessionContext } = stage;
 	if (sessionContext.flusher !== "raw_events" || !sessionContext.opencodeSessionId) {
-		return insertPluginSession(stage, metadata, now);
+		const id = insertPluginSession(stage, metadata, now);
+		accountSessionWrite(store.db, 1);
+		return id;
 	}
 	return store.getOrCreateSessionForOpencodeSession({
 		opencodeSessionId: sessionContext.opencodeSessionId,
@@ -1457,7 +1464,7 @@ function persistIngestPlan(
 	usageRecord: ObserverUsageRecord,
 ): Array<{ memoryId: number; title: string; bodyText: string }> {
 	const createdMemories: CreatedMemory[] = [];
-	const persist = store.db.transaction(() => {
+	const completedClaim = captureTransaction(store.db, () => {
 		if (stage.rawFlushPersistence)
 			requireRawEventFlushClaim(store, stage.rawFlushPersistence.claim);
 		store.assertSessionScopeWritable(stage.sessionId);
@@ -1502,7 +1509,6 @@ function persistIngestPlan(
 		);
 		if (stage.rawFlushPersistence) return completeRawEventFlush(store, stage.rawFlushPersistence);
 	});
-	const completedClaim = stage.rawFlushPersistence ? persist.immediate() : persist();
 	stage.completedFlushClaim = completedClaim;
 	usageRecord.recorded = true;
 	return store.committedVectorInputs(createdMemories);
@@ -1901,7 +1907,7 @@ function recordObserverUsage(
 	tokens: { inputTokens: number | null; outputTokens: number | null },
 	metadata: Record<string, unknown>,
 ): void {
-	store.db
+	const usage = store.db
 		.prepare(
 			`INSERT INTO usage_events(session_id, event, tokens_read, tokens_written, created_at, metadata_json)
 			 VALUES (?, 'observer_call', ?, ?, ?, ?)`,
@@ -1913,6 +1919,7 @@ function recordObserverUsage(
 			new Date().toISOString(),
 			toJson(metadata),
 		);
+	accountCaptureWrite(store.db, usage);
 }
 
 function captureMetadata(

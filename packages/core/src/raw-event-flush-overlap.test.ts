@@ -99,6 +99,33 @@ it("rolls back inferred content when the persisted range stops being a valid pre
 	expect(observerUsage(first)[0]).toMatchObject({ observation_count: 0, has_summary: false });
 });
 
+it("rolls back content, successful usage and the cursor if the flush commit fails", async () => {
+	vi.stubEnv("CODEMEM_RAW_EVENTS_MAX_FLUSH_ATTEMPTS", "5");
+	const completion = vi.fn(() => 1);
+	first.db.function("record_completion_attempt", completion);
+	// The completion statement succeeds. Only the outer COMMIT checks the missing parent.
+	first.db.exec(`PRAGMA foreign_keys = ON;
+		CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY);
+		CREATE TEMP TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+		CREATE TEMP TRIGGER fail_flush_commit AFTER UPDATE OF status ON raw_event_flush_batches
+		WHEN NEW.status = 'completed' BEGIN
+			INSERT INTO child VALUES(record_completion_attempt());
+		END`);
+	await Promise.allSettled([
+		flushRawEvents(first, ingestOptions(), { ...flushOptions, maxEvents: 2 }),
+	]);
+
+	expect(completion).toHaveBeenCalledOnce();
+	expect(first.db.inTransaction).toBe(false);
+	expect(second.rawEventFlushState(sessionId)).toBe(-1);
+	expect(second.db.prepare("SELECT id FROM memory_items").all()).toEqual([]);
+	expect(second.db.prepare("SELECT id FROM project_learning_capture_check").all()).toEqual([]);
+	expect(batches(second)).not.toContainEqual(expect.objectContaining({ status: "completed" }));
+	expect(observerUsage(second)).toEqual([
+		expect.objectContaining({ observation_count: 0, has_summary: false }),
+	]);
+});
+
 it("cannot use a historical recovery claim to advance the live cursor", () => {
 	// Arrange: historical inference uses a separate extractor on the same persisted stream.
 	const id = createBatch(first, 0, 1, "raw_events_auth_recovery_v1");
