@@ -334,6 +334,26 @@ it("commits record and checkpoint together and rolls back a stale competing batc
 	expect(access.select("loser")).toEqual([]);
 });
 
+it("resumes from the committed checkpoint after restart without replaying an unacknowledged batch", () => {
+	const access = beginLearningAccess(store, REPO);
+	const checkpoint = { processorKey: "fixture", expectedGeneration: 0, cursorKey: "first" };
+	const first = prepare(access, { ...batch(source("first")), checkpoint });
+	access.write(first);
+	store.close();
+
+	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+	const resumed = beginLearningAccess(store, REPO);
+	const saved = resumed.readCheckpoint("fixture");
+	expect(saved).toEqual({ generation: 1, cursorKey: "first" });
+	expect(() => resumed.write(first)).toThrow("learning_checkpoint_conflict");
+	expect(resumed.select(CLAIM_KEY)).toHaveLength(1);
+	write(resumed, {
+		...batch(source("second"), "second"),
+		checkpoint: { ...checkpoint, expectedGeneration: saved?.generation ?? 0, cursorKey: "second" },
+	});
+	expect(resumed.readCheckpoint("fixture")).toEqual({ generation: 2, cursorKey: "second" });
+});
+
 it("does not commit a different batch even when its stale cursor matches the last checkpoint", () => {
 	const access = beginLearningAccess(store, REPO);
 	const checkpoint = { processorKey: "fixture", expectedGeneration: 0, cursorKey: "same-cursor" };

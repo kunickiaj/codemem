@@ -423,6 +423,11 @@ class LearningAccess {
 		});
 	}
 
+	/**
+	 * A checkpointed batch must advance the generation. A repeated cursor alone
+	 * cannot identify the claim, evidence or links committed with it. After a lost
+	 * acknowledgement, resume from readCheckpoint rather than replaying the batch.
+	 */
 	write(batch: LearningBatch) {
 		return this.current(() => this.writeBatch(batch));
 	}
