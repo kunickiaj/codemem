@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { beginLearningAccess } from "./learning-access.js";
 import {
+	findConfirmationRevision,
 	isConfirmationScopeCurrent,
 	type LearningConfirmationInput,
 } from "./learning-confirmation-store.js";
@@ -86,6 +87,21 @@ function confirmation(
 	};
 }
 
+// A tracked revision can only replay an existing receipt. confirmPassage
+// still checks the signed preview, request digest and current evidence.
+function permitsSourceRequest(
+	store: PackDeliveryStore,
+	owner: string,
+	row: { tracked: boolean; id: number; rev: number },
+	operation: SourceOperation,
+) {
+	if (!row.tracked) return true;
+	return (
+		operation.kind === "confirmSource" &&
+		!!findConfirmationRevision(store.db, owner, row.id, row.rev)
+	);
+}
+
 export function reviewSource(
 	store: PackDeliveryStore,
 	repository: string,
@@ -95,8 +111,8 @@ export function reviewSource(
 	try {
 		return access.useShadowReads((read) => {
 			const row = read.memory(operation.memoryId);
-			if (!row || row.tracked || row.narrative || row.facts || row.body_text.length > 16384)
-				return null;
+			if (!row || row.narrative || row.facts || row.body_text.length > 16384) return null;
+			if (!permitsSourceRequest(store, read.ownerStamp, row, operation)) return null;
 			if (isSummaryLikeMemory({ kind: row.kind, metadata: getSummaryMetadata(row.metadata_json) }))
 				return null;
 			// Tracking the memory would make an existing passage suppression impossible to undo.
