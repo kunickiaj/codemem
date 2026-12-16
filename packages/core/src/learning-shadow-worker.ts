@@ -218,7 +218,7 @@ async function attempt(
 ): Promise<Attempt> {
 	const { memoryImportKey, memoryRev } = revision;
 	const sourceRef = { memoryImportKey, memoryRev };
-	const read = access.readObservation(sourceRef, options.confirmedReceiptsOnly);
+	const read = access.readObservation(sourceRef, options);
 	if (!read) return { decision: "ignore" };
 	const supplied = options.trustedLinks?.(sourceRef) ?? [];
 	if (supplied.length > MAX_LINKS) return { decision: "ignore" };
@@ -450,11 +450,11 @@ function priorityRetry(
 	access: Access,
 	cursor: Cursor,
 	head: Revision | undefined,
-	confirmedReceiptsOnly?: true,
+	options: LearningShadowOptions,
 ) {
 	const { retry } = cursor;
 	if (retry && (!head || !retryFor(cursor, head)))
-		return { revision: access.findRetryRevision(retry.id, retry.rev, confirmedReceiptsOnly) };
+		return { revision: access.findRetryRevision(retry.id, retry.rev, options) };
 }
 
 function clearRetry(access: Access, progress: Progress, budget: Budget): ScanStep {
@@ -506,8 +506,8 @@ function saveWait(access: Access, progress: Progress, revision: Revision, wait: 
 	};
 }
 
-function revisionWork(access: Access, revision: Revision, confirmedReceiptsOnly?: true) {
-	if (confirmedReceiptsOnly) {
+function revisionWork(access: Access, revision: Revision, options: LearningShadowOptions) {
+	if (options.confirmedReceiptsOnly) {
 		const key = JSON.stringify([
 			CONFIRMATION_PROCESSOR,
 			revision.memoryImportKey,
@@ -526,15 +526,15 @@ async function advanceOne(
 	progress: Progress,
 	counted: Contribution[],
 ): Promise<ScanStep> {
-	const head = access.nextRevision(progress.cursor.after, options.confirmedReceiptsOnly);
+	const head = access.nextRevision(progress.cursor.after, options);
 	if (progress.cursor.sweepThrough && beyondSweep(head, progress.cursor.sweepThrough))
 		return finishSweep(access, options, progress, budget, head);
 	// The durable retry slot belongs to its revision until it resolves or disappears.
-	const priority = priorityRetry(access, progress.cursor, head, options.confirmedReceiptsOnly);
+	const priority = priorityRetry(access, progress.cursor, head, options);
 	if (priority && !priority.revision) return clearRetry(access, progress, budget);
 	const revision = priority?.revision ?? head;
 	if (!revision) return endOfScan(access, options, progress, budget);
-	const { key, existing } = revisionWork(access, revision, options.confirmedReceiptsOnly);
+	const { key, existing } = revisionWork(access, revision, options);
 	const work =
 		existing && (!options.trustedApplicability || existing.scoped)
 			? ({ decision: "ignore" } as const)

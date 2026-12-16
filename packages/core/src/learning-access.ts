@@ -47,6 +47,8 @@ import { tableExists } from "./schema-lookups.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { ownershipFilterContext } from "./search.js";
 
+type SourceSelection = { confirmedReceiptsOnly?: true };
+
 type CheckpointAdvance = Parameters<typeof advanceLearningCheckpoint>[2] & {
 	processorKey: string;
 	scanned?: ScanRow;
@@ -516,7 +518,10 @@ class LearningAccess {
 	}
 
 	/** Metadata only. The scan is not a grant to read or send a source. */
-	nextRevision(after: LearningScanPosition | null, confirmedReceiptsOnly?: true) {
+	nextRevision(
+		after: LearningScanPosition | null,
+		{ confirmedReceiptsOnly }: SourceSelection = {},
+	) {
 		this.guard.assertCurrent();
 		const row = this.db
 			.transaction(() =>
@@ -530,7 +535,7 @@ class LearningAccess {
 	}
 
 	/** A retry can move outside its scan range. This lookup grants no source access. */
-	findRetryRevision(id: number, rev: number, confirmedReceiptsOnly?: true) {
+	findRetryRevision(id: number, rev: number, { confirmedReceiptsOnly }: SourceSelection = {}) {
 		if (confirmedReceiptsOnly)
 			return this.current(() => findConfirmationCandidate(this.db, this.owner, { id, rev }));
 		return this.current(() =>
@@ -575,7 +580,10 @@ class LearningAccess {
 	}
 
 	/** Internal candidate selection only. The provider must use startAttestedSource. */
-	readObservation(revision: LearningSourceRevision, confirmedReceiptsOnly?: true) {
+	readObservation(
+		revision: LearningSourceRevision,
+		{ confirmedReceiptsOnly }: SourceSelection = {},
+	) {
 		return this.current(() => {
 			const scope = confirmedReceiptsOnly
 				? this.activeConfirmationSource(revision)?.applicability
@@ -905,11 +913,11 @@ class LearningAccess {
 		signal: LearningSignal,
 		excerpt: string,
 		start: StartHandoff<T>,
-		options: { confirmedReceiptsOnly?: true } = {},
+		options: SourceSelection = {},
 	): T | null {
 		if (!signal.eventId || !signal.rootInteractionId || signal.origin === "unknown") return null;
 		return this.current(() => {
-			const handoff = this.prepareSourceHandoff(signal, excerpt, options.confirmedReceiptsOnly);
+			const handoff = this.prepareSourceHandoff(signal, excerpt, options);
 			if (!handoff) return null;
 			const { text, binding } = handoff;
 			const scope = binding.confirmationScope;
@@ -922,7 +930,7 @@ class LearningAccess {
 	private prepareSourceHandoff(
 		signal: LearningSignal,
 		excerpt: string,
-		confirmedReceiptsOnly?: true,
+		{ confirmedReceiptsOnly }: SourceSelection,
 	) {
 		const required = this.requiresConfirmation(signal);
 		if (confirmedReceiptsOnly && !required) return null;

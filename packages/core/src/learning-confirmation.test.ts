@@ -629,9 +629,12 @@ it("only visits confirmed revisions and picks up later receipts on older rows", 
 		applicability: { ...SCOPE, projectKey: OTHER },
 	});
 	const access = beginLearningAccess(store, REPO);
-	expect(access.findRetryRevision(older.id, older.memoryRev, true)).toBeUndefined();
-	expect(access.findRetryRevision(other.id, other.memoryRev, true)).toBeUndefined();
-	expect(access.findRetryRevision(newer.id, newer.memoryRev, true)).toMatchObject({ id: newer.id });
+	const selection = { confirmedReceiptsOnly: true } as const;
+	expect(access.findRetryRevision(older.id, older.memoryRev, selection)).toBeUndefined();
+	expect(access.findRetryRevision(other.id, other.memoryRev, selection)).toBeUndefined();
+	expect(access.findRetryRevision(newer.id, newer.memoryRev, selection)).toMatchObject({
+		id: newer.id,
+	});
 	const { runner, jobs } = localMaintenance();
 	expect(jobs.size).toBe(0);
 	expect(await runner.tick()).toMatchObject({
