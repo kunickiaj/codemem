@@ -11,68 +11,7 @@ import {
 } from "./coordinator-admin-context.js";
 import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
 
-// ---------------------------------------------------------------------------
-// URL helpers
-// ---------------------------------------------------------------------------
-
-function stripTrailingSlashes(value: string): string {
-	let end = value.length;
-	while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
-	return end === value.length ? value : value.slice(0, end);
-}
-
-function hasUrlScheme(value: string): boolean {
-	const separator = value.indexOf("://");
-	if (separator <= 0) return false;
-	const first = value.charCodeAt(0);
-	if (!((first >= 65 && first <= 90) || (first >= 97 && first <= 122))) return false;
-	for (let i = 1; i < separator; i++) {
-		const code = value.charCodeAt(i);
-		const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-		const isDigit = code >= 48 && code <= 57;
-		if (!isLetter && !isDigit && code !== 43 && code !== 45 && code !== 46) return false;
-	}
-	return true;
-}
-
-/**
- * Normalize a peer address into a base URL.
- *
- * Adds `http://` when no scheme is present, trims whitespace and trailing slashes.
- */
-export function buildBaseUrl(address: string): string {
-	const trimmed = stripTrailingSlashes(address.trim());
-	if (!trimmed) return "";
-	// Check for an existing scheme (e.g. http://, https://)
-	if (hasUrlScheme(trimmed)) return trimmed;
-	return `http://${trimmed}`;
-}
-
-/**
- * The identity of a coordinator URL: scheme, host, path and query, with the
- * scheme and host in lower case and no trailing slash. Two spellings of one
- * coordinator give the same identity. Null for anything that is not an http or
- * https URL, or that carries credentials.
- */
-export function normalizedCoordinatorId(value: string): string | null {
-	try {
-		const normalized = buildBaseUrl(value);
-		if (!normalized) return null;
-		const parsed = new URL(normalized);
-		if (
-			(parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-			!parsed.host ||
-			parsed.username ||
-			parsed.password
-		) {
-			return null;
-		}
-		const path = parsed.pathname === "/" ? "" : parsed.pathname;
-		return `${parsed.protocol}//${parsed.host}${path}${parsed.search}`;
-	} catch {
-		return null;
-	}
-}
+export { buildBaseUrl, normalizedCoordinatorId } from "./sync-url.js";
 
 // ---------------------------------------------------------------------------
 // JSON request

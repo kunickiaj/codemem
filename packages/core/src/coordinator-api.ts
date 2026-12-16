@@ -83,6 +83,10 @@ import {
 	requireCoordinatorLegacyTeamCompletionTeamBinding,
 } from "./coordinator-legacy-team-completion.js";
 import {
+	type ManagedTransferRouteOptions,
+	registerManagedTransferPermissionRoute,
+} from "./coordinator-managed-transfer-permission.js";
+import {
 	CoordinatorMembershipError,
 	SCOPE_MEMBERSHIP_EFFECT_CONFLICT,
 } from "./coordinator-membership-effects.js";
@@ -175,6 +179,8 @@ export interface CreateCoordinatorAppOptions {
 	sourceAttachmentAdmin?: boolean;
 	/** Explicit test construction for attachment admin routes. No deployed constructor sets this. */
 	testSourceAttachmentRecovery?: boolean;
+	/** Explicit opt-in for disposable coordinators. No deployed constructor supplies it. */
+	managedTransfers?: ManagedTransferRouteOptions;
 }
 export type CoordinatorAppBrowserAuthOptions =
 	| {
@@ -410,6 +416,7 @@ function registerCoordinatorRuntimeRoutes(
 			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
 	});
 	registerCoordinatorDeviceRemovalCommands(app, existingStoreAdmin);
+	registerManagedTransferPermissionRoute(app, existingStoreAdmin, opts.managedTransfers);
 	registerOptionalCoordinatorAuth(app, opts, {
 		...deps,
 		authorizeRequest: (store, request) =>

@@ -3,6 +3,7 @@ import {
 	type CoordinatorRequestRateLimitOptions,
 	type CoordinatorRequestVerifier,
 	type CoordinatorRuntimeDeps,
+	type CreateCoordinatorAppOptions,
 	createCoordinatorApp,
 	type RelayHealthProbeEnrollment,
 } from "./coordinator-api.js";
@@ -26,6 +27,7 @@ export interface CreateD1CoordinatorAppOptions {
 	sourceAttachmentAck?: boolean;
 	sourceAttachmentAdmin?: boolean;
 	testSourceAttachmentRecovery?: boolean;
+	managedTransfers?: CreateCoordinatorAppOptions["managedTransfers"];
 	deviceRevocation?: CoordinatorDeviceRevocationContext;
 	relayAdmission?: CoordinatorRelayAdmissionRuntimeOptions;
 	relayHealth?: RelayHealthRuntimeOptions;
@@ -56,6 +58,7 @@ export function createD1CoordinatorApp(
 		sourceAttachmentAck: opts.sourceAttachmentAck,
 		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
 		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
+		managedTransfers: opts.managedTransfers,
 		relayHealth: createD1HealthMonitor(opts.relayHealth, db) ?? opts.relayHealthInstrumentation,
 		relayHealthProbes: opts.relayHealth?.enabled
 			? [{ groupId: opts.relayHealth.groupId, deviceId: opts.relayHealth.probeDeviceId }]
