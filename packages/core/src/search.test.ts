@@ -2394,7 +2394,34 @@ describe("CJK substring fallback visit and byte budgets", () => {
 			}
 		})();
 
-		expect(store.search("溢出", 10, { project: "proj-b" })).toEqual([]);
+		const prepare = store.db.prepare.bind(store.db);
+		let fallbackPlan: { detail: string }[] = [];
+		const prepareSpy = vi.spyOn(store.db, "prepare").mockImplementation((sql) => {
+			const statement = prepare(sql);
+			if (sql.includes("WITH newest AS")) {
+				const all = statement.all.bind(statement);
+				vi.spyOn(statement, "all").mockImplementation((...params) => {
+					fallbackPlan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as {
+						detail: string;
+					}[];
+					return all(...params);
+				});
+			}
+			return statement;
+		});
+		try {
+			expect(store.search("溢出", 10, { project: "proj-b" })).toEqual([]);
+		} finally {
+			prepareSpy.mockRestore();
+		}
+
+		const steps = fallbackPlan.map(({ detail }) => detail);
+		const scanNewest = steps.findIndex((step) => /\bSCAN newest\b/.test(step));
+		const lookupMemory = steps.findIndex((step) =>
+			/\bSEARCH memory_items USING INTEGER PRIMARY KEY\b/.test(step),
+		);
+		expect(scanNewest).toBeGreaterThanOrEqual(0);
+		expect(lookupMemory).toBeGreaterThan(scanNewest);
 	}, 30_000);
 
 	it("enforces the fallback byte budget in octets, excluding the crossing row", () => {
