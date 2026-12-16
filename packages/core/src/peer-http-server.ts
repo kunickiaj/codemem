@@ -30,13 +30,18 @@ export interface PeerHttpServerResponse {
 export interface PeerHttpServerOptions {
 	readonly origin: string;
 	readonly dispatch: (request: PeerHttpServerRequest) => Promise<PeerHttpServerResponse>;
+	/** Internal opt-in. When supplied, this owns dispatch and must publish exactly one response. */
+	readonly ownedDispatch?: (
+		request: PeerHttpServerRequest,
+		publish: (response: PeerHttpServerResponse) => Promise<void>,
+	) => Promise<void>;
 	readonly deadlineMs?: number;
 	readonly signal?: AbortSignal;
 }
 
 function captureOptions(options: PeerHttpServerOptions, startedAt: number) {
 	try {
-		const { origin, dispatch, deadlineMs, signal } = options;
+		const { origin, dispatch, ownedDispatch, deadlineMs, signal } = options;
 		const parsed = new URL(origin);
 		if (
 			typeof origin !== "string" ||
@@ -48,6 +53,7 @@ function captureOptions(options: PeerHttpServerOptions, startedAt: number) {
 			parsed.search ||
 			parsed.hash ||
 			typeof dispatch !== "function" ||
+			(ownedDispatch !== undefined && typeof ownedDispatch !== "function") ||
 			(deadlineMs !== undefined && !Number.isFinite(deadlineMs)) ||
 			(signal !== undefined && !(signal instanceof AbortSignal))
 		)
@@ -56,6 +62,7 @@ function captureOptions(options: PeerHttpServerOptions, startedAt: number) {
 			origin: parsed.origin,
 			host: parsed.host,
 			dispatch,
+			ownedDispatch,
 			signal,
 			deadline: Math.min(startedAt + PEER_HTTP_LIMITS.exchangeMs, deadlineMs ?? Infinity),
 		};
@@ -235,6 +242,7 @@ async function dispatchRequest(
 	audit: PeerHttpWireAudit,
 	lifetime: PeerHttpLifetime,
 	peerPin: string,
+	completion: Promise<void>,
 ): Promise<void> {
 	response.on("error", () => lifetime.fail("transport"));
 	lifetime.check();
@@ -256,7 +264,18 @@ async function dispatchRequest(
 		peerPin,
 		signal: lifetime.controller.signal,
 	});
-	const result = await lifetime.wait(options.dispatch(dto));
+	if (options.ownedDispatch) {
+		await dispatchOwnedResponse(options.ownedDispatch, dto, response, lifetime, completion);
+		return;
+	}
+	await writePeerResponse(response, await lifetime.wait(options.dispatch(dto)), lifetime);
+}
+
+async function writePeerResponse(
+	response: ServerResponse,
+	result: PeerHttpServerResponse,
+	lifetime: PeerHttpLifetime,
+) {
 	lifetime.check();
 	let captured: ReturnType<typeof capturePeerHttpResponse>;
 	try {
@@ -264,8 +283,34 @@ async function dispatchRequest(
 	} catch (error) {
 		throw lifetime.fail(error instanceof PeerHttpExchangeError ? error.code : "framing");
 	}
-	lifetime.check();
 	await writeResponse(response, captured, lifetime);
+}
+
+async function dispatchOwnedResponse(
+	dispatch: NonNullable<PeerHttpServerOptions["ownedDispatch"]>,
+	request: PeerHttpServerRequest,
+	response: ServerResponse,
+	lifetime: PeerHttpLifetime,
+	completion: Promise<void>,
+) {
+	let active = true;
+	let handoff: Promise<void> | undefined;
+	const publish = async (result: PeerHttpServerResponse) => {
+		if (!active || handoff) throw lifetime.fail("framing");
+		handoff = (async () => {
+			await writePeerResponse(response, result, lifetime);
+			await lifetime.wait(completion);
+		})();
+		void handoff.catch(() => {});
+		await handoff;
+	};
+	try {
+		await lifetime.wait(dispatch(request, publish));
+		if (!handoff) throw lifetime.fail("framing");
+		await lifetime.wait(handoff);
+	} finally {
+		active = false;
+	}
 }
 
 async function exchange(
@@ -299,10 +344,15 @@ async function exchange(
 			return;
 		}
 		requested = true;
-		void dispatchRequest(incoming, outgoing, options, observer.audit, lifetime, peerPin).then(
-			response.resolve,
-			() => response.reject(lifetime.fail("transport")),
-		);
+		void dispatchRequest(
+			incoming,
+			outgoing,
+			options,
+			observer.audit,
+			lifetime,
+			peerPin,
+			completion,
+		).then(response.resolve, () => response.reject(lifetime.fail("transport")));
 	});
 	for (const event of ["checkContinue", "checkExpectation", "upgrade", "connect", "clientError"])
 		server.on(event, () => lifetime.fail("framing"));

@@ -1158,9 +1158,8 @@ describe("loadMemorySnapshotPageForPeer", () => {
 			},
 			"personal:actor-1",
 		);
-		db.prepare(
-			"INSERT INTO sync_peers(peer_device_id, claimed_local_actor, created_at) VALUES (?, 1, ?)",
-		).run("peer-1", "2026-01-01T00:00:00Z");
+		db.exec(`INSERT INTO sync_peers(peer_device_id, claimed_local_actor, created_at)
+			VALUES ('peer-1', 1, '2026-01-01T00:00:00Z')`);
 		insertMemory("key-private", {
 			actorId: "actor-1",
 			scopeId: "personal:actor-1",
@@ -1179,14 +1178,16 @@ describe("loadMemorySnapshotPageForPeer", () => {
 		expect(blocked.items).toEqual([]);
 
 		grantPersonalScope("personal:actor-1", "peer-1");
-		const allowed = loadMemorySnapshotPageForPeer(db, {
+		const options = {
 			generation: 4,
 			peerDeviceId: "peer-1",
 			scopeId: "personal:actor-1",
 			snapshotId: "snapshot-4",
 			baselineCursor: "2026-01-01T00:00:01Z|base-op",
-		});
+		};
+		const allowed = loadMemorySnapshotPageForPeer(db, options);
 		expect(allowed.items.map((item) => item.entity_id)).toEqual(["key-private"]);
+		expect(loadMemorySnapshotPageForPeer(db, { ...options, sharedOnly: true }).items).toEqual([]);
 	});
 
 	it("requires a personal scope grant for snapshot rows with personal scope but missing visibility", () => {

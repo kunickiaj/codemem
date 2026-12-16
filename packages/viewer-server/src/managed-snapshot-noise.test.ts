@@ -1,0 +1,632 @@
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { dirname, join } from "node:path";
+import { expect, it } from "vitest";
+import { BetterSqliteCoordinatorStore } from "../../core/src/better-sqlite-coordinator-store.js";
+import { createCoordinatorApp } from "../../core/src/coordinator-api.js";
+import { ed25519KeyId } from "../../core/src/coordinator-ed25519-key-id.js";
+import { MANAGED_TRANSFER_PERMISSION_PATH } from "../../core/src/coordinator-managed-transfer-permission.js";
+import {
+	COORDINATOR,
+	createFixtureTables,
+	type FixtureSql,
+	seedCommittedTransferWindow,
+	seedFixture,
+	storeAllowedTransferWindow,
+} from "../../core/src/coordinator-managed-transfer-test-fixture.js";
+import { managedTransferWindowRecord } from "../../core/src/coordinator-managed-transfer-window.js";
+import type { CoordinatorStore } from "../../core/src/coordinator-store-contract.js";
+import { D1CoordinatorStore, type D1DatabaseLike } from "../../core/src/d1-coordinator-store.js";
+import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+} from "../../core/src/legacy-source-history-store.js";
+import { publishManagedSnapshot } from "../../core/src/managed-snapshot-page.js";
+import {
+	managedSnapshotRequestBytes,
+	managedSnapshotTarget,
+	pullManagedDirectSnapshotSequence,
+} from "../../core/src/managed-snapshot-peer-http.js";
+import { MANAGED_TRANSFER_MAX_WIRE_BYTES } from "../../core/src/managed-transfer-envelope.js";
+import { verifyAuthenticatedMemorySource } from "../../core/src/memory-source-identity.js";
+import {
+	getOrCreateOpaqueProjectAssignment,
+	persistPrivateProjectAssignment,
+} from "../../core/src/opaque-project-assignment.js";
+import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { arrivalDestination } from "../../core/src/space-migration-restamp.js";
+import { buildAuthHeaders, verifySignature } from "../../core/src/sync-auth.js";
+import { fingerprintPublicKey } from "../../core/src/sync-fingerprint.js";
+import {
+	loadMemorySnapshotPageForPeer,
+	setSyncResetState,
+} from "../../core/src/sync-replication.js";
+import { passFixture } from "./sync-channel-pass-test-fixtures.js";
+import { createGuardedSyncServer } from "./sync-listener-guard.js";
+
+const GROUP = "managed-page-test";
+const SCOPE = `scope-${GROUP}`;
+const SNAPSHOT = "fixture-snapshot";
+const PERMITS =
+	"SELECT requester,completed FROM coordinator_managed_transfer_permits ORDER BY requester";
+
+type CoordinatorFixture = {
+	sql: FixtureSql;
+	storeFactory(options?: { existingOnly: true }): CoordinatorStore;
+	readPermits(): Promise<unknown>;
+	close(): Promise<void>;
+};
+type Peers = Awaited<ReturnType<typeof passFixture>>;
+
+function sqliteCoordinator(path: string): CoordinatorFixture {
+	const store = new BetterSqliteCoordinatorStore(path);
+	return {
+		sql: {
+			run: async (text, ...values) => {
+				store.db.prepare(text).run(...values);
+			},
+			first: async (text, ...values) =>
+				(store.db.prepare(text).get(...values) as Record<string, unknown> | undefined) ?? null,
+		},
+		storeFactory: (options) => new BetterSqliteCoordinatorStore(path, options),
+		readPermits: async () => store.db.prepare(PERMITS).all(),
+		close: () => store.close(),
+	};
+}
+
+async function nativeD1Coordinator(): Promise<CoordinatorFixture> {
+	const worker = new URL("../../cloudflare-coordinator-worker/", import.meta.url);
+	const require = createRequire(new URL("package.json", worker));
+	const runtimeRequire = createRequire(require.resolve("wrangler/package.json"));
+	const { Miniflare, convertV4MiniflareOptions } = runtimeRequire("miniflare");
+	const { unstable_splitSqlQuery: split } = require("wrangler") as {
+		unstable_splitSqlQuery(sql: string): string[];
+	};
+	const runtime = new Miniflare(
+		convertV4MiniflareOptions({
+			modules: true,
+			script: "export default { fetch() { return new Response(null, {status: 404}); } }",
+			compatibilityDate: "2026-03-28",
+			d1Databases: { DB: "snapshot-page-fixture" },
+			cf: false,
+			host: "127.0.0.1",
+			port: 0,
+		}),
+	);
+	try {
+		const db = (await runtime.getD1Database("DB")) as D1DatabaseLike;
+		if (!db.batch) throw new Error("Expected native D1 batch support");
+		for (const statement of split(readFileSync(new URL("schema.sql", worker), "utf8")))
+			await db.prepare(statement).run();
+		return {
+			sql: {
+				run: async (text, ...values) => {
+					await db
+						.prepare(text)
+						.bind(...values)
+						.run();
+				},
+				first: (text, ...values) =>
+					db
+						.prepare(text)
+						.bind(...values)
+						.first(),
+			},
+			storeFactory: () => new D1CoordinatorStore(db),
+			readPermits: async () => (await db.prepare(PERMITS).all()).results,
+			close: () => runtime.dispose(),
+		};
+	} catch (error) {
+		await runtime.dispose();
+		throw error;
+	}
+}
+
+async function pin(deviceId: string, publicKey: string) {
+	const keyId = await ed25519KeyId(publicKey);
+	if (!keyId) throw new Error("Invalid fixture key");
+	return {
+		deviceId,
+		publicKey,
+		keyId,
+		fingerprint: fingerprintPublicKey(publicKey),
+		identityId: `identity-${deviceId}`,
+		bindingId: `binding-${deviceId}`,
+	};
+}
+
+async function seedLocalScopes(
+	f: Peers,
+	context: Awaited<ReturnType<typeof seedFixture>>,
+	sender: Awaited<ReturnType<typeof pin>>,
+	receiver: Awaited<ReturnType<typeof pin>>,
+) {
+	const at = new Date().toISOString();
+	for (const db of [f.remote.store.db, f.client.db]) {
+		db.prepare(`INSERT INTO replication_scopes
+			(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+			VALUES (?,?,'team','coordinator',?,?,?,'active',?,?)`).run(
+			SCOPE,
+			SCOPE,
+			COORDINATOR,
+			GROUP,
+			context.membershipEpoch,
+			at,
+			at,
+		);
+		for (const peer of [sender, receiver]) {
+			db.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+				VALUES (?,?,'member','active',?,?)`).run(SCOPE, peer.deviceId, context.membershipEpoch, at);
+		}
+	}
+	const senderKeys = join(dirname(f.remote.peerKeysDir), "local-keys");
+	const publicKeys = {
+		[sender.deviceId]: sender.publicKey,
+		[receiver.deviceId]: receiver.publicKey,
+	};
+	await refreshTestScopeRows(f.remote.store.db, publicKeys, {
+		keysDir: senderKeys,
+		now: new Date(),
+	});
+	await refreshTestScopeRows(f.client.db, publicKeys, {
+		keysDir: f.remote.peerKeysDir,
+		now: new Date(),
+	});
+	return senderKeys;
+}
+
+function seedSnapshotMemories(f: Peers, sender: Awaited<ReturnType<typeof pin>>) {
+	const db = f.remote.store.db;
+	return [1, 2].map((number) => {
+		const op = f.seed("remote", `managed-page-${number}`);
+		const id = `memory-source-v1:${Buffer.from(sender.deviceId).toString("base64url")}:00000000-0000-4000-8000-00000000000${number}`;
+		db.transaction(() => {
+			db.prepare(
+				"UPDATE memory_items SET import_key=?,origin_device_id=?,scope_id=? WHERE import_key=?",
+			).run(id, sender.deviceId, SCOPE, op.entity_id);
+			verifyAuthenticatedMemorySource(db, { entityId: id, verifiedPeerDeviceId: sender.deviceId });
+		})();
+		return id;
+	});
+}
+
+async function planPages(f: Peers, fixture: CoordinatorFixture) {
+	const sender = await pin(f.remote.localDeviceId, f.remote.localPublicKey);
+	const receiver = await pin(f.remote.peerDeviceId, f.remote.peerPublicKey);
+	await createFixtureTables(fixture.sql);
+	const store = fixture.storeFactory();
+	const base = await seedFixture(fixture.sql, store, { groupId: GROUP, sender, receiver });
+	await store.close();
+	const senderKeys = await seedLocalScopes(f, base, sender, receiver);
+	const db = f.remote.store.db;
+	const ids = seedSnapshotMemories(f, sender);
+	setSyncResetState(
+		db,
+		{ generation: 2, snapshot_id: SNAPSHOT, baseline_cursor: null, retained_floor_cursor: null },
+		SCOPE,
+	);
+	const firstPage = loadMemorySnapshotPageForPeer(db, {
+		sharedOnly: true,
+		scopeId: SCOPE,
+		limit: 1,
+		localDeviceId: sender.deviceId,
+		sourceDeviceId: sender.deviceId,
+		peerDeviceId: receiver.deviceId,
+		generation: 2,
+		snapshotId: SNAPSHOT,
+		baselineCursor: null,
+		pageToken: null,
+	});
+	const token = firstPage.nextPageToken;
+	if (!firstPage.hasMore || !token) throw new Error("Expected a two-page fixture");
+	const context = (pageToken: string | null) => {
+		const window = { kind: "snapshot", snapshotId: SNAPSHOT, pageToken } as const;
+		const requestHash = createHash("sha256")
+			.update(managedSnapshotRequestBytes(managedSnapshotTarget({ scopeId: SCOPE, window })))
+			.digest("hex");
+		return { ...base, window, requestHash };
+	};
+	const first = context(null);
+	const second = context(token);
+	await seedCommittedTransferWindow(fixture.sql, first);
+	await storeAllowedTransferWindow(fixture.sql, second);
+	return { first, second, token, ids, sender, receiver, senderKeys };
+}
+
+type Scenario =
+	| "complete"
+	| "denied continuation"
+	| "sender plan drift"
+	| "receiver rollback"
+	| "receiver commit failure"
+	| "cross-Space arrival"
+	| "sender pin mismatch"
+	| "receiver pin mismatch"
+	| "oversized wire envelope";
+
+const oversizePageMetadata: typeof buildAuthHeaders = (input, device) => {
+	const headers = buildAuthHeaders(input, device);
+	if (input.method !== "CODEMEM-MANAGED-SNAPSHOT-PAGE") return headers;
+	return { ...headers, "X-Opencode-Timestamp": "x".repeat(MANAGED_TRANSFER_MAX_WIRE_BYTES) };
+};
+
+async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
+	const data = await planPages(f, fixture);
+	if (scenario === "denied continuation")
+		await fixture.sql.run(
+			"UPDATE coordinator_managed_transfer_windows SET decision='deny' WHERE scope_id=? AND context_digest=?",
+			SCOPE,
+			managedTransferWindowRecord(data.second).digest,
+		);
+	const coordinator = createCoordinatorApp({
+		managedTransfers: { enabled: true, coordinatorId: COORDINATOR },
+		runtime: { adminSecret: () => null, now: () => new Date().toISOString() },
+		requestVerifier: (request) =>
+			verifySignature({ ...request, bodyBytes: Buffer.from(request.bodyBytes) }),
+		storeFactory: fixture.storeFactory,
+	});
+	const completed = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+	for (const completion of completed) void completion.promise.catch(() => {});
+	const observed = { continuation: undefined as unknown, senderCalls: 0 };
+	const plans = [
+		{ context: data.first, next: data.token, completion: completed[0] },
+		{ context: data.second, next: null, completion: completed[1] },
+	].map(({ context, next, completion }) => (role: "sender" | "receiver") => ({
+		enabled: true as const,
+		snapshotPage: {
+			nextPageToken: next,
+			limit:
+				scenario === "sender plan drift" && role === "sender" && context === data.first ? 2 : 1,
+		},
+		permission: {
+			config: {
+				syncCoordinatorUrl: COORDINATOR,
+				syncCoordinatorGroups: [GROUP],
+				syncCoordinatorTimeoutS: 3,
+			},
+			context: mismatchedPagePin(context, role, scenario),
+			device: data[role],
+			keysDir: role === "sender" ? data.senderKeys : f.remote.peerKeysDir,
+			sign:
+				scenario === "oversized wire envelope" && role === "sender"
+					? oversizePageMetadata
+					: undefined,
+			endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
+			readRevisionFloor: () => context.authorityRevision,
+			fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+				if (role === "sender") observed.senderCalls++;
+				const response = await coordinator.fetch(new Request(input, init));
+				if (role !== "sender") return response;
+				await recordSenderCommand(response, init, {
+					continuation: context === data.second,
+					observed,
+					completion,
+				});
+				return response;
+			},
+		},
+	}));
+	return { ...data, completed, observed, plans };
+}
+
+function mismatchedPagePin(
+	context: Awaited<ReturnType<typeof planPages>>["first"],
+	role: "sender" | "receiver",
+	scenario: Scenario,
+) {
+	const keyId = "f".repeat(64);
+	if (scenario === "sender pin mismatch" && role === "receiver")
+		return { ...context, sender: { ...context.sender, keyId } };
+	if (scenario === "receiver pin mismatch" && role === "sender")
+		return { ...context, receiver: { ...context.receiver, keyId } };
+	return context;
+}
+
+async function installCrossSpaceArrival(f: Peers, data: Awaited<ReturnType<typeof planPages>>) {
+	const { sender, receiver, ids } = data;
+	const db = f.client.db;
+	const project = "snapshot-routed-project";
+	f.remote.store.db
+		.prepare(
+			"UPDATE sessions SET project=? WHERE id IN (SELECT session_id FROM memory_items WHERE scope_id=?)",
+		)
+		.run(project, SCOPE);
+	const request = { groupId: GROUP, sourceScopeId: SCOPE, nonce: "fixture-snapshot-project" };
+	const install = (entries: LegacySourceHistoryEntry[]) =>
+		installAuthoritativeLegacySourceHistory(
+			db,
+			{
+				...request,
+				request_nonce: request.nonce,
+				version: 2,
+				complete: true,
+				sourceGeneration: entries.length,
+				entries,
+			},
+			request,
+		);
+	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+	install([]);
+	const { key } = getOrCreateOpaqueProjectAssignment(db, { ...request, projectName: project });
+	db.prepare(`INSERT INTO replication_scopes
+		(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+		VALUES (?,'Fixture destination','managed_project','coordinator',?,?,1,'active','fixture','fixture')`).run(
+		key.destinationScopeId,
+		COORDINATOR,
+		GROUP,
+	);
+	db.prepare(`INSERT INTO scope_memberships
+		(scope_id,device_id,role,status,membership_epoch,updated_at)
+		VALUES (?,?,'member','active',1,'fixture')`).run(key.destinationScopeId, receiver.deviceId);
+	await refreshTestScopeRows(
+		db,
+		{ [sender.deviceId]: sender.publicKey, [receiver.deviceId]: receiver.publicKey },
+		{
+			keysDir: f.remote.peerKeysDir,
+			now: new Date(),
+		},
+	);
+	const prepared: LegacySourceHistoryEntry = {
+		key,
+		sourceGeneration: 1,
+		state: "prepared",
+		initiatorDeviceId: receiver.deviceId,
+		initiatorKeyId: receiver.keyId,
+		participantDeviceIds: [receiver.deviceId, sender.deviceId],
+		createsDestination: true,
+	};
+	install([prepared]);
+	expect(
+		persistPrivateProjectAssignment(db, key, {
+			localDeviceId: receiver.deviceId,
+			initiatorDeviceId: receiver.deviceId,
+			initiatorKeyId: receiver.keyId,
+			sourceGeneration: 1,
+			projectName: project,
+		}),
+	).toBe(true);
+	install([{ ...prepared, state: "committed" }]);
+	for (const id of ids) {
+		expect(arrivalDestination({ db, deviceId: receiver.deviceId }, SCOPE, id, project)).toBe(
+			key.destinationScopeId,
+		);
+	}
+	let attempts = 0;
+	db.function("fixture_cross_space_insert", () => {
+		attempts++;
+		return 0;
+	});
+	db.exec(`CREATE TEMP TRIGGER observe_snapshot_destination AFTER INSERT ON main.memory_items
+		WHEN NEW.scope_id <> '${SCOPE}' BEGIN SELECT fixture_cross_space_insert(); END;`);
+	return () => {
+		expect(attempts).toBe(0);
+		expect(
+			db
+				.prepare("SELECT import_key FROM memory_items WHERE scope_id=?")
+				.all(key.destinationScopeId),
+		).toEqual([]);
+	};
+}
+
+async function recordSenderCommand(
+	response: Response,
+	init: RequestInit | undefined,
+	options: {
+		continuation: boolean;
+		observed: { continuation: unknown };
+		completion: PromiseWithResolvers<void>;
+	},
+) {
+	const action = JSON.parse(String(init?.body)).permit?.action;
+	if (options.continuation && action === "acquire") {
+		options.observed.continuation = (
+			(await response.clone().json()) as { decision?: unknown }
+		).decision;
+	}
+	if (action !== "complete") return;
+	const reply = (await response.clone().json()) as { decision?: string };
+	if (reply.decision === "allow") options.completion.resolve();
+	else options.completion.reject(new Error("Sender completion refused"));
+}
+
+function configureReceiverFailure(db: Peers["client"]["db"], scenario: Scenario) {
+	if (scenario === "receiver rollback") {
+		db.exec(`CREATE TRIGGER fixture_snapshot_rollback AFTER INSERT ON memory_items
+			BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;`);
+	}
+	if (scenario === "receiver commit failure") {
+		db.exec(`CREATE TEMP TABLE fixture_parent (id INTEGER PRIMARY KEY);
+			CREATE TEMP TABLE fixture_child (parent_id INTEGER REFERENCES fixture_parent(id)
+				DEFERRABLE INITIALLY DEFERRED);
+			CREATE TEMP TRIGGER fixture_snapshot_commit AFTER INSERT ON main.memory_items
+			BEGIN INSERT INTO fixture_child VALUES (1); END;`);
+	}
+}
+
+async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
+	const data = await buildPlans(f, fixture, scenario);
+	const { plans, sender, receiver, senderKeys, ids, observed, completed } = data;
+	const assertNoCrossSpaceWrite =
+		scenario === "cross-Space arrival" ? await installCrossSpaceArrival(f, data) : undefined;
+	const pinMismatch = scenario === "sender pin mismatch" || scenario === "receiver pin mismatch";
+	configureReceiverFailure(f.client.db, scenario);
+	const byTarget = new Map(
+		plans.map((plan) => {
+			const senderPlan = plan("sender");
+			return [managedSnapshotTarget(senderPlan.permission.context), senderPlan] as const;
+		}),
+	);
+	const server = createGuardedSyncServer({
+		directNoise: {
+			storeFactory: f.remote.storeFactory,
+			keysDir: senderKeys,
+			managedSnapshot: {
+				enabled: true,
+				loadPlan: async (deviceId, target) =>
+					deviceId === receiver.deviceId ? (byTarget.get(target) ?? null) : null,
+			},
+		},
+	})({}, () => {
+		throw new Error("Legacy fallback on the snapshot-only listener");
+	});
+	const listening = once(server, "listening");
+	server.listen(0, "127.0.0.1");
+	await listening;
+	try {
+		const port = (server.address() as AddressInfo).port;
+		const endpoint = {
+			db: f.client.db,
+			host: "127.0.0.1",
+			port,
+			localDeviceId: receiver.deviceId,
+			peerDeviceId: sender.deviceId,
+			expectedPin: sender.publicKey,
+			keysDir: f.remote.peerKeysDir,
+		};
+		expect((await fetch(`http://127.0.0.1:${port}/v1/ops`)).status).toBe(404);
+		const pages = plans.map((plan) => plan("receiver"));
+		await expect(pullManagedDirectSnapshotSequence(endpoint, pages.slice(0, 1))).rejects.toThrow(
+			"transfer_paused",
+		);
+		await expect(pullManagedDirectSnapshotSequence(endpoint, pages.toReversed())).rejects.toThrow(
+			"transfer_paused",
+		);
+		expect(await fixture.readPermits()).toEqual([]);
+		const delivery = pullManagedDirectSnapshotSequence(endpoint, pages, f.client.scanner);
+		if (scenario === "complete") {
+			expect((await delivery).map(({ applied }) => applied)).toEqual([1, 1]);
+			await Promise.all(completed.map(({ promise }) => promise));
+		} else {
+			await assertDeliveryRefused(delivery, scenario);
+			if (scenario === "denied continuation") expect(observed.continuation).toBe("deny");
+			if (
+				!pinMismatch &&
+				scenario !== "sender plan drift" &&
+				scenario !== "oversized wire envelope"
+			)
+				await completed[0].promise;
+		}
+		const count = {
+			complete: 2,
+			"denied continuation": 1,
+			"sender plan drift": 0,
+			"receiver rollback": 0,
+			"receiver commit failure": 0,
+			"cross-Space arrival": 0,
+			"sender pin mismatch": 0,
+			"receiver pin mismatch": 0,
+			"oversized wire envelope": 0,
+		}[scenario];
+		expect(
+			f.client.db
+				.prepare("SELECT import_key FROM memory_items WHERE scope_id=? ORDER BY import_key")
+				.pluck()
+				.all(SCOPE),
+		).toEqual(ids.slice(0, count));
+		expect(
+			f.client.db
+				.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id=?")
+				.all(SCOPE),
+		).toEqual([]);
+		if (scenario === "oversized wire envelope") {
+			expect(await fixture.readPermits()).toEqual([
+				{ requester: "sender", completed: expect.any(Number) },
+			]);
+		} else {
+			expect(await fixture.readPermits()).toEqual(expectedPermits(scenario));
+		}
+		if (pinMismatch) expect(observed.senderCalls).toBe(0);
+		assertNoCrossSpaceWrite?.();
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+}
+
+async function assertDeliveryRefused(delivery: Promise<unknown>, scenario: Scenario) {
+	if (scenario === "oversized wire envelope") {
+		await expect(delivery).rejects.toMatchObject({ code: "response_too_large" });
+		return;
+	}
+	await expect(delivery).rejects.toThrow(
+		scenario === "receiver commit failure" ? /FOREIGN KEY/u : undefined,
+	);
+}
+
+function expectedPermits(scenario: Scenario) {
+	if (scenario === "sender pin mismatch" || scenario === "receiver pin mismatch") return [];
+	const cycles = scenario === "complete" ? 2 : 1;
+	const roles = scenario === "sender plan drift" ? ["sender"] : ["receiver", "sender"];
+	return roles.flatMap((requester) =>
+		Array.from({ length: cycles }, () => ({
+			requester,
+			completed: Number(requester !== "receiver" || scenario !== "receiver commit failure"),
+		})),
+	);
+}
+
+async function withCoordinatorFixture(
+	engine: "SQLite" | "native D1",
+	work: (f: Peers, fixture: CoordinatorFixture) => Promise<void>,
+) {
+	const f = await passFixture();
+	try {
+		const fixture =
+			engine === "SQLite"
+				? sqliteCoordinator(join(dirname(f.remote.peerKeysDir), "scoped-snapshot.sqlite"))
+				: await nativeD1Coordinator();
+		try {
+			await work(f, fixture);
+		} finally {
+			await fixture.close();
+		}
+	} finally {
+		await f.cleanup();
+	}
+}
+
+it.each(
+	(["SQLite", "native D1"] as const).flatMap((engine) =>
+		(
+			[
+				"complete",
+				"denied continuation",
+				"sender plan drift",
+				"receiver rollback",
+				"receiver commit failure",
+				"cross-Space arrival",
+				"sender pin mismatch",
+				"receiver pin mismatch",
+				"oversized wire envelope",
+			] as const
+		).map((scenario) => [engine, scenario] as const),
+	),
+)("%s scoped snapshot delivery: %s", (engine, scenario) =>
+	withCoordinatorFixture(engine, (f, fixture) => exercisePages(f, fixture, scenario)),
+);
+
+it.each(["SQLite", "native D1"] as const)(
+	"%s keeps the permit open after an ambiguous handoff",
+	(engine) =>
+		withCoordinatorFixture(engine, async (f, fixture) => {
+			const { first, plans } = await buildPlans(f, fixture, "complete");
+			const sender = plans[0]?.("sender");
+			if (!sender) throw new Error("Missing fixture plan");
+			const requestBytes = managedSnapshotRequestBytes(managedSnapshotTarget(first));
+			await expect(
+				publishManagedSnapshot(
+					f.remote.store.db,
+					{ ...sender, requestBytes, requestNonce: "a".repeat(32) },
+					async (page) => {
+						expect(page.bytes.byteLength).toBeGreaterThan(0);
+						throw new Error("fixture connection interrupted during handoff");
+					},
+					sender.snapshotPage,
+				),
+			).rejects.toThrow("fixture connection interrupted during handoff");
+			expect(await fixture.readPermits()).toEqual([{ requester: "sender", completed: 0 }]);
+		}),
+);
