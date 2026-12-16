@@ -2,7 +2,7 @@ import type { reviewLearning } from "@codemem/core";
 import { Hono } from "hono";
 import { z } from "zod";
 import { type ViewerAuthorityOptions, viewerListenerReach } from "../viewer-authority.js";
-import { readAccountBody } from "./account-operations.js";
+import { readSizedAccountBody } from "./account-operations.js";
 
 const handle = z.string().regex(/^[a-f0-9]{64}$/);
 const label = z
@@ -27,7 +27,36 @@ const decision = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("narrow"), scope }),
 	z.strictObject({ action: z.literal("correct"), correction: label }),
 ]);
+const passage = {
+	memoryId: z.number().int().positive(),
+	conditions: z.strictObject({
+		taskKey: label,
+		tool: label,
+		toolVersion: label,
+		branch: label.optional(),
+		environment: label.optional(),
+	}),
+	change: z.discriminatedUnion("action", [
+		z.strictObject({
+			action: z.literal("suppress"),
+			position: z.literal("trailing").optional(),
+			remove: z
+				.string()
+				.min(1)
+				.max(4096)
+				.refine((value) => !!value.trim() && !/[\0\p{Cs}]/u.test(value)),
+		}),
+		z.strictObject({ action: z.literal("undo"), position: z.literal("trailing").optional() }),
+	]),
+};
 const operation = z.discriminatedUnion("kind", [
+	z.strictObject({ kind: z.literal("previewPassage"), ...passage }),
+	z.strictObject({
+		kind: z.literal("confirmPassage"),
+		...passage,
+		memoryRev: z.number().int().nonnegative(),
+		previewToken: handle,
+	}),
 	z.strictObject({ kind: z.literal("list"), after: handle.optional() }),
 	z.strictObject({
 		kind: z.literal("preview"),
@@ -64,6 +93,25 @@ const requestSchema = z.union([
 ]);
 export type LearningRequest = z.infer<typeof requestSchema>;
 
+async function readLearningRequest(request: Request): Promise<LearningRequest | null> {
+	if (request.url.includes("?")) return null;
+	// A JSON escape can take six bytes per code unit. Allow for the 4096-unit
+	// passage, five 256-unit labels, the repository identity and confirmation.
+	const payload = await readSizedAccountBody(
+		request,
+		["operation"],
+		["repositoryIdentity"],
+		40 * 1024,
+	);
+	if (!payload) return null;
+	const parsed = requestSchema.safeParse(payload.body);
+	if (!parsed.success) return null;
+	const { kind } = parsed.data.operation;
+	if (payload.byteLength > 8192 && !["previewPassage", "confirmPassage"].includes(kind))
+		return null;
+	return parsed.data;
+}
+
 /** Mount only behind createAccountGuard. The service checks ownership and evidence after body I/O. */
 export function accountLearningRoutes(
 	authority: ViewerAuthorityOptions,
@@ -74,14 +122,12 @@ export function accountLearningRoutes(
 	return new Hono().post("/api/account/learning", async (c) => {
 		const request = c.req.raw;
 		if (!isLocal()) return c.json({ error: "account_local_viewer_required" }, 403);
-		if (request.url.includes("?")) return c.json({ error: "invalid_learning_request" }, 400);
-		const body = await readAccountBody(request, ["operation"], ["repositoryIdentity"], 8192);
-		const parsed = requestSchema.safeParse(body);
-		if (!parsed.success || request.signal.aborted)
+		const parsed = await readLearningRequest(request);
+		if (!parsed || request.signal.aborted)
 			return c.json({ error: "invalid_learning_request" }, 400);
 		if (!isLocal()) return c.json({ error: "account_local_viewer_required" }, 403);
 		try {
-			const result = dispatch(parsed.data);
+			const result = dispatch(parsed);
 			// Don't distinguish an unknown revision from one that is no longer eligible.
 			if (!result) return c.json({ error: "learning_review_unavailable" }, 409);
 			return c.json(result);

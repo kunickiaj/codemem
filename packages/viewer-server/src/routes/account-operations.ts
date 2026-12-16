@@ -41,6 +41,16 @@ export async function readAccountBody(
 	optional: string[] = [],
 	maxBytes = 1024,
 ): Promise<Record<string, unknown> | null> {
+	const result = await readSizedAccountBody(request, keys, optional, maxBytes);
+	return result?.body ?? null;
+}
+
+export async function readSizedAccountBody(
+	request: Request,
+	keys: string[],
+	optional: string[],
+	maxBytes: number,
+) {
 	if (
 		!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(
 			request.headers.get("Content-Type") ?? "",
@@ -77,7 +87,7 @@ export async function readAccountBody(
 			actual.some((key) => !keys.includes(key) && !optional.includes(key))
 		)
 			return null;
-		return value as Record<string, unknown>;
+		return { body: value as Record<string, unknown>, byteLength: length };
 	} catch {
 		return null;
 	} finally {

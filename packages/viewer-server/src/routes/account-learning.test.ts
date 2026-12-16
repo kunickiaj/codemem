@@ -60,6 +60,36 @@ it.each([
 	expect(dispatch).toHaveBeenCalledWith({ repositoryIdentity: "fixture", operation });
 });
 
+it("requires a local account request and strict scope for passage confirmations", async () => {
+	const { headers, submit, dispatch, authority, listener } = await fixture();
+	const operation = {
+		kind: "confirmPassage",
+		memoryId: 1,
+		memoryRev: 2,
+		conditions: { taskKey: "build", tool: "wrapper", toolVersion: "2" },
+		change: { action: "undo" },
+		previewToken: displayRevision,
+	};
+	expect((await submit({ ...operation, previewToken: undefined })).status).toBe(400);
+	expect(
+		(await submit({ ...operation, conditions: { ...operation.conditions, toolVersion: " " } }))
+			.status,
+	).toBe(400);
+	expect((await submit({ ...operation, change: { action: "undo", remove: "other" } })).status).toBe(
+		400,
+	);
+	authority.getListenerAddress
+		.mockReturnValueOnce(listener)
+		.mockReturnValueOnce({ ...listener, address: "0.0.0.0" });
+	expect((await submit(operation)).status).toBe(403);
+	headers.set("Origin", "https://example.invalid");
+	expect((await submit(operation)).status).toBe(403);
+	headers.set("Origin", origin);
+	headers.delete("X-Codemem-Account-Csrf");
+	expect((await submit(operation)).status).toBe(403);
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
 it("rejects foreign sites and invalid CSRF before reading or deciding", async () => {
 	const { headers, submit, dispatch } = await fixture();
 	headers.set("Origin", "https://example.invalid");
@@ -130,6 +160,23 @@ it("preserves long Git directory identities across review operations", async () 
 		expect((await submit(operation, { repositoryIdentity })).status).toBe(200);
 		expect(dispatch).toHaveBeenLastCalledWith({ repositoryIdentity, operation });
 	}
+});
+
+it("limits passage confirmations to 40 KiB including the serialized opening text", async () => {
+	const { post, dispatch } = await fixture();
+	const operation = {
+		kind: "confirmPassage",
+		memoryId: 1,
+		memoryRev: 2,
+		previewToken: displayRevision,
+		conditions: { taskKey: "build", tool: "wrapper", toolVersion: "2" },
+		change: { action: "suppress", remove: "界".repeat(4096) },
+	};
+	const body = JSON.stringify({ repositoryIdentity: "fixture", operation });
+	const atLimit = body + " ".repeat(40 * 1024 - Buffer.byteLength(body));
+	expect((await post(atLimit)).status).toBe(200);
+	expect((await post(`${atLimit} `)).status).toBe(400);
+	expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
 it("limits valid review requests to 8192 bytes", async () => {
