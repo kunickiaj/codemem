@@ -343,6 +343,189 @@ async function selectProject() {
 	await shown("A wrapper lesson");
 }
 
+const passage = {
+	repositoryIdentity,
+	memoryId: 42,
+	memoryRev: 3,
+	title: "Setup",
+	token,
+	conditions: { taskKey: "configure", tool: "checks", toolVersion: "2" },
+	action: "suppress",
+	remove: "Enable checks.",
+	retain: "Keep this rationale.",
+};
+
+async function openPassage() {
+	await selectProject();
+	const panel = field("memoryId").closest("details");
+	if (!panel) throw new Error("Missing passage form");
+	panel.open = true;
+	field("memoryId").value = "42";
+	for (const [name, value] of Object.entries(passage.conditions)) field(name).value = value;
+	const remove = panel.querySelector("textarea");
+	if (!remove) throw new Error("Missing opening text");
+	remove.value = passage.remove;
+	return panel;
+}
+
+it.each(["opening", "trailing"])(
+	"previews the exact %s passage and reverses the comparison for a separate undo",
+	async (end) => {
+		const panel = await openPassage();
+		const position = end === "trailing" ? { position: "trailing" } : {};
+		if (end === "trailing") await act(async () => field("trailing").click());
+		for (const action of ["suppress", "undo"]) {
+			const undo = action === "undo";
+			if (undo) await act(async () => field("undo").click());
+			const change = undo
+				? { action, ...position }
+				: { action, ...position, remove: passage.remove };
+			send.mockReturnValueOnce(json({ ...passage, action, ...position }));
+			await act(async () => save(field("memoryId")));
+			await shown(passage.retain);
+			expect(send).toHaveBeenLastCalledWith({
+				repositoryIdentity,
+				operation: { kind: "previewPassage", memoryId: 42, conditions: passage.conditions, change },
+			});
+			expect(document.activeElement?.textContent).toContain("Memory #42 · Revision 3");
+			const original =
+				end === "trailing"
+					? `${passage.retain} ${passage.remove}`
+					: `${passage.remove} ${passage.retain}`;
+			expect([...panel.querySelectorAll("blockquote")].map((e) => e.textContent)).toEqual(
+				undo ? [passage.retain, original] : [original, passage.retain],
+			);
+			send.mockReturnValueOnce(json({ memoryId: 42, memoryRev: 3, action }));
+			await act(async () => press(undo ? "Confirm undo" : "Confirm correction"));
+			await shown(undo ? "Correction undone." : "Correction saved for local replay.");
+			expect(send).toHaveBeenLastCalledWith({
+				repositoryIdentity,
+				operation: {
+					kind: "confirmPassage",
+					memoryId: 42,
+					memoryRev: 3,
+					previewToken: token,
+					conditions: passage.conditions,
+					change,
+				},
+			});
+			expect(panel.textContent).not.toContain(passage.retain);
+			expect(document.activeElement).toBe(panel.querySelector("summary"));
+		}
+	},
+);
+
+it("accepts original CRLF text for an LF textarea without changing the confirmation request", async () => {
+	const panel = await openPassage();
+	const remove = "First\r\nSecond";
+	const input = panel.querySelector("textarea");
+	if (!input) throw new Error("Missing textarea");
+	input.value = remove;
+	send.mockReturnValueOnce(json({ ...passage, remove }));
+	await act(async () => save(field("memoryId")));
+	await shown(passage.retain);
+	expect(panel.querySelector("blockquote")?.textContent).toBe(`${remove} ${passage.retain}`);
+	send.mockReturnValueOnce(json({ memoryId: 42, memoryRev: 3, action: "suppress" }));
+	await act(async () => press("Confirm correction"));
+	await shown("Correction saved");
+	expect(send.mock.lastCall?.[0].operation).toMatchObject({
+		kind: "confirmPassage",
+		change: { remove: "First\nSecond" },
+		previewToken: token,
+	});
+});
+
+it("keeps a passage draft through polling and cancellation but clears it on project change", async () => {
+	const panel = await openPassage();
+	send.mockReturnValueOnce(json(passage));
+	await act(async () => save(field("memoryId")));
+	await shown(passage.retain);
+	await act(async () => {
+		await poll();
+	});
+	expect(panel.isConnected).toBe(true);
+	expect(panel.textContent).toContain(passage.retain);
+	await act(async () => press("Cancel"));
+	expect(panel.textContent).not.toContain(passage.retain);
+	expect(panel.querySelector("textarea")?.value).toBe(passage.remove);
+	expect(document.activeElement).toBe(panel.querySelector("summary"));
+	await act(async () => choose("/second/fixture/.git"));
+	await shown("A wrapper lesson");
+	expect(panel.isConnected).toBe(false);
+	expect(field("memoryId").value).toBe("");
+});
+
+it("discards an in-flight preview when the owner changes", async () => {
+	await openPassage();
+	let finish!: (response: Response) => void;
+	send.mockReturnValueOnce(
+		new Promise<Response>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(async () => save(field("memoryId")));
+	await shown("Checking passage");
+	preferences.mockReturnValueOnce(json({ ...muted, ownerBinding: id }));
+	await act(async () => {
+		await poll();
+	});
+	await act(async () => finish(json(passage)));
+	expect(root.textContent).not.toContain(passage.retain);
+	expect(root.textContent).not.toContain("Confirm correction");
+	expect(field("memoryId").value).toBe("");
+});
+
+it("warns about an uncertain confirmation when the owner check fails during a poll", async () => {
+	await openPassage();
+	send.mockReturnValueOnce(json(passage));
+	await act(async () => save(field("memoryId")));
+	await shown(passage.retain);
+	let finish!: (response: Response) => void;
+	send.mockReturnValueOnce(
+		new Promise<Response>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(async () => press("Confirm correction"));
+	await shown("Checking passage");
+	preferences.mockReturnValueOnce(json({}, 500));
+	await act(async () => {
+		await poll();
+	});
+	expect(root.textContent).not.toContain(passage.retain);
+	expect(root.textContent).toContain("The passage change may have been saved.");
+	await act(async () => finish(json({ memoryId: 42, memoryRev: 3, action: "suppress" })));
+	expect(root.textContent).not.toContain("Correction saved");
+	await act(async () => {
+		await poll();
+	});
+	expect(field("memoryId").value).toBe("");
+});
+
+it("clears invalid, stale and previous-owner previews", async () => {
+	const panel = await openPassage();
+	send.mockReturnValueOnce(json({ ...passage, memoryId: 43 }));
+	await act(async () => save(field("memoryId")));
+	await shown("Could not preview");
+	expect(panel.textContent).not.toContain(passage.retain);
+	send.mockReturnValueOnce(json(passage));
+	await act(async () => save(field("memoryId")));
+	await shown(passage.retain);
+	send.mockReturnValueOnce(json({ error: "learning_review_unavailable" }, 409));
+	await act(async () => press("Confirm correction"));
+	await shown("Could not verify");
+	expect(panel.textContent).not.toContain(passage.retain);
+	send.mockReturnValueOnce(json(passage));
+	await act(async () => save(field("memoryId")));
+	await shown(passage.retain);
+	preferences.mockReturnValueOnce(json({ ...muted, ownerBinding: id }));
+	await act(async () => {
+		await poll();
+	});
+	expect(root.textContent).not.toContain(passage.retain);
+	expect(field("memoryId").value).toBe("");
+});
+
 it("uses exact inventory identities and displays loading and empty states", async () => {
 	let resolve!: (response: Response) => void;
 	send.mockReturnValueOnce(

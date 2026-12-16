@@ -12,6 +12,7 @@ import {
 } from "../lib/api/learning";
 import { loadProjectScopeInventory } from "../lib/api/sync";
 import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-request";
+import { PassageCorrections } from "./learning-passages";
 import { LearningPreferenceControls } from "./learning-preferences";
 import { LearningDetailView, LearningQueue } from "./learning-view";
 
@@ -71,9 +72,31 @@ class LearningTab {
 	private active: Request | null = null;
 	private polling: Request | null = null;
 	private message = "";
-	private preferences = new LearningPreferenceControls(() => this.paint({ focusDetail: false }));
+	private confirmingPassage = false;
+	private onConfirmationChange = (pending: boolean) => {
+		this.confirmingPassage = pending;
+	};
+	private preferences = new LearningPreferenceControls(() => {
+		if (!this.preferences.ownerBinding && this.confirmingPassage) {
+			this.message =
+				"The passage change may have been saved. Refresh Learning and preview it again before retrying.";
+		}
+		this.paint({ focusDetail: false });
+	});
 
 	constructor(private mount: HTMLElement) {}
+
+	private passages() {
+		const owner = this.preferences.ownerBinding;
+		if (!this.repository || !owner || this.detail) return null;
+		return (
+			<PassageCorrections
+				key={`change:${owner}:${this.repository}`}
+				repository={this.repository}
+				onConfirmationChange={this.onConfirmationChange}
+			/>
+		);
+	}
 
 	private paint({ focusDetail = true } = {}) {
 		const { page, detail, pending, active } = this;
@@ -111,6 +134,7 @@ class LearningTab {
 					</button>
 				</div>
 				<p role="status">{active ? "Loading Learning…" : this.message}</p>
+				{this.passages()}
 				{pending && !active && (
 					<button
 						type="button"
