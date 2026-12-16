@@ -15,9 +15,13 @@ import {
 	seedCommittedTransferWindow,
 	seedFixture,
 	seedWindow,
+	storeAllowedTransferWindow,
 } from "./coordinator-managed-transfer-test-fixture.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
-import { checkManagedTransferPermission } from "./managed-transfer-permission.js";
+import {
+	checkManagedTransferPermission,
+	sendManagedTransferPermitCommand,
+} from "./managed-transfer-permission.js";
 import {
 	type ManagedTransferContext,
 	managedTransferRequestBody,
@@ -210,6 +214,55 @@ it.each(["http://coordinator.example.test", `${COORDINATOR}/`, `${COORDINATOR}?d
 		).toThrow("Invalid managed transfer coordinator ID.");
 	},
 );
+
+it("uses the signed client for exact snapshot pages and incremental windows on SQLite", async () => {
+	await seedCommittedTransferWindow(sql, context);
+	const next: ManagedTransferContext = {
+		...context,
+		requestHash: "b".repeat(64),
+		window: { kind: "snapshot", snapshotId: "snapshot-a", pageToken: "next-page" },
+	};
+	const ops: ManagedTransferContext = {
+		...context,
+		requestHash: "c".repeat(64),
+		window: { kind: "operations", afterCursor: null, throughCursor: "end" },
+	};
+	await storeAllowedTransferWindow(sql, next);
+	await storeAllowedTransferWindow(sql, ops);
+	const app = createBetterSqliteCoordinatorApp({
+		dbPath,
+		runtime: { adminSecret: () => null, now: () => new Date().toISOString() },
+		managedTransfers: { enabled: true, coordinatorId: COORDINATOR },
+	});
+	for (const [index, window] of [context, next, ops].entries()) {
+		const client = {
+			config: {
+				syncCoordinatorUrl: COORDINATOR,
+				syncCoordinatorGroups: [groupId],
+				syncCoordinatorTimeoutS: 3,
+			},
+			endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
+			context: window,
+			requester: "receiver" as const,
+			device: endpoints.receiver.device,
+			sign: endpoints.receiver.sign,
+			readRevisionFloor: () => context.authorityRevision,
+			fetch: (input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init)),
+		};
+		const permitId = String(index + 1).repeat(32);
+		expect(await sendManagedTransferPermitCommand(client, { action: "acquire", permitId })).toBe(
+			true,
+		);
+		expect(await sendManagedTransferPermitCommand(client, { action: "complete", permitId })).toBe(
+			true,
+		);
+	}
+	expect(
+		await sql.first(
+			"SELECT count(*) AS permits, sum(completed) AS completed FROM coordinator_managed_transfer_permits",
+		),
+	).toEqual({ permits: 3, completed: 3 });
+});
 
 it("binds permit acquisition to the authenticated role and the full signed body", async () => {
 	const applyPermit = vi.fn().mockResolvedValue(true);

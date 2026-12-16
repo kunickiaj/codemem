@@ -7,6 +7,7 @@ import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import {
 	type CheckManagedTransferPermissionOptions,
 	checkManagedTransferPermission,
+	sendManagedTransferPermitCommand,
 } from "./managed-transfer-permission.js";
 import type {
 	ManagedTransferContext,
@@ -185,6 +186,38 @@ it("checks exact snapshot and op windows independently with each endpoint's enro
 it("returns an exact authenticated deny without falling back", async () => {
 	const execute = replyWith((reply) => Response.json({ ...reply, decision: "deny" }));
 	expect(await checkManagedTransferPermission(options("receiver", execute))).toBe("deny");
+});
+
+it("signs permit commands and allows exact completion below the current revision floor", async () => {
+	const permit = { action: "acquire", permitId: "a".repeat(32) } as const;
+	const contexts: Received[] = [];
+	const execute: typeof globalThis.fetch = async (...args) => {
+		const received = await receive(...args);
+		contexts.push(received);
+		return Response.json(verdict(received));
+	};
+	const client = options("receiver", execute);
+	expect(await sendManagedTransferPermitCommand(client, permit)).toBe(true);
+	const stale = { ...client, readRevisionFloor: () => 10 };
+	expect(await sendManagedTransferPermitCommand(stale, permit)).toBe(false);
+	const complete = { ...permit, action: "complete" } as const;
+	expect(await sendManagedTransferPermitCommand(stale, complete)).toBe(true);
+	expect(contexts.map(({ context }) => context.permit)).toEqual([permit, complete]);
+	expect(contexts[0]?.nonce).not.toBe(contexts[1]?.nonce);
+});
+
+it("does not accept a reply for another permit even when it has the current nonce", async () => {
+	const permit = { action: "acquire", permitId: "a".repeat(32) } as const;
+	const execute: typeof globalThis.fetch = async (...args) => {
+		const { body, ...received } = await receive(...args);
+		return Response.json(
+			verdict({
+				...received,
+				body: Buffer.from(body.toString().replace(permit.permitId, "b".repeat(32))),
+			}),
+		);
+	};
+	expect(await sendManagedTransferPermitCommand(options("sender", execute), permit)).toBe(false);
 });
 
 it.each(["sender", "receiver"] as const)(
