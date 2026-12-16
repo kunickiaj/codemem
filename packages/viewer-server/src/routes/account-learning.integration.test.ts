@@ -134,6 +134,140 @@ function ordinaryMemory(title: string, text = "Use the project wrapper.") {
 	return { id, text };
 }
 
+function sourceDraft() {
+	const { id } = ordinaryMemory("Original request", "Private prefix.\r\nUse\r\nthe wrapper.");
+	return {
+		kind: "previewSource",
+		memoryId: id,
+		sourceKind: "explicit_request",
+		excerpt: "Use\nthe wrapper.",
+		conditions: { taskKey: "test", tool: "runner", toolVersion: "2" },
+		validUntil: "2026-01-02T00:00:00.000Z",
+	};
+}
+
+it("binds a new source act to the unique stored passage and keeps approval separate", async () => {
+	const post = await viewer();
+	const draft = sourceDraft();
+	const result = await (await post(draft)).json();
+	expect(result).toMatchObject({
+		start: 17,
+		end: 34,
+		excerpt: "Use\r\nthe wrapper.",
+		memoryId: draft.memoryId,
+		validFrom: now,
+	});
+	expect(JSON.stringify(result)).not.toContain("Private");
+	const { memoryRev, validFrom, requestKey, previewToken } = result;
+	const confirm = {
+		...draft,
+		kind: "confirmSource",
+		memoryRev,
+		validFrom,
+		requestKey,
+		previewToken,
+	};
+	expect((await post({ ...confirm, rootInteractionId: "made-up" })).status).toBe(400);
+	expect((await post({ ...confirm, sourceKind: "correction" })).status).toBe(409);
+	expect(
+		(await post({ ...confirm, conditions: { ...draft.conditions, toolVersion: "1" } })).status,
+	).toBe(409);
+	expect((await post(confirm, "fixture/other")).status).toBe(409);
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_confirmations").pluck().get(),
+	).toBe(0);
+	expect(await (await post(confirm)).json()).toEqual({
+		memoryId: draft.memoryId,
+		memoryRev,
+		confirmed: true,
+	});
+	expect((await post(draft)).status).toBe(409);
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_confirmations").pluck().get(),
+	).toBe(1);
+	expect(await (await post({ kind: "list" })).json()).toEqual({ items: [], next: null });
+});
+
+it.each(["owner", "expired", "restored"])("rejects a stale source preview: %s", async (reason) => {
+	const post = await viewer();
+	const draft = sourceDraft();
+	const { memoryRev, validFrom, requestKey, previewToken } = await (await post(draft)).json();
+	if (reason === "owner") {
+		ensureLocalIdentitySwitchSchema(store.db);
+		store.db
+			.prepare(
+				"INSERT INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES (1,?,2,?)",
+			)
+			.run(store.actorId, now);
+	}
+	if (reason === "expired") vi.setSystemTime(new Date(draft.validUntil));
+	if (reason === "restored") {
+		const edit = store.db.prepare("UPDATE memory_items SET title=? WHERE id=?");
+		edit.run("Different title", draft.memoryId);
+		edit.run("Original request", draft.memoryId);
+	}
+	expect(
+		(
+			await post({
+				...draft,
+				kind: "confirmSource",
+				memoryRev,
+				validFrom,
+				requestKey,
+				previewToken,
+			})
+		).status,
+	).toBe(409);
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_confirmations").pluck().get(),
+	).toBe(0);
+});
+
+it("preserves undo when a passage correction is saved between source preview and confirmation", async () => {
+	const post = await viewer();
+	const draft = sourceDraft();
+	const { memoryRev, validFrom, requestKey, previewToken } = await (await post(draft)).json();
+	const passage = {
+		kind: "previewPassage",
+		memoryId: draft.memoryId,
+		conditions: draft.conditions,
+		change: { action: "suppress", remove: "Private prefix.\nUse\nthe wrapper." },
+	};
+	const { token } = await (await post(passage)).json();
+	expect(
+		(await post({ ...passage, kind: "confirmPassage", memoryRev, previewToken: token })).status,
+	).toBe(200);
+	expect(
+		(
+			await post({
+				...draft,
+				kind: "confirmSource",
+				memoryRev,
+				validFrom,
+				requestKey,
+				previewToken,
+			})
+		).status,
+	).toBe(409);
+	expect((await post(draft)).status).toBe(409);
+	const undo = { ...passage, change: { action: "undo" } };
+	const restore = await (await post(undo)).json();
+	expect(
+		(await post({ ...undo, kind: "confirmPassage", memoryRev, previewToken: restore.token }))
+			.status,
+	).toBe(200);
+	expect((await post(draft)).status).toBe(200);
+});
+
+it("rejects ambiguous or absent source passages", async () => {
+	const post = await viewer();
+	const draft = sourceDraft();
+	const { id } = ordinaryMemory("Duplicate", "Repeat. Repeat.");
+	for (const excerpt of ["Repeat.", "Missing."]) {
+		expect((await post({ ...draft, memoryId: id, excerpt })).status).toBe(409);
+	}
+});
+
 function passage(prefix?: string) {
 	const { id, text } = ordinaryMemory("Passage", prefix);
 	return {
