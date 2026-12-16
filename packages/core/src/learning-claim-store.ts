@@ -2,9 +2,11 @@
  * Local storage for already vetted references. Use the device database with
  * foreign keys enabled. Callers can group writes in a single SQLite transaction.
  */
+/** Storage primitives only. Learning callers must use `beginLearningAccess` for authorization and erasure bindings. */
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "better-sqlite3";
+import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import type { LearningSignal, LearningSpan } from "./learning-signals.js";
 
 /** References only. This seam does not verify eligibility, resolve spans, or count roots. */
@@ -64,7 +66,7 @@ export interface LearningCheckpointKey {
 
 export interface LearningCheckpoint {
 	generation: number;
-	cursorKey: string;
+	cursorKey: string | null;
 }
 
 function checkLabel(value: string): void {
@@ -364,14 +366,16 @@ export function readLearningCheckpoint(
 	db: Database,
 	key: LearningCheckpointKey,
 ): LearningCheckpoint | null {
-	return (
+	const checkpoint =
 		db
 			.prepare<LearningCheckpointKey, LearningCheckpoint>(
 				`SELECT generation, cursor_key AS cursorKey FROM learning_checkpoints
 		 WHERE processor_key = @processorKey AND scope_key = @scopeKey`,
 			)
-			.get(key) ?? null
-	);
+			.get(key) ?? null;
+	return checkpoint?.cursorKey === LEARNING_RESTART_CURSOR
+		? { generation: checkpoint.generation, cursorKey: null }
+		: checkpoint;
 }
 
 /** Use generation 0 for a new checkpoint. An exact retry of the last write is a no-op. */
@@ -385,6 +389,7 @@ export function advanceLearningCheckpoint(
 	checkLabel(processorKey);
 	checkLabel(scopeKey);
 	checkLabel(cursorKey);
+	if (cursorKey === LEARNING_RESTART_CURSOR) throw new Error("learning_store_reserved_cursor");
 	if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration < 0) {
 		throw new Error("learning_store_invalid_checkpoint_generation");
 	}

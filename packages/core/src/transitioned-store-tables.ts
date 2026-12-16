@@ -147,6 +147,14 @@ function invalidateLearning(db: Database, objects: Map<string, SchemaRow>): void
 		// Index samples can contain prior context even after all rows have been deleted.
 		if (hasStats) physicalExec(db, `ANALYZE "${name}"`);
 	}
+	// Keep the replay registry, but do not accept proofs issued in the old format.
+	if (objects.get("learning_source_refs")?.type === "table") {
+		physicalExec(
+			db,
+			`UPDATE learning_source_refs SET source_stamp = hex(randomblob(32))
+			WHERE revision_id = '' AND event_token = ''`,
+		);
+	}
 }
 
 /** Caller owns the offline window and commits proof preparation in this transaction. */

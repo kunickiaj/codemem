@@ -1259,8 +1259,9 @@ export function ensureAdditiveSchemaCompatibility(db: DatabaseType): void {
 		promoteLegacySchemaVersion(db);
 		markSchemaCompatApplied(db);
 	}
-	// After the baseline above is in place, which every numbered step builds on.
-	applySchemaMigrations(db);
+	// The repair helpers also run on partial schemas. Numbered steps may bind
+	// triggers to baseline tables and must stay pending until the store is ready.
+	if (REQUIRED_TABLES.every((table) => tableExists(db, table))) applySchemaMigrations(db);
 	deleteLeftoverReplicationCursors(db);
 }
 

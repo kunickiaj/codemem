@@ -66,7 +66,7 @@ function openFixture() {
 
 function migratedFixture() {
 	const db = openFixture();
-	applySchemaMigrations(db);
+	bootstrapSchema(db);
 	return db;
 }
 
@@ -182,7 +182,7 @@ it("returns matching records from fresh and upgraded fixtures without touching m
 	expect(JSON.stringify(snapshot)).not.toContain(SOURCE_TEXT);
 });
 
-it("retains local records across reopen and lets the pre-step reader ignore them", () => {
+it("retains local records across reopen and rejects the pre-erasure runtime", () => {
 	const directory = mkdtempSync(join(tmpdir(), "codemem-learning-claim-test-"));
 	const path = join(directory, "fixture.sqlite");
 	const writer = new Database(path);
@@ -197,12 +197,11 @@ it("retains local records across reopen and lets the pre-step reader ignore them
 	const baseline = writer.prepare("SELECT * FROM memory_items").all();
 	writer.close();
 
-	// The pre-step code had an empty migration list. Its open gate and
-	// existing read query run against the migrated database without a down step.
+	// An old converter must not proceed and leave replay markers under old names.
 	const reader = new Database(path, { readonly: true });
 	try {
-		assertStoreUsableByThisCodemem(reader, []);
-		expect(applySchemaMigrations(reader, [])).toEqual([]);
+		expect(() => assertStoreUsableByThisCodemem(reader, [])).toThrow("schema step 2");
+		expect(() => applySchemaMigrations(reader, [])).toThrow("schema step 2");
 		expect(reader.prepare("SELECT * FROM memory_items").all()).toEqual(baseline);
 		expect(readLearningClaimRelationships(reader, revision)).toHaveLength(1);
 		expect(readLearningCheckpoint(reader, CHECKPOINT)).toEqual({
