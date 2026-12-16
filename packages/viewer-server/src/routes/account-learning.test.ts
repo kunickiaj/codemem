@@ -1,0 +1,126 @@
+import { Hono } from "hono";
+import { expect, it, vi } from "vitest";
+import { createAccountGuard } from "../account/guard.js";
+import { viewerAuthorityGuard } from "../viewer-authority.js";
+import { accountLearningRoutes, type LearningRequest } from "./account-learning.js";
+
+const host = "127.0.0.1:7337";
+const origin = `http://${host}`;
+const endpoint = `${origin}/api/account/learning`;
+const displayRevision = "a".repeat(64);
+const decide = {
+	kind: "decide",
+	displayRevision,
+	expectedVersion: 0,
+	requestToken: "b".repeat(64),
+	decision: { action: "approve" },
+};
+
+async function fixture() {
+	const listener = { host: "127.0.0.1", port: 7337, address: "127.0.0.1" };
+	const authority = { getListenerAddress: vi.fn((): typeof listener | null => listener) };
+	const account = createAccountGuard({ getListenerAddress: () => listener });
+	const dispatch = vi.fn<(request: LearningRequest) => object | null>(() => ({ items: [] }));
+	const app = new Hono();
+	app.use("*", account.middleware);
+	app.use("*", viewerAuthorityGuard(authority));
+	app.route("/", account.routes);
+	app.route("/", accountLearningRoutes(authority, dispatch));
+	const session = await app.request(`${origin}/api/account/session`, { headers: { host } });
+	const headers = new Headers({
+		host,
+		origin,
+		"Content-Type": "application/json",
+		"X-Codemem-Account-Csrf": (await session.json()).csrfToken,
+	});
+	const post = (body: string) => app.request(endpoint, { method: "POST", headers, body });
+	const submit = (operation: unknown, overrides = {}) =>
+		post(JSON.stringify({ repositoryIdentity: "fixture", operation, ...overrides }));
+	return { post, submit, headers, dispatch, authority, listener };
+}
+
+it.each([
+	{ kind: "list" },
+	{ kind: "detail", displayRevision },
+	decide,
+	{ ...decide, decision: { action: "dismiss" } },
+	{ ...decide, decision: { action: "undo" } },
+	{ ...decide, decision: { action: "correct", correction: "Use the project wrapper." } },
+	{ ...decide, decision: { action: "narrow", scope: { branch: "maintenance" } } },
+	{ ...decide, decision: { action: "snooze", snoozeUntilMs: 42 } },
+])("forwards only the validated local review operation %#", async (operation) => {
+	const { submit, dispatch } = await fixture();
+	const response = await submit(operation);
+	expect(response.status).toBe(200);
+	expect(response.headers.get("Cache-Control")).toBe("no-store");
+	expect(await response.json()).toEqual({ items: [] });
+	expect(dispatch).toHaveBeenCalledWith({ repositoryIdentity: "fixture", operation });
+});
+
+it("rejects foreign sites and invalid CSRF before reading or deciding", async () => {
+	const { headers, submit, dispatch } = await fixture();
+	headers.set("Origin", "https://example.invalid");
+	expect((await submit(decide)).status).toBe(403);
+	headers.delete("Origin");
+	expect((await submit(decide)).status).toBe(403);
+	headers.set("Origin", origin);
+	headers.delete("X-Codemem-Account-Csrf");
+	expect((await submit({ kind: "list" })).status).toBe(403);
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("checks the actual bound address again after reading the body", async () => {
+	const { authority, listener, submit, dispatch } = await fixture();
+	authority.getListenerAddress.mockReturnValueOnce(listener).mockReturnValue({
+		...listener,
+		address: "0.0.0.0",
+	});
+	expect((await submit(decide)).status).toBe(403);
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("preserves long Git directory identities across review operations", async () => {
+	const { submit, dispatch } = await fixture();
+	const repositoryIdentity = `/${"project/".repeat(40)}.git`;
+	for (const operation of [{ kind: "list" }, { kind: "detail", displayRevision }, decide]) {
+		expect((await submit(operation, { repositoryIdentity })).status).toBe(200);
+		expect(dispatch).toHaveBeenLastCalledWith({ repositoryIdentity, operation });
+	}
+});
+
+it("limits valid review requests to 8192 bytes", async () => {
+	const { post, dispatch } = await fixture();
+	const json = JSON.stringify({ repositoryIdentity: "fixture", operation: decide });
+	expect((await post(json.padEnd(8192))).status).toBe(200);
+	expect((await post(json.padEnd(8193))).status).toBe(400);
+	expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("rejects client authority, missing revisions and invalid actions", async () => {
+	const { submit, dispatch } = await fixture();
+	expect((await submit(decide, { owner: "other" })).status).toBe(400);
+	for (const operation of [
+		{ ...decide, expectedVersion: -1 },
+		{ ...decide, displayRevision: undefined },
+		{ ...decide, requestToken: "invalid" },
+		{ ...decide, decision: { action: "approve", writeFile: true } },
+		{ ...decide, decision: { action: "narrow", scope: {} } },
+		{ ...decide, decision: { action: "narrow", scope: { projectKey: "other" } } },
+		{ ...decide, decision: { action: "correct", correction: " " } },
+	])
+		expect((await submit(operation)).status).toBe(400);
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("returns no evidence or counts for inaccessible revisions or service failures", async () => {
+	const { dispatch, submit } = await fixture();
+	dispatch.mockReturnValueOnce(null).mockImplementationOnce(() => {
+		throw new Error("private source text");
+	});
+	const stale = await submit(decide);
+	expect(stale.status).toBe(409);
+	expect(await stale.json()).toEqual({ error: "learning_review_unavailable" });
+	const failed = await submit({ kind: "list" });
+	expect(failed.status).toBe(500);
+	expect(await failed.json()).toEqual({ error: "learning_review_failed" });
+});
