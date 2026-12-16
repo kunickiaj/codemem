@@ -343,6 +343,154 @@ async function selectProject() {
 	await shown("A wrapper lesson");
 }
 
+const evidenceDraft = {
+	memoryId: 42,
+	sourceKind: "correction",
+	conditions: { taskKey: "configure", tool: "checks", toolVersion: "2" },
+	excerpt: "Use\nthe wrapper.",
+	validUntil: null,
+};
+const evidencePreview = {
+	memoryId: 42,
+	memoryRev: 3,
+	requestKey: "514c25df-a591-4a80-a11d-e4c4b28a729b",
+	previewToken: token,
+	validFrom: "2026-01-01T00:00:00.000Z",
+	start: 17,
+	end: 34,
+	excerpt: "Use\r\nthe wrapper.",
+};
+
+async function openEvidence() {
+	await selectProject();
+	const kind = root.querySelector<HTMLSelectElement>('select[name="sourceKind"]');
+	const panel = kind?.closest("details");
+	if (!kind?.form || !panel) throw new Error("Missing evidence form");
+	panel.open = true;
+	kind.value = "correction";
+	const inputs = { memoryId: "42", ...evidenceDraft.conditions, excerpt: evidenceDraft.excerpt };
+	for (const [name, value] of Object.entries(inputs)) {
+		const control = kind.form.elements.namedItem(name);
+		if (!(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement))
+			throw new Error(`Missing evidence field: ${name}`);
+		control.value = value;
+	}
+	return panel;
+}
+
+it("previews the stored evidence and confirms only the selected request", async () => {
+	const panel = await openEvidence();
+	send.mockReturnValueOnce(json(evidencePreview));
+	await act(async () => press("Preview evidence"));
+	await shown("Confirm this passage");
+	expect(send).toHaveBeenLastCalledWith({
+		repositoryIdentity,
+		operation: { kind: "previewSource", ...evidenceDraft },
+	});
+	expect(panel.querySelector("blockquote")?.textContent).toBe(evidencePreview.excerpt);
+	expect(document.activeElement).toBe(panel.querySelector("h3"));
+	expect(panel.textContent).toContain("Any branch");
+	send.mockReturnValueOnce(json({ memoryId: 42, memoryRev: 3, confirmed: true }));
+	await act(async () => press("Confirm this passage"));
+	await shown("Evidence confirmed locally. Lesson approval is separate.");
+	expect(send).toHaveBeenLastCalledWith({
+		repositoryIdentity,
+		operation: {
+			kind: "confirmSource",
+			...evidenceDraft,
+			memoryRev: 3,
+			requestKey: evidencePreview.requestKey,
+			previewToken: token,
+			validFrom: evidencePreview.validFrom,
+		},
+	});
+	expect(panel.querySelector("blockquote")).toBeNull();
+	expect(panel.querySelector("textarea")?.value).toBe("");
+	expect(document.activeElement).toBe(panel.querySelector("summary"));
+});
+
+it.each(["network", "server"])(
+	"retries the same evidence confirmation after a %s failure",
+	async (reason) => {
+		await openEvidence();
+		send.mockReturnValueOnce(json(evidencePreview));
+		await act(async () => press("Preview evidence"));
+		await shown("Confirm this passage");
+		if (reason === "network") send.mockRejectedValueOnce(new TypeError("connection lost"));
+		else send.mockReturnValueOnce(json({}, 500));
+		await act(async () => press("Confirm this passage"));
+		await shown("Evidence may have been saved");
+		const first = send.mock.lastCall?.[0];
+		expect(first?.operation).toMatchObject({
+			kind: "confirmSource",
+			requestKey: evidencePreview.requestKey,
+		});
+		send.mockReturnValueOnce(json({ memoryId: 42, memoryRev: 3, confirmed: true }));
+		await act(async () => press("Retry confirmation"));
+		await shown("Evidence confirmed locally");
+		expect(send).toHaveBeenLastCalledWith(first);
+	},
+);
+
+it("clears evidence and warns when the owner check fails during confirmation", async () => {
+	const panel = await openEvidence();
+	send.mockReturnValueOnce(json(evidencePreview));
+	await act(async () => press("Preview evidence"));
+	await shown("Confirm this passage");
+	let finish!: (response: Response) => void;
+	send.mockReturnValueOnce(
+		new Promise<Response>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(async () => press("Confirm this passage"));
+	await shown("Checking evidence");
+	preferences.mockReturnValueOnce(json({}, 500));
+	await act(async () => {
+		await poll();
+	});
+	expect(panel.isConnected).toBe(false);
+	expect(root.textContent).toContain("Evidence may have been saved");
+	await act(async () => finish(json({ memoryId: 42, memoryRev: 3, confirmed: true })));
+	expect(root.textContent).not.toContain("Evidence confirmed locally");
+});
+
+it("clears mismatched or expired evidence without losing the draft", async () => {
+	const panel = await openEvidence();
+	send.mockReturnValueOnce(json({ ...evidencePreview, start: 16 }));
+	await act(async () => press("Preview evidence"));
+	await shown("Could not verify this evidence");
+	expect(panel.querySelector("blockquote")).toBeNull();
+	send.mockReturnValueOnce(json(evidencePreview));
+	await act(async () => press("Preview evidence"));
+	await shown("Confirm this passage");
+	send.mockReturnValueOnce(json({ error: "learning_review_unavailable" }, 409));
+	await act(async () => press("Confirm this passage"));
+	await shown("Could not verify this evidence");
+	expect(panel.querySelector("blockquote")).toBeNull();
+	expect(panel.querySelector("textarea")?.value).toBe(evidenceDraft.excerpt);
+});
+
+it("discards a late evidence preview when the owner changes", async () => {
+	const panel = await openEvidence();
+	let finish!: (response: Response) => void;
+	send.mockReturnValueOnce(
+		new Promise<Response>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(async () => press("Preview evidence"));
+	await shown("Checking evidence");
+	preferences.mockReturnValueOnce(json({ ...muted, ownerBinding: id }));
+	await act(async () => {
+		await poll();
+	});
+	await act(async () => finish(json(evidencePreview)));
+	expect(panel.isConnected).toBe(false);
+	expect(root.textContent).not.toContain("Confirm this passage");
+	expect(root.querySelector<HTMLTextAreaElement>('textarea[name="excerpt"]')?.value).toBe("");
+});
+
 const passage = {
 	repositoryIdentity,
 	memoryId: 42,

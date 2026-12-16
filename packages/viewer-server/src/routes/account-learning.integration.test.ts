@@ -181,6 +181,11 @@ it("binds a new source act to the unique stored passage and keeps approval separ
 		memoryRev,
 		confirmed: true,
 	});
+	expect((await post(confirm)).status).toBe(200);
+	expect(
+		(await post({ ...confirm, requestKey: "514c25df-a591-4a80-a11d-e4c4b28a729b" })).status,
+	).toBe(409);
+	expect((await post({ ...confirm, sourceKind: "correction" })).status).toBe(409);
 	expect((await post(draft)).status).toBe(409);
 	expect(
 		store.db.prepare("SELECT count(*) FROM project_learning_confirmations").pluck().get(),

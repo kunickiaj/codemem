@@ -88,7 +88,7 @@ export function LearningQueue({
 	);
 }
 
-function ScopeList({ scope }: { scope: Scope }) {
+export function ScopeList({ scope }: { scope: Scope }) {
 	const fields = Object.entries(SCOPE_LABELS).filter(([key]) => scope[key as keyof Scope] != null);
 	return fields.length ? (
 		<dl className="learning-scope">

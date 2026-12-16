@@ -49,9 +49,24 @@ export type PassagePreview = PassageDraft & {
 	remove: string;
 	retain: string;
 };
+export type SourceDraft = Pick<PassageDraft, "memoryId" | "conditions"> & {
+	sourceKind: "explicit_request" | "correction";
+	excerpt: string;
+	validUntil: string | null;
+};
+export type SourcePreview = SourceDraft & {
+	memoryRev: number;
+	requestKey: string;
+	previewToken: string;
+	validFrom: string;
+	start: number;
+	end: number;
+};
 export type LearningRequest = {
 	repositoryIdentity: string;
 	operation:
+		| (SourceDraft & { kind: "previewSource" })
+		| (Omit<SourcePreview, "start" | "end"> & { kind: "confirmSource" })
 		| (PassageDraft & { kind: "previewPassage" })
 		| (PassageDraft & { kind: "confirmPassage"; memoryRev: number; previewToken: string })
 		| { kind: "list"; after?: string }
@@ -126,11 +141,74 @@ const object = (value: unknown): Record<string, unknown> =>
 	value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 const text = (value: unknown) => typeof value === "string";
 const role = (value: unknown) => value === "supports" || value === "opposes";
-const time = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
-const version = (value: unknown) =>
+const time = (value: unknown): value is string =>
+	typeof value === "string" && Number.isFinite(Date.parse(value));
+const version = (value: unknown): value is number =>
 	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const status = (value: unknown) => typeof value === "string" && Object.hasOwn(STATUS_LABELS, value);
 const channel = (value: unknown) => value === "review" || value === "shadow";
+
+export async function previewSource(
+	repositoryIdentity: string,
+	draft: SourceDraft,
+	signal: AbortSignal,
+): Promise<SourcePreview> {
+	const result = object(
+		await requestLearning(
+			{ repositoryIdentity, operation: { kind: "previewSource", ...draft } },
+			signal,
+		),
+	);
+	const { memoryId, memoryRev, requestKey, previewToken, validFrom, start, end, excerpt } = result;
+	if (
+		memoryId !== draft.memoryId ||
+		!version(memoryRev) ||
+		typeof requestKey !== "string" ||
+		!handle(previewToken) ||
+		!time(validFrom) ||
+		!version(start) ||
+		!version(end) ||
+		typeof excerpt !== "string" ||
+		end - start !== excerpt.length ||
+		excerpt.replace(/\r\n?/g, "\n") !== draft.excerpt.replace(/\r\n?/g, "\n")
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	return { ...draft, memoryRev, requestKey, previewToken, validFrom, start, end, excerpt };
+}
+
+export async function confirmSource(
+	repositoryIdentity: string,
+	preview: SourcePreview,
+	signal: AbortSignal,
+) {
+	const {
+		memoryId,
+		memoryRev,
+		requestKey,
+		previewToken,
+		validFrom,
+		sourceKind,
+		conditions,
+		validUntil,
+		excerpt,
+	} = preview;
+	const operation = {
+		kind: "confirmSource" as const,
+		memoryId,
+		memoryRev,
+		requestKey,
+		previewToken,
+		validFrom,
+		sourceKind,
+		conditions,
+		validUntil,
+		// Keep the textarea limit on the wire. The server reconstructs the signed stored span.
+		excerpt: excerpt.replace(/\r\n?/g, "\n"),
+	};
+	const result = object(await requestLearning({ repositoryIdentity, operation }, signal));
+	if (result.memoryId !== memoryId || result.memoryRev !== memoryRev || result.confirmed !== true)
+		throw new AccountRequestError(0, "invalid_response");
+}
 
 export async function previewPassage(
 	repositoryIdentity: string,

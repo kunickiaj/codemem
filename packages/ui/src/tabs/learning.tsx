@@ -14,6 +14,7 @@ import { loadProjectScopeInventory } from "../lib/api/sync";
 import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-request";
 import { PassageCorrections } from "./learning-passages";
 import { LearningPreferenceControls } from "./learning-preferences";
+import { SourceConfirmation } from "./learning-source";
 import { LearningDetailView, LearningQueue } from "./learning-view";
 
 type Decide = LearningDecisionRequest;
@@ -73,6 +74,10 @@ class LearningTab {
 	private polling: Request | null = null;
 	private message = "";
 	private confirmingPassage = false;
+	private confirmingSource = false;
+	private onSourceConfirmationChange = (pending: boolean) => {
+		this.confirmingSource = pending;
+	};
 	private onConfirmationChange = (pending: boolean) => {
 		this.confirmingPassage = pending;
 	};
@@ -80,6 +85,9 @@ class LearningTab {
 		if (!this.preferences.ownerBinding && this.confirmingPassage) {
 			this.message =
 				"The passage change may have been saved. Refresh Learning and preview it again before retrying.";
+		}
+		if (!this.preferences.ownerBinding && this.confirmingSource) {
+			this.message = "Evidence may have been saved. Refresh Learning to check the current owner.";
 		}
 		this.paint({ focusDetail: false });
 	});
@@ -90,11 +98,18 @@ class LearningTab {
 		const owner = this.preferences.ownerBinding;
 		if (!this.repository || !owner || this.detail) return null;
 		return (
-			<PassageCorrections
-				key={`change:${owner}:${this.repository}`}
-				repository={this.repository}
-				onConfirmationChange={this.onConfirmationChange}
-			/>
+			<>
+				<PassageCorrections
+					key={`change:${owner}:${this.repository}`}
+					repository={this.repository}
+					onConfirmationChange={this.onConfirmationChange}
+				/>
+				<SourceConfirmation
+					key={`source:${owner}:${this.repository}`}
+					repository={this.repository}
+					onConfirmationChange={this.onSourceConfirmationChange}
+				/>
+			</>
 		);
 	}
 
