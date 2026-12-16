@@ -1,0 +1,628 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beginLearningAccess } from "./learning-access.js";
+import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
+import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
+import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
+import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
+import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
+import { MemoryStore } from "./store.js";
+
+const REPO = "fixture/repository";
+const CLOCK = "2026-01-01T00:00:00.000Z";
+const CLAIM_KEY = "fixture-claim";
+const CONDITIONS: LearningApplicability = {
+	version: 1,
+	taskKey: "fixture-task",
+	projectKey: REPO,
+	branch: null,
+	environment: null,
+	tool: null,
+	toolVersion: null,
+	validFrom: CLOCK,
+	validUntil: null,
+};
+const PREPARATION = {
+	coordinatorId: "fixture",
+	groupId: "team",
+	generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+};
+
+let directory: string;
+let path: string;
+let store: MemoryStore;
+
+beforeEach(() => {
+	directory = mkdtempSync(join(tmpdir(), "learning-access-"));
+	path = join(directory, "fixture.sqlite");
+	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+	if (store.db.open) store.close();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+function source(
+	key: string,
+	options: { repository?: string; actor?: string; event?: string } = {},
+): LearningProvenance {
+	const session = store.db
+		.prepare(
+			"INSERT INTO sessions(started_at, project, metadata_json) VALUES (?, 'same-basename', ?)",
+		)
+		.run(
+			CLOCK,
+			JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: options.repository ?? REPO }),
+		).lastInsertRowid;
+	store.db
+		.prepare(
+			`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at, import_key,
+		 scope_id, actor_id, origin_device_id, rev, visibility)
+		 VALUES (?, 'decision', 'fixture', 'fixture excerpt', ?, ?, ?, 'local-default', ?, ?, 1, 'private')`,
+		)
+		.run(session, CLOCK, CLOCK, key, options.actor ?? store.actorId, store.deviceId);
+	ensureMemorySourceIdentitySchema(store.db);
+	store.db
+		.prepare(`INSERT INTO memory_source_bindings (entity_id, source_device_id, evidence, created_at)
+		VALUES (?, ?, 'local_creation', ?)`)
+		.run(key, store.deviceId, CLOCK);
+	return {
+		span: { memoryImportKey: key, memoryRev: 1, field: "body_text", start: 0, end: 7 },
+		eventId: options.event ?? `event-${key}`,
+		rootInteractionId: `root-${key}`,
+		sessionKey: null,
+		origin: "correction",
+	};
+}
+
+function batch(origin: LearningProvenance, claimKey = CLAIM_KEY) {
+	return { claim: { claimKey, claimRev: 1, source: origin }, applicability: [CONDITIONS] };
+}
+
+type Access = ReturnType<typeof beginLearningAccess>;
+type Draft = Omit<Parameters<Access["write"]>[0], "sourceProofs">;
+
+function prepare(access: Access, draft: Draft) {
+	const sources = [draft.claim.source, ...(draft.evidence ?? []).map((item) => item.source)];
+	const sourceProofs = sources.flatMap((item) => {
+		const observed = access.readSource(item.span, item);
+		return observed ? [observed.proof] : [];
+	});
+	return { ...draft, sourceProofs };
+}
+
+function write(access: Access, draft: Draft) {
+	return access.write(prepare(access, draft));
+}
+
+it("blocks the pre-erasure runtime at its store gate before it can convert the file", () => {
+	const oldRegistry = SCHEMA_MIGRATIONS.slice(0, 1);
+	expect(() => assertStoreUsableByThisCodemem(store.db, oldRegistry)).toThrow("schema step 2");
+	expect(
+		store.db.prepare("SELECT name FROM sqlite_schema WHERE name = 'project_memory_items'").get(),
+	).toBeUndefined();
+});
+
+it("uses only the current owner and exact recorded repository for source reads or writes", () => {
+	const access = beginLearningAccess(store, REPO);
+	const mine = source("mine");
+	const unrelated = [
+		source("other-repo", { repository: "different/repository" }),
+		source("theirs", { actor: "another" }),
+	];
+	expect(access.readSource(mine.span, mine)?.text).toBe("fixture");
+	const revision = write(access, batch(mine));
+	expect(write(access, batch(mine))).toBe(revision);
+	for (const candidate of unrelated) {
+		expect(access.readSource(candidate.span, candidate)).toBeNull();
+		expect(() => write(access, batch(candidate))).toThrow("learning_sources_unavailable");
+	}
+	expect(beginLearningAccess(store, "different/repository").select(CLAIM_KEY)).toEqual([]);
+	expect(access.select(CLAIM_KEY)).toHaveLength(1);
+});
+
+it.each([
+	["withdrawal", "UPDATE memory_items SET scope_id = 'withdrawn' WHERE import_key = ?"],
+	["revision edit", "UPDATE memory_items SET rev = 2 WHERE import_key = ?"],
+	[
+		"same-revision edit",
+		"UPDATE memory_items SET body_text = 'changed excerpt' WHERE import_key = ?",
+	],
+])("does not expose counts, provenance or cached output after %s", (_label, sql) => {
+	const access = beginLearningAccess(store, REPO);
+	const primary = source("primary");
+	const other = source("other");
+	const draft = prepare(access, {
+		...batch(primary),
+		evidence: [{ stance: "opposes", source: other }],
+	});
+	access.write(draft);
+	const selected = access.select(CLAIM_KEY);
+	expect(selected[0]?.evidence).toHaveLength(1);
+	const use = vi.fn(() => "would suppress");
+	expect(access.useSelection(CLAIM_KEY, selected, use)).toBe("would suppress");
+	use.mockClear();
+
+	store.db.prepare(sql).run("other");
+
+	expect(access.select(CLAIM_KEY)).toEqual([]);
+	expect(access.useSelection(CLAIM_KEY, selected, use)).toBeNull();
+	expect(() => access.write(draft)).toThrow("learning_sources_unavailable");
+	expect(use).not.toHaveBeenCalled();
+});
+
+it("recomputes the same claim after a same-revision edit only with fresh proof", () => {
+	const access = beginLearningAccess(store, REPO);
+	const draft = batch(source("edited"));
+	const stale = prepare(access, draft);
+	const revision = access.write(stale);
+	const selected = access.select(CLAIM_KEY);
+	store.db.exec(
+		"UPDATE memory_items SET body_text = 'changed excerpt' WHERE import_key = 'edited'",
+	);
+	expect(access.select(CLAIM_KEY)).toEqual([]);
+	expect(() => access.write(stale)).toThrow("learning_sources_unavailable");
+	expect(write(access, draft)).toBe(revision);
+	expect(access.select(CLAIM_KEY)).toHaveLength(1);
+	expect(access.useSelection(CLAIM_KEY, selected, () => "stale")).toBeNull();
+	expect(() => access.write(stale)).toThrow("learning_sources_unavailable");
+});
+
+it("drops relationships when the destination loses an eligible source", () => {
+	const access = beginLearningAccess(store, REPO);
+	const parent = write(access, batch(source("parent"), "parent"));
+	const correction = source("correction");
+	const input = {
+		...batch(correction),
+		evidence: [{ stance: "supports" as const, source: correction }],
+		relationships: [
+			{
+				toRevisionId: parent,
+				kind: "supersedes" as const,
+				evidenceIndex: 0,
+				reasonCode: "corrected",
+			},
+		],
+	};
+	write(access, input);
+	const selected = access.select(CLAIM_KEY);
+	expect(selected[0]?.relationships).toHaveLength(1);
+	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'parent'").run();
+	expect(access.select(CLAIM_KEY)[0]?.relationships).toEqual([]);
+	expect(access.useSelection(CLAIM_KEY, selected, () => "suppress")).toBeNull();
+	expect(() => write(access, input)).toThrow("learning_sources_unavailable");
+});
+
+it("does not restore a cached derivation when its source returns to the same repository", () => {
+	const access = beginLearningAccess(store, REPO);
+	const draft = batch(source("moved"));
+	const prepared = prepare(access, draft);
+	access.write(prepared);
+	const selected = access.select(CLAIM_KEY);
+	const change = store.db.prepare(
+		"UPDATE sessions SET metadata_json = ? WHERE id = (SELECT session_id FROM memory_items WHERE import_key = 'moved')",
+	);
+	const metadata = (repo: string) => JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repo });
+	change.run(metadata("other/repository"));
+	change.run(metadata(REPO));
+	expect(access.useSelection(CLAIM_KEY, selected, () => "suppress")).toBeNull();
+	expect(() => access.write(prepared)).toThrow("learning_sources_unavailable");
+	expect(write(access, draft)).toBeTruthy();
+});
+
+it("retains the source proof and exact retry after a dedup maintenance rebuild", () => {
+	const access = beginLearningAccess(store, REPO);
+	const item = source("dedup-maintenance");
+	const prepared = prepare(access, batch(item));
+	const revision = access.write(prepared);
+	const selected = access.select(CLAIM_KEY);
+	const id = Number(
+		store.db
+			.prepare("SELECT id FROM memory_items WHERE import_key = ?")
+			.pluck()
+			.get(item.span.memoryImportKey),
+	);
+	applyMemoryDedupKeyUpdates(store.db, [{ id, dedupKey: "fixture-rebuilt" }]);
+	expect(access.useSelection(CLAIM_KEY, selected, () => "current")).toBe("current");
+	expect(access.write(prepared)).toBe(revision);
+});
+
+it.each([
+	{ eventId: "other-event" },
+	{ eventId: null, rootInteractionId: null, origin: "unknown" as const },
+	{ rootInteractionId: "other-root" },
+	{ rootInteractionId: null },
+])("rejects changes to the verified lineage in a source proof: %j", (lineage) => {
+	const access = beginLearningAccess(store, REPO);
+	const item = source("attested");
+	const prepared = prepare(access, batch(item));
+	expect(() =>
+		access.write({
+			...prepared,
+			claim: { ...prepared.claim, source: { ...item, ...lineage } },
+		}),
+	).toThrow("learning_sources_unavailable");
+	expect(access.select(CLAIM_KEY)).toEqual([]);
+});
+
+it("accepts native creation and excludes a supplied identity with matching local labels", () => {
+	const access = beginLearningAccess(store, REPO);
+	const session = Number(
+		store.db
+			.prepare("INSERT INTO sessions (started_at, project, metadata_json) VALUES (?, 'fixture', ?)")
+			.run(CLOCK, JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: REPO })).lastInsertRowid,
+	);
+	const meta = { visibility: "private", actor_id: store.actorId };
+	const native = store.remember(
+		session,
+		"decision",
+		"Native fixture",
+		"native excerpt",
+		0.5,
+		[],
+		meta,
+		{ replicate: false },
+	);
+	const foreign = store.remember(
+		session,
+		"decision",
+		"Supplied fixture",
+		"supplied excerpt",
+		0.5,
+		[],
+		{
+			...meta,
+			origin_device_id: store.deviceId,
+			import_key: "supplied-fixture-key",
+		},
+		{ replicate: false },
+	);
+	const proof = (id: number) => {
+		const memoryImportKey = String(
+			store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id),
+		);
+		return access.readSource(
+			{ memoryImportKey, memoryRev: 1, field: "body_text", start: 0, end: 6 },
+			{
+				eventId: null,
+				rootInteractionId: null,
+			},
+		);
+	};
+	expect(proof(native)?.text).toBe("native");
+	expect(proof(foreign)).toBeNull();
+	const nativeKey = String(
+		store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(native),
+	);
+	store.db
+		.transaction(() => recordForeignMemoryRevision(store.db, nativeKey, "import"))
+		.immediate();
+	expect(proof(native)).toBeNull();
+});
+
+it("blocks a stale memory copy using the existing tombstone even before learning saw the source", () => {
+	const access = beginLearningAccess(store, REPO);
+	const copy = source("stale-copy");
+	store.db
+		.prepare(`INSERT INTO memory_tombstones (
+		import_key, scope_id, author_device_id, clock_rev, clock_updated_at, clock_device_id, verified
+	) VALUES ('stale-copy', 'local-default', ?, 2, ?, ?, 1)`)
+		.run(store.deviceId, CLOCK, store.deviceId);
+	expect(access.readSource(copy.span, copy)).toBeNull();
+	expect(() => write(access, batch(copy))).toThrow("learning_sources_unavailable");
+});
+
+it("commits record and checkpoint together and rolls back a stale competing batch", () => {
+	const access = beginLearningAccess(store, REPO);
+	const checkpoint = { processorKey: "fixture", expectedGeneration: 0, cursorKey: "cursor-first" };
+	write(access, { ...batch(source("winner")), checkpoint });
+	expect(() =>
+		write(access, {
+			...batch(source("loser"), "loser"),
+			checkpoint: { ...checkpoint, cursorKey: "cursor-competing" },
+		}),
+	).toThrow("learning_checkpoint_conflict");
+	expect(access.readCheckpoint("fixture")).toEqual({ generation: 1, cursorKey: "cursor-first" });
+	expect(access.select("loser")).toEqual([]);
+});
+
+it("resumes from the committed checkpoint after restart without replaying an unacknowledged batch", () => {
+	const access = beginLearningAccess(store, REPO);
+	const checkpoint = { processorKey: "fixture", expectedGeneration: 0, cursorKey: "first" };
+	const first = prepare(access, { ...batch(source("first")), checkpoint });
+	access.write(first);
+	store.close();
+
+	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+	const resumed = beginLearningAccess(store, REPO);
+	const saved = resumed.readCheckpoint("fixture");
+	expect(saved).toEqual({ generation: 1, cursorKey: "first" });
+	expect(() => resumed.write(first)).toThrow("learning_checkpoint_conflict");
+	expect(resumed.select(CLAIM_KEY)).toHaveLength(1);
+	write(resumed, {
+		...batch(source("second"), "second"),
+		checkpoint: { ...checkpoint, expectedGeneration: saved?.generation ?? 0, cursorKey: "second" },
+	});
+	expect(resumed.readCheckpoint("fixture")).toEqual({ generation: 2, cursorKey: "second" });
+});
+
+it("does not commit a different batch even when its stale cursor matches the last checkpoint", () => {
+	const access = beginLearningAccess(store, REPO);
+	const checkpoint = { processorKey: "fixture", expectedGeneration: 0, cursorKey: "same-cursor" };
+	write(access, { ...batch(source("winner")), checkpoint });
+	expect(() => write(access, { ...batch(source("loser"), "loser"), checkpoint })).toThrow(
+		"learning_checkpoint_conflict",
+	);
+	expect(access.select("loser")).toEqual([]);
+});
+
+it("preserves monotonic checkpoint generations through erasure and restart", () => {
+	const access = beginLearningAccess(store, REPO);
+	const checkpoint = { processorKey: "fixture", expectedGeneration: 0, cursorKey: "initial" };
+	write(access, { ...batch(source("erased-checkpoint")), checkpoint });
+	const stale = prepare(access, {
+		...batch(source("stale-worker"), "stale-worker"),
+		checkpoint: { ...checkpoint, expectedGeneration: 1, cursorKey: "stale-cursor" },
+	});
+	store.db.exec("DELETE FROM memory_items WHERE import_key = 'erased-checkpoint'");
+	const restart = access.readCheckpoint("fixture");
+	expect(restart).toEqual({ generation: 2, cursorKey: null });
+	write(access, {
+		...batch(source("restart"), "restart"),
+		checkpoint: {
+			...checkpoint,
+			expectedGeneration: restart?.generation ?? 0,
+			cursorKey: "restarted",
+		},
+	});
+	expect(() => access.write(stale)).toThrow("learning_checkpoint_conflict");
+	expect(access.select("stale-worker")).toEqual([]);
+	expect(access.readCheckpoint("fixture")?.generation).toBe(3);
+});
+
+it.each(["2025-12-31T00:00:00.000Z", "2026-01-02T00:00:00.000Z"])(
+	"stores inactive claims and links at %s without selecting them outside their window",
+	(now) => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(now));
+		const access = beginLearningAccess(store, REPO);
+		const parent = write(access, {
+			...batch(source("parent"), "parent"),
+			applicability: [{ ...CONDITIONS, validUntil: "2026-01-02T00:00:00.000Z" }],
+			checkpoint: { processorKey: "fixture", expectedGeneration: 0, cursorKey: "saved" },
+		});
+		expect(access.readCheckpoint("fixture")).toEqual({ generation: 1, cursorKey: "saved" });
+		const correction = source("correction");
+		write(access, {
+			...batch(correction),
+			applicability: [],
+			evidence: [{ stance: "supports", source: correction }],
+			relationships: [
+				{ toRevisionId: parent, kind: "supersedes", evidenceIndex: 0, reasonCode: "corrected" },
+			],
+		});
+		expect(access.select("parent")).toEqual([]);
+		expect(access.select(CLAIM_KEY)[0]?.relationships).toEqual([]);
+		vi.setSystemTime(new Date(CLOCK));
+		expect(access.select("parent")).toHaveLength(1);
+		expect(access.select(CLAIM_KEY)[0]?.relationships).toHaveLength(1);
+	},
+);
+
+it("rechecks delivery identity and applicability expiry before use", () => {
+	vi.useFakeTimers();
+	vi.setSystemTime(new Date(CLOCK));
+	const access = beginLearningAccess(store, REPO);
+	write(access, {
+		...batch(source("expiring")),
+		applicability: [{ ...CONDITIONS, validUntil: "2026-01-02T00:00:00.000Z" }],
+	});
+	const selected = access.select(CLAIM_KEY);
+	expect(selected).toHaveLength(1);
+	vi.setSystemTime(new Date("2026-01-02T00:00:00.000Z"));
+	expect(access.useSelection(CLAIM_KEY, selected, () => true)).toBeNull();
+	ensureLocalIdentitySwitchSchema(store.db);
+	store.db
+		.prepare(
+			"INSERT INTO local_identity_generation (id, actor_id, generation, updated_at) VALUES (1, ?, 2, ?)",
+		)
+		.run("replacement-actor", CLOCK);
+	expect(() => access.useSelection(CLAIM_KEY, selected, () => true)).toThrow();
+});
+
+it.each(["hard", "soft"])(
+	"purges multi-source derivations and rejects erased replay after a %s delete",
+	(mode) => {
+		const access = beginLearningAccess(store, REPO);
+		const primary = source("primary");
+		const erased = source("erased");
+		write(access, {
+			...batch(primary),
+			evidence: [{ stance: "supports", source: erased }],
+			checkpoint: { processorKey: "fixture", expectedGeneration: 0, cursorKey: "cursor-1" },
+		});
+		const replay = source("copy", { event: erased.eventId ?? undefined });
+		write(access, batch(replay, "same-event-alias"));
+		write(access, batch({ ...replay, eventId: "previously-unrelated-event" }, "unrelated"));
+
+		// Use a plain connection with no JavaScript SQL functions or foreign keys.
+		const raw = new Database(path);
+		try {
+			raw.pragma("foreign_keys = OFF");
+			raw.pragma("recursive_triggers = OFF");
+			raw.exec(
+				mode === "hard"
+					? "DELETE FROM memory_items WHERE import_key = 'erased'"
+					: "UPDATE memory_items SET active = 0, deleted_at = 'now' WHERE import_key = 'erased'",
+			);
+			expect(raw.prepare("SELECT * FROM learning_claim_revisions").all()).toHaveLength(1);
+			expect(raw.prepare("SELECT * FROM learning_claim_evidence").all()).toEqual([]);
+			expect(raw.prepare("SELECT * FROM learning_claim_applicability").all()).toHaveLength(1);
+			expect(
+				raw
+					.prepare(
+						"SELECT * FROM learning_source_refs WHERE memory_id NOT IN (SELECT id FROM memory_items WHERE active = 1)",
+					)
+					.all(),
+			).toEqual([]);
+			expect(raw.prepare("SELECT token FROM learning_erasure_markers").pluck().all()).toEqual(
+				Array.from({ length: 3 }, () => expect.stringMatching(/^[a-f0-9]{64}$/)),
+			);
+		} finally {
+			raw.close();
+		}
+
+		expect(access.readCheckpoint("fixture")).toEqual({ generation: 2, cursorKey: null });
+		expect(access.readSource(replay.span, replay)).toBeNull();
+		expect(() => write(access, batch(replay))).toThrow("learning_sources_unavailable");
+		const after = source("different-event");
+		expect(() =>
+			write(access, batch({ ...after, rootInteractionId: erased.rootInteractionId })),
+		).toThrow("learning_sources_unavailable");
+		expect(access.select(CLAIM_KEY)).toEqual([]);
+		expect(access.select("same-event-alias")).toEqual([]);
+		expect(access.select("unrelated")).toHaveLength(1);
+	},
+);
+
+it("preserves opaque barriers across Project storage conversion and erases new claims on the converted names", () => {
+	const access = beginLearningAccess(store, REPO);
+	const erased = source("pre-conversion");
+	write(access, batch(erased));
+	const notErased = batch(source("stale-pre-conversion-proof"), "stale-project-proof");
+	const beforeConversion = prepare(access, notErased);
+	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'pre-conversion'").run();
+	store.close();
+	prepareOfflineScopeServingStore(path, PREPARATION, []);
+	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+
+	const current = beginLearningAccess(store, REPO);
+	expect(() => current.write(beforeConversion)).toThrow("learning_sources_unavailable");
+	expect(write(current, notErased)).toBeTruthy();
+	const copy = source("new-copy", { event: erased.eventId ?? undefined });
+	expect(() => write(current, batch(copy))).toThrow("learning_sources_unavailable");
+	const fresh = source("fresh");
+	write(current, batch(fresh));
+	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'fresh'").run();
+	expect(current.select(CLAIM_KEY)).toEqual([]);
+	expect(store.db.prepare("SELECT * FROM learning_claim_revisions").all()).toHaveLength(1);
+});
+
+it("blocks replay if the source is erased while processing is still in flight", () => {
+	const access = beginLearningAccess(store, REPO);
+	const incoming = source("in-flight");
+	const prepared = prepare(access, batch(incoming));
+	expect(prepared.sourceProofs).toHaveLength(1);
+	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'in-flight'").run();
+	expect(() => access.write(prepared)).toThrow("learning_sources_unavailable");
+	const replay = source("other-source", { event: incoming.eventId ?? undefined });
+	expect(access.readSource(replay.span, replay)).toBeNull();
+});
+
+function rawReplacementCases(memories: string, sessions: string) {
+	const target = `FROM ${memories} WHERE import_key = 'raw-target'`;
+	return [
+		...["rowid", "oid", "_rowid_"].flatMap((alias) => [
+			`UPDATE ${memories} SET ${alias} = -1 WHERE import_key = 'raw-target'`,
+			`UPDATE ${sessions} SET ${alias} = -1 WHERE id = (SELECT session_id ${target})`,
+			`UPDATE OR REPLACE ${memories} SET ${alias} = (SELECT id ${target}) WHERE import_key = 'raw-update'`,
+			`UPDATE OR REPLACE ${sessions} SET ${alias} = (SELECT session_id ${target})
+			 WHERE id = (SELECT session_id FROM ${memories} WHERE import_key = 'raw-update')`,
+		]),
+		`REPLACE INTO ${memories} SELECT * ${target}`,
+		`REPLACE INTO ${sessions} SELECT * FROM ${sessions} WHERE id = (SELECT session_id ${target})`,
+		`INSERT OR REPLACE INTO ${memories}
+		 (session_id, kind, title, body_text, created_at, updated_at, visibility, workspace_id, dedup_key)
+		 SELECT session_id, kind, title, body_text, created_at, updated_at, visibility, workspace_id, dedup_key ${target}`,
+		`UPDATE OR REPLACE ${memories} SET session_id = (SELECT session_id ${target}),
+		 visibility = 'private', workspace_id = 'fixture', dedup_key = 'fixture-dedup'
+		 WHERE import_key = 'raw-update'`,
+	];
+}
+
+it.each(["legacy", "converted"])(
+	"purges raw session deletion and rejects tracked REPLACE conflicts in %s format",
+	(shape) => {
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+		}
+		const access = beginLearningAccess(store, REPO);
+		const target = source("raw-target");
+		const alias = source("raw-alias", { event: target.eventId ?? undefined });
+		source("raw-update");
+		store.db.exec(
+			"UPDATE memory_items SET workspace_id = 'fixture', dedup_key = 'fixture-dedup' WHERE import_key = 'raw-target'",
+		);
+		write(access, batch(target));
+		write(access, batch(alias, "raw-alias"));
+		const prefix = shape === "converted" ? "project_" : "";
+		const memories = `${prefix}memory_items`;
+		const sessions = `${prefix}sessions`;
+		const raw = new Database(path);
+		try {
+			raw.pragma("foreign_keys = OFF");
+			raw.pragma("recursive_triggers = OFF");
+			const sessionId = raw
+				.prepare(`SELECT session_id FROM ${memories} WHERE import_key = 'raw-target'`)
+				.pluck()
+				.get();
+			expect(() =>
+				raw
+					.prepare(`INSERT INTO ${sessions}(id, started_at)
+			VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at`)
+					.run(sessionId, CLOCK),
+			).not.toThrow();
+			expect(() =>
+				raw.exec(`INSERT INTO ${memories}(id, session_id, kind, title, body_text, created_at, updated_at)
+				SELECT id, session_id, kind, title, body_text, created_at, updated_at FROM ${memories}
+				WHERE import_key = 'raw-target' ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at`),
+			).not.toThrow();
+			for (const replace of rawReplacementCases(memories, sessions)) {
+				expect(() => raw.exec(replace), replace).toThrow("learning_source_replacement");
+			}
+			raw.prepare(`DELETE FROM ${sessions} WHERE id = ?`).run(sessionId);
+			expect(raw.prepare(`SELECT 1 FROM ${prefix}learning_claim_revisions`).all()).toEqual([]);
+		} finally {
+			raw.close();
+		}
+		expect(access.readSource(alias.span, alias)).toBeNull();
+		expect(() => write(access, batch(alias))).toThrow("learning_sources_unavailable");
+	},
+);
+
+it("installs migration 2 on a store that transitioned before it had learning erasure tables", () => {
+	// Restore this disposable fixture to the pre-step shape before converting it.
+	store.db.exec(`
+		DROP TRIGGER project_learning_guard_memory_insert;
+		DROP TRIGGER project_learning_guard_memory_update;
+		DROP TRIGGER project_learning_guard_session_insert;
+		DROP TRIGGER project_learning_guard_session_update;
+		DROP TRIGGER project_learning_erase_deleted_session;
+		DROP TRIGGER project_learning_invalidate_changed_repository;
+		DROP TRIGGER project_learning_invalidate_changed_memory;
+		DROP TRIGGER project_learning_erase_unavailable_memory;
+		DROP TRIGGER project_learning_erase_deleted_memory;
+		DROP TRIGGER project_learning_purge_revision;
+		DROP TABLE learning_source_refs;
+		DROP TABLE learning_erasure_markers;
+		DELETE FROM schema_migrations WHERE id = 2;
+	`);
+	store.close();
+	prepareOfflineScopeServingStore(path, PREPARATION, []);
+	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+	const access = beginLearningAccess(store, REPO);
+	write(access, batch(source("after-upgrade")));
+	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'after-upgrade'").run();
+	expect(store.db.prepare("SELECT token FROM learning_erasure_markers").all()).toHaveLength(3);
+	expect(access.select(CLAIM_KEY)).toEqual([]);
+});
