@@ -52,8 +52,10 @@ import { buildAuthHeaders, verifySignature } from "../../core/src/sync-auth.js";
 import { fingerprintPublicKey } from "../../core/src/sync-fingerprint.js";
 import {
 	filterReplicationOpsForSyncWithStatus,
+	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
 	loadReplicationOpsForPeer,
+	setReplicationCursor,
 	setSyncResetState,
 } from "../../core/src/sync-replication.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
@@ -645,14 +647,66 @@ it.each(["SQLite", "native D1"] as const)(
 type OperationsScenario =
 	| "complete"
 	| "upsert then delete"
+	| "upsert then delete from filtered baseline"
+	| "finalize contiguous cursor"
+	| "cursor write rolls back operations"
+	| "stale starting cursor"
+	| "pairing replaced after fetch"
+	| "missing starting cursor"
 	| "missing plan"
 	| "missing drain storage"
 	| "rebuilt private payload"
 	| "sender reset required"
 	| "receiver apply rolls back";
 
-async function prepareOperations(f: Peers, fixture: CoordinatorFixture) {
+function seedFilteredBaseline(f: Peers, data: Awaited<ReturnType<typeof planPages>>) {
+	const cursor = "2000-01-01T00:00:00.000Z|fixture-retained-tail";
+	const db = f.remote.store.db;
+	const deniedLabel = "historical-snapshot-label";
+	db.prepare(`UPDATE sessions SET project=? WHERE id=(
+		SELECT session_id FROM memory_items WHERE scope_id=? AND import_key=?
+	)`).run(deniedLabel, SCOPE, data.ids[0]);
+	db.prepare("UPDATE sync_peers SET projects_exclude_json=? WHERE peer_device_id=?").run(
+		JSON.stringify([deniedLabel]),
+		data.receiver.deviceId,
+	);
+	setSyncResetState(
+		db,
+		{
+			generation: 2,
+			snapshot_id: SNAPSHOT,
+			baseline_cursor: cursor,
+			retained_floor_cursor: cursor,
+		},
+		SCOPE,
+	);
+	setReplicationCursor(f.client.db, data.sender.deviceId, { lastApplied: cursor }, SCOPE);
+	const snapshot = () =>
+		loadMemorySnapshotPageForPeer(db, {
+			...operationRead(data.sender.deviceId, null, cursor),
+			sharedOnly: true,
+			localDeviceId: data.sender.deviceId,
+			sourceDeviceId: data.sender.deviceId,
+			peerDeviceId: data.receiver.deviceId,
+		});
+	expect(snapshot().items.map((item) => item.entity_id)).toEqual([data.ids[1]]);
+	return {
+		cursor,
+		assertExclusion: () => {
+			const ids = snapshot().items.map((item) => item.entity_id);
+			expect(ids).not.toContain(data.ids[0]);
+			expect(ids).toContain(data.ids[1]);
+		},
+	};
+}
+
+async function prepareOperations(
+	f: Peers,
+	fixture: CoordinatorFixture,
+	options: { filteredBaseline?: true } = {},
+) {
 	const data = await planPages(f, fixture);
+	const baseline = options.filteredBaseline ? seedFilteredBaseline(f, data) : null;
 	const db = f.remote.store.db;
 	const op = f.seed("remote", "managed-operations-fixture");
 	db.prepare(`UPDATE replication_ops SET scope_id=?,payload_json=json_set(payload_json,'$.scope_id',?)
@@ -660,11 +714,11 @@ async function prepareOperations(f: Peers, fixture: CoordinatorFixture) {
 	db.prepare("UPDATE memory_items SET scope_id=? WHERE import_key=?").run(SCOPE, op.entity_id);
 	const window = {
 		kind: "operations",
-		afterCursor: null,
+		afterCursor: baseline?.cursor ?? null,
 		throughCursor: `${op.created_at}|${op.op_id}`,
 	} as const;
 	const context = await allowOperationWindow(fixture, data.first, window);
-	return { ...data, context, entityId: op.entity_id };
+	return { ...data, context, entityId: op.entity_id, baseline };
 }
 
 async function allowOperationWindow(
@@ -704,13 +758,17 @@ async function prepareDeleteWindow(
 	});
 }
 
-function operationRead(deviceId: string, since: string | null) {
+function operationRead(
+	deviceId: string,
+	since: string | null,
+	baselineCursor: string | null = null,
+) {
 	return {
 		deviceId,
 		scopeId: SCOPE,
 		generation: 2,
 		snapshotId: SNAPSHOT,
-		baselineCursor: null,
+		baselineCursor,
 		since,
 	};
 }
@@ -765,15 +823,150 @@ async function configureOperationsScenario(
 		configureReceiverFailure(f.client.db, "receiver rollback");
 }
 
-async function exerciseOperations(
+async function assertDeliveredOperation(
+	deliver: () => Promise<unknown>,
+	senderDone: Promise<void>,
+) {
+	await expect(deliver()).resolves.toMatchObject({
+		result: { applied: 1 },
+		permitCompleted: true,
+	});
+	await senderDone;
+}
+
+const COMPLETE_OPERATION_COMMANDS = [
+	"receiver:acquire:200",
+	"receiver:complete:200",
+	"sender:acquire:200",
+	"sender:complete:200",
+];
+
+const CURSOR_SCENARIOS = [
+	"finalize contiguous cursor",
+	"cursor write rolls back operations",
+	"stale starting cursor",
+	"pairing replaced after fetch",
+	"missing starting cursor",
+] as const;
+
+function readAppliedCursor(f: Peers) {
+	return f.client.db
+		.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id=?")
+		.pluck()
+		.get(SCOPE);
+}
+
+function configureCursorFailure(
+	f: Peers,
+	scenario: OperationsScenario,
+	initial: Awaited<ReturnType<typeof prepareOperations>>,
+) {
+	if (scenario === "cursor write rolls back operations") {
+		f.client.db.exec(`CREATE TEMP TRIGGER refuse_cursor BEFORE UPDATE OF last_applied_cursor
+			ON replication_cursors_v2 BEGIN SELECT RAISE(IGNORE); END`);
+	}
+	if (scenario === "stale starting cursor") {
+		setReplicationCursor(
+			f.client.db,
+			initial.sender.deviceId,
+			{ lastApplied: initial.context.window.throughCursor },
+			SCOPE,
+		);
+	}
+	if (scenario === "missing starting cursor") {
+		f.client.db.prepare("DELETE FROM replication_cursors_v2 WHERE scope_id=?").run(SCOPE);
+	}
+	if (scenario === "pairing replaced after fetch") {
+		// Keep the same key and cursor so only the pairing lifetime identifies the stale request.
+		return () => {
+			expect(
+				f.client.db
+					.prepare(`UPDATE sync_peers SET pairing_instance_id=lower(hex(randomblob(16)))
+				WHERE peer_device_id=?`)
+					.run(initial.sender.deviceId).changes,
+			).toBe(1);
+		};
+	}
+}
+
+function expectsCursorRefusal(scenario: OperationsScenario) {
+	return CURSOR_SCENARIOS.some(
+		(name) => name !== "finalize contiguous cursor" && name === scenario,
+	);
+}
+
+function expectedRefusedCursor(scenario: OperationsScenario, through: string, baseline?: string) {
+	if (scenario === "missing starting cursor") return undefined;
+	if (scenario === "stale starting cursor") return through;
+	return baseline;
+}
+
+async function assertCursorFailure(
+	f: Peers,
+	input: {
+		deliver: () => Promise<unknown>;
+		done: Promise<void>;
+		calls: string[];
+		cursor: string | undefined;
+	},
+) {
+	await expect(input.deliver()).rejects.toThrow();
+	await input.done;
+	expect(input.calls.toSorted()).toEqual(COMPLETE_OPERATION_COMMANDS);
+	expect(f.client.db.prepare("SELECT id FROM memory_items WHERE scope_id=?").all(SCOPE)).toEqual(
+		[],
+	);
+	expect(
+		f.client.db.prepare("SELECT op_id FROM replication_ops WHERE scope_id=?").all(SCOPE),
+	).toEqual([]);
+	expect(readAppliedCursor(f)).toBe(input.cursor);
+}
+
+function listenForOperations(
+	f: Peers,
+	data: Awaited<ReturnType<typeof prepareOperations>>,
+	readPlan: (
+		deviceId: string,
+		target: string,
+	) => Promise<
+		import("../../core/src/managed-operation-peer-http.js").ManagedOperationPublisherPlan | null
+	>,
+) {
+	return createGuardedSyncServer({
+		directNoise: {
+			storeFactory: f.remote.storeFactory,
+			keysDir: data.senderKeys,
+			managedOperations: { enabled: true, loadPlan: readPlan },
+		},
+	})({}, () => {
+		throw new Error("Legacy fallback on the managed operations listener");
+	});
+}
+
+async function deliverOperationSequence(input: {
+	deliver: () => Promise<unknown>;
+	firstDone: Promise<void>;
+	calls: string[];
+	afterUpsert: () => void;
+	nextWindow?: () => Promise<void>;
+}) {
+	await assertDeliveredOperation(input.deliver, input.firstDone);
+	expect(input.calls.toSorted()).toEqual(COMPLETE_OPERATION_COMMANDS);
+	input.afterUpsert();
+	await input.nextWindow?.();
+}
+
+function operationPermission(
 	f: Peers,
 	fixture: CoordinatorFixture,
-	scenario: OperationsScenario,
+	{ sender, receiver, senderKeys }: Awaited<ReturnType<typeof prepareOperations>>,
+	current: () => {
+		context: ManagedTransferContext;
+		senderDone: ReturnType<typeof Promise.withResolvers<void>>;
+	},
+	calls: string[],
+	beforeReceiverApply?: () => void,
 ) {
-	const initial = await prepareOperations(f, fixture);
-	const { sender, receiver, senderKeys } = initial;
-	let context = initial.context;
-	await configureOperationsScenario(f, fixture, initial, scenario);
 	const coordinator = createCoordinatorApp({
 		managedTransfers: { enabled: true, coordinatorId: COORDINATOR },
 		runtime: { adminSecret: () => null, now: () => new Date().toISOString() },
@@ -781,61 +974,82 @@ async function exerciseOperations(
 			verifySignature({ ...request, bodyBytes: Buffer.from(request.bodyBytes) }),
 		storeFactory: fixture.storeFactory,
 	});
+	return (role: "sender" | "receiver") => {
+		const { context, senderDone } = current();
+		return {
+			enabled: true as const,
+			permission: {
+				config: {
+					syncCoordinatorUrl: COORDINATOR,
+					syncCoordinatorGroups: [GROUP],
+					syncCoordinatorTimeoutS: 3,
+				},
+				context,
+				device: role === "sender" ? sender : receiver,
+				keysDir: role === "sender" ? senderKeys : f.remote.peerKeysDir,
+				endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
+				readRevisionFloor: () => context.authorityRevision,
+				fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+					const response = await coordinator.fetch(new Request(input, init));
+					const action = JSON.parse(String(init?.body)).permit?.action;
+					calls.push(`${role}:${action}:${response.status}`);
+					if (role === "receiver" && action === "acquire" && response.ok) beforeReceiverApply?.();
+					if (role === "sender" && action === "complete")
+						await recordSenderCommand(response, init, {
+							continuation: false,
+							observed: { continuation: undefined },
+							completion: senderDone,
+						});
+					return response;
+				},
+			},
+		};
+	};
+}
+
+async function exerciseOperations(
+	f: Peers,
+	fixture: CoordinatorFixture,
+	scenario: OperationsScenario,
+) {
+	const finalizeCursor = CURSOR_SCENARIOS.some((name) => name === scenario);
+	const filteredBaseline =
+		scenario === "upsert then delete from filtered baseline" || finalizeCursor;
+	const initial = await prepareOperations(
+		f,
+		fixture,
+		filteredBaseline ? { filteredBaseline: true } : {},
+	);
+	const { sender, receiver } = initial;
+	let context = initial.context;
+	await configureOperationsScenario(f, fixture, initial, scenario);
+	const beforeReceiverApply = configureCursorFailure(f, scenario, initial);
 	let senderDone = Promise.withResolvers<void>();
 	void senderDone.promise.catch(() => {});
 	const calls: string[] = [];
-	const boundary = (role: "sender" | "receiver") => ({
-		enabled: true as const,
-		permission: {
-			config: {
-				syncCoordinatorUrl: COORDINATOR,
-				syncCoordinatorGroups: [GROUP],
-				syncCoordinatorTimeoutS: 3,
+	const boundary = operationPermission(
+		f,
+		fixture,
+		initial,
+		() => ({ context, senderDone }),
+		calls,
+		beforeReceiverApply,
+	);
+	const server = listenForOperations(f, initial, async (deviceId, target) => {
+		if (
+			scenario === "missing plan" ||
+			deviceId !== receiver.deviceId ||
+			target !== managedOperationTarget(context)
+		)
+			return null;
+		const baseline = getSyncResetState(f.remote.store.db, SCOPE).baseline_cursor;
+		return {
+			boundary: boundary("sender"),
+			read: {
+				...operationRead(sender.deviceId, context.window.afterCursor, baseline),
+				generation: scenario === "sender reset required" ? 1 : 2,
 			},
-			context,
-			device: role === "sender" ? sender : receiver,
-			keysDir: role === "sender" ? senderKeys : f.remote.peerKeysDir,
-			endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
-			readRevisionFloor: () => context.authorityRevision,
-			fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-				const response = await coordinator.fetch(new Request(input, init));
-				const action = JSON.parse(String(init?.body)).permit?.action;
-				calls.push(`${role}:${action}:${response.status}`);
-				if (role === "sender" && action === "complete")
-					await recordSenderCommand(response, init, {
-						continuation: false,
-						observed: { continuation: undefined },
-						completion: senderDone,
-					});
-				return response;
-			},
-		},
-	});
-	const server = createGuardedSyncServer({
-		directNoise: {
-			storeFactory: f.remote.storeFactory,
-			keysDir: senderKeys,
-			managedOperations: {
-				enabled: true,
-				loadPlan: async (deviceId, target) => {
-					if (
-						scenario === "missing plan" ||
-						deviceId !== receiver.deviceId ||
-						target !== managedOperationTarget(context)
-					)
-						return null;
-					return {
-						boundary: boundary("sender"),
-						read: {
-							...operationRead(sender.deviceId, context.window.afterCursor),
-							generation: scenario === "sender reset required" ? 1 : 2,
-						},
-					};
-				},
-			},
-		},
-	})({}, () => {
-		throw new Error("Legacy fallback on the managed operations listener");
+		};
 	});
 	const listening = once(server, "listening");
 	server.listen(0, "127.0.0.1");
@@ -854,28 +1068,45 @@ async function exerciseOperations(
 		const execute = await assertLegacyOperationsOff(endpoint);
 		expect(calls).toEqual([]);
 		const deliver = () =>
-			pullManagedDirectOperations(endpoint, boundary("receiver"), f.client.scanner);
-		if (scenario === "complete" || scenario === "upsert then delete") {
-			await expect(deliver()).resolves.toMatchObject({
-				result: { applied: 1 },
-				permitCompleted: true,
+			pullManagedDirectOperations(
+				endpoint,
+				boundary("receiver"),
+				f.client.scanner,
+				finalizeCursor ? { finalizeCursor: true } : undefined,
+			);
+		if (expectsCursorRefusal(scenario)) {
+			await assertCursorFailure(f, {
+				deliver,
+				done: senderDone.promise,
+				calls,
+				cursor: expectedRefusedCursor(
+					scenario,
+					context.window.throughCursor,
+					initial.baseline?.cursor,
+				),
 			});
-			await senderDone.promise;
-			expect(calls.toSorted()).toEqual([
-				"receiver:acquire:200",
-				"receiver:complete:200",
-				"sender:acquire:200",
-				"sender:complete:200",
-			]);
-			if (scenario === "upsert then delete") {
-				context = await prepareDeleteWindow(f, fixture, context, initial.entityId);
-				senderDone = Promise.withResolvers<void>();
-				void senderDone.promise.catch(() => {});
-				await expect(
-					pullManagedDirectOperations(endpoint, boundary("receiver"), f.client.scanner),
-				).resolves.toMatchObject({ result: { applied: 1 }, permitCompleted: true });
-				await senderDone.promise;
-			}
+			initial.baseline?.assertExclusion();
+			return;
+		}
+		if (scenario === "complete" || scenario === "upsert then delete" || filteredBaseline) {
+			await deliverOperationSequence({
+				deliver,
+				firstDone: senderDone.promise,
+				calls,
+				afterUpsert: () => {
+					if (finalizeCursor) expect(readAppliedCursor(f)).toBe(context.window.throughCursor);
+				},
+				nextWindow:
+					scenario === "complete"
+						? undefined
+						: async () => {
+								context = await prepareDeleteWindow(f, fixture, context, initial.entityId);
+								senderDone = Promise.withResolvers<void>();
+								void senderDone.promise.catch(() => {});
+								await assertDeliveredOperation(deliver, senderDone.promise);
+							},
+			});
+			initial.baseline?.assertExclusion();
 		} else
 			await assertOperationRefusal(scenario, {
 				deliver,
@@ -884,14 +1115,25 @@ async function exerciseOperations(
 				senderDone: senderDone.promise,
 				calls,
 			});
-		await assertOperationState(f, fixture, scenario);
+		await assertOperationState(
+			f,
+			fixture,
+			scenario,
+			finalizeCursor ? context.window.throughCursor : initial.baseline?.cursor,
+		);
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
 }
 
 async function assertOperationRefusal(
-	scenario: Exclude<OperationsScenario, "complete" | "upsert then delete">,
+	scenario: Exclude<
+		OperationsScenario,
+		| "complete"
+		| "upsert then delete"
+		| "upsert then delete from filtered baseline"
+		| (typeof CURSOR_SCENARIOS)[number]
+	>,
 	input: {
 		deliver: () => Promise<unknown>;
 		execute: ReturnType<typeof createPeerHttpExecutor>;
@@ -934,8 +1176,13 @@ async function assertOperationState(
 	f: Peers,
 	fixture: CoordinatorFixture,
 	scenario: OperationsScenario,
+	baselineCursor?: string,
 ) {
-	const delivered = scenario === "complete" || scenario === "upsert then delete";
+	const deleted =
+		scenario === "upsert then delete" ||
+		scenario === "upsert then delete from filtered baseline" ||
+		scenario === "finalize contiguous cursor";
+	const delivered = scenario === "complete" || deleted;
 	const senderOnly = scenario === "rebuilt private payload" || scenario === "sender reset required";
 	const bothCompleted = delivered || scenario === "receiver apply rolls back";
 	if (!delivered) {
@@ -954,15 +1201,12 @@ async function assertOperationState(
 		f.client.db
 			.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id=?")
 			.all(SCOPE),
-	).toEqual([]);
+	).toEqual(baselineCursor ? [{ last_applied_cursor: baselineCursor }] : []);
 	expect(await fixture.readPermits()).toEqual(
 		["receiver", "sender"].flatMap((requester) =>
 			Array.from(
 				{
-					length:
-						scenario === "upsert then delete"
-							? 2
-							: Number(bothCompleted || (senderOnly && requester === "sender")),
+					length: deleted ? 2 : Number(bothCompleted || (senderOnly && requester === "sender")),
 				},
 				() => ({
 					requester,
@@ -979,6 +1223,8 @@ it.each(
 			[
 				"complete",
 				"upsert then delete",
+				"upsert then delete from filtered baseline",
+				...CURSOR_SCENARIOS,
 				"missing plan",
 				"missing drain storage",
 				"rebuilt private payload",

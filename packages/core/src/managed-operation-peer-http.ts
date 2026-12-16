@@ -12,6 +12,7 @@ import {
 	readManagedPeerPage,
 } from "./managed-peer-page.js";
 import type { ManagedTransferContext } from "./managed-transfer-permission-contract.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { TransferPausedError } from "./transitioned-transfer-window.js";
 
 export const MANAGED_OPERATION_PATH = "/v1/managed-operations";
@@ -51,12 +52,18 @@ export function managedOperationPublisher(
 	};
 }
 
-/** Fetch one exact operations window over Noise without advancing its cursor. */
+/** Fetch one exact operations window. Durable cursor finalization is opt-in. */
 export async function pullManagedDirectOperations(
 	endpoint: DirectNoiseEndpoint,
 	boundary: ManagedPeerLocalBoundary,
 	scanner?: Parameters<typeof applyManagedOperationsWithPermit>[1]["scanner"],
+	options?: { finalizeCursor?: true },
 ) {
+	const pairingInstanceId = options?.finalizeCursor
+		? readPairingInstanceId(endpoint.db, endpoint.peerDeviceId)
+		: null;
+	if (options?.finalizeCursor && !pairingInstanceId)
+		throw new TransferPausedError(boundary.permission.context.scopeId);
 	const { page, admitted } = await readManagedPeerPage(endpoint, boundary, operationRequest);
 	return applyManagedOperationsWithPermit(
 		endpoint.db,
@@ -65,6 +72,7 @@ export async function pullManagedDirectOperations(
 			localDeviceId: endpoint.localDeviceId,
 			peerDeviceId: endpoint.peerDeviceId,
 			scanner,
+			...(pairingInstanceId ? { finalizeCursor: { pairingInstanceId } } : {}),
 		},
 		admitted,
 	);

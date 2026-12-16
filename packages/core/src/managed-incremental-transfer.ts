@@ -8,6 +8,7 @@ import {
 	type SignedManagedTransferPage,
 } from "./managed-transfer-boundary.js";
 import type { ManagedTransferContext } from "./managed-transfer-permission-contract.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
@@ -152,6 +153,46 @@ interface ManagedApplyInput {
 	localDeviceId: string;
 	peerDeviceId: string;
 	scanner?: ApplyArgs[3];
+	/** Opt in with the sender pairing instance captured before fetching the window. */
+	finalizeCursor?: { pairingInstanceId: string };
+}
+
+function prepareCursorFinalization(
+	db: Database,
+	context: ManagedTransferContext,
+	pairingInstanceId: string,
+) {
+	const { scopeId, sender, window } = context;
+	if (
+		window.kind !== "operations" ||
+		!pairingInstanceId ||
+		readPairingInstanceId(db, sender.deviceId) !== pairingInstanceId
+	)
+		throw new TransferPausedError(scopeId);
+	const current = db
+		.prepare(`SELECT last_applied_cursor FROM replication_cursors_v2
+		WHERE peer_device_id=? AND scope_id=?`)
+		.get(sender.deviceId, scopeId) as { last_applied_cursor: string | null } | undefined;
+	// Only an initialized receiver can resume; a missing row is not a null starting cursor.
+	if (!current || current.last_applied_cursor !== window.afterCursor)
+		throw new TransferPausedError(scopeId);
+	return () => {
+		const changed = db
+			.prepare(`UPDATE replication_cursors_v2
+			SET last_applied_cursor=?, updated_at=?
+			WHERE peer_device_id=? AND scope_id=? AND last_applied_cursor IS ?
+			AND EXISTS (SELECT 1 FROM sync_peers WHERE peer_device_id=? AND pairing_instance_id=?)`)
+			.run(
+				window.throughCursor,
+				new Date().toISOString(),
+				sender.deviceId,
+				scopeId,
+				window.afterCursor,
+				sender.deviceId,
+				pairingInstanceId,
+			);
+		if (changed.changes !== 1) throw new TransferPausedError(scopeId);
+	};
 }
 
 export async function applyManagedOperationsWithPermit(
@@ -172,6 +213,7 @@ function prepareManagedApply(
 	boundary: ManagedTransferPageBoundary,
 ) {
 	const { localDeviceId, peerDeviceId, scanner } = input;
+	const pairingInstanceId = input.finalizeCursor?.pairingInstanceId;
 	if (input.page.bytes.byteLength > SYNC_PAGE_MAX_BYTES)
 		throw new TransferPausedError(boundary.permission.context.scopeId);
 	const envelope = { ...input.page, bytes: Uint8Array.from(input.page.bytes) };
@@ -190,14 +232,11 @@ function prepareManagedApply(
 			const ops = key && verifyManagedOperationPage(context, envelope, nonce, key);
 			if (!ops || !ordinaryPage(ops, scopeId, sender.deviceId, window))
 				throw new TransferPausedError(scopeId);
-			if (
-				ops.some(
-					(op) =>
-						op.scope_id !== scopeId ||
-						[...scopesWrittenByInboundOp(db, op, peerDeviceId)].some((scope) => scope !== scopeId),
-				)
-			)
-				throw new TransferPausedError(scopeId);
+			assertInboundOperationsStayInScope(db, ops, peerDeviceId, scopeId);
+			const finishCursor =
+				pairingInstanceId === undefined
+					? undefined
+					: prepareCursorFinalization(db, context, pairingInstanceId);
 			const result = applyReplicationOps(db, ops, localDeviceId, scanner, {
 				activityPeerDeviceId: peerDeviceId,
 				requiredInboundWriteScope: scopeId,
@@ -208,7 +247,23 @@ function prepareManagedApply(
 				},
 			});
 			if (result.rejected || result.errors.length) throw new TransferPausedError(scopeId);
+			finishCursor?.();
 			return result;
 		});
 	};
+}
+
+function assertInboundOperationsStayInScope(
+	db: Database,
+	ops: ApplyArgs[1],
+	peer: string,
+	scopeId: string,
+) {
+	for (const op of ops) {
+		if (
+			op.scope_id !== scopeId ||
+			[...scopesWrittenByInboundOp(db, op, peer)].some((scope) => scope !== scopeId)
+		)
+			throw new TransferPausedError(scopeId);
+	}
 }
