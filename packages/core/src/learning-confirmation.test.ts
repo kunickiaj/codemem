@@ -11,6 +11,7 @@ import {
 } from "./learning-confirmation.js";
 import { createLearningConfirmationMaintenance } from "./learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
+import type { PassageCorrection } from "./learning-correction-store.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
@@ -93,7 +94,7 @@ function memory(
 	return { id, memoryImportKey: item.import_key, memoryRev: item.rev };
 }
 
-function input(item = memory()): LearningConfirmationInput {
+function input(item: { id: number; memoryRev: number } = memory()): LearningConfirmationInput {
 	return {
 		repositoryIdentity: REPO,
 		memoryId: item.id,
@@ -107,6 +108,205 @@ function input(item = memory()): LearningConfirmationInput {
 		requestKey: `request-${item.id}`,
 	};
 }
+
+function correction(): PassageCorrection {
+	const item = memory({ text: PREFIX + EXCERPT });
+	return {
+		memoryId: item.id,
+		memoryRev: item.memoryRev,
+		remove: PREFIX.trim(),
+		retain: EXCERPT,
+		action: "suppress",
+		conditions: { taskKey: "configure", tool: "validation", toolVersion: "2" },
+	};
+}
+
+function corrected(request: PassageCorrection, repository = REPO) {
+	return beginLearningAccess(store, repository).useShadowReads((read) =>
+		read.correctedBody(request.memoryId, request.conditions),
+	);
+}
+
+const corrections = () => store.db.prepare("SELECT * FROM project_learning_corrections").all();
+
+it("binds equal-offset previews and undo to the selected end across reopens", () => {
+	const opening = correction();
+	const trailing: PassageCorrection = {
+		...opening,
+		position: "trailing",
+		retain: opening.remove,
+		remove: opening.retain,
+	};
+	const access = beginLearningAccess(store, REPO);
+	const { token } = access.previewPassageCorrection(trailing);
+	expect(() => access.confirmPassageCorrection(opening, token)).toThrow();
+	access.confirmPassageCorrection(trailing, token);
+	store.close();
+	store = open();
+	expect(corrected(trailing)).toBe(trailing.retain);
+	expect(
+		corrected({ ...trailing, conditions: { ...trailing.conditions, toolVersion: "1" } }),
+	).toBeNull();
+	const current = beginLearningAccess(store, REPO);
+	expect(() => current.previewPassageCorrection({ ...opening, action: "undo" })).toThrow();
+	const undo = { ...trailing, action: "undo" as const };
+	current.confirmPassageCorrection(undo, current.previewPassageCorrection(undo).token);
+	expect(() => current.confirmPassageCorrection(trailing, token)).toThrow();
+	expect(corrected(trailing)).toBeNull();
+	current.confirmPassageCorrection(opening, current.previewPassageCorrection(opening).token);
+	expect(corrected(opening)).toBe(opening.retain);
+});
+
+it("invalidates a trailing decision and its preview after editing and restoring the source", () => {
+	const original = correction();
+	const change: PassageCorrection = {
+		...original,
+		position: "trailing",
+		retain: original.remove,
+		remove: original.retain,
+	};
+	const access = beginLearningAccess(store, REPO);
+	const { token } = access.previewPassageCorrection(change);
+	access.confirmPassageCorrection(change, token);
+	expect(corrected(change)).toBe(change.retain);
+	expect(
+		access.useShadowReads((read) =>
+			read.correctedBody(change.memoryId, change.conditions, "opening"),
+		),
+	).toBeNull();
+	const edit = store.db.prepare("UPDATE memory_items SET body_text=? WHERE id=?");
+	edit.run("Changed", change.memoryId);
+	edit.run(PREFIX + EXCERPT, change.memoryId);
+	expect(corrected(change)).toBeNull();
+	expect(() => access.confirmPassageCorrection(change, token)).toThrow();
+});
+
+it("binds suppression to the previewed split, source and exact checkout scope", () => {
+	const change = correction();
+	const access = beginLearningAccess(store, REPO);
+	const preview = access.previewPassageCorrection(change);
+	expect(corrected(change)).toBeNull();
+	const split = { ...change, remove: "Unconfirmed", retain: `prefix. ${EXCERPT}` };
+	expect(() => access.confirmPassageCorrection(split, preview.token)).toThrow();
+	expect(() =>
+		access.confirmPassageCorrection({ ...change, memoryRev: change.memoryRev + 1 }, preview.token),
+	).toThrow();
+	const ordinaryPreview = previewLearningConfirmation(store, {
+		...input({ id: change.memoryId, memoryRev: change.memoryRev }),
+		kind: "correction",
+	});
+	expect(() => access.confirmPassageCorrection(change, ordinaryPreview)).toThrow();
+	expect(corrections()).toEqual([]);
+	access.confirmPassageCorrection(change, preview.token);
+	expect(corrected(change)).toBe(EXCERPT);
+	expect(corrected(change, OTHER)).toBeNull();
+	for (const mismatch of [
+		{ toolVersion: null },
+		{ toolVersion: "1" },
+		{ taskKey: "other" },
+		{ tool: "other" },
+		{ branch: "release" },
+		{ environment: "ci" },
+	]) {
+		expect(corrected({ ...change, conditions: { ...change.conditions, ...mismatch } })).toBeNull();
+	}
+	expect(receipts()).toEqual([]);
+	expect(JSON.stringify(corrections())).not.toContain(EXCERPT);
+	expect(store.get(change.memoryId)?.body_text).toBe(PREFIX + EXCERPT);
+	store.db.exec("UPDATE project_learning_corrections SET retain_start=2");
+	expect(() => corrected(change)).toThrow("learning_correction_unavailable");
+});
+
+it.each([
+	["facts", '["new fact"]'],
+	["kind", "discovery"],
+	["confidence", 0.2],
+	["created_at", "2026-05-01T00:00:00.000Z"],
+	["metadata_json", '{"changed":true}'],
+] as const)(
+	"restoring %s without a revision bump cannot revive a preview or correction",
+	(field, value) => {
+		const change = correction();
+		const access = beginLearningAccess(store, REPO);
+		const raw = new Database(path);
+		try {
+			raw.pragma("recursive_triggers = OFF");
+			const original = raw
+				.prepare(`SELECT ${field} FROM memory_items WHERE id=?`)
+				.pluck()
+				.get(change.memoryId);
+			const update = raw.prepare(`UPDATE memory_items SET ${field}=? WHERE id=?`);
+			const restore = () => {
+				update.run(value, change.memoryId);
+				update.run(original, change.memoryId);
+			};
+			const stale = access.previewPassageCorrection(change);
+			restore();
+			expect(() => access.confirmPassageCorrection(change, stale.token)).toThrow(
+				"learning_sources_unavailable",
+			);
+			access.confirmPassageCorrection(change, access.previewPassageCorrection(change).token);
+			expect(corrected(change)).toBe(EXCERPT);
+			restore();
+			expect(corrected(change)).toBeNull();
+			expect(corrections()).toEqual([]);
+		} finally {
+			raw.close();
+		}
+	},
+);
+
+it.each(["legacy", "converted"])(
+	"erases scoped corrections on source edits and deletes in %s storage",
+	(shape) => {
+		const change = correction();
+		const access = beginLearningAccess(store, REPO);
+		const { token } = access.previewPassageCorrection(change);
+		access.confirmPassageCorrection(change, token);
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(path, PREPARATION, []);
+			store = open();
+			expect(corrections()).toEqual([]);
+			expect(corrected(change)).toBeNull();
+			const converted = beginLearningAccess(store, REPO);
+			expect(() => converted.confirmPassageCorrection(change, token)).toThrow();
+			converted.confirmPassageCorrection(change, converted.previewPassageCorrection(change).token);
+		}
+		expect(corrected(change)).toBe(EXCERPT);
+		const edit = store.db.prepare("UPDATE memory_items SET body_text=? WHERE id=?");
+		edit.run("Changed", change.memoryId);
+		edit.run(PREFIX + EXCERPT, change.memoryId);
+		expect(corrections()).toEqual([]);
+		expect(corrected(change)).toBeNull();
+		const current = beginLearningAccess(store, REPO);
+		expect(() => current.confirmPassageCorrection(change, token)).toThrow();
+		current.confirmPassageCorrection(change, current.previewPassageCorrection(change).token);
+		const erase = store.db.prepare("DELETE FROM memory_items WHERE id=?");
+		store.db.exec("BEGIN IMMEDIATE");
+		erase.run(change.memoryId);
+		expect(corrections()).toEqual([]);
+		store.db.exec("ROLLBACK");
+		expect(corrected(change)).toBe(EXCERPT);
+		erase.run(change.memoryId);
+		expect(corrections()).toEqual([]);
+	},
+);
+
+it("does not apply a correction after the same actor returns in a new generation", () => {
+	ensureLocalIdentitySwitchSchema(store.db);
+	const generation = store.db.prepare(`INSERT INTO local_identity_generation
+		(id,actor_id,generation,updated_at) VALUES(1,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET actor_id=excluded.actor_id,generation=excluded.generation`);
+	generation.run(store.actorId, 1, CLOCK);
+	const change = correction();
+	const access = beginLearningAccess(store, REPO);
+	access.confirmPassageCorrection(change, access.previewPassageCorrection(change).token);
+	expect(corrected(change)).toBe(EXCERPT);
+	generation.run("another", 2, CLOCK);
+	generation.run(store.actorId, 3, CLOCK);
+	expect(corrected(change)).toBeNull();
+});
 
 it("stores no passage or raw request key and keeps exact retries on one event and root", () => {
 	const item = memory();

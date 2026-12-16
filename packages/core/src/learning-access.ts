@@ -33,6 +33,14 @@ import {
 	type LearningConfirmationInput,
 	normalizeConfirmation,
 } from "./learning-confirmation-store.js";
+import {
+	type CorrectionScope,
+	correctionDimensions,
+	nextPassageDecision,
+	type PassageCorrection,
+	readPassageDecision,
+	writePassageDecision,
+} from "./learning-correction-store.js";
 import { learningProcessorKey, SHADOW_LEARNING_PROCESSOR } from "./learning-retry-schema.js";
 import type { LearningEventLink, LearningSignal, LearningSpan } from "./learning-signals.js";
 import { hasRecordedLocalCreation } from "./memory-creation-provenance.js";
@@ -1087,6 +1095,89 @@ class LearningAccess {
 		return readRetryState(row);
 	}
 
+	private correctionBinding(id: number, conditions: CorrectionScope, mode: "preview" | "read") {
+		const dimensions = correctionDimensions(conditions);
+		if (!dimensions) return null;
+		const memory = this.shadowMemory(id);
+		if (!memory || memory.tracked || memory.narrative || memory.facts) return null;
+		if (mode === "preview") {
+			this.registerSourceAnchor({
+				memoryId: id,
+				owner: PREVIEW_ANCHOR_OWNER,
+				sourceToken: this.token("learning-source", memory.import_key),
+			});
+		}
+		const nonce = this.sourceNonce(id);
+		if (!nonce) return null;
+		const scope = this.token("correction-scope", this.owner, dimensions);
+		const source = this.token("correction-source", scope, nonce, memory);
+		return {
+			id,
+			scope,
+			memory,
+			sign: (decision: unknown) => this.token("correction-decision", source, decision),
+		};
+	}
+
+	private passageChange(request: PassageCorrection) {
+		const { memoryId, memoryRev, remove, retain, action, conditions } = request;
+		if (request.position !== undefined && request.position !== "trailing")
+			throw new Error(UNAVAILABLE);
+		const original =
+			request.position === "trailing" ? `${retain} ${remove}` : `${remove} ${retain}`;
+		const binding = this.correctionBinding(memoryId, conditions, "preview");
+		if (
+			!binding ||
+			binding.memory.rev !== memoryRev ||
+			!remove.trim() ||
+			!retain.trim() ||
+			(action !== "suppress" && action !== "undo") ||
+			binding.memory.body_text !== original
+		)
+			throw new Error(UNAVAILABLE);
+		const decision = nextPassageDecision(this.db, binding, request);
+		const token = this.token("correction-preview", binding.sign(decision));
+		return { binding, decision, token };
+	}
+
+	previewPassageCorrection(request: PassageCorrection) {
+		return this.current(() => {
+			const { binding, token } = this.passageChange(request);
+			return {
+				...structuredClone(request),
+				repositoryIdentity: this.repositoryIdentity,
+				title: binding.memory.title,
+				token,
+			};
+		});
+	}
+
+	/** Only an explicit decision on this preview. Generic passage confirmations
+	 * and review approvals cannot create or withdraw a suppression. */
+	confirmPassageCorrection(request: PassageCorrection, previewToken: string) {
+		if (this.db.inTransaction) throw new Error(UNAVAILABLE);
+		this.current(() => {
+			const { binding, decision, token } = this.passageChange(request);
+			if (token !== previewToken) throw new Error(UNAVAILABLE);
+			writePassageDecision(this.db, binding, decision);
+		});
+	}
+
+	private correctedBody(
+		id: number,
+		conditions: CorrectionScope,
+		position?: "opening" | "trailing",
+	) {
+		const binding = this.correctionBinding(id, conditions, "read");
+		if (!binding) return null;
+		const decision = readPassageDecision(this.db, binding);
+		if (!decision?.active || (position && position !== (decision.position ?? "opening")))
+			return null;
+		if (decision.position === "trailing")
+			return binding.memory.body_text.slice(0, decision.start - 1);
+		return binding.memory.body_text.slice(decision.start);
+	}
+
 	private shadowMemory(id: number) {
 		const identity = this.db
 			.prepare<[number], { import_key: string | null; rev: number }>(
@@ -1181,6 +1272,11 @@ class LearningAccess {
 	useShadowReads<T>(
 		use: (read: {
 			ownerStamp: string;
+			correctedBody: (
+				id: number,
+				conditions: CorrectionScope,
+				position?: "opening" | "trailing",
+			) => string | null;
 			/** Stable only for deduplication. Authorization still requires ownerStamp. */
 			reviewIdentity: string;
 			reviewClaim: (id: string) => ReturnType<LearningAccess["reviewClaim"]>;
@@ -1193,6 +1289,8 @@ class LearningAccess {
 			try {
 				return use({
 					ownerStamp: this.owner,
+					correctedBody: (id, conditions, position) =>
+						reading ? this.correctedBody(id, conditions, position) : null,
 					reviewIdentity: this.token(
 						"learning-review-identity",
 						this.actor,
