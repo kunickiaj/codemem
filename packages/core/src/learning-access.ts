@@ -420,6 +420,18 @@ class LearningAccess {
 		return row;
 	}
 
+	/** A retry can move outside its scan range. This lookup grants no source access. */
+	findRetryRevision(id: number, rev: number) {
+		return this.current(() =>
+			this.db
+				.prepare<[number, number], ScanRow>(
+					`SELECT id, updated_at AS updatedAt, import_key AS memoryImportKey, rev AS memoryRev
+			 FROM memory_items WHERE id = ? AND rev = ? AND import_key IS NOT NULL`,
+				)
+				.get(id, rev),
+		);
+	}
+
 	private seekRevision(after: LearningScanPosition | null) {
 		if (!after) return this.scan("", []);
 		const [updatedAt, id] = after;
@@ -548,6 +560,18 @@ class LearningAccess {
 
 	select(claimKey: string) {
 		return this.current(() => this.read(claimKey));
+	}
+
+	/** Worker dedup only. Expiry of conditions does not make the original source a new act. */
+	priorProcessing(claimKey: string) {
+		return this.current(() =>
+			readLearningClaimRevisions(this.db, this.storageKey(claimKey)).flatMap(({ revisionId }) => {
+				const revision = this.boundRevision(revisionId);
+				return revision
+					? [{ source: revision.source, scoped: revision.applicability.length > 0 }]
+					: [];
+			}),
+		);
 	}
 
 	/** Deliver synchronously. Revalidate again after any async work before committing its result. */
