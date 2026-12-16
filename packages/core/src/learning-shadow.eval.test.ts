@@ -227,6 +227,40 @@ test("a verified copy needs its own applicable replacement proof without adding 
 	expect(itemText(earlier, "2026-01-01")).toContain(manual);
 });
 
+test("the original replacement proof cannot authorize an identical copy at the same root", async () => {
+	const [current] = replayProbes;
+	const { base } = await ordinary(current);
+	const linked = attestFrozenActs(native, rows, { verifiedCopy: true });
+	const copyKey = observation(rows, "2026-01-02").import_key;
+	const claim = vi.fn(linked.claim);
+	const link = vi.fn(linked.link);
+	replayKnown(base, current, { ...linked, claim, link });
+	const copy = claim.mock.calls.find(([source]) => source.span.memoryImportKey === copyKey);
+	if (!copy) throw new Error("Expected the copy to be checked");
+	const copyId = copy[1];
+	const original = link.mock.calls.find(([input]) => input.relationship.toRevisionId !== copyId);
+	if (!original || !linked.link(original[0])) throw new Error("Missing original proof");
+
+	const wrongTarget = replayKnown(base, current, {
+		...linked,
+		link: () => linked.link(original[0]),
+	});
+	expect(itemText(wrongTarget, "2026-01-01")).not.toContain(manual);
+	expect(itemText(wrongTarget, "2026-01-02")).toContain(manual);
+
+	// Withhold the copy's lineage, but leave its replacement edge in storage.
+	// An unquotable claim must not count as a verified suppression.
+	const offered = vi.fn(linked.link);
+	replayKnown(base, current, {
+		...linked,
+		claim: (source, id) => (id === copyId ? null : linked.claim(source, id)),
+		link: offered,
+	});
+	expect(offered.mock.calls.map(([input]) => input.relationship.toRevisionId)).toEqual([
+		original[0].relationship.toRevisionId,
+	]);
+});
+
 test("rejects real cross-project baseline hints in both directions for the similar test instructions", async () => {
 	const [, , engine, adapter] = replayProbes;
 	const authority = attestFrozenActs(native, rows);

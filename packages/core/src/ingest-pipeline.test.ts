@@ -2006,6 +2006,73 @@ function assertNewPluginSession(session: Record<string, unknown>): void {
 	);
 }
 
+function buildPayload(overrides?: Partial<IngestPayload>): IngestPayload {
+	return {
+		cwd: "/tmp/test-project",
+		events: [
+			{
+				type: "user_prompt",
+				prompt_text: "Fix the auth timeout bug",
+				prompt_number: 1,
+				timestamp: new Date().toISOString(),
+			},
+			{
+				type: "tool.execute.after",
+				tool: "bash",
+				args: { command: "grep -r timeout" },
+				result: "src/auth.ts:42: setTimeout(...)",
+				timestamp: new Date().toISOString(),
+			},
+			{
+				type: "assistant_message",
+				assistant_text: "I found the issue - there's a race condition in the session handler.",
+				timestamp: new Date().toISOString(),
+			},
+		],
+		sessionContext: {
+			source: "opencode",
+			streamId: "test-stream-1",
+			promptCount: 1,
+			toolCount: 1,
+			durationMs: 5000,
+		},
+		...overrides,
+	};
+}
+
+function summaryFlush(store: MemoryStore, options: IngestOptions) {
+	const sessionContext = {
+		source: "opencode",
+		flusher: "raw_events",
+		streamId: "summary-replay",
+		opencodeSessionId: "summary-replay",
+	} as const;
+	return ingest(buildPayload({ sessionContext }), store, options);
+}
+
+function trackActiveSummary(store: MemoryStore) {
+	const summary = store.db
+		.prepare("SELECT id FROM memory_items WHERE kind = 'session_summary' AND active = 1")
+		.pluck();
+	const prior = summary.get();
+	expect(prior).toBeTypeOf("number");
+	const token = "a".repeat(64);
+	// A scan receipt tracks retention without treating observer prose as a user act.
+	store.db
+		.prepare(`INSERT INTO learning_source_refs
+			(memory_id, revision_id, owner_stamp, source_stamp, source_token, event_token)
+			VALUES (?, '', ?, ?, ?, '')`)
+		.run(prior, "b".repeat(64), "c".repeat(64), token);
+	const receipt = store.db.prepare("SELECT 1 FROM learning_source_refs WHERE memory_id = ?");
+	const erased = store.db.prepare("SELECT 1 FROM learning_erasure_markers WHERE token = ?");
+	return {
+		prior,
+		active: () => summary.all(),
+		hasReceipt: () => !!receipt.get(prior),
+		hasBarrier: () => !!erased.get(token),
+	};
+}
+
 describe("ingest() integration", { timeout: 15_000 }, () => {
 	let tmpDir: string;
 	let store: MemoryStore;
@@ -2064,40 +2131,6 @@ describe("ingest() integration", { timeout: 15_000 }, () => {
 			auth: { source: "none", type: "none", hasToken: false },
 		}),
 	};
-
-	function buildPayload(overrides?: Partial<IngestPayload>): IngestPayload {
-		return {
-			cwd: "/tmp/test-project",
-			events: [
-				{
-					type: "user_prompt",
-					prompt_text: "Fix the auth timeout bug",
-					prompt_number: 1,
-					timestamp: new Date().toISOString(),
-				},
-				{
-					type: "tool.execute.after",
-					tool: "bash",
-					args: { command: "grep -r timeout" },
-					result: "src/auth.ts:42: setTimeout(...)",
-					timestamp: new Date().toISOString(),
-				},
-				{
-					type: "assistant_message",
-					assistant_text: "I found the issue - there's a race condition in the session handler.",
-					timestamp: new Date().toISOString(),
-				},
-			],
-			sessionContext: {
-				source: "opencode",
-				streamId: "test-stream-1",
-				promptCount: 1,
-				toolCount: 1,
-				durationMs: 5000,
-			},
-			...overrides,
-		};
-	}
 
 	function observerWithRaw(
 		raw: string | null | ((system: string, user: string) => string | null | Promise<string | null>),
@@ -2165,6 +2198,25 @@ describe("ingest() integration", { timeout: 15_000 }, () => {
 		expect(summaryMetadata.request).toBe("Fix auth timeout");
 		expect(summaryMetadata.completed).toBe("Fixed the timeout");
 		expect(summaryMetadata.learned).toBe("Race condition in handler");
+	});
+
+	it("erases a prior summary's learning receipt only when its replacement commits", async () => {
+		const flush = () => summaryFlush(store, { observer: mockObserver } as unknown as IngestOptions);
+		await flush();
+		const summary = trackActiveSummary(store);
+		store.db.exec(`CREATE TEMP TRIGGER reject_summary BEFORE INSERT ON memory_items
+			WHEN NEW.kind = 'session_summary' BEGIN SELECT RAISE(ABORT, 'fixture_rejection'); END`);
+		await expect(flush()).rejects.toThrow("fixture_rejection");
+		expect(summary.active()).toEqual([summary.prior]);
+		expect(summary.hasReceipt()).toBe(true);
+		expect(summary.hasBarrier()).toBe(false);
+
+		store.db.exec("DROP TRIGGER reject_summary");
+		await flush();
+		expect(summary.active()).toHaveLength(1);
+		expect(summary.active()).not.toContain(summary.prior);
+		expect(summary.hasReceipt()).toBe(false);
+		expect(summary.hasBarrier()).toBe(true);
 	});
 
 	it("persists normalized JSON Schema output and content-free mode metadata", async () => {
