@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { Database } from "./db.js";
 import {
 	type CheckManagedTransferPermissionOptions,
 	sendManagedTransferPermitCommand,
@@ -29,6 +30,44 @@ export interface ManagedTransferPageBoundary {
 export type ManagedTransferEffectResult<T> =
 	| { kind: "finished"; result: T }
 	| { kind: "no-effect"; error: unknown };
+
+export async function handOffManagedTransfer<T>(
+	prepare: () => T,
+	publish: (value: T) => Promise<void>,
+): Promise<ManagedTransferEffectResult<void>> {
+	let page: T;
+	try {
+		page = prepare();
+	} catch (error) {
+		// No transport handoff was attempted.
+		return { kind: "no-effect", error };
+	}
+	await publish(page);
+	return { kind: "finished", result: undefined };
+}
+
+export function applyManagedTransferTransaction<T>(
+	db: Database,
+	commit: () => T,
+): ManagedTransferEffectResult<T> {
+	if (db.inTransaction) throw new Error("Managed transfer requires its own transaction.");
+	let callbackFailure: { error: unknown } | undefined;
+	const apply = db.transaction(() => {
+		try {
+			return commit();
+		} catch (error) {
+			callbackFailure = { error };
+			throw error;
+		}
+	});
+	try {
+		return { kind: "finished", result: apply.immediate() };
+	} catch (error) {
+		// Do not treat an error during commit or rollback as proof that nothing committed.
+		if (!callbackFailure || callbackFailure.error !== error || db.inTransaction) throw error;
+		return { kind: "no-effect", error };
+	}
+}
 
 function effectStillAdmitted(permission: CheckManagedTransferPermissionOptions): boolean {
 	const { coordinatorId, groupId, scopeId, authorityRevision } = permission.context;

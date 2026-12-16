@@ -1,30 +1,26 @@
-import { randomBytes } from "node:crypto";
-import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import type { Database } from "./db.js";
-import { type DirectNoiseEndpoint, directNoiseConnectionFactory } from "./direct-noise-client.js";
-import { DIRECT_NOISE_LOGICAL_ORIGIN } from "./direct-noise-upgrade.js";
+import type { DirectNoiseEndpoint } from "./direct-noise-client.js";
+import {
+	admitManagedPeerRequest,
+	type ManagedPeerDispatch,
+	type ManagedPeerLocalBoundary,
+	managedPeerPageResponse,
+	readManagedPeerPage,
+} from "./managed-peer-page.js";
 import { type ManagedSnapshotPagePlan, publishManagedSnapshot } from "./managed-snapshot-page.js";
 import { applyManagedSnapshotWithPermit } from "./managed-snapshot-receiver.js";
-import type { ManagedTransferPageBoundary } from "./managed-transfer-boundary.js";
-import {
-	decodeManagedTransferEnvelope,
-	MANAGED_TRANSFER_MAX_WIRE_BYTES,
-} from "./managed-transfer-envelope.js";
 import {
 	type ManagedTransferContext,
 	managedTransferRequestBody,
 } from "./managed-transfer-permission-contract.js";
-import { createPeerHttpExecutor } from "./peer-http-client.js";
-import type { PeerHttpServerOptions } from "./peer-http-server.js";
-import { readAuthenticatedRelayNoisePeerPin } from "./relay-noise.js";
 import { TransferPausedError } from "./transitioned-transfer-window.js";
 
-const NONCE_HEADER = "x-codemem-managed-snapshot-nonce";
+const snapshotRequest = {
+	target: managedSnapshotTarget,
+	nonceHeader: "x-codemem-managed-snapshot-nonce",
+};
 export const MANAGED_SNAPSHOT_PATH = "/v1/managed-snapshot";
-export type ManagedSnapshotLocalBoundary = Omit<
-	ManagedTransferPageBoundary,
-	"requestNonce" | "requestBytes"
-> & {
+export type ManagedSnapshotLocalBoundary = ManagedPeerLocalBoundary & {
 	readonly snapshotPage: ManagedSnapshotPagePlan;
 };
 
@@ -38,54 +34,20 @@ export function managedSnapshotTarget(context: Pick<ManagedTransferContext, "sco
 	return `${MANAGED_SNAPSHOT_PATH}?${query}`;
 }
 
-export function managedSnapshotRequestBytes(target: string): Buffer {
-	return Buffer.from(`GET ${target}`);
-}
-
-type OwnedDispatch = NonNullable<PeerHttpServerOptions["ownedDispatch"]>;
+export { managedPeerRequestBytes as managedSnapshotRequestBytes } from "./managed-peer-page.js";
 
 /** Publish only an exact local plan, with no peer-supplied permit context. */
 export function managedSnapshotPublisher(
 	db: Database,
 	boundary: ManagedSnapshotLocalBoundary,
-): OwnedDispatch {
+): ManagedPeerDispatch {
 	return async (request, publish) => {
-		const context = structuredClone(boundary.permission.context);
 		const plan = { ...boundary.snapshotPage };
-		const nonce = request.headers[NONCE_HEADER];
-		if (
-			boundary.enabled !== true ||
-			request.method !== "GET" ||
-			request.bodyBytes.length !== 0 ||
-			request.target !== managedSnapshotTarget(context) ||
-			typeof nonce !== "string" ||
-			!/^[a-f0-9]{32}$/u.test(nonce) ||
-			(await ed25519KeyId(request.peerPin)) !== context.receiver.keyId
-		)
-			throw new TransferPausedError(context.scopeId);
-
-		const { signal } = boundary.permission;
-		const admitted = {
-			enabled: true as const,
-			requestNonce: nonce,
-			requestBytes: managedSnapshotRequestBytes(request.target),
-			permission: {
-				...boundary.permission,
-				context,
-				signal: signal ? AbortSignal.any([signal, request.signal]) : request.signal,
-			},
-		};
+		const admitted = await admitManagedPeerRequest(request, boundary, snapshotRequest);
 		await publishManagedSnapshot(
 			db,
 			admitted,
-			({ bytes, timestamp, signature }) =>
-				publish({
-					status: 200,
-					headers: { "content-type": "application/json", "cache-control": "no-store" },
-					bodyBytes: Buffer.from(
-						JSON.stringify({ page: Buffer.from(bytes).toString("base64"), timestamp, signature }),
-					),
-				}),
+			(page) => publish(managedPeerPageResponse(page)),
 			plan,
 		);
 	};
@@ -96,40 +58,11 @@ async function pullSnapshotPage(
 	boundary: ManagedSnapshotLocalBoundary,
 	scanner?: Parameters<typeof applyManagedSnapshotWithPermit>[3],
 ) {
-	const context = boundary.permission.context;
-	const { sender, receiver, scopeId } = context;
-	if (receiver.deviceId !== endpoint.localDeviceId || sender.deviceId !== endpoint.peerDeviceId)
-		throw new TransferPausedError(scopeId);
-	const target = managedSnapshotTarget(context);
-	const requestNonce = randomBytes(16).toString("hex");
-	const factory = directNoiseConnectionFactory(endpoint);
-	const execute = createPeerHttpExecutor({
-		factory: {
-			async open(limits) {
-				const connection = await factory.open(limits);
-				const key = readAuthenticatedRelayNoisePeerPin(connection.duplex);
-				if (key && (await ed25519KeyId(key)) === sender.keyId) return connection;
-				const error = new TransferPausedError(scopeId);
-				await connection.dispose(error);
-				throw error;
-			},
-		},
-	});
-	const [status, reply] = await execute("GET", new URL(target, DIRECT_NOISE_LOGICAL_ORIGIN).href, {
-		headers: { [NONCE_HEADER]: requestNonce },
-		maxResponseBytes: MANAGED_TRANSFER_MAX_WIRE_BYTES,
-		signal: boundary.permission.signal,
-	});
-	const page = status === 200 && decodeManagedTransferEnvelope(reply);
-	if (!page) throw new TransferPausedError(scopeId);
+	const { page, admitted } = await readManagedPeerPage(endpoint, boundary, snapshotRequest);
 	return applyManagedSnapshotWithPermit(
 		endpoint.db,
 		page,
-		{
-			...boundary,
-			requestNonce,
-			requestBytes: managedSnapshotRequestBytes(target),
-		},
+		admitted,
 		scanner,
 		boundary.snapshotPage.nextPageToken,
 	);

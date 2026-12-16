@@ -20,11 +20,18 @@ import {
 import { managedTransferWindowRecord } from "../../core/src/coordinator-managed-transfer-window.js";
 import type { CoordinatorStore } from "../../core/src/coordinator-store-contract.js";
 import { D1CoordinatorStore, type D1DatabaseLike } from "../../core/src/d1-coordinator-store.js";
+import { directNoiseConnectionFactory } from "../../core/src/direct-noise-client.js";
+import { DIRECT_NOISE_LOGICAL_ORIGIN } from "../../core/src/direct-noise-upgrade.js";
 import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
 import {
 	installAuthoritativeLegacySourceHistory,
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 } from "../../core/src/legacy-source-history-store.js";
+import {
+	managedOperationTarget,
+	pullManagedDirectOperations,
+} from "../../core/src/managed-operation-peer-http.js";
+import { managedPeerRequestBytes } from "../../core/src/managed-peer-page.js";
 import { publishManagedSnapshot } from "../../core/src/managed-snapshot-page.js";
 import {
 	managedSnapshotRequestBytes,
@@ -37,6 +44,7 @@ import {
 	getOrCreateOpaqueProjectAssignment,
 	persistPrivateProjectAssignment,
 } from "../../core/src/opaque-project-assignment.js";
+import { createPeerHttpExecutor } from "../../core/src/peer-http-client.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { arrivalDestination } from "../../core/src/space-migration-restamp.js";
 import { buildAuthHeaders, verifySignature } from "../../core/src/sync-auth.js";
@@ -629,4 +637,180 @@ it.each(["SQLite", "native D1"] as const)(
 			).rejects.toThrow("fixture connection interrupted during handoff");
 			expect(await fixture.readPermits()).toEqual([{ requester: "sender", completed: 0 }]);
 		}),
+);
+
+type OperationsScenario = "complete" | "missing plan" | "missing drain storage";
+
+async function prepareOperations(f: Peers, fixture: CoordinatorFixture) {
+	const data = await planPages(f, fixture);
+	const db = f.remote.store.db;
+	const op = f.seed("remote", "managed-operations-fixture");
+	db.prepare(`UPDATE replication_ops SET scope_id=?,payload_json=json_set(payload_json,'$.scope_id',?)
+		WHERE op_id=?`).run(SCOPE, SCOPE, op.op_id);
+	db.prepare("UPDATE memory_items SET scope_id=? WHERE import_key=?").run(SCOPE, op.entity_id);
+	const window = {
+		kind: "operations",
+		afterCursor: null,
+		throughCursor: `${op.created_at}|${op.op_id}`,
+	} as const;
+	const requestHash = createHash("sha256")
+		.update(managedPeerRequestBytes(managedOperationTarget({ scopeId: SCOPE, window })))
+		.digest("hex");
+	const context = { ...data.first, window, requestHash };
+	await storeAllowedTransferWindow(fixture.sql, context);
+	return { ...data, context };
+}
+
+async function exerciseOperations(
+	f: Peers,
+	fixture: CoordinatorFixture,
+	scenario: OperationsScenario,
+) {
+	const { sender, receiver, senderKeys, context } = await prepareOperations(f, fixture);
+	if (scenario === "missing drain storage")
+		await fixture.sql.run("DROP TABLE coordinator_managed_transfer_drains");
+	const coordinator = createCoordinatorApp({
+		managedTransfers: { enabled: true, coordinatorId: COORDINATOR },
+		runtime: { adminSecret: () => null, now: () => new Date().toISOString() },
+		requestVerifier: (request) =>
+			verifySignature({ ...request, bodyBytes: Buffer.from(request.bodyBytes) }),
+		storeFactory: fixture.storeFactory,
+	});
+	const senderDone = Promise.withResolvers<void>();
+	void senderDone.promise.catch(() => {});
+	const calls: string[] = [];
+	const boundary = (role: "sender" | "receiver") => ({
+		enabled: true as const,
+		permission: {
+			config: {
+				syncCoordinatorUrl: COORDINATOR,
+				syncCoordinatorGroups: [GROUP],
+				syncCoordinatorTimeoutS: 3,
+			},
+			context,
+			device: role === "sender" ? sender : receiver,
+			keysDir: role === "sender" ? senderKeys : f.remote.peerKeysDir,
+			endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
+			readRevisionFloor: () => context.authorityRevision,
+			fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+				const response = await coordinator.fetch(new Request(input, init));
+				const action = JSON.parse(String(init?.body)).permit?.action;
+				calls.push(`${role}:${action}:${response.status}`);
+				if (role === "sender" && action === "complete")
+					await recordSenderCommand(response, init, {
+						continuation: false,
+						observed: { continuation: undefined },
+						completion: senderDone,
+					});
+				return response;
+			},
+		},
+	});
+	const server = createGuardedSyncServer({
+		directNoise: {
+			storeFactory: f.remote.storeFactory,
+			keysDir: senderKeys,
+			managedOperations: {
+				enabled: true,
+				loadPlan: async (deviceId, target) => {
+					if (
+						scenario === "missing plan" ||
+						deviceId !== receiver.deviceId ||
+						target !== managedOperationTarget(context)
+					)
+						return null;
+					return {
+						boundary: boundary("sender"),
+						read: {
+							deviceId: sender.deviceId,
+							scopeId: SCOPE,
+							generation: 2,
+							snapshotId: SNAPSHOT,
+							baselineCursor: null,
+						},
+					};
+				},
+			},
+		},
+	})({}, () => {
+		throw new Error("Legacy fallback on the managed operations listener");
+	});
+	const listening = once(server, "listening");
+	server.listen(0, "127.0.0.1");
+	await listening;
+	try {
+		const port = (server.address() as AddressInfo).port;
+		const endpoint = {
+			db: f.client.db,
+			host: "127.0.0.1",
+			port,
+			localDeviceId: receiver.deviceId,
+			peerDeviceId: sender.deviceId,
+			expectedPin: sender.publicKey,
+			keysDir: f.remote.peerKeysDir,
+		};
+		expect((await fetch(`http://127.0.0.1:${port}/v1/ops`)).status).toBe(404);
+		const legacyRequest = createPeerHttpExecutor({
+			factory: directNoiseConnectionFactory(endpoint),
+		});
+		expect(await legacyRequest("GET", `${DIRECT_NOISE_LOGICAL_ORIGIN}/v1/ops`)).toEqual([
+			404,
+			null,
+		]);
+		expect(calls).toEqual([]);
+		const delivery = pullManagedDirectOperations(endpoint, boundary("receiver"), f.client.scanner);
+		if (scenario === "complete") {
+			await expect(delivery).resolves.toMatchObject({
+				result: { applied: 1 },
+				permitCompleted: true,
+			});
+			await senderDone.promise;
+			expect(calls.toSorted()).toEqual([
+				"receiver:acquire:200",
+				"receiver:complete:200",
+				"sender:acquire:200",
+				"sender:complete:200",
+			]);
+		} else {
+			await expect(delivery).rejects.toThrow();
+			expect(calls).toEqual(scenario === "missing drain storage" ? ["sender:acquire:503"] : []);
+		}
+		await assertOperationState(f, fixture, scenario);
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+}
+
+async function assertOperationState(
+	f: Peers,
+	fixture: CoordinatorFixture,
+	scenario: OperationsScenario,
+) {
+	const delivered = scenario === "complete";
+	expect(
+		f.client.db.prepare("SELECT title FROM memory_items WHERE scope_id=?").pluck().all(SCOPE),
+	).toEqual(delivered ? ["managed-operations-fixture"] : []);
+	expect(
+		f.client.db
+			.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id=?")
+			.all(SCOPE),
+	).toEqual([]);
+	expect(await fixture.readPermits()).toEqual(
+		delivered
+			? [
+					{ requester: "receiver", completed: 1 },
+					{ requester: "sender", completed: 1 },
+				]
+			: [],
+	);
+}
+
+it.each(
+	(["SQLite", "native D1"] as const).flatMap((engine) =>
+		(["complete", "missing plan", "missing drain storage"] as const).map(
+			(scenario) => [engine, scenario] as const,
+		),
+	),
+)("%s scoped incremental Noise delivery: %s", (engine, scenario) =>
+	withCoordinatorFixture(engine, (f, fixture) => exerciseOperations(f, fixture, scenario)),
 );
