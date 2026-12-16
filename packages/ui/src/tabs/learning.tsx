@@ -1,0 +1,321 @@
+import { render } from "preact";
+import { AccountRequestError } from "../lib/api/account";
+import {
+	type Decision,
+	decideLesson,
+	type LearningDecisionRequest,
+	type LearningDetail,
+	type LearningPage,
+	type LearningRequest,
+	learningDetail,
+	learningPage,
+} from "../lib/api/learning";
+import { loadProjectScopeInventory } from "../lib/api/sync";
+import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-request";
+import { LearningDetailView, LearningQueue } from "./learning-view";
+
+type Decide = LearningDecisionRequest;
+type Detail = Extract<LearningRequest["operation"], { kind: "detail" | "preview" }>;
+type Request = ReturnType<typeof createReadDeadline>;
+const STALE = "The evidence changed or is no longer available. Review the current queue.";
+
+async function reviewProjects(signal: AbortSignal) {
+	const projects = new Map<string, string>();
+	for (let offset = 0; ; ) {
+		const page = await loadProjectScopeInventory({ limit: 250, offset, signal });
+		for (const {
+			repository_identity: identity,
+			display_project: label,
+			read_only,
+		} of page.projects) {
+			if (!read_only && typeof identity === "string" && identity.trim())
+				projects.set(identity, label);
+		}
+		if (!page.has_more) return projects;
+		if (!Number.isSafeInteger(page.limit) || page.limit < 1)
+			throw new Error("Invalid project page");
+		offset += page.limit;
+	}
+}
+
+function failure(error: unknown, pending: Decide | null) {
+	const status = error instanceof AccountRequestError ? error.status : 0;
+	if (status === 409) return { message: STALE, pending: null, stale: true };
+	if (status === 401 || status === 403 || status === 404)
+		return {
+			message: "Learning is available only in the local viewer with account access.",
+			pending: null,
+		};
+	if (pending && (!status || status >= 500))
+		return {
+			message: "Could not confirm the decision. Retry to check whether it was saved.",
+			pending,
+		};
+	if (pending)
+		return {
+			message: "The decision was rejected. Refresh and review the lesson again.",
+			pending: null,
+		};
+	return { message: "Could not load Learning. Refresh to try again.", pending: null };
+}
+
+class LearningTab {
+	private projects = new Map<string, string>();
+	private repository = "";
+	private page: LearningPage | null = null;
+	private pageAfter?: string;
+	private detail: LearningDetail | null = null;
+	private pending: Decide | null = null;
+	private active: Request | null = null;
+	private polling: Request | null = null;
+	private message = "";
+
+	constructor(private mount: HTMLElement) {}
+
+	private paint({ focusDetail = true } = {}) {
+		const { page, detail, pending, active } = this;
+		render(
+			<section
+				className="card learning-review"
+				aria-labelledby="learning-heading"
+				aria-busy={!!active}
+			>
+				<h2 id="learning-heading">Learning</h2>
+				<div className="section-actions learning-toolbar">
+					<label>
+						Project{" "}
+						<select
+							className="native-select"
+							value={this.repository}
+							onChange={(event) => {
+								this.repository = event.currentTarget.value;
+								void this.refresh();
+							}}
+						>
+							<option value="">Select a project</option>
+							{Array.from(this.projects, ([identity, label]) => (
+								<option key={identity} value={identity}>
+									{label} · {identity}
+								</option>
+							))}
+						</select>
+					</label>
+					<button type="button" className="settings-button" onClick={() => void this.refresh()}>
+						Refresh Learning
+					</button>
+				</div>
+				<p role="status">{active ? "Loading Learning…" : this.message}</p>
+				{pending && !active && (
+					<button
+						type="button"
+						className="settings-button"
+						onClick={() => void this.submit(pending)}
+					>
+						Retry decision
+					</button>
+				)}
+				{page && (
+					<LearningQueue
+						page={page}
+						open={(displayRevision) => void this.show({ kind: "detail", displayRevision })}
+						more={() => void this.loadPage(page.next ?? undefined)}
+					/>
+				)}
+				{detail && (
+					<>
+						<button type="button" className="settings-button" onClick={() => void this.loadPage()}>
+							Back to queue
+						</button>
+						<LearningDetailView
+							detail={detail}
+							decide={(decision) => this.decide(decision)}
+							preview={() =>
+								void this.show({
+									kind: "preview",
+									displayRevision: detail.displayRevision,
+									expectedVersion: detail.state.version,
+								})
+							}
+						/>
+					</>
+				)}
+			</section>,
+			this.mount,
+		);
+		if (detail && focusDetail) this.mount.querySelector<HTMLElement>("#learning-detail")?.focus();
+	}
+
+	private clear() {
+		this.active?.abort();
+		this.active?.dispose();
+		this.polling?.abort();
+		this.polling?.dispose();
+		this.polling = null;
+		this.active = this.page = this.detail = this.pending = null;
+		this.message = "";
+	}
+
+	private async run(work: (signal: AbortSignal) => Promise<void>, parent?: AbortSignal) {
+		const read = createReadDeadline(undefined, parent);
+		const recover = this.message !== STALE;
+		this.active = read;
+		this.paint();
+		try {
+			await waitForAbort(work(read.signal), read.signal);
+			return this.active === read && !read.signal.aborted;
+		} catch (error) {
+			if (this.active !== read || parent?.aborted) return false;
+			const result = failure(error, this.pending);
+			this.message = result.message;
+			this.pending = result.pending;
+			if (result.stale && recover) return this.refresh(parent, STALE);
+			return false;
+		} finally {
+			read.dispose();
+			if (this.active === read) {
+				this.active = null;
+				this.paint();
+			}
+		}
+	}
+
+	private async list(signal: AbortSignal, after?: string) {
+		const page = await learningPage(
+			{ repositoryIdentity: this.repository, operation: { kind: "list", after } },
+			signal,
+		);
+		if (!signal.aborted) {
+			this.page = page;
+			this.pageAfter = after;
+		}
+	}
+
+	private loadPage(after?: string) {
+		this.clear();
+		return this.run((signal) => this.list(signal, after));
+	}
+
+	refresh(parent?: AbortSignal, notice = "") {
+		this.clear();
+		this.message = notice;
+		return this.run(async (signal) => {
+			const projects = await reviewProjects(signal);
+			if (signal.aborted) return;
+			this.projects = projects;
+			if (projects.has(this.repository)) await this.list(signal);
+			else {
+				this.repository = "";
+				this.message = projects.size
+					? "Choose a project to review its lessons."
+					: "No projects with a repository identity are available.";
+			}
+		}, parent);
+	}
+
+	private async revalidatePage(signal: AbortSignal, parent?: AbortSignal) {
+		if (!this.page) return this.refresh(parent);
+		const projects = await waitForAbort(reviewProjects(signal), signal);
+		signal.throwIfAborted();
+		if (!projects.has(this.repository)) return this.refresh(parent);
+		this.projects = projects;
+		await waitForAbort(this.list(signal, this.pageAfter), signal);
+		signal.throwIfAborted();
+		this.paint({ focusDetail: false });
+		return true;
+	}
+
+	async revalidate(parent?: AbortSignal): Promise<boolean> {
+		// A poll must never replace a foreground operation or discard its retry payload.
+		if (this.active || this.pending || this.polling || parent?.aborted) return true;
+		const previous = this.detail;
+		const read = createReadDeadline(undefined, parent);
+		this.polling = read;
+		try {
+			if (!previous) return await this.revalidatePage(read.signal, parent);
+			const operation = { kind: "detail" as const, displayRevision: previous.displayRevision };
+			const fresh = await waitForAbort(
+				learningDetail(this.repository, operation, read.signal),
+				read.signal,
+			);
+			if (this.polling !== read) return false;
+			read.signal.throwIfAborted();
+			if (
+				fresh.state.version !== previous.state.version ||
+				fresh.channel !== previous.channel ||
+				JSON.stringify(fresh.claims) !== JSON.stringify(previous.claims)
+			)
+				return this.refresh(parent, STALE);
+			this.detail = fresh;
+			this.paint({ focusDetail: false });
+			return true;
+		} catch (error) {
+			// A refresh deadline invalidates the displayed evidence. Navigation cancels ownership instead.
+			if (this.polling !== read || (parent?.aborted && !isReadTimeout(parent.reason))) return false;
+			const result = failure(error, null);
+			if (result.stale) return this.refresh(parent, STALE);
+			this.clear();
+			this.message = result.message;
+			this.paint({ focusDetail: false });
+			return false;
+		} finally {
+			read.dispose();
+			if (this.polling === read) this.polling = null;
+		}
+	}
+
+	private show(operation: Detail) {
+		this.clear();
+		return this.run((signal) => this.readDetail(operation, signal));
+	}
+
+	private async readDetail(operation: Detail, signal: AbortSignal) {
+		const detail = await learningDetail(this.repository, operation, signal);
+		if (!signal.aborted) this.detail = detail;
+	}
+
+	private decide(decision: Decision) {
+		const { detail } = this;
+		if (detail?.channel !== "review" || this.active) return;
+		const approvalToken = decision.action === "approve" ? detail.approvalToken : undefined;
+		if (decision.action === "approve" && !approvalToken) return;
+		const requestToken = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+			byte.toString(16).padStart(2, "0"),
+		).join("");
+		void this.submit({
+			kind: "decide",
+			decision,
+			requestToken,
+			displayRevision: detail.displayRevision,
+			expectedVersion: detail.state.version,
+			approvalToken: approvalToken ?? undefined,
+		});
+	}
+
+	private submit(operation: Decide) {
+		this.clear();
+		this.pending = operation;
+		return this.run(async (signal) => {
+			await decideLesson(this.repository, operation, signal);
+			if (signal.aborted) return;
+			this.pending = null;
+			this.message = "Decision saved.";
+			if (operation.decision.action === "correct" || operation.decision.action === "narrow")
+				await this.readDetail(
+					{ kind: "detail", displayRevision: operation.displayRevision },
+					signal,
+				);
+			else await this.list(signal);
+		});
+	}
+
+	leave() {
+		this.clear();
+		this.projects.clear();
+		this.repository = "";
+		render(null, this.mount);
+	}
+}
+
+export function createLearningTab(mount: HTMLElement) {
+	return new LearningTab(mount);
+}
