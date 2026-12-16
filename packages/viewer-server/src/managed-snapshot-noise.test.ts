@@ -226,7 +226,12 @@ async function planPages(f: Peers, fixture: CoordinatorFixture) {
 	return { first, second, token, ids, sender, receiver, senderKeys };
 }
 
-type Scenario = "complete" | "denied continuation" | "sender plan drift" | "receiver rollback";
+type Scenario =
+	| "complete"
+	| "denied continuation"
+	| "sender plan drift"
+	| "receiver rollback"
+	| "receiver commit failure";
 
 async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
 	const data = await planPages(f, fixture);
@@ -303,16 +308,27 @@ async function recordSenderCommand(
 	else options.completion.reject(new Error("Sender completion refused"));
 }
 
+function configureReceiverFailure(db: Peers["client"]["db"], scenario: Scenario) {
+	if (scenario === "receiver rollback") {
+		db.exec(`CREATE TRIGGER fixture_snapshot_rollback AFTER INSERT ON memory_items
+			BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;`);
+	}
+	if (scenario === "receiver commit failure") {
+		db.exec(`CREATE TEMP TABLE fixture_parent (id INTEGER PRIMARY KEY);
+			CREATE TEMP TABLE fixture_child (parent_id INTEGER REFERENCES fixture_parent(id)
+				DEFERRABLE INITIALLY DEFERRED);
+			CREATE TEMP TRIGGER fixture_snapshot_commit AFTER INSERT ON main.memory_items
+			BEGIN INSERT INTO fixture_child VALUES (1); END;`);
+	}
+}
+
 async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
 	const { plans, sender, receiver, senderKeys, ids, observed, completed } = await buildPlans(
 		f,
 		fixture,
 		scenario,
 	);
-	if (scenario === "receiver rollback") {
-		f.client.db.exec(`CREATE TRIGGER fixture_snapshot_rollback AFTER INSERT ON memory_items
-			BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;`);
-	}
+	configureReceiverFailure(f.client.db, scenario);
 	const byTarget = new Map(
 		plans.map((plan) => {
 			const senderPlan = plan("sender");
@@ -360,7 +376,9 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 			expect((await delivery).map(({ applied }) => applied)).toEqual([1, 1]);
 			await Promise.all(completed.map(({ promise }) => promise));
 		} else {
-			await expect(delivery).rejects.toThrow();
+			await expect(delivery).rejects.toThrow(
+				scenario === "receiver commit failure" ? /FOREIGN KEY/u : undefined,
+			);
 			if (scenario === "denied continuation") expect(observed.continuation).toBe("deny");
 			if (scenario !== "sender plan drift") await completed[0].promise;
 		}
@@ -369,6 +387,7 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 			"denied continuation": 1,
 			"sender plan drift": 0,
 			"receiver rollback": 0,
+			"receiver commit failure": 0,
 		}[scenario];
 		expect(
 			f.client.db
@@ -385,7 +404,10 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 		const roles = scenario === "sender plan drift" ? ["sender"] : ["receiver", "sender"];
 		expect(await fixture.readPermits()).toEqual(
 			roles.flatMap((requester) =>
-				Array.from({ length: cycles }, () => ({ requester, completed: 1 })),
+				Array.from({ length: cycles }, () => ({
+					requester,
+					completed: Number(requester !== "receiver" || scenario !== "receiver commit failure"),
+				})),
 			),
 		);
 	} finally {
@@ -415,9 +437,15 @@ async function withCoordinatorFixture(
 
 it.each(
 	(["SQLite", "native D1"] as const).flatMap((engine) =>
-		(["complete", "denied continuation", "sender plan drift", "receiver rollback"] as const).map(
-			(scenario) => [engine, scenario] as const,
-		),
+		(
+			[
+				"complete",
+				"denied continuation",
+				"sender plan drift",
+				"receiver rollback",
+				"receiver commit failure",
+			] as const
+		).map((scenario) => [engine, scenario] as const),
 	),
 )("%s scoped snapshot delivery: %s", (engine, scenario) =>
 	withCoordinatorFixture(engine, (f, fixture) => exercisePages(f, fixture, scenario)),
