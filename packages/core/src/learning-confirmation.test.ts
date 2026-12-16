@@ -1,0 +1,326 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beginLearningAccess } from "./learning-access.js";
+import {
+	learningConfirmationAdapter,
+	previewLearningConfirmation,
+	recordLearningConfirmation,
+} from "./learning-confirmation.js";
+import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
+import { runLearningShadowBatch } from "./learning-shadow-worker.js";
+import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
+import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
+import { MemoryStore } from "./store.js";
+
+const REPO = "fixture/confirmation";
+const OTHER = "fixture/unrelated";
+const CLOCK = "2026-06-01T00:00:00.000Z";
+const EXCERPT = "Use the explicitly confirmed passage 🛠.";
+const PREFIX = "Unconfirmed prefix. ";
+const SUFFIX = " Unconfirmed suffix.";
+const PREPARATION = {
+	coordinatorId: "fixture",
+	groupId: "team",
+	generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+};
+const SCOPE = {
+	version: 1,
+	projectKey: REPO,
+	taskKey: "fixture-task",
+	branch: null,
+	tool: null,
+	toolVersion: null,
+	environment: null,
+	validFrom: CLOCK,
+	validUntil: null,
+};
+
+let directory: string;
+let path: string;
+let store: MemoryStore;
+const open = () => new MemoryStore(path, { keysDir: join(directory, "keys") });
+const adapter = () => learningConfirmationAdapter(store, REPO);
+const receipts = () => store.db.prepare("SELECT * FROM project_learning_confirmations").all();
+const preview = (input: LearningConfirmationInput) => previewLearningConfirmation(store, input);
+const confirm = (input: LearningConfirmationInput, token = preview(input)) =>
+	recordLearningConfirmation(store, input, token);
+
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(CLOCK));
+	directory = mkdtempSync(join(tmpdir(), "learning-confirmation-"));
+	path = join(directory, "fixture.sqlite");
+	store = open();
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+	if (store.db.open) store.close();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+function memory(
+	options: { repository?: string; actor?: string; text?: string; origin?: string } = {},
+) {
+	const sessionId = store.db
+		.prepare("INSERT INTO sessions(started_at, metadata_json) VALUES (?, ?)")
+		.run(
+			CLOCK,
+			JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: options.repository ?? REPO }),
+		).lastInsertRowid;
+	const id = store.remember(
+		Number(sessionId),
+		"decision",
+		`Fixture ${sessionId}`,
+		options.text ?? `${PREFIX}${EXCERPT}${SUFFIX}`,
+		0.8,
+		[],
+		{
+			actor_id: options.actor ?? store.actorId,
+			visibility: "private",
+			origin_kind: options.origin,
+		},
+		{ replicate: false },
+	);
+	const item = store.get(id);
+	if (!item?.import_key) throw new Error("missing fixture source");
+	return { id, memoryImportKey: item.import_key, memoryRev: item.rev };
+}
+
+function input(item = memory()): LearningConfirmationInput {
+	return {
+		repositoryIdentity: REPO,
+		memoryId: item.id,
+		memoryRev: item.memoryRev,
+		field: "body_text",
+		start: PREFIX.length,
+		end: PREFIX.length + EXCERPT.length,
+		expectedExcerpt: EXCERPT,
+		kind: "explicit_request",
+		applicability: SCOPE,
+		requestKey: `request-${item.id}`,
+	};
+}
+
+it("stores no passage or raw request key and keeps exact retries on one event and root", () => {
+	const item = memory();
+	const request = input(item);
+	const spoofed = {
+		...request,
+		owner: "other-owner",
+		eventId: "caller-event",
+		rootInteractionId: "caller-root",
+	};
+	const ids = confirm(spoofed);
+	expect(ids.eventId).toMatch(/^confirmation:[a-f0-9]{64}$/);
+	expect(ids.rootInteractionId).toMatch(/^[a-f0-9]{64}$/);
+	expect(ids.eventId).not.toBe(ids.rootInteractionId);
+	store.close();
+	store = open();
+	expect(confirm(request)).toEqual(ids);
+	expect(receipts()).toHaveLength(1);
+	expect(JSON.stringify(receipts())).not.toContain(EXCERPT);
+	expect(JSON.stringify(receipts())).not.toContain(request.requestKey);
+	expect(JSON.stringify(receipts())).not.toContain(spoofed.owner);
+	expect(() => confirm({ ...request, kind: "correction" })).toThrow(
+		"learning_confirmation_conflict",
+	);
+	expect(() => confirm({ ...request, requestKey: "different-request" })).toThrow(
+		"learning_confirmation_conflict",
+	);
+	assertStoreUsableByThisCodemem(store.db, SCHEMA_MIGRATIONS.slice(0, 4));
+});
+
+it.each([
+	[
+		"wrong repository",
+		(request: LearningConfirmationInput) => ({
+			...request,
+			repositoryIdentity: OTHER,
+			applicability: { ...SCOPE, projectKey: OTHER },
+		}),
+	],
+	[
+		"stale revision",
+		(request: LearningConfirmationInput) => ({ ...request, memoryRev: request.memoryRev + 1 }),
+	],
+	[
+		"wrong excerpt",
+		(request: LearningConfirmationInput) => ({
+			...request,
+			expectedExcerpt: EXCERPT.toLowerCase(),
+		}),
+	],
+	[
+		"wrong offsets",
+		(request: LearningConfirmationInput) => ({
+			...request,
+			start: request.start + 1,
+			end: request.end + 1,
+		}),
+	],
+	[
+		"wrong scope",
+		(request: LearningConfirmationInput) => ({
+			...request,
+			applicability: { ...SCOPE, projectKey: OTHER },
+		}),
+	],
+])("rejects a confirmation with %s", (_label, change) => {
+	expect(() => confirm(change(input()))).toThrow();
+	expect(receipts()).toEqual([]);
+});
+
+it("does not confer access for an unavailable source or infer a confirmation from a copy or approval", async () => {
+	const confirmed = memory();
+	const copy = memory({ origin: "explicit_approval" });
+	const unavailable = memory({ repository: OTHER });
+	const otherOwner = memory({ actor: "different-actor" });
+	expect(() => confirm(input(unavailable))).toThrow("learning_sources_unavailable");
+	expect(() => confirm(input(otherOwner))).toThrow("learning_sources_unavailable");
+	confirm({ ...input(confirmed), kind: "correction" });
+	const { worker } = adapter();
+	expect(worker.trustedLinks(copy)).toEqual([]);
+	const provider = vi.fn(() => "record" as const);
+	expect(
+		await runLearningShadowBatch(store, {
+			enabled: true,
+			repositoryIdentity: REPO,
+			provider,
+			...worker,
+		}),
+	).toMatchObject({ coverage: { recorded: 1, verified: 1 } });
+	expect(provider).toHaveBeenCalledExactlyOnceWith(EXCERPT, expect.any(AbortSignal));
+	expect(store.db.prepare("SELECT origin FROM learning_claim_revisions").pluck().all()).toEqual([
+		"correction",
+	]);
+});
+
+it("revisits an unknown revision on the next forward pass after confirmation", async () => {
+	const request = input();
+	const provider = vi.fn(() => "record" as const);
+	const scan = () =>
+		runLearningShadowBatch(store, {
+			enabled: true,
+			repositoryIdentity: REPO,
+			provider,
+			...adapter().worker,
+		});
+	expect((await scan()).coverage.unknown).toBe(1);
+	expect(provider).not.toHaveBeenCalled();
+	const token = preview(request);
+	confirm(request, token);
+	store.close();
+	store = open();
+	expect((await scan()).coverage.recorded).toBe(1);
+	confirm(request, token);
+	expect((await scan()).coverage.recorded).toBe(0);
+	expect(provider).toHaveBeenCalledExactlyOnceWith(EXCERPT, expect.any(AbortSignal));
+});
+
+it("invalidates a receipt on same-revision edits even when the passage is restored", () => {
+	const item = memory();
+	const request = input(item);
+	confirm(request);
+	const update = store.db.prepare("UPDATE memory_items SET body_text = ? WHERE id = ?");
+	update.run(`${PREFIX}${EXCERPT.toLowerCase()}${SUFFIX}`, item.id);
+	expect(receipts()).toEqual([]);
+	update.run(`${PREFIX}${EXCERPT}${SUFFIX}`, item.id);
+	expect(adapter().worker.trustedLinks(item)).toEqual([]);
+	expect(() => confirm(request)).toThrow("learning_sources_unavailable");
+});
+
+it.each(["source", "shared root", "shared event"] as const)(
+	"purges the receipt and bars old requests on raw %s erasure",
+	(change) => {
+		const item = memory();
+		const request = input(item);
+		const ids = confirm(request);
+		const alias = memory({ repository: OTHER });
+		beginLearningAccess(store, OTHER).readSource(
+			{ ...alias, field: "body_text", start: request.start, end: request.end },
+			{
+				eventId: change === "shared event" ? ids.eventId : "alias-event",
+				rootInteractionId: change === "shared root" ? ids.rootInteractionId : "alias-root",
+			},
+		);
+		const raw = new Database(path, { fileMustExist: true });
+		try {
+			raw.pragma("foreign_keys = OFF");
+			raw.pragma("recursive_triggers = OFF");
+			raw.pragma("trusted_schema = OFF");
+			raw
+				.prepare("DELETE FROM memory_items WHERE id = ?")
+				.run(change === "source" ? item.id : alias.id);
+		} finally {
+			raw.close();
+		}
+		expect(receipts()).toEqual([]);
+		expect(adapter().worker.trustedLinks(item)).toEqual([]);
+		expect(() => confirm(request)).toThrow("learning_sources_unavailable");
+	},
+);
+
+it("purges a withdrawn receipt and its replay guard in the same transaction", () => {
+	const item = memory();
+	const request = input(item);
+	const original = confirm(request);
+	const changeScope = store.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?");
+	expect(() =>
+		store.db.transaction(() => {
+			changeScope.run("withdrawn", item.id);
+			expect(receipts()).toEqual([]);
+			throw new Error("rollback withdrawal");
+		})(),
+	).toThrow("rollback withdrawal");
+	expect(receipts()).toHaveLength(1);
+	expect(confirm(request)).toEqual(original);
+	changeScope.run("withdrawn", item.id);
+	expect(receipts()).toEqual([]);
+	changeScope.run("local-default", item.id);
+	expect(() => confirm(request)).toThrow("learning_sources_unavailable");
+	expect(() => confirm({ ...request, requestKey: "same-withdrawn-revision" })).toThrow(
+		"learning_sources_unavailable",
+	);
+});
+
+it("rejects a delayed request after the original actor returns in a new generation", () => {
+	const request = input();
+	ensureLocalIdentitySwitchSchema(store.db);
+	const switchIdentity = store.db.prepare(`INSERT INTO local_identity_generation
+		(id, actor_id, generation, updated_at) VALUES (1, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET actor_id = excluded.actor_id, generation = excluded.generation`);
+	switchIdentity.run(store.actorId, 1, CLOCK);
+	const token = preview(request);
+	switchIdentity.run("other-actor", 2, CLOCK);
+	switchIdentity.run(store.actorId, 3, CLOCK);
+	expect(() => confirm(request, token)).toThrow("learning_sources_unavailable");
+	expect(confirm(request).eventId).toBeTruthy();
+});
+
+it("purges confirmed evidence on conversion and requires a new revision and act afterward", () => {
+	const item = memory();
+	const request = input(item);
+	const original = confirm(request);
+	store.close();
+	prepareOfflineScopeServingStore(path, PREPARATION, []);
+	store = open();
+	expect(receipts()).toEqual([]);
+	expect(adapter().worker.trustedLinks(item)).toEqual([]);
+	expect(() => confirm(request)).toThrow("learning_sources_unavailable");
+	expect(() => confirm({ ...request, requestKey: "same-converted-revision" })).toThrow(
+		"learning_sources_unavailable",
+	);
+	store.db.prepare("UPDATE memory_items SET rev = rev + 1 WHERE id = ?").run(item.id);
+	const newRevision = { ...item, memoryRev: item.memoryRev + 1 };
+	const fresh = confirm({ ...input(newRevision), requestKey: "fresh-after-conversion" });
+	expect(fresh.eventId).not.toBe(original.eventId);
+	expect(adapter().worker.trustedLinks(newRevision)).toMatchObject([
+		{ ...fresh, excerpt: EXCERPT },
+	]);
+});

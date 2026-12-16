@@ -881,6 +881,9 @@ it("installs migration 2 on a store that transitioned before it had learning era
 	store.db.exec(`
 		DROP TABLE project_learning_delivery_channels;
 		DROP TABLE project_learning_delivery_slots;
+		DROP TRIGGER project_learning_purge_erased_confirmation;
+		DROP TRIGGER project_learning_purge_changed_confirmation;
+		DROP TABLE project_learning_confirmations;
 		DROP TRIGGER project_learning_review_added_passage;
 		DROP TRIGGER project_learning_review_purge_claim;
 		DROP TABLE project_learning_review_decisions;
