@@ -292,7 +292,8 @@ function writeClaim(
 	checkpoint: Advance,
 ): Contribution | undefined {
 	const { source, proof } = work.binding;
-	const scope = activeScope(work.applicability, work.at);
+	const scope = activeScope(work.binding.confirmationScope ?? work.applicability, work.at);
+	if (work.binding.confirmationScope && !scope) throw new Error("learning_sources_unavailable");
 	if (work.decision === "scope" && !scope) {
 		access.writeCheckpoint(checkpoint, work.binding);
 		return;
@@ -314,26 +315,42 @@ function persist(
 	checkpoint: Advance,
 ): Contribution | { kind: "retry"; retry: StoredRetry } | undefined | null {
 	try {
-		switch (work.decision) {
-			case "record":
-			case "scope":
-				return writeClaim(access, key, work, checkpoint);
-			case "ignore":
-				access.writeCheckpoint(checkpoint);
-				return;
-			case "retry":
-				return {
-					kind: "retry",
-					retry: access.writeRetryCheckpoint(checkpoint, work.retry, work.binding, work.fallback),
-				};
-			default:
-				if (!access.writeCheckpoint(checkpoint, work.binding, { remember: true })) return;
-				return { kind: work.decision === "skip" ? "skipped" : "unknown", binding: work.binding };
-		}
+		const commit = () => persistDecision(access, key, work, checkpoint);
+		if ("binding" in work && "source" in work.binding)
+			return access.withCurrentConfirmation(work.binding, commit);
+		return commit();
 	} catch (error) {
-		if (!(error instanceof Error) || error.message !== "learning_sources_unavailable") throw error;
+		if (!unavailable(error)) throw error;
 		return null;
 	}
+}
+
+function persistDecision(
+	access: Access,
+	key: string,
+	work: Committable,
+	checkpoint: Advance,
+): Contribution | { kind: "retry"; retry: StoredRetry } | undefined {
+	switch (work.decision) {
+		case "record":
+		case "scope":
+			return writeClaim(access, key, work, checkpoint);
+		case "ignore":
+			access.writeCheckpoint(checkpoint);
+			return;
+		case "retry":
+			return {
+				kind: "retry",
+				retry: access.writeRetryCheckpoint(checkpoint, work.retry, work.binding, work.fallback),
+			};
+		default:
+			if (!access.writeCheckpoint(checkpoint, work.binding, { remember: true })) return;
+			return { kind: work.decision === "skip" ? "skipped" : "unknown", binding: work.binding };
+	}
+}
+
+function unavailable(error: unknown) {
+	return error instanceof Error && error.message === "learning_sources_unavailable";
 }
 
 function checkpoint(progress: Progress, cursor: Cursor, scanned?: Revision): Advance {
@@ -432,14 +449,15 @@ function saveWait(access: Access, progress: Progress, revision: Revision, wait: 
 	const cursor = { ...progress.cursor, retry: wait.retry };
 	try {
 		const expectedSlot = progress.inlineRetry ? null : progress.cursor.retry;
-		access.writeRetryCheckpoint(
-			{ ...checkpoint(progress, cursor, revision), expectedSlot },
-			wait.retry,
-			wait.binding,
+		access.withCurrentConfirmation(wait.binding, () =>
+			access.writeRetryCheckpoint(
+				{ ...checkpoint(progress, cursor, revision), expectedSlot },
+				wait.retry,
+				wait.binding,
+			),
 		);
 	} catch (error) {
-		if (error instanceof Error && error.message === "learning_sources_unavailable")
-			return { status: "conflict" };
+		if (unavailable(error)) return { status: "conflict" };
 		throw error;
 	}
 	return { progress: { generation: progress.generation + 1, cursor }, wait };

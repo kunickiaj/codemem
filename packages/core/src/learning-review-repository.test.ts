@@ -913,6 +913,9 @@ it.each([false, true])(
 		store.db.exec(`
 		DROP TABLE project_learning_delivery_channels;
 		DROP TABLE project_learning_delivery_slots;
+		DROP TRIGGER project_learning_purge_erased_confirmation;
+		DROP TRIGGER project_learning_purge_changed_confirmation;
+		DROP TABLE project_learning_confirmations;
 		DROP TRIGGER project_learning_purge_erased_retry;
 		DROP TRIGGER project_learning_purge_changed_retry;
 		DROP TABLE project_learning_retry_slots;
