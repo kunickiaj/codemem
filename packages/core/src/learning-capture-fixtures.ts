@@ -1,4 +1,6 @@
 export const rewindCorrections = `
+	DROP TABLE local_adaptive_learning;
+	DELETE FROM schema_migrations WHERE id = 12;
 	DROP TABLE project_learning_digest_members;
 	DELETE FROM schema_migrations WHERE id = 11;
 	DROP TRIGGER project_learning_purge_replacement;

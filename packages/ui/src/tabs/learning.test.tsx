@@ -197,6 +197,74 @@ it.each(["heading", "preferences"] as const)(
 	},
 );
 
+it("shows one global switch before project selection and uses the latest binding to turn it off", async () => {
+	preferences.mockReturnValueOnce(json({ ...muted, adaptive: { enabled: false, binding: id } }));
+	await act(async () => {
+		await tab.refresh();
+	});
+	const control = () => root.querySelector<HTMLInputElement>('input[role="switch"]');
+	expect(root.querySelectorAll('[role="switch"]')).toHaveLength(1);
+	expect(control()?.checked).toBe(false);
+	preferences.mockReturnValueOnce(json({ ...muted, adaptive: { enabled: true, binding: token } }));
+	await act(async () => control()?.click());
+	await shown("Adaptive learning is on.");
+	expect(control()?.checked).toBe(true);
+	expect(preferences).toHaveBeenLastCalledWith({
+		operation: { kind: "setAdaptive", binding: id, enabled: true },
+	});
+	preferences.mockReturnValueOnce(
+		json({ ...muted, adaptive: { enabled: false, binding: amended } }),
+	);
+	await act(async () => control()?.click());
+	await shown("Adaptive learning is off.");
+	expect(control()?.checked).toBe(false);
+	expect(preferences).toHaveBeenLastCalledWith({
+		operation: { kind: "setAdaptive", binding: token, enabled: false },
+	});
+});
+
+it("keeps the adaptive switch focusable and blocks repeat activation during a save", async () => {
+	preferences.mockReturnValueOnce(json({ ...muted, adaptive: { enabled: false, binding: id } }));
+	await act(async () => {
+		await tab.refresh();
+	});
+	const control = root.querySelector<HTMLInputElement>('input[role="switch"]');
+	if (!control) throw new Error("Missing adaptive switch");
+	let finish!: (response: Response) => void;
+	preferences.mockReturnValueOnce(
+		new Promise<Response>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	control.focus();
+	await act(async () => control.click());
+	expect(control.disabled).toBe(false);
+	expect(control.getAttribute("aria-disabled")).toBe("true");
+	await act(async () => control.click());
+	expect(control.checked).toBe(false);
+	expect(preferences).toHaveBeenCalledTimes(2);
+	await act(async () => finish(json({ ...muted, adaptive: { enabled: true, binding: token } })));
+	await shown("Adaptive learning is on.");
+	expect(document.activeElement).toBe(control);
+	expect(control.checked).toBe(true);
+	expect(control.getAttribute("aria-disabled")).not.toBe("true");
+});
+
+it("announces a stale adaptive change outside delivery preferences", async () => {
+	const initial = { ...muted, adaptive: { enabled: false, binding: id } };
+	preferences.mockReturnValueOnce(json(initial));
+	await act(async () => {
+		await tab.refresh();
+	});
+	preferences.mockReturnValueOnce(json({}, 409)).mockReturnValueOnce(json(initial));
+	await act(async () => root.querySelector<HTMLInputElement>('input[role="switch"]')?.click());
+	await shown("Adaptive learning changed");
+	const status = root.querySelector("#learning-preference-status");
+	expect(status?.textContent).toContain("Adaptive learning changed");
+	expect(status?.getAttribute("role")).toBe("status");
+	expect(status?.closest("fieldset")).toBeNull();
+});
+
 it("offers labeled, native owner preferences while no repository is selected", async () => {
 	await act(async () => {
 		await tab.refresh();
@@ -235,7 +303,7 @@ it("clears the previous owner's preferences after a stale write and reloads with
 	await act(async () => checkbox("Notices").click());
 	await vi.waitFor(() => expect(checkbox("Digests").checked).toBe(true));
 	expect(checkbox("Notices").checked).toBe(false);
-	expect(root.querySelector(".learning-preferences [role=status]")?.textContent).toContain(
+	expect(root.querySelector("#learning-preference-status")?.textContent).toContain(
 		"The local owner changed. Your preference was not saved.",
 	);
 	expect(

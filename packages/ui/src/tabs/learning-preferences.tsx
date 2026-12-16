@@ -15,6 +15,17 @@ const LABELS: Record<DeliveryChannel, string> = {
 };
 type Request = ReturnType<typeof createReadDeadline>;
 type Operation = LearningPreferenceRequest["operation"];
+function successMessage(operation: Operation) {
+	if (operation.kind === "preferences") return "";
+	if (operation.kind === "setPreference") return "Preference saved.";
+	return operation.enabled ? "Adaptive learning is on." : "Adaptive learning is off.";
+}
+
+function staleMessage(operation: Operation) {
+	return operation.kind === "setAdaptive"
+		? "Adaptive learning changed. Your preference was not saved."
+		: "The local owner changed. Your preference was not saved.";
+}
 
 export class LearningPreferenceControls {
 	private read: Request | null = null;
@@ -73,15 +84,15 @@ export class LearningPreferenceControls {
 			if (this[slot] !== request) return;
 			request.signal.throwIfAborted();
 			this.snapshot = snapshot;
-			this.message = slot === "write" ? "Preference saved." : "";
+			this.message = successMessage(operation);
 		} catch (error) {
 			if (this[slot] !== request || (parent?.aborted && !isReadTimeout(parent.reason))) return;
 			this.snapshot = null;
 			if (slot === "write" && error instanceof AccountRequestError && error.status === 409) {
 				changedOwner = true;
 				this.message = "";
-				this.writeOutcome = "The local owner changed. Your preference was not saved.";
-			} else this.message = "Could not check delivery preferences. Refresh Learning to try again.";
+				this.writeOutcome = staleMessage(operation);
+			} else this.message = "Could not check learning preferences. Refresh Learning to try again.";
 		} finally {
 			request.dispose();
 			if (this[slot] === request) {
@@ -92,61 +103,106 @@ export class LearningPreferenceControls {
 		}
 	}
 
-	private change(channel: DeliveryChannel, checked: boolean, ownerBinding: string) {
-		if (this.write || this.snapshot?.ownerBinding !== ownerBinding) return;
+	private change(
+		snapshot: LearningPreferences,
+		operation: Exclude<Operation, { kind: "preferences" }>,
+	) {
+		if (this.write || this.snapshot !== snapshot) return;
 		this.cancelRead();
 		const request = createReadDeadline();
 		this.write = request;
 		this.writeOutcome = "";
-		this.message = "Saving preference…";
+		this.message =
+			operation.kind === "setAdaptive" ? "Saving adaptive learning…" : "Saving preference…";
 		this.repaint();
-		void this.load("write", request, {
-			kind: "setPreference",
-			channel,
-			enabled: checked,
-			ownerBinding,
-		});
+		void this.load("write", request, operation);
+	}
+
+	private adaptiveControl() {
+		const snapshot = this.snapshot;
+		const preference = snapshot?.adaptive;
+		if (!snapshot || !preference) return null;
+		return (
+			<div className="learning-preferences">
+				<label>
+					<input
+						type="checkbox"
+						role="switch"
+						checked={preference.enabled}
+						aria-checked={preference.enabled}
+						aria-describedby="adaptive-help"
+						aria-disabled={!!this.write}
+						onClick={(event) => {
+							if (this.write) event.preventDefault();
+						}}
+						onChange={(event) => {
+							event.currentTarget.checked = preference.enabled;
+							this.change(snapshot, {
+								kind: "setAdaptive",
+								enabled: !preference.enabled,
+								binding: preference.binding,
+							});
+						}}
+					/>
+					Adaptive learning
+				</label>
+				<p id="adaptive-help">
+					Allow this device to prepare lessons for review from evidence you confirm across all
+					projects. Turning this off keeps your reviews and saved decisions. This setting does not
+					change automatic recall.
+				</p>
+			</div>
+		);
 	}
 
 	view() {
 		const { snapshot, write } = this;
 		return (
-			<fieldset className="learning-preferences" aria-describedby="learning-preference-help">
-				<legend>Delivery preferences</legend>
-				<p id="learning-preference-help">
-					These settings are for the local owner across projects. They start muted and do not enable
-					notifications or agent prompts.
-				</p>
-				<div className="learning-channel-options">
-					{DELIVERY_CHANNELS.map((channel) => {
-						const enabled = snapshot?.enabledChannels.includes(channel) ?? false;
-						const unavailable = !snapshot || !!write;
-						return (
-							<label key={channel}>
-								<input
-									type="checkbox"
-									aria-disabled={unavailable}
-									checked={enabled}
-									onClick={(event) => {
-										if (unavailable) event.preventDefault();
-									}}
-									onChange={(event) => {
-										const checked = event.currentTarget.checked;
-										event.currentTarget.checked = enabled;
-										if (snapshot && !write) this.change(channel, checked, snapshot.ownerBinding);
-									}}
-								/>
-								{LABELS[channel]}
-							</label>
-						);
-					})}
-				</div>
-				<p role="status">
-					{[this.writeOutcome, this.message || (!snapshot && "Checking delivery preferences…")]
+			<>
+				{this.adaptiveControl()}
+				<fieldset className="learning-preferences" aria-describedby="learning-preference-help">
+					<legend>Delivery preferences</legend>
+					<p id="learning-preference-help">
+						These settings are for the local owner across projects. They start muted and do not
+						enable notifications or agent prompts.
+					</p>
+					<div className="learning-channel-options">
+						{DELIVERY_CHANNELS.map((channel) => {
+							const enabled = snapshot?.enabledChannels.includes(channel) ?? false;
+							const unavailable = !snapshot || !!write;
+							return (
+								<label key={channel}>
+									<input
+										type="checkbox"
+										aria-disabled={unavailable}
+										checked={enabled}
+										onClick={(event) => {
+											if (unavailable) event.preventDefault();
+										}}
+										onChange={(event) => {
+											const checked = event.currentTarget.checked;
+											event.currentTarget.checked = enabled;
+											if (snapshot && !write)
+												this.change(snapshot, {
+													kind: "setPreference",
+													channel,
+													enabled: checked,
+													ownerBinding: snapshot.ownerBinding,
+												});
+										}}
+									/>
+									{LABELS[channel]}
+								</label>
+							);
+						})}
+					</div>
+				</fieldset>
+				<p id="learning-preference-status" role="status">
+					{[this.writeOutcome, this.message || (!snapshot && "Checking learning preferences…")]
 						.filter(Boolean)
 						.join(" ")}
 				</p>
-			</fieldset>
+			</>
 		);
 	}
 }

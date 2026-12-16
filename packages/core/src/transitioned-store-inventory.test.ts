@@ -39,6 +39,7 @@ const reviewedMetadata: Record<string, string> = {
 	legacy_team_setup_draft_devices: "Device choices for a Team setup draft.",
 	legacy_team_setup_draft_projects: "Project names and scope choices for a draft.",
 	legacy_team_setup_drafts: "Team setup draft state.",
+	local_adaptive_learning: "Local opt-in flag and preference version across projects.",
 	local_identity_generation: "Current local actor.",
 	local_identity_switches: "Identity switch attempts and receipts.",
 	maintenance_jobs: "Job titles, progress and errors from maintenance runs.",

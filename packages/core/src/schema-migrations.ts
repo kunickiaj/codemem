@@ -533,6 +533,17 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			) STRICT;`);
 		},
 	},
+	{
+		id: 12,
+		name: "local_adaptive_learning",
+		up(db) {
+			db.exec(`CREATE TABLE local_adaptive_learning (
+				id INTEGER PRIMARY KEY CHECK (id = 1),
+				enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+				version INTEGER NOT NULL CHECK (version > 0)
+			) STRICT;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
