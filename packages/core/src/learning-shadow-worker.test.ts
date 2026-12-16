@@ -48,8 +48,204 @@ beforeEach(() => {
 	store = open();
 });
 afterEach(() => {
+	vi.useRealTimers();
 	if (store.db.open) store.close();
 	rmSync(dir, { recursive: true, force: true });
+});
+
+it("persists the first rescan deadline for a legacy cursor across idle restart", async () => {
+	const late = add("Late on a legacy cursor");
+	links.clear();
+	await run();
+	let now = Date.parse(TIME);
+	const schedule = { now: () => now, rescanEveryMs: 100 };
+	expect((await run(schedule)).status).toBe("caught_up");
+	store.close();
+	store = open();
+	links.set(late.link.span.memoryImportKey, late.link);
+	now += 100;
+	expect((await run(schedule)).coverage.recorded).toBe(1);
+});
+
+it("visits new evidence after the sweep boundary consumes the final visit", async () => {
+	for (const text of ["One", "Two", "Three"]) add(text);
+	let now = Date.parse(TIME);
+	const schedule = { now: () => now, rescanEveryMs: 100 };
+	await run(schedule);
+	add("Fourth");
+	now += 100;
+	expect((await run({ ...schedule, batchSize: 1 })).status).toBe("budget_exhausted");
+	store.close();
+	store = open();
+	now += 100;
+	expect((await run({ ...schedule, batchSize: 1 })).coverage.recorded).toBe(1);
+	expect(claims()).toHaveLength(4);
+});
+
+it("waits a full interval after a forward batch finishes an interrupted sweep", async () => {
+	const late = add("Late evidence");
+	links.clear();
+	let now = Date.parse(TIME);
+	const schedule = { now: () => now, rescanEveryMs: 100 };
+	await run(schedule);
+	links.set(late.link.span.memoryImportKey, late.link);
+	now += 100;
+	expect((await run({ ...schedule, batchSize: 1 })).status).toBe("budget_exhausted");
+	expect((await run({ now: schedule.now })).status).toBe("caught_up");
+	const trustedApplicability = vi.fn(() => reviewScope);
+	await run({ ...schedule, trustedApplicability });
+	expect(trustedApplicability).not.toHaveBeenCalled();
+	now += 100;
+	await run({ ...schedule, trustedApplicability });
+	expect(trustedApplicability).toHaveBeenCalledTimes(1);
+});
+
+it("adds a newly active condition to the original claim without repeating inference", async () => {
+	add("Evidence with a late condition");
+	let now = Date.parse(TIME);
+	const provider = vi.fn<Provider>(RECORD);
+	const schedule = { provider, now: () => now, rescanEveryMs: 100 };
+	await run(schedule);
+	const count = () =>
+		store.db.prepare("SELECT count(*) FROM learning_claim_applicability").pluck().get();
+	now += 100;
+	await run({ ...schedule, trustedApplicability: () => ({ ...reviewScope, validFrom: NEXT }) });
+	expect(count()).toBe(0);
+	now += 100;
+	await run({ ...schedule, trustedApplicability: () => reviewScope });
+	expect(count()).toBe(1);
+	expect(claims()).toHaveLength(1);
+	expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it.each(["backoff", "exhausted"] as const)(
+	"preserves %s when a retry moves beyond the sweep fence",
+	async (mode) => {
+		const moved = add("Will be retried");
+		links.clear();
+		let now = Date.parse(TIME);
+		const provider = vi.fn<Provider>(() => "unavailable");
+		const settings = { now: () => now, rescanEveryMs: 100, provider };
+		await run(settings);
+		links.set(moved.link.span.memoryImportKey, moved.link);
+		now += 100;
+		let pending = await run(settings);
+		for (const delay of mode === "exhausted"
+			? [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000]
+			: []) {
+			now += delay;
+			pending = await run(settings);
+		}
+		expect(pending.status).toBe(mode === "exhausted" ? "retry_exhausted" : "provider_pending");
+		const attempts = provider.mock.calls.length;
+		store.db.prepare("UPDATE memory_items SET updated_at = ? WHERE id = ?").run(NEXT, moved.id);
+		expect(await run(settings)).toEqual(pending);
+		expect(provider).toHaveBeenCalledTimes(attempts);
+	},
+);
+
+const reviewScope = {
+	version: 1,
+	projectKey: REPO,
+	taskKey: "build",
+	branch: null,
+	tool: null,
+	toolVersion: null,
+	environment: null,
+	validFrom: TIME,
+	validUntil: NEXT,
+};
+
+it("never replaces an exhausted sweep retry with an intervening failure", async () => {
+	const a = add("A");
+	links.clear();
+	let now = Date.parse(TIME);
+	let ready = false;
+	const provider = vi.fn<Provider>(() => (ready ? "record" : "unavailable"));
+	const settings = { now: () => now, rescanEveryMs: 100, provider };
+	await run(settings);
+	add("B");
+	links.set(a.link.span.memoryImportKey, a.link);
+	now += 100;
+	await run(settings);
+	for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000]) {
+		now += delay;
+		await run(settings);
+	}
+	store.db.prepare("UPDATE memory_items SET updated_at = ? WHERE id = ?").run(NEXT, a.id);
+	await run(settings);
+	now += 1_000;
+	ready = true;
+	await run(settings);
+	expect(provider.mock.calls.filter(([text]) => text === "A")).toHaveLength(8);
+	await run({ ...settings, resumeExhausted: true });
+	expect(claims()).toHaveLength(2);
+});
+
+it.each(["backward move", "removal", "edit"] as const)(
+	"resolves a retry after %s without losing intervening forward work",
+	async (change) => {
+		add("Prior");
+		const a = add("A");
+		add("Later");
+		let now = Date.parse(TIME);
+		const provider = vi.fn<Provider>((text) => (text === "A" ? "unavailable" : "record"));
+		const settings = { now: () => now, provider };
+		await run(settings);
+		if (change === "removal") erase(a.id);
+		else if (change === "backward move")
+			store.db
+				.prepare("UPDATE memory_items SET updated_at = '2025-12-31T00:00:00.000Z' WHERE id = ?")
+				.run(a.id);
+		else {
+			store.db
+				.prepare("UPDATE memory_items SET rev = rev + 1, body_text = 'Edited' WHERE id = ?")
+				.run(a.id);
+			links.set(a.link.span.memoryImportKey, {
+				...a.link,
+				excerpt: "Edited",
+				span: { ...a.link.span, memoryRev: a.link.span.memoryRev + 1, end: 6 },
+			});
+		}
+		now += 1_000;
+		provider.mockImplementation(RECORD);
+		expect((await run(settings)).status).toBe("caught_up");
+		const expected =
+			change === "removal"
+				? ["Prior", "A", "Later"]
+				: ["Prior", "A", change === "edit" ? "Edited" : "A", "Later"];
+		expect(provider.mock.calls.map(([text]) => text)).toEqual(expected);
+	},
+);
+
+it("does not resubmit a still-valid source merely because its last stored scope expired", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(TIME));
+	add("An already recorded claim");
+	const provider = vi.fn<Provider>(RECORD);
+	const settings = { provider, rescanEveryMs: 100, trustedApplicability: () => reviewScope };
+	expect((await run(settings)).coverage.recorded).toBe(1);
+	vi.setSystemTime(new Date(NEXT));
+	expect((await run(settings)).coverage.recorded).toBe(0);
+	expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it("uses the supplied clock after the applicability input rather than the wall clock", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(TIME));
+	let now = Date.parse(TIME);
+	add("Still eligible as an ordinary claim");
+	await run({
+		now: () => now,
+		trustedApplicability: () => {
+			now = Date.parse(NEXT);
+			return reviewScope;
+		},
+	});
+	expect(claims()).toHaveLength(1);
+	expect(store.db.prepare("SELECT count(*) FROM learning_claim_applicability").pluck().get()).toBe(
+		0,
+	);
 });
 
 function add(body: string, repository = REPO) {
