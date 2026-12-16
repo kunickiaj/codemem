@@ -1,11 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import type { LearningEventLink } from "./learning-signals.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
+import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { MemoryStore } from "./store.js";
 
@@ -23,6 +25,7 @@ let store: MemoryStore;
 const open = (name = "shadow") =>
 	new MemoryStore(join(dir, `${name}.sqlite`), { keysDir: join(dir, "keys") });
 const saved = () => beginLearningAccess(store, REPO).readCheckpoint(PROCESSOR);
+const retry = () => beginLearningAccess(store, REPO).readShadowProgress(PROCESSOR).retry;
 const claims = () => store.db.prepare("SELECT * FROM learning_claim_revisions").all();
 const evidenceCount = () =>
 	store.db.prepare("SELECT COUNT(*) FROM learning_claim_evidence").pluck().get();
@@ -207,6 +210,7 @@ it.each(["backward move", "removal", "edit"] as const)(
 				span: { ...a.link.span, memoryRev: a.link.span.memoryRev + 1, end: 6 },
 			});
 		}
+		if (change !== "backward move") expect(retry()).toBeUndefined();
 		now += 1_000;
 		provider.mockImplementation(RECORD);
 		expect((await run(settings)).status).toBe("caught_up");
@@ -569,4 +573,320 @@ it("persists provider failures across restart and caps backoff before requiring 
 	expect(await run({ ...settings, resumeExhausted: true })).toMatchObject({
 		coverage: { recorded: 1 },
 	});
+	expect(retry()).toBeUndefined();
+});
+
+it.each(["provider_pending", "retry_exhausted"] as const)(
+	"preserves %s across unrelated erasure and reopening",
+	async (status) => {
+		add("Retry subject");
+		const unrelated = add("Unrelated", OTHER);
+		beginLearningAccess(store, OTHER).readSource(unrelated.link.span, unrelated.link);
+		let clock = 0;
+		const provider = vi.fn<Provider>(() => "unavailable");
+		const settings = { now: () => clock, provider };
+		let before = await run(settings);
+		if (status === "retry_exhausted") {
+			for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000]) {
+				clock += delay;
+				before = await run(settings);
+			}
+		}
+		expect(before.status).toBe(status);
+		const calls = provider.mock.calls.length;
+		const slot = retry();
+		if (status === "provider_pending") clock += 250;
+		erase(unrelated.id);
+		expect(saved()?.cursorKey).toBeNull();
+		store.close();
+		store = open();
+		expect(await run(settings)).toEqual(before);
+		expect(provider).toHaveBeenCalledTimes(calls);
+		expect(retry()).toEqual(slot);
+		if (status === "retry_exhausted") {
+			expect(await run({ ...settings, resumeExhausted: true })).toMatchObject({
+				status: "provider_pending",
+				retryAt: clock + 1_000,
+			});
+			expect(retry()?.failures).toBe(1);
+		}
+	},
+);
+
+it.each(["eventId", "rootInteractionId"] as const)(
+	"purges the retry when a raw erasure removes a shared %s receipt",
+	async (field) => {
+		const pending = add("Pending");
+		const alias = add("Alias", OTHER);
+		beginLearningAccess(store, OTHER).readSource(alias.link.span, {
+			...alias.link,
+			[field]: pending.link[field],
+		});
+		const provider = vi.fn<Provider>(() => "unavailable");
+		await run({ provider });
+		expect(retry()?.id).toBe(pending.id);
+		const raw = new Database(join(dir, "shadow.sqlite"), { fileMustExist: true });
+		try {
+			raw.pragma("foreign_keys = OFF");
+			raw.pragma("recursive_triggers = OFF");
+			raw.prepare("DELETE FROM memory_items WHERE id = ?").run(alias.id);
+		} finally {
+			raw.close();
+		}
+		expect(retry()).toBeUndefined();
+		expect(await run({ provider })).toMatchObject({ status: "caught_up" });
+		expect(provider).toHaveBeenCalledTimes(1);
+	},
+);
+
+it("promotes an exhausted inline retry only after refreshing its source proof", async () => {
+	const item = add("Inline retry");
+	beginLearningAccess(store, REPO).writeCheckpoint({
+		processorKey: PROCESSOR,
+		expectedGeneration: 0,
+		cursorKey: JSON.stringify({
+			after: null,
+			retry: { id: item.id, rev: item.link.span.memoryRev, failures: 8 },
+		}),
+	});
+	const provider = vi.fn<Provider>(RECORD);
+	expect(await run({ provider })).toMatchObject({ status: "retry_exhausted" });
+	expect(provider).not.toHaveBeenCalled();
+	expect(retry()).toMatchObject({ id: item.id, failures: 8 });
+	expect(saved()?.cursorKey).toBe('{"after":null}');
+});
+
+it("purges a retry on offline conversion and can save another in the converted store", async () => {
+	const item = add("Retry before conversion");
+	const settings = { now: () => 0, provider: () => "unavailable" as const };
+	await run(settings);
+	expect(retry()?.id).toBe(item.id);
+	store.close();
+	prepareOfflineScopeServingStore(
+		join(dir, "shadow.sqlite"),
+		{
+			coordinatorId: "fixture",
+			groupId: "team",
+			generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+		},
+		[],
+	);
+	store = open();
+	expect(retry()).toBeUndefined();
+	expect(await run(settings)).toMatchObject({ status: "provider_pending", retryAt: 1_000 });
+	expect(retry()?.id).toBe(item.id);
+});
+
+it.each(["first attempt", "existing retry"])(
+	"keeps the winning state for a %s when a stale worker finishes after an erasure reset",
+	async (mode) => {
+		const item = add("Concurrent retry");
+		const unrelated = add("Unrelated", OTHER);
+		beginLearningAccess(store, OTHER).readSource(unrelated.link.span, unrelated.link);
+		if (mode === "existing retry") await run({ provider: () => "unavailable", now: () => 0 });
+		const failures = mode === "existing retry" ? 2 : 1;
+		const now = mode === "existing retry" ? 1_000 : 0;
+		const retryAt = mode === "existing retry" ? 3_000 : 1_000;
+		const deferred = Promise.withResolvers<"unavailable">();
+		const pending = run({ provider: () => deferred.promise, now: () => 10_000 });
+		const other = open();
+		try {
+			expect(await run({ provider: () => "unavailable", now: () => now }, other)).toMatchObject({
+				status: "provider_pending",
+				retryAt,
+			});
+			erase(unrelated.id);
+			deferred.resolve("unavailable");
+			expect(await pending).toMatchObject({ status: "conflict" });
+			expect(retry()).toMatchObject({ id: item.id, failures, at: retryAt });
+			expect(saved()?.cursorKey).toBeNull();
+		} finally {
+			other.close();
+		}
+	},
+);
+
+it("commits the next backoff after two unrelated resets during an in-flight retry", async () => {
+	const item = add("In-flight retry");
+	const unrelated = [add("Unrelated one", OTHER), add("Unrelated two", OTHER)];
+	for (const source of unrelated)
+		beginLearningAccess(store, OTHER).readSource(source.link.span, source.link);
+	await run({ provider: () => "unavailable", now: () => 0 });
+	const deferred = Promise.withResolvers<"unavailable">();
+	const provider = vi.fn<Provider>(() => deferred.promise);
+	const pending = run({ provider, now: () => 1_000 });
+	expect(provider).toHaveBeenCalledTimes(1);
+	for (const source of unrelated) erase(source.id);
+	deferred.resolve("unavailable");
+	expect(await pending).toMatchObject({ status: "provider_pending", retryAt: 3_000 });
+	expect(retry()).toMatchObject({ id: item.id, failures: 2, at: 3_000 });
+	expect(await run({ provider, now: () => 1_001 })).toMatchObject({ retryAt: 3_000 });
+	expect(provider).toHaveBeenCalledTimes(1);
+});
+
+function rewindRetryMigration() {
+	store.db.exec(`
+		DROP TRIGGER project_learning_purge_erased_retry;
+		DROP TRIGGER project_learning_purge_changed_retry;
+		DROP TABLE project_learning_retry_slots;
+		DROP TRIGGER project_learning_checkpoint_insert_generation;
+		DROP TRIGGER project_learning_checkpoint_update_generation;
+		ALTER TABLE learning_checkpoints DROP COLUMN last_write_generation;
+		DELETE FROM schema_migrations WHERE name = 'local_learning_retry_slots';
+	`);
+}
+
+function writeLegacyRetry(item: ReturnType<typeof add>, state: { failures: number; at?: number }) {
+	const access = beginLearningAccess(store, REPO);
+	access.readSource(item.link.span, item.link);
+	access.writeCheckpoint({
+		processorKey: PROCESSOR,
+		expectedGeneration: 0,
+		cursorKey: JSON.stringify({
+			after: null,
+			retry: { id: item.id, rev: item.link.span.memoryRev, ...state },
+		}),
+	});
+}
+
+it.each(["legacy", "converted"])(
+	"preserves an inline retry if erasure follows upgrade before the first worker pass (%s)",
+	async (shape) => {
+		if (shape === "converted") {
+			store.close();
+			prepareOfflineScopeServingStore(
+				join(dir, "shadow.sqlite"),
+				{
+					coordinatorId: "fixture",
+					groupId: "team",
+					generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+				},
+				[],
+			);
+			store = open();
+		}
+		const item = add("Inline retry before upgrade");
+		const unrelated = add("Unrelated", OTHER);
+		beginLearningAccess(store, OTHER).readSource(unrelated.link.span, unrelated.link);
+		rewindRetryMigration();
+		writeLegacyRetry(item, { failures: 8 });
+		store.close();
+		store = open();
+		expect(saved()?.cursorKey).toBe('{"after":null}');
+		expect(retry()).toEqual({ id: item.id, rev: item.link.span.memoryRev, failures: 8 });
+		erase(unrelated.id);
+		const provider = vi.fn<Provider>(RECORD);
+		expect(await run({ provider })).toMatchObject({ status: "retry_exhausted" });
+		expect(provider).not.toHaveBeenCalled();
+		expect(retry()).toMatchObject({ id: item.id, failures: 8 });
+		expect(retry()?.bindingStamp).toMatch(/^[a-f0-9]{64}$/);
+	},
+);
+
+it.each(["shared root", "single source receipt"])(
+	"discards staged legacy metadata when erasure or receipt loss affects its %s",
+	(change) => {
+		const item = add("Legacy pending");
+		const alias = add("Alias", OTHER);
+		beginLearningAccess(store, OTHER).readSource(alias.link.span, {
+			...alias.link,
+			rootInteractionId: item.link.rootInteractionId,
+		});
+		rewindRetryMigration();
+		writeLegacyRetry(item, { failures: 3, at: 5_000 });
+		store.close();
+		store = open();
+		expect(retry()).toEqual({ id: item.id, rev: item.link.span.memoryRev, failures: 3, at: 5_000 });
+		if (change === "shared root") erase(alias.id);
+		else
+			store.db
+				.prepare(`
+			DELETE FROM learning_source_refs
+			WHERE memory_id = ? AND revision_id = '' AND event_token <> ''
+		`)
+				.run(item.id);
+		expect(retry()).toBeUndefined();
+	},
+);
+
+it("does not restore a retry when a shared root is erased during an in-flight retry", async () => {
+	const item = add("In-flight");
+	const alias = add("Alias", OTHER);
+	const unrelated = add("Unrelated", OTHER);
+	const other = beginLearningAccess(store, OTHER);
+	other.readSource(alias.link.span, {
+		...alias.link,
+		rootInteractionId: item.link.rootInteractionId,
+	});
+	other.readSource(unrelated.link.span, unrelated.link);
+	await run({ provider: () => "unavailable", now: () => 0 });
+	const deferred = Promise.withResolvers<"unavailable">();
+	const provider = vi.fn<Provider>(() => deferred.promise);
+	const pending = run({ provider, now: () => 1_000 });
+	expect(provider).toHaveBeenCalledTimes(1);
+	erase(unrelated.id);
+	erase(alias.id);
+	expect(retry()).toBeUndefined();
+	deferred.resolve("unavailable");
+	expect(await pending).toMatchObject({ status: "caught_up" });
+	expect(retry()).toBeUndefined();
+	expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+	{ change: "shared root erasure", failures: 1, retryAt: 6_000 },
+	{ change: "receipt loss without reset", failures: 1, retryAt: 6_000 },
+	{ change: "staged slot retained", failures: 4, retryAt: 13_000 },
+])("uses only live staged history after $change", async ({ change, failures, retryAt }) => {
+	const item = add("Staged retry");
+	const alias = add("Original root alias", OTHER);
+	beginLearningAccess(store, OTHER).readSource(alias.link.span, {
+		...alias.link,
+		rootInteractionId: item.link.rootInteractionId,
+	});
+	rewindRetryMigration();
+	writeLegacyRetry(item, { failures: 3, at: 5_000 });
+	store.close();
+	store = open();
+	const originalToken = store.db
+		.prepare(`SELECT event_token FROM learning_source_refs
+				WHERE memory_id = ? AND revision_id = '' AND event_token <> '' LIMIT 1`)
+		.pluck()
+		.get(item.id);
+	links.set(item.link.span.memoryImportKey, {
+		...item.link,
+		eventId: "new-attested-event",
+		rootInteractionId: "new-attested-root",
+	});
+	const deferred = Promise.withResolvers<"unavailable">();
+	const provider = vi.fn<Provider>(() => deferred.promise);
+	const pending = run({ provider, now: () => 5_000 });
+	expect(provider).toHaveBeenCalledTimes(1);
+	if (change === "shared root erasure") erase(alias.id);
+	if (change === "receipt loss without reset")
+		store.db
+			.prepare("DELETE FROM learning_source_refs WHERE memory_id = ? AND event_token = ?")
+			.run(item.id, originalToken);
+	if (change !== "staged slot retained") expect(retry()).toBeUndefined();
+	deferred.resolve("unavailable");
+	expect(await pending).toMatchObject({ status: "provider_pending", retryAt });
+	expect(retry()).toMatchObject({ id: item.id, failures, at: retryAt });
+});
+
+it("fails before provider access if the retry schema has not been wired", async () => {
+	add("Eligible but not wired");
+	store.db.exec("DROP TABLE project_learning_retry_slots");
+	const provider = vi.fn<Provider>(RECORD);
+	expect(await run({ enabled: false, provider })).toMatchObject({ status: "disabled" });
+	await expect(run({ provider })).rejects.toThrow("no such table: project_learning_retry_slots");
+	expect(provider).not.toHaveBeenCalled();
+});
+
+it("rolls back cursor advancement if saving the retry fails", async () => {
+	add("Interrupted retry");
+	store.db.exec(`CREATE TEMP TRIGGER interrupt_retry BEFORE INSERT ON project_learning_retry_slots
+		BEGIN SELECT RAISE(ABORT, 'interrupted retry'); END`);
+	await expect(run({ provider: () => "unavailable" })).rejects.toThrow("interrupted retry");
+	expect(saved()).toBeNull();
+	expect(retry()).toBeUndefined();
 });
