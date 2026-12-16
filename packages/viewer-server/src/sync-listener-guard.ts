@@ -179,6 +179,7 @@ export function createGuardedSyncServer(
 	options: SyncListenerGuardOptions = {},
 ): typeof createServer {
 	const noiseActive = options.directNoise?.active ?? DIRECT_NOISE_ACTIVE;
+	const managedOnly = options.directNoise?.managedSnapshot?.enabled === true;
 	const caps = noiseActive ? SYNC_LISTENER_CAPS : {};
 	const limits = { ...SYNC_LISTENER_LIMITS, ...caps, ...options.limits };
 	const limiter = options.limiter ?? createSyncListenerLimiter();
@@ -190,8 +191,13 @@ export function createGuardedSyncServer(
 				connectionsCheckingInterval: limits.checkIntervalMs,
 			},
 			(request, response) => {
-				if (admitRequest(limiter, limits.requestsPerIpPerMinute, request, response))
-					listener?.(request, response);
+				if (!admitRequest(limiter, limits.requestsPerIpPerMinute, request, response)) return;
+				if (managedOnly) {
+					response.writeHead(404, { connection: "close" });
+					response.end();
+					return;
+				}
+				listener?.(request, response);
 			},
 		);
 		if (limits.maxSockets !== undefined) server.maxConnections = limits.maxSockets;

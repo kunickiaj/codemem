@@ -1,0 +1,397 @@
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { dirname, join } from "node:path";
+import { expect, it } from "vitest";
+import { BetterSqliteCoordinatorStore } from "../../core/src/better-sqlite-coordinator-store.js";
+import { createCoordinatorApp } from "../../core/src/coordinator-api.js";
+import { ed25519KeyId } from "../../core/src/coordinator-ed25519-key-id.js";
+import { MANAGED_TRANSFER_PERMISSION_PATH } from "../../core/src/coordinator-managed-transfer-permission.js";
+import {
+	COORDINATOR,
+	createFixtureTables,
+	type FixtureSql,
+	seedCommittedTransferWindow,
+	seedFixture,
+	storeAllowedTransferWindow,
+} from "../../core/src/coordinator-managed-transfer-test-fixture.js";
+import { managedTransferWindowRecord } from "../../core/src/coordinator-managed-transfer-window.js";
+import type { CoordinatorStore } from "../../core/src/coordinator-store-contract.js";
+import { D1CoordinatorStore, type D1DatabaseLike } from "../../core/src/d1-coordinator-store.js";
+import {
+	managedSnapshotRequestBytes,
+	managedSnapshotTarget,
+	pullManagedDirectSnapshotSequence,
+} from "../../core/src/managed-snapshot-peer-http.js";
+import { verifyAuthenticatedMemorySource } from "../../core/src/memory-source-identity.js";
+import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { verifySignature } from "../../core/src/sync-auth.js";
+import { fingerprintPublicKey } from "../../core/src/sync-fingerprint.js";
+import {
+	loadMemorySnapshotPageForPeer,
+	setSyncResetState,
+} from "../../core/src/sync-replication.js";
+import { passFixture } from "./sync-channel-pass-test-fixtures.js";
+import { createGuardedSyncServer } from "./sync-listener-guard.js";
+
+const GROUP = "managed-page-test";
+const SCOPE = `scope-${GROUP}`;
+const SNAPSHOT = "fixture-snapshot";
+const PERMITS =
+	"SELECT requester,completed FROM coordinator_managed_transfer_permits ORDER BY requester";
+
+type CoordinatorFixture = {
+	sql: FixtureSql;
+	storeFactory(options?: { existingOnly: true }): CoordinatorStore;
+	readPermits(): Promise<unknown>;
+	close(): Promise<void>;
+};
+type Peers = Awaited<ReturnType<typeof passFixture>>;
+
+function sqliteCoordinator(path: string): CoordinatorFixture {
+	const store = new BetterSqliteCoordinatorStore(path);
+	return {
+		sql: {
+			run: async (text, ...values) => {
+				store.db.prepare(text).run(...values);
+			},
+			first: async (text, ...values) =>
+				(store.db.prepare(text).get(...values) as Record<string, unknown> | undefined) ?? null,
+		},
+		storeFactory: (options) => new BetterSqliteCoordinatorStore(path, options),
+		readPermits: async () => store.db.prepare(PERMITS).all(),
+		close: () => store.close(),
+	};
+}
+
+async function nativeD1Coordinator(): Promise<CoordinatorFixture> {
+	const worker = new URL("../../cloudflare-coordinator-worker/", import.meta.url);
+	const require = createRequire(new URL("package.json", worker));
+	const runtimeRequire = createRequire(require.resolve("wrangler/package.json"));
+	const { Miniflare, convertV4MiniflareOptions } = runtimeRequire("miniflare");
+	const { unstable_splitSqlQuery: split } = require("wrangler") as {
+		unstable_splitSqlQuery(sql: string): string[];
+	};
+	const runtime = new Miniflare(
+		convertV4MiniflareOptions({
+			modules: true,
+			script: "export default { fetch() { return new Response(null, {status: 404}); } }",
+			compatibilityDate: "2026-03-28",
+			d1Databases: { DB: "snapshot-page-fixture" },
+			cf: false,
+			host: "127.0.0.1",
+			port: 0,
+		}),
+	);
+	try {
+		const db = (await runtime.getD1Database("DB")) as D1DatabaseLike;
+		if (!db.batch) throw new Error("Expected native D1 batch support");
+		for (const statement of split(readFileSync(new URL("schema.sql", worker), "utf8")))
+			await db.prepare(statement).run();
+		return {
+			sql: {
+				run: async (text, ...values) => {
+					await db
+						.prepare(text)
+						.bind(...values)
+						.run();
+				},
+				first: (text, ...values) =>
+					db
+						.prepare(text)
+						.bind(...values)
+						.first(),
+			},
+			storeFactory: () => new D1CoordinatorStore(db),
+			readPermits: async () => (await db.prepare(PERMITS).all()).results,
+			close: () => runtime.dispose(),
+		};
+	} catch (error) {
+		await runtime.dispose();
+		throw error;
+	}
+}
+
+async function pin(deviceId: string, publicKey: string) {
+	const keyId = await ed25519KeyId(publicKey);
+	if (!keyId) throw new Error("Invalid fixture key");
+	return {
+		deviceId,
+		publicKey,
+		keyId,
+		fingerprint: fingerprintPublicKey(publicKey),
+		identityId: `identity-${deviceId}`,
+		bindingId: `binding-${deviceId}`,
+	};
+}
+
+async function seedLocalScopes(
+	f: Peers,
+	context: Awaited<ReturnType<typeof seedFixture>>,
+	sender: Awaited<ReturnType<typeof pin>>,
+	receiver: Awaited<ReturnType<typeof pin>>,
+) {
+	const at = new Date().toISOString();
+	for (const db of [f.remote.store.db, f.client.db]) {
+		db.prepare(`INSERT INTO replication_scopes
+			(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+			VALUES (?,?,'team','coordinator',?,?,?,'active',?,?)`).run(
+			SCOPE,
+			SCOPE,
+			COORDINATOR,
+			GROUP,
+			context.membershipEpoch,
+			at,
+			at,
+		);
+		for (const peer of [sender, receiver]) {
+			db.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+				VALUES (?,?,'member','active',?,?)`).run(SCOPE, peer.deviceId, context.membershipEpoch, at);
+		}
+	}
+	const senderKeys = join(dirname(f.remote.peerKeysDir), "local-keys");
+	const publicKeys = {
+		[sender.deviceId]: sender.publicKey,
+		[receiver.deviceId]: receiver.publicKey,
+	};
+	await refreshTestScopeRows(f.remote.store.db, publicKeys, {
+		keysDir: senderKeys,
+		now: new Date(),
+	});
+	await refreshTestScopeRows(f.client.db, publicKeys, {
+		keysDir: f.remote.peerKeysDir,
+		now: new Date(),
+	});
+	return senderKeys;
+}
+
+function seedSnapshotMemories(f: Peers, sender: Awaited<ReturnType<typeof pin>>) {
+	const db = f.remote.store.db;
+	return [1, 2].map((number) => {
+		const op = f.seed("remote", `managed-page-${number}`);
+		const id = `memory-source-v1:${Buffer.from(sender.deviceId).toString("base64url")}:00000000-0000-4000-8000-00000000000${number}`;
+		db.transaction(() => {
+			db.prepare(
+				"UPDATE memory_items SET import_key=?,origin_device_id=?,scope_id=? WHERE import_key=?",
+			).run(id, sender.deviceId, SCOPE, op.entity_id);
+			verifyAuthenticatedMemorySource(db, { entityId: id, verifiedPeerDeviceId: sender.deviceId });
+		})();
+		return id;
+	});
+}
+
+async function planPages(f: Peers, fixture: CoordinatorFixture) {
+	const sender = await pin(f.remote.localDeviceId, f.remote.localPublicKey);
+	const receiver = await pin(f.remote.peerDeviceId, f.remote.peerPublicKey);
+	await createFixtureTables(fixture.sql);
+	const store = fixture.storeFactory();
+	const base = await seedFixture(fixture.sql, store, { groupId: GROUP, sender, receiver });
+	await store.close();
+	const senderKeys = await seedLocalScopes(f, base, sender, receiver);
+	const db = f.remote.store.db;
+	const ids = seedSnapshotMemories(f, sender);
+	setSyncResetState(
+		db,
+		{ generation: 2, snapshot_id: SNAPSHOT, baseline_cursor: null, retained_floor_cursor: null },
+		SCOPE,
+	);
+	const firstPage = loadMemorySnapshotPageForPeer(db, {
+		sharedOnly: true,
+		scopeId: SCOPE,
+		limit: 1,
+		localDeviceId: sender.deviceId,
+		sourceDeviceId: sender.deviceId,
+		peerDeviceId: receiver.deviceId,
+		generation: 2,
+		snapshotId: SNAPSHOT,
+		baselineCursor: null,
+		pageToken: null,
+	});
+	const token = firstPage.nextPageToken;
+	if (!firstPage.hasMore || !token) throw new Error("Expected a two-page fixture");
+	const context = (pageToken: string | null) => {
+		const window = { kind: "snapshot", snapshotId: SNAPSHOT, pageToken } as const;
+		const requestHash = createHash("sha256")
+			.update(managedSnapshotRequestBytes(managedSnapshotTarget({ scopeId: SCOPE, window })))
+			.digest("hex");
+		return { ...base, window, requestHash };
+	};
+	const first = context(null);
+	const second = context(token);
+	await seedCommittedTransferWindow(fixture.sql, first);
+	await storeAllowedTransferWindow(fixture.sql, second);
+	return { first, second, token, ids, sender, receiver, senderKeys };
+}
+
+async function buildPlans(f: Peers, fixture: CoordinatorFixture, secondPage: "allow" | "deny") {
+	const data = await planPages(f, fixture);
+	if (secondPage === "deny")
+		await fixture.sql.run(
+			"UPDATE coordinator_managed_transfer_windows SET decision='deny' WHERE scope_id=? AND context_digest=?",
+			SCOPE,
+			managedTransferWindowRecord(data.second).digest,
+		);
+	const coordinator = createCoordinatorApp({
+		managedTransfers: { enabled: true, coordinatorId: COORDINATOR },
+		runtime: { adminSecret: () => null, now: () => new Date().toISOString() },
+		requestVerifier: (request) =>
+			verifySignature({ ...request, bodyBytes: Buffer.from(request.bodyBytes) }),
+		storeFactory: fixture.storeFactory,
+	});
+	const completed = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+	for (const completion of completed) void completion.promise.catch(() => {});
+	const observed = { continuation: undefined as unknown };
+	const plans = [
+		{ context: data.first, next: data.token, completion: completed[0] },
+		{ context: data.second, next: null, completion: completed[1] },
+	].map(({ context, next, completion }) => (role: "sender" | "receiver") => ({
+		enabled: true as const,
+		snapshotPage: { nextPageToken: next, limit: 1 },
+		permission: {
+			config: {
+				syncCoordinatorUrl: COORDINATOR,
+				syncCoordinatorGroups: [GROUP],
+				syncCoordinatorTimeoutS: 3,
+			},
+			context,
+			device: data[role],
+			keysDir: role === "sender" ? data.senderKeys : f.remote.peerKeysDir,
+			endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
+			readRevisionFloor: () => context.authorityRevision,
+			fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+				const response = await coordinator.fetch(new Request(input, init));
+				if (role !== "sender") return response;
+				await recordSenderCommand(response, init, {
+					continuation: context === data.second,
+					observed,
+					completion,
+				});
+				return response;
+			},
+		},
+	}));
+	return { ...data, completed, observed, plans };
+}
+
+async function recordSenderCommand(
+	response: Response,
+	init: RequestInit | undefined,
+	options: {
+		continuation: boolean;
+		observed: { continuation: unknown };
+		completion: PromiseWithResolvers<void>;
+	},
+) {
+	const action = JSON.parse(String(init?.body)).permit?.action;
+	if (options.continuation && action === "acquire") {
+		options.observed.continuation = (
+			(await response.clone().json()) as { decision?: unknown }
+		).decision;
+	}
+	if (action !== "complete") return;
+	const reply = (await response.clone().json()) as { decision?: string };
+	if (reply.decision === "allow") options.completion.resolve();
+	else options.completion.reject(new Error("Sender completion refused"));
+}
+
+async function exercisePages(f: Peers, fixture: CoordinatorFixture, decision: "allow" | "deny") {
+	const { plans, sender, receiver, senderKeys, ids, observed, completed } = await buildPlans(
+		f,
+		fixture,
+		decision,
+	);
+	const byTarget = new Map(
+		plans.map((plan) => {
+			const senderPlan = plan("sender");
+			return [managedSnapshotTarget(senderPlan.permission.context), senderPlan] as const;
+		}),
+	);
+	const server = createGuardedSyncServer({
+		directNoise: {
+			storeFactory: f.remote.storeFactory,
+			keysDir: senderKeys,
+			managedSnapshot: {
+				enabled: true,
+				loadPlan: async (deviceId, target) =>
+					deviceId === receiver.deviceId ? (byTarget.get(target) ?? null) : null,
+			},
+		},
+	})({}, () => {
+		throw new Error("Legacy fallback on the snapshot-only listener");
+	});
+	const listening = once(server, "listening");
+	server.listen(0, "127.0.0.1");
+	await listening;
+	try {
+		const port = (server.address() as AddressInfo).port;
+		const endpoint = {
+			db: f.client.db,
+			host: "127.0.0.1",
+			port,
+			localDeviceId: receiver.deviceId,
+			peerDeviceId: sender.deviceId,
+			expectedPin: sender.publicKey,
+			keysDir: f.remote.peerKeysDir,
+		};
+		expect((await fetch(`http://127.0.0.1:${port}/v1/ops`)).status).toBe(404);
+		const pages = plans.map((plan) => plan("receiver"));
+		await expect(pullManagedDirectSnapshotSequence(endpoint, pages.slice(0, 1))).rejects.toThrow(
+			"transfer_paused",
+		);
+		await expect(pullManagedDirectSnapshotSequence(endpoint, pages.toReversed())).rejects.toThrow(
+			"transfer_paused",
+		);
+		expect(await fixture.readPermits()).toEqual([]);
+		const delivery = pullManagedDirectSnapshotSequence(endpoint, pages, f.client.scanner);
+		if (decision === "deny") {
+			await expect(delivery).rejects.toThrow();
+			expect(observed.continuation).toBe("deny");
+			await completed[0].promise;
+		} else {
+			expect((await delivery).map(({ applied }) => applied)).toEqual([1, 1]);
+			await Promise.all(completed.map(({ promise }) => promise));
+		}
+		const count = decision === "deny" ? 1 : 2;
+		expect(
+			f.client.db
+				.prepare("SELECT import_key FROM memory_items WHERE scope_id=? ORDER BY import_key")
+				.pluck()
+				.all(SCOPE),
+		).toEqual(ids.slice(0, count));
+		expect(
+			f.client.db
+				.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id=?")
+				.all(SCOPE),
+		).toEqual([]);
+		expect(await fixture.readPermits()).toEqual(
+			["receiver", "sender"].flatMap((requester) =>
+				Array.from({ length: count }, () => ({ requester, completed: 1 })),
+			),
+		);
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+}
+
+it.each(
+	(["SQLite", "native D1"] as const).flatMap((engine) =>
+		(["allow", "deny"] as const).map((decision) => [engine, decision] as const),
+	),
+)("%s scoped snapshot delivery with second-page decision %s", async (engine, decision) => {
+	const f = await passFixture();
+	try {
+		const fixture =
+			engine === "SQLite"
+				? sqliteCoordinator(join(dirname(f.remote.peerKeysDir), "scoped-snapshot.sqlite"))
+				: await nativeD1Coordinator();
+		try {
+			await exercisePages(f, fixture, decision);
+		} finally {
+			await fixture.close();
+		}
+	} finally {
+		await f.cleanup();
+	}
+});

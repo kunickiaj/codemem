@@ -20,6 +20,11 @@ export {
 	readLegacySourceQueryAdmission,
 } from "../legacy-source-generation-wire.js";
 export { readPreparedLegacyAssignment } from "../legacy-source-history-store.js";
+export {
+	MANAGED_SNAPSHOT_PATH,
+	type ManagedSnapshotLocalBoundary,
+	managedSnapshotPublisher,
+} from "../managed-snapshot-peer-http.js";
 export { readPrivateProjectAssignment } from "../opaque-project-assignment.js";
 export { PEER_HTTP_LIMITS } from "../peer-http-policy.js";
 export { servePeerHttpConnection } from "../peer-http-server.js";

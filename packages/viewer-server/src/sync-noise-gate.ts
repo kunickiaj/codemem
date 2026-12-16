@@ -11,6 +11,9 @@ import {
 	DIRECT_NOISE_TRANSPORT_LABEL,
 	DIRECT_NOISE_UPGRADE_PROTOCOL,
 	legacySourceRelayChannelOptions,
+	MANAGED_SNAPSHOT_PATH,
+	type ManagedSnapshotLocalBoundary,
+	managedSnapshotPublisher,
 	PEER_HTTP_LIMITS,
 	parseDirectNoiseUpgradeTarget,
 	RELAY_NOISE_LIMITS,
@@ -56,6 +59,11 @@ export interface DirectNoiseGateOptions {
 	 * devices can confirm it. Space migration turns this on without narrowing other routes.
 	 */
 	readonly privateProjectAssignment?: boolean;
+	/** Disposable, snapshot-only listener. Request targets only select locally approved plans. */
+	readonly managedSnapshot?: {
+		readonly enabled: true;
+		loadPlan(peerDeviceId: string, target: string): Promise<ManagedSnapshotLocalBoundary | null>;
+	};
 }
 
 interface GateContext {
@@ -252,6 +260,7 @@ async function handshake(
 /** One exchange, holding a response reservation from dispatch until the response is written. */
 async function serveStream(context: GateContext, socket: Socket, duplex: Duplex, deviceId: string) {
 	let release: (() => void) | undefined;
+	const managed = context.options.managedSnapshot;
 	try {
 		await servePeerHttpConnection(ownStream(socket, duplex), {
 			origin: DIRECT_NOISE_LOGICAL_ORIGIN,
@@ -259,6 +268,27 @@ async function serveStream(context: GateContext, socket: Socket, duplex: Duplex,
 				release = await context.budget.acquire(PEER_HTTP_LIMITS.responseBytes, request.signal);
 				return context.dispatch({ ...request, peerDeviceId: deviceId });
 			},
+			ownedDispatch:
+				managed?.enabled === true
+					? async (request, publish) => {
+							release = await context.budget.acquire(
+								PEER_HTTP_LIMITS.responseBytes,
+								request.signal,
+							);
+							const plan =
+								request.method === "GET" && new URL(request.url).pathname === MANAGED_SNAPSHOT_PATH
+									? await managed.loadPlan(deviceId, request.target)
+									: null;
+							if (plan?.permission.context.receiver.deviceId !== deviceId) {
+								await publish({ status: 404, bodyBytes: new Uint8Array() });
+								return;
+							}
+							await managedSnapshotPublisher(context.options.storeFactory().db, plan)(
+								request,
+								publish,
+							);
+						}
+					: undefined,
 		});
 	} finally {
 		release?.();

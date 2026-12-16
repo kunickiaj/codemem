@@ -201,6 +201,8 @@ export type LoadReplicationOpsForPeerResult =
 	  };
 
 export interface LoadMemorySnapshotPageForPeerOptions {
+	/** Excludes private rows even when the peer holds a separate personal grant. */
+	sharedOnly?: true;
 	/** Direct-source reset lane; the HTTP caller must require its own local device ID. */
 	sourceDeviceId?: string;
 	/** Authenticated local identity, distinct from the direct-source filter. */
@@ -1793,6 +1795,8 @@ function snapshotItemForPeer(
 	options: LoadMemorySnapshotPageForPeerOptions,
 	duplicated: ReadonlySet<string>,
 ): SyncMemorySnapshotItem | null {
+	if (options.sharedOnly && storedMemoryReach(row.memory, row.memory.scope_id ?? "").private)
+		return null;
 	const payload = unretiredSnapshotPayload(db, row.memory, options.sourceDeviceId);
 	if (!payload) return null;
 	const copy = {
@@ -4349,6 +4353,8 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	activitySource?: SyncTransferObservationSource;
 	activityOptions?: { preserveError?: boolean };
 	inboundScopeValidation?: InboundScopeValidationOptions | null;
+	/** A permitted snapshot must refuse a locally routed move before recording the op. */
+	requiredInboundWriteScope?: string;
 	keysDir?: string;
 	/** Explicit cutover context supplied by the authenticated caller. */
 	legacySourceInbound?: LegacySourceInboundWindow;
@@ -5204,7 +5210,11 @@ function buildPayloadFromMemoryRow(row: MemoryItemRow): MemoryPayload {
  * A scope's snapshot is not served to a peer with a pending deny, or at all when
  * this device withdrew from that Project, its own memories included.
  */
-function snapshotScopeBlocked(db: Database, scopeId: string, peerDeviceId: string | null): boolean {
+export function snapshotScopeBlocked(
+	db: Database,
+	scopeId: string,
+	peerDeviceId: string | null,
+): boolean {
 	if (isProjectScopeWithdrawn(db, scopeId)) return true;
 	return Boolean(
 		peerDeviceId && isScopeDeviceAdmissionRefused(db, { scopeId, deviceId: peerDeviceId }),
@@ -6196,11 +6206,12 @@ function inboundApplyTarget(
 	receiptPlan?: MoveArrivalPlan,
 ): { move: MoveArrivalPlan | null; kept: number[] } {
 	const move = inboundApplyMovePlan(db, op, options, receiptPlan);
-	if (move) return { move, kept: [] };
-	return {
+	const target = {
 		move,
-		kept: untouchedCopyIds(db, op, inboundSender(options), localDeviceId),
+		kept: move ? [] : untouchedCopyIds(db, op, inboundSender(options), localDeviceId),
 	};
+	requireInboundWriteScope(db, op, localDeviceId, target, options.requiredInboundWriteScope);
+	return target;
 }
 
 function inboundApplyMovePlan(
@@ -6210,6 +6221,25 @@ function inboundApplyMovePlan(
 	receiptPlan?: MoveArrivalPlan,
 ) {
 	return receiptPlan ?? projectMoveOpPlan(db, op, inboundMoveSender(options));
+}
+
+function requireInboundWriteScope(
+	db: Database,
+	op: ReplicationOp,
+	localDeviceId: string,
+	{ move, kept }: ReturnType<typeof inboundApplyTarget>,
+	scopeId: string | undefined,
+) {
+	if (scopeId === undefined) return;
+	const destination = inboundWriteScope(
+		db,
+		localDeviceId,
+		move,
+		op,
+		parsePayload(op.payload_json)?.project,
+		kept,
+	);
+	if (op.scope_id !== scopeId || destination !== scopeId) throw new TransferPausedError(scopeId);
 }
 
 function applyReplicationOpsInternal(
