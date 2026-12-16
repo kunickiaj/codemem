@@ -201,6 +201,32 @@ test("only the verified matching transition suppresses the original span, while 
 	expect(unknown?.pack_text).not.toContain(defaultOn);
 });
 
+test("a verified copy needs its own applicable replacement proof without adding an independent root", async () => {
+	const [current, maintenance] = replayProbes;
+	const { base, baseline } = await ordinary(current);
+	const unlinked = attestFrozenActs(native, rows);
+	expect(itemText(replayKnown(base, current, unlinked), "2026-01-02")).toContain(manual);
+	const linked = attestFrozenActs(native, rows, { verifiedCopy: true });
+	const verified = vi.fn(linked.claim);
+	const shadow = replayKnown(base, current, { ...linked, claim: verified });
+	const roots = verified.mock.results.flatMap(({ value }) =>
+		value?.original.excerpt === manual ? [value.original.rootInteractionId] : [],
+	);
+	expect(roots).toHaveLength(2);
+	expect(new Set(roots).size).toBe(1);
+	expect(shadow.pack_tokens).toBeLessThanOrEqual(baseline.budget);
+	expect(scoreReplay(current, shadow.pack_text)).toMatchObject({
+		useful: [2, 2],
+		obsolete: [0, 1],
+	});
+	const withheld = replayKnown(base, current, { ...linked, link: unlinked.link });
+	expect(itemText(withheld, "2026-01-02")).toContain(manual);
+	expect(itemText(withheld, "2026-01-01")).not.toContain(manual);
+	const earlier = replayKnown((await ordinary(maintenance)).base, maintenance, linked);
+	expect(itemText(earlier, "2026-01-02")).toContain(manual);
+	expect(itemText(earlier, "2026-01-01")).toContain(manual);
+});
+
 test("rejects real cross-project baseline hints in both directions for the similar test instructions", async () => {
 	const [, , engine, adapter] = replayProbes;
 	const authority = attestFrozenActs(native, rows);
