@@ -1,5 +1,6 @@
 import {
 	createLearningConfirmationMaintenance,
+	createProjectLearningMaintenance,
 	DEDUP_KEY_BACKFILL_JOB,
 	DedupKeyBackfillRunner,
 	getMaintenanceJob,
@@ -319,17 +320,18 @@ export function startMaintenanceWorkerRuntime(
 	);
 
 	runners.push(...createRetentionRunners(dbPath, syncConfig, logger, options.signal));
-	if (options.learningConfirmation?.enabled === true) {
-		try {
-			const learning = createLearningConfirmationMaintenance(store, options.learningConfirmation, {
-				signal: options.signal,
-				onError: () => logger.warn("Local learning maintenance could not complete a pass"),
-			});
-			if (learning) runners.push(learning);
-		} catch (error) {
-			store.close();
-			throw error;
-		}
+	try {
+		const runtime = {
+			signal: options.signal,
+			onError: () => logger.warn("Local learning maintenance could not complete a pass"),
+		};
+		const learning = options.learningConfirmation
+			? createLearningConfirmationMaintenance(store, options.learningConfirmation, runtime)
+			: createProjectLearningMaintenance(store, runtime);
+		if (learning) runners.push(learning);
+	} catch (error) {
+		store.close();
+		throw error;
 	}
 	return superviseMaintenance(store, runners, startWalCheckpointTimer(store, logger), logger);
 }

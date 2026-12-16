@@ -1,8 +1,14 @@
+import { mkdtempDisposableSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	connect,
 	createLearningConfirmationMaintenance,
+	createProjectLearningMaintenance,
 	type Database,
 	LedgerRetentionRunner,
+	MemoryStore,
+	reviewLearning,
 	SyncAttemptRetentionRunner,
 	startMaintenanceJob,
 	updateMaintenanceJob,
@@ -20,13 +26,73 @@ vi.mock("@codemem/core", async (importOriginal) => {
 	return {
 		...core,
 		createLearningConfirmationMaintenance: vi.fn(core.createLearningConfirmationMaintenance),
+		createProjectLearningMaintenance: vi.fn(core.createProjectLearningMaintenance),
 	};
 });
 
-describe("maintenance worker learning injection", () => {
+const repositoryIdentity = "fixture/review";
+
+function confirmFixture(store: MemoryStore, excerpt: string) {
+	const session = store.db
+		.prepare("INSERT INTO sessions(started_at,metadata_json) VALUES(?,?)")
+		.run(
+			new Date().toISOString(),
+			JSON.stringify({ codemem_repository_identity: repositoryIdentity }),
+		);
+	const memoryId = store.remember(
+		Number(session.lastInsertRowid),
+		"decision",
+		`Fixture ${session.lastInsertRowid}`,
+		excerpt,
+		0.9,
+		[],
+		{ actor_id: store.actorId, visibility: "private" },
+		{ replicate: false },
+	);
+	const draft = {
+		memoryId,
+		sourceKind: "explicit_request" as const,
+		excerpt,
+		conditions: { taskKey: "test", tool: "runner", toolVersion: "2" },
+		validUntil: null,
+	};
+	const preview = reviewLearning(store, {
+		repositoryIdentity,
+		operation: { kind: "previewSource", ...draft },
+	});
+	if (!preview || !("requestKey" in preview)) throw new Error("Missing confirmation preview");
+	const { memoryRev, validFrom, requestKey, previewToken } = preview;
+	if (!validFrom || !requestKey || !previewToken) throw new Error("Incomplete preview");
+	expect(
+		reviewLearning(store, {
+			repositoryIdentity,
+			operation: {
+				kind: "confirmSource",
+				...draft,
+				memoryRev,
+				validFrom,
+				requestKey,
+				previewToken,
+			},
+		}),
+	).toMatchObject({ confirmed: true });
+}
+
+function setAdaptive(store: MemoryStore, enabled: boolean) {
+	const prefs = reviewLearning(store, { operation: { kind: "preferences" } });
+	if (!prefs || !("ownerBinding" in prefs)) throw new Error("Missing preferences");
+	expect(
+		reviewLearning(store, {
+			operation: { kind: "setAdaptive", enabled, binding: prefs.adaptive.binding },
+		}),
+	).toMatchObject({ adaptive: { enabled } });
+}
+
+describe("maintenance worker learning", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		vi.mocked(createLearningConfirmationMaintenance).mockClear();
+		vi.mocked(createProjectLearningMaintenance).mockClear();
 	});
 
 	afterEach(() => {
@@ -34,12 +100,38 @@ describe("maintenance worker learning injection", () => {
 		vi.unstubAllEnvs();
 	});
 
-	it("does not construct a learning runner from runtime startup or environment alone", async () => {
+	it("prepares Viewer confirmations only while opted in, regardless of environment", async () => {
 		vi.stubEnv("CODEMEM_LEARNING_ENABLED", "true");
+		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 		const logger = { step: vi.fn(), warn: vi.fn(), error: vi.fn() };
-		const runtime = startMaintenanceWorkerRuntime({ dbPath: ":memory:", logger });
-		await runtime.stop();
-		expect(createLearningConfirmationMaintenance).not.toHaveBeenCalled();
+		using directory = mkdtempDisposableSync(join(tmpdir(), "learning-runtime-"));
+		const runtime = startMaintenanceWorkerRuntime({
+			dbPath: join(directory.path, "store.sqlite"),
+			logger,
+		});
+		const store = vi.mocked(createProjectLearningMaintenance).mock.calls[0]?.[0];
+		try {
+			expect(createLearningConfirmationMaintenance).not.toHaveBeenCalled();
+			if (!(store instanceof MemoryStore)) throw new Error("Missing maintenance store");
+			const list = () => reviewLearning(store, { repositoryIdentity, operation: { kind: "list" } });
+			const excerpt = "Use the local wrapper.";
+			confirmFixture(store, excerpt);
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(list()).toMatchObject({ items: [] });
+			setAdaptive(store, true);
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(list()).toMatchObject({ items: [{ status: "pending", title: excerpt }] });
+			setAdaptive(store, false);
+			confirmFixture(store, "Use a separate output directory.");
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(list()).toMatchObject({ items: [{ status: "pending", title: excerpt }] });
+			expect(logger.warn).not.toHaveBeenCalledWith(
+				"Local learning maintenance could not complete a pass",
+			);
+		} finally {
+			await runtime.stop();
+		}
+		expect(store?.db.open).toBe(false);
 	});
 
 	it("closes the store without leaving a timer when learning setup fails", () => {
@@ -86,6 +178,7 @@ describe("maintenance worker learning injection", () => {
 			expect.objectContaining({ signal }),
 		);
 		expect(start).toHaveBeenCalledTimes(1);
+		expect(createProjectLearningMaintenance).not.toHaveBeenCalled();
 		await runtime.stop();
 		expect(stop).toHaveBeenCalledTimes(1);
 	});
