@@ -1,5 +1,14 @@
+export const rewindCorrections = `
+	DROP TRIGGER project_learning_change_correction_source;
+	DROP TRIGGER project_learning_erase_corrections;
+	DROP TRIGGER project_learning_invalidate_corrections;
+	DROP TABLE project_learning_corrections;
+	DELETE FROM schema_migrations WHERE id = 9;
+`;
+
 // Reconstruct the migration 2 insert check before replaying upgrades on disposable stores.
 export const rewindCaptureCheck = `
+	${rewindCorrections}
 	DROP TRIGGER project_learning_begin_capture;
 	DROP TRIGGER project_learning_dirty_capture;
 	DROP TRIGGER project_learning_move_capture;

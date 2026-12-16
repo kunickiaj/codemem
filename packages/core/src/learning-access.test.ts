@@ -11,7 +11,7 @@ import {
 	insertWithCaptureCheck,
 	withCaptureBatch,
 } from "./learning-capture.js";
-import { rewindCaptureCheck } from "./learning-capture-fixtures.js";
+import { rewindCaptureCheck, rewindCorrections } from "./learning-capture-fixtures.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
@@ -1087,7 +1087,7 @@ it.each(["legacy", "converted", "converted upgrade", "repeat bootstrap"])(
 		if (shape === "converted upgrade") reopenCaptureStore("converted");
 		if (shape !== "converted") {
 			// Simulate the unconditional trigger on a store that last ran step 7.
-			store.db.exec(`DELETE FROM schema_migrations WHERE id = 8;
+			store.db.exec(`${rewindCorrections} DELETE FROM schema_migrations WHERE id = 8;
 				DROP TRIGGER memory_items_au;
 				CREATE TRIGGER memory_items_au AFTER UPDATE ON memory_items BEGIN
 					INSERT INTO memory_fts(memory_fts,rowid,title,body_text,tags_text)

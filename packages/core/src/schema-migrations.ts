@@ -458,6 +458,45 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				${MEMORY_FTS_UPDATE_V8}`);
 		},
 	},
+	{
+		id: 9,
+		name: "local_learning_passage_corrections",
+		up(db) {
+			db.exec(`
+				CREATE TABLE project_learning_corrections (
+					memory_id INTEGER NOT NULL,
+					scope_key TEXT NOT NULL,
+					retain_start INTEGER NOT NULL CHECK(retain_start > 1),
+					generation INTEGER NOT NULL CHECK(generation > 0),
+					active INTEGER NOT NULL CHECK(active IN (0,1)),
+					proof TEXT NOT NULL,
+					PRIMARY KEY(memory_id, scope_key)
+				) STRICT;
+				CREATE TRIGGER project_learning_erase_corrections AFTER DELETE ON learning_source_refs
+				WHEN OLD.revision_id = '' AND OLD.event_token = ''
+				BEGIN
+					DELETE FROM project_learning_corrections WHERE memory_id = OLD.memory_id;
+				END;
+				CREATE TRIGGER project_learning_invalidate_corrections AFTER UPDATE OF source_stamp ON learning_source_refs
+				WHEN OLD.revision_id = '' AND OLD.event_token = '' AND NEW.source_stamp IS NOT OLD.source_stamp
+				BEGIN
+					DELETE FROM project_learning_corrections WHERE memory_id = OLD.memory_id;
+				END;
+				-- Step 2 covers the source fields. Corrections also bind the ordinary
+				-- rendering fields. Rotate only preview anchors, never tracked claims.
+				CREATE TRIGGER project_learning_change_correction_source
+				AFTER UPDATE OF facts, kind, confidence, created_at, metadata_json ON memory_items
+				WHEN NEW.facts IS NOT OLD.facts OR NEW.kind IS NOT OLD.kind
+					OR NEW.confidence IS NOT OLD.confidence OR NEW.created_at IS NOT OLD.created_at
+					OR NEW.metadata_json IS NOT OLD.metadata_json
+				BEGIN
+					UPDATE learning_source_refs SET source_stamp = hex(randomblob(32))
+					WHERE memory_id = OLD.id AND revision_id = '' AND event_token = ''
+						AND owner_stamp = hex(zeroblob(32));
+				END;
+			`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
