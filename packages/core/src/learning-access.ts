@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { Statement } from "better-sqlite3";
 import { buildFilterClausesWithContext } from "./filters.js";
 import {
 	advanceLearningCheckpoint,
@@ -134,6 +135,9 @@ class LearningAccess {
 	private readonly storeId: string;
 	private readonly actor: string;
 	private readonly owner: string;
+	private sourceQuery?: Statement<unknown[], SourceRow>;
+	private foreignRevisionQuery?: Statement;
+	private erasureQuery?: Statement;
 
 	constructor(
 		private readonly store: PackDeliveryStore,
@@ -168,6 +172,29 @@ class LearningAccess {
 		return { processorKey: learningProcessorKey(this.storeId, processorKey), scopeKey: this.owner };
 	}
 
+	private prepareSourceQuery(clauses: readonly string[]) {
+		const sql = `SELECT memory_items.id, memory_items.session_id, memory_items.rev, memory_items.title,
+			 memory_items.narrative, memory_items.body_text, memory_items.visibility,
+			 sessions.import_key AS session_key
+			 FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id
+			 WHERE memory_items.import_key = ? AND memory_items.rev = ?
+			 AND memory_items.active = 1 AND memory_items.deleted_at IS NULL
+			 AND memory_items.actor_id = ? AND memory_items.origin_device_id = ? AND memory_items.scope_id = ?
+			 AND ${REPOSITORY} = ? AND ${clauses.join(" AND ")} LIMIT 2`;
+		// Ownership can change the SQL shape as well as the bound values.
+		if (this.sourceQuery?.source !== sql)
+			this.sourceQuery = this.db.prepare<unknown[], SourceRow>(sql);
+		return this.sourceQuery;
+	}
+
+	private hasForeignRevision(key: string) {
+		if (!tableExists(this.db, "memory_foreign_revisions")) return false;
+		this.foreignRevisionQuery ??= this.db.prepare(
+			"SELECT 1 FROM memory_foreign_revisions WHERE entity_id = ?",
+		);
+		return this.foreignRevisionQuery.get(key) !== undefined;
+	}
+
 	private sourceRow(
 		span: SourcePointer,
 		receiptScope?: LearningApplicability,
@@ -180,16 +207,7 @@ class LearningAccess {
 			ownershipFilterContext(this.store),
 		);
 		if (!canRead()) return;
-		const query = this.db.prepare<unknown[], SourceRow>(
-			`SELECT memory_items.id, memory_items.session_id, memory_items.rev, memory_items.title,
-			 memory_items.narrative, memory_items.body_text, memory_items.visibility,
-			 sessions.import_key AS session_key
-			 FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id
-			 WHERE memory_items.import_key = ? AND memory_items.rev = ?
-			 AND memory_items.active = 1 AND memory_items.deleted_at IS NULL
-			 AND memory_items.actor_id = ? AND memory_items.origin_device_id = ? AND memory_items.scope_id = ?
-			 AND ${REPOSITORY} = ? AND ${clauses.join(" AND ")} LIMIT 2`,
-		);
+		const query = this.prepareSourceQuery(clauses);
 		if (!canRead()) return;
 		const rows = query.all(
 			memoryImportKey,
@@ -203,13 +221,7 @@ class LearningAccess {
 		const row = rows[0];
 		if (!row || rows.length !== 1) return;
 		if (!hasRecordedLocalCreation(this.db, memoryImportKey)) return;
-		if (
-			tableExists(this.db, "memory_foreign_revisions") &&
-			this.db
-				.prepare("SELECT 1 FROM memory_foreign_revisions WHERE entity_id = ?")
-				.get(memoryImportKey)
-		)
-			return;
+		if (this.hasForeignRevision(memoryImportKey)) return;
 		const tombstone = retainedMemoryTombstoneClock(
 			this.db,
 			memoryImportKey,
@@ -266,7 +278,8 @@ class LearningAccess {
 	}
 
 	private isErased(tokens: readonly string[]) {
-		const erased = this.db.prepare("SELECT 1 FROM learning_erasure_markers WHERE token = ?");
+		this.erasureQuery ??= this.db.prepare("SELECT 1 FROM learning_erasure_markers WHERE token = ?");
+		const erased = this.erasureQuery;
 		return tokens.some((key) => key && erased.get(key));
 	}
 

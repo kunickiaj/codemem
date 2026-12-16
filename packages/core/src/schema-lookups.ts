@@ -10,7 +10,7 @@
  * reads that counter, which takes under a microsecond, and forgets the answers when it has
  * moved.
  *
- * Nothing is remembered inside a transaction. A rolled-back schema change puts the counter
+ * No answers are remembered inside a transaction. A rolled-back schema change puts the counter
  * back, and another connection's change could then bring it to the value the rolled-back
  * answers were stored under.
  */
@@ -23,6 +23,25 @@ interface SchemaLookups {
 }
 
 const lookupsByConnection = new WeakMap<Database, SchemaLookups>();
+
+// Only the compiled query survives a transaction. Each get reads the current snapshot.
+function transactionLookup(sql: string) {
+	const statements = new WeakMap<Database, Statement>();
+	return (db: Database) => {
+		if (!db.inTransaction) return db.prepare(sql);
+		let statement = statements.get(db);
+		if (!statement) {
+			statement = db.prepare(sql);
+			statements.set(db, statement);
+		}
+		return statement;
+	};
+}
+
+const tableQuery = transactionLookup(
+	"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+);
+const columnQuery = transactionLookup("SELECT 1 FROM pragma_table_info(?) WHERE name = ? LIMIT 1");
 
 /** The answers that hold for the schema as it is now, or null when none may be kept. */
 function currentAnswers(db: Database): Map<string, boolean> | null {
@@ -56,13 +75,7 @@ function remembered(db: Database, key: string, read: () => boolean): boolean {
 
 /** Check if a table exists in the database. */
 export function tableExists(db: Database, table: string): boolean {
-	return remembered(
-		db,
-		JSON.stringify([table]),
-		() =>
-			db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !==
-			undefined,
-	);
+	return remembered(db, JSON.stringify([table]), () => tableQuery(db).get(table) !== undefined);
 }
 
 /** Check if an index or trigger with this name exists. */
@@ -83,8 +96,6 @@ export function columnExists(db: Database, table: string, column: string): boole
 	return remembered(
 		db,
 		JSON.stringify([table, column]),
-		() =>
-			db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ? LIMIT 1").get(table, column) !==
-			undefined,
+		() => columnQuery(db).get(table, column) !== undefined,
 	);
 }
