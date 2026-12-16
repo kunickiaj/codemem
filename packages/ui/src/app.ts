@@ -81,6 +81,7 @@ import {
 	markHealthStatusUnchecked,
 	refreshViewerStatus,
 } from "./tabs/health";
+import { createLearningTab } from "./tabs/learning";
 import { mountLegacyTeamSetupDialog, openLegacyTeamSetup } from "./tabs/legacy-team-setup-dialog";
 import { initProjectsTab, loadProjectsData } from "./tabs/projects";
 import { requestInvitationCreate } from "./tabs/recipient-policy-invitations";
@@ -137,6 +138,9 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnecting = false;
 let viewerIncidentAwaitingRefresh = false;
 let legacyUpgradeNoticeShown = false;
+const learningMount = $("learningMount");
+const learning = learningMount ? createLearningTab(learningMount) : null;
+let lastLearningRefresh = 0;
 
 function readNonNegativeCount(value: unknown, fallback = 0): number {
 	const count = Number(value);
@@ -198,6 +202,7 @@ async function checkLegacyUpgradeNotice() {
 
 function setReconnectOverlay(open: boolean, detail?: string) {
 	state.viewerReconnectOpen = open;
+	if (open) learning?.leave();
 	const overlay = $("viewerReconnectOverlay");
 	const detailEl = $("viewerReconnectDetail");
 	if (!overlay || !detailEl) return;
@@ -366,6 +371,7 @@ function startPolling() {
 
 document.addEventListener("visibilitychange", () => {
 	if (document.visibilityState === "hidden") {
+		learning?.leave();
 		stopPolling();
 		setRefreshStatus("paused", "(tab hidden)");
 	} else if (!isSettingsOpen() && !reconnecting) {
@@ -375,6 +381,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 window.addEventListener("blur", () => {
+	learning?.leave();
 	stopPolling();
 	startPolling();
 });
@@ -453,6 +460,7 @@ function switchTab(
 	cancelHealthUpdateStatus();
 	refreshSessions.cancel();
 	const nextTab = resolveAccessibleTab(tab, state.lastCoordinatorAdminStatus);
+	if (nextTab !== "learning") learning?.leave();
 	if (nextTab === "advanced") {
 		setAdvancedSection(
 			options.advancedSection ?? parseAdvancedSectionFromHash() ?? state.advancedSection,
@@ -870,11 +878,24 @@ $("projectFilterMount")?.addEventListener(PROJECT_FILTER_CHANGE, (event) => {
 let refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function loadGlobalRefreshData(session: RefreshSession): Promise<void> {
+	const actorId = state.viewerActorId;
 	await Promise.all([
-		refreshViewerStatus({ signal: session.signal }),
+		refreshViewerStatus({ signal: session.signal }).then(() => {
+			if (actorId !== null && state.viewerActorId !== actorId && state.activeTab === "learning") {
+				learning?.leave();
+				refresh();
+			}
+		}),
 		loadConfigData({ signal: session.signal }),
 		coordinatedRefreshDiagnosticsDrawer().catch(() => undefined),
 	]);
+}
+
+function refreshLearning(session: RefreshSession, options: RefreshOptions) {
+	if (!learning || state.activeTab !== "learning") return Promise.resolve(true);
+	if (options.automatic && Date.now() - lastLearningRefresh < 30_000) return Promise.resolve(true);
+	lastLearningRefresh = Date.now();
+	return options.automatic ? learning.revalidate(session.signal) : learning.refresh(session.signal);
 }
 
 async function loadHealthDetailIfDue(
@@ -997,6 +1018,11 @@ async function doRefresh(options: RefreshOptions = {}): Promise<void> {
 		let activeTabRefreshSucceeded = true;
 		const refreshActiveTab = !options.automatic || document.hasFocus();
 		if (refreshActiveTab) {
+			promises.push(
+				refreshLearning(session, options).then((ok) => {
+					if (!ok) activeTabRefreshSucceeded = false;
+				}),
+			);
 			appendTabRefreshTasks(
 				promises,
 				refreshTab,

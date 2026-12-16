@@ -10,13 +10,21 @@ import type { DeviceIdentityInventoryV1, ShareOperationReadModel } from "./api/s
 import type { UpdateStatus } from "./api/types";
 
 export type RefreshState = "idle" | "refreshing" | "paused" | "error";
-export type CanonicalTabId = "feed" | "projects" | "sharing" | "devices" | "health" | "advanced";
+export type CanonicalTabId =
+	| "feed"
+	| "learning"
+	| "projects"
+	| "sharing"
+	| "devices"
+	| "health"
+	| "advanced";
 export type LegacyTabId = "sync" | "coordinator-admin";
 export type TabId = CanonicalTabId | LegacyTabId;
 export type RoutableTabId = TabId;
 export type AdvancedSection = "sync" | "teams";
 export const ALL_TAB_IDS: CanonicalTabId[] = [
 	"feed",
+	"learning",
 	"projects",
 	"sharing",
 	"devices",
