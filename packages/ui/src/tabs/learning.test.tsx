@@ -129,6 +129,74 @@ function checkbox(label: string) {
 	return input;
 }
 
+it.each(["present", "missing"] as const)(
+	"restores focus on Back when the originating second lesson is %s",
+	async (origin) => {
+		await selectProject();
+		send.mockReturnValueOnce(
+			json(
+				makeDetail({
+					displayRevision: amended,
+					state: { ...makeDetail().state, displayRevision: amended },
+				}),
+			),
+		);
+		await act(async () => press("Review evidence: A shadow lesson"));
+		await shown(evidence.excerpt);
+		expect(document.activeElement?.id).toBe("learning-detail");
+		if (origin === "missing") send.mockReturnValueOnce(json({ ...page, items: [page.items[0]] }));
+		const back = [...root.querySelectorAll("button")].find(
+			(button) => button.textContent === "Back to queue",
+		);
+		if (!back) throw new Error("Missing Back to queue");
+		back.focus();
+		await act(async () => back.click());
+		await shown("Recent activity");
+		if (origin === "present")
+			expect(document.activeElement?.textContent).toBe("Review evidence: A shadow lesson");
+		else expect(document.activeElement?.id).toBe("learning-heading");
+	},
+);
+
+it.each(["heading", "preferences"] as const)(
+	"restores focus on a later page only if focus stayed on the heading (current: %s)",
+	async (current) => {
+		const later = { ...page, items: [page.items[1]] };
+		send.mockReturnValueOnce(json({ ...page, items: [page.items[0]], next: id }));
+		await selectProject();
+		send.mockReturnValueOnce(json(later));
+		await act(async () => press("Next page"));
+		await shown("A shadow lesson");
+		send.mockReturnValueOnce(
+			json(
+				makeDetail({
+					displayRevision: amended,
+					state: { ...makeDetail().state, displayRevision: amended },
+				}),
+			),
+		);
+		await act(async () => press("Review evidence: A shadow lesson"));
+		await shown(evidence.excerpt);
+		let finish!: (response: Response) => void;
+		send.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		await act(async () => press("Back to queue"));
+		expect(send).toHaveBeenLastCalledWith({
+			repositoryIdentity,
+			operation: { kind: "list", after: id },
+		});
+		const nextFocus = checkbox("Questions");
+		if (current === "preferences") nextFocus.focus();
+		await act(async () => finish(json(later)));
+		await shown("A shadow lesson");
+		if (current === "preferences") expect(document.activeElement).toBe(nextFocus);
+		else expect(document.activeElement?.textContent).toBe("Review evidence: A shadow lesson");
+	},
+);
+
 it("offers labeled, native owner preferences while no repository is selected", async () => {
 	await act(async () => {
 		await tab.refresh();
