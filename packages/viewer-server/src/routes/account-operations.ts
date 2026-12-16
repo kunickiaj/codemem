@@ -35,10 +35,11 @@ function noBody(request: Request): boolean {
 	);
 }
 /** Cap both bytes and elapsed time; cancellation must not wait on an uncooperative stream. */
-async function readBody(
+export async function readAccountBody(
 	request: Request,
 	keys: string[],
 	optional: string[] = [],
+	maxBytes = 1024,
 ): Promise<Record<string, unknown> | null> {
 	if (
 		!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(
@@ -57,7 +58,7 @@ async function readBody(
 			request.signal.addEventListener("abort", stop, { once: true });
 			if (request.signal.aborted) stop();
 		});
-		const bytes = new Uint8Array(1024);
+		const bytes = new Uint8Array(maxBytes);
 		let length = 0;
 		while (true) {
 			const chunk = await Promise.race([reader.read(), expired]);
@@ -126,7 +127,7 @@ function unlinkTargetChanged(
 	return body.intent === "disconnect" && body.expectedLinkId !== view.unlinkTarget;
 }
 async function startOperation(c: Context, options: Options): Promise<Response> {
-	const body = await readBody(
+	const body = await readAccountBody(
 		c.req.raw,
 		["groupId", "contextId", "authority", "coordinatorId"],
 		["intent", "expectedLinkId"],
@@ -236,7 +237,7 @@ async function performOperation(c: Context, options: Options): Promise<Response>
 	if (
 		!validString(id) ||
 		(action !== "browser-url" && action !== "cancel") ||
-		!(await readBody(c.req.raw, []))
+		!(await readAccountBody(c.req.raw, []))
 	)
 		return c.json({ error: "account_invalid_request" }, 400);
 	const operation = options.registry.get(id);
