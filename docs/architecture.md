@@ -639,6 +639,27 @@ Text similarity alone cannot prove that the replacement also applies to the copy
 The evaluation checks pack contents before delivery. It cannot measure what an
 agent used or whether a later correction was necessary.
 
+A separate synthetic replay gives the copied passage the original interaction
+ID and verifies that the version 2 change applies to both passages. Both
+manual instructions then disappear on version 2 and remain on version 1.
+Without the second replacement proof, the copy survives. The fixture supplies
+that proof separately. A Viewer confirmation alone cannot provide it, so the
+original pilot decision stands.
+
+### Cross-project replay
+
+The [synthetic transfer evaluation](../packages/core/src/learning-transfer.eval.test.ts)
+did not qualify for a pilot. At a budget of 512 tokens, the ordinary pack
+contained one of two useful passages. Adding a reviewed lesson from another
+project supplied the second, but both packs retained the same obsolete
+instruction. The experiment only adds a passage. It cannot test suppression.
+
+The test simulates separate consent for one direction, one reviewed revision
+and two exact repository identities. The destination must match the task,
+tool, version and environment, and a local exception takes precedence. The
+test checks 22 denials plus a baseline without consent. It creates no live
+grants and never sends the result to an agent.
+
 ### Local learning review
 
 The review queue distinguishes the passages a person saw from the evidence
