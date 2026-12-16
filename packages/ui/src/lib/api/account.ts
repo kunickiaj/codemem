@@ -4,6 +4,7 @@ import type {
 	RecoveryResult,
 	RecoverySelection,
 } from "../../tabs/account-owner-recovery-types";
+import type { LearningRequest } from "./learning";
 import {
 	type RecoveryProfileEnvelope,
 	validRecoveryEnvelope,
@@ -223,7 +224,8 @@ type AccountJsonBody =
 	| Record<string, string | null>
 	| RecoveryPreviewRequest
 	| RecoveryConfirmation
-	| RecoveryImport;
+	| RecoveryImport
+	| LearningRequest;
 
 async function request<T>(
 	path: string,
@@ -264,6 +266,10 @@ export function getAccountStatus(groupId?: string, signal?: AbortSignal): Promis
 		`/api/account/link-status${groupId ? `?group_id=${encodeURIComponent(groupId)}` : ""}`,
 		{ signal },
 	);
+}
+
+export function requestLearning(body: LearningRequest, signal: AbortSignal): Promise<unknown> {
+	return request("/api/account/learning", { method: "POST", body, signal });
 }
 
 function checkedRecovery<T>(value: unknown, validate: (value: unknown) => value is T): T {

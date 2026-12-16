@@ -1,0 +1,203 @@
+import { AccountRequestError, requestLearning } from "./account";
+
+export const SCOPE_LABELS = {
+	taskKey: "Task",
+	branch: "Branch",
+	tool: "Tool",
+	toolVersion: "Tool version",
+	environment: "Environment",
+};
+export type Scope = Partial<Record<keyof typeof SCOPE_LABELS, string | null>>;
+export const STATUS_LABELS = {
+	pending: "Pending",
+	approved: "Approved",
+	dismissed: "Dismissed",
+	snoozed: "Snoozed",
+	corrected: "Corrected",
+	narrowed: "Scope narrowed",
+};
+type Channel = "review" | "shadow";
+type Status = keyof typeof STATUS_LABELS;
+export type Decision =
+	| { action: "approve" | "dismiss" | "undo" }
+	| { action: "correct"; correction: string }
+	| { action: "narrow"; scope: Scope }
+	| { action: "snooze"; snoozeUntilMs: number };
+type Revision = { displayRevision: string };
+type Versioned = Revision & { expectedVersion: number };
+export type LearningDecisionRequest = Versioned & {
+	kind: "decide";
+	decision: Decision;
+	requestToken: string;
+	approvalToken?: string;
+};
+export type LearningRequest = {
+	repositoryIdentity: string;
+	operation:
+		| { kind: "list"; after?: string }
+		| ({ kind: "detail" } & Revision)
+		| ({ kind: "preview" } & Versioned)
+		| LearningDecisionRequest;
+};
+export type LearningItem = Revision & {
+	channel: Channel;
+	status: Status;
+	version: number;
+	title: string;
+	hasConflict: boolean;
+};
+export type LearningPage = { items: LearningItem[]; next: string | null };
+type Role = "supports" | "opposes";
+export type Excerpt = { excerpt: string; memoryId: number; memoryRev: number; origin: string };
+type Conditions = Scope & { validFrom: string; validUntil: string | null };
+type Claim = {
+	role: Role;
+	source: Excerpt;
+	evidence: (Excerpt & { role: Role })[];
+	scope: Conditions | null;
+};
+export type LearningDetail = Revision & {
+	channel: Channel;
+	claims: Claim[];
+	approvalToken: string | null;
+	state: Revision & {
+		channel: Channel;
+		status: Status;
+		version: number;
+		correction: string | null;
+		scope: Scope | null;
+		snoozeUntilMs: number | null;
+		approvalNeedsRefresh: boolean;
+	};
+};
+
+const handle = (value: unknown): value is string =>
+	typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const object = (value: unknown): Record<string, unknown> =>
+	value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+const text = (value: unknown) => typeof value === "string";
+const role = (value: unknown) => value === "supports" || value === "opposes";
+const time = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
+const version = (value: unknown) =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const status = (value: unknown) => typeof value === "string" && Object.hasOwn(STATUS_LABELS, value);
+const channel = (value: unknown) => value === "review" || value === "shadow";
+
+function validItem(value: unknown) {
+	const item = object(value);
+	return (
+		handle(item.displayRevision) &&
+		channel(item.channel) &&
+		status(item.status) &&
+		version(item.version) &&
+		text(item.title) &&
+		typeof item.hasConflict === "boolean"
+	);
+}
+function validExcerpt(value: unknown) {
+	const source = object(value);
+	return (
+		version(source.memoryId) &&
+		source.memoryId !== 0 &&
+		version(source.memoryRev) &&
+		text(source.excerpt) &&
+		text(source.origin)
+	);
+}
+function validScope(value: unknown) {
+	return (
+		value === null ||
+		(!!value &&
+			typeof value === "object" &&
+			!Array.isArray(value) &&
+			Object.keys(SCOPE_LABELS).every(
+				(key) => object(value)[key] == null || text(object(value)[key]),
+			))
+	);
+}
+function validClaim(value: unknown) {
+	const claim = object(value);
+	const scope = object(claim.scope);
+	return (
+		role(claim.role) &&
+		validExcerpt(claim.source) &&
+		validScope(claim.scope) &&
+		(claim.scope === null ||
+			(time(scope.validFrom) && (scope.validUntil === null || time(scope.validUntil)))) &&
+		Array.isArray(claim.evidence) &&
+		claim.evidence.every((item) => validExcerpt(item) && role(object(item).role))
+	);
+}
+function validState(value: unknown) {
+	const state = object(value);
+	return (
+		handle(state.displayRevision) &&
+		channel(state.channel) &&
+		status(state.status) &&
+		version(state.version) &&
+		(state.correction === null || text(state.correction)) &&
+		validScope(state.scope) &&
+		(state.snoozeUntilMs === null || version(state.snoozeUntilMs)) &&
+		typeof state.approvalNeedsRefresh === "boolean"
+	);
+}
+function validDetail(
+	value: unknown,
+	request: Extract<LearningRequest["operation"], { kind: "detail" | "preview" }>,
+) {
+	const detail = object(value);
+	const state = object(detail.state);
+	const matches =
+		request.kind === "detail"
+			? detail.displayRevision === request.displayRevision
+			: state.version === request.expectedVersion;
+	return (
+		matches &&
+		validState(state) &&
+		detail.displayRevision === state.displayRevision &&
+		detail.channel === state.channel &&
+		Array.isArray(detail.claims) &&
+		detail.claims.length > 0 &&
+		detail.claims.every(validClaim) &&
+		(detail.approvalToken === null ||
+			(detail.channel === "review" && !state.approvalNeedsRefresh && handle(detail.approvalToken)))
+	);
+}
+
+export async function learningPage(
+	body: LearningRequest,
+	signal: AbortSignal,
+): Promise<LearningPage> {
+	const data = object(await requestLearning(body, signal));
+	if (
+		!Array.isArray(data.items) ||
+		!data.items.every(validItem) ||
+		(data.next !== null && !handle(data.next))
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	return data as LearningPage;
+}
+export async function learningDetail(
+	repositoryIdentity: string,
+	operation: Extract<LearningRequest["operation"], { kind: "detail" | "preview" }>,
+	signal: AbortSignal,
+): Promise<LearningDetail> {
+	const data = await requestLearning({ repositoryIdentity, operation }, signal);
+	if (!validDetail(data, operation)) throw new AccountRequestError(0, "invalid_response");
+	return data as LearningDetail;
+}
+
+export async function decideLesson(
+	repositoryIdentity: string,
+	operation: LearningDecisionRequest,
+	signal: AbortSignal,
+) {
+	const data = object(await requestLearning({ repositoryIdentity, operation }, signal));
+	if (
+		!validState(data) ||
+		data.channel !== "review" ||
+		data.displayRevision !== operation.displayRevision ||
+		data.version !== operation.expectedVersion + 1
+	)
+		throw new AccountRequestError(0, "invalid_response");
+}
