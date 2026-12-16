@@ -319,26 +319,25 @@ class LearningAccess {
 		return this.token("learning-selection", revisionId, nonces);
 	}
 
-	private readRevision(revisionId: string) {
+	private readRevision(revisionId: string, at: string) {
 		const revision = this.boundRevision(revisionId);
 		if (!revision) return null;
-		const now = new Date().toISOString();
 		const applicability = revision.applicability.filter(
-			(item) => item.validFrom <= now && (!item.validUntil || now < item.validUntil),
+			(item) => item.validFrom <= at && (!item.validUntil || at < item.validUntil),
 		);
 		if (revision.applicability.length && !applicability.length) return null;
 		return { ...revision, applicability };
 	}
 
-	private read(claimKey: string) {
+	private read(claimKey: string, at = new Date().toISOString()) {
 		return readLearningClaimRevisions(this.db, this.storageKey(claimKey)).flatMap(
 			({ revisionId }) => {
-				const revision = this.readRevision(revisionId);
+				const revision = this.readRevision(revisionId, at);
 				if (!revision) return [];
 				const relationships = readLearningClaimRelationships(this.db, revisionId).filter(
 					(edge) =>
 						revision.evidence.some((item) => item.evidenceId === edge.evidenceId) &&
-						this.readRevision(edge.toRevisionId),
+						this.readRevision(edge.toRevisionId, at),
 				);
 				const selectionStamp = this.token(
 					this.selectionStamp(revisionId),
@@ -560,6 +559,11 @@ class LearningAccess {
 
 	select(claimKey: string) {
 		return this.current(() => this.read(claimKey));
+	}
+
+	/** Shadow comparisons use one clock reading for all members and linked targets. */
+	selectAt(claimKey: string, at: string) {
+		return this.current(() => this.read(claimKey, at));
 	}
 
 	/** Worker dedup only. Expiry of conditions does not make the original source a new act. */

@@ -5,6 +5,7 @@ import {
 	type LearningProvenance,
 	recordLearningApplicability,
 } from "./learning-claim-store.js";
+import { createLearningShadowMaintenance } from "./learning-shadow-maintenance.js";
 import {
 	type LearningShadowAuthority,
 	type LearningShadowReplayRequest,
@@ -208,6 +209,52 @@ test("scanning an ordinary memory without attribution does not exclude it from r
 	const replay = replayLearningShadowPack(store, base, REQUEST, authority());
 	expect(replay?.item_ids).toEqual(base.response.item_ids);
 	expect(replay?.pack_text).toBe(base.response.pack_text);
+});
+
+test("maintenance records a scoped act and replay rechecks its exact excerpt", async () => {
+	const item = memory("Shipping checklist", `${NEW} ${OLD}`);
+	const base = baseline();
+	if (!item.import_key) throw new Error("Missing fixture import key");
+	const original: LearningEventLink = {
+		actor: "user",
+		kind: "correction",
+		eventId: "default-check",
+		rootInteractionId: "interaction",
+		span: {
+			memoryImportKey: item.import_key,
+			memoryRev: item.rev,
+			field: "body_text",
+			start: 0,
+			end: NEW.length,
+		},
+		excerpt: NEW,
+	};
+	const provider = vi.fn(() => "record" as const);
+	const job = createLearningShadowMaintenance(store, {
+		enabled: true,
+		repositoryIdentity: REPO,
+		clock: {
+			now: Date.now,
+			schedule: () => {
+				throw new Error("Unexpected scheduling");
+			},
+		},
+		trustedLinks: () => [original],
+		trustedApplicability: () => ({ ...GENERAL, tool: "inspect", toolVersion: "2" }),
+		provider,
+	});
+	expect((await job.tick())?.batch.coverage.recorded).toBe(1);
+	expect((await job.tick())?.batch.coverage.recorded).toBe(0);
+	await job.stop();
+	expect(provider.mock.calls).toEqual([[NEW, expect.any(AbortSignal)]]);
+	const verifier = { ...authority(), claim: () => ({ incidentKey: null, original }) };
+	const replay = replayLearningShadowPack(store, base, REQUEST, verifier);
+	expect(replay?.pack_text).toContain(NEW);
+	expect(replay?.pack_text).not.toContain(OLD);
+	const mismatch = { ...REQUEST, conditions: { ...REQUEST.conditions, toolVersion: "1" } };
+	expect(replayLearningShadowPack(store, base, mismatch, verifier)?.item_ids).toEqual([]);
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())?.item_ids).toEqual([]);
+	expect(base.response.pack_text).toContain(OLD);
 });
 
 test.each(["record", "skip", "unavailable"] as const)(
