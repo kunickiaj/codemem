@@ -18,7 +18,7 @@ import {
 	recordLearningClaimRelationship,
 	recordLearningClaimRevision,
 } from "./learning-claim-store.js";
-import type { LearningSpan } from "./learning-signals.js";
+import type { LearningSignal, LearningSpan } from "./learning-signals.js";
 import { hasRecordedLocalCreation } from "./memory-creation-provenance.js";
 import { retainedMemoryTombstoneClock } from "./memory-tombstones.js";
 import {
@@ -32,6 +32,11 @@ import { tableExists } from "./schema-lookups.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { ownershipFilterContext } from "./search.js";
 
+type CheckpointAdvance = Parameters<typeof advanceLearningCheckpoint>[2] & {
+	processorKey: string;
+	scanned?: ScanRow;
+};
+
 export interface LearningBatch {
 	claim: LearningClaimRevisionInput;
 	sourceProofs: readonly string[];
@@ -40,8 +45,14 @@ export interface LearningBatch {
 	relationships?: readonly (Omit<LearningClaimRelationship, "fromRevisionId" | "evidenceId"> & {
 		evidenceIndex: number;
 	})[];
-	checkpoint?: { processorKey: string; expectedGeneration: number; cursorKey: string };
+	checkpoint?: CheckpointAdvance;
 }
+
+export type LearningScanPosition = readonly [updatedAt: string, id: number];
+export type LearningSourceRevision = Pick<LearningSpan, "memoryImportKey" | "memoryRev">;
+
+type ScanRow = LearningSourceRevision & { id: number; updatedAt: string };
+type SourcePointer = LearningSourceRevision | LearningSpan;
 
 type SourceRow = {
 	id: number;
@@ -55,6 +66,16 @@ type SourceRow = {
 };
 
 type LearningLineage = Pick<LearningProvenance, "eventId" | "rootInteractionId">;
+
+export type LearningObservationProof = LearningSourceRevision & {
+	stamp: string;
+	lineages: readonly LearningLineage[];
+};
+export type LearningSourceProof = { source: LearningProvenance; proof: string };
+type StartHandoff<T> = (
+	text: string,
+	proof: LearningSourceProof,
+) => T extends PromiseLike<unknown> ? never : T;
 
 const REPOSITORY = repositoryIdentitySql("sessions.metadata_json");
 const UNAVAILABLE = "learning_sources_unavailable";
@@ -105,10 +126,7 @@ class LearningAccess {
 		return { processorKey: this.token("learning-processor", processorKey), scopeKey: this.owner };
 	}
 
-	private sourceRow(span: LearningSpan): SourceRow | undefined {
-		if (span.field !== "body_text" && span.field !== "title" && span.field !== "narrative") return;
-		if (!Number.isSafeInteger(span.start) || !Number.isSafeInteger(span.end) || span.start < 0)
-			return;
+	private sourceRow(span: SourcePointer): SourceRow | undefined {
 		const { clauses, params } = buildFilterClausesWithContext(
 			{ ownership_scope: "mine" },
 			ownershipFilterContext(this.store),
@@ -150,12 +168,11 @@ class LearningAccess {
 			this.store.deviceId,
 		);
 		if (tombstone && tombstone[0] >= span.memoryRev) return;
-		const text = row[span.field];
-		if (typeof text !== "string" || span.end > text.length || span.end <= span.start) return;
+		if ("field" in span && !containsSpan(row, span)) return;
 		return row;
 	}
 
-	private eligibleSource(span: LearningSpan, lineage: LearningLineage) {
+	private eligibleSource(span: SourcePointer, lineage: LearningLineage) {
 		if (
 			[lineage.eventId, lineage.rootInteractionId].some(
 				(id) => id !== null && typeof id !== "string",
@@ -165,12 +182,7 @@ class LearningAccess {
 		const row = this.sourceRow(span);
 		if (!row) return null;
 		const sourceToken = this.token("learning-source", span.memoryImportKey);
-		const replayTokens = [
-			lineage.eventId ? this.token("learning-event", lineage.eventId) : "",
-			...(lineage.rootInteractionId
-				? [this.token("learning-root", lineage.rootInteractionId)]
-				: []),
-		];
+		const replayTokens = this.replayTokens(lineage);
 		if (this.isErased([sourceToken, ...replayTokens])) return null;
 		const sourceStamp = this.token("learning-source-state", row);
 		const refs = replayTokens.map((eventToken) => ({
@@ -181,6 +193,13 @@ class LearningAccess {
 			eventToken,
 		}));
 		return { row, sourceStamp, refs };
+	}
+
+	private replayTokens(lineage: LearningLineage) {
+		const tokens = [lineage.eventId ? this.token("learning-event", lineage.eventId) : ""];
+		if (lineage.rootInteractionId)
+			tokens.push(this.token("learning-root", lineage.rootInteractionId));
+		return tokens;
 	}
 
 	private bindings(source: LearningProvenance) {
@@ -221,14 +240,20 @@ class LearningAccess {
 		source: LearningProvenance,
 		proofs: readonly string[],
 	) {
-		const refs = this.bindings(source);
-		const ref = refs[0];
-		if (!ref) throw new Error(UNAVAILABLE);
-		const nonce = this.sourceNonce(ref.memoryId);
-		if (!nonce || !proofs.includes(this.sourceProof(source.span, source, ref.sourceStamp, nonce)))
-			throw new Error(UNAVAILABLE);
+		const refs = this.matchingProof(source, proofs);
+		if (!refs) throw new Error(UNAVAILABLE);
 		this.insertRefs(revisionId, refs);
 		if (!this.sourceStillBound(revisionId, source)) throw new Error(UNAVAILABLE);
+	}
+
+	private matchingProof(source: LearningProvenance, proofs: readonly string[]) {
+		const refs = this.bindings(source);
+		const ref = refs[0];
+		if (!ref) return null;
+		const nonce = this.sourceNonce(ref.memoryId);
+		if (!nonce || !proofs.includes(this.sourceProof(source.span, source, ref.sourceStamp, nonce)))
+			return null;
+		return refs;
 	}
 
 	private insertRefs(revisionId: string, refs: ReturnType<LearningAccess["bindings"]>) {
@@ -241,7 +266,9 @@ class LearningAccess {
 			 AND owner_stamp = excluded.owner_stamp
 			 AND source_token = excluded.source_token AND source_stamp <> excluded.source_stamp`,
 		);
-		for (const ref of refs) insert.run({ revisionId, ...ref });
+		let inserted = 0;
+		for (const ref of refs) inserted += insert.run({ revisionId, ...ref }).changes;
+		return inserted;
 	}
 
 	private sourceNonce(memoryId: number) {
@@ -348,6 +375,7 @@ class LearningAccess {
 			relationships = [],
 			checkpoint,
 		} = batch;
+		if (checkpoint) this.advance(checkpoint);
 		const revisionId = recordLearningClaimRevision(db, {
 			...claim,
 			claimKey: this.storageKey(claim.claimKey),
@@ -368,23 +396,120 @@ class LearningAccess {
 			recordLearningClaimRelationship(db, { ...edge, evidenceId, fromRevisionId: revisionId });
 		}
 		if (!this.boundRevision(revisionId)) throw new Error(UNAVAILABLE);
-		if (
-			checkpoint &&
-			advanceLearningCheckpoint(db, this.checkpointKey(checkpoint.processorKey), checkpoint) !==
-				"advanced"
-		) {
-			throw new Error("learning_checkpoint_conflict");
-		}
 		return revisionId;
+	}
+
+	private advance(checkpoint: CheckpointAdvance) {
+		const key = this.checkpointKey(checkpoint.processorKey);
+		if (advanceLearningCheckpoint(this.db, key, checkpoint) !== "advanced")
+			throw new Error("learning_checkpoint_conflict");
+		const scanned = checkpoint.scanned;
+		// A new revision at the same key would otherwise fall behind the cursor.
+		if (
+			scanned &&
+			this.db
+				.prepare(
+					`SELECT 1 FROM memory_items WHERE id = @id AND updated_at = @updatedAt
+			 AND (rev IS NOT @memoryRev OR import_key IS NOT @memoryImportKey)`,
+				)
+				.get(scanned)
+		)
+			throw new Error("learning_checkpoint_conflict");
+	}
+
+	/** Metadata only. The scan is not a grant to read or send a source. */
+	nextRevision(after: LearningScanPosition | null) {
+		this.guard.assertCurrent();
+		const row = this.db.transaction(() => this.seekRevision(after)).deferred();
+		this.guard.assertCurrent();
+		return row;
+	}
+
+	private seekRevision(after: LearningScanPosition | null) {
+		if (!after) return this.scan("", []);
+		const [updatedAt, id] = after;
+		// The updated_at index also orders ties by rowid (memory_items.id).
+		return (
+			this.scan("AND memory_items.updated_at = ? AND memory_items.id > ?", [updatedAt, id]) ??
+			this.scan("AND memory_items.updated_at > ?", [updatedAt])
+		);
+	}
+
+	private scan(seek: string, params: readonly (string | number)[]) {
+		const {
+			actor,
+			repositoryIdentity,
+			store: { deviceId },
+		} = this;
+		return this.db
+			.prepare<unknown[], ScanRow>(
+				`SELECT memory_items.id, memory_items.updated_at AS updatedAt,
+				 memory_items.import_key AS memoryImportKey, memory_items.rev AS memoryRev
+				 FROM memory_items INDEXED BY idx_memory_items_updated_at
+				 JOIN sessions ON sessions.id = memory_items.session_id
+				 WHERE memory_items.import_key IS NOT NULL AND memory_items.active = 1
+				 AND memory_items.deleted_at IS NULL AND memory_items.actor_id = ?
+				 AND memory_items.origin_device_id = ? AND memory_items.scope_id = ?
+				 AND ${REPOSITORY} = ? ${seek}
+				 ORDER BY memory_items.updated_at, memory_items.id LIMIT 1`,
+			)
+			.get(actor, deviceId, LOCAL_DEFAULT_SCOPE_ID, repositoryIdentity, ...params);
+	}
+
+	/** Internal candidate selection only. The provider must use startAttestedSource. */
+	readObservation(revision: LearningSourceRevision) {
+		return this.current(() => {
+			const eligible = this.eligibleSource(revision, { eventId: null, rootInteractionId: null });
+			if (!eligible) return null;
+			const { title, narrative, body_text, rev } = eligible.row;
+			const import_key = revision.memoryImportKey;
+			const observation = {
+				title,
+				narrative,
+				body_text,
+				rev,
+				import_key,
+				active: 1,
+				deleted_at: null,
+			};
+			return { observation, stamp: eligible.sourceStamp };
+		});
+	}
+
+	private observationRefs(input: LearningObservationProof) {
+		const fresh = this.eligibleSource(input, { eventId: null, rootInteractionId: null });
+		if (fresh?.sourceStamp !== input.stamp) return null;
+		return input.lineages.some((lineage) => this.isErased(this.replayTokens(lineage)))
+			? null
+			: fresh.refs;
+	}
+
+	private currentRefs(binding: LearningObservationProof | LearningSourceProof) {
+		return "source" in binding
+			? this.matchingProof(binding.source, [binding.proof])
+			: this.observationRefs(binding);
+	}
+
+	currentContributions<T extends { binding: LearningObservationProof | LearningSourceProof }>(
+		rows: readonly T[],
+	) {
+		return this.current(() => rows.filter(({ binding }) => this.currentRefs(binding)));
+	}
+
+	private progressToken(input: LearningObservationProof | LearningSourceProof) {
+		const stamp = "source" in input ? input.proof : input.stamp;
+		return `shadow-progress:${this.token(this.owner, stamp)}`;
 	}
 
 	// A selection is useful to an internal resolver, but must not be delivered or
 	// used to suppress anything before useSelection re-reads it under the lock.
 	/** Supply verified lineage only. Use nulls until separate evidence links the event. */
-	readSource(span: LearningSpan, lineage: LearningLineage) {
+	readSource(span: LearningSpan, lineage: LearningLineage, excerpt?: string) {
 		return this.current(() => {
 			const eligible = this.eligibleSource(span, lineage);
 			if (!eligible) return null;
+			const text = eligible.row[span.field]?.slice(span.start, span.end) ?? "";
+			if (excerpt !== undefined && text !== excerpt) return null;
 			const anchor = eligible.refs[0];
 			if (!anchor) return null;
 			this.db
@@ -399,9 +524,30 @@ class LearningAccess {
 			// while the worker is outside SQLite and has not written a claim yet.
 			this.insertRefs("", eligible.refs);
 			return {
-				text: eligible.row[span.field]?.slice(span.start, span.end) ?? "",
+				text,
 				proof: this.sourceProof(span, lineage, eligible.sourceStamp, nonce),
+				sessionKey: eligible.row.session_key,
 			};
+		});
+	}
+
+	/** Start synchronously under authorization. Put any promise in the returned value. */
+	startAttestedSource<T>(
+		signal: LearningSignal,
+		excerpt: string,
+		start: StartHandoff<T>,
+	): T | null {
+		if (!signal.eventId || !signal.rootInteractionId || signal.origin === "unknown") return null;
+		return this.current(() => {
+			const read = this.readSource(signal.span, signal, excerpt);
+			if (!read) return null;
+			const binding = { source: { ...signal, sessionKey: read.sessionKey }, proof: read.proof };
+			const receipt = this.db.prepare(
+				"SELECT 1 FROM learning_source_refs WHERE revision_id = ? LIMIT 1",
+			);
+			if (receipt.get(this.progressToken(binding))) return null;
+			this.guard.assertCurrent();
+			return start(read.text, binding);
 		});
 	}
 
@@ -432,7 +578,29 @@ class LearningAccess {
 		return this.current(() => this.writeBatch(batch));
 	}
 
+	writeCheckpoint(
+		checkpoint: CheckpointAdvance,
+		input?: LearningSourceProof | LearningObservationProof,
+		options: { remember?: boolean } = {},
+	) {
+		return this.current(() => {
+			this.advance(checkpoint);
+			if (!input) return;
+			const refs = this.currentRefs(input);
+			if (!refs) throw new Error(UNAVAILABLE);
+			// Opaque progress only. Rewinding after an unrelated erasure must not recount a skip.
+			if (options.remember) return this.insertRefs(this.progressToken(input), refs) > 0;
+		});
+	}
+
 	readCheckpoint(processorKey: string) {
 		return this.current(() => readLearningCheckpoint(this.db, this.checkpointKey(processorKey)));
 	}
+}
+
+function containsSpan(row: SourceRow, { field, start, end }: LearningSpan) {
+	if (field !== "body_text" && field !== "title" && field !== "narrative") return false;
+	if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0) return false;
+	const text = row[field];
+	return typeof text === "string" && end > start && end <= text.length;
 }
