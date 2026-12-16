@@ -333,22 +333,6 @@ describe("embedding runtime factory", () => {
 		);
 	});
 
-	it("returns cached null and warns once when a custom model has no revision", async () => {
-		process.env.CODEMEM_EMBEDDING_MODEL = "custom/model";
-		delete process.env.CODEMEM_EMBEDDING_REVISION;
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		const factory = vi.fn(async () => fakeClient("custom/model"));
-		_setEmbeddingRuntimeFactory(factory);
-
-		await expect(getEmbeddingClient()).resolves.toBeNull();
-		await expect(getEmbeddingClient()).resolves.toBeNull();
-		expect(factory).not.toHaveBeenCalled();
-		expect(warn).toHaveBeenCalledOnce();
-		expect(warn).toHaveBeenCalledWith(
-			"Semantic search is unavailable because the embedding runtime failed: CODEMEM_EMBEDDING_REVISION is required when CODEMEM_EMBEDDING_MODEL selects a custom model",
-		);
-	});
-
 	it("does not call the factory when embeddings are disabled", async () => {
 		process.env.CODEMEM_EMBEDDING_DISABLED = "1";
 		const factory = vi.fn(async () => fakeClient());
@@ -383,7 +367,7 @@ describe("embedding runtime factory", () => {
 	});
 });
 
-describe("embedding runtime requested identity validation", () => {
+describe("embedding runtime request validation", () => {
 	const originalEmbeddingDisabled = process.env.CODEMEM_EMBEDDING_DISABLED;
 	const originalEmbeddingModel = process.env.CODEMEM_EMBEDDING_MODEL;
 	const originalEmbeddingRevision = process.env.CODEMEM_EMBEDDING_REVISION;
@@ -405,6 +389,44 @@ describe("embedding runtime requested identity validation", () => {
 		else process.env.CODEMEM_EMBEDDING_MODEL = originalEmbeddingModel;
 		if (originalEmbeddingRevision === undefined) delete process.env.CODEMEM_EMBEDDING_REVISION;
 		else process.env.CODEMEM_EMBEDDING_REVISION = originalEmbeddingRevision;
+	});
+
+	it("reports the runtime as unavailable and warns once when a custom model has no revision", async () => {
+		process.env.CODEMEM_EMBEDDING_MODEL = "custom/model";
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const factory = vi.fn(async () => fakeClient("custom/model"));
+		_setEmbeddingRuntimeFactory(factory);
+
+		await expect(getEmbeddingClient()).resolves.toBeNull();
+		await expect(getEmbeddingClient()).resolves.toBeNull();
+		expect(getEmbeddingRuntimeStatus()).toEqual({
+			state: "unavailable",
+			reason: "initialization_failed",
+		});
+		expect(factory).not.toHaveBeenCalled();
+		expect(warn).toHaveBeenCalledOnce();
+		expect(warn).toHaveBeenCalledWith(
+			"Semantic search is unavailable because the embedding runtime failed: CODEMEM_EMBEDDING_REVISION is required when CODEMEM_EMBEDDING_MODEL selects a custom model",
+		);
+	});
+
+	it("keeps an in-flight load from restoring ready status after rejecting the configuration", async () => {
+		const client = runtimeClient();
+		const loading = Promise.withResolvers<typeof client>();
+		const factory = vi.fn().mockReturnValueOnce(loading.promise).mockResolvedValueOnce(client);
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		_setEmbeddingRuntimeFactory(factory);
+		const pending = getEmbeddingClient();
+
+		process.env.CODEMEM_EMBEDDING_MODEL = "custom/model";
+		await expect(getEmbeddingClient()).resolves.toBeNull();
+		loading.resolve(client);
+		await expect(pending).resolves.toBeNull();
+		expect(getEmbeddingRuntimeStatus().state).toBe("unavailable");
+
+		delete process.env.CODEMEM_EMBEDDING_MODEL;
+		await expect(getEmbeddingClient()).resolves.toBe(client);
+		expect(getEmbeddingRuntimeStatus().state).toBe("ready");
 	});
 
 	it("rejects a runtime identity for a different requested model", async () => {
