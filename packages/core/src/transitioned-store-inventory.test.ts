@@ -80,6 +80,12 @@ const reviewedMetadata: Record<string, string> = {
 	project_recipients: "Project recipients.",
 	project_scope_mappings: "Workspace patterns to scope IDs.",
 	project_scope_withdrawals: "Withdrawn Project scopes.",
+	project_learning_review_proposals:
+		"Opaque review identities under a stable private name in both store shapes.",
+	project_learning_review_dependencies:
+		"Opaque links. The claim deletion trigger purges the dependent proposal.",
+	project_learning_review_decisions:
+		"Local decisions, including user corrections and narrowed conditions.",
 	raw_event_ingest_samples: "Ingest counters.",
 	raw_event_ingest_stats: "Ingest counters.",
 	raw_event_sessions:

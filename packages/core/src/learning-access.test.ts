@@ -111,6 +111,40 @@ it("blocks the pre-erasure runtime at its store gate before it can convert the f
 	).toBeUndefined();
 });
 
+it("retires a review on added evidence and erases the decision with its source", () => {
+	const access = beginLearningAccess(store, REPO);
+	const draft = batch(source("review-source"));
+	const revision = write(access, draft);
+	const display = "a".repeat(64);
+	store.db
+		.prepare(`INSERT INTO project_learning_review_proposals
+		(display_revision, owner_stamp, lesson_id, evidence_id, display_stamp, channel, is_current)
+		VALUES (@display, @display, @display, @display, @display, 'review', 1)`)
+		.run({ display });
+	store.db
+		.prepare(`INSERT INTO project_learning_review_dependencies
+		(display_revision, claim_revision_id, applicability_version, role)
+		VALUES (?, ?, 1, 'supports')`)
+		.run(display, revision);
+	const decide = store.db.prepare(`INSERT INTO project_learning_review_decisions
+		(display_revision, owner_stamp, lesson_id, evidence_id, decision_version,
+		 request_token, payload_token, action, decided_at_ms, correction)
+		SELECT display_revision, owner_stamp, lesson_id, evidence_id, ?, ?, ?, 'correct', ?, 'Use check'
+		FROM project_learning_review_proposals WHERE display_revision = ?`);
+	decide.run(1, display, display, Date.parse(CLOCK), display);
+	write(access, { ...draft, evidence: [{ stance: "supports", source: source("new-passage") }] });
+	expect(() => decide.run(2, "b".repeat(64), display, Date.parse(CLOCK), display)).toThrow(
+		"learning_review_stale_revision",
+	);
+	const decisions = store.db
+		.prepare("SELECT count(*) FROM project_learning_review_decisions")
+		.pluck();
+	expect(decisions.get()).toBe(1);
+	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'review-source'").run();
+	expect(decisions.get()).toBe(0);
+	expect(store.db.pragma("foreign_key_check")).toEqual([]);
+});
+
 it("uses only the current owner and exact recorded repository for source reads or writes", () => {
 	const access = beginLearningAccess(store, REPO);
 	const mine = source("mine");
@@ -845,6 +879,11 @@ it.each(["primary", "secondary"])(
 it("installs migration 2 on a store that transitioned before it had learning erasure tables", () => {
 	// Restore this disposable fixture to the pre-step shape before converting it.
 	store.db.exec(`
+		DROP TRIGGER project_learning_review_added_passage;
+		DROP TRIGGER project_learning_review_purge_claim;
+		DROP TABLE project_learning_review_decisions;
+		DROP TABLE project_learning_review_dependencies;
+		DROP TABLE project_learning_review_proposals;
 		DROP TRIGGER project_learning_guard_memory_insert;
 		DROP TRIGGER project_learning_guard_memory_update;
 		DROP TRIGGER project_learning_guard_session_insert;
@@ -857,7 +896,7 @@ it("installs migration 2 on a store that transitioned before it had learning era
 		DROP TRIGGER project_learning_purge_revision;
 		DROP TABLE learning_source_refs;
 		DROP TABLE learning_erasure_markers;
-		DELETE FROM schema_migrations WHERE id = 2;
+		DELETE FROM schema_migrations WHERE id >= 2;
 	`);
 	store.close();
 	prepareOfflineScopeServingStore(path, PREPARATION, []);

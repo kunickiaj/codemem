@@ -234,6 +234,139 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			`);
 		},
 	},
+	{
+		id: 3,
+		name: "local_learning_review",
+		up(db) {
+			// These names are private in either store shape. The existing offline
+			// converter deletes claim revisions before renaming their tables.
+			db.exec(`
+				CREATE TABLE project_learning_review_proposals (
+					display_revision TEXT PRIMARY KEY CHECK (length(display_revision) = 64 AND display_revision NOT GLOB '*[^0-9a-f]*'),
+					owner_stamp TEXT NOT NULL CHECK (length(owner_stamp) = 64 AND owner_stamp NOT GLOB '*[^0-9a-f]*'),
+					lesson_id TEXT NOT NULL CHECK (length(lesson_id) = 64 AND lesson_id NOT GLOB '*[^0-9a-f]*'),
+					evidence_id TEXT NOT NULL CHECK (length(evidence_id) = 64 AND evidence_id NOT GLOB '*[^0-9a-f]*'),
+					display_stamp TEXT NOT NULL CHECK (length(display_stamp) = 64 AND display_stamp NOT GLOB '*[^0-9a-f]*'),
+					channel TEXT NOT NULL CHECK (channel IN ('review', 'shadow')),
+					is_current INTEGER NOT NULL CHECK (is_current IN (0, 1)),
+					UNIQUE (display_revision, owner_stamp, lesson_id, evidence_id)
+				) STRICT;
+				CREATE UNIQUE INDEX idx_project_learning_review_head
+					ON project_learning_review_proposals(owner_stamp, lesson_id, channel)
+					WHERE is_current = 1;
+
+				CREATE TABLE project_learning_review_dependencies (
+					display_revision TEXT NOT NULL REFERENCES project_learning_review_proposals ON DELETE CASCADE,
+					claim_revision_id TEXT NOT NULL REFERENCES learning_claim_revisions,
+					applicability_version INTEGER CHECK (applicability_version BETWEEN 1 AND 9007199254740991),
+					role TEXT NOT NULL CHECK (role IN ('supports', 'opposes')),
+					PRIMARY KEY (display_revision, claim_revision_id)
+				) STRICT;
+				CREATE INDEX idx_project_learning_review_claim ON project_learning_review_dependencies(claim_revision_id);
+
+				CREATE TABLE project_learning_review_decisions (
+					display_revision TEXT NOT NULL,
+					owner_stamp TEXT NOT NULL,
+					lesson_id TEXT NOT NULL,
+					evidence_id TEXT NOT NULL,
+					decision_version INTEGER NOT NULL CHECK (decision_version BETWEEN 1 AND 9007199254740991),
+					request_token TEXT NOT NULL CHECK (length(request_token) = 64 AND request_token NOT GLOB '*[^0-9a-f]*'),
+					payload_token TEXT NOT NULL CHECK (length(payload_token) = 64 AND payload_token NOT GLOB '*[^0-9a-f]*'),
+					action TEXT NOT NULL CHECK (action IN ('approve', 'correct', 'narrow', 'undo', 'dismiss', 'snooze')),
+					decided_at_ms INTEGER NOT NULL CHECK (decided_at_ms BETWEEN 0 AND 9007199254740991),
+					snooze_until_ms INTEGER CHECK (snooze_until_ms BETWEEN 0 AND 9007199254740991),
+					correction TEXT,
+					scope_json TEXT,
+					CHECK (
+						(action = 'snooze' AND snooze_until_ms IS NOT NULL AND snooze_until_ms > decided_at_ms)
+						OR (action <> 'snooze' AND snooze_until_ms IS NULL)
+					),
+					CHECK (
+						(action = 'correct' AND correction IS NOT NULL AND length(correction) BETWEEN 1 AND 256)
+						OR (action <> 'correct' AND correction IS NULL)
+					),
+					CHECK (
+						(action = 'narrow' AND scope_json IS NOT NULL AND json_type(scope_json) = 'object' AND scope_json <> '{}')
+						OR (action <> 'narrow' AND scope_json IS NULL)
+					),
+					PRIMARY KEY (owner_stamp, lesson_id, evidence_id, decision_version),
+					UNIQUE (owner_stamp, request_token),
+					FOREIGN KEY (display_revision, owner_stamp, lesson_id, evidence_id)
+						REFERENCES project_learning_review_proposals(display_revision, owner_stamp, lesson_id, evidence_id)
+						ON DELETE CASCADE
+				) STRICT;
+				CREATE INDEX idx_project_learning_review_decision_display
+					ON project_learning_review_decisions(display_revision);
+
+				CREATE TRIGGER project_learning_review_check_decision BEFORE INSERT ON project_learning_review_decisions
+				BEGIN
+					SELECT RAISE(ABORT, 'learning_review_stale_revision') WHERE NOT EXISTS (
+						SELECT 1 FROM project_learning_review_proposals p CROSS JOIN (
+							SELECT strftime('%Y-%m-%dT%H:%M:%fZ', NEW.decided_at_ms / 1000.0, 'unixepoch') AS at
+						) clock
+						WHERE p.display_revision = NEW.display_revision AND p.is_current = 1 AND p.channel = 'review'
+						AND p.owner_stamp = NEW.owner_stamp AND p.lesson_id = NEW.lesson_id AND p.evidence_id = NEW.evidence_id
+						AND clock.at IS NOT NULL
+						AND EXISTS (SELECT 1 FROM project_learning_review_dependencies d WHERE d.display_revision = p.display_revision)
+						AND NOT EXISTS (
+							SELECT 1 FROM project_learning_review_dependencies d LEFT JOIN learning_claim_applicability a
+								ON a.revision_id = d.claim_revision_id AND a.version = d.applicability_version
+							WHERE d.display_revision = p.display_revision
+							AND (a.version IS NULL OR a.valid_from > clock.at OR a.valid_until <= clock.at)
+						)
+					);
+					SELECT RAISE(ABORT, 'learning_review_decision_version') WHERE NEW.decision_version <>
+						(SELECT COALESCE(MAX(decision_version), 0) + 1 FROM project_learning_review_decisions
+						 WHERE owner_stamp = NEW.owner_stamp AND lesson_id = NEW.lesson_id AND evidence_id = NEW.evidence_id);
+				END;
+				CREATE TRIGGER project_learning_review_immutable_decision BEFORE UPDATE ON project_learning_review_decisions
+				BEGIN SELECT RAISE(ABORT, 'learning_review_immutable_decision'); END;
+				CREATE TRIGGER project_learning_review_immutable_display
+				BEFORE UPDATE OF display_revision, owner_stamp, lesson_id, evidence_id, display_stamp, channel
+				ON project_learning_review_proposals
+				BEGIN SELECT RAISE(ABORT, 'learning_review_immutable_display'); END;
+				CREATE TRIGGER project_learning_review_retire_display BEFORE UPDATE OF is_current ON project_learning_review_proposals
+				WHEN OLD.is_current = 0 OR NEW.is_current <> 0
+				BEGIN SELECT RAISE(ABORT, 'learning_review_stale_revision'); END;
+
+				-- Evidence is append-only. Even a second passage from the same root
+				-- changes the display, but must not reset the lesson's dismissal history.
+				CREATE TRIGGER project_learning_review_added_passage AFTER INSERT ON learning_claim_evidence
+				BEGIN
+					UPDATE project_learning_review_proposals SET is_current = 0
+					WHERE is_current = 1 AND display_revision IN (
+						SELECT display_revision FROM project_learning_review_dependencies
+						WHERE claim_revision_id = NEW.revision_id
+					);
+				END;
+
+				-- Keep the links visible until the parent trigger has found every dependent proposal.
+				CREATE TRIGGER project_learning_review_purge_claim BEFORE DELETE ON learning_claim_revisions
+				BEGIN
+					DELETE FROM project_learning_review_proposals WHERE display_revision IN (
+						SELECT display_revision FROM project_learning_review_dependencies WHERE claim_revision_id = OLD.revision_id
+					);
+				END;
+				-- Losing any decision snapshot discards its stream. A prior action must not
+				-- become current because the source of a later reversal was removed.
+				CREATE TRIGGER project_learning_review_purge_proposal BEFORE DELETE ON project_learning_review_proposals
+				BEGIN
+					-- Retire any surviving display before the stream's versions can be reused.
+					UPDATE project_learning_review_proposals SET is_current = 0
+					WHERE is_current = 1 AND display_revision <> OLD.display_revision
+					AND (owner_stamp, lesson_id, evidence_id) IN (
+						SELECT owner_stamp, lesson_id, evidence_id FROM project_learning_review_decisions
+						WHERE display_revision = OLD.display_revision
+					);
+					DELETE FROM project_learning_review_decisions WHERE (owner_stamp, lesson_id, evidence_id) IN (
+						SELECT owner_stamp, lesson_id, evidence_id FROM project_learning_review_decisions
+						WHERE display_revision = OLD.display_revision
+					);
+					DELETE FROM project_learning_review_dependencies WHERE display_revision = OLD.display_revision;
+				END;
+			`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
