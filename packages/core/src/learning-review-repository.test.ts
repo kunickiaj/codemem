@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { beginLearningDelivery, type LearningInterruption } from "./learning-delivery.js";
+import { reviewLearning } from "./learning-review.js";
 import {
 	beginLearningReview,
 	type LearningReviewDecisionInput,
@@ -900,8 +901,13 @@ it("purges review data through the existing offline converter and still erases o
 	store = open();
 	expect(counts()).toEqual([0, 0, 0]);
 	const converted = seed("After transition");
-	decide(register(input(claim(converted))).displayRevision);
+	const { displayRevision } = register(input(claim(converted)));
+	const list = () =>
+		reviewLearning(store, { repositoryIdentity: REPO, operation: { kind: "list" } });
+	expect(list()).toMatchObject({ items: [{ displayRevision }], next: null });
+	decide(displayRevision);
 	store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(converted.id);
+	expect(list()).toEqual({ items: [], next: null });
 	expect(counts()).toEqual([0, 0, 0]);
 	expect(store.db.pragma("foreign_key_check")).toEqual([]);
 });

@@ -1,0 +1,176 @@
+import { beginLearningAccess } from "./learning-access.js";
+import type { LearningReviewDecisionInput } from "./learning-review-actions.js";
+import { readLearningReviewDetail } from "./learning-review-display.js";
+import {
+	beginLearningReview,
+	previewAmendment,
+	reviewApprovalToken,
+} from "./learning-review-repository.js";
+import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import { tableExists } from "./schema-lookups.js";
+
+type Operation =
+	| { kind: "list"; after?: string }
+	| { kind: "detail"; displayRevision: string }
+	| { kind: "preview"; displayRevision: string; expectedVersion: number }
+	| ({ kind: "decide"; approvalToken?: string } & LearningReviewDecisionInput);
+
+type Review = ReturnType<typeof beginLearningReview>;
+const PAGE_SIZE = 20;
+
+function summary(store: PackDeliveryStore, repository: string, review: Review, revision: string) {
+	const state = review.getState(revision);
+	if (!state) return null;
+	const detail = readLearningReviewDetail(store, repository, revision);
+	if (!detail) return null;
+	const primary = detail.claims.find((claim) => claim.role === "supports") ?? detail.claims[0];
+	if (!primary) return null;
+	const { displayRevision, channel, status, version } = state;
+	return {
+		expires: Math.min(
+			...detail.claims.map(({ scope }) =>
+				scope?.validUntil ? Date.parse(scope.validUntil) : Infinity,
+			),
+		),
+		item: {
+			displayRevision,
+			channel,
+			status,
+			version,
+			title: (state.correction ?? primary.source.excerpt).slice(0, 200),
+			hasConflict: detail.claims.some(
+				(claim) =>
+					claim.role === "opposes" || claim.evidence.some((item) => item.role === "opposes"),
+			),
+		},
+	};
+}
+
+type Summary = NonNullable<ReturnType<typeof summary>>;
+
+function finishPage(page: Summary[]) {
+	// The database snapshot freezes source changes, but not applicability deadlines.
+	const now = Date.now();
+	if (page.some(({ expires }) => !(now < expires))) return null;
+	const items = page.slice(0, PAGE_SIZE).map(({ item }) => item);
+	return { items, next: page.length > PAGE_SIZE ? items.at(-1)?.displayRevision : null };
+}
+
+function candidateQuery(
+	store: PackDeliveryStore,
+	{ foreign, seek }: { foreign: boolean; seek: boolean },
+) {
+	// This is only an exclusion filter. It never grants access or replaces summary's rechecks.
+	const foreignSource = foreign
+		? `OR EXISTS (
+		SELECT 1 FROM memory_foreign_revisions WHERE entity_id = claim.memory_import_key
+		UNION ALL
+		SELECT 1 FROM learning_claim_evidence evidence
+			JOIN memory_foreign_revisions foreign_revision ON foreign_revision.entity_id = evidence.memory_import_key
+		WHERE evidence.revision_id = dep.claim_revision_id
+	)`
+		: "";
+	return store.db.prepare<
+		{ owner: string; after: string | null; at: string; repository: string },
+		{ displayRevision: string }
+	>(
+		`SELECT p.display_revision AS displayRevision FROM project_learning_review_proposals p
+		WHERE p.owner_stamp = @owner AND p.is_current = 1
+		${seek ? `AND p.rowid < (SELECT rowid FROM project_learning_review_proposals WHERE display_revision = @after)` : ""}
+		AND NOT EXISTS (
+			SELECT 1 FROM project_learning_review_dependencies dep
+			LEFT JOIN learning_claim_revisions claim ON claim.revision_id = dep.claim_revision_id
+			LEFT JOIN learning_claim_applicability scope
+				ON scope.revision_id = dep.claim_revision_id AND scope.version = dep.applicability_version
+			WHERE dep.display_revision = p.display_revision AND (
+				claim.revision_id IS NULL
+				OR (dep.applicability_version IS NULL AND p.channel <> 'shadow')
+				OR (dep.applicability_version IS NOT NULL AND (
+					scope.version IS NULL OR scope.valid_until <= @at OR scope.project_key <> @repository
+				))
+				${foreignSource}
+			)
+		)
+		ORDER BY p.rowid DESC LIMIT ${PAGE_SIZE + 1}`,
+	);
+}
+
+function* candidateRevisions(
+	store: PackDeliveryStore,
+	repository: string,
+	owner: string,
+	after?: string,
+) {
+	// Scope timestamps are canonical UTC text with millisecond precision. Keep date and
+	// rowid comparisons exact, and let later checks handle expiry during the scan.
+	const at = new Date().toISOString();
+	const foreign = tableExists(store.db, "memory_foreign_revisions");
+	let nextPage: ReturnType<typeof candidateQuery> | undefined;
+	let cursor = after ?? null;
+	for (;;) {
+		const seek = cursor !== null;
+		if (seek) nextPage ??= candidateQuery(store, { foreign, seek });
+		const query = nextPage ?? candidateQuery(store, { foreign, seek });
+		const candidates = query.all({ owner, after: cursor, at, repository });
+		for (const { displayRevision } of candidates) {
+			cursor = displayRevision;
+			yield displayRevision;
+		}
+		if (candidates.length < PAGE_SIZE + 1) return;
+	}
+}
+
+function listReviews(
+	store: PackDeliveryStore,
+	repository: string,
+	review: Review,
+	owner: string,
+	after?: string,
+) {
+	if (after !== undefined && !review.getState(after)) return null;
+	const items = [];
+	// A hidden proposal must not affect the returned count or produce a continuation token.
+	for (const revision of candidateRevisions(store, repository, owner, after)) {
+		const item = summary(store, repository, review, revision);
+		if (!item) continue;
+		items.push(item);
+		if (items.length > PAGE_SIZE) break;
+	}
+	return finishPage(items);
+}
+
+/** Local viewer only. No caller-supplied owner, source proof, storage path or file operation. */
+export function reviewLearning(
+	store: PackDeliveryStore,
+	{ repositoryIdentity, operation }: { repositoryIdentity: string; operation: Operation },
+) {
+	if (store.db.inTransaction || !store.hasCurrentIdentity()) return null;
+	const review = beginLearningReview(store, repositoryIdentity);
+	if (operation.kind === "decide") return review.recordDecision(operation, operation);
+	return beginLearningAccess(store, repositoryIdentity).useShadowReads((read) => {
+		if (operation.kind === "list")
+			return listReviews(store, repositoryIdentity, review, read.ownerStamp, operation.after);
+		const revision =
+			operation.kind === "preview"
+				? previewAmendment(
+						store.db,
+						read,
+						repositoryIdentity,
+						operation.displayRevision,
+						operation.expectedVersion,
+					)
+				: operation.displayRevision;
+		if (!revision) return null;
+		const detail = readLearningReviewDetail(store, repositoryIdentity, revision);
+		const state = review.getState(revision);
+		if (!detail || !state) {
+			if (operation.kind === "preview") throw new Error("learning_review_preview_unavailable");
+			return null;
+		}
+		const approvalToken =
+			state.channel === "review" && !state.approvalNeedsRefresh
+				? reviewApprovalToken(read.ownerStamp, revision, state.version)
+				: null;
+		return { ...detail, state, approvalToken };
+	});
+}

@@ -808,6 +808,7 @@ export {
 	createLearningConfirmationMaintenance,
 	type LearningConfirmationMaintenanceOptions,
 } from "./learning-confirmation-maintenance.js";
+export { reviewLearning } from "./learning-review.js";
 export type {
 	LegacyPairingAssignmentConversionInput,
 	LegacyPairingAssignmentConversionResult,

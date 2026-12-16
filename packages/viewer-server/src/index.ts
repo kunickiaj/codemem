@@ -17,7 +17,7 @@ import type {
 	ObserverClient,
 	UpdateStatus,
 } from "@codemem/core";
-import { type RawEventSweeper, VERSION, verifiedLocalKeyId } from "@codemem/core";
+import { type RawEventSweeper, reviewLearning, VERSION, verifiedLocalKeyId } from "@codemem/core";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { type AccountLinkOptions, createAccountGuard } from "./account/guard.js";
@@ -26,6 +26,7 @@ import type { AccountStatusOptions } from "./account/status.js";
 import { originGuard, preflightHandler } from "./middleware.js";
 import { registerNetworkAdminGuard } from "./network-admin-guard.js";
 import type { RawEventInbox } from "./raw-event-inbox.js";
+import { accountLearningRoutes } from "./routes/account-learning.js";
 import { accountOperationRoutes } from "./routes/account-operations.js";
 import { accountOwnerRecoveryRoutes } from "./routes/account-owner-recovery.js";
 import { accountStatusRoutes } from "./routes/account-status.js";
@@ -317,13 +318,24 @@ function registerRequestGuards(app: Hono, opts?: AppOptions): void {
 	registerNetworkAdminGuard(app, viewerAuthority && { viewerAuthority, unsafeGetPathPrefixes });
 }
 
-function registerViewerBoundary(app: Hono, opts?: AppOptions): void {
+function registerViewerBoundary(
+	app: Hono,
+	storeFactory: () => MemoryStore,
+	opts?: AppOptions,
+): void {
 	const options = opts?.accountLink;
 	const account = options ? createAccountGuard(options) : null;
 	if (account) app.use("*", account.middleware);
 	app.use("*", viewerAuthorityGuard(opts?.viewerAuthority ?? options));
 	if (!options || !account) return;
 	app.route("/", account.routes);
+	if (opts?.viewerAuthority)
+		app.route(
+			"/",
+			accountLearningRoutes(opts.viewerAuthority, (request) =>
+				reviewLearning(storeFactory(), request),
+			),
+		);
 	if (options.ownerRecovery) app.route("/", accountOwnerRecoveryRoutes(options.ownerRecovery));
 	if (options.readContext)
 		app.route("/", accountStatusRoutes({ ...options, readContext: options.readContext }));
@@ -449,7 +461,7 @@ export function createApp(opts?: AppOptions) {
 	const getObserver = opts?.getObserver ?? (() => opts?.observer ?? null);
 	let invalidateTeamSetupSummary = () => {};
 	const app = new Hono();
-	registerViewerBoundary(app, opts);
+	registerViewerBoundary(app, storeFactory, opts);
 
 	registerRequestGuards(app, opts);
 
