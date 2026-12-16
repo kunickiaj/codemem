@@ -9,6 +9,7 @@ import {
 	previewLearningConfirmation,
 	recordLearningConfirmation,
 } from "./learning-confirmation.js";
+import { createLearningConfirmationMaintenance } from "./learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
@@ -449,6 +450,78 @@ it("does not hand off a receipt that expires during the last identity check befo
 	}
 });
 
+it("does not reload source text if the receipt expires just after handoff validation", async () => {
+	const request = expiring();
+	confirm(request);
+	const access = beginLearningAccess(store, REPO);
+	const prototype = Object.getPrototypeOf(access) as typeof access;
+	const original = prototype.readSource;
+	const queries = vi.spyOn(store.db, "prepare");
+	let reloadAt: number | undefined;
+	const reload = vi.spyOn(prototype, "readSource").mockImplementation(function (
+		this: typeof access,
+		...args
+	) {
+		reloadAt = queries.mock.calls.length;
+		expire();
+		return original.apply(this, args);
+	});
+	const { runner } = localMaintenance();
+	try {
+		expect(await runner.tick()).toMatchObject({ batch: { coverage: { recorded: 0, unknown: 0 } } });
+		expect(reload).toHaveBeenCalledOnce();
+		expect(reloadAt).toBeDefined();
+		expect(
+			queries.mock.calls.slice(reloadAt).filter(([sql]) => sql.includes("memory_items.body_text")),
+		).toEqual([]);
+		expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(0);
+	} finally {
+		reload.mockRestore();
+		queries.mockRestore();
+		await runner.stop();
+	}
+});
+
+it.each(["write", "writeRetryCheckpoint"] as const)(
+	"does not reload source text if the receipt expires between commit validation and %s",
+	async (method) => {
+		confirm(expiring());
+		const access = beginLearningAccess(store, REPO);
+		const prototype = Object.getPrototypeOf(access) as typeof access;
+		const original = prototype[method];
+		const queries = vi.spyOn(store.db, "prepare");
+		let reloadAt: number | undefined;
+		const write = vi.spyOn(prototype, method).mockImplementation(function (
+			this: typeof access,
+			...args: never[]
+		) {
+			reloadAt = queries.mock.calls.length;
+			expire();
+			return Reflect.apply(original, this, args);
+		});
+		try {
+			const result = await runConfirmation(() => (method === "write" ? "record" : "unavailable"));
+			expect(result).toMatchObject({ status: "caught_up", coverage: { recorded: 0 } });
+			expect(write).toHaveBeenCalledOnce();
+			expect(reloadAt).toBeDefined();
+			expect(
+				queries.mock.calls
+					.slice(reloadAt)
+					.filter(([sql]) => sql.includes("memory_items.body_text")),
+			).toEqual([]);
+			expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(
+				0,
+			);
+			expect(
+				store.db.prepare("SELECT count(*) FROM project_learning_retry_slots").pluck().get(),
+			).toBe(0);
+		} finally {
+			write.mockRestore();
+			queries.mockRestore();
+		}
+	},
+);
+
 it.each([
 	["record", "SELECT count(*) FROM learning_claim_revisions"],
 	["skip", "SELECT count(*) FROM learning_source_refs WHERE revision_id GLOB 'shadow-progress:*'"],
@@ -506,3 +579,273 @@ it("purges confirmed evidence on conversion and requires a new revision and act 
 		{ ...fresh, excerpt: EXCERPT },
 	]);
 });
+
+function localMaintenance(signal?: AbortSignal) {
+	const jobs = new Set<() => Promise<void>>();
+	const runner = createLearningConfirmationMaintenance(
+		store,
+		{ enabled: true, repositoryIdentity: REPO },
+		{
+			signal,
+			clock: {
+				now: Date.now,
+				schedule(_delay, job) {
+					jobs.add(job);
+					return () => jobs.delete(job);
+				},
+			},
+		},
+	);
+	if (!runner) throw new Error("expected explicit local maintenance runner");
+	return { runner, jobs };
+}
+
+it("withholds recorded passages from review and replay when confirmation expires", async () => {
+	confirm(expiring());
+	const { runner } = localMaintenance();
+	await runner.tick();
+	await runner.stop();
+	const id = store.db.prepare("SELECT revision_id FROM learning_claim_revisions").pluck().get();
+	const access = beginLearningAccess(store, REPO);
+	const read = () =>
+		access.useShadowReads(({ reviewClaim, revision }) => [reviewClaim(id), revision(id, 64)]);
+	expect(read()).toEqual([expect.anything(), expect.anything()]);
+	expire();
+	expect(read()).toEqual([null, null]);
+});
+
+it("only visits confirmed revisions and picks up later receipts on older rows", async () => {
+	const older = memory();
+	const newer = memory();
+	const other = memory({ repository: OTHER });
+	memory();
+	store.db
+		.prepare("UPDATE memory_items SET updated_at = ? WHERE id = ?")
+		.run("2026-05-31T00:00:00.000Z", older.id);
+	confirm(input(newer));
+	confirm({
+		...input(other),
+		repositoryIdentity: OTHER,
+		applicability: { ...SCOPE, projectKey: OTHER },
+	});
+	const access = beginLearningAccess(store, REPO);
+	const selection = { confirmedReceiptsOnly: true } as const;
+	expect(access.findRetryRevision(older.id, older.memoryRev, selection)).toBeUndefined();
+	expect(access.findRetryRevision(other.id, other.memoryRev, selection)).toBeUndefined();
+	expect(access.findRetryRevision(newer.id, newer.memoryRev, selection)).toMatchObject({
+		id: newer.id,
+	});
+	const { runner, jobs } = localMaintenance();
+	expect(jobs.size).toBe(0);
+	expect(await runner.tick()).toMatchObject({
+		batch: { coverage: { recorded: 1, unknown: 0 } },
+		decisions: [],
+	});
+	expect(access.readCheckpoint("shadow-revisions-v1")).toBeNull();
+	confirm(input(older));
+	vi.setSystemTime(new Date(Date.now() + 60_000));
+	expect(await runner.tick()).toMatchObject({ batch: { coverage: { recorded: 1, unknown: 0 } } });
+	expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(2);
+	expect(
+		store.db
+			.prepare(
+				"SELECT count(*) FROM learning_source_refs WHERE revision_id GLOB 'shadow-progress:*'",
+			)
+			.pluck()
+			.get(),
+	).toBe(0);
+	await runner.stop();
+});
+
+it("is inert without injection and abort cancels scheduled receipt processing", async () => {
+	confirm(input());
+	expect(createLearningConfirmationMaintenance(store, undefined)).toBeUndefined();
+	const abort = new AbortController();
+	const { runner, jobs } = localMaintenance(abort.signal);
+	runner.start();
+	expect(jobs.size).toBe(1);
+	abort.abort();
+	expect(jobs.size).toBe(0);
+	expect(await runner.tick()).toBeUndefined();
+	await runner.stop();
+	expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(0);
+});
+
+it("uses the receipt index to find work and does not consult a supplied provider in receipt-only mode", async () => {
+	const item = memory();
+	confirm(input(item));
+	memory();
+	const prepare = store.db.prepare.bind(store.db);
+	const queries = vi.spyOn(store.db, "prepare");
+	const provider = vi.fn(() => "unavailable" as const);
+	try {
+		expect(await runConfirmation(provider, { confirmedReceiptsOnly: true })).toMatchObject({
+			coverage: { recorded: 1, unknown: 0 },
+		});
+		expect(provider).not.toHaveBeenCalled();
+		const scan = queries.mock.calls.find(([sql]) => sql.includes("c CROSS JOIN memory_items"))?.[0];
+		if (!scan) throw new Error("expected a receipt query");
+		const plan = prepare(`EXPLAIN QUERY PLAN ${scan}`).all({ owner: "fixture", now: CLOCK });
+		expect(plan).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					detail: expect.stringMatching(/SEARCH c USING INDEX .+owner_stamp=/),
+				}),
+				expect.objectContaining({
+					detail: expect.stringMatching(/SEARCH m USING INTEGER PRIMARY KEY/),
+				}),
+			]),
+		);
+	} finally {
+		queries.mockRestore();
+	}
+});
+
+it.each(["expiry", "withdrawal", "stop"] as const)(
+	"does not commit an in-flight local decision after %s",
+	async (change) => {
+		const request = expiring();
+		confirm(request);
+		const { runner } = localMaintenance();
+		const pending = runner.tick();
+		if (change === "expiry") expire();
+		if (change === "withdrawal")
+			store.db
+				.prepare("UPDATE memory_items SET scope_id = 'withdrawn' WHERE id = ?")
+				.run(request.memoryId);
+		if (change === "stop") await runner.stop();
+		const report = await pending;
+		if (change !== "stop") expect(report?.batch.coverage.recorded).toBe(0);
+		await runner.stop();
+		expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(0);
+		expect(
+			store.db.prepare("SELECT count(*) FROM project_learning_retry_slots").pluck().get(),
+		).toBe(0);
+	},
+);
+
+it.each(["before first tick", "after empty tick", "after populated tick"] as const)(
+	"retires the injected owner permanently on identity mismatch %s",
+	async (when) => {
+		ensureLocalIdentitySwitchSchema(store.db);
+		const actor = store.actorId;
+		const setGeneration = store.db.prepare(`INSERT INTO local_identity_generation
+			(id, actor_id, generation, updated_at) VALUES (1, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET actor_id = excluded.actor_id, generation = excluded.generation`);
+		setGeneration.run(actor, 1, CLOCK);
+		if (when === "after populated tick") confirm(input());
+		const { runner, jobs } = localMaintenance();
+		if (when !== "before first tick") await runner.tick();
+		runner.start();
+		expect(jobs.size).toBe(1);
+		setGeneration.run("other-actor", 2, CLOCK);
+		if (when === "before first tick") setGeneration.run(actor, 3, CLOCK);
+		const queries = vi.spyOn(store.db, "prepare");
+		try {
+			expect(await runner.tick()).toBeUndefined();
+			expect(queries.mock.calls.map(([sql]) => sql).join("\n")).not.toMatch(
+				/learning_|memory_items/,
+			);
+		} finally {
+			queries.mockRestore();
+		}
+		expect(jobs.size).toBe(0);
+		if (when !== "before first tick") setGeneration.run(actor, 3, CLOCK);
+		confirm(input());
+		runner.start();
+		expect(await runner.tick()).toBeUndefined();
+		expect(jobs.size).toBe(0);
+		const freshRunner = localMaintenance().runner;
+		expect(await freshRunner.tick()).toMatchObject({ batch: { coverage: { recorded: 1 } } });
+		await freshRunner.stop();
+		await runner.stop();
+	},
+);
+
+it("records a valid confirmation even if the synthetic worker previously skipped it", async () => {
+	confirm(input());
+	expect(await runConfirmation(() => "skip")).toMatchObject({ coverage: { skipped: 1 } });
+	const { runner } = localMaintenance();
+	expect(await runner.tick()).toMatchObject({ batch: { coverage: { recorded: 1, unknown: 0 } } });
+	expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(1);
+	await runner.stop();
+});
+
+it.each(["scan", "retry"] as const)(
+	"does not load source text when a selected %s receipt expires",
+	async (selection) => {
+		const request = expiring();
+		const ids = confirm(request);
+		const access = beginLearningAccess(store, REPO);
+		const target = store.get(request.memoryId);
+		if (!target?.import_key) throw new Error("missing fixture source");
+		const span = {
+			memoryImportKey: target.import_key,
+			memoryRev: request.memoryRev,
+			field: request.field,
+			start: request.start,
+			end: request.end,
+		};
+		if (selection === "retry") {
+			const binding = access.startAttestedSource(
+				{ span, ...ids, origin: request.kind },
+				EXCERPT,
+				(_text, proof) => proof,
+			);
+			if (!binding) throw new Error("missing fixture proof");
+			const after = [target.updated_at, target.id] as const;
+			access.writeRetryCheckpoint(
+				{
+					processorKey: "shadow-confirmed-revisions-v1",
+					expectedGeneration: 0,
+					cursorKey: JSON.stringify({ after }),
+				},
+				{
+					id: target.id,
+					rev: target.rev,
+					failures: 1,
+					at: Date.now(),
+					bindingStamp: access.retryBindingStamp(binding),
+				},
+				binding,
+			);
+		}
+		const method = selection === "scan" ? "nextRevision" : "findRetryRevision";
+		const prototype = Object.getPrototypeOf(access) as typeof access;
+		const original = prototype[method];
+		const select = vi.spyOn(prototype, method).mockImplementation(function (
+			this: typeof access,
+			...args: never[]
+		) {
+			const row = Reflect.apply(original, this, args);
+			if (row) expire();
+			return row;
+		});
+		const queries = vi.spyOn(store.db, "prepare");
+		const { runner } = localMaintenance();
+		try {
+			expect(await runner.tick()).toMatchObject({
+				batch: { coverage: { recorded: 0, unknown: 0 } },
+			});
+			expect(new Date().toISOString()).toBe(EXPIRY);
+			expect(queries.mock.calls.filter(([sql]) => sql.includes("memory_items.body_text"))).toEqual(
+				[],
+			);
+			expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(
+				0,
+			);
+			expect(
+				store.db
+					.prepare(
+						"SELECT count(*) FROM learning_source_refs WHERE revision_id GLOB 'shadow-progress:*'",
+					)
+					.pluck()
+					.get(),
+			).toBe(0);
+		} finally {
+			select.mockRestore();
+			queries.mockRestore();
+			await runner.stop();
+		}
+	},
+);

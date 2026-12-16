@@ -676,6 +676,26 @@ tool, version and environment, and a local exception takes precedence. The
 test checks 22 denials plus a baseline without consent. It creates no live
 grants and never sends the result to an agent.
 
+### Maintenance for explicit confirmations
+
+The maintenance runtime is inert for learning unless a trusted in-process caller
+injects `learningConfirmation: { enabled: true, repositoryIdentity }`. No CLI
+flag, configuration file, or environment variable enables it. The repository
+identity must match the local receipt's repository exactly.
+
+The runner starts from current confirmation receipts for that repository and
+owner. An identity change ends the runner. Even if the actor returns, a caller
+must provide a fresh injection. The runner uses a separate checkpoint and checks
+that a receipt is still active before reading its source, including on retries.
+Once a receipt expires, review and replay also withhold the recorded passage.
+A periodic sweep picks up receipts added to older memories. Ordinary
+memories without receipts are neither scanned by this runner nor marked as
+unknown. The worker checks access and receipt expiry again before recording.
+The decision is local and deterministic. A synthetic scan's earlier skip does
+not override a current explicit confirmation. The runner makes no provider calls and
+does not generate reviews or change recall. Shutdown cancels its timer and
+waits for any active pass before closing the store.
+
 ### Local learning review
 
 The review queue distinguishes the passages a person saw from the evidence
