@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemoryStore } from "@codemem/core";
+import { MemoryStore, promptPackArtifactFingerprint } from "@codemem/core";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fixture from "../../../../scripts/eval/fixtures/automatic-recall-pre-policy.json";
@@ -120,6 +120,91 @@ describe("automatic recall existing HTTP transport", () => {
 		expect(JSON.stringify(stats.automatic_recall)).not.toMatch(
 			/private|api-request|attempt_id|memory_id/,
 		);
+	});
+});
+describe("pack checkout conditions", () => {
+	useTransportFixture();
+	it("preserves inherited project filters with checkout hints", () => {
+		class Filters {
+			get project() {
+				return "unrelated";
+			}
+			checkout = { branch: "main" };
+		}
+		store.remember(insertTestSession(store.db), "decision", "Foreign detail", "Foreign detail", 1);
+		const { response, trace } = store.buildMemoryPackWithTrace(
+			"Foreign detail",
+			10,
+			null,
+			new Filters(),
+		);
+		expect(trace.inputs.project).toBe("unrelated");
+		expect(response.item_ids).toEqual([]);
+	});
+	it("fingerprints getter-backed local hints by their parsed values", () => {
+		const query = "release defaults";
+		const fingerprint = (branch: string) => {
+			class Checkout {
+				get branch() {
+					return branch;
+				}
+			}
+			const filters = { checkout: new Checkout() };
+			const artifacts = store.buildMemoryPackWithTrace(query, 10, null, filters);
+			return promptPackArtifactFingerprint(store.db, query, filters, artifacts);
+		};
+		expect(fingerprint("release/2")).not.toBe(fingerprint("main"));
+	});
+	it("distinguishes checkout conditions without putting them in the trace", () => {
+		const query = "stable rendered pack";
+		const artifacts = store.buildMemoryPackWithTrace(query, 10, null, {
+			checkout: { branch: "release/1" },
+		});
+		expect(JSON.stringify(artifacts)).not.toContain("release/1");
+		const fingerprint = (branch: string, version: string) =>
+			promptPackArtifactFingerprint(
+				store.db,
+				query,
+				{ checkout: { branch, tool_version: version } },
+				artifacts,
+			);
+		const exact = fingerprint("release/1", "1.2");
+		expect(exact).toBe(fingerprint("release/1", "1.2"));
+		expect(exact).not.toBe(fingerprint("main", "1.2"));
+		expect(exact).not.toBe(fingerprint("release/1", "1.3"));
+		expect(() =>
+			store.buildMemoryPackWithTrace(query, 10, null, { checkout: { branch: " " } }),
+		).toThrow("Invalid pack checkout conditions");
+	});
+	it("passes checkout hints to assembly without persisting them", async () => {
+		const assemble = vi.spyOn(store, "buildMemoryPackWithTraceAsync");
+		const checkout = { branch: "private-branch/123", tool_version: "7.8.9" };
+		const response = await post("/api/pack", {
+			context: "check defaults",
+			checkout,
+			attempt: { attempt_id: attemptId, source: "opencode" },
+		});
+		expect(response.status).toBe(200);
+		expect(assemble.mock.calls[0]?.[3]).toMatchObject({ checkout });
+		expect(await response.text()).not.toContain(checkout.branch);
+		const row = store.db
+			.prepare("SELECT * FROM retrieval_attempts WHERE attempt_id = ?")
+			.get(attemptId);
+		expect(row).toBeDefined();
+		expect(JSON.stringify(row)).not.toContain(checkout.branch);
+		expect(JSON.stringify(row)).not.toContain(checkout.tool_version);
+	});
+
+	it.each([
+		{},
+		{ branch: "a\nb" },
+		{ branch: "x".repeat(257) },
+		{ tool_version: 1 },
+		{ scope_id: "foreign" },
+	])("rejects malformed checkout hints without reflecting them", async (checkout) => {
+		const response = await post("/api/pack", { context: "check defaults", checkout });
+		expect(response.status).toBe(400);
+		expect(await response.text()).toContain("invalid checkout conditions");
 	});
 });
 describe("automatic request continuity", () => {

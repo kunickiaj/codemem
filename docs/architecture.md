@@ -241,6 +241,12 @@ single-version legacy profile), then sends an identity-gated `POST /api/pack`. T
 rendered as host-compatible `additionalContext`; delivery-ledger recording is best-effort and capped at
 500 ms. Prompt and event HTTP reject non-loopback Viewer hosts.
 
+Clients that know the current checkout can include `checkout` in `POST /api/pack`
+or local pack filters, for example `{"branch":"release/2","tool_version":"2.4"}`.
+Omit unknown fields and omit the object when both are unknown. These hints
+distinguish pack fingerprints. They grant no access and the retrieval ledger
+excludes them from its filter summary.
+
 Healthy retrieval starts no `codemem` or `npx` prompt child. Retryable Viewer transport, version,
 profile mismatch, or structured request errors before a compatible handshake use one local compatibility
 chain. Validated request errors after compatibility is established, plus policy, authorization, and
