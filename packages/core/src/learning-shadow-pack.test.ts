@@ -320,20 +320,27 @@ test.each([false, true])(
 	},
 );
 
-test("reserving a replacement preserves frozen section order when both entries fit", () => {
-	const { old, current, frozen } = snapshot();
-	const ordered: LearningShadowPackSnapshot = {
-		...frozen,
-		memories: [tracked(current, ["observations"]), tracked(old, ["observations"])],
-		sectionOrder: { summary: [], timeline: [], observations: [old.id, current.id] },
-	};
-	const unlimited = render(buildMemoryPackWithTrace(store, QUERY, 1, null), ordered);
-	const budgeted = render(buildMemoryPackWithTrace(store, QUERY, 1, 512), ordered);
-	expect(unlimited.item_ids).toEqual([old.id, current.id]);
-	expect(budgeted.item_ids).toEqual(unlimited.item_ids);
-	expect(budgeted.pack_text).toBe(unlimited.pack_text);
-	assertRenderedOffsets(budgeted);
-});
+test.each([false, true])(
+	"reserving a replacement preserves frozen section order when both entries fit (compact=%s)",
+	(compact) => {
+		const { old, current, frozen } = snapshot();
+		const ordered: LearningShadowPackSnapshot = {
+			...frozen,
+			rendering: { ...frozen.rendering, compact, compactDetailCount: 1 },
+			memories: [tracked(current, ["observations"]), tracked(old, ["observations"])],
+			sectionOrder: { summary: [], timeline: [], observations: [old.id, current.id] },
+		};
+		const baseline = (budget: number | null) =>
+			buildMemoryPackWithTrace(store, QUERY, 1, budget, undefined, undefined, ordered.rendering);
+		const unlimited = render(baseline(null), ordered);
+		const budgeted = render(baseline(512), ordered);
+		expect(unlimited.item_ids).toEqual([old.id, current.id]);
+		expect(budgeted.item_ids).toEqual(unlimited.item_ids);
+		expect(budgeted.pack_text).toBe(unlimited.pack_text);
+		if (compact) expect(budgeted.pack_text.split("## Detail")[1]).toContain(CURRENT);
+		assertRenderedOffsets(budgeted);
+	},
+);
 
 test("a preferred standard entry that cannot fit does not block the next preferred entry", () => {
 	const frozen = twoReplacements("Run the complete set of checks. ".repeat(9).trim(), CURRENT);

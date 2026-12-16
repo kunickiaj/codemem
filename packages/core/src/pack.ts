@@ -2128,16 +2128,13 @@ interface PackRenderStage {
 }
 
 function compactPackCandidates(assembly: PackAssemblyStage): MemoryResult[] {
-	const items = [
+	return [
 		...new Map(
 			[...assembly.summaryItems, ...assembly.timelineItems, ...assembly.observationItems].map(
 				(item) => [item.id, item],
 			),
 		).values(),
 	];
-	const { preferredIds } = assembly;
-	if (!preferredIds?.size) return items;
-	return items.sort((a, b) => Number(preferredIds.has(b.id)) - Number(preferredIds.has(a.id)));
 }
 
 function reservePreferredCompact(
@@ -2161,6 +2158,19 @@ function reservePreferredCompact(
 	return { items, detailIds };
 }
 
+function compactDetailIds(
+	candidates: MemoryResult[],
+	detailCount: number,
+	preferredIds?: ReadonlySet<number>,
+) {
+	const details = preferredIds?.size
+		? [...candidates].sort(
+				(a, b) => Number(preferredIds.has(b.id)) - Number(preferredIds.has(a.id)),
+			)
+		: candidates;
+	return new Set(details.slice(0, detailCount).map((item) => item.id));
+}
+
 function budgetCompactPack(
 	candidates: MemoryResult[],
 	detailCount: number,
@@ -2171,7 +2181,7 @@ function budgetCompactPack(
 	if (tokenBudget == null || tokenBudget <= 0) {
 		return {
 			items: candidates,
-			detailIds: new Set(candidates.slice(0, detailCount).map((item) => item.id)),
+			detailIds: compactDetailIds(candidates, detailCount, preferredIds),
 		};
 	}
 	const { items, detailIds } = reservePreferredCompact(
@@ -2195,6 +2205,10 @@ function budgetCompactPack(
 		}
 		const indexedPack = renderCompactPack([...items, item], detailIds, clusterState);
 		if (fitsTokenBudget(indexedPack, tokenBudget)) items.push(item);
+	}
+	if (preferredIds?.size) {
+		const selected = new Set(items);
+		return { items: candidates.filter((item) => selected.has(item)), detailIds };
 	}
 	return { items, detailIds };
 }
