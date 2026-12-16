@@ -878,6 +878,38 @@ it("does not restore a retry when a shared root is erased during an in-flight re
 	expect(provider).toHaveBeenCalledTimes(1);
 });
 
+it.each([{ failures: 8 }, { failures: 3, at: 5000 }])(
+	"does not restore a staged wait after receipt loss at $failures failures",
+	async (state) => {
+		const item = add("Staged wait");
+		rewindRetryMigration();
+		writeLegacyRetry(item, state);
+		store.close();
+		store = open();
+		const receipt = store.db
+			.prepare(`SELECT event_token FROM learning_source_refs
+			WHERE memory_id = ? AND revision_id = '' AND event_token <> '' LIMIT 1`)
+			.pluck()
+			.get(item.id);
+		links.set(item.link.span.memoryImportKey, {
+			...item.link,
+			eventId: "replacement-event",
+			rootInteractionId: "replacement-root",
+		});
+		const provider = vi.fn<Provider>(RECORD);
+		const settings = { provider, now: () => 1000 };
+		const pending = run(settings);
+		store.db
+			.prepare("DELETE FROM learning_source_refs WHERE memory_id = ? AND event_token = ?")
+			.run(item.id, receipt);
+		expect(retry()).toBeUndefined();
+		expect((await pending).status).toBe("conflict");
+		expect(retry()).toBeUndefined();
+		expect(provider).not.toHaveBeenCalled();
+		expect((await run(settings)).coverage.recorded).toBe(1);
+	},
+);
+
 it.each([
 	{ change: "shared root erasure", failures: 1, retryAt: 6_000 },
 	{ change: "receipt loss without reset", failures: 1, retryAt: 6_000 },

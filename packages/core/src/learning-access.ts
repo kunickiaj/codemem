@@ -682,14 +682,21 @@ class LearningAccess {
 	}
 
 	writeRetryCheckpoint(
-		checkpoint: CheckpointAdvance,
+		checkpoint: CheckpointAdvance & { expectedSlot?: RetryState | null },
 		retry: StoredRetry,
 		binding: LearningSourceProof,
 		fallback?: RetryFallback,
 	) {
 		return this.current(() => {
+			const key = this.checkpointKey(checkpoint.processorKey);
+			// A receipt can disappear without advancing the scan generation.
+			if (
+				"expectedSlot" in checkpoint &&
+				!isDeepStrictEqual(this.readRetry(key) ?? null, checkpoint.expectedSlot)
+			)
+				throw new Error("learning_checkpoint_conflict");
 			this.advanceCursor(checkpoint);
-			return this.storeRetry(this.checkpointKey(checkpoint.processorKey), retry, binding, fallback);
+			return this.storeRetry(key, retry, binding, fallback);
 		});
 	}
 

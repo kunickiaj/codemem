@@ -78,6 +78,7 @@ type Cursor = {
 type Progress = {
 	generation: number;
 	cursor: Cursor;
+	inlineRetry?: boolean;
 	restart?: boolean;
 	scheduleChanged?: boolean;
 };
@@ -88,6 +89,7 @@ function savedProgress(access: Access): Progress & { lastWriteGeneration: number
 	return {
 		generation: saved?.generation ?? 0,
 		cursor: { ...cursor, retry: retry ?? cursor.retry },
+		inlineRetry: !retry && !!cursor.retry,
 		restart: saved?.cursorKey === null,
 		lastWriteGeneration,
 	};
@@ -429,7 +431,12 @@ function saveWait(access: Access, progress: Progress, revision: Revision, wait: 
 	// Bind a staged retry only after proving the current source and event.
 	const cursor = { ...progress.cursor, retry: wait.retry };
 	try {
-		access.writeRetryCheckpoint(checkpoint(progress, cursor, revision), wait.retry, wait.binding);
+		const expectedSlot = progress.inlineRetry ? null : progress.cursor.retry;
+		access.writeRetryCheckpoint(
+			{ ...checkpoint(progress, cursor, revision), expectedSlot },
+			wait.retry,
+			wait.binding,
+		);
 	} catch (error) {
 		if (error instanceof Error && error.message === "learning_sources_unavailable")
 			return { status: "conflict" };
