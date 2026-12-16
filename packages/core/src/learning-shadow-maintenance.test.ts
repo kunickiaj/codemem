@@ -466,8 +466,29 @@ it("schedules provider backoff, picks up durable retry state on restart and wait
 	await clock.next();
 	expect(provider).toHaveBeenCalledTimes(8);
 	provider.mockReturnValue("record");
+	const pending = clock.next();
 	expect((await resumed.tick({ resumeExhausted: true }))?.batch.coverage.recorded).toBe(1);
+	await pending;
+	expect(provider).toHaveBeenCalledTimes(9);
 	await resumed.stop();
+});
+
+it("keeps polling when the host error callback throws", async () => {
+	const onResult = vi.fn().mockImplementationOnce(() => {
+		throw new Error("report failed");
+	});
+	const job = runner({
+		onResult,
+		onError: () => {
+			throw new Error("notification failed");
+		},
+	});
+	job.start();
+	await clock.next();
+	expect([...clock.jobs.values()]).toEqual([NOW + 10]);
+	await clock.next();
+	expect(onResult).toHaveBeenCalledTimes(2);
+	await job.stop();
 });
 
 it("removes a queued job when the host aborts before a tick starts", async () => {
