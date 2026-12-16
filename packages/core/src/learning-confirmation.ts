@@ -5,7 +5,7 @@ import type { LearningConfirmationInput } from "./learning-confirmation-store.js
 import type { LearningShadowAuthority } from "./learning-shadow-replay.js";
 import type { LearningShadowOptions } from "./learning-shadow-worker.js";
 import type { LearningEventLink } from "./learning-signals.js";
-import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import type { PackDeliveryGuard, PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 /** Invoke only for a new explicit local viewer act, never for a review action or a copy. */
 export function recordLearningConfirmation(
@@ -38,8 +38,12 @@ function sameAct(
 	);
 }
 
-export function learningConfirmationAdapter(store: PackDeliveryStore, repositoryIdentity: string) {
-	const access = beginLearningAccess(store, repositoryIdentity);
+export function learningConfirmationAdapter(
+	store: PackDeliveryStore,
+	repositoryIdentity: string,
+	ownerGuard?: PackDeliveryGuard,
+) {
+	const access = beginLearningAccess(store, repositoryIdentity, ownerGuard);
 	const worker: Required<Pick<LearningShadowOptions, "trustedLinks" | "trustedApplicability">> = {
 		trustedLinks(revision) {
 			const receipt = access.readConfirmation(revision);

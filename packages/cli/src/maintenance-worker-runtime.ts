@@ -1,4 +1,5 @@
 import {
+	createLearningConfirmationMaintenance,
 	DEDUP_KEY_BACKFILL_JOB,
 	DedupKeyBackfillRunner,
 	getMaintenanceJob,
@@ -8,6 +9,7 @@ import {
 	hasPendingSessionContextBackfill,
 	hasPendingSummaryDedupBackfill,
 	isEmbeddingDisabled,
+	type LearningConfirmationMaintenanceOptions,
 	LedgerRetentionRunner,
 	type MemoryStore,
 	MemoryStore as MemoryStoreCtor,
@@ -42,6 +44,8 @@ export interface MaintenanceWorkerRuntimeOptions {
 	configPath?: string | null;
 	signal?: AbortSignal;
 	logger?: MaintenanceWorkerLogger;
+	/** Internal injection only. No command, config or environment setting supplies this. */
+	learningConfirmation?: LearningConfirmationMaintenanceOptions;
 }
 
 export type ManagedMaintenanceRunner = {
@@ -316,7 +320,22 @@ export function startMaintenanceWorkerRuntime(
 	);
 
 	runners.push(...createRetentionRunners(dbPath, syncConfig, logger, options.signal));
+	if (options.learningConfirmation?.enabled === true) {
+		const learning = createLearningConfirmationMaintenance(store, options.learningConfirmation, {
+			signal: options.signal,
+			onError: () => logger.warn("Local learning maintenance could not complete a pass"),
+		});
+		if (learning) runners.push(learning);
+	}
+	return superviseMaintenance(store, runners, walCheckpointTimer, logger);
+}
 
+function superviseMaintenance(
+	store: MemoryStore,
+	runners: readonly ManagedMaintenanceRunner[],
+	walCheckpointTimer: ReturnType<typeof setInterval>,
+	logger: MaintenanceWorkerLogger,
+): ManagedMaintenanceRunner {
 	for (const runner of runners) runner.start();
 	logger.step("Maintenance worker started");
 

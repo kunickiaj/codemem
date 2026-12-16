@@ -37,7 +37,7 @@ const SELECT_RECEIPT = `SELECT c.event_id AS eventId, c.root_id AS rootInteracti
 	c.field, c.span_start AS start, c.span_end AS end, c.kind, c.owner_stamp AS owner,
 	c.request_digest AS requestDigest, c.binding_digest AS bindingDigest, c.revision_token AS revisionToken,
 	c.event_token AS eventToken, c.root_token AS rootToken, c.scope_json AS scopeJson
-	FROM project_learning_confirmations c JOIN memory_items m ON m.id = c.memory_id`;
+	FROM project_learning_confirmations c CROSS JOIN memory_items m ON m.id = c.memory_id`;
 
 function validLabel(value: unknown, max = MAX_LABEL): value is string {
 	return (
@@ -177,6 +177,55 @@ export function findConfirmationRevision(
 			`${SELECT_RECEIPT} WHERE c.owner_stamp = ? AND c.memory_id = ? AND c.memory_rev = ?`,
 		)
 		.get(owner, memoryId, rev);
+}
+
+/** Receipt metadata only. This lookup never projects memory content. */
+export function findConfirmationSource(
+	db: Database,
+	owner: string,
+	{ memoryImportKey, memoryRev }: Pick<LearningSpan, "memoryImportKey" | "memoryRev">,
+) {
+	const rows = db
+		.prepare<[string, string, number], Receipt>(
+			`${SELECT_RECEIPT} WHERE c.owner_stamp = ? AND m.import_key = ?
+			AND m.rev = ? AND c.memory_rev = m.rev AND m.active = 1 AND m.deleted_at IS NULL LIMIT 2`,
+		)
+		.all(owner, memoryImportKey, memoryRev);
+	return rows.length === 1 ? rows[0] : undefined;
+}
+
+export function findConfirmationCandidate(
+	db: Database,
+	owner: string,
+	position: { after: readonly [string, number] | null } | { id: number; rev: number },
+) {
+	// Start with this owner's receipts. Do not walk the memory timestamp index
+	// to find the few memories with explicit confirmations.
+	const retry = "id" in position;
+	const after = "after" in position ? position.after : null;
+	let seek = "";
+	if (retry) seek = "AND c.memory_id = @id AND c.memory_rev = @rev";
+	else if (after) seek = "AND (m.updated_at, m.id) > (@at, @id)";
+	return db
+		.prepare<
+			Record<string, string | number>,
+			{ id: number; updatedAt: string; memoryImportKey: string; memoryRev: number }
+		>(
+			`SELECT m.id, m.updated_at AS updatedAt, m.import_key AS memoryImportKey, m.rev AS memoryRev
+			FROM project_learning_confirmations c CROSS JOIN memory_items m
+			WHERE c.owner_stamp = @owner AND m.id = c.memory_id AND m.rev = c.memory_rev
+				AND m.active = 1 AND m.deleted_at IS NULL AND m.import_key IS NOT NULL
+				AND json_extract(c.scope_json, '$.validFrom') <= @now
+				AND (json_extract(c.scope_json, '$.validUntil') IS NULL OR json_extract(c.scope_json, '$.validUntil') > @now)
+				${seek}
+			ORDER BY m.updated_at, m.id LIMIT 1`,
+		)
+		.get({
+			owner,
+			now: new Date().toISOString(),
+			...(retry ? position : {}),
+			...(after ? { at: after[0], id: after[1] } : {}),
+		});
 }
 
 export function insertConfirmation(db: Database, receipt: Omit<Receipt, "memoryImportKey">) {

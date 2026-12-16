@@ -1,5 +1,6 @@
 import {
 	connect,
+	createLearningConfirmationMaintenance,
 	type Database,
 	LedgerRetentionRunner,
 	SyncAttemptRetentionRunner,
@@ -13,6 +14,65 @@ import {
 	type MaintenanceWorkerLogger,
 	startMaintenanceWorkerRuntime,
 } from "./maintenance-worker-runtime.js";
+
+vi.mock("@codemem/core", async (importOriginal) => {
+	const core = await importOriginal<typeof import("@codemem/core")>();
+	return {
+		...core,
+		createLearningConfirmationMaintenance: vi.fn(core.createLearningConfirmationMaintenance),
+	};
+});
+
+describe("maintenance worker learning injection", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.mocked(createLearningConfirmationMaintenance).mockClear();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllEnvs();
+	});
+
+	it("does not construct a learning runner from runtime startup or environment alone", async () => {
+		vi.stubEnv("CODEMEM_LEARNING_ENABLED", "true");
+		const logger = { step: vi.fn(), warn: vi.fn(), error: vi.fn() };
+		const runtime = startMaintenanceWorkerRuntime({ dbPath: ":memory:", logger });
+		await runtime.stop();
+		expect(createLearningConfirmationMaintenance).not.toHaveBeenCalled();
+	});
+
+	it("starts the explicitly injected learning runner and stops it before closing the store", async () => {
+		const start = vi.fn();
+		const stop = vi.fn();
+		const factory = vi.mocked(createLearningConfirmationMaintenance);
+		factory.mockImplementationOnce((store) => ({
+			start,
+			stop: async () => {
+				expect(store.db.open).toBe(true);
+				stop();
+			},
+			tick: async () => undefined,
+		}));
+		const signal = new AbortController().signal;
+		const learningConfirmation = { enabled: true, repositoryIdentity: "synthetic/repo" } as const;
+		const logger = { step: vi.fn(), warn: vi.fn(), error: vi.fn() };
+		const runtime = startMaintenanceWorkerRuntime({
+			dbPath: ":memory:",
+			logger,
+			signal,
+			learningConfirmation,
+		});
+		expect(factory).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ db: expect.anything() }),
+			learningConfirmation,
+			expect.objectContaining({ signal }),
+		);
+		expect(start).toHaveBeenCalledTimes(1);
+		await runtime.stop();
+		expect(stop).toHaveBeenCalledTimes(1);
+	});
+});
 
 describe("maintenance worker runtime", () => {
 	let db: Database;
