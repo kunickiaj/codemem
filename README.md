@@ -220,12 +220,13 @@ their existing behavior. See
 
 2. Restart Claude Code.
 
-The plugin bundles its MCP configuration and capture/context-injection hooks, and starts MCP with the TS CLI (`codemem mcp`). No preliminary `codemem setup --claude-only` command or global CLI install is required. The prerequisites and observer-access requirements above still apply. The plugin manifests on the repository's default branch pin the latest stable codemem release, so the plugin's MCP server and hook fallbacks run that version.
+The plugin bundles its MCP configuration and capture/context-injection hooks, and starts MCP with the TS CLI (`codemem mcp`). No preliminary `codemem setup --claude-only` command or global CLI install is required. The prerequisites and observer-access requirements above still apply. The MCP launcher uses the stable codemem version pinned in the plugin manifest.
 
 <details>
 <summary>Claude and Codex adapter transport details</summary>
 
 Claude hook ingestion accepts both queued HTTP `202` acknowledgements and legacy synchronous responses without starting a `codemem` or `npx` fallback process. A queued acknowledgement confirms durable acceptance, not completed extraction.
+When HTTP delivery fails, Claude's hooks can use an installed `codemem` CLI. Ingest also saves undelivered events in a local spool for the Viewer to pick up on later hook calls. The hooks do not install npm packages.
 
 The legacy `claude-hook-ingest` and `pi-hook-ingest` CLI paths extract at most 100 saved events per live fallback invocation. Remaining events stay saved for the Viewer or a later invocation, so new memories can be delayed while the Viewer is stopped. This event limit does not impose a deadline on an individual observer call.
 

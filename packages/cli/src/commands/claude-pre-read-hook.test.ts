@@ -249,18 +249,17 @@ describe("packaged pre-read failed delivery", () => {
 
 describe("packaged pre-read fallback validation", () => {
 	it.each([null, "{", "[]", JSON.stringify({ ...capability, visibility_enforced: false })])(
-		"never sends context to an unverified npx candidate with profile %j",
+		"does not try npx when the installed CLI profile is %j",
 		async (response) => {
 			// Arrange
 			writeManifest("1.2.3");
 			fetchImpl.mockRejectedValue(new Error("offline"));
-			runChild.mockResolvedValueOnce(null).mockResolvedValueOnce(response);
+			runChild.mockResolvedValueOnce(response);
 			// Act
 			await run();
 			// Assert
-			expect(runChild.mock.calls.map(([, args]) => args.at(-1))).toEqual([
-				"--transport-profile",
-				"--transport-profile",
+			expect(runChild.mock.calls.map(([command, args]) => [command, args.at(-1)])).toEqual([
+				["codemem", "--transport-profile"],
 			]);
 			expect(output).toHaveBeenCalledExactlyOnceWith('{"continue":true}');
 		},
@@ -399,15 +398,10 @@ describe("packaged pre-read shared deadline", () => {
 	});
 });
 
-function simulateCliStartup(options: {
-	transport?: "installed" | "npx";
-	deliveryMs: number;
-	lookupMs?: number;
-}) {
+function simulateCliStartup(options: { deliveryMs: number; lookupMs?: number }) {
 	const events: string[] = [];
 	runChild.mockImplementation(
-		async (command: string, args: string[], raw: string, childOptions: { timeoutMs: number }) => {
-			if (options.transport === "npx" && command === "codemem") return null;
+		async (_command: string, args: string[], raw: string, childOptions: { timeoutMs: number }) => {
 			if (childOptions.timeoutMs <= 0) return null;
 			const body = raw ? (JSON.parse(raw) as Body) : null;
 			const stage = args.includes("--transport-profile") ? "probe" : String(body?.action);
@@ -437,46 +431,38 @@ function simulateCliStartup(options: {
 }
 
 describe("packaged pre-read CLI delivery startup budget", () => {
-	it.each(["installed", "npx"] as const)(
-		"finishes a slow %s acknowledgment after stdout",
-		async (transport) => {
-			// Arrange: both startup times exceed the previous 250ms acknowledgment cap.
-			for (const deliveryMs of [400, 1000]) {
-				vi.useFakeTimers();
-				vi.setSystemTime(0);
-				output.mockClear();
-				runChild.mockClear();
-				writeManifest("1.2.3");
-				fetchImpl.mockRejectedValue(new Error("synthetic offline"));
-				const events = simulateCliStartup({ transport, deliveryMs });
-				output.mockImplementation(async () => {
-					events.push("stdout");
-				});
-				// Act
-				const pending = run({ now: () => Date.now() });
-				await vi.runAllTimersAsync();
-				await pending;
-				// Assert
-				expect(events).toEqual([
-					"probe:started",
-					"probe:completed",
-					"lookup:started",
-					"lookup:completed",
-					"stdout",
-					"delivery:started",
-					"delivery:completed",
-				]);
-				expect(output).toHaveBeenCalledExactlyOnceWith(JSON.stringify(contextOutput));
-				const candidateCalls = runChild.mock.calls.filter(
-					([command]) => command === (transport === "npx" ? "npx" : "codemem"),
-				);
-				expect(candidateCalls.map(([, , , options]) => options.timeoutMs)).toEqual([
-					transport === "npx" ? 1500 : 750,
-					6100,
-					1500,
-				]);
-				expect(Date.now()).toBe(800 + deliveryMs);
-			}
+	it.each([400, 1000])(
+		"finishes a slow installed CLI acknowledgment of %dms after stdout",
+		async (deliveryMs) => {
+			vi.useFakeTimers();
+			vi.setSystemTime(0);
+			output.mockClear();
+			runChild.mockClear();
+			writeManifest("1.2.3");
+			fetchImpl.mockRejectedValue(new Error("synthetic offline"));
+			const events = simulateCliStartup({ deliveryMs });
+			output.mockImplementation(async () => {
+				events.push("stdout");
+			});
+			// Act
+			const pending = run({ now: () => Date.now() });
+			await vi.runAllTimersAsync();
+			await pending;
+			// Assert
+			expect(events).toEqual([
+				"probe:started",
+				"probe:completed",
+				"lookup:started",
+				"lookup:completed",
+				"stdout",
+				"delivery:started",
+				"delivery:completed",
+			]);
+			expect(output).toHaveBeenCalledExactlyOnceWith(JSON.stringify(contextOutput));
+			expect(runChild.mock.calls.map(([, , , options]) => options.timeoutMs)).toEqual([
+				750, 6100, 1500,
+			]);
+			expect(Date.now()).toBe(800 + deliveryMs);
 		},
 	);
 
