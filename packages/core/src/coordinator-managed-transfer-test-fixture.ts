@@ -195,12 +195,16 @@ export async function seedCommittedTransferWindow(
 		new Date().toISOString(),
 		"admin",
 	);
+	await storeAllowedTransferWindow(sql, context);
+}
+
+export async function storeAllowedTransferWindow(sql: FixtureSql, context: ManagedTransferContext) {
 	const { digest, json } = managedTransferWindowRecord(context);
 	await sql.run(
 		"INSERT INTO coordinator_managed_transfer_windows VALUES (?,?,?,?,?,'allow')",
-		scopeId,
-		coordinatorId,
-		groupId,
+		context.scopeId,
+		context.coordinatorId,
+		context.groupId,
 		digest,
 		json,
 	);

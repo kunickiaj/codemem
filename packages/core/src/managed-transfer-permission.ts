@@ -9,15 +9,17 @@ import {
 	type ManagedTransferDevicePin,
 	type ManagedTransferPermission,
 	type ManagedTransferPermissionRequest,
+	type ManagedTransferPermitCommand,
 	type ManagedTransferScope,
 	managedTransferRequestBody,
 	matchManagedTransferReply,
 	validManagedTransferContext,
+	validManagedTransferPermitCommand,
 } from "./managed-transfer-permission-contract.js";
 import { buildAuthHeaders, verifySignature } from "./sync-auth.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { normalizedCoordinatorId } from "./sync-http-client.js";
 import type { StoredDeviceIdentity } from "./sync-identity.js";
+import { normalizedCoordinatorId } from "./sync-url.js";
 
 export interface CheckManagedTransferPermissionOptions {
 	/** Caller-owned local config and enrollment. Neither comes from the transfer peer. */
@@ -31,7 +33,7 @@ export interface CheckManagedTransferPermissionOptions {
 	context: ManagedTransferContext;
 	/** Return this scope's trusted floor, or null if the local authority is unknown or changed. */
 	readRevisionFloor(scope: ManagedTransferScope): number | null;
-	/** Integration-only dependency. There is no shipped coordinator route for this contract. */
+	/** Caller-owned route. Production does not enable the default-off permit endpoint. */
 	endpointPath: string;
 	/** Trusted HTTP executor. It must verify TLS and must not follow redirects. */
 	fetch: typeof globalThis.fetch;
@@ -159,6 +161,22 @@ async function readReply(
 export async function checkManagedTransferPermission(
 	options: CheckManagedTransferPermissionOptions,
 ): Promise<ManagedTransferPermission> {
+	return requestManagedTransferPermission(options);
+}
+
+/** `true` confirms only the requested command, never permission for another effect. */
+export async function sendManagedTransferPermitCommand(
+	options: CheckManagedTransferPermissionOptions,
+	command: ManagedTransferPermitCommand,
+): Promise<boolean> {
+	if (!validManagedTransferPermitCommand(command)) return false;
+	return (await requestManagedTransferPermission(options, { ...command })) === "allow";
+}
+
+async function requestManagedTransferPermission(
+	options: CheckManagedTransferPermissionOptions,
+	command?: ManagedTransferPermitCommand,
+): Promise<ManagedTransferPermission> {
 	try {
 		const { context, requester, config } = options;
 		if (
@@ -173,17 +191,18 @@ export async function checkManagedTransferPermission(
 		const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
 		const { coordinatorId, groupId, scopeId, authorityRevision, membershipEpoch } = context;
 		const scope = Object.freeze({ coordinatorId, groupId, scopeId });
-		if (signal.aborted || !meetsRevisionFloor(options, scope, authorityRevision))
-			return "unavailable";
+		// An exact completion can settle an older effect; only new effects require current authority.
+		const current = () =>
+			command?.action === "complete" || meetsRevisionFloor(options, scope, authorityRevision);
+		if (signal.aborted || !current()) return "unavailable";
 		const device = { ...options.device };
-		const body = managedTransferRequestBody(context, requester);
+		const body = managedTransferRequestBody(context, requester, command);
 		if (!(await matchesLocalDevice(device, context[requester]))) return "unavailable";
 		signal.throwIfAborted();
 		const nonce = randomBytes(16).toString("hex");
 		const headers = signedRequest(options, device, url, body, nonce);
 		const reply = await readReply(options.fetch, url, headers, body, signal);
-		if (signal.aborted || !meetsRevisionFloor(options, scope, authorityRevision))
-			return "unavailable";
+		if (signal.aborted || !current()) return "unavailable";
 		return matchManagedTransferReply(reply, {
 			nonce,
 			requestBody: body,

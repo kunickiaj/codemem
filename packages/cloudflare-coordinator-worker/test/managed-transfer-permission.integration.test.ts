@@ -16,11 +16,12 @@ import {
 	ROUTE,
 	seedCommittedTransferWindow,
 	seedFixture,
+	storeAllowedTransferWindow,
 } from "../../core/src/coordinator-managed-transfer-test-fixture.js";
 import { createD1AuthLinkBackend, D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 import { createD1CoordinatorApp } from "../../core/src/d1-coordinator-runtime.js";
-import { managedTransferRequestBody, type ManagedTransferPermitCommand } from "../../core/src/managed-transfer-permission-contract.js";
-import { checkManagedTransferPermission } from "../../core/src/managed-transfer-permission.js";
+import { type ManagedTransferContext, managedTransferRequestBody, type ManagedTransferPermitCommand } from "../../core/src/managed-transfer-permission-contract.js";
+import { checkManagedTransferPermission, sendManagedTransferPermitCommand } from "../../core/src/managed-transfer-permission.js";
 import { verifyCloudflareCoordinatorRequest } from "../src/request-verifier.js";
 
 async function fixture() {
@@ -87,6 +88,31 @@ it("mounts the real native D1 permit handler only on opt-in", async () => {
 	expect((await call("receiver", acquire, sender)).status).toBe(503);
 	expect((await call("sender", acquire)).status).toBe(200);
 	expect((await call("sender", acquire)).status).toBe(503);
+	const next: ManagedTransferContext = {
+		...context, requestHash: "b".repeat(64),
+		window: { kind: "snapshot", snapshotId: "snapshot-a", pageToken: "next-page" },
+	};
+	const ops: ManagedTransferContext = {
+		...context, requestHash: "c".repeat(64),
+		window: { kind: "operations", afterCursor: null, throughCursor: "end" },
+	};
+	for (const [index, window] of [next, ops].entries()) {
+		await storeAllowedTransferWindow(sql, window);
+		const client = {
+			config: { syncCoordinatorUrl: COORDINATOR, syncCoordinatorGroups: [context.groupId], syncCoordinatorTimeoutS: 3 },
+			endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
+			context: window,
+			requester: "receiver" as const,
+			device: receiver.device,
+			sign: receiver.sign,
+			readRevisionFloor: () => context.authorityRevision,
+			fetch: async (input: RequestInfo | URL, init?: RequestInit) =>
+				app.fetch(new Request(input, { method: init?.method, headers: init?.headers, body: init?.body })),
+		};
+		const permitId = String(index + 1).repeat(32);
+		expect(await sendManagedTransferPermitCommand(client, { action: "acquire", permitId })).toBe(true);
+		expect(await sendManagedTransferPermitCommand(client, { action: "complete", permitId })).toBe(true);
+	}
 	expect(await startManagedTransferDrain(backend.run, context)).toBe(true);
 	expect((await call("receiver", { ...acquire, permitId: "b".repeat(32) })).status).toBe(503);
 	expect((await call("receiver", complete)).status).toBe(503);
