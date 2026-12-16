@@ -263,7 +263,7 @@ const defaultEmbeddingRuntimeFactory: EmbeddingRuntimeFactory = async (request) 
 };
 let embeddingRuntimeFactory = defaultEmbeddingRuntimeFactory;
 
-/** Reset the singleton (for tests). */
+/** Reset the singleton and invalidate any in-flight client creation. */
 export function _resetEmbeddingClient(): void {
 	_client = undefined;
 	_clientPromise = undefined;
@@ -563,6 +563,8 @@ export async function getEmbeddingClient(): Promise<EmbeddingClient | null> {
 		model = resolveEmbeddingModel();
 		revision = resolveEmbeddingRevision(model);
 	} catch (error) {
+		_resetEmbeddingClient();
+		_runtimeStatus = { state: "unavailable", reason: "initialization_failed" };
 		warnEmbeddingRuntimeUnavailable(error);
 		return null;
 	}
