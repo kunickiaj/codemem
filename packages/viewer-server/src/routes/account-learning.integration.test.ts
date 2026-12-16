@@ -1,7 +1,8 @@
-import { MemoryStore } from "@codemem/core";
+import { MemoryStore, reviewLearning } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "../../../core/src/learning-access.js";
 import { beginLearningReview } from "../../../core/src/learning-review-repository.js";
+import { recordForeignMemoryRevision } from "../../../core/src/memory-creation-provenance.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "../../../core/src/project.js";
 import { createApp } from "../index.js";
 
@@ -48,7 +49,7 @@ async function viewer() {
 		});
 }
 
-function seed(validUntil: string | null = null) {
+function seed(validUntil: string | null = null, title = "Other private material") {
 	const session = store.db
 		.prepare("INSERT INTO sessions(started_at, project, metadata_json) VALUES (?, 'fixture', ?)")
 		.run(now, JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repository }));
@@ -56,7 +57,7 @@ function seed(validUntil: string | null = null) {
 	const id = store.remember(
 		Number(session.lastInsertRowid),
 		"decision",
-		"Other private material",
+		title,
 		`${text} Unrelated private text`,
 		0.9,
 		[],
@@ -101,17 +102,24 @@ function seed(validUntil: string | null = null) {
 		lessonKey: string,
 		channel: "shadow" | "review" = "review",
 		presentationKey = "first",
+		applicabilityVersion: number | null = 1,
 	) {
 		const proposal = review.register({
 			lessonKey,
 			channel,
 			presentationKey,
-			dependencies: [{ claimRevisionId, applicabilityVersion: 1, role: "supports" }],
+			dependencies: [{ claimRevisionId, applicabilityVersion, role: "supports" }],
 		});
 		if (!proposal) throw new Error("Missing proposal");
 		return proposal.displayRevision;
 	}
-	return { id, text, register, displayRevision: register("wrapper") };
+	return {
+		id,
+		text,
+		register,
+		memoryImportKey: row.memoryImportKey,
+		displayRevision: register(title === "Other private material" ? "wrapper" : title),
+	};
 }
 
 function decide(displayRevision: string, expectedVersion: number, decision: object, key = "a") {
@@ -211,3 +219,137 @@ it("paginates by eligible handles only and rejects stale continuation", async ()
 	register("lesson-0", "review", "new");
 	expect((await post(request)).status).toBe(409);
 });
+
+function sparseQueue(hiddenPerKind: number, visibleCount: number) {
+	const expiry = "2026-01-01T00:00:00.001Z";
+	const visible = seed(null, "Visible fixture");
+	const expires = seed(expiry, "Expired fixture");
+	const foreign = seed(null, "Foreign fixture");
+	const eligible = [visible.displayRevision];
+	for (let i = 0; i < hiddenPerKind; i++) {
+		expires.register(`expired-${i}`);
+		foreign.register(`foreign-${i}`);
+		if (i < visibleCount - 1) eligible.push(visible.register(`visible-${i}`));
+	}
+	// This shadow display did not select an applicability version.
+	eligible.push(expires.register("shadow-without-condition", "shadow", "first", null));
+	store.db
+		.transaction(() => recordForeignMemoryRevision(store.db, foreign.memoryImportKey, "import"))
+		.immediate();
+	vi.setSystemTime(new Date(expiry));
+	return {
+		eligible: eligible.reverse(),
+		expired: expires.displayRevision,
+		foreign: foreign.displayRevision,
+	};
+}
+
+it("paginates a sparse queue without disclosing hidden heads or accepting their cursors", async () => {
+	const post = await viewer();
+	const { eligible, expired, foreign } = sparseQueue(50, 24);
+	const first = await (await post({ kind: "list" })).json();
+	expect(first.items.map((item: { displayRevision: string }) => item.displayRevision)).toEqual(
+		eligible.slice(0, 20),
+	);
+	expect(first.next).toBe(eligible[19]);
+	const second = await (await post({ kind: "list", after: first.next })).json();
+	expect(second.items.map((item: { displayRevision: string }) => item.displayRevision)).toEqual(
+		eligible.slice(20),
+	);
+	expect(second.next).toBeNull();
+	for (const after of [expired, foreign]) {
+		const response = await post({ kind: "list", after });
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "learning_review_unavailable" });
+	}
+});
+
+it("keeps the exact millisecond expiry boundary and orders full-width SQLite rowids", async () => {
+	const post = await viewer();
+	const first = seed("2026-01-01T00:00:00.001Z", "First clock fixture").displayRevision;
+	const second = seed(null, "Second clock fixture").displayRevision;
+	const third = seed(null, "Third clock fixture").displayRevision;
+	store.db
+		.prepare(
+			"UPDATE project_learning_review_proposals SET rowid = 9007199254740992 WHERE display_revision = ?",
+		)
+		.run(third);
+	store.db
+		.prepare(
+			"UPDATE project_learning_review_proposals SET rowid = 9007199254740993 WHERE display_revision = ?",
+		)
+		.run(first);
+	store.db
+		.prepare(
+			"UPDATE project_learning_review_proposals SET rowid = 9223372036854775807 WHERE display_revision = ?",
+		)
+		.run(second);
+	const page = await (await post({ kind: "list" })).json();
+	expect(page.items.map((item: { displayRevision: string }) => item.displayRevision)).toEqual([
+		second,
+		first,
+		third,
+	]);
+	expect(await (await post({ kind: "list", after: first })).json()).toMatchObject({
+		items: [{ displayRevision: third }],
+		next: null,
+	});
+	const after = { kind: "list", after: second };
+	expect(await (await post(after)).json()).toMatchObject({
+		items: [{ displayRevision: first }, { displayRevision: third }],
+		next: null,
+	});
+	vi.setSystemTime(new Date("2026-01-01T00:00:00.001Z"));
+	expect(await (await post(after)).json()).toMatchObject({
+		items: [{ displayRevision: third }],
+		next: null,
+	});
+	expect((await post({ kind: "list", after: first })).status).toBe(409);
+});
+
+it("continues past a full SQL batch when source checks reject its candidates", async () => {
+	const post = await viewer();
+	const visible = seed(null, "Eligible fixture").displayRevision;
+	const unavailable = seed(null, "Unbound fixture");
+	for (let i = 0; i < 24; i++) unavailable.register(`unbound-${i}`);
+	store.db
+		.prepare("DELETE FROM learning_source_refs WHERE memory_id = ? AND revision_id <> ''")
+		.run(unavailable.id);
+	const page = await (await post({ kind: "list" })).json();
+	expect(page.items.map((item: { displayRevision: string }) => item.displayRevision)).toEqual([
+		visible,
+	]);
+	expect(page.next).toBeNull();
+});
+
+it.runIf(process.env.CODEMEM_MEASURE_LEARNING_QUEUE === "1")(
+	"measures the sparse queue transaction on a disposable store",
+	() => {
+		sparseQueue(120, 12);
+		const identity = store.hasCurrentIdentity.bind(store);
+		let first = 0;
+		let last = 0;
+		vi.spyOn(store, "hasCurrentIdentity").mockImplementation(() => {
+			if (store.db.inTransaction) {
+				last = performance.now();
+				first ||= last;
+			}
+			return identity();
+		});
+		const samples = Array.from({ length: 5 }, () => {
+			first = last = 0;
+			const result = reviewLearning(store, {
+				repositoryIdentity: repository,
+				operation: { kind: "list" },
+			});
+			expect(result).toMatchObject({
+				items: Array.from({ length: 13 }, () => expect.any(Object)),
+				next: null,
+			});
+			return last - first;
+		});
+		process.stdout.write(
+			`Sparse queue lock samples (ms): ${samples.map((ms) => ms.toFixed(1)).join(", ")}\n`,
+		);
+	},
+);

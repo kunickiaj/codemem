@@ -7,6 +7,7 @@ import {
 	reviewApprovalToken,
 } from "./learning-review-repository.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import { tableExists } from "./schema-lookups.js";
 
 type Operation =
 	| { kind: "list"; after?: string }
@@ -55,6 +56,70 @@ function finishPage(page: Summary[]) {
 	return { items, next: page.length > PAGE_SIZE ? items.at(-1)?.displayRevision : null };
 }
 
+function candidateQuery(
+	store: PackDeliveryStore,
+	{ foreign, seek }: { foreign: boolean; seek: boolean },
+) {
+	// This is only an exclusion filter. It never grants access or replaces summary's rechecks.
+	const foreignSource = foreign
+		? `OR EXISTS (
+		SELECT 1 FROM memory_foreign_revisions WHERE entity_id = claim.memory_import_key
+		UNION ALL
+		SELECT 1 FROM learning_claim_evidence evidence
+			JOIN memory_foreign_revisions foreign_revision ON foreign_revision.entity_id = evidence.memory_import_key
+		WHERE evidence.revision_id = dep.claim_revision_id
+	)`
+		: "";
+	return store.db.prepare<
+		{ owner: string; after: string | null; at: string; repository: string },
+		{ displayRevision: string }
+	>(
+		`SELECT p.display_revision AS displayRevision FROM project_learning_review_proposals p
+		WHERE p.owner_stamp = @owner AND p.is_current = 1
+		${seek ? `AND p.rowid < (SELECT rowid FROM project_learning_review_proposals WHERE display_revision = @after)` : ""}
+		AND NOT EXISTS (
+			SELECT 1 FROM project_learning_review_dependencies dep
+			LEFT JOIN learning_claim_revisions claim ON claim.revision_id = dep.claim_revision_id
+			LEFT JOIN learning_claim_applicability scope
+				ON scope.revision_id = dep.claim_revision_id AND scope.version = dep.applicability_version
+			WHERE dep.display_revision = p.display_revision AND (
+				claim.revision_id IS NULL
+				OR (dep.applicability_version IS NULL AND p.channel <> 'shadow')
+				OR (dep.applicability_version IS NOT NULL AND (
+					scope.version IS NULL OR scope.valid_until <= @at OR scope.project_key <> @repository
+				))
+				${foreignSource}
+			)
+		)
+		ORDER BY p.rowid DESC LIMIT ${PAGE_SIZE + 1}`,
+	);
+}
+
+function* candidateRevisions(
+	store: PackDeliveryStore,
+	repository: string,
+	owner: string,
+	after?: string,
+) {
+	// Scope timestamps are canonical UTC text with millisecond precision. Keep date and
+	// rowid comparisons exact, and let later checks handle expiry during the scan.
+	const at = new Date().toISOString();
+	const foreign = tableExists(store.db, "memory_foreign_revisions");
+	let nextPage: ReturnType<typeof candidateQuery> | undefined;
+	let cursor = after ?? null;
+	for (;;) {
+		const seek = cursor !== null;
+		if (seek) nextPage ??= candidateQuery(store, { foreign, seek });
+		const query = nextPage ?? candidateQuery(store, { foreign, seek });
+		const candidates = query.all({ owner, after: cursor, at, repository });
+		for (const { displayRevision } of candidates) {
+			cursor = displayRevision;
+			yield displayRevision;
+		}
+		if (candidates.length < PAGE_SIZE + 1) return;
+	}
+}
+
 function listReviews(
 	store: PackDeliveryStore,
 	repository: string,
@@ -63,26 +128,15 @@ function listReviews(
 	after?: string,
 ) {
 	if (after !== undefined && !review.getState(after)) return null;
-	const page = store.db.prepare<[string, string | null], { displayRevision: string }>(
-		`SELECT display_revision AS displayRevision FROM project_learning_review_proposals
-		WHERE owner_stamp = ? AND is_current = 1 AND rowid < COALESCE((
-			SELECT rowid FROM project_learning_review_proposals WHERE display_revision = ?
-		), 9223372036854775807) ORDER BY rowid DESC LIMIT 21`,
-	);
 	const items = [];
-	let cursor = after ?? null;
 	// A hidden proposal must not affect the returned count or produce a continuation token.
-	for (;;) {
-		const candidates = page.all(owner, cursor);
-		for (const { displayRevision } of candidates) {
-			cursor = displayRevision;
-			const item = summary(store, repository, review, displayRevision);
-			if (!item) continue;
-			items.push(item);
-			if (items.length > PAGE_SIZE) return finishPage(items);
-		}
-		if (candidates.length <= PAGE_SIZE) return finishPage(items);
+	for (const revision of candidateRevisions(store, repository, owner, after)) {
+		const item = summary(store, repository, review, revision);
+		if (!item) continue;
+		items.push(item);
+		if (items.length > PAGE_SIZE) break;
 	}
+	return finishPage(items);
 }
 
 /** Local viewer only. No caller-supplied owner, source proof, storage path or file operation. */
