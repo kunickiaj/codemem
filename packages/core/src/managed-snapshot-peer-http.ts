@@ -7,17 +7,19 @@ import { type ManagedSnapshotPagePlan, publishManagedSnapshot } from "./managed-
 import { applyManagedSnapshotWithPermit } from "./managed-snapshot-receiver.js";
 import type { ManagedTransferPageBoundary } from "./managed-transfer-boundary.js";
 import {
+	decodeManagedTransferEnvelope,
+	MANAGED_TRANSFER_MAX_WIRE_BYTES,
+} from "./managed-transfer-envelope.js";
+import {
 	type ManagedTransferContext,
 	managedTransferRequestBody,
 } from "./managed-transfer-permission-contract.js";
 import { createPeerHttpExecutor } from "./peer-http-client.js";
 import type { PeerHttpServerOptions } from "./peer-http-server.js";
 import { readAuthenticatedRelayNoisePeerPin } from "./relay-noise.js";
-import { SYNC_PAGE_MAX_BYTES } from "./sync-replication.js";
 import { TransferPausedError } from "./transitioned-transfer-window.js";
 
 const NONCE_HEADER = "x-codemem-managed-snapshot-nonce";
-const MAX_WIRE_BYTES = Math.ceil(SYNC_PAGE_MAX_BYTES / 3) * 4 + 512;
 export const MANAGED_SNAPSHOT_PATH = "/v1/managed-snapshot";
 export type ManagedSnapshotLocalBoundary = Omit<
 	ManagedTransferPageBoundary,
@@ -89,20 +91,6 @@ export function managedSnapshotPublisher(
 	};
 }
 
-function decodeEnvelope(value: Record<string, unknown> | null) {
-	if (
-		!value ||
-		typeof value.page !== "string" ||
-		typeof value.timestamp !== "string" ||
-		typeof value.signature !== "string" ||
-		value.page.length > MAX_WIRE_BYTES
-	)
-		return null;
-	const bytes = Buffer.from(value.page, "base64");
-	if (bytes.length > SYNC_PAGE_MAX_BYTES || bytes.toString("base64") !== value.page) return null;
-	return { bytes, timestamp: value.timestamp, signature: value.signature };
-}
-
 async function pullSnapshotPage(
 	endpoint: DirectNoiseEndpoint,
 	boundary: ManagedSnapshotLocalBoundary,
@@ -129,10 +117,10 @@ async function pullSnapshotPage(
 	});
 	const [status, reply] = await execute("GET", new URL(target, DIRECT_NOISE_LOGICAL_ORIGIN).href, {
 		headers: { [NONCE_HEADER]: requestNonce },
-		maxResponseBytes: MAX_WIRE_BYTES,
+		maxResponseBytes: MANAGED_TRANSFER_MAX_WIRE_BYTES,
 		signal: boundary.permission.signal,
 	});
-	const page = status === 200 && decodeEnvelope(reply);
+	const page = status === 200 && decodeManagedTransferEnvelope(reply);
 	if (!page) throw new TransferPausedError(scopeId);
 	return applyManagedSnapshotWithPermit(
 		endpoint.db,

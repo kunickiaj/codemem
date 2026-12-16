@@ -31,6 +31,7 @@ import {
 	managedSnapshotTarget,
 	pullManagedDirectSnapshotSequence,
 } from "../../core/src/managed-snapshot-peer-http.js";
+import { MANAGED_TRANSFER_MAX_WIRE_BYTES } from "../../core/src/managed-transfer-envelope.js";
 import { verifyAuthenticatedMemorySource } from "../../core/src/memory-source-identity.js";
 import {
 	getOrCreateOpaqueProjectAssignment,
@@ -38,7 +39,7 @@ import {
 } from "../../core/src/opaque-project-assignment.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { arrivalDestination } from "../../core/src/space-migration-restamp.js";
-import { verifySignature } from "../../core/src/sync-auth.js";
+import { buildAuthHeaders, verifySignature } from "../../core/src/sync-auth.js";
 import { fingerprintPublicKey } from "../../core/src/sync-fingerprint.js";
 import {
 	loadMemorySnapshotPageForPeer,
@@ -244,7 +245,14 @@ type Scenario =
 	| "receiver commit failure"
 	| "cross-Space arrival"
 	| "sender pin mismatch"
-	| "receiver pin mismatch";
+	| "receiver pin mismatch"
+	| "oversized wire envelope";
+
+const oversizePageMetadata: typeof buildAuthHeaders = (input, device) => {
+	const headers = buildAuthHeaders(input, device);
+	if (input.method !== "CODEMEM-MANAGED-SNAPSHOT-PAGE") return headers;
+	return { ...headers, "X-Opencode-Timestamp": "x".repeat(MANAGED_TRANSFER_MAX_WIRE_BYTES) };
+};
 
 async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
 	const data = await planPages(f, fixture);
@@ -283,6 +291,10 @@ async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scena
 			context: mismatchedPagePin(context, role, scenario),
 			device: data[role],
 			keysDir: role === "sender" ? data.senderKeys : f.remote.peerKeysDir,
+			sign:
+				scenario === "oversized wire envelope" && role === "sender"
+					? oversizePageMetadata
+					: undefined,
 			endpointPath: MANAGED_TRANSFER_PERMISSION_PATH,
 			readRevisionFloor: () => context.authorityRevision,
 			fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -489,11 +501,14 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 			expect((await delivery).map(({ applied }) => applied)).toEqual([1, 1]);
 			await Promise.all(completed.map(({ promise }) => promise));
 		} else {
-			await expect(delivery).rejects.toThrow(
-				scenario === "receiver commit failure" ? /FOREIGN KEY/u : undefined,
-			);
+			await assertDeliveryRefused(delivery, scenario);
 			if (scenario === "denied continuation") expect(observed.continuation).toBe("deny");
-			if (!pinMismatch && scenario !== "sender plan drift") await completed[0].promise;
+			if (
+				!pinMismatch &&
+				scenario !== "sender plan drift" &&
+				scenario !== "oversized wire envelope"
+			)
+				await completed[0].promise;
 		}
 		const count = {
 			complete: 2,
@@ -504,6 +519,7 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 			"cross-Space arrival": 0,
 			"sender pin mismatch": 0,
 			"receiver pin mismatch": 0,
+			"oversized wire envelope": 0,
 		}[scenario];
 		expect(
 			f.client.db
@@ -516,12 +532,28 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 				.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id=?")
 				.all(SCOPE),
 		).toEqual([]);
-		expect(await fixture.readPermits()).toEqual(expectedPermits(scenario));
+		if (scenario === "oversized wire envelope") {
+			expect(await fixture.readPermits()).toEqual([
+				{ requester: "sender", completed: expect.any(Number) },
+			]);
+		} else {
+			expect(await fixture.readPermits()).toEqual(expectedPermits(scenario));
+		}
 		if (pinMismatch) expect(observed.senderCalls).toBe(0);
 		assertNoCrossSpaceWrite?.();
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
+}
+
+async function assertDeliveryRefused(delivery: Promise<unknown>, scenario: Scenario) {
+	if (scenario === "oversized wire envelope") {
+		await expect(delivery).rejects.toMatchObject({ code: "response_too_large" });
+		return;
+	}
+	await expect(delivery).rejects.toThrow(
+		scenario === "receiver commit failure" ? /FOREIGN KEY/u : undefined,
+	);
 }
 
 function expectedPermits(scenario: Scenario) {
@@ -568,6 +600,7 @@ it.each(
 				"cross-Space arrival",
 				"sender pin mismatch",
 				"receiver pin mismatch",
+				"oversized wire envelope",
 			] as const
 		).map((scenario) => [engine, scenario] as const),
 	),
