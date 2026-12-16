@@ -54,6 +54,7 @@ import {
 	accountCaptureWrite,
 	accountSessionWrite,
 	captureTransaction,
+	rawEventTransaction,
 	retireCaptureSummary,
 	withCaptureBatch,
 } from "./learning-capture.js";
@@ -1542,14 +1543,12 @@ function endIngestSession(
 	if (stage.historicalRecovery) return;
 	const rawFlushPersistence = stage.rawFlushPersistence;
 	if (rawFlushPersistence) {
-		store.db
-			.transaction(() => {
-				const claim = stage.completedFlushClaim ?? rawFlushPersistence.claim;
-				const status = stage.completedFlushClaim ? "completed" : "claimed";
-				if (!ownsRawEventFlushClaim(store, claim, status)) return;
-				endSession(store, stage.sessionId, stage.events.length, stage.sessionContext, metadata);
-			})
-			.immediate();
+		rawEventTransaction(store.db, () => {
+			const claim = stage.completedFlushClaim ?? rawFlushPersistence.claim;
+			const status = stage.completedFlushClaim ? "completed" : "claimed";
+			if (!ownsRawEventFlushClaim(store, claim, status)) return;
+			endSession(store, stage.sessionId, stage.events.length, stage.sessionContext, metadata);
+		});
 		return;
 	}
 	endSession(store, stage.sessionId, stage.events.length, stage.sessionContext, metadata);

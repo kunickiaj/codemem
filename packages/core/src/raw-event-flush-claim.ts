@@ -1,3 +1,4 @@
+import { rawEventTransaction } from "./learning-capture.js";
 import {
 	advanceRawEventFlushCursor,
 	isRawEventFlushPrefix,
@@ -141,24 +142,22 @@ export function getRawEventFlushBatchSnapshot(
 	store: MemoryStore,
 	...args: Parameters<MemoryStore["getOrCreateRawEventFlushBatch"]>
 ) {
-	return store.db
-		.transaction(() => {
-			const [rawStreamId, rawSource, startEventSeq, lastEventSeq, extractor] = args;
-			const streamId = rawStreamId.trim();
-			const source = rawSource.trim().toLowerCase() || "opencode";
-			const range = { source, streamId, startEventSeq, lastEventSeq };
-			if (extractor !== LIVE_RAW_EVENT_EXTRACTOR) return null;
-			if (hasActiveRawEventFlush(store, range) || !isRawEventFlushPrefix(store, range)) return null;
-			const preferred = readPreferredRawEventFlushRange(store, range);
-			if (
-				preferred &&
-				(preferred.startEventSeq !== startEventSeq || preferred.lastEventSeq !== lastEventSeq)
-			)
-				return null;
-			const batch = store.getOrCreateRawEventFlushBatch(...args);
-			return { ...batch, snapshot: readRawEventFlushClaim(store, batch.batchId) };
-		})
-		.immediate();
+	return rawEventTransaction(store.db, () => {
+		const [rawStreamId, rawSource, startEventSeq, lastEventSeq, extractor] = args;
+		const streamId = rawStreamId.trim();
+		const source = rawSource.trim().toLowerCase() || "opencode";
+		const range = { source, streamId, startEventSeq, lastEventSeq };
+		if (extractor !== LIVE_RAW_EVENT_EXTRACTOR) return null;
+		if (hasActiveRawEventFlush(store, range) || !isRawEventFlushPrefix(store, range)) return null;
+		const preferred = readPreferredRawEventFlushRange(store, range);
+		if (
+			preferred &&
+			(preferred.startEventSeq !== startEventSeq || preferred.lastEventSeq !== lastEventSeq)
+		)
+			return null;
+		const batch = store.getOrCreateRawEventFlushBatch(...args);
+		return { ...batch, snapshot: readRawEventFlushClaim(store, batch.batchId) };
+	});
 }
 
 export function finalizeFailedRawEventFlush(
@@ -185,15 +184,13 @@ export function finalizeFailedRawEventFlush(
 }
 
 export function claimRawEventFlush(store: MemoryStore, batchId: number): RawEventFlushClaim | null {
-	return store.db
-		.transaction(() => {
-			const range = readLiveRawEventFlushRange(store, batchId);
-			if (!range || hasActiveRawEventFlush(store, range) || !isRawEventFlushPrefix(store, range))
-				return null;
-			if (!store.claimRawEventFlushBatch(batchId)) return null;
-			return readRawEventFlushClaim(store, batchId);
-		})
-		.immediate();
+	return rawEventTransaction(store.db, () => {
+		const range = readLiveRawEventFlushRange(store, batchId);
+		if (!range || hasActiveRawEventFlush(store, range) || !isRawEventFlushPrefix(store, range))
+			return null;
+		if (!store.claimRawEventFlushBatch(batchId)) return null;
+		return readRawEventFlushClaim(store, batchId);
+	});
 }
 
 /** Call inside an immediate transaction so the checked row cannot change before writes. */

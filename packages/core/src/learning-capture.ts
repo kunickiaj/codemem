@@ -20,6 +20,36 @@ interface Batch {
 
 const batches = new WeakMap<Database, Batch>();
 const committed = new WeakMap<Database, CommittedCheck>();
+const rawEvents = new WeakMap<Database, CommittedCheck>();
+
+/** Carry an existing check through a synchronous raw-event transaction. Never
+ * publish from a savepoint or refresh the peer version outside the capture lock. */
+export function rawEventTransaction<T>(
+	db: Database,
+	write: () => T,
+	mode: "immediate" | "deferred" = "immediate",
+): T {
+	const run = db.transaction(write)[mode];
+	const prior = committed.get(db);
+	if (!prior) return run();
+	committed.delete(db);
+	if (db.inTransaction) return run();
+	rawEvents.set(db, prior);
+	try {
+		const result = run();
+		const next = rawEvents.get(db);
+		if (next && !db.inTransaction && next.expected === changes(db)) committed.set(db, next);
+		return result;
+	} finally {
+		rawEvents.delete(db);
+	}
+}
+
+/** Only direct raw-event writes, including single-row RETURNING results. */
+export function accountRawEventWrite(db: Database, rows: number): void {
+	const prior = rawEvents.get(db);
+	if (prior) prior.expected += BigInt(rows);
+}
 
 function finishCheck(db: Database, batch: Batch, version: number): CommittedCheck | undefined {
 	const check = batch.check;
@@ -65,18 +95,20 @@ export function captureTransaction<T>(db: Database, write: () => T): T {
 	return result;
 }
 
-/** Only an autocommitted session write can advance the between-transaction count. */
+/** Inside a raw flush, the session update is provisional until the owned commit. */
 export function accountSessionWrite(db: Database, rows: number): void {
-	const prior = committed.get(db);
+	if (db.inTransaction) committed.delete(db);
+	const checks = db.inTransaction ? rawEvents : committed;
+	const prior = checks.get(db);
 	if (!prior) return;
-	committed.delete(db);
-	if (db.inTransaction || rows !== 1 || prior.discovery === null) return;
+	checks.delete(db);
+	if (rows !== 1 || prior.discovery === null) return;
 	// The discovery trigger increments its revision for each new or edited session.
 	// Require evidence for that second write rather than allowing an arbitrary delta.
 	const discovery = repositoryDiscoveryRevision(db);
 	if (discovery !== prior.discovery + 1 || !Number.isSafeInteger(discovery)) return;
 	const expected = prior.expected + 2n;
-	if (expected === changes(db)) committed.set(db, { ...prior, expected, discovery });
+	if (expected === changes(db)) checks.set(db, { ...prior, expected, discovery });
 }
 
 /** Only the synchronous persistence loop shares checks. A savepoint is not a batch. */

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { type DelegatedBriefContext, normalizeCaptureContext } from "./capture-context.js";
 import { type Database, toJsonNullable } from "./db.js";
 import { stripPrivate, stripPrivateObj } from "./ingest-sanitize.js";
+import { accountRawEventWrite, rawEventTransaction } from "./learning-capture.js";
 import { sanitizeRawEventEnvelope } from "./private-text.js";
 import { cleanProjectIdentity } from "./project-identity.js";
 import { ensureRawEventCaptureContextSchema } from "./schema-bootstrap.js";
@@ -414,16 +415,7 @@ function unseenStreamEvents(
 	return { candidates, skippedDuplicate };
 }
 
-function persistStream(
-	store: RawEventIngestStore,
-	source: string,
-	streamId: string,
-	events: NormalizedEvent[],
-	request: NormalizedRequest,
-	singleStream: boolean,
-): { inserted: number; skippedDuplicate: number } {
-	const hostSessionId = events[0]?.hostSessionId ?? streamId;
-	const { candidates, skippedDuplicate } = unseenStreamEvents(store, source, hostSessionId, events);
+function readStreamPosition(store: RawEventIngestStore, source: string, streamId: string) {
 	const sessionRow = store.db
 		.prepare(
 			`SELECT last_received_event_seq, cwd, project, started_at AS startedAt
@@ -435,10 +427,27 @@ function persistStream(
 			"SELECT MAX(event_seq) AS max_event_seq FROM raw_events WHERE source = ? AND stream_id = ?",
 		)
 		.get(source, streamId) as { max_event_seq: number | null };
-	let lastReceived = Math.max(
-		Number(sessionRow?.last_received_event_seq ?? -1),
-		Number(maxRow.max_event_seq ?? -1),
-	);
+	return {
+		sessionRow,
+		lastReceived: Math.max(
+			Number(sessionRow?.last_received_event_seq ?? -1),
+			Number(maxRow.max_event_seq ?? -1),
+		),
+	};
+}
+
+function persistStream(
+	store: RawEventIngestStore,
+	source: string,
+	streamId: string,
+	events: NormalizedEvent[],
+	request: NormalizedRequest,
+	singleStream: boolean,
+): { inserted: number; skippedDuplicate: number } {
+	const hostSessionId = events[0]?.hostSessionId ?? streamId;
+	const { candidates, skippedDuplicate } = unseenStreamEvents(store, source, hostSessionId, events);
+	const position = readStreamPosition(store, source, streamId);
+	let lastReceived = position.lastReceived;
 
 	const now = new Date().toISOString();
 	const insertEvent = store.db.prepare(
@@ -450,7 +459,7 @@ function persistStream(
 	let inserted = 0;
 	for (const event of candidates) {
 		const assignedSeq = lastReceived + 1;
-		insertEvent.run(
+		const written = insertEvent.run(
 			source,
 			streamId,
 			hostSessionId,
@@ -463,6 +472,7 @@ function persistStream(
 			now,
 			toJsonNullable(event.captureContext),
 		);
+		accountRawEventWrite(store.db, written.changes);
 		inserted++;
 		lastReceived = assignedSeq;
 	}
@@ -472,14 +482,14 @@ function persistStream(
 		candidates,
 		requestMeta: request.requestMeta,
 		applyRequestMeta: singleStream || request.defaultStreamId === streamId,
-		previous: sessionRow,
+		previous: position.sessionRow,
 	});
 	const lastSeen = events.reduce<number | null>(
 		(max, event) =>
 			event.tsWallMs == null ? max : Math.max(max ?? event.tsWallMs, event.tsWallMs),
 		null,
 	);
-	store.db
+	const session = store.db
 		.prepare(
 			`INSERT INTO raw_event_sessions(
 				source, stream_id, opencode_session_id, cwd, project, started_at,
@@ -502,6 +512,7 @@ function persistStream(
 				updated_at = excluded.updated_at`,
 		)
 		.run(source, streamId, hostSessionId, cwd, project, startedAt, lastSeen, lastReceived, now);
+	accountRawEventWrite(store.db, session.changes);
 	return { inserted, skippedDuplicate };
 }
 
@@ -512,14 +523,14 @@ function recordIngestOutcome(
 ): void {
 	const now = new Date().toISOString();
 	const skipped = skippedDuplicate;
-	store.db
+	const sample = store.db
 		.prepare(
 			`INSERT INTO raw_event_ingest_samples(
 				created_at, inserted_events, skipped_invalid, skipped_duplicate, skipped_conflict
 			 ) VALUES (?, ?, 0, ?, ?)`,
 		)
 		.run(now, inserted, skippedDuplicate, 0);
-	store.db
+	const stats = store.db
 		.prepare(
 			`INSERT INTO raw_event_ingest_stats(
 				id, inserted_events, skipped_events, skipped_invalid,
@@ -534,47 +545,46 @@ function recordIngestOutcome(
 				updated_at = excluded.updated_at`,
 		)
 		.run(inserted, skipped, skippedDuplicate, 0, now);
+	accountRawEventWrite(store.db, sample.changes + stats.changes);
 }
 
 export function ingestRawEvents(store: RawEventIngestStore, request: object): RawEventIngestResult {
 	const normalized = normalizeRequest(request as Record<string, unknown>);
 	ensureRawEventCaptureContextSchema(store.db);
-	return store.db
-		.transaction(() => {
-			const byStream = new Map<string, NormalizedEvent[]>();
-			const singleHost = new Set(normalized.events.map((event) => event.hostSessionId)).size === 1;
-			for (const input of normalized.events) {
-				const event = attributedEvent(input, normalized, { singleHost });
-				const events = byStream.get(event.streamId) ?? [];
-				events.push(event);
-				byStream.set(event.streamId, events);
-			}
-			let inserted = 0;
-			let skippedDuplicate = 0;
-			const sessions: RawEventIngestSession[] = [];
-			const singleStream = byStream.size === 1;
-			for (const [streamId, events] of byStream) {
-				const result = persistStream(
-					store,
-					normalized.source,
-					streamId,
-					events,
-					normalized,
-					singleStream,
-				);
-				inserted += result.inserted;
-				skippedDuplicate += result.skippedDuplicate;
-				sessions.push({ source: normalized.source, streamId });
-			}
-			recordIngestOutcome(store, inserted, skippedDuplicate);
-			return {
-				inserted,
-				skipped: skippedDuplicate,
-				received: normalized.received,
-				sessions,
-			};
-		})
-		.immediate();
+	return rawEventTransaction(store.db, () => {
+		const byStream = new Map<string, NormalizedEvent[]>();
+		const singleHost = new Set(normalized.events.map((event) => event.hostSessionId)).size === 1;
+		for (const input of normalized.events) {
+			const event = attributedEvent(input, normalized, { singleHost });
+			const events = byStream.get(event.streamId) ?? [];
+			events.push(event);
+			byStream.set(event.streamId, events);
+		}
+		let inserted = 0;
+		let skippedDuplicate = 0;
+		const sessions: RawEventIngestSession[] = [];
+		const singleStream = byStream.size === 1;
+		for (const [streamId, events] of byStream) {
+			const result = persistStream(
+				store,
+				normalized.source,
+				streamId,
+				events,
+				normalized,
+				singleStream,
+			);
+			inserted += result.inserted;
+			skippedDuplicate += result.skippedDuplicate;
+			sessions.push({ source: normalized.source, streamId });
+		}
+		recordIngestOutcome(store, inserted, skippedDuplicate);
+		return {
+			inserted,
+			skipped: skippedDuplicate,
+			received: normalized.received,
+			sessions,
+		};
+	});
 }
 
 export function validateRawEvents(request: object): RawEventValidationResult {
