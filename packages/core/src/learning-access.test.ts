@@ -159,6 +159,23 @@ it.each([
 	expect(use).not.toHaveBeenCalled();
 });
 
+it("recomputes the same claim after a same-revision edit only with fresh proof", () => {
+	const access = beginLearningAccess(store, REPO);
+	const draft = batch(source("edited"));
+	const stale = prepare(access, draft);
+	const revision = access.write(stale);
+	const selected = access.select(CLAIM_KEY);
+	store.db.exec(
+		"UPDATE memory_items SET body_text = 'changed excerpt' WHERE import_key = 'edited'",
+	);
+	expect(access.select(CLAIM_KEY)).toEqual([]);
+	expect(() => access.write(stale)).toThrow("learning_sources_unavailable");
+	expect(write(access, draft)).toBe(revision);
+	expect(access.select(CLAIM_KEY)).toHaveLength(1);
+	expect(access.useSelection(CLAIM_KEY, selected, () => "stale")).toBeNull();
+	expect(() => access.write(stale)).toThrow("learning_sources_unavailable");
+});
+
 it("drops relationships when the destination loses an eligible source", () => {
 	const access = beginLearningAccess(store, REPO);
 	const parent = write(access, batch(source("parent"), "parent"));

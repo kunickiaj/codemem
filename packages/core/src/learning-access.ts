@@ -236,7 +236,10 @@ class LearningAccess {
 			`INSERT INTO learning_source_refs
 			 (memory_id, revision_id, owner_stamp, source_stamp, source_token, event_token)
 			 VALUES (@memoryId, @revisionId, @owner, @sourceStamp, @sourceToken, @eventToken)
-			 ON CONFLICT DO NOTHING`,
+			 ON CONFLICT(memory_id, revision_id, event_token) DO UPDATE SET source_stamp = excluded.source_stamp
+			 WHERE EXISTS (SELECT 1 FROM learning_claim_revisions WHERE revision_id = @revisionId)
+			 AND owner_stamp = excluded.owner_stamp
+			 AND source_token = excluded.source_token AND source_stamp <> excluded.source_stamp`,
 		);
 		for (const ref of refs) insert.run({ revisionId, ...ref });
 	}
@@ -288,6 +291,18 @@ class LearningAccess {
 		};
 	}
 
+	// Recomputing a claim can reuse its ID and offsets. Its source nonces rotate on invalidation.
+	private selectionStamp(revisionId: string) {
+		const nonces = this.db
+			.prepare(`SELECT anchor.source_stamp FROM learning_source_refs AS ref
+			JOIN learning_source_refs AS anchor ON anchor.memory_id = ref.memory_id
+			AND anchor.revision_id = '' AND anchor.event_token = ''
+			WHERE ref.revision_id = ? ORDER BY ref.memory_id, ref.event_token`)
+			.pluck()
+			.all(revisionId);
+		return this.token("learning-selection", revisionId, nonces);
+	}
+
 	private read(claimKey: string) {
 		return readLearningClaimRevisions(this.db, this.storageKey(claimKey)).flatMap(
 			({ revisionId }) => {
@@ -298,7 +313,11 @@ class LearningAccess {
 						revision.evidence.some((item) => item.evidenceId === edge.evidenceId) &&
 						this.readRevision(edge.toRevisionId),
 				);
-				return [{ ...revision, relationships }];
+				const selectionStamp = this.token(
+					this.selectionStamp(revisionId),
+					relationships.map((edge) => this.selectionStamp(edge.toRevisionId)),
+				);
+				return [{ ...revision, relationships, selectionStamp }];
 			},
 		);
 	}
