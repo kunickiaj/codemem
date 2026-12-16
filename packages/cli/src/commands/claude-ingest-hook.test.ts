@@ -1,7 +1,28 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const fsyncFailure = vi.hoisted(() => ({ after: -1 }));
+vi.mock("node:fs", async (importOriginal) => {
+	const fs = await importOriginal<typeof import("node:fs")>();
+	return {
+		...fs,
+		fsyncSync(fd: number) {
+			if (fsyncFailure.after === 0) throw new Error("fixture sync failure");
+			if (fsyncFailure.after > 0) fsyncFailure.after -= 1;
+			fs.fsyncSync(fd);
+		},
+	};
+});
 
 const ingestHook = await import(
 	new URL("../../../../plugins/claude/scripts/ingest-hook.mjs", import.meta.url).href
@@ -38,6 +59,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	fsyncFailure.after = -1;
 	vi.unstubAllGlobals();
 	rmSync(root, { recursive: true, force: true });
 });
@@ -109,7 +131,7 @@ describe("Claude ingest HTTP acknowledgements", () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
 		expect(runFallback).toHaveBeenCalledExactlyOnceWith(
 			"codemem",
-			["enqueue-raw-event"],
+			["enqueue-raw-event", "--db-path", join(root, "mem.sqlite")],
 			expect.any(String),
 			undefined,
 		);
@@ -176,5 +198,103 @@ describe("Claude ingest SessionEnd acknowledgements", () => {
 		expect(new Headers(retryRequest?.headers).has("X-Codemem-Boundary-Flush")).toBe(false);
 		expect(retryRequest?.body).toBe(firstRequest?.body);
 		expect(runFallback).toHaveBeenCalledTimes(fallbackCalls);
+	});
+});
+
+describe("Claude capture during a Viewer outage", () => {
+	it("clears the saved event only after the CLI acknowledges the payload's database", async () => {
+		const spool = join(root, ".codemem", "claude-raw-event-spool");
+		const runFallback = vi.fn(
+			(_command: string, _args: string[]) => readdirSync(spool).length === 1,
+		);
+		const result = await ingestHook.runClaudeIngestHook({
+			env: { ...env, CODEMEM_DB: "relative.sqlite" },
+			readInput: async () => JSON.stringify(payload),
+			postEnvelope: async () => false,
+			runFallback,
+		});
+		expect(result).toBe(0);
+		expect(runFallback.mock.calls).toEqual([
+			[
+				"codemem",
+				["enqueue-raw-event", "--db-path", join(root, "relative.sqlite")],
+				expect.any(String),
+				undefined,
+			],
+		]);
+		expect(readdirSync(spool)).toEqual([]);
+	});
+
+	it.each([0, 1])("reports failed retention if spool sync %d fails", async (beforeFailure) => {
+		fsyncFailure.after = beforeFailure;
+		const result = await ingestHook.runClaudeIngestHook({
+			env,
+			readInput: async () => JSON.stringify(payload),
+			postEnvelope: async () => false,
+			runFallback: () => false,
+		});
+		expect(result).toBe(1);
+	});
+
+	it("retains failed events without trying npx and drains after durable acknowledgment", async () => {
+		const spool = join(root, ".codemem", "claude-raw-event-spool");
+		const runFallback = vi.fn((_command: string) => false);
+		const postEnvelope = vi.fn<(_body: string) => Promise<boolean | "rejected">>(async () => false);
+		const run = (prompt: string, hookEnv = env) =>
+			ingestHook.runClaudeIngestHook({
+				env: hookEnv,
+				readInput: async () => JSON.stringify({ ...payload, prompt }),
+				now: () => 0,
+				runFallback,
+				postEnvelope,
+			});
+
+		expect(await run("first <private>fixture-private-text</private>")).toBe(0);
+		expect(await run("second")).toBe(0);
+		expect(runFallback.mock.calls.map(([command]) => command)).toEqual(["codemem", "codemem"]);
+		const retained = readdirSync(spool);
+		expect(retained).toHaveLength(2);
+		for (const name of retained) expect(statSync(join(spool, name)).mode & 0o777).toBe(0o600);
+		const originalBodies = retained.map((name) => readFileSync(join(spool, name), "utf8"));
+		expect(originalBodies.join("\n")).not.toContain("fixture-private-text");
+		expect(originalBodies.toSorted()).toEqual(
+			postEnvelope.mock.calls.map(([body]) => body).toSorted(),
+		);
+
+		postEnvelope.mockClear().mockResolvedValue(true);
+		expect(await run("other target", { ...env, CODEMEM_DB: join(root, "other.sqlite") })).toBe(0);
+		expect(postEnvelope).toHaveBeenCalledTimes(1);
+		expect(readdirSync(spool)).toEqual(retained);
+
+		postEnvelope.mockClear().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+		expect(await run("failed retry")).toBe(0);
+		expect(readdirSync(spool)).toEqual(retained);
+
+		postEnvelope.mockClear();
+		expect(await run("Viewer recovered")).toBe(0);
+		expect(postEnvelope).toHaveBeenCalledTimes(2);
+		expect(originalBodies).toContain(postEnvelope.mock.calls[1]?.[0]);
+		expect(readdirSync(spool)).toHaveLength(1);
+
+		postEnvelope.mockResolvedValueOnce(true).mockResolvedValueOnce("rejected");
+		expect(await run("Viewer rejected old event")).toBe(0);
+		expect(readdirSync(spool)).toEqual([expect.stringMatching(/^rejected-/)]);
+		postEnvelope.mockClear();
+		expect(await run("do not retry rejected event")).toBe(0);
+		expect(postEnvelope).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not add files when the spool is full", async () => {
+		const spool = join(root, ".codemem", "claude-raw-event-spool");
+		mkdirSync(spool, { recursive: true, mode: 0o700 });
+		for (let index = 0; index < 256; index += 1) writeFileSync(join(spool, `pending-${index}`), "");
+		const result = await ingestHook.runClaudeIngestHook({
+			env,
+			readInput: async () => JSON.stringify(payload),
+			postEnvelope: async () => false,
+			runFallback: () => false,
+		});
+		expect(result).toBe(1);
+		expect(readdirSync(spool)).toHaveLength(256);
 	});
 });

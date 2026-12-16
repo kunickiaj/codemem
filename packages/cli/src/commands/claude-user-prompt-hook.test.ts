@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -21,6 +21,32 @@ function jsonResponse(body: unknown, status = 200): Response {
 		headers: { "Content-Type": "application/json" },
 	});
 }
+
+it.skipIf(process.platform === "win32")(
+	"does not start npm when the Viewer and installed CLI are unavailable",
+	async () => {
+		const root = mkdtempSync(join(tmpdir(), "codemem-claude-no-npm-"));
+		try {
+			writeFileSync(join(root, "npx"), '#!/bin/sh\n: > "$HOME/npm-started"\n', { mode: 0o700 });
+			const output: string[] = [];
+			await hook.runClaudeUserPromptHook(
+				JSON.stringify({ session_id: "fixture", prompt: "check fixture", cwd: root }),
+				{
+					env: { HOME: root, PATH: root },
+					fetchImpl: async () => {
+						throw new Error("Viewer offline");
+					},
+					spawnIngestion() {},
+					writeOutput: (value: string) => output.push(value),
+				},
+			);
+			expect(output).toEqual(['{"continue":true}']);
+			expect(existsSync(join(root, "npm-started"))).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
 
 describe("dependency-free Claude user prompt hook", () => {
 	let root: string;
@@ -268,7 +294,7 @@ describe("dependency-free Claude user prompt hook", () => {
 			},
 		});
 
-		expect(result).toBe(1);
+		expect(result).toBe(0);
 		expect(postTimeouts).toEqual([950]);
 		expect(fallbackTimeouts).toEqual([500]);
 		expect(elapsedMs).toBe(1450);
@@ -295,7 +321,7 @@ describe("dependency-free Claude user prompt hook", () => {
 			},
 		});
 
-		expect(result).toBe(1);
+		expect(result).toBe(0);
 		expect(postTimeouts).toEqual([950, 850]);
 		expect(fallbackTimeouts).toEqual([500]);
 		expect(elapsedMs).toBe(1450);
@@ -328,7 +354,7 @@ describe("dependency-free Claude user prompt hook", () => {
 			},
 		});
 
-		expect(result).toBe(1);
+		expect(result).toBe(0);
 		expect(postTimeouts).toEqual([550]);
 		expect(fallbackTimeouts).toEqual([500]);
 		expect(elapsedMs).toBe(1450);
@@ -355,7 +381,7 @@ describe("dependency-free Claude user prompt hook", () => {
 			},
 		});
 
-		expect(result).toBe(1);
+		expect(result).toBe(0);
 		expect(postTimeouts).toEqual([125]);
 		expect(fallbackTimeouts).toEqual([125]);
 		expect(elapsedMs).toBe(250);
@@ -418,7 +444,7 @@ describe("dependency-free Claude user prompt hook", () => {
 			},
 		});
 
-		expect(result).toBe(1);
+		expect(result).toBe(0);
 		expect(postTimeouts).toEqual([475]);
 		expect(fallbackTimeouts).toEqual([475]);
 		expect(elapsedMs).toBe(950);

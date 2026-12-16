@@ -71,15 +71,6 @@ function run(extra: Body = {}, raw = JSON.stringify(payload)) {
 	});
 }
 
-function installFallback() {
-	runChild.mockImplementation(async (_command: string, args: string[], raw: string) => {
-		if (args.includes("--transport-profile")) return JSON.stringify(capability);
-		const body = JSON.parse(raw) as Body;
-		if (body.action === "delivery") return JSON.stringify({ ok: true });
-		return JSON.stringify(selected(body));
-	});
-}
-
 function writeManifest(version: unknown) {
 	mkdirSync(join(root, ".claude-plugin"), { recursive: true });
 	writeFileSync(join(root, ".claude-plugin/plugin.json"), JSON.stringify({ version }));
@@ -362,7 +353,7 @@ describe("packaged pre-read terminal HTTP failures", () => {
 	});
 });
 
-describe("packaged pre-read CLI capabilities and pins", () => {
+describe("packaged pre-read CLI capabilities", () => {
 	it.each(["visibility_enforced", "deferred_delivery", "file_context_transport"])(
 		"requires %s capability before sending file context to the installed CLI",
 		async (field) => {
@@ -382,48 +373,17 @@ describe("packaged pre-read CLI capabilities and pins", () => {
 		},
 	);
 
-	it.each([
-		"latest",
-		"^1.2.3",
-		"~1.2.3",
-		"1.2",
-		"01.2.3",
-		"1.2.3-01",
-		"1.2.3-beta.01",
-		"1.2.3;echo unsafe",
-		"",
-		123,
-		null,
-	])("never bootstraps npx for a non-exact manifest version %j", async (version) => {
-		// Arrange
-		writeManifest(version);
-		fetchImpl.mockRejectedValue(new Error("offline"));
-		// Act
-		await run();
-		// Assert
-		expect(runChild).toHaveBeenCalledTimes(1);
-		expect(runChild.mock.calls[0]?.[0]).toBe("codemem");
-		expect(output).toHaveBeenCalledExactlyOnceWith('{"continue":true}');
-	});
-
-	it.each(["1.2.3", "1.2.3-beta.0+build.7"])(
-		"probes then uses only the exact npx pin %s",
+	it.each(["latest", "1.2.3", "1.2.3-beta.0+build.7"])(
+		"never bootstraps npx with manifest version %s",
 		async (version) => {
-			// Arrange
 			writeManifest(version);
-			installFallback();
-			runChild.mockResolvedValueOnce(null);
 			fetchImpl.mockRejectedValue(new Error("offline"));
-			// Act
+			runChild.mockResolvedValueOnce(null);
 			await run();
-			// Assert
 			expect(runChild.mock.calls.map(([command, args]) => [command, args])).toEqual([
 				["codemem", ["claude-hook-file-context", "--transport-profile"]],
-				["npx", ["-y", `codemem@${version}`, "claude-hook-file-context", "--transport-profile"]],
-				["npx", ["-y", `codemem@${version}`, "claude-hook-file-context", "--transport"]],
-				["npx", ["-y", `codemem@${version}`, "claude-hook-file-context", "--transport"]],
 			]);
-			expect(output).toHaveBeenCalledExactlyOnceWith(JSON.stringify(contextOutput));
+			expect(output).toHaveBeenCalledExactlyOnceWith('{"continue":true}');
 		},
 	);
 });

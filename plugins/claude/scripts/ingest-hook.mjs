@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,17 +11,16 @@ import {
 } from "./codemem-normalizer.mjs";
 import { sanitizeHookPayload, sanitizeRawEventEnvelope } from "./codemem-private-text.mjs";
 import {
-	identityTarget,
-	resolveDbPath,
-	trackClaudeSessionState,
-	viewerBaseUrl,
-} from "./user-prompt-hook.mjs";
+	drainRawEnvelope,
+	rawEventTarget,
+	removeSpooledEnvelope,
+	spoolRawEnvelope,
+} from "./raw-event-spool.mjs";
+import { trackClaudeSessionState, viewerBaseUrl } from "./user-prompt-hook.mjs";
 
 const MAX_BODY_BYTES = 1_048_576;
 const BOUNDARY_DEADLINE_MARGIN_MS = 50;
 const scriptPath = fileURLToPath(import.meta.url);
-const scriptDirectory = dirname(fileURLToPath(import.meta.url));
-const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT || dirname(scriptDirectory);
 
 function boundaryFallbackReserveMs(hostBudget) {
 	const usableBudget = Math.max(1, hostBudget - BOUNDARY_DEADLINE_MARGIN_MS);
@@ -111,19 +110,6 @@ async function readStdin() {
 	return Buffer.concat(chunks).toString("utf8");
 }
 
-function pinnedVersion() {
-	try {
-		const manifest = JSON.parse(
-			readFileSync(join(pluginRoot, ".claude-plugin", "plugin.json"), "utf8"),
-		);
-		return typeof manifest.version === "string" && manifest.version.trim()
-			? manifest.version.trim()
-			: "latest";
-	} catch {
-		return "latest";
-	}
-}
-
 function isAcceptedResponse(result) {
 	if (result == null || typeof result !== "object" || Array.isArray(result)) return false;
 	return (
@@ -132,14 +118,24 @@ function isAcceptedResponse(result) {
 	);
 }
 
+async function classifyEnqueueResponse(response, { reportRejection }) {
+	if (response.ok) return isAcceptedResponse(await response.json());
+	if (reportRejection && [400, 413].includes(response.status)) return "rejected";
+	if (response.status !== 409) return false;
+	const errorBody = await response.json().catch(() => null);
+	return ["viewer_db_mismatch", "viewer_identity_mismatch", "viewer_contract_unsupported"].includes(
+		errorBody?.error?.code,
+	)
+		? "target_mismatch"
+		: false;
+}
+
 export async function postEnvelope(body, overrides = {}) {
 	const env = overrides.env ?? process.env;
 	const baseUrl = viewerBaseUrl(env);
 	if (!baseUrl) return false;
 	try {
 		const envelope = JSON.parse(body);
-		const cwd =
-			typeof envelope.cwd === "string" && envelope.cwd.trim() ? envelope.cwd : process.cwd();
 		const response = await (overrides.fetchImpl ?? fetch)(`${baseUrl}/api/raw-events`, {
 			method: "POST",
 			redirect: "manual",
@@ -147,27 +143,10 @@ export async function postEnvelope(body, overrides = {}) {
 				"Content-Type": "application/json",
 				...(overrides.flushBoundary ? { "X-Codemem-Boundary-Flush": "1" } : {}),
 			},
-			body: JSON.stringify({
-				...envelope,
-				db_path: resolveDbPath(cwd, env),
-				identity_target: identityTarget(cwd, env),
-			}),
+			body: JSON.stringify({ ...envelope, ...rawEventTarget(envelope, env) }),
 			signal: AbortSignal.timeout(overrides.timeoutMs ?? 5000),
 		});
-		if (response.status >= 300 && response.status < 400) return false;
-		if (!response.ok) {
-			if (response.status !== 409) return false;
-			const errorBody = await response.json().catch(() => null);
-			const code = errorBody?.error?.code;
-			return [
-				"viewer_db_mismatch",
-				"viewer_identity_mismatch",
-				"viewer_contract_unsupported",
-			].includes(code)
-				? "target_mismatch"
-				: false;
-		}
-		return isAcceptedResponse(await response.json());
+		return await classifyEnqueueResponse(response, overrides);
 	} catch {
 		return false;
 	}
@@ -212,6 +191,63 @@ function cleanedEnvelope(nativePayload) {
 	);
 }
 
+function deliveryBudget({ nativePayload, env, now, hookStartedAt }) {
+	const flushBoundary = shouldForceBoundaryFlush(nativePayload, env);
+	const budget = flushBoundary ? boundaryExecutionBudgetMs(nativePayload, env) : null;
+	const fallbackReserveMs = budget == null ? 0 : boundaryFallbackReserveMs(budget);
+	const deadline =
+		budget == null ? null : hookStartedAt + Math.max(1, budget - BOUNDARY_DEADLINE_MARGIN_MS);
+	return {
+		postOptions: {
+			flushBoundary,
+			timeoutMs: flushBoundary ? boundaryTimeoutMs(nativePayload, env) : undefined,
+		},
+		fallbackReserveMs,
+		remaining: () => (deadline == null ? null : Math.max(0, Math.floor(deadline - now()))),
+	};
+}
+
+async function deliverEnvelope(envelope, { budget, env, post, fallback }) {
+	const envelopeBody = JSON.stringify(envelope);
+	const postWithinBudget = (body, options = {}, reserveMs = 0) => {
+		const remaining = budget.remaining();
+		if (remaining == null) return post(body, { ...options, env });
+		const available = remaining - reserveMs;
+		if (available <= 0) return false;
+		return post(body, {
+			...options,
+			env,
+			timeoutMs: Math.min(options.timeoutMs ?? 5000, available),
+		});
+	};
+	const { postOptions, fallbackReserveMs } = budget;
+	const firstPost = await postWithinBudget(envelopeBody, postOptions, fallbackReserveMs);
+	// A timed-out boundary request may still be extracting server-side.
+	// Retry only the durable enqueue so it cannot multiply observer work.
+	const canRetryEnqueue = firstPost !== "target_mismatch" && postOptions.flushBoundary;
+	if (
+		firstPost === true ||
+		(canRetryEnqueue && (await postWithinBudget(envelopeBody, {}, fallbackReserveMs)) === true)
+	) {
+		await drainRawEnvelope(envelope, env, (body) =>
+			postWithinBudget(body, { timeoutMs: 500, reportRejection: true }),
+		);
+		return 0;
+	}
+	const retained = spoolRawEnvelope(envelope, envelopeBody, env);
+	const remaining = budget.remaining();
+	const timeoutMs = remaining == null ? undefined : Math.min(8000, remaining);
+	const { db_path } = rawEventTarget(envelope, env);
+	const args = ["enqueue-raw-event", "--db-path", db_path];
+	if (timeoutMs !== 0 && fallback("codemem", args, envelopeBody, timeoutMs)) {
+		removeSpooledEnvelope(retained);
+		return 0;
+	}
+	if (retained) return 0;
+	log("codemem enqueue-raw-event failed: could not retain event");
+	return 1;
+}
+
 export async function runClaudeIngestHook(overrides = {}) {
 	const now = overrides.now ?? Date.now;
 	const hookStartedAt = now();
@@ -226,54 +262,12 @@ export async function runClaudeIngestHook(overrides = {}) {
 
 		const envelope = cleanedEnvelope(nativePayload);
 		if (envelope === null) return 0;
-		const envelopeBody = JSON.stringify(envelope);
-		const flushBoundary = shouldForceBoundaryFlush(nativePayload, env);
-		const executionBudgetMs = flushBoundary ? boundaryExecutionBudgetMs(nativePayload, env) : null;
-		const fallbackReserveMs =
-			executionBudgetMs == null ? 0 : boundaryFallbackReserveMs(executionBudgetMs);
-		const deadline =
-			executionBudgetMs == null
-				? null
-				: hookStartedAt + Math.max(1, executionBudgetMs - BOUNDARY_DEADLINE_MARGIN_MS);
-		const remainingBudgetMs = () =>
-			deadline == null ? null : Math.max(0, Math.floor(deadline - now()));
-		const post = overrides.postEnvelope ?? postEnvelope;
-		const fallback = overrides.runFallback ?? runFallback;
-		const postWithinBudget = async (options = {}, reserveMs = 0) => {
-			const remaining = remainingBudgetMs();
-			const available = remaining == null ? null : Math.max(0, remaining - reserveMs);
-			if (available != null && available <= 0) return false;
-			const requestedTimeout = options.timeoutMs ?? 5000;
-			const timeoutMs =
-				available == null ? options.timeoutMs : Math.max(1, Math.min(requestedTimeout, available));
-			return post(envelopeBody, { ...options, env, timeoutMs });
-		};
-		const fallbackWithinBudget = (command, args) => {
-			const remaining = remainingBudgetMs();
-			if (remaining != null && remaining <= 0) return false;
-			const timeoutMs = remaining == null ? undefined : Math.max(1, Math.min(8000, remaining));
-			return fallback(command, args, envelopeBody, timeoutMs);
-		};
-		const postOptions = {
-			flushBoundary,
-			timeoutMs: flushBoundary ? boundaryTimeoutMs(nativePayload, env) : undefined,
-		};
-
-		const firstPost = await postWithinBudget(postOptions, fallbackReserveMs);
-		if (firstPost === true) return 0;
-		// A timed-out boundary request may still be extracting server-side.
-		// Retry only the durable enqueue so it cannot multiply observer work.
-		if (
-			firstPost !== "target_mismatch" &&
-			flushBoundary &&
-			(await postWithinBudget({}, fallbackReserveMs)) === true
-		)
-			return 0;
-		if (fallbackWithinBudget("codemem", ["enqueue-raw-event"])) return 0;
-		if (fallbackWithinBudget("npx", ["-y", `codemem@${pinnedVersion()}`, "enqueue-raw-event"]))
-			return 0;
-		log("codemem enqueue-raw-event failed: all command attempts failed");
-		return 1;
+		return await deliverEnvelope(envelope, {
+			budget: deliveryBudget({ nativePayload, env, now, hookStartedAt }),
+			env,
+			post: overrides.postEnvelope ?? postEnvelope,
+			fallback: overrides.runFallback ?? runFallback,
+		});
 	} catch (error) {
 		log(
 			`codemem Claude hook ingest failed: ${error instanceof Error ? error.message : String(error)}`,

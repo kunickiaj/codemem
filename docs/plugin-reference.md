@@ -176,22 +176,19 @@ In Claude Code, add the marketplace and install the plugin:
 ```
 
 The marketplace and plugin manifests on the repository's default branch pin the latest stable
-codemem release, which the MCP launcher and the hook `npx` fallbacks run.
+codemem release for the MCP launcher. Claude's event hooks never install packages.
 
 The plugin starts MCP with the TS CLI:
 
 - `codemem mcp`
 
-Claude's Node/ESM wrapper normalizes each native hook once, then sends the exact normalized envelope to the local server's canonical `POST /api/raw-events` endpoint. Healthy HTTP ingestion starts no `codemem` or `npx` child: both HTTP `202` replies with numeric `accepted`/`queued` counts and legacy replies with numeric `inserted`/`skipped` counts count as success. Queued acceptance confirms durable enqueue, not completed extraction; it also ends a successful enqueue-only retry after a boundary request fails. Malformed replies or HTTP failures still use the existing fallback path. On a retryable failure, the wrapper sends the same serialized envelope to:
-
-- `codemem enqueue-raw-event`
-- `npx -y codemem@<plugin version> enqueue-raw-event`
+Claude's Node/ESM wrapper normalizes each native hook once, then posts the envelope to the local Viewer at `POST /api/raw-events`. A successful response confirms the Viewer accepted the event into its queue. If HTTP delivery fails, the wrapper saves the envelope in a private spool before trying the installed `codemem enqueue-raw-event` command. A successful CLI enqueue removes that entry.
 
 The wrapper never remaps the native payload during fallback, so event identity is identical across HTTP and direct enqueue. Named `POST /api/claude-hooks` remains a compatibility alias/caller for older packaged and plugin-free CLI paths.
 
 Transcript fallback scans backward through at most the final 16 MiB using a bounded reusable chunk buffer and stops at the latest qualifying assistant record. When that tail starts immediately after a newline, the first complete record is retained; when it starts in the middle of a record, the partial first record is discarded. JSONL records may use LF or CRLF, and UTF-8 characters remain valid across chunk boundaries.
 
-Claude preserves its existing best-effort failure posture: if Viewer HTTP and both command fallbacks fail, the wrapper logs the failure and exits non-zero. It does not maintain a file spool; Codex's separately documented normalized-envelope spool is intentionally adapter-specific.
+After the Viewer accepts a new event, the wrapper tries to deliver one saved event for the same Viewer, database, and identity configuration. If the Viewer rejects a saved event as invalid or too large, the wrapper keeps it with a `rejected-` prefix and stops retrying it. The spool at `~/.codemem/claude-raw-event-spool` checks for room before each write and accepts up to 256 entries and 1 MiB per envelope. If the spool cannot save the event and the CLI is unavailable, the wrapper logs the failure. Prompt and Read hooks skip context injection when neither the Viewer nor an installed `codemem` can provide it.
 
 You can update an existing marketplace install with:
 
@@ -228,8 +225,8 @@ The packaged template currently registers these hook events in `plugins/claude/h
 - performs a payload-free compatible-profile check, retrieves an identity-gated Viewer pack, returns host-compatible `hookSpecificOutput.additionalContext`, then records delivery best-effort with a 500 ms cap.
 
 Healthy prompt-time Claude injection starts no `codemem` or `npx` prompt child. Retryable
-transport, version/profile, and local database/runtime identity mismatches start one compatibility chain:
-`codemem claude-hook-inject`, then the plugin-version-pinned `npx` equivalent if needed. Valid
+transport, version/profile, and local database/runtime identity mismatches try the installed
+`codemem claude-hook-inject` command. If it is unavailable, the hook continues without context. Valid
 request failures after a compatible handshake, policy, authorization, and compatible-profile contract
 failures do not fall back. Pre-handshake structured request failures use the compatibility chain. Non-loopback
 Viewer hosts and redirects are rejected. Ledger failure never retries inline or changes already-written
@@ -245,11 +242,11 @@ For Claude hooks, project resolution precedence is:
 
 Eligible reads check the Viewer profile, database, and runtime identity, then send a target-paired `POST /api/file-context`. The server validates the action/body before acquiring the store and validates the target before querying or writing the ledger. Client project resolution retains the precedence above and uses filesystem git-root markers, not the Viewer's cwd or environment. Healthy and valid-empty responses start no `codemem` or `npx` child. Query failures return continuation with the existing `query_failed` attempt code; valid empty results never fall back. This retrieval adds context only; capture/extraction still uses `PostToolUse` / `PostToolUseFailure` tool results.
 
-Fallback is allowed for unavailable/retryable transport, malformed responses, older endpoints/profiles, or database/runtime target mismatches. A configured non-loopback Viewer host is rejected as policy and never starts local fallback. Policy/authorization failures, redirects, and compatible request rejections do not fall back. Only on fallback, the hook probes `codemem claude-hook-file-context --transport-profile` and requires visibility enforcement and deferred delivery; version strings alone cannot prove a prerelease contains the fix. If needed it probes/runs `npx -y codemem@<exact-plugin-version>` with the same capability requirement, without embeddings. A missing/invalid manifest version disables npx, never selects `latest`. An older pinned package without the capability returns no context rather than using an unsafe retrieval path.
+Fallback is allowed for unavailable/retryable transport, malformed responses, older endpoints/profiles, or database/runtime target mismatches. A configured non-loopback Viewer host is rejected as policy and never starts local fallback. Policy/authorization failures, redirects, and compatible request rejections do not fall back. Only on fallback, the hook probes the installed `codemem claude-hook-file-context --transport-profile` and requires visibility enforcement and deferred delivery. The hook returns no context if the CLI is absent or lacks either capability.
 
 HTTP, capability probes, fallback lookups, and delivery updates share an eight-second budget under a ten-second packaged host timeout. `CODEMEM_FILE_CONTEXT_TIMEOUT_MS` can lower that internal budget, but cannot raise it above eight seconds. Profile/lookup HTTP calls each have a 750 ms cap; HTTP delivery updates have a 250 ms cap. CLI lookups reserve up to 1,500 ms within the same remaining budget for their delivery process, including CLI startup. Child output is limited to 64 KiB combined stdout/stderr, and deadline/output-limit failures terminate the spawned child group. Local filesystem checks run synchronously; these limits do not make a stalled filesystem interruptible.
 
-Selection uses the shared core runner: 40 authorized candidates, at most 15 displayed observations, specificity based on `files_modified`, one observation per originating session, and the existing five-minute freshness tolerance. Each HTTP/installed-CLI/npx lookup has a separate UUID attempt and a transport-qualified request ID linked to one hook invocation. A timed-out HTTP attempt can remain recorded but undelivered while a separate local attempt succeeds; no retry overwrites its timestamps or exposures. The server and transport CLI defer handoff until the hook's stdout write succeeds, then accept an acknowledgment matching the attempt/request/session. Replayed/conflicting attempts cannot claim delivery of a newly rendered artifact. Ledger or acknowledgment failures never change output or start another fallback. Direct non-transport CLI invocation retains its original handoff-before-return behavior.
+Selection uses the shared core runner: 40 authorized candidates, at most 15 displayed observations, specificity based on `files_modified`, one observation per originating session, and the existing five-minute freshness tolerance. Each HTTP or installed-CLI lookup has a separate UUID attempt and a transport-qualified request ID linked to one hook invocation. A timed-out HTTP attempt can remain recorded but undelivered while a separate local attempt succeeds; no retry overwrites its timestamps or exposures. The server and transport CLI defer handoff until the hook's stdout write succeeds, then accept an acknowledgment matching the attempt/request/session. Replayed/conflicting attempts cannot claim delivery of a newly rendered artifact. Ledger or acknowledgment failures never change output or start another fallback. Direct non-transport CLI invocation retains its original handoff-before-return behavior.
 
 File-context retrieval obeys the same ownership and scope visibility rules as normal memory reads, including revocation and managed-scope proof checks. These checks run before result limits, so inaccessible memories neither appear in file context nor displace visible results.
 

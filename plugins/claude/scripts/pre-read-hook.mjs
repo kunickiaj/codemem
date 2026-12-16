@@ -2,8 +2,8 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { statSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	classifyHttpFailure,
@@ -165,25 +165,6 @@ export function runBoundedChild(command, args, input, options) {
 		child.stdin.on("error", () => {});
 		child.stdin.end(input);
 	});
-}
-
-function exactPluginVersion(env) {
-	try {
-		const root = env.CLAUDE_PLUGIN_ROOT || dirname(dirname(scriptPath));
-		const version = JSON.parse(
-			readFileSync(join(root, ".claude-plugin/plugin.json"), "utf8"),
-		).version;
-		if (typeof version !== "string" || version.length > 128) return null;
-		const prerelease = version.split("+")[0].split("-").slice(1).join("-");
-		if (prerelease.split(".").some((part) => /^0\d+$/.test(part))) return null;
-		return /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(
-			version,
-		)
-			? version
-			: null;
-	} catch {
-		return null;
-	}
 }
 
 function parseObject(raw) {
@@ -367,21 +348,12 @@ async function localCandidate(context, action, candidate) {
 }
 
 async function compatibilityFallback(context, action) {
-	const installed = await localCandidate(context, action, {
-		command: "codemem",
-		prefix: [],
-		transport: "cli",
-		probeMs: 750,
-	});
-	if (installed) return installed;
-	const version = exactPluginVersion(context.env);
-	if (!version || context.remaining() <= 250) return { result: CONTINUE };
 	return (
 		(await localCandidate(context, action, {
-			command: "npx",
-			prefix: ["-y", `codemem@${version}`],
-			transport: "npx",
-			probeMs: 1500,
+			command: "codemem",
+			prefix: [],
+			transport: "cli",
+			probeMs: 750,
 		})) ?? { result: CONTINUE }
 	);
 }

@@ -650,20 +650,6 @@ export async function settleLedgerBestEffort(task, deps = {}) {
 	}
 }
 
-function pinnedVersion(env) {
-	const pluginRoot = env.CLAUDE_PLUGIN_ROOT || dirname(scriptDirectory);
-	try {
-		const manifest = JSON.parse(
-			readFileSync(join(pluginRoot, ".claude-plugin", "plugin.json"), "utf8"),
-		);
-		return typeof manifest.version === "string" && manifest.version.trim()
-			? manifest.version.trim()
-			: "latest";
-	} catch {
-		return "latest";
-	}
-}
-
 function runInject(command, args, raw, env) {
 	const result = spawnSync(command, args, {
 		input: raw,
@@ -682,28 +668,7 @@ function runInject(command, args, raw, env) {
 }
 
 function runCompatibilityFallback(raw, env) {
-	// The npx fallback must request both codemem and @codemem/embeddings in the
-	// same temporary environment; the embedding runtime is now an optional peer,
-	// so a single-package invocation would leave this local-store inject path
-	// FTS-only. Repeated --package options add both to the npx environment.
-	const pin = pinnedVersion(env);
-	return (
-		runInject("codemem", ["claude-hook-inject"], raw, env) ??
-		runInject(
-			"npx",
-			[
-				"-y",
-				"--package",
-				`codemem@${pin}`,
-				"--package",
-				`@codemem/embeddings@${pin}`,
-				"codemem",
-				"claude-hook-inject",
-			],
-			raw,
-			env,
-		)
-	);
+	return runInject("codemem", ["claude-hook-inject"], raw, env);
 }
 
 function startIngestion(raw, env) {
