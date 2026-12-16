@@ -1,4 +1,4 @@
-//#region packages/core/src/private-text.ts
+// packages/core/src/private-text.ts
 var TAG_NAME_CHAR = /[A-Za-z0-9_.:-]/;
 var WHITESPACE = /\s/;
 var CUT = (text) => ({
@@ -224,5 +224,4 @@ function sanitizeHookPayload(payload) {
 	else if (!hasPrivateMarker(key)) sanitized[key] = stripPrivateValues(value);
 	return sanitized;
 }
-//#endregion
 export { containsPrivateMarker, hasPrivateMarker, sanitizeHookPayload, sanitizeRawEventEnvelope, stripPrivate, stripPrivateValues };

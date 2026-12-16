@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readF
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
-//#region packages/core/src/hook-transcript.ts
+// packages/core/src/hook-transcript.ts
 var MAX_HOOK_TRANSCRIPT_BYTES = 16777216;
 var HOOK_TRANSCRIPT_CHUNK_BYTES = 65536;
 var TRUSTED_HOOK_TRANSCRIPT_POLICY = { trust: "trusted" };
@@ -218,8 +218,7 @@ function extractHookTranscriptWithOutcome(transcriptPath, options) {
 	};
 	return readTranscript(resolved.path, options);
 }
-//#endregion
-//#region packages/core/src/project.ts
+// packages/core/src/project.ts
 function normalizePathLike(value) {
 	return value.trim().replaceAll("\\", "/").replace(/\/+$/u, "") || value.trim();
 }
@@ -432,8 +431,7 @@ function resolveProjectRecallFilter(cwd, override) {
 function resolveProject(cwd, override) {
 	return resolveProjectRecallFilter(cwd, override).project ?? null;
 }
-//#endregion
-//#region packages/core/src/project-label.ts
+// packages/core/src/project-label.ts
 /** Normalize a raw label value to a plain project name (basename if path). */
 function normalizeProjectLabel(value) {
 	if (typeof value !== "string") return null;
@@ -452,8 +450,7 @@ function normalizeProjectLabel(value) {
 	}
 	return cleaned;
 }
-//#endregion
-//#region packages/core/src/claude-hooks.ts
+// packages/core/src/claude-hooks.ts
 /**
 * Claude hook payload mapping.
 *
@@ -854,5 +851,4 @@ function buildIngestPayloadFromHook(hookPayload, options) {
 		}
 	};
 }
-//#endregion
 export { CLAUDE_EVENT_ID_ALGO, MAPPABLE_CLAUDE_HOOK_EVENTS, TRUSTED_HOOK_MAPPER_OPTIONS, buildIngestPayloadFromHook, buildRawEventEnvelopeFromHook, extractFromTranscript, mapClaudeHookPayload, normalizeProjectLabel, resolveHookProject, resolveProject as resolveProjectFromDirectory };
