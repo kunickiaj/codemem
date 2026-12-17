@@ -1,17 +1,35 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	cpSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readlinkSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { beginAttemptCapture } from "../../../core/src/learning-attempt-capture.js";
+import {
+	beginAttemptCapture,
+	matchesTaskCapture,
+} from "../../../core/src/learning-attempt-capture.js";
+import { matchesCheckoutRange as matchesPilotRange } from "../../../core/src/learning-checkout-discovery.js";
 import {
 	previewLearningConfirmation,
 	recordLearningConfirmation,
 } from "../../../core/src/learning-confirmation.js";
 import { createLearningConfirmationMaintenance } from "../../../core/src/learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "../../../core/src/learning-confirmation-store.js";
-import { OfflineTaskRunner } from "../../../core/src/learning-offline-task.js";
+import { OfflineTaskRunner, offlineManifest } from "../../../core/src/learning-offline-task.js";
 import {
 	evaluateOfflineTask,
 	previewAttemptScope,
@@ -39,6 +57,7 @@ import {
 	replayConfirmedShadowPack,
 	replayLearningShadowPack,
 } from "../../../core/src/learning-shadow-replay.js";
+import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
 import { createApp } from "../index.js";
 
 const host = "127.0.0.1:7337";
@@ -51,12 +70,15 @@ let store: MemoryStore;
 let frozen: MemoryStore;
 let rows: Observations;
 let authority: LearningShadowAuthority;
+const frozenRepository = "synthetic/frozen-engine";
+let repository = frozenRepository;
 
 function open(filename = "eval.sqlite") {
 	return new MemoryStore(join(directory, filename), { keysDir: join(directory, "keys") });
 }
 
 beforeEach(() => {
+	repository = frozenRepository;
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	vi.stubEnv("CODEMEM_PACK_COMPRESSION", undefined);
 	vi.stubEnv("CODEMEM_DEVICE_ID", "local");
@@ -254,7 +276,6 @@ it("measures automatic HTTP recall separately from verified replay after a singl
 	expect(await evaluate("undone")).toEqual(unchanged);
 });
 
-const repository = "synthetic/frozen-engine";
 const replacementScope = { taskKey: "enable-check", tool: "validation", toolVersion: "2" };
 
 // These are new local acts, not assertions about who wrote the January memories.
@@ -733,4 +754,378 @@ it("qualifies current guidance only with independent rationale and excludes the 
 	expect(await current()).toEqual(await ordinaryShadow("2.0.0"));
 	await decide("suppress", { ...replacementScope, taskKey: "choose-tests" });
 	expect(await current()).toEqual(await ordinaryShadow("2.0.0"));
+});
+
+it("replays a fresh Viewer pair without traversing its expired predecessor", async () => {
+	const pair = await generatedReviews();
+	const expires = new Date(Date.parse(cutoff) + 60_000);
+	const session = observation(rows, "2026-01-01").session_id;
+	const text = "Temporary predecessor.";
+	const id = store.remember(
+		session,
+		"decision",
+		text,
+		text,
+		1,
+		[],
+		{ visibility: "private" },
+		{ replicate: false },
+	);
+	const input: LearningConfirmationInput = {
+		repositoryIdentity: repository,
+		memoryId: id,
+		memoryRev: store.get(id)?.rev ?? 0,
+		field: "body_text",
+		start: 0,
+		end: text.length,
+		expectedExcerpt: text,
+		requestKey: randomUUID(),
+		kind: "explicit_request",
+		applicability: {
+			version: 1,
+			projectKey: repository,
+			branch: null,
+			environment: null,
+			...replacementScope,
+			validFrom: cutoff,
+			validUntil: expires.toISOString(),
+		},
+	};
+	recordLearningConfirmation(store, input, previewLearningConfirmation(store, input));
+	await processReceipts();
+	const post = await learningClient();
+	const { items } = await post({ kind: "list" });
+	const original = items.find((item: { title: string }) => item.title === text).displayRevision;
+	const { approvalToken } = await post({ kind: "detail", displayRevision: original });
+	await post({
+		kind: "decide",
+		displayRevision: original,
+		expectedVersion: 0,
+		decision: { action: "approve" },
+		approvalToken,
+		requestToken: original,
+	});
+	const selection = { replacement: pair.replacement, original };
+	const { previewToken } = await post({ kind: "previewReplacement", ...selection });
+	await post({ kind: "confirmReplacement", ...selection, action: "replace", previewToken });
+	vi.setSystemTime(expires);
+	await viewerDecision(pair, "replace");
+	await decide("suppress");
+	const pack = await ordinaryShadow("2.0.0", null, "current");
+	expect(pack?.pack_text).toContain(`For enable-check on validation 2: ${rationale}`);
+	expect(pack?.pack_text).not.toContain(manual);
+});
+
+async function viewerDecision(
+	pair: Awaited<ReturnType<typeof generatedReviews>>,
+	action: "replace" | "withdraw",
+	scope = replacementScope,
+) {
+	const post = await learningClient();
+	const preview = await post({ kind: "previewReplacement", ...pair });
+	expect(preview).toMatchObject({
+		action,
+		original: { excerpt: manual },
+		replacement: { excerpt: observation(rows, "2026-01-03").body_text, scope },
+	});
+	expect(
+		await post({ kind: "confirmReplacement", ...pair, action, previewToken: preview.previewToken }),
+	).toEqual({ saved: true, action });
+}
+
+it("verifies a replacement once per replay while checking both endpoints", async () => {
+	const { root, version } = vitestCheckout();
+	await reviewedCheckout(root, version);
+	const prepare = vi.spyOn(store.db, "prepare");
+	try {
+		for (let replay = 1; replay <= 2; replay++) {
+			const pack = await gitShadow(root);
+			expect(pack?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+			const queries = prepare.mock.calls.map(([sql]) => sql);
+			expect(
+				queries.filter((sql) =>
+					sql.includes(
+						"FROM project_learning_replacements WHERE active=1 AND (from_revision_id=? OR to_revision_id=?)",
+					),
+				),
+			).toHaveLength(2 * replay);
+			expect(
+				queries.filter((sql) =>
+					sql.includes("SELECT generation,active,proof FROM project_learning_replacements"),
+				),
+			).toHaveLength(replay);
+		}
+	} finally {
+		prepare.mockRestore();
+	}
+});
+
+it.each(["from", "to"])(
+	"rejects a replacement when only its %s endpoint is ambiguous",
+	async (endpoint) => {
+		const { root, version } = vitestCheckout();
+		await reviewedCheckout(root, version);
+		const { fromId, toId } = store.db
+			.prepare(
+				"SELECT from_revision_id AS fromId,to_revision_id AS toId FROM project_learning_replacements WHERE active=1",
+			)
+			.get() as { fromId: string; toId: string };
+		store.db
+			.prepare(`INSERT INTO project_learning_replacements
+		(from_revision_id,to_revision_id,evidence_id,generation,active,proof) VALUES (?,?,?,1,1,?)`)
+			.run(
+				endpoint === "from" ? fromId : randomUUID(),
+				endpoint === "to" ? toId : randomUUID(),
+				randomUUID(),
+				"unverified",
+			);
+		expect(await gitShadow(root)).toBeNull();
+	},
+);
+
+it("requires a Viewer decision after approval and stops shadow replay after withdrawal and reopen", async () => {
+	const pair = await generatedReviews();
+	await decide("suppress");
+	const current = () => ordinaryShadow("2.0.0", null, "current");
+	expect(await current()).toBeNull();
+	await viewerDecision(pair, "replace");
+	store.close();
+	store = open();
+	const result = await current();
+	expect(result?.pack_text).toContain(`For enable-check on validation 2: ${rationale}`);
+	expect(result?.pack_text).not.toContain(manual);
+	await viewerDecision(pair, "withdraw");
+	store.close();
+	store = open();
+	expect(await current()).toBeNull();
+});
+
+function vitestCheckout() {
+	const root = realpathSync(mkdtempSync(join(directory, "git-engine-")));
+	execFileSync("git", ["init", "--quiet", root], {
+		env: { PATH: process.env.PATH, HOME: directory, GIT_CONFIG_NOSYSTEM: "1" },
+	});
+	const require = createRequire(import.meta.url);
+	const installed = dirname(require.resolve("vitest/package.json"));
+	const target = join(root, "node_modules", "vitest");
+	cpSync(installed, target, { recursive: true });
+	const version = require("vitest/package.json").version as string;
+	writeFileSync(
+		join(root, "package.json"),
+		JSON.stringify({ devDependencies: { vitest: version } }),
+	);
+	return { root, target, version };
+}
+
+function installation(member: string, root: string) {
+	const modules = join(member, "node_modules");
+	if (realpathSync(modules) !== modules) return null;
+	const path = join(modules, "vitest");
+	const link = lstatSync(path, { bigint: true });
+	if (!link.isSymbolicLink()) return offlineManifest(member, "vitest");
+	const target = resolve(modules, readlinkSync(path));
+	if (!target.startsWith(`${root}${sep}`) || realpathSync(path) !== target) return null;
+	const git = resolveGitRepositoryIdentity(target);
+	if (git?.root !== root) return null;
+	const packageFile = offlineManifest(target, "project");
+	if (!packageFile) return null;
+	return { ...packageFile, target, link: [link.dev, link.ino, link.ctimeNs] };
+}
+
+function explicitMember(root: string, member: string, members: unknown) {
+	if (root === member) return true;
+	return (
+		Array.isArray(members) &&
+		members.some(
+			(entry) =>
+				typeof entry === "string" &&
+				/^packages\/[\w-]+$/.test(entry) &&
+				join(root, entry) === member,
+		)
+	);
+}
+
+function checkoutEvidence(member: string) {
+	try {
+		const git = resolveGitRepositoryIdentity(member);
+		const root = git?.root;
+		if (!root) return null;
+		const project = offlineManifest(member, "project");
+		if (!project) return null;
+		const workspace = offlineManifest(root, "project");
+		if (!workspace || !explicitMember(root, member, workspace.manifest.workspaces)) return null;
+		const installed = installation(member, root);
+		if (installed?.manifest.name !== "vitest") return null;
+		const version = installed.manifest.version;
+		const deps = project.manifest.devDependencies as Record<string, unknown> | undefined;
+		if (typeof version !== "string" || !matchesPilotRange(deps?.vitest, version)) return null;
+		return { git, workspace, member, project, installed, version };
+	} catch {
+		// A missing or changing link must not substitute the root installation.
+		return null;
+	}
+}
+
+// The checkout belongs to the test host. HTTP hints can only contradict it.
+async function gitShadow(
+	location: string,
+	options: { hint?: string; beforeReplay?: () => void } = {},
+) {
+	const initial = checkoutEvidence(location);
+	const session = randomUUID();
+	const attempt = randomUUID();
+	const boundStore = store;
+	const { artifacts } = await automatic(
+		viewer(),
+		replayProbes[0],
+		session,
+		options.hint ?? null,
+		attempt,
+	);
+	if (!initial) return null;
+	options.beforeReplay?.();
+	const initialVersion = initial.version;
+	const repositoryIdentity = initial.git.identity;
+	class CheckoutObservation extends OfflineTaskRunner {
+		override current(candidate: MemoryStore, id: string) {
+			if (
+				candidate !== boundStore ||
+				id !== attempt ||
+				!matchesTaskCapture(candidate.db, id, session, initialVersion)
+			)
+				return null;
+			if (!isDeepStrictEqual(initial, checkoutEvidence(location))) return null;
+			return {
+				session,
+				repositoryIdentity,
+				conditions: { taskKey: null, tool: "vitest", toolVersion: initialVersion },
+			};
+		}
+	}
+	return evaluateOfflineTask(store, attempt, artifacts, new CheckoutObservation(), {
+		unknownTask: "current",
+	});
+}
+
+async function reviewedCheckout(root: string, version: string) {
+	const git = resolveGitRepositoryIdentity(root);
+	if (!git) throw new Error("Missing disposable Git identity");
+	repository = git.identity;
+	store.close();
+	store = open("git.sqlite");
+	rows = seedNativeReplay(store, root);
+	const scope = { taskKey: "enable-check", tool: "vitest", toolVersion: version };
+	const pair = await generatedReviews(scope);
+	await decide("suppress", scope);
+	await viewerDecision(pair, "replace", scope);
+	store.close();
+	store = open("git.sqlite");
+	return { pair, scope };
+}
+
+it("checks a Git checkout and installed Vitest patch version independently of automatic HTTP hints", async () => {
+	const { root, target, version } = vitestCheckout();
+	const { pair, scope } = await reviewedCheckout(root, version);
+	const result = await gitShadow(root);
+	expect(result?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+	expect(result?.pack_text).not.toContain(manual);
+	expect(await gitShadow(root, { hint: "0.0.1" })).toBeNull();
+	expect(await gitShadow(vitestCheckout().root)).toBeNull();
+	const manifest = join(root, "package.json");
+	const wrongPatch = version.replace(/\d+$/, (patch) => String(Number(patch) + 1));
+	writeFileSync(manifest, JSON.stringify({ devDependencies: { vitest: wrongPatch } }));
+	expect(await gitShadow(root, { hint: version })).toBeNull();
+	writeFileSync(manifest, JSON.stringify({ devDependencies: { vitest: version } }));
+	const change = () =>
+		writeFileSync(
+			manifest,
+			JSON.stringify({ devDependencies: { vitest: version }, name: "changed" }),
+		);
+	expect(await gitShadow(root, { beforeReplay: change })).toBeNull();
+	renameSync(target, join(root, "uninstalled"));
+	expect(await gitShadow(root, { hint: version })).toBeNull();
+	renameSync(join(root, "uninstalled"), target);
+	expect(await gitShadow(root)).toEqual(result);
+	await viewerDecision(pair, "withdraw", scope);
+	expect(await gitShadow(root)).toBeNull();
+});
+
+it.each([
+	["^4.0.0", "4.1.11", true],
+	["^4.1.12", "4.1.11", false],
+	["^4.1.11", "5.0.0", false],
+	["~4.1.0", "4.2.0", false],
+	["~4.1.0", "4.1.11", true],
+	["^0.2.0", "0.2.1", true],
+	["^0.2.0", "0.3.0", false],
+	["^0.0.1", "0.0.2", false],
+	["^0.0.0", "0.0.1", false],
+	["^4.0.0", "4.1.0-beta", false],
+	["workspace:*", "4.1.11", false],
+	["latest", "4.1.11", false],
+] as const)("checks pilot declaration %s against %s", (range, version, expected) => {
+	expect(matchesPilotRange(range, version)).toBe(expected);
+});
+
+function linkedCheckout(project: Probe["project"] = "engine") {
+	const { root, target, version } = vitestCheckout();
+	const member = join(root, "packages", project);
+	const modules = join(member, "node_modules");
+	mkdirSync(modules, { recursive: true });
+	const link = join(modules, "vitest");
+	const publishMembers = (workspaces: string[]) =>
+		writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces }));
+	const declare = (vitest: string) =>
+		writeFileSync(join(member, "package.json"), JSON.stringify({ devDependencies: { vitest } }));
+	const connect = (path: string) => symlinkSync(relative(modules, path), link, "dir");
+	const detach = () => renameSync(link, join(modules, randomUUID()));
+	publishMembers([`packages/${project}`]);
+	connect(target);
+	return { root, member, version, target, publishMembers, declare, connect, detach };
+}
+
+it("rechecks linked workspace evidence and keeps a range scoped to the installed patch", async () => {
+	const { root, member, version, target, publishMembers, declare, connect, detach } =
+		linkedCheckout();
+	const [major, minor, patch] = version.split(".").map(Number);
+	declare(`^${major}.0.0`);
+	const { pair, scope } = await reviewedCheckout(root, version);
+	const result = await gitShadow(member);
+	expect(result?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+	expect(result?.pack_text).not.toContain(manual);
+	declare(`~${major}.${minor}.0`);
+	expect(await gitShadow(member)).toEqual(result);
+	declare(`~${major}.${minor}.${patch + 1}`);
+	expect(await gitShadow(member, { hint: version })).toBeNull();
+	declare(`^${version}`);
+	publishMembers(["packages/other"]);
+	expect(await gitShadow(member)).toBeNull();
+	publishMembers(["packages/engine"]);
+	expect(
+		await gitShadow(member, {
+			beforeReplay: () => {
+				detach();
+				connect(target);
+			},
+		}),
+	).toBeNull();
+	detach();
+	expect(await gitShadow(member, { hint: version })).toBeNull();
+	connect(vitestCheckout().target);
+	expect(await gitShadow(member)).toBeNull();
+	detach();
+	// A compatible upgrade is a valid installation, but the lesson still
+	// describes only the patch the owner confirmed.
+	const upgraded = join(root, "node_modules", ".pnpm", "upgrade", "node_modules", "vitest");
+	mkdirSync(upgraded, { recursive: true });
+	const next = `${major}.${minor}.${patch + 1}`;
+	writeFileSync(join(upgraded, "package.json"), JSON.stringify({ name: "vitest", version: next }));
+	connect(upgraded);
+	expect(checkoutEvidence(member)?.version).toBe(next);
+	expect((await gitShadow(member))?.pack_text).toContain(manual);
+	detach();
+	connect(target);
+	expect(await gitShadow(member)).toEqual(result);
+	await viewerDecision(pair, "withdraw", scope);
+	expect(await gitShadow(member)).toBeNull();
 });
