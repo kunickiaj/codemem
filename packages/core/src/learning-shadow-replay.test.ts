@@ -726,6 +726,45 @@ test("ordinary baseline hints are reauthorized in the exact repository before re
 	);
 });
 
+test("replays active Viewer replacements but stops traversing them at expiry", () => {
+	const { base, newer } = replacement({ expires: END });
+	store.db.exec("UPDATE learning_claim_relationships SET reason_code = 'viewer_replacement'");
+	expect(packArtifactMemoryIds(base)).not.toContain(newer.id);
+	expect(replayLearningShadowPack(store, base, REQUEST, authority())?.pack_text).toContain(NEW);
+
+	vi.setSystemTime(new Date(END));
+	const separable = vi.fn(authority().separable);
+	const expired = replayLearningShadowPack(store, base, REQUEST, { ...authority(), separable });
+	expect(expired?.pack_text).toContain(OLD);
+	expect(expired?.pack_text).not.toContain(NEW);
+	expect(separable).not.toHaveBeenCalledWith(expect.objectContaining({ id: newer.id }));
+});
+
+test("discards replay if a Viewer replacement expires between context and graph reads", () => {
+	const { base } = replacement({ expires: END });
+	store.db.exec("UPDATE learning_claim_relationships SET reason_code = 'viewer_replacement'");
+	let reads = 0;
+	const request = {
+		...REQUEST,
+		get repositoryIdentity() {
+			// Access reads the repository first, then replay captures the time and project.
+			if (++reads === 2) vi.setSystemTime(new Date(END));
+			return REQUEST.repositoryIdentity;
+		},
+	};
+	expect(replayLearningShadowPack(store, base, request, authority())).toBeNull();
+	expect(reads).toBeGreaterThanOrEqual(2);
+});
+
+test("still traverses explicit revisions with an expired endpoint", () => {
+	const { base, newer } = replacement({ expires: END });
+	vi.setSystemTime(new Date(END));
+	const separable = vi.fn(authority().separable);
+	const shadow = replayLearningShadowPack(store, base, REQUEST, { ...authority(), separable });
+	expect(shadow?.pack_text).toContain(OLD);
+	expect(separable).toHaveBeenCalledWith(expect.objectContaining({ id: newer.id }));
+});
+
 test.each(["applicability", "proof"] as const)(
 	"%s expiry stops suppression at the exclusive end, including mid-build",
 	(basis) => {
