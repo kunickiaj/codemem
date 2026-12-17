@@ -77,11 +77,25 @@ function reservePair(db: PackDeliveryStore["db"], id: string | null, input: Inpu
 	return result.changes === 1 ? { id, lease } : null;
 }
 
+function withinCutoff(db: PackDeliveryStore["db"], input: Input, through: string) {
+	const lookup = db.prepare<[number], { created_at: string; updated_at: string }>(
+		"SELECT created_at,updated_at FROM memory_items WHERE id=?",
+	);
+	return [input.from, input.to].every(({ id }) => {
+		const row = lookup.get(id);
+		if (!row || row.created_at > row.updated_at || row.updated_at > through) return false;
+		return [row.created_at, row.updated_at, through].every(
+			(value) => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value,
+		);
+	});
+}
+
 /** Reservations and proposals share the lifetime of both preview anchors. Neither is a claim. */
 export function beginComparisonStore(
 	store: PackDeliveryStore,
 	repository: string,
 	signal: AbortSignal,
+	through?: string,
 ) {
 	const { db } = store;
 	const access = beginLearningAccess(store, repository);
@@ -90,6 +104,7 @@ export function beginComparisonStore(
 	);
 	function current(read: Reads, input: Input) {
 		if (signal.aborted || !enabled.get(input.preferenceVersion)) return null;
+		if (through !== undefined && !withinCutoff(db, input, through)) return null;
 		return currentId(read, input);
 	}
 	return {

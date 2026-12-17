@@ -18,6 +18,7 @@ interface SubscriptionComparison {
 	prepare(signal: AbortSignal): ReturnType<typeof preflightComparison>;
 }
 interface Comparison {
+	through?: string;
 	repository: string;
 	memoryId: number;
 	memoryRev: number;
@@ -155,7 +156,7 @@ export async function compareNewObservation(store: PackDeliveryStore, options: C
 	});
 	if (!request || !permitted()) return null;
 	const { from, to, evidence } = request;
-	const comparisons = beginComparisonStore(store, repository, signal);
+	const comparisons = beginComparisonStore(store, repository, signal, options.through);
 	const pair = { from, to, preferenceVersion, provider, requestedModel, policyVersion };
 	const started = performance.now();
 	const response = await cancellable(signal, () =>
