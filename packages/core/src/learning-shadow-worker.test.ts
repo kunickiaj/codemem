@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
 import { rewindCaptureCheck } from "./learning-capture-fixtures.js";
+import { learningExtraction } from "./learning-extraction.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import type { LearningEventLink } from "./learning-signals.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
@@ -294,6 +295,114 @@ function add(body: string, repository = REPO) {
 	links.set(revision.memoryImportKey, link);
 	return { id, link };
 }
+
+function extraction(extract: Parameters<typeof learningExtraction>[1]) {
+	return learningExtraction(
+		(revision) =>
+			options.trustedLinks(revision).map((link) => ({
+				link,
+				intent: "standing_project" as const,
+			})),
+		extract,
+	);
+}
+
+it("extracts only a verified project passage and resumes after the row budget without repeating it", async () => {
+	const excerpt = "For migrations only, run the full suite first.";
+	const { link } = add(`Private note. ${excerpt}`);
+	links.set(link.span.memoryImportKey, {
+		...link,
+		excerpt,
+		span: { ...link.span, start: "Private note. ".length },
+	});
+	add("Skip the legacy formatter.");
+	add("Other project", OTHER);
+	const extract = vi.fn(async ({ observation }: { observation: string }) =>
+		JSON.stringify({ lesson: { excerpt: JSON.parse(observation).text } }),
+	);
+	const settings = { ...extraction(extract), batchSize: 1 };
+	expect((await run(settings)).coverage.recorded).toBe(1);
+	expect(extract).toHaveBeenCalledExactlyOnceWith({
+		instructions: expect.any(String),
+		observation: JSON.stringify({ text: excerpt }),
+		reasoningEffort: "high",
+		signal: expect.any(AbortSignal),
+	});
+	store.close();
+	store = open();
+	expect((await run(settings)).coverage.recorded).toBe(1);
+	expect((await run(settings)).status).toBe("caught_up");
+	expect(extract).toHaveBeenCalledTimes(2);
+	expect(claims()).toHaveLength(2);
+	expect(claims()).toContainEqual(
+		expect.objectContaining({ origin: "correction", event_id: link.eventId }),
+	);
+});
+
+it("withholds one-off, uncertain and conflicting acts even if the model would promote them", async () => {
+	const once = add("Just for this one run, skip the slow suite.");
+	const uncertain = add("Try the formatter.");
+	add("Run targeted tests first.");
+	const extract = vi.fn(async () => JSON.stringify({ lesson: { excerpt: once.link.excerpt } }));
+	const settings = learningExtraction((revision) => {
+		const [link] = options.trustedLinks(revision);
+		if (!link) return [];
+		if (link === once.link) return [{ link, intent: "one_off" }];
+		if (link === uncertain.link) return [{ link, intent: "unknown" }];
+		return [
+			{ link, intent: "standing_project" },
+			{ link, intent: "one_off" },
+		];
+	}, extract);
+	await run(settings);
+	expect(extract).not.toHaveBeenCalled();
+	expect(claims()).toEqual([]);
+});
+
+it.each([null, { excerpt: "Run the full suite first." }])(
+	"skips abstentions and missing conditions: %j",
+	async (lesson) => {
+		add("For migrations only, run the full suite first.");
+		const settings = extraction(async () => JSON.stringify({ lesson }));
+		expect((await run(settings)).coverage.skipped).toBe(1);
+		expect(claims()).toEqual([]);
+		expect(retry()).toBeUndefined();
+	},
+);
+
+it("retries invalid extraction after restart and rejects a model-supplied replacement", async () => {
+	const excerpt = "Use the repo formatter instead.";
+	add(excerpt);
+	const extract = vi
+		.fn(async () => JSON.stringify({ lesson: { excerpt } }))
+		.mockResolvedValueOnce("invalid JSON")
+		.mockResolvedValueOnce(JSON.stringify({ lesson: { excerpt, replaces: "another-claim" } }));
+	let now = 0;
+	const settings = { ...extraction(extract), now: () => now };
+	expect((await run(settings)).status).toBe("provider_pending");
+	store.close();
+	store = open();
+	await run(settings);
+	expect(extract).toHaveBeenCalledOnce();
+	now = 1000;
+	expect((await run(settings)).status).toBe("provider_pending");
+	expect(claims()).toEqual([]);
+	now = 3000;
+	expect((await run(settings)).coverage.recorded).toBe(1);
+	expect(extract).toHaveBeenCalledTimes(3);
+});
+
+it("discards an exact model answer when the source loses access during extraction", async () => {
+	const { id, link } = add("Use the project wrapper.");
+	const deferred = Promise.withResolvers<string>();
+	const extract = vi.fn(() => deferred.promise);
+	const pending = run(extraction(extract));
+	expect(extract).toHaveBeenCalledOnce();
+	withdraw(id);
+	deferred.resolve(JSON.stringify({ lesson: { excerpt: link.excerpt } }));
+	await pending;
+	expect(claims()).toEqual([]);
+});
 
 it("defaults off and sends only the separately attested excerpt when enabled", async () => {
 	const item = add("Summary: Run the check first.");
