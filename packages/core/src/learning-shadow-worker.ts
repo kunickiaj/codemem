@@ -8,6 +8,7 @@ import {
 } from "./learning-access.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { SHADOW_LEARNING_PROCESSOR as PROCESSOR } from "./learning-retry-schema.js";
+import { beginLearningReview, confirmedLessonKey } from "./learning-review-repository.js";
 import {
 	extractLearningSignals,
 	type LearningCandidate,
@@ -30,6 +31,7 @@ type Attempt =
 	| { decision: "skip"; binding: LearningSourceProof }
 	| {
 			decision: "record" | "scope";
+			review?: Review;
 			binding: LearningSourceProof;
 			applicability?: LearningApplicability;
 			at: string;
@@ -70,6 +72,8 @@ export interface LearningShadowOptions {
 	ownerGuard?: PackDeliveryGuard;
 }
 
+type Review = ReturnType<typeof beginLearningReview>;
+type PassOptions = LearningShadowOptions & { review?: Review };
 type Budget = { rows: number; signal: AbortSignal; stop: () => Stop | undefined };
 type Retry = NonNullable<ReturnType<Access["readShadowProgress"]>["retry"]>;
 type StoredRetry = Retry & { bindingStamp: string };
@@ -211,7 +215,7 @@ function waits(retry: Retry | undefined, options: LearningShadowOptions) {
 async function attempt(
 	access: Access,
 	revision: Revision,
-	options: LearningShadowOptions,
+	options: PassOptions,
 	budget: Budget,
 	retry: Retry | undefined,
 	prior?: LearningProvenance,
@@ -244,7 +248,7 @@ type AttestedWork = {
 async function attemptAttested(
 	access: Access,
 	revision: Revision,
-	options: LearningShadowOptions,
+	options: PassOptions,
 	budget: Budget,
 	{ act, retry, prior }: AttestedWork,
 ): Promise<Attempt> {
@@ -285,7 +289,8 @@ async function attemptAttested(
 		return isDeepStrictEqual(prior, binding.source)
 			? { decision: "scope", binding, applicability, at }
 			: { decision: "ignore" };
-	if (decision === "record") return { decision, binding, applicability, at };
+	if (decision === "record")
+		return { decision, binding, applicability, at, review: options.review };
 	return {
 		decision: "retry",
 		binding,
@@ -330,13 +335,30 @@ function writeClaim(
 		access.writeCheckpoint(checkpoint, work.binding);
 		return;
 	}
-	access.write({
+	const claimRevisionId = access.write({
 		claim: { claimKey: key, claimRev: source.span.memoryRev, source },
 		evidence: [{ stance: "supports", source }],
 		sourceProofs: [proof],
 		applicability: scope ? [scope] : [],
 		checkpoint,
 	});
+	// A failed registration must roll back the claim and checkpoint with it.
+	if (work.review && work.binding.confirmationScope) {
+		const proposal = work.review.register({
+			lessonKey: confirmedLessonKey(claimRevisionId),
+			presentationKey: "confirmed-passage-v1",
+			channel: "review",
+			dependencies: [
+				{
+					claimRevisionId,
+					applicabilityVersion: work.binding.confirmationScope.version,
+					role: "supports",
+				},
+			],
+		});
+		if (!proposal || !work.review.getCurrent(proposal.displayRevision))
+			throw new Error("learning_confirmation_review_unavailable");
+	}
 	return work.decision === "record" ? { kind: "recorded", binding: work.binding } : undefined;
 }
 
@@ -521,7 +543,7 @@ function revisionWork(access: Access, revision: Revision, options: LearningShado
 
 async function advanceOne(
 	access: Access,
-	options: LearningShadowOptions,
+	options: PassOptions,
 	budget: Budget,
 	progress: Progress,
 	counted: Contribution[],
@@ -644,7 +666,7 @@ function endOfScan(
 
 async function runBatch(
 	access: Access,
-	options: LearningShadowOptions,
+	options: PassOptions,
 	budget: Budget,
 	processorKey: string,
 ): Promise<{ status: Status; counted: Contribution[]; wait?: Wait }> {
@@ -701,7 +723,12 @@ export async function runLearningShadowPass(
 	const processorKey = options.confirmedReceiptsOnly ? CONFIRMATION_PROCESSOR : PROCESSOR;
 	const { status, counted, wait } = await runBatch(
 		access,
-		options,
+		{
+			...options,
+			review: options.confirmedReceiptsOnly
+				? beginLearningReview(store, options.repositoryIdentity)
+				: undefined,
+		},
 		{
 			rows: limit(options.batchSize, 16, 64),
 			signal,

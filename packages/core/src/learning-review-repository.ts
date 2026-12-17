@@ -107,6 +107,10 @@ function opaque(owner: string, purpose: string, ...parts: unknown[]) {
 		.digest("hex");
 }
 
+export function confirmedLessonKey(revisionId: string) {
+	return `confirmed:${revisionId}`;
+}
+
 function independent(source: LearningProvenance) {
 	return source.eventId && source.rootInteractionId && DIRECT.has(source.origin);
 }
