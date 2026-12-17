@@ -1265,7 +1265,10 @@ class LearningAccess {
 			if (!excerpt) return null;
 			evidence.push({ ...excerpt, stance });
 		}
-		return { primary, evidence, applicability: revision.applicability };
+		const confirmedScope = this.requiresConfirmation(revision.source)
+			? this.currentConfirmation(revision.source)
+			: undefined;
+		return { primary, evidence, applicability: revision.applicability, confirmedScope };
 	}
 
 	/** Keep source reads and dependent local review writes synchronous in one transaction. */

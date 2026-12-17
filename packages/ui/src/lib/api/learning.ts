@@ -62,9 +62,28 @@ export type SourcePreview = SourceDraft & {
 	start: number;
 	end: number;
 };
+type Pair = { replacement: string; original: string };
+type ReplacementSource = Excerpt & {
+	field: string;
+	start: number;
+	end: number;
+	scope: Conditions & { projectKey: string; version: number };
+};
+export type ReplacementPreview = {
+	action: "replace" | "withdraw";
+	previewToken: string;
+	original: ReplacementSource;
+	replacement: ReplacementSource;
+};
 export type LearningRequest = {
 	repositoryIdentity: string;
 	operation:
+		| (Pair & { kind: "previewReplacement" })
+		| (Pair & {
+				kind: "confirmReplacement";
+				action: ReplacementPreview["action"];
+				previewToken: string;
+		  })
 		| (SourceDraft & { kind: "previewSource" })
 		| (Omit<SourcePreview, "start" | "end"> & { kind: "confirmSource" })
 		| (PassageDraft & { kind: "previewPassage" })
@@ -148,6 +167,7 @@ type Role = "supports" | "opposes";
 export type Excerpt = { excerpt: string; memoryId: number; memoryRev: number; origin: string };
 type Conditions = Scope & { validFrom: string; validUntil: string | null };
 type Claim = {
+	generatedFromConfirmation?: true;
 	role: Role;
 	source: Excerpt;
 	evidence: (Excerpt & { role: Role })[];
@@ -336,11 +356,70 @@ function validScope(value: unknown) {
 			))
 	);
 }
+function replacementSource(value: unknown, repository: string): value is ReplacementSource {
+	const source = object(value);
+	const scope = object(source.scope);
+	return (
+		validExcerpt(value) &&
+		(source.field === "title" || source.field === "narrative" || source.field === "body_text") &&
+		version(source.start) &&
+		version(source.end) &&
+		text(source.excerpt) &&
+		!!source.excerpt.trim() &&
+		source.end - source.start === source.excerpt.length &&
+		validScope(source.scope) &&
+		scope.projectKey === repository &&
+		Object.keys(SCOPE_LABELS).every(
+			(key) => scope[key] === null || (text(scope[key]) && !!scope[key].trim()),
+		) &&
+		version(scope.version) &&
+		time(scope.validFrom) &&
+		(scope.validUntil === null || time(scope.validUntil))
+	);
+}
+
+export async function previewReplacement(
+	repositoryIdentity: string,
+	pair: Pair,
+	signal: AbortSignal,
+): Promise<ReplacementPreview> {
+	const operation = { kind: "previewReplacement" as const, ...pair };
+	const { action, previewToken, original, replacement } = object(
+		await requestLearning({ repositoryIdentity, operation }, signal),
+	);
+	if (
+		(action !== "replace" && action !== "withdraw") ||
+		!handle(previewToken) ||
+		!replacementSource(original, repositoryIdentity) ||
+		!replacementSource(replacement, repositoryIdentity) ||
+		original.memoryId === replacement.memoryId ||
+		replacement.origin !== "correction" ||
+		!replacement.scope.taskKey ||
+		!replacement.scope.tool ||
+		!replacement.scope.toolVersion
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	return { action, previewToken, original, replacement };
+}
+
+export async function confirmReplacement(
+	repositoryIdentity: string,
+	pair: Pair,
+	{ action, previewToken }: ReplacementPreview,
+	signal: AbortSignal,
+) {
+	const operation = { kind: "confirmReplacement" as const, ...pair, action, previewToken };
+	const result = object(await requestLearning({ repositoryIdentity, operation }, signal));
+	if (result.action !== action || result.saved !== true)
+		throw new AccountRequestError(0, "invalid_response");
+}
+
 function validClaim(value: unknown) {
 	const claim = object(value);
 	const scope = object(claim.scope);
 	return (
 		role(claim.role) &&
+		(claim.generatedFromConfirmation === undefined || claim.generatedFromConfirmation === true) &&
 		validExcerpt(claim.source) &&
 		validScope(claim.scope) &&
 		(claim.scope === null ||
