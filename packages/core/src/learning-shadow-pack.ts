@@ -146,9 +146,35 @@ function orderSections(
 	}
 }
 
+function admissionPriority(
+	{ learning, memories }: LearningShadowPackSnapshot,
+	preferredRevisions: ReadonlySet<string>,
+	byKey: ReturnType<typeof groupSpans>,
+) {
+	const task = learning.context.taskKey;
+	if (preferredRevisions.size || !task?.trim()) return preferredRevisions;
+
+	// Reserve at most one verified task match in frozen candidate order. File hits alone
+	// do not justify displacing ordinary context, and replacements always take precedence.
+	const matches = new Set(
+		learning.sources.flatMap(({ claims }) =>
+			claims
+				.filter((claim) => claim.applicability.taskKey === task)
+				.map((claim) => claim.revisionId),
+		),
+	);
+	for (const row of memories) {
+		if (row.type !== "tracked" || !row.sections.length) continue;
+		const match = byKey.get(row.memoryImportKey)?.find((span) => matches.has(span.revisionId));
+		if (match) return new Set([match.revisionId]);
+	}
+	return preferredRevisions;
+}
+
 function shadowSections(snapshot: LearningShadowPackSnapshot) {
 	const projection = projectLearningShadow(snapshot.learning);
 	const groups = groupSpans(projection.spans);
+	const preferred = admissionPriority(snapshot, projection.preferredRevisions, groups);
 	const sections: Record<PackTraceSection, MemoryResult[]> = {
 		summary: [],
 		timeline: [],
@@ -158,14 +184,11 @@ function shadowSections(snapshot: LearningShadowPackSnapshot) {
 	const preferredIds = new Set<number>();
 	for (const memory of snapshot.memories) {
 		const spans = groups.get(memory.memoryImportKey) ?? [];
-		const content =
-			memory.type === "tracked"
-				? trackedContent(spans, projection.preferredRevisions)
-				: memory.current;
+		const content = memory.type === "tracked" ? trackedContent(spans, preferred) : memory.current;
 		if (!content || !memory.sections.length) continue;
 		const row = freezeRow(memory.id, content);
 		if (memory.type === "tracked") preserveIds.add(row.id);
-		if (spans.some(({ revisionId }) => projection.preferredRevisions.has(revisionId))) {
+		if (spans.some(({ revisionId }) => preferred.has(revisionId))) {
 			preferredIds.add(row.id);
 		}
 		for (const section of memory.sections) sections[section].push(row);

@@ -396,6 +396,76 @@ test.each([false, true])(
 	},
 );
 
+test.each([false, true])(
+	"reserves a verified task match ahead of ordinary context only for the matching task (compact=%s)",
+	(compact) => {
+		const { old, current, frozen } = snapshot();
+		const rendering = { ...frozen.rendering, compact, compactDetailCount: 0 };
+		const baseline = buildMemoryPackWithTrace(
+			store,
+			QUERY,
+			1,
+			512,
+			undefined,
+			undefined,
+			rendering,
+		);
+		const ordinaryRow = ordinary(old, ["observations"]);
+		const taskRow = tracked(current, ["observations"]);
+		const taskSource = frozen.learning.sources.find((s) => s.observation.id === current.id);
+		if (!taskSource) throw new Error("Missing task source");
+		const request = {
+			learning: { context: CONTEXT, decisions: [], sources: [taskSource] },
+			memories: [ordinaryRow, taskRow],
+			rendering,
+		};
+		const full = render(baseline, request);
+		expect(full.item_ids).toEqual([old.id, current.id]);
+		baseline.response.metrics.token_budget = full.pack_tokens - 1;
+		const tight = render(baseline, request);
+		expect(tight.item_ids).toEqual([current.id]);
+		expect(tight.pack_text).toContain(CURRENT);
+		expect(tight.pack_tokens).toBeLessThan(full.pack_tokens);
+		assertRenderedOffsets(tight);
+		const other = render(baseline, {
+			...request,
+			learning: { ...request.learning, context: { ...CONTEXT, taskKey: "other" } },
+		});
+		expect(other.item_ids).toEqual([old.id]);
+	},
+);
+
+test("reserves only the first task match in candidate order unless a replacement takes priority", () => {
+	const { old, current, frozen } = snapshot();
+	const extra = remember("decision", "Additional validation", "Run checks locally.");
+	const extraSource: LearningShadowSource = {
+		observation: extra,
+		role: "candidate",
+		separation: "separable",
+		claims: [
+			directClaim(extra, "extra", "Run checks locally.", { ...GENERAL, taskKey: "validation" }),
+		],
+	};
+	const request: LearningShadowPackSnapshot = {
+		...frozen,
+		learning: { ...frozen.learning, sources: [...frozen.learning.sources, extraSource] },
+		memories: [
+			tracked(extra, ["observations"]),
+			tracked(current, ["observations"]),
+			tracked(old, []),
+		],
+	};
+	const baseline = buildMemoryPackWithTrace(store, QUERY, 1, 24);
+	expect(render(baseline, request).item_ids).toEqual([current.id]);
+	// Reverse display order so reserving both rows would admit the second candidate first.
+	const matches = render(baseline, {
+		...request,
+		learning: { ...request.learning, decisions: [] },
+		sectionOrder: { summary: [], timeline: [], observations: [current.id, extra.id] },
+	});
+	expect(matches.item_ids).toEqual([extra.id]);
+});
+
 test("a preferred standard entry that cannot fit does not block the next preferred entry", () => {
 	const frozen = twoReplacements("Run the complete set of checks. ".repeat(9).trim(), CURRENT);
 	const baseline = buildMemoryPackWithTrace(store, QUERY, 1, 24);
