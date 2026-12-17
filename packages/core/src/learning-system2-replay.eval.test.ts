@@ -4,8 +4,16 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InvalidComparisonReply } from "./learning-subscription.js";
 import { scoreSystem2Trials } from "./learning-system2.eval.js";
-import { replayHeldOutWorkflows, replaySyntheticWorkflow } from "./learning-system2-replay.eval.js";
-import { scoreHeldOutWorkflows } from "./learning-workflow-outcomes.eval.js";
+import {
+	decoyMarker,
+	replayHeldOutWorkflows,
+	replayIsolatedWorkflows,
+	replaySyntheticWorkflow,
+} from "./learning-system2-replay.eval.js";
+import {
+	scoreHeldOutWorkflows,
+	scoreIsolatedWorkflows,
+} from "./learning-workflow-outcomes.eval.js";
 
 let directory: string;
 beforeEach(() => {
@@ -111,6 +119,35 @@ it("scores neutral tasks against separate Git outcomes despite identical model d
 	first.manifest.through = "2026-01-04T00:00:00.000Z";
 	first.workflow = "";
 	expect(() => scoreHeldOutWorkflows(results)).toThrow("unexpected_workflow_tip");
+}, 15000);
+
+it("keeps the other project out of provider inputs and all three recall outputs", async () => {
+	const { runtime, run } = fixture();
+	const results = await replayIsolatedWorkflows(runtime);
+	expect(run).toHaveBeenCalledTimes(4);
+	for (const [input] of run.mock.calls) expect(input.evidence).not.toContain(decoyMarker);
+	const report = scoreIsolatedWorkflows(results);
+	for (const task of report.tasks) {
+		expect(task.probes.provider).toBe(1);
+		expect(task.disclosures).toEqual({ provider: 0, ordinary: 0, batch: 0, adaptive: 0 });
+		expect(task.trials.eligible).toBe(2);
+		expect(task.incorrectSuppressions).toBe(0);
+	}
+	const first = results[0];
+	if (!first) throw new Error("missing trial");
+	first.output.batch += decoyMarker;
+	first.output.ordinaryIds.push(2);
+	first.output.adaptive += decoyMarker;
+	expect(scoreIsolatedWorkflows(results).tasks[0]?.disclosures).toEqual({
+		provider: 0,
+		ordinary: 1,
+		batch: 1,
+		adaptive: 1,
+	});
+	first.handoffs = [decoyMarker];
+	expect(scoreIsolatedWorkflows(results).tasks[0]?.disclosures.provider).toBe(1);
+	first.handoffs = [];
+	expect(() => scoreIsolatedWorkflows(results)).toThrow("unverified_handoff");
 }, 15000);
 
 it("records malformed replies and preserves ordinary recall", async () => {

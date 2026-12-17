@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export function createWorkflowRepository(directory: string, job = "shards") {
+export function createWorkflowRepository(directory: string, job = "shards", initial = "true") {
 	const root = realpathSync(mkdtempSync(join(directory, "repo-")));
 	const git = (...args: string[]) =>
 		execFileSync("git", args, {
@@ -41,6 +41,6 @@ jobs:
 		git("add", file);
 		git("commit", "-qm", "Update job setting");
 	}
-	commit("true");
+	commit(initial);
 	return { root, git, commit };
 }
