@@ -3064,6 +3064,110 @@ hostPilot.each(
 	45000,
 );
 
+// Only the disposable loopback listener can resolve this placeholder. The host
+// never receives adaptive text to cache, including when it retries a request.
+async function deferViewerPack(root: string, session: string) {
+	const initial = checkoutEvidence(root);
+	const preference = readAdaptivePreference();
+	const turn = await checkoutTurns(root);
+	const marker = `pending-context-${randomUUID()}`;
+	const attempt = randomUUID();
+	const facts = initial && { repositoryIdentity: initial.git.identity, version: initial.version };
+	const current = () => {
+		if (!initial || !preference.enabled || turn.lifetime.signal.aborted) return false;
+		const latest = readAdaptivePreference();
+		return (
+			latest.enabled &&
+			latest.binding === preference.binding &&
+			isDeepStrictEqual(initial, checkoutEvidence(root))
+		);
+	};
+	turn.manager.read.mockImplementation(() => (current() ? facts : undefined));
+	try {
+		await turn.prepare(session);
+	} catch (error) {
+		await turn.close();
+		throw error;
+	}
+	let used = false;
+	return {
+		marker,
+		close: turn.close,
+		async release(messages: unknown) {
+			if (used) throw new Error("Already released");
+			used = true;
+			const body = JSON.stringify(messages);
+			const parts = body.split(marker);
+			if (parts.length !== 2) throw new Error("Missing or repeated placeholder");
+			const ordinary = await turn.pack(session, attempt, { probe: replayProbes[0] });
+			const comparison = turn.onComparison.mock.calls[0]?.[0];
+			const eligible =
+				comparison?.attemptId === attempt &&
+				comparison.sessionID === session &&
+				comparison.baseline.pack_text === ordinary.pack_text &&
+				current();
+			const text = eligible ? comparison.candidate.pack_text : ordinary.pack_text;
+			return JSON.parse(parts.join(JSON.stringify(text).slice(1, -1)));
+		},
+	};
+}
+
+hostPilot.each(
+	[...cacheChanges, "unchanged" as const].flatMap((reason) =>
+		(["message", "system"] as const).map((surface) => ({ reason, surface })),
+	),
+)(
+	"resolves one Viewer pack at loopback provider ingress on $surface after $reason",
+	async ({ reason, surface }) => {
+		const scenario = await cacheScenario(reason);
+		const turns: Awaited<ReturnType<typeof deferViewerPack>>[] = [];
+		try {
+			const { outputs } = await probeRollback(directory, surface, {
+				root: scenario.root,
+				prompt: replayProbes[0].prompt,
+				async select(session) {
+					const turn = await deferViewerPack(scenario.root, session);
+					turns.push(turn);
+					return async () => ({ text: turn.marker, singleUse: true });
+				},
+				async beforeProvider(messages) {
+					const turn = turns.at(-1);
+					if (!turn) throw new Error("Missing Viewer turn");
+					expect(JSON.stringify(messages)).not.toContain(scenario.source);
+					if (!Array.isArray(messages)) throw new Error("Missing host messages");
+					const role = surface === "message" ? "user" : "system";
+					const selected = messages.filter((message) => message.role === role);
+					expect(JSON.stringify(selected)).toContain(turn.marker);
+					if (turns.length === 2) scenario.withdraw();
+					return turn.release(messages);
+				},
+			});
+			expect(turns).toHaveLength(3);
+			expect(outputs).toHaveLength(3);
+			const expected = [
+				true,
+				reason === "unchanged",
+				reason === "unchanged" || reason === "off/on",
+			];
+			for (const [index, messages] of outputs.entries()) {
+				await expect(turns[index].release(messages)).rejects.toThrow("Already released");
+				const body = JSON.stringify(messages);
+				expect(body).not.toContain("pending-context-");
+				expect(body.includes(JSON.stringify(scenario.candidate).slice(1, -1))).toBe(
+					expected[index],
+				);
+				if (!expected[index]) {
+					expect(body).toContain(JSON.stringify(await scenario.load()).slice(1, -1));
+					if (reason === "access") expect(body).not.toContain(scenario.source);
+				}
+			}
+		} finally {
+			for (const turn of turns.reverse()) await turn.close();
+		}
+	},
+	45000,
+);
+
 async function expectPaused(started: Promise<void>, pending: Promise<unknown>) {
 	await Promise.race([
 		started,
@@ -3085,7 +3189,7 @@ function pauseNextBuild() {
 	return { started: started.promise, resume: resume.resolve };
 }
 
-async function checkoutHttp() {
+async function checkoutHttp(checkout = directory) {
 	const lifetime = new AbortController();
 	const onBound = vi.fn();
 	const onComparison = vi.fn<(result: CheckoutComparison) => void>();
@@ -3132,7 +3236,7 @@ async function checkoutHttp() {
 		dbPath: store.dbPath,
 		identityTarget: buildViewerIdentityTarget(),
 	};
-	const location = { directory, root: directory, canonical: directory };
+	const location = { directory: checkout, root: checkout, canonical: checkout };
 	const client = viewerCheckoutShadow(target, location);
 	if (!client) throw new Error("Missing loopback client");
 	const post = (path: string, body: Record<string, unknown>) =>
@@ -3174,8 +3278,8 @@ async function checkoutHttp() {
 	};
 }
 
-async function checkoutTurns() {
-	const http = await checkoutHttp();
+async function checkoutTurns(checkout = directory) {
+	const http = await checkoutHttp(checkout);
 	const { client, sample, post } = http;
 	try {
 		await client.warm({ signal: http.lifetime.signal });
@@ -3189,7 +3293,7 @@ async function checkoutTurns() {
 		await client.manager.read({ sessionID });
 		expect(sample).toHaveBeenCalledTimes(before + 1);
 		const call = sample.mock.calls[before];
-		expect(call[0]).toEqual({ sessionID, directory });
+		expect(call[0]).toEqual({ sessionID, directory: checkout });
 		return call[2];
 	}
 	async function prepare(sessionID: string) {
@@ -3207,7 +3311,7 @@ async function checkoutTurns() {
 			checkout: hint ? { tool_version: hint } : undefined,
 			project: probe?.project,
 			token_budget: 512,
-			cwd: directory,
+			cwd: checkout,
 			attempt: {
 				attempt_id: attemptId,
 				source: "opencode",
