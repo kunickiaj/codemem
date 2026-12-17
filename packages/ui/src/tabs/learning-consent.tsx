@@ -214,19 +214,22 @@ function Comparison(props: Props & { to: string; select: (id: string) => void })
 				{local && active && stage !== "scopePreview" && (
 					<p>Applicability confirmed for this destination only.</p>
 				)}
-				{stage === "confirmed" ? (
-					<figure className="learning-passage">
-						<figcaption>
-							Simulated addition to <bdi>{to}</bdi> if all conditions match
-						</figcaption>
-						<blockquote>{source.excerpt}</blockquote>
-					</figure>
-				) : (
-					<p>Comparison excludes this passage.</p>
-				)}
+				<ComparisonStatus stage={stage} to={to} excerpt={source.excerpt} />
 			</div>
 			<ComparisonActions {...comparison} to={to} />
 		</section>
+	);
+}
+
+function ComparisonStatus({ stage, to, excerpt }: { stage: Stage; to: string; excerpt: string }) {
+	if (stage !== "confirmed") return <p>Comparison excludes this passage.</p>;
+	return (
+		<figure className="learning-passage">
+			<figcaption>
+				Simulated addition to <bdi>{to}</bdi> if all conditions match
+			</figcaption>
+			<blockquote>{excerpt}</blockquote>
+		</figure>
 	);
 }
 
