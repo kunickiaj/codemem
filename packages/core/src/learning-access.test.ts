@@ -306,7 +306,7 @@ function workflowRepository() {
 	return createWorkflowRepository(directory);
 }
 
-async function workflowFixture() {
+async function workflowFixture(seed: "older" | "newer" = "older") {
 	const { root, git, commit } = workflowRepository();
 	const { options, old, grant } = comparisonFixture();
 	const repository = await gitIdentity(root, options.signal);
@@ -321,6 +321,8 @@ async function workflowFixture() {
 	edit.run("CI job shards sets continue-on-error to false in .github/workflows/ci.yml.", "new");
 	store.db.exec(`UPDATE memory_items SET title=body_text WHERE import_key='old';
 		UPDATE memory_items SET title='Unverified replacement title' WHERE import_key='new'`);
+	if (seed === "newer")
+		store.db.exec("UPDATE memory_items SET title=body_text WHERE import_key='new'");
 	const saved = await compareNewObservation(store, { ...options, repository });
 	if (!saved) throw new Error("Missing comparison");
 	return { root, git, commit, options, old, grant, repository };
@@ -409,6 +411,50 @@ async function workflowReplayFixture() {
 		);
 	return { pin, retrieve, old, options, git, grant };
 }
+
+it.each(["competing comparison", "withdrawn alternative", "advanced checkout", "computed value"])(
+	"revalidates the earlier checkout fact after %s",
+	async (change) => {
+		const { root, git, commit, options, old, repository } = await workflowFixture("newer");
+		const pin = {
+			root,
+			repository,
+			branch: "main",
+			head: git("rev-parse", "HEAD"),
+			signal: options.signal,
+			grant: options.grant,
+			preferenceVersion: 3,
+		};
+		const baseline = buildMemoryPackWithTrace(
+			store,
+			"CI job shards false",
+			1,
+			500,
+			undefined,
+			undefined,
+			{ compressionMode: "off" },
+			{ source: "opencode", hostSessionId: "workflow-pilot" },
+		);
+		expect(baseline.response.item_ids).toEqual([options.memoryId]);
+		const replay = await replayWorkflowSuccessor(store, baseline, pin);
+		expect(replay?.candidate.action).toBe("checkout");
+		expect(replay?.pack.item_ids).toEqual([old]);
+		if (change === "withdrawn alternative")
+			store.db.exec("DELETE FROM memory_items WHERE import_key='old'");
+		if (change === "advanced checkout") commit("false");
+		if (change === "computed value") {
+			commit("expression");
+			pin.head = git("rev-parse", "HEAD");
+		}
+		if (change === "competing comparison") {
+			await compareNewObservation(store, { ...options, repository, policyVersion: "another" });
+			expect(
+				store.db.prepare("SELECT count(*) FROM project_learning_comparisons").pluck().get(),
+			).toBe(2);
+		}
+		expect(await replayWorkflowSuccessor(store, baseline, pin)).toBeNull();
+	},
+);
 
 it("renders only the verified successor at the ordinary budget and rechecks the pinned branch", async () => {
 	const { pin, retrieve, old, options, git, grant } = await workflowReplayFixture();
