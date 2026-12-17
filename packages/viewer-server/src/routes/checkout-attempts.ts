@@ -69,7 +69,10 @@ export function checkoutAttempts(
 	let generation = 0;
 	function prepare(sessionID: string) {
 		turns.delete(sessionID);
-		if (turns.size < 16) turns.set(sessionID, {});
+		if (turns.size >= 16) return;
+		const turn: Turn = {};
+		turns.set(sessionID, turn);
+		return () => turns.get(sessionID) === turn && turns.delete(sessionID);
 	}
 	function sample(sessionID: string, facts: unknown) {
 		const turn = turns.get(sessionID);
