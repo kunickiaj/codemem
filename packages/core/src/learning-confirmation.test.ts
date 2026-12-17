@@ -36,6 +36,7 @@ import {
 } from "./learning-shadow-worker.js";
 import { learningStandingIntent } from "./learning-standing-intent.js";
 import * as subscriptions from "./learning-subscription.js";
+import type { ReconciliationReader } from "./learning-synthesis.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { buildMemoryPackWithTraceAsync } from "./pack.js";
@@ -507,12 +508,22 @@ function confirmOther() {
 	return item;
 }
 
-function scheduledExtraction(extract: DiskExtraction, signal?: AbortSignal) {
+function scheduledExtraction(
+	extract: DiskExtraction,
+	{
+		signal,
+		onReconciliation,
+	}: {
+		signal?: AbortSignal;
+		onReconciliation?: (read: ReconciliationReader) => void;
+	} = {},
+) {
 	const onError = vi.fn();
 	let scheduled: (() => Promise<void>) | undefined;
 	const runner = createProjectLearningMaintenance(store, {
 		extract,
 		signal,
+		onReconciliation,
 		onError,
 		clock: {
 			now: Date.now,
@@ -537,6 +548,156 @@ function scheduledExtraction(extract: DiskExtraction, signal?: AbortSignal) {
 		},
 	};
 }
+
+function standingGuidance(text: string, branch: string | null = null) {
+	const item = memory({ text: PREFIX + text + SUFFIX });
+	confirm({
+		...input(item),
+		end: PREFIX.length + text.length,
+		expectedExcerpt: text,
+		applicability: { ...SCOPE, branch },
+	});
+	expect(learningStandingIntent(store).preview(REPO, item)?.confirm("standing_project")).toBe(true);
+	return item;
+}
+
+async function echoLesson({ observation }: { observation: string }) {
+	return JSON.stringify({ lesson: { excerpt: JSON.parse(observation).text } });
+}
+
+function supervisedGuidance() {
+	const readers: ReconciliationReader[] = [];
+	const extract = vi.fn(echoLesson);
+	const runner = scheduledExtraction(extract, { onReconciliation: (read) => readers.push(read) });
+	return { runner, readers, extract };
+}
+
+it("reconciles sixteen reopened shadow displays and invalidates the reader on a seventeenth", async () => {
+	toggleAdaptive();
+	for (let i = 0; i < 16; i++) standingGuidance("In this repo, run targeted tests first.");
+	standingGuidance("In this repo, run all tests first.");
+	const initial = scheduledExtraction(echoLesson);
+	try {
+		for (let i = 0; i < 15; i++) await initial.pass();
+		expect(proposals()).toHaveLength(15);
+	} finally {
+		await initial.stop();
+	}
+	reopenStanding();
+	const { runner, readers, extract } = supervisedGuidance();
+	try {
+		await runner.pass();
+		expect(readers[0]?.()?.comparisons).toHaveLength(15);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(2);
+		expect(proposals()).toHaveLength(17);
+		expect(readers).toHaveLength(1);
+		expect(readers[0]?.()).toBeNull();
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		await runner.stop();
+	}
+}, 15000);
+
+it("reconciles guidance across sessions without changing individual reviews and retires readers on stop", async () => {
+	toggleAdaptive();
+	const first = standingGuidance("Across all my projects, use brief progress updates.");
+	standingGuidance("Everywhere, keep status reports concise.");
+	standingGuidance("In this repo on branch Release, give detailed progress reports.", "Release");
+	const { runner, readers, extract } = supervisedGuidance();
+	try {
+		await runner.pass();
+		const original = proposals();
+		expect(original).toHaveLength(1);
+		expect(readers).toHaveLength(0);
+		await runner.pass();
+		expect(readers[0]?.()?.comparisons[0]?.relation).toBe("reinforcement");
+		await runner.pass();
+		expect(readers[0]?.()).toBeNull();
+		expect(readers[1]?.()).toMatchObject({
+			anchor: {
+				displayRevision: original[0],
+				intent: "personal",
+				scope: SCOPE,
+				primary: { memoryId: first.id },
+			},
+			comparisons: [
+				{ relation: "reinforcement" },
+				{
+					intent: "project",
+					relation: "possible_project_exception",
+					scope: { ...SCOPE, branch: "Release" },
+				},
+			],
+		});
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(3);
+		expect(readers).toHaveLength(2);
+		expect(proposals()).toHaveLength(3);
+		expect(proposals()).toContain(original[0]);
+		expect(
+			store.db.prepare("SELECT count(*) FROM project_learning_review_decisions").pluck().get(),
+		).toBe(0);
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		await runner.stop();
+	}
+	expect(readers[1]?.()).toBeNull();
+});
+
+it("does not reconcile independent decisions about test order and progress detail", async () => {
+	toggleAdaptive();
+	standingGuidance("In this repo, run targeted tests first.");
+	standingGuidance("In this repo, use brief progress updates.");
+	const { runner, readers } = supervisedGuidance();
+	try {
+		await runner.pass();
+		await runner.pass();
+		expect(proposals()).toHaveLength(2);
+		expect(readers).toHaveLength(0);
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		await runner.stop();
+	}
+});
+
+it.each(["withdraw/regrant", "off/on", "source", "ambiguous"] as const)(
+	"invalidates a supervised comparison after %s",
+	async (reason) => {
+		toggleAdaptive();
+		const first = standingGuidance("In this repo, run targeted tests first.");
+		standingGuidance("In this repo, run all tests first.");
+		const { runner, readers } = supervisedGuidance();
+		try {
+			await runner.pass();
+			await runner.pass();
+			const read = readers[0];
+			expect(read?.()?.comparisons[0]?.relation).toBe("competing_guidance");
+			if (reason === "withdraw/regrant") {
+				const decisions = learningStandingIntent(store);
+				expect(decisions.preview(REPO, first)?.confirm("withdraw")).toBe(true);
+				expect(read?.()).toBeNull();
+				expect(decisions.preview(REPO, first)?.confirm("standing_project")).toBe(true);
+			}
+			if (reason === "off/on") {
+				toggleAdaptive();
+				toggleAdaptive();
+			}
+			if (reason === "source")
+				store.db.prepare("UPDATE memory_items SET scope_id='withdrawn' WHERE id=?").run(first.id);
+			if (reason === "ambiguous") {
+				standingGuidance("Run focused tests first.");
+				await runner.pass();
+				expect(proposals()).toHaveLength(3);
+			}
+			expect(read?.()).toBeNull();
+			expect(readers).toHaveLength(1);
+			expect(runner.onError).not.toHaveBeenCalled();
+		} finally {
+			await runner.stop();
+		}
+	},
+);
 
 function grantOther() {
 	const item = confirmOther();
@@ -756,10 +917,13 @@ it.each(["owner", "preference", "stop", "abort"] as const)(
 		const controller = new AbortController();
 		const started = Promise.withResolvers<AbortSignal>();
 		const result = Promise.withResolvers<string>();
-		const runner = scheduledExtraction(({ signal }) => {
-			started.resolve(signal);
-			return result.promise;
-		}, controller.signal);
+		const runner = scheduledExtraction(
+			({ signal }) => {
+				started.resolve(signal);
+				return result.promise;
+			},
+			{ signal: controller.signal },
+		);
 		try {
 			const work = runner.pass();
 			const signal = await started.promise;
