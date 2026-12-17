@@ -76,6 +76,27 @@ function confirmFixture(store: MemoryStore, excerpt: string) {
 			},
 		}),
 	).toMatchObject({ confirmed: true });
+	return memoryId;
+}
+
+function grantStandingFixture(store: MemoryStore, memoryId: number) {
+	const preview = reviewLearning(store, {
+		repositoryIdentity,
+		operation: { kind: "previewStanding", memoryId },
+	});
+	if (!preview || !("previewToken" in preview) || !preview.previewToken)
+		throw new Error("Missing standing preview");
+	expect(
+		reviewLearning(store, {
+			repositoryIdentity,
+			operation: {
+				kind: "confirmStanding",
+				memoryId,
+				action: "standing_project",
+				previewToken: preview.previewToken,
+			},
+		}),
+	).toBeTruthy();
 }
 
 function setAdaptive(store: MemoryStore, enabled: boolean) {
@@ -88,7 +109,7 @@ function setAdaptive(store: MemoryStore, enabled: boolean) {
 	).toMatchObject({ adaptive: { enabled } });
 }
 
-describe("maintenance worker learning", () => {
+function setupLearningRuntimeTests() {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		vi.mocked(createLearningConfirmationMaintenance).mockClear();
@@ -99,6 +120,10 @@ describe("maintenance worker learning", () => {
 		vi.useRealTimers();
 		vi.unstubAllEnvs();
 	});
+}
+
+describe("maintenance worker learning", () => {
+	setupLearningRuntimeTests();
 
 	it("prepares Viewer confirmations only while opted in, regardless of environment", async () => {
 		vi.stubEnv("CODEMEM_LEARNING_ENABLED", "true");
@@ -111,6 +136,10 @@ describe("maintenance worker learning", () => {
 		});
 		const store = vi.mocked(createProjectLearningMaintenance).mock.calls[0]?.[0];
 		try {
+			expect(createProjectLearningMaintenance).toHaveBeenCalledOnce();
+			expect(
+				vi.mocked(createProjectLearningMaintenance).mock.calls[0]?.[1]?.extract,
+			).toBeUndefined();
 			expect(createLearningConfirmationMaintenance).not.toHaveBeenCalled();
 			if (!(store instanceof MemoryStore)) throw new Error("Missing maintenance store");
 			const list = () => reviewLearning(store, { repositoryIdentity, operation: { kind: "list" } });
@@ -131,6 +160,86 @@ describe("maintenance worker learning", () => {
 		} finally {
 			await runtime.stop();
 		}
+		expect(store?.db.open).toBe(false);
+	});
+});
+
+describe("maintenance worker learning integration", () => {
+	setupLearningRuntimeTests();
+
+	it("prepares a second review while supervised extraction is still pending", async () => {
+		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+		using directory = mkdtempDisposableSync(join(tmpdir(), "learning-concurrent-"));
+		const response = Promise.withResolvers<string>();
+		const extract = vi.fn(() => response.promise);
+		const runtime = startMaintenanceWorkerRuntime({
+			dbPath: join(directory.path, "store.sqlite"),
+			learningExtraction: extract,
+			logger: { step: vi.fn(), warn: vi.fn(), error: vi.fn() },
+		});
+		try {
+			const store = vi.mocked(createProjectLearningMaintenance).mock.calls[0]?.[0];
+			if (!(store instanceof MemoryStore)) throw new Error("Missing maintenance store");
+			setAdaptive(store, true);
+			grantStandingFixture(store, confirmFixture(store, "Use the local wrapper."));
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(extract).toHaveBeenCalledOnce();
+			expect(store.db.inTransaction).toBe(false);
+			const title = "Use a separate output directory.";
+			confirmFixture(store, title);
+			await vi.advanceTimersByTimeAsync(1000);
+			const list = reviewLearning(store, { repositoryIdentity, operation: { kind: "list" } });
+			expect(list).toMatchObject({
+				items: expect.arrayContaining([expect.objectContaining({ title, status: "pending" })]),
+			});
+			expect(extract).toHaveBeenCalledOnce();
+		} finally {
+			response.resolve('{"lesson":null}');
+			await runtime.stop();
+		}
+	});
+});
+
+describe("maintenance worker learning injection", () => {
+	setupLearningRuntimeTests();
+
+	it("runs supervised extraction separately and stops both runners before closing the store", async () => {
+		const factory = vi.mocked(createProjectLearningMaintenance);
+		const extract = vi.fn(async () => "");
+		const onReconciliation = vi.fn();
+		const signal = new AbortController().signal;
+		const events: string[] = [];
+		for (const name of ["reviews", "extraction"]) {
+			factory.mockImplementationOnce((store) => ({
+				start: () => events.push(`start ${name}`),
+				async stop() {
+					expect(store.db.open).toBe(true);
+					events.push(`stop ${name}`);
+				},
+			}));
+		}
+		using directory = mkdtempDisposableSync(join(tmpdir(), "learning-supervised-"));
+		const runtime = startMaintenanceWorkerRuntime({
+			dbPath: join(directory.path, "store.sqlite"),
+			signal,
+			learningExtraction: extract,
+			onLearningReconciliation: onReconciliation,
+		});
+		await runtime.stop();
+		const store = factory.mock.calls[0]?.[0];
+		expect(events).toEqual([
+			"start reviews",
+			"start extraction",
+			"stop extraction",
+			"stop reviews",
+		]);
+		expect(factory.mock.calls[0]?.[1]).toEqual({ signal, onError: expect.any(Function) });
+		expect(factory).toHaveBeenNthCalledWith(2, store, {
+			signal,
+			extract,
+			onReconciliation,
+			onError: expect.any(Function),
+		});
 		expect(store?.db.open).toBe(false);
 	});
 
@@ -171,6 +280,8 @@ describe("maintenance worker learning", () => {
 			logger,
 			signal,
 			learningConfirmation,
+			learningExtraction: vi.fn(async () => ""),
+			onLearningReconciliation: vi.fn(),
 		});
 		expect(factory).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ db: expect.anything() }),
