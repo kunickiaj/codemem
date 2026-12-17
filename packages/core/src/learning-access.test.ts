@@ -267,6 +267,34 @@ it("finds a successor only after the feature merges and until the setting revert
 	expect(await inspect()).toMatchObject([{ action: "review" }]);
 });
 
+it.skipIf(process.platform === "win32")(
+	"reads full repositories with Git 2.43 syntax and refuses partial clones",
+	async () => {
+		const { root, git } = workflowRepository();
+		const signal = new AbortController().signal;
+		const repository = await gitIdentity(root, signal);
+		if (!repository) throw new Error("Expected fixture identity");
+		const pin = { root, repository, branch: "main", head: git("rev-parse", "HEAD"), signal };
+		const bin = join(directory, "bin");
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "git"),
+			`#!/bin/sh
+for arg in "$@"; do
+  if test "$arg" = "--no-lazy-fetch"; then exit 129; fi
+done
+export PATH="\${PATH#*:}"
+exec git "$@"
+`,
+			{ mode: 0o700 },
+		);
+		vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+		expect((await readLearningBranchHistory(pin))?.snapshots).toHaveLength(1);
+		git("config", "remote.origin.promisor", "true");
+		expect(await readLearningBranchHistory(pin)).toBeNull();
+	},
+);
+
 it("keeps later evidence without proving a transition across an unsupported YAML alias", async () => {
 	const { root, git, commit } = workflowRepository();
 	const signal = new AbortController().signal;

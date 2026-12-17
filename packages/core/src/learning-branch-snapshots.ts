@@ -47,24 +47,21 @@ function workflowFacts(text: string): Snapshot["facts"] {
 
 function localGit(root: string, signal: AbortSignal) {
 	return async (...args: string[]) => {
-		const { stdout } = await promisify(execFile)(
-			"git",
-			["--no-replace-objects", "--no-lazy-fetch", ...args],
-			{
-				cwd: root,
-				signal,
-				timeout: 2000,
-				maxBuffer: 256 * 1024,
-				env: {
-					PATH: process.env.PATH,
-					GIT_CONFIG_NOSYSTEM: "1",
-					GIT_CONFIG_GLOBAL: "/dev/null",
-					GIT_ALLOW_PROTOCOL: "",
-					GIT_TERMINAL_PROMPT: "0",
-				},
-				encoding: "buffer",
+		const { stdout } = await promisify(execFile)("git", ["--no-replace-objects", ...args], {
+			cwd: root,
+			signal,
+			timeout: 2000,
+			maxBuffer: 256 * 1024,
+			env: {
+				PATH: process.env.PATH,
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_CONFIG_GLOBAL: "/dev/null",
+				GIT_ALLOW_PROTOCOL: "",
+				GIT_NO_LAZY_FETCH: "1",
+				GIT_TERMINAL_PROMPT: "0",
 			},
-		);
+			encoding: "buffer",
+		});
 		return new TextDecoder("utf-8", { fatal: true }).decode(stdout);
 	};
 }
@@ -79,6 +76,17 @@ async function pinned(pin: Pin, git: Git) {
 		if (!(await absent(join(directory, file)))) return false;
 	}
 	if ((await gitIdentity(root, signal)) !== repository) return false;
+	// Older Git lacks --no-lazy-fetch. Exclude promisor repositories before
+	// reading objects and deny every transport even if the config changes.
+	const keys = await git("config", "--local", "--no-includes", "--null", "--name-only", "--list");
+	if (
+		keys
+			.split("\0")
+			.some((key) =>
+				/^(?:extensions\.partialclone|remote\..+\.(?:promisor|partialclonefilter))$/i.test(key),
+			)
+	)
+		return false;
 	if ((await git("symbolic-ref", "--quiet", "HEAD")) !== `refs/heads/${branch}\n`) return false;
 	return (await git("rev-parse", "--verify", "HEAD")) === `${head}\n`;
 }
