@@ -142,11 +142,7 @@ it("prepares only confirmed lessons across projects after opt-in and preserves r
 	try {
 		memory();
 		confirm(input());
-		confirm({
-			...input(memory({ repository: OTHER })),
-			repositoryIdentity: OTHER,
-			applicability: { ...SCOPE, projectKey: OTHER },
-		});
+		confirmOther();
 		worker.start();
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(proposals()).toEqual([]);
@@ -169,6 +165,111 @@ it("prepares only confirmed lessons across projects after opt-in and preserves r
 		expect(onError).not.toHaveBeenCalled();
 	} finally {
 		await worker.stop();
+	}
+});
+
+function confirmOther() {
+	confirm({
+		...input(memory({ repository: OTHER })),
+		repositoryIdentity: OTHER,
+		applicability: { ...SCOPE, projectKey: OTHER },
+	});
+}
+
+it("leaves the Viewer writer lock alone when caught up and sweeps late confirmations", async () => {
+	vi.useFakeTimers();
+	const maintenance = open();
+	const onError = vi.fn();
+	const worker = createProjectLearningMaintenance(maintenance, { onError });
+	try {
+		maintenance.db.pragma("busy_timeout=0");
+		toggleAdaptive();
+		const older = input();
+		confirm(input());
+		confirmOther();
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(proposals()).toHaveLength(2);
+		store.db.exec("BEGIN IMMEDIATE");
+		await vi.advanceTimersByTimeAsync(2000);
+		store.db.exec("COMMIT");
+		expect(onError).not.toHaveBeenCalled();
+		confirm(older);
+		confirm(input());
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toHaveLength(3);
+		await vi.advanceTimersByTimeAsync(57000);
+		expect(proposals()).toHaveLength(4);
+		expect(onError).not.toHaveBeenCalled();
+	} finally {
+		if (store.db.inTransaction) store.db.exec("ROLLBACK");
+		await worker.stop();
+		maintenance.close();
+	}
+});
+
+it("backs off failed registrations independently and resets the delay after recovery", async () => {
+	vi.useFakeTimers();
+	const maintenance = open();
+	const onError = vi.fn();
+	const worker = createProjectLearningMaintenance(maintenance, { onError });
+	try {
+		toggleAdaptive();
+		confirm(input());
+		let failing = true;
+		maintenance.db.function("failing", () => Number(failing));
+		maintenance.db.exec(`CREATE TEMP TRIGGER interrupt_review BEFORE INSERT ON project_learning_review_proposals
+			WHEN failing() AND NEW.owner_stamp = (SELECT owner_stamp FROM project_learning_confirmations ORDER BY rowid LIMIT 1)
+			BEGIN SELECT RAISE(ABORT, 'registration failed'); END`);
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		confirm(input());
+		confirmOther();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(12000);
+		expect(onError).toHaveBeenCalledTimes(3);
+		failing = false;
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toHaveLength(3);
+		failing = true;
+		confirm(input());
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(onError).toHaveBeenCalledTimes(4);
+		failing = false;
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(proposals()).toHaveLength(4);
+	} finally {
+		await worker.stop();
+		maintenance.close();
+	}
+});
+
+it("honors Viewer opt-out during backoff and starts fresh on re-enable", async () => {
+	vi.useFakeTimers();
+	const maintenance = open();
+	const onError = vi.fn();
+	const worker = createProjectLearningMaintenance(maintenance, { onError });
+	try {
+		toggleAdaptive();
+		confirm(input());
+		maintenance.db.exec(`CREATE TEMP TRIGGER interrupt_review BEFORE INSERT ON project_learning_review_dependencies
+			BEGIN SELECT RAISE(IGNORE); END`);
+		worker.start();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(onError).toHaveBeenCalledTimes(2);
+		toggleAdaptive();
+		maintenance.db.exec("DROP TRIGGER temp.interrupt_review");
+		confirmOther();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toHaveLength(0);
+		toggleAdaptive();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(proposals()).toHaveLength(2);
+		expect(onError).toHaveBeenCalledTimes(2);
+	} finally {
+		await worker.stop();
+		maintenance.close();
 	}
 });
 
