@@ -79,6 +79,7 @@ it("keeps delivery preferences muted by default and does not reserve or deliver 
 	expect(initial).toEqual({
 		adaptive: { enabled: false, binding: expect.stringMatching(/^[a-f0-9]{64}$/) },
 		ownerBinding: expect.stringMatching(/^[a-f0-9]{64}$/),
+		noticeOwner: expect.stringMatching(/^[a-f0-9]{64}$/),
 		enabledChannels: [],
 	});
 	for (const channel of ["question", "notice", "digest"]) {
@@ -125,7 +126,9 @@ it("rejects delayed writes for another owner and across an owner round trip", as
 		vi.stubEnv("CODEMEM_ACTOR_ID", actor);
 	};
 	switchOwner("fixture-next-owner", 1);
-	expect(await (await post(preferences, null)).json()).toMatchObject({ enabledChannels: [] });
+	const other = await (await post(preferences, null)).json();
+	expect(other.enabledChannels).toEqual([]);
+	expect(other.noticeOwner).not.toBe(before.noticeOwner);
 	expect((await post(set, null)).status).toBe(409);
 	expect(await (await post(preferences, null)).json()).toMatchObject({ enabledChannels: [] });
 	switchOwner(original, 2);
@@ -136,6 +139,8 @@ it("rejects delayed writes for another owner and across an owner round trip", as
 	expect((await post({ ...set, enabled: false }, null)).status).toBe(409);
 	const restored = await (await post(preferences, null)).json();
 	expect(restored.ownerBinding).not.toBe(before.ownerBinding);
+	expect(restored.noticeOwner).toBe(before.noticeOwner);
+	expect((await post({ ...set, ownerBinding: restored.noticeOwner }, null)).status).toBe(409);
 	expect(restored.enabledChannels).toEqual(["notice"]);
 });
 

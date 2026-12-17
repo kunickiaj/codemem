@@ -691,9 +691,10 @@ it("discards an in-flight preview when the owner changes", async () => {
 	expect(field("memoryId").value).toBe("");
 });
 
-it("warns about an uncertain confirmation when the owner check fails during a poll", async () => {
+async function pendingPassage(memoryId = 42) {
 	await openPassage();
-	send.mockReturnValueOnce(json(passage));
+	field("memoryId").value = String(memoryId);
+	send.mockReturnValueOnce(json({ ...passage, memoryId }));
 	await act(async () => save(field("memoryId")));
 	await shown(passage.retain);
 	let finish!: (response: Response) => void;
@@ -704,17 +705,144 @@ it("warns about an uncertain confirmation when the owner check fails during a po
 	);
 	await act(async () => press("Confirm correction"));
 	await shown("Checking passage");
+	expect(send.mock.lastCall?.[0].operation.kind).toBe("confirmPassage");
+	return () => finish(json({ memoryId, memoryRev: 3, action: "suppress" }));
+}
+
+const uncertainPassage = "The passage change may have been saved.";
+
+function expectClearedPassage() {
+	expect(root.textContent).not.toContain(passage.retain);
+	expect(root.textContent).not.toContain("Confirm correction");
+	expect(root.textContent).not.toContain("Correction saved");
+	expect(field("memoryId").value).toBe("");
+	expect(root.querySelector("textarea")?.value).toBe("");
+}
+
+it.each(["owner change", "Refresh Learning", "project switch"])(
+	"shows an interrupted confirmation only to its owner after %s",
+	async (transition) => {
+		const original = { ...muted, noticeOwner: "f".repeat(64) };
+		preferences.mockImplementation(() => json(original));
+		const finish = await pendingPassage();
+		if (transition === "owner change") {
+			preferences.mockReturnValueOnce(
+				json({ ...muted, ownerBinding: id, noticeOwner: "9".repeat(64) }),
+			);
+			await act(async () => {
+				await poll();
+			});
+			expect(root.textContent).not.toContain(uncertainPassage);
+		} else {
+			await act(async () => {
+				if (transition === "project switch") choose("/second/fixture/.git");
+				else press("Refresh Learning");
+			});
+			await shown("A wrapper lesson");
+			expect(root.textContent).toContain(uncertainPassage);
+		}
+		expectClearedPassage();
+		await act(async () => finish());
+		expectClearedPassage();
+		if (transition === "owner change") {
+			expect(root.textContent).not.toContain(uncertainPassage);
+			preferences.mockReturnValueOnce(json({ ...original, ownerBinding: "b".repeat(64) }));
+		}
+		await act(async () => {
+			await poll();
+		});
+		expect(root.textContent).toContain(`${uncertainPassage} Project: ${repositoryIdentity}`);
+		expectClearedPassage();
+		expect(send.mock.calls.filter(([r]) => r.operation.kind === "confirmPassage")).toHaveLength(1);
+	},
+);
+
+it("waits for the original owner after refresh and forgets the notice on leave", async () => {
+	const finish = await pendingPassage();
+	let identify!: (response: Response) => void;
+	preferences.mockReturnValueOnce(
+		new Promise<Response>((resolve) => {
+			identify = resolve;
+		}),
+	);
+	await act(async () => press("Refresh Learning"));
+	await shown("A wrapper lesson");
+	await act(async () => finish());
+	expect(root.textContent).not.toContain(uncertainPassage);
+	expect(root.textContent).not.toContain(passage.retain);
+	await act(async () => identify(json({ ...muted, ownerBinding: id })));
+	await shown("Passage corrections");
+	expect(root.textContent).not.toContain(uncertainPassage);
+	await act(async () => {
+		await poll();
+	});
+	expect(root.textContent).toContain(uncertainPassage);
+	tab.leave();
+	await selectProject();
+	expect(root.textContent).not.toContain(uncertainPassage);
+});
+
+it("clears the interruption only after previewing the same memory in the original project", async () => {
+	const finish = await pendingPassage();
+	await act(async () => choose("/second/fixture/.git"));
+	await shown("A wrapper lesson");
+	await act(async () => finish());
+	await openPassage();
+	expect(root.textContent).toContain(uncertainPassage);
+	field("memoryId").value = "7";
+	send.mockReturnValueOnce(json({ ...passage, memoryId: 7 }));
+	await act(async () => save(field("memoryId")));
+	await shown("Memory #7");
+	expect(root.textContent).toContain(uncertainPassage);
+	await act(async () => press("Cancel"));
+	field("memoryId").value = "42";
+	send.mockReturnValueOnce(json(passage));
+	await act(async () => save(field("memoryId")));
+	await shown(passage.retain);
+	expect(root.textContent).not.toContain(uncertainPassage);
+	expect(send.mock.lastCall?.[0].operation.kind).toBe("previewPassage");
+});
+
+it("keeps a single generic project notice until both interrupted memories have fresh previews", async () => {
+	for (const memoryId of [7, 42]) {
+		const finish = await pendingPassage(memoryId);
+		await act(async () => press("Refresh Learning"));
+		await shown("A wrapper lesson");
+		await act(async () => finish());
+	}
+	const notices = [...root.querySelectorAll('[role="status"]')].filter((node) =>
+		node.textContent?.includes(uncertainPassage),
+	);
+	expect(notices).toHaveLength(1);
+	expect(notices[0]?.textContent).not.toMatch(/42|7|Keep this rationale|Enable checks/);
+	await openPassage();
+	send.mockReturnValueOnce(json(passage));
+	await act(async () => save(field("memoryId")));
+	await shown("Memory #42");
+	expect(root.textContent).toContain(uncertainPassage);
+	await act(async () => press("Cancel"));
+	field("memoryId").value = "7";
+	send.mockReturnValueOnce(json({ ...passage, memoryId: 7 }));
+	await act(async () => save(field("memoryId")));
+	await shown("Memory #7");
+	expect(root.textContent).not.toContain(uncertainPassage);
+});
+
+it("warns about an uncertain confirmation when the owner check fails during a poll", async () => {
+	const finish = await pendingPassage();
 	preferences.mockReturnValueOnce(json({}, 500));
 	await act(async () => {
 		await poll();
 	});
 	expect(root.textContent).not.toContain(passage.retain);
 	expect(root.textContent).toContain("The passage change may have been saved.");
-	await act(async () => finish(json({ memoryId: 42, memoryRev: 3, action: "suppress" })));
+	await act(async () => finish());
 	expect(root.textContent).not.toContain("Correction saved");
+	preferences.mockReturnValueOnce(json({ ...muted, ownerBinding: id }));
 	await act(async () => {
 		await poll();
 	});
+	expect(root.textContent).not.toContain(uncertainPassage);
 	expect(field("memoryId").value).toBe("");
 });
 

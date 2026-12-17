@@ -143,10 +143,17 @@ async function submitPassage(
 
 type PassageProps = {
 	repository: string;
-	onConfirmationChange: (pending: boolean) => void;
+	onConfirmationChange: (memoryId: number | null) => void;
+	onPreview: (memoryId: number) => void;
 };
 
-function usePassage({ repository, onConfirmationChange }: PassageProps) {
+function passageFailure(input: PassageDraft | PassagePreview) {
+	return "token" in input
+		? "Could not verify the change. Preview the current correction before trying again."
+		: "Could not preview this change. Check the memory ID, scope, passage position and text.";
+}
+
+function usePassage({ repository, onConfirmationChange, onPreview }: PassageProps) {
 	const [preview, setPreview] = useState<PassagePreview | null>(null);
 	const [message, setMessage] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -156,7 +163,7 @@ function usePassage({ repository, onConfirmationChange }: PassageProps) {
 		() => () => {
 			request.current?.abort();
 			request.current = null;
-			onConfirmationChange(false);
+			onConfirmationChange(null);
 		},
 		[onConfirmationChange],
 	);
@@ -165,31 +172,32 @@ function usePassage({ repository, onConfirmationChange }: PassageProps) {
 		else if (message) panel.current?.querySelector("summary")?.focus();
 	}, [preview, message]);
 
+	function applyResult(result: Awaited<ReturnType<typeof submitPassage>>) {
+		setPreview(result.preview);
+		setMessage(result.message);
+		if (result.preview) onPreview(result.preview.memoryId);
+	}
+
 	async function run(input: PassageDraft | PassagePreview) {
 		if (request.current) return;
 		const read = createReadDeadline();
 		request.current = read;
-		onConfirmationChange("token" in input);
+		onConfirmationChange("token" in input ? input.memoryId : null);
 		setBusy(true);
 		setMessage("");
 		try {
 			const result = await waitForAbort(submitPassage(repository, input, read.signal), read.signal);
 			if (request.current !== read) return;
-			setPreview(result.preview);
-			setMessage(result.message);
+			applyResult(result);
 		} catch {
 			if (request.current !== read) return;
 			setPreview(null);
-			setMessage(
-				"token" in input
-					? "Could not verify the change. Preview the current correction before trying again."
-					: "Could not preview this change. Check the memory ID, scope, passage position and text.",
-			);
+			setMessage(passageFailure(input));
 		} finally {
 			read.dispose();
 			if (request.current === read) {
 				request.current = null;
-				onConfirmationChange(false);
+				onConfirmationChange(null);
 				setBusy(false);
 			}
 		}

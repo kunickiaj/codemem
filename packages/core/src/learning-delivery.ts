@@ -191,7 +191,9 @@ export function beginLearningDelivery(store: PackDeliveryStore) {
 				}
 				const adaptive = adaptivePreference(store, ownerBinding, operation);
 				if (!adaptive) return null;
-				return { ownerBinding, enabledChannels: list(), adaptive };
+				// Only for reconnecting in-memory notices. Writes require the rotating binding.
+				const noticeOwner = key(owner, "viewer-passage-notices");
+				return { ownerBinding, noticeOwner, enabledChannels: list(), adaptive };
 			});
 		},
 		reserve(request: LearningInterruption) {

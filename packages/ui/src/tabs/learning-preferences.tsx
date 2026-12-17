@@ -40,6 +40,10 @@ export class LearningPreferenceControls {
 		return this.snapshot?.ownerBinding;
 	}
 
+	get noticeOwner() {
+		return this.snapshot?.noticeOwner ?? this.ownerBinding;
+	}
+
 	clear() {
 		this.cancelRead();
 		this.write?.abort();
