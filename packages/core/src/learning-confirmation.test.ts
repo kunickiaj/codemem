@@ -1,9 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
+import { beginAttemptCapture } from "./learning-attempt-capture.js";
 import * as confirmations from "./learning-confirmation.js";
 import {
 	learningConfirmationAdapter,
@@ -17,13 +19,20 @@ import {
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import type { PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
-import { reviewReplacement } from "./learning-replacement.js";
+import { OfflineTaskRunner } from "./learning-offline-task.js";
+import {
+	evaluateOfflineTask,
+	previewAttemptScope,
+	reviewReplacement,
+} from "./learning-replacement.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import { learningStandingIntent } from "./learning-standing-intent.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
+import { buildMemoryPackWithTraceAsync } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
 import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
 
@@ -1246,14 +1255,25 @@ function localMaintenance(signal?: AbortSignal) {
 	return { runner, jobs };
 }
 
-async function replacementFixture(originalTool = "runner") {
-	const scope = { ...SCOPE, tool: "runner", toolVersion: "2" };
-	confirm({ ...input(), applicability: { ...scope, tool: originalTool } });
+async function replacementFixture(
+	originalTool = "runner",
+	conditions = { taskKey: SCOPE.taskKey, tool: "runner", toolVersion: "2" },
+	expires?: "original" | "replacement",
+) {
+	const scope = { ...SCOPE, ...conditions };
+	confirm({
+		...input(),
+		applicability: {
+			...scope,
+			tool: originalTool,
+			validUntil: expires === "original" ? EXPIRY : null,
+		},
+	});
 	const text = "Use the new wrapper.";
 	confirm({
 		...input(memory({ text })),
 		kind: "correction",
-		applicability: scope,
+		applicability: { ...scope, validUntil: expires === "replacement" ? EXPIRY : null },
 		expectedExcerpt: text,
 		start: 0,
 		end: text.length,
@@ -1289,6 +1309,174 @@ async function replacementFixture(originalTool = "runner") {
 		});
 	return { inspect, token, save, ...selection };
 }
+
+async function offlineAttempt(
+	expires?: "original" | "replacement",
+	compressionMode: "compact" | "ids" = "compact",
+) {
+	const conditions = { taskKey: "enable-check", tool: "validation", toolVersion: "2" };
+	const pair = await replacementFixture(conditions.tool, conditions, expires);
+	const root = realpathSync(directory);
+	const tool = join(root, "node_modules", conditions.tool);
+	mkdirSync(tool, { recursive: true });
+	writeFileSync(
+		join(tool, "package.json"),
+		JSON.stringify({ name: conditions.tool, version: "2.0.0" }),
+	);
+	const runner = new OfflineTaskRunner();
+	const session = runner.start(store, { root, repositoryIdentity: REPO }, "configure-validation");
+	if (!session) throw new Error("Missing offline session");
+	const attemptId = randomUUID();
+	const request = {
+		repositoryIdentity: REPO,
+		conditions,
+		workingSetPaths: [],
+		rendering: { compressionMode },
+	};
+	beginAttemptCapture(store.db, attemptId, session);
+	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+	const pack = await buildMemoryPackWithTraceAsync(
+		store,
+		"fixture",
+		10,
+		512,
+		{},
+		request.rendering,
+		{ source: "opencode", hostSessionId: session },
+	);
+	const metadata = {
+		attemptId,
+		source: "opencode",
+		sourceSessionId: session,
+		startedAt: CLOCK,
+		completedAt: CLOCK,
+	};
+	expect(recordPromptPackArtifacts(store.db, metadata, "fixture", {}, pack)).toMatchObject({
+		ok: true,
+		value: { inserted: true },
+	});
+	expect(pack.response.pack_text).toContain(EXCERPT);
+	return {
+		replace: () => expect(pair.save("replace", pair.token())).toMatchObject({ saved: true }),
+		withdraw: () => expect(pair.save("withdraw", pair.token())).toMatchObject({ saved: true }),
+		evaluate: (baseline = pack) => evaluateOfflineTask(store, attemptId, baseline, runner),
+		preview: () => previewAttemptScope(store, attemptId, pack, request),
+		request,
+		pack,
+		attemptId,
+	};
+}
+
+it("suppresses the verified passage only in the offline shadow pack", async () => {
+	const attempt = await offlineAttempt();
+	expect(attempt.evaluate()).toBeNull();
+	attempt.replace();
+	const baseline = structuredClone(attempt.pack);
+	const changes = () => store.db.prepare("SELECT total_changes()").pluck().get();
+	const before = changes();
+	const shadow = attempt.evaluate();
+	expect(shadow?.pack_text).toContain("Use the new wrapper.");
+	expect(shadow?.pack_text).not.toContain(EXCERPT);
+	const scope = attempt.preview();
+	if (!scope) throw new Error("Missing scope preview");
+	const replay = () => scope.confirmAndEvaluate(scope.token, attempt.attemptId, attempt.request);
+	expect(replay()).toEqual(shadow);
+	expect(replay()).toBeNull();
+	expect(attempt.pack).toEqual(baseline);
+	expect(changes()).toBe(before);
+});
+
+it("rejects altered pack bytes and a changed scope even with a valid decision", async () => {
+	const attempt = await offlineAttempt();
+	attempt.replace();
+	const changed = structuredClone(attempt.pack);
+	changed.response.pack_text += "changed";
+	expect(attempt.evaluate(changed)).toBeNull();
+	const scope = attempt.preview();
+	if (!scope) throw new Error("Missing scope preview");
+	attempt.request.conditions.toolVersion = "3";
+	expect(scope.confirmAndEvaluate(scope.token, attempt.attemptId, attempt.request)).toBeNull();
+});
+
+it("replays a recorded compressed group only while its members match the ledger", async () => {
+	const first = memory({ text: "Added structured output support for legacy memories." });
+	const second = memory({ text: "Structured output support now covers legacy memories too." });
+	const rename = store.db.prepare("UPDATE memory_items SET title=? WHERE id=?");
+	rename.run("Fixture structured output support for legacy memories", first.id);
+	rename.run("Fixture structured output support added for legacy memories", second.id);
+	const attempt = await offlineAttempt(undefined, "ids");
+	attempt.replace();
+	const [member] = attempt.pack.response.items.flatMap((item) => item.compressed_ids ?? []);
+	if (!member) throw new Error("Missing compressed member");
+	expect(
+		attempt.pack.trace.retrieval.candidates.find((row) => row.id === member)?.disposition,
+	).toBe("compressed");
+	const scope = attempt.preview();
+	if (!scope) throw new Error("Missing compressed preview");
+	expect(
+		scope.confirmAndEvaluate(scope.token, attempt.attemptId, attempt.request)?.pack_text,
+	).toContain("Use the new wrapper.");
+	store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(member);
+	expect(attempt.preview()).toBeNull();
+});
+
+it("rejects a duplicate added after the attempt was recorded", async () => {
+	const attempt = await offlineAttempt();
+	attempt.replace();
+	const extra = memory({ text: "Additional fixture guidance." });
+	const changed = structuredClone(attempt.pack);
+	const item = changed.response.items[0];
+	if (!item) throw new Error("Missing baseline item");
+	item.duplicate_ids = [extra.id];
+	expect(attempt.evaluate(changed)).toBeNull();
+});
+
+it("checks the recorded revision of an exact duplicate before replay", async () => {
+	const text = "Additional fixture guidance.";
+	const first = memory({ text });
+	const second = memory({ text: "Separate fixture." });
+	store.db
+		.prepare("UPDATE memory_items SET title=?, body_text=? WHERE id=?")
+		.run(store.get(first.id)?.title, text, second.id);
+	const attempt = await offlineAttempt();
+	attempt.replace();
+	const [duplicate] = attempt.pack.response.items.flatMap((item) => item.duplicate_ids ?? []);
+	if (!duplicate) throw new Error("Missing duplicate");
+	expect(attempt.evaluate()).not.toBeNull();
+	store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(duplicate);
+	expect(attempt.evaluate()).toBeNull();
+});
+
+it.each(["original", "replacement"] as const)(
+	"rejects both replay paths when the %s expires inside the attempt window",
+	async (endpoint) => {
+		const attempt = await offlineAttempt(endpoint);
+		attempt.replace();
+		expect(attempt.evaluate()?.pack_text).toContain("Use the new wrapper.");
+		const scope = attempt.preview();
+		if (!scope) throw new Error("Missing scope preview");
+		expire();
+		expect(attempt.preview()).not.toBeNull();
+		expect(scope.confirmAndEvaluate(scope.token, attempt.attemptId, attempt.request)).toBeNull();
+		expect(attempt.evaluate()).toBeNull();
+	},
+);
+
+it.each(["attempt expired", "withdrawn", "tampered"])(
+	"rejects fresh and pending replay: %s",
+	async (reason) => {
+		const attempt = await offlineAttempt();
+		attempt.replace();
+		const scope = attempt.preview();
+		if (!scope) throw new Error("Missing scope preview");
+		if (reason === "attempt expired") vi.setSystemTime(Date.now() + 60_000);
+		if (reason === "withdrawn") attempt.withdraw();
+		if (reason === "tampered")
+			store.db.exec("UPDATE project_learning_replacements SET proof = lower(hex(zeroblob(32)))");
+		expect(scope.confirmAndEvaluate(scope.token, attempt.attemptId, attempt.request)).toBeNull();
+		expect(attempt.evaluate()).toBeNull();
+	},
+);
 
 it("requires a directed decision and a fresh withdrawal after approvals change", async () => {
 	const pair = await replacementFixture();

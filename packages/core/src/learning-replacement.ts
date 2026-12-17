@@ -1,6 +1,7 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { beginLearningAccess } from "./learning-access.js";
+import { matchesCapturedAttempt } from "./learning-attempt-capture.js";
 import {
 	readLearningClaimRelationships,
 	recordLearningClaimRelationship,
@@ -8,8 +9,18 @@ import {
 } from "./learning-claim-store.js";
 import { isConfirmationScopeCurrent } from "./learning-confirmation-store.js";
 import { correctionDimensions } from "./learning-correction-store.js";
+import type { OfflineTaskRunner } from "./learning-offline-task.js";
 import { beginLearningReview, isGeneratedLesson } from "./learning-review-repository.js";
+import {
+	type LearningShadowAuthority,
+	type LearningShadowReplayRequest,
+	replayConfirmedShadowPack,
+	replayMemberIds,
+	type UnknownTaskMode,
+} from "./learning-shadow-replay.js";
+import type { PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import { getRetrievalAttempt } from "./retrieval-ledger.js";
 
 type Access = ReturnType<typeof beginLearningAccess>;
 type Reads = Parameters<Parameters<Access["useShadowReads"]>[0]>[0];
@@ -231,4 +242,265 @@ function persist(store: PackDeliveryStore, pair: VerifiedPair, active: number) {
 		WHERE generation=excluded.generation-1`)
 			.run(...pair.keys, generation, active, pair.sign(generation, active)).changes === 1
 	);
+}
+
+type ActivePair = Pair & Pick<Decision, "generation" | "proof"> & { evidenceId: string };
+
+function stillVerified(pair: VerifiedPair, row: ActivePair) {
+	return (
+		pair.from.id === row.fromRevisionId &&
+		pair.to.id === row.toRevisionId &&
+		pair.edge.evidenceId === row.evidenceId &&
+		pair.previous?.generation === row.generation &&
+		pair.previous.proof === row.proof &&
+		isConfirmationScopeCurrent(pair.from.applicability) &&
+		isConfirmationScopeCurrent(pair.to.applicability)
+	);
+}
+
+function pairLookup(store: PackDeliveryStore, repository: string) {
+	const access = beginLearningAccess(store, repository);
+	const verified = new Map<string, VerifiedPair>();
+	function load(id: string) {
+		if (verified.has(id)) return verified.get(id);
+		const pairs = store.db
+			.prepare<
+				[string, string, string],
+				ActivePair
+			>(`SELECT from_revision_id AS fromRevisionId,to_revision_id AS toRevisionId,
+			evidence_id AS evidenceId,generation,proof
+			FROM project_learning_replacements WHERE active=1 AND (from_revision_id=? OR to_revision_id=?) AND ${UNEXPIRED_REPLACEMENT_SQL} LIMIT 2`)
+			.all(id, id, new Date().toISOString());
+		const ids = pairs[0];
+		if (!ids || pairs.length !== 1) return;
+		// Both endpoints must independently resolve to one row. Only the proof
+		// verification is shared, within this replay's synchronous transaction.
+		const other = id === ids.fromRevisionId ? ids.toRevisionId : ids.fromRevisionId;
+		const prior = verified.get(other);
+		const pair = access.useShadowReads((read) => {
+			if (prior) return stillVerified(prior, ids) ? prior : null;
+			return inspectPair(store, access, read, ids);
+		});
+		if (!pair?.previous?.active) return;
+		verified.set(id, pair);
+		return pair;
+	}
+	return { load, verified };
+}
+
+function pairExpiry({ from, to }: VerifiedPair) {
+	const replacement = from.applicability.validUntil;
+	const original = to.applicability.validUntil;
+	if (original === null) return replacement;
+	if (replacement === null) return original;
+	return original < replacement ? original : replacement;
+}
+
+function receiptAuthority(store: PackDeliveryStore, repository: string) {
+	const { load, verified } = pairLookup(store, repository);
+	let unavailable = false;
+	const authority: LearningShadowAuthority = {
+		claim(source, id) {
+			const pair = load(id);
+			if (!pair) {
+				unavailable = true;
+				return null;
+			}
+			const claim = pair.from.id === id ? pair.from : pair.to;
+			if (!isDeepStrictEqual(claim.source, source)) {
+				unavailable = true;
+				return null;
+			}
+			return { incidentKey: pair.to.id, original: claim.link };
+		},
+		separable(locator) {
+			return [...verified.values()].some((pair) =>
+				[pair.from, pair.to].some(
+					(claim) =>
+						claim.memoryId === locator.id &&
+						claim.link.span.memoryRev === locator.rev &&
+						claim.link.span.memoryImportKey === locator.import_key,
+				),
+			);
+		},
+		link({ relationship, evidence, fromVersion, toVersion }) {
+			const pair = load(relationship.fromRevisionId);
+			if (
+				!pair?.previous ||
+				!isDeepStrictEqual(pair.edge, relationship) ||
+				!isDeepStrictEqual(pair.evidence, evidence) ||
+				pair.from.applicability.version !== fromVersion ||
+				pair.to.applicability.version !== toVersion
+			)
+				return null;
+			return {
+				validUntil: pairExpiry(pair),
+				proof: {
+					...pair.edge,
+					kind: "supersedes",
+					fromApplicabilityVersion: fromVersion,
+					toApplicabilityVersion: toVersion,
+					proofId: pair.previous.proof,
+					basis: "confirmation",
+				},
+			};
+		},
+	};
+	return { authority, available: () => !unavailable };
+}
+
+function currentAttemptRecord(
+	store: PackDeliveryStore,
+	access: Access,
+	attemptId: string,
+	baseline: PackArtifacts,
+) {
+	const attempt = getRetrievalAttempt(store.db, attemptId);
+	if (
+		attempt?.source !== "opencode" ||
+		!attempt.sourceSessionId ||
+		attempt.trigger !== "automatic" ||
+		attempt.retrievalStatus !== "succeeded" ||
+		attempt.tokenBudget !== baseline.response.metrics.token_budget ||
+		attempt.mode !== baseline.response.metrics.mode ||
+		attempt.outputTokens !== baseline.response.metrics.pack_tokens
+	)
+		return null;
+	const selected = attempt.exposures.filter((row) => row.disposition === "selected");
+	const { items, item_ids } = baseline.response;
+	const representatives = new Set(items.map((item) => item.id));
+	const compressed = new Set(items.flatMap((item) => item.compressed_ids ?? []));
+	if (
+		!selected.length ||
+		!isDeepStrictEqual(new Set(selected.map((row) => row.memoryId)), representatives) ||
+		!isDeepStrictEqual(new Set(item_ids), new Set([...representatives, ...compressed]))
+	)
+		return null;
+	const members = replayMemberIds(baseline);
+	if (!members) return null;
+	// Exact duplicates can be diagnostic exposures. Missing ledger evidence rules out replay.
+	const exposures = new Map(attempt.exposures.map((row) => [row.memoryId, row]));
+	for (const id of compressed) {
+		if (exposures.get(id)?.disposition !== "compressed") return null;
+	}
+	return access.useShadowReads((read) => {
+		for (const id of members) {
+			const row = exposures.get(id);
+			if (!row) return null;
+			const memory = read.memory(id);
+			if (!memory || memory.rev !== row.memoryRev || memory.import_key !== row.memoryImportKey)
+				return null;
+		}
+		return {
+			owner: read.ownerStamp,
+			attempt,
+			local: store.db.prepare("SELECT total_changes()").safeIntegers().pluck().get(),
+			peer: store.db.pragma("data_version", { simple: true }),
+		};
+	});
+}
+
+function prepareAttempt(
+	store: PackDeliveryStore,
+	attemptId: string,
+	baseline: PackArtifacts,
+	request: LearningShadowReplayRequest,
+	unknownTask: UnknownTaskMode = "omit",
+	matches = (pack: PackArtifacts, scope: LearningShadowReplayRequest) =>
+		matchesCapturedAttempt(store.db, attemptId, pack, scope),
+) {
+	if (store.db.inTransaction) return null;
+	if (!matches(baseline, request)) return null;
+	const scope = structuredClone(request);
+	const access = beginLearningAccess(store, scope.repositoryIdentity);
+	const record = currentAttemptRecord(store, access, attemptId, baseline);
+	if (!record) return null;
+	const started = Date.parse(record.attempt.startedAt);
+	const currentTime = () => Date.now() >= started && Date.now() < started + 60_000;
+	if (!currentTime()) return null;
+	const snapshot = structuredClone(baseline);
+	return {
+		currentTime,
+		attemptId,
+		session: record.attempt.sourceSessionId,
+		repository: scope.repositoryIdentity,
+		conditions: structuredClone(scope.conditions),
+		evaluate(currentAttempt: string, current: LearningShadowReplayRequest) {
+			if (store.db.inTransaction) return null;
+			if (
+				currentAttempt !== attemptId ||
+				!matches(snapshot, scope) ||
+				!isDeepStrictEqual(scope, current) ||
+				!currentTime() ||
+				!isDeepStrictEqual(currentAttemptRecord(store, access, attemptId, snapshot), record)
+			)
+				return null;
+			const verifier = receiptAuthority(store, scope.repositoryIdentity);
+			const pack = replayConfirmedShadowPack(store, snapshot, scope, verifier.authority, {
+				unknownTask: scope.conditions.taskKey === null ? unknownTask : undefined,
+			});
+			if (!verifier.available() || !currentTime()) return null;
+			return isDeepStrictEqual(currentAttemptRecord(store, access, attemptId, snapshot), record)
+				? pack
+				: null;
+		},
+	};
+}
+
+/** No owner confirmation is minted or consumed on this offline path. */
+export function evaluateOfflineTask(
+	store: PackDeliveryStore,
+	attemptId: string,
+	baseline: PackArtifacts,
+	runner: OfflineTaskRunner,
+	options: { unknownTask?: UnknownTaskMode } = {},
+) {
+	const job = runner.current(store, attemptId);
+	if (!job) return null;
+	const request: LearningShadowReplayRequest = {
+		repositoryIdentity: job.repositoryIdentity,
+		conditions: job.conditions,
+		workingSetPaths: [],
+		rendering: { compressionMode: "compact" },
+	};
+	const prepared = prepareAttempt(store, attemptId, baseline, request, options.unknownTask);
+	if (prepared?.session !== job.session) return null;
+	const pack = prepared.evaluate(attemptId, request);
+	if (!isDeepStrictEqual(job, runner.current(store, attemptId))) return null;
+	return prepared.currentTime() ? pack : null;
+}
+
+/**
+ * Offline simulation of an owner supplying the repository and conditions for one attempt.
+ * The token prevents reuse. It proves neither an owner decision nor an observed checkout.
+ * Use evaluateOfflineTask for independently observed task and checkout evidence.
+ */
+export function previewAttemptScope(
+	store: PackDeliveryStore,
+	attemptId: string,
+	baseline: PackArtifacts,
+	request: LearningShadowReplayRequest,
+) {
+	if (!correctionDimensions(request.conditions)) return null;
+	const prepared = prepareAttempt(store, attemptId, baseline, request);
+	if (!prepared) return null;
+	const { attemptId: id, session, repository, conditions, evaluate } = prepared;
+	const token = randomUUID();
+	let consumed = false;
+	return {
+		attemptId: id,
+		session,
+		repository,
+		conditions,
+		token,
+		confirmAndEvaluate(
+			confirmation: string,
+			currentAttempt: string,
+			current: LearningShadowReplayRequest,
+		) {
+			if (consumed || store.db.inTransaction || confirmation !== token) return null;
+			consumed = true;
+			return evaluate(currentAttempt, current);
+		},
+	};
 }

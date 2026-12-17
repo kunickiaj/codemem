@@ -59,7 +59,7 @@ function digest({ response, trace }: PackArtifacts, { rendering, workingSetPaths
 				response.metrics.mode,
 				response.metrics.pack_tokens,
 				response.item_ids,
-				response.items.map((item) => [item.id, item.compressed_ids]),
+				response.items.map((item) => [item.id, item.compressed_ids, item.duplicate_ids]),
 				trace.assembly.sections,
 				trace.inputs.token_budget,
 				trace.mode.selected,
