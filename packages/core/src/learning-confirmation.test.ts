@@ -20,6 +20,7 @@ import { beginLearningDelivery } from "./learning-delivery.js";
 import { reviewReplacement } from "./learning-replacement.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
+import { learningStandingIntent } from "./learning-standing-intent.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
@@ -134,6 +135,171 @@ function toggleAdaptive() {
 		})?.adaptive.enabled,
 	).toBe(!previous.enabled);
 }
+
+function reopenStanding() {
+	store.close();
+	store = open();
+	return learningStandingIntent(store);
+}
+
+function grantedStanding() {
+	toggleAdaptive();
+	const item = memory();
+	confirm(input(item));
+	const grant = learningStandingIntent(store).preview(REPO, item);
+	if (!grant) throw new Error("Missing standing preview");
+	expect(grant.confirm("standing_project")).toBe(true);
+	return { item, act: grant.display.act };
+}
+
+it("requires an independent whole-act decision for the exact confirmed passage", () => {
+	const item = memory();
+	const { eventId } = confirm(input(item));
+	const source = learningStandingIntent(store);
+	expect(source.preview(REPO, item)).toBeUndefined();
+	toggleAdaptive();
+	expect(source.preview(OTHER, item)).toBeUndefined();
+	expect(source.preview(REPO, memory())).toBeUndefined();
+	const grant = source.preview(REPO, item);
+	if (!grant) throw new Error("Missing standing preview");
+	expect(grant.display).toMatchObject({
+		act: { eventId, repositoryIdentity: REPO },
+		field: PREFIX + EXCERPT + SUFFIX,
+		excerpt: EXCERPT,
+		applicability: SCOPE,
+	});
+	const { act } = grant.display;
+	expect(source.standingGeneration(act)).toBeUndefined();
+	expect(grant.confirm("withdraw")).toBe(false);
+	expect(grant.confirm("standing_project")).toBe(true);
+	expect(grant.confirm("standing_project")).toBe(false);
+	expect(source.standingGeneration(act)).toBe(1);
+	for (const changed of [
+		{ ownerStamp: "other" },
+		{ rootInteractionId: "other" },
+		{ eventId: "other" },
+		{ repositoryIdentity: OTHER },
+		{ span: { ...act.span, start: 0 } },
+	]) {
+		expect(source.standingGeneration({ ...act, ...changed })).toBeUndefined();
+	}
+	expect(proposals()).toEqual([]);
+});
+
+it("persists only the standing binding and advances the generation across withdrawal and regrant", () => {
+	const { item, act } = grantedStanding();
+	const restored = reopenStanding();
+	expect(restored.standingGeneration(act)).toBe(1);
+	expect(restored.preview(REPO, item)?.confirm("withdraw")).toBe(true);
+	const withdrawn = reopenStanding();
+	expect(withdrawn.standingGeneration(act)).toBeUndefined();
+	expect(withdrawn.preview(REPO, item)?.confirm("standing_project")).toBe(true);
+	expect(reopenStanding().standingGeneration(act)).toBe(3);
+	const rows = store.db.prepare("SELECT * FROM project_learning_standing_intent").all();
+	expect(rows).toHaveLength(1);
+	for (const text of [EXCERPT, PREFIX, SUFFIX, REPO, item.memoryImportKey])
+		expect(JSON.stringify(rows)).not.toContain(text);
+});
+
+it("keeps a standing grant expired after opt-out and re-enable across reopens", () => {
+	const { item, act } = grantedStanding();
+	toggleAdaptive();
+	const disabled = reopenStanding();
+	expect(disabled.standingGeneration(act)).toBeUndefined();
+	expect(disabled.preview(REPO, item)).toBeUndefined();
+	toggleAdaptive();
+	const enabled = reopenStanding();
+	expect(enabled.standingGeneration(act)).toBeUndefined();
+	expect(enabled.preview(REPO, item)?.confirm("standing_project")).toBe(true);
+	expect(reopenStanding().standingGeneration(act)).toBe(2);
+});
+
+it("rejects a persisted grant after the same owner returns in a new identity generation", () => {
+	ensureLocalIdentitySwitchSchema(store.db);
+	const change =
+		store.db.prepare(`INSERT INTO local_identity_generation(id,actor_id,generation,updated_at)
+		VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET actor_id=excluded.actor_id,generation=excluded.generation`);
+	change.run(store.actorId, 1, CLOCK);
+	const { item, act } = grantedStanding();
+	change.run("other-actor", 2, CLOCK);
+	change.run(store.actorId, 3, CLOCK);
+	const fresh = reopenStanding();
+	expect(fresh.standingGeneration(act)).toBeUndefined();
+	expect(fresh.preview(REPO, item)).toBeUndefined();
+});
+
+it("rejects competing standing previews across connections even after withdrawal and regrant", () => {
+	const { item, act } = grantedStanding();
+	const source = learningStandingIntent(store);
+	const stale = source.preview(REPO, item);
+	const peer = open();
+	try {
+		const other = learningStandingIntent(peer);
+		expect(other.preview(REPO, item)?.confirm("withdraw")).toBe(true);
+		expect(other.preview(REPO, item)?.confirm("standing_project")).toBe(true);
+		expect(stale?.confirm("withdraw")).toBe(false);
+		expect(source.preview(REPO, item)?.previewToken).not.toBe(stale?.previewToken);
+		expect(source.standingGeneration(act)).toBe(3);
+	} finally {
+		peer.close();
+	}
+});
+
+it("erases standing intent with its receipt even on a connection without foreign keys", () => {
+	const { item, act } = grantedStanding();
+	store.close();
+	const raw = new Database(path, { fileMustExist: true });
+	try {
+		raw.pragma("foreign_keys=OFF");
+		const withdraw = raw.prepare("UPDATE memory_items SET scope_id='withdrawn' WHERE id=?");
+		const count = raw.prepare("SELECT count(*) FROM project_learning_standing_intent").pluck();
+		expect(() =>
+			raw.transaction(() => {
+				withdraw.run(item.id);
+				expect(count.get()).toBe(0);
+				throw new Error("rollback withdrawal");
+			})(),
+		).toThrow("rollback withdrawal");
+		expect(count.get()).toBe(1);
+		withdraw.run(item.id);
+		expect(count.get()).toBe(0);
+	} finally {
+		raw.close();
+	}
+	store = open();
+	expect(learningStandingIntent(store).standingGeneration(act)).toBeUndefined();
+	expect(receipts()).toEqual([]);
+});
+
+it("rejects omitted one-off context, altered previews, opt-in cycles and withdrawn sources", () => {
+	toggleAdaptive();
+	const source = learningStandingIntent(store);
+	for (const limit of [
+		"Just this once.",
+		"For today’s rehearsal only.",
+		"For this run alone.",
+		"This time only.",
+		"For tonight only.",
+		"For the next session only.",
+	]) {
+		const once = memory({ text: `${PREFIX}${EXCERPT} ${limit}` });
+		confirm(input(once));
+		expect(source.preview(REPO, once)).toBeUndefined();
+	}
+	const item = memory();
+	confirm(input(item));
+	const altered = source.preview(REPO, item);
+	if (!altered) throw new Error("Missing preview");
+	altered.display.field = EXCERPT;
+	expect(altered.confirm("standing_project")).toBe(false);
+	const stale = source.preview(REPO, item);
+	toggleAdaptive();
+	toggleAdaptive();
+	expect(stale?.confirm("standing_project")).toBe(false);
+	const withdrawn = source.preview(REPO, item);
+	store.db.prepare("UPDATE memory_items SET scope_id='withdrawn' WHERE id=?").run(item.id);
+	expect(withdrawn?.confirm("standing_project")).toBe(false);
+});
 
 it("prepares only confirmed lessons across projects after opt-in and preserves reviews after opt-out", async () => {
 	vi.useFakeTimers();
@@ -798,6 +964,20 @@ function runConfirmation(
 		...overrides,
 	});
 }
+
+it("stops recognizing a standing grant when its confirmation expires", () => {
+	toggleAdaptive();
+	const item = memory();
+	confirm({ ...input(item), applicability: { ...SCOPE, validUntil: EXPIRY } });
+	const source = learningStandingIntent(store);
+	const grant = source.preview(REPO, item);
+	if (!grant) throw new Error("Missing standing preview");
+	expect(grant.confirm("standing_project")).toBe(true);
+	expect(source.standingGeneration(grant.display.act)).toBe(1);
+	expire();
+	expect(source.standingGeneration(grant.display.act)).toBeUndefined();
+	expect(source.preview(REPO, item)).toBeUndefined();
+});
 
 it("rejects an expired exact retry", () => {
 	const request = expiring();
