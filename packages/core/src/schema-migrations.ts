@@ -562,6 +562,38 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			END;`);
 		},
 	},
+	{
+		id: 14,
+		name: "local_learning_judgments",
+		up(db) {
+			db.exec(`
+				CREATE TABLE project_learning_judgments (
+					id TEXT PRIMARY KEY,
+					from_id TEXT NOT NULL REFERENCES learning_claim_revisions ON DELETE CASCADE,
+					to_id TEXT NOT NULL REFERENCES learning_claim_revisions ON DELETE CASCADE,
+					input_json TEXT NOT NULL,
+					result_json TEXT NOT NULL,
+					CHECK (from_id <> to_id)
+				) STRICT;
+				CREATE INDEX idx_judgments_from ON project_learning_judgments(from_id);
+				CREATE INDEX idx_judgments_to ON project_learning_judgments(to_id);
+				CREATE TABLE project_learning_feedback (
+					judgment_id TEXT NOT NULL REFERENCES project_learning_judgments ON DELETE CASCADE,
+					event_key TEXT NOT NULL,
+					outcome TEXT NOT NULL CHECK (outcome IN ('verified','rejected','inconclusive')),
+					PRIMARY KEY (judgment_id, event_key)
+				) STRICT;
+				-- Erasure must also work for writers with foreign keys disabled.
+				CREATE TRIGGER project_learning_purge_judgments AFTER DELETE ON learning_claim_revisions
+				BEGIN
+					DELETE FROM project_learning_judgments WHERE from_id = OLD.revision_id OR to_id = OLD.revision_id;
+				END;
+				CREATE TRIGGER project_learning_purge_feedback AFTER DELETE ON project_learning_judgments
+				BEGIN
+					DELETE FROM project_learning_feedback WHERE judgment_id = OLD.id;
+				END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

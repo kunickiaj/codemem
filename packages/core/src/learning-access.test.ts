@@ -13,6 +13,8 @@ import {
 } from "./learning-capture.js";
 import { rewindCaptureCheck, rewindCorrections } from "./learning-capture-fixtures.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import { beginLearningJudgments, learningProposal } from "./learning-judgment.js";
+import { beginLearningReview } from "./learning-review-repository.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
@@ -115,6 +117,146 @@ function prepare(access: Access, draft: Draft) {
 function write(access: Access, draft: Draft) {
 	return access.write(prepare(access, draft));
 }
+
+function judgmentFixture() {
+	const access = beginLearningAccess(store, REPO);
+	const from = write(access, {
+		...batch(source("new"), "new"),
+		evidence: [{ stance: "opposes", source: source("objection") }],
+	});
+	const to = write(access, batch(source("old"), "old"));
+	const judgments = beginLearningJudgments(store, REPO);
+	const input = {
+		from: { revisionId: from, applicabilityVersion: 1 },
+		to: { revisionId: to, applicabilityVersion: 1 },
+		provider: "fixture",
+		requestedModel: "fixture-1",
+		policyVersion: "1",
+	};
+	const pair = judgments.prepare(input);
+	if (!pair) throw new Error("Expected eligible pair");
+	const answer = {
+		proposal: learningProposal.parse({
+			kind: "supersedes",
+			confidence: 0.7,
+			rationale: "Changed default",
+		}),
+		reportedModel: null,
+		elapsedMs: 30,
+		inputTokens: 20,
+		outputTokens: null,
+		costUsdMicros: null,
+	};
+	return { judgments, input, id: pair.id, answer };
+}
+
+it("replays a directed proposal with opposing evidence without granting suppression", () => {
+	const { judgments, input, id, answer } = judgmentFixture();
+	expect(judgments.prepare({ ...input, from: input.to, to: input.from })?.id).not.toBe(id);
+	expect(judgments.prepare({ ...input, to: input.from })).toBeNull();
+	expect(judgments.prepare({ ...input, policyVersion: "2" })?.id).not.toBe(id);
+	const saved = judgments.record(id, input, answer);
+	expect(saved).toMatchObject({
+		input,
+		from: { scope: CONDITIONS, revision: { evidence: [{ stance: "opposes" }] } },
+		result: answer,
+	});
+	expect(judgments.record(id, input, { ...answer, elapsedMs: 99 })).toEqual(saved);
+	expect(judgments.replay(id)).toEqual({ ...saved, verifications: [], review: null });
+	store.close();
+	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+	const reopened = beginLearningJudgments(store, REPO);
+	expect(reopened.replay(id)).toEqual({ ...saved, verifications: [], review: null });
+	expect(beginLearningJudgments(store, "other/repository").replay(id)).toBeNull();
+	expect(store.db.prepare("SELECT * FROM learning_claim_relationships").all()).toEqual([]);
+});
+
+it.each(["abstain", "unrelated"] as const)(
+	"preserves %s separately from a relationship",
+	(kind) => {
+		const { judgments, input, id, answer } = judgmentFixture();
+		const proposal = { ...answer.proposal, kind, confidence: null };
+		expect(learningProposal.safeParse({ ...proposal, approved: true }).success).toBe(false);
+		expect(learningProposal.safeParse({ ...proposal, confidence: 2 }).success).toBe(false);
+		expect(judgments.record(id, input, { ...answer, proposal })?.result.proposal).toEqual(proposal);
+	},
+);
+
+it("keeps verifier events and user corrections separate from the original prediction", () => {
+	const { judgments, input, id, answer } = judgmentFixture();
+	judgments.record(id, input, answer);
+	const event = { eventKey: "a".repeat(64), outcome: "rejected" as const };
+	expect(judgments.verify(id, event)).toBe(true);
+	expect(judgments.verify(id, event)).toBe(true);
+	expect(judgments.verify(id, { ...event, outcome: "verified" })).toBe(false);
+	const review = beginLearningReview(store, REPO);
+	const display = review.register({
+		lessonKey: `judgment:${id}`,
+		presentationKey: id,
+		channel: "review",
+		dependencies: [input.from, input.to].map((ref) => ({
+			claimRevisionId: ref.revisionId,
+			applicabilityVersion: 1,
+			role: "supports",
+		})),
+	});
+	if (!display) throw new Error("Expected review");
+	const { displayRevision } = display;
+	review.recordDecision({
+		displayRevision,
+		expectedVersion: 0,
+		requestToken: "b".repeat(64),
+		decision: { action: "correct", correction: "Only on main" },
+	});
+	expect(judgments.replay(id)).toMatchObject({
+		result: answer,
+		verifications: [event],
+		review: { displayRevision, status: "corrected", version: 1 },
+	});
+	review.recordDecision({
+		displayRevision,
+		expectedVersion: 1,
+		requestToken: "c".repeat(64),
+		decision: { action: "undo" },
+	});
+	expect(judgments.replay(id)?.review).toMatchObject({
+		version: 2,
+		status: "pending",
+		correction: null,
+	});
+});
+
+it.each(["old", "new", "objection"])(
+	"withholds judgment and feedback after losing access to %s",
+	(key) => {
+		const { judgments, input, id, answer } = judgmentFixture();
+		expect(judgments.record(id, input, answer)).not.toBeNull();
+		store.db.prepare("UPDATE memory_items SET scope_id='withdrawn' WHERE import_key=?").run(key);
+		expect(judgments.replay(id)).toBeNull();
+		expect(judgments.record(id, input, answer)).toBeNull();
+		expect(judgments.verify(id, { eventKey: "a".repeat(64), outcome: "verified" })).toBe(false);
+	},
+);
+
+it.each([0, 1])(
+	"erases judgments and feedback with opposing evidence, foreign_keys=%i",
+	(foreignKeys) => {
+		const { judgments, input, id, answer } = judgmentFixture();
+		judgments.record(id, input, answer);
+		expect(judgments.verify(id, { eventKey: "a".repeat(64), outcome: "inconclusive" })).toBe(true);
+		const raw = new Database(path);
+		try {
+			raw.pragma(`foreign_keys = ${foreignKeys}`);
+			raw.pragma("recursive_triggers = OFF");
+			raw.exec("DELETE FROM memory_items WHERE import_key='objection'");
+			expect(raw.prepare("SELECT * FROM project_learning_judgments").all()).toEqual([]);
+			expect(raw.prepare("SELECT * FROM project_learning_feedback").all()).toEqual([]);
+		} finally {
+			raw.close();
+		}
+		expect(judgments.record(id, input, answer)).toBeNull();
+	},
+);
 
 it("blocks the pre-erasure runtime at its store gate before it can convert the file", () => {
 	const oldRegistry = SCHEMA_MIGRATIONS.slice(0, 1);

@@ -34,6 +34,20 @@ const first = createTable(1, "first");
 const second = createTable(2, "second");
 const third = createTable(3, "third");
 
+it("adds local judgments once to a step 13 store without enabling learning", () => {
+	db.exec(TEST_SCHEMA_BASE_DDL);
+	const through14 = SCHEMA_MIGRATIONS.slice(0, 14);
+	applySchemaMigrations(db, through14.slice(0, 13));
+	db.exec("INSERT INTO local_adaptive_learning VALUES (1,0,4)");
+	expect(applySchemaMigrations(db, through14)).toEqual([14]);
+	expect(applySchemaMigrations(db, through14)).toEqual([]);
+	expect(ledger().at(-1)).toEqual({ id: 14, name: "local_learning_judgments" });
+	expect(db.prepare("SELECT enabled,version FROM local_adaptive_learning").get()).toEqual({
+		enabled: 0,
+		version: 4,
+	});
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",

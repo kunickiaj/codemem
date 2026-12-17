@@ -1305,6 +1305,7 @@ class LearningAccess {
 	useShadowReads<T>(
 		use: (read: {
 			ownerStamp: string;
+			selectionStamp: (revisionId: string) => string | null;
 			correctedBody: (
 				id: number,
 				conditions: CorrectionScope,
@@ -1322,6 +1323,8 @@ class LearningAccess {
 			try {
 				return use({
 					ownerStamp: this.owner,
+					selectionStamp: (id) =>
+						reading && this.boundRevision(id) ? this.selectionStamp(id) : null,
 					correctedBody: (id, conditions, position) =>
 						reading ? this.correctedBody(id, conditions, position) : null,
 					reviewIdentity: this.token(
