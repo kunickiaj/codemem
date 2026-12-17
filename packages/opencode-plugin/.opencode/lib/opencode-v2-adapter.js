@@ -723,14 +723,14 @@ const ownsInbox = async (context, sessionID, location, request) => {
   return await readV2SessionOwnership(context, sessionID, request) === "owned";
 };
 
-const startCheckoutShadow = (context, signal, options) => {
-  if (!options.createCheckoutShadow) return;
+const startCheckoutShadow = (context, signal, options, provider) => {
+  if (!provider.createCheckoutShadow) return;
   const location = checkoutLocation(context);
   if (!location) return;
   const { directory, root, canonical } = location;
   let shadow;
   try {
-    shadow = options.createCheckoutShadow({ directory, root, canonical });
+    shadow = provider.createCheckoutShadow({ directory, root, canonical });
   } catch {
     // An unavailable evaluation store must not disable ordinary recall.
     return;
@@ -1037,7 +1037,10 @@ const activateAdapter = async (context, runtime, registrations, options) => {
     translator: createV2EventTranslator(),
   };
   try {
-    state.shadow = startCheckoutShadow(context, state.abortController.signal, options);
+    const shadowProvider = options.checkoutViaViewer === true && !options.createCheckoutShadow
+      ? runtime
+      : options;
+    state.shadow = startCheckoutShadow(context, state.abortController.signal, options, shadowProvider);
     registrations.push(await registerContextHook(context, state, options));
     registrations.push(await registerCaptureHook(context, state, options));
     registrations.push(...(await registerV2Tools(context, runtime, () => state.active)));

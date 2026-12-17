@@ -125,8 +125,17 @@ after those moves. These tests use isolated providers and databases.
 ## Supervised checkout discovery
 
 The standard plugin does not run checkout discovery. A supervised evaluation
-can supply `createCheckoutShadow` to the adapter to observe checkout facts
-without changing retrieval or the context sent to the model.
+can pass `checkoutViaViewer: true` to the adapter to use an enabled viewer
+at `127.0.0.1` or `::1`. An explicit `createCheckoutShadow` factory takes
+precedence. Neither option changes retrieval or the context sent to the model.
+
+The client sends checkout paths at setup and session IDs with subsequent
+events to `/api/checkout-shadow`. The viewer returns a registration ID and
+keeps checkout facts local. The client serializes events without delaying
+recall and stops the registration on delivery failure or queue overflow.
+The client drops events received before setup completes. The viewer ends
+the registration after 60 seconds. Count missed observations separately
+when evaluating recall.
 
 Setup can prepare facts for the current directory. The adapter associates
 them with a session only after it verifies ownership of a user inbox event.
