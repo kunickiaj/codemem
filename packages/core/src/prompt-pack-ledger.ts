@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { Database } from "./db.js";
+import { bindRecordedAttempt } from "./learning-attempt-capture.js";
 import { estimateTokens, type PackArtifacts } from "./pack.js";
 import { parsePackCheckout } from "./pack-checkout.js";
 import { sanitizeSearchQuery } from "./query-sanitizer.js";
@@ -261,7 +262,7 @@ export function recordPromptPackArtifacts(
 	try {
 		const artifactFields = promptPackArtifactFields(db, query, filters, artifacts);
 		const timing = retryTiming(db, metadata);
-		return tryRecordRetrievalAttempt(db, {
+		const result = tryRecordRetrievalAttempt(db, {
 			...metadata,
 			...artifactFields,
 			startedAt: timing.startedAt,
@@ -272,6 +273,9 @@ export function recordPromptPackArtifacts(
 			latencyMs: timing.latencyMs,
 			recorderVersion: metadata.recorderVersion ?? PROMPT_PACK_RECORDER_VERSION,
 		});
+		if (result.ok && result.value.inserted)
+			bindRecordedAttempt(db, metadata, query, filters, artifacts);
+		return result;
 	} catch {
 		return {
 			ok: false,

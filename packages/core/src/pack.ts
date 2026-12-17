@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { automaticSummarySession } from "./automatic-continuity.js";
 import type { Database } from "./db.js";
 import { buildFilterClausesWithContext } from "./filters.js";
+import { captureAssembly } from "./learning-attempt-capture.js";
 import { inferMemoryRole, readArtifactClass } from "./memory-quality.js";
 import { parsePackCheckout } from "./pack-checkout.js";
 import { fusePackCandidates } from "./pack-fusion.js";
@@ -2991,6 +2992,7 @@ async function assembleRetrievedPack(
 	const artifacts = offThread ?? assembleOnThisThread(store, request, { recordUsage: false });
 	options.delivery?.assertCurrent();
 	if (options.recordUsage) recordPackUsage(store, artifacts.response.metrics);
+	captureAssembly(store.db, request, artifacts);
 	return artifacts;
 }
 
