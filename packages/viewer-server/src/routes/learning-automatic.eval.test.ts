@@ -2990,6 +2990,33 @@ async function simulatedHostSelection(root: string, session: string) {
 	}
 }
 
+it("restores ordinary recall in a fresh session after opt-out without reviving an old selection", async () => {
+	const scenario = await cacheScenario("off");
+	const original = randomUUID();
+	const ordinary = await scenario.load(original);
+	const pending = await simulatedHostSelection(scenario.root, original);
+	if (!pending) throw new Error("Missing supervised selection");
+	expect(pending.selected).toBe(scenario.candidate);
+	expect(pending.recheck()).toBe(pending.selected);
+	const history = historyDigest();
+
+	scenario.withdraw();
+	expect(pending.recheck()).toBeUndefined();
+	setAdaptivePreference({ enabled: true });
+	expect(pending.recheck()).toBeUndefined();
+	const renewed = await simulatedHostSelection(scenario.root, randomUUID());
+	expect(renewed?.recheck()).toBe(scenario.candidate);
+
+	setAdaptivePreference({ enabled: false });
+	store.close();
+	store = open("git.sqlite");
+	const fresh = randomUUID();
+	expect(readAdaptivePreference().enabled).toBe(false);
+	expect(await simulatedHostSelection(scenario.root, fresh)).toBeUndefined();
+	expect(await scenario.load(fresh)).toBe(ordinary);
+	expect(historyDigest()).toBe(history);
+});
+
 hostPilot.each(
 	[...cacheChanges, "unchanged" as const].flatMap((reason) =>
 		(["message", "system"] as const).map((surface) => ({ reason, surface })),
