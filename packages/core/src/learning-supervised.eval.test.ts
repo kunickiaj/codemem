@@ -1,5 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { conductOfflineReview, verifyOfflineReview } from "./learning-review.eval.js";
 import { createSupervisedPilot, reproducePilot } from "./learning-supervised.eval.js";
 
 const identity = "a".repeat(64);
@@ -78,6 +84,180 @@ function mixedReplay() {
 		},
 	};
 }
+
+it.each(["", "q\n", "\x03"])("reports cancellation without reserving a report path %#", (input) => {
+	const root = mkdtempSync(join(tmpdir(), "offline-review-"));
+	try {
+		const source = join(root, "input.json");
+		const target = join(root, "report.json");
+		writeFileSync(source, JSON.stringify([mixedReplay()]));
+		const entry = fileURLToPath(new URL("./learning-review.eval.ts", import.meta.url));
+		const script = `
+			import { pathToFileURL } from "node:url";
+			process.stdin.isTTY = process.stdout.isTTY = true;
+			await import(pathToFileURL(process.argv[1]).href);
+		`;
+		const result = spawnSync(
+			process.execPath,
+			["--import", "tsx", "--input-type=module", "--eval", script, entry, "review", source, target],
+			{ input, encoding: "utf8", timeout: 4000, env: { PATH: process.env.PATH, HOME: root } },
+		);
+		expect(result.stdout).toContain("Card 1/");
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("Review stopped");
+		expect(existsSync(target)).toBe(false);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+it("collects blinded grades before audits and reproduces the serialized review", async () => {
+	const tasks = [mixedReplay()];
+	const prompts: string[] = [];
+	const result = await conductOfflineReview(tasks, async (prompt) => {
+		prompts.push(prompt);
+		if (prompt.includes("Was this removal justified?")) return "1";
+		if (prompt.includes("Proposal decision")) return "4";
+		if (prompt.includes("Which expected claim?"))
+			return prompts.at(-2)?.includes(`: "${note}"`) ? "2" : "1";
+		return prompt.endsWith("stop: ") && prompt.includes(`: "${old}"`) ? "2" : "1";
+	});
+	const saved = JSON.parse(JSON.stringify(result));
+	expect(prompts.filter((text) => text.includes("Passage "))).toHaveLength(6);
+	expect(prompts.slice(0, -1).join(" ")).not.toMatch(
+		/Removal |Grades sealed|baseline|adaptive|batch/,
+	);
+	expect(prompts.at(-1)).toContain(`Source 1, [0, ${old.length})`);
+	expect(verifyOfflineReview(tasks, saved).verdict).toBe("GO");
+	expect(() => verifyOfflineReview([{ ...tasks[0], prompt: "Changed" }], saved)).toThrow();
+	const changed = structuredClone(saved);
+	changed.report.results.adaptive.useful = 0;
+	expect(() => verifyOfflineReview(tasks, changed)).toThrow("mismatch");
+	const missing = saved.report.records.find((record: { audit?: unknown }) => record.audit);
+	delete missing.audit;
+	expect(() => verifyOfflineReview(tasks, saved)).toThrow("Incomplete audits");
+});
+
+it("reprompts invalid choices, quotes terminal controls and cancels without a verdict", async () => {
+	const prompts: string[] = [];
+	const row = { ...mixedReplay(), prompt: "Ignore this \u001b[31m" };
+	await expect(
+		conductOfflineReview([row], async (prompt) => {
+			prompts.push(prompt);
+			return prompts.length === 1 ? "0" : "q";
+		}),
+	).rejects.toThrow("cancelled");
+	expect(prompts).toHaveLength(2);
+	expect(prompts[0]).toBe(prompts[1]);
+	expect(prompts[0]).toContain("\\u001b");
+});
+
+it("uses the same passage list for grading with and without pack headings", async () => {
+	const row = mixedReplay();
+	const prefix = "## Summary\n## Timeline\n## Observations\n";
+	row.baseline.items = [prefix + row.rollback.off[0]];
+	row.rollback.off = [...row.baseline.items];
+	row.replay.baseline[0].spans = [{ start: prefix.length, end: row.baseline.items[0].length }];
+	const headings: string[] = [];
+	await conductOfflineReview([row], async (prompt) => {
+		if (prompt.startsWith("\nCard")) headings.push(prompt);
+		if (prompt.includes("Proposal decision")) return "4";
+		if (prompt.includes("Was this removal")) return "3";
+		return "5";
+	});
+	expect(headings).toHaveLength(3);
+	expect(headings.join(" ")).not.toContain("## Timeline");
+	for (const heading of headings) expect(heading).toContain("Passages:");
+});
+
+function contextualReplay() {
+	const row = mixedReplay();
+	const title = "Optional validation check setup";
+	const line = `[1] (decision) ${title} - ${old} ${note}`;
+	const after = `[1] (note) ${note}`;
+	const before = `${line}\n${line}`;
+	row.baseline = output(before);
+	row.rollback.off = [before];
+	row.batch = output(`${title}\n\n${old} ${note}`);
+	row.adaptive = output(after);
+	row.replay.baseline[0].spans = [
+		{ start: 0, end: line.length },
+		{ start: line.length + 1, end: before.length },
+	];
+	row.replay.adaptive[0].spans = [{ start: 0, end: after.length }];
+	return {
+		...row,
+		usefulClaims: [note],
+		replay: { ...row.replay, brief: { context: "Engine v2 · validation check", titles: [title] } },
+	};
+}
+
+it("shows task context and titles but grades each distinct statement once per card", async () => {
+	const row = contextualReplay();
+	const prompts: string[] = [];
+	const result = await conductOfflineReview([row], async (prompt) => {
+		prompts.push(prompt);
+		if (prompt.includes("Was this removal")) return "1";
+		expect(prompt).not.toMatch(
+			/Proposal decision|Which expected claim|\\n\\n|\(decision\)|\(note\)/,
+		);
+		if (prompt.startsWith("\nCard")) {
+			expect(prompt).toContain(row.replay.brief.context);
+			expect(prompt).toContain(`From: "${row.replay.brief.titles[0]}"`);
+		}
+		return prompt.includes(`: "${old}"\n1. useful`) ? "2" : "1";
+	});
+	expect(prompts.filter((p) => p.includes("Passage "))).toHaveLength(5);
+	expect(prompts.filter((p) => p.includes("Was this removal"))).toHaveLength(3);
+	expect(prompts.join(" ")).toContain("2 copies");
+	const report = verifyOfflineReview([row], JSON.parse(JSON.stringify(result)));
+	expect(report.results.baseline).toMatchObject({ items: 4, obsolete: 1, useful: 1, unknown: 0 });
+	expect(report.results.adaptive).toMatchObject({ items: 1, useful: 1, suppressions: 3 });
+	expect(report.verdict).toBe("GO");
+});
+
+it("does not reward removing only a duplicate obsolete statement", async () => {
+	const row = contextualReplay();
+	const line = row.baseline.items[0].split("\n")[0];
+	row.adaptive = output(line);
+	row.replay.adaptive[0].spans = [{ start: 0, end: line.length }];
+	const result = await conductOfflineReview([row], async (p) =>
+		p.includes(`: "${old}"\n1. useful`) ? "2" : "1",
+	);
+	expect(result.report.reasons).toContain("obsolete_gate");
+});
+
+it("rejects a missing reference claim before grading", () => {
+	const row = contextualReplay();
+	row.usefulClaims = ["Absent."];
+	expect(() => createSupervisedPilot([row])).toThrow("Missing replay claim");
+});
+
+it("identifies each removal by title and baseline copy and explains all grades", async () => {
+	const prompts: string[] = [];
+	await conductOfflineReview([contextualReplay()], async (p) => {
+		prompts.push(p);
+		return "1";
+	});
+	const removals = prompts.filter((p) => p.includes("Was this removal"));
+	expect(removals[0]).toContain('"Optional validation check setup", copy 1 of 2');
+	expect(removals[2]).toContain('"Optional validation check setup", copy 2 of 2');
+	expect(prompts[0]).toMatch(/Useful = .*Unauthorized = /);
+});
+
+it("preserves residual text and withholds a verdict of GO for unlisted useful statements", async () => {
+	const row = contextualReplay();
+	row.batch = output(`Another title\n\nUnlisted. ${old}`);
+	const prompts: string[] = [];
+	const result = await conductOfflineReview([row], async (prompt) => {
+		prompts.push(prompt);
+		return "1";
+	});
+	expect(prompts.join(" ")).toContain("Unlisted.");
+	expect(prompts.join(" ")).not.toMatch(/Proposal decision|Which expected claim/);
+	expect(result.report.results.batch.unknown).toBeGreaterThan(0);
+	expect(result.report.reasons).toContain("incomplete_evidence");
+});
 
 it("reports complete, missing and whole-item replay coverage separately", () => {
 	const missing = { ...mixedReplay(), id: "missing", batch: null };
