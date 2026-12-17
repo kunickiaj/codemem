@@ -367,6 +367,105 @@ it("blocks a stale memory copy using the existing tombstone even before learning
 	expect(() => write(access, batch(copy))).toThrow("learning_sources_unavailable");
 });
 
+function confirmedAct(key: string, applicability = CONDITIONS) {
+	const access = beginLearningAccess(store, REPO);
+	const { span } = source(key);
+	const memoryId = Number(
+		store.db.prepare("SELECT id FROM memory_items WHERE import_key = ?").pluck().get(key),
+	);
+	const request = {
+		...span,
+		memoryId,
+		repositoryIdentity: REPO,
+		expectedExcerpt: "fixture",
+		kind: "correction" as const,
+		requestKey: key,
+		applicability,
+	};
+	const ids = access.confirmPassage(request, access.previewConfirmation(request));
+	const signal = { ...ids, span, origin: request.kind };
+	return (skipProcessor?: string) =>
+		beginLearningAccess(store, REPO).startAttestedSource(
+			signal,
+			request.expectedExcerpt,
+			(_, binding) => binding,
+			{ confirmedReceiptsOnly: true, skipProcessor },
+		);
+}
+
+it("remembers a confirmed skip only for its processor and verified act across restart", () => {
+	const start = confirmedAct("first");
+	const access = beginLearningAccess(store, REPO);
+	const binding = start("extract");
+	if (!binding) throw new Error("missing confirmed act");
+	const checkpoint = { processorKey: "extract", expectedGeneration: 0, cursorKey: "first" };
+	expect(
+		access.writeCheckpoint(checkpoint, binding, { remember: true, skipProcessor: "extract" }),
+	).toBe(true);
+	store.close();
+	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
+	expect(start("extract")).toBeNull();
+	expect(start("other")).not.toBeNull();
+	expect(start()).not.toBeNull();
+	expect(confirmedAct("second")("extract")).not.toBeNull();
+});
+
+it("keeps ordinary skip receipts separate from confirmed processor skips", () => {
+	const start = confirmedAct("ordinary");
+	const binding = start();
+	if (!binding) throw new Error("missing confirmed act");
+	const access = beginLearningAccess(store, REPO);
+	const checkpoint = { processorKey: "ordinary", expectedGeneration: 0, cursorKey: "first" };
+	expect(access.writeCheckpoint(checkpoint, binding, { remember: true })).toBe(true);
+	expect(start()).not.toBeNull();
+	expect(start("extract")).not.toBeNull();
+	expect(access.startAttestedSource(binding.source, "fixture", () => true)).toBeNull();
+});
+
+it("rejects mismatched skip processors without advancing either checkpoint", () => {
+	const start = confirmedAct("mismatch");
+	const binding = start("extract");
+	if (!binding) throw new Error("missing confirmed act");
+	const access = beginLearningAccess(store, REPO);
+	const checkpoint = { processorKey: "other", expectedGeneration: 0, cursorKey: "first" };
+	for (const skipProcessor of ["extract", "other", undefined]) {
+		expect(() =>
+			access.writeCheckpoint(checkpoint, binding, { remember: true, skipProcessor }),
+		).toThrow("learning_checkpoint_conflict");
+	}
+	expect(access.readCheckpoint("other")).toBeNull();
+	expect(access.readCheckpoint("extract")).toBeNull();
+	expect(start("extract")).not.toBeNull();
+});
+
+it("rolls back a confirmed skip for an altered proof, changed scope or expired confirmation", () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(CLOCK));
+	const validUntil = "2026-01-02T00:00:00.000Z";
+	const scope = { ...CONDITIONS, validUntil };
+	const start = confirmedAct("expired", scope);
+	const binding = start("extract");
+	if (!binding) throw new Error("missing confirmed act");
+	const access = beginLearningAccess(store, REPO);
+	const checkpoint = { processorKey: "extract", expectedGeneration: 0, cursorKey: "first" };
+	const options = { remember: true, skipProcessor: "extract" };
+	for (const changed of [
+		{ proof: "invalid" },
+		{ confirmationScope: { ...scope, branch: "other" } },
+	]) {
+		expect(() => access.writeCheckpoint(checkpoint, { ...binding, ...changed }, options)).toThrow(
+			"learning_sources_unavailable",
+		);
+	}
+	expect(start("extract")).not.toBeNull();
+	vi.setSystemTime(new Date(validUntil));
+	expect(() => access.writeCheckpoint(checkpoint, binding, options)).toThrow(
+		"learning_sources_unavailable",
+	);
+	expect(access.readCheckpoint("extract")).toBeNull();
+	expect(start("extract")).toBeNull();
+});
+
 it("commits record and checkpoint together and rolls back a stale competing batch", () => {
 	const access = beginLearningAccess(store, REPO);
 	const checkpoint = { processorKey: "fixture", expectedGeneration: 0, cursorKey: "cursor-first" };
