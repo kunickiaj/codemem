@@ -245,6 +245,50 @@ it("backs off failed registrations independently and resets the delay after reco
 	}
 });
 
+it("keeps unvisited projects in backoff when a transaction interrupts the pass", async () => {
+	vi.useFakeTimers();
+	const onError = vi.fn();
+	let interrupt = false;
+	const worker = createProjectLearningMaintenance(store, {
+		onError,
+		clock: {
+			now() {
+				// A transaction starts while checking the first project's retry time.
+				if (interrupt) {
+					interrupt = false;
+					store.db.exec("BEGIN");
+				}
+				return Date.now();
+			},
+			schedule(delay, job) {
+				const timer = setTimeout(job, delay);
+				return () => clearTimeout(timer);
+			},
+		},
+	});
+	try {
+		toggleAdaptive();
+		confirm(input());
+		confirmOther();
+		store.db.exec(`CREATE TEMP TRIGGER interrupt_review BEFORE INSERT ON project_learning_review_proposals
+			BEGIN SELECT RAISE(ABORT, 'registration failed'); END`);
+		worker.start();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(onError).toHaveBeenCalledTimes(4);
+		interrupt = true;
+		await vi.advanceTimersByTimeAsync(1000);
+		store.db.exec("COMMIT");
+		store.db.exec("DROP TRIGGER temp.interrupt_review");
+		await vi.advanceTimersByTimeAsync(2999);
+		expect(proposals()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(proposals()).toHaveLength(2);
+	} finally {
+		if (store.db.inTransaction) store.db.exec("ROLLBACK");
+		await worker.stop();
+	}
+});
+
 it("honors Viewer opt-out during backoff and starts fresh on re-enable", async () => {
 	vi.useFakeTimers();
 	const maintenance = open();
