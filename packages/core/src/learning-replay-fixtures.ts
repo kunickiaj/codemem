@@ -80,14 +80,20 @@ export function scoreReplay(probe: Probe, text: string | null) {
 }
 
 export async function replayBaseline(store: MemoryStore, probe: Probe) {
+	return (await timedReplayBaseline(store, probe)).baseline;
+}
+
+export async function timedReplayBaseline(store: MemoryStore, probe: Probe) {
 	const filters = { project: probe.project };
 	const pack = await buildMemoryPackAsync(store, probe.prompt, 10, budget, filters);
+	const packed = performance.now();
 	const batch = await buildDistillReport(store, {
 		corpus: { filters },
 		scoring: { referenceNow: cutoff },
 		contextDocuments: [{ path: "AGENTS.md", text: instructions, scope: "project" }],
 	});
 	const judged = await judgeDistillReport(batch, async () => judgeReply);
+	const finished = performance.now();
 	const identity = createHash("sha256")
 		.update(
 			JSON.stringify({
@@ -101,12 +107,18 @@ export async function replayBaseline(store: MemoryStore, probe: Probe) {
 			}),
 		)
 		.digest("hex");
-	return {
+	const baseline = {
 		identity,
 		budget,
 		text: pack.pack_text,
 		score: scoreReplay(probe, pack.pack_text),
 		corpus: batch.metadata.corpus_count,
 		suggestions: judged.candidates.map((candidate) => candidate.member_ids),
+	};
+	return {
+		baseline,
+		batchMs: finished - packed,
+		usefulClaims: [...labels[probe.id].useful],
+		batchItems: judged.candidates.flatMap((candidate) => candidate.evidence),
 	};
 }
