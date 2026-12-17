@@ -618,6 +618,7 @@ const captureRuntimeTaskWithinTimeout = async ({
   runtime,
   run,
   scheduleCapture = (capture) => Promise.resolve().then(capture),
+  onTimeout,
   diagnosticCode,
   timeoutMs,
   waitForCaptureTask,
@@ -634,6 +635,7 @@ const captureRuntimeTaskWithinTimeout = async ({
     failed = true;
   }
   if (completed && !failed) return { completed, task };
+  if (!completed) onTimeout?.();
   await reportDiagnosticWithinTimeout(
     runtime,
     diagnosticCode,
@@ -675,6 +677,11 @@ const captureOwnedEvent = async (context, state, options, event) => {
     const capture = await captureRuntimeTaskWithinTimeout({
       runtime,
       run: () => runtime.handleEvent(translated),
+      // Ordered capture now blocks later events, including session deletion.
+      onTimeout: () => {
+        state.shadow?.stop();
+        state.shadow = undefined;
+      },
       scheduleCapture,
       diagnosticCode: V2_ADAPTER_DIAGNOSTICS.eventCaptureFailed,
       timeoutMs: eventTaskTimeoutMs,
@@ -688,6 +695,94 @@ const captureOwnedEvent = async (context, state, options, event) => {
   }
 };
 
+const checkoutLocation = (context) => {
+  const { directory, project, workspaceID } = context.location;
+  if (typeof project?.id !== "string" || !project.id.trim()) return;
+  if (typeof directory !== "string" || !directory.trim()) return;
+  const { id, directory: root, canonical } = project;
+  const current = () => {
+    const location = context.location;
+    return location?.directory === directory && location.workspaceID === workspaceID
+      && location.project?.id === id && location.project.directory === root
+      && location.project.canonical === canonical;
+  };
+  return { directory, root, canonical, current };
+};
+
+const warmCheckout = async (shadow, directory, signal) => {
+  // Setup can prepare directory facts, but only an owned inbox can attach a session.
+  // Providers must honor cancellation and discard late results. Disposal does not wait for them.
+  await shadow.warm?.({ directory, signal });
+};
+
+const ownsInbox = async (context, sessionID, location, request) => {
+  if (location !== undefined) {
+    const published = await readV2SessionOwnership(context, sessionID, { ...request, location });
+    if (published !== "owned") return false;
+  }
+  return await readV2SessionOwnership(context, sessionID, request) === "owned";
+};
+
+const startCheckoutShadow = (context, signal, options) => {
+  if (!options.createCheckoutShadow) return;
+  const location = checkoutLocation(context);
+  if (!location) return;
+  const { directory, root, canonical } = location;
+  let shadow;
+  try {
+    shadow = options.createCheckoutShadow({ directory, root, canonical });
+  } catch {
+    // An unavailable evaluation store must not disable ordinary recall.
+    return;
+  }
+  if (!shadow) return;
+  const { manager, observe } = shadow;
+  const preparation = new AbortController();
+  const checks = new Map();
+  const invalidate = (id) => {
+    checks.delete(id);
+    manager.invalidate(id);
+  };
+  const stop = () => {
+    if (preparation.signal.aborted) return;
+    signal.removeEventListener("abort", stop);
+    checks.clear();
+    preparation.abort();
+    manager.stop();
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  void warmCheckout(shadow, directory, preparation.signal).catch(() => {});
+
+  const userInbox = (type, data) => type === "session.inbox.enqueued" && data.item?.type === "user"
+    && (checks.size < 16 || checks.has(data.sessionID));
+  const prepareInbox = async (sessionID, published) => {
+    // Deletion or another inbox event can arrive while session.get is pending.
+    const check = Symbol();
+    checks.set(sessionID, check);
+    const current = await ownsInbox(context, sessionID, published, {
+      signal: preparation.signal, timeoutMs: options.eventTaskTimeoutMs,
+    });
+    if (signal.aborted || checks.get(sessionID) !== check) return;
+    if (!location.current()) return stop();
+    checks.delete(sessionID);
+    if (!current) return invalidate(sessionID);
+    return manager.prepare({ directory, sessionID });
+  };
+  const event = async ({ type, data, location: published }) => {
+    if (preparation.signal.aborted) return;
+    const sessionID = data?.sessionID;
+    if (typeof sessionID !== "string" || !sessionID.trim()) return;
+    if (type === "session.deleted") return invalidate(sessionID);
+    if (userInbox(type, data)) return prepareInbox(sessionID, published);
+  };
+  const sample = async (sessionID) => {
+    if (preparation.signal.aborted || !location.current()) return stop();
+    const session = { directory, sessionID };
+    await observe(session, manager.read(session));
+  };
+  return { event, sample, invalidate, stop };
+};
+
 const consumeEvents = async (context, state, options) => {
   const { runtime } = state;
   const signal = state.abortController.signal;
@@ -695,6 +790,7 @@ const consumeEvents = async (context, state, options) => {
   try {
     for await (const event of context.event.subscribe({ signal })) {
       if (signal.aborted) break;
+      state.shadow?.event(event).catch(() => {});
       await captureOwnedEvent(context, state, options, event);
     }
     if (!signal.aborted) {
@@ -841,7 +937,12 @@ const registerContextHook = (context, state, options) =>
     try {
       await state.scheduleContext.schedule(contextScheduleKey(input), async () => {
         if (state.active) {
-          if (!(await canCaptureSession(context, state, options, { sessionID: input?.sessionID }))) return;
+          const sessionID = input?.sessionID;
+          if (!(await canCaptureSession(context, state, options, { sessionID }))) {
+            if (state.active) state.shadow?.invalidate(sessionID);
+            return;
+          }
+          state.shadow?.sample(sessionID).catch(() => {});
           await transformV2Context(state.runtime, input, { isActive: () => state.active });
         }
       });
@@ -936,6 +1037,7 @@ const activateAdapter = async (context, runtime, registrations, options) => {
     translator: createV2EventTranslator(),
   };
   try {
+    state.shadow = startCheckoutShadow(context, state.abortController.signal, options);
     registrations.push(await registerContextHook(context, state, options));
     registrations.push(await registerCaptureHook(context, state, options));
     registrations.push(...(await registerV2Tools(context, runtime, () => state.active)));

@@ -122,6 +122,18 @@ and a nested directory, plus one session moving across two projects and a linked
 worktree. Core tests verify extraction into each project's sharing scope and recall
 after those moves. These tests use isolated providers and databases.
 
+## Supervised checkout discovery
+
+The standard plugin does not run checkout discovery. A supervised evaluation
+can supply `createCheckoutShadow` to the adapter to observe checkout facts
+without changing retrieval or the context sent to the model.
+
+Setup can prepare facts for the current directory. The adapter associates
+them with a session only after it verifies ownership of a user inbox event.
+Session deletion cancels that session's preparation. Adapter disposal or a
+capture timeout stops discovery for the whole instance because delayed
+capture can block later deletion events.
+
 ## Command capture
 
 During adapter projection, a validated OpenCode `tool_result` with retained V2

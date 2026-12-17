@@ -256,6 +256,115 @@ const capturePrompt = (sessionID: string, id: string, directory?: string) => ({
 	},
 });
 
+describe("OpenCode 2 checkout shadow", () => {
+	it("retires setup when the host project changes even if the session follows it", async () => {
+		const fixture = makeContext();
+		const manager = { read: vi.fn(), stop: vi.fn() };
+		const factory = vi.fn(() => ({ manager, observe: vi.fn() }));
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => makeRuntime(),
+			createCheckoutShadow: factory,
+		})(fixture.context);
+		try {
+			expect(factory).toHaveBeenCalledExactlyOnceWith({
+				root: "/repo/worktree",
+				canonical: "/repo",
+				directory: "/repo/worktree/nested",
+			});
+			fixture.context.location.project.id = "other";
+			await fixture.invokeContext({ sessionID: "moved", messages: [] });
+			expect(manager.stop).toHaveBeenCalledOnce();
+			fixture.context.location.project.id = "project";
+			await fixture.invokeContext({ sessionID: "moved", messages: [] });
+			expect(manager.read).not.toHaveBeenCalled();
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it.each(["directory", "project"] as const)(
+		"skips setup preparation with blank %s",
+		async (field) => {
+			const fixture = makeContext([]);
+			const { location } = fixture.context;
+			if (field === "directory") location.directory = " ";
+			else location.project.id = " ";
+			const warm = vi.fn();
+			const cleanup = await adapter.createOpenCodeV2Adapter({
+				createRuntime: async () => makeRuntime(),
+				createCheckoutShadow: () => ({ warm, manager: { stop: vi.fn() } }),
+			})(fixture.context);
+			await cleanup();
+			expect(warm).not.toHaveBeenCalled();
+		},
+	);
+
+	it("does not trust an inbox published before a move or in another location", async () => {
+		const fixture = makeContext([
+			capturePrompt("away", "a", "/repo/worktree/nested"),
+			capturePrompt("foreign", "b", "/elsewhere"),
+		]);
+		fixture.context.session.get.mockResolvedValueOnce({
+			id: "away",
+			projectID: "project",
+			location: { directory: "/elsewhere" },
+		});
+		const manager = { prepare: vi.fn(), invalidate: vi.fn(), stop: vi.fn() };
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => makeRuntime(),
+			createCheckoutShadow: () => ({ manager }),
+		})(fixture.context);
+		try {
+			await vi.waitFor(() => expect(manager.invalidate).toHaveBeenCalledTimes(2));
+			expect(manager.prepare).not.toHaveBeenCalled();
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("deletion retires a pending ownership check even when the deleted session is unavailable", async () => {
+		const sessionID = "deleted";
+		const fixture = makeContext([
+			capturePrompt(sessionID, "a", "/repo/worktree/nested"),
+			{ type: "session.deleted", data: { sessionID } },
+		]);
+		const get = fixture.context.session.get;
+		const gate = Promise.withResolvers<Awaited<ReturnType<typeof get>>>();
+		get.mockImplementationOnce(() => gate.promise).mockRejectedValueOnce(new Error("deleted"));
+		const manager = { prepare: vi.fn(), invalidate: vi.fn(), stop: vi.fn() };
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => makeRuntime(),
+			createCheckoutShadow: () => ({ manager }),
+		})(fixture.context);
+		try {
+			await vi.waitFor(() => expect(fixture.drained.value).toBe(true));
+			expect(manager.invalidate).toHaveBeenCalledWith(sessionID);
+			gate.resolve({
+				id: sessionID,
+				projectID: "project",
+				location: { directory: fixture.context.location.directory },
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(manager.prepare).not.toHaveBeenCalled();
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("stops the manager on partial activation", async () => {
+		const fixture = makeContext([], { hookError: new Error("registration failed") });
+		const stop = vi.fn();
+		const warm = vi.fn((_input: { signal: AbortSignal }) => {});
+		const setup = adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => makeRuntime(),
+			createCheckoutShadow: () => ({ warm, manager: { stop } }),
+		});
+		await expect(setup(fixture.context)).rejects.toThrow("registration failed");
+		expect(warm.mock.calls[0]?.[0].signal.aborted).toBe(true);
+		expect(stop).toHaveBeenCalledOnce();
+	});
+});
+
 describe("OpenCode 2 session capture ownership", () => {
 	it("captures each project's prompt and assistant only in its own instance", async () => {
 		const events = [
@@ -2037,7 +2146,11 @@ interface RecallMeasurement {
 }
 
 async function makeRuntimeRecallFixture(
-	options: { surface?: "message" | "system"; retainedTokenBudget?: number } = {},
+	options: {
+		surface?: "message" | "system";
+		retainedTokenBudget?: number;
+		createCheckoutShadow?: () => unknown;
+	} = {},
 ) {
 	for (const [name, value] of Object.entries({
 		CODEMEM_PLUGIN_IGNORE: "0",
@@ -2097,7 +2210,9 @@ async function makeRuntimeRecallFixture(
 			})),
 		},
 	});
-	const setup = adapter.createOpenCodeV2Adapter();
+	const setup = adapter.createOpenCodeV2Adapter({
+		createCheckoutShadow: options.createCheckoutShadow,
+	});
 	const cleanup = await setup(fixture.context);
 	return {
 		...fixture,
@@ -2123,6 +2238,54 @@ async function makeRuntimeRecallFixture(
 		},
 	};
 }
+
+it("delivers identical runtime recall with shadow off, cold, ready or failing", async () => {
+	const read = vi
+		.fn()
+		.mockReturnValueOnce(null)
+		.mockReturnValueOnce({ version: "shadow-only" })
+		.mockImplementationOnce(() => {
+			throw new Error("unavailable");
+		});
+	const observe = vi.fn(async (_session: unknown, _facts: unknown) => {
+		throw new Error("observer failed");
+	});
+	const pending = Promise.withResolvers<void>();
+	const warm = vi
+		.fn()
+		.mockReturnValueOnce(pending.promise)
+		.mockRejectedValueOnce(new Error("discovery failed"))
+		.mockImplementationOnce(() => {
+			throw new Error("unavailable");
+		});
+	const createCheckoutShadow = () => ({ warm, manager: { read, stop: vi.fn() }, observe });
+	const delivered = [];
+	for (const factory of [
+		undefined,
+		() => {
+			throw new Error("store unavailable");
+		},
+		createCheckoutShadow,
+		createCheckoutShadow,
+		createCheckoutShadow,
+	]) {
+		const fixture = await makeRuntimeRecallFixture({ createCheckoutShadow: factory });
+		try {
+			const input = { sessionID: "session", messages: [userMessage("user", "Recall")] };
+			await fixture.invokeContext(input);
+			expect(fixture.retrieve).toHaveBeenCalledOnce();
+			expect(JSON.stringify(fixture.retrieve.mock.calls)).not.toContain("shadow-only");
+			delivered.push(injectedTexts(input.messages[0]));
+		} finally {
+			await fixture.dispose();
+		}
+	}
+	pending.resolve();
+	expect(warm).toHaveBeenCalledTimes(3);
+	expect(delivered[0]).toHaveLength(1);
+	expect(delivered.slice(1)).toEqual(Array(4).fill(delivered[0]));
+	expect(observe.mock.calls.map(([, facts]) => facts)).toEqual([null, { version: "shadow-only" }]);
+});
 
 describe("OpenCode 2 retained recall regression coverage", () => {
 	it.each(["message", "system"] as const)(
