@@ -96,6 +96,7 @@ export function beginComparisonStore(
 	repository: string,
 	signal: AbortSignal,
 	through?: string,
+	wallTime: () => number = Date.now,
 ) {
 	const { db } = store;
 	const access = beginLearningAccess(store, repository);
@@ -109,18 +110,20 @@ export function beginComparisonStore(
 	}
 	return {
 		/** A status check should not consume an attempt or run again for a completed pair. */
-		available(raw: Input, now: number) {
+		available(raw: Input) {
 			const input = inputSchema.parse(raw);
-			return access.useShadowReads((read) => canReserve(db, current(read, input), now));
+			return access.useShadowReads((read) => canReserve(db, current(read, input), wallTime()));
 		},
-		reserve(raw: Input, now: number) {
+		reserve(raw: Input, now?: number) {
 			const input = inputSchema.parse(raw);
-			return access.useShadowReads((read) => reservePair(db, current(read, input), input, now));
+			return access.useShadowReads((read) =>
+				reservePair(db, current(read, input), input, now ?? wallTime()),
+			);
 		},
 		start<T>(reservation: Lease, run: () => Promise<T>) {
 			if (!isComparisonPilotStore(store) || db.inTransaction) return null;
 			return access.useShadowReads((read) => {
-				const input = activeInput(db, reservation, Date.now());
+				const input = activeInput(db, reservation, wallTime());
 				if (!input || current(read, input) !== reservation.id) return null;
 				const pending = run();
 				// A failed transaction close can prevent the caller from receiving this handle.
@@ -128,11 +131,11 @@ export function beginComparisonStore(
 				return { pending };
 			});
 		},
-		complete(reservation: Lease, result: z.infer<typeof learningJudgmentResult>, now: number) {
+		complete(reservation: Lease, result: z.infer<typeof learningJudgmentResult>, now?: number) {
 			const answer = learningJudgmentResult.parse(result);
 			return access.useShadowReads((read) => {
 				const { id, lease } = reservation;
-				const input = activeInput(db, reservation, now);
+				const input = activeInput(db, reservation, now ?? wallTime());
 				if (!input || current(read, input) !== id) return false;
 				return (
 					db

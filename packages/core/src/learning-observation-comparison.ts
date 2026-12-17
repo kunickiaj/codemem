@@ -18,6 +18,7 @@ interface SubscriptionComparison {
 	prepare(signal: AbortSignal): ReturnType<typeof preflightComparison>;
 }
 interface Comparison {
+	wallTime?: () => number;
 	through?: string;
 	repository: string;
 	memoryId: number;
@@ -102,7 +103,7 @@ async function dispatch(
 	signal: AbortSignal,
 ) {
 	if (typeof compare === "function") {
-		const lease = records.reserve(pair, Date.now());
+		const lease = records.reserve(pair);
 		if (!lease || signal.aborted) return null;
 		const proposal = await compare({ instructions, evidence, signal });
 		return {
@@ -110,12 +111,12 @@ async function dispatch(
 			answer: { proposal, reportedModel: null, inputTokens: null, outputTokens: null },
 		};
 	}
-	if (!compare.current() || !records.available(pair, Date.now())) return null;
+	if (!compare.current() || !records.available(pair)) return null;
 	const run = await compare.prepare(signal);
 	if (signal.aborted || !compare.current() || store.db.inTransaction) return null;
 	// Renew both source stamps and the preference under the writer lock. Start the
 	// single-use CLI handoff before another writer can invalidate either source.
-	const lease = records.reserve(pair, Date.now());
+	const lease = records.reserve(pair);
 	if (!lease) return null;
 	const started = records.start(lease, () => run({ instructions, evidence }));
 	if (!started) return null;
@@ -126,16 +127,8 @@ async function dispatch(
 /** One supervised comparison. Only the incoming revision is supplied by the caller. */
 export async function compareNewObservation(store: PackDeliveryStore, options: Comparison) {
 	if (!isComparisonPilotStore(store) || store.db.inTransaction) return null;
-	const {
-		repository,
-		memoryId,
-		memoryRev,
-		preferenceVersion,
-		compare,
-		provider,
-		requestedModel,
-		policyVersion,
-	} = options;
+	const { repository, memoryId, memoryRev, preferenceVersion, compare } = options;
+	const { provider, requestedModel, policyVersion } = options;
 	const signal = AbortSignal.any([options.signal, options.grant, AbortSignal.timeout(60_000)]);
 	const access = beginLearningAccess(store, repository);
 	const enabled = store.db.prepare(
@@ -156,7 +149,13 @@ export async function compareNewObservation(store: PackDeliveryStore, options: C
 	});
 	if (!request || !permitted()) return null;
 	const { from, to, evidence } = request;
-	const comparisons = beginComparisonStore(store, repository, signal, options.through);
+	const comparisons = beginComparisonStore(
+		store,
+		repository,
+		signal,
+		options.through,
+		options.wallTime,
+	);
 	const pair = { from, to, preferenceVersion, provider, requestedModel, policyVersion };
 	const started = performance.now();
 	const response = await cancellable(signal, () =>
@@ -167,15 +166,11 @@ export async function compareNewObservation(store: PackDeliveryStore, options: C
 	if (typeof compare !== "function" && !compare.current()) return null;
 	const proposal = learningProposal.safeParse(answer.proposal);
 	if (!proposal.success) return null;
-	const saved = comparisons.complete(
-		lease,
-		{
-			...answer,
-			proposal: proposal.data,
-			elapsedMs: Math.round(performance.now() - started),
-			costUsdMicros: null,
-		},
-		Date.now(),
-	);
+	const saved = comparisons.complete(lease, {
+		...answer,
+		proposal: proposal.data,
+		elapsedMs: Math.round(performance.now() - started),
+		costUsdMicros: null,
+	});
 	return saved ? { id: lease.id, from, to, proposal: proposal.data } : null;
 }

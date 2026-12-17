@@ -831,6 +831,32 @@ it.each(["grant", "off/on", "earlier", "newer", "runtime", "unavailable"])(
 	},
 );
 
+it("expires in-flight answers and retries on the scheduler's wall clock", async () => {
+	const { runtime, start, visit, run, prepare } = observerSchedule();
+	let now = Date.parse("2025-01-01T00:00:00Z");
+	runtime.clock.now = () => now;
+	const answer = run.getMockImplementation();
+	if (!answer) throw new Error("Missing fixture response");
+	run.mockImplementationOnce(async () => {
+		now += 60_000;
+		return answer();
+	});
+	const runner = start();
+	try {
+		await visit();
+		expect(run).toHaveBeenCalledTimes(1);
+		const status = store.db.prepare(
+			"SELECT attempts,retry_at,result_json IS NOT NULL AS saved FROM project_learning_comparisons",
+		);
+		expect(status.get()).toEqual({ attempts: 1, retry_at: now, saved: 0 });
+		await visit();
+		expect(prepare).toHaveBeenCalledTimes(2);
+		expect(status.get()).toEqual({ attempts: 2, retry_at: now + 60_000, saved: 1 });
+	} finally {
+		await runner.stop();
+	}
+});
+
 it("does not preflight a subscription when learning is off", async () => {
 	const { start, visit, prepare } = observerSchedule();
 	store.db.exec("UPDATE local_adaptive_learning SET enabled=0");
