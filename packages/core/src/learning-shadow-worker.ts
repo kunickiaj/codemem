@@ -7,6 +7,8 @@ import {
 	type LearningSourceRevision,
 } from "./learning-access.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import { learningConfirmationAdapter } from "./learning-confirmation.js";
+import { learningExtraction } from "./learning-extraction.js";
 import { SHADOW_LEARNING_PROCESSOR as PROCESSOR } from "./learning-retry-schema.js";
 import { beginLearningReview, confirmedLessonKey } from "./learning-review-repository.js";
 import {
@@ -14,7 +16,14 @@ import {
 	type LearningCandidate,
 	type LearningEventLink,
 } from "./learning-signals.js";
-import type { PackDeliveryGuard, PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import { learningStandingIntent } from "./learning-standing-intent.js";
+import { preflightExtraction, type Subscription } from "./learning-subscription.js";
+import {
+	beginPackDelivery,
+	type PackDeliveryGuard,
+	type PackDeliveryStore,
+} from "./pack-worker/pack-delivery-proof.js";
+import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 
 type Access = ReturnType<typeof beginLearningAccess>;
 type Revision = NonNullable<ReturnType<Access["nextRevision"]>>;
@@ -47,6 +56,7 @@ type Attempt =
 const MAX_EXCERPT = 16_384;
 const MAX_LINKS = 32;
 export const CONFIRMATION_PROCESSOR = "shadow-confirmed-revisions-v1";
+const EXTRACTION_PROCESSOR = "shadow-confirmed-extraction-v1";
 
 export interface LearningShadowOptions {
 	enabled?: boolean;
@@ -73,7 +83,13 @@ export interface LearningShadowOptions {
 }
 
 type Review = ReturnType<typeof beginLearningReview>;
-type PassOptions = LearningShadowOptions & { review?: Review };
+type PassOptions = LearningShadowOptions & {
+	review?: Review;
+	standing?: {
+		db: PackDeliveryStore["db"];
+		provider: NonNullable<LearningShadowOptions["provider"]>;
+	};
+};
 type Budget = { rows: number; signal: AbortSignal; stop: () => Stop | undefined };
 type Retry = NonNullable<ReturnType<Access["readShadowProgress"]>["retry"]>;
 type StoredRetry = Retry & { bindingStamp: string };
@@ -175,6 +191,9 @@ function activeScope(scope: LearningApplicability | undefined, at: string) {
 	if (!invalid) return scope;
 }
 
+class SubscriptionNotStarted extends Error {}
+class DispatchCancelled extends Error {}
+
 async function askProvider(
 	provider: LearningShadowOptions["provider"],
 	text: string,
@@ -186,7 +205,8 @@ async function askProvider(
 	signal.addEventListener("abort", abort, { once: true });
 	try {
 		return await Promise.race([promise, provider(text, signal)]);
-	} catch {
+	} catch (error) {
+		if (error instanceof SubscriptionNotStarted || error instanceof DispatchCancelled) throw error;
 		// Provider diagnostics may contain excerpts.
 		return "unavailable";
 	} finally {
@@ -295,9 +315,12 @@ async function attemptAttested(
 	};
 	const handoff = access.startAttestedSource(act.signal, act.excerpt, start, {
 		confirmedReceiptsOnly: options.confirmedReceiptsOnly,
+		skipProcessor: options.standing ? EXTRACTION_PROCESSOR : undefined,
 	});
 	if (!handoff) return { decision: "ignore" };
-	const decision = handoff.response ? await handoff.response : null;
+	// Start only after the attestation transaction has successfully committed.
+	const response = afterAttestation(handoff.response);
+	const decision = response ? await response : null;
 	if (budget.stop()) return { decision: "ignore" };
 	const { binding, bindingStamp, currentRetry, waiting } = handoff;
 	if (waiting && currentRetry) return { decision: "wait", binding, retry: currentRetry };
@@ -318,8 +341,12 @@ async function attemptAttested(
 	};
 }
 
+function afterAttestation(response: ReturnType<typeof startDecision>) {
+	return typeof response === "function" ? response() : response;
+}
+
 function startDecision(
-	options: LearningShadowOptions,
+	options: PassOptions,
 	budget: Budget,
 	{
 		text,
@@ -334,6 +361,10 @@ function startDecision(
 	},
 ) {
 	if (prior || waiting || budget.stop()) return null;
+	if (options.standing) {
+		const { provider } = options.standing;
+		return () => askProvider(provider, text, budget.signal);
+	}
 	if (options.confirmedReceiptsOnly) return binding.confirmationScope ? ("record" as const) : null;
 	return askProvider(options.provider, text, budget.signal);
 }
@@ -351,7 +382,7 @@ function writeClaim(
 	const scope = activeScope(work.binding.confirmationScope ?? work.applicability, work.at);
 	if (work.binding.confirmationScope && !scope) throw new Error("learning_sources_unavailable");
 	if (work.decision === "scope" && !scope) {
-		access.writeCheckpoint(checkpoint, work.binding);
+		access.writeCheckpoint(checkpoint, work.binding, { skipProcessor: work.binding.skipProcessor });
 		return;
 	}
 	const claimRevisionId = access.write({
@@ -366,7 +397,7 @@ function writeClaim(
 		const proposal = work.review.register({
 			lessonKey: confirmedLessonKey(claimRevisionId),
 			presentationKey: "confirmed-passage-v1",
-			channel: "review",
+			channel: checkpoint.processorKey === EXTRACTION_PROCESSOR ? "shadow" : "review",
 			dependencies: [
 				{
 					claimRevisionId,
@@ -387,6 +418,8 @@ function persist(
 	work: Committable,
 	checkpoint: Advance,
 ): Contribution | { kind: "retry"; retry: StoredRetry } | undefined | null {
+	if ("binding" in work && "source" in work.binding)
+		checkProcessor(work.binding, checkpoint.processorKey);
 	try {
 		const commit = () => persistDecision(access, key, work, checkpoint);
 		if ("binding" in work && "source" in work.binding)
@@ -417,7 +450,13 @@ function persistDecision(
 				retry: access.writeRetryCheckpoint(checkpoint, work.retry, work.binding, work.fallback),
 			};
 		default:
-			if (!access.writeCheckpoint(checkpoint, work.binding, { remember: true })) return;
+			if (
+				!access.writeCheckpoint(checkpoint, work.binding, {
+					remember: true,
+					skipProcessor: work.decision === "skip" ? work.binding.skipProcessor : undefined,
+				})
+			)
+				return;
 			return { kind: work.decision === "skip" ? "skipped" : "unknown", binding: work.binding };
 	}
 }
@@ -524,7 +563,13 @@ function summary(access: Access, rows: Contribution[], status: Status) {
 	return { status, coverage: currentCoverage(access, rows).coverage };
 }
 
+function checkProcessor(binding: LearningSourceProof, processorKey: string) {
+	const expected = processorKey === EXTRACTION_PROCESSOR ? processorKey : undefined;
+	if (binding.skipProcessor !== expected) throw new Error("learning_checkpoint_conflict");
+}
+
 function saveWait(access: Access, progress: Progress, revision: Revision, wait: Wait): ScanStep {
+	checkProcessor(wait.binding, progress.processorKey);
 	if (progress.cursor.retry?.bindingStamp) return { progress, wait };
 	// Bind a staged retry only after proving the current source and event.
 	const cursor = { ...progress.cursor, retry: wait.retry };
@@ -547,10 +592,10 @@ function saveWait(access: Access, progress: Progress, revision: Revision, wait: 
 	};
 }
 
-function revisionWork(access: Access, revision: Revision, options: LearningShadowOptions) {
+function revisionWork(access: Access, revision: Revision, options: PassOptions) {
 	if (options.confirmedReceiptsOnly) {
 		const key = JSON.stringify([
-			CONFIRMATION_PROCESSOR,
+			options.standing ? EXTRACTION_PROCESSOR : CONFIRMATION_PROCESSOR,
 			revision.memoryImportKey,
 			revision.memoryRev,
 		]);
@@ -589,8 +634,10 @@ async function advanceOne(
 				);
 	const status = budget.stop();
 	if (status) return { status };
-	if (work.decision === "wait") return saveWait(access, progress, revision, work);
-	const saved = save(access, revision, key, work, progress, priority !== undefined);
+	const commit = <T>(run: () => T) =>
+		options.standing ? withoutBusyWait(options.standing.db, run) : run();
+	if (work.decision === "wait") return commit(() => saveWait(access, progress, revision, work));
+	const saved = commit(() => save(access, revision, key, work, progress, priority !== undefined));
 	if (saved.done) counted.push(saved.done);
 	const wait =
 		saved.pending && work.decision === "retry"
@@ -694,7 +741,8 @@ async function runBatch(
 	try {
 		// Receipts and currently ineligible keys do not consume visible batch slots.
 		const sweeping = options.rescanEveryMs !== undefined || progress.cursor.sweepThrough;
-		const visits = sweeping ? budget.rows * 4 : Infinity;
+		const scanLimit = sweeping ? budget.rows * 4 : Infinity;
+		const visits = options.standing ? 1 : scanLimit;
 		for (let index = 0; index < visits; index++) {
 			const stop = checkBudget(access, counted, budget);
 			if (stop) return { status: stop, counted };
@@ -718,6 +766,174 @@ function limit(value: number | undefined, fallback: number, max: number) {
 	if (!Number.isSafeInteger(value) || value < 1 || value > max)
 		throw new RangeError(`learning shadow budget must be between 1 and ${max}`);
 	return value;
+}
+
+type ExtractLesson = Parameters<typeof learningExtraction>[1];
+export type DiskExtraction = ExtractLesson | { subscription: Subscription };
+type StandingPass = {
+	repository: string;
+	owner: string;
+	version: number;
+	extract: DiskExtraction;
+	signal: AbortSignal;
+	now: () => number;
+};
+
+// Restore the connection setting synchronously before yielding to the caller.
+function withoutBusyWait<T>(db: PackDeliveryStore["db"], run: () => T) {
+	if (db.inTransaction) throw new SemanticIdentityChangedError();
+	const timeout = Number(db.pragma("busy_timeout", { simple: true }));
+	db.pragma("busy_timeout = 0");
+	try {
+		return run();
+	} finally {
+		db.pragma(`busy_timeout = ${timeout}`);
+	}
+}
+
+function standingProvider(
+	store: PackDeliveryStore,
+	provider: DiskExtraction,
+	guard: PackDeliveryGuard,
+	dispatched: () => void,
+): ExtractLesson {
+	const prepare =
+		typeof provider === "function"
+			? async () => provider
+			: prepareSubscription({ ...provider.subscription });
+	function check(signal: AbortSignal) {
+		try {
+			signal.throwIfAborted();
+			withoutBusyWait(store.db, () => guard.assertCurrent());
+		} catch (cause) {
+			// A failed permission check must never consume a provider retry.
+			throw new DispatchCancelled("Standing extraction not started", { cause });
+		}
+	}
+	return async (request) => {
+		// The outer scan temporarily changes busy_timeout. Yield before any external work.
+		await Promise.resolve();
+		check(request.signal);
+		const extract = await prepare(request.signal);
+		check(request.signal);
+		dispatched();
+		return extract(request);
+	};
+}
+
+function prepareSubscription(subscription: Subscription) {
+	return (signal: AbortSignal) =>
+		preflightExtraction(subscription, signal).catch(() => {
+			throw new SubscriptionNotStarted();
+		});
+}
+
+function standingOptions(
+	store: PackDeliveryStore,
+	project: StandingPass,
+	dispatched: () => void,
+): PassOptions {
+	const { repository, owner, version, signal } = project;
+	const proof = beginPackDelivery(store);
+	const preference = store.db.prepare(
+		"SELECT 1 FROM local_adaptive_learning WHERE id=1 AND enabled=1 AND version=?",
+	);
+	const { standingGeneration } = learningStandingIntent(store);
+	let current: (() => boolean) | undefined;
+	const ownerGuard = {
+		assertCurrent() {
+			proof.assertCurrent();
+			if (signal.aborted || !preference.get(version) || (current && !current()))
+				throw new SemanticIdentityChangedError();
+		},
+	};
+	const { worker } = learningConfirmationAdapter(store, repository, ownerGuard);
+	const extraction = learningExtraction(
+		(revision) => {
+			const links = worker.trustedLinks(revision);
+			const [link] = links;
+			if (links.length !== 1 || !link?.rootInteractionId) return [];
+			const act = {
+				repositoryIdentity: repository,
+				ownerStamp: owner,
+				eventId: link.eventId,
+				rootInteractionId: link.rootInteractionId,
+				span: link.span,
+			};
+			const generation = standingGeneration(act);
+			if (generation === undefined) return [];
+			current = () => standingGeneration(act) === generation;
+			return [{ link, intent: "standing_project" }];
+		},
+		standingProvider(store, project.extract, ownerGuard, dispatched),
+	);
+	return {
+		standing: { db: store.db, provider: extraction.provider },
+		repositoryIdentity: repository,
+		ownerGuard,
+		confirmedReceiptsOnly: true,
+		trustedLinks: extraction.trustedLinks,
+		trustedApplicability: worker.trustedApplicability,
+		review: beginLearningReview(store, repository),
+		rescanEveryMs: 60_000,
+		now: project.now,
+	};
+}
+
+function startStandingPass(
+	store: PackDeliveryStore,
+	project: StandingPass,
+	deadline: AbortSignal,
+	dispatched: () => void,
+) {
+	const options = standingOptions(store, project, dispatched);
+	const access = beginLearningAccess(store, project.repository, options.ownerGuard);
+	if (!access.useShadowReads((read) => read.ownerStamp === project.owner)) return;
+	const signal = AbortSignal.any([project.signal, deadline]);
+	return runBatch(
+		access,
+		options,
+		{
+			rows: 1,
+			signal,
+			stop() {
+				if (project.signal.aborted) return "cancelled";
+				if (deadline.aborted) return "budget_exhausted";
+			},
+		},
+		EXTRACTION_PROCESSOR,
+	);
+}
+
+function sqliteBusy(error: unknown) {
+	return error instanceof Error && "code" in error && String(error.code).startsWith("SQLITE_BUSY");
+}
+
+function standingFailure(error: unknown, dispatched: boolean) {
+	if (error instanceof SubscriptionNotStarted) return "preflight_unavailable" as const;
+	if (error instanceof DispatchCancelled) return;
+	if (sqliteBusy(error)) return dispatched ? ("save_busy" as const) : undefined;
+	if (error instanceof SemanticIdentityChangedError || unavailable(error)) return;
+	throw error;
+}
+
+/** One supervised disk visit. Callers must back off on preflight, save or dispatch timeout failures. */
+export async function runStandingExtractionPass(store: PackDeliveryStore, project: StandingPass) {
+	if (store.db.memory || store.db.inTransaction || project.signal.aborted) return;
+	const deadline = AbortSignal.timeout(60_000);
+	let dispatched = false;
+	try {
+		const batch = await withoutBusyWait(store.db, () =>
+			startStandingPass(store, { ...project }, deadline, () => {
+				dispatched = true;
+			}),
+		);
+		if (batch?.counted.some((item) => item.kind === "recorded")) return "recorded" as const;
+		if (dispatched && deadline.aborted && !project.signal.aborted)
+			return "deadline_after_dispatch" as const;
+	} catch (error) {
+		return standingFailure(error, dispatched);
+	}
 }
 
 /** Keeps proof bindings inside the worker until the host finishes gathering its own inputs. */
@@ -744,6 +960,7 @@ export async function runLearningShadowPass(
 		access,
 		{
 			...options,
+			standing: undefined,
 			review: options.confirmedReceiptsOnly
 				? beginLearningReview(store, options.repositoryIdentity)
 				: undefined,

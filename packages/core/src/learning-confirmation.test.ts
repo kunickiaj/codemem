@@ -27,8 +27,14 @@ import {
 	reviewReplacement,
 } from "./learning-replacement.js";
 import { beginLearningReview } from "./learning-review-repository.js";
-import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
+import {
+	type DiskExtraction,
+	type LearningShadowOptions,
+	runLearningShadowBatch,
+	runStandingExtractionPass,
+} from "./learning-shadow-worker.js";
 import { learningStandingIntent } from "./learning-standing-intent.js";
+import * as subscriptions from "./learning-subscription.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { buildMemoryPackWithTraceAsync } from "./pack.js";
@@ -161,6 +167,152 @@ function grantedStanding() {
 	expect(grant.confirm("standing_project")).toBe(true);
 	return { item, act: grant.display.act };
 }
+
+function supervised(extract: DiskExtraction) {
+	const { item, act } = grantedStanding();
+	const version = Number(
+		store.db.prepare("SELECT version FROM local_adaptive_learning WHERE id=1").pluck().get(),
+	);
+	const project = {
+		repository: REPO,
+		owner: act.ownerStamp,
+		version,
+		extract,
+		signal: new AbortController().signal,
+		now: Date.now,
+	};
+	return { item, project, pass: () => runStandingExtractionPass(store, project) };
+}
+
+const exactLesson = JSON.stringify({ lesson: { excerpt: EXCERPT } });
+const extractionProgress = () =>
+	beginLearningAccess(store, REPO).readShadowProgress("shadow-confirmed-extraction-v1");
+
+it("dispatches once outside SQLite and keeps the supervised review separate", async () => {
+	const calls: boolean[] = [];
+	const extract = vi.fn(async () => {
+		calls.push(store.db.inTransaction);
+		return exactLesson;
+	});
+	const { pass, project } = supervised(extract);
+	const second = memory();
+	confirm(input(second));
+	expect(learningStandingIntent(store).preview(REPO, second)?.confirm("standing_project")).toBe(
+		true,
+	);
+	await runStandingExtractionPass(store, { ...project, owner: "unrelated" });
+	await runStandingExtractionPass(store, { ...project, version: project.version + 1 });
+	const ordinary = vi.fn(() => "skip" as const);
+	await runConfirmation(ordinary, { confirmedReceiptsOnly: true });
+	expect(ordinary).not.toHaveBeenCalled();
+	expect(extract).not.toHaveBeenCalled();
+	expect(await pass()).toBe("recorded");
+	expect(calls).toEqual([false]);
+	expect(extract).toHaveBeenCalledWith(
+		expect.objectContaining({ observation: JSON.stringify({ text: EXCERPT }) }),
+	);
+	expect(
+		store.db
+			.prepare("SELECT channel FROM project_learning_review_proposals ORDER BY rowid")
+			.pluck()
+			.all(),
+	).toEqual(["review", "review", "shadow"]);
+});
+
+it("does not replay a supervised abstention after a restart and sweep", async () => {
+	const extract = vi.fn(async () => JSON.stringify({ lesson: null }));
+	const { pass } = supervised(extract);
+	await pass();
+	const saved = extractionProgress().checkpoint;
+	expect(saved?.generation).toBe(1);
+	reopenStanding();
+	vi.setSystemTime(Date.now() + 61_000);
+	await pass();
+	expect(extractionProgress().checkpoint?.generation).toBe(2);
+	expect(extract).toHaveBeenCalledTimes(1);
+	expect(proposals()).toEqual([]);
+});
+
+it("backs off unavailable extraction independently and resumes with the same confirmed binding", async () => {
+	const extract = vi.fn(async () => exactLesson).mockRejectedValueOnce(new Error("offline"));
+	const { pass } = supervised(extract);
+	await pass();
+	expect(extractionProgress().retry).toMatchObject({ failures: 1, at: Date.now() + 1000 });
+	await runConfirmation(undefined, { confirmedReceiptsOnly: true });
+	await pass();
+	expect(extract).toHaveBeenCalledTimes(1);
+	vi.setSystemTime(Date.now() + 1000);
+	expect(await pass()).toBe("recorded");
+	expect(extract).toHaveBeenCalledTimes(2);
+	expect(extractionProgress().retry).toBeUndefined();
+});
+
+it("signals a cooldown when the deadline interrupts a dispatched extraction", async () => {
+	const deadline = new AbortController();
+	const { pass } = supervised(async () => {
+		deadline.abort();
+		return exactLesson;
+	});
+	const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+	try {
+		expect(await pass()).toBe("deadline_after_dispatch");
+		expect(timeout).toHaveBeenCalledWith(60_000);
+		expect(extractionProgress().checkpoint).toBeNull();
+		expect(proposals()).toEqual([]);
+	} finally {
+		timeout.mockRestore();
+	}
+});
+
+it("runs preflight outside SQLite and rechecks standing intent before sending evidence", async () => {
+	const extract = vi.fn(async () => exactLesson);
+	const { pass, item } = supervised({
+		subscription: { cli: "codex", emptyDirectory: join(directory, "unused") },
+	});
+	const transactions: boolean[] = [];
+	const preflight = vi
+		.spyOn(subscriptions, "preflightExtraction")
+		.mockRejectedValueOnce(new Error("offline"))
+		.mockImplementation(async () => {
+			transactions.push(store.db.inTransaction);
+			learningStandingIntent(store).preview(REPO, item)?.confirm("withdraw");
+			return extract;
+		});
+	try {
+		expect(await pass()).toBe("preflight_unavailable");
+		expect(extractionProgress().retry).toBeUndefined();
+		await pass();
+		expect(transactions).toEqual([false]);
+		expect(extract).not.toHaveBeenCalled();
+		expect(extractionProgress().checkpoint).toBeNull();
+	} finally {
+		preflight.mockRestore();
+	}
+});
+
+it.each(["record", "skip", "unavailable"])(
+	"discards %s after withdrawal and regrant during inference",
+	async (decision) => {
+		const pending = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		const { pass, item } = supervised(async () => {
+			started.resolve();
+			return pending.promise;
+		});
+		const result = pass();
+		await started.promise;
+		expect(store.db.inTransaction).toBe(false);
+		const intent = learningStandingIntent(store);
+		expect(intent.preview(REPO, item)?.confirm("withdraw")).toBe(true);
+		expect(intent.preview(REPO, item)?.confirm("standing_project")).toBe(true);
+		if (decision === "unavailable") pending.reject(new Error("offline"));
+		else pending.resolve(decision === "record" ? exactLesson : JSON.stringify({ lesson: null }));
+		expect(await result).toBeUndefined();
+		expect(proposals()).toEqual([]);
+		expect(extractionProgress().checkpoint).toBeNull();
+		expect(extractionProgress().retry).toBeUndefined();
+	},
+);
 
 it("requires an independent whole-act decision for the exact confirmed passage", () => {
 	const item = memory();
