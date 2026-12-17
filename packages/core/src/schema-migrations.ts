@@ -544,6 +544,24 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			) STRICT;`);
 		},
 	},
+	{
+		id: 13,
+		name: "local_learning_standing_intent",
+		up(db) {
+			db.exec(`CREATE TABLE project_learning_standing_intent (
+				event_id TEXT PRIMARY KEY REFERENCES project_learning_confirmations(event_id) ON DELETE CASCADE,
+				owner_stamp TEXT NOT NULL CHECK (length(owner_stamp) = 64),
+				generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 9007199254740991),
+				preference INTEGER NOT NULL CHECK (preference > 0),
+				binding TEXT CHECK (binding IS NULL OR length(binding) = 64)
+			) STRICT;
+			-- Ordinary SQLite writers may have foreign key enforcement disabled.
+			CREATE TRIGGER project_learning_purge_standing_intent AFTER DELETE ON project_learning_confirmations
+			BEGIN
+				DELETE FROM project_learning_standing_intent WHERE event_id = OLD.event_id;
+			END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

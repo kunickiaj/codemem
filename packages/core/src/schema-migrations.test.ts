@@ -11,6 +11,7 @@ import {
 	type SchemaMigration,
 	StoreNeedsNewerCodememError,
 } from "./schema-migrations.js";
+import { TEST_SCHEMA_BASE_DDL } from "./test-schema.generated.js";
 
 let db: InstanceType<typeof Database>;
 beforeEach(() => {
@@ -32,6 +33,65 @@ const createTable = (id: number, table: string): SchemaMigration => ({
 const first = createTable(1, "first");
 const second = createTable(2, "second");
 const third = createTable(3, "third");
+
+describe("local learning standing intent", () => {
+	it.each([0, 1])(
+		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",
+		(foreignKeys) => {
+			const directory = mkdtempSync(join(tmpdir(), "standing-intent-"));
+			const path = join(directory, "store.sqlite");
+			db.close();
+			db = new Database(path);
+			try {
+				db.exec(TEST_SCHEMA_BASE_DDL);
+				applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 12));
+				db.exec("INSERT INTO local_adaptive_learning VALUES (1, 0, 4)");
+				const confirm = db.prepare(`INSERT INTO project_learning_confirmations
+				(event_id, root_id, memory_id, memory_rev, field, span_start, span_end, kind,
+				owner_stamp, request_digest, binding_digest, revision_token, event_token, root_token, scope_json)
+				VALUES ('confirmation:' || @key, @key, @id, 1, 'title', 0, 1, 'correction',
+				@key, @key, @key, @key, @key, @key, '{}')`);
+				confirm.run({ key: "a".repeat(64), id: 1 });
+				confirm.run({ key: "b".repeat(64), id: 2 });
+				expect(tables()).not.toContain("project_learning_standing_intent");
+
+				const through13 = SCHEMA_MIGRATIONS.slice(0, 13);
+				expect(applySchemaMigrations(db, through13)).toEqual([13]);
+				expect(db.prepare("SELECT enabled, version FROM local_adaptive_learning").get()).toEqual({
+					enabled: 0,
+					version: 4,
+				});
+				expect(db.prepare("SELECT * FROM project_learning_standing_intent").all()).toEqual([]);
+				db.exec(`INSERT INTO project_learning_standing_intent (event_id, owner_stamp, generation, preference, binding)
+				SELECT event_id, owner_stamp, 1, 4, binding_digest FROM project_learning_confirmations`);
+				db.close();
+				db = new Database(path);
+				expect(applySchemaMigrations(db, through13)).toEqual([]);
+				expect(ledger().at(-1)).toEqual({ id: 13, name: "local_learning_standing_intent" });
+				const decisions = db
+					.prepare("SELECT event_id FROM project_learning_standing_intent ORDER BY event_id")
+					.pluck();
+				const keep = `confirmation:${"b".repeat(64)}`;
+				expect(decisions.all()).toEqual([`confirmation:${"a".repeat(64)}`, keep]);
+				db.pragma(`foreign_keys = ${foreignKeys}`);
+				expect(db.pragma("foreign_keys", { simple: true })).toBe(foreignKeys);
+				db.exec("DELETE FROM project_learning_confirmations WHERE memory_id = 1");
+				expect(decisions.all()).toEqual([keep]);
+				db.exec(`INSERT INTO learning_source_refs
+					(memory_id, revision_id, owner_stamp, source_stamp, source_token, event_token)
+					SELECT memory_id, '', owner_stamp, binding_digest, revision_token, event_token
+					FROM project_learning_confirmations WHERE memory_id = 2`);
+				expect(decisions.all()).toEqual([keep]);
+				db.exec("DELETE FROM learning_source_refs WHERE memory_id = 2");
+				expect(db.prepare("SELECT event_id FROM project_learning_confirmations").all()).toEqual([]);
+				expect(decisions.all()).toEqual([]);
+			} finally {
+				db.close();
+				rmSync(directory, { recursive: true });
+			}
+		},
+	);
+});
 
 describe("applySchemaMigrations", () => {
 	it("writes nothing to a store when the list is empty", () => {
