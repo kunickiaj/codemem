@@ -40,6 +40,8 @@ export interface MaintenanceWorkerLogger {
 	error(message: string): void;
 }
 
+type ProjectLearningOptions = NonNullable<Parameters<typeof createProjectLearningMaintenance>[1]>;
+
 export interface MaintenanceWorkerRuntimeOptions {
 	dbPath?: string | null;
 	configPath?: string | null;
@@ -47,6 +49,10 @@ export interface MaintenanceWorkerRuntimeOptions {
 	logger?: MaintenanceWorkerLogger;
 	/** Internal injection only. No command, config or environment setting supplies this. */
 	learningConfirmation?: LearningConfirmationMaintenanceOptions;
+	/** Only a supervised host supplies these. Ordinary startup prepares reviews alone. */
+	learningExtraction?: ProjectLearningOptions["extract"];
+	/** Runs only for a supervised extraction that records a proposal. */
+	onLearningReconciliation?: ProjectLearningOptions["onReconciliation"];
 }
 
 export type ManagedMaintenanceRunner = {
@@ -321,19 +327,40 @@ export function startMaintenanceWorkerRuntime(
 
 	runners.push(...createRetentionRunners(dbPath, syncConfig, logger, options.signal));
 	try {
-		const runtime = {
-			signal: options.signal,
-			onError: () => logger.warn("Local learning maintenance could not complete a pass"),
-		};
-		const learning = options.learningConfirmation
-			? createLearningConfirmationMaintenance(store, options.learningConfirmation, runtime)
-			: createProjectLearningMaintenance(store, runtime);
-		if (learning) runners.push(learning);
+		runners.push(...createLearningRunners(store, options, logger));
 	} catch (error) {
 		store.close();
 		throw error;
 	}
 	return superviseMaintenance(store, runners, startWalCheckpointTimer(store, logger), logger);
+}
+
+function createLearningRunners(
+	store: MemoryStore,
+	options: MaintenanceWorkerRuntimeOptions,
+	logger: MaintenanceWorkerLogger,
+): ManagedMaintenanceRunner[] {
+	const runtime = {
+		signal: options.signal,
+		onError: () => logger.warn("Local learning maintenance could not complete a pass"),
+	};
+	if (options.learningConfirmation) {
+		const runner = createLearningConfirmationMaintenance(
+			store,
+			options.learningConfirmation,
+			runtime,
+		);
+		return runner ? [runner] : [];
+	}
+	const reviews = createProjectLearningMaintenance(store, runtime);
+	if (!options.learningExtraction) return [reviews];
+	// Extraction replaces receipt processing in core, so it needs a separate runner.
+	const extraction = createProjectLearningMaintenance(store, {
+		...runtime,
+		extract: options.learningExtraction,
+		onReconciliation: options.onLearningReconciliation,
+	});
+	return [reviews, extraction];
 }
 
 function superviseMaintenance(
