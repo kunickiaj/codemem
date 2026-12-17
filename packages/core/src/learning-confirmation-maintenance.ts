@@ -2,6 +2,7 @@ import { beginLearningAccess } from "./learning-access.js";
 import { readLearningCheckpoint } from "./learning-claim-store.js";
 import { learningConfirmationAdapter } from "./learning-confirmation.js";
 import { findConfirmationCandidate } from "./learning-confirmation-store.js";
+import { learningExtraction } from "./learning-extraction.js";
 import { isLearningPilotStore } from "./learning-pilot-store.js";
 import { learningProcessorKey } from "./learning-retry-schema.js";
 import {
@@ -13,7 +14,9 @@ import {
 	type DiskExtraction,
 	idleScanPosition,
 	runStandingExtractionPass,
+	SubscriptionNotStarted,
 } from "./learning-shadow-worker.js";
+import { preflightExtraction, type Subscription } from "./learning-subscription.js";
 import {
 	prepareSupervisedReconciliation,
 	type ReconciliationReader,
@@ -99,6 +102,99 @@ export function createLearningConfirmationMaintenance(
 		signal: runtime.signal ? AbortSignal.any([runtime.signal, owner.signal]) : owner.signal,
 		clock: runtime.clock ?? systemClock,
 		onError: runtime.onError,
+	});
+}
+
+function pilotExtraction(
+	store: PackDeliveryStore,
+	repository: string,
+	events: ReadonlyMap<string, AbortSignal>,
+	subscription: Subscription,
+) {
+	const version = store.db
+		.prepare("SELECT version FROM local_adaptive_learning WHERE id=1 AND enabled=1")
+		.pluck();
+	const initial = version.get();
+	if (typeof initial !== "number") return;
+	const owner = holdOwner(store, () => version.get() === initial);
+	if (!owner) return;
+	const access = beginLearningAccess(store, repository);
+	const { worker } = learningConfirmationAdapter(store, repository, owner.guard);
+	let selected: (() => boolean) | undefined;
+	let preflightAfter = 0;
+	const extraction = learningExtraction(
+		(revision) => {
+			selected = undefined;
+			const links = worker.trustedLinks(revision);
+			const [link] = links;
+			if (links.length !== 1 || !link) return [];
+			const { eventId } = link;
+			const revocation = events.get(eventId);
+			if (!revocation || revocation.aborted) return [];
+			selected = () => access.readConfirmation(revision)?.link.eventId === eventId;
+			return [{ link, intent: "standing_project" }];
+		},
+		async (request) => {
+			const current = selected;
+			selected = undefined;
+			if (!current || store.db.inTransaction) throw new SubscriptionNotStarted();
+			const { signal } = request;
+			signal.throwIfAborted();
+			if (systemClock.now() < preflightAfter) throw new SubscriptionNotStarted();
+			const extract = await preflightExtraction(subscription, signal).catch(() => {
+				signal.throwIfAborted();
+				// A subscription outage affects the whole pilot, not the event's retry budget.
+				preflightAfter = systemClock.now() + 60_000;
+				throw new SubscriptionNotStarted();
+			});
+			signal.throwIfAborted();
+			if (store.db.inTransaction || !current()) throw new SemanticIdentityChangedError();
+			owner.guard.assertCurrent();
+			signal.throwIfAborted();
+			return extract(request);
+		},
+	);
+	return { owner, worker, extraction };
+}
+
+/** Explicit, private pilot only. Each selected confirmation requires its own preflight. */
+export function createSubscriptionLearningPilot(
+	store: PackDeliveryStore,
+	options: {
+		repositoryIdentity: string;
+		/** Abort the event's signal to withdraw it. Regrant requires a fresh pilot. */
+		standingEvents: ReadonlyMap<string, AbortSignal>;
+		subscription: Subscription;
+	},
+) {
+	if (!isLearningPilotStore(store) || !store.db.open || store.db.inTransaction) return;
+	const { repositoryIdentity } = options;
+	const standingEvents = new Map(options.standingEvents);
+	const subscription = { ...options.subscription };
+	if (subscription.cli !== "claude" && subscription.cli !== "codex") return;
+	if (
+		!standingEvents.size ||
+		typeof repositoryIdentity !== "string" ||
+		!repositoryIdentity ||
+		repositoryIdentity !== repositoryIdentity.trim()
+	)
+		return;
+	const pilot = pilotExtraction(store, repositoryIdentity, standingEvents, subscription);
+	if (!pilot) return;
+	const { owner, worker, extraction } = pilot;
+	return createLearningShadowMaintenance(store, {
+		enabled: true,
+		repositoryIdentity,
+		confirmedReceiptsOnly: true,
+		trustedLinks: extraction.trustedLinks,
+		trustedApplicability: worker.trustedApplicability,
+		confirmedExtraction: extraction.provider,
+		pilotRevocations: standingEvents,
+		ownerGuard: owner.guard,
+		signal: owner.signal,
+		clock: systemClock,
+		batchSize: 1,
+		maxRuntimeMs: 60_000,
 	});
 }
 
