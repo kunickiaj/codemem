@@ -48,6 +48,15 @@ it("adds local judgments once to a step 13 store without enabling learning", () 
 	});
 });
 
+it("installs comparison reservations once without queuing history", () => {
+	db.exec(TEST_SCHEMA_BASE_DDL);
+	const through15 = SCHEMA_MIGRATIONS.slice(0, 15);
+	applySchemaMigrations(db, through15.slice(0, 14));
+	expect(applySchemaMigrations(db, through15)).toEqual([15]);
+	expect(applySchemaMigrations(db, through15)).toEqual([]);
+	expect(db.prepare("SELECT * FROM project_learning_comparisons").all()).toEqual([]);
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",

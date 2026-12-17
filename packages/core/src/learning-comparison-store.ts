@@ -1,0 +1,113 @@
+import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
+import { beginLearningAccess } from "./learning-access.js";
+import { learningJudgmentResult } from "./learning-judgment.js";
+import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+
+const endpoint = z.strictObject({
+	id: z.number().int().positive(),
+	rev: z.number().int().positive(),
+	stamp: z.string().regex(/^[a-f0-9]{64}$/),
+});
+const label = z.string().trim().min(1).max(128);
+const inputSchema = z.strictObject({
+	from: endpoint,
+	to: endpoint,
+	preferenceVersion: z.number().int().positive(),
+	provider: label,
+	requestedModel: label,
+	policyVersion: label,
+});
+type Input = z.infer<typeof inputSchema>;
+type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
+type Lease = { id: string; lease: string };
+
+function decode<T>(schema: z.ZodType<T>, value: string) {
+	try {
+		return schema.parse(JSON.parse(value));
+	} catch {
+		// Neither parser diagnostics nor stored evidence belong in worker logs.
+		throw new Error("invalid_learning_comparison");
+	}
+}
+
+function currentId(read: Reads, input: Input) {
+	const { from, to } = input;
+	if (from.id === to.id) return null;
+	for (const ref of [from, to]) {
+		if (read.memory(ref.id)?.rev !== ref.rev || read.comparisonStamp(ref.id) !== ref.stamp)
+			return null;
+	}
+	return createHash("sha256")
+		.update(JSON.stringify(["comparison-v1", read.ownerStamp, input]))
+		.digest("hex");
+}
+
+/** Reservations and proposals share the lifetime of both preview anchors. Neither is a claim. */
+export function beginComparisonStore(
+	store: PackDeliveryStore,
+	repository: string,
+	signal: AbortSignal,
+) {
+	const { db } = store;
+	const access = beginLearningAccess(store, repository);
+	const enabled = db.prepare(
+		"SELECT 1 FROM local_adaptive_learning WHERE id=1 AND version=? AND enabled=1",
+	);
+	function current(read: Reads, input: Input) {
+		if (signal.aborted || !enabled.get(input.preferenceVersion)) return null;
+		return currentId(read, input);
+	}
+	return {
+		reserve(raw: Input, now: number) {
+			const input = inputSchema.parse(raw);
+			return access.useShadowReads((read) => {
+				const id = current(read, input);
+				if (!id) return null;
+				const lease = randomUUID();
+				// A crashed worker may retry after the lease. Older results cannot win a new lease.
+				const result = db
+					.prepare(`INSERT INTO project_learning_comparisons
+					(id,from_id,to_id,lease,retry_at,attempts,input_json)
+					VALUES (?,?,?,?,?,1,?)
+					ON CONFLICT(id) DO UPDATE SET lease=excluded.lease,retry_at=excluded.retry_at,attempts=attempts+1
+					WHERE result_json IS NULL AND retry_at<=? AND attempts<3`)
+					.run(id, input.from.id, input.to.id, lease, now + 60_000, JSON.stringify(input), now);
+				return result.changes === 1 ? { id, lease } : null;
+			});
+		},
+		complete({ id, lease }: Lease, result: z.infer<typeof learningJudgmentResult>, now: number) {
+			const answer = learningJudgmentResult.parse(result);
+			return access.useShadowReads((read) => {
+				const row = db
+					.prepare<
+						[string, string, number],
+						{ input_json: string }
+					>(`SELECT input_json FROM project_learning_comparisons
+					WHERE id=? AND lease=? AND retry_at>? AND result_json IS NULL`)
+					.get(id, lease, now);
+				if (!row || current(read, decode(inputSchema, row.input_json)) !== id) return false;
+				return (
+					db
+						.prepare("UPDATE project_learning_comparisons SET result_json=? WHERE id=? AND lease=?")
+						.run(JSON.stringify(answer), id, lease).changes === 1
+				);
+			});
+		},
+		replay(id: string) {
+			return access.useShadowReads((read) => {
+				const row = db
+					.prepare<
+						[string],
+						{ input_json: string; result_json: string }
+					>(`SELECT input_json,result_json
+					FROM project_learning_comparisons WHERE id=? AND result_json IS NOT NULL`)
+					.get(id);
+				if (!row) return null;
+				const input = decode(inputSchema, row.input_json);
+				if (current(read, input) !== id) return null;
+				return { input, result: decode(learningJudgmentResult, row.result_json) };
+			});
+		},
+	};
+}

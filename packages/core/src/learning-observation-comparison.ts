@@ -1,7 +1,8 @@
 import { beginLearningAccess } from "./learning-access.js";
 import { similarity, terms, timestamp } from "./learning-candidate-ranking.js";
+import { beginComparisonStore } from "./learning-comparison-store.js";
 import { learningProposal } from "./learning-judgment.js";
-import { isLearningPilotStore } from "./learning-pilot-store.js";
+import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
@@ -11,6 +12,9 @@ interface Comparison {
 	memoryId: number;
 	memoryRev: number;
 	preferenceVersion: number;
+	provider: string;
+	requestedModel: string;
+	policyVersion: string;
 	/** Explicit permission for this synthetic repository, independent of capture. */
 	grant: AbortSignal;
 	signal: AbortSignal;
@@ -66,10 +70,31 @@ function passage({ title, body_text }: Observation) {
 	return { title, body: body_text };
 }
 
+// A provider may ignore cancellation. Its late resolution must never reach storage.
+async function dispatch(compare: Comparison["compare"], evidence: string, signal: AbortSignal) {
+	const cancelled = Promise.withResolvers<null>();
+	const stop = () => cancelled.resolve(null);
+	signal.addEventListener("abort", stop, { once: true });
+	try {
+		return await Promise.race([compare({ instructions, evidence, signal }), cancelled.promise]);
+	} finally {
+		signal.removeEventListener("abort", stop);
+	}
+}
+
 /** One supervised comparison. Only the incoming revision is supplied by the caller. */
 export async function compareNewObservation(store: PackDeliveryStore, options: Comparison) {
-	if (!isLearningPilotStore(store) || store.db.inTransaction) return null;
-	const { repository, memoryId, memoryRev, preferenceVersion, compare } = options;
+	if (!isComparisonPilotStore(store) || store.db.inTransaction) return null;
+	const {
+		repository,
+		memoryId,
+		memoryRev,
+		preferenceVersion,
+		compare,
+		provider,
+		requestedModel,
+		policyVersion,
+	} = options;
 	const signal = AbortSignal.any([options.signal, options.grant, AbortSignal.timeout(60_000)]);
 	const access = beginLearningAccess(store, repository);
 	const enabled = store.db.prepare(
@@ -90,17 +115,28 @@ export async function compareNewObservation(store: PackDeliveryStore, options: C
 	});
 	if (!request || !permitted()) return null;
 	const { from, to, evidence } = request;
-	const answer = await compare({ instructions, evidence, signal });
+	const comparisons = beginComparisonStore(store, repository, signal);
+	const lease = comparisons.reserve(
+		{ from, to, preferenceVersion, provider, requestedModel, policyVersion },
+		Date.now(),
+	);
+	if (!lease || !permitted()) return null;
+	const started = performance.now();
+	const answer = await dispatch(compare, evidence, signal);
 	if (signal.aborted || store.db.inTransaction) return null;
 	const proposal = learningProposal.safeParse(answer);
 	if (!proposal.success) return null;
-	return access.useShadowReads((read) => {
-		if (
-			!permitted() ||
-			read.comparisonStamp(from.id) !== from.stamp ||
-			read.comparisonStamp(to.id) !== to.stamp
-		)
-			return null;
-		return { from, to, proposal: proposal.data };
-	});
+	const saved = comparisons.complete(
+		lease,
+		{
+			proposal: proposal.data,
+			reportedModel: null,
+			elapsedMs: Math.round(performance.now() - started),
+			inputTokens: null,
+			outputTokens: null,
+			costUsdMicros: null,
+		},
+		Date.now(),
+	);
+	return saved ? { id: lease.id, from, to, proposal: proposal.data } : null;
 }

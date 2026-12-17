@@ -13,9 +13,15 @@ import {
 } from "./learning-capture.js";
 import { rewindCaptureCheck, rewindCorrections } from "./learning-capture-fixtures.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import { createComparisonMaintenance } from "./learning-comparison-maintenance.js";
+import { beginComparisonStore } from "./learning-comparison-store.js";
 import { beginLearningJudgments, learningProposal } from "./learning-judgment.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
-import { openLearningPilotStore } from "./learning-pilot-store.js";
+import {
+	createComparisonPilot,
+	isLearningPilotStore,
+	openLearningPilotStore,
+} from "./learning-pilot-store.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
@@ -158,12 +164,233 @@ function comparisonFixture(shape: "ordinary" | "pilot" = "pilot") {
 		memoryId,
 		memoryRev: 1,
 		preferenceVersion: 3,
+		provider: "synthetic",
+		requestedModel: "fixture",
+		policyVersion: "1",
 		grant: grant.signal,
 		signal: new AbortController().signal,
 		compare,
 	};
 	return { old, options, grant, proposal };
 }
+
+function comparisonSchedule(shape: "pilot" | "ordinary" = "pilot") {
+	const { options, proposal, grant } = comparisonFixture(shape);
+	store.db.exec("DELETE FROM memory_items WHERE import_key='future'");
+	let next: (() => Promise<void>) | undefined;
+	const clock = {
+		now: () => Date.now(),
+		schedule(_delay: number, job: () => Promise<void>) {
+			next = job;
+			return () => {
+				next = undefined;
+			};
+		},
+	};
+	const onError = vi.fn();
+	function start() {
+		const runner = createComparisonMaintenance(store, {
+			...options,
+			clock,
+			onError,
+			since: "2026-01-04T00:00:00.000Z",
+		});
+		if (!runner) throw new Error("Expected pilot schedule");
+		runner.start();
+		return runner;
+	}
+	function tick() {
+		const job = next;
+		if (!job) throw new Error("Expected scheduled comparison");
+		next = undefined;
+		return job();
+	}
+	return { options, proposal, start, tick, onError, grant };
+}
+
+it("automatically compares a new revision once across disk and schedule restarts", async () => {
+	store.close();
+	const open = createComparisonPilot(directory);
+	store = open();
+	expect(isLearningPilotStore(store)).toBe(false);
+	const { options, start, tick, proposal } = comparisonSchedule("ordinary");
+	const first = start();
+	await tick();
+	await first.stop();
+	store.close();
+	store = open();
+	const second = start();
+	await tick();
+	await second.stop();
+	expect(options.compare).toHaveBeenCalledTimes(1);
+	const id = store.db
+		.prepare<[], string>("SELECT id FROM project_learning_comparisons")
+		.pluck()
+		.get();
+	if (!id) throw new Error("Expected saved comparison");
+	const records = beginComparisonStore(store, REPO, options.signal);
+	expect(records.replay(id)).toMatchObject({
+		result: { proposal, costUsdMicros: null, reportedModel: null },
+	});
+	store.db.exec("UPDATE local_adaptive_learning SET enabled=0, version=4");
+	expect(records.replay(id)).toBeNull();
+});
+
+it("does not schedule comparisons on an ordinary disk store", () => {
+	const { start } = comparisonSchedule("ordinary");
+	expect(start).toThrow("Expected pilot schedule");
+});
+
+it.each(["opt-out", "grant withdrawal"])(
+	"does not save a scheduled response after %s",
+	async (change) => {
+		const { options, start, tick, proposal, grant } = comparisonSchedule();
+		const pending = Promise.withResolvers<typeof proposal>();
+		options.compare.mockReturnValueOnce(pending.promise);
+		const runner = start();
+		const active = tick();
+		expect(options.compare).toHaveBeenCalledTimes(1);
+		if (change === "opt-out")
+			store.db.exec("UPDATE local_adaptive_learning SET enabled=0,version=4");
+		else grant.abort();
+		pending.resolve(proposal);
+		await active;
+		await runner.stop();
+		expect(
+			store.db.prepare("SELECT result_json FROM project_learning_comparisons").pluck().get(),
+		).toBeNull();
+	},
+);
+
+it("compares a newly committed observation even when a previous result is malformed", async () => {
+	const { options, start, tick } = comparisonSchedule();
+	const runner = start();
+	await tick();
+	const row = store.db
+		.prepare<[], { id: string }>("SELECT id FROM project_learning_comparisons")
+		.get();
+	if (!row) throw new Error("Expected saved comparison");
+	store.db.exec("UPDATE project_learning_comparisons SET result_json='sensitive broken result'");
+	const records = beginComparisonStore(store, REPO, options.signal);
+	expect(() => records.replay(row.id)).toThrow(/^invalid_learning_comparison$/);
+	store.db.transaction(() => {
+		source("incoming");
+		store.db.exec(`UPDATE memory_items SET title='New policy',body_text='Required TypeScript test jobs',
+			created_at='2026-01-06T00:00:00.000Z',updated_at='2026-01-06T00:00:00.000Z' WHERE import_key='incoming'`);
+	})();
+	await tick();
+	await runner.stop();
+	expect(options.compare).toHaveBeenCalledTimes(2);
+	expect(options.compare.mock.calls[1]?.[0].evidence).toContain("New policy");
+});
+
+it("stops a pending comparison even if the provider ignores the signal", async () => {
+	const { options, start, tick, proposal } = comparisonSchedule();
+	const pending = Promise.withResolvers<typeof proposal>();
+	options.compare.mockReturnValueOnce(pending.promise);
+	const runner = start();
+	const active = tick();
+	expect(options.compare).toHaveBeenCalledTimes(1);
+	await runner.stop();
+	pending.resolve(proposal);
+	await active;
+	expect(
+		store.db.prepare("SELECT result_json FROM project_learning_comparisons").pluck().get(),
+	).toBeNull();
+});
+
+it("backs off after a failed call and retries after a restart without duplicate dispatch", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const { options, start, tick, onError } = comparisonSchedule();
+	options.compare.mockRejectedValueOnce(new Error("synthetic failure"));
+	const runner = start();
+	await tick();
+	expect(onError).toHaveBeenCalledWith();
+	await runner.stop();
+	const retry = start();
+	await tick();
+	expect(options.compare).toHaveBeenCalledTimes(1);
+	vi.advanceTimersByTime(60_001);
+	await tick();
+	await tick();
+	await retry.stop();
+	expect(options.compare).toHaveBeenCalledTimes(2);
+	expect(
+		store.db
+			.prepare("SELECT attempts FROM project_learning_comparisons WHERE result_json IS NOT NULL")
+			.pluck()
+			.get(),
+	).toBe(2);
+});
+
+function diskComparison() {
+	const { old, options, proposal } = comparisonFixture("ordinary");
+	const access = beginLearningAccess(store, REPO);
+	const pair = access.useShadowReads((read) => {
+		const ref = (id: number) => {
+			const stamp = read.comparisonStamp(id);
+			if (!stamp) throw new Error("Expected comparison source");
+			return { id, rev: 1, stamp };
+		};
+		return {
+			from: ref(options.memoryId),
+			to: ref(old),
+			provider: options.provider,
+			requestedModel: options.requestedModel,
+			policyVersion: options.policyVersion,
+			preferenceVersion: options.preferenceVersion,
+		};
+	});
+	const result = {
+		proposal: learningProposal.parse(proposal),
+		elapsedMs: 10,
+		reportedModel: null,
+		inputTokens: null,
+		outputTokens: null,
+		costUsdMicros: null,
+	};
+	const records = beginComparisonStore(store, REPO, options.signal);
+	const lease = records.reserve(pair, 0);
+	if (!lease) throw new Error("Expected lease");
+	return { pair, result, records, lease, signal: options.signal };
+}
+
+it("retains a single proposal across disk reopen and rejects stale lease completions", () => {
+	const { pair, result, records, lease, signal } = diskComparison();
+	expect(records.reserve(pair, 59_999)).toBeNull();
+	expect(records.complete(lease, result, 60_000)).toBe(false);
+	const replacement = records.reserve(pair, 60_000);
+	if (!replacement) throw new Error("Missing retry");
+	expect(records.complete(lease, result, 60_001)).toBe(false);
+	expect(records.complete(replacement, result, 60_001)).toBe(true);
+	reopenCaptureStore("legacy");
+	const reopened = beginComparisonStore(store, REPO, signal);
+	expect(reopened.replay(lease.id)).toEqual({ input: pair, result });
+	expect(reopened.reserve(pair, 180_000)).toBeNull();
+	expect(beginComparisonStore(store, "other/repository", signal).replay(lease.id)).toBeNull();
+});
+
+it("limits repeated provider attempts per pair and policy", () => {
+	const { records, pair } = diskComparison();
+	expect(records.reserve(pair, 60_000)).not.toBeNull();
+	expect(records.reserve(pair, 120_000)).not.toBeNull();
+	expect(records.reserve(pair, 180_000)).toBeNull();
+	expect(records.reserve({ ...pair, policyVersion: "2" }, 180_000)).not.toBeNull();
+});
+
+it.each(["old", "new"])("purges a comparison when a raw writer erases %s", (key) => {
+	const { records, lease, result } = diskComparison();
+	expect(records.complete(lease, result, 1)).toBe(true);
+	const raw = new Database(path);
+	try {
+		raw.pragma("foreign_keys = OFF");
+		raw.pragma("recursive_triggers = OFF");
+		raw.prepare("DELETE FROM memory_items WHERE import_key=?").run(key);
+		expect(raw.prepare("SELECT * FROM project_learning_comparisons").all()).toEqual([]);
+	} finally {
+		raw.close();
+	}
+});
 
 it("does not dispatch from an ordinary store even when learning is enabled", async () => {
 	const { options } = comparisonFixture("ordinary");
