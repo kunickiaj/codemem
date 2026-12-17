@@ -1,0 +1,254 @@
+import { randomUUID } from "node:crypto";
+import * as core from "@codemem/core";
+import { buildViewerIdentityTarget, MemoryStore } from "@codemem/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type CheckoutSnapshot, checkoutAttempts } from "./checkout-attempts.js";
+import { packTransportRoutes } from "./pack.js";
+
+const sessionID = "chat";
+const location = { root: "/checkout", directory: "/checkout/sub" };
+const facts = { version: "fixture-only" };
+let store: MemoryStore;
+
+beforeEach(() => {
+	store = new MemoryStore(":memory:");
+});
+afterEach(() => {
+	store.close();
+});
+
+function payload(id = randomUUID(), session = sessionID) {
+	return {
+		context: "recall candidate",
+		cwd: location.root,
+		db_path: store.dbPath,
+		identity_target: buildViewerIdentityTarget(),
+		attempt: { attempt_id: id, source: "opencode", source_session_id: session },
+		automatic_context: { source: "opencode", host_session_id: session },
+	};
+}
+
+function post(checkout?: CheckoutSnapshot, body: unknown = payload()) {
+	return packTransportRoutes(() => store, { checkout }).request("/api/pack", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	});
+}
+
+async function pack(checkout?: CheckoutSnapshot, body?: unknown) {
+	const response = await post(checkout, body);
+	expect(response.status).toBe(200);
+	return response.json();
+}
+
+function fixture() {
+	const read = vi.fn((_session: string) => facts);
+	const bound = vi.fn();
+	const turns = checkoutAttempts(store, location, read, bound);
+	function prepare(session = sessionID) {
+		turns.prepare(session);
+		turns.sample(session, facts);
+	}
+	return { ...turns, prepare, read, bound };
+}
+
+describe("checkout evidence for traced packs", () => {
+	it("freezes eligibility before parsing without consuming a late sample", async () => {
+		const turns = fixture();
+		const pending = pack(turns.snapshot);
+		turns.prepare();
+		await pending;
+		expect(turns.read).not.toHaveBeenCalled();
+		const id = randomUUID();
+		await pack(turns.snapshot, payload(id));
+		expect(turns.sample(sessionID, facts)).toBe(id);
+		expect(turns.sample(sessionID, facts)).toBeUndefined();
+	});
+
+	it("requires the prepared session, store and checkout directory", async () => {
+		const turns = fixture();
+		turns.prepare();
+		const foreign = new MemoryStore(":memory:");
+		try {
+			const bind = turns.snapshot();
+			expect(
+				bind?.(foreign, {
+					sessionID,
+					attemptId: randomUUID(),
+					cwd: location.root,
+					context: { source: "opencode", hostSessionId: sessionID },
+				}),
+			).toBeUndefined();
+		} finally {
+			foreign.close();
+		}
+		await pack(turns.snapshot, payload(randomUUID(), "another"));
+		await pack(turns.snapshot, { ...payload(), cwd: "/checkout/other" });
+		expect(turns.read).not.toHaveBeenCalled();
+		const attemptId = randomUUID();
+		await pack(turns.snapshot, { ...payload(attemptId), cwd: location.directory });
+		expect(turns.bound).toHaveBeenCalledExactlyOnceWith({ sessionID, attemptId });
+	});
+
+	it("requires explicit matched targets and matching OpenCode metadata", async () => {
+		const bind = vi.fn();
+		const snapshot = () => bind;
+		const body = payload();
+		for (const overrides of [
+			{ db_path: undefined },
+			{ identity_target: null },
+			{ automatic_context: undefined },
+			{ automatic_context: { ...body.automatic_context, host_session_id: "another" } },
+			{ automatic_context: { ...body.automatic_context, source: "other" } },
+			{ attempt: { ...body.attempt, source: "other" } },
+			{ attempt: null },
+		]) {
+			await pack(snapshot, { ...payload(), ...overrides });
+		}
+		expect((await post(snapshot, { ...body, db_path: "/foreign.sqlite" })).status).toBe(409);
+		expect((await post(snapshot, { ...body, identity_target: {} })).status).toBe(409);
+		expect(bind).not.toHaveBeenCalled();
+	});
+
+	it.each(["changed", "invalidated", "replaced", "cleared"] as const)(
+		"rejects a turn %s after binding starts",
+		async (scenario) => {
+			const turns = fixture();
+			turns.prepare();
+			const snapshot: CheckoutSnapshot = () => {
+				const bind = turns.snapshot();
+				return (owner, request) => {
+					const finish = bind?.(owner, request);
+					const change = {
+						changed: () => turns.read.mockReturnValue({ ...facts }),
+						invalidated: () => turns.invalidate(sessionID),
+						replaced: turns.prepare,
+						cleared: turns.clear,
+					};
+					change[scenario]();
+					return finish;
+				};
+			};
+			await pack(snapshot);
+			expect(turns.read).toHaveBeenCalledWith(sessionID);
+			expect(turns.bound).not.toHaveBeenCalled();
+			expect(turns.sample(sessionID, facts)).toBeUndefined();
+		},
+	);
+});
+
+describe("checkout binding after ledger insertion", () => {
+	it("reports a comparison to the observer without returning the candidate", async () => {
+		const ordinary = await pack();
+		const attemptId = randomUUID();
+		const evidence = { repositoryIdentity: "fixture/engine", version: "4.1.11" };
+		const result = {
+			sessionID,
+			attemptId,
+			baseline: { pack_text: ordinary.pack_text, item_ids: ordinary.item_ids },
+			candidate: { pack_text: "Evaluation only", item_ids: [42] },
+		};
+		const compare = vi.fn(() => result);
+		const begin = vi.spyOn(core, "beginCheckoutComparison").mockReturnValue(compare);
+		try {
+			const observer = vi.fn();
+			const turns = checkoutAttempts(store, location, () => evidence, undefined, observer);
+			turns.prepare(sessionID);
+			turns.sample(sessionID, evidence);
+			expect(await pack(turns.snapshot, payload(attemptId))).toEqual(ordinary);
+			expect(begin).toHaveBeenCalledExactlyOnceWith(
+				store,
+				{ source: "opencode", hostSessionId: sessionID },
+				attemptId,
+			);
+			expect(compare).toHaveBeenCalledExactlyOnceWith(
+				expect.any(Object),
+				evidence,
+				expect.any(Function),
+			);
+			expect(observer).toHaveBeenCalledExactlyOnceWith(result);
+		} finally {
+			begin.mockRestore();
+		}
+	});
+
+	it.each(["attemptId", "sessionID"])("checks the inserted %s independently", async (key) => {
+		const turns = fixture();
+		turns.prepare();
+		turns.prepare("other");
+		const snapshot: CheckoutSnapshot = () => {
+			const bind = turns.snapshot();
+			return (owner, request) => bind?.(owner, { ...request, [key]: "other" });
+		};
+		await pack(snapshot);
+		expect(turns.read).toHaveBeenCalledOnce();
+		expect(turns.bound).not.toHaveBeenCalled();
+	});
+
+	it("keeps different sessions separate when their finishes run in reverse", async () => {
+		const turns = fixture();
+		turns.prepare();
+		turns.prepare("second");
+		const first = randomUUID();
+		const second = randomUUID();
+		const finishes: Array<() => void> = [];
+		const snapshot: CheckoutSnapshot = () => {
+			const bind = turns.snapshot();
+			return (owner, request) => {
+				const finish = bind?.(owner, request);
+				return (result, artifacts) => {
+					finishes.push(() => finish?.(result, artifacts));
+				};
+			};
+		};
+		await pack(snapshot, payload(first));
+		await pack(snapshot, payload(second, "second"));
+		for (const finish of finishes.reverse()) finish();
+		expect(turns.sample(sessionID, facts)).toBe(first);
+		expect(turns.sample("second", facts)).toBe(second);
+	});
+
+	it("claims only one attempt and rejects a ledger replay even on a new turn", async () => {
+		const turns = fixture();
+		const attemptId = randomUUID();
+		const body = payload(attemptId);
+		turns.prepare();
+		await pack(turns.snapshot, body);
+		await pack(turns.snapshot);
+		expect(turns.sample(sessionID, facts)).toBe(attemptId);
+		turns.prepare();
+		const replay = await pack(turns.snapshot, body);
+		expect(replay).not.toHaveProperty("ledger_outcome");
+		expect(turns.sample(sessionID, facts)).toBeUndefined();
+		turns.prepare();
+		const conflict = await pack(turns.snapshot, { ...body, context: "different query" });
+		expect(conflict.ledger_outcome).toMatchObject({ ok: false, reason: "idempotency_conflict" });
+		expect(turns.bound).toHaveBeenCalledExactlyOnceWith({ sessionID, attemptId });
+	});
+
+	it.each(["snapshot", "bind", "finish", "async finish", "observer", "async observer"])(
+		"delivers the ordinary response when the %s fails",
+		async (stage) => {
+			const ordinary = await pack();
+			expect(ordinary.ledger_artifact_fingerprint).toEqual(expect.any(String));
+			const turns = fixture();
+			turns.prepare();
+			const fail = vi.fn((): never => {
+				throw new Error("optional callback failed");
+			});
+			const reject = async () => fail();
+			if (stage === "observer") turns.bound.mockImplementation(fail);
+			if (stage === "async observer") turns.bound.mockImplementation(reject);
+			const snapshot: CheckoutSnapshot = () => {
+				if (stage === "snapshot") return fail();
+				if (stage === "bind") return fail;
+				if (stage === "finish") return () => fail;
+				if (stage === "async finish") return () => reject;
+				return turns.snapshot();
+			};
+			expect(await pack(snapshot)).toEqual(ordinary);
+			expect(fail).toHaveBeenCalledOnce();
+		},
+	);
+});
