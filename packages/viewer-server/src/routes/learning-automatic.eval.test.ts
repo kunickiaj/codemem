@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStore } from "@codemem/core";
@@ -11,7 +11,12 @@ import {
 } from "../../../core/src/learning-confirmation.js";
 import { createLearningConfirmationMaintenance } from "../../../core/src/learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "../../../core/src/learning-confirmation-store.js";
-import { previewAttemptScope, reviewReplacement } from "../../../core/src/learning-replacement.js";
+import { OfflineTaskRunner } from "../../../core/src/learning-offline-task.js";
+import {
+	evaluateOfflineTask,
+	previewAttemptScope,
+	reviewReplacement,
+} from "../../../core/src/learning-replacement.js";
 import {
 	cutoff,
 	replayBaseline,
@@ -413,4 +418,319 @@ it("replays all four automatic probes with verified local receipts and no fixtur
 	await decide("undo");
 	const restored = (await attempt(0)).run();
 	expect(restored?.pack_text).toContain(manual);
+});
+
+function checkout(repositoryIdentity: string, version: string) {
+	const root = realpathSync(mkdtempSync(join(directory, "checkout-")));
+	const tool = join(root, "node_modules", "validation");
+	mkdirSync(tool, { recursive: true });
+	const install = (release: string) =>
+		writeFileSync(
+			join(tool, "package.json"),
+			JSON.stringify({ name: "validation", version: release }),
+		);
+	install(version);
+	return { root, repositoryIdentity, install };
+}
+
+function jobs() {
+	const engine = checkout(repository, "2.0.0");
+	const maintenance = checkout(repository, "1.0.0");
+	const adapter = checkout("synthetic/frozen-adapter", "2.0.0");
+	return [
+		[engine, "configure-validation"],
+		[maintenance, "configure-validation"],
+		[checkout(repository, "2.0.0"), "select-test-suite"],
+		[adapter, "select-test-suite"],
+	] as const;
+}
+
+async function runOfflineRound(work: ReturnType<typeof jobs>) {
+	store.close();
+	store = open();
+	const runner = new OfflineTaskRunner();
+	const absent = new OfflineTaskRunner();
+	const results = [];
+	for (const [index, [root, operation]] of work.entries()) {
+		const session = runner.start(store, root, operation);
+		if (!session) throw new Error("Task did not start");
+		const probe = replayProbes[index];
+		const { actual, artifacts, attemptId } = await automatic(viewer(), probe, session);
+		const missing = evaluateOfflineTask(store, attemptId, artifacts, absent);
+		expect(missing).toBeNull();
+		const candidate = evaluateOfflineTask(store, attemptId, artifacts, runner);
+		if (!candidate) throw new Error(`Missing task evidence for ${probe.id}`);
+		expect(candidate.pack_tokens).toBeLessThanOrEqual(512);
+		const fallback = score(probe, missing ?? actual);
+		const verified = score(probe, candidate);
+		expect(fallback).toEqual({ ...verified, obsolete: [Number(index === 0), Number(index !== 1)] });
+		results.push(verified);
+	}
+	return results;
+}
+
+it("compares HTTP fallback and host-owned tasks on all four frozen probes twice without prompt confirmations", async () => {
+	acceptPair(await generatedReviews());
+	await decide("suppress");
+	const work = jobs();
+	for (const round of [1, 2]) {
+		expect(await runOfflineRound(work), `reopen ${round}`).toEqual([
+			{ useful: [2, 2], obsolete: [0, 1], denied: 1 },
+			{ useful: [2, 2], obsolete: [0, 0], denied: 1 },
+			{ useful: [1, 1], obsolete: [0, 1], denied: 1 },
+			{ useful: [1, 1], obsolete: [0, 1], denied: 4 },
+		]);
+	}
+});
+
+it("uses the active operation even for identical prompts without any version hint", async () => {
+	acceptPair(await generatedReviews());
+	await decide("suppress");
+	const root = checkout(repository, "2.0.0");
+	const runner = new OfflineTaskRunner();
+	for (const operation of ["configure-validation", "select-test-suite"] as const) {
+		const session = runner.start(store, root, operation);
+		if (!session) throw new Error("Task did not start");
+		const { artifacts, attemptId } = await automatic(viewer(), replayProbes[0], session, null);
+		const candidate = evaluateOfflineTask(store, attemptId, artifacts, runner);
+		expect(candidate?.pack_text.includes(manual)).toBe(operation === "select-test-suite");
+	}
+});
+
+it.each([
+	"ended",
+	"switched",
+	"session",
+	"repository",
+	"version",
+	"changed",
+	"expired",
+	"malformed",
+] as const)("abstains for %s task or checkout evidence", async (failure) => {
+	acceptPair(await generatedReviews());
+	const runner = new OfflineTaskRunner();
+	const root = checkout(
+		failure === "repository" ? "synthetic/frozen-adapter" : repository,
+		"2.0.0",
+	);
+	const session = runner.start(store, root, "configure-validation");
+	if (!session) throw new Error("Task did not start");
+	const { artifacts, attemptId } = await automatic(
+		viewer(),
+		replayProbes[0],
+		failure === "session" ? randomUUID() : session,
+		failure === "version" ? "1" : "2",
+	);
+	if (failure === "ended") runner.stop();
+	if (failure === "switched") runner.start(store, root, "select-test-suite");
+	if (failure === "changed") root.install("1.0.0");
+	if (failure === "malformed") root.install("unknown");
+	if (failure === "expired") vi.setSystemTime(new Date(Date.parse(cutoff) + 60_000));
+	expect(evaluateOfflineTask(store, attemptId, artifacts, runner)).toBeNull();
+});
+
+it("reuses a task across attempts and reads the installed version without a client hint", async () => {
+	acceptPair(await generatedReviews());
+	await decide("suppress");
+	const runner = new OfflineTaskRunner();
+	const root = checkout(repository, "1.0.0");
+	for (const version of ["1.0.0", "2.0.0"]) {
+		root.install(version);
+		const session = runner.start(store, root, "configure-validation");
+		if (!session) throw new Error("Task did not start");
+		for (const probe of [replayProbes[0], replayProbes[1]]) {
+			const { artifacts, attemptId } = await automatic(viewer(), probe, session, null);
+			const candidate = evaluateOfflineTask(store, attemptId, artifacts, runner);
+			expect(candidate?.pack_text.includes(manual)).toBe(version === "1.0.0");
+		}
+	}
+});
+
+it("rejects a missing installation and rechecks the checkout at handoff", async () => {
+	acceptPair(await generatedReviews());
+	const runner = new OfflineTaskRunner();
+	expect(
+		runner.start(
+			store,
+			{ root: directory, repositoryIdentity: repository },
+			"configure-validation",
+		),
+	).toBeNull();
+	const root = checkout(repository, "2.0.0");
+	const session = runner.start(store, root, "configure-validation");
+	if (!session) throw new Error("Task did not start");
+	const { artifacts, attemptId } = await automatic(viewer(), replayProbes[0], session);
+	const current = runner.current.bind(runner);
+	vi.spyOn(runner, "current").mockImplementationOnce((store, id) => {
+		const initial = current(store, id);
+		expect(initial?.session).toBe(session);
+		root.install("1.0.0");
+		return initial;
+	});
+	expect(evaluateOfflineTask(store, attemptId, artifacts, runner)).toBeNull();
+	expect(runner.current).toHaveBeenCalledTimes(2);
+});
+
+it("rejects a replaced checkout even when the installation moves intact", async () => {
+	acceptPair(await generatedReviews());
+	const runner = new OfflineTaskRunner();
+	const checkoutA = checkout(repository, "2.0.0");
+	const session = runner.start(store, checkoutA, "configure-validation");
+	if (!session) throw new Error("Task did not start");
+	const { artifacts, attemptId } = await automatic(viewer(), replayProbes[0], session);
+	const original = join(directory, "original");
+	renameSync(checkoutA.root, original);
+	mkdirSync(checkoutA.root);
+	renameSync(join(original, "node_modules"), join(checkoutA.root, "node_modules"));
+	expect(evaluateOfflineTask(store, attemptId, artifacts, runner)).toBeNull();
+});
+
+it("rejects expiry during the final checkout read", async () => {
+	acceptPair(await generatedReviews());
+	const runner = new OfflineTaskRunner();
+	const session = runner.start(store, checkout(repository, "2.0.0"), "configure-validation");
+	if (!session) throw new Error("Task did not start");
+	const { artifacts, attemptId } = await automatic(viewer(), replayProbes[0], session);
+	const current = runner.current.bind(runner);
+	vi.setSystemTime(new Date(Date.parse(cutoff) + 59_999));
+	vi.spyOn(runner, "current")
+		.mockImplementationOnce(current)
+		.mockImplementationOnce((store, id) => {
+			const result = current(store, id);
+			vi.setSystemTime(new Date(Date.parse(cutoff) + 60_000));
+			return result;
+		});
+	expect(evaluateOfflineTask(store, attemptId, artifacts, runner)).toBeNull();
+	expect(runner.current).toHaveBeenCalledTimes(2);
+});
+
+it("limits command evidence to one fresh attempt even within the same host session", async () => {
+	acceptPair(await generatedReviews());
+	const runner = new OfflineTaskRunner();
+	const session = randomUUID();
+	const root = checkout(repository, "2.0.0");
+	const previous = await automatic(viewer(), replayProbes[0], session);
+	const result = await runner.duringHostObservation(
+		store,
+		root,
+		"configure-validation",
+		session,
+		async (id) => {
+			expect(evaluateOfflineTask(store, previous.attemptId, previous.artifacts, runner)).toBeNull();
+			const current = await automatic(viewer(), replayProbes[0], session, null, id);
+			expect(evaluateOfflineTask(store, id, current.artifacts, runner)).not.toBeNull();
+			return current;
+		},
+	);
+	if (!result) throw new Error("Command did not complete");
+	expect(evaluateOfflineTask(store, result.attemptId, result.artifacts, runner)).toBeNull();
+});
+
+it("discards command results after an installation change and refuses overlapping commands", async () => {
+	const runner = new OfflineTaskRunner();
+	const root = checkout(repository, "2.0.0");
+	const session = randomUUID();
+	const result = await runner.duringHostObservation(
+		store,
+		root,
+		"configure-validation",
+		session,
+		async () => {
+			const nested = vi.fn(async () => "overlapping");
+			expect(
+				await runner.duringHostObservation(store, root, "select-test-suite", session, nested),
+			).toBeNull();
+			expect(nested).not.toHaveBeenCalled();
+			root.install("1.0.0");
+			return "obsolete";
+		},
+	);
+	expect(result).toBeNull();
+});
+
+async function ordinaryShadow(
+	version: string,
+	hint: string | null = null,
+	unknownTask: "label" | "omit" | "current" = "omit",
+) {
+	const root = checkout(repository, version);
+	const session = randomUUID();
+	const runner = new OfflineTaskRunner();
+	return runner.duringHostObservation(store, root, null, session, async (id) => {
+		const { artifacts } = await automatic(viewer(), replayProbes[0], session, hint, id);
+		return evaluateOfflineTask(store, id, artifacts, runner, { unknownTask });
+	});
+}
+
+it("omits both alternatives without a task and requires separate evidence for the copy", async () => {
+	const ids = await generatedReviews();
+	await decide("suppress");
+	expect(await ordinaryShadow("2.0.0")).toBeNull();
+	acceptPair(ids);
+	const unknown = await ordinaryShadow("2.0.0");
+	if (!unknown) throw new Error("Missing ordinary shadow");
+	for (const day of ["2026-01-01", "2026-01-02", "2026-01-03"] as const) {
+		expect(unknown.item_ids).not.toContain(observation(rows, day).id);
+	}
+	expect(unknown.pack_text).not.toContain(manual);
+	expect(unknown.pack_text).not.toContain(observation(rows, "2026-01-03").body_text);
+	expect((await ordinaryShadow("1.0.0"))?.pack_text).toContain(manual);
+	expect(await ordinaryShadow("2.0.0", "1")).toBeNull();
+	await decide("undo");
+	const restored = await ordinaryShadow("2.0.0");
+	expect(restored?.item_ids).toContain(observation(rows, "2026-01-02").id);
+	expect(restored?.pack_text).toContain(manual);
+	expect(restored?.item_ids).not.toContain(observation(rows, "2026-01-01").id);
+});
+
+it("does not omit a copy corrected only for another task", async () => {
+	acceptPair(await generatedReviews());
+	await decide("suppress", { ...replacementScope, taskKey: "choose-tests" });
+	const candidate = await ordinaryShadow("2.0.0");
+	expect(candidate?.item_ids).toContain(observation(rows, "2026-01-02").id);
+	expect(candidate?.pack_text).toContain(manual);
+	expect(candidate?.item_ids).not.toContain(observation(rows, "2026-01-01").id);
+});
+
+it("labels both alternatives and the separately confirmed rationale only for the disputed version", async () => {
+	const ids = await generatedReviews();
+	await decide("suppress");
+	expect(await ordinaryShadow("2.0.0", null, "label")).toBeNull();
+	acceptPair(ids);
+	const labeled = await ordinaryShadow("2.0.0", null, "label");
+	if (!labeled) throw new Error("Missing conditional replay");
+	const condition = "enable-check on validation 2";
+	expect(labeled.pack_text).toContain(
+		`For ${condition}: ${observation(rows, "2026-01-03").body_text}`,
+	);
+	expect(labeled.pack_text).toContain(`Earlier guidance, superseded for ${condition}: ${manual}`);
+	expect(labeled.pack_text).toContain(`For ${condition}: ${rationale}`);
+	expect(labeled.pack_text.split(manual)).toHaveLength(2);
+	expect(await ordinaryShadow("1.0.0", null, "label")).toEqual(await ordinaryShadow("1.0.0"));
+	expect(await ordinaryShadow("2.0.0", "1", "label")).toBeNull();
+	await decide("undo");
+	expect((await ordinaryShadow("2.0.0", null, "label"))?.pack_text).not.toContain(
+		`For ${condition}: ${rationale}`,
+	);
+});
+
+it("qualifies current guidance only with independent rationale and excludes the old quote", async () => {
+	const ids = await generatedReviews();
+	await decide("suppress");
+	const current = () => ordinaryShadow("2.0.0", null, "current");
+	expect(await current()).toBeNull();
+	acceptPair(ids);
+	const pack = await current();
+	if (!pack) throw new Error("Missing qualified guidance");
+	const condition = "For enable-check on validation 2: ";
+	expect(pack.pack_text).toContain(condition + observation(rows, "2026-01-03").body_text);
+	expect(pack.pack_text).toContain(condition + rationale);
+	expect(JSON.stringify(pack)).not.toContain(manual);
+	expect(pack.item_ids).not.toContain(observation(rows, "2026-01-01").id);
+	expect(await ordinaryShadow("1.0.0", null, "current")).toEqual(await ordinaryShadow("1.0.0"));
+	expect(await ordinaryShadow("2.0.0", "1", "current")).toBeNull();
+	await decide("undo");
+	expect(await current()).toEqual(await ordinaryShadow("2.0.0"));
+	await decide("suppress", { ...replacementScope, taskKey: "choose-tests" });
+	expect(await current()).toEqual(await ordinaryShadow("2.0.0"));
 });
