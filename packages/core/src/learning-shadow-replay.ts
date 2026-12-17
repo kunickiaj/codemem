@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "./db.js";
 import { beginLearningAccess } from "./learning-access.js";
-import type { LearningClaimEvidence, LearningClaimRelationship } from "./learning-claim-store.js";
+import {
+	type LearningClaimEvidence,
+	type LearningClaimRelationship,
+	UNEXPIRED_REPLACEMENT_SQL,
+} from "./learning-claim-store.js";
 import {
 	type LearningResolverClaim,
 	type LearningResolverContext,
@@ -115,10 +119,11 @@ function graphQueries(db: Database) {
 			SELECT revision_id FROM learning_claim_revisions WHERE memory_import_key = ? LIMIT ?
 		`)
 			.pluck(),
-		neighbors: db.prepare<[string, string, number], LearningClaimRelationship>(`
+		neighbors: db.prepare<[string, string, string, number], LearningClaimRelationship>(`
 			SELECT from_revision_id AS fromRevisionId, to_revision_id AS toRevisionId,
 				kind, evidence_id AS evidenceId, reason_code AS reasonCode
-			FROM learning_claim_relationships WHERE from_revision_id = ? OR to_revision_id = ? LIMIT ?
+			FROM learning_claim_relationships WHERE (from_revision_id = ? OR to_revision_id = ?)
+			AND (reason_code <> 'viewer_replacement' OR ${UNEXPIRED_REPLACEMENT_SQL}) LIMIT ?
 		`),
 	};
 }
@@ -137,12 +142,13 @@ function readGraphNode(
 	read: Reads,
 	memories: ReadonlyMap<number, Memory>,
 	query: ReturnType<typeof graphQueries>,
+	at: string,
 ) {
 	const revision = read.revision(id, MAX_ROWS_PER_REVISION);
 	if (!revision) return null;
 	const memory = memories.get(revision.memoryId) ?? read.memory(revision.memoryId);
 	if (!memory) return null;
-	const neighbors = query.neighbors.all(id, id, MAX_EDGES + 1);
+	const neighbors = query.neighbors.all(id, id, at, MAX_EDGES + 1);
 	// A worker may record an act before its conditions are known. Leave that
 	// memory tracked but unquotable only if no sibling or edge depends on it.
 	if (!revision.applicability.length) {
@@ -156,7 +162,7 @@ function readGraphNode(
  * Grow from the authorized seeds through both edge directions and through every
  * claim on each source memory. A partial component cannot justify a decision.
  */
-function readGraph(db: Database, read: Reads, seedIds: ReadonlySet<number>) {
+function readGraph(db: Database, read: Reads, seedIds: ReadonlySet<number>, at: string) {
 	const query = graphQueries(db);
 	const memories = new Map<number, Memory>();
 	const revisions = new Map<string, Revision>();
@@ -175,7 +181,7 @@ function readGraph(db: Database, read: Reads, seedIds: ReadonlySet<number>) {
 		if (tooLarge()) return null;
 	}
 	for (const id of pending) {
-		const node = readGraphNode(id, read, memories, query);
+		const node = readGraphNode(id, read, memories, query, at);
 		if (!node) return null;
 		addMemory(node.memory);
 		if (node.revision) revisions.set(id, node.revision);
@@ -714,7 +720,7 @@ function replaySnapshot(
 		const hints = contextualMatches(store, context, paths);
 		if (new Set([...baselineIds, ...hints.keys()]).size > MAX_HINTS) return null;
 		const seeds = prequalifyContext(store.db, read, baselineIds, hints, context, authority);
-		const graph = readGraph(store.db, read, seeds);
+		const graph = readGraph(store.db, read, seeds, context.at);
 		if (!graph) return null;
 		const current = currentClaims(graph.revisions.values(), context, authority);
 		if (!current) return null;
