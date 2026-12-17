@@ -10,6 +10,7 @@ import {
 	reviewApprovalToken,
 } from "./learning-review-repository.js";
 import { reviewSource, type SourceOperation } from "./learning-source-review.js";
+import { reviewStanding, type StandingOperation } from "./learning-standing-intent.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { tableExists } from "./schema-lookups.js";
 
@@ -23,6 +24,7 @@ type PassageOperation = {
 };
 
 type Operation =
+	| StandingOperation
 	| ReplacementOperation
 	| SourceOperation
 	| PassageOperation
@@ -230,6 +232,8 @@ export function reviewLearning(
 	if (!("repositoryIdentity" in request))
 		return beginLearningDelivery(store).preferences(request.operation);
 	const { repositoryIdentity, operation } = request;
+	if (operation.kind === "previewStanding" || operation.kind === "confirmStanding")
+		return reviewStanding(store, repositoryIdentity, operation);
 	if ("sourceKind" in operation) return reviewSource(store, repositoryIdentity, operation);
 	if ("replacement" in operation) return reviewReplacement(store, repositoryIdentity, operation);
 	if ("change" in operation) return reviewPassage(store, repositoryIdentity, operation);

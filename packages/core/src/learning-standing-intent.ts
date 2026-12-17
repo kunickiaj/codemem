@@ -130,3 +130,53 @@ export function learningStandingIntent(store: PackDeliveryStore) {
 	}
 	return { preview, standingGeneration };
 }
+
+export type StandingOperation =
+	| { kind: "previewStanding"; memoryId: number }
+	| {
+			kind: "confirmStanding";
+			memoryId: number;
+			action: "standing_project" | "withdraw";
+			previewToken: string;
+	  };
+
+/** The Viewer supplies only a local ID. Never expose receipt identifiers or the binding digest. */
+export function reviewStanding(
+	store: PackDeliveryStore,
+	repository: string,
+	operation: StandingOperation,
+) {
+	const { memoryId } = operation;
+	const revision = beginLearningAccess(store, repository).useShadowReads((read) => {
+		const row = read.memory(memoryId);
+		if (!row || row.body_text.length > 16384 || row.narrative || row.facts) return null;
+		return { memoryImportKey: row.import_key, memoryRev: row.rev };
+	});
+	if (!revision) return null;
+	const preview = learningStandingIntent(store).preview(repository, revision);
+	if (!preview) return null;
+	const { display, action } = preview;
+	const { span } = display.act;
+	if (span.field !== "body_text" || display.field.length > 16384) return null;
+	const previewToken = createHash("sha256")
+		.update(JSON.stringify([memoryId, preview.previewToken]))
+		.digest("hex");
+	if (operation.kind === "previewStanding") {
+		return {
+			memoryId,
+			memoryRev: span.memoryRev,
+			start: span.start,
+			end: span.end,
+			body: display.field,
+			excerpt: display.excerpt,
+			origin: display.kind,
+			scope: display.applicability,
+			field: span.field,
+			action,
+			previewToken,
+		};
+	}
+	if (operation.previewToken !== previewToken || operation.action !== action) return null;
+	if (!preview.confirm(operation.action)) return null;
+	return { saved: true, action, memoryId };
+}
