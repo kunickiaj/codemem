@@ -14,6 +14,10 @@ import {
 	runStandingExtractionPass,
 } from "./learning-shadow-worker.js";
 import {
+	prepareSupervisedReconciliation,
+	type ReconciliationReader,
+} from "./learning-synthesis.js";
+import {
 	beginPackDelivery,
 	type PackDeliveryGuard,
 	type PackDeliveryStore,
@@ -159,16 +163,22 @@ async function processProject(
 	}
 }
 
+type ProjectRuntime = Runtime & {
+	/** Only an explicit supervised disk host replaces receipt preparation with extraction. */
+	extract?: DiskExtraction;
+	onReconciliation?: (read: ReconciliationReader) => void;
+};
+
 function diskExtractionSchedule(
 	store: PackDeliveryStore,
 	clock: LearningMaintenanceClock,
 	signal: AbortSignal,
-	extract: DiskExtraction | undefined,
+	{ extract, onReconciliation }: ProjectRuntime,
 ) {
 	if (!extract) return;
 	const cooldowns = new Map<string, number>();
 	let nextProject = 0;
-	return async () => {
+	function nextReadyProject() {
 		const now = clock.now();
 		for (const [owner, until] of cooldowns) if (until <= now) cooldowns.delete(owner);
 		// An owner stamp includes the repository. Rotate only among projects ready to run.
@@ -179,7 +189,10 @@ function diskExtractionSchedule(
 		if (!ready.length) return;
 		const index = nextProject % ready.length;
 		nextProject = (index + 1) % ready.length;
-		const project = ready[index];
+		return ready[index];
+	}
+	return async () => {
+		const project = nextReadyProject();
 		if (!project || signal.aborted || store.db.inTransaction) return;
 		const coolDown = () => cooldowns.set(project.owner, clock.now() + 60_000);
 		const result = await runStandingExtractionPass(store, {
@@ -199,6 +212,10 @@ function diskExtractionSchedule(
 			result === "deadline_after_dispatch"
 		)
 			coolDown();
+		if (result === "recorded" && onReconciliation) {
+			const read = prepareSupervisedReconciliation(store, project, signal);
+			if (read) onReconciliation(read);
+		}
 	};
 }
 
@@ -213,17 +230,14 @@ function projectPassOwner(store: PackDeliveryStore, signal: AbortSignal) {
 /** Discover opt-ins and confirmations even when the Viewer runs in another process. */
 export function createProjectLearningMaintenance(
 	store: PackDeliveryStore,
-	runtime: Runtime & {
-		/** Only an explicit supervised disk host replaces receipt preparation with extraction. */
-		extract?: DiskExtraction;
-	} = {},
+	runtime: ProjectRuntime = {},
 ) {
 	const clock = runtime.clock ?? systemClock;
 	const controller = new AbortController();
 	const signal = runtime.signal
 		? AbortSignal.any([runtime.signal, controller.signal])
 		: controller.signal;
-	const extraction = diskExtractionSchedule(store, clock, signal, runtime.extract);
+	const extraction = diskExtractionSchedule(store, clock, signal, runtime);
 	let cancel: (() => void) | undefined;
 	let active: Promise<void> | undefined;
 	type Failure = { delay: number; retryAt: number };
