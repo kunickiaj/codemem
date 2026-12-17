@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { beginLearningAccess } from "./learning-access.js";
 import { learningJudgmentResult } from "./learning-judgment.js";
+import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 const endpoint = z.strictObject({
@@ -21,6 +22,17 @@ const inputSchema = z.strictObject({
 type Input = z.infer<typeof inputSchema>;
 type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
 type Lease = { id: string; lease: string };
+
+function activeInput(db: PackDeliveryStore["db"], { id, lease }: Lease, now: number) {
+	const row = db
+		.prepare<
+			[string, string, number],
+			{ input_json: string }
+		>(`SELECT input_json FROM project_learning_comparisons
+		WHERE id=? AND lease=? AND retry_at>? AND result_json IS NULL`)
+		.get(id, lease, now);
+	return row ? decode(inputSchema, row.input_json) : null;
+}
 
 function decode<T>(schema: z.ZodType<T>, value: string) {
 	try {
@@ -43,6 +55,28 @@ function currentId(read: Reads, input: Input) {
 		.digest("hex");
 }
 
+function canReserve(db: PackDeliveryStore["db"], id: string | null, now: number) {
+	if (!id) return false;
+	return !db
+		.prepare(`SELECT 1 FROM project_learning_comparisons WHERE id=?
+		AND (result_json IS NOT NULL OR retry_at>? OR attempts>=3)`)
+		.get(id, now);
+}
+
+function reservePair(db: PackDeliveryStore["db"], id: string | null, input: Input, now: number) {
+	if (!id) return null;
+	const lease = randomUUID();
+	// A crashed worker may retry after the lease. Older results cannot win a new lease.
+	const result = db
+		.prepare(`INSERT INTO project_learning_comparisons
+		(id,from_id,to_id,lease,retry_at,attempts,input_json)
+		VALUES (?,?,?,?,?,1,?)
+		ON CONFLICT(id) DO UPDATE SET lease=excluded.lease,retry_at=excluded.retry_at,attempts=attempts+1
+		WHERE result_json IS NULL AND retry_at<=? AND attempts<3`)
+		.run(id, input.from.id, input.to.id, lease, now + 60_000, JSON.stringify(input), now);
+	return result.changes === 1 ? { id, lease } : null;
+}
+
 /** Reservations and proposals share the lifetime of both preview anchors. Neither is a claim. */
 export function beginComparisonStore(
 	store: PackDeliveryStore,
@@ -59,34 +93,32 @@ export function beginComparisonStore(
 		return currentId(read, input);
 	}
 	return {
+		/** A status check should not consume an attempt or run again for a completed pair. */
+		available(raw: Input, now: number) {
+			const input = inputSchema.parse(raw);
+			return access.useShadowReads((read) => canReserve(db, current(read, input), now));
+		},
 		reserve(raw: Input, now: number) {
 			const input = inputSchema.parse(raw);
+			return access.useShadowReads((read) => reservePair(db, current(read, input), input, now));
+		},
+		start<T>(reservation: Lease, run: () => Promise<T>) {
+			if (!isComparisonPilotStore(store) || db.inTransaction) return null;
 			return access.useShadowReads((read) => {
-				const id = current(read, input);
-				if (!id) return null;
-				const lease = randomUUID();
-				// A crashed worker may retry after the lease. Older results cannot win a new lease.
-				const result = db
-					.prepare(`INSERT INTO project_learning_comparisons
-					(id,from_id,to_id,lease,retry_at,attempts,input_json)
-					VALUES (?,?,?,?,?,1,?)
-					ON CONFLICT(id) DO UPDATE SET lease=excluded.lease,retry_at=excluded.retry_at,attempts=attempts+1
-					WHERE result_json IS NULL AND retry_at<=? AND attempts<3`)
-					.run(id, input.from.id, input.to.id, lease, now + 60_000, JSON.stringify(input), now);
-				return result.changes === 1 ? { id, lease } : null;
+				const input = activeInput(db, reservation, Date.now());
+				if (!input || current(read, input) !== reservation.id) return null;
+				const pending = run();
+				// A failed transaction close can prevent the caller from receiving this handle.
+				void pending.catch(() => undefined);
+				return { pending };
 			});
 		},
-		complete({ id, lease }: Lease, result: z.infer<typeof learningJudgmentResult>, now: number) {
+		complete(reservation: Lease, result: z.infer<typeof learningJudgmentResult>, now: number) {
 			const answer = learningJudgmentResult.parse(result);
 			return access.useShadowReads((read) => {
-				const row = db
-					.prepare<
-						[string, string, number],
-						{ input_json: string }
-					>(`SELECT input_json FROM project_learning_comparisons
-					WHERE id=? AND lease=? AND retry_at>? AND result_json IS NULL`)
-					.get(id, lease, now);
-				if (!row || current(read, decode(inputSchema, row.input_json)) !== id) return false;
+				const { id, lease } = reservation;
+				const input = activeInput(db, reservation, now);
+				if (!input || current(read, input) !== id) return false;
 				return (
 					db
 						.prepare("UPDATE project_learning_comparisons SET result_json=? WHERE id=? AND lease=?")

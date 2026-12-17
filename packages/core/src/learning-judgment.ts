@@ -34,6 +34,8 @@ export const learningProposal = z.strictObject({
 export const learningJudgmentResult = z.strictObject({
 	proposal: learningProposal,
 	reportedModel: label.nullable(),
+	requestedEffort: z.literal("high").optional(),
+	reportedEffort: z.literal("high").nullable().optional(),
 	elapsedMs: count,
 	inputTokens: count.nullable(),
 	outputTokens: count.nullable(),
