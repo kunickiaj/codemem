@@ -27,6 +27,7 @@ import {
 	reviewReplacement,
 } from "./learning-replacement.js";
 import { beginLearningReview } from "./learning-review-repository.js";
+import * as shadowWorker from "./learning-shadow-worker.js";
 import {
 	type DiskExtraction,
 	type LearningShadowOptions,
@@ -497,12 +498,295 @@ it("prepares only confirmed lessons across projects after opt-in and preserves r
 });
 
 function confirmOther() {
+	const item = memory({ repository: OTHER });
 	confirm({
-		...input(memory({ repository: OTHER })),
+		...input(item),
 		repositoryIdentity: OTHER,
 		applicability: { ...SCOPE, projectKey: OTHER },
 	});
+	return item;
 }
+
+function scheduledExtraction(extract: DiskExtraction, signal?: AbortSignal) {
+	const onError = vi.fn();
+	let scheduled: (() => Promise<void>) | undefined;
+	const runner = createProjectLearningMaintenance(store, {
+		extract,
+		signal,
+		onError,
+		clock: {
+			now: Date.now,
+			schedule(_delay, job) {
+				scheduled = job;
+				return () => {
+					scheduled = undefined;
+				};
+			},
+		},
+	});
+	runner.start();
+	return {
+		stop: runner.stop,
+		onError,
+		pending: () => !!scheduled,
+		pass() {
+			const job = scheduled;
+			if (!job) throw new Error("Missing scheduled extraction");
+			scheduled = undefined;
+			return job();
+		},
+	};
+}
+
+function grantOther() {
+	const item = confirmOther();
+	expect(learningStandingIntent(store).preview(OTHER, item)?.confirm("standing_project")).toBe(
+		true,
+	);
+}
+
+it("does not schedule supervised disk extraction on an in-memory store", async () => {
+	store.close();
+	store = new MemoryStore(":memory:", { keysDir: join(directory, "keys") });
+	const runner = scheduledExtraction(async () => exactLesson);
+	try {
+		expect(runner.pending()).toBe(false);
+	} finally {
+		await runner.stop();
+	}
+});
+
+it("rotates supervised extraction across projects one per tick without preparing ordinary reviews", async () => {
+	grantedStanding();
+	grantOther();
+	const extract = vi.fn(async () => exactLesson);
+	const runner = scheduledExtraction(extract);
+	try {
+		await runner.pass();
+		expect(extract).toHaveBeenCalledOnce();
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(2);
+		expect(
+			store.db.prepare("SELECT channel FROM project_learning_review_proposals").pluck().all(),
+		).toEqual(["shadow", "shadow"]);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(2);
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		await runner.stop();
+	}
+});
+
+it("requires a durable standing grant even for an explicitly scheduled extractor", async () => {
+	const item = memory();
+	confirm(input(item));
+	toggleAdaptive();
+	const extract = vi.fn(async () => exactLesson);
+	const runner = scheduledExtraction(extract);
+	try {
+		await runner.pass();
+		expect(extract).not.toHaveBeenCalled();
+		expect(proposals()).toEqual([]);
+		expect(learningStandingIntent(store).preview(REPO, item)?.confirm("standing_project")).toBe(
+			true,
+		);
+		vi.setSystemTime(Date.now() + 61_000);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledOnce();
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		await runner.stop();
+	}
+});
+
+it("cools only the timed-out project for a minute starting at the dispatch deadline", async () => {
+	grantedStanding();
+	const deadline = new AbortController();
+	const extract = vi
+		.fn(async () => exactLesson)
+		.mockImplementationOnce(async () => {
+			vi.setSystemTime(Date.now() + 60_000);
+			deadline.abort();
+			return exactLesson;
+		});
+	const runner = scheduledExtraction(extract);
+	const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+	try {
+		await runner.pass();
+		expect(extract).toHaveBeenCalledOnce();
+		expect(proposals()).toEqual([]);
+		const due = Date.now() + 60_000;
+		vi.setSystemTime(due - 59_000);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledOnce();
+		grantOther();
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(2);
+		expect(extractionProgress().checkpoint).toBeNull();
+		vi.setSystemTime(due - 1);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(2);
+		vi.setSystemTime(due);
+		await runner.pass();
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(3);
+		expect(proposals()).toHaveLength(2);
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		timeout.mockRestore();
+		await runner.stop();
+	}
+});
+
+it("cools an unavailable subscription preflight without using a provider retry", async () => {
+	grantedStanding();
+	const extract = vi.fn(async () => exactLesson);
+	const preflight = vi
+		.spyOn(subscriptions, "preflightExtraction")
+		.mockRejectedValueOnce(new Error("unavailable"))
+		.mockResolvedValue(extract);
+	const runner = scheduledExtraction({
+		subscription: { cli: "codex", emptyDirectory: join(directory, "unused") },
+	});
+	try {
+		await runner.pass();
+		vi.setSystemTime(Date.now() + 59_999);
+		await runner.pass();
+		expect(preflight).toHaveBeenCalledOnce();
+		expect(extract).not.toHaveBeenCalled();
+		expect(extractionProgress().retry).toBeUndefined();
+		vi.setSystemTime(Date.now() + 1);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledOnce();
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		preflight.mockRestore();
+		await runner.stop();
+	}
+});
+
+it.each([42, "", "   "])(
+	"filters invalid repository %j before scheduling a standing pass",
+	async (projectKey) => {
+		grantedStanding();
+		store.db
+			.prepare("UPDATE project_learning_confirmations SET scope_json = ?")
+			.run(JSON.stringify({ ...SCOPE, projectKey }));
+		const dispatch = vi.spyOn(shadowWorker, "runStandingExtractionPass");
+		const runner = scheduledExtraction(async () => exactLesson);
+		try {
+			await runner.pass();
+			expect(dispatch).not.toHaveBeenCalled();
+			grantOther();
+			await runner.pass();
+			expect(dispatch).toHaveBeenCalledOnce();
+			expect(proposals()).toHaveLength(1);
+			expect(runner.onError).not.toHaveBeenCalled();
+		} finally {
+			dispatch.mockRestore();
+			await runner.stop();
+		}
+	},
+);
+
+it("reports a thrown save error and waits a minute before dispatching again", async () => {
+	grantedStanding();
+	let failing = true;
+	store.db.function("failing", () => Number(failing));
+	store.db.exec(`CREATE TEMP TRIGGER interrupt_review BEFORE INSERT ON project_learning_review_proposals
+		WHEN failing() BEGIN SELECT RAISE(ABORT, 'registration failed'); END`);
+	const extract = vi.fn(async () => exactLesson);
+	const runner = scheduledExtraction(extract);
+	try {
+		await runner.pass();
+		expect(runner.onError).toHaveBeenCalledOnce();
+		expect(extract).toHaveBeenCalledOnce();
+		expect(extractionProgress().checkpoint).toBeNull();
+		failing = false;
+		vi.setSystemTime(Date.now() + 59_999);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledOnce();
+		vi.setSystemTime(Date.now() + 1);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(2);
+		expect(proposals()).toHaveLength(1);
+		expect(runner.onError).toHaveBeenCalledOnce();
+	} finally {
+		await runner.stop();
+	}
+});
+
+it("backs off when a competing writer prevents the supervised save", async () => {
+	grantedStanding();
+	const peer = open();
+	const extract = vi
+		.fn(async () => exactLesson)
+		.mockImplementationOnce(async () => {
+			peer.db.exec("BEGIN IMMEDIATE");
+			return exactLesson;
+		});
+	const runner = scheduledExtraction(extract);
+	try {
+		await runner.pass();
+		peer.db.exec("ROLLBACK");
+		expect(proposals()).toEqual([]);
+		vi.setSystemTime(Date.now() + 59_999);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledOnce();
+		vi.setSystemTime(Date.now() + 1);
+		await runner.pass();
+		expect(extract).toHaveBeenCalledTimes(2);
+		expect(proposals()).toHaveLength(1);
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		peer.close();
+		await runner.stop();
+	}
+});
+
+it.each(["owner", "preference", "stop", "abort"] as const)(
+	"discards the supervised result on %s change during inference",
+	async (reason) => {
+		ensureLocalIdentitySwitchSchema(store.db);
+		const change =
+			store.db.prepare(`INSERT INTO local_identity_generation(id,actor_id,generation,updated_at)
+			VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET actor_id=excluded.actor_id,generation=excluded.generation`);
+		change.run(store.actorId, 1, CLOCK);
+		grantedStanding();
+		const controller = new AbortController();
+		const started = Promise.withResolvers<AbortSignal>();
+		const result = Promise.withResolvers<string>();
+		const runner = scheduledExtraction(({ signal }) => {
+			started.resolve(signal);
+			return result.promise;
+		}, controller.signal);
+		try {
+			const work = runner.pass();
+			const signal = await started.promise;
+			expect(runner.pending()).toBe(false);
+			if (reason === "owner") {
+				change.run("other-actor", 2, CLOCK);
+				change.run(store.actorId, 3, CLOCK);
+			}
+			if (reason === "preference") {
+				toggleAdaptive();
+				toggleAdaptive();
+			}
+			if (reason === "stop") await runner.stop();
+			if (reason === "abort") controller.abort();
+			result.resolve(exactLesson);
+			await work;
+			const cancelled = reason === "stop" || reason === "abort";
+			expect(signal.aborted).toBe(cancelled);
+			expect(runner.pending()).toBe(!cancelled);
+			expect(proposals()).toEqual([]);
+			expect(runner.onError).not.toHaveBeenCalled();
+		} finally {
+			result.resolve(exactLesson);
+			await runner.stop();
+		}
+	},
+);
 
 it("leaves the Viewer writer lock alone when caught up and sweeps late confirmations", async () => {
 	vi.useFakeTimers();
