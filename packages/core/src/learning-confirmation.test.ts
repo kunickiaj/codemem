@@ -15,11 +15,13 @@ import {
 import {
 	createLearningConfirmationMaintenance,
 	createProjectLearningMaintenance,
+	createSubscriptionLearningPilot,
 } from "./learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import type { PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
 import { OfflineTaskRunner } from "./learning-offline-task.js";
+import { openLearningPilotStore } from "./learning-pilot-store.js";
 import {
 	beginCheckoutComparison,
 	evaluateOfflineTask,
@@ -1630,6 +1632,276 @@ it.each(["kind", "scope_json"])(
 );
 
 const EXPIRY = "2026-06-01T00:00:01.000Z";
+
+function pilotOptions(events: Set<string>, cli: subscriptions.Subscription["cli"] = "codex") {
+	const controllers = new Map([...events].map((id) => [id, new AbortController()]));
+	return {
+		repositoryIdentity: REPO,
+		standingEvents: new Map([...controllers].map(([id, controller]) => [id, controller.signal])),
+		withdraw: (id: string) => controllers.get(id)?.abort(),
+		subscription: { cli, emptyDirectory: join(directory, "unused") },
+	};
+}
+
+function privatePilot() {
+	store.close();
+	store = openLearningPilotStore();
+}
+
+it.each(["disk", "ordinary memory"])("rejects a subscription pilot on %s", (kind) => {
+	if (kind === "ordinary memory") {
+		store.close();
+		store = new MemoryStore(":memory:", { keysDir: join(directory, "keys") });
+	}
+	toggleAdaptive();
+	const { eventId } = confirm(input());
+	expect(createSubscriptionLearningPilot(store, pilotOptions(new Set([eventId])))).toBeUndefined();
+});
+
+it.each(["claude", "codex"] as const)(
+	"preflights %s afresh for each selected pilot event and creates only shadow proposals",
+	async (cli) => {
+		privatePilot();
+		const ignored = confirm(input());
+		const a = confirm(input());
+		const b = confirm(input());
+		const options = pilotOptions(new Set([a.eventId, b.eventId]), cli);
+		expect(createSubscriptionLearningPilot(store, options)).toBeUndefined();
+		toggleAdaptive();
+		expect(createSubscriptionLearningPilot(store, pilotOptions(new Set()))).toBeUndefined();
+		expect(
+			store.db.transaction(() => createSubscriptionLearningPilot(store, options))(),
+		).toBeUndefined();
+		const first = vi.fn(async () => exactLesson);
+		const second = vi.fn(async () => exactLesson);
+		const preflight = vi
+			.spyOn(subscriptions, "preflightExtraction")
+			.mockResolvedValueOnce(first)
+			.mockResolvedValue(second);
+		const runner = createSubscriptionLearningPilot(store, options);
+		try {
+			options.standingEvents.set(ignored.eventId, new AbortController().signal);
+			await runner?.tick();
+			expect(preflight).not.toHaveBeenCalled();
+			expect((await runner?.tick())?.batch.coverage.recorded).toBe(1);
+			expect((await runner?.tick())?.batch.coverage.recorded).toBe(1);
+			await runner?.tick();
+			expect(preflight).toHaveBeenCalledTimes(2);
+			expect(preflight).toHaveBeenCalledWith(options.subscription, expect.any(AbortSignal));
+			for (const extract of [first, second]) {
+				expect(extract).toHaveBeenCalledOnce();
+				expect(extract).toHaveBeenCalledWith(
+					expect.objectContaining({
+						observation: JSON.stringify({ text: EXCERPT }),
+						reasoningEffort: "high",
+					}),
+				);
+			}
+			expect(
+				store.db.prepare("SELECT channel FROM project_learning_review_proposals").pluck().all(),
+			).toEqual(["shadow", "shadow"]);
+		} finally {
+			await runner?.stop();
+			preflight.mockRestore();
+		}
+	},
+);
+
+it("rejects a padded pilot repository", async () => {
+	privatePilot();
+	toggleAdaptive();
+	const { eventId } = confirm(input());
+	const options = pilotOptions(new Set([eventId]));
+	const runner = createSubscriptionLearningPilot(store, {
+		...options,
+		repositoryIdentity: ` ${REPO}`,
+	});
+	await runner?.stop();
+	expect(runner).toBeUndefined();
+});
+
+it.each(["expire", "erase", "withdraw"])(
+	"continues after a completed pilot event changes: %s",
+	async (reason) => {
+		privatePilot();
+		toggleAdaptive();
+		const a = confirm(expiring());
+		const b = confirm(input());
+		const events = new Set([a.eventId, b.eventId]);
+		const extract = vi.fn(async () => exactLesson);
+		const preflight = vi.spyOn(subscriptions, "preflightExtraction").mockResolvedValue(extract);
+		const options = pilotOptions(events);
+		const runner = createSubscriptionLearningPilot(store, options);
+		try {
+			expect((await runner?.tick())?.batch.coverage.recorded).toBe(1);
+			if (reason === "expire") expire();
+			if (reason === "erase")
+				store.db
+					.prepare("DELETE FROM project_learning_confirmations WHERE event_id=?")
+					.run(a.eventId);
+			if (reason === "withdraw") options.withdraw(a.eventId);
+			expect((await runner?.tick())?.batch.coverage.recorded).toBe(1);
+			await runner?.tick();
+			expect(extract).toHaveBeenCalledTimes(2);
+		} finally {
+			await runner?.stop();
+			preflight.mockRestore();
+		}
+	},
+);
+
+it("does not accept a pilot regrant during inference and still processes the next event", async () => {
+	privatePilot();
+	toggleAdaptive();
+	const a = confirm(input());
+	const b = confirm(input());
+	const events = new Set([a.eventId, b.eventId]);
+	const options = pilotOptions(events);
+	const extract = vi
+		.fn(async () => exactLesson)
+		.mockImplementationOnce(async () => {
+			options.withdraw(a.eventId);
+			options.standingEvents.set(a.eventId, new AbortController().signal);
+			return exactLesson;
+		});
+	const preflight = vi.spyOn(subscriptions, "preflightExtraction").mockResolvedValue(extract);
+	const runner = createSubscriptionLearningPilot(store, options);
+	try {
+		await runner?.tick();
+		expect(proposals()).toEqual([]);
+		expect((await runner?.tick())?.batch.coverage.recorded).toBe(1);
+		expect(extract).toHaveBeenCalledTimes(2);
+		vi.setSystemTime(Date.now() + 61_000);
+		await runner?.tick();
+		await runner?.tick();
+		expect(extract).toHaveBeenCalledTimes(2);
+		await runner?.stop();
+		const fresh = createSubscriptionLearningPilot(store, options);
+		try {
+			// Finish the old sweep, then revisit the withdrawn act under the fresh grant.
+			await fresh?.tick();
+			vi.setSystemTime(Date.now() + 61_000);
+			await fresh?.tick();
+			await fresh?.tick();
+			expect(extract).toHaveBeenCalledTimes(3);
+			expect(proposals()).toHaveLength(2);
+		} finally {
+			await fresh?.stop();
+		}
+	} finally {
+		await runner?.stop();
+		preflight.mockRestore();
+	}
+});
+
+it("rolls back a pilot grant withdrawn during registration without blocking the next event", async () => {
+	privatePilot();
+	toggleAdaptive();
+	const a = confirm(input());
+	const b = confirm(input());
+	const options = pilotOptions(new Set([a.eventId, b.eventId]));
+	store.db.function("withdraw_first", () => {
+		options.withdraw(a.eventId);
+		return 1;
+	});
+	store.db.exec(`CREATE TEMP TRIGGER withdraw_during_save AFTER INSERT ON project_learning_review_proposals
+		BEGIN SELECT withdraw_first(); END`);
+	const extract = vi.fn(async () => exactLesson);
+	const preflight = vi.spyOn(subscriptions, "preflightExtraction").mockResolvedValue(extract);
+	const runner = createSubscriptionLearningPilot(store, options);
+	try {
+		await runner?.tick();
+		expect(proposals()).toEqual([]);
+		expect((await runner?.tick())?.batch.coverage.recorded).toBe(1);
+		expect(proposals()).toHaveLength(1);
+		expect(extract).toHaveBeenCalledTimes(2);
+	} finally {
+		await runner?.stop();
+		preflight.mockRestore();
+	}
+});
+
+it("sends no pilot evidence on failed preflight and checks the subscription again on retry", async () => {
+	privatePilot();
+	toggleAdaptive();
+	const { eventId } = confirm(input());
+	const extract = vi.fn(async () => exactLesson);
+	const preflight = vi
+		.spyOn(subscriptions, "preflightExtraction")
+		.mockRejectedValueOnce(new Error("offline"))
+		.mockRejectedValueOnce(new Error("offline"))
+		.mockResolvedValue(extract);
+	const runner = createSubscriptionLearningPilot(store, pilotOptions(new Set([eventId])));
+	try {
+		for (const attempts of [1, 2]) {
+			expect((await runner?.tick())?.batch.status).toBe("provider_pending");
+			vi.setSystemTime(Date.now() + 59_999);
+			await runner?.tick();
+			expect(preflight).toHaveBeenCalledTimes(attempts);
+			expect(extractionProgress().retry).toBeUndefined();
+			expect(extract).not.toHaveBeenCalled();
+			expect(proposals()).toEqual([]);
+			vi.setSystemTime(Date.now() + 1);
+		}
+		expect((await runner?.tick())?.batch.coverage.recorded).toBe(1);
+		expect(preflight).toHaveBeenCalledTimes(3);
+		expect(extract).toHaveBeenCalledOnce();
+	} finally {
+		await runner?.stop();
+		preflight.mockRestore();
+	}
+});
+
+it.each(
+	["preflight", "inference"].flatMap((phase) =>
+		["withdraw", "erase", "expire", "off/on", "stop"].map((reason) => ({ phase, reason })),
+	),
+)("rechecks pilot permissions on $reason during $phase", async ({ phase, reason }) => {
+	privatePilot();
+	toggleAdaptive();
+	const { eventId } = confirm(expiring());
+	const events = new Set([eventId]);
+	const paused = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const pause = async () => {
+		paused.resolve();
+		await resume.promise;
+	};
+	const extract = vi.fn(async () => {
+		if (phase === "inference") await pause();
+		return exactLesson;
+	});
+	const preflight = vi.spyOn(subscriptions, "preflightExtraction").mockImplementation(async () => {
+		if (phase === "preflight") await pause();
+		return extract;
+	});
+	const options = pilotOptions(events);
+	const runner = createSubscriptionLearningPilot(store, options);
+	try {
+		const work = runner?.tick();
+		await paused.promise;
+		expect(store.db.inTransaction).toBe(false);
+		if (reason === "withdraw") options.withdraw(eventId);
+		if (reason === "erase")
+			store.db.prepare("DELETE FROM project_learning_confirmations WHERE event_id=?").run(eventId);
+		if (reason === "expire") vi.setSystemTime(new Date(EXPIRY));
+		if (reason === "off/on") {
+			toggleAdaptive();
+			toggleAdaptive();
+		}
+		if (reason === "stop") await runner?.stop();
+		resume.resolve();
+		await work;
+		expect(extract).toHaveBeenCalledTimes(phase === "preflight" ? 0 : 1);
+		expect(proposals()).toEqual([]);
+		expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(0);
+	} finally {
+		resume.resolve();
+		await runner?.stop();
+		preflight.mockRestore();
+	}
+});
+
 const expiring = () => ({ ...input(), applicability: { ...SCOPE, validUntil: EXPIRY } });
 const expire = () => vi.setSystemTime(new Date(EXPIRY));
 

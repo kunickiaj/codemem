@@ -81,6 +81,8 @@ export interface LearningShadowOptions {
 	confirmedReceiptsOnly?: true;
 	/** Explicit synthetic extraction on a private pilot connection only. */
 	confirmedExtraction?: LearningShadowOptions["provider"];
+	/** Private pilot grants can be revoked until the confirmation transaction commits. */
+	pilotRevocations?: ReadonlyMap<string, AbortSignal>;
 	/** Permanent owner proof held by the injected host. */
 	ownerGuard?: PackDeliveryGuard;
 }
@@ -191,7 +193,7 @@ function activeScope(scope: LearningApplicability | undefined, at: string) {
 	if (!invalid) return scope;
 }
 
-class SubscriptionNotStarted extends Error {}
+export class SubscriptionNotStarted extends Error {}
 class DispatchCancelled extends Error {}
 
 async function askProvider(
@@ -363,13 +365,16 @@ function startDecision(
 	if (prior || waiting || budget.stop()) return null;
 	if (options.confirmedExtraction) {
 		const { confirmedExtraction } = options;
-		return () => askProvider(confirmedExtraction, text, budget.signal);
+		const eventId = binding.source.eventId;
+		const revocation = eventId && options.pilotRevocations?.get(eventId);
+		const signal = revocation ? AbortSignal.any([budget.signal, revocation]) : budget.signal;
+		return () => askProvider(confirmedExtraction, text, signal);
 	}
 	if (options.confirmedReceiptsOnly) return binding.confirmationScope ? ("record" as const) : null;
 	return askProvider(options.provider, text, budget.signal);
 }
 
-type Committable = Exclude<Attempt, { decision: "wait" }>;
+type Committable = Exclude<Attempt, { decision: "wait" }> & { revocation?: AbortSignal };
 type Advance = NonNullable<Parameters<Access["write"]>[0]["checkpoint"]>;
 
 function writeClaim(
@@ -421,7 +426,12 @@ function persist(
 	if ("binding" in work && "source" in work.binding)
 		checkProcessor(work.binding, checkpoint.processorKey);
 	try {
-		const commit = () => persistDecision(access, key, work, checkpoint);
+		const commit = () => {
+			if (work.revocation?.aborted) throw new Error("learning_sources_unavailable");
+			const result = persistDecision(access, key, work, checkpoint);
+			if (work.revocation?.aborted) throw new Error("learning_sources_unavailable");
+			return result;
+		};
 		if ("binding" in work && "source" in work.binding)
 			return access.withCurrentConfirmation(work.binding, commit);
 		return commit();
@@ -637,13 +647,22 @@ async function advanceOne(
 	const commit = <T>(run: () => T) =>
 		options.standingDb ? withoutBusyWait(options.standingDb, run) : run();
 	if (work.decision === "wait") return commit(() => saveWait(access, progress, revision, work));
-	const saved = commit(() => save(access, revision, key, work, progress, priority !== undefined));
+	const ready = bindPilotRevocation(work, options);
+	const saved = commit(() => save(access, revision, key, ready, progress, priority !== undefined));
 	if (saved.done) counted.push(saved.done);
 	const wait =
 		saved.pending && work.decision === "retry"
 			? { binding: work.binding, retry: saved.pending }
 			: undefined;
 	return { progress: saved, wait };
+}
+
+function bindPilotRevocation(work: Committable, options: PassOptions): Committable {
+	if (!options.pilotRevocations || !("binding" in work) || !("source" in work.binding)) return work;
+	const id = work.binding.source.eventId;
+	const revocation = id && options.pilotRevocations.get(id);
+	if (!revocation || revocation.aborted) return { decision: "ignore" };
+	return { ...work, revocation };
 }
 
 function finishWait(access: Access, processorKey: string, counted: Contribution[], wait?: Wait) {
@@ -730,6 +749,13 @@ function endOfScan(
 	return { status };
 }
 
+function visitLimit(options: PassOptions, cursor: Cursor, rows: number) {
+	// Extraction can consume a call even when permission loss prevents a visible contribution.
+	if (options.confirmedExtraction) return rows;
+	const sweeping = options.rescanEveryMs !== undefined || cursor.sweepThrough;
+	return sweeping ? rows * 4 : Infinity;
+}
+
 async function runBatch(
 	access: Access,
 	options: PassOptions,
@@ -739,10 +765,7 @@ async function runBatch(
 	let progress = startScan(savedProgress(access, processorKey), options);
 	const counted: Contribution[] = [];
 	try {
-		// Receipts and currently ineligible keys do not consume visible batch slots.
-		const sweeping = options.rescanEveryMs !== undefined || progress.cursor.sweepThrough;
-		const scanLimit = sweeping ? budget.rows * 4 : Infinity;
-		const visits = options.confirmedExtraction ? budget.rows : scanLimit;
+		const visits = visitLimit(options, progress.cursor, budget.rows);
 		for (let index = 0; index < visits; index++) {
 			const stop = checkBudget(access, counted, budget);
 			if (stop) return { status: stop, counted };
@@ -756,6 +779,8 @@ async function runBatch(
 		}
 		return { status: "budget_exhausted", counted };
 	} catch (error) {
+		if (error instanceof SubscriptionNotStarted && options.pilotRevocations)
+			return { status: "provider_pending", counted };
 		if (!conflict(error)) throw error;
 		return { status: "conflict", counted };
 	}
@@ -969,6 +994,7 @@ export async function runLearningShadowPass(
 		{
 			...options,
 			standingDb: undefined,
+			pilotRevocations: extracting ? options.pilotRevocations : undefined,
 			confirmedExtraction,
 			confirmedReceiptsOnly,
 			review: confirmedReceiptsOnly
