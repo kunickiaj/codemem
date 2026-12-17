@@ -250,6 +250,53 @@ it("keeps the adaptive switch focusable and blocks repeat activation during a sa
 	expect(control.getAttribute("aria-disabled")).not.toBe("true");
 });
 
+it.each(["during save", "during recovery", "never"])(
+	"respects keyboard movement %s when an adaptive save conflicts",
+	async (move) => {
+		const initial = { ...muted, noticeOwner: token, adaptive: { enabled: true, binding: id } };
+		preferences.mockReturnValueOnce(json(initial));
+		await act(async () => {
+			await tab.refresh();
+		});
+		let fail!: (response: Response) => void;
+		let recover!: (response: Response) => void;
+		preferences
+			.mockReturnValueOnce(
+				new Promise<Response>((resolve) => {
+					fail = resolve;
+				}),
+			)
+			.mockReturnValueOnce(
+				new Promise<Response>((resolve) => {
+					recover = resolve;
+				}),
+			);
+		const control = checkbox("Adaptive learning");
+		const notices = checkbox("Notices");
+		control.focus();
+		await act(async () => control.click());
+		if (move === "during save") notices.focus();
+		await act(async () => fail(json({}, 409)));
+		await shown("Adaptive learning changed");
+		expect(root.querySelector('[role="switch"]')).toBeNull();
+		const status = root.querySelector("#learning-preference-status");
+		expect(document.activeElement).toBe(move === "during save" ? notices : status);
+		if (move === "during recovery") notices.focus();
+		await act(async () =>
+			recover(
+				json({
+					...initial,
+					ownerBinding: amended,
+					adaptive: { enabled: false, binding: amended },
+				}),
+			),
+		);
+		const fresh = await vi.waitFor(() => checkbox("Adaptive learning"), { interval: 5 });
+		expect(fresh.checked).toBe(false);
+		expect(document.activeElement).toBe(move === "never" ? fresh : notices);
+	},
+);
+
 it("announces a stale adaptive change outside delivery preferences", async () => {
 	const initial = { ...muted, adaptive: { enabled: false, binding: id } };
 	preferences.mockReturnValueOnce(json(initial));
