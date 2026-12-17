@@ -73,19 +73,31 @@ class LearningTab {
 	private active: Request | null = null;
 	private polling: Request | null = null;
 	private message = "";
-	private confirmingPassage = false;
+	private confirmingPassage: { owner: string; repository: string; memoryId: number } | null = null;
+	private interruptedPassages = new Map<string, Map<string, Set<number>>>();
+	private passageOwnerCheckFailed = false;
 	private confirmingSource = false;
 	private onSourceConfirmationChange = (pending: boolean) => {
 		this.confirmingSource = pending;
 	};
-	private onConfirmationChange = (pending: boolean) => {
-		this.confirmingPassage = pending;
+	private onConfirmationChange = (memoryId: number | null) => {
+		const owner = this.preferences.ownerBinding;
+		this.confirmingPassage =
+			memoryId !== null && owner ? { owner, repository: this.repository, memoryId } : null;
+	};
+	private onPassagePreview = (memoryId: number) => {
+		const owner = this.preferences.ownerBinding;
+		if (!owner) return;
+		const projects = this.interruptedPassages.get(owner);
+		const memories = projects?.get(this.repository);
+		if (!projects || !memories?.delete(memoryId) || memories.size) return;
+		projects.delete(this.repository);
+		if (!projects.size) this.interruptedPassages.delete(owner);
+		this.paint({ focusDetail: false });
 	};
 	private preferences = new LearningPreferenceControls(() => {
-		if (!this.preferences.ownerBinding && this.confirmingPassage) {
-			this.message =
-				"The passage change may have been saved. Refresh Learning and preview it again before retrying.";
-		}
+		if (this.preferences.ownerBinding) this.passageOwnerCheckFailed = false;
+		else if (this.confirmingPassage) this.passageOwnerCheckFailed = true;
 		if (!this.preferences.ownerBinding && this.confirmingSource) {
 			this.message = "Evidence may have been saved. Refresh Learning to check the current owner.";
 		}
@@ -93,6 +105,25 @@ class LearningTab {
 	});
 
 	constructor(private mount: HTMLElement) {}
+
+	private passageNotices() {
+		const owner = this.preferences.ownerBinding;
+		if (!owner) {
+			if (!this.passageOwnerCheckFailed) return null;
+			return (
+				<p role="status">
+					The passage change may have been saved. Refresh Learning and preview it again before
+					retrying.
+				</p>
+			);
+		}
+		return Array.from(this.interruptedPassages.get(owner)?.keys() ?? [], (repository) => (
+			<p key={repository} role="status">
+				The passage change may have been saved. Project: {repository}. Preview the change in that
+				project before trying again.
+			</p>
+		));
+	}
 
 	private passages() {
 		const owner = this.preferences.ownerBinding;
@@ -103,6 +134,7 @@ class LearningTab {
 					key={`change:${owner}:${this.repository}`}
 					repository={this.repository}
 					onConfirmationChange={this.onConfirmationChange}
+					onPreview={this.onPassagePreview}
 				/>
 				<SourceConfirmation
 					key={`source:${owner}:${this.repository}`}
@@ -113,8 +145,26 @@ class LearningTab {
 		);
 	}
 
+	private recordPassageInterruption() {
+		// Capture only the scope before unmount cancels the request and clears the pending flag.
+		const change = this.confirmingPassage;
+		if (!change) return;
+		if (
+			change.owner === this.preferences.ownerBinding &&
+			change.repository === this.repository &&
+			!this.detail
+		)
+			return;
+		const projects = this.interruptedPassages.get(change.owner) ?? new Map<string, Set<number>>();
+		const memories = projects.get(change.repository) ?? new Set<number>();
+		memories.add(change.memoryId);
+		projects.set(change.repository, memories);
+		this.interruptedPassages.set(change.owner, projects);
+	}
+
 	private paint({ focusDetail = true } = {}) {
 		const { page, detail, pending, active } = this;
+		this.recordPassageInterruption();
 		render(
 			<section
 				className="card learning-review"
@@ -149,6 +199,7 @@ class LearningTab {
 					</button>
 				</div>
 				<p role="status">{active ? "Loading Learning…" : this.message}</p>
+				{this.passageNotices()}
 				{this.passages()}
 				{pending && !active && (
 					<button
@@ -263,6 +314,7 @@ class LearningTab {
 	}
 
 	async refresh(parent?: AbortSignal, notice = "") {
+		this.passageOwnerCheckFailed = false;
 		const prefs = this.preferences.refresh(parent, { reset: true });
 		const [ok] = await Promise.all([this.loadQueue(parent, notice), prefs]);
 		return ok;
@@ -392,6 +444,8 @@ class LearningTab {
 
 	leave() {
 		this.clear();
+		this.interruptedPassages.clear();
+		this.passageOwnerCheckFailed = false;
 		this.queueOrigin = null;
 		this.preferences.clear();
 		this.projects.clear();
