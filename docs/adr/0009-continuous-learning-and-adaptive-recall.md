@@ -19,6 +19,13 @@ The question for each lesson is **what should the agent have known or done
 differently, and when would that help again?** Measure success by fewer repeated
 corrections and fewer obsolete claims in prompts, alongside useful recall.
 
+**The first release must support automatic learning with System 2 alone.**
+System 2 is the reasoning model that compares new observations with prior
+knowledge. System 1 is an optional fast classifier we will evaluate after
+release. Users with access to only the reasoning model get the full learning
+workflow. The existing observer's simple and rich tiers still govern capture.
+They do not determine which observations qualify for learning.
+
 ## Why change distillation?
 
 The [batch miner](../../packages/core/src/distill.ts) ranks recurring clusters
@@ -69,6 +76,37 @@ existing capture, provider or sharing permissions. Purge dependent content
 when its source must be erased, including quotes, spans and reasons in
 decision history. Retain only permitted opaque identifiers and an erasure
 marker. Reject replay of erased events. Erasure takes priority over history.
+
+## Background inference
+
+The observer records what happened. A separate background pass asks what
+that changes. With Adaptive learning enabled, pick up newly committed,
+eligible observations without waiting for a manual review or distillation
+command. Start within one project. Retrieve related evidence before calling
+System 2, including older guidance that ordinary prompt retrieval missed.
+Use the same process for permitted historical backfill, with a separate
+checkpoint so a backlog cannot delay new corrections.
+
+Reuse the observer's provider and scheduling infrastructure where authorized.
+An existing connection can serve both stages without a second model setup,
+but permission to process a transcript does not grant permission to send
+historical memories. If no permitted System 2 provider is available, leave
+work pending. Never silently change providers or billing methods.
+
+Ask System 2 to identify corrections and propose relationships between
+specific passages. Include where each claim applies, evidence for and against
+the proposal, and a short rationale. Distinguish unrelated evidence from
+insufficient evidence. For example, a change to an advisory test job may
+qualify its workload limit without changing the required merge checks.
+Verify proposals independently before they affect recall.
+
+Use one decision format across models. Record the input revisions and
+evidence references, proposed relationship and direction, conditions,
+confidence, rationale, model and policy versions, latency, usage and cost
+when known. Link later reviews, corrections and verified outcomes to the
+original decision. Keep the model's proposal distinct from the verifier's
+result and the user's judgment. Apply the same access and erasure rules to
+feedback and replay. Silence is not approval.
 
 ## Learning and recall
 
@@ -168,6 +206,27 @@ suggestion acceptance, duplicate interruptions, latency and cost during the
 pilot. Provide independent switches for automatic suppression, cross-project
 recall and proactive delivery. Verify that disabling each removes its effect
 and that disabling learning restores baseline behavior without erasing history.
+
+## Release baseline and optional acceleration
+
+Before release, replay the automatic System 2 path without hand-picked
+relationships or a second model. Compare it with ordinary recall and batch
+distillation under the rollout criteria above. Measure missed relationships,
+incorrect proposals, abstentions, repeated corrections, processing latency
+and cost per eligible revision. Report missing outcomes and unknown costs
+separately. A supervised run with supplied links cannot satisfy this gate.
+
+After release, evaluate whether System 1 can classify routine cases and
+route uncertain or conflicting evidence to System 2. If System 1 is absent,
+disabled or unavailable, go directly to System 2. Neither model can relax
+verification or access rules. Keep System 1 configuration and routing out of
+the first release.
+
+Replay the same evidence through both paths. Audit a sample of dismissed
+candidates for missed corrections. Judge both paths against independent
+outcomes and human feedback, since System 2 can also be wrong. Adopt the
+optimization only if it reduces measured cost or latency without degrading
+learning quality or safety.
 
 ## Alternatives and consequences
 
