@@ -594,6 +594,37 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				END;`);
 		},
 	},
+	{
+		id: 15,
+		name: "local_learning_observation_comparisons",
+		up(db) {
+			db.exec(`
+				CREATE TABLE project_learning_comparisons (
+					id TEXT PRIMARY KEY,
+					from_id INTEGER NOT NULL,
+					to_id INTEGER NOT NULL CHECK (to_id <> from_id),
+					lease TEXT NOT NULL,
+					retry_at INTEGER NOT NULL,
+					attempts INTEGER NOT NULL CHECK (attempts > 0),
+					input_json TEXT NOT NULL,
+					result_json TEXT
+				) STRICT;
+				CREATE INDEX idx_learning_comparisons_from ON project_learning_comparisons(from_id);
+				CREATE INDEX idx_learning_comparisons_to ON project_learning_comparisons(to_id);
+				CREATE TRIGGER project_learning_erase_comparisons AFTER DELETE ON learning_source_refs
+				WHEN OLD.revision_id = '' AND OLD.event_token = ''
+				BEGIN
+					DELETE FROM project_learning_comparisons WHERE from_id = OLD.memory_id OR to_id = OLD.memory_id;
+				END;
+				CREATE TRIGGER project_learning_invalidate_comparisons
+				AFTER UPDATE OF source_stamp, owner_stamp ON learning_source_refs
+				WHEN OLD.revision_id = '' AND OLD.event_token = ''
+					AND (NEW.source_stamp IS NOT OLD.source_stamp OR NEW.owner_stamp IS NOT OLD.owner_stamp)
+				BEGIN
+					DELETE FROM project_learning_comparisons WHERE from_id = OLD.memory_id OR to_id = OLD.memory_id;
+				END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

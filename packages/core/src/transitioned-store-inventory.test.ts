@@ -106,6 +106,8 @@ const reviewedMetadata: Record<string, string> = {
 		"Local predictions and rationale. Deleting either claim during conversion purges the prediction.",
 	project_learning_feedback:
 		"Local verifier outcomes and opaque event keys, purged with their prediction.",
+	project_learning_comparisons:
+		"Unverified local proposals and reservations. Removing either source anchor purges the pair.",
 	raw_event_ingest_samples: "Ingest counters.",
 	raw_event_ingest_stats: "Ingest counters.",
 	raw_event_sessions:

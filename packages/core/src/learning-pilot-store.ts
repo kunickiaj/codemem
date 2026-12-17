@@ -1,4 +1,4 @@
-import { mkdtempSync, rmdirSync } from "node:fs";
+import { closeSync, lstatSync, mkdtempSync, openSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
@@ -7,6 +7,7 @@ import { MemoryStore } from "./store.js";
 // Only a fresh private connection can enter the pilot. A path check alone
 // would allow an existing in-memory Viewer store to change roles.
 const pilotConnections = new WeakSet<PackDeliveryStore["db"]>();
+const comparisonConnections = new WeakSet<PackDeliveryStore["db"]>();
 
 class PilotStore extends MemoryStore {
 	readonly #keysDir: string;
@@ -59,4 +60,33 @@ export function openLearningPilotStore(): MemoryStore & { readonly pilotKeysDir:
 
 export function isLearningPilotStore(store: PackDeliveryStore) {
 	return pilotConnections.has(store.db);
+}
+
+/** The caller owns the disposable directory. Never accept an existing database path
+ * or enroll a reopened ordinary connection in the subscription pilot. */
+export function createComparisonPilot(directory: string) {
+	const root = mkdtempSync(join(directory, "comparison-"));
+	const path = join(root, "pilot.sqlite");
+	closeSync(openSync(path, "wx", 0o600));
+	const original = lstatSync(path, { bigint: true });
+	let current: MemoryStore | undefined;
+	return function open() {
+		if (current?.db.open) throw new Error("Comparison pilot already open");
+		const file = lstatSync(path, { bigint: true });
+		if (
+			!file.isFile() ||
+			file.nlink !== 1n ||
+			file.ino !== original.ino ||
+			file.dev !== original.dev ||
+			file.birthtimeNs !== original.birthtimeNs
+		)
+			throw new Error("Comparison pilot file changed");
+		current = new MemoryStore(path, { keysDir: join(root, "keys") });
+		comparisonConnections.add(current.db);
+		return current;
+	};
+}
+
+export function isComparisonPilotStore(store: PackDeliveryStore) {
+	return isLearningPilotStore(store) || comparisonConnections.has(store.db);
 }

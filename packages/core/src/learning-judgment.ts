@@ -31,7 +31,7 @@ export const learningProposal = z.strictObject({
 	confidence: z.number().min(0).max(1).nullable(),
 	rationale: z.string().trim().min(1).max(1024),
 });
-const resultSchema = z.strictObject({
+export const learningJudgmentResult = z.strictObject({
 	proposal: learningProposal,
 	reportedModel: label.nullable(),
 	elapsedMs: count,
@@ -85,7 +85,7 @@ export function beginLearningJudgments(store: PackDeliveryStore, repository: str
 		if (!row) return null;
 		const pair = snapshot(read, repository, inputSchema.parse(JSON.parse(row.input)));
 		if (pair?.id !== id) return null;
-		return { ...pair, result: resultSchema.parse(JSON.parse(row.result)) };
+		return { ...pair, result: learningJudgmentResult.parse(JSON.parse(row.result)) };
 	}
 
 	return {
@@ -93,9 +93,9 @@ export function beginLearningJudgments(store: PackDeliveryStore, repository: str
 			const request = inputSchema.parse(input);
 			return access.useShadowReads((read) => snapshot(read, repository, request));
 		},
-		record(id: string, input: JudgmentInput, result: z.infer<typeof resultSchema>) {
+		record(id: string, input: JudgmentInput, result: z.infer<typeof learningJudgmentResult>) {
 			const request = inputSchema.parse(input);
-			const answer = resultSchema.parse(result);
+			const answer = learningJudgmentResult.parse(result);
 			return access.useShadowReads((read) => {
 				if (snapshot(read, repository, request)?.id !== id) return null;
 				db.prepare(`INSERT INTO project_learning_judgments
