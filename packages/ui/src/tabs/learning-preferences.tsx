@@ -176,9 +176,9 @@ export class LearningPreferenceControls {
 					Adaptive learning
 				</label>
 				<p id="adaptive-help">
-					Allow this device to prepare lessons for review from evidence you confirm across all
-					projects. Turning this off keeps your reviews and saved decisions. This setting does not
-					change automatic recall.
+					Prepare lessons for review from evidence you confirm across all projects on this device.
+					Turning this off keeps your reviews and saved decisions. If you turn it back on, you’ll
+					need to reconfirm standing instructions. This setting does not change automatic recall.
 				</p>
 			</div>
 		);
