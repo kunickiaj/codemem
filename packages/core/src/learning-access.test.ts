@@ -14,6 +14,8 @@ import {
 import { rewindCaptureCheck, rewindCorrections } from "./learning-capture-fixtures.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { beginLearningJudgments, learningProposal } from "./learning-judgment.js";
+import { compareNewObservation } from "./learning-observation-comparison.js";
+import { openLearningPilotStore } from "./learning-pilot-store.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
@@ -117,6 +119,147 @@ function prepare(access: Access, draft: Draft) {
 function write(access: Access, draft: Draft) {
 	return access.write(prepare(access, draft));
 }
+
+function comparisonFixture(shape: "ordinary" | "pilot" = "pilot") {
+	if (shape === "pilot") {
+		store.close();
+		store = openLearningPilotStore();
+	}
+	store.db.exec("INSERT INTO local_adaptive_learning VALUES (1,1,3)");
+	function observation(key: string, day: number, body: string, repository = REPO) {
+		source(key, { repository });
+		const at = `2026-01-0${day}T00:00:00.000Z`;
+		return store.db
+			.prepare<[string, string, string, string], { id: number }>(
+				`UPDATE memory_items SET body_text=?,created_at=?,updated_at=? WHERE import_key=? RETURNING id`,
+			)
+			.get(body, at, at, key)?.id;
+	}
+	const old = observation("old", 1, "Required TypeScript test shards skip ordinary pull requests");
+	observation("noise", 2, "Test database upgrade migrations");
+	observation(
+		"other",
+		3,
+		"Required TypeScript test shards run ordinary pull requests",
+		"other/repository",
+	);
+	const memoryId = observation(
+		"new",
+		4,
+		"Required TypeScript test shards run ordinary pull requests",
+	);
+	observation("future", 5, "Required TypeScript test shards run ordinary pull requests");
+	if (!old || !memoryId) throw new Error("Missing test observation");
+	const grant = new AbortController();
+	const proposal = { kind: "supersedes", confidence: 0.8, rationale: "The shard policy changed." };
+	const compare = vi.fn(async (_request: { evidence: string; signal: AbortSignal }) => proposal);
+	const options = {
+		repository: REPO,
+		memoryId,
+		memoryRev: 1,
+		preferenceVersion: 3,
+		grant: grant.signal,
+		signal: new AbortController().signal,
+		compare,
+	};
+	return { old, options, grant, proposal };
+}
+
+it("does not dispatch from an ordinary store even when learning is enabled", async () => {
+	const { options } = comparisonFixture("ordinary");
+	expect(await compareNewObservation(store, options)).toBeNull();
+	expect(options.compare).not.toHaveBeenCalled();
+});
+
+it("rejects a provider response that attempts to choose the earlier revision", async () => {
+	const { options, proposal } = comparisonFixture();
+	const compare = vi.fn(async () => ({ ...proposal, to: 123 }));
+	expect(await compareNewObservation(store, { ...options, compare })).toBeNull();
+	expect(compare).toHaveBeenCalledTimes(1);
+});
+
+it.each(["2025-12-31", "2026-01-02"])(
+	"prefers the strongest match over a competing observation dated %s",
+	async (day) => {
+		const { old, options } = comparisonFixture();
+		const at = `${day}T00:00:00.000Z`;
+		store.db
+			.prepare(`UPDATE memory_items SET body_text='Required TypeScript test coverage',
+			created_at=?, updated_at=? WHERE import_key='noise'`)
+			.run(at, at);
+		expect((await compareNewObservation(store, options))?.to.id).toBe(old);
+		store.db.exec("DELETE FROM memory_items WHERE import_key='old'");
+		const fallback = await compareNewObservation(store, options);
+		expect(fallback).not.toBeNull();
+		expect(fallback?.to.id).not.toBe(old);
+	},
+);
+
+it("compares the incoming revision with earlier local evidence without a confirmed claim", async () => {
+	const { old, options, proposal } = comparisonFixture();
+	expect(await compareNewObservation(store, options)).toMatchObject({
+		from: { id: options.memoryId },
+		to: { id: old },
+		proposal,
+	});
+	expect(options.compare).toHaveBeenCalledTimes(1);
+	const request = options.compare.mock.calls[0]?.[0];
+	expect(JSON.parse(request?.evidence ?? "null")).toEqual({
+		newer: { title: "fixture", body: "Required TypeScript test shards run ordinary pull requests" },
+		earlier: {
+			title: "fixture",
+			body: "Required TypeScript test shards skip ordinary pull requests",
+		},
+	});
+	const access = beginLearningAccess(store, REPO);
+	expect(
+		access.useShadowReads((read) => [
+			read.memory(old)?.tracked,
+			read.memory(options.memoryId)?.tracked,
+		]),
+	).toEqual([false, false]);
+	expect(store.db.prepare("SELECT * FROM learning_claim_revisions").all()).toEqual([]);
+});
+
+it.each(["withdraw", "off/on", "abort", "edit/restore", "erase"])(
+	"discards comparison after %s",
+	async (change) => {
+		const { options, grant, proposal } = comparisonFixture();
+		options.compare.mockImplementationOnce(async () => {
+			expect(store.db.inTransaction).toBe(false);
+			if (change === "abort") grant.abort();
+			if (change === "withdraw")
+				store.db.exec("UPDATE memory_items SET scope_id='withdrawn' WHERE import_key='old'");
+			if (change === "off/on")
+				store.db.exec(
+					"UPDATE local_adaptive_learning SET enabled=0,version=4; UPDATE local_adaptive_learning SET enabled=1,version=5",
+				);
+			if (change === "erase") store.db.exec("DELETE FROM memory_items WHERE import_key='old'");
+			if (change === "edit/restore")
+				store.db.exec(`UPDATE memory_items SET title='changed' WHERE import_key='new';
+			UPDATE memory_items SET title='fixture' WHERE import_key='new'`);
+			return proposal;
+		});
+		expect(await compareNewObservation(store, options)).toBeNull();
+		expect(options.compare).toHaveBeenCalledTimes(1);
+	},
+);
+
+it("does not dispatch with stale input, a disabled preference, withdrawn permission or no match", async () => {
+	const { options, grant } = comparisonFixture();
+	expect(await compareNewObservation(store, { ...options, memoryRev: 2 })).toBeNull();
+	expect(await compareNewObservation(store, { ...options, preferenceVersion: 1 })).toBeNull();
+	store.db.exec("UPDATE local_adaptive_learning SET enabled=0");
+	expect(await compareNewObservation(store, options)).toBeNull();
+	store.db.exec("UPDATE local_adaptive_learning SET enabled=1");
+	grant.abort();
+	expect(await compareNewObservation(store, options)).toBeNull();
+	store.db.exec("DELETE FROM memory_items WHERE import_key='old'");
+	expect(
+		await compareNewObservation(store, { ...options, grant: new AbortController().signal }),
+	).toBeNull();
+	expect(options.compare).not.toHaveBeenCalled();
+});
 
 function judgmentFixture() {
 	const access = beginLearningAccess(store, REPO);
@@ -238,9 +381,16 @@ it.each(["old", "new", "objection"])(
 	},
 );
 
-it.each([0, 1])(
-	"erases judgments and feedback with opposing evidence, foreign_keys=%i",
-	(foreignKeys) => {
+it.each([
+	{ shape: "legacy", foreignKeys: 0 },
+	{ shape: "legacy", foreignKeys: 1 },
+	{ shape: "converted", foreignKeys: 0 },
+	{ shape: "converted", foreignKeys: 1 },
+])(
+	"erases judgments and feedback with opposing evidence ($shape, foreign_keys=$foreignKeys)",
+	({ shape, foreignKeys }) => {
+		if (shape === "converted") reopenCaptureStore(shape);
+		const table = shape === "converted" ? "project_memory_items" : "memory_items";
 		const { judgments, input, id, answer } = judgmentFixture();
 		judgments.record(id, input, answer);
 		expect(judgments.verify(id, { eventKey: "a".repeat(64), outcome: "inconclusive" })).toBe(true);
@@ -248,7 +398,9 @@ it.each([0, 1])(
 		try {
 			raw.pragma(`foreign_keys = ${foreignKeys}`);
 			raw.pragma("recursive_triggers = OFF");
-			raw.exec("DELETE FROM memory_items WHERE import_key='objection'");
+			expect(raw.prepare(`DELETE FROM ${table} WHERE import_key='objection'`).run().changes).toBe(
+				1,
+			);
 			expect(raw.prepare("SELECT * FROM project_learning_judgments").all()).toEqual([]);
 			expect(raw.prepare("SELECT * FROM project_learning_feedback").all()).toEqual([]);
 		} finally {

@@ -1301,11 +1301,51 @@ class LearningAccess {
 		return { primary, evidence, applicability: revision.applicability, confirmedScope };
 	}
 
+	/** Return pointers only. Each candidate still needs a current shadow read. */
+	private priorObservations(before: string) {
+		return this.db
+			.prepare<[string, string, string, string, string], { id: number; updatedAt: string }>(
+				`SELECT memory_items.id, memory_items.updated_at AS updatedAt
+			FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id
+			WHERE memory_items.active = 1 AND memory_items.deleted_at IS NULL
+			AND memory_items.actor_id = ? AND memory_items.origin_device_id = ?
+			AND memory_items.scope_id = ? AND ${REPOSITORY} = ?
+			AND julianday(memory_items.updated_at) < julianday(?)
+			ORDER BY memory_items.updated_at DESC, memory_items.id DESC LIMIT 64`,
+			)
+			.all(
+				this.actor,
+				this.store.deviceId,
+				LOCAL_DEFAULT_SCOPE_ID,
+				this.repositoryIdentity,
+				before,
+			);
+	}
+
+	/** Bind an unconfirmed comparison without making ordinary recall treat it as a claim. */
+	private comparisonStamp(id: number) {
+		const row = this.shadowMemory(id);
+		if (!row || row.tracked) return null;
+		const source = this.eligibleSource(
+			{ memoryImportKey: row.import_key, memoryRev: row.rev },
+			{ eventId: null, rootInteractionId: null },
+		);
+		const anchor = source?.refs[0];
+		if (!source || !anchor) return null;
+		this.registerSourceAnchor({ ...anchor, owner: PREVIEW_ANCHOR_OWNER });
+		const nonce = this.sourceNonce(id);
+		return nonce
+			? this.token("learning-comparison", this.owner, source.sourceStamp, nonce, row.created_at)
+			: null;
+	}
+
 	/** Keep source reads and dependent local review writes synchronous in one transaction. */
 	useShadowReads<T>(
 		use: (read: {
 			ownerStamp: string;
 			selectionStamp: (revisionId: string) => string | null;
+			comparisonStamp: (id: number) => string | null;
+			priorObservations: LearningAccess["priorObservations"];
 			correctedBody: (
 				id: number,
 				conditions: CorrectionScope,
@@ -1323,6 +1363,8 @@ class LearningAccess {
 			try {
 				return use({
 					ownerStamp: this.owner,
+					comparisonStamp: (id) => (reading ? this.comparisonStamp(id) : null),
+					priorObservations: (before) => (reading ? this.priorObservations(before) : []),
 					selectionStamp: (id) =>
 						reading && this.boundRevision(id) ? this.selectionStamp(id) : null,
 					correctedBody: (id, conditions, position) =>
