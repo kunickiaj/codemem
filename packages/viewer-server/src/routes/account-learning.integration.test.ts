@@ -220,6 +220,144 @@ it("binds a new source act to the unique stored passage and keeps approval separ
 	expect(await (await post({ kind: "list" })).json()).toEqual({ items: [], next: null });
 });
 
+async function standingFixture() {
+	const post = await viewer();
+	const draft = sourceDraft();
+	const { memoryId } = draft;
+	const inspect = { kind: "previewStanding", memoryId };
+	const toggle = async (enabled: boolean) => {
+		const { adaptive } = await (await post({ kind: "preferences" }, null)).json();
+		expect(
+			(await post({ kind: "setAdaptive", binding: adaptive.binding, enabled }, null)).status,
+		).toBe(200);
+	};
+	await toggle(true);
+	expect((await post(inspect)).status).toBe(409);
+	const { memoryRev, validFrom, requestKey, previewToken } = await (await post(draft)).json();
+	expect(
+		(
+			await post({
+				...draft,
+				kind: "confirmSource",
+				memoryRev,
+				validFrom,
+				requestKey,
+				previewToken,
+			})
+		).status,
+	).toBe(200);
+	const preview = await (await post(inspect)).json();
+	const grant = {
+		kind: "confirmStanding",
+		memoryId,
+		action: "standing_project",
+		previewToken: preview.previewToken,
+	};
+	return { post, inspect, toggle, preview, grant, draft };
+}
+
+it("rejects invalid standing requests before saving a decision", async () => {
+	const { post, inspect, grant } = await standingFixture();
+	for (const operation of [
+		{ ...inspect, memoryId: 0 },
+		{ ...inspect, eventId: "forged" },
+		{ ...grant, ownerStamp: "forged" },
+		{ ...grant, action: "approve" },
+		{ ...grant, previewToken: "invalid" },
+		{ ...grant, previewToken: undefined },
+	]) {
+		const response = await post(operation);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({ error: "invalid_learning_request" });
+	}
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_standing_intent").pluck().get(),
+	).toBe(0);
+});
+
+it("binds the standing decision to the full local preview and requires a fresh withdrawal", async () => {
+	const { post, inspect, grant, preview } = await standingFixture();
+	expect(preview).toMatchObject({
+		action: "standing_project",
+		body: "Private prefix.\r\nUse\r\nthe wrapper. Unrelated private text",
+		excerpt: "Use\r\nthe wrapper.",
+		start: 17,
+		end: 34,
+		scope: { projectKey: repository, taskKey: "test" },
+	});
+	expect(Object.keys(preview).sort()).toEqual([
+		"action",
+		"body",
+		"end",
+		"excerpt",
+		"field",
+		"memoryId",
+		"memoryRev",
+		"origin",
+		"previewToken",
+		"scope",
+		"start",
+	]);
+	expect((await post({ ...grant, action: "withdraw" })).status).toBe(409);
+	expect((await post(grant, "fixture/other")).status).toBe(409);
+	expect((await post({ ...grant, previewToken: "0".repeat(64) })).status).toBe(409);
+	expect(await (await post(grant)).json()).toEqual({
+		saved: true,
+		action: grant.action,
+		memoryId: grant.memoryId,
+	});
+	expect((await post(grant)).status).toBe(409);
+	const { action, previewToken } = await (await post(inspect)).json();
+	expect(action).toBe("withdraw");
+	const withdraw = { ...grant, action, previewToken };
+	expect((await post(withdraw)).status).toBe(200);
+	expect((await post(grant)).status).toBe(409);
+	const fresh = await (await post(inspect)).json();
+	expect((await post({ ...grant, previewToken: fresh.previewToken })).status).toBe(200);
+	expect((await post(withdraw)).status).toBe(409);
+	expect(
+		store.db.prepare("SELECT generation FROM project_learning_standing_intent").pluck().get(),
+	).toBe(3);
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_review_proposals").pluck().get(),
+	).toBe(0);
+});
+
+it.each(["owner", "expired", "source", "narrative", "off/on"])(
+	"rejects a stale standing decision after %s",
+	async (reason) => {
+		const { post, inspect, toggle, grant, draft } = await standingFixture();
+		if (reason === "owner") {
+			ensureLocalIdentitySwitchSchema(store.db);
+			store.db
+				.prepare(
+					"INSERT INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES(1,?,2,?)",
+				)
+				.run(store.actorId, now);
+		}
+		if (reason === "source")
+			store.db.prepare("UPDATE memory_items SET title='Changed' WHERE id=?").run(grant.memoryId);
+		if (reason === "narrative") {
+			store.db
+				.prepare("UPDATE memory_items SET narrative='Additional context' WHERE id=?")
+				.run(grant.memoryId);
+			expect((await post(inspect)).status).toBe(409);
+		}
+		if (reason === "expired") vi.setSystemTime(new Date(draft.validUntil));
+		if (reason === "off/on") {
+			await toggle(false);
+			expect((await post(inspect)).status).toBe(409);
+			expect((await post(grant)).status).toBe(409);
+			await toggle(true);
+			expect((await post(inspect)).status).toBe(200);
+		}
+		expect((await post(grant)).status).toBe(409);
+		expect(
+			store.db.prepare("SELECT count(*) FROM project_learning_standing_intent").pluck().get(),
+		).toBe(0);
+	},
+);
+
 it.each(["owner", "expired", "restored"])("rejects a stale source preview: %s", async (reason) => {
 	const post = await viewer();
 	const draft = sourceDraft();

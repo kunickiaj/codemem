@@ -60,6 +60,13 @@ const source = {
 	validUntil: z.iso.datetime({ precision: 3 }).nullable(),
 };
 const operation = z.discriminatedUnion("kind", [
+	z.strictObject({ kind: z.literal("previewStanding"), memoryId: passage.memoryId }),
+	z.strictObject({
+		kind: z.literal("confirmStanding"),
+		memoryId: passage.memoryId,
+		action: z.enum(["standing_project", "withdraw"]),
+		previewToken: handle,
+	}),
 	z.strictObject({ kind: z.literal("previewSource"), ...source }),
 	z.strictObject({
 		kind: z.literal("confirmSource"),
