@@ -15,6 +15,7 @@ import {
 	type LearningShadowAuthority,
 	type LearningShadowReplayRequest,
 	replayConfirmedShadowPack,
+	replayMemberIds,
 	type UnknownTaskMode,
 } from "./learning-shadow-replay.js";
 import type { PackArtifacts } from "./pack.js";
@@ -374,9 +375,15 @@ function currentAttemptRecord(
 		)
 	)
 		return null;
+	const members = replayMemberIds(baseline);
+	if (!members) return null;
+	// Exact duplicates can be diagnostic exposures. Missing ledger evidence rules out replay.
+	const exposures = new Map(attempt.exposures.map((row) => [row.memoryId, row]));
 	return access.useShadowReads((read) => {
-		for (const row of selected) {
-			const memory = row.memoryId && read.memory(row.memoryId);
+		for (const id of members) {
+			const row = exposures.get(id);
+			if (!row) return null;
+			const memory = read.memory(id);
 			if (!memory || memory.rev !== row.memoryRev || memory.import_key !== row.memoryImportKey)
 				return null;
 		}

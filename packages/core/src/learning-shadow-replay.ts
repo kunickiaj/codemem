@@ -695,12 +695,10 @@ function replayStillCurrent(graph: Graph, at: string, proofs: ReturnType<typeof 
 	return proofs.every(({ validUntil }) => validUntil === null || now < validUntil);
 }
 
-function validatedReplayIds(baseline: Readonly<PackArtifacts>, paths: readonly string[]) {
+export function replayMemberIds(baseline: Readonly<PackArtifacts>) {
 	const { item_ids, items } = baseline.response;
 	const ids = item_ids.concat(items.flatMap((item) => item.duplicate_ids ?? []));
 	if (ids.length > MAX_HINTS || ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) return null;
-	if (paths.length > MAX_WORKING_SET || paths.some((path) => !path.trim() || path.length > 4096))
-		return null;
 	return new Set(ids);
 }
 
@@ -713,7 +711,9 @@ function replaySnapshot(
 ): LearningShadowPack | null {
 	if (store.db.inTransaction) return null;
 	const paths = request.workingSetPaths;
-	const baselineIds = validatedReplayIds(baseline, paths);
+	if (paths.length > MAX_WORKING_SET || paths.some((path) => !path.trim() || path.length > 4096))
+		return null;
+	const baselineIds = replayMemberIds(baseline);
 	if (!baselineIds) return null;
 	return beginLearningAccess(store, request.repositoryIdentity).useShadowReads((read) => {
 		const context = replayContext(request);

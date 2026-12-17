@@ -82,6 +82,12 @@ it("binds the recorded output and layout, and consumes a Viewer request only onc
 	changed.response.pack_text += "changed";
 	expect(matchesCapturedAttempt(store.db, attemptId, changed, layout)).toBe(false);
 	expect(proof?.matches(changed, layout)).toBe(false);
+	const altered = structuredClone(pack);
+	const item = altered.response.items[0];
+	if (!item) throw new Error("Missing captured item");
+	item.duplicate_ids = [item.id + 1];
+	expect(matchesCapturedAttempt(store.db, attemptId, altered, layout)).toBe(false);
+	expect(proof?.matches(altered, layout)).toBe(false);
 	expect(matchesTaskCapture(store.db, attemptId, "another-session", "2")).toBe(false);
 	beginAttemptCapture(store.db, attemptId, session);
 	expect(matchesCapturedAttempt(store.db, attemptId, pack, layout)).toBeFalsy();

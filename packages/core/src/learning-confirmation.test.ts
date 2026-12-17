@@ -1395,6 +1395,33 @@ it("rejects altered pack bytes and a changed scope even with a valid decision", 
 	expect(scope.confirmAndEvaluate(scope.token, attempt.attemptId, attempt.request)).toBeNull();
 });
 
+it("rejects a duplicate added after the attempt was recorded", async () => {
+	const attempt = await offlineAttempt();
+	attempt.replace();
+	const extra = memory({ text: "Additional fixture guidance." });
+	const changed = structuredClone(attempt.pack);
+	const item = changed.response.items[0];
+	if (!item) throw new Error("Missing baseline item");
+	item.duplicate_ids = [extra.id];
+	expect(attempt.evaluate(changed)).toBeNull();
+});
+
+it("checks the recorded revision of an exact duplicate before replay", async () => {
+	const text = "Additional fixture guidance.";
+	const first = memory({ text });
+	const second = memory({ text: "Separate fixture." });
+	store.db
+		.prepare("UPDATE memory_items SET title=?, body_text=? WHERE id=?")
+		.run(store.get(first.id)?.title, text, second.id);
+	const attempt = await offlineAttempt();
+	attempt.replace();
+	const [duplicate] = attempt.pack.response.items.flatMap((item) => item.duplicate_ids ?? []);
+	if (!duplicate) throw new Error("Missing duplicate");
+	expect(attempt.evaluate()).not.toBeNull();
+	store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(duplicate);
+	expect(attempt.evaluate()).toBeNull();
+});
+
 it.each(["original", "replacement"] as const)(
 	"rejects both replay paths when the %s expires inside the attempt window",
 	async (endpoint) => {
