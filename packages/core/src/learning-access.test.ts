@@ -29,11 +29,13 @@ import {
 } from "./learning-pilot-store.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import * as subscriptions from "./learning-subscription.js";
+import { replayWorkflowSuccessor } from "./learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
+import { buildMemoryPackWithTrace } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { flushRawEvents } from "./raw-event-flush.js";
 import { ingestRawEvents } from "./raw-event-ingest.js";
@@ -224,9 +226,9 @@ jobs:
 	return { root, git, commit };
 }
 
-it("finds a successor only after the feature merges and until the setting reverts", async () => {
+async function workflowFixture() {
 	const { root, git, commit } = workflowRepository();
-	const { options, old } = comparisonFixture();
+	const { options, old, grant } = comparisonFixture();
 	const repository = await gitIdentity(root, options.signal);
 	if (!repository) throw new Error("Expected fixture identity");
 	store.db
@@ -237,8 +239,15 @@ it("finds a successor only after the feature merges and until the setting revert
 	const edit = store.db.prepare("UPDATE memory_items SET body_text=? WHERE import_key=?");
 	edit.run("CI job shards sets continue-on-error to true in .github/workflows/ci.yml.", "old");
 	edit.run("CI job shards sets continue-on-error to false in .github/workflows/ci.yml.", "new");
+	store.db.exec(`UPDATE memory_items SET title=body_text WHERE import_key='old';
+		UPDATE memory_items SET title='Unverified replacement title' WHERE import_key='new'`);
 	const saved = await compareNewObservation(store, { ...options, repository });
 	if (!saved) throw new Error("Missing comparison");
+	return { root, git, commit, options, old, grant, repository };
+}
+
+it("finds a successor only after the feature merges and until the setting reverts", async () => {
+	const { root, git, commit, options, old, repository } = await workflowFixture();
 	const inspect = async () => {
 		const pin = {
 			root,
@@ -292,6 +301,97 @@ exec git "$@"
 		expect((await readLearningBranchHistory(pin))?.snapshots).toHaveLength(1);
 		git("config", "remote.origin.promisor", "true");
 		expect(await readLearningBranchHistory(pin)).toBeNull();
+	},
+);
+
+async function workflowReplayFixture() {
+	const { root, git, commit, options, old, repository, grant } = await workflowFixture();
+	commit("false");
+	const pin = {
+		root,
+		repository,
+		branch: "main",
+		head: git("rev-parse", "HEAD"),
+		signal: options.signal,
+		grant: options.grant,
+		preferenceVersion: 3,
+	};
+	const retrieve = (limit = 1) =>
+		buildMemoryPackWithTrace(
+			store,
+			"CI job shards true",
+			limit,
+			500,
+			undefined,
+			undefined,
+			{ compressionMode: "off" },
+			{ source: "opencode", hostSessionId: "workflow-pilot" },
+		);
+	return { pin, retrieve, old, options, git, grant };
+}
+
+it("renders only the verified successor at the ordinary budget and rechecks the pinned branch", async () => {
+	const { pin, retrieve, old, options, git, grant } = await workflowReplayFixture();
+	const baseline = retrieve();
+	expect(baseline.response.item_ids).toEqual([old]);
+	const original = structuredClone(baseline.response);
+	const replay = await replayWorkflowSuccessor(store, baseline, pin);
+	expect(replay?.pack.item_ids).toEqual([options.memoryId]);
+	expect(replay?.pack.pack_text).toContain(
+		"CI job shards sets continue-on-error to false in .github/workflows/ci.yml.",
+	);
+	expect(replay?.pack.pack_text).not.toMatch(
+		/Unverified replacement title|shard policy changed|to true/,
+	);
+	expect(replay?.pack.pack_tokens).toBeLessThanOrEqual(500);
+	expect(baseline.response).toEqual(original);
+	const narrow = structuredClone(baseline);
+	narrow.response.metrics.token_budget = 1;
+	expect(await replayWorkflowSuccessor(store, narrow, pin)).toBeNull();
+	git("switch", "-qc", "other");
+	expect(await replayWorkflowSuccessor(store, baseline, pin)).toBeNull();
+	git("switch", "-q", "main");
+	grant.abort();
+	expect(await replayWorkflowSuccessor(store, baseline, pin)).toBeNull();
+});
+
+it("preserves separate rationale while replacing a verified workflow fact", async () => {
+	const { pin, retrieve, old, options } = await workflowReplayFixture();
+	source("rationale", { repository: pin.repository });
+	store.db.exec(
+		`UPDATE memory_items SET title='CI job shards true',body_text='Keep fast checks separate for prompt feedback.' WHERE import_key='rationale'`,
+	);
+	const baseline = retrieve(2);
+	expect(baseline.response.item_ids).toContain(old);
+	expect(baseline.response.item_ids).not.toContain(options.memoryId);
+	expect(baseline.response.pack_text).toContain("Keep fast checks separate");
+	const replay = await replayWorkflowSuccessor(store, baseline, pin);
+	expect(replay?.pack.pack_text).toContain("Keep fast checks separate");
+	expect(replay?.pack.item_ids).toContain(options.memoryId);
+});
+
+it.each(["pending", "contradiction", "withdrawn source"])(
+	"declines workflow projection with %s",
+	async (change) => {
+		const { pin, retrieve, options } = await workflowReplayFixture();
+		const baseline = retrieve();
+		if (change === "withdrawn source")
+			store.db.exec("DELETE FROM memory_items WHERE import_key='new'");
+		else {
+			await compareNewObservation(store, {
+				...options,
+				repository: pin.repository,
+				policyVersion: "another",
+				compare: async () =>
+					change === "pending"
+						? null
+						: { kind: "contradicts", confidence: null, rationale: "Conflict" },
+			});
+			expect(
+				store.db.prepare("SELECT count(*) FROM project_learning_comparisons").pluck().get(),
+			).toBe(2);
+		}
+		expect(await replayWorkflowSuccessor(store, baseline, pin)).toBeNull();
 	},
 );
 
