@@ -370,6 +370,15 @@ export function recordLearningClaimRelationship(
 	);
 }
 
+// Expiry prevents withdrawal, so readers must not rely on active alone.
+// Leave ambiguous scopes in conflict checks. Only a single expired scope
+// proves that an endpoint no longer participates in an active replacement.
+export const UNEXPIRED_REPLACEMENT_SQL = `NOT EXISTS (
+	SELECT 1 FROM learning_claim_applicability a
+	WHERE a.revision_id IN (from_revision_id,to_revision_id)
+	GROUP BY a.revision_id HAVING count(*)=1 AND max(a.valid_until)<=?
+)`;
+
 export function readLearningClaimRelationships(
 	db: Database,
 	fromRevisionId: string,

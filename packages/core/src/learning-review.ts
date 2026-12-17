@@ -1,6 +1,7 @@
 import { beginLearningAccess } from "./learning-access.js";
 import type { CorrectionScope, PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery, type LearningPreferenceOperation } from "./learning-delivery.js";
+import { type ReplacementOperation, reviewReplacement } from "./learning-replacement.js";
 import type { LearningReviewDecisionInput } from "./learning-review-actions.js";
 import { readLearningReviewDetail } from "./learning-review-display.js";
 import {
@@ -22,6 +23,7 @@ type PassageOperation = {
 };
 
 type Operation =
+	| ReplacementOperation
 	| SourceOperation
 	| PassageOperation
 	| { kind: "list"; after?: string }
@@ -229,6 +231,7 @@ export function reviewLearning(
 		return beginLearningDelivery(store).preferences(request.operation);
 	const { repositoryIdentity, operation } = request;
 	if ("sourceKind" in operation) return reviewSource(store, repositoryIdentity, operation);
+	if ("replacement" in operation) return reviewReplacement(store, repositoryIdentity, operation);
 	if ("change" in operation) return reviewPassage(store, repositoryIdentity, operation);
 	const review = beginLearningReview(store, repositoryIdentity);
 	if (operation.kind === "decide") return review.recordDecision(operation, operation);
