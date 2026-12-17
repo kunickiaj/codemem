@@ -492,6 +492,7 @@ type RollbackPlan = {
 	prompt?: string;
 	select: (session: string) => Promise<Finalize>;
 	afterFirst?: () => void;
+	beforeProvider?: (messages: unknown) => Promise<unknown>;
 };
 
 function rollbackTickets(plan: RollbackPlan, removed: number[]) {
@@ -528,8 +529,8 @@ export async function probeRollback(
 	const server = createServer(async (req, res) => {
 		try {
 			if (req.url !== path)
-				return await routeCompletion(req, res, (response, messages) => {
-					outputs.push(messages);
+				return await routeCompletion(req, res, async (response, messages) => {
+					outputs.push(plan.beforeProvider ? await plan.beforeProvider(messages) : messages);
 					if (outputs.length !== 1) return localCompletion(response);
 					plan.afterFirst?.();
 					retryCompletion(response);
