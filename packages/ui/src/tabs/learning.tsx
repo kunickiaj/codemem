@@ -12,6 +12,7 @@ import {
 } from "../lib/api/learning";
 import { loadProjectScopeInventory } from "../lib/api/sync";
 import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-request";
+import { ShadowConsent, transferableClaim } from "./learning-consent";
 import { PassageCorrections } from "./learning-passages";
 import { LearningPreferenceControls } from "./learning-preferences";
 import { Replacement } from "./learning-replacement";
@@ -256,6 +257,7 @@ class LearningTab {
 							}
 						/>
 						{this.replacement(detail)}
+						{this.consent(detail)}
 					</>
 				)}
 			</section>,
@@ -283,6 +285,30 @@ class LearningTab {
 		]);
 		return (
 			<Replacement key={key} repository={this.repository} replacement={detail.displayRevision} />
+		);
+	}
+
+	private consent(detail: LearningDetail) {
+		const owner = this.preferences.ownerBinding;
+		const claim = transferableClaim(detail, this.repository);
+		if (!claim || !owner || !this.projects.has(this.repository) || this.projects.size < 2)
+			return null;
+		return (
+			<ShadowConsent
+				key={JSON.stringify([
+					owner,
+					this.repository,
+					detail.displayRevision,
+					detail.state.version,
+					detail.approvalToken,
+				])}
+				owner={owner}
+				from={this.repository}
+				projects={this.projects}
+				reload={reviewProjects}
+				detail={detail}
+				claim={claim}
+			/>
 		);
 	}
 
@@ -396,6 +422,10 @@ class LearningTab {
 		return ok;
 	}
 
+	private projectsForDetail(detail: LearningDetail, signal: AbortSignal) {
+		return transferableClaim(detail, this.repository) ? reviewProjects(signal) : this.projects;
+	}
+
 	private async revalidateQueue(parent?: AbortSignal): Promise<boolean> {
 		// A poll must never replace a foreground operation or discard its retry payload.
 		if (this.active || this.pending || this.polling || parent?.aborted) return true;
@@ -405,8 +435,11 @@ class LearningTab {
 		try {
 			if (!previous) return await this.revalidatePage(read.signal, parent);
 			const operation = { kind: "detail" as const, displayRevision: previous.displayRevision };
-			const fresh = await waitForAbort(
-				learningDetail(this.repository, operation, read.signal),
+			const [fresh, projects] = await waitForAbort(
+				Promise.all([
+					learningDetail(this.repository, operation, read.signal),
+					this.projectsForDetail(previous, read.signal),
+				]),
 				read.signal,
 			);
 			if (this.polling !== read) return false;
@@ -417,6 +450,7 @@ class LearningTab {
 				JSON.stringify(fresh.claims) !== JSON.stringify(previous.claims)
 			)
 				return this.loadQueue(parent, STALE);
+			this.projects = projects;
 			this.detail = fresh;
 			this.paint({ focusDetail: false });
 			return true;

@@ -172,7 +172,11 @@ export type LearningItem = Revision & {
 export type LearningPage = { items: LearningItem[]; next: string | null };
 type Role = "supports" | "opposes";
 export type Excerpt = { excerpt: string; memoryId: number; memoryRev: number; origin: string };
-type Conditions = Scope & { validFrom: string; validUntil: string | null };
+type Conditions = Scope & {
+	projectKey?: string | null;
+	validFrom: string;
+	validUntil: string | null;
+};
 type Claim = {
 	generatedFromConfirmation?: true;
 	role: Role;
@@ -464,6 +468,7 @@ function validClaim(value: unknown) {
 		(claim.generatedFromConfirmation === undefined || claim.generatedFromConfirmation === true) &&
 		validExcerpt(claim.source) &&
 		validScope(claim.scope) &&
+		(scope.projectKey == null || text(scope.projectKey)) &&
 		(claim.scope === null ||
 			(time(scope.validFrom) && (scope.validUntil === null || time(scope.validUntil)))) &&
 		Array.isArray(claim.evidence) &&
