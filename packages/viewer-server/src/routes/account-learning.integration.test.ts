@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemoryStore, reviewLearning } from "@codemem/core";
+import { createLearningConfirmationMaintenance, MemoryStore, reviewLearning } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "../../../core/src/learning-access.js";
 import { beginLearningReview } from "../../../core/src/learning-review-repository.js";
@@ -513,6 +513,193 @@ function decide(displayRevision: string, expectedVersion: number, decision: obje
 		decision,
 	};
 }
+
+type Post = Awaited<ReturnType<typeof viewer>>;
+
+async function confirmLesson(
+	post: Post,
+	excerpt: string,
+	options: {
+		sourceKind: "correction" | "explicit_request";
+		tool?: string;
+		validUntil?: string;
+	},
+) {
+	const draft = {
+		kind: "previewSource",
+		memoryId: ordinaryMemory(excerpt, excerpt).id,
+		excerpt,
+		sourceKind: options.sourceKind,
+		conditions: { taskKey: "test", tool: options.tool ?? "runner", toolVersion: "2" },
+		validUntil: options.validUntil ?? null,
+	};
+	const { memoryRev, validFrom, requestKey, previewToken } = await (await post(draft)).json();
+	expect(
+		(
+			await post({
+				...draft,
+				kind: "confirmSource",
+				memoryRev,
+				validFrom,
+				requestKey,
+				previewToken,
+			})
+		).status,
+	).toBe(200);
+}
+
+async function approveLesson(post: Post, displayRevision: string, key: string) {
+	const { approvalToken } = await (await post({ kind: "detail", displayRevision })).json();
+	expect(
+		(await post({ ...decide(displayRevision, 0, { action: "approve" }, key), approvalToken }))
+			.status,
+	).toBe(200);
+}
+
+async function replacementFixture(tool = "runner", validUntil?: string) {
+	const post = await viewer();
+	await confirmLesson(post, "Run all tests.", { sourceKind: "explicit_request", tool, validUntil });
+	await confirmLesson(post, "Use targeted tests.", { sourceKind: "correction" });
+	if (validUntil) await confirmLesson(post, "Run unit tests.", { sourceKind: "explicit_request" });
+	const runner = createLearningConfirmationMaintenance(store, {
+		enabled: true,
+		repositoryIdentity: repository,
+	});
+	if (!runner) throw new Error("Missing maintenance runner");
+	try {
+		await runner.tick();
+	} finally {
+		await runner.stop();
+	}
+	const { items } = await (await post({ kind: "list" })).json();
+	const revision = (title: string) =>
+		items.find((item: { title: string }) => item.title === title).displayRevision;
+	const preview = {
+		kind: "previewReplacement",
+		replacement: revision("Use targeted tests."),
+		original: revision("Run all tests."),
+	};
+	expect((await post(preview)).status).toBe(409);
+	await approveLesson(post, preview.replacement, "a");
+	expect((await post(preview)).status).toBe(409);
+	await approveLesson(post, preview.original, "b");
+	return { post, preview, revision };
+}
+
+async function savePair({ post, preview }: Awaited<ReturnType<typeof replacementFixture>>) {
+	const { previewToken } = await (await post(preview)).json();
+	expect(
+		(await post({ ...preview, kind: "confirmReplacement", action: "replace", previewToken }))
+			.status,
+	).toBe(200);
+}
+
+it.each(["replacement", "original"] as const)(
+	"allows withdrawal after undoing approval of the %s",
+	async (side) => {
+		const fixture = await replacementFixture();
+		await savePair(fixture);
+		const { post, preview } = fixture;
+		const old = await (await post(preview)).json();
+		expect((await post(decide(preview[side], 1, { action: "undo" }, "c"))).status).toBe(200);
+		const withdraw = { ...preview, kind: "confirmReplacement", action: "withdraw" };
+		expect((await post({ ...withdraw, previewToken: old.previewToken })).status).toBe(409);
+		const fresh = await (await post(preview)).json();
+		expect(fresh.action).toBe("withdraw");
+		expect((await post({ ...withdraw, previewToken: fresh.previewToken })).status).toBe(200);
+		expect((await post(preview)).status).toBe(409);
+	},
+);
+
+it("allows another pairing only once the previous original expires", async () => {
+	const expiry = "2026-01-02T00:00:00.000Z";
+	const fixture = await replacementFixture("runner", expiry);
+	await savePair(fixture);
+	const { post, preview, revision } = fixture;
+	const original = revision("Run unit tests.");
+	await approveLesson(post, original, "c");
+	const next = { ...preview, original };
+	expect((await post(next)).status).toBe(409);
+	vi.setSystemTime(new Date(expiry));
+	expect((await post(preview)).status).toBe(409);
+	expect((await post(next)).status).toBe(200);
+	await savePair({ ...fixture, preview: next });
+	expect(store.db.prepare("SELECT count(*) FROM project_learning_replacements").pluck().get()).toBe(
+		2,
+	);
+});
+
+it("requires a directed replacement decision and a fresh withdrawal preview", async () => {
+	const { post, preview } = await replacementFixture();
+	const edgeCount = () =>
+		store.db.prepare("SELECT count(*) FROM learning_claim_relationships").pluck().get();
+	expect(
+		(await post({ ...preview, replacement: preview.original, original: preview.replacement }))
+			.status,
+	).toBe(409);
+	expect((await post(preview, "fixture/other")).status).toBe(409);
+	expect((await post(preview, null)).status).toBe(400);
+	const result = await (await post(preview)).json();
+	expect(result).toMatchObject({
+		action: "replace",
+		replacement: {
+			excerpt: "Use targeted tests.",
+			scope: { projectKey: repository, toolVersion: "2" },
+		},
+		original: { excerpt: "Run all tests." },
+	});
+	expect(JSON.stringify(result)).not.toContain("Unrelated private");
+	expect(edgeCount()).toBe(0);
+	const confirm = {
+		...preview,
+		kind: "confirmReplacement",
+		action: "replace",
+		previewToken: result.previewToken,
+	};
+	expect((await post({ ...confirm, previewToken: undefined })).status).toBe(400);
+	expect((await post({ ...confirm, evidenceId: "untrusted" })).status).toBe(400);
+	expect((await post({ ...confirm, action: "withdraw" })).status).toBe(409);
+	expect((await post(confirm)).status).toBe(200);
+	expect(edgeCount()).toBe(1);
+	expect((await post(confirm)).status).toBe(409);
+	const undo = await (await post(preview)).json();
+	expect(undo.action).toBe("withdraw");
+	expect(
+		(await post({ ...confirm, action: undo.action, previewToken: undo.previewToken })).status,
+	).toBe(200);
+	expect((await post(confirm)).status).toBe(409);
+	expect(
+		store.db.prepare("SELECT generation,active FROM project_learning_replacements").get(),
+	).toEqual({ generation: 2, active: 0 });
+	expect(edgeCount()).toBe(1);
+});
+
+it("rejects unrelated tools before preview", async () => {
+	const { post, preview } = await replacementFixture("different");
+	expect((await post(preview)).status).toBe(409);
+});
+
+it.each(["undo", "erase", "interrupt"])(
+	"cannot partially record a replacement after %s",
+	async (reason) => {
+		const { post, preview } = await replacementFixture();
+		const { previewToken } = await (await post(preview)).json();
+		if (reason === "erase") store.db.exec("DELETE FROM memory_items");
+		if (reason === "undo")
+			expect((await post(decide(preview.original, 1, { action: "undo" }, "c"))).status).toBe(200);
+		if (reason === "interrupt")
+			store.db.exec(
+				"CREATE TEMP TRIGGER interrupt_replacement BEFORE INSERT ON project_learning_replacements BEGIN SELECT RAISE(IGNORE); END",
+			);
+		expect(
+			(await post({ ...preview, kind: "confirmReplacement", action: "replace", previewToken }))
+				.status,
+		).toBe(reason === "interrupt" ? 500 : 409);
+		expect(
+			store.db.prepare("SELECT count(*) FROM learning_claim_relationships").pluck().get(),
+		).toBe(0);
+	},
+);
 
 it("requires a fresh preview with the correction and narrower scope before approval", async () => {
 	const post = await viewer();

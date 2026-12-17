@@ -69,6 +69,14 @@ const operation = z.discriminatedUnion("kind", [
 		requestKey: z.uuid(),
 		previewToken: handle,
 	}),
+	z.strictObject({ kind: z.literal("previewReplacement"), replacement: handle, original: handle }),
+	z.strictObject({
+		kind: z.literal("confirmReplacement"),
+		replacement: handle,
+		original: handle,
+		action: z.enum(["replace", "withdraw"]),
+		previewToken: handle,
+	}),
 	z.strictObject({ kind: z.literal("previewPassage"), ...passage }),
 	z.strictObject({
 		kind: z.literal("confirmPassage"),
