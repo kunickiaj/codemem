@@ -29,7 +29,11 @@ import {
 	createCheckoutEvidence,
 	createSessionCheckout,
 } from "../../../core/src/learning-checkout-evidence.js";
-import { createCheckoutManager } from "../../../core/src/learning-checkout-manager.js";
+import { createHostCheckoutShadow } from "../../../core/src/learning-checkout-host.js";
+import {
+	createCheckoutManager,
+	createCheckoutProvider,
+} from "../../../core/src/learning-checkout-manager.js";
 import { workspaceVitestCheckout } from "../../../core/src/learning-checkout-workspace.js";
 import {
 	previewLearningConfirmation,
@@ -78,6 +82,7 @@ import {
 	probeCheckoutAdapter,
 } from "../../../opencode-plugin/src/learning-host-harness.js";
 import { createApp } from "../index.js";
+import type { CheckoutShadowOptions } from "./checkout-shadow.js";
 
 const host = "127.0.0.1:7337";
 const origin = `http://${host}`;
@@ -1868,69 +1873,98 @@ async function captureRuntimeAttempt(
 	onAttempt(id, session);
 }
 
-async function listenForRecall(bound: MemoryStore, snapshot?: RuntimeSnapshot) {
+// The checkout route copies the incoming request with a cancellation signal.
+// Use the listener's matching Request constructor, then restore Node's globals.
+function preserveHttpConstructors() {
+	const request = Object.getOwnPropertyDescriptor(globalThis, "Request");
+	const response = Object.getOwnPropertyDescriptor(globalThis, "Response");
+	if (!request || !response) throw new Error("Missing HTTP constructors");
+	return () => Object.defineProperties(globalThis, { Request: request, Response: response });
+}
+
+async function listenForRecall(
+	bound: MemoryStore,
+	snapshot?: RuntimeSnapshot,
+	checkout?: Omit<CheckoutShadowOptions, "signal">,
+) {
 	const { home, config } = isolateRecall();
 	const host = "127.0.0.1";
 	let port = 0;
 	const authority = { getListenerAddress: () => ({ host, address: host, port }) };
+	const lifetime = new AbortController();
 	const app = createApp({
+		...(checkout && { checkoutShadow: { ...checkout, signal: lifetime.signal } }),
 		storeFactory: () => bound,
 		viewerAuthority: authority,
 		accountLink: authority,
 	});
 	const requests: string[] = [];
+	const allowed = new Set(["/api/prompt-pack-profile", "/api/pack", "/api/prompt-pack-ledger"]);
+	if (checkout) allowed.add("/api/checkout-shadow");
+	const restore = preserveHttpConstructors();
 	const server = serve({
 		hostname: host,
 		port,
-		overrideGlobalObjects: false,
+		overrideGlobalObjects: !!checkout,
 		async fetch(request) {
 			const path = new URL(request.url).pathname;
-			if (!["/api/prompt-pack-profile", "/api/pack", "/api/prompt-pack-ledger"].includes(path))
-				return new Response(null, { status: 404 });
+			if (!allowed.has(path)) return new Response(null, { status: 404 });
 			if (snapshot && path === "/api/pack") await captureRuntimeAttempt(request, bound, snapshot);
 			const response = await app.fetch(request);
 			requests.push(`${path} ${response.status}`);
 			return response;
 		},
 	});
-	await once(server, "listening");
+	await once(server, "listening").catch((error) => {
+		lifetime.abort();
+		restore();
+		throw error;
+	});
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing Viewer listener");
 	port = address.port;
 	return {
 		target: { home, port, db: bound.dbPath, config },
 		requests,
-		close: () =>
-			new Promise<void>((resolve, reject) =>
-				server.close((error) => (error ? reject(error) : resolve())),
-			),
+		async close() {
+			lifetime.abort();
+			try {
+				await new Promise<void>((resolve, reject) =>
+					server.close((error) => (error ? reject(error) : resolve())),
+				);
+			} finally {
+				restore();
+			}
+		},
 	};
 }
 
-function compareDeliveries(shadowSession: string) {
+type Delivery = "single" | "retry";
+function compareDeliveries(shadowSession: string, delivery: Delivery = "retry") {
 	const attempts = store.db
 		.prepare(`SELECT attempt_id,source_session_id,request_id,surface,trigger,
 		retrieval_status,delivery_status,project,candidate_count,selected_count,token_budget,
 		output_tokens,query_hash_sha256,automatic_recall_json FROM retrieval_attempts
 		WHERE source='opencode' ORDER BY rowid`)
 		.all() as Array<Record<string, unknown>>;
-	expect(attempts).toHaveLength(4);
-	expect(new Set(attempts.map((row) => row.attempt_id)).size).toBe(4);
+	const count = delivery === "single" ? 1 : 2;
+	expect(attempts).toHaveLength(2 * count);
+	expect(new Set(attempts.map((row) => row.attempt_id)).size).toBe(2 * count);
 	const controlSession = attempts[0]?.source_session_id;
 	expect(controlSession).toBeTruthy();
 	expect(controlSession).not.toBe(shadowSession);
 	expect(attempts.map((row) => row.source_session_id)).toEqual([
-		controlSession,
-		controlSession,
-		shadowSession,
-		shadowSession,
+		...Array(count).fill(controlSession),
+		...Array(count).fill(shadowSession),
 	]);
-	for (const offset of [0, 2]) {
+	for (const offset of [0, count]) {
 		const fresh = attempts[offset];
-		const retry = attempts[offset + 1];
-		if (!fresh || !retry) throw new Error("Missing runtime delivery");
+		if (!fresh) throw new Error("Missing runtime delivery");
 		expect(fresh.automatic_recall_json).toBeTruthy();
 		expect(fresh.request_id).not.toMatch(/^cache_reuse:/);
+		if (delivery === "single") continue;
+		const retry = attempts[offset + 1];
+		if (!retry) throw new Error("Missing retry delivery");
 		expect(retry.request_id).toMatch(/^cache_reuse:/);
 		expect(retry.request_id).toContain(`:from:${fresh.attempt_id}`);
 	}
@@ -1946,7 +1980,10 @@ function compareDeliveries(shadowSession: string) {
 			return { fields, items };
 		},
 	);
-	expect(results.slice(2)).toEqual(results.slice(0, 2));
+	expect(results.slice(count)).toEqual(results.slice(0, count));
+	const id = attempts[count]?.attempt_id;
+	if (typeof id !== "string" || !id) throw new Error("Missing shadow attempt");
+	return id;
 }
 
 hostPilot(
@@ -2029,7 +2066,7 @@ function runtimeReplay(
 			attempt = { id, session, initial };
 		};
 	}
-	function sample(event: AdapterEvent) {
+	function sample(event: Pick<AdapterEvent, "sessionID" | "directory">) {
 		const read = () => manager.read(event);
 		if (!first) {
 			first = { ...event, facts: read() };
@@ -2142,6 +2179,472 @@ hostPilot.each([
 		}
 	},
 	30000,
+);
+
+type RuntimeSession = Pick<AdapterEvent, "directory" | "sessionID">;
+type RuntimeListener = Awaited<ReturnType<typeof listenForRecall>>;
+const deliveries = ["single", "retry"] as const;
+
+function createViewerShadow(
+	bound: MemoryStore,
+	location: { directory: string; root: string; canonical: string },
+) {
+	return createHostCheckoutShadow(bound, vi.fn())(location);
+}
+
+async function viewerAdapter(
+	listener: RuntimeListener,
+	cwd: string,
+	probe: Probe,
+	delivery: Delivery,
+) {
+	const { control, shadow, outputs } = await probeCheckoutAdapter(
+		directory,
+		cwd,
+		probe.prompt,
+		"viewer",
+		vi.fn(),
+		{ ...listener.target, project: probe.project, delivery },
+	);
+	// In Viewer mode no checkout events should go through the adapter relay.
+	expect([...control, ...shadow]).toEqual([]);
+	expect(outputs).toHaveLength(delivery === "single" ? 2 : 4);
+	for (const messages of outputs) expect(messages).toEqual(outputs[0]);
+	return outputs;
+}
+
+hostPilot.each(
+	replayProbes.flatMap((probe) =>
+		deliveries.map((delivery) => ({ delivery, probe, id: probe.id })),
+	),
+)(
+	"scores store-owned first-turn comparison: $id $delivery",
+	async ({ delivery, probe }) => {
+		const fixture = await catalogCheckout("testing", "host", probe);
+		vi.useRealTimers();
+		const comparisons: CheckoutComparison[] = [];
+		const listener = await listenForRecall(store, undefined, {
+			create: createViewerShadow,
+			sample: vi.fn(),
+			onComparison(result) {
+				comparisons.push(result);
+			},
+		});
+		try {
+			const outputs = await viewerAdapter(listener, fixture.member, probe, delivery);
+			expect(comparisons).toHaveLength(1);
+			const result = comparisons[0];
+			if (!result) throw new Error("Missing first-turn comparison");
+			expect(result.attemptId).toBe(compareDeliveries(result.sessionID, delivery));
+			expect(JSON.stringify(outputs[0])).toContain(
+				JSON.stringify(result.baseline.pack_text.trim()).slice(1, -1),
+			);
+			checkRuntimeScores(probe, result.baseline, result.candidate, fixture.version, delivery);
+		} finally {
+			await listener.close();
+		}
+	},
+	30000,
+);
+
+function viewerAttemptPilot(scenario: string) {
+	let manager: ReturnType<typeof createCheckoutManager> | undefined;
+	let held: RuntimeSession | undefined;
+	let releasedAt: string | undefined;
+	let sessionID = "";
+	let assembled = false;
+	const read = (session: RuntimeSession) => manager?.read(session) ?? null;
+	function release(stage: string) {
+		if (!held) return;
+		releasedAt = stage;
+		replay.sample(held);
+		held = undefined;
+	}
+	const replay = runtimeReplay(store, { read }, (owner) => {
+		// The control turn finishes before the Viewer registration exists.
+		if (!manager) return;
+		assembled = true;
+		if (held?.sessionID === owner) release("late");
+	});
+	function snapshot() {
+		const bind = replay.capture();
+		if (scenario === "streaming") release("streaming");
+		return bind;
+	}
+	const samples: CheckoutFacts[] = [];
+	function sample(session: RuntimeSession, facts: unknown) {
+		sessionID = session.sessionID;
+		const current = read(session);
+		if (facts !== current) throw new Error("Viewer sample changed before observation");
+		samples.push(current);
+		// Delay delivery to the attempt observer, never the pack request.
+		if ((scenario === "late" || scenario === "streaming") && !assembled) {
+			held = session;
+			return;
+		}
+		replay.sample(session);
+	}
+	const create: CheckoutShadowOptions["create"] = (bound, location) => {
+		const shadow = createViewerShadow(bound, location);
+		manager = shadow?.manager;
+		return shadow;
+	};
+	return {
+		replay,
+		snapshot,
+		checkout: { create, sample },
+		samples,
+		session: () => sessionID,
+		releasedAt: () => releasedAt,
+	};
+}
+
+hostPilot.each([
+	...replayProbes.map((probe) => ({ scenario: probe.id, probe })),
+	{ scenario: "late", probe: replayProbes[0] },
+	{ scenario: "streaming", probe: replayProbes[0] },
+])(
+	"scores Viewer HTTP attempt: $scenario",
+	async ({ scenario, probe }) => {
+		const fixture = await catalogCheckout("testing", "host", probe);
+		vi.useRealTimers();
+		const pilot = viewerAttemptPilot(scenario);
+		const { replay } = pilot;
+		const listener = await listenForRecall(store, pilot.snapshot, pilot.checkout);
+		try {
+			const outputs = await viewerAdapter(listener, fixture.member, probe, "retry");
+			compareDeliveries(pilot.session());
+			expect(replay.trace).toHaveBeenCalledTimes(2);
+			expect(pilot.samples).toHaveLength(2);
+			expect(pilot.samples[0]).toMatchObject({
+				version: fixture.version,
+				repositoryIdentity: resolveGitRepositoryIdentity(fixture.root)?.identity,
+			});
+			expect(pilot.samples[1]).toBe(pilot.samples[0]);
+			expect(replay.outcomes).toHaveLength(1);
+			const outcome = replay.outcomes[0];
+			if (!outcome?.ready) throw new Error("Missing verified Viewer retry");
+			expect(JSON.stringify(outputs[2])).toContain(
+				JSON.stringify(outcome.baseline.pack_text.trim()).slice(1, -1),
+			);
+			const delayed = scenario === "late" || scenario === "streaming";
+			if (delayed) expect(pilot.releasedAt()).toBe(scenario);
+			checkRuntimeScores(
+				probe,
+				outcome.baseline,
+				outcome.candidate,
+				fixture.version,
+				delayed ? "cold" : scenario,
+			);
+		} finally {
+			replay.trace.mockRestore();
+			await listener.close();
+		}
+	},
+	30000,
+);
+
+async function setupRegistration(scenario: string) {
+	if (scenario === "direct") {
+		const { root, version } = vitestCheckout();
+		await reviewedCheckout(root, version);
+		return { root, version, cwd: root, registration: null };
+	}
+	const fixture = await catalogCheckout("testing", "host");
+	const { root, version, member } = fixture;
+	if (scenario === "natural" || scenario === "blocked")
+		return { root, version, cwd: fixture.session.directory, registration: fixture };
+	// Stage the SDK at the member so discovery sees no nested installation.
+	if (scenario === "excluded") fixture.configure(`^${version}`, { exclude: true });
+	return { root, version, cwd: member, registration: null };
+}
+
+hostPilot.each(
+	["direct", "workspace", "excluded"].flatMap((scenario) =>
+		deliveries.map((delivery) => ({ scenario, delivery })),
+	),
+)(
+	"prepares $scenario in the store-owning Viewer without the adapter relay: $delivery",
+	async ({ scenario, delivery }) => {
+		const fixture = await setupRegistration(scenario);
+		vi.useRealTimers();
+		const sample = vi.fn();
+		const onBound = vi.fn();
+		const stopped = vi.fn();
+		const listener = await listenForRecall(store, undefined, {
+			onBound,
+			create(bound, location) {
+				const shadow = createViewerShadow(bound, location);
+				if (!shadow) return;
+				const stop = shadow.manager.stop;
+				shadow.manager.stop = () => {
+					stopped();
+					stop();
+				};
+				return shadow;
+			},
+			sample,
+		});
+		try {
+			await viewerAdapter(listener, fixture.cwd, replayProbes[0], delivery);
+			const count = delivery === "single" ? 1 : 2;
+			expect(listener.requests.filter((item) => item.startsWith("/api/checkout-shadow"))).toEqual([
+				"/api/checkout-shadow 200",
+				...Array(2 + count).fill("/api/checkout-shadow 204"),
+			]);
+			expect(stopped).toHaveBeenCalledOnce();
+			expect(sample).toHaveBeenCalledTimes(count);
+			const session = sample.mock.calls[0]?.[0].sessionID;
+			const attemptId = compareDeliveries(session, delivery);
+			if (scenario === "excluded") expect(onBound).not.toHaveBeenCalled();
+			else expect(onBound).toHaveBeenCalledExactlyOnceWith({ sessionID: session, attemptId });
+			if (delivery === "retry")
+				expect(sample.mock.calls[1]?.[2]).toBe(scenario === "excluded" ? undefined : attemptId);
+			for (const [location, facts] of sample.mock.calls) {
+				expect(location).toEqual({ directory: fixture.cwd, sessionID: session });
+				if (scenario === "excluded") expect(facts).toBeNull();
+				else
+					expect(facts).toMatchObject({
+						version: fixture.version,
+						repositoryIdentity: resolveGitRepositoryIdentity(fixture.root)?.identity,
+					});
+			}
+		} finally {
+			await listener.close();
+		}
+	},
+	30000,
+);
+
+type SetupFixture = Awaited<ReturnType<typeof setupRegistration>>;
+
+function setupPilot(fixture: SetupFixture, scenario: string) {
+	const controller = new AbortController();
+	const assembled = Promise.withResolvers<void>();
+	const stages: string[] = [];
+	let warming: Promise<void> | undefined;
+	let running: Promise<void> | undefined;
+	let session = "";
+	let ready = false;
+	let manager: ReturnType<typeof createCheckoutManager> | undefined;
+	async function setup(event: AdapterEvent) {
+		const { directory, project } = event;
+		if (project?.root !== fixture.root || project.canonical !== fixture.root) return;
+		const cache = fixture.registration;
+		const factory = cache
+			? createCheckoutProvider(
+					store,
+					{
+						inputs: cache.inputs,
+						async discover(signal) {
+							if (scenario === "blocked") await assembled.promise;
+							return signal.aborted ? null : cache.discover(signal);
+						},
+					},
+					vi.fn(),
+				)
+			: createHostCheckoutShadow(store, vi.fn());
+		const shadow = factory({ directory, ...project });
+		if (!shadow) return;
+		manager = shadow.manager;
+		await shadow.warm({ directory, signal: controller.signal });
+		stages.push("prepared");
+	}
+	const replay = runtimeReplay(
+		store,
+		{ read: (session) => manager?.read(session) ?? null },
+		(owner) => {
+			if (owner === session) assembled.resolve();
+		},
+	);
+	const foreignReads: CheckoutFacts[] = [];
+	function sample(event: AdapterEvent) {
+		if (!foreignReads.length) {
+			stages.push("context");
+			ready = !!manager?.read(event);
+		}
+		replay.sample(event);
+		foreignReads.push(
+			manager?.read({ directory: event.directory, sessionID: randomUUID() }) ?? null,
+		);
+	}
+	function receive(event: AdapterEvent) {
+		if (event.directory !== fixture.cwd || controller.signal.aborted) return;
+		if (event.kind === "setup" && !event.sessionID && !warming) {
+			stages.push("setup");
+			warming = setup(event);
+		}
+		if (event.kind === "prepare") {
+			stages.push("inbox");
+			session = event.sessionID;
+			running = manager?.prepare(event);
+		}
+		if (event.kind === "read") sample(event);
+		if (event.kind === "invalidate") manager?.invalidate(event.sessionID);
+		if (event.kind === "stop") stop();
+	}
+	function stop() {
+		controller.abort();
+		manager?.stop();
+		assembled.resolve();
+	}
+	function capture() {
+		const bind = replay.capture();
+		return (id: string, owner: string) => {
+			if (owner === session) stages.push("pack");
+			bind(id, owner);
+		};
+	}
+	async function close() {
+		stop();
+		replay.trace.mockRestore();
+		await Promise.all([running, warming]);
+	}
+	return { receive, capture, close, stages, replay, foreignReads, ready: () => ready };
+}
+
+hostPilot.each(["natural", "blocked", "direct", "workspace", "excluded"] as const)(
+	"checks first context after trusted plugin setup: %s",
+	async (scenario) => {
+		const probe = replayProbes[0];
+		const fixture = await setupRegistration(scenario);
+		vi.useRealTimers();
+		const pilot = setupPilot(fixture, scenario);
+		const listener = await listenForRecall(store, pilot.capture);
+		try {
+			const { control, shadow, outputs } = await probeCheckoutAdapter(
+				directory,
+				fixture.cwd,
+				probe.prompt,
+				"startup",
+				pilot.receive,
+				listener.target,
+			);
+			expect(control).toEqual([]);
+			expect(shadow.map((event) => event.kind).sort()).toEqual([
+				"prepare",
+				"read",
+				"read",
+				"setup",
+				"stop",
+			]);
+			const session = shadow.find((e) => e.kind === "prepare")?.sessionID;
+			if (!session) throw new Error("Missing owned session");
+			expect(shadow.filter((e) => e.kind === "read").every((e) => e.sessionID === session)).toBe(
+				true,
+			);
+			compareDeliveries(session);
+			expect(outputs).toHaveLength(4);
+			for (const messages of outputs) expect(messages).toEqual(outputs[0]);
+			const host = shadow.find((event) => event.kind === "setup")?.project;
+			expect(host).toEqual({ root: fixture.root, canonical: fixture.root });
+			const ready = pilot.ready();
+			expect(pilot.stages[0]).toBe("setup");
+			expect(pilot.stages).toEqual(expect.arrayContaining(["inbox", "context", "pack"]));
+			if (scenario === "blocked") {
+				expect(pilot.stages.indexOf("prepared")).toBeGreaterThan(pilot.stages.indexOf("pack"));
+				expect(ready).toBe(false);
+			}
+			if (ready) {
+				expect(pilot.stages).toContain("prepared");
+				expect(pilot.stages.indexOf("prepared")).toBeLessThan(pilot.stages.indexOf("context"));
+			}
+			const outcome = pilot.replay.outcomes[0];
+			if (!outcome) throw new Error("Missing runtime replay at retry");
+			expect(outcome.ready).toBe(scenario !== "excluded");
+			if (scenario === "excluded") expect(ready).toBe(false);
+			expect(pilot.foreignReads).toEqual([null, null]);
+			expect(JSON.stringify(outputs[2])).toContain(
+				JSON.stringify(outcome.baseline.pack_text.trim()).slice(1, -1),
+			);
+			checkRuntimeScores(
+				probe,
+				outcome.baseline,
+				outcome.candidate,
+				fixture.version,
+				ready ? "prepared" : "cold",
+			);
+		} finally {
+			await pilot.close();
+			await listener.close();
+		}
+	},
+	30000,
+);
+
+const hostModes = {
+	ordinary: "omit",
+	command: "omit",
+	labeled: "label",
+	current: "current",
+	viewer: "current",
+} as const;
+
+hostPilot.each(["ordinary", "command", "labeled", "current", "viewer"] as const)(
+	"pinned OpenCode shadow: %s across four frozen probes",
+	async (mode) => {
+		// Discovery outside the explicit fixture would make this host config invalid.
+		writeFileSync(join(directory, "opencode.json"), "{invalid ancestor config");
+		const pair = await generatedReviews();
+		if (mode === "viewer") await viewerDecision(pair, "replace");
+		else acceptPair(pair);
+		await decide("suppress");
+		store.close();
+		store = open();
+		const results = [];
+		for (const [index, [root, operation]] of jobs().entries()) {
+			const probe = replayProbes[index];
+			if (!probe) throw new Error("Missing frozen probe");
+			const runner = new OfflineTaskRunner();
+			const result = await observeHost(
+				directory,
+				root.root,
+				probe.prompt,
+				mode === "command" ? operation : null,
+				async (event) => {
+					const compare = async (hostAttempt: string) => {
+						const { actual, artifacts, attemptId } = await automatic(
+							viewer(),
+							probe,
+							event.sessionID,
+							probe.version,
+							hostAttempt,
+						);
+						const candidate = evaluateOfflineTask(store, attemptId, artifacts, runner, {
+							unknownTask: hostModes[mode],
+						});
+						if (!candidate) throw new Error(`Missing ${mode} candidate`);
+						expect(score(probe, actual).obsolete[0]).toBe(Number(index === 0));
+						expect(candidate.pack_tokens).toBeLessThanOrEqual(512);
+						const misses =
+							mode === "ordinary" && index === 0
+								? [observation(rows, "2026-01-03").body_text, rationale]
+								: [];
+						return score(probe, candidate, misses);
+					};
+					return runner.duringHostObservation(
+						store,
+						root,
+						event.operation,
+						event.sessionID,
+						compare,
+					);
+				},
+			);
+			results.push(result);
+		}
+		expect(results).toEqual([
+			{
+				useful: [mode === "ordinary" ? 0 : 2, 2],
+				obsolete: [Number(mode === "labeled"), 1],
+				denied: 1,
+			},
+			{ useful: [2, 2], obsolete: [0, 0], denied: 1 },
+			{ useful: [1, 1], obsolete: [0, 1], denied: 1 },
+			{ useful: [1, 1], obsolete: [0, 1], denied: 4 },
+		]);
+	},
+	120000,
 );
 
 it("restores replay only after fresh discovery and retires superseded observations", async () => {
@@ -2294,13 +2797,7 @@ async function checkoutHttp() {
 		checkoutShadow: { signal: lifetime.signal, create, sample, onBound, onComparison },
 	});
 	const inspectPack = vi.fn<(request: Request) => void>();
-	// The checkout route copies the incoming request with a cancellation signal.
-	// Use the listener's matching Request constructor, then restore Node's globals.
-	const request = Object.getOwnPropertyDescriptor(globalThis, "Request");
-	const response = Object.getOwnPropertyDescriptor(globalThis, "Response");
-	if (!request || !response) throw new Error("Missing HTTP constructors");
-	const restore = () =>
-		Object.defineProperties(globalThis, { Request: request, Response: response });
+	const restore = preserveHttpConstructors();
 	const server = serve({
 		hostname: host,
 		port,
