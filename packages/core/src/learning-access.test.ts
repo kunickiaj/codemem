@@ -15,6 +15,7 @@ import { rewindCaptureCheck, rewindCorrections } from "./learning-capture-fixtur
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { createComparisonMaintenance } from "./learning-comparison-maintenance.js";
 import { beginComparisonStore } from "./learning-comparison-store.js";
+import { verifyComparisonSuccessors } from "./learning-comparison-verification.js";
 import { beginLearningJudgments, learningProposal } from "./learning-judgment.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
 import { createObserverComparisonMaintenance } from "./learning-observer-comparison.js";
@@ -176,6 +177,120 @@ function comparisonFixture(shape: "ordinary" | "pilot" = "pilot") {
 	};
 	return { old, options, grant, proposal };
 }
+
+async function verificationFixture(kind = "supersedes") {
+	const { options, old, grant, proposal } = comparisonFixture();
+	proposal.kind = kind;
+	const saved = await compareNewObservation(store, options);
+	if (!saved) throw new Error("Expected comparison");
+	const subject = "required/shards";
+	const before = {
+		commit: "base",
+		firstParent: null,
+		facts: [{ subject, body: "Required TypeScript test shards skip ordinary pull requests" }],
+	};
+	const after = {
+		commit: "merged",
+		firstParent: "base",
+		facts: [{ subject, body: "Required TypeScript test shards run ordinary pull requests" }],
+	};
+	const history = { repository: REPO, branch: "main", snapshots: [before, after] };
+	const request = {
+		repository: REPO,
+		branch: "main",
+		head: "merged",
+		history,
+		grant: grant.signal,
+		seedId: old,
+		preferenceVersion: 3,
+	};
+	return { request, before, after, grant, saved, options };
+}
+
+it("finds the merged successor outside the single ordinary seed without promoting either observation", async () => {
+	const { request, saved, options } = await verificationFixture();
+	expect(verifyComparisonSuccessors(store, request)).toEqual([
+		{
+			action: "successor",
+			id: saved.id,
+			successorId: options.memoryId,
+			proofId: expect.stringMatching(/^[a-f0-9]{64}$/),
+		},
+	]);
+	expect(store.db.prepare("SELECT count(*) FROM learning_claim_revisions").pluck().get()).toBe(0);
+});
+
+it.each([
+	"unmerged",
+	"reverted",
+	"advisory",
+	"different branch",
+	"ambiguous",
+	"earlier body still current",
+	"intervening",
+	"disconnected",
+])("withholds an %s change from successor retrieval", async (change) => {
+	const { request, before, after, saved } = await verificationFixture();
+	if (change === "unmerged") request.history.snapshots = [before];
+	if (change === "reverted") {
+		request.head = "revert";
+		request.history.snapshots.push({ ...before, commit: request.head, firstParent: "merged" });
+	}
+	if (change === "advisory") after.facts[0].subject = "advisory/shards";
+	if (change === "different branch") request.branch = "feature";
+	if (change === "ambiguous") after.facts.push({ ...after.facts[0], subject: "other" });
+	if (change === "earlier body still current")
+		after.facts.push({ ...before.facts[0], subject: "other" });
+	if (change === "disconnected") after.firstParent = "other";
+	if (change === "intervening") {
+		after.firstParent = "other";
+		request.history.snapshots.splice(1, 0, { commit: "other", firstParent: "base", facts: [] });
+	}
+	expect(verifyComparisonSuccessors(store, request)).toEqual([
+		{ action: "review", kind: "supersedes", id: saved.id },
+	]);
+});
+
+it.each(["qualifies", "contradicts", "unrelated", "abstain"])(
+	"does not infer a replacement from %s",
+	async (kind) => {
+		const { request, saved } = await verificationFixture(kind);
+		const result = verifyComparisonSuccessors(store, request);
+		if (kind === "qualifies") expect(result).toEqual([{ id: saved.id, action: "keep", kind }]);
+		else if (kind === "contradicts")
+			expect(result).toEqual([{ id: saved.id, action: "review", kind }]);
+		else expect(result).toEqual([]);
+	},
+);
+
+it("withholds a candidate when another comparison disputes the transition or cannot be read", async () => {
+	const { request, options } = await verificationFixture();
+	const other = await compareNewObservation(store, {
+		...options,
+		policyVersion: "2",
+		compare: async () => ({ kind: "contradicts", confidence: null, rationale: "Unresolved" }),
+	});
+	if (!other) throw new Error("Expected opposing comparison");
+	expect(verifyComparisonSuccessors(store, request).map((item) => item.action)).toEqual([
+		"review",
+		"review",
+	]);
+	store.db
+		.prepare("UPDATE project_learning_comparisons SET result_json='broken' WHERE id=?")
+		.run(other.id);
+	expect(verifyComparisonSuccessors(store, request)).toEqual([]);
+});
+
+it.each(["grant", "source", "preference"])(
+	"rechecks %s before revealing a successor",
+	async (change) => {
+		const { request, grant } = await verificationFixture();
+		if (change === "grant") grant.abort();
+		if (change === "source") store.db.exec("DELETE FROM memory_items WHERE import_key='new'");
+		if (change === "preference") store.db.exec("UPDATE local_adaptive_learning SET version=5");
+		expect(verifyComparisonSuccessors(store, request)).toEqual([]);
+	},
+);
 
 function comparisonSchedule(shape: "pilot" | "ordinary" = "pilot") {
 	const { options, proposal, grant } = comparisonFixture(shape);

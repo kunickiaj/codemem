@@ -1,0 +1,196 @@
+import { createHash } from "node:crypto";
+import { beginLearningAccess } from "./learning-access.js";
+import { beginComparisonStore } from "./learning-comparison-store.js";
+import { isComparisonPilotStore } from "./learning-pilot-store.js";
+import {
+	type LearningResolverClaim,
+	resolveLearningClaims,
+	type VerifiedLearningLink,
+} from "./learning-resolver.js";
+import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+
+/** Independent, permitted repository facts in first-parent order through the pinned
+ * checkout. Each subject identifies one setting, including its job and enforcement
+ * scope. Neither the model nor the observation supplies these snapshots. */
+export interface BranchHistory {
+	repository: string;
+	branch: string;
+	snapshots: readonly {
+		commit: string;
+		firstParent: string | null;
+		facts: readonly { subject: string; body: string }[];
+	}[];
+}
+
+type Request = {
+	repository: string;
+	branch: string;
+	head: string;
+	preferenceVersion: number;
+	grant: AbortSignal;
+	history: BranchHistory;
+	seedId: number;
+};
+type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
+type Pair = NonNullable<ReturnType<ReturnType<typeof beginComparisonStore>["replay"]>>;
+type Snapshot = BranchHistory["snapshots"][number];
+
+function fact(snapshot: Snapshot, body: string) {
+	const matches = snapshot.facts.filter((item) => item.body === body);
+	const subject = matches[0]?.subject;
+	if (matches.length !== 1 || !subject?.trim() || !body.trim()) return null;
+	if (snapshot.facts.filter((item) => item.subject === subject).length !== 1) return null;
+	return subject;
+}
+
+function transition(
+	{ history, head, branch, repository }: Request,
+	earlier: string,
+	newer: string,
+) {
+	if (
+		!branch.trim() ||
+		history.repository !== repository ||
+		history.branch !== branch ||
+		earlier === newer
+	)
+		return null;
+	const { snapshots } = history;
+	const tip = snapshots.at(-1);
+	if (!tip || !head.trim() || tip.commit !== head) return null;
+	if (tip.facts.some((item) => item.body === earlier)) return null;
+	const subject = fact(tip, newer);
+	if (!subject || new Set(snapshots.map((item) => item.commit)).size !== snapshots.length)
+		return null;
+	// Require the immediate preceding value, not merely some ancestor with a similar passage.
+	for (let i = snapshots.length - 2; i >= 0; i--) {
+		const before = snapshots[i];
+		if (!before?.commit.trim() || snapshots[i + 1]?.firstParent !== before.commit) return null;
+		if (fact(before, newer) === subject) continue;
+		if (fact(before, earlier) !== subject) return null;
+		return createHash("sha256")
+			.update(
+				JSON.stringify([
+					repository,
+					branch,
+					head,
+					subject,
+					before.commit,
+					snapshots[i + 1]?.commit,
+					earlier,
+					newer,
+				]),
+			)
+			.digest("hex");
+	}
+	return null;
+}
+
+function verify(read: Reads, request: Request, id: string, pair: Pair) {
+	const { from, to, preferenceVersion } = pair.input;
+	if (to.id !== request.seedId || preferenceVersion !== request.preferenceVersion) return null;
+	const newer = read.memory(from.id);
+	const earlier = read.memory(to.id);
+	if (!newer || !earlier || newer.created_at <= earlier.created_at) return null;
+	const { kind } = pair.result.proposal;
+	if (kind === "unrelated" || kind === "abstain") return null;
+	if (kind === "qualifies" || kind === "reinforces") return { action: "keep" as const, id, kind };
+	if (kind !== "supersedes") return { action: "review" as const, id, kind };
+	const proofId = transition(request, earlier.body_text, newer.body_text);
+	if (!proofId) return { action: "review" as const, id, kind };
+	const link: VerifiedLearningLink = {
+		fromRevisionId: from.stamp,
+		toRevisionId: to.stamp,
+		evidenceId: proofId,
+		fromApplicabilityVersion: 1,
+		toApplicabilityVersion: 1,
+		kind,
+		basis: "state_transition",
+		proofId,
+	};
+	return { action: "candidate" as const, id, kind, link, successorId: from.id };
+}
+
+type Finding = NonNullable<ReturnType<typeof verify>>;
+function resolve(request: Request, findings: Finding[]) {
+	const candidates = findings.filter((item) => item.action === "candidate");
+	const links = candidates.map((item) => item.link);
+	const projectKey = request.repository;
+	const at = new Date().toISOString();
+	const revisions = new Set(links.flatMap((link) => [link.fromRevisionId, link.toRevisionId]));
+	const claims: LearningResolverClaim[] = [...revisions].map((revisionId) => ({
+		revisionId,
+		projectKey,
+		incidentKey: null,
+		evidenceIds: links
+			.filter((link) => link.fromRevisionId === revisionId)
+			.map((link) => link.evidenceId),
+		applicability: {
+			version: 1,
+			projectKey,
+			branch: request.branch,
+			validFrom: at,
+			validUntil: null,
+			taskKey: null,
+			tool: null,
+			toolVersion: null,
+			environment: null,
+		},
+	}));
+	const decisions = resolveLearningClaims({
+		context: { projectKey, branch: request.branch, at },
+		claims,
+		verifiedLinks: links,
+		relationships: links.map((link) => ({ ...link, reasonCode: "state_transition" })),
+	});
+	const disputed = findings.some((item) => item.action !== "candidate");
+	return findings.map((item) => {
+		if (item.action !== "candidate") return item;
+		const accepted = decisions.some(
+			(decision) =>
+				decision.action === "suppress" &&
+				decision.proof.fromRevisionId === item.link.fromRevisionId,
+		);
+		if (disputed || !accepted) return { action: "review" as const, id: item.id, kind: item.kind };
+		return {
+			action: "successor" as const,
+			id: item.id,
+			successorId: item.successorId,
+			proofId: item.link.proofId,
+		};
+	});
+}
+
+function replayPair(comparisons: ReturnType<typeof beginComparisonStore>, id: string) {
+	try {
+		return comparisons.replay(id);
+	} catch (error) {
+		// A corrupt sibling may contain opposing evidence. Abstain for this seed only.
+		if (error instanceof Error && error.message === "invalid_learning_comparison") return "corrupt";
+		throw error;
+	}
+}
+
+/** Shadow retrieval hints only. Never suppress a whole observation or render model text. */
+export function verifyComparisonSuccessors(store: PackDeliveryStore, request: Request) {
+	const { grant, seedId, repository } = request;
+	if (!isComparisonPilotStore(store) || grant.aborted || store.db.inTransaction) return [];
+	const comparisons = beginComparisonStore(store, repository, grant);
+	return beginLearningAccess(store, repository).useShadowReads((read) => {
+		if (!read.memory(seedId)) return [];
+		const rows = store.db
+			.prepare<[number], { id: string }>(`SELECT id FROM project_learning_comparisons
+			WHERE to_id=? AND result_json IS NOT NULL ORDER BY id LIMIT 65`)
+			.all(seedId);
+		if (rows.length > 64) return [];
+		const findings: Finding[] = [];
+		for (const { id } of rows) {
+			const pair = replayPair(comparisons, id);
+			if (pair === "corrupt") return [];
+			if (!pair) continue;
+			const finding = verify(read, request, id, pair);
+			if (finding) findings.push(finding);
+		}
+		return resolve(request, findings);
+	});
+}
