@@ -1,9 +1,20 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createHostCheckoutShadow } from "./learning-checkout-host.js";
 import { createCheckoutManager, createCheckoutProvider } from "./learning-checkout-manager.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
+import { resolveGitRepositoryIdentity } from "./project.js";
 import { MemoryStore } from "./store.js";
 
 let store: MemoryStore;
@@ -127,6 +138,160 @@ it.each(["abort", "delete", "drift", "stop", "owner"])(
 		expect(discover.mock.calls[0][0].aborted).toBe(true);
 	},
 );
+
+function hostCheckout() {
+	const root = join(directory, "repo");
+	const cwd = join(root, "src");
+	const tool = join(root, "node_modules", "vitest");
+	mkdirSync(cwd, { recursive: true });
+	mkdirSync(tool, { recursive: true });
+	execFileSync("git", ["init", "--quiet", root], {
+		env: { PATH: process.env.PATH, HOME: directory, GIT_CONFIG_NOSYSTEM: "1" },
+	});
+	writeFileSync(
+		join(root, "package.json"),
+		JSON.stringify({ devDependencies: { vitest: facts.version } }),
+	);
+	writeFileSync(
+		join(tool, "package.json"),
+		JSON.stringify({ name: "vitest", version: facts.version }),
+	);
+	const location = { root, canonical: root, directory: cwd };
+	const factory = createHostCheckoutShadow(store, vi.fn());
+	const shadow = factory(location);
+	if (!shadow) throw new Error("Missing host registration");
+	manager = shadow.manager;
+	return { factory, location, chat: session("host", cwd), warm: shadow.warm };
+}
+
+it("registers only the canonical host project and drops inboxes received before binding", async () => {
+	const { factory, location, chat, warm } = hostCheckout();
+	expect(factory({ ...location, canonical: directory })).toBeUndefined();
+	expect(factory({ ...location, directory })).toBeUndefined();
+	const pending = warm({ directory: chat.directory, signal: new AbortController().signal });
+	expect(manager.prepare(chat)).toBeUndefined();
+	await pending;
+	expect(manager.read(chat)).toBeNull();
+	await manager.prepare(chat);
+	expect(manager.read(chat)).toMatchObject({ version: facts.version });
+	expect(manager.read(session("other", chat.directory))).toBeNull();
+});
+
+it("retires a bound host session when its lifetime ends", async () => {
+	const { chat, warm } = hostCheckout();
+	const controller = new AbortController();
+	await warm({ directory: chat.directory, signal: controller.signal });
+	await manager.prepare(chat);
+	expect(manager.read(chat)).toMatchObject({ version: facts.version });
+	controller.abort();
+	expect(manager.read(chat)).toBeNull();
+	await manager.prepare(chat);
+	expect(manager.read(chat)).toBeNull();
+});
+
+it.each(["abort", "dispose", "owner", "replacement", "nested", "nested Git", "wrong directory"])(
+	"rejects host registration on %s",
+	async (reason) => {
+		const { chat, warm } = hostCheckout();
+		const controller = new AbortController();
+		if (reason === "nested") writeFileSync(join(chat.directory, "package.json"), "{}");
+		if (reason === "nested Git") mkdirSync(join(chat.directory, ".git"));
+		const pending = warm({
+			directory: reason === "wrong directory" ? directory : chat.directory,
+			signal: controller.signal,
+		});
+		if (reason === "abort") controller.abort();
+		if (reason === "dispose") manager.stop();
+		if (reason === "owner") {
+			ensureLocalIdentitySwitchSchema(store.db);
+			store.db
+				.prepare(
+					"INSERT INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES(1,?,2,?)",
+				)
+				.run("other-owner", new Date().toISOString());
+		}
+		if (reason === "replacement") {
+			renameSync(chat.directory, join(directory, "old"));
+			mkdirSync(chat.directory);
+		}
+		await pending;
+		await manager.prepare(chat);
+		expect(manager.read(chat)).toBeNull();
+	},
+);
+
+it("rejects an unregistered or replaced directory before setup and discovery", async () => {
+	const root = join(directory, "registered");
+	mkdirSync(root);
+	const discover = vi.fn(async () => facts);
+	const factory = createCheckoutProvider(store, registration(discover, root), vi.fn());
+	expect(factory({ directory })).toBeUndefined();
+	const shadow = factory({ directory: root });
+	if (!shadow) throw new Error("Expected registered checkout");
+	manager = shadow.manager;
+	const { signal } = new AbortController();
+	await shadow.warm({ directory, signal });
+	await manager.prepare(session("wrong"));
+	renameSync(root, join(directory, "old"));
+	mkdirSync(root);
+	expect(factory({ directory: root })).toBeUndefined();
+	await shadow.warm({ directory: root, signal });
+	await manager.prepare(session("new", root));
+	expect(manager.read(session("new", root))).toBeNull();
+	expect(discover).not.toHaveBeenCalled();
+});
+
+it("declines a symlink both as a registration and as the host location", () => {
+	const root = join(directory, "root");
+	const alias = join(directory, "alias");
+	mkdirSync(root);
+	symlinkSync(root, alias, "junction");
+	const discover = vi.fn(async () => facts);
+	const canonical = createCheckoutProvider(store, registration(discover, root), vi.fn());
+	const linked = createCheckoutProvider(store, registration(discover, alias), vi.fn());
+	expect(canonical({ directory: alias })).toBeUndefined();
+	expect(linked({ directory: alias })).toBeUndefined();
+	expect(discover).not.toHaveBeenCalled();
+});
+
+it("binds the host session to the installed Vitest patch in its workspace member", async () => {
+	const root = join(directory, "repo");
+	const member = join(root, "packages", "engine");
+	const cwd = join(member, "src");
+	const tool = join(member, "node_modules", "vitest");
+	mkdirSync(cwd, { recursive: true });
+	mkdirSync(tool, { recursive: true });
+	execFileSync("git", ["init", "--quiet", root], {
+		env: { PATH: process.env.PATH, HOME: directory, GIT_CONFIG_NOSYSTEM: "1" },
+	});
+	writeFileSync(join(root, "package.json"), "{}");
+	writeFileSync(
+		join(root, "pnpm-workspace.yaml"),
+		"packages: ['packages/*']\ncatalogs:\n  test:\n    vitest: ^4.1.0\n",
+	);
+	writeFileSync(
+		join(member, "package.json"),
+		JSON.stringify({ devDependencies: { vitest: "catalog:test" } }),
+	);
+	writeFileSync(
+		join(tool, "package.json"),
+		JSON.stringify({ name: "vitest", version: facts.version }),
+	);
+	const shadow = createHostCheckoutShadow(
+		store,
+		vi.fn(),
+	)({ root, canonical: root, directory: cwd });
+	if (!shadow) throw new Error("Missing workspace host registration");
+	manager = shadow.manager;
+	const chat = session("workspace", cwd);
+	await shadow.warm({ directory: cwd, signal: new AbortController().signal });
+	expect(manager.read(chat)).toBeNull();
+	await manager.prepare(chat);
+	expect(manager.read(chat)).toEqual({
+		version: facts.version,
+		repositoryIdentity: resolveGitRepositoryIdentity(cwd)?.identity,
+	});
+});
 
 it("coalesces one session without sharing evidence or blocking another in the same checkout", async () => {
 	const gate = Promise.withResolvers<typeof facts>();
