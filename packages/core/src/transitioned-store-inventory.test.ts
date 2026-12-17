@@ -102,6 +102,10 @@ const reviewedMetadata: Record<string, string> = {
 		"Opaque links. The claim deletion trigger purges the dependent proposal.",
 	project_learning_review_decisions:
 		"Local decisions, including user corrections and narrowed conditions.",
+	project_learning_judgments:
+		"Local predictions and rationale. Deleting either claim during conversion purges the prediction.",
+	project_learning_feedback:
+		"Local verifier outcomes and opaque event keys, purged with their prediction.",
 	raw_event_ingest_samples: "Ingest counters.",
 	raw_event_ingest_stats: "Ingest counters.",
 	raw_event_sessions:

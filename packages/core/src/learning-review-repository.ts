@@ -455,6 +455,37 @@ function pendingDelivery(current: ReturnType<typeof loadState>, expectedVersion:
 	};
 }
 
+/** Resolve corrections and undo from the existing stream rather than copying user text. */
+export function judgmentReviewState(
+	db: Db,
+	read: Reads,
+	repository: string,
+	judgmentId: string,
+	endpoints: readonly { revisionId: string; applicabilityVersion: number }[],
+) {
+	const lesson = opaque(read.reviewIdentity, "review-lesson", `judgment:${judgmentId}`);
+	const head = db
+		.prepare<[string, string], { displayRevision: string }>(
+			`SELECT display_revision AS displayRevision FROM project_learning_review_proposals
+		WHERE owner_stamp = ? AND lesson_id = ? AND channel = 'review' AND is_current = 1`,
+		)
+		.get(read.ownerStamp, lesson);
+	if (!head) return null;
+	const deps = readDisplay(db, read, head.displayRevision, repository)?.proposal.dependencies;
+	if (
+		deps?.length !== 2 ||
+		!endpoints.every((ref) =>
+			deps.some(
+				(dep) =>
+					dep.claimRevisionId === ref.revisionId &&
+					dep.applicabilityVersion === ref.applicabilityVersion,
+			),
+		)
+	)
+		return null;
+	return loadState(db, read, head.displayRevision, repository, Date.now())?.state ?? null;
+}
+
 /** Internal storage operations. They do not apply decisions to recall or write files. */
 export function beginLearningReview(store: PackDeliveryStore, repositoryIdentity: string) {
 	const access = beginLearningAccess(store, repositoryIdentity);
