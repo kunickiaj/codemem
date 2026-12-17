@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { beginLearningAccess } from "./learning-access.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import { isLearningPilotStore } from "./learning-pilot-store.js";
 import {
 	type LearningReviewDecisionInput,
 	normalizeReviewDecision,
@@ -460,6 +461,7 @@ export function beginLearningReview(store: PackDeliveryStore, repositoryIdentity
 	return {
 		register(input: LearningReviewInput) {
 			const normalized = normalize(input);
+			if (normalized.channel === "review" && isLearningPilotStore(store)) return null;
 			return access.useShadowReads((read) =>
 				registerCurrent(store.db, read, normalized, repositoryIdentity),
 			);

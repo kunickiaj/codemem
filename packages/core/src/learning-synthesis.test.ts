@@ -9,10 +9,15 @@ import {
 	previewLearningConfirmation,
 	recordLearningConfirmation,
 } from "./learning-confirmation.js";
+import {
+	createLearningConfirmationMaintenance,
+	createProjectLearningMaintenance,
+} from "./learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
 import { interpretGuidance } from "./learning-meaning.js";
-import { openLearningPilotStore } from "./learning-pilot-store.js";
+import { isLearningPilotStore, openLearningPilotStore } from "./learning-pilot-store.js";
+import * as reviews from "./learning-review-repository.js";
 import { beginLearningReview, confirmedLessonKey } from "./learning-review-repository.js";
 import { runLearningShadowBatch } from "./learning-shadow-worker.js";
 import { learningStandingIntent } from "./learning-standing-intent.js";
@@ -104,11 +109,11 @@ function toggle(store: MemoryStore) {
 	).toBe(!previous.enabled);
 }
 
-function fixture(mode: "pilot" | "disk") {
+function fixture(mode: "pilot" | "disk" | "ordinary memory") {
 	if (mode === "pilot") store = openLearningPilotStore();
 	else {
 		directory = mkdtempSync(join(tmpdir(), "synthesis-"));
-		store = new MemoryStore(join(directory, "fixture.sqlite"), {
+		store = new MemoryStore(mode === "disk" ? join(directory, "fixture.sqlite") : ":memory:", {
 			keysDir: join(directory, "keys"),
 		});
 	}
@@ -173,10 +178,12 @@ async function passage(
 	options: Parameters<typeof confirm>[2] = {},
 ) {
 	const item = confirm(store, text, options);
+	const pilot = isLearningPilotStore(store);
 	const batch = await runLearningShadowBatch(store, {
 		enabled: true,
 		repositoryIdentity: REPO,
 		confirmedReceiptsOnly: true,
+		confirmedExtraction: pilot ? () => "record" : undefined,
 		...learningConfirmationAdapter(store, REPO).worker,
 	});
 	expect(batch.coverage.recorded).toBe(1);
@@ -187,7 +194,11 @@ async function passage(
 		.pluck()
 		.get();
 	if (typeof displayRevision !== "string") throw new Error("Missing display");
-	// The receipt worker creates a review. Register a separate shadow display
+	if (pilot) {
+		expect(beginLearningReview(store, REPO).getCurrent(displayRevision)?.channel).toBe("shadow");
+		return { ...item, displayRevision };
+	}
+	// The disk receipt worker creates a review. Register a separate shadow display
 	// from its proven dependency without starting supervised extraction.
 	const review = beginLearningReview(store, REPO);
 	const dependencies = review.getCurrent(displayRevision)?.dependencies;
@@ -200,8 +211,95 @@ async function passage(
 		dependencies,
 	});
 	if (!shadow) throw new Error("Missing shadow display");
-	return { ...item, displayRevision: shadow.displayRevision, reviewRevision: displayRevision };
+	return { ...item, displayRevision: shadow.displayRevision };
 }
+
+it("blocks ordinary workers and both confirmation schedulers on the private pilot", async () => {
+	const store = fixture("pilot");
+	confirm(store, LOCAL, {});
+	const options = { enabled: true, repositoryIdentity: REPO } as const;
+	expect(createLearningConfirmationMaintenance(store, options)).toBeUndefined();
+	const schedule = vi.fn(() => () => {});
+	const supervisor = createProjectLearningMaintenance(store, {
+		clock: { now: Date.now, schedule },
+	});
+	supervisor.start();
+	await supervisor.stop();
+	expect(schedule).not.toHaveBeenCalled();
+	const provider = vi.fn(() => "record" as const);
+	const worker = { ...options, ...learningConfirmationAdapter(store, REPO).worker, provider };
+	for (const mode of [
+		{},
+		{ confirmedReceiptsOnly: true } as const,
+		{ confirmedExtraction: provider },
+	]) {
+		expect((await runLearningShadowBatch(store, { ...worker, ...mode })).status).toBe("disabled");
+	}
+	expect(provider).not.toHaveBeenCalled();
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_review_proposals").pluck().get(),
+	).toBe(0);
+});
+
+it.each(["disk", "ordinary memory"] as const)("rejects pilot extraction on %s", async (mode) => {
+	const target = fixture(mode);
+	confirm(target, LOCAL, {});
+	const confirmedExtraction = vi.fn(() => "record" as const);
+	const result = await runLearningShadowBatch(target, {
+		enabled: true,
+		repositoryIdentity: REPO,
+		confirmedReceiptsOnly: true,
+		confirmedExtraction,
+		...learningConfirmationAdapter(target, REPO).worker,
+	});
+	expect(result.status).toBe("disabled");
+	expect(confirmedExtraction).not.toHaveBeenCalled();
+	expect(
+		target.db.prepare("SELECT count(*) FROM project_learning_review_proposals").pluck().get(),
+	).toBe(0);
+});
+
+it("uses only the injected pilot extractor and does not replay an abstention on sweep", async () => {
+	const store = fixture("pilot");
+	confirm(store, LOCAL, {});
+	const provider = vi.fn(() => "record" as const);
+	const confirmedExtraction = vi.fn(() => "skip" as const);
+	const run = () =>
+		runLearningShadowBatch(store, {
+			enabled: true,
+			repositoryIdentity: REPO,
+			confirmedReceiptsOnly: true,
+			confirmedExtraction,
+			provider,
+			rescanEveryMs: 1000,
+			...learningConfirmationAdapter(store, REPO).worker,
+		});
+	expect((await run()).coverage.skipped).toBe(1);
+	vi.setSystemTime(Date.now() + 1001);
+	expect((await run()).coverage.skipped).toBe(0);
+	expect(confirmedExtraction).toHaveBeenCalledOnce();
+	expect(provider).not.toHaveBeenCalled();
+});
+
+it("refuses a real review even for a valid pilot shadow dependency", async () => {
+	const store = fixture("pilot");
+	const { displayRevision } = await passage(store, LOCAL);
+	const review = beginLearningReview(store, REPO);
+	const dependencies = review.getCurrent(displayRevision)?.dependencies;
+	const claim = dependencies?.[0];
+	if (!dependencies || !claim) throw new Error("Missing shadow dependency");
+	expect(
+		review.register({
+			lessonKey: confirmedLessonKey(claim.claimRevisionId),
+			presentationKey: "confirmed-passage-v1",
+			channel: "review",
+			dependencies,
+		}),
+	).toBeNull();
+	expect(
+		store.db.prepare("SELECT channel FROM project_learning_review_proposals").pluck().all(),
+	).toEqual(["shadow"]);
+});
 
 it("keeps the confirmed scope and all opposing evidence when reordering a comparison", async () => {
 	const store = fixture("pilot");
@@ -295,7 +393,20 @@ it("compares only live windows, broadest first", async () => {
 	const a = await passage(store, LOCAL);
 	const b = await passage(store, LOCAL, { validUntil: EXPIRY });
 	const ids = [a.displayRevision, b.displayRevision];
-	expect(previewLearningSynthesis(store, REPO, [a.reviewRevision, b.displayRevision])).toBeNull();
+	// Simulate an otherwise valid review-channel proposal without writing one into the pilot.
+	const review = beginLearningReview(store, REPO);
+	const factory = vi.spyOn(reviews, "beginLearningReview").mockReturnValue({
+		...review,
+		getCurrent(id) {
+			const current = review.getCurrent(id);
+			return current && id === a.displayRevision ? { ...current, channel: "review" } : current;
+		},
+	});
+	try {
+		expect(previewLearningSynthesis(store, REPO, ids)).toBeNull();
+	} finally {
+		factory.mockRestore();
+	}
 	expect(previewLearningSynthesis(store, REPO, ids)?.comparisons[0]?.relation).toBe(
 		"scoped_support",
 	);
