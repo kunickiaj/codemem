@@ -9,6 +9,7 @@ import {
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { learningConfirmationAdapter } from "./learning-confirmation.js";
 import { learningExtraction } from "./learning-extraction.js";
+import { isLearningPilotStore } from "./learning-pilot-store.js";
 import { SHADOW_LEARNING_PROCESSOR as PROCESSOR } from "./learning-retry-schema.js";
 import { beginLearningReview, confirmedLessonKey } from "./learning-review-repository.js";
 import {
@@ -76,8 +77,10 @@ export interface LearningShadowOptions {
 	signal?: AbortSignal;
 	/** Set only by offline maintenance. Normal forward batches never rewind on a schedule. */
 	rescanEveryMs?: number;
-	/** Internal maintenance mode. Visits explicit receipts and never calls a provider. */
+	/** Visits explicit receipts and ignores the ordinary shadow provider. */
 	confirmedReceiptsOnly?: true;
+	/** Explicit synthetic extraction on a private pilot connection only. */
+	confirmedExtraction?: LearningShadowOptions["provider"];
 	/** Permanent owner proof held by the injected host. */
 	ownerGuard?: PackDeliveryGuard;
 }
@@ -85,10 +88,7 @@ export interface LearningShadowOptions {
 type Review = ReturnType<typeof beginLearningReview>;
 type PassOptions = LearningShadowOptions & {
 	review?: Review;
-	standing?: {
-		db: PackDeliveryStore["db"];
-		provider: NonNullable<LearningShadowOptions["provider"]>;
-	};
+	standingDb?: PackDeliveryStore["db"];
 };
 type Budget = { rows: number; signal: AbortSignal; stop: () => Stop | undefined };
 type Retry = NonNullable<ReturnType<Access["readShadowProgress"]>["retry"]>;
@@ -315,7 +315,7 @@ async function attemptAttested(
 	};
 	const handoff = access.startAttestedSource(act.signal, act.excerpt, start, {
 		confirmedReceiptsOnly: options.confirmedReceiptsOnly,
-		skipProcessor: options.standing ? EXTRACTION_PROCESSOR : undefined,
+		skipProcessor: options.confirmedExtraction ? EXTRACTION_PROCESSOR : undefined,
 	});
 	if (!handoff) return { decision: "ignore" };
 	// Start only after the attestation transaction has successfully committed.
@@ -361,9 +361,9 @@ function startDecision(
 	},
 ) {
 	if (prior || waiting || budget.stop()) return null;
-	if (options.standing) {
-		const { provider } = options.standing;
-		return () => askProvider(provider, text, budget.signal);
+	if (options.confirmedExtraction) {
+		const { confirmedExtraction } = options;
+		return () => askProvider(confirmedExtraction, text, budget.signal);
 	}
 	if (options.confirmedReceiptsOnly) return binding.confirmationScope ? ("record" as const) : null;
 	return askProvider(options.provider, text, budget.signal);
@@ -595,7 +595,7 @@ function saveWait(access: Access, progress: Progress, revision: Revision, wait: 
 function revisionWork(access: Access, revision: Revision, options: PassOptions) {
 	if (options.confirmedReceiptsOnly) {
 		const key = JSON.stringify([
-			options.standing ? EXTRACTION_PROCESSOR : CONFIRMATION_PROCESSOR,
+			options.confirmedExtraction ? EXTRACTION_PROCESSOR : CONFIRMATION_PROCESSOR,
 			revision.memoryImportKey,
 			revision.memoryRev,
 		]);
@@ -635,7 +635,7 @@ async function advanceOne(
 	const status = budget.stop();
 	if (status) return { status };
 	const commit = <T>(run: () => T) =>
-		options.standing ? withoutBusyWait(options.standing.db, run) : run();
+		options.standingDb ? withoutBusyWait(options.standingDb, run) : run();
 	if (work.decision === "wait") return commit(() => saveWait(access, progress, revision, work));
 	const saved = commit(() => save(access, revision, key, work, progress, priority !== undefined));
 	if (saved.done) counted.push(saved.done);
@@ -742,7 +742,7 @@ async function runBatch(
 		// Receipts and currently ineligible keys do not consume visible batch slots.
 		const sweeping = options.rescanEveryMs !== undefined || progress.cursor.sweepThrough;
 		const scanLimit = sweeping ? budget.rows * 4 : Infinity;
-		const visits = options.standing ? 1 : scanLimit;
+		const visits = options.confirmedExtraction ? budget.rows : scanLimit;
 		for (let index = 0; index < visits; index++) {
 			const stop = checkBudget(access, counted, budget);
 			if (stop) return { status: stop, counted };
@@ -868,7 +868,8 @@ function standingOptions(
 		standingProvider(store, project.extract, ownerGuard, dispatched),
 	);
 	return {
-		standing: { db: store.db, provider: extraction.provider },
+		standingDb: store.db,
+		confirmedExtraction: extraction.provider,
 		repositoryIdentity: repository,
 		ownerGuard,
 		confirmedReceiptsOnly: true,
@@ -941,7 +942,13 @@ export async function runLearningShadowPass(
 	store: PackDeliveryStore,
 	options: LearningShadowOptions,
 ) {
-	if (options.enabled !== true)
+	const { confirmedExtraction, confirmedReceiptsOnly } = options;
+	const extracting = confirmedExtraction !== undefined;
+	if (
+		options.enabled !== true ||
+		extracting !== isLearningPilotStore(store) ||
+		(extracting && (confirmedReceiptsOnly !== true || typeof confirmedExtraction !== "function"))
+	)
 		return {
 			status: "disabled" as const,
 			read: () => ({
@@ -955,13 +962,16 @@ export async function runLearningShadowPass(
 	const cancellation = options.signal;
 	const signal = cancellation ? AbortSignal.any([cancellation, deadline]) : deadline;
 	const access = beginLearningAccess(store, options.repositoryIdentity, options.ownerGuard);
-	const processorKey = options.confirmedReceiptsOnly ? CONFIRMATION_PROCESSOR : PROCESSOR;
+	let processorKey = confirmedReceiptsOnly ? CONFIRMATION_PROCESSOR : PROCESSOR;
+	if (extracting) processorKey = EXTRACTION_PROCESSOR;
 	const { status, counted, wait } = await runBatch(
 		access,
 		{
 			...options,
-			standing: undefined,
-			review: options.confirmedReceiptsOnly
+			standingDb: undefined,
+			confirmedExtraction,
+			confirmedReceiptsOnly,
+			review: confirmedReceiptsOnly
 				? beginLearningReview(store, options.repositoryIdentity)
 				: undefined,
 		},

@@ -2,6 +2,7 @@ import { beginLearningAccess } from "./learning-access.js";
 import { readLearningCheckpoint } from "./learning-claim-store.js";
 import { learningConfirmationAdapter } from "./learning-confirmation.js";
 import { findConfirmationCandidate } from "./learning-confirmation-store.js";
+import { isLearningPilotStore } from "./learning-pilot-store.js";
 import { learningProcessorKey } from "./learning-retry-schema.js";
 import {
 	createLearningShadowMaintenance,
@@ -73,7 +74,7 @@ export function createLearningConfirmationMaintenance(
 	options: LearningConfirmationMaintenanceOptions | undefined,
 	runtime: Runtime & { permitted?: () => boolean } = {},
 ) {
-	if (options?.enabled !== true || runtime.signal?.aborted) return;
+	if (options?.enabled !== true || runtime.signal?.aborted || isLearningPilotStore(store)) return;
 	const repositoryIdentity = options.repositoryIdentity;
 	if (
 		typeof repositoryIdentity !== "string" ||
@@ -227,6 +228,13 @@ function projectPassOwner(store: PackDeliveryStore, signal: AbortSignal) {
 	return owner;
 }
 
+function acceptsProjectSchedule(
+	store: PackDeliveryStore,
+	extraction: ReturnType<typeof diskExtractionSchedule>,
+) {
+	return !isLearningPilotStore(store) && !(extraction && store.db.memory);
+}
+
 /** Discover opt-ins and confirmations even when the Viewer runs in another process. */
 export function createProjectLearningMaintenance(
 	store: PackDeliveryStore,
@@ -274,7 +282,7 @@ export function createProjectLearningMaintenance(
 		for (const key of retired) failures.delete(key);
 	}
 	function schedule(delay: number) {
-		if (signal.aborted || cancel || active || (extraction && store.db.memory)) return;
+		if (signal.aborted || cancel || active || !acceptsProjectSchedule(store, extraction)) return;
 		cancel = clock.schedule(delay, async () => {
 			cancel = undefined;
 			active = pass();
