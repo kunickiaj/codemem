@@ -76,10 +76,12 @@ import { createSupervisedPilot } from "../../../core/src/learning-supervised.eva
 import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
 import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
 import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
+import { __testUtils as injection } from "../../../opencode-plugin/.opencode/lib/runtime.js";
 import {
 	type AdapterEvent,
 	observeHost,
 	probeCheckoutAdapter,
+	probeRollback,
 } from "../../../opencode-plugin/src/learning-host-harness.js";
 import { createApp } from "../index.js";
 import type { CheckoutShadowOptions } from "./checkout-shadow.js";
@@ -2751,6 +2753,202 @@ it.each(["pending", "retry", "resumed"] as const)(
 			await running;
 		}
 	},
+);
+
+const cacheChanges = ["off", "off/on", "checkout", "access"] as const;
+
+function readAdaptivePreference() {
+	const value = beginLearningDelivery(store).preferences({ kind: "preferences" })?.adaptive;
+	if (!value) throw new Error("Missing adaptive learning preference");
+	return value;
+}
+
+async function cacheScenario(reason: (typeof cacheChanges)[number]) {
+	const { root, version, target } = vitestCheckout();
+	await reviewedCheckout(root, version);
+	expect(readAdaptivePreference().enabled).toBe(false);
+	setAdaptivePreference({ enabled: true });
+	const initial = readAdaptivePreference();
+	const shadow = await gitShadow(root);
+	if (!shadow) throw new Error("Missing shadow candidate");
+	expect(score(replayProbes[0], shadow).obsolete).toEqual([0, 1]);
+	const candidate = shadow.pack_text;
+	const source = observation(rows, "2026-01-03");
+	expect(candidate).toContain(source.body_text);
+
+	function withdraw() {
+		if (reason === "off" || reason === "off/on") {
+			setAdaptivePreference({ enabled: false });
+			if (reason === "off/on") setAdaptivePreference({ enabled: true });
+			const current = readAdaptivePreference();
+			expect(current.binding).not.toBe(initial.binding);
+			expect(current.enabled).toBe(reason === "off/on");
+		}
+		if (reason === "checkout") {
+			renameSync(target, join(root, "uninstalled"));
+			expect(checkoutEvidence(root)).toBeNull();
+		}
+		if (reason === "access") {
+			store.db.prepare("UPDATE memory_items SET scope_id='withdrawn' WHERE id=?").run(source.id);
+		}
+	}
+
+	async function load(session = "chat"): Promise<string> {
+		const { pack, close } = await checkoutTurns();
+		try {
+			const fresh = await pack(session, randomUUID(), { probe: replayProbes[0] });
+			expect(fresh.pack_text).not.toBe(candidate);
+			if (reason === "access") {
+				expect(fresh.item_ids).not.toContain(source.id);
+				expect(fresh.pack_text).not.toContain(source.body_text);
+			} else expect(score(replayProbes[0], fresh).obsolete).toEqual([1, 1]);
+			return fresh.pack_text;
+		} finally {
+			await close();
+		}
+	}
+	return { root, candidate, source: source.body_text, withdraw, load };
+}
+
+function cacheMessage(id: string) {
+	return {
+		info: { role: "user", sessionID: "chat", id },
+		parts: [{ type: "text", text: replayProbes[0].prompt }],
+	};
+}
+
+type CacheMessage = ReturnType<typeof cacheMessage>;
+
+// Only the in-memory builder supplies shadow text to the ordinary plugin transform.
+// The Viewer still delivers the baseline pack.
+async function transformCacheMessages(
+	messages: CacheMessage[],
+	load: () => Promise<string>,
+	cache = new Map<string, unknown>(),
+) {
+	const build = vi.fn(async () => ({
+		text: injection.wrapInjectedContext(await load()),
+		attemptId: randomUUID(),
+	}));
+	await injection.applyInjectedContextToMessages({
+		injectEnabled: true,
+		input: { sessionID: "chat" },
+		output: { messages },
+		messageInjectionCache: cache,
+		injectionToastShown: new Set(),
+		compactionInjectionSkips: new Map(),
+		injectTokenBudget: 1024,
+		retainedTokenBudget: 4096,
+		resolveInjectQuery: () => replayProbes[0].prompt,
+		buildInjectedContext: build,
+	});
+	return {
+		build,
+		parts: messages.map((entry) =>
+			entry.parts.filter(injection.isCodememContextPart).map((part) => part.text),
+		),
+	};
+}
+
+async function simulateSingleUse(
+	initial: CacheMessage,
+	load: () => Promise<string>,
+	ordinary: string,
+) {
+	// The simulation can identify and remove the previous synthetic part and
+	// discard its cache. Production delivery provides no such guarantee.
+	function clean() {
+		const copy = structuredClone(initial);
+		copy.parts = copy.parts.filter((part) => !injection.isCodememContextPart(part));
+		expect(copy).toEqual(cacheMessage("first"));
+		return copy;
+	}
+	const retry = await transformCacheMessages([clean()], load);
+	const history = await transformCacheMessages([clean(), cacheMessage("next")], load);
+	expect(retry.build).toHaveBeenCalledOnce();
+	expect(history.build).toHaveBeenCalledOnce();
+	const wrapped = injection.wrapInjectedContext(ordinary);
+	expect(retry.parts).toEqual([[wrapped]]);
+	expect(history.parts).toEqual([[], [wrapped]]);
+}
+
+it.each(cacheChanges)(
+	"ordinary cache retains shadow text after %s compared with simulated single use",
+	async (reason) => {
+		const { candidate, withdraw, load } = await cacheScenario(reason);
+		const cache = new Map<string, unknown>();
+		const initial = cacheMessage("first");
+		const once = cacheMessage("first");
+		const wrapped = injection.wrapInjectedContext(candidate);
+		const seed = async () => candidate;
+		expect((await transformCacheMessages([initial], seed, cache)).parts).toEqual([[wrapped]]);
+		expect((await transformCacheMessages([once], seed)).parts).toEqual([[wrapped]]);
+		withdraw();
+		const ordinary = await load();
+		const retry = await transformCacheMessages([cacheMessage("first")], load, cache);
+		const history = await transformCacheMessages(
+			[cacheMessage("first"), cacheMessage("next")],
+			load,
+			cache,
+		);
+		// A host can also return the old part even when the cache is empty.
+		const retained = await transformCacheMessages([structuredClone(initial)], load);
+		expect(retry.build).not.toHaveBeenCalled();
+		expect(retry.parts).toEqual([[wrapped]]);
+		expect(history.parts).toEqual([[wrapped], [injection.wrapInjectedContext(ordinary)]]);
+		expect(retained.parts).toEqual([[wrapped]]);
+		await simulateSingleUse(once, load, ordinary);
+	},
+);
+
+// The fixture tags and strips returned parts and chooses ordinary text after
+// the first call. It does not test whether production rejects a stale attempt.
+hostPilot.each(
+	cacheChanges.flatMap((reason) =>
+		(["message", "system"] as const).map((surface) => ({ reason, surface })),
+	),
+)(
+	"simulated single-use host control on $surface after $reason",
+	async ({ reason, surface }) => {
+		const { root, candidate, source, withdraw, load } = await cacheScenario(reason);
+		const ordinary: string[] = [];
+		let first = true;
+		const { outputs, removed } = await probeRollback(directory, surface, {
+			root,
+			afterFirst: withdraw,
+			async select(session) {
+				return async () => {
+					if (first) {
+						first = false;
+						return { text: candidate, singleUse: true };
+					}
+					const text = await load(session);
+					ordinary.push(text);
+					return { text, singleUse: false };
+				};
+			},
+		});
+		expect(removed).toEqual([0, 1, 1]);
+		expect(outputs).toHaveLength(3);
+		expect(ordinary).toHaveLength(2);
+		const role = surface === "message" ? "user" : "system";
+		for (const [index, messages] of outputs.entries()) {
+			if (!Array.isArray(messages)) throw new Error("Missing host messages");
+			const body = JSON.stringify(messages);
+			expect(body).toContain("Preserve this ordinary history.");
+			const selected = messages.filter((message) => message.role === role);
+			const expected = index === 0 ? candidate : ordinary[index - 1];
+			if (!expected) throw new Error("Missing expected guidance");
+			expect(JSON.stringify(selected)).toContain(JSON.stringify(expected).slice(1, -1));
+			if (index === 0) continue;
+			expect(body).not.toContain(JSON.stringify(candidate).slice(1, -1));
+			if (reason === "access") expect(body).not.toContain(source);
+		}
+		expect(JSON.stringify(outputs[2])).toContain("Resume the earlier task.");
+		expect(JSON.stringify(outputs[2])).toContain("Ordinary retained note.");
+		expect(JSON.stringify(outputs[2])).not.toContain("Expired retained note.");
+	},
+	45000,
 );
 
 async function expectPaused(started: Promise<void>, pending: Promise<unknown>) {
