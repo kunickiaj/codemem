@@ -269,12 +269,14 @@ Feed and retrieval surfaces can scope the corpus without splitting storage into 
 
 The plugin constructs a search query from the current session's working set (`resolveInjectQuery` in the plugin):
 
-- **First prompt** — captures the session's original intent (most stable signal)
+- **First prompt** — supplies the original intent when it fits alongside the latest request
 - **Latest prompt** — adds current focus (skipped if identical to first prompt or trivially short)
 - **Project name** — scopes results to the active project
 - **Recently modified files** — last 5 filenames from `tool.execute.after` events with `edit`/`write` tools
 
-These are concatenated into a single query string, capped at 500 characters. Claude's hook uses the same project-then-last-five-basenames suffix; both transports provide up to eight modified-file paths as working-set metadata. Core uses an exact suffix reconstructed from the supplied project and working-set metadata only to classify task intent. It retains the complete query for retrieval and query identity; missing, mismatched, or truncated suffixes are not guessed.
+OpenCode skips a leading `<conversation-checkpoint>` block in either prompt and keeps any request after its closing tag. If the block is incomplete, the plugin ignores that prompt. When the latest request is distinct and longer than five characters, the plugin includes the opener only if the whole query fits in 250 characters and contains no angle brackets. Otherwise the query sanitizer could select a question from the opener. The final query is capped at 500 characters.
+
+Claude's hook uses the same project-then-last-five-basenames suffix. Both transports provide up to eight modified-file paths as working-set metadata. Core uses an exact suffix reconstructed from the supplied project and working-set metadata only to classify task intent. It retains the complete query for retrieval and query identity and does not guess missing, mismatched, or truncated suffixes.
 
 ### How the pack is built
 

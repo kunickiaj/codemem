@@ -687,21 +687,28 @@ const appendWorkingSetFileArgs = (args, workingSetFiles) => {
   return args;
 };
 
+const INJECT_QUERY_LIMIT = 500;
+// Core can extract an earlier question from long or marked-up queries.
+// Keep optional history within query-sanitizer.ts's short-query limit.
+const COMBINED_PROMPT_LIMIT = 250;
+
+// The host can put a checkpoint and a new request in the same user message.
+// A truncated checkpoint has no reliable boundary for extracting the request.
+const recallPrompt = (value) => {
+  const text = String(value ?? "").trim();
+  if (!text.startsWith("<conversation-checkpoint>")) return text;
+  const end = "</conversation-checkpoint>";
+  const index = text.lastIndexOf(end);
+  return index < 0 ? "" : text.slice(index + end.length).trim();
+};
+
 const buildInjectQuery = ({ firstPrompt, lastPromptText, projectName, filesModified }) => {
+  const first = recallPrompt(firstPrompt);
+  const latest = recallPrompt(lastPromptText);
   const parts = [];
-
-  if (firstPrompt && String(firstPrompt).trim()) {
-    parts.push(String(firstPrompt).trim());
-  }
-
-  if (
-    lastPromptText
-    && String(lastPromptText).trim()
-    && String(lastPromptText).trim() !== String(firstPrompt || "").trim()
-    && String(lastPromptText).trim().length > 5
-  ) {
-    parts.push(String(lastPromptText).trim());
-  }
+  const includeLatest = latest !== first && latest.length > 5;
+  if (includeLatest) parts.push(latest);
+  else if (first) parts.push(first);
 
   if (projectName) {
     parts.push(String(projectName));
@@ -721,7 +728,11 @@ const buildInjectQuery = ({ firstPrompt, lastPromptText, projectName, filesModif
   }
 
   const query = parts.join(" ");
-  return query.length > 500 ? query.slice(0, 500) : query;
+  if (includeLatest && first && first.length + 1 + query.length <= COMBINED_PROMPT_LIMIT
+      && !/[<>]/.test(first) && !/[<>]/.test(query)) {
+    return `${first} ${query}`;
+  }
+  return query.slice(0, INJECT_QUERY_LIMIT);
 };
 
 const buildPackArgs = ({ query, filesModified, injectLimit, injectTokenBudget, internalLedger = false }) => {

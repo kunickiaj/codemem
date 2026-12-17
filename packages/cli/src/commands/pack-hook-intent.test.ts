@@ -1,5 +1,6 @@
 import { buildMemoryPackTrace, MemoryStore } from "@codemem/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sanitizeSearchQuery } from "../../../core/src/query-sanitizer.js";
 import * as retrieval from "../../../core/src/search.js";
 import { buildInjectQuery, workingSetPathsFromState } from "./claude-hook-session-state.js";
 
@@ -35,6 +36,84 @@ const builders = {
 };
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("OpenCode recall after compaction", () => {
+	const checkpoint = `<conversation-checkpoint>\n${"Historical instructions about orchards.\n".repeat(30)}</conversation-checkpoint>`;
+	function query(firstPrompt: string, lastPromptText: string) {
+		return sanitizeSearchQuery(
+			runtime.buildInjectQuery({
+				firstPrompt,
+				lastPromptText,
+				projectName: project,
+				filesModified: ["src/report.ts"],
+			}),
+		).clean_query;
+	}
+	it("uses each new question without carrying checkpoint text into retrieval", () => {
+		for (const request of ["How do I grade proposals?", "Where are reports stored?"]) {
+			expect(query(checkpoint, request)).toBe(`${request} codemem report.ts`);
+			const combined = `${checkpoint}\n${request}`;
+			expect(query(combined, combined)).toBe(`${request} codemem report.ts`);
+		}
+	});
+	it("falls back to project and file hints for a checkpoint and a short acknowledgment", () => {
+		expect(query(checkpoint, "Yes")).toBe("codemem report.ts");
+		expect(query(checkpoint, checkpoint)).toBe("codemem report.ts");
+		expect(query("<conversation-checkpoint>\nIncomplete history", "Show grading results")).toBe(
+			"Show grading results codemem report.ts",
+		);
+	});
+	it("does not let a long ordinary opener displace the current request", () => {
+		expect(query(`How do I grow orchards? ${"seed ".repeat(120)}`, "Show grading results")).toBe(
+			"Show grading results codemem report.ts",
+		);
+	});
+	it.each(["How do I grow orchards? <notes>", `How do I grow orchards? ${"seed ".repeat(60)}`])(
+		"keeps earlier questions out of sanitizer extraction: %.25s",
+		(first) => {
+			expect(query(first, "Show grading results")).toBe("Show grading results codemem report.ts");
+		},
+	);
+	it("preserves short ordinary requests and their suffix", () => {
+		expect(query("How do I grade proposals?", "Show grading results")).toBe(
+			"How do I grade proposals? Show grading results codemem report.ts",
+		);
+	});
+	it("ranks the current subject first and excludes other projects", () => {
+		const store = new MemoryStore(":memory:");
+		try {
+			for (const name of [project, "other"]) {
+				const id = Number(
+					store.db
+						.prepare("INSERT INTO sessions(started_at,cwd,project) VALUES (?, ?, ?)")
+						.run(new Date().toISOString(), `/${name}`, name).lastInsertRowid,
+				);
+				store.remember(
+					id,
+					"decision",
+					"Grading proposals",
+					`${name} grading proposals use rubric ${name}`,
+					0.9,
+				);
+				store.remember(
+					id,
+					"decision",
+					"Historical orchards",
+					"Historical instructions about orchards.",
+					0.9,
+				);
+			}
+			const pack = store.buildMemoryPack(query(checkpoint, "Grading proposals"), 1, null, {
+				project,
+			});
+			// Observations can include recent fallback items independently of search rank.
+			expect(pack.pack_text).toMatch(/## Timeline\n[^\n]*rubric codemem/);
+			expect(pack.pack_text).not.toContain("rubric other");
+		} finally {
+			store.close();
+		}
+	});
+});
 
 describe.each(Object.entries(builders))("%s hook task intent", (_, build) => {
 	it.each([

@@ -48,12 +48,12 @@ describe("buildInjectQuery", () => {
   test("caps query length at 500 characters", () => {
     const query = __testUtils.buildInjectQuery({
       firstPrompt: "x".repeat(490),
-      lastPromptText: "y".repeat(40),
+      lastPromptText: "y".repeat(550),
       projectName: "codemem",
       filesModified: [],
     });
 
-    expect(query).toHaveLength(500);
+    expect(query).toBe("y".repeat(500));
   });
 });
 
