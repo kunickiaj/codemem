@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
 	cpSync,
 	lstatSync,
@@ -16,7 +17,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { MemoryStore } from "@codemem/core";
+import { buildViewerIdentityTarget, type CheckoutComparison, MemoryStore } from "@codemem/core";
+import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	beginAttemptCapture,
@@ -68,6 +70,7 @@ import {
 } from "../../../core/src/learning-shadow-replay.js";
 import { createSupervisedPilot } from "../../../core/src/learning-supervised.eval.js";
 import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
+import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
 import { createApp } from "../index.js";
 
 const host = "127.0.0.1:7337";
@@ -1563,3 +1566,387 @@ it.each(["pending", "retry", "resumed"] as const)(
 		}
 	},
 );
+
+async function expectPaused(started: Promise<void>, pending: Promise<unknown>) {
+	await Promise.race([
+		started,
+		pending.then(() => {
+			throw new Error("Pack completed before the expected pause");
+		}),
+	]);
+}
+
+function pauseNextBuild() {
+	const started = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const build = store.buildMemoryPackWithTraceAsync.bind(store);
+	vi.spyOn(store, "buildMemoryPackWithTraceAsync").mockImplementationOnce(async (...args) => {
+		started.resolve();
+		await resume.promise;
+		return build(...args);
+	});
+	return { started: started.promise, resume: resume.resolve };
+}
+
+async function checkoutHttp() {
+	const lifetime = new AbortController();
+	const onBound = vi.fn();
+	const onComparison = vi.fn<(result: CheckoutComparison) => void>();
+	const facts = { version: "private" };
+	const manager = {
+		stop: vi.fn(),
+		prepare: vi.fn(),
+		invalidate: vi.fn(),
+		read: vi.fn(() => facts),
+	};
+	const create = vi.fn(() => ({ warm: async () => {}, manager }));
+	const sample = vi.fn();
+	const host = "127.0.0.1";
+	let port = 0;
+	const authority = { getListenerAddress: () => ({ host, address: host, port }) };
+	const app = createApp({
+		storeFactory: () => store,
+		viewerAuthority: authority,
+		accountLink: authority,
+		checkoutShadow: { signal: lifetime.signal, create, sample, onBound, onComparison },
+	});
+	const inspectPack = vi.fn<(request: Request) => void>();
+	// The checkout route copies the incoming request with a cancellation signal.
+	// Use the listener's matching Request constructor, then restore Node's globals.
+	const request = Object.getOwnPropertyDescriptor(globalThis, "Request");
+	const response = Object.getOwnPropertyDescriptor(globalThis, "Response");
+	if (!request || !response) throw new Error("Missing HTTP constructors");
+	const restore = () =>
+		Object.defineProperties(globalThis, { Request: request, Response: response });
+	const server = serve({
+		hostname: host,
+		port,
+		fetch(request) {
+			const path = new URL(request.url).pathname;
+			if (path === "/api/pack") inspectPack(request);
+			else if (path !== "/api/checkout-shadow") return new Response(null, { status: 404 });
+			return app.fetch(request);
+		},
+	});
+	await once(server, "listening").catch((error) => {
+		restore();
+		throw error;
+	});
+	const address = server.address();
+	if (!address || typeof address === "string") throw new Error("Missing Viewer listener");
+	port = address.port;
+	const target = {
+		host,
+		port: String(port),
+		dbPath: store.dbPath,
+		identityTarget: buildViewerIdentityTarget(),
+	};
+	const location = { directory, root: directory, canonical: directory };
+	const client = viewerCheckoutShadow(target, location);
+	if (!client) throw new Error("Missing loopback client");
+	const post = (path: string, body: Record<string, unknown>) =>
+		fetch(`http://${host}:${port}/api/${path}`, {
+			method: "POST",
+			redirect: "error",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				db_path: target.dbPath,
+				identity_target: target.identityTarget,
+				...body,
+			}),
+			signal: AbortSignal.timeout(2000),
+		});
+	async function close() {
+		await client.manager.stop();
+		lifetime.abort();
+		try {
+			await new Promise<void>((resolve, reject) =>
+				server.close((error) => (error ? reject(error) : resolve())),
+			);
+		} finally {
+			restore();
+		}
+	}
+	return {
+		client,
+		post,
+		location,
+		lifetime,
+		manager,
+		facts,
+		create,
+		sample,
+		onBound,
+		onComparison,
+		inspectPack,
+		close,
+	};
+}
+
+async function checkoutTurns() {
+	const http = await checkoutHttp();
+	const { client, sample, post } = http;
+	try {
+		await client.warm({ signal: http.lifetime.signal });
+		expect(http.create).toHaveBeenCalledExactlyOnceWith(store, http.location);
+	} catch (error) {
+		await http.close();
+		throw error;
+	}
+	async function read(sessionID: string) {
+		const before = sample.mock.calls.length;
+		await client.manager.read({ sessionID });
+		expect(sample).toHaveBeenCalledTimes(before + 1);
+		const call = sample.mock.calls[before];
+		expect(call[0]).toEqual({ sessionID, directory });
+		return call[2];
+	}
+	async function prepare(sessionID: string) {
+		await client.manager.prepare({ sessionID });
+		expect(await read(sessionID)).toBeUndefined();
+	}
+	async function pack(
+		sessionID: string,
+		attemptId: string,
+		options: { owner?: string; probe?: Probe; hint?: string } = {},
+	) {
+		const { owner = sessionID, probe, hint } = options;
+		const response = await post("pack", {
+			context: probe?.prompt ?? "recall candidate",
+			checkout: hint ? { tool_version: hint } : undefined,
+			project: probe?.project,
+			token_budget: 512,
+			cwd: directory,
+			attempt: {
+				attempt_id: attemptId,
+				source: "opencode",
+				source_session_id: owner,
+				request_id: `api-${attemptId}`,
+			},
+			automatic_context: { source: "opencode", host_session_id: sessionID },
+		});
+		expect(response.status).toBe(200);
+		const delivered = await response.json();
+		expect(JSON.stringify(delivered)).not.toContain('"version":"private"');
+		expect(delivered).not.toHaveProperty("candidate");
+		expect(delivered).not.toHaveProperty("repositoryIdentity");
+		expect(
+			store.db
+				.prepare("SELECT source_session_id FROM retrieval_attempts WHERE attempt_id = ?")
+				.get(attemptId),
+		).toEqual({ source_session_id: owner });
+		return delivered;
+	}
+	return { ...http, read, prepare, pack };
+}
+
+it.each(["fresh", "late", "changed", "shutdown", "hint", "altered text"])(
+	"compares only a current store-owned assembly over loopback: %s",
+	async (scenario) => {
+		const { root, version } = vitestCheckout();
+		await reviewedCheckout(root, version);
+		const { prepare, pack, lifetime, manager, onBound, onComparison, close } =
+			await checkoutTurns();
+		const facts = { version, repositoryIdentity: repository };
+		manager.read.mockReturnValue(facts);
+		const attemptId = randomUUID();
+		const probe = replayProbes[0];
+		try {
+			if (scenario !== "late") await prepare("chat");
+			if (scenario === "changed")
+				onBound.mockImplementation(() => manager.read.mockReturnValue({ ...facts }));
+			if (scenario === "shutdown") onBound.mockImplementation(() => lifetime.abort());
+			if (scenario === "altered text") {
+				const assemble = store.buildMemoryPackWithTraceAsync.bind(store);
+				vi.spyOn(store, "buildMemoryPackWithTraceAsync").mockImplementationOnce(async (...args) => {
+					const pack = await assemble(...args);
+					pack.response.pack_text += "\nChanged after assembly.";
+					return pack;
+				});
+			}
+			const delivered = await pack("chat", attemptId, {
+				probe,
+				hint: scenario === "hint" ? version : undefined,
+			});
+			if (scenario === "altered text")
+				expect(delivered.pack_text).toContain("Changed after assembly.");
+			if (scenario === "late") await prepare("chat");
+			expect(onBound).toHaveBeenCalledTimes(scenario === "late" ? 0 : 1);
+			const ordinary = score(probe, delivered);
+			expect(ordinary).toMatchObject({ obsolete: [1, 1], denied: 1 });
+			if (scenario !== "fresh") {
+				expect(onComparison).not.toHaveBeenCalled();
+				return;
+			}
+			expect(onComparison).toHaveBeenCalledOnce();
+			const result = onComparison.mock.calls[0][0];
+			expect(result).toMatchObject({
+				sessionID: "chat",
+				attemptId,
+				baseline: { pack_text: delivered.pack_text, item_ids: delivered.item_ids },
+			});
+			expect(score(probe, result.candidate)).toEqual({ ...ordinary, obsolete: [0, 1] });
+			expect(result.candidate.pack_text).toContain(
+				`For enable-check on vitest ${version}: ${rationale}`,
+			);
+		} finally {
+			await close();
+		}
+	},
+);
+
+it("retires a loopback client's sampled turn when it releases the lease", async () => {
+	const { client, prepare, pack, close, onBound, manager, post, location } = await checkoutTurns();
+	try {
+		await prepare("chat");
+		const duplicate = await post("checkout-shadow", { event: { kind: "setup", ...location } });
+		expect(duplicate.status).toBe(409);
+		await client.manager.stop();
+		expect(manager.stop).toHaveBeenCalledOnce();
+		await pack("chat", randomUUID());
+		expect(onBound).not.toHaveBeenCalled();
+	} finally {
+		await close();
+	}
+});
+
+it("binds overlapping Viewer packs to their own sessions in reverse completion order", async () => {
+	const { read, prepare, pack, close, onBound } = await checkoutTurns();
+	const first = randomUUID();
+	const second = randomUUID();
+	try {
+		await prepare("first");
+		await prepare("second");
+		const gate = pauseNextBuild();
+		const pending = pack("first", first);
+		try {
+			await expectPaused(gate.started, pending);
+			await pack("second", second);
+			expect(onBound).toHaveBeenCalledExactlyOnceWith({ sessionID: "second", attemptId: second });
+			expect(await read("second")).toBe(second);
+		} finally {
+			gate.resume();
+			await pending;
+		}
+		expect(onBound).toHaveBeenNthCalledWith(2, { sessionID: "first", attemptId: first });
+		expect(await read("first")).toBe(first);
+		expect(await read("first")).toBeUndefined();
+		expect(onBound).toHaveBeenCalledTimes(2);
+	} finally {
+		await close();
+	}
+});
+
+it.each(["pending", "rejected", "throwing"])(
+	"preserves delivery and retry lookup with a %s binding observer",
+	async (mode) => {
+		const { read, prepare, pack, close, onBound } = await checkoutTurns();
+		const pending = Promise.withResolvers<void>();
+		const attemptId = randomUUID();
+		onBound.mockImplementation(() => {
+			if (mode === "throwing") throw new Error("observer unavailable");
+			if (mode === "rejected") return Promise.reject(new Error("observer unavailable"));
+			return pending.promise;
+		});
+		try {
+			await prepare("chat");
+			await pack("chat", attemptId);
+			expect(onBound).toHaveBeenCalledExactlyOnceWith({ sessionID: "chat", attemptId });
+			expect(await read("chat")).toBe(attemptId);
+			expect(onBound).toHaveBeenCalledOnce();
+		} finally {
+			pending.resolve();
+			await close();
+		}
+	},
+);
+
+it("rejects a first checkout read arriving while the Viewer parses a pack body", async () => {
+	const { client, read, pack, close, inspectPack, onBound } = await checkoutTurns();
+	const reading = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	try {
+		await client.manager.prepare({ sessionID: "chat" });
+		inspectPack.mockImplementationOnce((request) => {
+			const text = request.text.bind(request);
+			vi.spyOn(request, "text").mockImplementationOnce(async () => {
+				reading.resolve();
+				await resume.promise;
+				return text();
+			});
+		});
+		const pending = pack("chat", randomUUID());
+		try {
+			await expectPaused(reading.promise, pending);
+			expect(onBound).not.toHaveBeenCalled();
+			await read("chat");
+		} finally {
+			resume.resolve();
+			await pending;
+		}
+		expect(await read("chat")).toBeUndefined();
+		expect(onBound).not.toHaveBeenCalled();
+	} finally {
+		await close();
+	}
+});
+
+it.each(["late", "invalidate", "supersede", "drift", "retry drift", "foreign"])(
+	"drops %s Viewer evidence without blocking ordinary delivery",
+	async (reason) => {
+		const { client, read, prepare, pack, close, manager, facts, onBound } = await checkoutTurns();
+		try {
+			if (reason !== "late") await prepare("chat");
+			const gate = pauseNextBuild();
+			const pending = pack("chat", randomUUID(), {
+				owner: reason === "foreign" ? "other" : "chat",
+			});
+			try {
+				await expectPaused(gate.started, pending);
+				if (reason === "late" || reason === "supersede") await prepare("chat");
+				if (reason === "invalidate") await client.manager.invalidate("chat");
+				if (reason === "drift") manager.read.mockReturnValue({ version: "private" });
+			} finally {
+				gate.resume();
+				await pending;
+			}
+			if (reason === "drift") manager.read.mockReturnValue(facts);
+			if (reason === "retry drift") manager.read.mockReturnValueOnce({ version: "private" });
+			expect(await read("chat")).toBeUndefined();
+			expect(onBound).toHaveBeenCalledTimes(reason === "retry drift" ? 1 : 0);
+		} finally {
+			await close();
+		}
+	},
+);
+
+it("keeps checkout HTTP disabled by default and rejects mismatched targets and supplied facts", async () => {
+	const { post, location, create, close } = await checkoutHttp();
+	const event = { kind: "setup", ...location };
+	try {
+		const disabled = await viewer().request(`${origin}/api/checkout-shadow`, {
+			method: "POST",
+			headers: { host, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				db_path: store.dbPath,
+				identity_target: buildViewerIdentityTarget(),
+				event,
+			}),
+		});
+		expect(disabled.status).toBe(404);
+		expect(
+			(await post("checkout-shadow", { event, db_path: join(directory, "other.sqlite") })).status,
+		).toBe(409);
+		expect((await post("checkout-shadow", { event: { ...event, version: "4.1.11" } })).status).toBe(
+			400,
+		);
+		vi.stubEnv("CODEMEM_ACTOR_ID", "other-owner");
+		expect(
+			(await post("checkout-shadow", { event, identity_target: buildViewerIdentityTarget() }))
+				.status,
+		).toBe(409);
+		expect(create).not.toHaveBeenCalled();
+	} finally {
+		await close();
+	}
+});
