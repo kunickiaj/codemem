@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createHostCheckoutShadow } from "./learning-checkout-host.js";
 import { createCheckoutManager, createCheckoutProvider } from "./learning-checkout-manager.js";
@@ -41,6 +42,121 @@ afterEach(() => {
 	store.close();
 	rmSync(directory, { recursive: true, force: true });
 	vi.unstubAllEnvs();
+});
+
+it.each(["deletion", "disposal", "capture timeout with queued deletion"])(
+	"cancels real manager discovery on V2 adapter %s",
+	async (reason) => {
+		const url = pathToFileURL(
+			join(import.meta.dirname, "../../opencode-plugin/.opencode/lib/opencode-v2-adapter.js"),
+		);
+		const { createOpenCodeV2Adapter } = await import(url.href);
+		const gate = Promise.withResolvers<typeof facts>();
+		const started = Promise.withResolvers<AbortSignal>();
+		const warm = vi.fn((_input: { directory: string; signal: AbortSignal }) => gate.promise);
+		const capture = Promise.withResolvers<void>();
+		const stalled = reason === "capture timeout with queued deletion";
+		const handleEvent = vi.fn();
+		if (stalled) handleEvent.mockReturnValueOnce(capture.promise);
+		manager = createCheckoutManager(store, [
+			registration(async (signal) => {
+				started.resolve(signal);
+				return gate.promise;
+			}),
+		]);
+		const chat = session("chat");
+		const location = { directory, project: { id: "fixture", directory, canonical: directory } };
+		const hook = async () => ({ dispose: () => {} });
+		const context = {
+			location,
+			session: { hook, get: async () => ({ id: chat.sessionID, projectID: "fixture", location }) },
+			tool: { hook, transform: hook },
+			event: {
+				async *subscribe({ signal }: { signal: AbortSignal }) {
+					yield captureInbox(chat.sessionID);
+					await started.promise;
+					if (reason !== "disposal")
+						yield { type: "session.deleted", data: { sessionID: chat.sessionID } };
+					if (!signal.aborted)
+						await new Promise((resolve) =>
+							signal.addEventListener("abort", resolve, { once: true }),
+						);
+				},
+			},
+		};
+		const cleanup = await createOpenCodeV2Adapter({
+			createRuntime: async () => ({
+				tools: {},
+				handleEvent,
+				dispose: vi.fn(),
+				reportDiagnostic: vi.fn(),
+			}),
+			createCheckoutShadow: () => ({ manager, warm, observe: vi.fn() }),
+			eventTaskTimeoutMs: stalled ? 10 : undefined,
+		})(context);
+		try {
+			const signal = await started.promise;
+			if (reason === "disposal") await cleanup();
+			await vi.waitFor(() => expect(signal.aborted).toBe(true));
+			expect(warm).toHaveBeenCalledExactlyOnceWith({ directory, signal: expect.any(AbortSignal) });
+			expect(warm.mock.calls[0][0].signal.aborted).toBe(reason !== "deletion");
+			if (stalled) {
+				expect(handleEvent).toHaveBeenCalledOnce();
+				capture.resolve();
+				await vi.waitFor(() =>
+					expect(handleEvent.mock.calls.map(([event]) => event.type)).toEqual([
+						"message.updated",
+						"message.part.updated",
+						"session.deleted",
+					]),
+				);
+			}
+			gate.resolve(facts);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(manager.read(chat)).toBeNull();
+			expect(store.db.open).toBe(true);
+		} finally {
+			capture.resolve();
+			gate.resolve(facts);
+			await cleanup();
+		}
+	},
+);
+
+function captureInbox(sessionID: string) {
+	return {
+		id: "prompt",
+		type: "session.inbox.enqueued",
+		data: { sessionID, inboxID: "prompt", item: { type: "user", payload: { text: "test" } } },
+	};
+}
+
+it("cancels the registered provider directly on adapter disposal before the first inbox", async () => {
+	const url = pathToFileURL(
+		join(import.meta.dirname, "../../opencode-plugin/.opencode/lib/opencode-v2-adapter.js"),
+	);
+	const { createOpenCodeV2Adapter } = await import(url.href);
+	const gate = Promise.withResolvers<typeof facts>();
+	const discover = vi.fn((_signal: AbortSignal) => gate.promise);
+	const observe = vi.fn();
+	const hook = async () => ({ dispose: () => {} });
+	const setup = createOpenCodeV2Adapter({
+		createRuntime: async () => ({ tools: {}, dispose: vi.fn(), reportDiagnostic: vi.fn() }),
+		createCheckoutShadow: createCheckoutProvider(store, registration(discover), observe),
+	});
+	const cleanup = await setup({
+		location: { directory, project: { id: "fixture", directory, canonical: directory } },
+		session: { hook },
+		tool: { hook, transform: hook },
+		event: { subscribe: () => [] },
+	});
+	await cleanup();
+	gate.resolve(facts);
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(discover).toHaveBeenCalledOnce();
+	expect(discover.mock.calls[0][0].aborted).toBe(true);
+	expect(observe).not.toHaveBeenCalled();
+	expect(store.db.open).toBe(true);
 });
 
 it("stops a pre-aborted checkout before setup or later inbox discovery", async () => {

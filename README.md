@@ -76,6 +76,10 @@ and generate hooks stay isolated. Both the default message surface and legacy
 `CODEMEM_INJECT_SURFACE=system` surface work. See
 [OpenCode host support, troubleshooting, and rollback](docs/plugin-reference.md#opencode-host-support-troubleshooting-and-rollback).
 
+The standard OpenCode 2 plugin does not run checkout discovery. Only
+[supervised evaluations](docs/opencode-v2-contract.md#supervised-checkout-discovery)
+use it, and the results do not affect recall.
+
 1. Install the OpenCode plugin and MCP config:
 
 ```text
