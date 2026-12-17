@@ -24,6 +24,12 @@ import {
 } from "../../../core/src/learning-attempt-capture.js";
 import { matchesCheckoutRange as matchesPilotRange } from "../../../core/src/learning-checkout-discovery.js";
 import {
+	createCheckoutEvidence,
+	createSessionCheckout,
+} from "../../../core/src/learning-checkout-evidence.js";
+import { createCheckoutManager } from "../../../core/src/learning-checkout-manager.js";
+import { workspaceVitestCheckout } from "../../../core/src/learning-checkout-workspace.js";
+import {
 	previewLearningConfirmation,
 	recordLearningConfirmation,
 } from "../../../core/src/learning-confirmation.js";
@@ -1189,24 +1195,33 @@ function checkoutEvidence(member: string) {
 
 // The checkout belongs to the test host. HTTP hints can only contradict it.
 async function gitShadow(
-	location: string,
-	options: { hint?: string; beforeReplay?: () => void } = {},
+	location:
+		| string
+		| {
+				sessionID: string;
+				directory: string;
+				read: ReturnType<typeof createCheckoutEvidence>["read"];
+		  },
+	options: { hint?: string; beforeReplay?: () => void; requestSession?: string } = {},
 ) {
-	const initial = checkoutEvidence(location);
-	const session = randomUUID();
+	const read = () =>
+		typeof location === "string" ? checkoutEvidence(location) : location.read(location.directory);
+	const initial = read();
+	const session = typeof location === "string" ? randomUUID() : location.sessionID;
 	const attempt = randomUUID();
 	const boundStore = store;
 	const { artifacts } = await automatic(
 		viewer(),
 		replayProbes[0],
-		session,
+		options.requestSession ?? session,
 		options.hint ?? null,
 		attempt,
 	);
 	if (!initial) return null;
 	options.beforeReplay?.();
 	const initialVersion = initial.version;
-	const repositoryIdentity = initial.git.identity;
+	const direct = "git" in initial;
+	const repositoryIdentity = direct ? initial.git.identity : initial.repositoryIdentity;
 	class CheckoutObservation extends OfflineTaskRunner {
 		override current(candidate: MemoryStore, id: string) {
 			if (
@@ -1215,7 +1230,8 @@ async function gitShadow(
 				!matchesTaskCapture(candidate.db, id, session, initialVersion)
 			)
 				return null;
-			if (!isDeepStrictEqual(initial, checkoutEvidence(location))) return null;
+			const latest = read();
+			if (direct ? !isDeepStrictEqual(initial, latest) : initial !== latest) return null;
 			return {
 				session,
 				repositoryIdentity,
@@ -1350,3 +1366,200 @@ it("rechecks linked workspace evidence and keeps a range scoped to the installed
 	await viewerDecision(pair, "withdraw", scope);
 	expect(await gitShadow(member)).toBeNull();
 });
+
+async function catalogCheckout(name = "testing") {
+	const { root, member, version, declare } = linkedCheckout();
+	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "pilot", private: true }));
+	declare(`catalog:${name}`);
+	const cwd = join(member, "src");
+	mkdirSync(cwd);
+	function configure(range: string, options: { exclude?: boolean } = {}) {
+		const packages = options.exclude ? ["packages/*", "!packages/engine"] : ["packages/*"];
+		const catalog = name
+			? `catalogs:\n  ${name}:\n    vitest: '${range}'`
+			: `catalog:\n  vitest: '${range}'`;
+		writeFileSync(
+			join(root, "pnpm-workspace.yaml"),
+			`packages:\n${packages.map((pattern) => `  - '${pattern}'`).join("\n")}\n${catalog}\n`,
+		);
+	}
+	configure(`^${version}`);
+	await reviewedCheckout(root, version);
+	const registration = await workspaceVitestCheckout(
+		{ root, member, directory: cwd },
+		new AbortController().signal,
+	);
+	if (!registration) throw new Error("Missing synthetic workspace registration");
+	const session = { directory: cwd, sessionID: randomUUID() };
+	return { member, version, configure, declare, session, ...registration };
+}
+
+async function catalogPreparation(name = "testing") {
+	const fixture = await catalogCheckout(name);
+	let elapsed = 0;
+	const cache = createCheckoutEvidence(() => elapsed);
+	const discover = vi.fn(fixture.discover);
+	const refresh = (signal = new AbortController().signal) =>
+		cache.refresh(fixture.inputs, () => discover(signal));
+	return {
+		...fixture,
+		discover,
+		refresh,
+		location: { ...fixture.session, read: cache.read },
+		setElapsed(ms: number) {
+			elapsed = ms;
+		},
+	};
+}
+
+it.each([
+	"default",
+	"named",
+	"drift",
+	"excluded",
+	"incompatible",
+	"foreign session",
+	"missing catalog",
+	"expired",
+	"failed refresh",
+	"cold",
+] as const)(
+	"checks prepared pnpm workspace evidence during automatic replay: %s",
+	async (scenario) => {
+		const prepared = await catalogPreparation(scenario === "default" ? "" : "testing");
+		const { version, configure, declare, location, setElapsed } = prepared;
+		if (scenario === "excluded") configure(`^${version}`, { exclude: true });
+		if (scenario === "missing catalog") declare("catalog:other");
+		if (scenario === "incompatible") configure("^0.0.1");
+		if (scenario !== "cold") {
+			const facts = await prepared.refresh();
+			if (["excluded", "missing catalog", "incompatible"].includes(scenario))
+				expect(facts).toBeNull();
+			else expect(facts).toEqual({ repositoryIdentity: repository, version });
+		}
+		if (scenario === "failed refresh")
+			expect(await prepared.refresh(AbortSignal.abort())).toBeNull();
+		prepared.discover.mockClear();
+		const result = await gitShadow(location, {
+			requestSession: scenario === "foreign session" ? randomUUID() : location.sessionID,
+			beforeReplay() {
+				if (scenario === "expired") setElapsed(60_000);
+				if (scenario === "drift") configure(`~${version}`);
+			},
+		});
+		expect(prepared.discover).not.toHaveBeenCalled();
+		if (scenario !== "default" && scenario !== "named") {
+			expect(result).toBeNull();
+			return;
+		}
+		expect(result?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+		expect(result?.pack_text).not.toContain(manual);
+		expect(result?.pack_tokens).toBeLessThanOrEqual(512);
+	},
+);
+
+it("restores replay only after fresh discovery and retires superseded observations", async () => {
+	const { location, refresh, member, version, configure, setElapsed } = await catalogPreparation();
+	expect(await gitShadow(location)).toBeNull();
+	const ready = await refresh();
+	expect(ready?.version).toBe(version);
+	expect(location.read(member)).toBeNull();
+	expect(location.read(location.directory)).toBe(ready);
+	setElapsed(59_999);
+	const current = await gitShadow(location);
+	expect(current?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+	setElapsed(60_000);
+	expect(await gitShadow(location)).toBeNull();
+	setElapsed(0);
+	expect(location.read(location.directory)).toBeNull();
+	expect(await refresh()).toEqual(ready);
+	configure(`~${version}`);
+	configure(`^${version}`);
+	expect(await gitShadow(location)).toBeNull();
+	expect(await refresh()).toEqual(ready);
+	expect(await gitShadow(location)).toEqual(current);
+	let refreshing: ReturnType<typeof refresh> | undefined;
+	expect(
+		await gitShadow(location, {
+			beforeReplay() {
+				refreshing = refresh();
+			},
+		}),
+	).toBeNull();
+	expect(await refreshing).toEqual(ready);
+	writeFileSync(join(location.directory, "package.json"), "{}");
+	expect(await gitShadow(location)).toBeNull();
+});
+
+it.each(["ready", "pending"] as const)(
+	"uses only the synthetic session's completed checkout preparation: %s",
+	async (scenario) => {
+		const { inputs, discover, session, version, member } = await catalogCheckout();
+		const gate = Promise.withResolvers<void>();
+		const trigger = createSessionCheckout(store, inputs, async (signal) => {
+			await gate.promise;
+			return signal.aborted ? null : discover(signal);
+		});
+		const running = trigger.created(session);
+		try {
+			await expect(trigger.created({ ...session, directory: member })).resolves.toBeNull();
+			if (scenario === "ready") {
+				gate.resolve();
+				await running;
+			}
+			expect(trigger.read({ ...session, sessionID: randomUUID() })).toBeNull();
+			const location = { ...session, read: () => trigger.read(session) };
+			const result = await gitShadow(location);
+			if (scenario === "pending") {
+				expect(result).toBeNull();
+				gate.resolve();
+			}
+			expect(await running).toEqual({ repositoryIdentity: repository, version });
+			const replay = scenario === "ready" ? result : await gitShadow(location);
+			expect(replay?.pack_text).toContain(rationale);
+			expect(replay?.pack_text).not.toContain(manual);
+		} finally {
+			trigger.stop();
+			gate.resolve();
+			await running;
+		}
+		await expect(trigger.created(session)).resolves.toBeNull();
+	},
+);
+
+it.each(["pending", "retry", "resumed"] as const)(
+	"keeps automatic HTTP recall independent of synthetic checkout preparation: %s",
+	async (scenario) => {
+		const { inputs, discover, session, version } = await catalogCheckout();
+		const gate = Promise.withResolvers<void>();
+		const prepare = vi.fn(async (signal: AbortSignal) => {
+			await gate.promise;
+			return signal.aborted ? null : discover(signal);
+		});
+		const manager = createCheckoutManager(store, [{ inputs, discover: prepare }]);
+		const running = manager.prepare(session);
+		try {
+			const location = { ...session, read: () => manager.read(session) };
+			// gitShadow checks the HTTP response against the frozen control on every turn.
+			expect(await gitShadow(location)).toBeNull();
+			if (scenario === "pending") {
+				manager.stop();
+				expect(prepare.mock.calls[0]?.[0].aborted).toBe(true);
+				expect(manager.read(session)).toBeNull();
+				return;
+			}
+			gate.resolve();
+			await running;
+			if (scenario === "resumed") await manager.prepare(session);
+			expect(prepare).toHaveBeenCalledOnce();
+			expect(manager.read(session)).toEqual({ repositoryIdentity: repository, version });
+			const second = await gitShadow(location);
+			expect(second?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+			expect(second?.pack_text).not.toContain(manual);
+		} finally {
+			manager.stop();
+			gate.resolve();
+			await running;
+		}
+	},
+);
