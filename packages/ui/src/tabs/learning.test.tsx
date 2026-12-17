@@ -458,6 +458,147 @@ async function selectProject() {
 	await shown("A wrapper lesson");
 }
 
+const replacementScope = {
+	projectKey: repositoryIdentity,
+	version: 1,
+	validFrom: "2026-01-01T00:00:00.000Z",
+	validUntil: null,
+	taskKey: "test",
+	tool: "runner",
+	toolVersion: "2",
+	branch: null,
+	environment: "ci",
+};
+const replacementSource = {
+	...evidence,
+	field: "body_text",
+	start: 0,
+	end: evidence.excerpt.length,
+	scope: replacementScope,
+};
+const replacementPreview = {
+	action: "replace",
+	previewToken: token,
+	replacement: replacementSource,
+	original: {
+		...replacementSource,
+		memoryId: 8,
+		origin: "explicit_request",
+		excerpt: "Old advice.",
+		end: 11,
+	},
+};
+
+async function chooseOriginal() {
+	await selectProject();
+	send.mockReturnValueOnce(
+		json(
+			makeDetail({
+				claims: [
+					{
+						generatedFromConfirmation: true,
+						role: "supports",
+						source: evidence,
+						scope: replacementScope,
+						evidence: [],
+					},
+				],
+			}),
+		),
+	);
+	await act(async () => press("Review evidence"));
+	await shown("Choose original lesson");
+	send.mockReturnValueOnce(json({ ...page, next: token }));
+	await act(async () => press("Choose original lesson"));
+	await shown("No other lessons on this page");
+	send.mockReturnValueOnce(
+		json({
+			items: [
+				{
+					...page.items[0],
+					displayRevision: amended,
+					hasConflict: false,
+					title: "Original advice",
+				},
+			],
+			next: null,
+		}),
+	);
+	await act(async () => press("Next lessons"));
+	await shown("Original advice");
+	expect(send.mock.lastCall?.[0].operation).toEqual({ kind: "list", after: token });
+	const picker = root.querySelector<HTMLSelectElement>('select[name="originalLesson"]');
+	if (!picker) throw new Error("Missing original picker");
+	await act(async () => {
+		picker.value = amended;
+		picker.dispatchEvent(new Event("change", { bubbles: true }));
+	});
+}
+
+it.each(["replace", "withdraw"])("previews both passages before confirming %s", async (action) => {
+	await chooseOriginal();
+	send.mockReturnValueOnce(json({ ...replacementPreview, action }));
+	await act(async () => press("Preview replacement"));
+	await shown("Old advice.");
+	const passages = root.querySelectorAll('[aria-labelledby="replacement-heading"] blockquote');
+	expect(Array.from(passages, (quote) => quote.textContent)).toEqual([
+		replacementPreview.original.excerpt,
+		replacementPreview.replacement.excerpt,
+	]);
+	expect(root.textContent).toContain("Scope version 1");
+	expect(send.mock.lastCall?.[0].operation).toEqual({
+		kind: "previewReplacement",
+		replacement: id,
+		original: amended,
+	});
+	send.mockReturnValueOnce(json({ action, saved: true }));
+	await act(async () => press(action === "replace" ? "Confirm replacement" : "Confirm withdrawal"));
+	await shown(action === "replace" ? "Replacement confirmed." : "Replacement withdrawn.");
+	expect(send.mock.lastCall?.[0]).toEqual({
+		repositoryIdentity,
+		operation: {
+			kind: "confirmReplacement",
+			replacement: id,
+			original: amended,
+			action,
+			previewToken: token,
+		},
+	});
+	expect(root.textContent).not.toContain("Old advice.");
+});
+
+it("drops a stale replacement preview without retrying", async () => {
+	await chooseOriginal();
+	send.mockReturnValueOnce(json(replacementPreview));
+	await act(async () => press("Preview replacement"));
+	await shown("Old advice.");
+	send.mockReturnValueOnce(json({}, 409));
+	await act(async () => press("Confirm replacement"));
+	await shown("Could not verify the replacement");
+	expect(root.textContent).not.toContain("Old advice.");
+	expect(root.textContent).toContain("Choose original lesson");
+	expect(send.mock.calls.filter(([r]) => r.operation.kind === "confirmReplacement")).toHaveLength(
+		1,
+	);
+});
+
+it.each([
+	{ scope: { ...replacementScope, projectKey: "other" } },
+	{ scope: { ...replacementScope, toolVersion: null } },
+	{ memoryId: 8 },
+	{ end: 1 },
+	{ origin: "explicit_request" },
+])("withholds both passages on an invalid correction %#", async (change) => {
+	await chooseOriginal();
+	send.mockReturnValueOnce(
+		json({ ...replacementPreview, replacement: { ...replacementSource, ...change } }),
+	);
+	await act(async () => press("Preview replacement"));
+	await shown("Could not verify the replacement");
+	expect(root.textContent).not.toContain("Old advice.");
+	expect(root.textContent).not.toContain("Confirm replacement");
+});
+
 const evidenceDraft = {
 	memoryId: 42,
 	sourceKind: "correction",
@@ -958,6 +1099,7 @@ it("shows a full amended preview before approving its exact version and token", 
 	await shown(evidence.excerpt);
 	expect(document.activeElement?.id).toBe("learning-detail");
 	expect(root.textContent).toContain("The wrapper fails in CI.");
+	expect(root.textContent).not.toContain("Choose original lesson");
 	send.mockReturnValueOnce(json(corrected.state)).mockReturnValueOnce(json(corrected));
 	await act(async () => {
 		const field = root.querySelector<HTMLInputElement>('input[name="correction"]');

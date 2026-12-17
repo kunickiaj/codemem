@@ -549,7 +549,8 @@ async function confirmLesson(
 }
 
 async function approveLesson(post: Post, displayRevision: string, key: string) {
-	const { approvalToken } = await (await post({ kind: "detail", displayRevision })).json();
+	const { approvalToken, claims } = await (await post({ kind: "detail", displayRevision })).json();
+	expect(claims).toMatchObject([{ generatedFromConfirmation: true }]);
 	expect(
 		(await post({ ...decide(displayRevision, 0, { action: "approve" }, key), approvalToken }))
 			.status,
@@ -585,6 +586,25 @@ async function replacementFixture(tool = "runner", validUntil?: string) {
 	await approveLesson(post, preview.original, "b");
 	return { post, preview, revision };
 }
+
+it("hides generated lessons when their confirmation no longer verifies", async () => {
+	const { post, preview } = await replacementFixture();
+	const detail = { kind: "detail", displayRevision: preview.replacement };
+	expect((await post(detail)).status).toBe(200);
+	store.db
+		.prepare("UPDATE project_learning_confirmations SET binding_digest=?")
+		.run("0".repeat(64));
+	expect((await post(detail)).status).toBe(409);
+	expect((await (await post({ kind: "list" })).json()).items).toEqual([]);
+});
+
+it("does not mark an ordinary review as generated from a confirmation", async () => {
+	const post = await viewer();
+	const { displayRevision } = seed();
+	const { claims } = await (await post({ kind: "detail", displayRevision })).json();
+	expect(claims).toHaveLength(1);
+	expect(claims[0]).not.toHaveProperty("generatedFromConfirmation");
+});
 
 async function savePair({ post, preview }: Awaited<ReturnType<typeof replacementFixture>>) {
 	const { previewToken } = await (await post(preview)).json();

@@ -14,6 +14,7 @@ import { loadProjectScopeInventory } from "../lib/api/sync";
 import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-request";
 import { PassageCorrections } from "./learning-passages";
 import { LearningPreferenceControls } from "./learning-preferences";
+import { Replacement } from "./learning-replacement";
 import { SourceConfirmation } from "./learning-source";
 import { LearningDetailView, LearningQueue } from "./learning-view";
 
@@ -247,12 +248,35 @@ class LearningTab {
 								})
 							}
 						/>
+						{this.replacement(detail)}
 					</>
 				)}
 			</section>,
 			this.mount,
 		);
 		if (detail && focusDetail) this.mount.querySelector<HTMLElement>("#learning-detail")?.focus();
+	}
+
+	private replacement(detail: LearningDetail) {
+		const owner = this.preferences.ownerBinding;
+		const [claim] = detail.claims;
+		if (
+			!owner ||
+			detail.channel !== "review" ||
+			detail.claims.length !== 1 ||
+			!claim?.generatedFromConfirmation ||
+			claim.source.origin !== "correction"
+		)
+			return null;
+		const key = JSON.stringify([
+			this.repository,
+			detail.displayRevision,
+			detail.state.version,
+			owner,
+		]);
+		return (
+			<Replacement key={key} repository={this.repository} replacement={detail.displayRevision} />
+		);
 	}
 
 	private clear() {
