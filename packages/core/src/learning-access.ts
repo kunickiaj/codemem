@@ -57,6 +57,7 @@ import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { ownershipFilterContext } from "./search.js";
 
 type SourceSelection = { confirmedReceiptsOnly?: true };
+type HandoffOptions = SourceSelection & { skipProcessor?: string };
 
 type CheckpointAdvance = Parameters<typeof advanceLearningCheckpoint>[2] & {
 	processorKey: string;
@@ -112,6 +113,7 @@ export type LearningSourceProof = {
 	source: LearningProvenance;
 	proof: string;
 	confirmationScope?: LearningApplicability;
+	skipProcessor?: string;
 };
 type StartHandoff<T> = (
 	text: string,
@@ -653,6 +655,19 @@ class LearningAccess {
 	}
 
 	private progressToken(input: LearningObservationProof | LearningSourceProof) {
+		if ("source" in input && input.skipProcessor !== undefined) {
+			const { proof, source, confirmationScope, skipProcessor } = input;
+			if (!skipProcessor.trim() || !confirmationScope || !this.requiresConfirmation(source))
+				throw new Error(UNAVAILABLE);
+			return `${PROGRESS_PREFIX}${this.token(
+				"confirmed-skip",
+				this.owner,
+				skipProcessor,
+				proof,
+				source.origin,
+				confirmationScope,
+			)}`;
+		}
 		const stamp = "source" in input ? input.proof : input.stamp;
 		return `${PROGRESS_PREFIX}${this.token(this.owner, stamp)}`;
 	}
@@ -934,9 +949,10 @@ class LearningAccess {
 		signal: LearningSignal,
 		excerpt: string,
 		start: StartHandoff<T>,
-		options: SourceSelection = {},
+		options: HandoffOptions = {},
 	): T | null {
 		if (!signal.eventId || !signal.rootInteractionId || signal.origin === "unknown") return null;
+		if (options.skipProcessor !== undefined && !options.confirmedReceiptsOnly) return null;
 		return this.current(() => {
 			const handoff = this.prepareSourceHandoff(signal, excerpt, options);
 			if (!handoff) return null;
@@ -951,7 +967,7 @@ class LearningAccess {
 	private prepareSourceHandoff(
 		signal: LearningSignal,
 		excerpt: string,
-		{ confirmedReceiptsOnly }: SourceSelection,
+		{ confirmedReceiptsOnly, skipProcessor }: HandoffOptions,
 	) {
 		const required = this.requiresConfirmation(signal);
 		if (confirmedReceiptsOnly && !required) return null;
@@ -965,9 +981,10 @@ class LearningAccess {
 			source: { ...signal, sessionKey: read.sessionKey },
 			proof: read.proof,
 			...(confirmationScope ? { confirmationScope } : {}),
+			...(skipProcessor !== undefined ? { skipProcessor } : {}),
 		};
 		// A synthetic skip is a scan receipt, not a denial of a current explicit act.
-		if (confirmedReceiptsOnly && confirmationScope) return { text: read.text, binding };
+		if (confirmedReceiptsOnly && skipProcessor === undefined) return { text: read.text, binding };
 		const receipt = this.db.prepare(
 			"SELECT 1 FROM learning_source_refs WHERE revision_id = ? LIMIT 1",
 		);
@@ -1025,8 +1042,14 @@ class LearningAccess {
 	writeCheckpoint(
 		checkpoint: CheckpointAdvance,
 		input?: LearningSourceProof | LearningObservationProof,
-		options: { remember?: boolean } = {},
+		options: { remember?: boolean; skipProcessor?: string } = {},
 	) {
+		const processor = input && "source" in input ? input.skipProcessor : undefined;
+		if (
+			processor !== options.skipProcessor ||
+			(processor !== undefined && processor !== checkpoint.processorKey)
+		)
+			throw new Error("learning_checkpoint_conflict");
 		return this.current(() => {
 			this.advance(checkpoint);
 			if (!input) return;
