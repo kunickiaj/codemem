@@ -69,6 +69,7 @@ import {
 	replayLearningShadowPack,
 } from "../../../core/src/learning-shadow-replay.js";
 import { createSupervisedPilot } from "../../../core/src/learning-supervised.eval.js";
+import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
 import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
 import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
 import { createApp } from "../index.js";
@@ -1597,7 +1598,7 @@ async function checkoutHttp() {
 		stop: vi.fn(),
 		prepare: vi.fn(),
 		invalidate: vi.fn(),
-		read: vi.fn(() => facts),
+		read: vi.fn<(session: { directory: string; sessionID: string }) => unknown>(() => facts),
 	};
 	const create = vi.fn(() => ({ warm: async () => {}, manager }));
 	const sample = vi.fn();
@@ -1949,4 +1950,181 @@ it("keeps checkout HTTP disabled by default and rejects mismatched targets and s
 	} finally {
 		await close();
 	}
+});
+
+// Keep discovery pending across the HTTP response so lease retirement can
+// race a result even when the discovery function ignores cancellation.
+async function pendingCheckout() {
+	const http = await checkoutHttp();
+	const { manager, post, location } = http;
+	const facts = { repositoryIdentity: repository, version: "4.1.11" };
+	const first = Promise.withResolvers<typeof facts>();
+	const discover = vi
+		.fn(async (_signal: AbortSignal) => facts)
+		.mockImplementationOnce(() => first.promise);
+	const trigger = createSessionCheckout(store, { directory, paths: [] }, discover);
+	const jobs: ReturnType<typeof trigger.created>[] = [];
+	manager.prepare.mockImplementation((session: Parameters<typeof trigger.created>[0]) => {
+		const job = trigger.created(session);
+		jobs.push(job);
+		return job.then(() => {});
+	});
+	manager.read.mockImplementation(trigger.read);
+	manager.stop.mockImplementation(trigger.stop);
+	const send = (event: unknown) => post("checkout-shadow", { event });
+	try {
+		const response = await send({ kind: "setup", ...location });
+		expect(response.status).toBe(200);
+		const { id } = await response.json();
+		const sessionID = randomUUID();
+		const event = { id, sessionID, kind: "prepare", seq: 1 };
+		expect((await send({ ...event, id: randomUUID() })).status).toBe(409);
+		expect(discover).not.toHaveBeenCalled();
+		expect((await send(event)).status).toBe(204);
+		expect(discover).toHaveBeenCalledOnce();
+		return { ...http, send, event, trigger, jobs, discover, facts, first };
+	} catch (error) {
+		first.resolve(facts);
+		await http.close();
+		throw error;
+	}
+}
+
+it.each(["shutdown", "gap", "stop", "expiry"])(
+	"discards pending session discovery when the Viewer lease ends by %s",
+	async (reason) => {
+		if (reason === "expiry") {
+			vi.useRealTimers();
+			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+			vi.setSystemTime(new Date(cutoff));
+		}
+		const { send, event, manager, lifetime, sample, trigger, jobs, discover, first, facts, close } =
+			await pendingCheckout();
+		const read = { ...event, kind: "read", seq: 2 };
+		const session = { directory, sessionID: event.sessionID };
+		try {
+			const response = await send(read);
+			expect(response.status).toBe(204);
+			expect(await response.text()).toBe("");
+			expect(sample).toHaveBeenCalledExactlyOnceWith(session, null);
+			if (reason === "shutdown") lifetime.abort();
+			if (reason === "gap") expect((await send({ ...read, seq: 4 })).status).toBe(409);
+			if (reason === "stop")
+				expect((await send({ id: event.id, kind: "stop", seq: 3 })).status).toBe(204);
+			if (reason === "expiry") {
+				vi.advanceTimersByTime(59_999);
+				expect(manager.stop).not.toHaveBeenCalled();
+				vi.advanceTimersByTime(1);
+			}
+			expect(manager.stop).toHaveBeenCalledOnce();
+			expect(discover.mock.calls[0][0].aborted).toBe(true);
+			first.resolve(facts);
+			await expect(jobs[0]).resolves.toBeNull();
+			expect(trigger.read(session)).toBeNull();
+			await expect(trigger.created(session)).resolves.toBeNull();
+			expect((await send({ ...read, seq: 3 })).status).toBe(409);
+			expect(sample).toHaveBeenCalledOnce();
+		} finally {
+			first.resolve(facts);
+			await close();
+		}
+	},
+);
+
+it("keeps only the newer Viewer session after superseded discovery completes", async () => {
+	const { send, event, sample, jobs, discover, first, facts, close } = await pendingCheckout();
+	const next = { ...event, sessionID: randomUUID(), seq: 2 };
+	try {
+		expect((await send(next)).status).toBe(204);
+		expect(await jobs[1]).toEqual(facts);
+		expect(discover.mock.calls[0][0].aborted).toBe(true);
+		first.resolve({ ...facts, version: "1.0.0" });
+		await expect(jobs[0]).resolves.toBeNull();
+		expect((await send({ ...event, kind: "read", seq: 3 })).status).toBe(204);
+		expect((await send({ ...next, kind: "read", seq: 4 })).status).toBe(204);
+		expect(sample.mock.calls).toEqual([
+			[{ directory, sessionID: event.sessionID }, null],
+			[{ directory, sessionID: next.sessionID }, facts],
+		]);
+	} finally {
+		first.resolve(facts);
+		await close();
+	}
+});
+
+it("retires pending Viewer evidence permanently after a persisted owner change", async () => {
+	const { event, trigger, jobs, discover, first, facts, close } = await pendingCheckout();
+	const session = { directory, sessionID: event.sessionID };
+	try {
+		ensureLocalIdentitySwitchSchema(store.db);
+		store.db
+			.prepare(
+				"INSERT INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES(1,?,2,?)",
+			)
+			.run("other-owner", cutoff);
+		first.resolve(facts);
+		await expect(jobs[0]).resolves.toBeNull();
+		expect(trigger.read(session)).toBeNull();
+		store.db
+			.prepare("UPDATE local_identity_generation SET actor_id=?, generation=3 WHERE id=1")
+			.run(store.actorId);
+		await expect(trigger.created(session)).resolves.toBeNull();
+		expect(discover).toHaveBeenCalledOnce();
+	} finally {
+		first.resolve(facts);
+		await close();
+	}
+});
+
+it("rejects a wrong repository, mismatched baseline and expired prompt authority", async () => {
+	acceptPair(await generatedReviews());
+	const { attemptId, artifacts, request, run } = await attempt(0);
+	expect(
+		previewAttemptScope(store, attemptId, artifacts, {
+			...request,
+			repositoryIdentity: "synthetic/frozen-adapter",
+		}),
+	).toBeNull();
+	const other = structuredClone(artifacts);
+	other.response.item_ids = [];
+	expect(previewAttemptScope(store, attemptId, other, request)).toBeNull();
+	vi.setSystemTime(new Date(Date.parse(cutoff) + 60_000));
+	expect(run()).toBeNull();
+	expect(previewAttemptScope(store, attemptId, artifacts, request)).toBeNull();
+});
+
+it("requires fresh applicability and rejects withdrawal, altered evidence and restored sources", async () => {
+	const pair = await generatedReviews();
+	acceptPair(pair);
+	const { preview, attemptId, artifacts, request } = await attempt(0);
+	expect(
+		previewAttemptScope(store, attemptId, artifacts, {
+			...request,
+			conditions: { ...request.conditions, toolVersion: "" },
+		}),
+	).toBeNull();
+	expect(preview.confirmAndEvaluate(preview.token, randomUUID(), request)).toBeNull();
+	const other = await attempt(0);
+	expect(
+		other.preview.confirmAndEvaluate(other.preview.token, other.attemptId, {
+			...request,
+			conditions: contexts[1].conditions,
+		}),
+	).toBeNull();
+	const pending = await attempt(0);
+	await viewerDecision(pair, "withdraw");
+	expect(pending.run()).toBeNull();
+	expect((await attempt(0)).run()).toBeNull();
+	acceptPair(pair);
+	expect((await attempt(0)).run()).not.toBeNull();
+	store.db.exec("UPDATE project_learning_replacements SET proof='invalid'");
+	expect((await attempt(0)).run()).toBeNull();
+	const row = observation(rows, "2026-01-03");
+	const edit = store.db.prepare("UPDATE memory_items SET body_text=? WHERE id=?");
+	edit.run("Changed", row.id);
+	edit.run(row.body_text, row.id);
+	expect(store.db.prepare("SELECT count(*) FROM project_learning_replacements").pluck().get()).toBe(
+		0,
+	);
+	expect(reviewReplacement(store, repository, { kind: "previewReplacement", ...pair })).toBeNull();
 });
