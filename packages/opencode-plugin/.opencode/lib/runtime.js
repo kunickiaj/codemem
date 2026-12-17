@@ -5,6 +5,7 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { createCachedCliRunner } from "./cached-cli-runner.js";
+import { viewerCheckoutShadow } from "./checkout-shadow.js";
 import { runChildCommand } from "./child-command.js";
 import {
   isVersionAtLeast,
@@ -2446,6 +2447,13 @@ const createRuntimeMemoryTools = ({
   });
 };
 
+const resolveViewerDatabase = (cwd, dbPath) => {
+  const expanded = dbPath.startsWith("~/")
+    ? join(process.env.HOME?.trim() || homedir(), dbPath.slice(2))
+    : dbPath;
+  return resolve(cwd, expanded || join(homedir(), ".codemem", "mem.sqlite"));
+};
+
 export const createCodememRuntime = async ({ location, host, hostGeneration = null }) => {
   const { project, directory, worktree } = location;
   const hostLog = typeof host?.log === "function" ? host.log : async () => {};
@@ -2512,13 +2520,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
   const viewerHost = process.env.CODEMEM_VIEWER_HOST || "127.0.0.1";
   const viewerPort = process.env.CODEMEM_VIEWER_PORT || "38888";
   const viewerDbPath = process.env.CODEMEM_DB || "";
-  const expandedViewerDbPath = viewerDbPath.startsWith("~/")
-    ? join(process.env.HOME?.trim() || homedir(), viewerDbPath.slice(2))
-    : viewerDbPath;
-  const promptPackDbPath = resolve(
-    cwd,
-    expandedViewerDbPath || join(homedir(), ".codemem", "mem.sqlite"),
-  );
+  const promptPackDbPath = resolveViewerDatabase(cwd, viewerDbPath);
   const promptPackIdentityTarget = buildViewerIdentityTarget(process.env, cwd);
   const viewerConfigPath = process.env.CODEMEM_CONFIG || "";
   // A malformed value (e.g. "abc", "", "-1") falls back to the 20s default
@@ -4404,6 +4406,10 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
 
   return {
     capturePendingPrompts,
+    createCheckoutShadow: (location) => viewerEnabled && viewerCheckoutShadow({
+      host: viewerUrlHost, port: viewerPort, dbPath: promptPackDbPath,
+      identityTarget: promptPackIdentityTarget,
+    }, location),
     deactivate: deactivateRuntime,
     dispose: async () => {
       deactivateRuntime();

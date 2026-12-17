@@ -1037,7 +1037,10 @@ const activateAdapter = async (context, runtime, registrations, options) => {
     translator: createV2EventTranslator(),
   };
   try {
-    state.shadow = startCheckoutShadow(context, state.abortController.signal, options);
+    const shadowProvider = options.checkoutViaViewer === true && !options.createCheckoutShadow
+      ? runtime
+      : options;
+    state.shadow = startCheckoutShadow(context, state.abortController.signal, shadowProvider);
     registrations.push(await registerContextHook(context, state, options));
     registrations.push(await registerCaptureHook(context, state, options));
     registrations.push(...(await registerV2Tools(context, runtime, () => state.active)));

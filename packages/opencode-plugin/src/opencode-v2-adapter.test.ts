@@ -256,6 +256,49 @@ const capturePrompt = (sessionID: string, id: string, directory?: string) => ({
 	},
 });
 
+describe("OpenCode 2 checkout provider", () => {
+	it.each([undefined, false, "true", true])(
+		"uses the runtime as receiver only for explicit viewer opt-in (%j)",
+		async (checkoutViaViewer) => {
+			const runtime = { ...makeRuntime(), createCheckoutShadow: vi.fn() };
+			const cleanup = await adapter.createOpenCodeV2Adapter({
+				createRuntime: async () => runtime,
+				checkoutViaViewer,
+			})(makeContext([]).context);
+			try {
+				if (checkoutViaViewer !== true) {
+					expect(runtime.createCheckoutShadow).not.toHaveBeenCalled();
+					return;
+				}
+				expect(runtime.createCheckoutShadow).toHaveBeenCalledExactlyOnceWith({
+					root: "/repo/worktree",
+					canonical: "/repo",
+					directory: "/repo/worktree/nested",
+				});
+				expect(runtime.createCheckoutShadow.mock.contexts[0]).toBe(runtime);
+			} finally {
+				await cleanup();
+			}
+		},
+	);
+
+	it("prefers an injected factory even when the viewer is requested", async () => {
+		const runtime = { ...makeRuntime(), createCheckoutShadow: vi.fn() };
+		const factory = vi.fn();
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => runtime,
+			checkoutViaViewer: true,
+			createCheckoutShadow: factory,
+		})(makeContext([]).context);
+		try {
+			expect(factory).toHaveBeenCalledOnce();
+			expect(runtime.createCheckoutShadow).not.toHaveBeenCalled();
+		} finally {
+			await cleanup();
+		}
+	});
+});
+
 describe("OpenCode 2 checkout shadow", () => {
 	it("retires setup when the host project changes even if the session follows it", async () => {
 		const fixture = makeContext();
