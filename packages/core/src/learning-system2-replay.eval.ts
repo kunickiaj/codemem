@@ -233,6 +233,27 @@ export async function replayHeldOutWorkflows(runtime: Runtime) {
 }
 
 export async function replayIsolatedWorkflows(runtime: Runtime) {
+	return isolatedCases(runtime, isolationJobs, {});
+}
+
+export function replayActionWorkflows(runtime: Runtime) {
+	return isolatedCases(
+		runtime,
+		{
+			merged: "bundle",
+			unmerged: "licenses",
+			reverted: "locales",
+			unrelated: "snapshots",
+		},
+		{ reverted: "true" },
+	);
+}
+
+async function isolatedCases(
+	runtime: Runtime,
+	names: typeof isolationJobs,
+	initialValues: Partial<Record<keyof typeof isolationJobs, "true" | "false">>,
+) {
 	const results = [];
 	for (const scenario of ["merged", "unmerged", "reverted", "unrelated"] as const) {
 		const handoffs: string[] = [];
@@ -252,17 +273,26 @@ export async function replayIsolatedWorkflows(runtime: Runtime) {
 				};
 			},
 		};
-		const result = await runFixture(scoped, scenario, isolationJobs[scenario]);
+		const result = await runFixture(
+			scoped,
+			scenario,
+			names[scenario],
+			initialValues[scenario] ?? "false",
+		);
 		if (blocked) throw new Error("blocked_decoy");
 		results.push({ scenario, ...result, handoffs });
 	}
 	return results;
 }
 
-async function runFixture(runtime: Runtime, scenario: Scenario, isolatedJob?: string) {
+async function runFixture(
+	runtime: Runtime,
+	scenario: Scenario,
+	isolatedJob?: string,
+	initial = "true",
+) {
 	const { directory, signal, grant, provider, requestedModel } = runtime;
 	const job = isolatedJob ?? jobs[scenario];
-	const initial = isolatedJob ? "false" : "true";
 	const query = scenario === "smoke" ? "CI job shards true" : `CI job ${job} continue-on-error`;
 	const repo = createWorkflowRepository(directory, job, initial);
 	const { root, git } = repo;
