@@ -76,8 +76,11 @@ it("scores neutral tasks against separate Git outcomes despite identical model d
 	expect(report.disclosures).toBeNull();
 	for (const result of results) {
 		expect(result.query).not.toMatch(/true|false/);
-		if (result.scenario !== "merged") expect(result.output.adaptive).toBe(result.output.ordinary);
+		if (result.scenario === "unrelated")
+			expect(result.output.adaptive).toBe(result.output.ordinary);
 	}
+	expect(report.tasks.map((t) => t.adaptive.useful)).toEqual([1, 1, 1, 1]);
+	expect(report.tasks.map((t) => t.adaptive.stale)).toEqual([0, 0, 0, 0]);
 	expect(report.tasks.map((t) => t.incorrectSuppressions)).toEqual([0, 0, 0, 0]);
 	expect(report.tasks.map((t) => t.trials.relationships.wrong)).toEqual([0, 0, 0, 1]);
 	expect(report.tasks.map((t) => t.trials.relationships.unknown)).toEqual([0, 1, 0, 0]);
@@ -86,6 +89,15 @@ it("scores neutral tasks against separate Git outcomes despite identical model d
 	const first = results[0];
 	if (!first) throw new Error("missing merged task");
 	const altered = structuredClone(results);
+	for (const task of altered) {
+		if (task.scenario === "unmerged" || task.scenario === "reverted") {
+			expect(task.output.proof).toBeTruthy();
+			task.output.ordinary = "";
+		}
+	}
+	expect(scoreHeldOutWorkflows(altered).tasks.map((task) => task.incorrectSuppressions)).toEqual([
+		0, 1, 1, 0,
+	]);
 	for (const task of altered) {
 		task.output.ordinaryIds = [1];
 		task.output.adaptiveIds = [3];

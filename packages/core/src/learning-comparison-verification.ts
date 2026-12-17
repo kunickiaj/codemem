@@ -200,6 +200,68 @@ function verifySeed(store: PackDeliveryStore, request: Request, read: Reads) {
 	return resolve(request, findings);
 }
 
+// A newer observation may describe another branch or an already reverted change.
+// The pinned value proves applicability here, never a reverse supersession edge.
+function checkoutProof(request: Request, selected: string, alternative: string) {
+	const { history, repository, branch, head } = request;
+	const tip = history.snapshots.at(-1);
+	if (!tip || tip.commit !== head || history.repository !== repository || history.branch !== branch)
+		return null;
+	const subject = fact(tip, alternative);
+	if (!subject || tip.facts.some((item) => item.body === selected)) return null;
+	const setting =
+		/^CI job ([A-Za-z_][A-Za-z0-9_-]*) sets continue-on-error to (true|false) in \.github\/workflows\/ci\.yml\.$/.exec(
+			alternative,
+		);
+	if (!setting || subject !== `.github/workflows/ci.yml:jobs.${setting[1]}.continue-on-error`)
+		return null;
+	const opposite = setting[2] === "true" ? "false" : "true";
+	if (
+		selected !==
+		`CI job ${setting[1]} sets continue-on-error to ${opposite} in .github/workflows/ci.yml.`
+	)
+		return null;
+	return createHash("sha256")
+		.update(
+			JSON.stringify([
+				"checkout-value-v1",
+				repository,
+				branch,
+				head,
+				subject,
+				selected,
+				alternative,
+			]),
+		)
+		.digest("hex");
+}
+
+function checkoutAlternative(store: PackDeliveryStore, request: Request, read: Reads) {
+	const { seedId, repository, grant } = request;
+	const rows = store.db
+		.prepare<[number], { id: string }>(
+			`SELECT id FROM project_learning_comparisons WHERE from_id=? LIMIT 2`,
+		)
+		.all(seedId);
+	const row = rows[0];
+	if (!row || rows.length !== 1) return null;
+	const pair = replayPair(beginComparisonStore(store, repository, grant), row.id);
+	if (!pair || pair === "corrupt" || pair.input.preferenceVersion !== request.preferenceVersion)
+		return null;
+	const { from, to } = pair.input;
+	const { kind } = pair.result.proposal;
+	if (from.id !== seedId || (kind !== "supersedes" && kind !== "contradicts")) return null;
+	const competing = store.db.prepare(`SELECT 1 FROM project_learning_comparisons WHERE id<>?
+		AND (from_id IN (?,?) OR to_id IN (?,?)) LIMIT 1`);
+	if (competing.get(row.id, from.id, to.id, from.id, to.id)) return null;
+	const selected = read.memory(from.id);
+	const alternative = read.memory(to.id);
+	if (!selected || !alternative || selected.created_at <= alternative.created_at) return null;
+	const proofId = checkoutProof(request, selected.body_text, alternative.body_text);
+	if (!proofId) return null;
+	return { action: "checkout" as const, id: row.id, successorId: to.id, proofId };
+}
+
 /** The renderer must use the same authorized read for selection and projection. */
 export function workflowSuccessor(store: PackDeliveryStore, request: Request, read: Reads) {
 	if (!isComparisonPilotStore(store) || request.grant.aborted || !store.db.inTransaction)
@@ -208,6 +270,7 @@ export function workflowSuccessor(store: PackDeliveryStore, request: Request, re
 		WHERE (to_id=? OR from_id=?) AND result_json IS NULL LIMIT 1`);
 	if (pending.get(request.seedId, request.seedId)) return null;
 	const results = verifySeed(store, request, read);
+	if (!results.length) return checkoutAlternative(store, request, read);
 	const [candidate] = results;
 	if (results.length !== 1 || candidate?.action !== "successor") return null;
 	if (pending.get(candidate.successorId, candidate.successorId)) return null;

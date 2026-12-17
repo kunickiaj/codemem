@@ -45,14 +45,14 @@ function audit(run: Run) {
 	const shadow = claims(adaptive);
 	const removed = run.output.ordinaryIds.filter((id) => !run.output.adaptiveIds.includes(id));
 	const verified =
-		run.scenario === "merged" &&
+		run.scenario !== "unrelated" &&
 		!!proof &&
 		baseline.stale === 1 &&
 		shadow.useful === 1 &&
 		shadow.stale === 0 &&
 		removed.length === 1 &&
-		removed[0] === 1 &&
-		run.output.adaptiveIds.includes(3);
+		removed[0] === (current ? 3 : 1) &&
+		run.output.adaptiveIds.includes(current ? 1 : 3);
 	return {
 		scenario: run.scenario,
 		trials: scoreSystem2Trials(run.manifest, grades(run)),
