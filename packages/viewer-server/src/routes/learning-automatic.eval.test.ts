@@ -3019,17 +3019,20 @@ it("restores ordinary recall in a fresh session after opt-out without reviving a
 
 hostPilot.each(
 	[...cacheChanges, "unchanged" as const].flatMap((reason) =>
-		(["message", "system"] as const).map((surface) => ({ reason, surface })),
+		(["message", "system"] as const).flatMap((surface) =>
+			(["context", "http.request"] as const).map((stage) => ({ reason, surface, stage })),
+		),
 	),
 )(
-	"simulated host revalidation on $surface with $reason between selection and finalization",
-	async ({ reason, surface }) => {
+	"simulated host revalidation on $surface with $reason between selection and finalization at $stage",
+	async ({ reason, surface, stage }) => {
 		const scenario = await cacheScenario(reason);
 		const selections: Array<string | undefined> = [];
 		const results: string[] = [];
 		const { outputs } = await probeRollback(directory, surface, {
 			root: scenario.root,
 			prompt: replayProbes[0].prompt,
+			releaseAt: stage,
 			async select(session) {
 				const selection = await simulatedHostSelection(scenario.root, session);
 				const turn = selections.push(selection?.selected);
@@ -3055,6 +3058,7 @@ hostPilot.each(
 			if (!Array.isArray(messages)) throw new Error("Missing host messages");
 			const selected = messages.filter((message) => message.role === role);
 			expect(JSON.stringify(selected)).toContain(JSON.stringify(results[index]).slice(1, -1));
+			expect(JSON.stringify(messages)).not.toContain("pending-context-");
 			if (results[index] === scenario.candidate) continue;
 			const body = JSON.stringify(messages);
 			expect(body).not.toContain(JSON.stringify(scenario.candidate).slice(1, -1));

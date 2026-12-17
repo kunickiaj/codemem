@@ -256,6 +256,98 @@ const capturePrompt = (sessionID: string, id: string, directory?: string) => ({
 	},
 });
 
+describe("supervised HTTP recall", () => {
+	const endpoint = "http://127.0.0.1:12345/chat/completions";
+	const marker = `pending-context-${crypto.randomUUID()}`;
+	const content = `prompt[codemem context]\n${marker}`;
+
+	function primary(text = content, url = endpoint) {
+		const body = JSON.stringify({ messages: [{ role: "user", content: text }] });
+		const headers = { "content-type": "application/json", "content-length": String(body.length) };
+		return {
+			kind: "primary",
+			sessionID: "session",
+			request: new Request(url, { method: "POST", headers, body }),
+		};
+	}
+
+	async function setup(enabled: boolean) {
+		const { context } = makeContext([]);
+		const release = vi.fn(async () => `${RECALL_TEXT} ✓`);
+		const turn = { sessionID: "session", surface: "message", marker, enabled, release };
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => makeRuntime(),
+			supervisedHttpRecall: { endpoint, take: () => turn },
+		})(context);
+		const run = context.session.hook.mock.calls.find(([name]) => name === "http.request")?.[1];
+		if (!run) throw new Error("Missing HTTP hook");
+		return { run, cleanup, release };
+	}
+
+	it("does not register an HTTP hook at standard startup", async () => {
+		const { context } = makeContext([]);
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => makeRuntime(),
+		})(context);
+		await cleanup();
+		expect(context.session.hook.mock.calls.map(([name]) => name)).not.toContain("http.request");
+	});
+
+	it.each(["off", "session", "endpoint", "duplicate", "auxiliary", "disposed", "error"])(
+		"withholds the candidate on %s",
+		async (reason) => {
+			const { run, cleanup, release } = await setup(reason !== "off");
+			const input = primary(
+				reason === "duplicate" ? content.repeat(2) : content,
+				reason === "endpoint" ? `${endpoint}?other` : endpoint,
+			);
+			if (reason === "session") input.sessionID = "other";
+			if (reason === "auxiliary") input.kind = "title";
+			if (reason === "disposed") await cleanup();
+			if (reason === "error") release.mockRejectedValueOnce(new Error("unavailable"));
+			const original = input.request;
+			await run(input);
+			await cleanup();
+			expect(input.request).toBe(original);
+			expect(release).toHaveBeenCalledTimes(reason === "error" ? 1 : 0);
+		},
+	);
+
+	it.each(["endpoint", "session", "encoding"])(
+		"keeps the matching turn after an unrelated request (%s)",
+		async (reason) => {
+			const { run, cleanup, release } = await setup(true);
+			const unrelated = primary(content, reason === "endpoint" ? `${endpoint}?other` : endpoint);
+			if (reason === "session") unrelated.sessionID = "other";
+			if (reason === "encoding") unrelated.request.headers.set("content-encoding", "gzip");
+			await run(unrelated);
+			expect(release).not.toHaveBeenCalled();
+			const input = primary(`"你好"\n${content}`);
+			await run(input);
+			await cleanup();
+			expect(release).toHaveBeenCalledOnce();
+			expect(await input.request.text()).toBe(
+				JSON.stringify({ messages: [{ role: "user", content: `"你好"\nprompt${RECALL_TEXT} ✓` }] }),
+			);
+		},
+	);
+
+	it("replaces only the outgoing copy once and counts UTF-8 bytes", async () => {
+		const { run, cleanup, release } = await setup(true);
+		const input = primary();
+		const retry = primary();
+		const original = input.request;
+		await run(input);
+		await run(retry);
+		await cleanup();
+		expect(release).toHaveBeenCalledOnce();
+		const body = await input.request.text();
+		expect(input.request.headers.get("content-length")).toBe(String(Buffer.byteLength(body)));
+		expect(JSON.parse(body).messages[0].content).toBe(`prompt${RECALL_TEXT} ✓`);
+		expect(await original.text()).toBe(await retry.request.text());
+	});
+});
+
 describe("OpenCode 2 checkout provider", () => {
 	it.each([undefined, false, "true", true])(
 		"uses the runtime as receiver only for explicit viewer opt-in (%j)",

@@ -609,6 +609,17 @@ them. The checkout shadow client is an internal evaluation path: it can prepare
 and compare a candidate with a baseline, but it does not pass candidate facts
 or text to prompt recall and never replaces a delivered pack.
 
+The OpenCode V2 adapter also accepts an injected `supervisedHttpRecall` bridge
+for disposable HTTP evaluations. Only a primary request to the configured
+loopback chat endpoint can consume a pending turn. The host carries a random
+placeholder. The bridge must consume only the named session's turn, set a
+release deadline and check the preference binding, checkout and access again
+at release. It supplies fresh ordinary recall if eligibility changed.
+The hook edits only the outgoing request copy. If the request is unsupported,
+the turn is unavailable or release fails, the request keeps its placeholder
+and contains no recall from that turn. Standard startup supplies no bridge.
+This does not cover WebSockets or verify delivery to external providers.
+
 Internal evaluations can call `replayLearningShadowPack` with an actual baseline pack,
 the exact recorded repository identity, current checkout conditions, and a working set
 of recorded file paths. Replay can add a verified claim outside the baseline's top

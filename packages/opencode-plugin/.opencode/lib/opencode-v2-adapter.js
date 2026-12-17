@@ -12,6 +12,7 @@ import {
 } from "./memory-tools.js";
 import { addCallerToPooledMcpTools, createCallSequence } from "./pooled-mcp-caller.js";
 import { createCodememRuntime } from "./runtime.js";
+import { registerHttpRecall } from "./v2-http-recall.js";
 import { registerV2NotificationBridge } from "./v2-notification-bridge.js";
 import { readV2SessionOwnership } from "./v2-session-location.js";
 
@@ -1042,6 +1043,9 @@ const activateAdapter = async (context, runtime, registrations, options) => {
       : options;
     state.shadow = startCheckoutShadow(context, state.abortController.signal, options, shadowProvider);
     registrations.push(await registerContextHook(context, state, options));
+    if (options.supervisedHttpRecall) {
+      registrations.push(await registerHttpRecall(context, options.supervisedHttpRecall, state.abortController.signal));
+    }
     registrations.push(await registerCaptureHook(context, state, options));
     registrations.push(...(await registerV2Tools(context, runtime, () => state.active)));
     state.eventTask = consumeEvents(context, state, options);
