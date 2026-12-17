@@ -22,6 +22,7 @@ const attempt = z.strictObject({
 	outputTokens: count.nullable(),
 	costUsdMicros: count.nullable(),
 });
+export type TrialOutcome = z.infer<typeof attempt>["outcome"];
 const trial = z.strictObject({
 	revision: key,
 	at: instant,

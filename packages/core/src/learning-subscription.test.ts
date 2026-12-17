@@ -120,6 +120,30 @@ it.each(["codex", "claude"] as const)(
 	},
 );
 
+it("counts usage for fenced comparison JSON without retaining the answer", async () => {
+	const { options, request, replies } = fixture("claude");
+	replies.answer = JSON.stringify({ ...claude, result: '```json\n{"kind":"abstain"}\n```' });
+	const run = await preflightComparison(options, request.signal);
+	const error = await run({ instructions: "compare", evidence: "synthetic" }).catch(
+		(reason: unknown) => reason,
+	);
+	expect(error).toBeInstanceOf(InvalidSemanticReply);
+	expect(error).toMatchObject({
+		metadata: { reportedModel: "claude-haiku-5-5", outputTokens: 20 },
+	});
+	expect(JSON.stringify(error)).not.toContain("abstain");
+});
+
+it("distinguishes a blank comparison answer from invalid JSON", async () => {
+	const { options, request, replies } = fixture("claude");
+	replies.answer = JSON.stringify({ ...claude, result: "  " });
+	const run = await preflightComparison(options, request.signal);
+	await expect(run({ instructions: "compare", evidence: "synthetic" })).rejects.toMatchObject({
+		diagnostic: "missing_message",
+		metadata: { outputTokens: 20 },
+	});
+});
+
 it("rejects a substituted comparison model and never retries with another transport", async () => {
 	const { options, request, replies, calls } = fixture();
 	replies.answer = stream(start, message, { ...end, model: "other" });
