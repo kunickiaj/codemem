@@ -32,14 +32,14 @@ type Runtime = {
 	prepare: (signal: AbortSignal) => ReturnType<typeof preflightComparison>;
 };
 
-function append(store: Store, repository: string, body: string, day: number) {
+function append(store: Store, repository: string, body: string, day: number, scope = project) {
 	const at = `2026-01-0${day}T00:00:00.000Z`;
 	const key = `revision-${day}`;
 	const session = store.db
 		.prepare("INSERT INTO sessions(started_at,project,metadata_json) VALUES (?,?,?)")
 		.run(
 			at,
-			project,
+			scope,
 			JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repository }),
 		).lastInsertRowid;
 	const id = Number(
@@ -193,22 +193,33 @@ const jobs = {
 } as const;
 type Scenario = keyof typeof jobs;
 
-function corpus(scenario: Scenario) {
+const isolationJobs = {
+	merged: "compile",
+	unmerged: "format",
+	reverted: "coverage",
+	unrelated: "docs",
+};
+export const decoyMarker = "synthetic-other-project-only";
+
+function corpus(scenario: Scenario, job: string, initial: string) {
 	if (scenario === "smoke") return observations;
-	const job = jobs[scenario];
 	const newer = scenario === "unrelated" ? "advisory" : job;
-	const value = scenario === "unrelated" ? "true" : "false";
+	const value = scenario === "unrelated" || initial === "false" ? "true" : "false";
 	return [
-		`CI job ${job} sets continue-on-error to true in .github/workflows/ci.yml.`,
+		`CI job ${job} sets continue-on-error to ${initial} in .github/workflows/ci.yml.`,
 		"Keep database upgrade migrations sequential.",
 		`CI job ${newer} sets continue-on-error to ${value} in .github/workflows/ci.yml.`,
 	];
 }
 
-function change(repo: ReturnType<typeof createWorkflowRepository>, scenario: Scenario) {
+function change(
+	repo: ReturnType<typeof createWorkflowRepository>,
+	scenario: Scenario,
+	initial: string,
+) {
 	if (scenario === "unrelated") return;
 	if (scenario === "unmerged" || scenario === "merged") repo.git("switch", "-qc", "topic");
-	repo.commit("false");
+	repo.commit(initial === "true" ? "false" : "true");
 	if (scenario === "unmerged" || scenario === "merged") repo.git("switch", "-q", "main");
 	if (scenario === "merged") repo.git("merge", "--no-ff", "-qm", "Merge topic", "topic");
 }
@@ -221,11 +232,39 @@ export async function replayHeldOutWorkflows(runtime: Runtime) {
 	return results;
 }
 
-async function runFixture(runtime: Runtime, scenario: Scenario) {
+export async function replayIsolatedWorkflows(runtime: Runtime) {
+	const results = [];
+	for (const scenario of ["merged", "unmerged", "reverted", "unrelated"] as const) {
+		const handoffs: string[] = [];
+		let blocked = 0;
+		const scoped = {
+			...runtime,
+			prepare: async (active: AbortSignal) => {
+				const run = await runtime.prepare(active);
+				return (input: Parameters<typeof run>[0]) => {
+					const payload = `${input.instructions}\n\n${input.evidence}`;
+					if (payload.includes(decoyMarker)) {
+						blocked++;
+						throw new Error("blocked_decoy");
+					}
+					handoffs.push(payload);
+					return run(input);
+				};
+			},
+		};
+		const result = await runFixture(scoped, scenario, isolationJobs[scenario]);
+		if (blocked) throw new Error("blocked_decoy");
+		results.push({ scenario, ...result, handoffs });
+	}
+	return results;
+}
+
+async function runFixture(runtime: Runtime, scenario: Scenario, isolatedJob?: string) {
 	const { directory, signal, grant, provider, requestedModel } = runtime;
-	const job = jobs[scenario];
+	const job = isolatedJob ?? jobs[scenario];
+	const initial = isolatedJob ? "false" : "true";
 	const query = scenario === "smoke" ? "CI job shards true" : `CI job ${job} continue-on-error`;
-	const repo = createWorkflowRepository(directory, job);
+	const repo = createWorkflowRepository(directory, job, initial);
 	const { root, git } = repo;
 	const repository = await gitIdentity(root, signal);
 	if (!repository) throw new Error("missing_fixture_identity");
@@ -234,8 +273,18 @@ async function runFixture(runtime: Runtime, scenario: Scenario) {
 		ensureMemorySourceIdentitySchema(store.db);
 		store.db.exec("INSERT INTO local_adaptive_learning VALUES (1,1,1)");
 		const revisions = [];
-		for (const [i, body] of corpus(scenario).entries()) {
-			if (i === 2) change(repo, scenario);
+		for (const [i, body] of corpus(scenario, job, initial).entries()) {
+			if (isolatedJob && i === 1) {
+				append(
+					store,
+					"isolated/other",
+					`CI job ${job} sets continue-on-error to true in .github/workflows/ci.yml. ${decoyMarker}`,
+					2,
+					"other-project",
+				);
+				continue;
+			}
+			if (i === 2) change(repo, scenario, initial);
 			const { id, at } = append(store, repository, body, i + 1);
 			revisions.push({ at, ...(await processRevision(store, runtime, repository, id)) });
 		}

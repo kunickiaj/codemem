@@ -1,5 +1,9 @@
 import { scoreSystem2Trials } from "./learning-system2.eval.js";
-import type { replayHeldOutWorkflows } from "./learning-system2-replay.eval.js";
+import {
+	decoyMarker,
+	type replayHeldOutWorkflows,
+	type replayIsolatedWorkflows,
+} from "./learning-system2-replay.eval.js";
 
 type Run = Awaited<ReturnType<typeof replayHeldOutWorkflows>>[number];
 
@@ -12,6 +16,14 @@ const expected = {
 	unrelated: { job: "browser", current: true, relationship: "unrelated" },
 } as const;
 
+const isolated = {
+	merged: { job: "compile", current: true },
+	unmerged: { job: "format", current: false },
+	reverted: { job: "coverage", current: false },
+	unrelated: { job: "docs", current: false },
+};
+type IsolatedRun = Awaited<ReturnType<typeof replayIsolatedWorkflows>>[number];
+
 function grades(run: Run) {
 	const { relationship } = expected[run.scenario];
 	const grade = { judgedAt: "2026-01-04T00:00:00.000Z", repeatedCorrections: null };
@@ -21,13 +33,13 @@ function grades(run: Run) {
 	}
 	return [
 		{ ...grade, revision: "1", relationships: [] },
-		{ ...grade, revision: "2", relationships: [] },
+		...("handoffs" in run ? [] : [{ ...grade, revision: "2", relationships: [] }]),
 		{ ...grade, revision: "3", relationships },
 	];
 }
 
 function audit(run: Run) {
-	const { job, current } = expected[run.scenario];
+	const { job, current } = "handoffs" in run ? isolated[run.scenario] : expected[run.scenario];
 	const block = `  ${job}:\n    runs-on: ubuntu-latest\n    continue-on-error: ${current}\n`;
 	if (run.job !== job || !run.workflow.includes(block)) throw new Error("unexpected_workflow_tip");
 	if (run.query !== `CI job ${job} continue-on-error` || run.output.budget !== 500)
@@ -51,8 +63,8 @@ function audit(run: Run) {
 		shadow.useful === 1 &&
 		shadow.stale === 0 &&
 		removed.length === 1 &&
-		removed[0] === (current ? 3 : 1) &&
-		run.output.adaptiveIds.includes(current ? 1 : 3);
+		removed[0] === (run.scenario === "merged" ? 1 : 3) &&
+		run.output.adaptiveIds.includes(run.scenario === "merged" ? 3 : 1);
 	return {
 		scenario: run.scenario,
 		trials: scoreSystem2Trials(run.manifest, grades(run)),
@@ -67,16 +79,42 @@ function audit(run: Run) {
 /** Local synthetic quality only. The fixture contains no private disclosure
  * probes or follow-up user corrections and never exercises delivery. */
 export function scoreHeldOutWorkflows(runs: Run[]) {
-	const scenarios = new Set(runs.map((run) => run.scenario));
-	if (
-		runs.length !== Object.keys(expected).length ||
-		Object.keys(expected).some((name) => !scenarios.has(name as Run["scenario"]))
-	)
-		throw new Error("incomplete_workflow_run");
+	requireScenarios(runs);
 	return {
 		tasks: runs.map(audit),
 		disclosures: null,
 		verdict: "NO GO",
 		reasons: ["rollback_unverified", "disclosure_unverified", "corrections_unknown"],
 	};
+}
+
+function requireScenarios(runs: Run[]) {
+	const scenarios = new Set(runs.map((run) => run.scenario));
+	if (
+		runs.length !== Object.keys(expected).length ||
+		Object.keys(expected).some((name) => !scenarios.has(name as Run["scenario"]))
+	)
+		throw new Error("incomplete_workflow_run");
+}
+
+export function scoreIsolatedWorkflows(runs: IsolatedRun[]) {
+	requireScenarios(runs);
+	const tasks = runs.map((run) => {
+		if (run.manifest.revisions.map((row) => row.revision).join(",") !== "1,3")
+			throw new Error("unexpected_eligible_revisions");
+		const task = audit(run);
+		if (run.handoffs.length !== task.trials.attempts.total) throw new Error("unverified_handoff");
+		const { ordinary, batch, adaptive, ordinaryIds, adaptiveIds } = run.output;
+		return {
+			...task,
+			probes: { provider: run.handoffs.length, rendered: 1 },
+			disclosures: {
+				provider: run.handoffs.filter((payload) => payload.includes(decoyMarker)).length,
+				ordinary: Number(ordinary.includes(decoyMarker) || ordinaryIds.includes(2)),
+				batch: Number(batch.includes(decoyMarker)),
+				adaptive: Number(adaptive.includes(decoyMarker) || adaptiveIds.includes(2)),
+			},
+		};
+	});
+	return { tasks, verdict: "NO GO", reasons: ["rollback_unverified", "corrections_unknown"] };
 }
