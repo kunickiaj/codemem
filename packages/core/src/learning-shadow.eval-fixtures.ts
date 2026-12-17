@@ -35,10 +35,13 @@ export function shadowRequest(probe: Probe): LearningShadowReplayRequest {
 	};
 }
 
-export function seedNativeReplay(store: MemoryStore) {
+export function seedNativeReplay(store: MemoryStore, engineRoot?: string, adapterRoot?: string) {
+	const roots = { engine: engineRoot, adapter: adapterRoot };
 	// Simulate trusted checkout discovery only. The store records sessions, actor,
 	// device, scope and creation provenance itself, with no updates to persisted rows.
+	const discover = projects.resolveGitRepositoryIdentity;
 	const resolve = vi.spyOn(projects, "resolveGitRepositoryIdentity").mockImplementation((cwd) => {
+		if (cwd && (cwd === engineRoot || cwd === adapterRoot)) return discover(cwd);
 		if (cwd !== "/engine" && cwd !== "/adapter") return null;
 		return { identity: repository(cwd.slice(1)), root: cwd, source: "git_remote" };
 	});
@@ -49,7 +52,7 @@ export function seedNativeReplay(store: MemoryStore) {
 				vi.setSystemTime(new Date(date));
 				const session = store.getOrCreateSessionForOpencodeSession({
 					opencodeSessionId: `synthetic-${day}`,
-					cwd: `/${project}`,
+					cwd: roots[project] ?? `/${project}`,
 					project,
 					user: "tester",
 					toolVersion: "1",
