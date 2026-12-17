@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -16,7 +16,7 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { buildViewerIdentityTarget, type CheckoutComparison, MemoryStore } from "@codemem/core";
 import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -72,6 +72,7 @@ import { createSupervisedPilot } from "../../../core/src/learning-supervised.eva
 import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
 import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
 import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
+import { observeHost } from "../../../opencode-plugin/src/learning-host-harness.js";
 import { createApp } from "../index.js";
 
 const host = "127.0.0.1:7337";
@@ -1371,7 +1372,7 @@ it("rechecks linked workspace evidence and keeps a range scoped to the installed
 	expect(await gitShadow(member)).toBeNull();
 });
 
-async function catalogCheckout(name = "testing") {
+async function catalogCheckout(name = "testing", source: "workspace" | "host" = "workspace") {
 	const { root, member, version, declare } = linkedCheckout();
 	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "pilot", private: true }));
 	declare(`catalog:${name}`);
@@ -1389,17 +1390,92 @@ async function catalogCheckout(name = "testing") {
 	}
 	configure(`^${version}`);
 	await reviewedCheckout(root, version);
+	// The harness stages its SDK under src/node_modules. Register the member
+	// and watch the synthetic host's nested directory separately below.
 	const registration = await workspaceVitestCheckout(
-		{ root, member, directory: cwd },
+		{ root, member, directory: source === "host" ? member : cwd },
 		new AbortController().signal,
 	);
 	if (!registration) throw new Error("Missing synthetic workspace registration");
 	const session = { directory: cwd, sessionID: randomUUID() };
-	return { member, version, configure, declare, session, ...registration };
+	const fixture = { root, member, version, configure, declare, session, ...registration };
+	if (source === "host") return { ...fixture, ...hostCatalogRegistration(fixture) };
+	return fixture;
 }
 
-async function catalogPreparation(name = "testing") {
-	const fixture = await catalogCheckout(name);
+const hostPilot = it.runIf(process.env.CODEMEM_LEARNING_HOST_EVAL === "1");
+
+// Only the opt-in host fixture can query pnpm, and only in the disposable workspace.
+async function offlinePnpm(root: string, args: string[], signal: AbortSignal) {
+	const cli = process.env.npm_execpath;
+	if (!cli) throw new Error("Run the host pilot with pnpm");
+	const { stdout } = await promisify(execFile)(cli, [...args, "--json"], {
+		signal,
+		cwd: root,
+		env: {
+			PATH: process.env.PATH,
+			HOME: dirname(root),
+			CI: "true",
+			npm_config_offline: "true",
+		},
+		encoding: "utf8",
+		timeout: 3000,
+		maxBuffer: 65536,
+	});
+	return JSON.parse(stdout);
+}
+
+async function hostCatalogRange(
+	{ root, member }: { root: string; member: string },
+	signal: AbortSignal,
+) {
+	const project = offlineManifest(member, "project");
+	const deps = project?.manifest.devDependencies as Record<string, unknown> | undefined;
+	const declaration = deps?.vitest;
+	if (typeof declaration !== "string" || !/^catalog:[\w-]*$/.test(declaration)) return null;
+	const file = lstatSync(join(root, "pnpm-workspace.yaml"));
+	if (!file.isFile() || file.size > 16384) return null;
+	const projects = await offlinePnpm(root, ["list", "-r", "--depth", "-1"], signal);
+	if (!Array.isArray(projects) || !projects.some((project) => project.path === member)) return null;
+	const name = declaration.slice("catalog:".length);
+	const catalogs = await offlinePnpm(
+		root,
+		["config", "get", name ? "catalogs" : "catalog"],
+		signal,
+	);
+	const range = name ? catalogs?.[name]?.vitest : catalogs?.vitest;
+	return typeof range === "string" ? range : null;
+}
+
+function hostCatalogRegistration(
+	fixture: NonNullable<Awaited<ReturnType<typeof workspaceVitestCheckout>>> & {
+		root: string;
+		member: string;
+		session: { directory: string };
+	},
+) {
+	const { root, session } = fixture;
+	const cwd = session.directory;
+	const nearer = [
+		join(cwd, ".git"),
+		join(cwd, "package.json"),
+		join(cwd, "pnpm-workspace.yaml"),
+		join(cwd, "node_modules", "vitest"),
+	];
+	const paths = [...fixture.inputs.paths, join(root, ".npmrc"), ...nearer];
+	async function discover(signal: AbortSignal) {
+		if (realpathSync(cwd) !== cwd) return null;
+		if (nearer.some((path) => lstatSync(path, { throwIfNoEntry: false }))) return null;
+		const range = await hostCatalogRange(fixture, signal);
+		if (!range || signal.aborted) return null;
+		const evidence = await fixture.discover(signal);
+		return evidence && matchesPilotRange(range, evidence.version) ? evidence : null;
+	}
+	return { inputs: { directory: cwd, paths }, discover };
+}
+
+async function catalogPreparation(name = "testing", source: "workspace" | "host" = "workspace") {
+	const fixture = await catalogCheckout(name, source);
 	let elapsed = 0;
 	const cache = createCheckoutEvidence(() => elapsed);
 	const discover = vi.fn(fixture.discover);
@@ -1416,7 +1492,7 @@ async function catalogPreparation(name = "testing") {
 	};
 }
 
-it.each([
+const catalogScenarios = [
 	"default",
 	"named",
 	"drift",
@@ -1427,39 +1503,118 @@ it.each([
 	"expired",
 	"failed refresh",
 	"cold",
-] as const)(
-	"checks prepared pnpm workspace evidence during automatic replay: %s",
-	async (scenario) => {
-		const prepared = await catalogPreparation(scenario === "default" ? "" : "testing");
-		const { version, configure, declare, location, setElapsed } = prepared;
-		if (scenario === "excluded") configure(`^${version}`, { exclude: true });
-		if (scenario === "missing catalog") declare("catalog:other");
-		if (scenario === "incompatible") configure("^0.0.1");
-		if (scenario !== "cold") {
-			const facts = await prepared.refresh();
-			if (["excluded", "missing catalog", "incompatible"].includes(scenario))
-				expect(facts).toBeNull();
-			else expect(facts).toEqual({ repositoryIdentity: repository, version });
-		}
-		if (scenario === "failed refresh")
-			expect(await prepared.refresh(AbortSignal.abort())).toBeNull();
-		prepared.discover.mockClear();
-		const result = await gitShadow(location, {
-			requestSession: scenario === "foreign session" ? randomUUID() : location.sessionID,
-			beforeReplay() {
-				if (scenario === "expired") setElapsed(60_000);
-				if (scenario === "drift") configure(`~${version}`);
+] as const;
+
+async function checkCatalogReplay(
+	scenario: (typeof catalogScenarios)[number],
+	source: "workspace" | "host",
+) {
+	const prepared = await catalogPreparation(scenario === "default" ? "" : "testing", source);
+	const { version, configure, declare, location, setElapsed } = prepared;
+	if (scenario === "excluded") configure(`^${version}`, { exclude: true });
+	if (scenario === "missing catalog") declare("catalog:other");
+	if (scenario === "incompatible") configure("^0.0.1");
+	if (scenario !== "cold") {
+		const facts = await prepared.refresh();
+		if (["excluded", "missing catalog", "incompatible"].includes(scenario))
+			expect(facts).toBeNull();
+		else expect(facts).toEqual({ repositoryIdentity: repository, version });
+	}
+	if (source === "host") vi.stubEnv("npm_execpath", undefined);
+	if (scenario === "failed refresh") {
+		const signal = source === "host" ? undefined : AbortSignal.abort();
+		expect(await prepared.refresh(signal)).toBeNull();
+	}
+	prepared.discover.mockClear();
+	const replay = (session: typeof prepared.session) =>
+		gitShadow(
+			{ ...session, read: location.read },
+			{
+				requestSession: scenario === "foreign session" ? randomUUID() : session.sessionID,
+				beforeReplay() {
+					if (scenario === "expired") setElapsed(60_000);
+					if (scenario === "drift") configure(`~${version}`);
+				},
 			},
+		);
+	const result =
+		source === "host"
+			? await observeHost(
+					directory,
+					location.directory,
+					replayProbes[0].prompt,
+					null,
+					async (event) => {
+						expect(event.directory).toBe(location.directory);
+						expect(event.operation).toBeNull();
+						return replay(event);
+					},
+				)
+			: await replay(location);
+	expect(prepared.discover).not.toHaveBeenCalled();
+	if (scenario !== "default" && scenario !== "named") {
+		expect(result).toBeNull();
+		return;
+	}
+	expect(result?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+	expect(result?.pack_text).not.toContain(manual);
+	expect(result?.pack_tokens).toBeLessThanOrEqual(512);
+}
+
+it.each(catalogScenarios)(
+	"checks prepared pnpm workspace evidence during automatic replay: %s",
+	(scenario) => checkCatalogReplay(scenario, "workspace"),
+);
+
+hostPilot.each(catalogScenarios)(
+	"discovers pnpm workspace from owned OpenCode session: %s",
+	(scenario) => checkCatalogReplay(scenario, "host"),
+	30000,
+);
+
+hostPilot.each(["ready", "pending"] as const)(
+	"starts checkout preparation on verified host creation: %s",
+	async (scenario) => {
+		const fixture = await catalogCheckout("testing", "host");
+		const { inputs, discover } = fixture;
+		const gate = Promise.withResolvers<void>();
+		const trigger = createSessionCheckout(store, inputs, async (signal) => {
+			if (scenario === "pending") await gate.promise;
+			return signal.aborted ? null : discover(signal);
 		});
-		expect(prepared.discover).not.toHaveBeenCalled();
-		if (scenario !== "default" && scenario !== "named") {
-			expect(result).toBeNull();
-			return;
+		let running: ReturnType<typeof trigger.created> | undefined;
+		try {
+			const result = await observeHost(
+				directory,
+				fixture.session.directory,
+				replayProbes[0].prompt,
+				"configure-validation",
+				async (event) => {
+					expect(trigger.read({ ...event, sessionID: randomUUID() })).toBeNull();
+					return gitShadow({ ...event, read: () => trigger.read(event) });
+				},
+				{
+					onCreated(session) {
+						running = trigger.created(session);
+					},
+				},
+			);
+			expect(running).toBeDefined();
+			if (scenario === "pending") {
+				expect(result).toBeNull();
+				gate.resolve();
+			} else {
+				expect(result?.pack_text).toContain(rationale);
+				expect(result?.pack_text).not.toContain(manual);
+			}
+			expect(await running).toEqual({ repositoryIdentity: repository, version: fixture.version });
+		} finally {
+			trigger.stop();
+			gate.resolve();
+			await running;
 		}
-		expect(result?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
-		expect(result?.pack_text).not.toContain(manual);
-		expect(result?.pack_tokens).toBeLessThanOrEqual(512);
 	},
+	30000,
 );
 
 it("restores replay only after fresh discovery and retires superseded observations", async () => {
