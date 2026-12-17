@@ -5,7 +5,7 @@ import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 type Comparison = Parameters<typeof compareNewObservation>[1];
-type Batch = Omit<Comparison, "memoryId" | "memoryRev" | "through"> & {
+type Batch = Omit<Comparison, "memoryId" | "memoryRev" | "through" | "wallTime"> & {
 	budget: number;
 	/** Separate supervisor permission for all synthetic evidence through this inclusive cutoff. */
 	history?: {

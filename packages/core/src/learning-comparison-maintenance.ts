@@ -19,7 +19,7 @@ export function createComparisonMaintenance(store: PackDeliveryStore, options: S
 	const controller = new AbortController();
 	const signal = AbortSignal.any([controller.signal, grant, options.signal]);
 	if (signal.aborted) return;
-	const request = { ...options, signal };
+	const request = { ...options, signal, wallTime: () => clock.now() };
 	const access = beginLearningAccess(store, repository);
 	const enabled = store.db.prepare(
 		"SELECT 1 FROM local_adaptive_learning WHERE id=1 AND enabled=1 AND version=?",
