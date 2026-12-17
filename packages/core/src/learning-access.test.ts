@@ -1,5 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -30,6 +29,7 @@ import {
 } from "./learning-pilot-store.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import * as subscriptions from "./learning-subscription.js";
+import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
 import { replayWorkflowSuccessor } from "./learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
@@ -303,46 +303,7 @@ it("rechecks the historical cutoff after asynchronous subscription preparation",
 });
 
 function workflowRepository() {
-	const root = realpathSync(mkdtempSync(join(directory, "repo-")));
-	const git = (...args: string[]) =>
-		execFileSync("git", args, {
-			cwd: root,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "pipe"],
-			env: {
-				PATH: process.env.PATH,
-				HOME: directory,
-				GIT_CONFIG_NOSYSTEM: "1",
-				GIT_CONFIG_GLOBAL: "/dev/null",
-				GIT_AUTHOR_NAME: "Fixture",
-				GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-				GIT_COMMITTER_NAME: "Fixture",
-				GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-			},
-		}).trim();
-	git("init", "--quiet", "--initial-branch=main");
-	mkdirSync(join(root, ".github", "workflows"), { recursive: true });
-	const file = ".github/workflows/ci.yml";
-	function commit(value: string) {
-		writeFileSync(
-			join(root, file),
-			`on: push
-jobs:
-  shards:
-    runs-on: ubuntu-latest
-    continue-on-error: ${value}
-    steps: [{run: echo}]
-  advisory:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps: [{run: echo}]
-`,
-		);
-		git("add", file);
-		git("commit", "-qm", "Update job setting");
-	}
-	commit("true");
-	return { root, git, commit };
+	return createWorkflowRepository(directory);
 }
 
 async function workflowFixture() {

@@ -277,19 +277,26 @@ export async function preflightComparison(options: Subscription, signal: AbortSi
 			reasoningEffort: "high",
 			signal,
 		});
+		const metadata = {
+			reportedModel: turn.model === "matched" ? subscriptionModels[cli] : null,
+			requestedEffort: "high" as const,
+			reportedEffort: turn.effort === "matched" ? ("high" as const) : null,
+			...turn.usage,
+		};
+		if (!turn.text.trim()) throw new InvalidComparisonReply(metadata, "missing_message");
 		try {
-			return {
-				proposal: JSON.parse(turn.text) as unknown,
-				reportedModel: turn.model === "matched" ? subscriptionModels[cli] : null,
-				requestedEffort: "high" as const,
-				reportedEffort: turn.effort === "matched" ? ("high" as const) : null,
-				...turn.usage,
-			};
+			return { proposal: JSON.parse(turn.text) as unknown, ...metadata };
 		} catch {
-			throw new InvalidSemanticReply();
+			throw new InvalidComparisonReply(metadata, "invalid_text");
 		}
 	};
 }
+
+type ComparisonMetadata = ReturnType<typeof comparisonUsage> & {
+	reportedModel: string | null;
+	reportedEffort: "high" | null;
+	requestedEffort: "high";
+};
 
 export function subscriptionExtraction(options: Subscription): Extract {
 	const { run } = semanticSubscription(options);
@@ -322,6 +329,16 @@ export const replyDiagnostics = [
 export class InvalidSemanticReply extends Error {
 	constructor(readonly diagnostic: (typeof replyDiagnostics)[number] = "unclassified") {
 		super(`Invalid completed semantic reply: ${diagnostic}`);
+	}
+}
+
+/** Preserve usage for rejected answers without retaining the text or parser error. */
+export class InvalidComparisonReply extends InvalidSemanticReply {
+	constructor(
+		readonly metadata: ComparisonMetadata,
+		diagnostic: "invalid_text" | "missing_message",
+	) {
+		super(diagnostic);
 	}
 }
 
