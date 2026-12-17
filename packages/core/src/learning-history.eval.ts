@@ -1,5 +1,7 @@
 /** Offline only. The caller supplies one permitted, frozen corpus and ordinary pack IDs.
  * A match is a question for an independent verifier, never a reason to suppress text. */
+import { similarity, terms, timestamp } from "./learning-candidate-ranking.js";
+
 interface HistoricalObservation {
 	id: number;
 	project: string;
@@ -13,42 +15,6 @@ interface HistoricalObservation {
 
 // Start with change reports. A later discovery or decision can still be a missed successor.
 const changeKinds = new Set(["change", "feature", "bugfix", "refactor"]);
-const common = new Set([
-	"the",
-	"and",
-	"for",
-	"from",
-	"with",
-	"that",
-	"this",
-	"was",
-	"are",
-	"has",
-	"have",
-	"now",
-	"when",
-	"but",
-	"not",
-	"its",
-	"into",
-]);
-
-function terms(row: HistoricalObservation) {
-	const words = `${row.title} ${row.body_text}`.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-	return new Set(words.filter((word) => word.length >= 3 && !common.has(word)));
-}
-
-function similarity(left: Set<string>, right: Set<string>) {
-	let overlap = 0;
-	for (const term of left) if (right.has(term)) overlap++;
-	if (overlap < 3) return 0;
-	return overlap / Math.sqrt(left.size * right.size);
-}
-
-function timestamp(value: string) {
-	// Local timestamps would give different cutoffs on different machines.
-	return /T.*(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : Number.NaN;
-}
 
 export function discoverHistoricalCandidates(
 	rows: readonly HistoricalObservation[],
