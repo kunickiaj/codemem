@@ -21,6 +21,7 @@ import type { PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
 import { OfflineTaskRunner } from "./learning-offline-task.js";
 import {
+	beginCheckoutComparison,
 	evaluateOfflineTask,
 	previewAttemptScope,
 	reviewReplacement,
@@ -1259,10 +1260,11 @@ async function replacementFixture(
 	originalTool = "runner",
 	conditions = { taskKey: SCOPE.taskKey, tool: "runner", toolVersion: "2" },
 	expires?: "original" | "replacement",
+	originalInput = input(),
 ) {
 	const scope = { ...SCOPE, ...conditions };
 	confirm({
-		...input(),
+		...originalInput,
 		applicability: {
 			...scope,
 			tool: originalTool,
@@ -1309,6 +1311,113 @@ async function replacementFixture(
 		});
 	return { inspect, token, save, ...selection };
 }
+
+async function viewerAttempt(mismatch?: "context" | "session") {
+	const conditions = { taskKey: "configure", tool: "vitest", toolVersion: "2" };
+	const pair = await replacementFixture(conditions.tool, conditions, undefined, {
+		...input(memory({ text: EXCERPT })),
+		start: 0,
+		end: EXCERPT.length,
+	});
+	expect(pair.save("replace", pair.token())).toMatchObject({ saved: true });
+	const retain = "Keep the fixture configuration.";
+	const item = memory({ text: `${EXCERPT} ${retain}` });
+	const change: PassageCorrection = {
+		memoryId: item.id,
+		memoryRev: item.memoryRev,
+		remove: EXCERPT,
+		retain,
+		action: "suppress",
+		conditions,
+	};
+	const access = beginLearningAccess(store, REPO);
+	access.confirmPassageCorrection(change, access.previewPassageCorrection(change).token);
+	const attemptId = randomUUID();
+	const sessionID = randomUUID();
+	const context = { source: "opencode", hostSessionId: sessionID } as const;
+	const compare = beginCheckoutComparison(store, context, attemptId);
+	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+	const pack = await buildMemoryPackWithTraceAsync(
+		store,
+		"fixture",
+		10,
+		512,
+		{},
+		{ compressionMode: "compact" },
+		mismatch === "context" ? { ...context } : context,
+	);
+	const metadata = {
+		attemptId,
+		source: "opencode",
+		sourceSessionId: mismatch === "session" ? randomUUID() : sessionID,
+		startedAt: CLOCK,
+		completedAt: CLOCK,
+	};
+	expect(recordPromptPackArtifacts(store.db, metadata, "fixture", {}, pack)).toMatchObject({
+		ok: true,
+		value: { inserted: true },
+	});
+	const facts = { repositoryIdentity: REPO, version: conditions.toolVersion };
+	return {
+		sessionID,
+		attemptId,
+		pack,
+		evaluate: (current = () => true) => compare(pack, facts, current),
+	};
+}
+
+it("compares a recorded Viewer pack once without writing or changing ordinary delivery", async () => {
+	const { pack, evaluate, sessionID, attemptId } = await viewerAttempt();
+	const ordinary = structuredClone(pack);
+	const changes = () => store.db.prepare("SELECT total_changes()").pluck().get();
+	const before = changes();
+	const result = evaluate();
+	const { pack_text, item_ids } = ordinary.response;
+	expect(pack_text).toContain(EXCERPT);
+	expect(result).toMatchObject({ sessionID, attemptId, baseline: { pack_text, item_ids } });
+	expect(result?.candidate.pack_text).toContain("For configure on vitest 2: Use the new wrapper.");
+	expect(result?.candidate.pack_text).not.toContain(EXCERPT);
+	expect(result?.candidate.item_ids.length).toBeGreaterThan(0);
+	expect(evaluate()).toBeNull();
+	expect(pack).toEqual(ordinary);
+	expect(changes()).toBe(before);
+});
+
+it.each(["context", "session"] as const)("rejects a different Viewer %s", async (mismatch) => {
+	const attempt = await viewerAttempt(mismatch);
+	expect(attempt.evaluate()).toBeNull();
+});
+
+it("rejects a Viewer session changed in the ledger after capture", async () => {
+	const { attemptId, evaluate } = await viewerAttempt();
+	store.db
+		.prepare("UPDATE retrieval_attempts SET source_session_id=? WHERE attempt_id=?")
+		.run(randomUUID(), attemptId);
+	expect(evaluate()).toBeNull();
+});
+
+it("rejects a Viewer comparison at the end of the attempt window", async () => {
+	const { evaluate } = await viewerAttempt();
+	vi.setSystemTime(Date.now() + 60_000);
+	expect(evaluate()).toBeNull();
+});
+
+it("consumes the Viewer proof even if the recorded text was altered", async () => {
+	const { pack, evaluate } = await viewerAttempt();
+	const original = pack.response.pack_text;
+	pack.response.pack_text += "changed";
+	expect(evaluate()).toBeNull();
+	pack.response.pack_text = original;
+	expect(evaluate()).toBeNull();
+});
+
+it.each([1, 2])("rejects stale checkout evidence at Viewer check %i", async (staleAt) => {
+	const { evaluate } = await viewerAttempt();
+	let checks = 0;
+	expect(evaluate(() => ++checks !== staleAt)).toBeNull();
+	expect(checks).toBe(staleAt);
+	expect(evaluate()).toBeNull();
+});
 
 async function offlineAttempt(
 	expires?: "original" | "replacement",
