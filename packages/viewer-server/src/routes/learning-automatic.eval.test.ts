@@ -72,7 +72,11 @@ import { createSupervisedPilot } from "../../../core/src/learning-supervised.eva
 import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
 import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
 import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
-import { observeHost } from "../../../opencode-plugin/src/learning-host-harness.js";
+import {
+	type AdapterEvent,
+	observeHost,
+	probeCheckoutAdapter,
+} from "../../../opencode-plugin/src/learning-host-harness.js";
 import { createApp } from "../index.js";
 
 const host = "127.0.0.1:7337";
@@ -1224,6 +1228,23 @@ async function gitShadow(
 	);
 	if (!initial) return null;
 	options.beforeReplay?.();
+	return replayCheckout(boundStore, attempt, session, artifacts, initial, read);
+}
+
+type CheckoutFacts =
+	| ReturnType<typeof checkoutEvidence>
+	| ReturnType<ReturnType<typeof createCheckoutEvidence>["read"]>;
+type RuntimePack = Awaited<ReturnType<MemoryStore["buildMemoryPackWithTraceAsync"]>>;
+
+function replayCheckout(
+	boundStore: MemoryStore,
+	attempt: string,
+	session: string,
+	artifacts: RuntimePack,
+	initial: CheckoutFacts,
+	read: () => CheckoutFacts,
+) {
+	if (!initial) return null;
 	const initialVersion = initial.version;
 	const direct = "git" in initial;
 	const repositoryIdentity = direct ? initial.git.identity : initial.repositoryIdentity;
@@ -1249,13 +1270,13 @@ async function gitShadow(
 	});
 }
 
-async function reviewedCheckout(root: string, version: string) {
+async function reviewedCheckout(root: string, version: string, adapterRoot?: string) {
 	const git = resolveGitRepositoryIdentity(root);
 	if (!git) throw new Error("Missing disposable Git identity");
 	repository = git.identity;
 	store.close();
 	store = open("git.sqlite");
-	rows = seedNativeReplay(store, root);
+	rows = seedNativeReplay(store, root, adapterRoot);
 	const scope = { taskKey: "enable-check", tool: "vitest", toolVersion: version };
 	const pair = await generatedReviews(scope);
 	await decide("suppress", scope);
@@ -1372,14 +1393,20 @@ it("rechecks linked workspace evidence and keeps a range scoped to the installed
 	expect(await gitShadow(member)).toBeNull();
 });
 
-async function catalogCheckout(name = "testing", source: "workspace" | "host" = "workspace") {
-	const { root, member, version, declare } = linkedCheckout();
+async function catalogCheckout(
+	name = "testing",
+	source: "workspace" | "host" = "workspace",
+	probe: Probe = replayProbes[0],
+) {
+	const { root, member, version, declare } = linkedCheckout(probe.project);
 	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "pilot", private: true }));
 	declare(`catalog:${name}`);
 	const cwd = join(member, "src");
 	mkdirSync(cwd);
 	function configure(range: string, options: { exclude?: boolean } = {}) {
-		const packages = options.exclude ? ["packages/*", "!packages/engine"] : ["packages/*"];
+		const packages = options.exclude
+			? ["packages/*", `!packages/${probe.project}`]
+			: ["packages/*"];
 		const catalog = name
 			? `catalogs:\n  ${name}:\n    vitest: '${range}'`
 			: `catalog:\n  vitest: '${range}'`;
@@ -1389,7 +1416,7 @@ async function catalogCheckout(name = "testing", source: "workspace" | "host" = 
 		);
 	}
 	configure(`^${version}`);
-	await reviewedCheckout(root, version);
+	await reviewCatalogProbe(probe, root, version);
 	// The harness stages its SDK under src/node_modules. Register the member
 	// and watch the synthetic host's nested directory separately below.
 	const registration = await workspaceVitestCheckout(
@@ -1404,6 +1431,19 @@ async function catalogCheckout(name = "testing", source: "workspace" | "host" = 
 }
 
 const hostPilot = it.runIf(process.env.CODEMEM_LEARNING_HOST_EVAL === "1");
+
+async function reviewCatalogProbe(probe: Probe, root: string, version: string) {
+	if (probe.project === "adapter") {
+		const engine = vitestCheckout();
+		await reviewedCheckout(engine.root, engine.version, root);
+		expect(resolveGitRepositoryIdentity(root)?.identity).not.toBe(repository);
+		return;
+	}
+	// Exercise an older installation without modifying the copied package.
+	const [major, minor, patch] = version.split(".");
+	const approved = probe.id === "maintenance" ? `${major}.${minor}.${Number(patch) + 1}` : version;
+	await reviewedCheckout(root, approved);
+}
 
 // Only the opt-in host fixture can query pnpm, and only in the disposable workspace.
 async function offlinePnpm(root: string, args: string[], signal: AbortSignal) {
@@ -1612,6 +1652,493 @@ hostPilot.each(["ready", "pending"] as const)(
 			trigger.stop();
 			gate.resolve();
 			await running;
+		}
+	},
+	30000,
+);
+
+hostPilot.each(["natural", "blocked"] as const)(
+	"prepares from ordinary chat inbox: %s",
+	async (scenario) => {
+		const { inputs, discover, session, version } = await catalogCheckout("testing", "host");
+		const gate = Promise.withResolvers<void>();
+		const trigger = createSessionCheckout(store, inputs, async (signal) => {
+			if (scenario === "blocked") await gate.promise;
+			return signal.aborted ? null : discover(signal);
+		});
+		let running: ReturnType<typeof trigger.created> | undefined;
+		let ready = false;
+		try {
+			const result = await observeHost(
+				directory,
+				session.directory,
+				replayProbes[0].prompt,
+				null,
+				async (event) => {
+					expect(event.operation).toBeNull();
+					ready = !!trigger.read(event);
+					expect(trigger.read({ ...event, sessionID: randomUUID() })).toBeNull();
+					return gitShadow({ ...event, read: () => trigger.read(event) });
+				},
+				{
+					onInbox(inbox) {
+						running = trigger.created(inbox);
+					},
+				},
+			);
+			expect(running).toBeDefined();
+			if (scenario === "blocked") {
+				expect(ready).toBe(false);
+				gate.resolve();
+			}
+			expect(await running).toEqual({ repositoryIdentity: repository, version });
+			if (ready) {
+				expect(result?.pack_text).toContain(rationale);
+				expect(result?.pack_text).not.toContain(manual);
+			} else expect(result).toBeNull();
+		} finally {
+			trigger.stop();
+			gate.resolve();
+			await running;
+		}
+	},
+	30000,
+);
+
+hostPilot(
+	"reuses verified inbox preparation on a resumed ordinary chat turn",
+	async () => {
+		const { inputs, discover, session, version } = await catalogCheckout("testing", "host");
+		const gate = Promise.withResolvers<void>();
+		const prepare = vi.fn(async (signal: AbortSignal) => {
+			await gate.promise;
+			return signal.aborted ? null : discover(signal);
+		});
+		const manager = createCheckoutManager(store, [{ inputs, discover: prepare }]);
+		let running: ReturnType<typeof manager.prepare>;
+		const sessions: string[] = [];
+		try {
+			const second = await observeHost(
+				directory,
+				session.directory,
+				replayProbes[0].prompt,
+				null,
+				(event) => gitShadow({ ...event, read: () => manager.read(event) }),
+				{
+					onInbox(inbox) {
+						sessions.push(inbox.sessionID);
+						running = manager.prepare(inbox);
+					},
+					async betweenTurns(first) {
+						expect(first).toBeNull();
+						gate.resolve();
+						await running;
+						expect(
+							manager.read({ directory: session.directory, sessionID: sessions[0] })?.version,
+						).toBe(version);
+					},
+				},
+			);
+			expect(sessions).toHaveLength(2);
+			expect(sessions[1]).toBe(sessions[0]);
+			expect(prepare).toHaveBeenCalledOnce();
+			expect(second?.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+			expect(second?.pack_text).not.toContain(manual);
+		} finally {
+			manager.stop();
+			gate.resolve();
+			await running;
+		}
+	},
+	30000,
+);
+
+function runtimeEvents(
+	manager: ReturnType<typeof createCheckoutManager>,
+	sample: (event: AdapterEvent) => void,
+) {
+	let owner: string | undefined;
+	let running: ReturnType<typeof manager.prepare>;
+	function receive(event: AdapterEvent) {
+		if (event.kind === "prepare") {
+			owner = event.sessionID;
+			running = manager.prepare(event);
+		}
+		if (event.kind === "read") sample(event);
+		if (event.kind === "invalidate") manager.invalidate(event.sessionID);
+		if (event.kind === "stop") manager.stop();
+	}
+	return { receive, owner: () => owner, settled: () => running };
+}
+
+hostPilot.each(["pending", "retry"] as const)(
+	"runs actual V2 checkout adapter in pinned chat without changing provider input: %s",
+	async (scenario) => {
+		const {
+			inputs,
+			discover: prepare,
+			session,
+			version,
+		} = await catalogCheckout("testing", "host");
+		const gate = Promise.withResolvers<null>();
+		const discover = vi.fn((signal: AbortSignal) =>
+			scenario === "retry" ? prepare(signal) : gate.promise,
+		);
+		const manager = createCheckoutManager(store, [{ inputs, discover }]);
+		const samples: unknown[] = [];
+		const events = runtimeEvents(manager, (event) => samples.push(manager.read(event)));
+		try {
+			const { control, shadow, outputs } = await probeCheckoutAdapter(
+				directory,
+				session.directory,
+				replayProbes[0].prompt,
+				scenario,
+				events.receive,
+			);
+			const attempts = scenario === "retry" ? 2 : 1;
+			const ordinary = [...Array(attempts).fill("context"), "dispose"];
+			expect(control.map((e) => e.kind)).toEqual(ordinary);
+			expect(shadow.map((e) => e.kind).sort()).toEqual(
+				[...ordinary, "prepare", ...Array(attempts).fill("read"), "stop"].sort(),
+			);
+			const id = shadow.find((e) => e.kind === "context")?.sessionID;
+			expect(id).toBeTruthy();
+			expect(
+				shadow
+					.filter((e) => ["context", "read", "prepare"].includes(e.kind))
+					.every((e) => e.sessionID === id),
+			).toBe(true);
+			expect(discover).toHaveBeenCalledOnce();
+			if (scenario === "pending") {
+				expect(discover.mock.calls[0][0].aborted).toBe(true);
+				expect(samples).toEqual([null]);
+			} else expect(samples.at(-1)).toEqual({ repositoryIdentity: repository, version });
+			expect(outputs).toHaveLength(attempts * 2);
+			expect(JSON.stringify(outputs[0])).toContain(replayProbes[0].prompt);
+			expect(outputs.slice(attempts)).toEqual(outputs.slice(0, attempts));
+		} finally {
+			manager.stop();
+			gate.resolve(null);
+			await events.settled();
+		}
+	},
+	30000,
+);
+
+function isolateRecall() {
+	const home = mkdtempSync(join(directory, "recall-home-"));
+	const config = join(home, "fixture.json");
+	writeFileSync(config, "{}");
+	vi.stubEnv("HOME", home);
+	vi.stubEnv("CODEMEM_CONFIG", config);
+	for (const key of [
+		"RUNTIME_ROOT",
+		"WORKSPACE_ID",
+		"EMBEDDING_OFFLINE",
+		"EMBEDDING_MODEL",
+		"EMBEDDING_REVISION",
+	])
+		vi.stubEnv(`CODEMEM_${key}`, undefined);
+	return { home, config };
+}
+
+type RuntimeSnapshot = () => (id: string, session: string) => void;
+
+async function captureRuntimeAttempt(
+	request: Request,
+	bound: MemoryStore,
+	snapshot: RuntimeSnapshot,
+) {
+	// Freeze eligibility before reading a potentially streaming body.
+	const onAttempt = snapshot();
+	const { attempt, automatic_context } = await request.clone().json();
+	const session = automatic_context?.host_session_id;
+	const id = attempt?.attempt_id;
+	if (
+		attempt?.source !== "opencode" ||
+		automatic_context?.source !== "opencode" ||
+		typeof id !== "string" ||
+		!id ||
+		typeof session !== "string" ||
+		!session ||
+		session !== attempt.source_session_id
+	)
+		throw new Error("Missing automatic attempt binding");
+	beginAttemptCapture(bound.db, id, session);
+	onAttempt(id, session);
+}
+
+async function listenForRecall(bound: MemoryStore, snapshot?: RuntimeSnapshot) {
+	const { home, config } = isolateRecall();
+	const host = "127.0.0.1";
+	let port = 0;
+	const authority = { getListenerAddress: () => ({ host, address: host, port }) };
+	const app = createApp({
+		storeFactory: () => bound,
+		viewerAuthority: authority,
+		accountLink: authority,
+	});
+	const requests: string[] = [];
+	const server = serve({
+		hostname: host,
+		port,
+		overrideGlobalObjects: false,
+		async fetch(request) {
+			const path = new URL(request.url).pathname;
+			if (!["/api/prompt-pack-profile", "/api/pack", "/api/prompt-pack-ledger"].includes(path))
+				return new Response(null, { status: 404 });
+			if (snapshot && path === "/api/pack") await captureRuntimeAttempt(request, bound, snapshot);
+			const response = await app.fetch(request);
+			requests.push(`${path} ${response.status}`);
+			return response;
+		},
+	});
+	await once(server, "listening");
+	const address = server.address();
+	if (!address || typeof address === "string") throw new Error("Missing Viewer listener");
+	port = address.port;
+	return {
+		target: { home, port, db: bound.dbPath, config },
+		requests,
+		close: () =>
+			new Promise<void>((resolve, reject) =>
+				server.close((error) => (error ? reject(error) : resolve())),
+			),
+	};
+}
+
+function compareDeliveries(shadowSession: string) {
+	const attempts = store.db
+		.prepare(`SELECT attempt_id,source_session_id,request_id,surface,trigger,
+		retrieval_status,delivery_status,project,candidate_count,selected_count,token_budget,
+		output_tokens,query_hash_sha256,automatic_recall_json FROM retrieval_attempts
+		WHERE source='opencode' ORDER BY rowid`)
+		.all() as Array<Record<string, unknown>>;
+	expect(attempts).toHaveLength(4);
+	expect(new Set(attempts.map((row) => row.attempt_id)).size).toBe(4);
+	const controlSession = attempts[0]?.source_session_id;
+	expect(controlSession).toBeTruthy();
+	expect(controlSession).not.toBe(shadowSession);
+	expect(attempts.map((row) => row.source_session_id)).toEqual([
+		controlSession,
+		controlSession,
+		shadowSession,
+		shadowSession,
+	]);
+	for (const offset of [0, 2]) {
+		const fresh = attempts[offset];
+		const retry = attempts[offset + 1];
+		if (!fresh || !retry) throw new Error("Missing runtime delivery");
+		expect(fresh.automatic_recall_json).toBeTruthy();
+		expect(fresh.request_id).not.toMatch(/^cache_reuse:/);
+		expect(retry.request_id).toMatch(/^cache_reuse:/);
+		expect(retry.request_id).toContain(`:from:${fresh.attempt_id}`);
+	}
+	const exposures =
+		store.db.prepare(`SELECT memory_id,memory_rev,rank,disposition,section,handoff_status
+		FROM retrieval_exposures WHERE attempt_id=? ORDER BY rank,exposure_id`);
+	const results = attempts.map(
+		({ attempt_id, source_session_id: _session, request_id: _request, ...fields }) => {
+			expect(fields.delivery_status).toBe("handed_off");
+			expect(fields.selected_count).toBeGreaterThan(0);
+			const items = exposures.all(attempt_id);
+			expect(items.length).toBeGreaterThan(0);
+			return { fields, items };
+		},
+	);
+	expect(results.slice(2)).toEqual(results.slice(0, 2));
+}
+
+hostPilot(
+	"matches real runtime provider messages and Viewer ledger with checkout shadow off and on",
+	async () => {
+		const fixture = await catalogCheckout("testing", "host");
+		// The child timestamps attempts. The Viewer must complete them on the same clock.
+		vi.useRealTimers();
+		const listener = await listenForRecall(store);
+		const manager = createCheckoutManager(store, [fixture]);
+		const samples: unknown[] = [];
+		const events = runtimeEvents(manager, (event) => samples.push(manager.read(event)));
+		try {
+			const { control, shadow, outputs } = await probeCheckoutAdapter(
+				directory,
+				fixture.session.directory,
+				replayProbes[0].prompt,
+				"retry",
+				events.receive,
+				listener.target,
+			);
+			expect(control).toEqual([]);
+			expect(shadow.map((e) => e.kind).sort()).toEqual(["prepare", "read", "read", "stop"]);
+			expect(samples.at(-1)).toEqual({ repositoryIdentity: repository, version: fixture.version });
+			expect(listener.requests).toEqual(
+				Array(2)
+					.fill(["pack", "prompt-pack-ledger", "prompt-pack-ledger", "prompt-pack-ledger"])
+					.flat()
+					.flatMap((path) => ["/api/prompt-pack-profile 200", `/api/${path} 200`]),
+			);
+			expect(outputs).toHaveLength(4);
+			for (const messages of outputs) {
+				expect(JSON.stringify(messages)).toContain("[codemem context]");
+				expect(JSON.stringify(messages)).toContain(rationale);
+				expect(messages).toEqual(outputs[0]);
+			}
+			const session = events.owner();
+			if (!session) throw new Error("Missing owned inbox");
+			compareDeliveries(session);
+		} finally {
+			manager.stop();
+			await events.settled();
+			await listener.close();
+		}
+	},
+	30000,
+);
+
+function runtimeReplay(
+	bound: MemoryStore,
+	manager: Pick<ReturnType<typeof createCheckoutManager>, "read">,
+	onAssembled: (session: string) => void,
+) {
+	const build = bound.buildMemoryPackWithTraceAsync.bind(bound);
+	let attempt:
+		| { id: string; session: string; initial: CheckoutFacts; artifacts?: RuntimePack }
+		| undefined;
+	let first: { sessionID: string; directory: string; facts: CheckoutFacts } | undefined;
+	const outcomes: Array<{
+		baseline: RuntimePack["response"];
+		candidate: ReturnType<typeof replayCheckout>;
+		ready: boolean;
+	}> = [];
+	const trace = vi
+		.spyOn(bound, "buildMemoryPackWithTraceAsync")
+		.mockImplementation(async (...args) => {
+			const current = attempt;
+			const artifacts = await build(...args);
+			if (current && args[5]?.hostSessionId === current.session) {
+				current.artifacts = artifacts;
+				onAssembled(current.session);
+			}
+			return artifacts;
+		});
+	function capture() {
+		const observed = first;
+		const fresh = observed && observed.facts === manager.read(observed);
+		return (id: string, session: string) => {
+			const initial = fresh && observed.sessionID === session ? observed.facts : null;
+			attempt = { id, session, initial };
+		};
+	}
+	function sample(event: AdapterEvent) {
+		const read = () => manager.read(event);
+		if (!first) {
+			first = { ...event, facts: read() };
+			return;
+		}
+		if (
+			!attempt?.artifacts ||
+			first.sessionID !== event.sessionID ||
+			first.directory !== event.directory ||
+			attempt.session !== event.sessionID
+		)
+			return;
+		const { id, session, artifacts, initial } = attempt;
+		// A retry reuses the original pack. It cannot grant the first turn
+		// evidence discovered after retrieval.
+		outcomes.push({
+			baseline: artifacts.response,
+			ready: !!read(),
+			candidate: replayCheckout(bound, id, session, artifacts, initial, read),
+		});
+	}
+	return { capture, sample, outcomes, trace };
+}
+
+function checkRuntimeScores(
+	probe: Probe,
+	baseline: Parameters<typeof score>[1],
+	candidate: Parameters<typeof score>[1] | null,
+	version: string,
+	scenario: string,
+) {
+	const ordinary = score(probe, baseline);
+	expect(ordinary.denied).toBe(probe.project === "adapter" ? 4 : 1);
+	expect(ordinary.obsolete[0]).toBe(Number(probe.id === "current"));
+	if (scenario === "cold") {
+		expect(candidate).toBeNull();
+		return;
+	}
+	if (!candidate) throw new Error("Missing prepared replay");
+	expect(score(probe, candidate)).toEqual({ ...ordinary, obsolete: [0, ordinary.obsolete[1]] });
+	if (probe.id === "current")
+		expect(candidate.pack_text).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+}
+
+hostPilot.each([
+	{ scenario: "cold", probe: replayProbes[0] },
+	...replayProbes.map((probe) => ({
+		scenario: probe.id === "current" ? "prepared" : probe.id,
+		probe,
+	})),
+])(
+	"scores actual runtime correction replay: $scenario",
+	async ({ scenario, probe }) => {
+		const fixture = await catalogCheckout("testing", "host", probe);
+		vi.useRealTimers();
+		const cache = createCheckoutEvidence();
+		const cwd = fixture.session.directory;
+		if (scenario !== "cold")
+			expect(
+				await cache.refresh(fixture.inputs, () => fixture.discover(new AbortController().signal)),
+			).toEqual({
+				version: fixture.version,
+				repositoryIdentity: resolveGitRepositoryIdentity(fixture.root)?.identity,
+			});
+		const assembled = Promise.withResolvers<void>();
+		const manager = createCheckoutManager(store, [
+			{
+				inputs: fixture.inputs,
+				async discover(signal) {
+					if (scenario !== "cold") return cache.read(cwd);
+					await assembled.promise;
+					return signal.aborted ? null : fixture.discover(signal);
+				},
+			},
+		]);
+		const replay = runtimeReplay(store, manager, (session) => {
+			if (session === events.owner()) assembled.resolve();
+		});
+		const events = runtimeEvents(manager, replay.sample);
+		const listener = await listenForRecall(store, replay.capture);
+		try {
+			const { outputs } = await probeCheckoutAdapter(
+				directory,
+				cwd,
+				probe.prompt,
+				"retry",
+				events.receive,
+				{ ...listener.target, project: probe.project },
+			);
+			const session = events.owner();
+			if (!session) throw new Error("Missing shadow session");
+			compareDeliveries(session);
+			expect(replay.trace).toHaveBeenCalledTimes(2);
+			expect(replay.outcomes).toHaveLength(1);
+			expect(outputs).toHaveLength(4);
+			for (const messages of outputs) expect(messages).toEqual(outputs[0]);
+			const outcome = replay.outcomes[0];
+			if (!outcome?.ready) throw new Error("Missing checkout at retry");
+			const { baseline, candidate } = outcome;
+			expect(JSON.stringify(outputs[2])).toContain(
+				JSON.stringify(baseline.pack_text.trim()).slice(1, -1),
+			);
+			checkRuntimeScores(probe, baseline, candidate, fixture.version, scenario);
+		} finally {
+			replay.trace.mockRestore();
+			manager.stop();
+			assembled.resolve();
+			await events.settled();
+			await listener.close();
 		}
 	},
 	30000,
