@@ -282,6 +282,28 @@ describe("OpenCode 2 checkout provider", () => {
 		},
 	);
 
+	it("prepares an owned inbox through the Viewer using the adapter timeout", async () => {
+		const fixture = makeContext([capturePrompt("chat", "a", "/repo/worktree/nested")]);
+		const manager = { prepare: vi.fn(), invalidate: vi.fn(), stop: vi.fn() };
+		const runtime = { ...makeRuntime(), createCheckoutShadow: () => ({ manager }) };
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => runtime,
+			checkoutViaViewer: true,
+			eventTaskTimeoutMs: 500,
+		})(fixture.context);
+		try {
+			await vi.waitFor(() =>
+				expect(manager.prepare).toHaveBeenCalledExactlyOnceWith({
+					directory: "/repo/worktree/nested",
+					sessionID: "chat",
+				}),
+			);
+			expect(manager.invalidate).not.toHaveBeenCalled();
+		} finally {
+			await cleanup();
+		}
+	});
+
 	it("prefers an injected factory even when the viewer is requested", async () => {
 		const runtime = { ...makeRuntime(), createCheckoutShadow: vi.fn() };
 		const factory = vi.fn();
