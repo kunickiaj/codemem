@@ -367,18 +367,22 @@ function currentAttemptRecord(
 	)
 		return null;
 	const selected = attempt.exposures.filter((row) => row.disposition === "selected");
+	const { items, item_ids } = baseline.response;
+	const representatives = new Set(items.map((item) => item.id));
+	const compressed = new Set(items.flatMap((item) => item.compressed_ids ?? []));
 	if (
 		!selected.length ||
-		!isDeepStrictEqual(
-			new Set(selected.map((row) => row.memoryId)),
-			new Set(baseline.response.item_ids),
-		)
+		!isDeepStrictEqual(new Set(selected.map((row) => row.memoryId)), representatives) ||
+		!isDeepStrictEqual(new Set(item_ids), new Set([...representatives, ...compressed]))
 	)
 		return null;
 	const members = replayMemberIds(baseline);
 	if (!members) return null;
 	// Exact duplicates can be diagnostic exposures. Missing ledger evidence rules out replay.
 	const exposures = new Map(attempt.exposures.map((row) => [row.memoryId, row]));
+	for (const id of compressed) {
+		if (exposures.get(id)?.disposition !== "compressed") return null;
+	}
 	return access.useShadowReads((read) => {
 		for (const id of members) {
 			const row = exposures.get(id);

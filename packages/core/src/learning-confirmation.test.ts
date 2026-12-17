@@ -1310,7 +1310,10 @@ async function replacementFixture(
 	return { inspect, token, save, ...selection };
 }
 
-async function offlineAttempt(expires?: "original" | "replacement") {
+async function offlineAttempt(
+	expires?: "original" | "replacement",
+	compressionMode: "compact" | "ids" = "compact",
+) {
 	const conditions = { taskKey: "enable-check", tool: "validation", toolVersion: "2" };
 	const pair = await replacementFixture(conditions.tool, conditions, expires);
 	const root = realpathSync(directory);
@@ -1328,7 +1331,7 @@ async function offlineAttempt(expires?: "original" | "replacement") {
 		repositoryIdentity: REPO,
 		conditions,
 		workingSetPaths: [],
-		rendering: { compressionMode: "compact" as const },
+		rendering: { compressionMode },
 	};
 	beginAttemptCapture(store.db, attemptId, session);
 	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
@@ -1393,6 +1396,28 @@ it("rejects altered pack bytes and a changed scope even with a valid decision", 
 	if (!scope) throw new Error("Missing scope preview");
 	attempt.request.conditions.toolVersion = "3";
 	expect(scope.confirmAndEvaluate(scope.token, attempt.attemptId, attempt.request)).toBeNull();
+});
+
+it("replays a recorded compressed group only while its members match the ledger", async () => {
+	const first = memory({ text: "Added structured output support for legacy memories." });
+	const second = memory({ text: "Structured output support now covers legacy memories too." });
+	const rename = store.db.prepare("UPDATE memory_items SET title=? WHERE id=?");
+	rename.run("Fixture structured output support for legacy memories", first.id);
+	rename.run("Fixture structured output support added for legacy memories", second.id);
+	const attempt = await offlineAttempt(undefined, "ids");
+	attempt.replace();
+	const [member] = attempt.pack.response.items.flatMap((item) => item.compressed_ids ?? []);
+	if (!member) throw new Error("Missing compressed member");
+	expect(
+		attempt.pack.trace.retrieval.candidates.find((row) => row.id === member)?.disposition,
+	).toBe("compressed");
+	const scope = attempt.preview();
+	if (!scope) throw new Error("Missing compressed preview");
+	expect(
+		scope.confirmAndEvaluate(scope.token, attempt.attemptId, attempt.request)?.pack_text,
+	).toContain("Use the new wrapper.");
+	store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(member);
+	expect(attempt.preview()).toBeNull();
 });
 
 it("rejects a duplicate added after the attempt was recorded", async () => {
