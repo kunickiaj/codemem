@@ -74,6 +74,7 @@
 		"openid-client": "6.8.8",
 		"sqlite-vec": "0.1.9",
 		"ws": "8.23.1",
+		"yaml": "2.9.0",
 		"zod": "catalog:"
 	},
 	"peerDependencies": {
