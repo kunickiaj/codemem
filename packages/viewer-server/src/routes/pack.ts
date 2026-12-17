@@ -24,6 +24,7 @@ import {
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import * as z from "zod";
+import type { CheckoutSnapshot } from "./checkout-attempts.js";
 import { currentIdentityTarget, validateViewerTarget } from "./target-validation.js";
 
 type StoreFactory = () => MemoryStore;
@@ -549,9 +550,63 @@ function handleProfileRequest(c: Context, getStore: StoreFactory, capabilities: 
 	}
 }
 
+function snapshotCheckout(checkout?: CheckoutSnapshot) {
+	try {
+		return checkout?.();
+	} catch {
+		// Checkout evidence is optional, even before the request can be parsed.
+		return;
+	}
+}
+
+function bindCheckout(
+	snapshot: ReturnType<CheckoutSnapshot>,
+	store: MemoryStore,
+	body: PackRequestPayload,
+	context: AutomaticContext | null | undefined,
+) {
+	if (!context) return;
+	const sessionID = body.automatic_context?.host_session_id;
+	const attempt = body.attempt;
+	if (!snapshot || !body.cwd || !sessionID || body.automatic_context?.source !== "opencode") return;
+	if (attempt?.source !== "opencode" || attempt.source_session_id !== sessionID) return;
+	if (!body.db_path || !body.identity_target) return;
+	try {
+		return snapshot(store, { sessionID, attemptId: attempt.attempt_id, cwd: body.cwd, context });
+	} catch {
+		// Shadow metadata is optional even if checkout discovery fails.
+		return;
+	}
+}
+
+function packFingerprint(
+	store: MemoryStore,
+	request: ValidatedPackRequest,
+	artifacts: Awaited<ReturnType<MemoryStore["buildMemoryPackWithTraceAsync"]>>,
+) {
+	try {
+		return promptPackArtifactFingerprint(store.db, request.context, request.filters, artifacts);
+	} catch {
+		// Fingerprinting is instrumentation and must not block pack delivery.
+		return undefined;
+	}
+}
+
+function ledgerFields(
+	fingerprint: string | undefined,
+	outcome: RetrievalLedgerWriteOutcome | undefined,
+) {
+	return {
+		...(fingerprint ? { ledger_artifact_fingerprint: fingerprint } : {}),
+		...(outcome?.ok === false && outcome.reason === "idempotency_conflict"
+			? { ledger_outcome: outcome }
+			: {}),
+	};
+}
+
 export function packTransportRoutes(
 	getStore: StoreFactory,
-	options: { capabilities?: readonly string[] } = {},
+	options: { capabilities?: readonly string[]; checkout?: CheckoutSnapshot } = {},
 ) {
 	const app = new Hono();
 	const capabilities = options.capabilities ?? [];
@@ -559,6 +614,7 @@ export function packTransportRoutes(
 	app.get("/api/prompt-pack-profile", (c) => handleProfileRequest(c, getStore, capabilities));
 
 	app.post("/api/pack", async (c) => {
+		const snapshot = snapshotCheckout(options.checkout);
 		const parsed = await c.req.json().catch(() => INVALID_JSON);
 		if (parsed === INVALID_JSON) return c.json(invalidRequest("invalid json body"), 400);
 		const request = validatePackRequest(parsed);
@@ -572,21 +628,12 @@ export function packTransportRoutes(
 			const target = validateViewerTarget(store, parsed, { requireCurrentIdentity: true });
 			if (!target.ok) return c.json(target.body, target.status);
 			if (!request.attempt) return await handleUntracedPackRequest(c, store, request);
+			const finish = bindCheckout(snapshot, store, parsed, request.automaticContext);
 			const artifacts = await store.buildMemoryPackWithTraceAsync(
 				...packRequestArgs(request, c.req.raw.signal),
 			);
 			c.req.raw.signal.throwIfAborted();
-			let ledgerArtifactFingerprint: string | undefined;
-			try {
-				ledgerArtifactFingerprint = promptPackArtifactFingerprint(
-					store.db,
-					request.context,
-					request.filters,
-					artifacts,
-				);
-			} catch {
-				// Fingerprinting is instrumentation and must not block pack delivery.
-			}
+			const ledgerArtifactFingerprint = packFingerprint(store, request, artifacts);
 			let ledgerOutcome: RetrievalLedgerWriteOutcome | undefined;
 			try {
 				ledgerOutcome = recordPromptPackArtifacts(
@@ -596,17 +643,15 @@ export function packTransportRoutes(
 					request.filters,
 					artifacts,
 				);
+				finish?.(ledgerOutcome, artifacts)?.catch(() => {
+					// Comparison runs synchronously, but delivery does not wait for observer promises.
+				});
 			} catch {
 				// Ledger instrumentation is best-effort and must not block pack delivery.
 			}
 			return c.json({
 				...artifacts.response,
-				...(ledgerArtifactFingerprint
-					? { ledger_artifact_fingerprint: ledgerArtifactFingerprint }
-					: {}),
-				...(ledgerOutcome?.ok === false && ledgerOutcome.reason === "idempotency_conflict"
-					? { ledger_outcome: ledgerOutcome }
-					: {}),
+				...ledgerFields(ledgerArtifactFingerprint, ledgerOutcome),
 			});
 		} catch {
 			return c.json(
