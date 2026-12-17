@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InvalidComparisonReply } from "./learning-subscription.js";
 import { scoreSystem2Trials } from "./learning-system2.eval.js";
-import { replaySyntheticWorkflow } from "./learning-system2-replay.eval.js";
+import { replayHeldOutWorkflows, replaySyntheticWorkflow } from "./learning-system2-replay.eval.js";
+import { scoreHeldOutWorkflows } from "./learning-workflow-outcomes.eval.js";
 
 let directory: string;
 beforeEach(() => {
@@ -65,6 +66,40 @@ it("selects an earlier observation automatically and renders only a Git-verified
 	expect(result.attempts).toMatchObject({ total: 1, missingModel: 1, missingUsage: 0 });
 	expect(result.costUsdMicros.perRevision).toBeNull();
 });
+
+it("scores neutral tasks against separate Git outcomes despite identical model decisions", async () => {
+	const { runtime, run } = fixture();
+	const results = await replayHeldOutWorkflows(runtime);
+	expect(run).toHaveBeenCalledTimes(4);
+	const report = scoreHeldOutWorkflows(results);
+	expect(report.verdict).toBe("NO GO");
+	expect(report.disclosures).toBeNull();
+	for (const result of results) {
+		expect(result.query).not.toMatch(/true|false/);
+		if (result.scenario !== "merged") expect(result.output.adaptive).toBe(result.output.ordinary);
+	}
+	expect(report.tasks.map((t) => t.incorrectSuppressions)).toEqual([0, 0, 0, 0]);
+	expect(report.tasks.map((t) => t.trials.relationships.wrong)).toEqual([0, 0, 0, 1]);
+	expect(report.tasks.map((t) => t.trials.relationships.unknown)).toEqual([0, 1, 0, 0]);
+	expect(report.tasks[0]?.adaptive).toMatchObject({ useful: 1, stale: 0 });
+	expect(() => scoreHeldOutWorkflows(results.slice(1))).toThrow("incomplete_workflow_run");
+	const first = results[0];
+	if (!first) throw new Error("missing merged task");
+	const altered = structuredClone(results);
+	for (const task of altered) {
+		task.output.ordinaryIds = [1];
+		task.output.adaptiveIds = [3];
+		task.output.proof = null;
+	}
+	expect(scoreHeldOutWorkflows(altered).tasks.map((task) => task.incorrectSuppressions)).toEqual([
+		1, 1, 1, 1,
+	]);
+	first.manifest.through = "2026-01-03T12:00:00.000Z";
+	expect(() => scoreHeldOutWorkflows(results)).toThrow("invalid_outcome_window");
+	first.manifest.through = "2026-01-04T00:00:00.000Z";
+	first.workflow = "";
+	expect(() => scoreHeldOutWorkflows(results)).toThrow("unexpected_workflow_tip");
+}, 15000);
 
 it("records malformed replies and preserves ordinary recall", async () => {
 	const { runtime, run } = fixture();

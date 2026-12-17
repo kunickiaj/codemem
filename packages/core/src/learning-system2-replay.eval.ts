@@ -135,10 +135,14 @@ function recordAttempts(
 	];
 }
 
-async function packs(store: Store, pin: Parameters<typeof replayWorkflowSuccessor>[2]) {
+async function packs(
+	store: Store,
+	pin: Parameters<typeof replayWorkflowSuccessor>[2],
+	query: string,
+) {
 	const baseline = buildMemoryPackWithTrace(
 		store,
-		"CI job shards true",
+		query,
 		1,
 		budget,
 		{ project },
@@ -176,9 +180,53 @@ async function packs(store: Store, pin: Parameters<typeof replayWorkflowSuccesso
 
 /** One pass, no retries or supplied targets. Only the fixed synthetic corpus can
  * reach the injected comparison runner. Outcomes are graded after this returns. */
-export async function replaySyntheticWorkflow(runtime: Runtime) {
+export function replaySyntheticWorkflow(runtime: Runtime) {
+	return runFixture(runtime, "smoke");
+}
+
+const jobs = {
+	smoke: "shards",
+	merged: "packages",
+	unmerged: "lint",
+	reverted: "integration",
+	unrelated: "browser",
+} as const;
+type Scenario = keyof typeof jobs;
+
+function corpus(scenario: Scenario) {
+	if (scenario === "smoke") return observations;
+	const job = jobs[scenario];
+	const newer = scenario === "unrelated" ? "advisory" : job;
+	const value = scenario === "unrelated" ? "true" : "false";
+	return [
+		`CI job ${job} sets continue-on-error to true in .github/workflows/ci.yml.`,
+		"Keep database upgrade migrations sequential.",
+		`CI job ${newer} sets continue-on-error to ${value} in .github/workflows/ci.yml.`,
+	];
+}
+
+function change(repo: ReturnType<typeof createWorkflowRepository>, scenario: Scenario) {
+	if (scenario === "unrelated") return;
+	if (scenario === "unmerged" || scenario === "merged") repo.git("switch", "-qc", "topic");
+	repo.commit("false");
+	if (scenario === "unmerged" || scenario === "merged") repo.git("switch", "-q", "main");
+	if (scenario === "merged") repo.git("merge", "--no-ff", "-qm", "Merge topic", "topic");
+}
+
+export async function replayHeldOutWorkflows(runtime: Runtime) {
+	const results = [];
+	for (const scenario of ["merged", "unmerged", "reverted", "unrelated"] as const) {
+		results.push({ scenario, ...(await runFixture(runtime, scenario)) });
+	}
+	return results;
+}
+
+async function runFixture(runtime: Runtime, scenario: Scenario) {
 	const { directory, signal, grant, provider, requestedModel } = runtime;
-	const { root, git, commit } = createWorkflowRepository(directory);
+	const job = jobs[scenario];
+	const query = scenario === "smoke" ? "CI job shards true" : `CI job ${job} continue-on-error`;
+	const repo = createWorkflowRepository(directory, job);
+	const { root, git } = repo;
 	const repository = await gitIdentity(root, signal);
 	if (!repository) throw new Error("missing_fixture_identity");
 	const store = openLearningPilotStore();
@@ -186,11 +234,12 @@ export async function replaySyntheticWorkflow(runtime: Runtime) {
 		ensureMemorySourceIdentitySchema(store.db);
 		store.db.exec("INSERT INTO local_adaptive_learning VALUES (1,1,1)");
 		const revisions = [];
-		for (const [i, body] of observations.entries()) {
-			if (i === 2) commit("false");
+		for (const [i, body] of corpus(scenario).entries()) {
+			if (i === 2) change(repo, scenario);
 			const { id, at } = append(store, repository, body, i + 1);
 			revisions.push({ at, ...(await processRevision(store, runtime, repository, id)) });
 		}
+		if (scenario === "reverted") git("revert", "--no-edit", "HEAD");
 		const pin = {
 			root,
 			repository,
@@ -200,12 +249,16 @@ export async function replaySyntheticWorkflow(runtime: Runtime) {
 			grant,
 			preferenceVersion: 1,
 		};
-		const output = await packs(store, pin);
+		const output = await packs(store, pin, query);
+		const workflow = git("show", `${pin.head}:.github/workflows/ci.yml`);
 		signal.throwIfAborted();
 		grant.throwIfAborted();
 		return {
 			provider,
 			requestedModel,
+			query,
+			job,
+			workflow,
 			manifest: { cutoff, through: "2026-01-04T00:00:00.000Z", revisions },
 			output,
 			verdict: "NO GO",
