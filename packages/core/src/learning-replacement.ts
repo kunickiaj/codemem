@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { beginLearningAccess } from "./learning-access.js";
-import { matchesCapturedAttempt } from "./learning-attempt-capture.js";
+import { expectViewerAssembly, matchesCapturedAttempt } from "./learning-attempt-capture.js";
 import {
 	readLearningClaimRelationships,
 	recordLearningClaimRelationship,
@@ -18,7 +18,7 @@ import {
 	replayMemberIds,
 	type UnknownTaskMode,
 } from "./learning-shadow-replay.js";
-import type { PackArtifacts } from "./pack.js";
+import type { PackArtifacts, PackAssemblyRequest } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { getRetrievalAttempt } from "./retrieval-ledger.js";
 
@@ -444,6 +444,50 @@ function prepareAttempt(
 				? pack
 				: null;
 		},
+	};
+}
+
+export type CheckoutComparison = {
+	sessionID: string;
+	attemptId: string;
+	baseline: { pack_text: string; item_ids: number[] };
+	candidate: { pack_text: string; item_ids: number[] };
+};
+
+function comparisonText(pack: { pack_text: string; item_ids: readonly number[] }) {
+	return { pack_text: pack.pack_text, item_ids: [...pack.item_ids] };
+}
+
+/** Internal, read-only Viewer comparison. Never replace the delivered pack. */
+export function beginCheckoutComparison(
+	store: PackDeliveryStore,
+	context: NonNullable<PackAssemblyRequest["automaticContext"]>,
+	attemptId: string,
+) {
+	const sessionID = context.hostSessionId;
+	const consume = expectViewerAssembly(store.db, context, attemptId);
+	return (
+		baseline: PackArtifacts,
+		facts: { repositoryIdentity: string; version: string },
+		current: () => boolean,
+	): CheckoutComparison | null => {
+		const proof = consume(baseline);
+		if (!proof || !current()) return null;
+		const scope: LearningShadowReplayRequest = {
+			...proof.layout,
+			repositoryIdentity: facts.repositoryIdentity,
+			conditions: { taskKey: null, tool: "vitest", toolVersion: facts.version },
+		};
+		const prepared = prepareAttempt(store, attemptId, baseline, scope, "current", proof.matches);
+		if (prepared?.session !== sessionID) return null;
+		const candidate = prepared.evaluate(attemptId, scope);
+		if (!candidate || !current() || !prepared.currentTime()) return null;
+		return {
+			sessionID,
+			attemptId,
+			baseline: comparisonText(baseline.response),
+			candidate: comparisonText(candidate),
+		};
 	};
 }
 
