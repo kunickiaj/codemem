@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -6,12 +7,14 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type IngestOptions, ingest, supersedePriorObserverSummaries } from "./ingest-pipeline.js";
 import { beginLearningAccess } from "./learning-access.js";
+import { readLearningBranchHistory } from "./learning-branch-snapshots.js";
 import {
 	captureTransaction,
 	insertWithCaptureCheck,
 	withCaptureBatch,
 } from "./learning-capture.js";
 import { rewindCaptureCheck, rewindCorrections } from "./learning-capture-fixtures.js";
+import { gitIdentity } from "./learning-checkout-discovery.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { createComparisonMaintenance } from "./learning-comparison-maintenance.js";
 import { beginComparisonStore } from "./learning-comparison-store.js";
@@ -177,6 +180,127 @@ function comparisonFixture(shape: "ordinary" | "pilot" = "pilot") {
 	};
 	return { old, options, grant, proposal };
 }
+
+function workflowRepository() {
+	const root = realpathSync(mkdtempSync(join(directory, "repo-")));
+	const git = (...args: string[]) =>
+		execFileSync("git", args, {
+			cwd: root,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+			env: {
+				PATH: process.env.PATH,
+				HOME: directory,
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_CONFIG_GLOBAL: "/dev/null",
+				GIT_AUTHOR_NAME: "Fixture",
+				GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+				GIT_COMMITTER_NAME: "Fixture",
+				GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+			},
+		}).trim();
+	git("init", "--quiet", "--initial-branch=main");
+	mkdirSync(join(root, ".github", "workflows"), { recursive: true });
+	const file = ".github/workflows/ci.yml";
+	function commit(value: string) {
+		writeFileSync(
+			join(root, file),
+			`on: push
+jobs:
+  shards:
+    runs-on: ubuntu-latest
+    continue-on-error: ${value}
+    steps: [{run: echo}]
+  advisory:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps: [{run: echo}]
+`,
+		);
+		git("add", file);
+		git("commit", "-qm", "Update job setting");
+	}
+	commit("true");
+	return { root, git, commit };
+}
+
+it("finds a successor only after the feature merges and until the setting reverts", async () => {
+	const { root, git, commit } = workflowRepository();
+	const { options, old } = comparisonFixture();
+	const repository = await gitIdentity(root, options.signal);
+	if (!repository) throw new Error("Expected fixture identity");
+	store.db
+		.prepare(
+			"UPDATE sessions SET metadata_json=? WHERE id IN (SELECT session_id FROM memory_items WHERE import_key IN ('new','old'))",
+		)
+		.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repository }));
+	const edit = store.db.prepare("UPDATE memory_items SET body_text=? WHERE import_key=?");
+	edit.run("CI job shards sets continue-on-error to true in .github/workflows/ci.yml.", "old");
+	edit.run("CI job shards sets continue-on-error to false in .github/workflows/ci.yml.", "new");
+	const saved = await compareNewObservation(store, { ...options, repository });
+	if (!saved) throw new Error("Missing comparison");
+	const inspect = async () => {
+		const pin = {
+			root,
+			repository,
+			branch: "main",
+			head: git("rev-parse", "HEAD"),
+			signal: options.signal,
+		};
+		const history = await readLearningBranchHistory(pin);
+		if (!history) throw new Error("Missing branch snapshots");
+		return verifyComparisonSuccessors(store, {
+			...pin,
+			history,
+			seedId: old,
+			preferenceVersion: 3,
+			grant: options.grant,
+		});
+	};
+	git("switch", "-qc", "feature");
+	commit("false");
+	git("switch", "-q", "main");
+	expect(await inspect()).toMatchObject([{ action: "review" }]);
+	git("merge", "--no-ff", "-qm", "Merge feature", "feature");
+	expect(await inspect()).toMatchObject([{ action: "successor", successorId: options.memoryId }]);
+	commit("true");
+	expect(await inspect()).toMatchObject([{ action: "review" }]);
+});
+
+it("keeps later evidence without proving a transition across an unsupported YAML alias", async () => {
+	const { root, git, commit } = workflowRepository();
+	const signal = new AbortController().signal;
+	const repository = await gitIdentity(root, signal);
+	if (!repository) throw new Error("Expected fixture identity");
+	commit("&setting true\n    if: *setting");
+	commit("false");
+	commit("true");
+	const pin = { root, repository, branch: "main", head: git("rev-parse", "HEAD"), signal };
+	const history = await readLearningBranchHistory(pin);
+	expect(history?.snapshots.map((snapshot) => snapshot.facts.length)).toEqual([2, 0, 2, 2]);
+});
+
+it("rejects stale checkout pins and ignores computed job settings", async () => {
+	const { root, git, commit } = workflowRepository();
+	const signal = new AbortController().signal;
+	const repository = await gitIdentity(root, signal);
+	if (!repository) throw new Error("Expected fixture identity");
+	const pin = { root, repository, branch: "main", head: git("rev-parse", "HEAD"), signal };
+	commit(`\${{ matrix.optional }}`);
+	expect(await readLearningBranchHistory(pin)).toBeNull();
+	const current = { ...pin, head: git("rev-parse", "HEAD") };
+	expect(await readLearningBranchHistory({ ...current, repository: "other" })).toBeNull();
+	expect(await readLearningBranchHistory({ ...current, signal: AbortSignal.abort() })).toBeNull();
+	const history = await readLearningBranchHistory(current);
+	expect(history?.snapshots.at(-1)?.facts).toEqual([
+		{
+			subject: ".github/workflows/ci.yml:jobs.advisory.continue-on-error",
+			body: "CI job advisory sets continue-on-error to true in .github/workflows/ci.yml.",
+		},
+	]);
+	git("switch", "-qc", "other");
+	expect(await readLearningBranchHistory(current)).toBeNull();
+});
 
 async function verificationFixture(kind = "supersedes") {
 	const { options, old, grant, proposal } = comparisonFixture();
