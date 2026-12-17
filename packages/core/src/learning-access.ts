@@ -1277,7 +1277,7 @@ class LearningAccess {
 		};
 	}
 
-	private reviewClaim(revisionId: string) {
+	private reviewClaim(revisionId: string, options?: { generatedDisplay: boolean }) {
 		const revision = this.shadowRevision(revisionId, 64);
 		if (!revision) return null;
 		const primary = this.reviewExcerpt(revision.source);
@@ -1286,6 +1286,13 @@ class LearningAccess {
 		for (const { source, stance } of revision.evidence) {
 			const excerpt = this.reviewExcerpt(source);
 			if (!excerpt) return null;
+			// Only the worker's own support is redundant. Separate events can project to the same excerpt.
+			if (
+				options?.generatedDisplay &&
+				stance === "supports" &&
+				isDeepStrictEqual(source, revision.source)
+			)
+				continue;
 			evidence.push({ ...excerpt, stance });
 		}
 		const confirmedScope = this.requiresConfirmation(revision.source)
@@ -1305,7 +1312,7 @@ class LearningAccess {
 			) => string | null;
 			/** Stable only for deduplication. Authorization still requires ownerStamp. */
 			reviewIdentity: string;
-			reviewClaim: (id: string) => ReturnType<LearningAccess["reviewClaim"]>;
+			reviewClaim: LearningAccess["reviewClaim"];
 			memory: (id: number) => ReturnType<LearningAccess["shadowMemory"]>;
 			revision: (id: string, rowLimit: number) => ReturnType<LearningAccess["shadowRevision"]>;
 		}) => T extends PromiseLike<unknown> ? never : T,
@@ -1322,7 +1329,7 @@ class LearningAccess {
 						this.actor,
 						this.repositoryIdentity,
 					),
-					reviewClaim: (id) => (reading ? this.reviewClaim(id) : null),
+					reviewClaim: (id, options) => (reading ? this.reviewClaim(id, options) : null),
 					memory: (id) => (reading ? this.shadowMemory(id) : null),
 					revision: (id, rowLimit) => (reading ? this.shadowRevision(id, rowLimit) : null),
 				});

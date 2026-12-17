@@ -16,7 +16,7 @@ function displayClaim(
 	{ generated }: { generated: boolean },
 ) {
 	const { claimRevisionId, applicabilityVersion, role } = dependency;
-	const claim = read.reviewClaim(claimRevisionId);
+	const claim = read.reviewClaim(claimRevisionId, { generatedDisplay: generated });
 	if (!claim) return null;
 	const scope = claim.applicability.find((item) => item.version === applicabilityVersion);
 	if (!scope && applicabilityVersion !== null) return null;

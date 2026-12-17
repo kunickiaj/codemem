@@ -26,7 +26,9 @@ import {
 	previewAttemptScope,
 	reviewReplacement,
 } from "./learning-replacement.js";
-import { beginLearningReview } from "./learning-review-repository.js";
+import { reviewLearning } from "./learning-review.js";
+import { readLearningReviewDetail } from "./learning-review-display.js";
+import { beginLearningReview, confirmedLessonKey } from "./learning-review-repository.js";
 import * as shadowWorker from "./learning-shadow-worker.js";
 import {
 	type DiskExtraction,
@@ -1574,6 +1576,105 @@ function runConfirmation(
 		...overrides,
 	});
 }
+
+it("displays a confirmed worker passage once while retaining its stored support", async () => {
+	const request = input();
+	const applicability = { ...SCOPE, tool: "runner", toolVersion: "2", environment: "ci" };
+	confirm({ ...request, applicability });
+	await runConfirmation(undefined, { confirmedReceiptsOnly: true });
+	const [displayRevision] = proposals();
+	if (typeof displayRevision !== "string") throw new Error("Missing confirmed proposal");
+	expect(
+		beginLearningReview(store, REPO).recordDecision({
+			displayRevision,
+			expectedVersion: 0,
+			requestToken: "a".repeat(64),
+			decision: { action: "approve" },
+		}),
+	).toMatchObject({ status: "approved" });
+	const detail = reviewLearning(store, {
+		repositoryIdentity: REPO,
+		operation: { kind: "detail", displayRevision },
+	});
+	expect(store.db.prepare("SELECT count(*) FROM learning_claim_evidence").pluck().get()).toBe(1);
+	expect(detail).toMatchObject({
+		channel: "review",
+		state: { status: "approved" },
+		approvalToken: expect.any(String),
+		claims: [
+			{
+				generatedFromConfirmation: true,
+				role: "supports",
+				scope: applicability,
+				source: { memoryId: request.memoryId, excerpt: EXCERPT, origin: request.kind },
+				evidence: [],
+			},
+		],
+	});
+});
+
+it("keeps support from another event or memory, objections and ordinary self-support", async () => {
+	confirm(input());
+	confirm(input());
+	await runConfirmation(undefined, { confirmedReceiptsOnly: true });
+	const access = beginLearningAccess(store, REPO);
+	const review = beginLearningReview(store, REPO);
+	const sources = proposals().map((display) => {
+		const id = review.getCurrent(String(display))?.dependencies[0]?.claimRevisionId;
+		if (!id) throw new Error("Missing worker claim");
+		const revision = access.useShadowReads((read) => read.revision(id, 64));
+		if (!revision) throw new Error("Missing worker source");
+		const { source, memoryId } = revision;
+		const proof = access.readSource(source.span, source, EXCERPT, SCOPE)?.proof;
+		if (!proof) throw new Error("Missing source proof");
+		return { source, memoryId, proof };
+	});
+	const [primary, copy] = sources;
+	if (!primary || !copy) throw new Error("Missing confirmed sources");
+	const otherEvent = {
+		...primary.source,
+		eventId: "another-event",
+		rootInteractionId: "another-root",
+	};
+	const otherProof = access.readSource(otherEvent.span, otherEvent, EXCERPT)?.proof;
+	if (!otherProof) throw new Error("Missing independent source proof");
+	expect(otherProof).not.toBe(primary.proof);
+	const claimRevisionId = access.write({
+		claim: { claimKey: "mixed", claimRev: 1, source: primary.source },
+		evidence: [
+			{ stance: "supports", source: primary.source },
+			{ stance: "supports", source: otherEvent },
+			{ stance: "opposes", source: primary.source },
+			{ stance: "supports", source: copy.source },
+		],
+		sourceProofs: [primary.proof, copy.proof, otherProof],
+		applicability: [SCOPE],
+	});
+	function evidence(lessonKey: string) {
+		const proposal = review.register({
+			lessonKey,
+			presentationKey: "mixed",
+			channel: "review",
+			dependencies: [{ claimRevisionId, applicabilityVersion: 1, role: "supports" }],
+		});
+		if (!proposal) throw new Error("Missing review");
+		return readLearningReviewDetail(store, REPO, proposal.displayRevision)?.claims[0]?.evidence;
+	}
+	const generated = evidence(confirmedLessonKey(claimRevisionId));
+	expect(generated).toHaveLength(3);
+	expect(generated).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ memoryId: primary.memoryId, role: "supports" }),
+			expect.objectContaining({ memoryId: primary.memoryId, role: "opposes" }),
+			expect.objectContaining({ memoryId: copy.memoryId, role: "supports" }),
+		]),
+	);
+	for (const item of generated ?? []) {
+		expect(item).not.toHaveProperty("eventId");
+		expect(item).not.toHaveProperty("rootInteractionId");
+	}
+	expect(evidence("ordinary")).toHaveLength(4);
+});
 
 it("stops recognizing a standing grant when its confirmation expires", () => {
 	toggleAdaptive();

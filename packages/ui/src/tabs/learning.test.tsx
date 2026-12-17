@@ -13,6 +13,8 @@ const id = "a".repeat(64);
 const amended = "b".repeat(64);
 const token = "c".repeat(64);
 const repositoryIdentity = "/first/fixture/.git";
+const destination = "/second/fixture/.git";
+let inventory: string[];
 const evidence = { memoryId: 42, memoryRev: 3, origin: "correction", excerpt: "Use the wrapper." };
 const page: LearningPage = {
 	items: [
@@ -70,6 +72,7 @@ const muted = { ownerBinding: "d".repeat(64), enabledChannels: [] };
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
 beforeEach(() => {
+	inventory = [repositoryIdentity, destination];
 	root = document.createElement("main");
 	document.body.append(root);
 	tab = createLearningTab(root);
@@ -92,8 +95,10 @@ beforeEach(() => {
 				return Promise.resolve(
 					json({
 						projects: [
-							{ repository_identity: repositoryIdentity, display_project: "fixture" },
-							{ repository_identity: "/second/fixture/.git", display_project: "fixture" },
+							...inventory.map((repository_identity) => ({
+								repository_identity,
+								display_project: "fixture",
+							})),
 							{ repository_identity: null, display_project: "missing identity" },
 						],
 						has_more: false,
@@ -953,6 +958,252 @@ it("discards a late evidence preview when the owner changes", async () => {
 	expect(panel.isConnected).toBe(false);
 	expect(root.textContent).not.toContain("Confirm this passage");
 	expect(root.querySelector<HTMLTextAreaElement>('textarea[name="excerpt"]')?.value).toBe("");
+});
+
+const portable = {
+	role: "supports" as const,
+	source: evidence,
+	evidence: [],
+	scope: {
+		projectKey: null,
+		branch: null,
+		taskKey: "test",
+		tool: "runner",
+		toolVersion: "2",
+		environment: "ci",
+		validFrom: "2020-01-01T00:00:00.000Z",
+		validUntil: "2099-01-01T00:00:00.000Z",
+	},
+};
+const approved = makeDetail({
+	state: { ...makeDetail().state, status: "approved", version: 1 },
+	claims: [portable],
+});
+const generatedClaim = {
+	...portable,
+	generatedFromConfirmation: true as const,
+	scope: { ...portable.scope, projectKey: repositoryIdentity },
+};
+const generated = { ...approved, claims: [generatedClaim] };
+
+async function openComparison(detail: LearningDetail) {
+	await selectProject();
+	send.mockImplementation(({ operation }) =>
+		operation.kind === "list" ? json(page) : json(detail),
+	);
+	await advanceComparison("Review evidence: A wrapper lesson", evidence.excerpt);
+}
+
+function destinationPicker() {
+	const picker = root.querySelector<HTMLSelectElement>("select[name=destination]");
+	if (!picker) throw new Error("Missing destination");
+	return picker;
+}
+
+async function selectDestination(detail: LearningDetail) {
+	await openComparison(detail);
+	const picker = destinationPicker();
+	expect([...picker.options].map((option) => option.value)).toEqual(["", destination]);
+	await act(async () => {
+		picker.value = destination;
+		picker.dispatchEvent(new Event("change", { bubbles: true }));
+	});
+	expect(destinationPicker()).toBe(picker);
+	return picker;
+}
+
+async function advanceComparison(label: string, next: string) {
+	await act(async () => press(label));
+	await shown(next);
+}
+
+async function previewComparison() {
+	const picker = await selectDestination(approved);
+	await advanceComparison("Preview comparison", "Confirm for this comparison");
+	return picker;
+}
+
+function expectReadOnlyComparison() {
+	expect(
+		send.mock.calls.every(
+			([r]) =>
+				r.repositoryIdentity === repositoryIdentity &&
+				["list", "detail"].includes(r.operation.kind),
+		),
+	).toBe(true);
+	expect(preferences.mock.calls.every(([r]) => r.operation.kind === "preferences")).toBe(true);
+}
+
+it("requires destination applicability before consent and revokes each independently", async () => {
+	const picker = await selectDestination(generated);
+	expect(root.textContent).not.toContain("Preview comparison");
+	await advanceComparison("Preview applicability", "Confirm applicability");
+	const panel = picker.closest("section");
+	expect(panel?.textContent).toContain(`From ${repositoryIdentity} to ${destination}`);
+	expect(panel?.textContent).toContain(evidence.excerpt);
+	expect(panel?.textContent).toContain("runner");
+	await act(async () => press("Cancel applicability"));
+	expect(picker.disabled).toBe(false);
+	await advanceComparison("Preview applicability", "Confirm applicability");
+	await advanceComparison("Confirm applicability", "Preview comparison");
+	expect(picker.disabled).toBe(true);
+	expect(panel?.textContent).toContain("Comparison excludes");
+	for (const revoke of ["Revoke consent", "Revoke applicability"]) {
+		await advanceComparison("Preview comparison", "Confirm for this comparison");
+		expect(panel?.textContent).not.toContain("Simulated addition");
+		await advanceComparison("Confirm for this comparison", "Simulated addition");
+		await act(async () => press(revoke));
+		expect(panel?.textContent).toContain("Comparison excludes");
+		expect(panel?.textContent).not.toContain("Simulated addition");
+		expect(picker.disabled).toBe(revoke === "Revoke consent");
+	}
+	expect(panel?.textContent).toContain("Preview applicability");
+	expect(panel?.textContent).not.toContain("Preview comparison");
+	expectReadOnlyComparison();
+});
+
+it("rejects an applicability confirmation at the lesson expiry boundary", async () => {
+	await selectDestination(generated);
+	await advanceComparison("Preview applicability", "Confirm applicability");
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		vi.setSystemTime(new Date(portable.scope.validUntil));
+		await advanceComparison("Confirm applicability", "Could not verify this comparison");
+		expect(root.textContent).not.toContain("Preview comparison");
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("rejects a changed confirmation between applicability and comparison", async () => {
+	await selectDestination(generated);
+	await advanceComparison("Preview applicability", "Confirm applicability");
+	await advanceComparison("Confirm applicability", "Preview comparison");
+	send.mockReturnValueOnce(
+		json({ ...generated, claims: [{ ...portable, scope: generatedClaim.scope }] }),
+	);
+	await advanceComparison("Preview comparison", "Could not verify this comparison");
+	expect(root.textContent).not.toContain("Confirm for this comparison");
+});
+
+it("requires comparison consent even when the lesson already applies across projects", async () => {
+	const picker = await previewComparison();
+	expect(picker.disabled).toBe(true);
+	const panel = picker.closest("section");
+	for (const text of [
+		repositoryIdentity,
+		destination,
+		evidence.excerpt,
+		"runner",
+		"2099-01-01",
+		"Comparison excludes",
+	])
+		expect(panel?.textContent).toContain(text);
+	await act(async () => press("Cancel comparison"));
+	expect(panel?.querySelector("blockquote")).toBeNull();
+	await advanceComparison("Preview comparison", "Confirm for this comparison");
+	await advanceComparison("Confirm for this comparison", "Revoke consent");
+	expect(panel?.querySelector('[role="status"] blockquote')?.textContent).toBe(evidence.excerpt);
+	await act(async () => press("Revoke consent"));
+	expect(panel?.querySelector("blockquote")).toBeNull();
+	expect(picker.disabled).toBe(false);
+	expectReadOnlyComparison();
+});
+
+it.each(["owner", "version", "excerpt", "unavailable", "destination", "source"])(
+	"rejects a stale comparison on %s",
+	async (change) => {
+		await previewComparison();
+		if (change === "destination") inventory = [repositoryIdentity];
+		if (change === "source") inventory = [destination];
+		if (change === "owner")
+			preferences.mockReturnValueOnce(json({ ...muted, ownerBinding: token }));
+		if (change === "version")
+			send.mockReturnValueOnce(json({ ...approved, state: { ...approved.state, version: 2 } }));
+		if (change === "excerpt")
+			send.mockReturnValueOnce(
+				json({ ...approved, claims: [{ ...portable, source: { ...evidence, excerpt: "New" } }] }),
+			);
+		if (change === "unavailable") send.mockReturnValueOnce(json({}, 409));
+		await advanceComparison("Confirm for this comparison", "Could not verify this comparison");
+		expect(root.textContent).not.toContain("Revoke consent");
+	},
+);
+
+it.each([
+	makeDetail(),
+	{ ...approved, claims: [{ ...portable, generatedFromConfirmation: true as const }] },
+	{
+		...generated,
+		claims: [
+			{ ...generatedClaim, evidence: [{ ...evidence, memoryId: 43, role: "supports" as const }] },
+		],
+	},
+	{
+		...generated,
+		claims: [{ ...generatedClaim, evidence: [{ ...evidence, role: "opposes" as const }] }],
+	},
+	{
+		...approved,
+		claims: [{ ...generatedClaim, scope: { ...generatedClaim.scope, projectKey: destination } }],
+	},
+	{
+		...approved,
+		claims: [{ ...generatedClaim, scope: { ...generatedClaim.scope, branch: "main" } }],
+	},
+	{ ...approved, claims: [{ ...portable, scope: generatedClaim.scope }] },
+	{ ...approved, claims: [{ ...portable, evidence: [{ ...evidence, role: "opposes" as const }] }] },
+])("excludes pending, project-specific and disputed lessons %#", async (detail) => {
+	await openComparison(detail);
+	expect(root.querySelector("select[name=destination]")).toBeNull();
+});
+
+it("keeps consent on inventory reorder but clears both decisions if the destination disappears", async () => {
+	await selectDestination(generated);
+	await advanceComparison("Preview applicability", "Confirm applicability");
+	await advanceComparison("Confirm applicability", "Preview comparison");
+	await advanceComparison("Preview comparison", "Confirm for this comparison");
+	inventory.reverse();
+	await act(async () => {
+		await poll();
+	});
+	await advanceComparison("Confirm for this comparison", "Revoke consent");
+	inventory.push("/another");
+	await act(async () => {
+		await poll();
+	});
+	expect(root.textContent).toContain("Revoke consent");
+	inventory = [repositoryIdentity, "/another"];
+	await act(async () => {
+		await poll();
+	});
+	expect(root.textContent).not.toContain("Simulated addition");
+	inventory.push(destination);
+	await act(async () => {
+		await poll();
+	});
+	expect(root.textContent).toContain("Preview applicability");
+	expect(root.textContent).not.toContain("Preview comparison");
+	expect(destinationPicker().value).toBe("");
+});
+
+it("ends comparison consent when a refresh changes the owner", async () => {
+	await previewComparison();
+	await advanceComparison("Confirm for this comparison", "Revoke consent");
+	preferences.mockReturnValueOnce(json({ ...muted, ownerBinding: token }));
+	await act(async () => {
+		await poll();
+	});
+	expect(root.textContent).not.toContain("Simulated addition");
+	expect(destinationPicker().value).toBe("");
+});
+
+it("ends comparison consent on leaving the lesson", async () => {
+	await previewComparison();
+	await advanceComparison("Confirm for this comparison", "Revoke consent");
+	await advanceComparison("Back to queue", "A wrapper lesson");
+	await advanceComparison("Review evidence: A wrapper lesson", "Comparison excludes");
+	expect(root.textContent).not.toContain("Revoke consent");
 });
 
 const passage = {
