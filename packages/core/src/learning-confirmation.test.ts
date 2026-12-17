@@ -801,26 +801,71 @@ it("cools only the timed-out project for a minute starting at the dispatch deadl
 	}
 });
 
-it("cools an unavailable subscription preflight without using a provider retry", async () => {
+it.each(["standing", "withdrawn"])(
+	"rechecks a %s grant when a disk retry comes due after restart",
+	async (grant) => {
+		const { item } = grantedStanding();
+		const extract = vi.fn(async () => exactLesson).mockRejectedValueOnce(new Error("offline"));
+		const due = Date.now() + 1000;
+		let runner = scheduledExtraction(extract);
+		try {
+			await runner.pass();
+			await runner.stop();
+			expect(runner.onError).not.toHaveBeenCalled();
+			expect(extractionProgress().retry).toMatchObject({ failures: 1, at: due });
+			if (grant === "withdrawn") {
+				expect(learningStandingIntent(store).preview(REPO, item)?.confirm("withdraw")).toBe(true);
+			}
+			reopenStanding();
+			runner = scheduledExtraction(extract);
+			vi.setSystemTime(due - 1);
+			await runner.pass();
+			expect(extract).toHaveBeenCalledOnce();
+			if (grant === "standing") {
+				expect(extractionProgress().retry).toMatchObject({ failures: 1, at: due });
+			}
+			vi.setSystemTime(due);
+			await runner.pass();
+			expect(extractionProgress().retry).toBeUndefined();
+			expect(extract).toHaveBeenCalledTimes(grant === "standing" ? 2 : 1);
+			expect(proposals()).toHaveLength(grant === "standing" ? 1 : 0);
+			expect(runner.onError).not.toHaveBeenCalled();
+		} finally {
+			await runner.stop();
+		}
+	},
+);
+
+it("cools nine denied preflights and counts only a dispatched failure toward retries", async () => {
 	grantedStanding();
-	const extract = vi.fn(async () => exactLesson);
+	const extract = vi.fn(async () => exactLesson).mockRejectedValueOnce(new Error("offline"));
 	const preflight = vi
 		.spyOn(subscriptions, "preflightExtraction")
-		.mockRejectedValueOnce(new Error("unavailable"))
-		.mockResolvedValue(extract);
+		.mockRejectedValue(new Error("unavailable"));
 	const runner = scheduledExtraction({
 		subscription: { cli: "codex", emptyDirectory: join(directory, "unused") },
 	});
 	try {
-		await runner.pass();
-		vi.setSystemTime(Date.now() + 59_999);
-		await runner.pass();
-		expect(preflight).toHaveBeenCalledOnce();
-		expect(extract).not.toHaveBeenCalled();
-		expect(extractionProgress().retry).toBeUndefined();
-		vi.setSystemTime(Date.now() + 1);
+		// Exceed the eight-failure provider budget without dispatching evidence.
+		for (let denied = 1; denied <= 9; denied++) {
+			await runner.pass();
+			vi.setSystemTime(Date.now() + 59_999);
+			await runner.pass();
+			expect(preflight).toHaveBeenCalledTimes(denied);
+			expect(extract).not.toHaveBeenCalled();
+			expect(extractionProgress().retry).toBeUndefined();
+			vi.setSystemTime(Date.now() + 1);
+		}
+		preflight.mockResolvedValue(extract);
 		await runner.pass();
 		expect(extract).toHaveBeenCalledOnce();
+		expect(extractionProgress().retry).toMatchObject({ failures: 1, at: Date.now() + 1000 });
+		vi.setSystemTime(Date.now() + 1000);
+		await runner.pass();
+		expect(preflight).toHaveBeenCalledTimes(11);
+		expect(extract).toHaveBeenCalledTimes(2);
+		expect(extractionProgress().retry).toBeUndefined();
+		expect(proposals()).toHaveLength(1);
 		expect(runner.onError).not.toHaveBeenCalled();
 	} finally {
 		preflight.mockRestore();
@@ -875,6 +920,30 @@ it("reports a thrown save error and waits a minute before dispatching again", as
 		expect(proposals()).toHaveLength(1);
 		expect(runner.onError).toHaveBeenCalledOnce();
 	} finally {
+		await runner.stop();
+	}
+});
+
+it("yields to a competing writer before dispatch without consuming a retry or cooling down", async () => {
+	const { act } = grantedStanding();
+	const peer = open();
+	const extract = vi.fn(async () => exactLesson);
+	const runner = scheduledExtraction(extract);
+	store.db.pragma("busy_timeout=250");
+	try {
+		peer.db.exec("BEGIN IMMEDIATE");
+		expect(learningStandingIntent(store).standingGeneration(act)).toBe(1);
+		await runner.pass();
+		expect(extract).not.toHaveBeenCalled();
+		expect(store.db.pragma("busy_timeout", { simple: true })).toBe(250);
+		peer.db.exec("ROLLBACK");
+		expect(extractionProgress().retry).toBeUndefined();
+		await runner.pass();
+		expect(extract).toHaveBeenCalledOnce();
+		expect(proposals()).toHaveLength(1);
+		expect(runner.onError).not.toHaveBeenCalled();
+	} finally {
+		peer.close();
 		await runner.stop();
 	}
 });
