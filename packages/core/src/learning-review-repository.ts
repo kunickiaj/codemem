@@ -111,6 +111,20 @@ export function confirmedLessonKey(revisionId: string) {
 	return `confirmed:${revisionId}`;
 }
 
+export function isGeneratedLesson(read: Reads, proposal: LearningReviewProposal) {
+	const [dependency] = proposal.dependencies;
+	if (
+		proposal.channel !== "review" ||
+		proposal.dependencies.length !== 1 ||
+		dependency?.role !== "supports"
+	)
+		return false;
+	return (
+		proposal.lessonId ===
+		opaque(read.reviewIdentity, "review-lesson", confirmedLessonKey(dependency.claimRevisionId))
+	);
+}
+
 function independent(source: LearningProvenance) {
 	return source.eventId && source.rootInteractionId && DIRECT.has(source.origin);
 }

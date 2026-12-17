@@ -17,6 +17,8 @@ import {
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import type { PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
+import { reviewReplacement } from "./learning-replacement.js";
+import { beginLearningReview } from "./learning-review-repository.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
@@ -918,6 +920,144 @@ function localMaintenance(signal?: AbortSignal) {
 	if (!runner) throw new Error("expected explicit local maintenance runner");
 	return { runner, jobs };
 }
+
+async function replacementFixture(originalTool = "runner") {
+	const scope = { ...SCOPE, tool: "runner", toolVersion: "2" };
+	confirm({ ...input(), applicability: { ...scope, tool: originalTool } });
+	const text = "Use the new wrapper.";
+	confirm({
+		...input(memory({ text })),
+		kind: "correction",
+		applicability: scope,
+		expectedExcerpt: text,
+		start: 0,
+		end: text.length,
+	});
+	await runConfirmation(undefined, { confirmedReceiptsOnly: true });
+	const [original, replacement] = proposals() as string[];
+	if (!original || !replacement) throw new Error("Missing replacement fixture");
+	const selection = { original, replacement };
+	const inspect = () =>
+		reviewReplacement(store, REPO, { kind: "previewReplacement", ...selection });
+	for (const [index, displayRevision] of [original, replacement].entries()) {
+		expect(inspect()).toBeNull();
+		expect(
+			beginLearningReview(store, REPO).recordDecision({
+				displayRevision,
+				expectedVersion: 0,
+				requestToken: String(index + 1).repeat(64),
+				decision: { action: "approve" },
+			}),
+		).toMatchObject({ status: "approved" });
+	}
+	function token() {
+		const result = inspect();
+		if (!result?.previewToken) throw new Error("Missing replacement preview");
+		return result.previewToken;
+	}
+	const save = (action: "replace" | "withdraw", previewToken: string) =>
+		reviewReplacement(store, REPO, {
+			kind: "confirmReplacement",
+			...selection,
+			action,
+			previewToken,
+		});
+	return { inspect, token, save, ...selection };
+}
+
+it("requires a directed decision and a fresh withdrawal after approvals change", async () => {
+	const pair = await replacementFixture();
+	const edges = () =>
+		store.db.prepare("SELECT count(*) FROM learning_claim_relationships").pluck().get();
+	expect(pair.inspect()).toMatchObject({
+		action: "replace",
+		replacement: { excerpt: "Use the new wrapper." },
+		original: { excerpt: EXCERPT },
+	});
+	expect(
+		reviewReplacement(store, REPO, {
+			kind: "previewReplacement",
+			replacement: pair.original,
+			original: pair.replacement,
+		}),
+	).toBeNull();
+	expect(
+		reviewReplacement(store, REPO, {
+			kind: "previewReplacement",
+			replacement: pair.replacement,
+			original: pair.replacement,
+		}),
+	).toBeNull();
+	const replace = pair.token();
+	expect(pair.save("withdraw", replace)).toBeNull();
+	expect(edges()).toBe(0);
+	expect(pair.save("replace", replace)).toMatchObject({ saved: true });
+	expect(edges()).toBe(1);
+	store.close();
+	store = open();
+	expect(pair.save("replace", replace)).toBeNull();
+	const withdraw = pair.token();
+	expect(
+		beginLearningReview(store, REPO).recordDecision({
+			displayRevision: pair.original,
+			expectedVersion: 1,
+			requestToken: "c".repeat(64),
+			decision: { action: "undo" },
+		}),
+	).not.toBeNull();
+	expect(pair.save("withdraw", withdraw)).toBeNull();
+	expect(pair.save("withdraw", pair.token())).toMatchObject({ saved: true });
+	expect(pair.inspect()).toBeNull();
+	expect(
+		store.db.prepare("SELECT generation,active FROM project_learning_replacements").get(),
+	).toEqual({ generation: 2, active: 0 });
+});
+
+it.each(["replace", "withdraw"] as const)("rejects a stale owner's %s preview", async (action) => {
+	ensureLocalIdentitySwitchSchema(store.db);
+	const generation = store.db.prepare(`INSERT INTO local_identity_generation
+		(id,actor_id,generation,updated_at) VALUES(1,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET actor_id=excluded.actor_id,generation=excluded.generation`);
+	generation.run(store.actorId, 1, CLOCK);
+	const pair = await replacementFixture();
+	if (action === "withdraw")
+		expect(pair.save("replace", pair.token())).toMatchObject({ saved: true });
+	const token = pair.token();
+	generation.run("another", 2, CLOCK);
+	generation.run(store.actorId, 3, CLOCK);
+	expect(pair.save(action, token)).toBeNull();
+	expect(pair.inspect()).toBeNull();
+	expect(
+		store.db.prepare("SELECT generation,active FROM project_learning_replacements").all(),
+	).toEqual(action === "withdraw" ? [{ generation: 1, active: 1 }] : []);
+});
+
+it("rejects replacement across incompatible tools", async () => {
+	const pair = await replacementFixture("other");
+	expect(pair.inspect()).toBeNull();
+});
+
+it.each(["ignore", "invalidate"])("rolls back the entire replacement on %s", async (failure) => {
+	const pair = await replacementFixture();
+	const token = pair.token();
+	if (failure === "ignore") {
+		store.db.exec(`CREATE TEMP TRIGGER interrupt_decision BEFORE INSERT ON project_learning_replacements
+			BEGIN SELECT RAISE(IGNORE); END`);
+	} else {
+		store.db.exec(`CREATE TEMP TRIGGER invalidate_decision AFTER INSERT ON project_learning_replacements
+			BEGIN DELETE FROM learning_claim_relationships WHERE from_revision_id=NEW.from_revision_id; END`);
+	}
+	expect(() => pair.save("replace", token)).toThrow("learning_replacement_conflict");
+	expect(store.db.prepare("SELECT count(*) FROM learning_claim_relationships").pluck().get()).toBe(
+		0,
+	);
+	expect(store.db.prepare("SELECT count(*) FROM project_learning_replacements").pluck().get()).toBe(
+		0,
+	);
+	store.close();
+	store = open();
+	expect(pair.save("replace", token)).toMatchObject({ saved: true });
+});
 
 it("rolls back the claim and checkpoint when a review dependency cannot be stored", async () => {
 	confirm(input());
