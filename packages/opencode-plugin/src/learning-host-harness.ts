@@ -1,0 +1,601 @@
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import {
+	copyFileSync,
+	cpSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
+import { userInfo } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const plugin = fileURLToPath(new URL("../", import.meta.url));
+const cli = join(plugin, "node_modules/@opencode/cli/bin/opencode.exe");
+const execute = promisify(execFile);
+
+// Standalone still reads machine policy outside HOME. Never start a host
+// that could initialize unrelated plugins or MCP servers during this test.
+function externalSources() {
+	if (process.platform === "linux") return ["/etc/opencode"];
+	if (process.platform === "win32") return ["C:\\ProgramData\\opencode"];
+	if (process.platform !== "darwin") throw new Error("Cannot isolate OpenCode on this platform");
+	const managed = "/Library/Managed Preferences";
+	const policy = "ai.opencode.managed.plist";
+	return [
+		"/Library/Application Support/opencode",
+		join(managed, policy),
+		join(managed, userInfo().username, policy),
+	];
+}
+
+function run(
+	binary: string,
+	args: string[],
+	options: { cwd: string; env: NodeJS.ProcessEnv; timeout: number },
+) {
+	try {
+		for (const source of externalSources()) {
+			if (lstatSync(source, { throwIfNoEntry: false }))
+				throw new Error("External configuration present");
+		}
+	} catch (cause) {
+		throw new Error("Cannot isolate OpenCode from system or managed configuration", { cause });
+	}
+	return execute(binary, args, options);
+}
+type Command = "configure-validation" | "select-test-suite" | "run-tests";
+interface Observation {
+	sessionID: string;
+	operation: Command | null;
+	directory: string;
+	ci: boolean;
+}
+type SessionCreated = (session: Pick<Observation, "sessionID" | "directory">) => void;
+
+function stage(root: string, baseURL: string, fixture = "learning-host-shadow.fixture.mjs") {
+	const sdk = realpathSync(join(plugin, "node_modules/@opencode/plugin"));
+	const scope = join(root, "node_modules/@opencode");
+	mkdirSync(scope, { recursive: true });
+	symlinkSync(sdk, join(scope, "plugin"), "junction");
+	symlinkSync(realpathSync(join(sdk, "../ai")), join(scope, "ai"), "junction");
+	mkdirSync(join(root, "shadow"));
+	mkdirSync(join(root, ".opencode/lib"), { recursive: true });
+	copyFileSync(join(plugin, "src", fixture), join(root, "shadow/index.js"));
+	const ownership = ".opencode/lib/v2-session-location.js";
+	copyFileSync(join(plugin, ownership), join(root, ownership));
+	writeFileSync(
+		join(root, "opencode.json"),
+		JSON.stringify({
+			plugins: ["./shadow"],
+			model: { providerID: "contract", model: "contract-model" },
+			providers: {
+				contract: {
+					package: "@opencode/ai/providers/openai-compatible",
+					settings: { apiKey: baseURL, baseURL, provider: "contract" },
+					models: {
+						"contract-model": {
+							modelID: "contract-model",
+							limit: { context: 200000, output: 8192 },
+						},
+					},
+				},
+			},
+		}),
+	);
+}
+
+function localCompletion(response: ServerResponse) {
+	response.writeHead(200, { "Content-Type": "text/event-stream" });
+	for (const choice of [
+		{ delta: { role: "assistant", content: "ok" }, finish_reason: null },
+		{ delta: {}, finish_reason: "stop" },
+	]) {
+		const chunk = {
+			id: "chatcmpl-shadow",
+			object: "chat.completion.chunk",
+			created: 0,
+			model: "contract-model",
+			choices: [{ index: 0, ...choice }],
+		};
+		response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+	}
+	response.end("data: [DONE]\n\n");
+}
+
+function createdSession(stdout: string, root: string, onCreated?: SessionCreated) {
+	const created = JSON.parse(stdout);
+	const session = created.data ?? created;
+	if (typeof session.id !== "string" || !session.id.trim())
+		throw new Error("Missing OpenCode session");
+	if (onCreated) {
+		if (session.location?.directory !== root || !session.projectID)
+			throw new Error("Unverified OpenCode session location");
+		onCreated({ sessionID: session.id, directory: root });
+	}
+	return session.id as string;
+}
+
+function chatArgs(text: string, resumeID?: string) {
+	const resume = resumeID ? ["--session", resumeID] : [];
+	return ["run", "--standalone", ...resume, "--model", "contract/contract-model", text];
+}
+
+type TestViewer = {
+	home: string;
+	port: number;
+	db: string;
+	config: string;
+	project?: "engine" | "adapter";
+	delivery?: "single" | "retry";
+};
+
+function recallEnvironment({ home, port, db, config, project = "engine" }: TestViewer) {
+	return {
+		CODEMEM_TEST_VIEWER: "1",
+		CODEMEM_VIEWER: "1",
+		CODEMEM_VIEWER_HOST: "127.0.0.1",
+		CODEMEM_VIEWER_PORT: String(port),
+		CODEMEM_VIEWER_AUTO: "0",
+		CODEMEM_BACKEND_UPDATE_POLICY: "off",
+		CODEMEM_RAW_EVENTS: "0",
+		CODEMEM_OPENCODE_NATIVE_TOOLS: "0",
+		CODEMEM_EMBEDDING_DISABLED: "1",
+		CODEMEM_DEVICE_ID: "local",
+		CODEMEM_ACTOR_ID: "synthetic-learning-eval",
+		CODEMEM_CONFIG: config,
+		CODEMEM_DB: db,
+		CODEMEM_PROJECT: project,
+		CODEMEM_INJECT_CONTEXT: "1",
+		CODEMEM_INJECT_SURFACE: "message",
+		CODEMEM_INJECT_TOKEN_BUDGET: "512",
+		// A failed Viewer request cannot fall back to an installed CLI.
+		CODEMEM_RUNNER: join(home, "no-cli"),
+	};
+}
+
+async function invoke(
+	root: string,
+	home: string,
+	url: string,
+	text: string,
+	command: Command | null,
+	optionsForHost: {
+		ci?: boolean;
+		tracePath?: string;
+		onCreated?: SessionCreated;
+		onInbox?: SessionCreated;
+		resumeID?: string;
+		adapterMode?: string;
+		viewer?: TestViewer;
+	},
+) {
+	const env = {
+		...(optionsForHost.viewer && recallEnvironment(optionsForHost.viewer)),
+		...(optionsForHost.adapterMode && { CODEMEM_TEST_ADAPTER: optionsForHost.adapterMode }),
+		...(optionsForHost.onInbox && { CODEMEM_SHADOW_INBOX: "1" }),
+		...(optionsForHost.ci && { CI: "true" }),
+		...(optionsForHost.tracePath && { CODEMEM_SHADOW_EXECUTION: optionsForHost.tracePath }),
+		PATH: process.env.PATH,
+		HOME: home,
+		XDG_CONFIG_HOME: join(home, ".config"),
+		OPENCODE_CONFIG: join(root, "opencode.json"),
+		OPENCODE_DISABLE_PROJECT_CONFIG: "true",
+		OPENCODE_DISABLE_CLAUDE_CODE: "true",
+		OPENCODE_DISABLE_AUTOUPDATE: "true",
+		OPENCODE_DISABLE_MODELS_FETCH: "true",
+		CODEMEM_SHADOW_FIXTURE: url,
+	};
+	const options = { cwd: root, env, timeout: 20000 };
+	if (!command) {
+		await run(cli, chatArgs(text, optionsForHost.resumeID), options);
+		return optionsForHost.resumeID;
+	}
+	const input = {
+		agent: "build",
+		model: { providerID: "contract", id: "contract-model" },
+		location: { directory: root },
+	};
+	const { stdout } = await run(
+		cli,
+		[
+			"api",
+			"--standalone",
+			"session.create",
+			"--param",
+			`location[directory]=${root}`,
+			"--data",
+			JSON.stringify(input),
+		],
+		options,
+	);
+	const id = createdSession(stdout, root, optionsForHost.onCreated);
+	await run(
+		cli,
+		[
+			"api",
+			"--standalone",
+			"POST",
+			`/api/session/${id}/command`,
+			"--data",
+			JSON.stringify({ name: command, text }),
+		],
+		options,
+	);
+	return id;
+}
+
+async function routeCompletion(
+	req: import("node:http").IncomingMessage,
+	res: ServerResponse,
+	provider?: (response: ServerResponse, messages: unknown) => void,
+) {
+	if (!provider || req.url !== "/chat/completions") return localCompletion(res);
+	try {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		// Only perturb the agent turn. Auxiliary requests have no tools.
+		const { tools, messages } = JSON.parse(body);
+		if (Array.isArray(tools) && tools.length) return provider(res, messages);
+		return localCompletion(res);
+	} catch {
+		res.writeHead(400).end();
+	}
+}
+
+function inboxListener(root: string, notify?: SessionCreated) {
+	let id: string | undefined;
+	return {
+		accept(event: Observation, session?: string) {
+			if (
+				!notify ||
+				id ||
+				event.directory !== root ||
+				typeof event.sessionID !== "string" ||
+				!event.sessionID.trim() ||
+				(session && session !== event.sessionID)
+			)
+				throw new Error("Unexpected inbox session");
+			id = event.sessionID;
+			notify({ sessionID: id, directory: root });
+		},
+		verify(session?: string) {
+			if (notify && (!id || id !== session)) throw new Error("No matching owned chat inbox event");
+		},
+	};
+}
+
+function matchesObservation(
+	event: Observation & { digest: string },
+	root: string,
+	digest: string,
+	command: Command | null,
+	session?: string,
+) {
+	return (
+		(!session || session === event.sessionID) &&
+		event.directory === root &&
+		event.digest === digest &&
+		event.operation === command &&
+		typeof event.ci === "boolean" &&
+		typeof event.sessionID === "string" &&
+		!!event.sessionID.trim()
+	);
+}
+
+// One disposable host at a time. Only the synthetic provider and test hook
+// use this loopback listener. Never send retrieved content back to the child.
+function observationServer<T, C extends Command | null>(
+	root: string,
+	text: string,
+	command: C,
+	observe: (event: Observation & { operation: C }) => Promise<T>,
+	provider?: (response: ServerResponse) => void,
+	onInbox?: SessionCreated,
+) {
+	const path = `/shadow/${randomUUID()}`;
+	let observation: Promise<T> | undefined;
+	let session: string | undefined;
+	let complete = false;
+	let listener = inboxListener(root, onInbox);
+	const inboxPath = onInbox && !command ? `${path}/inbox` : null;
+	const digest = createHash("sha256").update(text).digest("hex");
+	const server = createServer(async (req, res) => {
+		const inbox = req.url === inboxPath;
+		if (!inbox && req.url !== path && req.url !== `${path}/done`)
+			return routeCompletion(req, res, provider);
+		try {
+			let body = "";
+			for await (const chunk of req) body += chunk;
+			if (req.url === `${path}/done`) {
+				complete = !!session && session === body;
+				res.writeHead(204).end();
+				return;
+			}
+			const event = JSON.parse(body);
+			if (inbox) {
+				listener.accept(event, session);
+				res.writeHead(204).end();
+				return;
+			}
+			if (observation || !matchesObservation(event, root, digest, command, session))
+				throw new Error("Unexpected observation");
+			session = event.sessionID;
+			observation = observe(event);
+			await observation;
+			res.writeHead(204).end();
+		} catch {
+			res.writeHead(400).end();
+		}
+	});
+	return {
+		server,
+		path,
+		resume() {
+			if (!session || command || !complete) throw new Error("Missing completed chat turn");
+			listener = inboxListener(root, onInbox);
+			observation = undefined;
+			complete = false;
+			return session;
+		},
+		result(id: string | undefined) {
+			listener.verify(session);
+			if (!observation || !complete || ((command || id) && session !== id))
+				throw new Error("Host did not verify session and prompt");
+			return observation;
+		},
+	};
+}
+
+export async function observeHost<T, C extends Command | null>(
+	parent: string,
+	root: string,
+	text: string,
+	command: C,
+	observe: (event: Observation & { operation: C }) => Promise<T>,
+	options: {
+		ci?: boolean;
+		tracePath?: string;
+		provider?: (response: ServerResponse) => void;
+		onCreated?: SessionCreated;
+		onInbox?: SessionCreated;
+		betweenTurns?: (first: T) => Promise<void>;
+	} = {},
+) {
+	const { server, path, result, resume } = observationServer(
+		root,
+		text,
+		command,
+		observe,
+		options.provider,
+		options.onInbox,
+	);
+	try {
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Missing fixture listener");
+		const baseURL = `http://127.0.0.1:${address.port}`;
+		stage(root, baseURL);
+		const home = mkdtempSync(join(parent, "host-"));
+		const turn = async (resumeID?: string) =>
+			result(await invoke(root, home, baseURL + path, text, command, { ...options, resumeID }));
+		const first = await turn();
+		if (!options.betweenTurns) return first;
+		await options.betweenTurns(first);
+		return await turn(resume());
+	} finally {
+		server.closeAllConnections();
+		server.close();
+	}
+}
+
+export type AdapterEvent = {
+	kind: "setup" | "prepare" | "read" | "invalidate" | "stop" | "context" | "dispose";
+	project?: { root: string; canonical: string };
+	sessionID: string;
+	directory: string;
+};
+
+function retryCompletion(response: ServerResponse) {
+	response.writeHead(429, { "Content-Type": "application/json", "Retry-After": "1" });
+	response.end(
+		JSON.stringify({ error: { message: "Temporary rate limit", type: "rate_limit_error" } }),
+	);
+}
+
+// The child loads the shipped adapter. Only the parent owns SQLite. The
+// loopback relay acknowledges calls without returning evidence or memories.
+export async function probeCheckoutAdapter(
+	parent: string,
+	root: string,
+	text: string,
+	scenario: "pending" | "retry" | "startup" | "viewer",
+	receive: (event: AdapterEvent) => void,
+	viewer?: TestViewer,
+) {
+	const outputs: unknown[] = [];
+	const events: AdapterEvent[] = [];
+	const path = `/adapter/${randomUUID()}`;
+	let retry = false;
+	const server = createServer(async (req, res) => {
+		if (req.url !== path)
+			return routeCompletion(req, res, (response, messages) => {
+				outputs.push(messages);
+				if (retry) {
+					retry = false;
+					return retryCompletion(response);
+				}
+				localCompletion(response);
+			});
+		try {
+			let body = "";
+			for await (const chunk of req) body += chunk;
+			const event = JSON.parse(body);
+			if (event.directory !== root || typeof event.sessionID !== "string")
+				throw new Error("Unexpected adapter location");
+			events.push(event);
+			receive(event);
+			res.writeHead(204).end();
+		} catch {
+			res.writeHead(400).end();
+		}
+	});
+	try {
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Missing adapter listener");
+		const base = `http://127.0.0.1:${address.port}`;
+		stage(root, base, "learning-adapter.fixture.mjs");
+		copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
+		cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
+		const turn = async (mode: string) => {
+			retry = scenario !== "pending" && viewer?.delivery !== "single";
+			const start = events.length;
+			await invoke(
+				root,
+				viewer?.home ?? mkdtempSync(join(parent, "host-")),
+				base + path,
+				text,
+				null,
+				{
+					adapterMode: mode,
+					viewer,
+				},
+			);
+			return events.slice(start);
+		};
+		const control = await turn("control");
+		const shadow = await turn(["startup", "viewer"].includes(scenario) ? scenario : "shadow");
+		return { control, shadow, outputs };
+	} finally {
+		server.closeAllConnections();
+		server.close();
+	}
+}
+
+type Finalize = () => Promise<{ text: string; singleUse: boolean }>;
+type RollbackPlan = {
+	root: string;
+	prompt?: string;
+	select: (session: string) => Promise<Finalize>;
+	afterFirst?: () => void;
+};
+
+function rollbackTickets(plan: RollbackPlan, removed: number[]) {
+	let pending: { id: string; finish: Finalize } | undefined;
+	return async (id: string, headers: import("node:http").IncomingHttpHeaders) => {
+		if (headers["x-fixture-directory"] !== plan.root) throw new Error("Unexpected host checkout");
+		const ticket = headers["x-fixture-ticket"];
+		if (ticket) {
+			if (!pending || ticket !== pending.id) throw new Error("Invalid rollback ticket");
+			const { finish } = pending;
+			pending = undefined;
+			return finish();
+		}
+		if (pending) throw new Error("Overlapping host attempts");
+		removed.push(Number(headers["x-fixture-removed"]));
+		pending = { id: randomUUID(), finish: await plan.select(id) };
+		return { ticket: pending.id };
+	};
+}
+
+export async function probeRollback(
+	parent: string,
+	surface: "message" | "system",
+	plan: RollbackPlan,
+) {
+	const { root } = plan;
+	const home = mkdtempSync(join(parent, "host-"));
+	const path = `/rollback/${randomUUID()}`;
+	const outputs: unknown[] = [];
+	let session: string | undefined;
+	const removed: number[] = [];
+	const exchange = rollbackTickets(plan, removed);
+	let failure: unknown;
+	const server = createServer(async (req, res) => {
+		try {
+			if (req.url !== path)
+				return await routeCompletion(req, res, (response, messages) => {
+					outputs.push(messages);
+					if (outputs.length !== 1) return localCompletion(response);
+					plan.afterFirst?.();
+					retryCompletion(response);
+				});
+			let id = "";
+			for await (const chunk of req) id += chunk;
+			session ??= id;
+			if (!id || id !== session) throw new Error("Unexpected rollback session");
+			res.end(JSON.stringify(await exchange(id, req.headers)));
+		} catch (error) {
+			failure = error;
+			res.writeHead(500).end();
+		}
+	});
+	try {
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Missing rollback listener");
+		const base = `http://127.0.0.1:${address.port}`;
+		stage(root, base, "learning-rollback.fixture.mjs");
+		copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
+		cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
+		await invoke(root, home, base + path, plan.prompt ?? "Preserve this ordinary history.", null, {
+			adapterMode: surface,
+		});
+		if (!session) throw new Error("Missing rollback session");
+		await invoke(root, home, base + path, plan.prompt ?? "Resume the earlier task.", null, {
+			adapterMode: surface,
+			resumeID: session,
+		});
+		if (failure) throw failure;
+		return { outputs, removed };
+	} finally {
+		server.closeAllConnections();
+		server.close();
+	}
+}
+
+export async function probeExecution(parent: string, root: string, scenario: "normal" | "retry") {
+	const tracePath = join(parent, randomUUID());
+	const responses: number[] = [];
+	const session = await observeHost(
+		parent,
+		root,
+		"Reply with ok.",
+		null,
+		async (event) => event.sessionID,
+		{
+			tracePath,
+			provider(response) {
+				if (scenario === "retry" && !responses.length) {
+					responses.push(429);
+					return retryCompletion(response);
+				}
+				responses.push(200);
+				localCompletion(response);
+			},
+		},
+	);
+	const events: string[] = [];
+	for (const line of readFileSync(tracePath, "utf8").trim().split("\n")) {
+		const [type, id] = JSON.parse(line);
+		if (id === session) events.push(type);
+	}
+	return { responses, events };
+}
