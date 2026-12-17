@@ -488,64 +488,31 @@ function historyDigest() {
 	return hash.digest("hex");
 }
 
-function adaptivePreference() {
+function setAdaptivePreference({ enabled }: { enabled: boolean }) {
 	const delivery = beginLearningDelivery(store);
-	const read = () => {
-		const value = delivery.preferences({ kind: "preferences" })?.adaptive;
-		if (!value) throw new Error("Missing adaptive learning preference");
-		return value;
-	};
-	return {
-		read,
-		set({ enabled }: { enabled: boolean }) {
-			const result = delivery.preferences({
-				kind: "setAdaptive",
-				enabled,
-				binding: read().binding,
-			});
-			expect(result?.adaptive.enabled).toBe(enabled);
-			return read();
-		},
-	};
-}
-
-function boundFinalization(
-	bound: MemoryStore,
-	binding: string,
-	replay: () => { pack_text: string } | null,
-	text: string,
-) {
-	return () => {
-		if (bound !== store || adaptivePreference().read().binding !== binding) return;
-		const current = replay();
-		if (current?.pack_text === text) return current.pack_text;
-	};
+	const value = delivery.preferences({ kind: "preferences" })?.adaptive;
+	if (!value) throw new Error("Missing adaptive learning preference");
+	const result = delivery.preferences({ kind: "setAdaptive", enabled, binding: value.binding });
+	expect(result?.adaptive.enabled).toBe(enabled);
 }
 
 async function supervisedReplay(probe: Probe, job: ReturnType<typeof jobs>[number]) {
 	const runner = new OfflineTaskRunner();
 	const session = runner.start(store, job[0], job[1]);
 	if (!session) throw new Error("Missing supervised task");
-	const pref = adaptivePreference();
-	const binding = pref.set({ enabled: true }).binding;
+	setAdaptivePreference({ enabled: true });
 	const { baseline, batchMs, batchItems, usefulClaims } = await timedReplayBaseline(frozen, probe);
 	const captured = await automatic(viewer(), probe, session);
 	expect(captured.baseline.identity).toBe(baseline.identity);
-	const replay = () => evaluateOfflineTask(store, captured.attemptId, captured.artifacts, runner);
 	const start = performance.now();
-	const candidate = replay();
+	const candidate = evaluateOfflineTask(store, captured.attemptId, captured.artifacts, runner);
 	const elapsed = performance.now() - start;
 	if (!candidate) throw new Error("Missing supervised replay");
 	expect(score(probe, candidate).obsolete[0]).toBe(0);
-	const finish = boundFinalization(store, binding, replay, candidate.pack_text);
-	expect(finish()).toBe(candidate.pack_text);
 	const historyBefore = historyDigest();
-	pref.set({ enabled: false });
+	setAdaptivePreference({ enabled: false });
 	const off = await automatic(viewer(), probe, randomUUID());
 	expect(off.actual.pack_text).toBe(captured.actual.pack_text);
-	pref.set({ enabled: true });
-	const staleAttemptRejected = finish() === undefined;
-	pref.set({ enabled: false });
 	const { identity, budget } = baseline;
 	// The frozen judge uses a scripted reply. This replay has no model usage or interruptions.
 	const outcome = (items: string[], latencyMs: number, suppressionReviews: string[] = []) => ({
@@ -586,7 +553,8 @@ async function supervisedReplay(probe: Probe, job: ReturnType<typeof jobs>[numbe
 			off: [off.actual.pack_text],
 			historyBefore,
 			historyAfter: historyDigest(),
-			staleAttemptRejected,
+			// Offline replay never reaches the delivery boundary that must reject stale attempts.
+			staleAttemptRejected: false,
 		},
 	};
 }
@@ -670,11 +638,11 @@ function checkScriptedAudits(tasks: SupervisedTasks) {
 		unknownSuppressions: 0,
 		incorrectSuppressions: 0,
 	});
-	expect(report.reasons).toEqual([]);
-	expect(report.verdict).toBe("GO");
+	expect(report.reasons).toEqual(["rollback_unverified"]);
+	expect(report.verdict).toBe("NO GO");
 }
 
-it("feeds chronological replay into blinded supervision and checks rollback without human grades", async () => {
+it("feeds chronological replay into blinded supervision without certifying delivery rollback", async () => {
 	acceptPair(await generatedReviews());
 	await decide("suppress");
 	const tasks = [];
@@ -701,15 +669,15 @@ it("feeds chronological replay into blinded supervision and checks rollback with
 		expect(arm).toMatchObject({ eligible: 6, tasks: 4, missing: 0, ungraded: 4 });
 	expect(report.verdict).toBe("NO GO");
 	expect(report.reasons).toContain("incomplete_evidence");
-	expect(report.reasons).not.toContain("rollback_unverified");
+	expect(report.reasons).toContain("rollback_unverified");
 	const [first] = tasks;
 	expect(() =>
 		createSupervisedPilot([{ ...first, batch: { ...first.batch, budget: 511 } }]),
 	).toThrow("Unmatched");
-	const stale = { ...first.rollback, staleAttemptRejected: false };
-	expect(createSupervisedPilot([{ ...first, rollback: stale }]).finish().reasons).toContain(
-		"rollback_unverified",
-	);
+	for (const task of tasks) {
+		expect(task.rollback.staleAttemptRejected).toBe(false);
+		expect(task.rollback.historyAfter).toBe(task.rollback.historyBefore);
+	}
 	if (process.env.CODEMEM_LEARNING_EXPORT_REVIEW === "1") {
 		const root = join(process.cwd(), ".tmp");
 		mkdirSync(root, { recursive: true });
