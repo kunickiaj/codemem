@@ -597,6 +597,18 @@ is unchanged. Other processes assemble packs on their own thread, as before.
 
 ### Local learning shadow replay
 
+[ADR 0009](adr/0009-continuous-learning-and-adaptive-recall.md) separates
+learning from delivery. The device-wide **Adaptive learning** switch defaults to off. When it is on,
+ordinary maintenance prepares reviews only from explicit local confirmation
+receipts. A review decision does not create a receipt, enable recall, write an
+instruction, or enable delivery.
+
+Supervised extraction and pack comparison require explicit in-process
+injection. No CLI flag, configuration file, or environment variable enables
+them. The checkout shadow client is an internal evaluation path: it can prepare
+and compare a candidate with a baseline, but it does not pass candidate facts
+or text to prompt recall and never replaces a delivered pack.
+
 Internal evaluations can call `replayLearningShadowPack` with an actual baseline pack,
 the exact recorded repository identity, current checkout conditions, and a working set
 of recorded file paths. Replay can add a verified claim outside the baseline's top
@@ -629,7 +641,8 @@ claim graph from accepted seeds. It limits that graph to 128 revisions and 256
 relationships, and accepts up to 32 working-set paths. An incomplete or oversized
 graph, competing active applicability versions, or a condition or proof that expires
 during assembly prevents a shadow result.
-The verifier currently has synthetic test fixtures only. Replay supports one local
+Replay can verify local confirmation receipts and explicit replacement decisions.
+It supports one local
 repository and does not write usage, cache output, or feed any production transport.
 
 The [frozen comparison](../packages/core/src/learning-shadow.eval.test.ts) did
@@ -641,12 +654,49 @@ Text similarity alone cannot prove that the replacement also applies to the copy
 The evaluation checks pack contents before delivery. It cannot measure what an
 agent used or whether a later correction was necessary.
 
+Offline replay cannot test whether delivery rejects a stale attempt. It reports
+`staleAttemptRejected: false`, so the supervised result is **NO GO** with
+`rollback_unverified` even if every scripted removal succeeds.
+
 A separate synthetic replay gives the copied passage the original interaction
 ID and verifies that the version 2 change applies to both passages. Both
 manual instructions then disappear on version 2 and remain on version 1.
 Without the second replacement proof, the copy survives. The fixture supplies
 that proof separately. A Viewer confirmation alone cannot provide it, so the
 original pilot decision stands.
+
+### Confirm source evidence and replacements
+
+In **Learning**, a user can preview and confirm one exact passage from a memory
+revision as a request or correction. The confirmation records local evidence
+and its conditions. It does not attribute the historical memory to the user,
+approve a lesson, or change live recall.
+
+The Viewer can also preview two approved lessons as a replacement pair. The
+preview shows both passages, revisions, and conditions. Confirming a pair
+records a local relationship for shadow replay only. Withdrawing the pair keeps
+both passages and requires a fresh preview. Changes to either review, expiry,
+or source access invalidate the preview.
+
+### Offline task and checkout evidence
+
+The supervised offline task runner begins a local configuration or test-selection job
+before retrieval, binds that job to one session, and rechecks the checkout and
+installed tool before it returns a candidate. An ordinary context observation
+supplies no operation and cannot authorize a later turn.
+
+The paired evaluation keeps its captured HTTP packs unchanged when task evidence
+is absent. Its task-aware candidate uses separately supplied jobs, checkout
+registrations, and installations. Those fixtures do not give the live HTTP
+integration trusted task evidence, so ordinary recall remains in use.
+
+### Conditions when the task is unknown
+
+ADR 0009 permits future conditional current guidance only when a verified
+replacement matches the known checkout conditions and the rendered guidance
+retains its task and conditions. The task is not inferred from historical
+sessions. Current automatic recall has no such trusted task input and remains
+outside that delivery path.
 
 ### Local review interruptions
 
@@ -694,6 +744,26 @@ and two exact repository identities. The destination must match the task,
 tool, version and environment, and a local exception takes precedence. The
 test checks 22 denials plus a baseline without consent. It creates no live
 grants and never sends the result to an agent.
+
+### Local Viewer comparison
+
+Open an approved lesson in **Learning** and select a different destination
+under **Cross-project comparison**. The Viewer requires a single undisputed
+claim with a task, tool, version and environment. It excludes branch-specific,
+amended and narrowed lessons. For a generated lesson, the Viewer also checks
+the confirmation and excludes claims with additional evidence. The worker's
+own copy of the confirmed passage counts once.
+
+For a project-specific lesson, choose **Preview applicability** and check the
+source, destination, passage and conditions. **Confirm applicability** records
+your judgment for this view only. The lesson keeps its original project scope.
+
+Choose **Preview comparison** to check the direction, revision and validity
+dates. **Confirm for this comparison** shows the passage that would be added
+if all conditions matched. Each step rechecks the owner, lesson and project list.
+**Revoke consent** removes the simulated addition. **Revoke applicability**
+clears both decisions. Leaving the lesson or losing the destination also clears
+both. The Viewer does not save either decision, share the passage or change recall.
 
 ### Maintenance for explicit confirmations
 

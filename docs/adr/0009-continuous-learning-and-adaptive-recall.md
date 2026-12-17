@@ -96,9 +96,13 @@ marker. Reject replay of erased events. Erasure takes priority over history.
    or unknown origin. If separation fails, omit that item
    from automatic context and offer it for historical inspection.
    Clients may supply new optional branch and tool version fields from the
-   current checkout. Include them in cache keys. When required facts are
-   missing, label both alternatives with their conditions if space permits
-   or omit the pair. Never infer the current version from the historical session.
+   current checkout. Include them in cache keys. If only the task is unknown
+   and a verified replacement matches the known checkout conditions, show
+   the current guidance with its task and conditions attached. Keep any
+   independently verified rationale. Omit the guidance if the label would
+   be lost. For other missing facts, label both alternatives with their
+   conditions if space permits or omit the pair. Never infer the current
+   version from the historical session.
 5. Apply the same decision to summaries, timeline entries, compressed output
    and cached packs before handoff. Keep explicit history lookup available
    with validity and provenance. No new model call runs on the prompt path.
@@ -114,6 +118,12 @@ Let users correct a claim, undo suppression, narrow scope, snooze, dismiss or
 approve a specific revision. Show a diff and require separate confirmation
 before writing an instruction file. Recheck the target and revision first.
 Approval never overrides higher-priority instructions.
+
+Approving two passages does not say that one replaces the other. Let the
+user preview the approved correction and original side by side, including
+their revisions and conditions. Only a separate confirmation records which
+passage replaces which. Let the user withdraw that decision after a fresh
+preview without deleting either passage.
 
 | Situation | Delivery |
 | --- | --- |
