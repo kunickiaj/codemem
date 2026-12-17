@@ -7,7 +7,12 @@ import {
 	createLearningShadowMaintenance,
 	type LearningMaintenanceClock,
 } from "./learning-shadow-maintenance.js";
-import { CONFIRMATION_PROCESSOR, idleScanPosition } from "./learning-shadow-worker.js";
+import {
+	CONFIRMATION_PROCESSOR,
+	type DiskExtraction,
+	idleScanPosition,
+	runStandingExtractionPass,
+} from "./learning-shadow-worker.js";
 import {
 	beginPackDelivery,
 	type PackDeliveryGuard,
@@ -154,13 +159,71 @@ async function processProject(
 	}
 }
 
+function diskExtractionSchedule(
+	store: PackDeliveryStore,
+	clock: LearningMaintenanceClock,
+	signal: AbortSignal,
+	extract: DiskExtraction | undefined,
+) {
+	if (!extract) return;
+	const cooldowns = new Map<string, number>();
+	let nextProject = 0;
+	return async () => {
+		const now = clock.now();
+		for (const [owner, until] of cooldowns) if (until <= now) cooldowns.delete(owner);
+		// An owner stamp includes the repository. Rotate only among projects ready to run.
+		const ready = enabledProjects(store).filter(
+			({ owner, repository }) =>
+				typeof repository === "string" && repository.trim() && !cooldowns.has(owner),
+		);
+		if (!ready.length) return;
+		const index = nextProject % ready.length;
+		nextProject = (index + 1) % ready.length;
+		const project = ready[index];
+		if (!project || signal.aborted || store.db.inTransaction) return;
+		const coolDown = () => cooldowns.set(project.owner, clock.now() + 60_000);
+		const result = await runStandingExtractionPass(store, {
+			...project,
+			extract,
+			signal,
+			now: () => clock.now(),
+		}).catch((error: unknown) => {
+			// A thrown save can leave no checkpoint even after a provider call.
+			coolDown();
+			throw error;
+		});
+		// These failures leave no durable retry deadline. Start the delay at completion.
+		if (
+			result === "save_busy" ||
+			result === "preflight_unavailable" ||
+			result === "deadline_after_dispatch"
+		)
+			coolDown();
+	};
+}
+
+// An identity transition retires this pass, not the supervisor.
+function projectPassOwner(store: PackDeliveryStore, signal: AbortSignal) {
+	if (signal.aborted || store.db.inTransaction || !store.hasCurrentIdentity()) return;
+	const owner = holdOwner(store);
+	owner?.guard.assertCurrent();
+	return owner;
+}
+
 /** Discover opt-ins and confirmations even when the Viewer runs in another process. */
-export function createProjectLearningMaintenance(store: PackDeliveryStore, runtime: Runtime = {}) {
+export function createProjectLearningMaintenance(
+	store: PackDeliveryStore,
+	runtime: Runtime & {
+		/** Only an explicit supervised disk host replaces receipt preparation with extraction. */
+		extract?: DiskExtraction;
+	} = {},
+) {
 	const clock = runtime.clock ?? systemClock;
 	const controller = new AbortController();
 	const signal = runtime.signal
 		? AbortSignal.any([runtime.signal, controller.signal])
 		: controller.signal;
+	const extraction = diskExtractionSchedule(store, clock, signal, runtime.extract);
 	let cancel: (() => void) | undefined;
 	let active: Promise<void> | undefined;
 	type Failure = { delay: number; retryAt: number };
@@ -182,11 +245,9 @@ export function createProjectLearningMaintenance(store: PackDeliveryStore, runti
 		}
 	}
 	async function pass() {
-		if (signal.aborted || store.db.inTransaction || !store.hasCurrentIdentity()) return;
-		// An identity transition retires this pass, not the supervisor.
-		const owner = holdOwner(store);
+		const owner = projectPassOwner(store, signal);
 		if (!owner) return;
-		owner.guard.assertCurrent();
+		if (extraction) return extraction();
 		// Only a complete pass can distinguish retired projects from unvisited ones.
 		const retired = new Set(failures.keys());
 		for (const project of enabledProjects(store)) {
@@ -199,7 +260,7 @@ export function createProjectLearningMaintenance(store: PackDeliveryStore, runti
 		for (const key of retired) failures.delete(key);
 	}
 	function schedule(delay: number) {
-		if (signal.aborted || cancel || active) return;
+		if (signal.aborted || cancel || active || (extraction && store.db.memory)) return;
 		cancel = clock.schedule(delay, async () => {
 			cancel = undefined;
 			active = pass();
