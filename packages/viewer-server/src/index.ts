@@ -30,6 +30,7 @@ import { accountLearningRoutes } from "./routes/account-learning.js";
 import { accountOperationRoutes } from "./routes/account-operations.js";
 import { accountOwnerRecoveryRoutes } from "./routes/account-owner-recovery.js";
 import { accountStatusRoutes } from "./routes/account-status.js";
+import { type CheckoutShadowOptions, checkoutShadowRoutes } from "./routes/checkout-shadow.js";
 import { type ConfigRouteOptions, configRoutes } from "./routes/config.js";
 import { enrolledDeviceBlockRoutes } from "./routes/device-block-enrolled.js";
 import { removedDeviceBlockRoutes } from "./routes/device-block-removed.js";
@@ -178,6 +179,8 @@ export { VERSION };
  * Exported for testing — pass a custom store factory to inject test DBs.
  */
 export interface AppOptions extends SyncAppOptions {
+	/** Internal evaluation only. The store owner aborts before closing its connection. */
+	checkoutShadow?: CheckoutShadowOptions;
 	/** @internal Test preview only. Requires an actual loopback bind and no account surface. */
 	spacePlacementPreview?: boolean;
 	/**
@@ -246,11 +249,17 @@ export interface AppOptions extends SyncAppOptions {
 function registerThinHostRoutes(
 	app: Hono,
 	storeFactory: () => MemoryStore,
-	call: MemoryToolCallFn | undefined,
+	opts?: AppOptions,
 ): void {
+	const call = opts?.memoryToolCall;
 	if (call) app.route("/", memoryToolCallRoutes(storeFactory, call));
 	const capabilities = call ? [MEMORY_TOOL_CALL_CAPABILITY] : [];
-	app.route("/", packTransportRoutes(storeFactory, { capabilities }));
+	const checkout =
+		opts?.checkoutShadow && opts.viewerAuthority
+			? checkoutShadowRoutes(storeFactory, opts.viewerAuthority, opts.checkoutShadow)
+			: undefined;
+	if (checkout) app.route("/", checkout.app);
+	app.route("/", packTransportRoutes(storeFactory, { capabilities, checkout: checkout?.snapshot }));
 }
 
 function registerStaticRoutes(app: Hono, canPreviewSpacePlacement?: () => boolean): void {
@@ -474,7 +483,7 @@ export function createApp(opts?: AppOptions) {
 	app.route("/", statsRoutes(storeFactory));
 	app.route("/", memoryRoutes(storeFactory));
 	app.route("/", memoryToolRoutes(storeFactory));
-	registerThinHostRoutes(app, storeFactory, opts?.memoryToolCall);
+	registerThinHostRoutes(app, storeFactory, opts);
 	app.route("/", fileContextRoutes(storeFactory));
 	app.route(
 		"/",
