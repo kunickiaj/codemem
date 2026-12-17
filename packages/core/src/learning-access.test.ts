@@ -20,6 +20,7 @@ import { createComparisonMaintenance } from "./learning-comparison-maintenance.j
 import { beginComparisonStore } from "./learning-comparison-store.js";
 import { verifyComparisonSuccessors } from "./learning-comparison-verification.js";
 import { beginLearningJudgments, learningProposal } from "./learning-judgment.js";
+import * as comparisons from "./learning-observation-comparison.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
 import { createObserverComparisonMaintenance } from "./learning-observer-comparison.js";
 import {
@@ -875,6 +876,52 @@ it.each(["grant", "off/on", "earlier", "newer", "runtime", "unavailable"])(
 		expect(store.db.prepare("SELECT * FROM project_learning_comparisons").all()).toEqual([]);
 	},
 );
+
+it("skips unchanged idle walks but notices writes behind the live cursor", async () => {
+	const { start, visit, runtime, run } = observerSchedule();
+	const visits = vi.spyOn(comparisons, "compareNewObservation");
+	let now = Date.now();
+	runtime.clock.now = () => now;
+	const runner = start();
+	try {
+		await visit();
+		now += 60_000;
+		await visit();
+		await visit();
+		visits.mockClear();
+		now += 60_000;
+		await visit();
+		expect(visits).not.toHaveBeenCalled();
+		store.db.exec(
+			"UPDATE memory_items SET body_text=body_text || ' revised',rev=rev+1 WHERE import_key='new'",
+		);
+		now += 60_000;
+		await visit();
+		expect(run).toHaveBeenCalledTimes(2);
+	} finally {
+		await runner.stop();
+	}
+});
+
+it("keeps retrying failed preflight even without a database change", async () => {
+	const { start, visit, runtime, prepare, run } = observerSchedule();
+	prepare.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+	let now = Date.now();
+	runtime.clock.now = () => now;
+	const runner = start();
+	try {
+		await visit();
+		now += 60_000;
+		await visit();
+		await visit();
+		expect(run).not.toHaveBeenCalled();
+		now += 60_000;
+		await visit();
+		expect(run).toHaveBeenCalledTimes(1);
+	} finally {
+		await runner.stop();
+	}
+});
 
 it("expires in-flight answers and retries on the scheduler's wall clock", async () => {
 	const { runtime, start, visit, run, prepare } = observerSchedule();

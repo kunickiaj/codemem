@@ -19,12 +19,14 @@ export function createComparisonMaintenance(store: PackDeliveryStore, options: S
 	const controller = new AbortController();
 	const signal = AbortSignal.any([controller.signal, grant, options.signal]);
 	if (signal.aborted) return;
-	const request = { ...options, signal, wallTime: () => clock.now() };
+	const idle = idleScan(store);
+	const compare = observePreparation(options.compare, idle.invalidate);
+	const request = { ...options, compare, signal, wallTime: () => clock.now() };
 	const access = beginLearningAccess(store, repository);
 	const enabled = store.db.prepare(
 		"SELECT 1 FROM local_adaptive_learning WHERE id=1 AND enabled=1 AND version=?",
 	);
-	const next = comparisonCursor(access, clock, [since, 0]);
+	const next = comparisonCursor(access, clock, [since, 0], idle);
 	let cancel: (() => void) | undefined;
 	let active: Promise<void> | undefined;
 
@@ -48,6 +50,7 @@ export function createComparisonMaintenance(store: PackDeliveryStore, options: S
 			try {
 				await active;
 			} catch {
+				idle.invalidate();
 				if (!signal.aborted) onError();
 			} finally {
 				active = undefined;
@@ -65,10 +68,53 @@ export function createComparisonMaintenance(store: PackDeliveryStore, options: S
 	};
 }
 
+// A preflight can time out or lose permission before any lease is written.
+function observePreparation(
+	compare: Schedule["compare"],
+	invalidate: () => void,
+): Schedule["compare"] {
+	if (typeof compare === "function") return compare;
+	return {
+		current() {
+			const current = compare.current();
+			if (!current) invalidate();
+			return current;
+		},
+		prepare(signal) {
+			invalidate();
+			return compare.prepare(signal);
+		},
+	};
+}
+
+function idleScan({ db }: PackDeliveryStore) {
+	// data_version covers other connections. total_changes covers our own writes.
+	// Remember the start of the walk so concurrent changes force another pass.
+	const stamp = db
+		.prepare<[], string>("SELECT total_changes() || ':' || data_version FROM pragma_data_version")
+		.pluck();
+	const pending = db.prepare(
+		"SELECT 1 FROM project_learning_comparisons WHERE result_json IS NULL AND attempts<3 LIMIT 1",
+	);
+	let previous: string | undefined;
+	return {
+		invalidate() {
+			previous = undefined;
+		},
+		due() {
+			const current = stamp.get();
+			if (current && previous === current && !pending.get()) return false;
+			previous = current;
+			return true;
+		},
+	};
+}
+
 function comparisonCursor(
 	access: ReturnType<typeof beginLearningAccess>,
 	clock: LearningMaintenanceClock,
 	start: LearningScanPosition,
+	idle: ReturnType<typeof idleScan>,
 ) {
 	let after = start;
 	let revisit = start;
@@ -81,6 +127,10 @@ function comparisonCursor(
 			return row;
 		}
 		if (clock.now() < rescanAt) return;
+		if (revisit === start && !idle.due()) {
+			rescanAt = clock.now() + 60_000;
+			return;
+		}
 		const previous = access.nextRevision(revisit);
 		if (!previous) {
 			revisit = start;
