@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	cpSync,
 	lstatSync,
@@ -29,6 +29,7 @@ import {
 } from "../../../core/src/learning-confirmation.js";
 import { createLearningConfirmationMaintenance } from "../../../core/src/learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "../../../core/src/learning-confirmation-store.js";
+import { beginLearningDelivery } from "../../../core/src/learning-delivery.js";
 import { OfflineTaskRunner, offlineManifest } from "../../../core/src/learning-offline-task.js";
 import {
 	evaluateOfflineTask,
@@ -41,6 +42,8 @@ import {
 	replayProbes,
 	scoreReplay,
 	seedReplay,
+	snapshot,
+	timedReplayBaseline,
 } from "../../../core/src/learning-replay-fixtures.js";
 import {
 	attestFrozenActs,
@@ -57,6 +60,7 @@ import {
 	replayConfirmedShadowPack,
 	replayLearningShadowPack,
 } from "../../../core/src/learning-shadow-replay.js";
+import { createSupervisedPilot } from "../../../core/src/learning-supervised.eval.js";
 import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
 import { createApp } from "../index.js";
 
@@ -161,6 +165,7 @@ async function automatic(
 	beginAttemptCapture(store.db, attemptId, session);
 	const trace = vi.spyOn(store, "buildMemoryPackWithTraceAsync");
 	try {
+		const started = performance.now();
 		const response = await app.request(`${origin}/api/pack`, {
 			method: "POST",
 			headers: { host, origin, "Content-Type": "application/json" },
@@ -176,6 +181,7 @@ async function automatic(
 		});
 		expect(response.status).toBe(200);
 		const actual = await response.json();
+		const baselineMs = performance.now() - started;
 		expect(trace).toHaveBeenCalledTimes(1);
 		expect(trace.mock.calls[0][5]).toEqual({ source: "opencode", hostSessionId: session });
 		const artifacts = await trace.mock.results[0].value;
@@ -191,7 +197,7 @@ async function automatic(
 			obsolete: [Number(probe.id === "current"), Number(probe.id !== "maintenance")],
 		});
 		expect(actual.metrics.pack_tokens).toBeLessThanOrEqual(512);
-		return { actual, artifacts, baseline, attemptId };
+		return { actual, artifacts, baseline, attemptId, baselineMs };
 	} finally {
 		trace.mockRestore();
 	}
@@ -465,6 +471,221 @@ function jobs() {
 		[adapter, "select-test-suite"],
 	] as const;
 }
+
+function historyDigest() {
+	const tables = [
+		"memory_items",
+		"project_learning_confirmations",
+		"project_learning_replacements",
+		"project_learning_corrections",
+	];
+	const hash = createHash("sha256");
+	for (const table of tables) {
+		const records = store.db.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all();
+		expect(records.length).toBeGreaterThan(0);
+		hash.update(JSON.stringify([table, records]));
+	}
+	return hash.digest("hex");
+}
+
+function setAdaptivePreference({ enabled }: { enabled: boolean }) {
+	const delivery = beginLearningDelivery(store);
+	const value = delivery.preferences({ kind: "preferences" })?.adaptive;
+	if (!value) throw new Error("Missing adaptive learning preference");
+	const result = delivery.preferences({ kind: "setAdaptive", enabled, binding: value.binding });
+	expect(result?.adaptive.enabled).toBe(enabled);
+}
+
+async function supervisedReplay(probe: Probe, job: ReturnType<typeof jobs>[number]) {
+	const runner = new OfflineTaskRunner();
+	const session = runner.start(store, job[0], job[1]);
+	if (!session) throw new Error("Missing supervised task");
+	setAdaptivePreference({ enabled: true });
+	const { baseline, batchMs, batchItems, usefulClaims } = await timedReplayBaseline(frozen, probe);
+	const captured = await automatic(viewer(), probe, session);
+	expect(captured.baseline.identity).toBe(baseline.identity);
+	const start = performance.now();
+	const candidate = evaluateOfflineTask(store, captured.attemptId, captured.artifacts, runner);
+	const elapsed = performance.now() - start;
+	if (!candidate) throw new Error("Missing supervised replay");
+	expect(score(probe, candidate).obsolete[0]).toBe(0);
+	const historyBefore = historyDigest();
+	setAdaptivePreference({ enabled: false });
+	const off = await automatic(viewer(), probe, randomUUID());
+	expect(off.actual.pack_text).toBe(captured.actual.pack_text);
+	const { identity, budget } = baseline;
+	// The frozen judge uses a scripted reply. This replay has no model usage or interruptions.
+	const outcome = (items: string[], latencyMs: number, suppressionReviews: string[] = []) => ({
+		identity,
+		budget,
+		items,
+		latencyMs,
+		suppressionReviews,
+		repeatedCorrections: 0,
+		duplicateInterruptions: 0,
+		inputTokens: 0,
+		outputTokens: 0,
+		chargesUsd: 0,
+		subscriptionEquivalentUsd: null,
+	});
+	const replayEvidence = {
+		brief: {
+			context: `${probe.project} v${probe.version} · ${cutoff.slice(0, 10)}. ${reviewContext[probe.id]}`,
+			titles: snapshot.map(([, , title]) => title),
+		},
+		claims: [...new Set(snapshot.flatMap(([, , , body]) => body.split(/(?<=\.) /)))],
+		baseline: captured.artifacts.response.rendered_items,
+		adaptive: candidate.rendered_items,
+	};
+	return {
+		id: probe.id,
+		prompt: probe.prompt,
+		cutoff,
+		at: new Date().toISOString(),
+		identity,
+		budget,
+		usefulClaims,
+		replay: replayEvidence,
+		baseline: outcome([captured.actual.pack_text], captured.baselineMs),
+		batch: outcome(batchItems, batchMs),
+		adaptive: outcome([candidate.pack_text], captured.baselineMs + elapsed),
+		rollback: {
+			off: [off.actual.pack_text],
+			historyBefore,
+			historyAfter: historyDigest(),
+			// Offline replay never reaches the delivery boundary that must reject stale attempts.
+			staleAttemptRejected: false,
+		},
+	};
+}
+
+const checkContext =
+	"You are configuring the engine’s validation check for the installed version. The setup notes describe v1. The release notes describe v2. Decide how to enable validation and when to run it relative to prompt generation.";
+const reviewContext = {
+	current: checkContext,
+	maintenance: checkContext,
+	correction:
+		"You changed the engine. Decide which tests to run first. The engine and adapter have separate test policies.",
+	exception:
+		"You changed the adapter. Decide which tests to run first. The engine and adapter have separate test policies.",
+};
+
+type SupervisedTasks = Awaited<ReturnType<typeof supervisedReplay>>[];
+
+function scriptedGrades(tasks: SupervisedTasks) {
+	const pilot = createSupervisedPilot(tasks);
+	for (const card of pilot.cards) {
+		const probe = replayProbes.find((item) => item.id === card.task);
+		if (!probe) throw new Error("Missing frozen probe");
+		const items = card.items.map((excerpt) => {
+			if (card.claims.includes(excerpt)) return { grade: "useful", claim: excerpt };
+			if (scoreReplay(probe, excerpt).obsolete[0]) return { grade: "obsolete" };
+			return { grade: "irrelevant" };
+		});
+		pilot.record({ id: card.id, items });
+	}
+	const audits = pilot.openAudits();
+	const removed = audits.flatMap((audit) => audit.losses);
+	expect(removed.some((part) => part.excerpt === manual)).toBe(true);
+	return { pilot, audits, removed };
+}
+
+function checkScriptedPassageGrades(tasks: SupervisedTasks) {
+	const { pilot, removed } = scriptedGrades(tasks);
+	const report = pilot.finish();
+	expect(report.results.baseline.useful).toBe(6);
+	expect(report.results.adaptive).toMatchObject({
+		useful: 6,
+		obsolete: 0,
+		unknownSuppressions: removed.length,
+	});
+	expect(report.results.baseline.obsolete).toBeGreaterThan(0);
+	expect(report.verdict).toBe("NO GO");
+	expect(report.reasons).toContain("incomplete_evidence");
+}
+
+function checkScriptedAudits(tasks: SupervisedTasks) {
+	const { pilot, audits, removed } = scriptedGrades(tasks);
+	for (const audit of audits) {
+		const card = pilot.cards.find((item) => item.id === audit.id);
+		const row = tasks.find((item) => item.id === card?.task);
+		if (!row) throw new Error("Unmatched scripted audit");
+		expect(audit.references).toEqual(audit.losses.map((loss) => loss.reference));
+		for (const loss of audit.losses) {
+			expect(row.baseline.items.join("\n").slice(loss.start, loss.end)).toBe(loss.excerpt);
+			const source = row.replay.baseline?.find((item) => item.id === loss.source);
+			expect(source?.spans.some((span) => span.start <= loss.start && span.end >= loss.end)).toBe(
+				true,
+			);
+		}
+		// Positive control for the scoring gate only. No human decisions are recorded.
+		pilot.recordAudit({ id: audit.id, suppressions: audit.references.map(() => "verified") });
+	}
+	const report = pilot.finish();
+	expect(report.replayCoverage).toEqual({ tasks: 4, complete: 4, incomplete: 0, wholeItem: 0 });
+	expect(report.records).toHaveLength(12);
+	for (const record of report.records) {
+		const row = tasks.find((item) => item.id === record.task);
+		if (!row) throw new Error("Unmatched replay record");
+		expect(record.outcomeHash).toBe(
+			createHash("sha256").update(JSON.stringify(row[record.arm])).digest("hex"),
+		);
+	}
+	expect(report.results.adaptive).toMatchObject({
+		useful: 6,
+		obsolete: 0,
+		suppressions: removed.length,
+		unknownSuppressions: 0,
+		incorrectSuppressions: 0,
+	});
+	expect(report.reasons).toEqual(["rollback_unverified"]);
+	expect(report.verdict).toBe("NO GO");
+}
+
+it("feeds chronological replay into blinded supervision without certifying delivery rollback", async () => {
+	acceptPair(await generatedReviews());
+	await decide("suppress");
+	const tasks = [];
+	for (const [index, job] of jobs().entries()) {
+		vi.setSystemTime(new Date(`2026-01-${11 + index}T00:00:00.000Z`));
+		tasks.push(await supervisedReplay(replayProbes[index], job));
+	}
+	expect(tasks.map((row) => row.batch.items.length)).toEqual([2, 2, 2, 0]);
+	expect(tasks[0].batch.items.join(" ")).toContain(manual);
+	checkScriptedPassageGrades(tasks);
+	checkScriptedAudits(tasks);
+	const pilot = createSupervisedPilot(tasks);
+	const mixed = pilot.cards.find(
+		(card) =>
+			card.task === "current" && card.items.includes(manual) && card.items.includes(rationale),
+	);
+	expect(mixed).toBeDefined();
+	expect(pilot.cards).toHaveLength(12);
+	expect(JSON.stringify(pilot.cards)).not.toContain("version three");
+	const report = pilot.finish();
+	expect(report.results.adaptive.unknownSuppressions).toBeGreaterThan(0);
+	expect(report.records.every((row) => row.budget === 512)).toBe(true);
+	for (const arm of Object.values(report.results))
+		expect(arm).toMatchObject({ eligible: 6, tasks: 4, missing: 0, ungraded: 4 });
+	expect(report.verdict).toBe("NO GO");
+	expect(report.reasons).toContain("incomplete_evidence");
+	expect(report.reasons).toContain("rollback_unverified");
+	const [first] = tasks;
+	expect(() =>
+		createSupervisedPilot([{ ...first, batch: { ...first.batch, budget: 511 } }]),
+	).toThrow("Unmatched");
+	for (const task of tasks) {
+		expect(task.rollback.staleAttemptRejected).toBe(false);
+		expect(task.rollback.historyAfter).toBe(task.rollback.historyBefore);
+	}
+	if (process.env.CODEMEM_LEARNING_EXPORT_REVIEW === "1") {
+		const root = join(process.cwd(), ".tmp");
+		mkdirSync(root, { recursive: true });
+		const path = join(mkdtempSync(join(root, "review-")), "frozen.json");
+		writeFileSync(path, JSON.stringify(tasks), { flag: "wx", mode: 0o600 });
+		process.stdout.write(`Frozen synthetic review: ${path}\n`);
+	}
+});
 
 async function runOfflineRound(work: ReturnType<typeof jobs>) {
 	store.close();
