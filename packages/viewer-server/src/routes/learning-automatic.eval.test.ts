@@ -2763,7 +2763,7 @@ function readAdaptivePreference() {
 	return value;
 }
 
-async function cacheScenario(reason: (typeof cacheChanges)[number]) {
+async function cacheScenario(reason: (typeof cacheChanges)[number] | "unchanged") {
 	const { root, version, target } = vitestCheckout();
 	await reviewedCheckout(root, version);
 	expect(readAdaptivePreference().enabled).toBe(false);
@@ -2947,6 +2947,92 @@ hostPilot.each(
 		expect(JSON.stringify(outputs[2])).toContain("Resume the earlier task.");
 		expect(JSON.stringify(outputs[2])).toContain("Ordinary retained note.");
 		expect(JSON.stringify(outputs[2])).not.toContain("Expired retained note.");
+	},
+	45000,
+);
+
+// The Viewer consumes its comparison proof once. The fixture separately captures
+// the same assembly for offline replay. Neither result authorizes host delivery.
+async function simulatedHostSelection(root: string, session: string) {
+	const bound = store;
+	const preference = readAdaptivePreference();
+	const read = () => checkoutEvidence(root);
+	const initial = read();
+	if (!preference.enabled || !initial) return;
+	const attempt = randomUUID();
+	const { manager, prepare, pack, onComparison, close } = await checkoutTurns();
+	const trace = vi.spyOn(bound, "buildMemoryPackWithTraceAsync");
+	try {
+		manager.read.mockReturnValue({
+			repositoryIdentity: initial.git.identity,
+			version: initial.version,
+		});
+		await prepare(session);
+		beginAttemptCapture(bound.db, attempt, session);
+		const ordinary = await pack(session, attempt, { probe: replayProbes[0] });
+		expect(trace).toHaveBeenCalledOnce();
+		const comparison = onComparison.mock.calls[0]?.[0];
+		if (!comparison || comparison.candidate.pack_text === ordinary.pack_text) return;
+		expect(onComparison).toHaveBeenCalledOnce();
+		expect(comparison).toMatchObject({ attemptId: attempt, sessionID: session });
+		const artifacts = await trace.mock.results[0].value;
+		return {
+			selected: comparison.candidate.pack_text,
+			recheck() {
+				const current = readAdaptivePreference();
+				if (!current.enabled || current.binding !== preference.binding) return;
+				return replayCheckout(bound, attempt, session, artifacts, initial, read)?.pack_text;
+			},
+		};
+	} finally {
+		trace.mockRestore();
+		await close();
+	}
+}
+
+hostPilot.each(
+	[...cacheChanges, "unchanged" as const].flatMap((reason) =>
+		(["message", "system"] as const).map((surface) => ({ reason, surface })),
+	),
+)(
+	"simulated host revalidation on $surface with $reason between selection and finalization",
+	async ({ reason, surface }) => {
+		const scenario = await cacheScenario(reason);
+		const selections: Array<string | undefined> = [];
+		const results: string[] = [];
+		const { outputs } = await probeRollback(directory, surface, {
+			root: scenario.root,
+			prompt: replayProbes[0].prompt,
+			async select(session) {
+				const selection = await simulatedHostSelection(scenario.root, session);
+				const turn = selections.push(selection?.selected);
+				return async () => {
+					if (turn === 2) scenario.withdraw();
+					const replayed = selection?.recheck();
+					const singleUse = !!selection && replayed === selection.selected;
+					const text = singleUse ? selection.selected : await scenario.load(session);
+					results.push(text);
+					return { text, singleUse };
+				};
+			},
+		});
+		expect(selections.slice(0, 2)).toEqual([scenario.candidate, scenario.candidate]);
+		expect(results.map((text) => text === scenario.candidate)).toEqual([
+			true,
+			reason === "unchanged",
+			reason === "unchanged" || reason === "off/on",
+		]);
+		expect(outputs).toHaveLength(3);
+		const role = surface === "message" ? "user" : "system";
+		for (const [index, messages] of outputs.entries()) {
+			if (!Array.isArray(messages)) throw new Error("Missing host messages");
+			const selected = messages.filter((message) => message.role === role);
+			expect(JSON.stringify(selected)).toContain(JSON.stringify(results[index]).slice(1, -1));
+			if (results[index] === scenario.candidate) continue;
+			const body = JSON.stringify(messages);
+			expect(body).not.toContain(JSON.stringify(scenario.candidate).slice(1, -1));
+			if (reason === "access") expect(body).not.toContain(scenario.source);
+		}
 	},
 	45000,
 );
