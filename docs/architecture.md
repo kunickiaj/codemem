@@ -695,14 +695,22 @@ grants and never sends the result to an agent.
 
 ### Maintenance for explicit confirmations
 
-The maintenance runtime is inert for learning unless a trusted in-process caller
-injects `learningConfirmation: { enabled: true, repositoryIdentity }`. No CLI
-flag, configuration file, or environment variable enables it. The repository
-identity must match the local receipt's repository exactly.
+Turn on **Adaptive learning** in the Viewer to prepare pending reviews from
+passages you explicitly confirmed. This device-wide preference defaults to off.
+The maintenance worker checks for changes while running. Turning it off stops
+preparation and preserves existing reviews. Turning it back on starts a new
+pass, even if the previous pass was still running when you switched it off.
+
+The worker discovers projects from local confirmation receipts. For each project
+it checks the current owner and preference version again before committing.
+A trusted in-process caller can instead inject a single repository runner with
+`learningConfirmation: { enabled: true, repositoryIdentity }`. No CLI flag,
+configuration file or environment variable supplies that override.
 
 The runner starts from current confirmation receipts for that repository and
-owner. An identity change ends the runner. Even if the actor returns, a caller
-must provide a fresh injection. The runner uses a separate checkpoint and checks
+owner. An identity change ends that pass. Ordinary maintenance checks the new
+owner on the next pass. An injected runner requires a fresh injection after
+an identity change. The runner uses a separate checkpoint and checks
 that a receipt is still active before reading its source, including on retries.
 Once a receipt expires, review and replay also withhold the recorded passage.
 A periodic sweep picks up receipts added to older memories. Ordinary

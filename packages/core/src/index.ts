@@ -806,6 +806,7 @@ export {
 export { parsePositiveMemoryId, parseStrictInteger } from "./integers.js";
 export {
 	createLearningConfirmationMaintenance,
+	createProjectLearningMaintenance,
 	type LearningConfirmationMaintenanceOptions,
 } from "./learning-confirmation-maintenance.js";
 export { reviewLearning } from "./learning-review.js";
