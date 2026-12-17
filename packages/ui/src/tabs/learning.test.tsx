@@ -476,6 +476,214 @@ const replacementSource = {
 	end: evidence.excerpt.length,
 	scope: replacementScope,
 };
+const adaptiveOn = { ...muted, adaptive: { enabled: true, binding: id } };
+const prefix = "Before testing:\n";
+const standing = {
+	...replacementSource,
+	body: `${prefix}${evidence.excerpt}\nAfter testing, clean up.`,
+	start: prefix.length,
+	end: prefix.length + evidence.excerpt.length,
+	action: "standing_project",
+	previewToken: token,
+};
+
+async function openStanding(response: Response | Promise<Response>) {
+	preferences.mockImplementation(() => json(adaptiveOn));
+	await selectProject();
+	const summary = [...root.querySelectorAll("summary")].find(
+		(node) => node.textContent === "Standing instructions",
+	);
+	const input = summary?.parentElement?.querySelector<HTMLInputElement>('input[name="memoryId"]');
+	if (!summary || !input) throw new Error("Missing standing instruction controls");
+	summary.click();
+	input.value = "42";
+	send.mockReturnValueOnce(response);
+	await act(async () => save(input));
+	return summary;
+}
+
+it.each(["standing_project", "withdraw"])(
+	"shows the confirmed passage in context before submitting only the previewed decision: %s",
+	async (action) => {
+		const summary = await openStanding(json({ ...standing, action }));
+		const withdraw = action === "withdraw";
+		const label = withdraw ? "Withdraw standing instruction" : "Confirm standing instruction";
+		await shown(label);
+		expect(send.mock.calls.at(-1)?.[0]).toEqual({
+			repositoryIdentity,
+			operation: { kind: "previewStanding", memoryId: 42 },
+		});
+		const panel = summary.parentElement;
+		expect(document.activeElement).toBe(panel?.querySelector("h3"));
+		expect(panel?.textContent).toContain("Correction · Memory 42, revision 3");
+		expect(panel?.textContent).toContain(repositoryIdentity);
+		expect(panel?.querySelector("blockquote")?.textContent).toBe(standing.body);
+		expect(panel?.querySelector("mark")?.textContent).toBe(evidence.excerpt);
+		expect([...root.querySelectorAll("details dl dd")].map((node) => node.textContent)).toEqual([
+			"test",
+			"Any branch",
+			"runner",
+			"2",
+			"ci",
+		]);
+		expect(panel?.textContent).toContain(`From ${replacementScope.validFrom} · No expiry`);
+		expect(panel?.textContent).not.toContain(token);
+		send.mockReturnValueOnce(json({ saved: true, action, memoryId: 42 }));
+		await act(async () => press(label));
+		await shown(
+			withdraw ? "Standing instruction withdrawn." : "Standing instruction saved locally.",
+		);
+		expect(send.mock.calls.at(-1)?.[0]).toEqual({
+			repositoryIdentity,
+			operation: { kind: "confirmStanding", memoryId: 42, action, previewToken: token },
+		});
+		expect(panel?.querySelector("mark")).toBeNull();
+		expect(document.activeElement).toBe(summary);
+	},
+);
+
+it.each([
+	{ scope: { ...replacementScope, projectKey: "other" } },
+	{ scope: { ...replacementScope, branch: undefined } },
+	{ scope: { ...replacementScope, tool: " " } },
+	{ scope: { ...replacementScope, validUntil: "invalid" } },
+	{ memoryId: 43 },
+	{ field: "title" },
+	{ body: "different passage" },
+	{ body: standing.body.padEnd(16385) },
+	{ start: 0, end: evidence.excerpt.length },
+	{ action: "replace" },
+	{ origin: "assistant" },
+	{ previewToken: "bad" },
+])("rejects a mismatched or incomplete standing preview (case %#)", async (change) => {
+	await openStanding(json({ ...standing, ...change }));
+	await shown("Could not verify the instruction");
+	expect(root.querySelector("mark")).toBeNull();
+	expect(root.textContent).not.toContain("Confirm standing instruction");
+});
+
+it.each(["conflict", "wrong action", "wrong memory"])(
+	"discards a standing preview on confirmation failure: %s",
+	async (failure) => {
+		const summary = await openStanding(json(standing));
+		await shown("Confirm standing instruction");
+		send.mockReturnValueOnce(
+			json(
+				{
+					saved: true,
+					action: failure === "wrong action" ? "withdraw" : standing.action,
+					memoryId: failure === "wrong memory" ? 43 : 42,
+				},
+				failure === "conflict" ? 409 : 200,
+			),
+		);
+		await act(async () => press("Confirm standing instruction"));
+		await shown("Preview the memory again to check whether the change was saved.");
+		expect(document.activeElement).toBe(summary);
+		expect(root.querySelector("mark")).toBeNull();
+		expect(root.textContent).not.toContain("Confirm standing instruction");
+		expect(
+			send.mock.calls.filter(([{ operation }]) => operation.kind === "confirmStanding"),
+		).toHaveLength(1);
+	},
+);
+
+it.each([
+	{ ...adaptiveOn, ownerBinding: amended },
+	{ ...adaptiveOn, adaptive: { enabled: true, binding: amended } },
+])("discards standing previews when the owner or adaptive version changes: %j", async (next) => {
+	const summary = await openStanding(json(standing));
+	await shown("Confirm standing instruction");
+	await act(async () => {
+		await poll();
+	});
+	expect(summary.isConnected).toBe(true);
+	preferences.mockReturnValueOnce(json(next));
+	await act(async () => {
+		await poll();
+	});
+	expect(summary.isConnected).toBe(false);
+	expect(root.textContent).toContain("Standing instructions");
+	expect(root.textContent).not.toContain("Confirm standing instruction");
+	expect(root.querySelector("mark")).toBeNull();
+});
+
+it("keeps a standing preview open while saving a delivery preference", async () => {
+	const summary = await openStanding(json(standing));
+	await shown("Confirm standing instruction");
+	let finish!: (response: Response) => void;
+	preferences.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(async () => checkbox("Questions").click());
+	expect(summary.isConnected).toBe(true);
+	await act(async () => finish(json(adaptiveOn)));
+	expect(summary.isConnected).toBe(true);
+	expect(root.textContent).toContain("Confirm standing instruction");
+});
+
+it("removes standing instructions as soon as opt-out starts and keeps focus on the switch", async () => {
+	await openStanding(json(standing));
+	await shown("Confirm standing instruction");
+	let finish!: (response: Response) => void;
+	preferences.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	const control = checkbox("Adaptive learning");
+	control.focus();
+	await act(async () => control.click());
+	expect(root.textContent).not.toContain("Standing instructions");
+	await act(async () => finish(json({ ...muted, adaptive: { enabled: false, binding: amended } })));
+	await shown("Adaptive learning is off.");
+	expect(root.textContent).not.toContain("Standing instructions");
+	expect(document.activeElement).toBe(control);
+});
+
+it("preserves focus outside a pending standing preview and cancels without saving", async () => {
+	let finish!: (response: Response) => void;
+	const summary = await openStanding(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	const control = checkbox("Adaptive learning");
+	control.focus();
+	await act(async () => finish(json(standing)));
+	await shown("Confirm standing instruction");
+	expect(document.activeElement).toBe(control);
+	const cancel = [...root.querySelectorAll("button")].find(
+		(button) => summary.parentElement?.contains(button) && button.textContent === "Cancel",
+	);
+	if (!cancel) throw new Error("Missing standing cancel button");
+	await act(async () => cancel.click());
+	expect(document.activeElement).toBe(summary);
+	expect(root.querySelector("mark")).toBeNull();
+	expect(send.mock.calls.at(-1)?.[0].operation.kind).toBe("previewStanding");
+});
+
+it("ignores a late standing preview after changing projects", async () => {
+	let finish!: (response: Response) => void;
+	const summary = await openStanding(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await vi.waitFor(() =>
+		expect(send.mock.calls.at(-1)?.[0].operation.kind).toBe("previewStanding"),
+	);
+	await act(async () => choose("/second/fixture/.git"));
+	await shown("A wrapper lesson");
+	await act(async () => finish(json(standing)));
+	expect(summary.isConnected).toBe(false);
+	expect(root.textContent).toContain("Standing instructions");
+	expect(root.textContent).not.toContain("Confirm standing instruction");
+	expect(root.querySelector("mark")).toBeNull();
+});
+
 const replacementPreview = {
 	action: "replace",
 	previewToken: token,

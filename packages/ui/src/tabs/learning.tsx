@@ -16,6 +16,7 @@ import { PassageCorrections } from "./learning-passages";
 import { LearningPreferenceControls } from "./learning-preferences";
 import { Replacement } from "./learning-replacement";
 import { SourceConfirmation } from "./learning-source";
+import { StandingInstructions } from "./learning-standing";
 import { LearningDetailView, LearningQueue } from "./learning-view";
 
 type Decide = LearningDecisionRequest;
@@ -149,6 +150,12 @@ class LearningTab {
 					repository={this.repository}
 					onConfirmationChange={this.onSourceConfirmationChange}
 				/>
+				{this.preferences.standingBinding && (
+					<StandingInstructions
+						key={`standing:${owner}:${this.preferences.standingBinding}:${this.repository}`}
+						repository={this.repository}
+					/>
+				)}
 			</>
 		);
 	}
