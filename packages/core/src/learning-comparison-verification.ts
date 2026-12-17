@@ -173,24 +173,51 @@ function replayPair(comparisons: ReturnType<typeof beginComparisonStore>, id: st
 
 /** Shadow retrieval hints only. Never suppress a whole observation or render model text. */
 export function verifyComparisonSuccessors(store: PackDeliveryStore, request: Request) {
-	const { grant, seedId, repository } = request;
+	const { grant, repository } = request;
 	if (!isComparisonPilotStore(store) || grant.aborted || store.db.inTransaction) return [];
+	return beginLearningAccess(store, repository).useShadowReads((read) =>
+		verifySeed(store, request, read),
+	);
+}
+
+function verifySeed(store: PackDeliveryStore, request: Request, read: Reads) {
+	const { grant, seedId, repository } = request;
 	const comparisons = beginComparisonStore(store, repository, grant);
-	return beginLearningAccess(store, repository).useShadowReads((read) => {
-		if (!read.memory(seedId)) return [];
-		const rows = store.db
-			.prepare<[number], { id: string }>(`SELECT id FROM project_learning_comparisons
+	if (!read.memory(seedId)) return [];
+	const rows = store.db
+		.prepare<[number], { id: string }>(`SELECT id FROM project_learning_comparisons
 			WHERE to_id=? AND result_json IS NOT NULL ORDER BY id LIMIT 65`)
-			.all(seedId);
-		if (rows.length > 64) return [];
-		const findings: Finding[] = [];
-		for (const { id } of rows) {
-			const pair = replayPair(comparisons, id);
-			if (pair === "corrupt") return [];
-			if (!pair) continue;
-			const finding = verify(read, request, id, pair);
-			if (finding) findings.push(finding);
-		}
-		return resolve(request, findings);
-	});
+		.all(seedId);
+	if (rows.length > 64) return [];
+	const findings: Finding[] = [];
+	for (const { id } of rows) {
+		const pair = replayPair(comparisons, id);
+		if (pair === "corrupt") return [];
+		if (!pair) continue;
+		const finding = verify(read, request, id, pair);
+		if (finding) findings.push(finding);
+	}
+	return resolve(request, findings);
+}
+
+/** The renderer must use the same authorized read for selection and projection. */
+export function workflowSuccessor(store: PackDeliveryStore, request: Request, read: Reads) {
+	if (!isComparisonPilotStore(store) || request.grant.aborted || !store.db.inTransaction)
+		return null;
+	const pending = store.db.prepare(`SELECT 1 FROM project_learning_comparisons
+		WHERE (to_id=? OR from_id=?) AND result_json IS NULL LIMIT 1`);
+	if (pending.get(request.seedId, request.seedId)) return null;
+	const results = verifySeed(store, request, read);
+	const [candidate] = results;
+	if (results.length !== 1 || candidate?.action !== "successor") return null;
+	if (pending.get(candidate.successorId, candidate.successorId)) return null;
+	// This projection supports a single transition. A second change or dispute
+	// targeting the successor needs a full chain decision before it can be shown.
+	if (
+		store.db
+			.prepare("SELECT 1 FROM project_learning_comparisons WHERE to_id=? LIMIT 1")
+			.get(candidate.successorId)
+	)
+		return null;
+	return candidate;
 }
