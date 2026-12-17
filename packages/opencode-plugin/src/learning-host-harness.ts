@@ -491,6 +491,7 @@ type RollbackPlan = {
 	root: string;
 	prompt?: string;
 	select: (session: string) => Promise<Finalize>;
+	releaseAt?: "context" | "http.request";
 	afterFirst?: () => void;
 	beforeProvider?: (messages: unknown) => Promise<unknown>;
 };
@@ -509,7 +510,7 @@ function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 		if (pending) throw new Error("Overlapping host attempts");
 		removed.push(Number(headers["x-fixture-removed"]));
 		pending = { id: randomUUID(), finish: await plan.select(id) };
-		return { ticket: pending.id };
+		return { ticket: pending.id, releaseAt: plan.releaseAt };
 	};
 }
 

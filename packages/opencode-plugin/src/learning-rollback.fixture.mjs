@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin";
+import { registerHttpRecall } from "../.opencode/lib/v2-http-recall.js";
 import { transformV2Context } from "../.opencode/lib/opencode-v2-adapter.js";
 import { __testUtils as runtime } from "../.opencode/lib/runtime.js";
 
@@ -33,6 +34,17 @@ export default Plugin.define({
 	id: "learning-rollback",
 	async setup(ctx) {
 		const surface = process.env.CODEMEM_TEST_ADAPTER;
+		const lifetime = new AbortController();
+		let pending;
+		const http = await registerHttpRecall(ctx, {
+			endpoint: new URL("/chat/completions", process.env.CODEMEM_SHADOW_FIXTURE).href,
+			take(sessionID) {
+				if (pending?.sessionID !== sessionID) return;
+				const turn = pending;
+				pending = undefined;
+				return turn;
+			},
+		}, lifetime.signal);
 		let previous;
 		const hook = await ctx.session.hook("context", async (input) => {
 			let mark = false;
@@ -48,6 +60,7 @@ export default Plugin.define({
 						return response.json();
 					};
 					let ticket;
+					let releaseAt;
 					let finalized;
 					const applied = await runtime.applyInjectedContextToMessages({
 						...options, input: request, output, surface, injectEnabled: true,
@@ -55,10 +68,23 @@ export default Plugin.define({
 						compactionInjectionSkips: new Map(), injectionToastShown: new Set(),
 						resolveInjectQuery: () => "fixture",
 						async buildInjectedContext() {
-							({ ticket } = await exchange({ "x-fixture-removed": String(removed) }));
+							({ ticket, releaseAt } = await exchange({ "x-fixture-removed": String(removed) }));
 							return { attemptId: ticket, refilter: () => finalized };
 						},
 						async beginFinalization() {
+							if (releaseAt === "http.request") {
+								const marker = `pending-context-${crypto.randomUUID()}`;
+								mark = true;
+								finalized = { text: runtime.wrapInjectedContext(marker) };
+								pending = {
+									sessionID: input.sessionID, enabled: true, surface, marker,
+									async release() {
+										const result = await exchange({ "x-fixture-ticket": ticket });
+										return runtime.wrapInjectedContext(result.text);
+									},
+								};
+								return;
+							}
 							const result = await exchange({ "x-fixture-ticket": ticket });
 							mark = result.singleUse;
 							finalized = { text: runtime.wrapInjectedContext(result.text) };
@@ -74,6 +100,10 @@ export default Plugin.define({
 				previous = structuredClone(part);
 			}
 		});
-		return () => hook.dispose();
+		return async () => {
+			lifetime.abort();
+			await http.dispose();
+			await hook.dispose();
+		};
 	},
 });
