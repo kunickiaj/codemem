@@ -2125,6 +2125,31 @@ async function makeRuntimeRecallFixture(
 }
 
 describe("OpenCode 2 retained recall regression coverage", () => {
+	it.each(["message", "system"] as const)(
+		"uses the active question after a checkpoint on %s",
+		async (surface) => {
+			const fixture = await makeRuntimeRecallFixture({ surface });
+			try {
+				const history = `<conversation-checkpoint>\n${"Historical setup.\n".repeat(50)}</conversation-checkpoint>`;
+				for (const [index, prompt] of [
+					"How do I grade proposals?",
+					"Where are reports stored?",
+				].entries()) {
+					await fixture.invokeContext({
+						sessionID: "session-1",
+						system: [],
+						messages: [userMessage("checkpoint", history), userMessage(`user-${index}`, prompt)],
+					});
+					const request = fixture.retrieve.mock.calls[index]?.[0];
+					expect(request?.context).toContain(prompt);
+					expect(request?.context).not.toMatch(/checkpoint|Historical setup|Remember the adapter/);
+				}
+			} finally {
+				await fixture.dispose();
+			}
+		},
+	);
+
 	it("reconstructs cached historical recall before skipping a latest user without an ID", async () => {
 		const fixture = await makeRuntimeRecallFixture();
 		try {
