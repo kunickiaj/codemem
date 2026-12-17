@@ -1,4 +1,4 @@
-import { beginLearningAccess, type LearningScanPosition } from "./learning-access.js";
+import { beginLearningAccess } from "./learning-access.js";
 import { readLearningCheckpoint } from "./learning-claim-store.js";
 import { learningConfirmationAdapter } from "./learning-confirmation.js";
 import { findConfirmationCandidate } from "./learning-confirmation-store.js";
@@ -7,6 +7,7 @@ import {
 	createLearningShadowMaintenance,
 	type LearningMaintenanceClock,
 } from "./learning-shadow-maintenance.js";
+import { CONFIRMATION_PROCESSOR, idleScanPosition } from "./learning-shadow-worker.js";
 import {
 	beginPackDelivery,
 	type PackDeliveryGuard,
@@ -110,19 +111,12 @@ function needsPass(store: PackDeliveryStore, owner: string, now: number) {
 	const storeId = db.prepare("SELECT store_id FROM store_identity WHERE id=1").pluck().get();
 	if (typeof storeId !== "string") return true;
 	const key = {
-		processorKey: learningProcessorKey(storeId, "shadow-confirmed-revisions-v1"),
+		processorKey: learningProcessorKey(storeId, CONFIRMATION_PROCESSOR),
 		scopeKey: owner,
 	};
 	const saved = readLearningCheckpoint(db, key);
-	if (!saved?.cursorKey) return true;
-	const cursor: {
-		after: LearningScanPosition | null;
-		retry?: unknown;
-		sweepThrough?: LearningScanPosition;
-		rescanAt?: number;
-	} = JSON.parse(saved.cursorKey);
-	if (cursor.retry || cursor.sweepThrough || !cursor.rescanAt || cursor.rescanAt <= now)
-		return true;
+	const position = idleScanPosition(saved?.cursorKey, now);
+	if (!position) return true;
 	if (
 		db
 			.prepare(`SELECT 1 FROM project_learning_retry_slots
@@ -130,7 +124,7 @@ function needsPass(store: PackDeliveryStore, owner: string, now: number) {
 			.get(key)
 	)
 		return true;
-	return !!findConfirmationCandidate(db, owner, { after: cursor.after });
+	return !!findConfirmationCandidate(db, owner, position);
 }
 
 async function processProject(
@@ -170,19 +164,16 @@ export function createProjectLearningMaintenance(store: PackDeliveryStore, runti
 	let cancel: (() => void) | undefined;
 	let active: Promise<void> | undefined;
 	type Failure = { delay: number; retryAt: number };
-	let failures = new Map<string, Failure>();
+	const failures = new Map<string, Failure>();
 	function report(error: unknown) {
 		if (!signal.aborted && !(error instanceof SemanticIdentityChangedError)) runtime.onError?.();
 	}
-	async function attempt(project: Project, previous: ReadonlyMap<string, Failure>) {
-		const key = JSON.stringify([project.owner, project.repository, project.version]);
-		const failure = previous.get(key);
-		if (failure && failure.retryAt > clock.now()) {
-			failures.set(key, failure);
-			return;
-		}
+	async function attempt(project: Project, key: string) {
+		const failure = failures.get(key);
+		if (failure && failure.retryAt > clock.now()) return;
 		try {
 			await processProject(store, project, signal, clock);
+			failures.delete(key);
 		} catch (error) {
 			if (signal.aborted || error instanceof SemanticIdentityChangedError) return;
 			const delay = Math.min((failure?.delay ?? 1000) * 2, 60_000);
@@ -196,14 +187,16 @@ export function createProjectLearningMaintenance(store: PackDeliveryStore, runti
 		const owner = holdOwner(store);
 		if (!owner) return;
 		owner.guard.assertCurrent();
-		// Keep only failures that still belong to this opt-in and owner.
-		const previous = failures;
-		failures = new Map();
+		// Only a complete pass can distinguish retired projects from unvisited ones.
+		const retired = new Set(failures.keys());
 		for (const project of enabledProjects(store)) {
 			if (signal.aborted || store.db.inTransaction) return;
 			owner.guard.assertCurrent();
-			await attempt(project, previous);
+			const key = JSON.stringify([project.owner, project.repository, project.version]);
+			retired.delete(key);
+			await attempt(project, key);
 		}
+		for (const key of retired) failures.delete(key);
 	}
 	function schedule(delay: number) {
 		if (signal.aborted || cancel || active) return;

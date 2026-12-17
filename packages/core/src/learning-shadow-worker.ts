@@ -46,7 +46,7 @@ type Attempt =
 
 const MAX_EXCERPT = 16_384;
 const MAX_LINKS = 32;
-const CONFIRMATION_PROCESSOR = "shadow-confirmed-revisions-v1";
+export const CONFIRMATION_PROCESSOR = "shadow-confirmed-revisions-v1";
 
 export interface LearningShadowOptions {
 	enabled?: boolean;
@@ -93,12 +93,31 @@ type Progress = {
 	scheduleChanged?: boolean;
 };
 
+function parseCursor(cursorKey: string | null | undefined): Cursor {
+	return cursorKey ? JSON.parse(cursorKey) : { after: null };
+}
+
+function isForwardScan(cursor: Cursor) {
+	return !cursor.retry && !cursor.sweepThrough;
+}
+
+function awaitingRescan(cursor: Cursor, now: number) {
+	return cursor.rescanAt !== undefined && now < cursor.rescanAt;
+}
+
+/** Only a forward scan between sweeps can idle. Check separate retry slots before skipping. */
+export function idleScanPosition(cursorKey: string | null | undefined, now: number) {
+	const cursor = parseCursor(cursorKey);
+	if (!isForwardScan(cursor) || !awaitingRescan(cursor, now)) return;
+	return { after: cursor.after };
+}
+
 function savedProgress(
 	access: Access,
 	processorKey: string,
 ): Progress & { lastWriteGeneration: number } {
 	const { checkpoint: saved, retry, lastWriteGeneration } = access.readShadowProgress(processorKey);
-	const cursor: Cursor = saved?.cursorKey ? JSON.parse(saved.cursorKey) : { after: null };
+	const cursor = parseCursor(saved?.cursorKey);
 	return {
 		generation: saved?.generation ?? 0,
 		processorKey,
@@ -600,9 +619,9 @@ function checkBudget(access: Access, counted: Contribution[], budget: Budget) {
 function startScan(progress: Progress, options: LearningShadowOptions): Progress {
 	const { cursor } = progress;
 	const interval = options.rescanEveryMs;
-	if (interval === undefined || cursor.retry || cursor.sweepThrough) return progress;
+	if (interval === undefined || !isForwardScan(cursor)) return progress;
 	const now = (options.now ?? Date.now)();
-	if (cursor.rescanAt !== undefined && now < cursor.rescanAt) return progress;
+	if (awaitingRescan(cursor, now)) return progress;
 	if (!cursor.after || cursor.rescanAt === undefined)
 		return { ...progress, scheduleChanged: true, cursor: { ...cursor, rescanAt: now + interval } };
 	return { ...progress, cursor: { after: null, sweepThrough: cursor.after } };
