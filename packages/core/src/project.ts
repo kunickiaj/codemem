@@ -60,11 +60,11 @@ export function repositoryIdentityFromMetadata(
 	}
 }
 
-function normalizePathLike(value: string): string {
+export function normalizePathLike(value: string): string {
 	return value.trim().replaceAll("\\", "/").replace(/\/+$/u, "") || value.trim();
 }
 
-function normalizeRemoteIdentity(value: string, repositoryRoot: string): string | null {
+export function normalizeRemoteIdentity(value: string, repositoryRoot: string): string | null {
 	const remote = value.trim();
 	if (!remote) return null;
 	if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote)) {
