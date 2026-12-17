@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
 	InvalidSemanticReply,
 	parseSubscriptionResult,
+	preflightComparison,
 	preflightExtraction,
 	semanticSubscription,
 	semanticTurn,
@@ -85,6 +86,49 @@ function fixture(cli: "codex" | "claude" = "codex") {
 	});
 	return { options: { cli, emptyDirectory }, request, controller, calls, replies };
 }
+
+it.each(["codex", "claude"] as const)(
+	"preflights one %s comparison without exposing evidence or inferring a missing model",
+	async (cli) => {
+		const { options, request, replies, calls } = fixture(cli);
+		const proposal = { kind: "qualifies", confidence: 0.9, rationale: "Only on release branches." };
+		const text = JSON.stringify(proposal);
+		replies.answer =
+			cli === "codex"
+				? stream(start, { ...message, item: { ...message.item, text } }, end)
+				: JSON.stringify({
+						...claude,
+						result: text,
+						usage: { ...claude.usage, cache_read_input_tokens: 5, cache_creation_input_tokens: 3 },
+					});
+		const run = await preflightComparison(options, request.signal);
+		expect(calls.map((call) => call.input)).toEqual([undefined]);
+		const input = { instructions: "compare", evidence: "synthetic" };
+		expect(await run(input)).toEqual({
+			proposal,
+			reportedModel: cli === "codex" ? null : "claude-haiku-5-5",
+			requestedEffort: "high",
+			reportedEffort: null,
+			inputTokens: cli === "codex" ? 86 : 94,
+			outputTokens: 20,
+		});
+		expect(calls[1]?.input).toBe("compare\n\nsynthetic");
+		expect(calls[1]?.args).toContain(cli === "codex" ? "gpt-6-luna" : "claude-haiku-5-5");
+		expect(calls[1]?.args).toContain(cli === "codex" ? 'model_reasoning_effort="high"' : "high");
+		await expect(run(input)).rejects.toThrow("already used");
+		expect(calls).toHaveLength(2);
+	},
+);
+
+it("rejects a substituted comparison model and never retries with another transport", async () => {
+	const { options, request, replies, calls } = fixture();
+	replies.answer = stream(start, message, { ...end, model: "other" });
+	const run = await preflightComparison(options, request.signal);
+	await expect(run({ instructions: "compare", evidence: "synthetic" })).rejects.toThrow(
+		InvalidSemanticReply,
+	);
+	expect(calls).toHaveLength(2);
+});
 
 for (const api of ["extraction", "semantic"] as const) {
 	function adapter(options: ReturnType<typeof fixture>["options"]) {

@@ -202,7 +202,7 @@ async function preflight({ cli, emptyDirectory }: Subscription, signal: AbortSig
 		try {
 			const turn = semanticTurn(cli, reply);
 			if (turn.text === null) throw new InvalidSemanticReply();
-			return { ...turn, text: turn.text };
+			return { ...turn, text: turn.text, usage: comparisonUsage(cli, reply) };
 		} catch (error) {
 			if (error instanceof InvalidSemanticReply) throw error;
 			throw new InvalidSemanticReply();
@@ -246,6 +246,49 @@ export async function preflightExtraction(
 ): Promise<Extract> {
 	const run = await preflight(options, signal);
 	return async (request) => (await run(request)).text;
+}
+
+function comparisonUsage(cli: Subscription["cli"], output: string) {
+	const usage = turnMetadata(cli, output).at(-1)?.usage;
+	const count = (n: unknown) =>
+		typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
+	let inputTokens = count(usage?.input_tokens);
+	// Codex already includes cache hits in input_tokens. Claude reports them separately.
+	if (cli === "claude" && inputTokens !== null) {
+		for (const key of ["cache_read_input_tokens", "cache_creation_input_tokens"]) {
+			if (usage[key] === undefined) continue;
+			const extra = count(usage[key]);
+			if (extra === null || !Number.isSafeInteger(inputTokens + extra))
+				return { inputTokens: null, outputTokens: count(usage.output_tokens) };
+			inputTokens += extra;
+		}
+	}
+	return { inputTokens, outputTokens: count(usage?.output_tokens) };
+}
+
+/** Only the comparison worker supplies evidence, after renewing its source proofs. */
+export async function preflightComparison(options: Subscription, signal: AbortSignal) {
+	const { cli } = options;
+	const run = await preflight(options, signal);
+	return async ({ instructions, evidence }: { instructions: string; evidence: string }) => {
+		const turn = await run({
+			instructions,
+			observation: evidence,
+			reasoningEffort: "high",
+			signal,
+		});
+		try {
+			return {
+				proposal: JSON.parse(turn.text) as unknown,
+				reportedModel: turn.model === "matched" ? subscriptionModels[cli] : null,
+				requestedEffort: "high" as const,
+				reportedEffort: turn.effort === "matched" ? ("high" as const) : null,
+				...turn.usage,
+			};
+		} catch {
+			throw new InvalidSemanticReply();
+		}
+	};
 }
 
 export function subscriptionExtraction(options: Subscription): Extract {
@@ -357,7 +400,8 @@ export function semanticSubscription({ cli, emptyDirectory }: Subscription) {
 		cli,
 		run: async (request: Request) => {
 			const invoke = await preflight({ cli, emptyDirectory }, request.signal);
-			return invoke(request);
+			const { model, effort, text } = await invoke(request);
+			return { model, effort, text };
 		},
 	};
 }

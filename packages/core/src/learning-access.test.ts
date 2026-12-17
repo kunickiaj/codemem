@@ -17,12 +17,14 @@ import { createComparisonMaintenance } from "./learning-comparison-maintenance.j
 import { beginComparisonStore } from "./learning-comparison-store.js";
 import { beginLearningJudgments, learningProposal } from "./learning-judgment.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
+import { createObserverComparisonMaintenance } from "./learning-observer-comparison.js";
 import {
 	createComparisonPilot,
 	isLearningPilotStore,
 	openLearningPilotStore,
 } from "./learning-pilot-store.js";
 import { beginLearningReview } from "./learning-review-repository.js";
+import * as subscriptions from "./learning-subscription.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
@@ -67,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
 	if (store.db.open) store.close();
@@ -207,6 +210,171 @@ function comparisonSchedule(shape: "pilot" | "ordinary" = "pilot") {
 	}
 	return { options, proposal, start, tick, onError, grant };
 }
+
+function observerSchedule(cli: "claude" | "codex" = "codex") {
+	const { options, grant, proposal } = comparisonFixture();
+	store.db.exec("DELETE FROM memory_items WHERE import_key='future'");
+	const run = vi.fn(async () => ({
+		proposal,
+		reportedModel: null,
+		requestedEffort: "high" as const,
+		reportedEffort: null,
+		inputTokens: 99,
+		outputTokens: 24,
+	}));
+	const prepare = vi.spyOn(subscriptions, "preflightComparison").mockResolvedValue(run);
+	const onError = vi.fn();
+	const config = { observerRuntime: `${cli}_sidecar` };
+	let tick: (() => Promise<void>) | undefined;
+	const runtime = {
+		observer: () => config,
+		emptyDirectory: join(directory, "never-opened"),
+		signal: options.signal,
+		onError,
+		clock: {
+			now: () => Date.now(),
+			schedule(_delay: number, job: () => Promise<void>) {
+				tick = job;
+				return () => {
+					tick = undefined;
+				};
+			},
+		},
+		permission: {
+			store,
+			repository: REPO,
+			preferenceVersion: 3,
+			since: "2026-01-04T00:00:00.000Z",
+			cli,
+			signal: grant.signal,
+		},
+	};
+	function start() {
+		const runner = createObserverComparisonMaintenance(store, runtime);
+		if (!runner) throw new Error("Expected comparison maintenance");
+		runner.start();
+		return runner;
+	}
+	function visit() {
+		if (!tick) throw new Error("Expected scheduled visit");
+		return tick();
+	}
+	return { prepare, run, runtime, grant, config, start, visit, onError };
+}
+
+it.each(["claude", "codex"] as const)(
+	"uses the permitted %s observer subscription once and persists usage",
+	async (cli) => {
+		const { start, visit, prepare, run } = observerSchedule(cli);
+		const runner = start();
+		await visit();
+		await runner.stop();
+		const resumed = start();
+		await visit();
+		await resumed.stop();
+		expect(prepare).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ cli }),
+			expect.any(AbortSignal),
+		);
+		expect(run).toHaveBeenCalledTimes(1);
+		const saved = store.db
+			.prepare<[], { input_json: string; result_json: string }>(
+				"SELECT input_json,result_json FROM project_learning_comparisons",
+			)
+			.get();
+		expect(JSON.parse(saved?.input_json ?? "null")).toMatchObject({
+			provider: cli,
+			requestedModel: subscriptions.subscriptionModels[cli],
+		});
+		expect(JSON.parse(saved?.result_json ?? "null")).toMatchObject({
+			reportedModel: null,
+			requestedEffort: "high",
+			inputTokens: 99,
+			outputTokens: 24,
+			costUsdMicros: null,
+		});
+	},
+);
+
+it("never treats capture settings as permission or replaces an unsupported observer command", () => {
+	const { runtime, prepare } = observerSchedule();
+	expect(
+		createObserverComparisonMaintenance(store, { ...runtime, permission: undefined }),
+	).toBeUndefined();
+	for (const config of [
+		{ observerRuntime: "api_key" },
+		{ observerRuntime: "api_http" },
+		{ observerRuntime: "claude_sidecar" },
+		{ observerRuntime: "codex_sidecar", codexCommand: ["custom"] },
+	]) {
+		expect(
+			createObserverComparisonMaintenance(store, { ...runtime, observer: () => config }),
+		).toBeUndefined();
+	}
+	expect(prepare).not.toHaveBeenCalled();
+});
+
+it.each(["grant", "off/on", "earlier", "newer", "runtime", "unavailable"])(
+	"withholds evidence after %s during subscription preflight",
+	async (change) => {
+		const { start, visit, prepare, run, grant, config, onError } = observerSchedule();
+		prepare.mockImplementationOnce(async () => {
+			if (change === "grant") grant.abort();
+			if (change === "runtime") config.observerRuntime = "api_key";
+			if (change === "off/on") store.db.exec("UPDATE local_adaptive_learning SET version=5");
+			if (change === "earlier") store.db.exec("DELETE FROM memory_items WHERE import_key='old'");
+			if (change === "newer")
+				store.db.exec("UPDATE memory_items SET title='edited' WHERE import_key='new'");
+			if (change === "unavailable") throw new Error("subscription unavailable");
+			return run;
+		});
+		const runner = start();
+		await visit();
+		await runner.stop();
+		expect(prepare).toHaveBeenCalledTimes(1);
+		expect(run).not.toHaveBeenCalled();
+		expect(onError).toHaveBeenCalledTimes(change === "unavailable" ? 1 : 0);
+		expect(store.db.prepare("SELECT * FROM project_learning_comparisons").all()).toEqual([]);
+	},
+);
+
+it("does not preflight a subscription when learning is off", async () => {
+	const { start, visit, prepare } = observerSchedule();
+	store.db.exec("UPDATE local_adaptive_learning SET enabled=0");
+	const runner = start();
+	await visit();
+	await runner.stop();
+	expect(prepare).not.toHaveBeenCalled();
+});
+
+it("starts the subscription under the renewed lease and withholds a result after a runtime change", async () => {
+	const { start, visit, run, config } = observerSchedule();
+	run.mockImplementationOnce(async () => {
+		expect(store.db.inTransaction).toBe(true);
+		expect(
+			store.db.prepare("SELECT attempts FROM project_learning_comparisons").pluck().get(),
+		).toBe(1);
+		await Promise.resolve();
+		expect(store.db.inTransaction).toBe(false);
+		config.observerRuntime = "api_http";
+		return {
+			proposal: { kind: "unrelated", confidence: 0.9, rationale: "Separate jobs" },
+			reportedModel: null,
+			requestedEffort: "high",
+			reportedEffort: null,
+			inputTokens: 99,
+			outputTokens: 24,
+		};
+	});
+	const runner = start();
+	await visit();
+	await runner.stop();
+	expect(run).toHaveBeenCalledTimes(1);
+	expect(config.observerRuntime).toBe("api_http");
+	expect(
+		store.db.prepare("SELECT result_json FROM project_learning_comparisons").pluck().get(),
+	).toBeNull();
+});
 
 it("automatically compares a new revision once across disk and schedule restarts", async () => {
 	store.close();
