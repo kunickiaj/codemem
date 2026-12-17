@@ -75,9 +75,16 @@ export type ReplacementPreview = {
 	original: ReplacementSource;
 	replacement: ReplacementSource;
 };
+export type StandingPreview = ReplacementSource & {
+	body: string;
+	action: "standing_project" | "withdraw";
+	previewToken: string;
+};
 export type LearningRequest = {
 	repositoryIdentity: string;
 	operation:
+		| { kind: "previewStanding"; memoryId: number }
+		| ({ kind: "confirmStanding" } & Pick<StandingPreview, "memoryId" | "previewToken" | "action">)
 		| (Pair & { kind: "previewReplacement" })
 		| (Pair & {
 				kind: "confirmReplacement";
@@ -376,6 +383,41 @@ function replacementSource(value: unknown, repository: string): value is Replace
 		time(scope.validFrom) &&
 		(scope.validUntil === null || time(scope.validUntil))
 	);
+}
+
+export async function previewStanding(
+	repositoryIdentity: string,
+	memoryId: number,
+	signal: AbortSignal,
+): Promise<StandingPreview> {
+	const operation = { kind: "previewStanding" as const, memoryId };
+	const data = object(await requestLearning({ repositoryIdentity, operation }, signal));
+	const { body, action, previewToken } = data;
+	if (
+		!replacementSource(data, repositoryIdentity) ||
+		data.memoryId !== memoryId ||
+		data.field !== "body_text" ||
+		!handle(previewToken) ||
+		(action !== "standing_project" && action !== "withdraw") ||
+		(data.origin !== "explicit_request" && data.origin !== "correction") ||
+		!text(body) ||
+		body.length > 16384 ||
+		data.end > body.length ||
+		body.slice(data.start, data.end) !== data.excerpt
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	return { ...data, body, action, previewToken };
+}
+
+export async function confirmStanding(
+	repositoryIdentity: string,
+	{ memoryId, action, previewToken }: StandingPreview,
+	signal: AbortSignal,
+) {
+	const operation = { kind: "confirmStanding" as const, memoryId, action, previewToken };
+	const result = object(await requestLearning({ repositoryIdentity, operation }, signal));
+	if (result.saved !== true || result.action !== action || result.memoryId !== memoryId)
+		throw new AccountRequestError(0, "invalid_response");
 }
 
 export async function previewReplacement(

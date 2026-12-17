@@ -30,7 +30,7 @@ function staleMessage(operation: Operation) {
 
 export class LearningPreferenceControls {
 	private read: Request | null = null;
-	private write: Request | null = null;
+	private write: (Request & { kind: "setAdaptive" | "setPreference" }) | null = null;
 	private snapshot: LearningPreferences | null = null;
 	private message = "";
 	private writeOutcome = "";
@@ -46,6 +46,11 @@ export class LearningPreferenceControls {
 
 	get noticeOwner() {
 		return this.snapshot?.noticeOwner ?? this.ownerBinding;
+	}
+
+	get standingBinding() {
+		const adaptive = this.snapshot?.adaptive;
+		return adaptive?.enabled && this.write?.kind !== "setAdaptive" ? adaptive.binding : undefined;
 	}
 
 	clear() {
@@ -132,7 +137,7 @@ export class LearningPreferenceControls {
 	) {
 		if (this.write || this.snapshot !== snapshot) return;
 		this.cancelRead();
-		const request = createReadDeadline();
+		const request = { ...createReadDeadline(), kind: operation.kind };
 		this.write = request;
 		this.writeOutcome = "";
 		this.message =
