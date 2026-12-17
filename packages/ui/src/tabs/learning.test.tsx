@@ -722,9 +722,13 @@ function expectClearedPassage() {
 it.each(["owner change", "Refresh Learning", "project switch"])(
 	"shows an interrupted confirmation only to its owner after %s",
 	async (transition) => {
+		const original = { ...muted, noticeOwner: "f".repeat(64) };
+		preferences.mockImplementation(() => json(original));
 		const finish = await pendingPassage();
 		if (transition === "owner change") {
-			preferences.mockReturnValueOnce(json({ ...muted, ownerBinding: id }));
+			preferences.mockReturnValueOnce(
+				json({ ...muted, ownerBinding: id, noticeOwner: "9".repeat(64) }),
+			);
 			await act(async () => {
 				await poll();
 			});
@@ -740,7 +744,10 @@ it.each(["owner change", "Refresh Learning", "project switch"])(
 		expectClearedPassage();
 		await act(async () => finish());
 		expectClearedPassage();
-		if (transition === "owner change") expect(root.textContent).not.toContain(uncertainPassage);
+		if (transition === "owner change") {
+			expect(root.textContent).not.toContain(uncertainPassage);
+			preferences.mockReturnValueOnce(json({ ...original, ownerBinding: "b".repeat(64) }));
+		}
 		await act(async () => {
 			await poll();
 		});

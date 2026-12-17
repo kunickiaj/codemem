@@ -73,7 +73,12 @@ class LearningTab {
 	private active: Request | null = null;
 	private polling: Request | null = null;
 	private message = "";
-	private confirmingPassage: { owner: string; repository: string; memoryId: number } | null = null;
+	private confirmingPassage: {
+		owner: string;
+		binding: string;
+		repository: string;
+		memoryId: number;
+	} | null = null;
 	private interruptedPassages = new Map<string, Map<string, Set<number>>>();
 	private passageOwnerCheckFailed = false;
 	private confirmingSource = false;
@@ -81,12 +86,14 @@ class LearningTab {
 		this.confirmingSource = pending;
 	};
 	private onConfirmationChange = (memoryId: number | null) => {
-		const owner = this.preferences.ownerBinding;
+		const { noticeOwner: owner, ownerBinding: binding } = this.preferences;
 		this.confirmingPassage =
-			memoryId !== null && owner ? { owner, repository: this.repository, memoryId } : null;
+			memoryId !== null && owner && binding
+				? { owner, binding, repository: this.repository, memoryId }
+				: null;
 	};
 	private onPassagePreview = (memoryId: number) => {
-		const owner = this.preferences.ownerBinding;
+		const owner = this.preferences.noticeOwner;
 		if (!owner) return;
 		const projects = this.interruptedPassages.get(owner);
 		const memories = projects?.get(this.repository);
@@ -107,7 +114,7 @@ class LearningTab {
 	constructor(private mount: HTMLElement) {}
 
 	private passageNotices() {
-		const owner = this.preferences.ownerBinding;
+		const owner = this.preferences.noticeOwner;
 		if (!owner) {
 			if (!this.passageOwnerCheckFailed) return null;
 			return (
@@ -150,7 +157,7 @@ class LearningTab {
 		const change = this.confirmingPassage;
 		if (!change) return;
 		if (
-			change.owner === this.preferences.ownerBinding &&
+			change.binding === this.preferences.ownerBinding &&
 			change.repository === this.repository &&
 			!this.detail
 		)

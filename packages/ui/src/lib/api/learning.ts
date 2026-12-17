@@ -84,6 +84,7 @@ export type LearningPreferenceRequest = {
 };
 export type LearningPreferences = {
 	ownerBinding: string;
+	noticeOwner?: string;
 	enabledChannels: DeliveryChannel[];
 	adaptive?: AdaptivePreference;
 };
@@ -104,12 +105,15 @@ export async function learningPreferences(
 ): Promise<LearningPreferences> {
 	const {
 		ownerBinding,
+		noticeOwner: rawNoticeOwner,
 		enabledChannels,
 		adaptive: raw,
 	} = object(await requestLearning(body, signal));
 	const adaptive = validAdaptive(raw) ? raw : undefined;
+	const noticeOwner = handle(rawNoticeOwner) ? rawNoticeOwner : undefined;
 	if (
 		!handle(ownerBinding) ||
+		(rawNoticeOwner !== undefined && !noticeOwner) ||
 		(raw !== undefined && !adaptive) ||
 		!Array.isArray(enabledChannels) ||
 		!enabledChannels.every(deliveryChannel) ||
@@ -125,7 +129,12 @@ export async function learningPreferences(
 			adaptive.binding === body.operation.binding)
 	)
 		throw new AccountRequestError(0, "invalid_response");
-	return { ownerBinding, enabledChannels, ...(adaptive && { adaptive }) };
+	return {
+		ownerBinding,
+		enabledChannels,
+		...(noticeOwner && { noticeOwner }),
+		...(adaptive && { adaptive }),
+	};
 }
 export type LearningItem = Revision & {
 	channel: Channel;
