@@ -16,6 +16,7 @@ import {
 import { rewindCaptureCheck, rewindCorrections } from "./learning-capture-fixtures.js";
 import { gitIdentity } from "./learning-checkout-discovery.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
+import { runComparisonBackfill } from "./learning-comparison-backfill.js";
 import { createComparisonMaintenance } from "./learning-comparison-maintenance.js";
 import { beginComparisonStore } from "./learning-comparison-store.js";
 import { verifyComparisonSuccessors } from "./learning-comparison-verification.js";
@@ -182,6 +183,124 @@ function comparisonFixture(shape: "ordinary" | "pilot" = "pilot") {
 	};
 	return { old, options, grant, proposal };
 }
+
+function backfillFixture() {
+	store.close();
+	const open = createComparisonPilot(directory);
+	store = open();
+	const { options, proposal } = comparisonFixture("ordinary");
+	const historyGrant = new AbortController();
+	const { repository, preferenceVersion, provider, requestedModel, policyVersion } = options;
+	const history = {
+		store,
+		repository,
+		preferenceVersion,
+		provider,
+		requestedModel,
+		policyVersion,
+		through: "2026-01-04T00:00:00.000Z",
+		signal: historyGrant.signal,
+	};
+	const run = (budget = 16) =>
+		runComparisonBackfill(store, { ...options, budget, history: { ...history, store } });
+	return { run, historyGrant, options, history, proposal, open };
+}
+
+it("resumes a historical comparison after disk reopen and excludes future observations", async () => {
+	const { run, open, options } = backfillFixture();
+	expect(await run(2)).toEqual({ scanned: 2, saved: 0, failures: 0 });
+	store.close();
+	store = open();
+	expect(await run()).toEqual({ scanned: 1, saved: 1, failures: 0 });
+	expect(await run()).toEqual({ scanned: 0, saved: 0, failures: 0 });
+	expect(options.compare).toHaveBeenCalledTimes(1);
+	expect(store.db.prepare("SELECT from_id FROM project_learning_comparisons").pluck().get()).toBe(
+		options.memoryId,
+	);
+});
+
+it("stops the losing historical batch without rejecting or dispatching twice", async () => {
+	const { run, options } = backfillFixture();
+	await run(2);
+	const results = await Promise.all([run(), run()]);
+	expect(results).toContain(null);
+	expect(options.compare).toHaveBeenCalledTimes(1);
+	expect(
+		store.db
+			.prepare("SELECT count(*) FROM project_learning_comparisons WHERE result_json IS NOT NULL")
+			.pluck()
+			.get(),
+	).toBe(1);
+});
+
+it("requires a separate history grant and a bounded work budget", async () => {
+	const { run, options, history } = backfillFixture();
+	expect(await runComparisonBackfill(store, { ...options, budget: 1 })).toBeNull();
+	expect(await run(17)).toBeNull();
+	history.repository = "other";
+	expect(await run()).toBeNull();
+	expect(options.compare).not.toHaveBeenCalled();
+});
+
+it("backs off historical failures across reopen without dispatching a completed pair twice", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const { run, options, open } = backfillFixture();
+	options.compare.mockRejectedValueOnce(new Error("unavailable"));
+	expect(await run()).toMatchObject({ failures: 1, saved: 0 });
+	store.close();
+	store = open();
+	vi.setSystemTime(Date.now() + 59_999);
+	expect(await run()).toMatchObject({ scanned: 0 });
+	vi.setSystemTime(Date.now() + 1);
+	expect(await run()).toMatchObject({ saved: 1 });
+	vi.setSystemTime(Date.now() + 60_000);
+	expect(await run()).toMatchObject({ saved: 0 });
+	expect(options.compare).toHaveBeenCalledTimes(2);
+});
+
+it("allows a new observation to finish while historical inference is pending and revocable", async () => {
+	const { run, options, proposal, historyGrant } = backfillFixture();
+	const pending = Promise.withResolvers<typeof proposal>();
+	options.compare.mockReturnValueOnce(pending.promise);
+	await run(2);
+	const historical = run();
+	expect(options.compare).toHaveBeenCalledTimes(1);
+	const future = store.db
+		.prepare<[], { id: number }>("SELECT id FROM memory_items WHERE import_key='future'")
+		.get();
+	if (!future) throw new Error("Missing future observation");
+	expect(await compareNewObservation(store, { ...options, memoryId: future.id })).toMatchObject({
+		from: { id: future.id },
+	});
+	historyGrant.abort();
+	expect(await historical).toBeNull();
+	pending.resolve(proposal);
+	expect(await run()).toBeNull();
+	expect(
+		store.db
+			.prepare("SELECT from_id FROM project_learning_comparisons WHERE result_json IS NOT NULL")
+			.pluck()
+			.all(),
+	).toEqual([future.id]);
+});
+
+it("rechecks the historical cutoff after asynchronous subscription preparation", async () => {
+	const { options, history } = backfillFixture();
+	const dispatch = vi.fn();
+	const compare = {
+		current: () => true,
+		prepare: async () => {
+			store.db.exec(
+				"UPDATE memory_items SET updated_at='2026-01-07T00:00:00.000Z' WHERE import_key='new'",
+			);
+			return dispatch;
+		},
+	};
+	expect(
+		await runComparisonBackfill(store, { ...options, history, budget: 16, compare }),
+	).toMatchObject({ saved: 0 });
+	expect(dispatch).not.toHaveBeenCalled();
+});
 
 function workflowRepository() {
 	const root = realpathSync(mkdtempSync(join(directory, "repo-")));
