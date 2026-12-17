@@ -1,3 +1,4 @@
+import { createRef } from "preact";
 import { AccountRequestError } from "../lib/api/account";
 import {
 	DELIVERY_CHANNELS,
@@ -33,6 +34,9 @@ export class LearningPreferenceControls {
 	private snapshot: LearningPreferences | null = null;
 	private message = "";
 	private writeOutcome = "";
+	private adaptive = createRef<HTMLInputElement>();
+	private status = createRef<HTMLParagraphElement>();
+	private returnToAdaptive = false;
 
 	constructor(private repaint: () => void) {}
 
@@ -45,6 +49,7 @@ export class LearningPreferenceControls {
 	}
 
 	clear() {
+		this.returnToAdaptive = false;
 		this.cancelRead();
 		this.write?.abort();
 		this.write?.dispose();
@@ -101,9 +106,23 @@ export class LearningPreferenceControls {
 			request.dispose();
 			if (this[slot] === request) {
 				this[slot] = null;
-				this.repaint();
+				this.repaintPreferences();
 				if (changedOwner) void this.refresh();
 			}
+		}
+	}
+
+	private repaintPreferences() {
+		// An unknown owner removes the switch. Keep the keyboard on the failure message
+		// until a fresh switch is available or the user moves elsewhere.
+		const losingSwitch =
+			!this.snapshot?.adaptive && document.activeElement === this.adaptive.current;
+		this.repaint();
+		if (losingSwitch) {
+			this.returnToAdaptive = true;
+			this.status.current?.focus();
+		} else if (this.returnToAdaptive && document.activeElement === this.status.current) {
+			this.adaptive.current?.focus();
 		}
 	}
 
@@ -130,6 +149,7 @@ export class LearningPreferenceControls {
 			<div className="learning-preferences">
 				<label>
 					<input
+						ref={this.adaptive}
 						type="checkbox"
 						role="switch"
 						checked={preference.enabled}
@@ -201,7 +221,15 @@ export class LearningPreferenceControls {
 						})}
 					</div>
 				</fieldset>
-				<p id="learning-preference-status" role="status">
+				<p
+					ref={this.status}
+					id="learning-preference-status"
+					role="status"
+					tabIndex={-1}
+					onBlur={() => {
+						this.returnToAdaptive = false;
+					}}
+				>
 					{[this.writeOutcome, this.message || (!snapshot && "Checking learning preferences…")]
 						.filter(Boolean)
 						.join(" ")}
