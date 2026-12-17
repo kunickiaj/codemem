@@ -70,15 +70,17 @@ function render(
 	rows: Memory[],
 	seed: Memory,
 	next: Memory,
+	action: NonNullable<ReturnType<typeof workflowSuccessor>>["action"],
 ) {
 	const { sections } = baseline.trace.assembly;
 	const memories = rows.map((row) => {
 		const positions = (["summary", "timeline", "observations"] as const).filter((section) =>
 			sections[section].includes(row.id),
 		);
-		if (row.id === seed.id) return mapping(next, positions, "successor");
+		if (row.id === seed.id && action !== "supplement") return mapping(next, positions, "successor");
 		return mapping(row, positions, "retained");
 	});
+	if (action === "supplement") memories.push(mapping(next, ["observations"], "successor"));
 	const pack = buildLearningShadowPack(baseline, {
 		memories,
 		rendering: { compressionMode: "off" },
@@ -92,7 +94,8 @@ function render(
 			decisions: [],
 		},
 	});
-	if (!pack?.item_ids.includes(next.id) || pack.pack_text.includes(seed.body_text)) return null;
+	if (!pack?.item_ids.includes(next.id)) return null;
+	if (action !== "supplement" && pack.pack_text.includes(seed.body_text)) return null;
 	const budget = baseline.response.metrics.token_budget;
 	if (budget !== null && pack.pack_tokens > budget) return null;
 	const emitted = pack.rendered_items.find((item) => item.id === next.id);
@@ -105,7 +108,7 @@ function render(
 	// A larger replacement must not evict or truncate another passage, including rationale.
 	for (const item of baseline.response.rendered_items ?? []) {
 		if (
-			item.id !== seed.id &&
+			(action === "supplement" || item.id !== seed.id) &&
 			!pack.rendered_items.some((row) => row.id === item.id && row.fingerprint === item.fingerprint)
 		)
 			return null;
@@ -135,7 +138,11 @@ export async function replayWorkflowSuccessor(
 		if (!rows) return null;
 		const choices = rows.flatMap((seed) => {
 			if (seed.title !== seed.body_text || seed.narrative || seed.facts) return [];
-			const candidate = workflowSuccessor(store, { ...request, history, seedId: seed.id }, read);
+			const candidate = workflowSuccessor(
+				store,
+				{ ...request, history, seedId: seed.id, query: baseline.trace.inputs.query },
+				read,
+			);
 			return candidate ? [{ seed, candidate }] : [];
 		});
 		const choice = choices[0];
@@ -143,7 +150,7 @@ export async function replayWorkflowSuccessor(
 		const { seed, candidate } = choice;
 		const next = read.memory(candidate.successorId);
 		if (!next || next.tracked || rows.some((row) => row.id === next.id)) return null;
-		const pack = render(baseline, request, rows, seed, next);
+		const pack = render(baseline, request, rows, seed, next, candidate.action);
 		if (!pack || request.signal.aborted) return null;
 		return { pack, seedId: seed.id, candidate, branch: request.branch, head: request.head };
 	});

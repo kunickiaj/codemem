@@ -306,7 +306,7 @@ function workflowRepository() {
 	return createWorkflowRepository(directory);
 }
 
-async function workflowFixture(seed: "older" | "newer" = "older") {
+async function workflowFixture(seed: "older" | "newer" | "advisory" = "older") {
 	const { root, git, commit } = workflowRepository();
 	const { options, old, grant } = comparisonFixture();
 	const repository = await gitIdentity(root, options.signal);
@@ -321,12 +321,57 @@ async function workflowFixture(seed: "older" | "newer" = "older") {
 	edit.run("CI job shards sets continue-on-error to false in .github/workflows/ci.yml.", "new");
 	store.db.exec(`UPDATE memory_items SET title=body_text WHERE import_key='old';
 		UPDATE memory_items SET title='Unverified replacement title' WHERE import_key='new'`);
-	if (seed === "newer")
+	if (seed === "advisory")
+		edit.run("CI job advisory sets continue-on-error to true in .github/workflows/ci.yml.", "new");
+	if (seed !== "older")
 		store.db.exec("UPDATE memory_items SET title=body_text WHERE import_key='new'");
 	const saved = await compareNewObservation(store, { ...options, repository });
 	if (!saved) throw new Error("Missing comparison");
 	return { root, git, commit, options, old, grant, repository };
 }
+
+it("supplements only an exact request with room for both current jobs", async () => {
+	const { root, git, commit, options, old, repository } = await workflowFixture("advisory");
+	const pin = {
+		root,
+		repository,
+		branch: "main",
+		head: git("rev-parse", "HEAD"),
+		signal: options.signal,
+		grant: options.grant,
+		preferenceVersion: 3,
+	};
+	const baseline = buildMemoryPackWithTrace(
+		store,
+		"CI job advisory",
+		1,
+		500,
+		undefined,
+		undefined,
+		{ compressionMode: "off" },
+		{ source: "opencode", hostSessionId: "workflow-pilot" },
+	);
+	expect(baseline.response.item_ids).toEqual([options.memoryId]);
+	for (const query of [
+		"CI job shards_extra continue-on-error",
+		"CI job shards continue-on-error true",
+		"CI job advisory continue-on-error",
+	]) {
+		baseline.trace.inputs.query = query;
+		expect(await replayWorkflowSuccessor(store, baseline, pin)).toBeNull();
+	}
+	baseline.trace.inputs.query = "CI job shards continue-on-error";
+	const replay = await replayWorkflowSuccessor(store, baseline, pin);
+	expect(replay?.candidate.action).toBe("supplement");
+	expect(replay?.pack.item_ids).toEqual(expect.arrayContaining([old, options.memoryId]));
+	const tight = structuredClone(baseline);
+	if (!replay) throw new Error("Expected both jobs");
+	tight.response.metrics.token_budget = replay.pack.pack_tokens - 1;
+	expect(await replayWorkflowSuccessor(store, tight, pin)).toBeNull();
+	commit("false");
+	pin.head = git("rev-parse", "HEAD");
+	expect(await replayWorkflowSuccessor(store, baseline, pin)).toBeNull();
+});
 
 it("finds a successor only after the feature merges and until the setting reverts", async () => {
 	const { root, git, commit, options, old, repository } = await workflowFixture();

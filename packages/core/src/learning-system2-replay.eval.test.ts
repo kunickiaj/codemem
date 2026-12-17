@@ -150,6 +150,23 @@ it("keeps the other project out of provider inputs and all three recall outputs"
 	expect(() => scoreIsolatedWorkflows(results)).toThrow("unverified_handoff");
 }, 15000);
 
+it("retains the advisory job and adds the requested current job despite a false contradiction", async () => {
+	const { runtime, run } = fixture();
+	for (const kind of ["supersedes", "contradicts", "contradicts", "contradicts"]) {
+		run.mockResolvedValueOnce({ proposal: { ...proposal, kind }, ...metadata });
+	}
+	const results = await replayIsolatedWorkflows(runtime);
+	const docs = results.find((task) => task.scenario === "unrelated");
+	expect(docs?.output.ordinaryIds).toEqual([3]);
+	expect(docs?.output.adaptiveIds).toEqual(expect.arrayContaining([3, 1]));
+	expect(docs?.output.adaptive).toContain("CI job advisory sets continue-on-error to true");
+	expect(docs?.output.adaptive).toContain("CI job docs sets continue-on-error to false");
+	const report = scoreIsolatedWorkflows(results);
+	expect(report.tasks.map((task) => task.adaptive.useful)).toEqual([1, 1, 1, 1]);
+	expect(report.tasks.map((task) => task.adaptive.stale)).toEqual([0, 0, 0, 0]);
+	expect(report.tasks.map((task) => task.removals)).toEqual([0, 1, 1, 0]);
+}, 15000);
+
 it("records malformed replies and preserves ordinary recall", async () => {
 	const { runtime, run } = fixture();
 	run.mockRejectedValueOnce(new InvalidComparisonReply(metadata, "invalid_text"));
