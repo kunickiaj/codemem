@@ -10,6 +10,8 @@ import {
 } from "./scope-membership-cache-test-fixtures.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { describeSpaceAccessChange, spaceAccessChange } from "./space-access-change.js";
+import { filteredOutMembers } from "./space-migration-admin.js";
+import { setPeerProjectFilter } from "./sync-discovery.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 
 const NOW = "2026-12-10T00:00:00Z";
@@ -58,6 +60,72 @@ function seedSpace(
 
 /** Gives every membership seeded so far its retained coordinator proof. */
 const proveMemberships = () => refreshTestScopeRows(db);
+
+describe("directional Project filters in the Space preview", () => {
+	const target = "device-target";
+	const relay = "device-relay";
+	const projectName = "garden";
+	const move = {
+		fromScopeId: "space-a",
+		toScopeId: "space-b",
+		memoryCount: 1,
+		privateMemoryCount: 0,
+		projectName,
+	};
+
+	it("excludes a blocked recipient when the author is the only sender", async () => {
+		seedSpace("space-a", "A", {});
+		seedSpace("space-b", "B", { [target]: "target" });
+		await proveMemberships();
+		setPeerProjectFilter(db, target, { include: null, exclude: [projectName] });
+		expect(filteredOutMembers(db, [target], { deviceId: SELF, projectName })).toEqual([target]);
+		expect(spaceAccessChange(db, { ...move, projectName: "other" }).gaining_devices).toHaveLength(
+			1,
+		);
+		expect(spaceAccessChange(db, move).gaining_devices).toEqual([]);
+	});
+
+	it("does not blame forwarding when memory visibility differs from Space membership", async () => {
+		seedSpace("space-a", "A", {});
+		seedSpace("space-b", "B", { [target]: "target" });
+		await proveMemberships();
+		setPeerProjectFilter(db, target, { include: null, exclude: [projectName] });
+		const change = spaceAccessChange(db, { ...move, reachDiffers: true });
+		expect(describeSpaceAccessChange(change, { from: "A", to: "B" })).toContain(
+			"can't tell which devices receive",
+		);
+	});
+
+	it("does not claim a known audience when a new sender could forward to a filtered member", async () => {
+		seedSpace("space-a", "A", { [target]: "target" });
+		seedSpace("space-b", "B", { [target]: "target", [relay]: "relay" });
+		await proveMemberships();
+		setPeerProjectFilter(db, target, { include: ["other"], exclude: null });
+		expect(filteredOutMembers(db, [target, relay], { deviceId: SELF, projectName })).toEqual([
+			target,
+		]);
+
+		// Only the second sender knows its outgoing filters. The preview reads the author's store.
+		const second = new Database(":memory:");
+		try {
+			initTestSchema(second);
+			recordTestLocalIdentity(second, relay);
+			insertTestPeer(second, target);
+			insertTestPeer(second, SELF);
+			setPeerProjectFilter(second, SELF, { include: null, exclude: [projectName] });
+			expect(filteredOutMembers(second, [SELF, target], { deviceId: relay, projectName })).toEqual([
+				SELF,
+			]);
+			const change = spaceAccessChange(db, move);
+			expect(change.recipients_known).toBe(false);
+			expect(describeSpaceAccessChange(change, { from: "A", to: "B" })).toContain(
+				"Review whether another device can forward",
+			);
+		} finally {
+			second.close();
+		}
+	});
+});
 
 describe("who gains and stops receiving memories between two Spaces", () => {
 	it("lists the devices that are in one Space and not the other", async () => {
@@ -302,25 +370,52 @@ describe("the local scope on a store that never used a coordinator", () => {
 	});
 });
 
-describe("the check before a Project changes Space", () => {
-	function seedProjectMemories(count: number, scopeId = LOCAL_DEFAULT_SCOPE_ID): void {
-		const session = db
-			.prepare(
-				`INSERT INTO sessions(started_at, cwd, project, git_remote, git_branch, user, tool_version)
+function seedProjectMemories(count: number, scopeId = LOCAL_DEFAULT_SCOPE_ID): void {
+	const session = db
+		.prepare(
+			`INSERT INTO sessions(started_at, cwd, project, git_remote, git_branch, user, tool_version)
 				 VALUES (?, '/workspace/exampleco/api', 'api', ?, 'main', 'test-user', 'test')`,
-			)
-			.run(NOW, REMOTE);
-		const insert = db.prepare(
-			`INSERT INTO memory_items(
+		)
+		.run(NOW, REMOTE);
+	const insert = db.prepare(
+		`INSERT INTO memory_items(
 				session_id, kind, title, body_text, created_at, updated_at, visibility,
 				origin_device_id, active, metadata_json, project, scope_id, import_key
 			 ) VALUES (?, 'discovery', 'Fixture', 'Body', ?, ?, 'shared', ?, 1, '{}', 'api', ?, ?)`,
-		);
-		for (let index = 0; index < count; index += 1) {
-			insert.run(session.lastInsertRowid, NOW, NOW, SELF, scopeId, `key:${scopeId}:${index}`);
-		}
+	);
+	for (let index = 0; index < count; index += 1) {
+		insert.run(session.lastInsertRowid, NOW, NOW, SELF, scopeId, `key:${scopeId}:${index}`);
 	}
+}
 
+it.each(["api", "garden"])(
+	"checks the session Project used by snapshot delivery when excluding %s",
+	async (excluded) => {
+		seedSpace("space-home", "Home", { "device-pi": "pi" });
+		await proveMemberships();
+		seedProjectMemories(1);
+		db.prepare("UPDATE memory_items SET project = 'garden'").run();
+		setPeerProjectFilter(db, "device-pi", { include: null, exclude: [excluded] });
+		const analysis = analyzeProjectScopeMappingChangeGuardrails(db, {
+			deviceId: SELF,
+			workspace_identity: REMOTE,
+			project_pattern: "api",
+			scope_id: "space-home",
+		});
+		const preview = analysis.warnings[0]?.access_changes?.[0];
+		if (excluded === "garden") {
+			expect(preview?.gaining_devices).toEqual([{ device_id: "device-pi", name: "pi" }]);
+			return;
+		}
+		expect(preview).toMatchObject({
+			filtered_devices: [{ device_id: "device-pi", name: "pi" }],
+			gaining_devices: [],
+			recipients_known: true,
+		});
+	},
+);
+
+describe("the check before a Project changes Space", () => {
 	it("reports how many memories move and which devices will receive them", async () => {
 		seedSpace("space-home", "Home", { "device-pi": "pi" });
 		await proveMemberships();

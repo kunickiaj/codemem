@@ -1412,6 +1412,7 @@ function previewRepositoryIdentityResolver(identities: ReadonlyMap<string, strin
 
 /** How many memories make one move, and how many of them are private. */
 interface MoveCount {
+	projectName: string | null | undefined;
 	memoryCount: number;
 	privateMemoryCount: number;
 	/**
@@ -1435,11 +1436,14 @@ function countMove(
 	const after = storedMemoryReach(columns, move.newScopeId);
 	const membersReceive = !after.private;
 	const count = changes.get(change) ?? {
+		// Snapshots and the upsert recorded by this mapping change use the session Project.
+		projectName: row.project,
 		memoryCount: 0,
 		privateMemoryCount: 0,
 		reachDiffers: false,
 	};
 	changes.set(change, {
+		projectName: sharedProjectName(count, row.project, after.private),
 		memoryCount: count.memoryCount + 1,
 		privateMemoryCount: count.privateMemoryCount + Number(after.private),
 		reachDiffers:
@@ -1447,6 +1451,12 @@ function countMove(
 			before.reachesMembers !== membersReceive ||
 			after.reachesMembers !== membersReceive,
 	});
+}
+
+function sharedProjectName(count: MoveCount, project: string | null, isPrivate: boolean) {
+	if (isPrivate) return count.projectName;
+	if (count.memoryCount === count.privateMemoryCount) return project;
+	return count.projectName === project ? project : undefined;
 }
 
 function changedScopesAfterMappingTransition(
@@ -1509,6 +1519,7 @@ function changedScopesAfterMappingTransition(
 }
 
 interface ScopeMove {
+	projectName: string | null | undefined;
 	previousScopeId: string;
 	scopeId: string;
 	memoryCount?: number;
@@ -1524,6 +1535,7 @@ function scopeMovesAccess(
 ): Pick<ProjectScopeGuardrailWarning, "message" | "access_changes"> {
 	const accessChanges = moves.map((move) =>
 		spaceAccessChange(db, {
+			projectName: move.projectName,
 			fromScopeId: move.previousScopeId,
 			toScopeId: move.scopeId,
 			localDeviceId: deviceId,
@@ -1552,6 +1564,7 @@ function countedScopeMoves(changes: ReadonlyMap<string, MoveCount>): Required<Sc
 		return {
 			previousScopeId,
 			scopeId,
+			projectName: count.projectName,
 			memoryCount: count.memoryCount,
 			privateMemoryCount: count.privateMemoryCount,
 			reachDiffers: count.reachDiffers,
@@ -1871,7 +1884,11 @@ function analyzeProjectScopeMappingDraftGuardrails(
 			code: "scope_reassignment_old_copies",
 			severity: "warning",
 			...scopeMovesAccess(db, draft.deviceId, [
-				{ previousScopeId: draft.existing.scope_id, scopeId: draft.scopeId },
+				{
+					previousScopeId: draft.existing.scope_id,
+					scopeId: draft.scopeId,
+					projectName: undefined,
+				},
 			]),
 			requires_confirmation: true,
 			scope_id: draft.scopeId,
