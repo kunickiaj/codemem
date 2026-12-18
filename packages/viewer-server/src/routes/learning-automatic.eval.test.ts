@@ -3124,28 +3124,50 @@ const workflowModes = [
 	"changed source",
 	"changed successor",
 	"peer successor",
+	"failed preflight",
+	"failed comparison",
 ] as const;
 
-async function recordScheduledWorkflow(
-	surface: (typeof recordingSurfaces)[number],
-	mode: (typeof workflowModes)[number],
-	emptyDirectory: string,
-) {
-	const pilot = await workflowHostFixture(directory, { emptyDirectory });
-	store.close();
-	store = pilot.store;
+type WorkflowMode = (typeof workflowModes)[number];
+
+function expectWorkflowJudgment(mode: WorkflowMode) {
 	const pairs = store.db
-		.prepare<[], { from_id: number; to_id: number; result_json: string }>(
-			"SELECT from_id,to_id,result_json FROM project_learning_comparisons",
+		.prepare<[], { from_id: number; to_id: number; result_json: string | null; attempts: number }>(
+			"SELECT from_id,to_id,result_json,attempts FROM project_learning_comparisons",
 		)
 		.all();
-	expect(pairs).toMatchObject([{ from_id: 3, to_id: 1 }]);
+	if (mode === "failed preflight") {
+		expect(pairs).toEqual([]);
+		return;
+	}
+	expect(pairs).toMatchObject([{ from_id: 3, to_id: 1, attempts: 1 }]);
+	if (mode === "failed comparison") {
+		expect(pairs[0]?.result_json).toBeNull();
+		return;
+	}
 	const result = JSON.parse(pairs[0]?.result_json ?? "null");
 	expect(result).toMatchObject({
 		proposal: { kind: "supersedes" },
 		reportedModel: subscriptions.subscriptionModels.claude,
 		requestedEffort: "high",
 	});
+}
+
+async function recordScheduledWorkflow(
+	surface: (typeof recordingSurfaces)[number],
+	mode: WorkflowMode,
+	emptyDirectory: string,
+) {
+	const onError = vi.fn();
+	const failure = mode === "failed preflight" || mode === "failed comparison";
+	const pilot = await workflowHostFixture(directory, {
+		emptyDirectory,
+		onError: failure ? onError : undefined,
+	});
+	store.close();
+	store = pilot.store;
+	expect(onError).toHaveBeenCalledTimes(failure ? 1 : 0);
+	expectWorkflowJudgment(mode);
 	const { repo, grant, workflow } = pilot;
 	const change = changeProjectedSource(mode);
 	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
@@ -3185,6 +3207,10 @@ async function recordScheduledWorkflow(
 			expectRecordedPack(outputs[0], surface, recording.ordinary());
 		}
 		expectRecordedPack(outputs[1], surface, recording.ordinary());
+		if (failure) {
+			expect(JSON.stringify(outputs[0])).not.toContain(changed);
+			expectWorkflowJudgment(mode);
+		}
 		expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
 		expect(JSON.stringify(outputs)).not.toContain("pending-context-");
 	} finally {
@@ -3209,9 +3235,12 @@ hostPilot.each(
 			outputTokens: null,
 		}));
 		const prepare = vi.spyOn(subscriptions, "preflightComparison").mockResolvedValue(compare);
+		if (mode === "failed preflight")
+			prepare.mockRejectedValue(new Error("Subscription unavailable"));
+		if (mode === "failed comparison") compare.mockRejectedValue(new Error("Comparison failed"));
 		await recordScheduledWorkflow(surface, mode, join(directory, "never-opened"));
 		expect(prepare).toHaveBeenCalledOnce();
-		expect(compare).toHaveBeenCalledOnce();
+		expect(compare).toHaveBeenCalledTimes(mode === "failed preflight" ? 0 : 1);
 	},
 	45000,
 );
