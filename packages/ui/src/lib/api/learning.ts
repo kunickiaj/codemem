@@ -191,7 +191,58 @@ export type LearningItem = Revision & {
 	title: string;
 	hasConflict: boolean;
 };
-export type LearningPage = { items: LearningItem[]; next: string | null };
+export const RELATIONSHIPS = {
+	qualifies: "Adds a condition to",
+	reinforces: "Supports",
+	supersedes: "May replace",
+	contradicts: "Conflicts with",
+	resolves: "May resolve",
+};
+type Observation = { title: string; body: string };
+export type Comparison = {
+	id: string;
+	kind: keyof typeof RELATIONSHIPS;
+	rationale: string;
+	provider: "claude" | "codex";
+	requestedModel: string;
+	newer: Observation;
+	earlier: Observation;
+};
+export type LearningPage = {
+	items: LearningItem[];
+	next: string | null;
+	comparisons?: { binding: string; proposals: Comparison[] };
+};
+
+function validObservation(value: unknown) {
+	const row = object(value);
+	return typeof row.title === "string" && text(row.body);
+}
+
+function validComparison(value: unknown) {
+	const data = object(value);
+	return (
+		handle(data.id) &&
+		typeof data.kind === "string" &&
+		Object.hasOwn(RELATIONSHIPS, data.kind) &&
+		text(data.rationale) &&
+		(data.provider === "codex" || data.provider === "claude") &&
+		text(data.requestedModel) &&
+		validObservation(data.newer) &&
+		validObservation(data.earlier)
+	);
+}
+
+function validComparisons(value: unknown) {
+	if (value === undefined) return true;
+	const data = object(value);
+	return (
+		handle(data.binding) &&
+		Array.isArray(data.proposals) &&
+		data.proposals.length <= 5 &&
+		data.proposals.every(validComparison)
+	);
+}
 type Role = "supports" | "opposes";
 export type Excerpt = { excerpt: string; memoryId: number; memoryRev: number; origin: string };
 type Conditions = Scope & {
@@ -541,6 +592,7 @@ export async function learningPage(
 	if (
 		!Array.isArray(data.items) ||
 		!data.items.every(validItem) ||
+		!validComparisons(data.comparisons) ||
 		(data.next !== null && !handle(data.next))
 	)
 		throw new AccountRequestError(0, "invalid_response");

@@ -229,6 +229,7 @@ class LearningTab {
 				{page && (
 					<LearningQueue
 						page={page}
+						comparisonBinding={this.preferences.comparisonBinding}
 						open={(displayRevision) => {
 							this.queueOrigin = { displayRevision, after: this.pageAfter };
 							void this.show({ kind: "detail", displayRevision });

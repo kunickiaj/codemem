@@ -512,6 +512,42 @@ async function selectProject() {
 	await shown("A wrapper lesson");
 }
 
+it("distinguishes proposed relationships from guidance and hides evidence on opt-out", async () => {
+	const subscription = { provider: "codex", model: "gpt-6-luna" };
+	preferences.mockImplementation(() =>
+		json({ ...muted, adaptive: { enabled: true, binding: id, subscription } }),
+	);
+	const proposal = {
+		id: token,
+		kind: "qualifies",
+		rationale: "Only on Windows.",
+		provider: "codex",
+		requestedModel: subscription.model,
+		newer: { title: "New setting", body: "Use the wrapper on Windows." },
+		earlier: { title: "Original setting", body: "Use the compiler directly." },
+	};
+	send.mockReturnValueOnce(json({ ...page, comparisons: { binding: id, proposals: [proposal] } }));
+	await selectProject();
+	await shown("Proposed relationships");
+	const summary = [...root.querySelectorAll("summary")].find((item) =>
+		item.textContent?.includes("New setting"),
+	);
+	if (!summary) throw new Error("Missing comparison summary");
+	summary.click();
+	const details = summary.closest("details");
+	expect(details?.open).toBe(true);
+	expect(details?.textContent).toContain("Only on Windows.");
+	expect(details?.textContent).toContain("Use the compiler directly.");
+	expect(details?.textContent).toContain("Use the wrapper on Windows.");
+	expect(details?.textContent).toContain("gpt-6-luna");
+	expect(details?.querySelector("button")).toBeNull();
+	preferences.mockReturnValueOnce(
+		json({ ...muted, adaptive: { enabled: false, binding: amended } }),
+	);
+	await act(async () => checkbox("Adaptive learning").click());
+	expect(root.textContent).not.toContain("Only on Windows.");
+});
+
 const replacementScope = {
 	projectKey: repositoryIdentity,
 	version: 1,

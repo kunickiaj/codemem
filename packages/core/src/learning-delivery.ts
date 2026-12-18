@@ -185,6 +185,23 @@ function adaptiveStatus(
 	return { binding, enabled, comparisonPaused: true };
 }
 
+function preferenceOwnerBinding(store: PackDeliveryStore, owner: string) {
+	return key(
+		owner,
+		"viewer-preferences",
+		JSON.stringify(captureDeliveryProof(store)),
+		String(store.identityChangeCount?.() ?? 0),
+	);
+}
+
+function adaptiveBinding(ownerBinding: string, version: number) {
+	return key(ownerBinding, "adaptive-learning", String(version));
+}
+
+export function comparisonDisplayBinding(store: PackDeliveryStore, version: number) {
+	return adaptiveBinding(preferenceOwnerBinding(store, deliveryOwner(store)), version);
+}
+
 function adaptivePreference(
 	store: PackDeliveryStore,
 	ownerBinding: string,
@@ -196,7 +213,7 @@ function adaptivePreference(
 		)
 		.get();
 	const version = row?.version ?? 0;
-	const binding = (v: number) => key(ownerBinding, "adaptive-learning", String(v));
+	const binding = (v: number) => adaptiveBinding(ownerBinding, v);
 	const enabled = row?.enabled === 1;
 	if (operation.kind !== "setAdaptive") {
 		return adaptiveStatus(store, version, enabled, binding(version));
@@ -265,12 +282,7 @@ export function beginLearningDelivery(store: PackDeliveryStore) {
 		preferences(operation: LearningPreferenceOperation) {
 			return current(() => {
 				// The storage key survives an Identity round trip. The write binding does not.
-				const ownerBinding = key(
-					owner,
-					"viewer-preferences",
-					JSON.stringify(captureDeliveryProof(store)),
-					String(store.identityChangeCount?.() ?? 0),
-				);
+				const ownerBinding = preferenceOwnerBinding(store, owner);
 				if (operation.kind === "setPreference") {
 					if (operation.ownerBinding !== ownerBinding) return null;
 					set(operation);
