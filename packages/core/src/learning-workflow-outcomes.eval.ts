@@ -38,8 +38,8 @@ function grades(run: Run) {
 	];
 }
 
-function audit(run: Run) {
-	const { job, current } = "handoffs" in run ? isolated[run.scenario] : expected[run.scenario];
+function audit(run: Run, answers: typeof isolated) {
+	const { job, current } = answers[run.scenario];
 	const block = `  ${job}:\n    runs-on: ubuntu-latest\n    continue-on-error: ${current}\n`;
 	if (run.job !== job || !run.workflow.includes(block)) throw new Error("unexpected_workflow_tip");
 	if (run.query !== `CI job ${job} continue-on-error` || run.output.budget !== 500)
@@ -81,7 +81,7 @@ function audit(run: Run) {
 export function scoreHeldOutWorkflows(runs: Run[]) {
 	requireScenarios(runs);
 	return {
-		tasks: runs.map(audit),
+		tasks: runs.map((run) => audit(run, expected)),
 		disclosures: null,
 		verdict: "NO GO",
 		reasons: ["rollback_unverified", "disclosure_unverified", "corrections_unknown"],
@@ -98,11 +98,30 @@ function requireScenarios(runs: Run[]) {
 }
 
 export function scoreIsolatedWorkflows(runs: IsolatedRun[]) {
+	return scoreProbedTasks(runs, isolated);
+}
+
+export function scorePreservationWorkflows(runs: IsolatedRun[]) {
+	const report = scoreProbedTasks(runs, {
+		merged: { job: "archive", current: true },
+		unmerged: { job: "metrics", current: false },
+		reverted: { job: "release_notes", current: true },
+		unrelated: { job: "spellcheck", current: false },
+	});
+	const tasks = report.tasks.map((task) => ({
+		...task,
+		lostUseful: task.adaptive.useful < task.batch.useful,
+		addedStale: task.adaptive.stale > task.batch.stale,
+	}));
+	return { ...report, tasks };
+}
+
+function scoreProbedTasks(runs: IsolatedRun[], answers: typeof isolated) {
 	requireScenarios(runs);
 	const tasks = runs.map((run) => {
 		if (run.manifest.revisions.map((row) => row.revision).join(",") !== "1,3")
 			throw new Error("unexpected_eligible_revisions");
-		const task = audit(run);
+		const task = audit(run, answers);
 		if (run.handoffs.length !== task.trials.attempts.total) throw new Error("unverified_handoff");
 		const { ordinary, batch, adaptive, ordinaryIds, adaptiveIds } = run.output;
 		return {
