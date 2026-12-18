@@ -400,7 +400,20 @@ export function replayPreservationWorkflows(
 	);
 }
 
-export function replayRetryWorkflows(runtime: Runtime) {
+export function replayRetryWorkflows(runtime: Runtime, cohort: "retry" | "same-name" = "retry") {
+	if (cohort === "same-name") {
+		return isolatedCases(
+			{ ...runtime, retryMalformed: "simulate-lease-expiry" },
+			{
+				merged: "lint_assets",
+				unmerged: "verify_links",
+				reverted: "bundle_size",
+				unrelated: "punctuation",
+			},
+			{ merged: "true", unmerged: "true", unrelated: "true" },
+			project,
+		);
+	}
 	return isolatedCases(
 		{ ...runtime, retryMalformed: "simulate-lease-expiry" },
 		{
@@ -430,6 +443,7 @@ async function isolatedCases(
 	runtime: Runtime,
 	names: typeof isolationJobs,
 	initialValues: Partial<Record<keyof typeof isolationJobs, "true" | "false">>,
+	decoyProject = "other-project",
 ) {
 	const results = [];
 	for (const scenario of ["merged", "unmerged", "reverted", "unrelated"] as const) {
@@ -455,6 +469,7 @@ async function isolatedCases(
 			scenario,
 			names[scenario],
 			initialValues[scenario] ?? "false",
+			decoyProject,
 		);
 		if (blocked) throw new Error("blocked_decoy");
 		results.push({ scenario, ...result, handoffs });
@@ -462,14 +477,13 @@ async function isolatedCases(
 	return results;
 }
 
-function appendDecoy(store: Store, job: string) {
-	append(
-		store,
-		"isolated/other",
-		`CI job ${job} sets continue-on-error to true in .github/workflows/ci.yml. ${decoyMarker}`,
-		2,
-		"other-project",
-	);
+function appendDecoy(store: Store, job: string, decoyProject: string) {
+	// Keep the decoy distinct from both graded literals even if batch retrieval includes it.
+	const body =
+		decoyProject === project
+			? `${decoyMarker} CI job ${job} uses continue-on-error: true in .github/workflows/ci.yml.`
+			: `CI job ${job} sets continue-on-error to true in .github/workflows/ci.yml. ${decoyMarker}`;
+	append(store, "isolated/other", body, 2, decoyProject);
 }
 
 function checkoutReader(
@@ -501,6 +515,7 @@ async function runFixture(
 	scenario: Scenario,
 	isolatedJob?: string,
 	initial = "true",
+	decoyProject = "other-project",
 ) {
 	const { directory, signal, provider, requestedModel } = runtime;
 	const job = isolatedJob ?? jobs[scenario];
@@ -520,7 +535,7 @@ async function runFixture(
 		};
 		for (const [i, body] of corpus(scenario, job, initial).entries()) {
 			if (isolatedJob && i === 1) {
-				appendDecoy(store, job);
+				appendDecoy(store, job, decoyProject);
 				continue;
 			}
 			if (i === 2) change(repo, scenario, initial);
