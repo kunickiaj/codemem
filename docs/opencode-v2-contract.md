@@ -137,6 +137,9 @@ creates the supervisor. Without that permission, or if the host revokes it
 before release, the supervisor keeps ordinary passages. It can still add a
 verified supplement that preserves every original passage. Revoking
 suppression leaves the learning preference and recorded judgments intact.
+The workflow pilot accepts an exact job query with or without the project
+name OpenCode appends. The suffix must match the pack's project. Extra
+terms prevent the supplement.
 
 The workflow pilot uses a separate disposable store. Before the prompt, the
 comparison worker selects related observations, a synthetic model returns a

@@ -2,7 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export function createWorkflowRepository(directory: string, job = "shards", initial = "true") {
+export function createWorkflowRepository(
+	directory: string,
+	job = "shards",
+	initial = "true",
+	advisory = "advisory",
+) {
 	const root = realpathSync(mkdtempSync(join(directory, "repo-")));
 	const git = (...args: string[]) =>
 		execFileSync("git", args, {
@@ -32,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: ${value}
     steps: [{run: echo}]
-  advisory:
+  ${advisory}:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps: [{run: echo}]

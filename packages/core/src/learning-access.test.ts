@@ -376,6 +376,19 @@ it("supplements only an exact request with room for both current jobs", async ()
 	if (!replay) throw new Error("Expected both jobs");
 	expect(permittedRecallText(replay)).toBe(replay.pack.pack_text.trim());
 	expect(permittedRecallText(replay, AbortSignal.abort())).toBe(replay.pack.pack_text.trim());
+	const scoped = structuredClone(baseline);
+	scoped.trace.inputs.project = "engine";
+	scoped.trace.inputs.query = `${baseline.trace.inputs.query} engine`;
+	expect((await replayWorkflowSuccessor(store, scoped, pin))?.candidate.action).toBe("supplement");
+	for (const suffix of ["other", "engine file.ts", "engine engine", "true engine"]) {
+		scoped.trace.inputs.query = `${baseline.trace.inputs.query} ${suffix}`;
+		expect(await replayWorkflowSuccessor(store, scoped, pin)).toBeNull();
+	}
+	scoped.trace.inputs.project = null;
+	for (const suffix of ["engine", "null"]) {
+		scoped.trace.inputs.query = `${baseline.trace.inputs.query} ${suffix}`;
+		expect(await replayWorkflowSuccessor(store, scoped, pin)).toBeNull();
+	}
 	tight.response.metrics.token_budget = replay.pack.pack_tokens - 1;
 	expect(await replayWorkflowSuccessor(store, tight, pin)).toBeNull();
 	commit("false");

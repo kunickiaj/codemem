@@ -31,6 +31,7 @@ type Request = {
 	history: BranchHistory;
 	seedId: number;
 	query?: string;
+	project?: string | null;
 };
 type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
 type Pair = NonNullable<ReturnType<ReturnType<typeof beginComparisonStore>["replay"]>>;
@@ -201,6 +202,12 @@ function verifySeed(store: PackDeliveryStore, request: Request, read: Reads) {
 	return resolve(request, findings);
 }
 
+function requestsJob({ query, project }: Request, job: string) {
+	const exact = `CI job ${job} continue-on-error`;
+	// OpenCode appends the project name to its retrieval query.
+	return query === exact || (!!project && query === `${exact} ${project}`);
+}
+
 // A newer observation may describe another branch or an already reverted change.
 // The pinned value proves applicability here, never a reverse supersession edge.
 function checkoutProof(request: Request, selected: string, alternative: string) {
@@ -214,15 +221,14 @@ function checkoutProof(request: Request, selected: string, alternative: string) 
 		/^CI job ([A-Za-z_][A-Za-z0-9_-]*) sets continue-on-error to (true|false) in \.github\/workflows\/ci\.yml\.$/.exec(
 			alternative,
 		);
-	if (!setting || subject !== `.github/workflows/ci.yml:jobs.${setting[1]}.continue-on-error`)
+	if (!setting?.[1] || subject !== `.github/workflows/ci.yml:jobs.${setting[1]}.continue-on-error`)
 		return null;
 	const evidence = [repository, branch, head, subject, selected, alternative];
 	// Both jobs exist at the tip. The comparison locates the requested job
 	// but cannot justify removing the other one.
 	if (tip.facts.some((item) => item.body === selected)) {
 		const other = fact(tip, selected);
-		if (!other || other === subject || request.query !== `CI job ${setting[1]} continue-on-error`)
-			return null;
+		if (!other || other === subject || !requestsJob(request, setting[1])) return null;
 		const proofId = createHash("sha256")
 			.update(JSON.stringify(["checkout-supplement-v1", ...evidence, other, request.query]))
 			.digest("hex");
