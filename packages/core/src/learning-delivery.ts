@@ -156,7 +156,8 @@ export function currentComparisonSubscription(store: PackDeliveryStore, version:
 	if (!grant) return null;
 	const offer = comparisonOffer(key(owner, "comparison-grant", String(version)));
 	if (offer?.consent === grant) return { provider: offer.provider, model: offer.model };
-	db.prepare("UPDATE local_learning_discovery SET comparison_grant=NULL WHERE id=1").run();
+	// NULL means local-only. An empty grant cannot authorize comparisons but preserves the warning.
+	db.prepare("UPDATE local_learning_discovery SET comparison_grant='' WHERE id=1").run();
 	return null;
 }
 
@@ -176,7 +177,7 @@ function adaptiveStatus(
 		)
 		.get(version, discoveryOwner(store));
 	if (!active) return { binding, enabled, discoveryPaused: true };
-	if (!active.comparison_grant) return { binding, enabled };
+	if (active.comparison_grant === null) return { binding, enabled };
 	const subscription = currentComparisonSubscription(store, version);
 	if (subscription) return { binding, enabled, subscription };
 	return { binding, enabled, comparisonPaused: true };

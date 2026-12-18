@@ -87,12 +87,21 @@ it("binds new comparison consent to the displayed subscription and rejects a sta
 	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
 	expect(await read()).toMatchObject({ enabled: true, comparisonPaused: true });
 	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
+	expect(await read()).toMatchObject({ enabled: true, comparisonPaused: true });
 	expect((await read()).subscription).toBeUndefined();
 	expect(
 		(await post({ kind: "setAdaptive", enabled: false, binding: active.binding }, null)).status,
 	).toBe(200);
 	expect(store.db.prepare("SELECT * FROM local_learning_discovery").get()).toBeUndefined();
 	expect((await post(enable, null)).status).toBe(409);
+	const fresh = await read();
+	expect(fresh.comparisonPaused).toBeUndefined();
+	expect(
+		(await post({ ...enable, binding: fresh.binding, consent: fresh.subscription.consent }, null))
+			.status,
+	).toBe(200);
+	expect((await read()).subscription.provider).toBe("codex");
+	expect((await read()).comparisonPaused).toBeUndefined();
 });
 
 it.each(["{", "", "[]", null])(
@@ -125,6 +134,7 @@ it.each(["{", "", "[]", null])(
 			vi.stubEnv("CODEMEM_CONFIG", file);
 			writeFileSync(file, "{}");
 			expect((await read()).subscription).toBeUndefined();
+			expect((await read()).comparisonPaused).toBe(true);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
