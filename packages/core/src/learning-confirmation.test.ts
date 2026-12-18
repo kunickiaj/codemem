@@ -1376,6 +1376,93 @@ it.each(["cancel", "retire", "recover"])(
 	},
 );
 
+it("recovers an abandoned comparison on a running peer and stops after three attempts", async () => {
+	await rankedPair();
+	const peer = open();
+	const onReserved = vi.fn();
+	const route = { ...comparisonRoute, ready: () => true };
+	const first = createProjectLearningMaintenance(store, {
+		localComparison: { ...route, onReserved },
+	});
+	const recovered = vi.fn();
+	const second = createProjectLearningMaintenance(peer, {
+		localComparison: { ...route, onReserved: recovered },
+	});
+	try {
+		first.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onReserved).toHaveBeenCalledTimes(1);
+		second.start();
+		await vi.advanceTimersByTimeAsync(0);
+		await first.stop();
+		await vi.advanceTimersByTimeAsync(59000);
+		expect(recovered).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(recovered).toHaveBeenCalledTimes(1);
+		const original = onReserved.mock.calls[0][1];
+		const successor = recovered.mock.calls[0][1];
+		expect(successor.id).toBe(original.id);
+		expect(successor.lease).not.toBe(original.lease);
+		await vi.advanceTimersByTimeAsync(125000);
+		expect(recovered).toHaveBeenCalledTimes(2);
+	} finally {
+		await first.stop();
+		await second.stop();
+		peer.close();
+	}
+});
+
+it("alternates expired comparisons with fresh rankings when both are ready", async () => {
+	const { newer } = await rankedPair();
+	const seen: number[] = [];
+	const worker = createProjectLearningMaintenance(store, {
+		localComparison: {
+			...comparisonRoute,
+			ready: () => true,
+			onReserved: (work) => {
+				seen.push(work.newer.id);
+			},
+		},
+	});
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		const second = memory({ text: "Check cobalt compiler flags on Windows." });
+		await vi.advanceTimersByTimeAsync(58000);
+		expect(seen).toEqual([newer.id, second.id]);
+		const third = memory({ text: "Check cobalt compiler flags on FreeBSD." });
+		const fourth = memory({ text: "Check cobalt compiler flags on NetBSD." });
+		const fifth = memory({ text: "Check cobalt compiler flags on OpenBSD." });
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(seen.slice(2)).toEqual([newer.id, third.id, second.id, fourth.id, fifth.id]);
+	} finally {
+		await worker.stop();
+	}
+});
+
+it.each(["erasure", "opt-out"])("rechecks an abandoned pair after %s", async (action) => {
+	const { earlier } = await rankedPair();
+	const onReserved = vi.fn();
+	const worker = createProjectLearningMaintenance(store, {
+		localComparison: { ...comparisonRoute, ready: () => true, onReserved },
+	});
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onReserved).toHaveBeenCalledTimes(1);
+		if (action === "opt-out") toggleAdaptive();
+		else
+			store.db
+				.prepare(`INSERT INTO learning_erasure_markers(token)
+			SELECT source_token FROM learning_source_refs WHERE memory_id=?`)
+				.run(earlier.id);
+		await vi.advanceTimersByTimeAsync(65000);
+		expect(onReserved).toHaveBeenCalledTimes(1);
+	} finally {
+		await worker.stop();
+	}
+});
+
 it("continues standalone work while the comparison consumer is unavailable", async () => {
 	const { newer } = await rankedPair();
 	const later = memory({ text: "Separate topic.", repository: OTHER });

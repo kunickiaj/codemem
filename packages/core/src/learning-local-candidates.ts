@@ -131,7 +131,7 @@ function reserveComparison(
 	const from = read.comparisonStamp(work.newer.id);
 	const to = read.comparisonStamp(work.earlier.id);
 	if (!from || !to) return null;
-	return beginComparisonStore(store, work.repository, signal).reserve({
+	return beginComparisonStore(store, work.repository, signal).reserveWithRetry({
 		from: { ...work.newer, stamp: from },
 		to: { ...work.earlier, stamp: to },
 		preferenceVersion: work.preferenceVersion,
@@ -187,9 +187,9 @@ function resolveRanking(
 			newer: { id: newer.id, rev: newer.rev },
 			earlier,
 		};
-		if (!reservation || !earlier) return { work, lease: null };
-		const lease = reserveComparison(store, read, work, reservation.route, reservation.signal);
-		return lease ? { work, lease } : null;
+		if (!reservation || !earlier) return { work, lease: null, retryAt: undefined };
+		const result = reserveComparison(store, read, work, reservation.route, reservation.signal);
+		return result && { work, ...result };
 	});
 }
 
@@ -207,10 +207,21 @@ type Progress = {
 	replay: number;
 	fresh: number;
 	preferReplay: boolean;
+	retries: Map<number, number>;
+	preferRetry: boolean;
 };
 
 function startProgress(kind: Progress["kind"]): Progress {
-	return { kind, version: 0, boundary: 0, replay: 0, fresh: 0, preferReplay: false };
+	return {
+		kind,
+		version: 0,
+		boundary: 0,
+		replay: 0,
+		fresh: 0,
+		preferReplay: false,
+		retries: new Map(),
+		preferRetry: true,
+	};
 }
 
 const filters = {
@@ -219,22 +230,38 @@ const filters = {
 	pairs: "AND q.earlier_id IS NOT NULL",
 };
 
+function dueRanking(progress: Progress) {
+	const now = Date.now();
+	for (const [rank, retryAt] of progress.retries) if (retryAt <= now) return rank;
+}
+
 function nextRanking(store: PackDeliveryStore, progress: Progress) {
 	const position = store.db
 		.prepare<[], { preference: number; owner: string; last_rank: number }>(`
 			SELECT d.preference,d.owner,d.last_rank FROM local_learning_discovery d JOIN local_adaptive_learning p
 			ON p.id=d.id AND p.enabled=1 AND p.version=d.preference`)
 		.get();
-	if (!position) return;
+	if (!position) {
+		progress.retries.clear();
+		return;
+	}
 	if (progress.version !== position.preference) {
-		progress.version = position.preference;
+		Object.assign(progress, startProgress(progress.kind), { version: position.preference });
 		progress.boundary = position.last_rank;
 		progress.fresh = position.last_rank;
-		progress.replay = 0;
-		progress.preferReplay = false;
 	}
-	if (progress.replay >= progress.boundary && progress.fresh >= position.last_rank) return;
+	const due = dueRanking(progress);
+	if (!due && progress.replay >= progress.boundary && progress.fresh >= position.last_rank) return;
 	if (position.owner !== discoveryOwner(store)) return;
+	return findRanking(store, progress, position, due);
+}
+
+function findRanking(
+	store: PackDeliveryStore,
+	progress: Progress,
+	position: { preference: number; last_rank: number },
+	due?: number,
+) {
 	const find = store.db.prepare<
 		[number, number],
 		{ memoryId: number; repository: string | null; rankOrder: number }
@@ -244,6 +271,19 @@ function nextRanking(store: PackDeliveryStore, progress: Progress) {
 			JOIN sessions s ON s.id=m.session_id
 			WHERE q.ranked=1 AND q.rank_order>? AND q.rank_order<=? ${filters[progress.kind]}
 			ORDER BY q.rank_order LIMIT 1`);
+	const retry = () => {
+		if (!due) return;
+		const row = find.get(due - 1, due);
+		if (row)
+			return {
+				...row,
+				repository: row.repository ?? "",
+				source: "retry" as const,
+				preferenceVersion: position.preference,
+			};
+		progress.retries.delete(due);
+	};
+	if (progress.preferRetry && due) return retry();
 	const order = progress.preferReplay
 		? (["replay", "fresh"] as const)
 		: (["fresh", "replay"] as const);
@@ -261,6 +301,21 @@ function nextRanking(store: PackDeliveryStore, progress: Progress) {
 		// Every ranking created after this snapshot gets a higher number.
 		progress[source] = limit;
 	}
+	return retry();
+}
+
+function advance(
+	progress: Progress,
+	next: NonNullable<ReturnType<typeof nextRanking>>,
+	retryAt?: number,
+) {
+	progress.preferRetry = next.source !== "retry";
+	if (next.source === "retry") progress.retries.delete(next.rankOrder);
+	else {
+		progress[next.source] = next.rankOrder;
+		progress.preferReplay = next.source === "fresh";
+	}
+	if (retryAt !== undefined) progress.retries.set(next.rankOrder, retryAt);
 }
 
 function selectWork(
@@ -279,8 +334,8 @@ function selectWork(
 	const selected = resolveRanking(store, next, route ? { route, signal } : undefined);
 	guard.assertCurrent();
 	if (signal.aborted) return;
-	progress[next.source] = next.rankOrder;
-	progress.preferReplay = next.source === "fresh";
+	advance(progress, next, selected?.retryAt);
+	if (route && !selected?.lease) return;
 	return selected;
 }
 

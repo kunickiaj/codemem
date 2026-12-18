@@ -125,6 +125,23 @@ function reservePair(db: PackDeliveryStore["db"], id: string | null, input: Inpu
 	return result.changes === 1 ? { id, lease } : null;
 }
 
+/** Both the winning worker and a peer that found its active lease can recover a crash. */
+function reserveWithExpiry(
+	db: PackDeliveryStore["db"],
+	id: string | null,
+	input: Input,
+	now: number,
+) {
+	if (!id) return null;
+	const lease = reservePair(db, id, input, now);
+	const retryAt = db
+		.prepare<[string], number>(`SELECT retry_at FROM project_learning_comparisons
+			WHERE id=? AND result_json IS NULL AND attempts<3`)
+		.pluck()
+		.get(id);
+	return { lease, retryAt };
+}
+
 function withinCutoff(db: PackDeliveryStore["db"], input: Input, through: string) {
 	const lookup = db.prepare<[number], { created_at: string; updated_at: string }>(
 		"SELECT created_at,updated_at FROM memory_items WHERE id=?",
@@ -136,6 +153,28 @@ function withinCutoff(db: PackDeliveryStore["db"], input: Input, through: string
 			(value) => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value,
 		);
 	});
+}
+
+function reservationMethods(
+	db: PackDeliveryStore["db"],
+	access: ReturnType<typeof beginLearningAccess>,
+	current: (read: Reads, input: Input) => string | null,
+	wallTime: () => number,
+) {
+	return {
+		reserve(raw: Input, now?: number) {
+			const input = inputSchema.parse(raw);
+			return access.useShadowReads((read) =>
+				reservePair(db, current(read, input), input, now ?? wallTime()),
+			);
+		},
+		reserveWithRetry(raw: Input) {
+			const input = inputSchema.parse(raw);
+			return access.useShadowReads((read) =>
+				reserveWithExpiry(db, current(read, input), input, wallTime()),
+			);
+		},
+	};
 }
 
 /** Reservations and proposals share the lifetime of both preview anchors. Neither is a claim. */
@@ -162,12 +201,7 @@ export function beginComparisonStore(
 			const input = inputSchema.parse(raw);
 			return access.useShadowReads((read) => canReserve(db, current(read, input), wallTime()));
 		},
-		reserve(raw: Input, now?: number) {
-			const input = inputSchema.parse(raw);
-			return access.useShadowReads((read) =>
-				reservePair(db, current(read, input), input, now ?? wallTime()),
-			);
-		},
+		...reservationMethods(db, access, current, wallTime),
 		start<T>(reservation: Lease, run: () => Promise<T>) {
 			if (!isComparisonPilotStore(store) || db.inTransaction) return null;
 			return access.useShadowReads((read) => {
