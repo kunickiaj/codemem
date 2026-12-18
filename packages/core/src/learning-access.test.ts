@@ -6,6 +6,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type IngestOptions, ingest, supersedePriorObserverSummaries } from "./ingest-pipeline.js";
 import { beginLearningAccess } from "./learning-access.js";
+import * as branchSnapshots from "./learning-branch-snapshots.js";
 import { readLearningBranchHistory } from "./learning-branch-snapshots.js";
 import {
 	captureTransaction,
@@ -506,6 +507,41 @@ it.each(["advance", "checkout", "grant", "off/on", "withdraw", "close"] as const
 		expect(options.compare).toHaveBeenCalledOnce();
 	},
 );
+
+it("rejects a ref that changes after reading history but before preparation completes", async () => {
+	const { pin, git } = await workflowReplayFixture();
+	const read = branchSnapshots.readLearningBranchHistory;
+	const spy = vi
+		.spyOn(branchSnapshots, "readLearningBranchHistory")
+		.mockImplementationOnce(async (request) => {
+			const history = await read(request);
+			git("commit", "--allow-empty", "-qm", "Advance during discovery");
+			return history;
+		});
+	try {
+		expect(await prepareWorkflowReplay(store, pin)).toBeNull();
+		expect(spy).toHaveBeenCalledOnce();
+		expect(git("rev-parse", "HEAD")).not.toBe(pin.head);
+	} finally {
+		spy.mockRestore();
+	}
+});
+
+it("rejects other branches and unsupported workflow pack sizes", async () => {
+	const { pin, retrieve, git } = await workflowReplayFixture();
+	const replay = await prepareWorkflowReplay(store, pin);
+	if (!replay) throw new Error("Missing prepared workflow");
+	const baseline = retrieve();
+	const empty = structuredClone(baseline);
+	empty.response.rendered_items = [];
+	expect(replay(empty)).toBeNull();
+	const oversized = structuredClone(baseline);
+	oversized.response.items = Array(33).fill(baseline.response.items[0]);
+	expect(replay(oversized)).toBeNull();
+	git("switch", "-qc", "feature");
+	expect(replay(baseline)).toBeNull();
+	expect(await prepareWorkflowReplay(store, { ...pin, branch: "feature" })).toBeNull();
+});
 
 it("rejects packed refs and a stale preference before preparing workflow evidence", async () => {
 	const { pin, git } = await workflowReplayFixture();

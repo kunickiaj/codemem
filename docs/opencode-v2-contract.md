@@ -132,6 +132,14 @@ generation and runs confirmed replay against current approvals and access.
 A newer pack request retires the previous selection. The harness supplies
 synthetic evidence and review decisions and records the outgoing HTTP requests.
 
+The workflow pilot uses a separate disposable store. Before the prompt, the
+comparison worker selects related observations, a synthetic model returns a
+judgment, and the supervisor reads the pinned history of `main`. At release,
+it checks the original Viewer attempt, current source revisions, grant and
+checkout stamps without running Git or inference. Only a verified workflow
+setting can replace the ordinary passage. A changed ref or revoked grant
+restores ordinary recall. This test uses a local recording endpoint.
+
 Only the local evaluation harness registers the HTTP hook. The adapter calls
 `prepare(sessionID)` for the latest user's ordinary recall. The supervisor
 can decline or return a function that accepts the turn synchronously. The

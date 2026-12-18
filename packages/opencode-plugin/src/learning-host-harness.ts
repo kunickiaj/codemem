@@ -134,6 +134,7 @@ type TestViewer = {
 	db: string;
 	config: string;
 	project?: "engine" | "adapter";
+	limit?: number;
 	delivery?: "single" | "retry";
 	surface?: "message" | "system";
 };
@@ -144,6 +145,7 @@ function recallEnvironment({
 	db,
 	config,
 	project = "engine",
+	limit,
 	surface = "message",
 }: TestViewer) {
 	return {
@@ -164,6 +166,7 @@ function recallEnvironment({
 		CODEMEM_INJECT_CONTEXT: "1",
 		CODEMEM_INJECT_SURFACE: surface,
 		CODEMEM_INJECT_TOKEN_BUDGET: "512",
+		...(limit && { CODEMEM_INJECT_LIMIT: String(limit) }),
 		// A failed Viewer request cannot fall back to an installed CLI.
 		CODEMEM_RUNNER: join(home, "no-cli"),
 	};
