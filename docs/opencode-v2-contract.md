@@ -132,6 +132,13 @@ generation and runs confirmed replay against current approvals and access.
 A newer pack request retires the previous selection. The harness supplies
 synthetic evidence and review decisions and records the outgoing HTTP requests.
 
+The recorder accepts plain JSON at one configured loopback path, either
+`/chat/completions` or `/responses`. OpenCode 2.4.3 serializes Responses
+context in the final `input_text` part of the latest user message or in
+the latest `developer` message. The test checks the original ordinary pack
+after opt-out on both surfaces. It does not test compressed requests,
+WebSockets or delivery to an external subscription provider.
+
 Each disposable supervisor counts selections and the result of the first
 release attempt per selection. Its in-memory diagnostics distinguish
 replacements, supplements, digest mismatches, unavailable evidence and

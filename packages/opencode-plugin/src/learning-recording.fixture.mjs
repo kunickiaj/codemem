@@ -60,7 +60,7 @@ export default Plugin.define({
 		}
 		const cleanup = await createOpenCodeV2Adapter({
 			supervisedHttpRecall: {
-				endpoint: new URL("/chat/completions", url).href,
+				endpoint: new URL(url.pathname.startsWith("/rollback/responses/") ? "/responses" : "/chat/completions", url).href,
 				prepare,
 				take(sessionID) {
 					const turn = turns.get(sessionID);

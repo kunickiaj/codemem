@@ -320,6 +320,7 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > the adapter hashes the exact ordinary context so the Viewer can detect edits
 > before releasing a replacement. If the turn is disabled while the adapter
 > waits for the replacement, the adapter sends ordinary context instead.
+> The recorder tests both Chat Completions and Responses over local HTTP.
 
 ## How it works
 

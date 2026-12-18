@@ -3187,6 +3187,7 @@ function changeProjectedSource(mode: (typeof workflowModes)[number]) {
 const workflowModes = [
 	"current",
 	"opt-out after success",
+	"Responses opt-out",
 	"Viewer opt-out",
 	"Viewer off/on",
 	"suppression off",
@@ -3342,6 +3343,11 @@ function workflowResponder(mode: WorkflowMode) {
 }
 
 function workflowCompletion(mode: WorkflowMode) {
+	if (mode === "Responses opt-out")
+		return {
+			protocol: "responses" as const,
+			afterSuccess: () => withdrawWorkflowPreference("Viewer opt-out"),
+		};
 	if (mode !== "opt-out after success") return {};
 	return { afterSuccess: () => withdrawWorkflowPreference("Viewer opt-out") };
 }
@@ -3447,6 +3453,20 @@ async function recordScheduledWorkflow(
 	}
 }
 
+function expectResponsesPack(body: unknown, surface: string, text: string) {
+	const { input } = body as { input: Array<{ role: string; content: unknown }> };
+	expect(JSON.stringify(body).split("[codemem context]")).toHaveLength(2);
+	const context = expect.stringContaining(injection.wrapInjectedContext(text));
+	if (surface === "system") {
+		expect(input.findLast((item) => item.role === "developer")).toMatchObject({ content: context });
+		return;
+	}
+	expect(input.at(-1)).toMatchObject({
+		role: "user",
+		content: expect.arrayContaining([{ type: "input_text", text: context }]),
+	});
+}
+
 function expectWorkflowDelivery(
 	mode: WorkflowMode,
 	surface: (typeof recordingSurfaces)[number],
@@ -3454,13 +3474,14 @@ function expectWorkflowDelivery(
 	outputs: unknown[],
 ) {
 	expect(JSON.stringify(outputs)).not.toContain("pending-context-");
-	if (mode === "opt-out after success") {
+	if (mode === "opt-out after success" || mode === "Responses opt-out") {
 		expect(outputs).toHaveLength(2);
 		expect(readAdaptivePreference().enabled).toBe(false);
 		expectWorkflowJudgment(mode);
 		expectReleaseCounts(recording, { replacement: 1 });
-		expectRecordedPack(outputs[0], surface, recording.candidate());
-		expectRecordedPack(outputs[1], surface, recording.ordinary());
+		const check = mode === "Responses opt-out" ? expectResponsesPack : expectRecordedPack;
+		check(outputs[0], surface, recording.candidate());
+		check(outputs[1], surface, recording.ordinary());
 		expect(JSON.stringify(outputs[1])).not.toContain("continue-on-error to false");
 		return;
 	}

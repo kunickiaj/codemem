@@ -274,9 +274,11 @@ function supervisedHttpFixture() {
 	async function setup({
 		enabled = true,
 		ordinaryText,
+		target = endpoint,
 	}: {
 		enabled?: boolean;
 		ordinaryText?: string;
+		target?: string;
 	} = {}) {
 		const { context } = makeContext([]);
 		const release = vi.fn(async () => `${RECALL_TEXT} ✓`);
@@ -290,7 +292,7 @@ function supervisedHttpFixture() {
 		};
 		const cleanup = await adapter.createOpenCodeV2Adapter({
 			createRuntime: async () => makeRuntime(),
-			supervisedHttpRecall: { endpoint, take: () => turn },
+			supervisedHttpRecall: { endpoint: target, take: () => turn },
 		})(context);
 		const run = context.session.hook.mock.calls.find(([name]) => name === "http.request")?.[1];
 		if (!run) throw new Error("Missing HTTP hook");
@@ -491,6 +493,61 @@ describe("supervised HTTP recall opt-out", () => {
 			else expect(input.request).toBe(original);
 		},
 	);
+});
+
+describe("supervised Responses recall", () => {
+	const { setup, primary, content, endpoint } = supervisedHttpFixture();
+	const target = new URL("/responses", endpoint).href;
+	function responsesBody(scenario: string) {
+		if (scenario === "system")
+			return JSON.stringify({ input: [{ type: "message", role: "developer", content }] });
+		const context = { type: "input_text", text: content };
+		const parts = [context];
+		if (scenario === "earlier part") parts.push({ type: "input_text", text: "later" });
+		if (scenario === "duplicate") parts.push(context);
+		const role = scenario === "wrong role" ? "assistant" : "user";
+		return JSON.stringify({ input: [{ type: "message", role, content: parts }] });
+	}
+	function responsesRequest(scenario: string, body: string) {
+		const input = primary(content, target);
+		if (scenario === "chat") return input;
+		input.request = new Request(input.request, { body });
+		input.request.headers.set("content-length", String(Buffer.byteLength(body)));
+		if (scenario === "compressed") input.request.headers.set("content-encoding", "gzip");
+		return input;
+	}
+	it.each([
+		"current",
+		"system",
+		"off",
+		"wrong role",
+		"earlier part",
+		"duplicate",
+		"chat",
+		"compressed",
+	])("matches only the selected Responses input: %s", async (scenario) => {
+		const { run, cleanup, release, turn } = await setup({
+			target,
+			ordinaryText: RECALL_TEXT,
+			enabled: scenario !== "off",
+		});
+		const body = responsesBody(scenario);
+		if (scenario === "system") turn.surface = "system";
+		const input = responsesRequest(scenario, body);
+		const original = input.request;
+		await run(input);
+		await cleanup();
+		const adaptive = scenario === "current" || scenario === "system";
+		expect(release).toHaveBeenCalledTimes(adaptive ? 1 : 0);
+		if (!adaptive && scenario !== "off") {
+			expect(input.request).toBe(original);
+			return;
+		}
+		const text = adaptive ? `${RECALL_TEXT} ✓` : RECALL_TEXT;
+		const expected = body.replace(JSON.stringify(content), JSON.stringify(`prompt${text}`));
+		expect(await input.request.text()).toBe(expected);
+		expect(input.request.headers.get("content-length")).toBe(String(Buffer.byteLength(expected)));
+	});
 });
 
 describe("supervised HTTP recall", () => {
