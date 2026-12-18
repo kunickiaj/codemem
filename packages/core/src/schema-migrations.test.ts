@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { bootstrapSchema } from "./schema-bootstrap.js";
 import {
 	applySchemaMigrations,
 	assertSchemaMigrationsOrdered,
@@ -72,13 +73,100 @@ it("adds discovery without scheduling existing observations or changing the pref
 	});
 });
 
-it("adds local rechecks once without scheduling old edits", () => {
+function discoveryFixture() {
+	db.exec(`INSERT INTO sessions(id,started_at) VALUES (1,'2026-01-01');
+		INSERT INTO memory_items(id,session_id,kind,title,body_text,created_at,updated_at,rev)
+		VALUES (1,1,'decision','Original','Local observation','2026-01-01','2026-01-01',1);
+		INSERT INTO local_learning_pending VALUES (1,1,'fixture')`);
+}
+
+function discoveryBeforeRechecks() {
 	db.exec(TEST_SCHEMA_BASE_DDL);
+	db.exec(`CREATE VIRTUAL TABLE memory_fts USING fts5(
+		title, body_text, tags_text, content='memory_items', content_rowid='id')`);
 	const through17 = SCHEMA_MIGRATIONS.slice(0, 17);
 	applySchemaMigrations(db, through17.slice(0, 16));
+	discoveryFixture();
+	return through17;
+}
+
+it("adds local rechecks once without scheduling old edits", () => {
+	const through17 = discoveryBeforeRechecks();
+	db.exec("UPDATE memory_items SET rev=2");
 	expect(applySchemaMigrations(db, through17)).toEqual([17]);
 	expect(applySchemaMigrations(db, through17)).toEqual([]);
 	expect(db.prepare("SELECT * FROM local_learning_rechecks").all()).toEqual([]);
+});
+
+it("removes overlapping rechecks from skipped edits when upgrading step 17", () => {
+	const through17 = discoveryBeforeRechecks();
+	applySchemaMigrations(db, through17);
+	db.exec("UPDATE OR IGNORE memory_items SET title=NULL, rev=2");
+	expect(db.prepare("SELECT memory_id FROM local_learning_rechecks").pluck().all()).toEqual([1]);
+	const through18 = SCHEMA_MIGRATIONS.slice(0, 18);
+	expect(applySchemaMigrations(db, through18)).toEqual([18]);
+	expect(applySchemaMigrations(db, through18)).toEqual([]);
+	expect(db.prepare("SELECT * FROM local_learning_rechecks").all()).toEqual([]);
+	expect(db.prepare("SELECT revision FROM local_learning_pending").pluck().get()).toBe(1);
+});
+
+it.each(["upgrade", "insert"])(
+	"keeps only the newest 1024 waiting IDs without evicting ready edits on %s",
+	(phase) => {
+		const through17 = discoveryBeforeRechecks();
+		applySchemaMigrations(db, through17);
+		const through18 = SCHEMA_MIGRATIONS.slice(0, 18);
+		if (phase === "insert") applySchemaMigrations(db, through18);
+		db.exec(`UPDATE memory_items SET rev=2;
+			WITH RECURSIVE ids(id) AS (VALUES(2) UNION ALL SELECT id+1 FROM ids WHERE id<1026)
+			INSERT INTO local_learning_rechecks SELECT id,1 FROM ids`);
+		const waiting = db.prepare(`SELECT COUNT(*) AS n, MIN(memory_id) AS oldest
+			FROM local_learning_rechecks WHERE waiting=1`);
+		if (phase === "upgrade") {
+			expect(waiting.get()).toEqual({ n: 1025, oldest: 2 });
+			expect(applySchemaMigrations(db, through18)).toEqual([18]);
+		}
+		expect(waiting.get()).toEqual({ n: 1024, oldest: 3 });
+		expect(
+			db.prepare("SELECT memory_id FROM local_learning_rechecks WHERE waiting=0").pluck().all(),
+		).toEqual([1]);
+	},
+);
+
+describe("local discovery queue lifetime", () => {
+	beforeEach(() => {
+		bootstrapSchema(db);
+		applySchemaMigrations(db, SCHEMA_MIGRATIONS);
+		discoveryFixture();
+	});
+
+	it("leaves the original pointer alone when SQLite skips a conflicting edit", () => {
+		db.exec("UPDATE OR IGNORE memory_items SET title=NULL, rev=2 WHERE id=1");
+		expect(db.prepare("SELECT title,rev FROM memory_items").get()).toEqual({
+			title: "Original",
+			rev: 1,
+		});
+		expect(db.prepare("SELECT revision FROM local_learning_pending").pluck().get()).toBe(1);
+		expect(db.prepare("SELECT * FROM local_learning_rechecks").all()).toEqual([]);
+		db.exec("UPDATE memory_items SET title='Committed', rev=2 WHERE id=1");
+		expect(db.prepare("SELECT * FROM local_learning_pending").all()).toEqual([]);
+		expect(db.prepare("SELECT * FROM local_learning_rechecks").all()).toEqual([
+			{ memory_id: 1, waiting: 0 },
+		]);
+	});
+
+	it("keeps edits waiting for a repository but drops them on reassignment before processing", () => {
+		db.exec(`DELETE FROM local_learning_pending;
+			INSERT INTO local_learning_rechecks VALUES (1,1);
+			UPDATE memory_items SET rev=2`);
+		const waiting = () => db.prepare("SELECT waiting FROM local_learning_rechecks").pluck().get();
+		expect(waiting()).toBe(1);
+		const assign = db.prepare("UPDATE sessions SET metadata_json=? WHERE id=1");
+		assign.run(JSON.stringify({ codemem_repository_identity: "fixture/first" }));
+		expect(waiting()).toBe(0);
+		assign.run(JSON.stringify({ codemem_repository_identity: "fixture/second" }));
+		expect(waiting()).toBeUndefined();
+	});
 });
 
 describe("local learning standing intent", () => {
