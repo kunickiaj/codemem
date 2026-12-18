@@ -228,6 +228,45 @@ it("checks follow-up settings against their own Git histories and rejects mixed 
 	}
 }, 15000);
 
+it.each(["recovered", "exhausted"])(
+	"accounts for each reserved malformed retry: %s",
+	async (outcome) => {
+		const { runtime, run } = fixture();
+		const prepare = vi.fn(runtime.prepare);
+		const invalid = new InvalidComparisonReply(metadata, "invalid_text");
+		run.mockRejectedValueOnce(invalid);
+		if (outcome === "exhausted") run.mockRejectedValue(invalid);
+		const result = await replaySyntheticWorkflow({
+			...runtime,
+			prepare,
+			retryMalformed: "simulate-lease-expiry",
+		});
+		const exhausted = outcome === "exhausted";
+		const count = exhausted ? 3 : 2;
+		expect(prepare).toHaveBeenCalledTimes(count);
+		expect(run).toHaveBeenCalledTimes(count);
+		expect(result.simulatedWaitMs).toBe((count - 1) * 60_000);
+		expect(scoreSystem2Trials(result.manifest, [])).toMatchObject({
+			attempts: { total: count, invalidJson: exhausted ? 3 : 1 },
+			relationships: { exhausted: Number(exhausted) },
+		});
+		expect(result.output.adaptiveIds).toEqual(exhausted ? [1] : [3]);
+	},
+);
+
+it("does not count an earlier reservation as a retry if the second preflight fails", async () => {
+	const { runtime, run } = fixture();
+	run.mockRejectedValueOnce(new InvalidComparisonReply(metadata, "invalid_text"));
+	const prepare = vi
+		.fn(runtime.prepare)
+		.mockResolvedValueOnce(run)
+		.mockRejectedValueOnce(new Error("offline"));
+	await expect(
+		replaySyntheticWorkflow({ ...runtime, prepare, retryMalformed: "simulate-lease-expiry" }),
+	).rejects.toThrow("comparison_reservation_mismatch");
+	expect(run).toHaveBeenCalledTimes(1);
+});
+
 it("records malformed replies and preserves ordinary recall", async () => {
 	const { runtime, run } = fixture();
 	run.mockRejectedValueOnce(new InvalidComparisonReply(metadata, "invalid_text"));
