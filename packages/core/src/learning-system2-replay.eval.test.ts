@@ -8,11 +8,13 @@ import {
 	decoyMarker,
 	replayHeldOutWorkflows,
 	replayIsolatedWorkflows,
+	replayPreservationWorkflows,
 	replaySyntheticWorkflow,
 } from "./learning-system2-replay.eval.js";
 import {
 	scoreHeldOutWorkflows,
 	scoreIsolatedWorkflows,
+	scorePreservationWorkflows,
 } from "./learning-workflow-outcomes.eval.js";
 
 let directory: string;
@@ -165,6 +167,32 @@ it("retains the advisory job and adds the requested current job despite a false 
 	expect(report.tasks.map((task) => task.adaptive.useful)).toEqual([1, 1, 1, 1]);
 	expect(report.tasks.map((task) => task.adaptive.stale)).toEqual([0, 0, 0, 0]);
 	expect(report.tasks.map((task) => task.removals)).toEqual([0, 1, 1, 0]);
+}, 15000);
+
+it("scores missing and stale settings against batch separately for each new task", async () => {
+	const { runtime, run } = fixture();
+	for (const kind of ["supersedes", "contradicts", "supersedes", "unrelated"]) {
+		run.mockResolvedValueOnce({ proposal: { ...proposal, kind }, ...metadata });
+	}
+	const results = await replayPreservationWorkflows(runtime);
+	const report = scorePreservationWorkflows(results);
+	expect(report.verdict).toBe("NO GO");
+	expect(report.tasks.map((task) => task.batch.useful)).toEqual([1, 1, 1, 1]);
+	expect(() => scoreIsolatedWorkflows(results)).toThrow("unexpected_workflow_tip");
+	const spellcheck = results.find((task) => task.scenario === "unrelated");
+	if (!spellcheck) throw new Error("missing spellcheck");
+	spellcheck.output.adaptive =
+		"CI job spellcheck sets continue-on-error to true in .github/workflows/ci.yml.";
+	expect(scorePreservationWorkflows(results).tasks.at(-1)).toMatchObject({
+		lostUseful: true,
+		addedStale: true,
+	});
+	spellcheck.output.adaptive = "";
+	expect(scorePreservationWorkflows(results).tasks.at(-1)).toMatchObject({
+		lostUseful: true,
+		addedStale: false,
+		adaptive: { empty: true },
+	});
 }, 15000);
 
 it("records malformed replies and preserves ordinary recall", async () => {

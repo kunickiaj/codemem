@@ -236,6 +236,14 @@ export async function replayIsolatedWorkflows(runtime: Runtime) {
 	return isolatedCases(runtime, isolationJobs, {});
 }
 
+export function replayPreservationWorkflows(runtime: Runtime) {
+	return isolatedCases(
+		runtime,
+		{ merged: "archive", unmerged: "metrics", reverted: "release_notes", unrelated: "spellcheck" },
+		{ reverted: "true" },
+	);
+}
+
 export function replayActionWorkflows(runtime: Runtime) {
 	return isolatedCases(
 		runtime,
