@@ -267,6 +267,7 @@ async function processProject(
 type ProjectRuntime = Runtime &
 	LocalConsumer & {
 		subscriptionComparisons?: true;
+		launchDirectory?: string;
 		/** Only an explicit supervised disk host replaces receipt preparation with extraction. */
 		extract?: DiskExtraction;
 		onReconciliation?: (read: ReconciliationReader) => void;
@@ -382,7 +383,7 @@ export function createProjectLearningMaintenance(
 	const select = localWorkSchedule(store, runtime);
 	const comparisons =
 		runtime.subscriptionComparisons && !runtime.extract && !runtime.localComparison
-			? backgroundComparisons(store, signal, () => runtime.onError?.())
+			? backgroundComparisons(store, signal, () => runtime.onError?.(), runtime.launchDirectory)
 			: undefined;
 	let cancel: (() => void) | undefined;
 	let active: Promise<void> | undefined;

@@ -2,7 +2,9 @@ import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beginLearningAccess } from "./learning-access.js";
+import { readLaunchHistory } from "./learning-branch-snapshots.js";
 import { beginComparisonStore, currentComparisonLease } from "./learning-comparison-store.js";
+import { transition } from "./learning-comparison-verification.js";
 import { currentComparisonSubscription, localComparisonPolicy } from "./learning-delivery.js";
 import { learningProposal } from "./learning-judgment.js";
 import { subscriptionQueue } from "./learning-local-candidates.js";
@@ -20,6 +22,7 @@ type Offer = NonNullable<ReturnType<ReturnType<typeof subscriptionQueue>>>;
 type Reservation = NonNullable<ReturnType<Offer["reserve"]>>;
 type Prepared = Awaited<ReturnType<typeof preflightComparison>>;
 type Attempt = {
+	launchDirectory?: string;
 	store: PackDeliveryStore;
 	guard: PackDeliveryGuard;
 	signal: AbortSignal;
@@ -62,6 +65,44 @@ function withPair<T>(
 	});
 }
 
+async function checkCheckout(
+	{ store, guard, signal, launchDirectory }: Attempt,
+	{ work, lease }: Reservation,
+) {
+	if (!launchDirectory || signal.aborted) return;
+	const { repository, preferenceVersion } = work;
+	const pin = await readLaunchHistory(launchDirectory, repository, signal);
+	if (!pin || signal.aborted) return;
+	beginLearningAccess(store, repository, guard).useShadowReads((read) => {
+		const grant = currentComparisonSubscription(store, preferenceVersion);
+		if (!grant) return;
+		const pair = beginComparisonStore(store, repository, signal).replay(lease.id);
+		if (pair?.result.proposal.kind !== "supersedes") return;
+		const { input } = pair;
+		if (
+			input.preferenceVersion !== preferenceVersion ||
+			input.provider !== grant.provider ||
+			input.requestedModel !== grant.model ||
+			input.policyVersion !== localComparisonPolicy
+		)
+			return;
+		const newer = read.memory(input.from.id);
+		const earlier = read.memory(input.to.id);
+		if (
+			!eligibleObservation(newer) ||
+			!eligibleObservation(earlier) ||
+			newer.created_at <= earlier.created_at
+		)
+			return;
+		const proofId = transition(pin, earlier.body_text, newer.body_text);
+		const outcome = JSON.stringify({ branch: pin.branch, head: pin.head, proofId });
+		store.db
+			.prepare(`UPDATE project_learning_comparisons SET checkout_outcome=?
+			WHERE id=? AND lease=? AND checkout_outcome IS NULL`)
+			.run(outcome, lease.id, lease.lease);
+	});
+}
+
 async function compare(attempt: Attempt, reservation: Reservation, run: Prepared) {
 	const started = performance.now();
 	const response = withPair(attempt, reservation, (evidence) => {
@@ -74,7 +115,7 @@ async function compare(attempt: Attempt, reservation: Reservation, run: Prepared
 	const answer = await response.value.pending;
 	const proposal = learningProposal.safeParse(answer.proposal);
 	if (!proposal.success) return;
-	withPair(attempt, reservation, () => {
+	const saved = withPair(attempt, reservation, () => {
 		const records = beginComparisonStore(
 			attempt.store,
 			reservation.work.repository,
@@ -87,6 +128,8 @@ async function compare(attempt: Attempt, reservation: Reservation, run: Prepared
 			costUsdMicros: null,
 		});
 	});
+	if (saved?.value && proposal.data.kind === "supersedes")
+		await checkCheckout(attempt, reservation);
 }
 
 async function processOffer(attempt: Attempt, offer: Offer) {
@@ -105,6 +148,7 @@ export function backgroundComparisons(
 	store: PackDeliveryStore,
 	parent: AbortSignal,
 	report: () => void,
+	launchDirectory?: string,
 ) {
 	const next = subscriptionQueue(store);
 	let retryAt = 0;
@@ -125,7 +169,7 @@ export function backgroundComparisons(
 			if (!offer) return;
 			const controller = new AbortController();
 			const signal = AbortSignal.any([parent, controller.signal, AbortSignal.timeout(58_000)]);
-			const attempt = { store, guard, signal, deadline: Date.now() + 58_000 };
+			const attempt = { store, guard, signal, launchDirectory, deadline: Date.now() + 58_000 };
 			const pending = processOffer(attempt, offer)
 				.catch((error) => {
 					if (parent.aborted || controller.signal.aborted || isSemanticIdentityChangedError(error))

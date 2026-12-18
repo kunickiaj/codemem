@@ -180,6 +180,14 @@ and the previous feedback version. Reject stale changes and erase the history
 when either source anchor is removed. Ratings do not verify a relationship,
 authorize suppression or change automatic recall.
 
+After saving a proposed replacement, the worker can check it against the
+checkout where it started. Only a matching repository with a named branch
+and a full local history qualifies. Check the last 16 first-parent commits
+for an exact change to the same job's `continue-on-error` setting in
+`.github/workflows/ci.yml`. Record the branch, commit and proof identifier
+alongside the comparison. A missing proof is inconclusive. This records a
+historical check and cannot authorize changes to recall on a later checkout.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send
