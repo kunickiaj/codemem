@@ -154,6 +154,11 @@ next step differs from that staged request, so OpenCode sends the full ordinary
 pack and the tool result without referencing the earlier provider response.
 The WebSocket hook exists only in the recording fixture.
 
+If the recorder rejects the WebSocket upgrade, OpenCode falls back to HTTP
+`/responses`. The fixture restores the staged ordinary text without requesting
+a replacement. The test checks both surfaces with learning still enabled and
+with Viewer opt-out before the recorder rejects the upgrade.
+
 Each disposable supervisor counts selections and the result of the first
 release attempt per selection. Its in-memory diagnostics distinguish
 replacements, supplements, digest mismatches, unavailable evidence and
