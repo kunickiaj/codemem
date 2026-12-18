@@ -3044,7 +3044,7 @@ function recordingAttempt(root: string) {
 			const replay = replayCheckout(bound, current.id, session, artifacts, current.initial, () =>
 				checkoutEvidence(root),
 			);
-			if (!replay) throw new Error("Missing authorized checkout replay");
+			if (!replay) return { text: ordinary, singleUse: false };
 			candidate = replay.pack_text.trim();
 			return { text: candidate, singleUse: true };
 		};
@@ -3077,13 +3077,16 @@ function cycleRecordingPreference(binding: string) {
 
 hostPilot.each(
 	recordingSurfaces.flatMap((surface) =>
-		["continuous", "off/on"].map((mode) => ({ surface, mode })),
+		["continuous", "off/on", "changed manifest", "withdrawn approval"].map((mode) => ({
+			surface,
+			mode,
+		})),
 	),
 )(
-	"rejects the original selection on adapter retry with $mode learning on $surface",
+	"rejects the original selection on adapter retry with $mode on $surface",
 	async ({ surface, mode }) => {
 		const { root, version } = vitestCheckout();
-		await reviewedCheckout(root, version);
+		const { pair, scope } = await reviewedCheckout(root, version);
 		setAdaptivePreference({ enabled: true });
 		let binding = readAdaptivePreference().binding;
 		vi.useRealTimers();
@@ -3098,6 +3101,13 @@ hostPilot.each(
 				async select(session) {
 					const release = await recording.select(session);
 					if (mode === "off/on") binding = cycleRecordingPreference(binding);
+					if (mode === "withdrawn approval") await viewerDecision(pair, "withdraw", scope);
+					if (mode === "changed manifest") {
+						writeFileSync(
+							join(root, "package.json"),
+							JSON.stringify({ name: "changed", devDependencies: { vitest: version } }),
+						);
+					}
 					return release;
 				},
 				adapter: {
@@ -3117,7 +3127,8 @@ hostPilot.each(
 			expect(outputs).toHaveLength(3);
 			const [first, retry, resumed] = outputs.map((messages) => JSON.stringify(messages));
 			const qualifier = `For enable-check on vitest ${version}:`;
-			if (mode === "off/on") {
+			expect(first).not.toContain("pending-context-");
+			if (mode !== "continuous") {
 				expect(first).not.toContain(qualifier);
 				expect(recording.candidate()).toBe("");
 				expectRecordedPack(outputs[0], surface, recording.ordinary());
