@@ -1091,6 +1091,27 @@ it("skips peer backlogs and revisits local observations when their repository ar
 	}
 });
 
+it("reports paused discovery across connections until the current identity opts in again", () => {
+	ensureLocalIdentitySwitchSchema(store.db);
+	store.db
+		.prepare(`INSERT OR REPLACE INTO local_identity_generation
+		(id,actor_id,generation,updated_at) VALUES (1,?,1,?)`)
+		.run(store.actorId, CLOCK);
+	toggleAdaptive();
+	const worker = open();
+	const read = () => beginLearningDelivery(worker).preferences({ kind: "preferences" })?.adaptive;
+	try {
+		expect(read()).toEqual({ enabled: true, binding: expect.any(String) });
+		store.db.exec("UPDATE local_identity_generation SET generation=2 WHERE id=1");
+		expect(read()).toMatchObject({ enabled: true, discoveryPaused: true });
+		toggleAdaptive();
+		toggleAdaptive();
+		expect(read()).toEqual({ enabled: true, binding: expect.any(String) });
+	} finally {
+		worker.close();
+	}
+});
+
 it("resumes local discovery from the opt-in boundary and stops on an identity change", async () => {
 	vi.useFakeTimers();
 	ensureLocalIdentitySwitchSchema(store.db);

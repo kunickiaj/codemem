@@ -176,9 +176,17 @@ export class LearningPreferenceControls {
 					Adaptive learning
 				</label>
 				<p id="adaptive-help">
-					Prepare lessons for review from evidence you confirm across all projects on this device.
-					Turning this off keeps your reviews and saved decisions. If you turn it back on, you’ll
+					{preference.discoveryPaused && (
+						<strong>
+							Discovery is paused. Turn adaptive learning off and back on to resume with your
+							current identity.{" "}
+						</strong>
+					)}
+					Find new observations locally across projects and prepare lessons from evidence you
+					confirm. Turning this off keeps your reviews and decisions. If you turn it back on, you’ll
 					need to reconfirm standing instructions. This setting does not change automatic recall.
+					Compaction can keep earlier guidance in a summary. Start a new session if it gets in the
+					way.
 				</p>
 			</div>
 		);

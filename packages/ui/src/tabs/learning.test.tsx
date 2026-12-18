@@ -228,6 +228,21 @@ it("shows one global switch before project selection and uses the latest binding
 	});
 });
 
+it("explains how to resume discovery without adding a second switch", async () => {
+	preferences.mockReturnValueOnce(
+		json({
+			...muted,
+			adaptive: { enabled: true, binding: id, discoveryPaused: true },
+		}),
+	);
+	await act(async () => {
+		await tab.refresh();
+	});
+	await shown("Turn adaptive learning off and back on");
+	expect(root.querySelectorAll('[role="switch"]')).toHaveLength(1);
+	expect(root.querySelector("#adaptive-help")?.textContent).toContain("Start a new session");
+});
+
 it("keeps the adaptive switch focusable and blocks repeat activation during a save", async () => {
 	preferences.mockReturnValueOnce(json({ ...muted, adaptive: { enabled: false, binding: id } }));
 	await act(async () => {

@@ -140,9 +140,18 @@ function adaptivePreference(
 		.get();
 	const version = row?.version ?? 0;
 	const binding = (v: number) => key(ownerBinding, "adaptive-learning", String(v));
-	if (operation.kind !== "setAdaptive")
-		return { binding: binding(version), enabled: row?.enabled === 1 };
+	const enabled = row?.enabled === 1;
+	if (operation.kind !== "setAdaptive") {
+		const discoveryPaused =
+			enabled &&
+			!store.db
+				.prepare("SELECT 1 FROM local_learning_discovery WHERE id=1 AND preference=? AND owner=?")
+				.get(version, discoveryOwner(store));
+		return { binding: binding(version), enabled, ...(discoveryPaused && { discoveryPaused }) };
+	}
 	if (operation.binding !== binding(version)) return null;
+	// A redundant enable would clear pending observations and move the opt-in boundary.
+	if (enabled && operation.enabled) return null;
 	// Keep the disabled row so an old tab cannot replay its original opt-in.
 	store.db
 		.prepare(`INSERT INTO local_adaptive_learning(id,enabled,version)
