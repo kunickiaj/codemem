@@ -94,6 +94,11 @@ confirmed passages. It queues only memory IDs, revisions and owner stamps.
 These entries grant no permission to send evidence or change recall. Turning
 learning off clears pending discovery work and stops new discovery.
 
+Edits invalidate pending revisions. The worker checks the latest revision again
+before queuing it and revisits local observations that lacked a repository when
+their session records one. Each pass can check eight edits and eight new local
+observations. Replicated rows do not count against the local limit.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send

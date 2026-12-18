@@ -663,6 +663,52 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				END;`);
 		},
 	},
+	{
+		id: 17,
+		name: "local_learning_rechecks",
+		up(db) {
+			db.exec(`
+				CREATE TABLE local_learning_rechecks (
+					memory_id INTEGER PRIMARY KEY,
+					waiting INTEGER NOT NULL CHECK (waiting IN (0,1))
+				) STRICT;
+				CREATE INDEX idx_learning_rechecks_ready ON local_learning_rechecks(waiting);
+				CREATE TRIGGER local_learning_reset_rechecks AFTER UPDATE ON local_adaptive_learning
+				BEGIN
+					DELETE FROM local_learning_rechecks;
+				END;
+				CREATE TRIGGER local_learning_drop_recheck AFTER DELETE ON memory_items
+				BEGIN
+					DELETE FROM local_learning_rechecks WHERE memory_id=OLD.id;
+				END;
+				-- Step 16 removes the old pointer after the edit. Only revisit rows
+				-- already seen during this opt-in, never arbitrary historical edits.
+				CREATE TRIGGER local_learning_recheck_edit BEFORE UPDATE OF
+					rev, active, deleted_at, session_id, actor_id, origin_device_id, scope_id,
+					import_key, visibility, body_text, title ON memory_items
+				BEGIN
+					INSERT INTO local_learning_rechecks(memory_id,waiting)
+					SELECT memory_id,0 FROM local_learning_pending WHERE memory_id=OLD.id
+					ON CONFLICT(memory_id) DO NOTHING;
+					DELETE FROM local_learning_rechecks WHERE memory_id=OLD.id AND
+						(NEW.active IS NOT 1 OR NEW.deleted_at IS NOT NULL OR NEW.id IS NOT OLD.id
+						 OR NEW.session_id IS NOT OLD.session_id OR NEW.actor_id IS NOT OLD.actor_id
+						 OR NEW.origin_device_id IS NOT OLD.origin_device_id OR NEW.scope_id IS NOT OLD.scope_id
+						 OR NEW.import_key IS NOT OLD.import_key);
+				END;
+				CREATE TRIGGER local_learning_repository_arrived AFTER UPDATE OF metadata_json ON sessions
+				WHEN ${repositoryIdentitySql("NEW.metadata_json")} IS NOT ${repositoryIdentitySql("OLD.metadata_json")}
+				BEGIN
+					DELETE FROM local_learning_pending WHERE memory_id IN
+						(SELECT id FROM memory_items WHERE session_id=NEW.id);
+					-- A known repository changing is a scope change, not late metadata.
+					DELETE FROM local_learning_rechecks WHERE waiting=0 AND memory_id IN
+						(SELECT id FROM memory_items WHERE session_id=NEW.id);
+					UPDATE local_learning_rechecks SET waiting=0 WHERE waiting=1 AND memory_id IN
+						(SELECT id FROM memory_items WHERE session_id=NEW.id);
+				END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

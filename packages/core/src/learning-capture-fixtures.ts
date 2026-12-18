@@ -1,4 +1,10 @@
 export const rewindCorrections = `
+	DROP TRIGGER local_learning_reset_rechecks;
+	DROP TRIGGER local_learning_drop_recheck;
+	DROP TRIGGER local_learning_recheck_edit;
+	DROP TRIGGER local_learning_repository_arrived;
+	DROP TABLE local_learning_rechecks;
+	DELETE FROM schema_migrations WHERE id = 17;
 	DROP TRIGGER local_learning_reset_discovery;
 	DROP TRIGGER local_learning_drop_pending;
 	DROP TRIGGER local_learning_refresh_pending;

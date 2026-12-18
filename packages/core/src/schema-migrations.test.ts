@@ -72,6 +72,15 @@ it("adds discovery without scheduling existing observations or changing the pref
 	});
 });
 
+it("adds local rechecks once without scheduling old edits", () => {
+	db.exec(TEST_SCHEMA_BASE_DDL);
+	const through17 = SCHEMA_MIGRATIONS.slice(0, 17);
+	applySchemaMigrations(db, through17.slice(0, 16));
+	expect(applySchemaMigrations(db, through17)).toEqual([17]);
+	expect(applySchemaMigrations(db, through17)).toEqual([]);
+	expect(db.prepare("SELECT * FROM local_learning_rechecks").all()).toEqual([]);
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",
