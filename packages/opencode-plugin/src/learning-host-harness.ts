@@ -542,6 +542,7 @@ type RollbackPlan = {
 	root: string;
 	protocol?: Protocol;
 	rejectUpgrade?: () => Promise<void>;
+	rejectFrame?: (server: import("node:http").Server, frames: unknown[]) => () => void;
 	continuation?: (server: import("node:http").Server, frames: unknown[]) => () => void;
 	adapter?: {
 		viewer: TestViewer;
@@ -715,7 +716,7 @@ function socketRoute(plan: RollbackPlan, outputs: unknown[]) {
 		const kind = req.headers["x-fixture-kind"];
 		if (kind === "title") return completeResponses(res, "Synthetic title");
 		if (
-			!plan.rejectUpgrade ||
+			(!plan.rejectUpgrade && !plan.rejectFrame) ||
 			kind !== "primary" ||
 			req.url !== "/responses" ||
 			req.method !== "POST"
@@ -731,7 +732,7 @@ function socketRoute(plan: RollbackPlan, outputs: unknown[]) {
 
 function monitorSocket(server: import("node:http").Server, plan: RollbackPlan, outputs: unknown[]) {
 	const reject = plan.rejectUpgrade;
-	if (!reject) return plan.continuation?.(server, outputs);
+	if (!reject) return (plan.rejectFrame ?? plan.continuation)?.(server, outputs);
 	let attempts = 0;
 	let failure: unknown;
 	server.on("upgrade", async (req, socket) => {
