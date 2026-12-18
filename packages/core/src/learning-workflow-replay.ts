@@ -153,7 +153,13 @@ function projectWorkflow(
 			if (seed.title !== seed.body_text || seed.narrative || seed.facts) return [];
 			const candidate = workflowSuccessor(
 				store,
-				{ ...request, history, seedId: seed.id, query: baseline.trace.inputs.query },
+				{
+					...request,
+					history,
+					seedId: seed.id,
+					query: baseline.trace.inputs.query,
+					project: baseline.trace.inputs.project,
+				},
 				read,
 			);
 			return candidate ? [{ seed, candidate }] : [];

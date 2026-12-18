@@ -3123,6 +3123,7 @@ const workflowModes = [
 	"current",
 	"suppression off",
 	"suppression revoked",
+	"supplement only",
 	"advanced",
 	"revoked",
 	"lost replacement access",
@@ -3242,7 +3243,7 @@ function expectWorkflowJudgment(mode: WorkflowMode) {
 	}
 	const result = JSON.parse(pairs[0]?.result_json ?? "null");
 	expect(result).toMatchObject({
-		proposal: { kind: "supersedes" },
+		proposal: { kind: mode === "supplement only" ? "unrelated" : "supersedes" },
 		reportedModel: subscriptions.subscriptionModels.claude,
 		requestedEffort: "high",
 	});
@@ -3257,6 +3258,7 @@ async function recordScheduledWorkflow(
 	const failure = mode === "failed preflight" || mode === "failed comparison";
 	const pilot = await workflowHostFixture(directory, {
 		emptyDirectory,
+		scenario: mode === "supplement only" ? "overlapping jobs" : undefined,
 		onError: failure ? onError : undefined,
 	});
 	store.close();
@@ -3268,7 +3270,8 @@ async function recordScheduledWorkflow(
 	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
 	const clock = workflowReleaseClock(mode);
 	const renewal = workflowRenewal(mode);
-	const suppression = mode === "suppression off" ? undefined : new AbortController();
+	const suppression =
+		mode === "suppression off" || mode === "supplement only" ? undefined : new AbortController();
 	const recording = await recordingAttempt(repo.root, workflow, {
 		schedule: renewal?.schedule,
 		suppression: suppression?.signal,
@@ -3279,7 +3282,7 @@ async function recordScheduledWorkflow(
 		if (mode === "renewed before selection") await renewal?.advance();
 		const { outputs } = await probeRollback(directory, surface, {
 			root: repo.root,
-			prompt: "CI job shards true",
+			prompt: mode === "supplement only" ? "CI job docs continue-on-error" : "CI job shards true",
 			adapter: {
 				viewer: { ...recording.listener.target, limit: 1 },
 				enabled: () => readAdaptivePreference().enabled,
@@ -3301,33 +3304,65 @@ async function recordScheduledWorkflow(
 			expect(change).toHaveReturnedWith(1);
 		}
 		expect(history).toHaveBeenCalledTimes(renewal ? 2 : 1);
-		expect(outputs).toHaveLength(3);
-		expect(recording.ordinary()).toContain("continue-on-error to true");
-		const changed = "CI job shards sets continue-on-error to false";
-		if (
-			mode === "current" ||
-			mode === "last fresh millisecond" ||
-			mode === "renewed before selection"
-		) {
-			expect(recording.candidate()).toContain(changed);
-			expectRecordedPack(outputs[0], surface, recording.candidate());
-			expect(JSON.stringify(outputs[0])).not.toContain("continue-on-error to true");
-		} else {
-			expect(recording.candidate()).toBe("");
-			expectRecordedPack(outputs[0], surface, recording.ordinary());
-			expect(JSON.stringify(outputs[0])).not.toContain(changed);
+		if (mode === "supplement only") {
+			const pack = await recording.trace.mock.results[0].value;
+			expect(pack.trace.inputs).toMatchObject({
+				query: "CI job docs continue-on-error engine",
+				project: "engine",
+			});
 		}
-		expectRecordedPack(outputs[1], surface, recording.ordinary());
-		if (failure || mode === "suppression off" || mode === "suppression revoked")
-			expectWorkflowJudgment(mode);
-		expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
-		expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+		expectWorkflowDelivery(mode, surface, recording, outputs);
 	} finally {
 		recording.stop();
 		recording.trace.mockRestore();
 		await recording.listener.close();
 		renewal?.stopped();
 	}
+}
+
+function expectWorkflowDelivery(
+	mode: WorkflowMode,
+	surface: (typeof recordingSurfaces)[number],
+	recording: Awaited<ReturnType<typeof recordingAttempt>>,
+	outputs: unknown[],
+) {
+	expect(outputs).toHaveLength(3);
+	expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+	expect(recording.ordinary()).toContain("continue-on-error to true");
+	expectRecordedPack(outputs[1], surface, recording.ordinary());
+	if (mode === "supplement only") {
+		const original = "CI job docs-advisory sets continue-on-error to true";
+		const added = "CI job docs sets continue-on-error to false";
+		expect(recording.ordinary()).toContain(original);
+		expect(recording.ordinary()).not.toContain(added);
+		expect(recording.candidate()).toContain(original);
+		expect(recording.candidate()).toContain(added);
+		expectRecordedPack(outputs[0], surface, recording.candidate());
+		expect(JSON.stringify(outputs.slice(1))).not.toContain(added);
+		return;
+	}
+	const changed = "CI job shards sets continue-on-error to false";
+	if (
+		mode === "current" ||
+		mode === "last fresh millisecond" ||
+		mode === "renewed before selection"
+	) {
+		expect(recording.candidate()).toContain(changed);
+		expectRecordedPack(outputs[0], surface, recording.candidate());
+		expect(JSON.stringify(outputs[0])).not.toContain("continue-on-error to true");
+	} else {
+		expect(recording.candidate()).toBe("");
+		expectRecordedPack(outputs[0], surface, recording.ordinary());
+		expect(JSON.stringify(outputs[0])).not.toContain(changed);
+	}
+	if (
+		mode === "failed preflight" ||
+		mode === "failed comparison" ||
+		mode === "suppression off" ||
+		mode === "suppression revoked"
+	)
+		expectWorkflowJudgment(mode);
+	expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
 }
 
 hostPilot.each(
@@ -3337,7 +3372,10 @@ hostPilot.each(
 	async ({ surface, mode }) => {
 		vi.useRealTimers();
 		const compare = vi.fn(async () => ({
-			proposal: { kind: "supersedes", confidence: 0.9, rationale: "The same job changed setting." },
+			proposal:
+				mode === "supplement only"
+					? { kind: "unrelated", confidence: 0.9, rationale: "Different jobs." }
+					: { kind: "supersedes", confidence: 0.9, rationale: "The same job changed setting." },
 			reportedModel: subscriptions.subscriptionModels.claude,
 			requestedEffort: "high" as const,
 			reportedEffort: null,

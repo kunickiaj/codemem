@@ -23,6 +23,11 @@ const observations = [
 	"Keep database upgrade migrations sequential.",
 	"CI job shards sets continue-on-error to false in .github/workflows/ci.yml.",
 ];
+const overlappingJobs = [
+	"CI job docs sets continue-on-error to false in .github/workflows/ci.yml.",
+	"Keep database upgrade migrations sequential.",
+	"CI job docs-advisory sets continue-on-error to true in .github/workflows/ci.yml.",
+];
 type Store = ReturnType<typeof openLearningPilotStore>;
 type Runtime = {
 	retryMalformed?: "simulate-lease-expiry";
@@ -271,14 +276,25 @@ async function scheduleHostComparison(
  * Tests must mock preflightComparison before calling this fixture. */
 export async function workflowHostFixture(
 	directory: string,
-	{ emptyDirectory, onError }: { emptyDirectory: string; onError?: () => void },
+	{
+		emptyDirectory,
+		onError,
+		scenario,
+	}: {
+		emptyDirectory: string;
+		onError?: () => void;
+		scenario?: "overlapping jobs";
+	},
 ): Promise<{
 	store: ReturnType<ReturnType<typeof createComparisonPilot>>;
 	repo: ReturnType<typeof createWorkflowRepository>;
 	grant: AbortController;
 	workflow: Omit<Parameters<typeof replayWorkflowSuccessor>[2], "root" | "signal">;
 }> {
-	const repo = createWorkflowRepository(directory);
+	const overlap = scenario === "overlapping jobs";
+	const repo = overlap
+		? createWorkflowRepository(directory, "docs", "false", "docs-advisory")
+		: createWorkflowRepository(directory);
 	const grant = new AbortController();
 	const signal = new AbortController().signal;
 	const repository = await gitIdentity(repo.root, signal);
@@ -287,8 +303,9 @@ export async function workflowHostFixture(
 	try {
 		ensureMemorySourceIdentitySchema(store.db);
 		store.db.exec("INSERT INTO local_adaptive_learning VALUES (1,1,1)");
-		for (const [i, body] of observations.entries()) {
-			if (i === 2) repo.commit("false");
+		const evidence = overlap ? overlappingJobs : observations;
+		for (const [i, body] of evidence.entries()) {
+			if (!overlap && i === 2) repo.commit("false");
 			append(store, repository, body, i + 1, "engine");
 		}
 		await scheduleHostComparison(store, repository, grant.signal, emptyDirectory, onError);
