@@ -30,7 +30,7 @@ import {
 	isLearningPilotStore,
 	openLearningPilotStore,
 } from "./learning-pilot-store.js";
-import { createRecallSupervisor } from "./learning-recall-supervisor.js";
+import { createRecallSupervisor, permittedRecallText } from "./learning-recall-supervisor.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import * as subscriptions from "./learning-subscription.js";
 import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
@@ -374,6 +374,8 @@ it("supplements only an exact request with room for both current jobs", async ()
 	expect(replay?.pack.item_ids).toEqual(expect.arrayContaining([old, options.memoryId]));
 	const tight = structuredClone(baseline);
 	if (!replay) throw new Error("Expected both jobs");
+	expect(permittedRecallText(replay)).toBe(replay.pack.pack_text.trim());
+	expect(permittedRecallText(replay, AbortSignal.abort())).toBe(replay.pack.pack_text.trim());
 	tight.response.metrics.token_budget = replay.pack.pack_tokens - 1;
 	expect(await replayWorkflowSuccessor(store, tight, pin)).toBeNull();
 	commit("false");
@@ -517,13 +519,9 @@ it.each(["advance", "off/on", "grant", "close", "abort during renewal"] as const
 		const lifetime = new AbortController();
 		const cancel = vi.fn();
 		const schedule = vi.fn((_delay: number, _job: () => Promise<void>) => cancel);
-		const supervisor = await createRecallSupervisor(
-			store,
-			pin.root,
-			lifetime.signal,
-			pin,
+		const supervisor = await createRecallSupervisor(store, pin.root, lifetime.signal, pin, {
 			schedule,
-		);
+		});
 		expect(supervisor.snapshot()).toBeDefined();
 		const job = schedule.mock.calls[0]?.[1];
 		if (!job) throw new Error("Missing renewal");
@@ -563,7 +561,7 @@ it.each(["advance", "off/on", "grant", "close", "abort during renewal"] as const
 it("does not reschedule a successful renewal if its grant expires before publication", async () => {
 	const { pin, grant } = await workflowReplayFixture();
 	const schedule = vi.fn((_delay: number, _job: () => Promise<void>) => vi.fn());
-	const supervisor = await createRecallSupervisor(store, pin.root, pin.signal, pin, schedule);
+	const supervisor = await createRecallSupervisor(store, pin.root, pin.signal, pin, { schedule });
 	const job = schedule.mock.calls[0]?.[1];
 	if (!job) throw new Error("Missing renewal");
 	const prepare = workflowReplay.prepareWorkflowReplay;
