@@ -111,7 +111,13 @@ same repository and opt-in. The worker checks the current preference, owner,
 revision, access and erasure before comparing words. It stores the best matching
 ID, if any, without copying text. Removing that candidate from the queue
 schedules a new search. When an earlier observation joins the queue late,
-reconsider the next 16 IDs in the same repository and opt-in.
+reconsider the next 16 IDs in the same repository and opt-in if the earlier
+observation was last edited before the newer one was created.
+
+When reading a match, check the current opt-in version and owner, then repeat
+the selection with current access to both sources. If the newer observation
+is no longer eligible, retire it. If the earlier match no longer wins, return
+no match and schedule a new search. A successful read returns only IDs and revisions.
 Word overlap cannot verify a relationship. Any later use must check both sources
 again and obtain separate permission before sending evidence to a provider.
 
