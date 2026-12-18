@@ -1025,6 +1025,43 @@ it.each(["owner", "preference", "stop", "abort"] as const)(
 	},
 );
 
+it("resumes local discovery from the opt-in boundary and stops on an identity change", async () => {
+	vi.useFakeTimers();
+	ensureLocalIdentitySwitchSchema(store.db);
+	store.db
+		.prepare(`INSERT OR REPLACE INTO local_identity_generation
+			(id,actor_id,generation,updated_at) VALUES (1,?,1,?)`)
+		.run(store.actorId, CLOCK);
+	memory({ text: "Before opt-in at the same timestamp." });
+	toggleAdaptive();
+	memory({ actor: "other-actor", text: "Other actor." });
+	const first = memory({ text: "After opt-in, before worker startup." });
+	store.close();
+	store = open();
+	const pending = () =>
+		store.db.prepare("SELECT memory_id FROM local_learning_pending").pluck().all();
+	const onError = vi.fn();
+	const worker = createProjectLearningMaintenance(store, { onError });
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(pending()).toEqual([first.id]);
+		store.db.prepare("DELETE FROM memory_items WHERE id=?").run(first.id);
+		expect(pending()).toEqual([]);
+		const next = memory({ text: "Reused row ID." });
+		expect(next.id).toBe(first.id);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(pending()).toEqual([next.id]);
+		store.db.exec("UPDATE local_identity_generation SET generation=3 WHERE id=1");
+		memory({ text: "New identity generation." });
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(pending()).toEqual([next.id]);
+		expect(onError).not.toHaveBeenCalled();
+	} finally {
+		await worker.stop();
+	}
+});
+
 it("leaves the Viewer writer lock alone when caught up and sweeps late confirmations", async () => {
 	vi.useFakeTimers();
 	const maintenance = open();

@@ -87,6 +87,13 @@ System 2, including older guidance that ordinary prompt retrieval missed.
 Use the same process for permitted historical backfill, with a separate
 checkpoint so a backlog cannot delay new corrections.
 
+The normal maintenance worker currently discovers new local observations only.
+The Viewer records the time and highest memory ID when the user enables learning.
+The worker checks ownership and repository identity even for projects without
+confirmed passages. It queues only memory IDs, revisions and owner stamps.
+These entries grant no permission to send evidence or change recall. Turning
+learning off clears pending discovery work and stops new discovery.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send
@@ -146,6 +153,14 @@ feedback and replay. Silence is not approval.
    with validity and provenance. No new model call runs on the prompt path.
    If learning is disabled or unavailable, use ordinary authorized retrieval
    without derived content. Never bypass access checks on fallback.
+
+Invalidate reusable adaptive packs when the preference changes. Start adaptive
+recall in new sessions after opt-in. After opt-out, use ordinary retrieval for
+fresh requests. Restarting OpenCode or compacting a conversation does not
+start a new session. Recent messages and summaries can carry earlier guidance
+forward. Recommend a new session if that guidance gets in the way, without
+requiring a restart or rewriting prior messages. Recheck deletion, identity
+and access before reusing any material, regardless of the session boundary.
 
 ## How users participate
 
