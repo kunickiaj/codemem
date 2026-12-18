@@ -10,7 +10,7 @@
  */
 
 import { type ExecFileOptions, execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { codememHomeDir } from "./home.js";
@@ -643,27 +643,27 @@ function finalizeLoadedObserverConfig(
 	return cfg;
 }
 
-function readObserverConfigData(): Record<string, unknown> {
+function readObserverConfigData(): Record<string, unknown> | null {
 	const configDir = join(codememHomeDir(), ".config", "codemem");
 	const envPath = process.env.CODEMEM_CONFIG;
 	const candidates = [join(configDir, "config.json"), join(configDir, "config.jsonc")];
-	const configPath = envPath
-		? envPath.replace(/^~/, codememHomeDir())
-		: candidates.find((p) => existsSync(p));
-	if (!configPath || !existsSync(configPath)) return {};
 	try {
+		const configPath = envPath
+			? envPath.replace(/^~/, codememHomeDir())
+			: candidates.find((p) => lstatSync(p, { throwIfNoEntry: false }));
+		if (!configPath) return {};
 		const text = readFileSync(configPath, "utf-8");
-		if (!text.trim()) return {};
+		if (!text.trim()) return null;
 		let data: unknown;
 		try {
 			data = JSON.parse(text);
 		} catch {
 			data = JSON.parse(stripTrailingCommas(stripJsonComments(text)));
 		}
-		if (typeof data !== "object" || data == null || Array.isArray(data)) return {};
+		if (typeof data !== "object" || data == null || Array.isArray(data)) return null;
 		return data as Record<string, unknown>;
 	} catch {
-		return {};
+		return null;
 	}
 }
 
@@ -728,7 +728,7 @@ export function loadObserverConfig(
 		observerAuthCacheTtlS: 300,
 	};
 
-	const data = configData ?? readObserverConfigData();
+	const data = configData ?? readObserverConfigData() ?? {};
 
 	// Apply config file values
 	const cfg = { ...defaults };
@@ -952,6 +952,25 @@ export function loadObserverConfig(
 	}
 
 	return finalizeLoadedObserverConfig(cfg, data);
+}
+
+/** Learning consent must not depend on auto-detection, credential probes or custom commands. */
+export function configuredObserverSubscription() {
+	const data = readObserverConfigData();
+	if (!data) return null;
+	const runtime = normalizeObserverRuntime(
+		process.env.CODEMEM_OBSERVER_RUNTIME ?? data.observer_runtime,
+	);
+	if (runtime !== "claude_sidecar" && runtime !== "codex_sidecar") return null;
+	const cli = runtime === "claude_sidecar" ? "claude" : "codex";
+	const command = data[`${cli}_command`];
+	const override = process.env[`CODEMEM_${cli.toUpperCase()}_COMMAND`];
+	for (const value of [command, override]) {
+		if (value == null) continue;
+		const args = coerceObserverCommand(value);
+		if (args?.length !== 1 || args[0] !== cli) return null;
+	}
+	return cli;
 }
 
 /** Normalize the runtime exactly as ObserverClient does after automatic selection. */

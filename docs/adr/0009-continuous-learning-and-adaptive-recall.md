@@ -144,6 +144,19 @@ start at reservation and include time spent waiting for a provider.
 Word overlap cannot verify a relationship. Any later use must check both sources
 again and obtain separate permission before sending evidence to a provider.
 
+Before enabling Adaptive learning, the Viewer names the explicitly configured
+Claude or Codex subscription and comparison model. The single switch can
+authorize background comparisons of new observations from the same repository.
+The Viewer must return the consent token for that offer. An older client,
+an existing opt-in, a custom command or an auto-detected runtime grants no
+provider access. Local discovery can still run.
+
+Bind the grant to the owner, opt-in version, provider, model and policy.
+Reject a stale offer. When the configured subscription no longer matches,
+invalidate the grant and require a fresh opt-in. Turning learning off removes
+the grant even if the provider has changed. Verify subscription status again
+before each handoff. Never fall back to a separately billed API.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send

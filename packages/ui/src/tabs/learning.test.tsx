@@ -228,6 +228,40 @@ it("shows one global switch before project selection and uses the latest binding
 	});
 });
 
+it("discloses the subscription before sending consent with the single switch", async () => {
+	const subscription = { provider: "codex", model: "gpt-6-luna", consent: amended };
+	preferences.mockReturnValueOnce(
+		json({ ...muted, adaptive: { enabled: false, binding: id, subscription } }),
+	);
+	await act(async () => {
+		await tab.refresh();
+	});
+	await shown("Codex subscription");
+	expect(root.querySelector("#adaptive-help")?.textContent).toContain("gpt-6-luna");
+	expect(root.querySelector("#adaptive-help")?.textContent).toContain("same repository");
+	expect(root.querySelector("#adaptive-help")?.textContent).toContain("each repository separately");
+	preferences.mockReturnValueOnce(
+		json({ ...muted, adaptive: { enabled: true, binding: token, subscription } }),
+	);
+	await act(async () => root.querySelector<HTMLInputElement>('input[role="switch"]')?.click());
+	expect(preferences).toHaveBeenLastCalledWith({
+		operation: { kind: "setAdaptive", binding: id, enabled: true, consent: amended },
+	});
+});
+
+it("shows when comparisons stop without asking users to reset discovery", async () => {
+	preferences.mockReturnValueOnce(
+		json({ ...muted, adaptive: { enabled: true, binding: id, comparisonPaused: true } }),
+	);
+	await act(async () => {
+		await tab.refresh();
+	});
+	await shown("Background comparisons are paused.");
+	expect(root.querySelector("#adaptive-help")?.textContent).not.toContain(
+		"turn adaptive learning off",
+	);
+});
+
 it("explains how to resume discovery without adding a second switch", async () => {
 	preferences.mockReturnValueOnce(
 		json({

@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto";
 import { beginLearningReview } from "./learning-review-repository.js";
+import { subscriptionModels } from "./learning-subscription.js";
+import { configuredObserverSubscription } from "./observer-client.js";
 import {
 	beginPackDelivery,
 	captureDeliveryProof,
@@ -11,7 +13,7 @@ export type LearningChannel = (typeof channels)[number];
 type PreferenceChange = { channel: LearningChannel; enabled: boolean };
 export type LearningPreferenceOperation =
 	| { kind: "preferences" }
-	| { kind: "setAdaptive"; binding: string; enabled: boolean }
+	| { kind: "setAdaptive"; binding: string; enabled: boolean; consent?: string }
 	| ({ kind: "setPreference"; ownerBinding: string } & PreferenceChange);
 
 export interface LearningInterruption {
@@ -128,6 +130,59 @@ export function discoveryOwner(store: PackDeliveryStore) {
 	return key(deliveryOwner(store), "local-discovery", JSON.stringify(captureDeliveryProof(store)));
 }
 
+function comparisonProof(binding: string, provider: string, model: string) {
+	return key(binding, "new-same-repository-v1", provider, model, "observation-v1-high");
+}
+
+function comparisonOffer(binding: string) {
+	const provider = configuredObserverSubscription();
+	if (!provider) return null;
+	const model = subscriptionModels[provider];
+	const consent = comparisonProof(binding, provider, model);
+	return { provider, model, consent };
+}
+
+/** Under the owner lock, permanently revoke a grant on a subscription or policy mismatch. */
+export function currentComparisonSubscription(store: PackDeliveryStore, version: number) {
+	const { db } = store;
+	if (!db.inTransaction) throw new Error("learning_delivery_requires_immediate_transaction");
+	const owner = discoveryOwner(store);
+	const grant = db
+		.prepare<[number, string], string | null>(`SELECT d.comparison_grant
+		FROM local_learning_discovery d JOIN local_adaptive_learning p ON p.id=d.id
+		WHERE p.enabled=1 AND p.version=d.preference AND d.preference=? AND d.owner=?`)
+		.pluck()
+		.get(version, owner);
+	if (!grant) return null;
+	const offer = comparisonOffer(key(owner, "comparison-grant", String(version)));
+	if (offer?.consent === grant) return { provider: offer.provider, model: offer.model };
+	// NULL means local-only. An empty grant cannot authorize comparisons but preserves the warning.
+	db.prepare("UPDATE local_learning_discovery SET comparison_grant='' WHERE id=1").run();
+	return null;
+}
+
+function adaptiveStatus(
+	store: PackDeliveryStore,
+	version: number,
+	enabled: boolean,
+	binding: string,
+) {
+	if (!enabled) {
+		const subscription = comparisonOffer(key(discoveryOwner(store), "comparison-display", binding));
+		return { binding, enabled, ...(subscription && { subscription }) };
+	}
+	const active = store.db
+		.prepare<[number, string], { comparison_grant: string | null }>(
+			"SELECT comparison_grant FROM local_learning_discovery WHERE id=1 AND preference=? AND owner=?",
+		)
+		.get(version, discoveryOwner(store));
+	if (!active) return { binding, enabled, discoveryPaused: true };
+	if (active.comparison_grant === null) return { binding, enabled };
+	const subscription = currentComparisonSubscription(store, version);
+	if (subscription) return { binding, enabled, subscription };
+	return { binding, enabled, comparisonPaused: true };
+}
+
 function adaptivePreference(
 	store: PackDeliveryStore,
 	ownerBinding: string,
@@ -142,16 +197,16 @@ function adaptivePreference(
 	const binding = (v: number) => key(ownerBinding, "adaptive-learning", String(v));
 	const enabled = row?.enabled === 1;
 	if (operation.kind !== "setAdaptive") {
-		const discoveryPaused =
-			enabled &&
-			!store.db
-				.prepare("SELECT 1 FROM local_learning_discovery WHERE id=1 AND preference=? AND owner=?")
-				.get(version, discoveryOwner(store));
-		return { binding: binding(version), enabled, ...(discoveryPaused && { discoveryPaused }) };
+		return adaptiveStatus(store, version, enabled, binding(version));
 	}
 	if (operation.binding !== binding(version)) return null;
 	// A redundant enable would clear pending observations and move the opt-in boundary.
 	if (enabled && operation.enabled) return null;
+	const offer =
+		operation.consent &&
+		comparisonOffer(key(discoveryOwner(store), "comparison-display", operation.binding));
+	if (operation.consent && (!operation.enabled || !offer || offer.consent !== operation.consent))
+		return null;
 	// Keep the disabled row so an old tab cannot replay its original opt-in.
 	store.db
 		.prepare(`INSERT INTO local_adaptive_learning(id,enabled,version)
@@ -159,13 +214,21 @@ function adaptivePreference(
 		.run(Number(operation.enabled));
 	if (operation.enabled) {
 		// The Viewer and worker can run in different processes. Pin the cutoff here.
+		const owner = discoveryOwner(store);
+		const grant = offer
+			? comparisonProof(
+					key(owner, "comparison-grant", String(version + 1)),
+					offer.provider,
+					offer.model,
+				)
+			: null;
 		store.db
 			.prepare(`INSERT INTO local_learning_discovery
-			(id, preference, owner, started_at, after_id)
-			VALUES (1, ?, ?, ?, COALESCE((SELECT MAX(id) FROM memory_items), 0))`)
-			.run(version + 1, discoveryOwner(store), new Date().toISOString());
+			(id, preference, owner, started_at, after_id, comparison_grant)
+			VALUES (1, ?, ?, ?, COALESCE((SELECT MAX(id) FROM memory_items), 0), ?)`)
+			.run(version + 1, owner, new Date().toISOString(), grant);
 	}
-	return { binding: binding(version + 1), enabled: operation.enabled };
+	return adaptiveStatus(store, version + 1, operation.enabled, binding(version + 1));
 }
 
 /** Internal only. A slot permits one attempt, never a delivery or acceptance claim. */

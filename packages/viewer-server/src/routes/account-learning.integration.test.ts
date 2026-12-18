@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLearningConfirmationMaintenance, MemoryStore, reviewLearning } from "@codemem/core";
@@ -54,6 +54,113 @@ async function viewer() {
 			),
 		});
 }
+
+it("binds new comparison consent to the displayed subscription and rejects a stale provider", async () => {
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
+	vi.stubEnv("CODEMEM_CODEX_COMMAND", "codex");
+	const post = await viewer();
+	const read = async () => (await (await post({ kind: "preferences" }, null)).json()).adaptive;
+	const initial = await read();
+	expect(initial.subscription).toMatchObject({ provider: "claude", model: "claude-haiku-5-5" });
+	const enable = {
+		kind: "setAdaptive",
+		enabled: true,
+		binding: initial.binding,
+		consent: initial.subscription.consent,
+	};
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
+	expect((await post(enable, null)).status).toBe(409);
+	const current = await read();
+	expect(current.enabled).toBe(false);
+	expect(current.subscription).toMatchObject({ provider: "codex", model: "gpt-6-luna" });
+	expect(
+		(
+			await post(
+				{ ...enable, binding: current.binding, consent: current.subscription.consent },
+				null,
+			)
+		).status,
+	).toBe(200);
+	const active = await read();
+	expect(active.subscription.provider).toBe("codex");
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+	expect(await read()).toMatchObject({ enabled: true, comparisonPaused: true });
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
+	expect(await read()).toMatchObject({ enabled: true, comparisonPaused: true });
+	expect((await read()).subscription).toBeUndefined();
+	expect(
+		(await post({ kind: "setAdaptive", enabled: false, binding: active.binding }, null)).status,
+	).toBe(200);
+	expect(store.db.prepare("SELECT * FROM local_learning_discovery").get()).toBeUndefined();
+	expect((await post(enable, null)).status).toBe(409);
+	const fresh = await read();
+	expect(fresh.comparisonPaused).toBeUndefined();
+	expect(
+		(await post({ ...enable, binding: fresh.binding, consent: fresh.subscription.consent }, null))
+			.status,
+	).toBe(200);
+	expect((await read()).subscription.provider).toBe("codex");
+	expect((await read()).comparisonPaused).toBeUndefined();
+});
+
+it.each(["{", "", "[]", null])(
+	"withdraws comparison permission on invalid config %j",
+	async (bad) => {
+		const dir = mkdtempSync(join(tmpdir(), "learning-config-"));
+		try {
+			const file = join(dir, "config.json");
+			writeFileSync(file, "{}");
+			vi.stubEnv("CODEMEM_CONFIG", file);
+			vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
+			vi.stubEnv("CODEMEM_CODEX_COMMAND", "codex");
+			const post = await viewer();
+			const read = async () => (await (await post({ kind: "preferences" }, null)).json()).adaptive;
+			const { binding, subscription } = await read();
+			const enable = { kind: "setAdaptive", enabled: true, binding, consent: subscription.consent };
+			const invalidate = () => {
+				if (bad === null) vi.stubEnv("CODEMEM_CONFIG", join(dir, "missing.json"));
+				else writeFileSync(file, bad);
+			};
+			invalidate();
+			expect((await read()).subscription).toBeUndefined();
+			expect((await post(enable, null)).status).toBe(409);
+			vi.stubEnv("CODEMEM_CONFIG", file);
+			writeFileSync(file, "{}");
+			expect((await post(enable, null)).status).toBe(200);
+			expect((await read()).subscription.provider).toBe("codex");
+			invalidate();
+			expect((await read()).subscription).toBeUndefined();
+			vi.stubEnv("CODEMEM_CONFIG", file);
+			writeFileSync(file, "{}");
+			expect((await read()).subscription).toBeUndefined();
+			expect((await read()).comparisonPaused).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	},
+);
+
+it("keeps old clients, custom commands and non-subscription runtimes local", async () => {
+	const post = await viewer();
+	const read = async () => (await (await post({ kind: "preferences" }, null)).json()).adaptive;
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "api_http");
+	expect((await read()).subscription).toBeUndefined();
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude --custom");
+	expect((await read()).subscription).toBeUndefined();
+	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
+	const current = await read();
+	expect(current.subscription.provider).toBe("claude");
+	expect(
+		(await post({ kind: "setAdaptive", enabled: true, binding: current.binding }, null)).status,
+	).toBe(200);
+	expect((await read()).subscription).toBeUndefined();
+	expect((await read()).comparisonPaused).toBeUndefined();
+	expect(
+		store.db.prepare("SELECT comparison_grant FROM local_learning_discovery").pluck().get(),
+	).toBeNull();
+});
 
 it("sets adaptive learning without a project and rejects stale toggles across off/on cycles", async () => {
 	const post = await viewer();
