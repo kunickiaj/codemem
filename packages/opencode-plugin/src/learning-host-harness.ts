@@ -489,7 +489,11 @@ export async function probeCheckoutAdapter(
 type Finalize = () => Promise<{ text: string; singleUse: boolean }>;
 type RollbackPlan = {
 	root: string;
-	adapter?: { viewer: TestViewer; enabled: () => boolean };
+	adapter?: {
+		viewer: TestViewer;
+		enabled: () => boolean;
+		onRetryProbe?: (counts: { offers: number; checks: number; releases: number }) => void;
+	};
 	prompt?: string;
 	select: (session: string) => Promise<Finalize>;
 	releaseAt?: "context" | "http.request";
@@ -497,22 +501,38 @@ type RollbackPlan = {
 	beforeProvider?: (messages: unknown) => Promise<unknown>;
 };
 
+function recordRetryProbe(adapter: RollbackPlan["adapter"], probe: string | string[]) {
+	if (typeof probe !== "string" || !adapter?.onRetryProbe)
+		throw new Error("Unexpected retry probe");
+	if (!adapter.enabled()) throw new Error("Learning disabled during retry probe");
+	adapter.onRetryProbe(JSON.parse(probe));
+	return {};
+}
+
 function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 	let pending: { id: string; finish: Finalize } | undefined;
+	let reoffer = false;
+	const retryProbe = !!plan.adapter?.onRetryProbe;
+	function redeem(ticket: string | string[]) {
+		if (!pending || ticket !== pending.id) throw new Error("Invalid rollback ticket");
+		const { finish } = pending;
+		pending = undefined;
+		return finish();
+	}
 	return async (id: string, headers: import("node:http").IncomingHttpHeaders) => {
 		if (headers["x-fixture-directory"] !== plan.root) throw new Error("Unexpected host checkout");
+		const probe = headers["x-fixture-probe"];
+		if (probe) return recordRetryProbe(plan.adapter, probe);
 		const ticket = headers["x-fixture-ticket"];
-		if (ticket) {
-			if (!pending || ticket !== pending.id) throw new Error("Invalid rollback ticket");
-			const { finish } = pending;
-			pending = undefined;
-			return finish();
-		}
+		if (ticket) return redeem(ticket);
 		if (pending) throw new Error("Overlapping host attempts");
 		if (plan.adapter && !plan.adapter.enabled()) return { ticket: null };
+		// The resumed process has no prior selection. Never mint a second one.
+		if (reoffer) return { retryProbe };
 		if (!plan.adapter) removed.push(Number(headers["x-fixture-removed"]));
 		pending = { id: randomUUID(), finish: await plan.select(id) };
-		return { ticket: pending.id, releaseAt: plan.releaseAt };
+		reoffer = retryProbe;
+		return { ticket: pending.id, releaseAt: plan.releaseAt, retryProbe };
 	};
 }
 
