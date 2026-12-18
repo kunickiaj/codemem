@@ -74,6 +74,7 @@ import {
 	replayConfirmedShadowPack,
 	replayLearningShadowPack,
 } from "../../../core/src/learning-shadow-replay.js";
+import * as subscriptions from "../../../core/src/learning-subscription.js";
 import { createSupervisedPilot } from "../../../core/src/learning-supervised.eval.js";
 import { workflowHostFixture } from "../../../core/src/learning-system2-replay.eval.js";
 import * as workflowReplay from "../../../core/src/learning-workflow-replay.js";
@@ -3106,70 +3107,94 @@ function changeProjectedSource() {
 	return change;
 }
 
+const workflowModes = ["current", "advanced", "revoked", "changed source"] as const;
+
+async function recordScheduledWorkflow(
+	surface: (typeof recordingSurfaces)[number],
+	mode: (typeof workflowModes)[number],
+	emptyDirectory: string,
+) {
+	const pilot = await workflowHostFixture(directory, { emptyDirectory });
+	store.close();
+	store = pilot.store;
+	const pairs = store.db
+		.prepare<[], { from_id: number; to_id: number; result_json: string }>(
+			"SELECT from_id,to_id,result_json FROM project_learning_comparisons",
+		)
+		.all();
+	expect(pairs).toMatchObject([{ from_id: 3, to_id: 1 }]);
+	const result = JSON.parse(pairs[0]?.result_json ?? "null");
+	expect(result).toMatchObject({
+		proposal: { kind: "supersedes" },
+		reportedModel: subscriptions.subscriptionModels.claude,
+		requestedEffort: "high",
+	});
+	const { repo, grant, workflow } = pilot;
+	const change = mode === "changed source" ? changeProjectedSource() : undefined;
+	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
+	const recording = await recordingAttempt(repo.root, workflow);
+	try {
+		expect(history).toHaveBeenCalledOnce();
+		const { outputs } = await probeRollback(directory, surface, {
+			root: repo.root,
+			prompt: "CI job shards true",
+			adapter: {
+				viewer: { ...recording.listener.target, limit: 1 },
+				enabled: () => readAdaptivePreference().enabled,
+				onRetryProbe: vi.fn(),
+			},
+			async select(session) {
+				const release = await recording.select(session);
+				if (mode === "advanced") repo.commit("true");
+				if (mode === "revoked") grant.abort();
+				return release;
+			},
+		});
+		if (change) expect(change).toHaveBeenCalledOnce();
+		expect(history).toHaveBeenCalledOnce();
+		expect(outputs).toHaveLength(3);
+		expect(recording.ordinary()).toContain("continue-on-error to true");
+		const changed = "CI job shards sets continue-on-error to false";
+		if (mode === "current") {
+			expect(recording.candidate()).toContain(changed);
+			expectRecordedPack(outputs[0], surface, recording.candidate());
+			expect(JSON.stringify(outputs[0])).not.toContain("continue-on-error to true");
+		} else {
+			expect(recording.candidate()).toBe("");
+			expectRecordedPack(outputs[0], surface, recording.ordinary());
+		}
+		expectRecordedPack(outputs[1], surface, recording.ordinary());
+		expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
+		expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+	} finally {
+		recording.stop();
+		recording.trace.mockRestore();
+		await recording.listener.close();
+	}
+}
+
 hostPilot.each(
-	recordingSurfaces.flatMap((surface) =>
-		["current", "advanced", "revoked", "changed source"].map((mode) => ({ surface, mode })),
-	),
+	recordingSurfaces.flatMap((surface) => workflowModes.map((mode) => ({ surface, mode }))),
 )(
 	"records prepared workflow recall on $surface with $mode evidence",
 	async ({ surface, mode }) => {
 		vi.useRealTimers();
 		const compare = vi.fn(async () => ({
-			kind: "supersedes",
-			confidence: 0.9,
-			rationale: "The same job changed setting.",
+			proposal: { kind: "supersedes", confidence: 0.9, rationale: "The same job changed setting." },
+			reportedModel: subscriptions.subscriptionModels.claude,
+			requestedEffort: "high" as const,
+			reportedEffort: null,
+			inputTokens: null,
+			outputTokens: null,
 		}));
-		const pilot = await workflowHostFixture(directory, compare);
-		store.close();
-		store = pilot.store;
-		const { repo, grant, workflow } = pilot;
-		const change = mode === "changed source" ? changeProjectedSource() : undefined;
-		const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
-		const recording = await recordingAttempt(repo.root, workflow);
-		const calls = compare.mock.calls.length;
-		try {
-			expect(calls).toBeGreaterThan(0);
-			expect(history).toHaveBeenCalledOnce();
-			const { outputs } = await probeRollback(directory, surface, {
-				root: repo.root,
-				prompt: "CI job shards true",
-				adapter: {
-					viewer: { ...recording.listener.target, limit: 1 },
-					enabled: () => readAdaptivePreference().enabled,
-					onRetryProbe: vi.fn(),
-				},
-				async select(session) {
-					const release = await recording.select(session);
-					if (mode === "advanced") repo.commit("true");
-					if (mode === "revoked") grant.abort();
-					return release;
-				},
-			});
-			expect(compare).toHaveBeenCalledTimes(calls);
-			if (change) expect(change).toHaveBeenCalledOnce();
-			expect(history).toHaveBeenCalledOnce();
-			expect(outputs).toHaveLength(3);
-			expect(recording.ordinary()).toContain("continue-on-error to true");
-			const changed = "CI job shards sets continue-on-error to false";
-			if (mode === "current") {
-				expect(recording.candidate()).toContain(changed);
-				expectRecordedPack(outputs[0], surface, recording.candidate());
-				expect(JSON.stringify(outputs[0])).not.toContain("continue-on-error to true");
-			} else {
-				expect(recording.candidate()).toBe("");
-				expectRecordedPack(outputs[0], surface, recording.ordinary());
-			}
-			expectRecordedPack(outputs[1], surface, recording.ordinary());
-			expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
-			expect(JSON.stringify(outputs)).not.toContain("pending-context-");
-		} finally {
-			recording.stop();
-			recording.trace.mockRestore();
-			await recording.listener.close();
-		}
+		const prepare = vi.spyOn(subscriptions, "preflightComparison").mockResolvedValue(compare);
+		await recordScheduledWorkflow(surface, mode, join(directory, "never-opened"));
+		expect(prepare).toHaveBeenCalledOnce();
+		expect(compare).toHaveBeenCalledOnce();
 	},
 	45000,
 );
+
 function expectRecordedPack(
 	messages: unknown,
 	surface: (typeof recordingSurfaces)[number],
