@@ -19,6 +19,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { buildViewerIdentityTarget, type CheckoutComparison, MemoryStore } from "@codemem/core";
 import { serve } from "@hono/node-server";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	beginAttemptCapture,
@@ -3090,24 +3091,40 @@ async function recordingAttempt(
 
 const recordingSurfaces = ["message", "system"] as const;
 
-function changeProjectedSource() {
+function changeProjectedSource(mode: (typeof workflowModes)[number]) {
+	if (mode !== "changed source" && mode !== "changed successor" && mode !== "peer successor")
+		return;
 	const prepare = workflowReplay.prepareWorkflowReplay;
-	const change = vi.fn((id: number) =>
-		store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(id),
-	);
+	const change = vi.fn((id: number) => {
+		const peer =
+			mode === "peer successor" ? new Database(store.dbPath, { fileMustExist: true }) : undefined;
+		try {
+			return (peer ?? store.db).prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(id)
+				.changes;
+		} finally {
+			peer?.close();
+		}
+	});
 	vi.spyOn(workflowReplay, "prepareWorkflowReplay").mockImplementationOnce(async (...args) => {
 		const project = await prepare(...args);
 		if (!project) return null;
 		return (pack) => {
 			const result = project(pack);
-			if (result) change(result.seedId);
+			if (result) change(mode === "changed source" ? result.seedId : result.candidate.successorId);
 			return result;
 		};
 	});
 	return change;
 }
 
-const workflowModes = ["current", "advanced", "revoked", "changed source"] as const;
+const workflowModes = [
+	"current",
+	"advanced",
+	"revoked",
+	"changed source",
+	"changed successor",
+	"peer successor",
+] as const;
 
 async function recordScheduledWorkflow(
 	surface: (typeof recordingSurfaces)[number],
@@ -3130,7 +3147,7 @@ async function recordScheduledWorkflow(
 		requestedEffort: "high",
 	});
 	const { repo, grant, workflow } = pilot;
-	const change = mode === "changed source" ? changeProjectedSource() : undefined;
+	const change = changeProjectedSource(mode);
 	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
 	const recording = await recordingAttempt(repo.root, workflow);
 	try {
@@ -3150,7 +3167,11 @@ async function recordScheduledWorkflow(
 				return release;
 			},
 		});
-		if (change) expect(change).toHaveBeenCalledOnce();
+		if (change) {
+			expect(change).toHaveBeenCalledOnce();
+			expect(change).toHaveBeenCalledWith(mode === "changed source" ? 1 : 3);
+			expect(change).toHaveReturnedWith(1);
+		}
 		expect(history).toHaveBeenCalledOnce();
 		expect(outputs).toHaveLength(3);
 		expect(recording.ordinary()).toContain("continue-on-error to true");
