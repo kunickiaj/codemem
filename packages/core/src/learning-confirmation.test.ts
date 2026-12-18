@@ -1025,6 +1025,72 @@ it.each(["owner", "preference", "stop", "abort"] as const)(
 	},
 );
 
+it("rechecks the latest eligible edit without reviving retired or pre-opt-in observations", async () => {
+	vi.useFakeTimers();
+	const older = memory({ text: "Before opt-in." });
+	toggleAdaptive();
+	const edited = memory({ text: "Original local observation." });
+	const retired = memory({ text: "Retracted local observation." });
+	const worker = createProjectLearningMaintenance(store);
+	const pending = () =>
+		store.db.prepare("SELECT memory_id, revision FROM local_learning_pending").all();
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(pending()).toHaveLength(2);
+		const edit = store.db.prepare("UPDATE memory_items SET body_text=?, rev=rev+1 WHERE id=?");
+		for (const item of [older, edited, retired]) edit.run("First change.", item.id);
+		edit.run("Second change.", edited.id);
+		store.db.prepare("UPDATE memory_items SET active=0 WHERE id=?").run(retired.id);
+		expect(pending()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(pending()).toEqual([{ memory_id: edited.id, revision: edited.memoryRev + 2 }]);
+		edit.run("Withdraw this work.", edited.id);
+		toggleAdaptive();
+		toggleAdaptive();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(pending()).toEqual([]);
+	} finally {
+		await worker.stop();
+	}
+});
+
+it("skips peer backlogs and revisits local observations when their repository arrives", async () => {
+	vi.useFakeTimers();
+	toggleAdaptive();
+	for (let index = 0; index < 12; index++) {
+		const peer = memory({ text: `Peer observation ${index}` });
+		store.db.prepare("UPDATE memory_items SET origin_device_id='peer' WHERE id=?").run(peer.id);
+	}
+	const late = memory({ text: "Repository not yet recorded.", repository: "" });
+	const ready = memory({ text: "Ready now." });
+	const worker = createProjectLearningMaintenance(store);
+	const ids = () =>
+		store.db
+			.prepare("SELECT memory_id FROM local_learning_pending ORDER BY memory_id")
+			.pluck()
+			.all();
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ids()).toEqual([ready.id]);
+		store.db
+			.prepare(`UPDATE sessions SET metadata_json=? WHERE id=(
+			SELECT session_id FROM memory_items WHERE id=?)`)
+			.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: REPO }), late.id);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(ids()).toEqual([late.id, ready.id]);
+		store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(late.id);
+		store.db
+			.prepare("UPDATE sessions SET metadata_json=?")
+			.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: OTHER }));
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(ids()).toEqual([]);
+	} finally {
+		await worker.stop();
+	}
+});
+
 it("resumes local discovery from the opt-in boundary and stops on an identity change", async () => {
 	vi.useFakeTimers();
 	ensureLocalIdentitySwitchSchema(store.db);
