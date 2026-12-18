@@ -316,6 +316,9 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > user-message ID required for safe turn identity.
 > Standard startup does not register an HTTP recall hook. Turning on Adaptive
 > learning prepares reviews only. It does not change outgoing model requests.
+> In [supervised local tests](docs/opencode-v2-contract.md#supervised-http-recall),
+> the adapter hashes the exact ordinary context so the Viewer can detect edits
+> before releasing a replacement.
 
 ## How it works
 

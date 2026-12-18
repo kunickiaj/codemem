@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { Plugin } from "@opencode/plugin";
 import { createOpenCodeV2Adapter } from "../.opencode/lib/opencode-v2-adapter.js";
 import { __testUtils as runtime } from "../.opencode/lib/runtime.js";
@@ -51,8 +50,7 @@ export default Plugin.define({
 					},
 					async release() {
 						probe.releases++;
-						const ordinaryDigest = createHash("sha256").update(snapshot.ordinaryText).digest("hex");
-						const result = await exchange(sessionID, { ticket, ordinaryDigest });
+						const result = await exchange(sessionID, { ticket, ordinaryDigest: snapshot.ordinaryDigest });
 						if (result.singleUse) return runtime.wrapInjectedContext(result.text);
 					},
 				});

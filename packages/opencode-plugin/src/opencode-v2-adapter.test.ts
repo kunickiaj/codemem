@@ -55,7 +55,7 @@ function makeRuntime() {
 
 const RECALL_TEXT = "[codemem context]\nRemember the adapter contract.";
 
-function makeRecallRuntime() {
+function makeRecallRuntime(text = RECALL_TEXT) {
 	const runtime = makeRuntime();
 	runtime.transformMessages.mockImplementation(async (input, output) => {
 		const messages = output.messages as Array<{
@@ -70,7 +70,7 @@ function makeRecallRuntime() {
 			metadata: { codemem: { attemptId: `attempt-${latestUser.info.id}` } },
 			sessionID: input.sessionID,
 			synthetic: true,
-			text: RECALL_TEXT,
+			text,
 			type: "text",
 		});
 		return { applied: true, surface: "message" };
@@ -298,6 +298,36 @@ function supervisedHttpFixture() {
 	}
 	return { setup, primary, content, endpoint, marker };
 }
+
+describe("supervised HTTP recall digest", () => {
+	const { endpoint } = supervisedHttpFixture();
+
+	it("binds the frozen staging snapshot to the exact ordinary UTF-8 bytes", async () => {
+		const text = "[codemem context]\n  café 你好\r\n\t";
+		const fixture = makeContext();
+		const accept = vi.fn((_snapshot: { ordinaryText: string; ordinaryDigest: string }) => true);
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => makeRecallRuntime(text),
+			supervisedHttpRecall: { endpoint, prepare: async () => accept, take: () => undefined },
+		})(fixture.context);
+		try {
+			await fixture.invokeContext({
+				sessionID: "session",
+				messages: [userMessage("latest", "prompt")],
+			});
+			const snapshot = accept.mock.calls[0]?.[0];
+			if (!snapshot) throw new Error("Missing staged turn");
+			expect(snapshot.ordinaryText).toBe(text);
+			expect(snapshot.ordinaryDigest).toBe(
+				"8ae95d4d068973944ea15efe4c752b9e41967ea002ac4887d9708ec56a480b2b",
+			);
+			expect(Reflect.set(snapshot, "ordinaryText", "changed")).toBe(false);
+			expect(Reflect.set(snapshot, "ordinaryDigest", "changed")).toBe(false);
+		} finally {
+			await cleanup();
+		}
+	});
+});
 
 describe("supervised HTTP recall staging", () => {
 	const { endpoint } = supervisedHttpFixture();
