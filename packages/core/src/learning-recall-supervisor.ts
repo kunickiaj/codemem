@@ -3,6 +3,7 @@ import { directVitestCheckout } from "./learning-checkout-discovery.js";
 import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
 import { beginCheckoutComparison, beginWorkflowAttempt } from "./learning-replacement.js";
+import type { LearningMaintenanceClock } from "./learning-shadow-maintenance.js";
 import { prepareWorkflowReplay } from "./learning-workflow-replay.js";
 import type { PackArtifacts, PackAssemblyRequest } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
@@ -20,6 +21,13 @@ function ordinaryDigest(text: string) {
 }
 
 type Workflow = Omit<Parameters<typeof prepareWorkflowReplay>[1], "root" | "signal">;
+type Schedule = LearningMaintenanceClock["schedule"];
+
+const scheduleRenewal: Schedule = (delay, job) => {
+	const timer = setTimeout(() => void job(), delay);
+	timer.unref();
+	return () => clearTimeout(timer);
+};
 
 async function prepareReplay(
 	store: PackDeliveryStore,
@@ -54,32 +62,74 @@ async function prepareReplay(
 	};
 }
 
+async function prepareHost(
+	store: PackDeliveryStore,
+	root: string,
+	signal: AbortSignal,
+	schedule: Schedule,
+	workflow?: Workflow,
+) {
+	const delivery = beginLearningDelivery(store);
+
+	function binding() {
+		if (signal.aborted || !store.db.open) return;
+		const preference = delivery.preferences({ kind: "preferences" })?.adaptive;
+		return preference?.enabled ? preference.binding : undefined;
+	}
+
+	const preparedBinding = binding();
+	const pin = workflow && { ...workflow };
+	const lifetime = pin ? AbortSignal.any([signal, pin.grant]) : signal;
+	let prepared = preparedBinding && (await prepareReplay(store, root, lifetime, pin));
+
+	if (pin && prepared && !lifetime.aborted) {
+		const renewAfterMs = 45_000;
+		let cancel = schedule(renewAfterMs, renew);
+		lifetime.addEventListener("abort", () => cancel(), { once: true });
+
+		async function renew() {
+			try {
+				if (lifetime.aborted || binding() !== preparedBinding) {
+					prepared = undefined;
+					return;
+				}
+				const next = await prepareReplay(store, root, lifetime, pin);
+				if (next && !lifetime.aborted && binding() === preparedBinding) {
+					prepared = next;
+					cancel = schedule(renewAfterMs, renew);
+					return;
+				}
+			} catch {
+				// A closed store or unavailable checkout retires this pilot.
+			}
+			prepared = undefined;
+		}
+	}
+
+	return () => {
+		if (prepared && !lifetime.aborted && binding() === preparedBinding) return prepared;
+	};
+}
+
 /** One disposable host and one pack at a time. No startup registration or provider calls. */
 export async function createRecallSupervisor(
 	store: PackDeliveryStore,
 	root: string,
 	signal: AbortSignal,
 	workflow?: Workflow,
+	schedule: Schedule = scheduleRenewal,
 ) {
-	const delivery = beginLearningDelivery(store);
+	const read = await prepareHost(store, root, signal, schedule, workflow);
 	let generation = 0;
 	let pending: { session: string; ordinary: string; release: () => string | undefined } | undefined;
-
-	function binding() {
-		if (signal.aborted) return;
-		const preference = delivery.preferences({ kind: "preferences" })?.adaptive;
-		return preference?.enabled ? preference.binding : undefined;
-	}
-
-	const preparedBinding = binding();
-	const replay = preparedBinding && (await prepareReplay(store, root, signal, workflow));
 
 	function snapshot() {
 		pending = undefined;
 		const turn = ++generation;
-		const initial = binding();
-		if (!initial || initial !== preparedBinding || !replay || !replay.current()) return;
-		const current = () => generation === turn && binding() === initial && replay.current();
+		// A renewal can only serve future requests. Never extend an in-flight turn.
+		const replay = read();
+		if (!replay?.current()) return;
+		const current = () => generation === turn && !!read() && replay.current();
 		return (owner: PackDeliveryStore, request: Request) => {
 			const { sessionID, attemptId, context, cwd } = request;
 			if (owner !== store || cwd !== root || context.hostSessionId !== sessionID || !current())
