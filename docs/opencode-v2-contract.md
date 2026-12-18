@@ -154,7 +154,10 @@ verified supplement that preserves every original passage. Revoking
 suppression leaves the learning preference and recorded judgments intact.
 The workflow pilot accepts an exact job query with or without the project
 name OpenCode appends. The suffix must match the pack's project. Extra
-terms prevent the supplement.
+terms prevent the supplement. If the comparison abstains, the pilot can
+still add the requested setting when the pinned checkout verifies both
+distinct jobs and both passages fit. The recorded decision stays an
+abstention and cannot authorize a replacement.
 
 The workflow pilot uses a separate disposable store. Before the prompt, the
 comparison worker selects related observations, a synthetic model returns a

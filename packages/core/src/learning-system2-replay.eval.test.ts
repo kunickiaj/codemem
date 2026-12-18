@@ -187,6 +187,26 @@ it("adds a verified unrelated job without letting unrelated decisions replace se
 	}
 }, 15000);
 
+it("looks up a distinct current job after abstention without replacing any setting", async () => {
+	const { runtime, run } = fixture();
+	run.mockResolvedValue({ proposal: { ...proposal, kind: "abstain" }, ...metadata });
+	const runs = await replayRetryWorkflows(runtime, "same-name");
+	expect(run).toHaveBeenCalledTimes(4);
+	for (const { scenario, output, manifest } of runs) {
+		expect(manifest.revisions[1]?.attempts).toMatchObject([{ outcome: "abstain" }]);
+		if (scenario !== "unrelated") {
+			expect(output.adaptive).toBe(output.ordinary);
+			continue;
+		}
+		expect(output.ordinaryIds).toEqual([3]);
+		expect(output.adaptiveIds).toHaveLength(2);
+		expect(output.adaptiveIds).toEqual(expect.arrayContaining([3, 1]));
+		expect(output.adaptive).toContain("CI job advisory sets continue-on-error to true");
+		expect(output.adaptive).toContain("CI job punctuation sets continue-on-error to true");
+		expect(output.adaptive).not.toContain(decoyMarker);
+	}
+}, 15000);
+
 it("scores missing and stale settings against batch separately for each new task", async () => {
 	const { runtime, run } = fixture();
 	for (const kind of ["supersedes", "contradicts", "supersedes", "unrelated"]) {
