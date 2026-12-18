@@ -139,6 +139,12 @@ the latest `developer` message. The test checks the original ordinary pack
 after opt-out on both surfaces. It does not test compressed requests,
 WebSockets or delivery to an external subscription provider.
 
+A separate loopback test exercises `experimental.ws.handshake`, `send` and
+`receive` with two standalone processes. It changes a fixed synthetic prompt
+in the first outgoing frame. On resume, the recorder must see the original
+prompt and the assistant reply. Only title requests may use HTTP. This checks
+the host hooks without registering adaptive recall on a WebSocket.
+
 Each disposable supervisor counts selections and the result of the first
 release attempt per selection. Its in-memory diagnostics distinguish
 replacements, supplements, digest mismatches, unavailable evidence and

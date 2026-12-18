@@ -60,7 +60,7 @@ interface Observation {
 }
 type SessionCreated = (session: Pick<Observation, "sessionID" | "directory">) => void;
 
-type Protocol = "chat" | "responses";
+type Protocol = "chat" | "responses" | "websocket";
 
 function stage(
 	root: string,
@@ -69,6 +69,7 @@ function stage(
 	protocol: Protocol = "chat",
 ) {
 	const sdk = realpathSync(join(plugin, "node_modules/@opencode/plugin"));
+	const transport = protocol === "websocket" ? "websocket" : "http";
 	const scope = join(root, "node_modules/@opencode");
 	mkdirSync(scope, { recursive: true });
 	symlinkSync(sdk, join(scope, "plugin"), "junction");
@@ -86,12 +87,12 @@ function stage(
 			providers: {
 				contract: {
 					package:
-						protocol === "responses"
+						protocol !== "chat"
 							? "@opencode/ai/providers/openai/responses"
 							: "@opencode/ai/providers/openai-compatible",
 					settings:
-						protocol === "responses"
-							? { apiKey: "synthetic", baseURL, transport: "http", encoding: "none" }
+						protocol !== "chat"
+							? { apiKey: "synthetic", baseURL, transport, encoding: "none" }
 							: { apiKey: baseURL, baseURL, provider: "contract" },
 					models: {
 						"contract-model": {
@@ -539,7 +540,7 @@ export function syntheticWorkflowInput(messages: unknown, index: number) {
 
 type RollbackPlan = {
 	root: string;
-	protocol?: Protocol;
+	protocol?: "chat" | "responses";
 	adapter?: {
 		viewer: TestViewer;
 		enabled: () => boolean;
@@ -608,7 +609,7 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 	};
 }
 
-function completeResponses(response: ServerResponse, text = "ok") {
+export function responseEvents(text = "ok") {
 	const id = `msg_${randomUUID()}`;
 	const item = {
 		type: "message",
@@ -617,7 +618,7 @@ function completeResponses(response: ServerResponse, text = "ok") {
 		status: "completed",
 		content: [{ type: "output_text", text, annotations: [] }],
 	};
-	const events = [
+	return [
 		{
 			type: "response.output_item.added",
 			output_index: 0,
@@ -642,10 +643,32 @@ function completeResponses(response: ServerResponse, text = "ok") {
 			},
 		},
 	];
+}
+
+export function completeResponses(response: ServerResponse, text = "ok") {
 	response.writeHead(200, { "Content-Type": "text/event-stream" });
-	for (const event of events)
+	for (const event of responseEvents(text))
 		response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
 	response.end();
+}
+
+export async function probeWebSocket(parent: string, port: number) {
+	const root = mkdtempSync(join(parent, "checkout-"));
+	const home = mkdtempSync(join(parent, "home-"));
+	const base = `http://127.0.0.1:${port}`;
+	stage(root, base, "learning-websocket.fixture.mjs", "websocket");
+	async function send(prompt: string, resumeID?: string) {
+		const tracePath = join(parent, randomUUID());
+		await invoke(root, home, base, prompt, null, { tracePath, resumeID });
+		return readFileSync(tracePath, "utf8")
+			.trim()
+			.split("\n")
+			.map((line): { hook: string; sessionID: string; type: string } => JSON.parse(line));
+	}
+	const first = await send("Synthetic ordinary passage.");
+	const session = first.find((event) => event.hook === "send")?.sessionID;
+	if (!session) throw new Error("Missing WebSocket send");
+	return [first, await send("Resume the synthetic task.", session)];
 }
 
 async function routeResponses(
