@@ -2,6 +2,7 @@ import { buildDistillReport } from "./distill.js";
 import { gitIdentity } from "./learning-checkout-discovery.js";
 import { learningProposal } from "./learning-judgment.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
+import { createObserverComparisonMaintenance } from "./learning-observer-comparison.js";
 import { createComparisonPilot, openLearningPilotStore } from "./learning-pilot-store.js";
 import {
 	InvalidComparisonReply,
@@ -219,10 +220,58 @@ async function packs(
 	};
 }
 
-/** Seed the host with private observations. The comparison worker chooses the earlier revision. */
+async function scheduleHostComparison(
+	store: ReturnType<ReturnType<typeof createComparisonPilot>>,
+	repository: string,
+	grant: AbortSignal,
+	emptyDirectory: string,
+) {
+	let tick: (() => Promise<void>) | undefined;
+	let failed = false;
+	const runner = createObserverComparisonMaintenance(store, {
+		observer: () => ({ observerRuntime: "claude_sidecar" }),
+		emptyDirectory,
+		signal: new AbortController().signal,
+		onError: () => {
+			failed = true;
+		},
+		clock: {
+			now: Date.now,
+			schedule(_delay, job) {
+				tick = job;
+				return () => {
+					tick = undefined;
+				};
+			},
+		},
+		permission: {
+			store,
+			repository,
+			preferenceVersion: 1,
+			since: "2026-01-01T00:00:00.000Z",
+			cli: "claude",
+			signal: grant,
+		},
+	});
+	if (!runner) throw new Error("missing_observer_schedule");
+	try {
+		runner.start();
+		// Advance one scheduled visit per committed observation, then one idle visit.
+		for (let i = 0; i <= observations.length; i++) {
+			if (!tick) throw new Error("missing_observer_visit");
+			await tick();
+			if (failed) throw new Error("observer_comparison_failed");
+		}
+	} finally {
+		await runner.stop();
+	}
+}
+
+/** Runs Claude subscription inference on the fixed synthetic corpus.
+ * Tests must mock preflightComparison before calling this fixture. */
 export async function workflowHostFixture(
 	directory: string,
-	compare: Parameters<typeof compareNewObservation>[1]["compare"],
+	{ emptyDirectory }: { emptyDirectory: string },
 ): Promise<{
 	store: ReturnType<ReturnType<typeof createComparisonPilot>>;
 	repo: ReturnType<typeof createWorkflowRepository>;
@@ -240,20 +289,9 @@ export async function workflowHostFixture(
 		store.db.exec("INSERT INTO local_adaptive_learning VALUES (1,1,1)");
 		for (const [i, body] of observations.entries()) {
 			if (i === 2) repo.commit("false");
-			const { id } = append(store, repository, body, i + 1, "engine");
-			await compareNewObservation(store, {
-				repository,
-				memoryId: id,
-				memoryRev: 1,
-				preferenceVersion: 1,
-				provider: "synthetic",
-				requestedModel: "fixture",
-				policyVersion: "observation-v1-high",
-				signal,
-				grant: grant.signal,
-				compare,
-			});
+			append(store, repository, body, i + 1, "engine");
 		}
+		await scheduleHostComparison(store, repository, grant.signal, emptyDirectory);
 		const workflow = {
 			repository,
 			branch: "main",
