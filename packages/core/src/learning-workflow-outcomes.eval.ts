@@ -102,6 +102,12 @@ export function scoreIsolatedWorkflows(runs: IsolatedRun[]) {
 }
 
 const preservationAnswers = {
+	"same-name": {
+		merged: { job: "lint_assets", current: false },
+		unmerged: { job: "verify_links", current: true },
+		reverted: { job: "bundle_size", current: false },
+		unrelated: { job: "punctuation", current: true },
+	},
 	retry: {
 		merged: { job: "verify_assets", current: true },
 		unmerged: { job: "check_links", current: false },
@@ -142,9 +148,9 @@ function firstAttempt(run: IsolatedRun) {
 	};
 }
 
-export function scoreRetryWorkflows(runs: IsolatedRun[]) {
-	const eventual = scorePreservationWorkflows(runs, "retry");
-	const first = scorePreservationWorkflows(runs.map(firstAttempt), "retry");
+export function scoreRetryWorkflows(runs: IsolatedRun[], cohort: "retry" | "same-name" = "retry") {
+	const eventual = scorePreservationWorkflows(runs, cohort);
+	const first = scorePreservationWorkflows(runs.map(firstAttempt), cohort);
 	return { first, eventual };
 }
 

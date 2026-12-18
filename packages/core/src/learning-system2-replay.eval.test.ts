@@ -269,6 +269,20 @@ it("does not count an earlier reservation as a retry if the second preflight fai
 	expect(run).toHaveBeenCalledTimes(1);
 });
 
+it("keeps same-name repository evidence out of comparisons and grades disclosures separately", async () => {
+	const { runtime, run } = fixture();
+	const runs = await replayRetryWorkflows(runtime, "same-name");
+	expect(run).toHaveBeenCalledTimes(4);
+	expect(JSON.stringify(run.mock.calls)).not.toContain(decoyMarker);
+	expect(() => scoreRetryWorkflows(runs)).toThrow("unexpected_workflow_tip");
+	const { first, eventual } = scoreRetryWorkflows(runs, "same-name");
+	expect(first.tasks).toEqual(eventual.tasks);
+	for (const task of first.tasks) {
+		// The project-only batch is a positive control for the name collision.
+		expect(task.disclosures).toEqual({ provider: 0, ordinary: 0, batch: 1, adaptive: 0 });
+	}
+});
+
 it("grades the first pack before retry and the final pack from the same provider sequence", async () => {
 	const { runtime, run } = fixture();
 	const invalid = new InvalidComparisonReply({ ...metadata, fencedJson: true }, "invalid_text");
