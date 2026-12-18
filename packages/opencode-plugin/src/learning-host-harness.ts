@@ -517,6 +517,7 @@ type RollbackPlan = {
 
 export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 	let pending: { id: string; finish: Finalize } | undefined;
+	let selecting = false;
 	let reoffer = false;
 	const retryProbe = !!plan.adapter?.onRetryProbe;
 	function recordRetryProbe(probe: string | string[]) {
@@ -535,17 +536,17 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 		pending = undefined;
 		return finish(typeof digest === "string" ? digest : undefined);
 	}
-	return async (id: string, headers: import("node:http").IncomingHttpHeaders) => {
-		if (headers["x-fixture-directory"] !== plan.root) throw new Error("Unexpected host checkout");
-		const probe = headers["x-fixture-probe"];
-		if (probe) return recordRetryProbe(probe);
-		const ticket = headers["x-fixture-ticket"];
-		if (ticket) return redeem(ticket, headers["x-fixture-ordinary"]);
-		if (pending) throw new Error("Overlapping host attempts");
+	async function select(id: string, removedCount: string | string[] | undefined) {
+		if (selecting || pending) throw new Error("Overlapping host attempts");
 		if (plan.adapter && !plan.adapter.enabled()) return { ticket: null };
 		if (reoffer) return { retryProbe };
-		if (!plan.adapter) removed.push(Number(headers["x-fixture-removed"]));
-		pending = { id: randomUUID(), finish: await plan.select(id) };
+		if (!plan.adapter) removed.push(Number(removedCount));
+		selecting = true;
+		try {
+			pending = { id: randomUUID(), finish: await plan.select(id) };
+		} finally {
+			selecting = false;
+		}
 		reoffer = retryProbe;
 		return {
 			ticket: pending.id,
@@ -554,6 +555,14 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 			disableAfterMarker: plan.adapter?.disableAfterMarker,
 			disableDuringRelease: plan.adapter?.disableDuringRelease,
 		};
+	}
+	return async (id: string, headers: import("node:http").IncomingHttpHeaders) => {
+		if (headers["x-fixture-directory"] !== plan.root) throw new Error("Unexpected host checkout");
+		const probe = headers["x-fixture-probe"];
+		if (probe) return recordRetryProbe(probe);
+		const ticket = headers["x-fixture-ticket"];
+		if (ticket) return redeem(ticket, headers["x-fixture-ordinary"]);
+		return select(id, headers["x-fixture-removed"]);
 	};
 }
 
