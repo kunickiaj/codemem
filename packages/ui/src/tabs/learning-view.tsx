@@ -1,10 +1,12 @@
 import { useState } from "preact/hooks";
 import {
+	type Comparison,
 	type Decision,
 	type Excerpt,
 	type LearningDetail,
 	type LearningItem,
 	type LearningPage,
+	RELATIONSHIPS,
 	SCOPE_LABELS,
 	type Scope,
 	STATUS_LABELS,
@@ -58,12 +60,45 @@ function QueueSection({
 	);
 }
 
+function ProposedRelationships({ proposals }: { proposals: Comparison[] }) {
+	return (
+		<section>
+			<h3>Proposed relationships</h3>
+			<p className="small">
+				These model suggestions have not been verified and do not change recall.
+			</p>
+			<ul className="learning-items">
+				{proposals.map((item) => (
+					<li key={item.id}>
+						<details>
+							<summary>
+								{item.newer.title || "Newer observation"} · {RELATIONSHIPS[item.kind]}{" "}
+								{item.earlier.title || "earlier observation"}
+							</summary>
+							<p>{item.rationale}</p>
+							<p className="small">
+								Requested model: {item.requestedModel} ({item.provider})
+							</p>
+							<strong>Newer observation</strong>
+							<blockquote>{item.newer.body}</blockquote>
+							<strong>Earlier observation</strong>
+							<blockquote>{item.earlier.body}</blockquote>
+						</details>
+					</li>
+				))}
+			</ul>
+		</section>
+	);
+}
+
 export function LearningQueue({
 	page,
+	comparisonBinding,
 	open,
 	more,
 }: {
 	page: LearningPage;
+	comparisonBinding?: string;
 	open: (id: string) => void;
 	more: () => void;
 }) {
@@ -79,6 +114,9 @@ export function LearningQueue({
 					open={open}
 				/>
 			</div>
+			{page.comparisons && page.comparisons.binding === comparisonBinding && (
+				<ProposedRelationships proposals={page.comparisons.proposals} />
+			)}
 			{page.next && (
 				<button type="button" className="settings-button" onClick={more}>
 					Next page

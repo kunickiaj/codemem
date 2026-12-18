@@ -53,6 +53,10 @@ export class LearningPreferenceControls {
 		return adaptive?.enabled && this.write?.kind !== "setAdaptive" ? adaptive.binding : undefined;
 	}
 
+	get comparisonBinding() {
+		return this.snapshot?.adaptive?.subscription ? this.standingBinding : undefined;
+	}
+
 	clear() {
 		this.returnToAdaptive = false;
 		this.cancelRead();

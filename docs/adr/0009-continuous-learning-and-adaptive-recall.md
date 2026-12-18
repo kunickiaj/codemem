@@ -168,6 +168,12 @@ lock before sending just the two titles and bodies. Repeat those checks
 before saving the proposal, model and usage information. A proposal alone
 cannot change recall or suppress guidance.
 
+The first page of Learning shows up to five recent proposed relationships
+for the selected repository. Expand a suggestion to compare both original
+observations and read the model's rationale. Recheck access, the active
+subscription grant and both revisions before display. Keep these suggestions
+separate from lessons that a user can approve.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send

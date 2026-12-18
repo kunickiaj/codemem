@@ -1263,6 +1263,52 @@ async function subscriptionPair(onError?: () => void) {
 	return { worker, preflight, run, earlier, newer };
 }
 
+it.each(["off", "erasure", "provider", "revision"])(
+	"shows only current automatic evidence until %s",
+	async (reason) => {
+		const { worker, preflight, earlier } = await subscriptionPair();
+		const list = (repositoryIdentity: string) =>
+			reviewLearning(store, { repositoryIdentity, operation: { kind: "list" } });
+		try {
+			expect(list(REPO)).not.toHaveProperty("comparisons");
+			await vi.advanceTimersByTimeAsync(3000);
+			const binding = beginLearningDelivery(store).preferences({ kind: "preferences" })?.adaptive
+				.binding;
+			expect(list(REPO)).toMatchObject({
+				items: [],
+				comparisons: {
+					binding,
+					proposals: [
+						{
+							kind: "qualifies",
+							rationale: "Different platforms.",
+							provider: "codex",
+							requestedModel: "gpt-6-luna",
+							newer: { body: "Check cobalt compiler flags on macOS." },
+							earlier: { body: "Check cobalt compiler flags on Linux." },
+						},
+					],
+				},
+			});
+			expect(list(OTHER)).not.toHaveProperty("comparisons");
+			if (reason === "off") toggleAdaptive();
+			if (reason === "provider") vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "api_http");
+			if (reason === "revision")
+				store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(earlier.id);
+			if (reason === "erasure")
+				store.db
+					.prepare(`INSERT INTO learning_erasure_markers(token)
+			SELECT source_token FROM learning_source_refs WHERE memory_id=?`)
+					.run(earlier.id);
+			expect(list(REPO)).not.toHaveProperty("comparisons");
+		} finally {
+			await worker.stop();
+			preflight.mockRestore();
+			vi.unstubAllEnvs();
+		}
+	},
+);
+
 it("compares only new local pairs after subscription recovery and persists the proposal once", async () => {
 	const { worker, preflight, run, earlier, newer } = await subscriptionPair();
 	try {

@@ -1,4 +1,5 @@
 import { beginLearningAccess } from "./learning-access.js";
+import { recentComparisons } from "./learning-comparison-display.js";
 import type { CorrectionScope, PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery, type LearningPreferenceOperation } from "./learning-delivery.js";
 import { type ReplacementOperation, reviewReplacement } from "./learning-replacement.js";
@@ -142,19 +143,21 @@ function listReviews(
 	store: PackDeliveryStore,
 	repository: string,
 	review: Review,
-	owner: string,
+	read: Parameters<typeof recentComparisons>[2],
 	after?: string,
 ) {
 	if (after !== undefined && !review.getState(after)) return null;
+	const comparisons = after ? undefined : recentComparisons(store, repository, read);
 	const items = [];
 	// A hidden proposal must not affect the returned count or produce a continuation token.
-	for (const revision of candidateRevisions(store, repository, owner, after)) {
+	for (const revision of candidateRevisions(store, repository, read.ownerStamp, after)) {
 		const item = summary(store, repository, review, revision);
 		if (!item) continue;
 		items.push(item);
 		if (items.length > PAGE_SIZE) break;
 	}
-	return finishPage(items);
+	const page = finishPage(items);
+	return page && comparisons ? { ...page, comparisons } : page;
 }
 
 // Textareas collapse CRLF and CR to LF. Count the original code units so
@@ -241,7 +244,7 @@ export function reviewLearning(
 	if (operation.kind === "decide") return review.recordDecision(operation, operation);
 	return beginLearningAccess(store, repositoryIdentity).useShadowReads((read) => {
 		if (operation.kind === "list")
-			return listReviews(store, repositoryIdentity, review, read.ownerStamp, operation.after);
+			return listReviews(store, repositoryIdentity, review, read, operation.after);
 		const revision =
 			operation.kind === "preview"
 				? previewAmendment(
