@@ -46,6 +46,7 @@ import { learningStandingIntent } from "./learning-standing-intent.js";
 import * as subscriptions from "./learning-subscription.js";
 import type { ReconciliationReader } from "./learning-synthesis.js";
 import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
+import { prepareLocalWorkflowShadow } from "./learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
@@ -104,7 +105,13 @@ afterEach(() => {
 });
 
 function memory(
-	options: { repository?: string; actor?: string; text?: string; origin?: string } = {},
+	options: {
+		repository?: string;
+		actor?: string;
+		text?: string;
+		origin?: string;
+		title?: string;
+	} = {},
 ) {
 	const sessionId = store.db
 		.prepare("INSERT INTO sessions(started_at, metadata_json) VALUES (?, ?)")
@@ -115,7 +122,7 @@ function memory(
 	const id = store.remember(
 		Number(sessionId),
 		"decision",
-		`Fixture ${sessionId}`,
+		options.title ?? `Fixture ${sessionId}`,
 		options.text ?? `${PREFIX}${EXCERPT}${SUFFIX}`,
 		0.8,
 		[],
@@ -1268,6 +1275,7 @@ async function subscriptionPair(
 	).toBe(true);
 	const earlier = memory({
 		repository: checkout?.repository,
+		title: checkout && "CI job shards sets continue-on-error to true in .github/workflows/ci.yml.",
 		text: checkout
 			? "CI job shards sets continue-on-error to true in .github/workflows/ci.yml."
 			: "Check cobalt compiler flags on Linux.",
@@ -1382,6 +1390,90 @@ it("charges the last daily slot for a failed call but not a failed preflight", a
 	} finally {
 		await worker.stop();
 		preflight.mockRestore();
+	}
+});
+
+it.each([
+	"opt-out",
+	"edited",
+	"reranked",
+	"provider",
+	"expired",
+	"reverted",
+	"disputed",
+	"cancelled",
+])("withdraws an ordinary workflow shadow after %s", async (scenario) => {
+	const { root, git, commit } = createWorkflowRepository(directory);
+	commit("false");
+	const controller = new AbortController();
+	const repository = await gitIdentity(root, controller.signal);
+	if (!repository) throw new Error("Missing repository");
+	const { worker, preflight, run, earlier, newer } = await subscriptionPair(undefined, {
+		directory: root,
+		repository,
+	});
+	try {
+		await vi.advanceTimersByTimeAsync(3000);
+		await worker.stop();
+		expect(run).toHaveBeenCalledOnce();
+		vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+		const baseline = await buildMemoryPackWithTraceAsync(
+			store,
+			"CI job shards true",
+			1,
+			512,
+			{},
+			{ compressionMode: "off" },
+			{ source: "opencode", hostSessionId: randomUUID() },
+		);
+		expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
+		const pin = {
+			root,
+			repository,
+			branch: "main",
+			head: git("rev-parse", "HEAD"),
+			signal: controller.signal,
+		};
+		const project = await prepareLocalWorkflowShadow(store, pin);
+		if (!project) throw new Error("Missing shadow");
+		const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
+		const result = project(baseline);
+		expect(result?.candidate).toMatchObject({ action: "successor", successorId: newer.id });
+		expect(result?.pack.pack_text).toContain("continue-on-error to false");
+		expect(baseline.response.pack_text).toContain("continue-on-error to true");
+		if (scenario === "opt-out") toggleAdaptive();
+		if (scenario === "edited")
+			store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(newer.id);
+		if (scenario === "reranked")
+			store.db
+				.prepare("UPDATE local_learning_pending SET ranked=0 WHERE memory_id=?")
+				.run(newer.id);
+		if (scenario === "provider") vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+		if (scenario === "expired") await vi.advanceTimersByTimeAsync(60000);
+		if (scenario === "reverted") commit("true");
+		if (scenario === "cancelled") controller.abort();
+		if (scenario === "disputed") {
+			const page = reviewLearning(store, {
+				repositoryIdentity: repository,
+				operation: { kind: "list" },
+			});
+			if (!page || !("comparisons" in page) || !page.comparisons)
+				throw new Error("Missing proposal");
+			const { id, token } = page.comparisons.proposals[0];
+			expect(
+				reviewLearning(store, {
+					repositoryIdentity: repository,
+					operation: { kind: "rateComparison", id, token, rating: "inaccurate" },
+				}),
+			).toMatchObject({ rating: "inaccurate" });
+		}
+		expect(project(baseline)).toBeNull();
+		expect(history).not.toHaveBeenCalled();
+		expect(preflight).toHaveBeenCalledOnce();
+	} finally {
+		await worker.stop();
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	}
 });
 

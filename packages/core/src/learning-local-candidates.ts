@@ -175,26 +175,45 @@ function reserveComparison(
 	return result;
 }
 
+function rankedPointer(store: PackDeliveryStore, read: Reads, request: Request) {
+	return store.db
+		.prepare<
+			[number, string, number, string],
+			Pointer & {
+				started_at: string;
+				earlier_id: number | null;
+				rank_order: number;
+			}
+		>(`SELECT q.*,d.started_at FROM local_learning_pending q
+			JOIN local_learning_discovery d ON d.id=1
+			JOIN local_adaptive_learning p ON p.id=d.id AND p.enabled=1 AND p.version=d.preference
+			WHERE q.memory_id=? AND q.owner_stamp=? AND q.ranked=1
+			AND p.version=? AND d.owner=?`)
+		.get(request.memoryId, read.ownerStamp, request.preferenceVersion, discoveryOwner(store));
+}
+
+/** Recheck the ranking without changing maintenance state during recall. */
+export function matchesLocalRanking(
+	store: PackDeliveryStore,
+	read: Reads,
+	request: Request,
+	earlierId: number,
+) {
+	if (!store.db.inTransaction || isComparisonPilotStore(store)) return false;
+	const pointer = rankedPointer(store, read, request);
+	if (!pointer || pointer.earlier_id !== earlierId) return false;
+	const since = timestamp(pointer.started_at);
+	const newer = currentObservation(read, pointer, since);
+	return !!newer && selectEarlier(store, read, newer, since)?.id === earlierId;
+}
+
 /** Only the selected pair can acquire a lease, before releasing the owner lock. */
 function resolveRanking(store: PackDeliveryStore, request: Request, reservation?: Reservation) {
 	const { db } = store;
 	if (db.inTransaction || isComparisonPilotStore(store) || !store.hasCurrentIdentity()) return null;
 	if (!request.repository.trim()) return null;
 	return beginLearningAccess(store, request.repository).useShadowReads((read) => {
-		const pointer = db
-			.prepare<
-				[number, string, number, string],
-				Pointer & {
-					started_at: string;
-					earlier_id: number | null;
-					rank_order: number;
-				}
-			>(`SELECT q.*,d.started_at FROM local_learning_pending q
-			JOIN local_learning_discovery d ON d.id=1
-			JOIN local_adaptive_learning p ON p.id=d.id AND p.enabled=1 AND p.version=d.preference
-			WHERE q.memory_id=? AND q.owner_stamp=? AND q.ranked=1
-			AND p.version=? AND d.owner=?`)
-			.get(request.memoryId, read.ownerStamp, request.preferenceVersion, discoveryOwner(store));
+		const pointer = rankedPointer(store, read, request);
 		if (!pointer) return null;
 		if (request.rankOrder !== undefined && pointer.rank_order !== request.rankOrder) return null;
 		const since = timestamp(pointer.started_at);

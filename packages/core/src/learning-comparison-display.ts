@@ -46,7 +46,7 @@ export type ComparisonRating = {
 	rating: Rating;
 };
 
-function latest(store: PackDeliveryStore, id: string) {
+export function latestComparisonFeedback(store: PackDeliveryStore, id: string) {
 	return store.db
 		.prepare<[string], { version: number; token: string; rating: Rating }>(`
 		SELECT version,token,rating FROM project_learning_comparison_feedback
@@ -59,7 +59,7 @@ function feedback(
 	binding: string,
 	proposal: NonNullable<ReturnType<typeof displayProposal>>,
 ) {
-	const last = latest(store, proposal.id);
+	const last = latestComparisonFeedback(store, proposal.id);
 	const token = createHash("sha256")
 		.update(JSON.stringify(["comparison-rating", binding, proposal, last?.version ?? 0]))
 		.digest("hex");
@@ -148,7 +148,7 @@ export function rateComparison(
 	const { id, token, rating } = operation;
 	const item = recentComparisons(store, repository, read)?.proposals.find((p) => p.id === id);
 	if (!item) return null;
-	const last = latest(store, id);
+	const last = latestComparisonFeedback(store, id);
 	if (last?.token === token && last.rating === rating) return { id, rating: item.rating };
 	if (token !== item.token || rating === item.rating || (rating === "undo" && !item.rating))
 		return null;
