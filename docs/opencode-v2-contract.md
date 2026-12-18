@@ -159,11 +159,12 @@ If it differs from the digest of the Viewer pack, the supervisor consumes
 the selection without returning a candidate.
 The adapter restores the copy it staged, including any local filtering.
 
-If the supervisor disables the turn after insertion, the hook
-restores ordinary context on the matching request without requesting the
-adaptive text. It also restores ordinary context if release fails or returns
-unusable text. It consumes the turn once,
-even on failure. It leaves cancelled or replaced requests alone.
+If the supervisor disables the turn before release, the hook restores
+ordinary context without requesting adaptive text. The hook checks again
+before applying a replacement. If the turn is now disabled, the release
+failed or the text is unusable, the hook restores ordinary context.
+It consumes the turn once, even on failure, and leaves cancelled or
+replaced requests alone.
 
 ## Supervised checkout discovery
 

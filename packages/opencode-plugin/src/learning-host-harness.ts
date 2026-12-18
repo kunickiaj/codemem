@@ -505,6 +505,7 @@ type RollbackPlan = {
 		enabled: () => boolean;
 		releaseStatus?: 503;
 		disableAfterMarker?: boolean;
+		disableDuringRelease?: boolean;
 		onRetryProbe?: (counts: { offers: number; checks: number; releases: number }) => void;
 	};
 	prompt?: string;
@@ -551,6 +552,7 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 			releaseAt: plan.releaseAt,
 			retryProbe,
 			disableAfterMarker: plan.adapter?.disableAfterMarker,
+			disableDuringRelease: plan.adapter?.disableDuringRelease,
 		};
 	};
 }

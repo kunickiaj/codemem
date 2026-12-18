@@ -318,7 +318,8 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > learning prepares reviews only. It does not change outgoing model requests.
 > In [supervised local tests](docs/opencode-v2-contract.md#supervised-http-recall),
 > the adapter hashes the exact ordinary context so the Viewer can detect edits
-> before releasing a replacement.
+> before releasing a replacement. If the turn is disabled while the adapter
+> waits for the replacement, the adapter sends ordinary context instead.
 
 ## How it works
 

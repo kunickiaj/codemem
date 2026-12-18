@@ -31,7 +31,7 @@ export default Plugin.define({
 		const turns = new Map();
 		const probes = new Map();
 		async function prepare(sessionID) {
-			const { ticket, retryProbe, disableAfterMarker } = await exchange(sessionID);
+			const { ticket, retryProbe, disableAfterMarker, disableDuringRelease } = await exchange(sessionID);
 			// Reoffer the identical object without staging a new marker on retry.
 			if (retryProbe && !ticket) return;
 			turns.delete(sessionID);
@@ -51,6 +51,7 @@ export default Plugin.define({
 					async release() {
 						probe.releases++;
 						const result = await exchange(sessionID, { ticket, ordinaryDigest: snapshot.ordinaryDigest });
+						if (disableDuringRelease) this.active = false;
 						if (result.singleUse) return runtime.wrapInjectedContext(result.text);
 					},
 				});
