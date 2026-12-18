@@ -538,7 +538,17 @@ export function syntheticWorkflowInput(messages: unknown, index: number) {
 	return { prompt, fact: facts[0] ?? null };
 }
 
-type RollbackPlan = {
+type Selection =
+	| { select: (session: string) => Promise<Finalize>; supervisedExchange?: never }
+	| {
+			select?: never;
+			supervisedExchange: (
+				session: string,
+				headers: import("node:http").IncomingHttpHeaders,
+			) => unknown;
+	  };
+
+type RollbackPlan = Selection & {
 	root: string;
 	protocol?: Protocol;
 	rejectUpgrade?: () => Promise<void>;
@@ -553,11 +563,6 @@ type RollbackPlan = {
 		onRetryProbe?: (counts: { offers: number; checks: number; releases: number }) => void;
 	};
 	prompt?: string;
-	select?: (session: string) => Promise<Finalize>;
-	supervisedExchange?: (
-		session: string,
-		headers: import("node:http").IncomingHttpHeaders,
-	) => unknown;
 	releaseAt?: "context" | "http.request";
 	afterFirst?: () => void;
 	afterSuccess?: () => Promise<void>;
