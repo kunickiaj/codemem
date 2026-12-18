@@ -2,7 +2,7 @@ import { buildDistillReport } from "./distill.js";
 import { gitIdentity } from "./learning-checkout-discovery.js";
 import { learningProposal } from "./learning-judgment.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
-import { openLearningPilotStore } from "./learning-pilot-store.js";
+import { createComparisonPilot, openLearningPilotStore } from "./learning-pilot-store.js";
 import {
 	InvalidComparisonReply,
 	InvalidSemanticReply,
@@ -33,7 +33,13 @@ type Runtime = {
 	prepare: (signal: AbortSignal) => ReturnType<typeof preflightComparison>;
 };
 
-function append(store: Store, repository: string, body: string, day: number, scope = project) {
+function append(
+	store: Pick<Store, "db" | "actorId" | "deviceId">,
+	repository: string,
+	body: string,
+	day: number,
+	scope = project,
+) {
 	const at = `2026-01-0${day}T00:00:00.000Z`;
 	const key = `revision-${day}`;
 	const session = store.db
@@ -211,6 +217,55 @@ async function packs(
 		adaptiveIds: adaptive.item_ids,
 		proof: replay?.candidate.proofId ?? null,
 	};
+}
+
+/** Seed the host with private observations. The comparison worker chooses the earlier revision. */
+export async function workflowHostFixture(
+	directory: string,
+	compare: Parameters<typeof compareNewObservation>[1]["compare"],
+): Promise<{
+	store: ReturnType<ReturnType<typeof createComparisonPilot>>;
+	repo: ReturnType<typeof createWorkflowRepository>;
+	grant: AbortController;
+	workflow: Omit<Parameters<typeof replayWorkflowSuccessor>[2], "root" | "signal">;
+}> {
+	const repo = createWorkflowRepository(directory);
+	const grant = new AbortController();
+	const signal = new AbortController().signal;
+	const repository = await gitIdentity(repo.root, signal);
+	if (!repository) throw new Error("missing_fixture_identity");
+	const store = createComparisonPilot(directory)();
+	try {
+		ensureMemorySourceIdentitySchema(store.db);
+		store.db.exec("INSERT INTO local_adaptive_learning VALUES (1,1,1)");
+		for (const [i, body] of observations.entries()) {
+			if (i === 2) repo.commit("false");
+			const { id } = append(store, repository, body, i + 1, "engine");
+			await compareNewObservation(store, {
+				repository,
+				memoryId: id,
+				memoryRev: 1,
+				preferenceVersion: 1,
+				provider: "synthetic",
+				requestedModel: "fixture",
+				policyVersion: "observation-v1-high",
+				signal,
+				grant: grant.signal,
+				compare,
+			});
+		}
+		const workflow = {
+			repository,
+			branch: "main",
+			head: repo.git("rev-parse", "HEAD"),
+			preferenceVersion: 1,
+			grant: grant.signal,
+		};
+		return { store, repo, grant, workflow };
+	} catch (error) {
+		store.close();
+		throw error;
+	}
 }
 
 /** One pass, no retries or supplied targets. Only the fixed synthetic corpus can

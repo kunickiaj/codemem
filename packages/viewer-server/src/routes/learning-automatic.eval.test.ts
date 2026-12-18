@@ -24,6 +24,7 @@ import {
 	beginAttemptCapture,
 	matchesTaskCapture,
 } from "../../../core/src/learning-attempt-capture.js";
+import * as branchSnapshots from "../../../core/src/learning-branch-snapshots.js";
 import { matchesCheckoutRange as matchesPilotRange } from "../../../core/src/learning-checkout-discovery.js";
 import {
 	createCheckoutEvidence,
@@ -74,6 +75,8 @@ import {
 	replayLearningShadowPack,
 } from "../../../core/src/learning-shadow-replay.js";
 import { createSupervisedPilot } from "../../../core/src/learning-supervised.eval.js";
+import { workflowHostFixture } from "../../../core/src/learning-system2-replay.eval.js";
+import * as workflowReplay from "../../../core/src/learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
 import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
 import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
@@ -3048,11 +3051,14 @@ it("restores ordinary recall in a fresh session after opt-out without reviving a
 	expect(historyDigest()).toBe(history);
 });
 
-async function recordingAttempt(root: string) {
+async function recordingAttempt(
+	root: string,
+	workflow?: Parameters<typeof createRecallSupervisor>[3],
+) {
 	const bound = store;
 	const trace = vi.spyOn(bound, "buildMemoryPackWithTraceAsync");
 	const lifetime = new AbortController();
-	const supervisor = await createRecallSupervisor(bound, root, lifetime.signal);
+	const supervisor = await createRecallSupervisor(bound, root, lifetime.signal, workflow);
 	let ordinary = "";
 	let candidate = "";
 	async function select(session: string) {
@@ -3082,6 +3088,88 @@ async function recordingAttempt(root: string) {
 }
 
 const recordingSurfaces = ["message", "system"] as const;
+
+function changeProjectedSource() {
+	const prepare = workflowReplay.prepareWorkflowReplay;
+	const change = vi.fn((id: number) =>
+		store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(id),
+	);
+	vi.spyOn(workflowReplay, "prepareWorkflowReplay").mockImplementationOnce(async (...args) => {
+		const project = await prepare(...args);
+		if (!project) return null;
+		return (pack) => {
+			const result = project(pack);
+			if (result) change(result.seedId);
+			return result;
+		};
+	});
+	return change;
+}
+
+hostPilot.each(
+	recordingSurfaces.flatMap((surface) =>
+		["current", "advanced", "revoked", "changed source"].map((mode) => ({ surface, mode })),
+	),
+)(
+	"records prepared workflow recall on $surface with $mode evidence",
+	async ({ surface, mode }) => {
+		vi.useRealTimers();
+		const compare = vi.fn(async () => ({
+			kind: "supersedes",
+			confidence: 0.9,
+			rationale: "The same job changed setting.",
+		}));
+		const pilot = await workflowHostFixture(directory, compare);
+		store.close();
+		store = pilot.store;
+		const { repo, grant, workflow } = pilot;
+		const change = mode === "changed source" ? changeProjectedSource() : undefined;
+		const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
+		const recording = await recordingAttempt(repo.root, workflow);
+		const calls = compare.mock.calls.length;
+		try {
+			expect(calls).toBeGreaterThan(0);
+			expect(history).toHaveBeenCalledOnce();
+			const { outputs } = await probeRollback(directory, surface, {
+				root: repo.root,
+				prompt: "CI job shards true",
+				adapter: {
+					viewer: { ...recording.listener.target, limit: 1 },
+					enabled: () => readAdaptivePreference().enabled,
+					onRetryProbe: vi.fn(),
+				},
+				async select(session) {
+					const release = await recording.select(session);
+					if (mode === "advanced") repo.commit("true");
+					if (mode === "revoked") grant.abort();
+					return release;
+				},
+			});
+			expect(compare).toHaveBeenCalledTimes(calls);
+			if (change) expect(change).toHaveBeenCalledOnce();
+			expect(history).toHaveBeenCalledOnce();
+			expect(outputs).toHaveLength(3);
+			expect(recording.ordinary()).toContain("continue-on-error to true");
+			const changed = "CI job shards sets continue-on-error to false";
+			if (mode === "current") {
+				expect(recording.candidate()).toContain(changed);
+				expectRecordedPack(outputs[0], surface, recording.candidate());
+				expect(JSON.stringify(outputs[0])).not.toContain("continue-on-error to true");
+			} else {
+				expect(recording.candidate()).toBe("");
+				expectRecordedPack(outputs[0], surface, recording.ordinary());
+			}
+			expectRecordedPack(outputs[1], surface, recording.ordinary());
+			expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
+			expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+		} finally {
+			recording.stop();
+			recording.trace.mockRestore();
+			await recording.listener.close();
+		}
+	},
+	45000,
+);
 function expectRecordedPack(
 	messages: unknown,
 	surface: (typeof recordingSurfaces)[number],

@@ -119,6 +119,10 @@ function render(
 	return pack;
 }
 
+function supportedPack(baseline: PackArtifacts) {
+	return !!baseline.response.rendered_items?.length && baseline.response.items.length <= 32;
+}
+
 /** Supervised synthetic replay only. Require one unambiguous whole-fact change
  * and leave compound observations, compressed groups and tracked claims alone. */
 export async function replayWorkflowSuccessor(
@@ -126,14 +130,10 @@ export async function replayWorkflowSuccessor(
 	baseline: PackArtifacts,
 	runtime: Request,
 ) {
-	if (
-		!isComparisonPilotStore(store) ||
-		store.db.inTransaction ||
-		!baseline.response.rendered_items?.length
-	)
+	if (!isComparisonPilotStore(store) || store.db.inTransaction || !supportedPack(baseline))
 		return null;
 	const request = { ...runtime, signal: AbortSignal.any([runtime.signal, runtime.grant]) };
-	if (request.signal.aborted || baseline.response.items.length > 32) return null;
+	if (request.signal.aborted) return null;
 	const history = await readLearningBranchHistory(request);
 	if (!history) return null;
 	return projectWorkflow(store, baseline, request, history);
@@ -227,13 +227,7 @@ export async function prepareWorkflowReplay(store: PackDeliveryStore, runtime: R
 	if (!facts || !currentPilot(store, request)) return null;
 	const current = () => currentPilot(store, request) && evidence.read(request.root) === facts;
 	return (baseline: PackArtifacts) => {
-		if (
-			!history ||
-			!baseline.response.rendered_items?.length ||
-			baseline.response.items.length > 32 ||
-			!current()
-		)
-			return null;
+		if (!history || !supportedPack(baseline) || !current()) return null;
 		const result = projectWorkflow(store, baseline, request, history);
 		return current() ? result : null;
 	};

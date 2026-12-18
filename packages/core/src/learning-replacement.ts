@@ -447,6 +447,33 @@ function prepareAttempt(
 	};
 }
 
+/** Consume the exact Viewer assembly and recheck its ledger and sources at handoff. */
+export function beginWorkflowAttempt(
+	store: PackDeliveryStore,
+	context: NonNullable<PackAssemblyRequest["automaticContext"]>,
+	attemptId: string,
+	repository: string,
+) {
+	const session = context.hostSessionId;
+	const consume = expectViewerAssembly(store.db, context, attemptId);
+	return (baseline: PackArtifacts, project: () => string | undefined) => {
+		if (!consume(baseline) || store.db.inTransaction) return;
+		const access = beginLearningAccess(store, repository);
+		const read = () => currentAttemptRecord(store, access, attemptId, baseline);
+		const record = read();
+		if (!record || record.attempt.sourceSessionId !== session) return;
+		const started = Date.parse(record.attempt.startedAt);
+		const fresh = () => {
+			const elapsed = Date.now() - started;
+			return elapsed >= 0 && elapsed < 60_000;
+		};
+		if (!fresh()) return;
+		const text = project();
+		if (!text || !isDeepStrictEqual(read(), record) || !fresh()) return;
+		return text;
+	};
+}
+
 export type CheckoutComparison = {
 	sessionID: string;
 	attemptId: string;
