@@ -60,6 +60,12 @@ const source = {
 	validUntil: z.iso.datetime({ precision: 3 }).nullable(),
 };
 const operation = z.discriminatedUnion("kind", [
+	z.strictObject({
+		kind: z.literal("rateComparison"),
+		id: handle,
+		token: handle,
+		rating: z.enum(["accurate", "inaccurate", "unsure", "undo"]),
+	}),
 	z.strictObject({ kind: z.literal("previewStanding"), memoryId: passage.memoryId }),
 	z.strictObject({
 		kind: z.literal("confirmStanding"),

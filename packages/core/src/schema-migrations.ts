@@ -793,6 +793,24 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			db.exec("ALTER TABLE local_learning_discovery ADD COLUMN comparison_grant TEXT");
 		},
 	},
+	{
+		id: 22,
+		name: "local_learning_comparison_feedback",
+		up(db) {
+			db.exec(`CREATE TABLE project_learning_comparison_feedback (
+				comparison_id TEXT NOT NULL REFERENCES project_learning_comparisons(id) ON DELETE CASCADE,
+				version INTEGER NOT NULL CHECK(version>0),
+				token TEXT NOT NULL,
+				rating TEXT NOT NULL CHECK(rating IN ('accurate','inaccurate','unsure','undo')),
+				recorded_at TEXT NOT NULL,
+				PRIMARY KEY(comparison_id,version)
+			) STRICT;
+			CREATE TRIGGER project_learning_purge_comparison_feedback AFTER DELETE ON project_learning_comparisons
+			BEGIN
+				DELETE FROM project_learning_comparison_feedback WHERE comparison_id=OLD.id;
+			END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

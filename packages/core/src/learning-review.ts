@@ -1,5 +1,9 @@
 import { beginLearningAccess } from "./learning-access.js";
-import { recentComparisons } from "./learning-comparison-display.js";
+import {
+	type ComparisonRating,
+	rateComparison,
+	recentComparisons,
+} from "./learning-comparison-display.js";
 import type { CorrectionScope, PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery, type LearningPreferenceOperation } from "./learning-delivery.js";
 import { type ReplacementOperation, reviewReplacement } from "./learning-replacement.js";
@@ -25,6 +29,7 @@ type PassageOperation = {
 };
 
 type Operation =
+	| ComparisonRating
 	| StandingOperation
 	| ReplacementOperation
 	| SourceOperation
@@ -240,6 +245,10 @@ export function reviewLearning(
 	if ("sourceKind" in operation) return reviewSource(store, repositoryIdentity, operation);
 	if ("replacement" in operation) return reviewReplacement(store, repositoryIdentity, operation);
 	if ("change" in operation) return reviewPassage(store, repositoryIdentity, operation);
+	if (operation.kind === "rateComparison")
+		return beginLearningAccess(store, repositoryIdentity).useShadowReads((read) =>
+			rateComparison(store, repositoryIdentity, read, operation),
+		);
 	const review = beginLearningReview(store, repositoryIdentity);
 	if (operation.kind === "decide") return review.recordDecision(operation, operation);
 	return beginLearningAccess(store, repositoryIdentity).useShadowReads((read) => {

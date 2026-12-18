@@ -112,6 +112,8 @@ const reviewedMetadata: Record<string, string> = {
 		"Local verifier outcomes and opaque event keys, purged with their prediction.",
 	project_learning_comparisons:
 		"Unverified local proposals and reservations. Removing either source anchor purges the pair.",
+	project_learning_comparison_feedback:
+		"Local ratings and undo history. Removing the comparison purges its ratings.",
 	raw_event_ingest_samples: "Ingest counters.",
 	raw_event_ingest_stats: "Ingest counters.",
 	raw_event_sessions:

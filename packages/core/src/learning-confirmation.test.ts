@@ -1309,6 +1309,63 @@ it.each(["off", "erasure", "provider", "revision"])(
 	},
 );
 
+it.each([0, 1])(
+	"keeps comparison feedback ordered, reversible and local with foreign_keys=%i",
+	async (fk) => {
+		const { worker, preflight, earlier } = await subscriptionPair();
+		try {
+			await vi.advanceTimersByTimeAsync(3000);
+			await worker.stop();
+			store.db.pragma(`foreign_keys=${fk}`);
+			function current() {
+				const page = reviewLearning(store, {
+					repositoryIdentity: REPO,
+					operation: { kind: "list" },
+				});
+				if (!page || !("comparisons" in page) || !page.comparisons)
+					throw new Error("Missing proposal");
+				return page.comparisons.proposals[0];
+			}
+			const first = current();
+			expect(first.rating).toBeNull();
+			function rate(
+				token: string,
+				rating: "accurate" | "inaccurate" | "unsure" | "undo",
+				repositoryIdentity = REPO,
+			) {
+				return reviewLearning(store, {
+					repositoryIdentity,
+					operation: { kind: "rateComparison", id: first.id, token, rating },
+				});
+			}
+			expect(rate(first.token, "accurate", OTHER)).toBeNull();
+			expect(rate(first.token, "undo")).toBeNull();
+			expect(rate(first.token, "accurate")).toMatchObject({ rating: "accurate" });
+			expect(rate(first.token, "accurate")).toMatchObject({ rating: "accurate" });
+			expect(rate(first.token, "inaccurate")).toBeNull();
+			expect(current().rating).toBe("accurate");
+			expect(rate(current().token, "unsure")).toMatchObject({ rating: "unsure" });
+			expect(rate(current().token, "undo")).toMatchObject({ rating: null });
+			expect(current().rating).toBeNull();
+			expect(rate(first.token, "accurate")).toBeNull();
+			const history = store.db
+				.prepare("SELECT rating FROM project_learning_comparison_feedback ORDER BY version")
+				.pluck();
+			expect(history.all()).toEqual(["accurate", "unsure", "undo"]);
+			const fresh = current();
+			toggleAdaptive();
+			expect(rate(fresh.token, "inaccurate")).toBeNull();
+			expect(history.all()).toHaveLength(3);
+			store.db.prepare("DELETE FROM learning_source_refs WHERE memory_id=?").run(earlier.id);
+			expect(history.all()).toEqual([]);
+		} finally {
+			await worker.stop();
+			preflight.mockRestore();
+			vi.unstubAllEnvs();
+		}
+	},
+);
+
 it("compares only new local pairs after subscription recovery and persists the proposal once", async () => {
 	const { worker, preflight, run, earlier, newer } = await subscriptionPair();
 	try {

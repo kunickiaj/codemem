@@ -55,6 +55,20 @@ async function viewer() {
 		});
 }
 
+it("accepts only explicit comparison ratings and hides unavailable proposals", async () => {
+	const post = await viewer();
+	const rate = {
+		kind: "rateComparison",
+		id: "a".repeat(64),
+		token: "b".repeat(64),
+		rating: "unsure",
+	};
+	expect((await post(rate)).status).toBe(409);
+	expect((await post({ ...rate, rating: "approve" })).status).toBe(400);
+	expect((await post({ ...rate, owner: "supplied" })).status).toBe(400);
+	expect((await post(rate, null)).status).toBe(400);
+});
+
 it("binds new comparison consent to the displayed subscription and rejects a stale provider", async () => {
 	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
 	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");

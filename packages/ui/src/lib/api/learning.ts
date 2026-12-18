@@ -83,6 +83,7 @@ export type StandingPreview = ReplacementSource & {
 export type LearningRequest = {
 	repositoryIdentity: string;
 	operation:
+		| ComparisonRating
 		| { kind: "previewStanding"; memoryId: number }
 		| ({ kind: "confirmStanding" } & Pick<StandingPreview, "memoryId" | "previewToken" | "action">)
 		| (Pair & { kind: "previewReplacement" })
@@ -199,7 +200,16 @@ export const RELATIONSHIPS = {
 	resolves: "May resolve",
 };
 type Observation = { title: string; body: string };
+export const RATINGS = { accurate: "Accurate", inaccurate: "Inaccurate", unsure: "Unsure" };
+export type ComparisonRating = {
+	kind: "rateComparison";
+	id: string;
+	token: string;
+	rating: keyof typeof RATINGS | "undo";
+};
 export type Comparison = {
+	token?: string;
+	rating?: keyof typeof RATINGS | null;
 	id: string;
 	kind: keyof typeof RELATIONSHIPS;
 	rationale: string;
@@ -222,6 +232,7 @@ function validObservation(value: unknown) {
 function validComparison(value: unknown) {
 	const data = object(value);
 	return (
+		validRating(data) &&
 		handle(data.id) &&
 		typeof data.kind === "string" &&
 		Object.hasOwn(RELATIONSHIPS, data.kind) &&
@@ -231,6 +242,28 @@ function validComparison(value: unknown) {
 		validObservation(data.newer) &&
 		validObservation(data.earlier)
 	);
+}
+
+function validRating(data: Record<string, unknown>) {
+	if (data.token === undefined) return data.rating === undefined;
+	return (
+		handle(data.token) &&
+		(data.rating === null ||
+			(typeof data.rating === "string" && Object.hasOwn(RATINGS, data.rating)))
+	);
+}
+
+export async function rateComparison(
+	repositoryIdentity: string,
+	operation: ComparisonRating,
+	signal: AbortSignal,
+) {
+	const saved = object(await requestLearning({ repositoryIdentity, operation }, signal));
+	if (
+		saved.id !== operation.id ||
+		saved.rating !== (operation.rating === "undo" ? null : operation.rating)
+	)
+		throw new AccountRequestError(0, "invalid_response");
 }
 
 function validComparisons(value: unknown) {
