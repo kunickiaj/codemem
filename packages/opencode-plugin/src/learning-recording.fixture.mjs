@@ -94,6 +94,10 @@ export default Plugin.define({
 				if (frame.type !== "response.create" || "previous_response_id" in frame) return;
 				const replace = replaceContext(raw, turn, "/responses");
 				if (!replace) return;
+				// A 1009 close replays the original marked request over HTTP.
+				// Retain only the ordinary fallback, never the ticket or release callback.
+				const { sessionID, surface, marker, ordinaryText } = turn;
+				turns.set(sessionID, { sessionID, surface, marker, ordinaryText, enabled: false });
 				const candidate = turn.enabled && await turn.release().catch(() => undefined);
 				if (event.frame === raw) event.frame = replace(turn.enabled && candidate ? candidate : turn.ordinaryText);
 			}));

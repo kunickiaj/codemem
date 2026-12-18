@@ -49,18 +49,20 @@ function reply(socket: WebSocket, step: "tool" | "answer") {
 	for (const event of events) socket.send(JSON.stringify(event));
 }
 
-export function recordContinuation(disable: () => Promise<void>) {
+export function recordContinuation(disable: () => Promise<void>, outcome: "tool" | "reject" = "tool") {
 	return (server: Server, frames: unknown[]) => {
 		const sockets = new WebSocketServer({ server, path: "/responses" });
 		let connections = 0;
+		let sent = 0;
 		let failure: unknown;
 		sockets.on("connection", (socket) => {
 			connections++;
 			socket.on("message", async (data) => {
 				try {
-					const first = frames.length === 0;
+					const first = ++sent === 1;
 					frames.push(JSON.parse(data.toString()));
 					if (first) await disable();
+					if (outcome === "reject") return socket.close(1009, "Synthetic message too large");
 					reply(socket, first ? "tool" : "answer");
 				} catch (error) {
 					failure = error;
@@ -73,6 +75,7 @@ export function recordContinuation(disable: () => Promise<void>) {
 			sockets.close();
 			if (failure) throw failure;
 			if (connections !== 1) throw new Error(`Expected one socket, received ${connections}`);
+			if (outcome === "reject" && sent !== 1) throw new Error(`Expected one frame, received ${sent}`);
 		};
 	};
 }

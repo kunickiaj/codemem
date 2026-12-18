@@ -159,6 +159,13 @@ If the recorder rejects the WebSocket upgrade, OpenCode falls back to HTTP
 a replacement. The test checks both surfaces with learning still enabled and
 with Viewer opt-out before the recorder rejects the upgrade.
 
+The recorder also rejects a transmitted frame with close code `1009` before
+sending any response events. OpenCode retries the original request over HTTP.
+The fixture keeps the ordinary text and marker for that retry without retaining
+the release callback. The recorder sees the adaptive passage once on the socket
+and the ordinary passage on HTTP, even if learning is still enabled. Opt-out
+cannot retract the frame the recorder already received.
+
 Each disposable supervisor counts selections and the result of the first
 release attempt per selection. Its in-memory diagnostics distinguish
 replacements, supplements, digest mismatches, unavailable evidence and

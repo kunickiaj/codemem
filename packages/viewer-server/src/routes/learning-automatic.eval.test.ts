@@ -3193,6 +3193,8 @@ const workflowModes = [
 	"WebSocket ordinary",
 	"WebSocket fallback",
 	"WebSocket fallback opt-out",
+	"WebSocket fallback after send",
+	"WebSocket fallback after send opt-out",
 	"Viewer opt-out",
 	"Viewer off/on",
 	"suppression off",
@@ -3347,16 +3349,18 @@ function workflowResponder(mode: WorkflowMode) {
 	});
 }
 
-function workflowCompletion(mode: WorkflowMode, root: string) {
-	if (mode.startsWith("WebSocket fallback")) {
-		return {
-			protocol: "websocket" as const,
-			rejectUpgrade: async () => {
-				if (mode === "WebSocket fallback opt-out")
-					await withdrawWorkflowPreference("Viewer opt-out");
-			},
-		};
+function fallbackPlan(mode: WorkflowMode) {
+	const protocol = "websocket" as const;
+	async function beforeRejection() {
+		if (mode.endsWith("opt-out")) await withdrawWorkflowPreference("Viewer opt-out");
 	}
+	if (mode.includes("after send"))
+		return { protocol, rejectFrame: recordContinuation(beforeRejection, "reject") };
+	return { protocol, rejectUpgrade: beforeRejection };
+}
+
+function workflowCompletion(mode: WorkflowMode, root: string) {
+	if (mode.startsWith("WebSocket fallback")) return fallbackPlan(mode);
 	if (mode === "WebSocket continuation" || mode === "WebSocket ordinary") {
 		writeFileSync(join(root, "synthetic.txt"), "Synthetic tool result.");
 		return {
@@ -3522,13 +3526,20 @@ function expectSocketFallback(
 	recording: Awaited<ReturnType<typeof recordingAttempt>>,
 	outputs: unknown[],
 ) {
-	expect(outputs).toHaveLength(1);
-	expect(readAdaptivePreference().enabled).toBe(mode === "WebSocket fallback");
-	expectReleaseCounts(recording, {});
+	const transmitted = mode.includes("after send");
+	expect(outputs).toHaveLength(transmitted ? 2 : 1);
+	expect(readAdaptivePreference().enabled).toBe(!mode.endsWith("opt-out"));
+	expectReleaseCounts(recording, { replacement: transmitted ? 1 : 0 });
+	if (transmitted) {
+		expect(outputs[0]).toMatchObject({ type: "response.create" });
+		expectResponsesPack(outputs[0], surface, recording.candidate());
+	}
 	expectWorkflowJudgment(mode);
 	expect(recording.ordinary()).toContain("continue-on-error to true");
-	expectResponsesPack(outputs[0], surface, recording.ordinary());
-	expect(JSON.stringify(outputs)).not.toContain("continue-on-error to false");
+	const fallback = outputs.at(-1);
+	expect(fallback).not.toHaveProperty("previous_response_id");
+	expectResponsesPack(fallback, surface, recording.ordinary());
+	expect(JSON.stringify(fallback)).not.toContain("continue-on-error to false");
 }
 
 function expectWorkflowDelivery(
