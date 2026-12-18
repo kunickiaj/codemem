@@ -3108,6 +3108,77 @@ function expectReleaseCounts(
 	});
 }
 
+async function supervisedTurn(app: ReturnType<typeof createApp>, root: string, session: string) {
+	const probe = replayProbes[0];
+	const response = await app.request(`${origin}/api/pack`, {
+		method: "POST",
+		headers: { host, origin, "Content-Type": "application/json" },
+		body: JSON.stringify({
+			context: probe.prompt,
+			project: probe.project,
+			token_budget: 512,
+			cwd: root,
+			db_path: store.dbPath,
+			identity_target: buildViewerIdentityTarget(),
+			attempt: { source: "opencode", source_session_id: session, attempt_id: randomUUID() },
+			automatic_context: { source: "opencode", host_session_id: session },
+		}),
+	});
+	expect(response.status).toBe(200);
+	return response.json();
+}
+
+it("rechecks preferences in the same Viewer session without reviving a pending release", async () => {
+	const { root, version } = vitestCheckout();
+	await reviewedCheckout(root, version);
+	const lifetime = new AbortController();
+	const supervisor = await createRecallSupervisor(store, root, lifetime.signal, undefined, {
+		suppression: lifetime.signal,
+	});
+	const app = createApp({
+		storeFactory: () => store,
+		viewerAuthority,
+		supervisedRecall: supervisor.snapshot,
+	});
+	const session = randomUUID();
+	const retrieve = async () => {
+		await supervisedTurn(app, root, session);
+		const turn = supervisor.select(session);
+		if (!turn) return;
+		const digest = createHash("sha256")
+			.update(injection.wrapInjectedContext(turn.ordinary))
+			.digest("hex");
+		return () => turn.release(digest);
+	};
+	try {
+		expect(await retrieve()).toBeUndefined();
+		setAdaptivePreference({ enabled: true });
+		await supervisor.refresh();
+		expect((await retrieve())?.()).toContain(`For enable-check on vitest ${version}:`);
+		setAdaptivePreference({ enabled: false });
+		expect(await retrieve()).toBeUndefined();
+		setAdaptivePreference({ enabled: true });
+		await supervisor.refresh();
+		const stale = await retrieve();
+		expect(stale).toBeDefined();
+		setAdaptivePreference({ enabled: false });
+		setAdaptivePreference({ enabled: true });
+		await supervisor.refresh();
+		expect(stale?.()).toBeUndefined();
+		expect((await retrieve())?.()).toContain(`For enable-check on vitest ${version}:`);
+		const revoked = await retrieve();
+		expect(revoked).toBeDefined();
+		store.db
+			.prepare("UPDATE memory_items SET scope_id='withdrawn' WHERE id=?")
+			.run(observation(rows, "2026-01-03").id);
+		expect(revoked?.()).toBeUndefined();
+		vi.spyOn(store, "hasCurrentIdentity").mockReturnValue(false);
+		expect(supervisor.snapshot()).toBeUndefined();
+	} finally {
+		lifetime.abort();
+	}
+});
+
 it("counts only the first release of each supervised Viewer selection", async () => {
 	const { root, version } = vitestCheckout();
 	await reviewedCheckout(root, version);
@@ -3123,24 +3194,9 @@ it("counts only the first release of each supervised Viewer selection", async ()
 		supervisedRecall: supervisor.snapshot,
 	});
 	const session = randomUUID();
-	const probe = replayProbes[0];
 	try {
 		for (const mode of ["matching", "mismatched"]) {
-			const response = await app.request(`${origin}/api/pack`, {
-				method: "POST",
-				headers: { host, origin, "Content-Type": "application/json" },
-				body: JSON.stringify({
-					context: probe.prompt,
-					project: probe.project,
-					token_budget: 512,
-					cwd: root,
-					db_path: store.dbPath,
-					identity_target: buildViewerIdentityTarget(),
-					attempt: { source: "opencode", source_session_id: session, attempt_id: randomUUID() },
-					automatic_context: { source: "opencode", host_session_id: session },
-				}),
-			});
-			expect(response.status).toBe(200);
+			await supervisedTurn(app, root, session);
 			const turn = supervisor.select(session);
 			if (!turn) throw new Error("Missing supervised selection");
 			const digest = createHash("sha256")

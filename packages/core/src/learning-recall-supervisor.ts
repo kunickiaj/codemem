@@ -78,9 +78,14 @@ async function prepareHost(
 	const delivery = beginLearningDelivery(store);
 
 	function binding() {
-		if (signal.aborted || !store.db.open) return;
-		const preference = delivery.preferences({ kind: "preferences" })?.adaptive;
-		return preference?.enabled ? preference.binding : undefined;
+		try {
+			if (signal.aborted || !store.db.open || !store.hasCurrentIdentity()) return;
+			const preference = delivery.preferences({ kind: "preferences" })?.adaptive;
+			return preference?.enabled ? preference.binding : undefined;
+		} catch {
+			// An unavailable owner or preference leaves the ordinary pack in place.
+			return;
+		}
 	}
 
 	const preparedBinding = binding();
@@ -112,9 +117,25 @@ async function prepareHost(
 		}
 	}
 
-	return () => {
-		if (prepared && !lifetime.aborted && binding() === preparedBinding) return prepared;
-	};
+	let activeBinding = preparedBinding;
+	let revision = 0;
+	// A workflow grant pins its original generation. Only local checkout facts
+	// can be prepared again after the host observes a preference change.
+	async function refresh() {
+		if (pin) return;
+		const attempt = ++revision;
+		prepared = undefined;
+		const nextBinding = binding();
+		if (!nextBinding) return;
+		const next = await prepareReplay(store, root, lifetime);
+		if (attempt !== revision || binding() !== nextBinding) return;
+		activeBinding = nextBinding;
+		prepared = next;
+	}
+	function read() {
+		if (prepared && !lifetime.aborted && binding() === activeBinding) return prepared;
+	}
+	return { read, refresh };
 }
 
 type Projection = WorkflowProjection | { pack: { pack_text: string }; candidate?: never };
@@ -137,7 +158,7 @@ export async function createRecallSupervisor(
 		suppression,
 	}: { schedule?: Schedule; suppression?: AbortSignal } = {},
 ) {
-	const read = await prepareHost(store, root, signal, schedule, workflow);
+	const { read, refresh } = await prepareHost(store, root, signal, schedule, workflow);
 	let generation = 0;
 	let pending:
 		| { session: string; ordinary: string; project: () => Projection | undefined }
@@ -150,7 +171,7 @@ export async function createRecallSupervisor(
 		// A renewal can only serve future requests. Never extend an in-flight turn.
 		const replay = read();
 		if (!replay?.current()) return;
-		const current = () => generation === turn && !!read() && replay.current();
+		const current = () => generation === turn && read() === replay && replay.current();
 		return (owner: PackDeliveryStore, request: Request) => {
 			const { sessionID, attemptId, context, cwd } = request;
 			if (owner !== store || cwd !== root || context.hostSessionId !== sessionID || !current())
@@ -179,7 +200,7 @@ export async function createRecallSupervisor(
 		if (!turn || turn.session !== session) return;
 		return releases.select(turn.ordinary, turn.project);
 	}
-	return { snapshot, select, diagnostics: releases.diagnostics };
+	return { snapshot, select, refresh, diagnostics: releases.diagnostics };
 }
 
 function trackReleases(suppression?: AbortSignal) {
