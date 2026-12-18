@@ -43,6 +43,7 @@ import { createLearningConfirmationMaintenance } from "../../../core/src/learnin
 import type { LearningConfirmationInput } from "../../../core/src/learning-confirmation-store.js";
 import { beginLearningDelivery } from "../../../core/src/learning-delivery.js";
 import { OfflineTaskRunner, offlineManifest } from "../../../core/src/learning-offline-task.js";
+import { createRecallSupervisor } from "../../../core/src/learning-recall-supervisor.js";
 import {
 	evaluateOfflineTask,
 	previewAttemptScope,
@@ -1888,6 +1889,7 @@ async function listenForRecall(
 	bound: MemoryStore,
 	snapshot?: RuntimeSnapshot,
 	checkout?: Omit<CheckoutShadowOptions, "signal">,
+	supervisor?: Awaited<ReturnType<typeof createRecallSupervisor>>,
 ) {
 	const { home, config } = isolateRecall();
 	const host = "127.0.0.1";
@@ -1895,6 +1897,7 @@ async function listenForRecall(
 	const authority = { getListenerAddress: () => ({ host, address: host, port }) };
 	const lifetime = new AbortController();
 	const app = createApp({
+		supervisedRecall: supervisor?.snapshot,
 		...(checkout && { checkoutShadow: { ...checkout, signal: lifetime.signal } }),
 		storeFactory: () => bound,
 		viewerAuthority: authority,
@@ -3017,39 +3020,32 @@ it("restores ordinary recall in a fresh session after opt-out without reviving a
 	expect(historyDigest()).toBe(history);
 });
 
-function recordingAttempt(root: string) {
+async function recordingAttempt(root: string) {
 	const bound = store;
 	const trace = vi.spyOn(bound, "buildMemoryPackWithTraceAsync");
-	let attempt: { id: string; session: string; initial: CheckoutFacts; binding: string } | undefined;
+	const lifetime = new AbortController();
+	const supervisor = await createRecallSupervisor(bound, root, lifetime.signal);
 	let ordinary = "";
 	let candidate = "";
-	function capture() {
-		const initial = checkoutEvidence(root);
-		const preference = readAdaptivePreference();
-		return (id: string, session: string) => {
-			if (preference.enabled) attempt = { id, session, initial, binding: preference.binding };
-		};
-	}
 	async function select(session: string) {
-		const current = attempt;
-		attempt = undefined;
-		if (!current || current.session !== session || trace.mock.results.length !== 1)
-			throw new Error("Missing host attempt");
-		const artifacts = await trace.mock.results[0].value;
-		ordinary = artifacts.response.pack_text.trim();
+		const turn = supervisor.select(session);
+		if (!turn) throw new Error("Missing host attempt");
+		ordinary = turn.ordinary;
 		return async () => {
-			const preference = readAdaptivePreference();
-			if (!preference.enabled || preference.binding !== current.binding)
-				return { text: ordinary, singleUse: false };
-			const replay = replayCheckout(bound, current.id, session, artifacts, current.initial, () =>
-				checkoutEvidence(root),
-			);
-			if (!replay) return { text: ordinary, singleUse: false };
-			candidate = replay.pack_text.trim();
-			return { text: candidate, singleUse: true };
+			candidate = turn.release() ?? "";
+			expect(turn.release()).toBeUndefined();
+			return { text: candidate || ordinary, singleUse: !!candidate };
 		};
 	}
-	return { capture, select, trace, ordinary: () => ordinary, candidate: () => candidate };
+	const listener = await listenForRecall(bound, undefined, undefined, supervisor);
+	return {
+		listener,
+		select,
+		trace,
+		ordinary: () => ordinary,
+		candidate: () => candidate,
+		stop: () => lifetime.abort(),
+	};
 }
 
 const recordingSurfaces = ["message", "system"] as const;
@@ -3079,6 +3075,8 @@ hostPilot.each(
 	recordingSurfaces.flatMap((surface) =>
 		[
 			"continuous",
+			"stopped supervisor",
+			"superseded request",
 			"off/on",
 			"changed manifest",
 			"withdrawn approval",
@@ -3097,8 +3095,8 @@ hostPilot.each(
 		setAdaptivePreference({ enabled: true });
 		let binding = readAdaptivePreference().binding;
 		vi.useRealTimers();
-		const recording = recordingAttempt(root);
-		const listener = await listenForRecall(store, recording.capture);
+		const recording = await recordingAttempt(root);
+		const { listener } = recording;
 		const observations: unknown[] = [];
 		const prompt = replayProbes[0].prompt;
 		try {
@@ -3107,6 +3105,13 @@ hostPilot.each(
 				prompt,
 				async select(session) {
 					const release = await recording.select(session);
+					if (mode === "stopped supervisor") recording.stop();
+					if (mode === "superseded request") {
+						await fetch(`http://127.0.0.1:${listener.target.port}/api/pack`, {
+							method: "POST",
+							body: "{}",
+						});
+					}
 					if (mode === "off/on") binding = cycleRecordingPreference(binding);
 					if (mode === "withdrawn approval") await viewerDecision(pair, "withdraw", scope);
 					if (mode === "changed manifest") {
@@ -3156,6 +3161,7 @@ hostPilot.each(
 			expect(resumed).toContain("Resume the earlier task.");
 			expect(resumed).toContain('"role":"assistant"');
 		} finally {
+			recording.stop();
 			recording.trace.mockRestore();
 			await listener.close();
 		}
@@ -3177,8 +3183,8 @@ hostPilot.each(
 		await reviewedCheckout(root, version);
 		if (mode !== "disabled") setAdaptivePreference({ enabled: true });
 		vi.useRealTimers();
-		const recording = recordingAttempt(root);
-		const listener = await listenForRecall(store, recording.capture);
+		const recording = await recordingAttempt(root);
+		const { listener } = recording;
 		const prompt = replayProbes[0].prompt;
 		try {
 			const packReads: number[] = [];
@@ -3229,6 +3235,7 @@ hostPilot.each(
 			for (const body of [retry, resumed])
 				expect(body).not.toContain(`For enable-check on vitest ${version}:`);
 		} finally {
+			recording.stop();
 			recording.trace.mockRestore();
 			await listener.close();
 		}
