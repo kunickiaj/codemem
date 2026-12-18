@@ -3123,6 +3123,9 @@ const workflowModes = [
 	"advanced",
 	"revoked",
 	"lost replacement access",
+	"last fresh millisecond",
+	"expired attempt",
+	"expired checkout",
 	"changed source",
 	"changed successor",
 	"peer successor",
@@ -3131,6 +3134,44 @@ const workflowModes = [
 ] as const;
 
 type WorkflowMode = (typeof workflowModes)[number];
+
+function workflowReleaseClock(mode: WorkflowMode) {
+	if (
+		mode !== "last fresh millisecond" &&
+		mode !== "expired attempt" &&
+		mode !== "expired checkout"
+	)
+		return;
+	// Evidence uses monotonic time from discovery. The ledger uses UTC from assembly.
+	const start = Math.floor(performance.now());
+	const monotonic = vi.spyOn(performance, "now").mockReturnValue(start);
+	return {
+		prepared: () => monotonic.mockRestore(),
+		atRelease<T>(release: (digest?: string) => Promise<T>) {
+			const rows = store.db
+				.prepare<[], string>("SELECT started_at FROM retrieval_attempts")
+				.pluck()
+				.all();
+			expect(rows).toHaveLength(1);
+			const started = Date.parse(rows[0] ?? "");
+			expect(Number.isFinite(started)).toBe(true);
+			return async (digest?: string) => {
+				const wall = vi
+					.spyOn(Date, "now")
+					.mockReturnValue(started + (mode === "expired attempt" ? 60_000 : 59_999));
+				const elapsed = vi
+					.spyOn(performance, "now")
+					.mockReturnValue(start + (mode === "expired checkout" ? 60_000 : 59_999));
+				try {
+					return await release(digest);
+				} finally {
+					elapsed.mockRestore();
+					wall.mockRestore();
+				}
+			};
+		},
+	};
+}
 
 function loseReplacementAccess(repository: string) {
 	const visible = () =>
@@ -3190,7 +3231,9 @@ async function recordScheduledWorkflow(
 	const { repo, grant, workflow } = pilot;
 	const change = changeProjectedSource(mode);
 	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
+	const clock = workflowReleaseClock(mode);
 	const recording = await recordingAttempt(repo.root, workflow);
+	clock?.prepared();
 	try {
 		expect(history).toHaveBeenCalledOnce();
 		const { outputs } = await probeRollback(directory, surface, {
@@ -3206,7 +3249,7 @@ async function recordScheduledWorkflow(
 				if (mode === "advanced") repo.commit("true");
 				if (mode === "revoked") grant.abort();
 				if (mode === "lost replacement access") loseReplacementAccess(workflow.repository);
-				return release;
+				return clock?.atRelease(release) ?? release;
 			},
 		});
 		if (change) {
@@ -3218,17 +3261,16 @@ async function recordScheduledWorkflow(
 		expect(outputs).toHaveLength(3);
 		expect(recording.ordinary()).toContain("continue-on-error to true");
 		const changed = "CI job shards sets continue-on-error to false";
-		if (mode === "current") {
+		if (mode === "current" || mode === "last fresh millisecond") {
 			expect(recording.candidate()).toContain(changed);
 			expectRecordedPack(outputs[0], surface, recording.candidate());
 			expect(JSON.stringify(outputs[0])).not.toContain("continue-on-error to true");
 		} else {
 			expect(recording.candidate()).toBe("");
 			expectRecordedPack(outputs[0], surface, recording.ordinary());
+			expect(JSON.stringify(outputs[0])).not.toContain(changed);
 		}
 		expectRecordedPack(outputs[1], surface, recording.ordinary());
-		if (failure || mode === "lost replacement access")
-			expect(JSON.stringify(outputs[0])).not.toContain(changed);
 		if (failure) expectWorkflowJudgment(mode);
 		expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
 		expect(JSON.stringify(outputs)).not.toContain("pending-context-");
