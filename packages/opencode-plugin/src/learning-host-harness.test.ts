@@ -1,8 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { observeHost, rollbackTickets } from "./learning-host-harness.js";
+import {
+	observeHost,
+	rollbackProvider,
+	rollbackTickets,
+	syntheticWorkflowInput,
+} from "./learning-host-harness.js";
 
 const { launch, inspect } = vi.hoisted(() => ({
 	launch: vi.fn(() => {
@@ -34,6 +41,46 @@ function pilot() {
 	mkdirSync(root);
 	return { parent, root, run: () => observeHost(parent, root, "test", null, async () => null) };
 }
+
+it("passes only fixed synthetic prompt and fact literals to the workflow responder", () => {
+	const prompt = "CI job shards true";
+	const fact = "CI job shards sets continue-on-error to false in .github/workflows/ci.yml.";
+	const user = { role: "user", content: `${prompt} extra text` };
+	const system = { role: "system", content: `other context [codemem context]\n${fact} extra` };
+	expect(syntheticWorkflowInput([system, user], 0)).toEqual({ prompt, fact });
+	expect(() => syntheticWorkflowInput([user], 1)).toThrow("Unexpected workflow facts");
+	expect(() => syntheticWorkflowInput([system, user], 3)).toThrow("Unexpected turn");
+	const conflict = { ...system, content: system.content.replace("false", "true") };
+	expect(() => syntheticWorkflowInput([system, conflict, user], 0)).toThrow(
+		"Unexpected workflow facts",
+	);
+	const resume = { role: "user", content: "Resume the earlier task." };
+	expect(syntheticWorkflowInput([{ ...system, role: "assistant" }, resume], 2)).toEqual({
+		prompt: resume.content,
+		fact: null,
+	});
+});
+
+it("stops the workflow responder after a rejected input or answer", async () => {
+	const messages = [
+		{
+			role: "user",
+			content:
+				"CI job shards true\n[codemem context]\nCI job shards sets continue-on-error to true in .github/workflows/ci.yml.",
+		},
+	];
+	const workflowAnswer = vi.fn(async () => "maybe");
+	const plan = { root: pilot().root, select: vi.fn(), workflowAnswer };
+	const response = new ServerResponse(new IncomingMessage(new Socket()));
+	const invalidInput = rollbackProvider(plan, []);
+	await expect(invalidInput(response, [])).rejects.toThrow("Missing synthetic prompt");
+	await expect(invalidInput(response, messages)).rejects.toThrow("Workflow responder stopped");
+	expect(workflowAnswer).not.toHaveBeenCalled();
+	const invalidAnswer = rollbackProvider(plan, []);
+	await expect(invalidAnswer(response, messages)).rejects.toThrow("Unexpected workflow answer");
+	await expect(invalidAnswer(response, messages)).rejects.toThrow("Workflow responder stopped");
+	expect(workflowAnswer).toHaveBeenCalledOnce();
+});
 
 it("reserves the first selection before yielding and redeems it only once", async () => {
 	const { root } = pilot();

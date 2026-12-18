@@ -138,6 +138,15 @@ replacements, supplements, digest mismatches, unavailable evidence and
 denied suppression. A released candidate can still be discarded by the
 adapter. Only the recorded request shows what the local endpoint received.
 
+The rollback harness can also pass a fixed synthetic prompt and workflow
+fact to a test responder. It selects those literals from the outgoing
+messages and never forwards the full request. The local endpoint discards
+the first answer and returns HTTP 429 to force a retry. It streams the retry
+answer back to OpenCode so the resumed session can verify the recorded reply.
+Only `true`, `false` and `absent` are accepted. The default tests use a local
+responder. A separately authorized subscription trial tests this bridge,
+not a native provider connection.
+
 The disposable host must separately allow automatic suppression when it
 creates the supervisor. Without that permission, or if the host revokes it
 before release, the supervisor keeps ordinary passages. It can still add a

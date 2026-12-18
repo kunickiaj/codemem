@@ -3332,6 +3332,27 @@ function expectWorkflowJudgment(mode: WorkflowMode) {
 	});
 }
 
+function workflowResponder(mode: WorkflowMode) {
+	if (mode !== "current") return;
+	return vi.fn(async ({ fact }: { fact: string | null }) => {
+		if (!fact) return "absent";
+		return fact.includes("to true") ? "true" : "false";
+	});
+}
+
+function expectWorkflowAnswer(answer: ReturnType<typeof workflowResponder>, outputs: unknown[]) {
+	if (!answer) return;
+	expect(answer).toHaveBeenCalledTimes(3);
+	expect(answer.mock.calls[0][0].fact).toContain("to false");
+	expect(answer.mock.calls[1][0].fact).toContain("to true");
+	expect(outputs[1]).not.toContainEqual(
+		expect.objectContaining({ role: "assistant", content: "false" }),
+	);
+	expect(outputs[2]).toContainEqual(
+		expect.objectContaining({ role: "assistant", content: "true" }),
+	);
+}
+
 async function recordScheduledWorkflow(
 	surface: (typeof recordingSurfaces)[number],
 	mode: WorkflowMode,
@@ -3363,8 +3384,10 @@ async function recordScheduledWorkflow(
 	try {
 		expect(history).toHaveBeenCalledOnce();
 		if (mode === "renewed before selection") await renewal?.advance();
+		const answer = workflowResponder(mode);
 		const { outputs } = await probeRollback(directory, surface, {
 			root: repo.root,
+			workflowAnswer: answer,
 			prompt: mode === "supplement only" ? "CI job docs continue-on-error" : "CI job shards true",
 			adapter: {
 				viewer: { ...recording.listener.target, limit: 1 },
@@ -3382,6 +3405,7 @@ async function recordScheduledWorkflow(
 				return clock?.atRelease(release) ?? release;
 			},
 		});
+		expectWorkflowAnswer(answer, outputs);
 		if (change) {
 			expect(change).toHaveBeenCalledOnce();
 			expect(change).toHaveBeenCalledWith(mode === "changed source" ? 1 : 3);

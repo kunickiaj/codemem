@@ -92,10 +92,10 @@ function stage(root: string, baseURL: string, fixture = "learning-host-shadow.fi
 	);
 }
 
-function localCompletion(response: ServerResponse) {
+function localCompletion(response: ServerResponse, content = "ok") {
 	response.writeHead(200, { "Content-Type": "text/event-stream" });
 	for (const choice of [
-		{ delta: { role: "assistant", content: "ok" }, finish_reason: null },
+		{ delta: { role: "assistant", content }, finish_reason: null },
 		{ delta: {}, finish_reason: "stop" },
 	]) {
 		const chunk = {
@@ -498,6 +498,32 @@ export async function probeCheckoutAdapter(
 }
 
 type Finalize = (ordinaryDigest?: string) => Promise<{ text: string; singleUse: boolean }>;
+const workflowPrompts = ["CI job shards true", "Resume the earlier task."] as const;
+const workflowFacts = [
+	"CI job shards sets continue-on-error to true in .github/workflows/ci.yml.",
+	"CI job shards sets continue-on-error to false in .github/workflows/ci.yml.",
+] as const;
+
+// Never forward host instructions, tool definitions, paths or arbitrary request bytes.
+export function syntheticWorkflowInput(messages: unknown, index: number) {
+	if (!Array.isArray(messages) || ![0, 1, 2].includes(index)) throw new Error("Unexpected turn");
+	const prompt = index === 2 ? workflowPrompts[1] : workflowPrompts[0];
+	const user = messages.findLast((item) => item?.role === "user");
+	if (typeof user?.content !== "string" || !user.content.includes(prompt))
+		throw new Error("Missing synthetic prompt");
+	const facts = workflowFacts.filter((fact) =>
+		messages.some((item) => {
+			if (item?.role !== "user" && item?.role !== "system") return false;
+			if (typeof item.content !== "string") return false;
+			const marker = item.content.indexOf("[codemem context]\n");
+			return marker >= 0 && item.content.includes(fact, marker);
+		}),
+	);
+	if (facts.length > 1 || (!facts.length && index !== 2))
+		throw new Error("Unexpected workflow facts");
+	return { prompt, fact: facts[0] ?? null };
+}
+
 type RollbackPlan = {
 	root: string;
 	adapter?: {
@@ -513,6 +539,7 @@ type RollbackPlan = {
 	releaseAt?: "context" | "http.request";
 	afterFirst?: () => void;
 	beforeProvider?: (messages: unknown) => Promise<unknown>;
+	workflowAnswer?: (input: ReturnType<typeof syntheticWorkflowInput>) => Promise<string>;
 };
 
 export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
@@ -566,6 +593,25 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 	};
 }
 
+export function rollbackProvider(plan: RollbackPlan, outputs: unknown[]) {
+	let stopped = false;
+	return async (response: ServerResponse, messages: unknown) => {
+		if (stopped) throw new Error("Workflow responder stopped");
+		// A failed exchange must never advance a subscription trial to its next turn.
+		stopped = !!plan.workflowAnswer;
+		const index = outputs.length;
+		outputs.push(plan.beforeProvider ? await plan.beforeProvider(messages) : messages);
+		const answer = await plan.workflowAnswer?.(syntheticWorkflowInput(messages, index));
+		if (plan.workflowAnswer && answer !== "true" && answer !== "false" && answer !== "absent")
+			throw new Error("Unexpected workflow answer");
+		if (index === 0) {
+			plan.afterFirst?.();
+			retryCompletion(response);
+		} else localCompletion(response, answer);
+		stopped = false;
+	};
+}
+
 export async function probeRollback(
 	parent: string,
 	surface: "message" | "system",
@@ -578,16 +624,12 @@ export async function probeRollback(
 	let session: string | undefined;
 	const removed: number[] = [];
 	const exchange = rollbackTickets(plan, removed);
+	const provider = rollbackProvider(plan, outputs);
 	let failure: unknown;
 	const server = createServer(async (req, res) => {
 		try {
-			if (req.url !== path)
-				return await routeCompletion(req, res, async (response, messages) => {
-					outputs.push(plan.beforeProvider ? await plan.beforeProvider(messages) : messages);
-					if (outputs.length !== 1) return localCompletion(response);
-					plan.afterFirst?.();
-					retryCompletion(response);
-				});
+			if (failure && plan.workflowAnswer) return res.writeHead(500).end();
+			if (req.url !== path) return await routeCompletion(req, res, provider);
 			let id = "";
 			for await (const chunk of req) id += chunk;
 			session ??= id;
