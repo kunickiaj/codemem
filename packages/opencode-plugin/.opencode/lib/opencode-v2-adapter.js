@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createRuntimeHost,
   createRuntimeLocation,
@@ -957,7 +958,8 @@ async function stageHttpRecall(input, surface, state) {
 
   // Only the translated outgoing copy receives a marker. Keep the runtime cache ordinary.
   const marker = `pending-context-${crypto.randomUUID()}`;
-  if (accept({ sessionID, surface, ordinaryText, marker }) === true) {
+  const ordinaryDigest = createHash("sha256").update(ordinaryText).digest("hex");
+  if (accept(Object.freeze({ sessionID, surface, ordinaryText, ordinaryDigest, marker })) === true) {
     part.text = `[codemem context]\n${marker}`;
   }
 }

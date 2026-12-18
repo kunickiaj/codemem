@@ -150,11 +150,13 @@ Only the local evaluation harness registers the HTTP hook. The adapter calls
 `prepare(sessionID)` for the latest user's ordinary recall. The supervisor
 can decline or return a function that accepts the turn synchronously. The
 adapter rechecks the session, user message and ordinary text before it passes
-`ordinaryText`, the session ID, surface and marker to that function. Only an
-explicit `true` replaces the outgoing copy with the marker. The cache keeps
-the ordinary text. At release the adapter fixture sends a SHA-256 digest of
-the staged text, including the context prefix. If it differs from the Viewer
-pack, the supervisor consumes the selection without returning a candidate.
+an immutable snapshot of `ordinaryText`, `ordinaryDigest`, the session ID,
+surface and marker to that function. The adapter computes `ordinaryDigest`
+with SHA-256 over the exact UTF-8 text, including the prefix and whitespace.
+Only an explicit `true` replaces the outgoing copy with the marker. The
+cache keeps the ordinary text. At release the fixture forwards the digest.
+If it differs from the digest of the Viewer pack, the supervisor consumes
+the selection without returning a candidate.
 The adapter restores the copy it staged, including any local filtering.
 
 If the supervisor disables the turn after insertion, the hook
