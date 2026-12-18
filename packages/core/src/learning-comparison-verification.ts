@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { beginLearningAccess } from "./learning-access.js";
-import { beginComparisonStore } from "./learning-comparison-store.js";
+import { beginComparisonStore, projectionRows } from "./learning-comparison-store.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
 	type LearningResolverClaim,
@@ -240,51 +240,44 @@ function checkoutProof(request: Request, selected: string, alternative: string) 
 	return { action: "checkout" as const, proofId };
 }
 
-function checkoutAlternative(store: PackDeliveryStore, request: Request, read: Reads) {
+function checkoutAlternative(store: PackDeliveryStore, request: Request, read: Reads, id: string) {
 	const { seedId, repository, grant } = request;
-	const rows = store.db
-		.prepare<[number], { id: string }>(
-			`SELECT id FROM project_learning_comparisons WHERE from_id=? LIMIT 2`,
-		)
-		.all(seedId);
-	const row = rows[0];
-	if (!row || rows.length !== 1) return null;
-	const pair = replayPair(beginComparisonStore(store, repository, grant), row.id);
+	const pair = replayPair(beginComparisonStore(store, repository, grant), id);
 	if (!pair || pair === "corrupt" || pair.input.preferenceVersion !== request.preferenceVersion)
 		return null;
 	const { from, to } = pair.input;
 	const { kind } = pair.result.proposal;
 	if (from.id !== seedId || (kind !== "supersedes" && kind !== "contradicts")) return null;
-	const competing = store.db.prepare(`SELECT 1 FROM project_learning_comparisons WHERE id<>?
-		AND (from_id IN (?,?) OR to_id IN (?,?)) LIMIT 1`);
-	if (competing.get(row.id, from.id, to.id, from.id, to.id)) return null;
+	const siblings = projectionRows(store.db, read.ownerStamp, request.preferenceVersion, to.id);
+	if (siblings?.length !== 1 || siblings[0]?.id !== id) return null;
 	const selected = read.memory(from.id);
 	const alternative = read.memory(to.id);
 	if (!selected || !alternative || selected.created_at <= alternative.created_at) return null;
 	const proof = checkoutProof(request, selected.body_text, alternative.body_text);
 	if (!proof) return null;
-	return { ...proof, id: row.id, successorId: to.id };
+	return { ...proof, id, successorId: to.id };
 }
 
 /** The renderer must use the same authorized read for selection and projection. */
 export function workflowSuccessor(store: PackDeliveryStore, request: Request, read: Reads) {
 	if (!isComparisonPilotStore(store) || request.grant.aborted || !store.db.inTransaction)
 		return null;
-	const pending = store.db.prepare(`SELECT 1 FROM project_learning_comparisons
-		WHERE (to_id=? OR from_id=?) AND result_json IS NULL LIMIT 1`);
-	if (pending.get(request.seedId, request.seedId)) return null;
+	const rows = projectionRows(store.db, read.ownerStamp, request.preferenceVersion, request.seedId);
+	if (!rows || rows.some((row) => row.pending)) return null;
+	if (rows.length === 1 && rows[0]?.from_id === request.seedId)
+		return checkoutAlternative(store, request, read, rows[0].id);
 	const results = verifySeed(store, request, read);
-	if (!results.length) return checkoutAlternative(store, request, read);
 	const [candidate] = results;
 	if (results.length !== 1 || candidate?.action !== "successor") return null;
-	if (pending.get(candidate.successorId, candidate.successorId)) return null;
+	const siblings = projectionRows(
+		store.db,
+		read.ownerStamp,
+		request.preferenceVersion,
+		candidate.successorId,
+	);
 	// This projection supports a single transition. A second change or dispute
 	// targeting the successor needs a full chain decision before it can be shown.
-	if (
-		store.db
-			.prepare("SELECT 1 FROM project_learning_comparisons WHERE to_id=? LIMIT 1")
-			.get(candidate.successorId)
-	)
+	if (!siblings || siblings.some((row) => row.pending || row.to_id === candidate.successorId))
 		return null;
 	return candidate;
 }

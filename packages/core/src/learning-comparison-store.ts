@@ -50,9 +50,57 @@ function currentId(read: Reads, input: Input) {
 		if (read.memory(ref.id)?.rev !== ref.rev || read.comparisonStamp(ref.id) !== ref.stamp)
 			return null;
 	}
+	return comparisonId(read.ownerStamp, input);
+}
+
+function comparisonId(ownerStamp: string, input: Input) {
 	return createHash("sha256")
-		.update(JSON.stringify(["comparison-v1", read.ownerStamp, input]))
+		.update(JSON.stringify(["comparison-v1", ownerStamp, input]))
 		.digest("hex");
+}
+
+type ComparisonRow = {
+	id: string;
+	from_id: number;
+	to_id: number;
+	input_json: string;
+	pending: number;
+};
+
+// Retained history is not a competing decision after opt-out. Only discount
+// earlier generations when the stored identity binds both endpoints and version.
+export function projectionRows(
+	db: PackDeliveryStore["db"],
+	ownerStamp: string,
+	version: number,
+	id: number,
+) {
+	const rows = db
+		.prepare<
+			[number, number],
+			ComparisonRow
+		>(`SELECT id,from_id,to_id,input_json,result_json IS NULL AS pending
+		FROM project_learning_comparisons WHERE from_id=? OR to_id=? LIMIT 65`)
+		.all(id, id);
+	if (rows.length > 64) return null;
+	const current = [];
+	for (const row of rows) {
+		let input: Input;
+		try {
+			input = decode(inputSchema, row.input_json);
+		} catch {
+			return null;
+		}
+		if (
+			input.from.id !== row.from_id ||
+			input.to.id !== row.to_id ||
+			comparisonId(ownerStamp, input) !== row.id ||
+			input.preferenceVersion > version
+		)
+			return null;
+		if (input.preferenceVersion === version) current.push(row);
+	}
+	return current;
 }
 
 function canReserve(db: PackDeliveryStore["db"], id: string | null, now: number) {
