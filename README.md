@@ -80,7 +80,8 @@ The standard OpenCode 2 plugin does not run checkout discovery. Only
 [supervised evaluations](docs/opencode-v2-contract.md#supervised-checkout-discovery)
 can opt in through a local viewer or a custom adapter factory. Discovery
 does not affect recall. In a separate loopback test, the adapter restores
-ordinary recall if the supervisor cannot deliver the selected context.
+ordinary recall if the supervisor disables a pending turn or cannot deliver
+the selected context.
 
 1. Install the OpenCode plugin and MCP config:
 

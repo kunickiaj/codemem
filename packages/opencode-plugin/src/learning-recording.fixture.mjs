@@ -42,7 +42,7 @@ export default Plugin.define({
 			},
 		})(ctx);
 		const hook = await ctx.session.hook("context", async ({ sessionID, messages, system }) => {
-			const { ticket, retryProbe } = await exchange(sessionID);
+			const { ticket, retryProbe, disableAfterMarker } = await exchange(sessionID);
 			// Reoffer the identical object without inserting another marker into
 			// the ordinary cached pack. The adapter must reject it before release.
 			if (retryProbe && !ticket) return;
@@ -56,12 +56,13 @@ export default Plugin.define({
 			const part = parts?.find((item) => item.metadata?.codememPart?.synthetic);
 			if (!part?.text?.startsWith("[codemem context]\n")) throw new Error("Missing ordinary recall");
 			const marker = `pending-context-${crypto.randomUUID()}`;
+			let enabled = true;
 			turns.set(sessionID, {
 				sessionID, marker, surface,
 				ordinaryText: part.text,
 				get enabled() {
 					probe.checks++;
-					return true;
+					return enabled;
 				},
 				async release() {
 					probe.releases++;
@@ -70,6 +71,7 @@ export default Plugin.define({
 				},
 			});
 			part.text = runtime.wrapInjectedContext(marker);
+			if (disableAfterMarker) enabled = false;
 		});
 		const observer = await ctx.session.hook("http.request", async ({ sessionID, kind }) => {
 			const probe = probes.get(sessionID);

@@ -501,6 +501,7 @@ type RollbackPlan = {
 		viewer: TestViewer;
 		enabled: () => boolean;
 		releaseStatus?: 503;
+		disableAfterMarker?: boolean;
 		onRetryProbe?: (counts: { offers: number; checks: number; releases: number }) => void;
 	};
 	prompt?: string;
@@ -534,14 +535,19 @@ function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 		if (probe) return recordRetryProbe(plan.adapter, probe);
 		const ticket = headers["x-fixture-ticket"];
 		if (ticket) return redeem(ticket);
+		// A disabled turn can still have its original unredeemed ticket.
+		if (reoffer) return { retryProbe };
 		if (pending) throw new Error("Overlapping host attempts");
 		if (plan.adapter && !plan.adapter.enabled()) return { ticket: null };
-		// The resumed process has no prior selection. Never mint a second one.
-		if (reoffer) return { retryProbe };
 		if (!plan.adapter) removed.push(Number(headers["x-fixture-removed"]));
 		pending = { id: randomUUID(), finish: await plan.select(id) };
 		reoffer = retryProbe;
-		return { ticket: pending.id, releaseAt: plan.releaseAt, retryProbe };
+		return {
+			ticket: pending.id,
+			releaseAt: plan.releaseAt,
+			retryProbe,
+			disableAfterMarker: plan.adapter?.disableAfterMarker,
+		};
 	};
 }
 

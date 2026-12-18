@@ -294,13 +294,13 @@ function supervisedHttpFixture() {
 		})(context);
 		const run = context.session.hook.mock.calls.find(([name]) => name === "http.request")?.[1];
 		if (!run) throw new Error("Missing HTTP hook");
-		return { run, cleanup, release };
+		return { run, cleanup, release, turn };
 	}
 	return { setup, primary, content, endpoint, marker };
 }
 
-describe("supervised HTTP recall", () => {
-	const { setup, primary, content, endpoint, marker } = supervisedHttpFixture();
+describe("supervised HTTP recall opt-out", () => {
+	const { setup, primary, content } = supervisedHttpFixture();
 	it("does not register an HTTP hook at standard startup", async () => {
 		const { context } = makeContext([]);
 		const cleanup = await adapter.createOpenCodeV2Adapter({
@@ -310,6 +310,38 @@ describe("supervised HTTP recall", () => {
 		expect(context.session.hook.mock.calls.map(([name]) => name)).not.toContain("http.request");
 	});
 
+	it("honors a turn disabled while reading the request body", async () => {
+		const { run, cleanup, release, turn } = await setup({ ordinaryText: RECALL_TEXT });
+		const input = primary();
+		const running = run(input);
+		turn.enabled = false;
+		await running;
+		await cleanup();
+		expect(release).not.toHaveBeenCalled();
+		expect(await input.request.text()).toBe(await primary(`prompt${RECALL_TEXT}`).request.text());
+	});
+
+	it.each(["matching", "duplicate", "missing"] as const)(
+		"restores only a unique marker on a disabled turn (%s)",
+		async (reason) => {
+			const { run, cleanup, release } = await setup({ enabled: false, ordinaryText: RECALL_TEXT });
+			const texts = { matching: content, duplicate: content.repeat(2), missing: "prompt" };
+			const input = primary(texts[reason]);
+			const original = input.request;
+			await run(input);
+			await cleanup();
+			expect(release).not.toHaveBeenCalled();
+			if (reason === "matching")
+				expect(await input.request.text()).toBe(
+					await primary(`prompt${RECALL_TEXT}`).request.text(),
+				);
+			else expect(input.request).toBe(original);
+		},
+	);
+});
+
+describe("supervised HTTP recall", () => {
+	const { setup, primary, content, endpoint, marker } = supervisedHttpFixture();
 	it.each(["off", "session", "endpoint", "duplicate", "auxiliary", "disposed", "error"])(
 		"withholds the candidate on %s",
 		async (reason) => {
