@@ -538,6 +538,7 @@ type RollbackPlan = {
 	select: (session: string) => Promise<Finalize>;
 	releaseAt?: "context" | "http.request";
 	afterFirst?: () => void;
+	afterSuccess?: () => Promise<void>;
 	beforeProvider?: (messages: unknown) => Promise<unknown>;
 	workflowAnswer?: (input: ReturnType<typeof syntheticWorkflowInput>) => Promise<string>;
 };
@@ -601,10 +602,12 @@ export function rollbackProvider(plan: RollbackPlan, outputs: unknown[]) {
 		stopped = !!plan.workflowAnswer;
 		const index = outputs.length;
 		outputs.push(plan.beforeProvider ? await plan.beforeProvider(messages) : messages);
-		const answer = await plan.workflowAnswer?.(syntheticWorkflowInput(messages, index));
+		// The responder's turn numbers are first request, retry and resume.
+		const turn = plan.afterSuccess && index > 0 ? index + 1 : index;
+		const answer = await plan.workflowAnswer?.(syntheticWorkflowInput(messages, turn));
 		if (plan.workflowAnswer && answer !== "true" && answer !== "false" && answer !== "absent")
 			throw new Error("Unexpected workflow answer");
-		if (index === 0) {
+		if (index === 0 && !plan.afterSuccess) {
 			plan.afterFirst?.();
 			retryCompletion(response);
 		} else localCompletion(response, answer);
@@ -660,7 +663,9 @@ export async function probeRollback(
 		const options = { adapterMode: surface, viewer };
 		const prompt = plan.prompt ?? "Preserve this ordinary history.";
 		await invoke(root, home, base + path, prompt, null, options);
+		if (failure) throw failure;
 		if (!session) throw new Error("Missing rollback session");
+		await plan.afterSuccess?.();
 		const resume = plan.adapter
 			? "Resume the earlier task."
 			: (plan.prompt ?? "Resume the earlier task.");
