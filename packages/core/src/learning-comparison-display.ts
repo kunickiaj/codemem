@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import type { beginLearningAccess } from "./learning-access.js";
 import { beginComparisonStore, replayPair } from "./learning-comparison-store.js";
 import {
@@ -11,7 +12,32 @@ import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
-type Candidate = { id: string; from_id: number; to_id: number };
+type Candidate = { id: string; from_id: number; to_id: number; checkout_outcome: string | null };
+const checkoutOutcome = z.strictObject({
+	branch: z
+		.string()
+		.min(1)
+		.max(512)
+		.regex(/^[^\s\p{Cc}\p{Cf}]+$/u),
+	head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+	proofId: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.nullable(),
+});
+
+function historicalCheck(raw: string | null) {
+	if (!raw) return;
+	try {
+		const result = checkoutOutcome.safeParse(JSON.parse(raw));
+		if (!result.success) return;
+		const { branch, head, proofId } = result.data;
+		return { branch, commit: head.slice(0, 12), matched: proofId !== null };
+	} catch {
+		// Invalid optional metadata must not hide the original suggestion.
+		return;
+	}
+}
 type Rating = "accurate" | "inaccurate" | "unsure" | "undo";
 export type ComparisonRating = {
 	kind: "rateComparison";
@@ -44,7 +70,7 @@ function feedback(
 function recentCandidates(store: PackDeliveryStore, owner: string) {
 	return store.db
 		.prepare<[string, string], Candidate>(`
-		SELECT c.id,c.from_id,c.to_id FROM local_learning_pending n
+		SELECT c.id,c.from_id,c.to_id,c.checkout_outcome FROM local_learning_pending n
 		JOIN local_learning_pending e ON e.memory_id=n.earlier_id
 		JOIN project_learning_comparisons c ON c.from_id=n.memory_id AND c.to_id=e.memory_id
 		WHERE n.owner_stamp=? AND e.owner_stamp=? AND n.ranked=1 AND c.result_json IS NOT NULL
@@ -76,7 +102,9 @@ function displayProposal(
 	const newer = read.memory(input.from.id);
 	const earlier = read.memory(input.to.id);
 	if (!eligibleObservation(newer) || !eligibleObservation(earlier)) return;
+	const checkout = kind === "supersedes" ? historicalCheck(row.checkout_outcome) : undefined;
 	return {
+		...(checkout && { checkout }),
 		id: row.id,
 		kind,
 		rationale,

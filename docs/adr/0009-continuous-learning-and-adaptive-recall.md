@@ -187,6 +187,8 @@ for an exact change to the same job's `continue-on-error` setting in
 `.github/workflows/ci.yml`. Record the branch, commit and proof identifier
 alongside the comparison. A missing proof is inconclusive. This records a
 historical check and cannot authorize changes to recall on a later checkout.
+Learning shows the branch and abbreviated commit for a recorded check.
+“No Git check recorded” also covers unavailable or interrupted reads.
 
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,

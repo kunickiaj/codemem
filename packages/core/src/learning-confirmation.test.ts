@@ -1333,8 +1333,19 @@ it.each(["changed", "reverted", "foreign", "detached", "opt-out", "edited"])(
 			expect(result.branch).toBe("main");
 			if (scenario === "changed") expect(result.proofId).toMatch(/^[a-f0-9]{64}$/);
 			else expect(result.proofId).toBeNull();
+			const list = () =>
+				reviewLearning(store, { repositoryIdentity: repository, operation: { kind: "list" } });
+			expect(list()).toHaveProperty("comparisons.proposals.0.checkout", {
+				branch: "main",
+				commit: result.head.slice(0, 12),
+				matched: scenario === "changed",
+			});
+			store.db.prepare("UPDATE project_learning_comparisons SET checkout_outcome=?").run("{");
+			expect(list()).toMatchObject({ comparisons: { proposals: [{ kind: "supersedes" }] } });
+			expect(list()).not.toHaveProperty("comparisons.proposals.0.checkout");
 			store.db.prepare("DELETE FROM learning_source_refs WHERE memory_id=?").run(earlier.id);
 			expect(outcome()).toBeUndefined();
+			expect(list()).not.toHaveProperty("comparisons");
 		} finally {
 			await worker.stop();
 			history.mockRestore();
