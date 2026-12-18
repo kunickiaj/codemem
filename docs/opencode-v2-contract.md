@@ -138,7 +138,10 @@ can decline or return a function that accepts the turn synchronously. The
 adapter rechecks the session, user message and ordinary text before it passes
 `ordinaryText`, the session ID, surface and marker to that function. Only an
 explicit `true` replaces the outgoing copy with the marker. The cache keeps
-the ordinary text.
+the ordinary text. At release the adapter fixture sends a SHA-256 digest of
+the staged text, including the context prefix. If it differs from the Viewer
+pack, the supervisor consumes the selection without returning a candidate.
+The adapter restores the copy it staged, including any local filtering.
 
 If the supervisor disables the turn after insertion, the hook
 restores ordinary context on the matching request without requesting the

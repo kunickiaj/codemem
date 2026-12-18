@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Plugin } from "@opencode/plugin";
 import { createOpenCodeV2Adapter } from "../.opencode/lib/opencode-v2-adapter.js";
 import { __testUtils as runtime } from "../.opencode/lib/runtime.js";
@@ -12,7 +13,7 @@ export default Plugin.define({
 		if (surface !== "message" && surface !== "system") throw new Error("Unexpected recall surface");
 		if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || process.env.CODEMEM_TEST_VIEWER !== "1")
 			throw new Error("Expected disposable Viewer and recording endpoint");
-		async function exchange(sessionID, ticket, probe) {
+		async function exchange(sessionID, { ticket, probe, ordinaryDigest } = {}) {
 			const response = await fetch(url, {
 				method: "POST",
 				body: sessionID,
@@ -21,6 +22,7 @@ export default Plugin.define({
 				headers: {
 					"x-fixture-directory": ctx.location.directory,
 					...(ticket && { "x-fixture-ticket": ticket }),
+					...(ordinaryDigest && { "x-fixture-ordinary": ordinaryDigest }),
 					...(probe && { "x-fixture-probe": JSON.stringify(probe) }),
 				},
 			});
@@ -49,8 +51,9 @@ export default Plugin.define({
 					},
 					async release() {
 						probe.releases++;
-						const result = await exchange(sessionID, ticket);
-						return runtime.wrapInjectedContext(result.text);
+						const ordinaryDigest = createHash("sha256").update(snapshot.ordinaryText).digest("hex");
+						const result = await exchange(sessionID, { ticket, ordinaryDigest });
+						if (result.singleUse) return runtime.wrapInjectedContext(result.text);
 					},
 				});
 				return true;
@@ -72,7 +75,7 @@ export default Plugin.define({
 		})(ctx);
 		const observer = await ctx.session.hook("http.request", async ({ sessionID, kind }) => {
 			const probe = probes.get(sessionID);
-			if (kind === "primary" && probe) await exchange(sessionID, undefined, probe);
+			if (kind === "primary" && probe) await exchange(sessionID, { probe });
 		});
 		return async () => {
 			turns.clear();
