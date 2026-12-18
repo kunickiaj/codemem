@@ -1,9 +1,10 @@
 import { Plugin } from "@opencode/plugin";
 import { createOpenCodeV2Adapter } from "../.opencode/lib/opencode-v2-adapter.js";
 import { __testUtils as runtime } from "../.opencode/lib/runtime.js";
+import { replaceContext } from "../.opencode/lib/v2-http-recall.js";
 
 // Keep the adapter's normal Viewer runtime and caches. Only the outgoing
-// context copy gets a placeholder for the supervised HTTP hook.
+// context copy gets a placeholder for the supervised transport hook.
 export default Plugin.define({
 	id: "learning-recording",
 	async setup(ctx) {
@@ -72,7 +73,30 @@ export default Plugin.define({
 				},
 			},
 		})(ctx);
-		const observer = await ctx.session.hook("http.request", async ({ sessionID, kind }) => {
+		const sockets = [];
+		if (url.pathname.startsWith("/rollback/websocket/")) {
+			const ready = new Set();
+			sockets.push(await ctx.session.hook("experimental.ws.handshake", (event) => {
+				if (event.kind !== "primary") return;
+				ready.delete(event.sessionID);
+				if (event.url === `ws://${url.host}/responses`) ready.add(event.sessionID);
+			}));
+			sockets.push(await ctx.session.hook("experimental.ws.send", async (event) => {
+				if (event.kind !== "primary" || !ready.delete(event.sessionID)) return;
+				const turn = turns.get(event.sessionID);
+				turns.delete(event.sessionID);
+				if (!turn || turn.sessionID !== event.sessionID) return;
+				const raw = event.frame;
+				const frame = JSON.parse(raw);
+				if (frame.type !== "response.create" || "previous_response_id" in frame) return;
+				const replace = replaceContext(raw, turn, "/responses");
+				if (!replace) return;
+				const candidate = turn.enabled && await turn.release().catch(() => undefined);
+				if (event.frame === raw) event.frame = replace(turn.enabled && candidate ? candidate : turn.ordinaryText);
+			}));
+		}
+		const observer = await ctx.session.hook("http.request", async ({ sessionID, kind, request }) => {
+			if (sockets.length && request.url === `${url.origin}/responses`) request.headers.set("x-fixture-kind", kind);
 			const probe = probes.get(sessionID);
 			if (kind === "primary" && probe) await exchange(sessionID, { probe });
 		});
@@ -80,6 +104,7 @@ export default Plugin.define({
 			turns.clear();
 			probes.clear();
 			await observer.dispose();
+			for (const hook of sockets) await hook.dispose();
 			await cleanup();
 		};
 	},

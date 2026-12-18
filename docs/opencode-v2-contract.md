@@ -145,6 +145,15 @@ in the first outgoing frame. On resume, the recorder must see the original
 prompt and the assistant reply. Only title requests may use HTTP. This checks
 the host hooks without registering adaptive recall on a WebSocket.
 
+The supervised WebSocket test keeps one process and socket open. The local
+recorder turns learning off through the Viewer before returning a tool call.
+With ordinary context, OpenCode sends the tool result with `previous_response_id`.
+With a staged replacement, the first request contains a unique marker before
+the send hook substitutes the verified passage. The ordinary context on the
+next step differs from that staged request, so OpenCode sends the full ordinary
+pack and the tool result without referencing the earlier provider response.
+The WebSocket hook exists only in the recording fixture.
+
 Each disposable supervisor counts selections and the result of the first
 release attempt per selection. Its in-memory diagnostics distinguish
 replacements, supplements, digest mismatches, unavailable evidence and
