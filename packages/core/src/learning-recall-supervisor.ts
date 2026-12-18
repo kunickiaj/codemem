@@ -93,37 +93,37 @@ async function prepareHost(
 	const lifetime = pin ? AbortSignal.any([signal, pin.grant]) : signal;
 	let prepared = preparedBinding && (await prepareReplay(store, root, lifetime, pin));
 
-	if (pin && prepared && !lifetime.aborted) {
-		const renewAfterMs = 45_000;
-		let cancel = schedule(renewAfterMs, renew);
-		lifetime.addEventListener("abort", () => cancel(), { once: true });
-
-		async function renew() {
-			try {
-				if (lifetime.aborted || binding() !== preparedBinding) {
-					prepared = undefined;
-					return;
-				}
-				const next = await prepareReplay(store, root, lifetime, pin);
-				if (next && !lifetime.aborted && binding() === preparedBinding) {
-					prepared = next;
-					cancel = schedule(renewAfterMs, renew);
-					return;
-				}
-			} catch {
-				// A closed store or unavailable checkout retires this pilot.
-			}
-			prepared = undefined;
-		}
-	}
-
 	let activeBinding = preparedBinding;
 	let revision = 0;
+	let cancel: (() => void) | undefined;
+	lifetime.addEventListener("abort", () => cancel?.(), { once: true });
+
+	function scheduleNext() {
+		if (!prepared || lifetime.aborted) return;
+		const attempt = revision;
+		cancel = schedule(45_000, async () => {
+			if (attempt !== revision || lifetime.aborted) return;
+			cancel = undefined;
+			if (!activeBinding || binding() !== activeBinding) {
+				prepared = undefined;
+				return;
+			}
+			const next = await prepareReplay(store, root, lifetime, pin).catch(() => undefined);
+			// An intervening Viewer refresh owns both the evidence and its timer.
+			if (attempt !== revision || lifetime.aborted) return;
+			prepared = binding() === activeBinding ? next : undefined;
+			scheduleNext();
+		});
+	}
+	scheduleNext();
+
 	// A workflow grant pins its original generation. Only local checkout facts
 	// can be prepared again after the host observes a preference change.
 	async function refresh(owner: PackDeliveryStore) {
 		if (owner !== store || pin) return;
 		const attempt = ++revision;
+		cancel?.();
+		cancel = undefined;
 		prepared = undefined;
 		const nextBinding = binding();
 		if (!nextBinding) return;
@@ -131,6 +131,7 @@ async function prepareHost(
 		if (attempt !== revision || binding() !== nextBinding) return;
 		activeBinding = nextBinding;
 		prepared = next;
+		scheduleNext();
 	}
 	function read() {
 		if (prepared && !lifetime.aborted && binding() === activeBinding) return prepared;

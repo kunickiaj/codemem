@@ -3128,6 +3128,42 @@ async function supervisedTurn(app: ReturnType<typeof createApp>, root: string, s
 	return response.json();
 }
 
+it("renews local evidence past one minute and retires timers on preference changes", async () => {
+	const { root, version } = vitestCheckout();
+	await reviewedCheckout(root, version);
+	const lifetime = new AbortController();
+	const schedule = vi.fn((_delay: number, _job: () => Promise<void>) => vi.fn());
+	const time = vi.spyOn(performance, "now").mockReturnValue(0);
+	try {
+		const supervisor = await createRecallSupervisor(store, root, lifetime.signal, undefined, {
+			schedule,
+		});
+		expect(schedule).not.toHaveBeenCalled();
+		setAdaptivePreference({ enabled: true });
+		await supervisor.refresh(store);
+		expect(schedule).toHaveBeenCalledWith(45_000, expect.any(Function));
+		time.mockReturnValue(45_000);
+		await schedule.mock.calls[0][1]();
+		time.mockReturnValue(60_000);
+		expect(supervisor.snapshot()).toBeDefined();
+		expect(schedule).toHaveBeenCalledTimes(2);
+		setAdaptivePreference({ enabled: false });
+		await supervisor.refresh(store);
+		expect(schedule.mock.results[1].value).toHaveBeenCalledOnce();
+		expect(supervisor.snapshot()).toBeUndefined();
+		setAdaptivePreference({ enabled: true });
+		await supervisor.refresh(store);
+		await schedule.mock.calls[1][1]();
+		expect(supervisor.snapshot()).toBeDefined();
+		expect(schedule).toHaveBeenCalledTimes(3);
+		lifetime.abort();
+		expect(schedule.mock.results[2].value).toHaveBeenCalledOnce();
+	} finally {
+		time.mockRestore();
+		lifetime.abort();
+	}
+});
+
 it("ignores a checkout refresh from a different Viewer store", async () => {
 	const { root, version } = vitestCheckout();
 	await reviewedCheckout(root, version);
