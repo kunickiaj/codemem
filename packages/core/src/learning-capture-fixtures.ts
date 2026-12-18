@@ -1,4 +1,5 @@
 export const rewindCorrections = `
+	DELETE FROM schema_migrations WHERE id = 23;
 	DROP TRIGGER project_learning_purge_comparison_feedback;
 	DROP TABLE project_learning_comparison_feedback;
 	DELETE FROM schema_migrations WHERE id = 22;

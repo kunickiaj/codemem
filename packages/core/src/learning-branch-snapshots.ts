@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { parseDocument } from "yaml";
 import { absent, gitIdentity } from "./learning-checkout-discovery.js";
 import type { BranchHistory } from "./learning-comparison-verification.js";
+import { resolveProjectRoot } from "./project.js";
 
 const workflow = ".github/workflows/ci.yml";
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -108,8 +109,31 @@ async function snapshot(git: Git, commit: string): Promise<Snapshot> {
 	return { commit, firstParent: parent, facts };
 }
 
-/** Background pilot only. The supervisor pins a permitted checkout, independently
- * of the candidate observations. Missing facts interrupt the proof chain. */
+/** Only the host supplies a directory. The comparison can restrict, never select, the checkout. */
+export async function readLaunchHistory(
+	directory: string,
+	repository: string,
+	signal: AbortSignal,
+) {
+	try {
+		const root = resolveProjectRoot(await realpath(directory));
+		if (!root || (await realpath(join(root, ".git"))) !== join(root, ".git")) return null;
+		if ((await gitIdentity(root, signal)) !== repository) return null;
+		const git = localGit(root, signal);
+		const branch = /^refs\/heads\/([^\n]+)\n$/.exec(
+			await git("symbolic-ref", "--quiet", "HEAD"),
+		)?.[1];
+		if (!branch) return null;
+		const head = (await git("rev-parse", "--verify", "HEAD")).trim();
+		const history = await readLearningBranchHistory({ root, repository, branch, head, signal });
+		if (history && !signal.aborted) return { history, repository, branch, head };
+	} catch {
+		// Missing, detached or inaccessible launch checkouts leave the proposal unverified.
+	}
+	return null;
+}
+
+/** Missing facts interrupt the proof chain. */
 export async function readLearningBranchHistory(request: Pin): Promise<BranchHistory | null> {
 	const pin = {
 		...request,

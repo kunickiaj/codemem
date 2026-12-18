@@ -811,6 +811,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			END;`);
 		},
 	},
+	{
+		id: 23,
+		name: "local_learning_checkout_outcome",
+		up(db) {
+			db.exec("ALTER TABLE project_learning_comparisons ADD COLUMN checkout_outcome TEXT");
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

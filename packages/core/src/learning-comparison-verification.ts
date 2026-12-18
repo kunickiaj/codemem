@@ -45,8 +45,13 @@ function fact(snapshot: Snapshot, body: string) {
 	return subject;
 }
 
-function transition(
-	{ history, head, branch, repository }: Request,
+export function transition(
+	{
+		history,
+		head,
+		branch,
+		repository,
+	}: Pick<Request, "history" | "head" | "branch" | "repository">,
 	earlier: string,
 	newer: string,
 ) {

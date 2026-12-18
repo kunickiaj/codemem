@@ -137,9 +137,10 @@ describe("maintenance worker learning", () => {
 		try {
 			const store = vi.mocked(createProjectLearningMaintenance).mock.calls[0]?.[0];
 			if (!(store instanceof MemoryStore)) throw new Error("Missing maintenance store");
-			expect(
-				vi.mocked(createProjectLearningMaintenance).mock.calls[0]?.[1]?.subscriptionComparisons,
-			).toBe(true);
+			expect(vi.mocked(createProjectLearningMaintenance).mock.calls[0]?.[1]).toMatchObject({
+				subscriptionComparisons: true,
+				launchDirectory: process.cwd(),
+			});
 			const pending = () =>
 				store.db
 					.prepare("SELECT memory_id FROM local_learning_pending ORDER BY memory_id")

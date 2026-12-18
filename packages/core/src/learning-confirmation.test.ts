@@ -6,6 +6,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
 import { beginAttemptCapture } from "./learning-attempt-capture.js";
+import * as branchSnapshots from "./learning-branch-snapshots.js";
+import { gitIdentity } from "./learning-checkout-discovery.js";
 import { beginComparisonStore } from "./learning-comparison-store.js";
 import * as confirmations from "./learning-confirmation.js";
 import {
@@ -43,6 +45,7 @@ import {
 import { learningStandingIntent } from "./learning-standing-intent.js";
 import * as subscriptions from "./learning-subscription.js";
 import type { ReconciliationReader } from "./learning-synthesis.js";
+import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
@@ -1217,13 +1220,20 @@ it("rechecks the earlier source and ignores an intervening off/on cycle", async 
 	}
 });
 
-async function subscriptionPair(onError?: () => void) {
+async function subscriptionPair(
+	onError?: () => void,
+	checkout?: { directory: string; repository: string },
+) {
 	vi.useFakeTimers();
 	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
 	vi.stubEnv("CODEMEM_CODEX_COMMAND", "codex");
 	const preflight = vi.spyOn(subscriptions, "preflightComparison");
 	const run = vi.fn(async () => ({
-		proposal: { kind: "qualifies", confidence: 0.7, rationale: "Different platforms." },
+		proposal: {
+			kind: checkout ? "supersedes" : "qualifies",
+			confidence: 0.7,
+			rationale: "Different platforms.",
+		},
 		reportedModel: null,
 		requestedEffort: "high" as const,
 		reportedEffort: null,
@@ -1233,6 +1243,7 @@ async function subscriptionPair(onError?: () => void) {
 	preflight.mockResolvedValue(run);
 	const worker = createProjectLearningMaintenance(store, {
 		subscriptionComparisons: true,
+		launchDirectory: checkout?.directory,
 		onError,
 	});
 	worker.start();
@@ -1255,13 +1266,83 @@ async function subscriptionPair(onError?: () => void) {
 			consent: offered.subscription.consent,
 		})?.adaptive.enabled,
 	).toBe(true);
-	const earlier = memory({ text: "Check cobalt compiler flags on Linux." });
+	const earlier = memory({
+		repository: checkout?.repository,
+		text: checkout
+			? "CI job shards sets continue-on-error to true in .github/workflows/ci.yml."
+			: "Check cobalt compiler flags on Linux.",
+	});
 	memory({ repository: OTHER, text: "Private cobalt compiler flags." });
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(preflight).not.toHaveBeenCalled();
-	const newer = memory({ text: "Check cobalt compiler flags on macOS." });
+	const newer = memory({
+		repository: checkout?.repository,
+		text: checkout
+			? "CI job shards sets continue-on-error to false in .github/workflows/ci.yml."
+			: "Check cobalt compiler flags on macOS.",
+	});
 	return { worker, preflight, run, earlier, newer };
 }
+
+it.each(["changed", "reverted", "foreign", "detached", "opt-out", "edited"])(
+	"checks completed suggestions against the launch checkout: %s",
+	async (scenario) => {
+		const { root, git, commit } = createWorkflowRepository(directory);
+		commit("false");
+		if (scenario === "reverted") commit("true");
+		if (scenario === "detached") git("switch", "--detach", "-q");
+		const repository = await gitIdentity(root, new AbortController().signal);
+		if (!repository) throw new Error("Missing repository");
+		const { worker, preflight, earlier } = await subscriptionPair(undefined, {
+			directory: root,
+			repository: scenario === "foreign" ? `${OTHER}-checkout` : repository,
+		});
+		const original = branchSnapshots.readLaunchHistory;
+		const history = vi
+			.spyOn(branchSnapshots, "readLaunchHistory")
+			.mockImplementation(async (...args) => {
+				const pin = await original(...args);
+				if (scenario === "opt-out") toggleAdaptive();
+				if (scenario === "edited")
+					store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(earlier.id);
+				return pin;
+			});
+		try {
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(history).toHaveBeenCalledOnce();
+			const pin = await history.mock.results[0].value;
+			if (scenario === "foreign" || scenario === "detached") expect(pin).toBeNull();
+			else expect(pin?.head).toBe(git("rev-parse", "HEAD"));
+			const outcome = () =>
+				store.db
+					.prepare(
+						"SELECT checkout_outcome FROM project_learning_comparisons WHERE result_json IS NOT NULL",
+					)
+					.pluck()
+					.get();
+			if (scenario === "edited") {
+				expect(outcome() ?? null).toBeNull();
+				return;
+			}
+			if (!pin || scenario === "opt-out") {
+				expect(outcome()).toBeNull();
+				return;
+			}
+			const result = JSON.parse(String(outcome()));
+			expect(result.head).toBe(git("rev-parse", "HEAD"));
+			expect(result.branch).toBe("main");
+			if (scenario === "changed") expect(result.proofId).toMatch(/^[a-f0-9]{64}$/);
+			else expect(result.proofId).toBeNull();
+			store.db.prepare("DELETE FROM learning_source_refs WHERE memory_id=?").run(earlier.id);
+			expect(outcome()).toBeUndefined();
+		} finally {
+			await worker.stop();
+			history.mockRestore();
+			preflight.mockRestore();
+			vi.unstubAllEnvs();
+		}
+	},
+);
 
 it.each(["input_json", "result_json"])(
 	"isolates a damaged comparison %s from other suggestions",

@@ -353,7 +353,13 @@ function createLearningRunners(
 		return runner ? [runner] : [];
 	}
 	if (!options.learningExtraction)
-		return [createProjectLearningMaintenance(store, { ...runtime, subscriptionComparisons: true })];
+		return [
+			createProjectLearningMaintenance(store, {
+				...runtime,
+				subscriptionComparisons: true,
+				launchDirectory: process.cwd(),
+			}),
+		];
 	const reviews = createProjectLearningMaintenance(store, runtime);
 	// Extraction replaces receipt processing in core, so it needs a separate runner.
 	const extraction = createProjectLearningMaintenance(store, {
