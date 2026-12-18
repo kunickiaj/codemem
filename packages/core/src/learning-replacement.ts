@@ -7,6 +7,7 @@ import {
 	recordLearningClaimRelationship,
 	UNEXPIRED_REPLACEMENT_SQL,
 } from "./learning-claim-store.js";
+import type { workflowSuccessor } from "./learning-comparison-verification.js";
 import { isConfirmationScopeCurrent } from "./learning-confirmation-store.js";
 import { correctionDimensions } from "./learning-correction-store.js";
 import type { OfflineTaskRunner } from "./learning-offline-task.js";
@@ -447,6 +448,11 @@ function prepareAttempt(
 	};
 }
 
+export type WorkflowProjection = {
+	pack: { pack_text: string };
+	candidate: NonNullable<ReturnType<typeof workflowSuccessor>>;
+};
+
 /** Consume the exact Viewer assembly and recheck its ledger and sources at handoff. */
 export function beginWorkflowAttempt(
 	store: PackDeliveryStore,
@@ -456,7 +462,7 @@ export function beginWorkflowAttempt(
 ) {
 	const session = context.hostSessionId;
 	const consume = expectViewerAssembly(store.db, context, attemptId);
-	return (baseline: PackArtifacts, project: () => string | undefined) => {
+	return (baseline: PackArtifacts, project: () => WorkflowProjection | null) => {
 		if (!consume(baseline) || store.db.inTransaction) return;
 		const access = beginLearningAccess(store, repository);
 		const read = () => currentAttemptRecord(store, access, attemptId, baseline);
@@ -468,9 +474,9 @@ export function beginWorkflowAttempt(
 			return elapsed >= 0 && elapsed < 60_000;
 		};
 		if (!fresh()) return;
-		const text = project();
-		if (!text || !isDeepStrictEqual(read(), record) || !fresh()) return;
-		return text;
+		const projection = project();
+		if (!projection || !isDeepStrictEqual(read(), record) || !fresh()) return;
+		return projection;
 	};
 }
 

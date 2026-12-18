@@ -3057,12 +3057,12 @@ it("restores ordinary recall in a fresh session after opt-out without reviving a
 async function recordingAttempt(
 	root: string,
 	workflow?: Parameters<typeof createRecallSupervisor>[3],
-	schedule?: Parameters<typeof createRecallSupervisor>[4],
+	options: Parameters<typeof createRecallSupervisor>[4] = {},
 ) {
 	const bound = store;
 	const trace = vi.spyOn(bound, "buildMemoryPackWithTraceAsync");
 	const lifetime = new AbortController();
-	const supervisor = await createRecallSupervisor(bound, root, lifetime.signal, workflow, schedule);
+	const supervisor = await createRecallSupervisor(bound, root, lifetime.signal, workflow, options);
 	let ordinary = "";
 	let candidate = "";
 	async function select(session: string) {
@@ -3121,6 +3121,8 @@ function changeProjectedSource(mode: (typeof workflowModes)[number]) {
 
 const workflowModes = [
 	"current",
+	"suppression off",
+	"suppression revoked",
 	"advanced",
 	"revoked",
 	"lost replacement access",
@@ -3266,7 +3268,11 @@ async function recordScheduledWorkflow(
 	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
 	const clock = workflowReleaseClock(mode);
 	const renewal = workflowRenewal(mode);
-	const recording = await recordingAttempt(repo.root, workflow, renewal?.schedule);
+	const suppression = mode === "suppression off" ? undefined : new AbortController();
+	const recording = await recordingAttempt(repo.root, workflow, {
+		schedule: renewal?.schedule,
+		suppression: suppression?.signal,
+	});
 	clock?.prepared();
 	try {
 		expect(history).toHaveBeenCalledOnce();
@@ -3284,6 +3290,7 @@ async function recordScheduledWorkflow(
 				if (mode === "renewed after selection") await renewal?.advance();
 				if (mode === "advanced") repo.commit("true");
 				if (mode === "revoked") grant.abort();
+				if (mode === "suppression revoked") suppression?.abort();
 				if (mode === "lost replacement access") loseReplacementAccess(workflow.repository);
 				return clock?.atRelease(release) ?? release;
 			},
@@ -3311,7 +3318,8 @@ async function recordScheduledWorkflow(
 			expect(JSON.stringify(outputs[0])).not.toContain(changed);
 		}
 		expectRecordedPack(outputs[1], surface, recording.ordinary());
-		if (failure) expectWorkflowJudgment(mode);
+		if (failure || mode === "suppression off" || mode === "suppression revoked")
+			expectWorkflowJudgment(mode);
 		expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
 		expect(JSON.stringify(outputs)).not.toContain("pending-context-");
 	} finally {
@@ -3373,6 +3381,8 @@ hostPilot.each(
 	recordingSurfaces.flatMap((surface) =>
 		[
 			"continuous",
+			"suppression off",
+			"suppression revoked",
 			"mismatched ordinary digest",
 			"stopped supervisor",
 			"superseded request",
@@ -3395,7 +3405,8 @@ hostPilot.each(
 		setAdaptivePreference({ enabled: true });
 		let binding = readAdaptivePreference().binding;
 		vi.useRealTimers();
-		const recording = await recordingAttempt(root);
+		const suppression = mode === "suppression off" ? undefined : new AbortController();
+		const recording = await recordingAttempt(root, undefined, { suppression: suppression?.signal });
 		const { listener } = recording;
 		const observations: unknown[] = [];
 		let competing: { status: number; selected: boolean; assemblies: number } | undefined;
@@ -3410,6 +3421,7 @@ hostPilot.each(
 						return () => release(createHash("sha256").update("different pack").digest("hex"));
 					}
 					if (mode === "stopped supervisor") recording.stop();
+					if (mode === "suppression revoked") suppression?.abort();
 					if (mode === "superseded request") {
 						competing = {
 							status: await listener.compete(),
@@ -3494,7 +3506,9 @@ hostPilot.each(
 		await reviewedCheckout(root, version);
 		if (mode !== "disabled") setAdaptivePreference({ enabled: true });
 		vi.useRealTimers();
-		const recording = await recordingAttempt(root);
+		const recording = await recordingAttempt(root, undefined, {
+			suppression: new AbortController().signal,
+		});
 		const { listener } = recording;
 		const prompt = replayProbes[0].prompt;
 		try {

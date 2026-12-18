@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { directVitestCheckout } from "./learning-checkout-discovery.js";
 import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
-import { beginCheckoutComparison, beginWorkflowAttempt } from "./learning-replacement.js";
+import {
+	beginCheckoutComparison,
+	beginWorkflowAttempt,
+	type WorkflowProjection,
+} from "./learning-replacement.js";
 import type { LearningMaintenanceClock } from "./learning-shadow-maintenance.js";
 import { prepareWorkflowReplay } from "./learning-workflow-replay.js";
 import type { PackArtifacts, PackAssemblyRequest } from "./pack.js";
@@ -43,7 +47,7 @@ async function prepareReplay(
 			current: () => !pin.grant.aborted,
 			bind({ context, attemptId }: Request) {
 				const evaluate = beginWorkflowAttempt(store, context, attemptId, pin.repository);
-				return (pack: PackArtifacts) => evaluate(pack, () => project(pack)?.pack.pack_text.trim());
+				return (pack: PackArtifacts) => evaluate(pack, () => project(pack));
 			},
 		};
 	}
@@ -56,8 +60,10 @@ async function prepareReplay(
 		current: () => evidence.read(root) === facts,
 		bind({ context, attemptId }: Request) {
 			const compare = beginCheckoutComparison(store, context, attemptId);
-			return (pack: PackArtifacts, current: () => boolean) =>
-				compare(pack, facts, current)?.candidate.pack_text.trim();
+			return (pack: PackArtifacts, current: () => boolean) => {
+				const result = compare(pack, facts, current);
+				if (result) return { pack: result.candidate };
+			};
 		},
 	};
 }
@@ -111,13 +117,26 @@ async function prepareHost(
 	};
 }
 
+/** Only a live suppression grant permits replacement. Verified supplements preserve ordinary recall. */
+export function permittedRecallText(
+	projection: WorkflowProjection | { pack: { pack_text: string }; candidate?: never } | undefined,
+	suppression?: AbortSignal,
+) {
+	if (!projection) return;
+	if (projection.candidate?.action !== "supplement" && suppression?.aborted !== false) return;
+	return projection.pack.pack_text.trim();
+}
+
 /** One disposable host and one pack at a time. No startup registration or provider calls. */
 export async function createRecallSupervisor(
 	store: PackDeliveryStore,
 	root: string,
 	signal: AbortSignal,
 	workflow?: Workflow,
-	schedule: Schedule = scheduleRenewal,
+	{
+		schedule = scheduleRenewal,
+		suppression,
+	}: { schedule?: Schedule; suppression?: AbortSignal } = {},
 ) {
 	const read = await prepareHost(store, root, signal, schedule, workflow);
 	let generation = 0;
@@ -144,8 +163,8 @@ export async function createRecallSupervisor(
 					ordinary: artifacts.response.pack_text.trim(),
 					release: () => {
 						if (!current()) return;
-						const text = compare(artifacts, current);
-						return current() ? text : undefined;
+						const projection = compare(artifacts, current);
+						if (current()) return permittedRecallText(projection, suppression);
 					},
 				};
 			};

@@ -132,6 +132,12 @@ generation and runs confirmed replay against current approvals and access.
 A newer pack request retires the previous selection. The harness supplies
 synthetic evidence and review decisions and records the outgoing HTTP requests.
 
+The disposable host must separately allow automatic suppression when it
+creates the supervisor. Without that permission, or if the host revokes it
+before release, the supervisor keeps ordinary passages. It can still add a
+verified supplement that preserves every original passage. Revoking
+suppression leaves the learning preference and recorded judgments intact.
+
 The workflow pilot uses a separate disposable store. Before the prompt, the
 comparison worker selects related observations, a synthetic model returns a
 judgment, and the supervisor reads the pinned history of `main`. At release,
