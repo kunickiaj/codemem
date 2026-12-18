@@ -208,6 +208,7 @@ export type ComparisonRating = {
 	rating: keyof typeof RATINGS | "undo";
 };
 export type Comparison = {
+	checkout?: { branch: string; commit: string; matched: boolean };
 	token?: string;
 	rating?: keyof typeof RATINGS | null;
 	id: string;
@@ -229,10 +230,22 @@ function validObservation(value: unknown) {
 	return typeof row.title === "string" && text(row.body);
 }
 
+function validCheckout(value: unknown) {
+	if (value === undefined) return true;
+	const data = object(value);
+	return (
+		text(data.branch) &&
+		typeof data.commit === "string" &&
+		/^[a-f0-9]{12}$/.test(data.commit) &&
+		typeof data.matched === "boolean"
+	);
+}
+
 function validComparison(value: unknown) {
 	const data = object(value);
 	return (
 		validRating(data) &&
+		validCheckout(data.checkout) &&
 		handle(data.id) &&
 		typeof data.kind === "string" &&
 		Object.hasOwn(RELATIONSHIPS, data.kind) &&

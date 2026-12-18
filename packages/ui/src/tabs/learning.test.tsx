@@ -562,6 +562,32 @@ it.each(["saved", "disconnected"])("handles a proposed relationship rating: %s",
 	});
 });
 
+it.each([
+	[true, "Git history shows this change"],
+	[false, "Git history was inconclusive"],
+	[undefined, "No Git check recorded."],
+] as const)("shows a historical Git check separately from ratings: %s", async (matched, label) => {
+	const subscription = { provider: "codex", model: "gpt-6-luna" };
+	preferences.mockImplementation(() =>
+		json({ ...muted, adaptive: { enabled: true, binding: id, subscription } }),
+	);
+	const proposal = {
+		id,
+		kind: "supersedes",
+		rationale: "Setting changed.",
+		provider: "codex",
+		requestedModel: subscription.model,
+		newer: { title: "Updated", body: "New setting." },
+		earlier: { title: "Original", body: "Old setting." },
+		checkout:
+			matched === undefined ? undefined : { branch: "release", commit: "123456789abc", matched },
+	};
+	send.mockReturnValueOnce(json({ ...page, comparisons: { binding: id, proposals: [proposal] } }));
+	await selectProject();
+	await shown(label);
+	if (matched !== undefined) expect(root.textContent).toContain("release at 123456789abc");
+});
+
 it("distinguishes proposed relationships from guidance and hides evidence on opt-out", async () => {
 	const subscription = { provider: "codex", model: "gpt-6-luna" };
 	preferences.mockImplementation(() =>

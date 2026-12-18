@@ -206,6 +206,47 @@ async function evidenceViewer(
 }
 
 it.runIf(process.env.CODEMEM_LEARNING_BROWSER === "1")(
+	"separates a recorded Git check from a model suggestion and hides it on opt-out",
+	async ({ onTestFinished }) => {
+		vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
+		vi.stubEnv("CODEMEM_CODEX_COMMAND", "codex");
+		const { page } = await evidenceViewer(onTestFinished, (db) => [sourceMemory(db)]);
+		let binding: string | undefined;
+		await page.route("**/api/account/learning", async (route) => {
+			const request = route.request().postDataJSON();
+			if (request.operation.kind === "list" && binding) {
+				const proposal = {
+					id: "c".repeat(64),
+					kind: "supersedes",
+					rationale: "The job setting changed.",
+					provider: "codex",
+					requestedModel: "gpt-6-luna",
+					newer: { title: "Updated job", body: "New value." },
+					earlier: { title: "Original job", body: "Old value." },
+					checkout: { branch: "main", commit: "123456789abc", matched: true },
+				};
+				return route.fulfill({
+					json: { items: [], next: null, comparisons: { binding, proposals: [proposal] } },
+				});
+			}
+			const response = await route.fetch();
+			if (request.operation.kind === "setAdaptive" && request.operation.enabled)
+				binding = (await response.json()).adaptive.binding;
+			await route.fulfill({ response });
+		});
+		const toggle = page.getByRole("switch", { name: "Adaptive learning" });
+		await toggle.click();
+		await vi.waitFor(() => expect(binding).toBeDefined());
+		await page.getByRole("button", { name: "Refresh Learning" }).click();
+		await page.locator("summary").filter({ hasText: "Updated job" }).click();
+		const check = page.getByText("Git history shows this change on main at 123456789abc.");
+		await check.waitFor();
+		await toggle.click();
+		await check.waitFor({ state: "detached" });
+	},
+);
+
+it.runIf(process.env.CODEMEM_LEARNING_BROWSER === "1")(
 	"previews, grants and withdraws a standing instruction and clears the preview on opt-out",
 	async ({ onTestFinished }) => {
 		const { page, requests, store } = await evidenceViewer(onTestFinished, (db) => {

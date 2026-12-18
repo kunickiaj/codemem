@@ -93,12 +93,24 @@ function RatingControls({ item, rate }: { item: Comparison; rate: Rate }) {
 	);
 }
 
+function HistoricalCheck({ item }: { item: Comparison }) {
+	if (item.kind !== "supersedes") return null;
+	if (!item.checkout) return <p>No Git check recorded.</p>;
+	const { branch, commit, matched } = item.checkout;
+	const result = matched ? "Git history shows this change" : "Git history was inconclusive";
+	return (
+		<p>
+			{result} on <bdi>{branch}</bdi> at <code>{commit}</code>.
+		</p>
+	);
+}
+
 function ProposedRelationships({ proposals, rate }: { proposals: Comparison[]; rate: Rate }) {
 	return (
 		<section>
 			<h3>Proposed relationships</h3>
 			<p className="small">
-				These model suggestions have not been verified and do not change recall.
+				Model suggestions, historical checks and your ratings do not change recall.
 			</p>
 			<ul className="learning-items">
 				{proposals.map((item) => (
@@ -112,6 +124,7 @@ function ProposedRelationships({ proposals, rate }: { proposals: Comparison[]; r
 							<p className="small">
 								Requested model: {item.requestedModel} ({item.provider})
 							</p>
+							<HistoricalCheck item={item} />
 							<strong>Newer observation</strong>
 							<blockquote>{item.newer.body}</blockquote>
 							<strong>Earlier observation</strong>
