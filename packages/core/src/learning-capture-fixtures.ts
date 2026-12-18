@@ -1,4 +1,5 @@
 export const rewindCorrections = `
+	DELETE FROM schema_migrations WHERE id = 20;
 	DELETE FROM schema_migrations WHERE id = 19;
 	DROP TRIGGER local_learning_limit_waiting;
 	DELETE FROM schema_migrations WHERE id = 18;

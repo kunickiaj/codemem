@@ -118,6 +118,14 @@ When reading a match, check the current opt-in version and owner, then repeat
 the selection with current access to both sources. If the newer observation
 is no longer eligible, retire it. If the earlier match no longer wins, return
 no match and schedule a new search. A successful read returns only IDs and revisions.
+
+When a local consumer is attached, maintenance offers one fresh ranking per
+pass, including observations without a match. Each new ranking gets a sequence
+number within the opt-in so edits to older memories can be selected again.
+After a restart, alternate fresh rankings with earlier ones so neither waits
+for the other queue to empty. A restart or another worker can offer the same
+ranking. The consumer owns retries after an offer, must reserve work before
+dispatch and must recheck permission at handoff.
 Word overlap cannot verify a relationship. Any later use must check both sources
 again and obtain separate permission before sending evidence to a provider.
 

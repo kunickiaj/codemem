@@ -3,6 +3,7 @@ import { similarity, terms, timestamp } from "./learning-candidate-ranking.js";
 import { discoveryOwner } from "./learning-delivery.js";
 import { eligibleObservation } from "./learning-observation-comparison.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
+import { isTransientSqliteBusy } from "./maintenance-jobs.js";
 import type { PackDeliveryGuard, PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { repositoryIdentitySql } from "./project.js";
 
@@ -94,7 +95,7 @@ export function rankPendingObservation(
 /** Resolve a hint under the current owner lock. Never substitute a different pair on this read. */
 export function readLocalCandidate(
 	store: PackDeliveryStore,
-	request: { repository: string; preferenceVersion: number; memoryId: number },
+	request: { repository: string; preferenceVersion: number; memoryId: number; rankOrder?: number },
 ) {
 	const { db } = store;
 	if (db.inTransaction || isComparisonPilotStore(store) || !store.hasCurrentIdentity()) return null;
@@ -105,15 +106,17 @@ export function readLocalCandidate(
 				[number, string, number, string],
 				Pointer & {
 					started_at: string;
-					earlier_id: number;
+					earlier_id: number | null;
+					rank_order: number;
 				}
 			>(`SELECT q.*,d.started_at FROM local_learning_pending q
 			JOIN local_learning_discovery d ON d.id=1
 			JOIN local_adaptive_learning p ON p.id=d.id AND p.enabled=1 AND p.version=d.preference
-			WHERE q.memory_id=? AND q.owner_stamp=? AND q.ranked=1 AND q.earlier_id IS NOT NULL
+			WHERE q.memory_id=? AND q.owner_stamp=? AND q.ranked=1
 			AND p.version=? AND d.owner=?`)
 			.get(request.memoryId, read.ownerStamp, request.preferenceVersion, discoveryOwner(store));
 		if (!pointer) return null;
+		if (request.rankOrder !== undefined && pointer.rank_order !== request.rankOrder) return null;
 		const since = timestamp(pointer.started_at);
 		const newer = currentObservation(read, pointer, since);
 		if (!newer) {
@@ -121,7 +124,7 @@ export function readLocalCandidate(
 			return null;
 		}
 		const earlier = selectEarlier(store, read, newer, since);
-		if (!earlier || earlier.id !== pointer.earlier_id) {
+		if ((earlier?.id ?? null) !== pointer.earlier_id) {
 			db.prepare(
 				"UPDATE local_learning_pending SET ranked=0, earlier_id=NULL WHERE memory_id=?",
 			).run(newer.id);
@@ -129,4 +132,93 @@ export function readLocalCandidate(
 		}
 		return { newer: { id: newer.id, rev: newer.rev }, earlier };
 	});
+}
+
+export type LocalWork = NonNullable<ReturnType<typeof readLocalCandidate>> & {
+	repository: string;
+	preferenceVersion: number;
+};
+
+type Progress = {
+	version: number;
+	boundary: number;
+	replay: number;
+	fresh: number;
+	preferReplay: boolean;
+};
+
+function nextRanking(store: PackDeliveryStore, progress: Progress) {
+	const position = store.db
+		.prepare<[], { preference: number; owner: string; last_rank: number }>(`
+			SELECT d.preference,d.owner,d.last_rank FROM local_learning_discovery d JOIN local_adaptive_learning p
+			ON p.id=d.id AND p.enabled=1 AND p.version=d.preference`)
+		.get();
+	if (!position) return;
+	if (progress.version !== position.preference) {
+		progress.version = position.preference;
+		progress.boundary = position.last_rank;
+		progress.fresh = position.last_rank;
+		progress.replay = 0;
+		progress.preferReplay = false;
+	}
+	if (progress.replay >= progress.boundary && progress.fresh >= position.last_rank) return;
+	if (position.owner !== discoveryOwner(store)) return;
+	const find = store.db.prepare<
+		[number, number],
+		{ memoryId: number; repository: string | null; rankOrder: number }
+	>(`
+			SELECT q.memory_id AS memoryId, q.rank_order AS rankOrder, ${repositoryIdentitySql("s.metadata_json")} AS repository
+			FROM local_learning_pending q JOIN memory_items m ON m.id=q.memory_id
+			JOIN sessions s ON s.id=m.session_id
+			WHERE q.ranked=1 AND q.rank_order>? AND q.rank_order<=? ORDER BY q.rank_order LIMIT 1`);
+	const order = progress.preferReplay
+		? (["replay", "fresh"] as const)
+		: (["fresh", "replay"] as const);
+	for (const source of order) {
+		const limit = source === "replay" ? progress.boundary : position.last_rank;
+		if (progress[source] >= limit) continue;
+		const next = find.get(progress[source], limit);
+		if (next)
+			return {
+				...next,
+				source,
+				repository: next.repository ?? "",
+				preferenceVersion: position.preference,
+			};
+		// Every ranking created after this snapshot gets a higher number.
+		progress[source] = limit;
+	}
+}
+
+function selectWork(
+	store: PackDeliveryStore,
+	progress: Progress,
+	guard: PackDeliveryGuard,
+	signal: AbortSignal,
+) {
+	if (signal.aborted || store.db.inTransaction || isComparisonPilotStore(store)) return;
+	const next = nextRanking(store, progress);
+	if (!next) return;
+	guard.assertCurrent();
+	const selected = readLocalCandidate(store, next);
+	guard.assertCurrent();
+	if (signal.aborted) return;
+	progress[next.source] = next.rankOrder;
+	progress.preferReplay = next.source === "fresh";
+	if (selected)
+		return { repository: next.repository, preferenceVersion: next.preferenceVersion, ...selected };
+}
+
+/** Scheduling only. A restart can offer work again, so consumers still need durable leases. */
+export function localWorkSchedule(store: PackDeliveryStore, offer: (work: LocalWork) => void) {
+	const progress = { version: 0, boundary: 0, replay: 0, fresh: 0, preferReplay: false };
+	return (guard: PackDeliveryGuard, signal: AbortSignal) => {
+		let work: LocalWork | undefined;
+		try {
+			work = selectWork(store, progress, guard, signal);
+		} catch (error) {
+			if (!isTransientSqliteBusy(error)) throw error;
+		}
+		if (work) return offer(work);
+	};
 }

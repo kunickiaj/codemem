@@ -4,6 +4,7 @@ import { learningConfirmationAdapter } from "./learning-confirmation.js";
 import { findConfirmationCandidate } from "./learning-confirmation-store.js";
 import { discoverLocalObservations } from "./learning-discovery.js";
 import { learningExtraction } from "./learning-extraction.js";
+import { type LocalWork, localWorkSchedule } from "./learning-local-candidates.js";
 import { isLearningPilotStore } from "./learning-pilot-store.js";
 import { learningProcessorKey } from "./learning-retry-schema.js";
 import {
@@ -262,6 +263,8 @@ async function processProject(
 }
 
 type ProjectRuntime = Runtime & {
+	/** Local hints only on the normal runner. Supervised extraction runs separately. */
+	onLocalWork?: (work: LocalWork) => void;
 	/** Only an explicit supervised disk host replaces receipt preparation with extraction. */
 	extract?: DiskExtraction;
 	onReconciliation?: (read: ReconciliationReader) => void;
@@ -339,6 +342,10 @@ function retryAfterFailure(failure: Failure | undefined, now: number) {
 	return { delay, retryAt: now + delay };
 }
 
+function projectSignal(controller: AbortController, parent?: AbortSignal) {
+	return parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
+}
+
 /** Discover opt-ins and confirmations even when the Viewer runs in another process. */
 export function createProjectLearningMaintenance(
 	store: PackDeliveryStore,
@@ -346,10 +353,9 @@ export function createProjectLearningMaintenance(
 ) {
 	const clock = runtime.clock ?? systemClock;
 	const controller = new AbortController();
-	const signal = runtime.signal
-		? AbortSignal.any([runtime.signal, controller.signal])
-		: controller.signal;
+	const signal = projectSignal(controller, runtime.signal);
 	const extraction = diskExtractionSchedule(store, clock, signal, runtime);
+	const select = runtime.onLocalWork && localWorkSchedule(store, runtime.onLocalWork);
 	let cancel: (() => void) | undefined;
 	let active: Promise<void> | undefined;
 	const failures = new Map<string, Failure>();
@@ -383,6 +389,7 @@ export function createProjectLearningMaintenance(
 		}
 		for (const key of retired) failures.delete(key);
 		if (!signal.aborted && !store.db.inTransaction) discoverLocalObservations(store, owner.guard);
+		return select?.(owner.guard, signal);
 	}
 	function schedule(delay: number) {
 		if (signal.aborted || cancel || active || !acceptsProjectSchedule(store, extraction)) return;

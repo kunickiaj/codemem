@@ -1283,6 +1283,116 @@ it("schedules another search rather than substituting a better match during a re
 	).toEqual({ ranked: 0, earlier_id: null });
 });
 
+it("offers fresh work during restart replay and resumes the backlog", async () => {
+	vi.useFakeTimers();
+	toggleAdaptive();
+	const backlog = Array.from({ length: 6 }, (_, i) => memory({ text: `Prior item ${i}.` }));
+	const previous = createProjectLearningMaintenance(store);
+	previous.start();
+	await vi.advanceTimersByTimeAsync(6000);
+	await previous.stop();
+	const seen: number[] = [];
+	const worker = createProjectLearningMaintenance(store, {
+		onLocalWork: (work) => seen.push(work.newer.id),
+	});
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		const fresh = memory({ text: "New since restart." });
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(seen).toEqual([backlog[0].id, backlog[1].id, fresh.id]);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(seen.slice(3)).toEqual(backlog.slice(2).map((row) => row.id));
+	} finally {
+		await worker.stop();
+	}
+});
+
+it("reports a failed offer without blocking the next ranking", async () => {
+	const { newer } = await rankedPair();
+	const onError = vi.fn();
+	const onLocalWork = vi.fn().mockImplementationOnce(() => {
+		throw new Error("Consumer unavailable");
+	});
+	const worker = createProjectLearningMaintenance(store, { onLocalWork, onError });
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(onError).toHaveBeenCalledTimes(1);
+		expect(onLocalWork).toHaveBeenCalledTimes(2);
+		expect(onLocalWork.mock.calls[1][0].newer.id).toBe(newer.id);
+	} finally {
+		await worker.stop();
+	}
+});
+
+it("selects standalone and paired work once per ranking, including edits behind the cursor", async () => {
+	const { earlier, newer } = await rankedPair();
+	const onLocalWork = vi.fn();
+	const worker = createProjectLearningMaintenance(store, { onLocalWork });
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(4000);
+		const first = { id: earlier.id, rev: earlier.memoryRev };
+		const second = { id: newer.id, rev: newer.memoryRev };
+		expect(onLocalWork.mock.calls.map(([work]) => work)).toEqual([
+			{ repository: REPO, preferenceVersion: 1, newer: first, earlier: null },
+			{ repository: REPO, preferenceVersion: 1, newer: second, earlier: first },
+		]);
+		store.db
+			.prepare("UPDATE memory_items SET rev=rev+1,updated_at=? WHERE id=?")
+			.run(new Date().toISOString(), earlier.id);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(onLocalWork).toHaveBeenCalledTimes(4);
+		expect(onLocalWork).toHaveBeenLastCalledWith({
+			repository: REPO,
+			preferenceVersion: 1,
+			newer: { id: first.id, rev: first.rev + 1 },
+			earlier: null,
+		});
+	} finally {
+		await worker.stop();
+	}
+});
+
+it("retries a busy selection, skips a stale pair and stops on opt-out", async () => {
+	const { earlier, newer } = await rankedPair();
+	const maintenance = open();
+	maintenance.db.pragma("busy_timeout=0");
+	const onLocalWork = vi.fn();
+	const onError = vi.fn();
+	const worker = createProjectLearningMaintenance(maintenance, { onLocalWork, onError });
+	try {
+		store.db.exec("BEGIN IMMEDIATE");
+		worker.start();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(onLocalWork).not.toHaveBeenCalled();
+		store.db.exec("COMMIT");
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(onLocalWork.mock.calls[0]?.[0].newer.id).toBe(earlier.id);
+		store.db.transaction(() =>
+			recordForeignMemoryRevision(store.db, earlier.memoryImportKey, "import"),
+		)();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(onLocalWork).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(onLocalWork.mock.calls[1]?.[0]).toMatchObject({
+			newer: { id: newer.id },
+			earlier: null,
+		});
+		memory({ text: "Do not select after opt-out." });
+		await vi.advanceTimersByTimeAsync(1000);
+		toggleAdaptive();
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(onLocalWork).toHaveBeenCalledTimes(2);
+		expect(onError).not.toHaveBeenCalled();
+	} finally {
+		if (store.db.inTransaction) store.db.exec("ROLLBACK");
+		await worker.stop();
+		maintenance.close();
+	}
+});
+
 it("requires the current repository, preference and visible sources to reuse a match", async () => {
 	const { earlier, newer, request } = await rankedPair();
 	expect(readLocalCandidate(store, { ...request, repository: OTHER })).toBeNull();
