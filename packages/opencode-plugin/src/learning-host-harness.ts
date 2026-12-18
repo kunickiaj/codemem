@@ -541,6 +541,7 @@ export function syntheticWorkflowInput(messages: unknown, index: number) {
 type RollbackPlan = {
 	root: string;
 	protocol?: Protocol;
+	rejectUpgrade?: () => Promise<void>;
 	continuation?: (server: import("node:http").Server, frames: unknown[]) => () => void;
 	adapter?: {
 		viewer: TestViewer;
@@ -709,9 +710,45 @@ export function rollbackProvider(plan: RollbackPlan, outputs: unknown[]) {
 	};
 }
 
-function titleOnly(req: import("node:http").IncomingMessage, res: ServerResponse) {
-	if (req.headers["x-fixture-kind"] !== "title") throw new Error("Unexpected HTTP fallback");
-	completeResponses(res, "Synthetic title");
+function socketRoute(plan: RollbackPlan, outputs: unknown[]) {
+	return async (req: import("node:http").IncomingMessage, res: ServerResponse) => {
+		const kind = req.headers["x-fixture-kind"];
+		if (kind === "title") return completeResponses(res, "Synthetic title");
+		if (
+			!plan.rejectUpgrade ||
+			kind !== "primary" ||
+			req.url !== "/responses" ||
+			req.method !== "POST"
+		)
+			throw new Error("Unexpected HTTP fallback");
+		req.setEncoding("utf8");
+		let raw = "";
+		for await (const chunk of req) raw += chunk;
+		outputs.push(JSON.parse(raw));
+		completeResponses(res);
+	};
+}
+
+function monitorSocket(server: import("node:http").Server, plan: RollbackPlan, outputs: unknown[]) {
+	const reject = plan.rejectUpgrade;
+	if (!reject) return plan.continuation?.(server, outputs);
+	let attempts = 0;
+	let failure: unknown;
+	server.on("upgrade", async (req, socket) => {
+		attempts++;
+		try {
+			if (req.url !== "/responses" || attempts !== 1) throw new Error("Unexpected upgrade");
+			await reject();
+		} catch (error) {
+			failure = error;
+		} finally {
+			socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+		}
+	});
+	return () => {
+		if (failure) throw failure;
+		if (attempts !== 1) throw new Error("Missing WebSocket upgrade");
+	};
 }
 
 async function listenRollback(server: import("node:http").Server) {
@@ -722,6 +759,11 @@ async function listenRollback(server: import("node:http").Server) {
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing rollback listener");
 	return `http://127.0.0.1:${address.port}`;
+}
+
+function rollbackRoute(plan: RollbackPlan, outputs: unknown[]) {
+	if (plan.protocol === "websocket") return socketRoute(plan, outputs);
+	return plan.protocol === "responses" ? routeResponses : routeCompletion;
 }
 
 export async function probeRollback(
@@ -737,9 +779,7 @@ export async function probeRollback(
 	const removed: number[] = [];
 	const exchange = rollbackTickets(plan, removed);
 	const provider = rollbackProvider(plan, outputs);
-	const route = { responses: routeResponses, chat: routeCompletion, websocket: titleOnly }[
-		plan.protocol ?? "chat"
-	];
+	const route = rollbackRoute(plan, outputs);
 	let failure: unknown;
 	const server = createServer(async (req, res) => {
 		try {
@@ -757,7 +797,7 @@ export async function probeRollback(
 			res.writeHead(500).end();
 		}
 	});
-	const stop = plan.continuation?.(server, outputs);
+	const stop = monitorSocket(server, plan, outputs);
 	try {
 		const base = await listenRollback(server);
 		const fixture = plan.adapter

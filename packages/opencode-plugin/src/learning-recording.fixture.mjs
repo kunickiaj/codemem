@@ -59,13 +59,16 @@ export default Plugin.define({
 				return true;
 			};
 		}
+		const websocket = url.pathname.startsWith("/rollback/websocket/");
+		const responses = websocket || url.pathname.startsWith("/rollback/responses/");
 		const cleanup = await createOpenCodeV2Adapter({
 			supervisedHttpRecall: {
-				endpoint: new URL(url.pathname.startsWith("/rollback/responses/") ? "/responses" : "/chat/completions", url).href,
+				endpoint: new URL(responses ? "/responses" : "/chat/completions", url).href,
 				prepare,
 				take(sessionID) {
 					const turn = turns.get(sessionID);
-					if (turn?.disableAfterMarker) turn.active = false;
+					// An HTTP fallback cannot redeem a selection staged for a socket.
+					if (turn && (websocket || turn.disableAfterMarker)) turn.active = false;
 					const probe = probes.get(sessionID);
 					if (probe && turn) probe.offers++;
 					else turns.delete(sessionID);
@@ -74,7 +77,7 @@ export default Plugin.define({
 			},
 		})(ctx);
 		const sockets = [];
-		if (url.pathname.startsWith("/rollback/websocket/")) {
+		if (websocket) {
 			const ready = new Set();
 			sockets.push(await ctx.session.hook("experimental.ws.handshake", (event) => {
 				if (event.kind !== "primary") return;
