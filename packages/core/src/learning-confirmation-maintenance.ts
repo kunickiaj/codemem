@@ -4,7 +4,7 @@ import { learningConfirmationAdapter } from "./learning-confirmation.js";
 import { findConfirmationCandidate } from "./learning-confirmation-store.js";
 import { discoverLocalObservations } from "./learning-discovery.js";
 import { learningExtraction } from "./learning-extraction.js";
-import { type LocalWork, localWorkSchedule } from "./learning-local-candidates.js";
+import { type LocalConsumer, localWorkSchedule } from "./learning-local-candidates.js";
 import { isLearningPilotStore } from "./learning-pilot-store.js";
 import { learningProcessorKey } from "./learning-retry-schema.js";
 import {
@@ -262,13 +262,13 @@ async function processProject(
 	}
 }
 
-type ProjectRuntime = Runtime & {
-	/** Local hints only on the normal runner. Supervised extraction runs separately. */
-	onLocalWork?: (work: LocalWork) => void;
-	/** Only an explicit supervised disk host replaces receipt preparation with extraction. */
-	extract?: DiskExtraction;
-	onReconciliation?: (read: ReconciliationReader) => void;
-};
+/** Local consumers run on normal maintenance only, separate from supervised extraction. */
+type ProjectRuntime = Runtime &
+	LocalConsumer & {
+		/** Only an explicit supervised disk host replaces receipt preparation with extraction. */
+		extract?: DiskExtraction;
+		onReconciliation?: (read: ReconciliationReader) => void;
+	};
 
 function diskExtractionSchedule(
 	store: PackDeliveryStore,
@@ -355,7 +355,7 @@ export function createProjectLearningMaintenance(
 	const controller = new AbortController();
 	const signal = projectSignal(controller, runtime.signal);
 	const extraction = diskExtractionSchedule(store, clock, signal, runtime);
-	const select = runtime.onLocalWork && localWorkSchedule(store, runtime.onLocalWork);
+	const select = localWorkSchedule(store, runtime);
 	let cancel: (() => void) | undefined;
 	let active: Promise<void> | undefined;
 	const failures = new Map<string, Failure>();

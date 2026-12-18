@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
 import { beginAttemptCapture } from "./learning-attempt-capture.js";
+import { beginComparisonStore } from "./learning-comparison-store.js";
 import * as confirmations from "./learning-confirmation.js";
 import {
 	learningConfirmationAdapter,
@@ -1283,6 +1284,125 @@ it("schedules another search rather than substituting a better match during a re
 	).toEqual({ ranked: 0, earlier_id: null });
 });
 
+const comparisonRoute = {
+	provider: "fixture",
+	requestedModel: "fixture-model",
+	policyVersion: "fixture-v1",
+};
+
+it("reserves a discovered pair once across workers and skips a completed comparison on restart", async () => {
+	const { earlier, newer } = await rankedPair();
+	const other = open();
+	const onReserved = vi.fn();
+	const onLocalWork = vi.fn();
+	const runtime = {
+		localComparison: { ...comparisonRoute, ready: () => true, onReserved },
+		onLocalWork,
+	};
+	const first = createProjectLearningMaintenance(store, runtime);
+	const second = createProjectLearningMaintenance(other, runtime);
+	const restarted = createProjectLearningMaintenance(store, runtime);
+	try {
+		first.start();
+		second.start();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(onLocalWork).toHaveBeenCalledWith(expect.objectContaining({ earlier: null }));
+		expect(onReserved).toHaveBeenCalledTimes(1);
+		const [work, lease] = onReserved.mock.calls[0];
+		expect(work).toMatchObject({
+			repository: REPO,
+			newer: { id: newer.id },
+			earlier: { id: earlier.id },
+		});
+		const records = beginComparisonStore(store, REPO, new AbortController().signal);
+		expect(records.start(lease, async () => "forbidden")).toBeNull();
+		expect(
+			records.complete(lease, {
+				proposal: { kind: "abstain", confidence: null, rationale: "Fixture" },
+				reportedModel: null,
+				elapsedMs: 1,
+				inputTokens: null,
+				outputTokens: null,
+				costUsdMicros: null,
+			}),
+		).toBe(true);
+		expect(records.replay(lease.id)?.input).toMatchObject({
+			...comparisonRoute,
+			preferenceVersion: 1,
+		});
+		await first.stop();
+		await second.stop();
+		restarted.start();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(onReserved).toHaveBeenCalledTimes(1);
+	} finally {
+		await first.stop();
+		await second.stop();
+		await restarted.stop();
+		other.close();
+	}
+});
+
+it.each(["cancel", "retire", "recover"])(
+	"waits for a ready comparison consumer before %s",
+	async (action) => {
+		const { earlier } = await rankedPair();
+		const controller = new AbortController();
+		const onReserved = vi.fn();
+		let ready = false;
+		const worker = createProjectLearningMaintenance(store, {
+			signal: controller.signal,
+			localComparison: { ...comparisonRoute, ready: () => ready, onReserved },
+		});
+		try {
+			worker.start();
+			await vi.advanceTimersByTimeAsync(3000);
+			const count = () =>
+				store.db.prepare("SELECT COUNT(*) FROM project_learning_comparisons").pluck().get();
+			expect(count()).toBe(0);
+			if (action === "cancel") controller.abort();
+			if (action === "retire")
+				store.db.transaction(() =>
+					recordForeignMemoryRevision(store.db, earlier.memoryImportKey, "import"),
+				)();
+			ready = true;
+			await vi.advanceTimersByTimeAsync(3000);
+			const expected = action === "recover" ? 1 : 0;
+			expect(count()).toBe(expected);
+			expect(onReserved).toHaveBeenCalledTimes(expected);
+		} finally {
+			await worker.stop();
+		}
+	},
+);
+
+it("continues standalone work while the comparison consumer is unavailable", async () => {
+	const { newer } = await rankedPair();
+	const later = memory({ text: "Separate topic.", repository: OTHER });
+	const previous = createProjectLearningMaintenance(store);
+	previous.start();
+	await vi.advanceTimersByTimeAsync(2000);
+	await previous.stop();
+	const onLocalWork = vi.fn();
+	const onReserved = vi.fn();
+	let ready = false;
+	const worker = createProjectLearningMaintenance(store, {
+		onLocalWork,
+		localComparison: { ...comparisonRoute, ready: () => ready, onReserved },
+	});
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(4000);
+		expect(onLocalWork.mock.calls.map(([work]) => work.newer.id)).toContain(later.id);
+		expect(onReserved).not.toHaveBeenCalled();
+		ready = true;
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(onReserved.mock.calls[0][0].newer.id).toBe(newer.id);
+	} finally {
+		await worker.stop();
+	}
+});
+
 it("offers fresh work during restart replay and resumes the backlog", async () => {
 	vi.useFakeTimers();
 	toggleAdaptive();
@@ -1293,7 +1413,9 @@ it("offers fresh work during restart replay and resumes the backlog", async () =
 	await previous.stop();
 	const seen: number[] = [];
 	const worker = createProjectLearningMaintenance(store, {
-		onLocalWork: (work) => seen.push(work.newer.id),
+		onLocalWork: (work) => {
+			seen.push(work.newer.id);
+		},
 	});
 	try {
 		worker.start();
