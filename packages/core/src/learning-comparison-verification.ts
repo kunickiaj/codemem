@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { beginLearningAccess } from "./learning-access.js";
+import { latestComparisonFeedback } from "./learning-comparison-display.js";
 import { beginComparisonStore, projectionRows, replayPair } from "./learning-comparison-store.js";
+import { currentComparisonSubscription, localComparisonPolicy } from "./learning-delivery.js";
+import { matchesLocalRanking } from "./learning-local-candidates.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
 	type LearningResolverClaim,
@@ -260,6 +263,51 @@ function checkoutAlternative(store: PackDeliveryStore, request: Request, read: R
 	const proof = checkoutProof(request, selected.body_text, alternative.body_text);
 	if (!proof || (!canReplace && proof.action !== "supplement")) return null;
 	return { ...proof, id, successorId: to.id };
+}
+
+function uncontestedEdge(store: PackDeliveryStore, request: Request, read: Reads) {
+	const { preferenceVersion, seedId } = request;
+	const rows = projectionRows(store.db, read.ownerStamp, preferenceVersion, seedId);
+	const row = rows?.[0];
+	if (!row || rows?.length !== 1 || row.pending || row.to_id !== seedId) return null;
+	const siblings = projectionRows(store.db, read.ownerStamp, preferenceVersion, row.from_id);
+	if (siblings?.length !== 1 || siblings[0]?.id !== row.id) return null;
+	const feedback = latestComparisonFeedback(store, row.id);
+	if (feedback && feedback.rating !== "undo" && feedback.rating !== "accurate") return null;
+	return row;
+}
+
+/** Ordinary shadow projection supports only one forward, independently verified edge. */
+export function localWorkflowSuccessor(store: PackDeliveryStore, request: Request, read: Reads) {
+	const { repository, preferenceVersion, seedId, grant } = request;
+	if (isComparisonPilotStore(store) || grant.aborted || !store.db.inTransaction) return null;
+	const subscription = currentComparisonSubscription(store, preferenceVersion);
+	if (!subscription) return null;
+	const row = uncontestedEdge(store, request, read);
+	if (!row) return null;
+	const pair = replayPair(beginComparisonStore(store, repository, grant), row.id);
+	if (!pair || pair === "corrupt") return null;
+	const { input, result } = pair;
+	if (
+		input.provider !== subscription.provider ||
+		input.requestedModel !== subscription.model ||
+		input.policyVersion !== localComparisonPolicy ||
+		(result.reportedModel !== null && result.reportedModel !== subscription.model)
+	)
+		return null;
+	if (
+		!matchesLocalRanking(
+			store,
+			read,
+			{ repository, preferenceVersion, memoryId: row.from_id },
+			seedId,
+		)
+	)
+		return null;
+	const finding = verify(read, request, row.id, pair);
+	if (finding?.action !== "candidate") return null;
+	const [candidate] = resolve(request, [finding]);
+	return candidate?.action === "successor" ? candidate : null;
 }
 
 /** The renderer must use the same authorized read for selection and projection. */

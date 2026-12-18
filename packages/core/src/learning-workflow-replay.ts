@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { beginLearningAccess } from "./learning-access.js";
 import { readLearningBranchHistory } from "./learning-branch-snapshots.js";
 import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
-import { type BranchHistory, workflowSuccessor } from "./learning-comparison-verification.js";
+import {
+	type BranchHistory,
+	localWorkflowSuccessor,
+	workflowSuccessor,
+} from "./learning-comparison-verification.js";
+import { currentComparisonSubscription } from "./learning-delivery.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
 	buildLearningShadowPack,
@@ -144,6 +149,7 @@ function projectWorkflow(
 	baseline: PackArtifacts,
 	request: Request,
 	history: BranchHistory,
+	select: typeof workflowSuccessor = workflowSuccessor,
 ) {
 	if (request.signal.aborted || !store.db.open || store.db.inTransaction) return null;
 	return beginLearningAccess(store, request.repository).useShadowReads((read) => {
@@ -151,7 +157,7 @@ function projectWorkflow(
 		if (!rows) return null;
 		const choices = rows.flatMap((seed) => {
 			if (seed.title !== seed.body_text || seed.narrative || seed.facts) return [];
-			const candidate = workflowSuccessor(
+			const candidate = select(
 				store,
 				{
 					...request,
@@ -175,7 +181,7 @@ function projectWorkflow(
 	});
 }
 
-function currentPilot(store: PackDeliveryStore, request: Request) {
+function currentPreference(store: PackDeliveryStore, request: Request) {
 	if (request.signal.aborted || !store.db.open || store.db.inTransaction) return false;
 	return (
 		store.db
@@ -185,7 +191,7 @@ function currentPilot(store: PackDeliveryStore, request: Request) {
 	);
 }
 
-// Disposable repositories have a plain, loose main ref. Reject symbolic or
+// Support only a plain, loose main ref. Reject symbolic or
 // packed indirection so a ref update cannot escape the watched paths.
 function workflowInputs(root: string) {
 	try {
@@ -219,7 +225,52 @@ function looseMainInputs(root: string) {
 export async function prepareWorkflowReplay(store: PackDeliveryStore, runtime: Request) {
 	if (!isComparisonPilotStore(store) || runtime.branch !== "main") return null;
 	const request = { ...runtime, signal: AbortSignal.any([runtime.signal, runtime.grant]) };
-	if (!currentPilot(store, request)) return null;
+	return prepareProjection(store, request, workflowSuccessor);
+}
+
+/** Host-owned checkout only. The result is a shadow comparison, never delivery authority. */
+export async function prepareLocalWorkflowShadow(store: PackDeliveryStore, pin: Pin) {
+	if (
+		isComparisonPilotStore(store) ||
+		pin.branch !== "main" ||
+		pin.signal.aborted ||
+		store.db.inTransaction ||
+		!store.hasCurrentIdentity()
+	)
+		return null;
+	try {
+		const preferenceVersion = beginLearningAccess(store, pin.repository).useShadowReads(() => {
+			const version = store.db
+				.prepare<[], number>("SELECT version FROM local_adaptive_learning WHERE id=1 AND enabled=1")
+				.pluck()
+				.get();
+			return version && currentComparisonSubscription(store, version) ? version : null;
+		});
+		if (!preferenceVersion) return null;
+		const project = await prepareProjection(
+			store,
+			{ ...pin, preferenceVersion, grant: pin.signal },
+			localWorkflowSuccessor,
+		);
+		if (!project) return null;
+		return (baseline: PackArtifacts) => {
+			try {
+				return store.hasCurrentIdentity() ? project(baseline) : null;
+			} catch {
+				return null;
+			}
+		};
+	} catch {
+		return null;
+	}
+}
+
+async function prepareProjection(
+	store: PackDeliveryStore,
+	request: Request,
+	select: typeof workflowSuccessor,
+) {
+	if (!currentPreference(store, request)) return null;
 	const inputs = workflowInputs(request.root);
 	if (!inputs) return null;
 	const evidence = createCheckoutEvidence();
@@ -230,11 +281,11 @@ export async function prepareWorkflowReplay(store: PackDeliveryStore, runtime: R
 		history = await readLearningBranchHistory(request);
 		return history ? { repositoryIdentity: request.repository, version: request.head } : null;
 	});
-	if (!facts || !currentPilot(store, request)) return null;
-	const current = () => currentPilot(store, request) && evidence.read(request.root) === facts;
+	if (!facts || !currentPreference(store, request)) return null;
+	const current = () => currentPreference(store, request) && evidence.read(request.root) === facts;
 	return (baseline: PackArtifacts) => {
 		if (!history || !supportedPack(baseline) || !current()) return null;
-		const result = projectWorkflow(store, baseline, request, history);
+		const result = projectWorkflow(store, baseline, request, history, select);
 		return current() ? result : null;
 	};
 }
