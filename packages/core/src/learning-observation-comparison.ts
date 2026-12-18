@@ -40,7 +40,7 @@ resolves, unrelated or abstain. Abstain if evidence is insufficient. Confidence
 is a number from 0 to 1 or null. Give a short rationale. A report alone does
 not prove a change shipped or that a user approved it.`;
 
-function eligible(row: Observation | null): row is Observation {
+export function eligibleObservation(row: Observation | null): row is Observation {
 	return (
 		!!row &&
 		!row.tracked &&
@@ -57,7 +57,7 @@ function closest(read: Reads, newer: Observation) {
 	for (const { id, updatedAt } of read.priorObservations(newer.created_at)) {
 		if (id === newer.id) continue;
 		const earlier = read.memory(id);
-		if (!eligible(earlier)) continue;
+		if (!eligibleObservation(earlier)) continue;
 		const updated = timestamp(updatedAt);
 		if (!(timestamp(earlier.created_at) <= updated && updated < timestamp(newer.created_at)))
 			continue;
@@ -138,7 +138,7 @@ export async function compareNewObservation(store: PackDeliveryStore, options: C
 	const request = access.useShadowReads((read) => {
 		if (!permitted()) return null;
 		const newer = read.memory(memoryId);
-		if (!eligible(newer) || newer.rev !== memoryRev) return null;
+		if (!eligibleObservation(newer) || newer.rev !== memoryRev) return null;
 		const earlier = closest(read, newer);
 		if (!earlier) return null;
 		const from = reference(read, newer);

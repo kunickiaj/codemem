@@ -625,6 +625,44 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				END;`);
 		},
 	},
+	{
+		id: 16,
+		name: "local_learning_discovery",
+		up(db) {
+			db.exec(`
+				CREATE TABLE local_learning_discovery (
+					id INTEGER PRIMARY KEY CHECK (id = 1),
+					preference INTEGER NOT NULL,
+					owner TEXT NOT NULL,
+					started_at TEXT NOT NULL,
+					after_id INTEGER NOT NULL
+				) STRICT;
+				CREATE TABLE local_learning_pending (
+					memory_id INTEGER PRIMARY KEY,
+					revision INTEGER NOT NULL,
+					owner_stamp TEXT NOT NULL
+				) STRICT;
+				CREATE TRIGGER local_learning_reset_discovery AFTER UPDATE ON local_adaptive_learning
+				BEGIN
+					DELETE FROM local_learning_pending;
+					DELETE FROM local_learning_discovery;
+				END;
+				CREATE TRIGGER local_learning_drop_pending AFTER DELETE ON memory_items
+				BEGIN
+					DELETE FROM local_learning_pending WHERE memory_id = OLD.id;
+					-- SQLite can reuse the largest deleted rowid on the next insert.
+					UPDATE local_learning_discovery SET after_id = COALESCE(
+						(SELECT MAX(id) FROM memory_items WHERE id <= after_id), 0
+					) WHERE after_id = OLD.id;
+				END;
+				CREATE TRIGGER local_learning_refresh_pending AFTER UPDATE OF
+					rev, active, deleted_at, session_id, actor_id, origin_device_id, scope_id,
+					import_key, visibility, body_text, title ON memory_items
+				BEGIN
+					DELETE FROM local_learning_pending WHERE memory_id = OLD.id;
+				END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

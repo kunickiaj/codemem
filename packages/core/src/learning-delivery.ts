@@ -124,6 +124,10 @@ function reserveCurrent(
 	return [...selection.fresh.values()];
 }
 
+export function discoveryOwner(store: PackDeliveryStore) {
+	return key(deliveryOwner(store), "local-discovery", JSON.stringify(captureDeliveryProof(store)));
+}
+
 function adaptivePreference(
 	store: PackDeliveryStore,
 	ownerBinding: string,
@@ -144,6 +148,14 @@ function adaptivePreference(
 		.prepare(`INSERT INTO local_adaptive_learning(id,enabled,version)
 		VALUES(1,?,1) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,version=version+1`)
 		.run(Number(operation.enabled));
+	if (operation.enabled) {
+		// The Viewer and worker can run in different processes. Pin the cutoff here.
+		store.db
+			.prepare(`INSERT INTO local_learning_discovery
+			(id, preference, owner, started_at, after_id)
+			VALUES (1, ?, ?, ?, COALESCE((SELECT MAX(id) FROM memory_items), 0))`)
+			.run(version + 1, discoveryOwner(store), new Date().toISOString());
+	}
 	return { binding: binding(version + 1), enabled: operation.enabled };
 }
 

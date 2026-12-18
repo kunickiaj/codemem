@@ -2,6 +2,7 @@ import { beginLearningAccess } from "./learning-access.js";
 import { readLearningCheckpoint } from "./learning-claim-store.js";
 import { learningConfirmationAdapter } from "./learning-confirmation.js";
 import { findConfirmationCandidate } from "./learning-confirmation-store.js";
+import { discoverLocalObservations } from "./learning-discovery.js";
 import { learningExtraction } from "./learning-extraction.js";
 import { isLearningPilotStore } from "./learning-pilot-store.js";
 import { learningProcessorKey } from "./learning-retry-schema.js";
@@ -331,6 +332,13 @@ function acceptsProjectSchedule(
 	return !isLearningPilotStore(store) && !(extraction && store.db.memory);
 }
 
+type Failure = { delay: number; retryAt: number };
+
+function retryAfterFailure(failure: Failure | undefined, now: number) {
+	const delay = Math.min((failure?.delay ?? 1000) * 2, 60_000);
+	return { delay, retryAt: now + delay };
+}
+
 /** Discover opt-ins and confirmations even when the Viewer runs in another process. */
 export function createProjectLearningMaintenance(
 	store: PackDeliveryStore,
@@ -344,7 +352,6 @@ export function createProjectLearningMaintenance(
 	const extraction = diskExtractionSchedule(store, clock, signal, runtime);
 	let cancel: (() => void) | undefined;
 	let active: Promise<void> | undefined;
-	type Failure = { delay: number; retryAt: number };
 	const failures = new Map<string, Failure>();
 	function report(error: unknown) {
 		if (!signal.aborted && !(error instanceof SemanticIdentityChangedError)) runtime.onError?.();
@@ -357,8 +364,7 @@ export function createProjectLearningMaintenance(
 			failures.delete(key);
 		} catch (error) {
 			if (signal.aborted || error instanceof SemanticIdentityChangedError) return;
-			const delay = Math.min((failure?.delay ?? 1000) * 2, 60_000);
-			failures.set(key, { delay, retryAt: clock.now() + delay });
+			failures.set(key, retryAfterFailure(failure, clock.now()));
 			report(error);
 		}
 	}
@@ -376,6 +382,7 @@ export function createProjectLearningMaintenance(
 			await attempt(project, key);
 		}
 		for (const key of retired) failures.delete(key);
+		if (!signal.aborted && !store.db.inTransaction) discoverLocalObservations(store, owner.guard);
 	}
 	function schedule(delay: number) {
 		if (signal.aborted || cancel || active || !acceptsProjectSchedule(store, extraction)) return;

@@ -57,6 +57,21 @@ it("installs comparison reservations once without queuing history", () => {
 	expect(db.prepare("SELECT * FROM project_learning_comparisons").all()).toEqual([]);
 });
 
+it("adds discovery without scheduling existing observations or changing the preference", () => {
+	db.exec(TEST_SCHEMA_BASE_DDL);
+	const through16 = SCHEMA_MIGRATIONS.slice(0, 16);
+	applySchemaMigrations(db, through16.slice(0, 15));
+	db.exec("INSERT INTO local_adaptive_learning VALUES (1,0,4)");
+	expect(applySchemaMigrations(db, through16)).toEqual([16]);
+	expect(applySchemaMigrations(db, through16)).toEqual([]);
+	expect(db.prepare("SELECT * FROM local_learning_discovery").all()).toEqual([]);
+	expect(db.prepare("SELECT * FROM local_learning_pending").all()).toEqual([]);
+	expect(db.prepare("SELECT enabled,version FROM local_adaptive_learning").get()).toEqual({
+		enabled: 0,
+		version: 4,
+	});
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",

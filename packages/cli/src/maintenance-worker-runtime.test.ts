@@ -32,14 +32,11 @@ vi.mock("@codemem/core", async (importOriginal) => {
 
 const repositoryIdentity = "fixture/review";
 
-function confirmFixture(store: MemoryStore, excerpt: string) {
+function localMemory(store: MemoryStore, excerpt: string, repository = repositoryIdentity) {
 	const session = store.db
 		.prepare("INSERT INTO sessions(started_at,metadata_json) VALUES(?,?)")
-		.run(
-			new Date().toISOString(),
-			JSON.stringify({ codemem_repository_identity: repositoryIdentity }),
-		);
-	const memoryId = store.remember(
+		.run(new Date().toISOString(), JSON.stringify({ codemem_repository_identity: repository }));
+	return store.remember(
 		Number(session.lastInsertRowid),
 		"decision",
 		`Fixture ${session.lastInsertRowid}`,
@@ -49,6 +46,10 @@ function confirmFixture(store: MemoryStore, excerpt: string) {
 		{ actor_id: store.actorId, visibility: "private" },
 		{ replicate: false },
 	);
+}
+
+function confirmFixture(store: MemoryStore, excerpt: string) {
+	const memoryId = localMemory(store, excerpt);
 	const draft = {
 		memoryId,
 		sourceKind: "explicit_request" as const,
@@ -124,6 +125,48 @@ function setupLearningRuntimeTests() {
 
 describe("maintenance worker learning", () => {
 	setupLearningRuntimeTests();
+
+	it("discovers new local observations without confirmation or provider dispatch", async () => {
+		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+		using directory = mkdtempDisposableSync(join(tmpdir(), "learning-discovery-"));
+		const logger = { step: vi.fn(), warn: vi.fn(), error: vi.fn() };
+		const runtime = startMaintenanceWorkerRuntime({
+			dbPath: join(directory.path, "store.sqlite"),
+			logger,
+		});
+		try {
+			const store = vi.mocked(createProjectLearningMaintenance).mock.calls[0]?.[0];
+			if (!(store instanceof MemoryStore)) throw new Error("Missing maintenance store");
+			const pending = () =>
+				store.db
+					.prepare("SELECT memory_id FROM local_learning_pending ORDER BY memory_id")
+					.pluck()
+					.all();
+			localMemory(store, "Before opt-in.");
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(pending()).toEqual([]);
+			setAdaptive(store, true);
+			localMemory(store, "Unknown project.", "");
+			const id = localMemory(store, "Use the new wrapper.");
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(pending()).toEqual([id]);
+			expect(store.db.prepare("SELECT * FROM project_learning_comparisons").all()).toEqual([]);
+			setAdaptive(store, false);
+			expect(pending()).toEqual([]);
+			localMemory(store, "While disabled.");
+			setAdaptive(store, true);
+			const next = localMemory(store, "Use another wrapper.");
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(pending()).toEqual([next]);
+			store.db.prepare("UPDATE memory_items SET active=0 WHERE id=?").run(next);
+			expect(pending()).toEqual([]);
+			expect(logger.warn).not.toHaveBeenCalledWith(
+				"Local learning maintenance could not complete a pass",
+			);
+		} finally {
+			await runtime.stop();
+		}
+	});
 
 	it("prepares Viewer confirmations only while opted in, regardless of environment", async () => {
 		vi.stubEnv("CODEMEM_LEARNING_ENABLED", "true");
