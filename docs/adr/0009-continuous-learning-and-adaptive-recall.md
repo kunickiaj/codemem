@@ -250,10 +250,11 @@ feedback and replay. Silence is not approval.
    If learning is disabled or unavailable, use ordinary authorized retrieval
    without derived content. Never bypass access checks on fallback.
 
-Invalidate reusable adaptive packs when the preference changes. Start adaptive
-recall in new sessions after opt-in. After opt-out, use ordinary retrieval for
-fresh requests. Restarting OpenCode or compacting a conversation does not
-start a new session. Recent messages and summaries can carry earlier guidance
+Apply the current preference on the next retrieval, including in an existing
+or resumed conversation. Session creation time does not determine eligibility.
+Invalidate reusable adaptive packs when the preference changes, even if the
+user turns learning off and back on. After opt-out, use ordinary retrieval for
+fresh requests. Recent messages and summaries can carry earlier guidance
 forward. Recommend a new session if that guidance gets in the way, without
 requiring a restart or rewriting prior messages. Recheck deletion, identity
 and access before reusing any material, regardless of the session boundary.
