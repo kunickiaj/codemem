@@ -157,6 +157,17 @@ invalidate the grant and require a fresh opt-in. Turning learning off removes
 the grant even if the provider has changed. Verify subscription status again
 before each handoff. Never fall back to a separately billed API.
 
+Ordinary maintenance checks subscription status only for an eligible pair
+that needs work. A failed check leaves the pair pending without spending a
+lease attempt. Wait a minute before trying again. Each worker runs at most
+one comparison at a time while local discovery continues.
+
+After the status check, repeat the ranking and reserve the pair. Recheck
+the committed lease, owner, grant and both source revisions under the writer
+lock before sending just the two titles and bodies. Repeat those checks
+before saving the proposal, model and usage information. A proposal alone
+cannot change recall or suppress guidance.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send

@@ -1,7 +1,11 @@
 import { beginLearningAccess } from "./learning-access.js";
 import { similarity, terms, timestamp } from "./learning-candidate-ranking.js";
 import { beginComparisonStore } from "./learning-comparison-store.js";
-import { discoveryOwner } from "./learning-delivery.js";
+import {
+	currentComparisonSubscription,
+	discoveryOwner,
+	localComparisonPolicy,
+} from "./learning-delivery.js";
 import { eligibleObservation } from "./learning-observation-comparison.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import { isTransientSqliteBusy } from "./maintenance-jobs.js";
@@ -120,33 +124,45 @@ export type LocalConsumer = {
 	};
 };
 
+type Route = Pick<
+	NonNullable<LocalConsumer["localComparison"]>,
+	"provider" | "requestedModel" | "policyVersion"
+>;
+type Reservation = { route: Route; signal: AbortSignal; stage?: "probe" | "prepared" };
+
 function reserveComparison(
 	store: PackDeliveryStore,
 	read: Reads,
 	work: LocalWork,
-	route: NonNullable<LocalConsumer["localComparison"]>,
-	signal: AbortSignal,
+	{ route, signal, stage }: Reservation,
 ) {
 	if (!work.earlier || signal.aborted) return null;
+	if (stage) {
+		const grant = currentComparisonSubscription(store, work.preferenceVersion);
+		if (!grant || grant.provider !== route.provider || grant.model !== route.requestedModel)
+			return null;
+	}
 	const from = read.comparisonStamp(work.newer.id);
 	const to = read.comparisonStamp(work.earlier.id);
 	if (!from || !to) return null;
-	return beginComparisonStore(store, work.repository, signal).reserveWithRetry({
+	const records = beginComparisonStore(store, work.repository, signal);
+	const input = {
 		from: { ...work.newer, stamp: from },
 		to: { ...work.earlier, stamp: to },
 		preferenceVersion: work.preferenceVersion,
 		provider: route.provider,
 		requestedModel: route.requestedModel,
 		policyVersion: route.policyVersion,
-	});
+	};
+	if (stage === "probe") {
+		if (records.available(input)) return { lease: null, retryAt: undefined, available: true };
+		return { lease: null, retryAt: records.retryAt(input) };
+	}
+	return records.reserveWithRetry(input);
 }
 
 /** Only the selected pair can acquire a lease, before releasing the owner lock. */
-function resolveRanking(
-	store: PackDeliveryStore,
-	request: Request,
-	reservation?: { route: NonNullable<LocalConsumer["localComparison"]>; signal: AbortSignal },
-) {
+function resolveRanking(store: PackDeliveryStore, request: Request, reservation?: Reservation) {
 	const { db } = store;
 	if (db.inTransaction || isComparisonPilotStore(store) || !store.hasCurrentIdentity()) return null;
 	if (!request.repository.trim()) return null;
@@ -188,7 +204,7 @@ function resolveRanking(
 			earlier,
 		};
 		if (!reservation || !earlier) return { work, lease: null, retryAt: undefined };
-		const result = reserveComparison(store, read, work, reservation.route, reservation.signal);
+		const result = reserveComparison(store, read, work, reservation);
 		return result && { work, ...result };
 	});
 }
@@ -337,6 +353,51 @@ function selectWork(
 	advance(progress, next, selected?.retryAt);
 	if (route && !selected?.lease) return;
 	return selected;
+}
+
+/** Preflight only work that can be reserved. Never carry evidence over the asynchronous check. */
+export function subscriptionQueue(store: PackDeliveryStore) {
+	const progress = startProgress("pairs");
+	return (guard: PackDeliveryGuard, signal: AbortSignal) => {
+		if (signal.aborted || store.db.inTransaction || isComparisonPilotStore(store)) return;
+		if (
+			!store.db
+				.prepare(
+					"SELECT 1 FROM local_learning_discovery WHERE id=1 AND comparison_grant IS NOT NULL",
+				)
+				.get()
+		)
+			return;
+		const next = nextRanking(store, progress);
+		if (!next) return;
+		guard.assertCurrent();
+		const grant = store.db
+			.transaction(() => currentComparisonSubscription(store, next.preferenceVersion))
+			.immediate();
+		if (!grant) return;
+		const route = {
+			provider: grant.provider,
+			requestedModel: grant.model,
+			policyVersion: localComparisonPolicy,
+		};
+		const probe = resolveRanking(store, next, { route, signal, stage: "probe" });
+		if (!probe || !("available" in probe) || !probe.available) {
+			advance(progress, next, probe?.retryAt);
+			return;
+		}
+		return {
+			cli: grant.provider,
+			version: next.preferenceVersion,
+			reserve(active: AbortSignal) {
+				if (active.aborted || store.db.inTransaction) return;
+				guard.assertCurrent();
+				const selected = resolveRanking(store, next, { route, signal: active, stage: "prepared" });
+				advance(progress, next, selected?.retryAt);
+				if (!selected?.lease) return;
+				return { work: selected.work, lease: selected.lease };
+			},
+		};
+	};
 }
 
 /** Scheduling only. A restart can offer work again, so consumers still need durable leases. */

@@ -50,6 +50,7 @@ import { buildMemoryPackWithTraceAsync } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
 import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
+import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 import { MemoryStore } from "./store.js";
 
 const REPO = "fixture/confirmation";
@@ -1215,6 +1216,224 @@ it("rechecks the earlier source and ignores an intervening off/on cycle", async 
 		await worker.stop();
 	}
 });
+
+async function subscriptionPair(onError?: () => void) {
+	vi.useFakeTimers();
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
+	vi.stubEnv("CODEMEM_CODEX_COMMAND", "codex");
+	const preflight = vi.spyOn(subscriptions, "preflightComparison");
+	const run = vi.fn(async () => ({
+		proposal: { kind: "qualifies", confidence: 0.7, rationale: "Different platforms." },
+		reportedModel: null,
+		requestedEffort: "high" as const,
+		reportedEffort: null,
+		inputTokens: 10,
+		outputTokens: 5,
+	}));
+	preflight.mockResolvedValue(run);
+	const worker = createProjectLearningMaintenance(store, {
+		subscriptionComparisons: true,
+		onError,
+	});
+	worker.start();
+	memory({ text: "Historical cobalt compiler flags." });
+	await vi.advanceTimersByTimeAsync(1000);
+	const delivery = beginLearningDelivery(store);
+	const offered = delivery.preferences({ kind: "preferences" })?.adaptive;
+	if (
+		!offered ||
+		!("subscription" in offered) ||
+		!offered.subscription ||
+		!("consent" in offered.subscription)
+	)
+		throw new Error("Missing comparison offer");
+	expect(
+		delivery.preferences({
+			kind: "setAdaptive",
+			enabled: true,
+			binding: offered.binding,
+			consent: offered.subscription.consent,
+		})?.adaptive.enabled,
+	).toBe(true);
+	const earlier = memory({ text: "Check cobalt compiler flags on Linux." });
+	memory({ repository: OTHER, text: "Private cobalt compiler flags." });
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(preflight).not.toHaveBeenCalled();
+	const newer = memory({ text: "Check cobalt compiler flags on macOS." });
+	return { worker, preflight, run, earlier, newer };
+}
+
+it("compares only new local pairs after subscription recovery and persists the proposal once", async () => {
+	const { worker, preflight, run, earlier, newer } = await subscriptionPair();
+	try {
+		preflight.mockRejectedValueOnce(new Error("offline"));
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(preflight).toHaveBeenCalledOnce();
+		expect(
+			store.db.prepare("SELECT attempts FROM project_learning_comparisons").get(),
+		).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(125000);
+		expect(run).toHaveBeenCalledOnce();
+		expect(preflight).toHaveBeenCalledTimes(2);
+		expect(run).toHaveBeenCalledWith(
+			expect.objectContaining({
+				evidence: JSON.stringify({
+					newer: {
+						title: store.get(newer.id)?.title,
+						body: "Check cobalt compiler flags on macOS.",
+					},
+					earlier: {
+						title: store.get(earlier.id)?.title,
+						body: "Check cobalt compiler flags on Linux.",
+					},
+				}),
+			}),
+		);
+		const row = store.db
+			.prepare<[], { input_json: string; result_json: string; attempts: number }>(
+				"SELECT * FROM project_learning_comparisons",
+			)
+			.get();
+		expect(row?.attempts).toBe(1);
+		expect(JSON.parse(row?.input_json ?? "null")).toMatchObject({
+			provider: "codex",
+			requestedModel: "gpt-6-luna",
+			from: { id: newer.id },
+			to: { id: earlier.id },
+		});
+		expect(JSON.parse(row?.result_json ?? "null")).toMatchObject({
+			proposal: { kind: "qualifies" },
+			inputTokens: 10,
+		});
+	} finally {
+		await worker.stop();
+		preflight.mockRestore();
+		vi.unstubAllEnvs();
+	}
+});
+
+it("does not check subscriptions for a local-only opt-in even when pairs are ready", async () => {
+	const preflight = vi
+		.spyOn(subscriptions, "preflightComparison")
+		.mockRejectedValue(new Error("unexpected subscription"));
+	const worker = createProjectLearningMaintenance(store, { subscriptionComparisons: true });
+	try {
+		vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
+		await rankedPair();
+		worker.start();
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(preflight).not.toHaveBeenCalled();
+	} finally {
+		await worker.stop();
+		preflight.mockRestore();
+		vi.unstubAllEnvs();
+	}
+});
+
+it("dispatches once when two workers preflight the same pair concurrently", async () => {
+	const { worker, preflight, run } = await subscriptionPair();
+	const peer = open();
+	const second = createProjectLearningMaintenance(peer, { subscriptionComparisons: true });
+	const pending = Promise.withResolvers<void>();
+	try {
+		preflight.mockImplementation(async () => {
+			await pending.promise;
+			return run;
+		});
+		second.start();
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(preflight).toHaveBeenCalledTimes(2);
+		pending.resolve();
+		await vi.advanceTimersByTimeAsync(65000);
+		expect(run).toHaveBeenCalledOnce();
+		expect(preflight).toHaveBeenCalledTimes(2);
+	} finally {
+		pending.resolve();
+		await worker.stop();
+		await second.stop();
+		peer.close();
+		preflight.mockRestore();
+		vi.unstubAllEnvs();
+	}
+});
+
+it.each(["deadline", "identity"])(
+	"distinguishes a comparison %s from provider unavailability",
+	async (reason) => {
+		const report = vi.fn();
+		const { worker, preflight, run } = await subscriptionPair(report);
+		const deadline = new AbortController();
+		const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+		try {
+			preflight.mockImplementationOnce(async () => {
+				if (reason === "identity") throw new SemanticIdentityChangedError();
+				deadline.abort();
+				throw new Error("timed out");
+			});
+			await vi.advanceTimersByTimeAsync(3000);
+			if (reason === "deadline") {
+				expect(report).toHaveBeenCalledOnce();
+				expect(preflight).toHaveBeenCalledOnce();
+			} else {
+				expect(report).not.toHaveBeenCalled();
+				expect(run).toHaveBeenCalledOnce();
+			}
+		} finally {
+			timeout.mockRestore();
+			await worker.stop();
+			preflight.mockRestore();
+			vi.unstubAllEnvs();
+		}
+	},
+);
+
+it.each(["provider", "off", "access", "stop", "expiry", "late result", "running provider change"])(
+	"withdraws ordinary comparison on %s",
+	async (reason) => {
+		const { worker, preflight, run, earlier } = await subscriptionPair();
+		const pending = Promise.withResolvers<void>();
+		try {
+			const running = reason === "late result" || reason === "running provider change";
+			preflight.mockImplementation(async () => {
+				if (!running) await pending.promise;
+				return async () => {
+					const reply = run();
+					await pending.promise;
+					return reply;
+				};
+			});
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(preflight).toHaveBeenCalledOnce();
+			if (reason === "provider") vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+			if (reason === "running provider change") {
+				vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+				await vi.advanceTimersByTimeAsync(1000);
+				expect(preflight.mock.calls[0][1].aborted).toBe(true);
+			}
+			if (reason === "off" || reason === "late result") toggleAdaptive();
+			if (reason === "access")
+				store.db.prepare("UPDATE memory_items SET active=0 WHERE id=?").run(earlier.id);
+			if (reason === "expiry") vi.setSystemTime(Date.now() + 61000);
+			const stopped = reason === "stop" ? worker.stop() : undefined;
+			pending.resolve();
+			await stopped;
+			await vi.advanceTimersByTimeAsync(0);
+			expect(run).toHaveBeenCalledTimes(running ? 1 : 0);
+			expect(
+				store.db
+					.prepare(
+						"SELECT result_json FROM project_learning_comparisons WHERE result_json IS NOT NULL",
+					)
+					.get(),
+			).toBeUndefined();
+		} finally {
+			pending.resolve();
+			await worker.stop();
+			preflight.mockRestore();
+			vi.unstubAllEnvs();
+		}
+	},
+);
 
 async function rankedPair() {
 	vi.useFakeTimers();

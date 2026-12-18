@@ -130,8 +130,10 @@ export function discoveryOwner(store: PackDeliveryStore) {
 	return key(deliveryOwner(store), "local-discovery", JSON.stringify(captureDeliveryProof(store)));
 }
 
+export const localComparisonPolicy = "observation-v1-high";
+
 function comparisonProof(binding: string, provider: string, model: string) {
-	return key(binding, "new-same-repository-v1", provider, model, "observation-v1-high");
+	return key(binding, "new-same-repository-v1", provider, model, localComparisonPolicy);
 }
 
 function comparisonOffer(binding: string) {
