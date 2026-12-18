@@ -19,6 +19,7 @@ import { runComparisonBackfill } from "./learning-comparison-backfill.js";
 import { createComparisonMaintenance } from "./learning-comparison-maintenance.js";
 import { beginComparisonStore } from "./learning-comparison-store.js";
 import { verifyComparisonSuccessors } from "./learning-comparison-verification.js";
+import { beginLearningDelivery } from "./learning-delivery.js";
 import { beginLearningJudgments, learningProposal } from "./learning-judgment.js";
 import * as comparisons from "./learning-observation-comparison.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
@@ -307,9 +308,12 @@ function workflowRepository() {
 	return createWorkflowRepository(directory);
 }
 
-async function workflowFixture(seed: "older" | "newer" | "advisory" = "older") {
+async function workflowFixture(
+	seed: "older" | "newer" | "advisory" = "older",
+	shape: "ordinary" | "pilot" = "pilot",
+) {
 	const { root, git, commit } = workflowRepository();
-	const { options, old, grant } = comparisonFixture();
+	const { options, old, grant } = comparisonFixture(shape);
 	const repository = await gitIdentity(root, options.signal);
 	if (!repository) throw new Error("Expected fixture identity");
 	store.db
@@ -432,8 +436,11 @@ exec git "$@"
 	},
 );
 
-async function workflowReplayFixture() {
-	const { root, git, commit, options, old, repository, grant } = await workflowFixture();
+async function workflowReplayFixture(shape: "ordinary" | "pilot" = "pilot") {
+	const { root, git, commit, options, old, repository, grant } = await workflowFixture(
+		"older",
+		shape,
+	);
 	commit("false");
 	const pin = {
 		root,
@@ -444,7 +451,7 @@ async function workflowReplayFixture() {
 		grant: options.grant,
 		preferenceVersion: 3,
 	};
-	const retrieve = (limit = 1) =>
+	const retrieve = (limit = 1, hostSessionId = "workflow-pilot") =>
 		buildMemoryPackWithTrace(
 			store,
 			"CI job shards true",
@@ -453,10 +460,59 @@ async function workflowReplayFixture() {
 			undefined,
 			undefined,
 			{ compressionMode: "off" },
-			{ source: "opencode", hostSessionId: "workflow-pilot" },
+			{ source: "opencode", hostSessionId },
 		);
 	return { pin, retrieve, old, options, git, grant };
 }
+
+function toggleComparisonPilot(enabled: boolean) {
+	const delivery = beginLearningDelivery(store);
+	const previous = delivery.preferences({ kind: "preferences" })?.adaptive;
+	if (!previous) throw new Error("Missing pilot preference");
+	const result = delivery.preferences({ kind: "setAdaptive", binding: previous.binding, enabled });
+	expect(result?.adaptive.enabled).toBe(enabled);
+}
+
+it("restores ordinary recall after opt-out and restart without reusing a prior comparison grant", async () => {
+	store.close();
+	const open = createComparisonPilot(directory);
+	store = open();
+	const { pin, retrieve, old, options } = await workflowReplayFixture("ordinary");
+	const history = () =>
+		store.db.prepare("SELECT * FROM project_learning_comparisons ORDER BY id").all();
+	const baseline = retrieve();
+	const ordinary = baseline.response.pack_text;
+	const saved = history();
+	expect(saved).toHaveLength(1);
+	expect(baseline.response.item_ids).toEqual([old]);
+	const before = await replayWorkflowSuccessor(store, baseline, pin);
+	expect(before?.pack.item_ids).toEqual([options.memoryId]);
+	expect(before?.pack.pack_text).not.toBe(ordinary);
+	toggleComparisonPilot(false);
+	expect(await replayWorkflowSuccessor(store, baseline, pin)).toBeNull();
+	store.close();
+	store = open();
+	const fresh = retrieve(1, "after-restart");
+	expect(fresh.response.pack_text).toBe(ordinary);
+	expect(await replayWorkflowSuccessor(store, fresh, pin)).toBeNull();
+	expect(history()).toEqual(saved);
+	toggleComparisonPilot(true);
+	const resumed = retrieve(1, "after-reenable");
+	expect(resumed.response.pack_text).toBe(ordinary);
+	expect(await replayWorkflowSuccessor(store, resumed, pin)).toBeNull();
+	const renewed = { ...pin, grant: new AbortController().signal, preferenceVersion: 5 };
+	expect(await replayWorkflowSuccessor(store, resumed, renewed)).toBeNull();
+	expect(await compareNewObservation(store, { ...options, repository: pin.repository })).toBeNull();
+	expect(options.compare).toHaveBeenCalledTimes(1);
+	expect(history()).toEqual(saved);
+	const result = await compareNewObservation(store, { ...options, ...renewed });
+	expect(result?.to.id).toBe(old);
+	expect((await replayWorkflowSuccessor(store, resumed, renewed))?.pack.item_ids).toEqual([
+		options.memoryId,
+	]);
+	expect(await replayWorkflowSuccessor(store, resumed, pin)).toBeNull();
+	expect(history()).toEqual(expect.arrayContaining(saved));
+});
 
 it.each(["competing comparison", "withdrawn alternative", "advanced checkout", "computed value"])(
 	"revalidates the earlier checkout fact after %s",
