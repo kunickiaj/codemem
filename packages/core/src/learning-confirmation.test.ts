@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { beginLearningAccess } from "./learning-access.js";
 import { beginAttemptCapture } from "./learning-attempt-capture.js";
 import * as branchSnapshots from "./learning-branch-snapshots.js";
@@ -26,6 +26,7 @@ import { beginLearningDelivery } from "./learning-delivery.js";
 import { readLocalCandidate } from "./learning-local-candidates.js";
 import { OfflineTaskRunner } from "./learning-offline-task.js";
 import { openLearningPilotStore } from "./learning-pilot-store.js";
+import { prepareViewerWorkflowShadow } from "./learning-recall-supervisor.js";
 import {
 	beginCheckoutComparison,
 	evaluateOfflineTask,
@@ -1393,16 +1394,11 @@ it("charges the last daily slot for a failed call but not a failed preflight", a
 	}
 });
 
-it.each([
-	"opt-out",
-	"edited",
-	"reranked",
-	"provider",
-	"expired",
-	"reverted",
-	"disputed",
-	"cancelled",
-])("withdraws an ordinary workflow shadow after %s", async (scenario) => {
+async function ordinaryWorkflowFixture() {
+	onTestFinished(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	});
 	const { root, git, commit } = createWorkflowRepository(directory);
 	commit("false");
 	const controller = new AbortController();
@@ -1417,16 +1413,17 @@ it.each([
 		await worker.stop();
 		expect(run).toHaveBeenCalledOnce();
 		vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
-		const baseline = await buildMemoryPackWithTraceAsync(
-			store,
-			"CI job shards true",
-			1,
-			512,
-			{},
-			{ compressionMode: "off" },
-			{ source: "opencode", hostSessionId: randomUUID() },
-		);
-		expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
+		const context = { source: "opencode", hostSessionId: randomUUID() } as const;
+		const assemble = () =>
+			buildMemoryPackWithTraceAsync(
+				store,
+				"CI job shards true",
+				1,
+				512,
+				{},
+				{ compressionMode: "off" },
+				context,
+			);
 		const pin = {
 			root,
 			repository,
@@ -1434,6 +1431,118 @@ it.each([
 			head: git("rev-parse", "HEAD"),
 			signal: controller.signal,
 		};
+		return { pin, controller, commit, earlier, newer, repository, preflight, assemble, context };
+	} finally {
+		await worker.stop();
+	}
+}
+
+it.each([
+	"current",
+	"session",
+	"checkout",
+	"opt-out",
+	"duplicate",
+	"model",
+	"pending",
+	"rating",
+	"sibling",
+	"competing",
+])("binds the ordinary workflow shadow to the Viewer attempt: %s", async (scenario) => {
+	const { pin, commit, context, assemble, preflight, repository } = await ordinaryWorkflowFixture();
+	const observe = vi.fn();
+	const snapshot = await prepareViewerWorkflowShadow(store, pin, observe);
+	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
+	const attemptId = randomUUID();
+	const sessionID = context.hostSessionId;
+	const record = snapshot?.()?.(store, { context, attemptId, sessionID, cwd: pin.root });
+	if (!record) throw new Error("Missing shadow recorder");
+	const pack = await assemble();
+	const now = new Date().toISOString();
+	const metadata = {
+		attemptId,
+		source: "opencode",
+		sourceSessionId: scenario === "session" ? randomUUID() : sessionID,
+		startedAt: now,
+		completedAt: now,
+	};
+	const outcome = recordPromptPackArtifacts(store.db, metadata, "CI job shards true", {}, pack);
+	expect(outcome).toMatchObject({ ok: true, value: { inserted: true } });
+	if (scenario === "checkout") commit("true");
+	if (scenario === "opt-out") toggleAdaptive();
+	if (scenario === "model")
+		store.db
+			.prepare(
+				"UPDATE project_learning_comparisons SET result_json=json_set(result_json,'$.reportedModel','other')",
+			)
+			.run();
+	if (scenario === "pending")
+		store.db.prepare("UPDATE project_learning_comparisons SET result_json=NULL").run();
+	if (scenario === "rating") rateWorkflow(repository);
+	if (scenario === "sibling" || scenario === "competing") addWorkflowDispute(pin, scenario);
+	if (scenario === "duplicate")
+		record(recordPromptPackArtifacts(store.db, metadata, "CI job shards true", {}, pack), pack);
+	record(outcome, pack);
+	record(outcome, pack);
+	if (scenario === "current" || scenario === "rating") {
+		expect(observe).toHaveBeenCalledExactlyOnceWith({
+			attemptId,
+			comparisonId: expect.stringMatching(/^[a-f0-9]{64}$/),
+			proofId: expect.stringMatching(/^[a-f0-9]{64}$/),
+		});
+	} else expect(observe).not.toHaveBeenCalled();
+	expect(pack.response.pack_text).toContain("continue-on-error to true");
+	expect(history).not.toHaveBeenCalled();
+	expect(preflight).toHaveBeenCalledOnce();
+});
+
+function rateWorkflow(repositoryIdentity: string) {
+	for (const rating of ["accurate", "undo"] as const) {
+		const page = reviewLearning(store, { repositoryIdentity, operation: { kind: "list" } });
+		if (!page || !("comparisons" in page) || !page.comparisons) throw new Error("Missing proposal");
+		const { id, token } = page.comparisons.proposals[0];
+		expect(
+			reviewLearning(store, {
+				repositoryIdentity,
+				operation: { kind: "rateComparison", id, token, rating },
+			}),
+		).toMatchObject({ rating: rating === "undo" ? null : rating });
+	}
+}
+
+function addWorkflowDispute(pin: { repository: string; signal: AbortSignal }, scenario: string) {
+	const records = beginComparisonStore(store, pin.repository, pin.signal);
+	const id = store.db
+		.prepare<[], string>("SELECT id FROM project_learning_comparisons")
+		.pluck()
+		.get();
+	const pair = id && records.replay(id);
+	if (!pair) throw new Error("Missing comparison");
+	const other = memory({ repository: pin.repository, text: "A separate workflow observation." });
+	const stamp = beginLearningAccess(store, pin.repository).useShadowReads((read) =>
+		read.comparisonStamp(other.id),
+	);
+	if (!stamp) throw new Error("Missing comparison stamp");
+	const endpoint = { id: other.id, rev: other.memoryRev, stamp };
+	const to = scenario === "sibling" ? pair.input.from : pair.input.to;
+	expect(records.reserve({ ...pair.input, from: endpoint, to })).toBeTruthy();
+}
+
+it.each([
+	"opt-out",
+	"edited",
+	"reranked",
+	"provider",
+	"expired",
+	"reverted",
+	"disputed",
+	"cancelled",
+])("withdraws an ordinary workflow shadow after %s", async (scenario) => {
+	const { pin, controller, commit, earlier, newer, repository, preflight, assemble } =
+		await ordinaryWorkflowFixture();
+	try {
+		const baseline = await assemble();
+		expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
 		const project = await prepareLocalWorkflowShadow(store, pin);
 		if (!project) throw new Error("Missing shadow");
 		const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
@@ -1471,7 +1580,6 @@ it.each([
 		expect(history).not.toHaveBeenCalled();
 		expect(preflight).toHaveBeenCalledOnce();
 	} finally {
-		await worker.stop();
 		vi.restoreAllMocks();
 		vi.unstubAllEnvs();
 	}
