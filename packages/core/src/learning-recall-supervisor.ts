@@ -117,11 +117,10 @@ async function prepareHost(
 	};
 }
 
+type Projection = WorkflowProjection | { pack: { pack_text: string }; candidate?: never };
+
 /** Only a live suppression grant permits replacement. Verified supplements preserve ordinary recall. */
-export function permittedRecallText(
-	projection: WorkflowProjection | { pack: { pack_text: string }; candidate?: never } | undefined,
-	suppression?: AbortSignal,
-) {
+export function permittedRecallText(projection: Projection | undefined, suppression?: AbortSignal) {
 	if (!projection) return;
 	if (projection.candidate?.action !== "supplement" && suppression?.aborted !== false) return;
 	return projection.pack.pack_text.trim();
@@ -140,7 +139,10 @@ export async function createRecallSupervisor(
 ) {
 	const read = await prepareHost(store, root, signal, schedule, workflow);
 	let generation = 0;
-	let pending: { session: string; ordinary: string; release: () => string | undefined } | undefined;
+	let pending:
+		| { session: string; ordinary: string; project: () => Projection | undefined }
+		| undefined;
+	const releases = trackReleases(suppression);
 
 	function snapshot() {
 		pending = undefined;
@@ -161,10 +163,10 @@ export async function createRecallSupervisor(
 				pending = {
 					session: sessionID,
 					ordinary: artifacts.response.pack_text.trim(),
-					release: () => {
+					project: () => {
 						if (!current()) return;
 						const projection = compare(artifacts, current);
-						if (current()) return permittedRecallText(projection, suppression);
+						if (current()) return projection;
 					},
 				};
 			};
@@ -175,21 +177,52 @@ export async function createRecallSupervisor(
 		const turn = pending;
 		pending = undefined;
 		if (!turn || turn.session !== session) return;
+		return releases.select(turn.ordinary, turn.project);
+	}
+	return { snapshot, select, diagnostics: releases.diagnostics };
+}
+
+function trackReleases(suppression?: AbortSignal) {
+	const counts = {
+		selected: 0,
+		digestMismatch: 0,
+		unavailable: 0,
+		suppressionDenied: 0,
+		replacement: 0,
+		supplement: 0,
+	};
+
+	function release(project: () => Projection | undefined) {
+		try {
+			const projection = project();
+			const text = permittedRecallText(projection, suppression);
+			if (!projection) counts.unavailable++;
+			else if (text === undefined) counts.suppressionDenied++;
+			else if (projection.candidate?.action === "supplement") counts.supplement++;
+			else counts.replacement++;
+			return text;
+		} catch {
+			// Lost ownership or unavailable evidence leaves ordinary recall intact.
+			counts.unavailable++;
+			return;
+		}
+	}
+
+	function select(ordinary: string, project: () => Projection | undefined) {
+		counts.selected++;
 		let consumed = false;
 		return {
-			ordinary: turn.ordinary,
+			ordinary,
 			release(digest: string | undefined) {
 				if (consumed) return;
 				consumed = true;
-				if (digest !== ordinaryDigest(turn.ordinary)) return;
-				try {
-					return turn.release();
-				} catch {
-					// Lost ownership or unavailable evidence leaves ordinary recall intact.
+				if (digest !== ordinaryDigest(ordinary)) {
+					counts.digestMismatch++;
 					return;
 				}
+				return release(project);
 			},
 		};
 	}
-	return { snapshot, select };
+	return { select, diagnostics: () => ({ ...counts }) };
 }

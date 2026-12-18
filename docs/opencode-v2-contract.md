@@ -132,6 +132,12 @@ generation and runs confirmed replay against current approvals and access.
 A newer pack request retires the previous selection. The harness supplies
 synthetic evidence and review decisions and records the outgoing HTTP requests.
 
+Each disposable supervisor counts selections and the result of the first
+release attempt per selection. Its in-memory diagnostics distinguish
+replacements, supplements, digest mismatches, unavailable evidence and
+denied suppression. A released candidate can still be discarded by the
+adapter. Only the recorded request shows what the local endpoint received.
+
 The disposable host must separately allow automatic suppression when it
 creates the supervisor. Without that permission, or if the host revokes it
 before release, the supervisor keeps ordinary passages. It can still add a

@@ -3093,6 +3093,72 @@ async function recordingAttempt(
 
 const recordingSurfaces = ["message", "system"] as const;
 
+function expectReleaseCounts(
+	recording: Pick<Awaited<ReturnType<typeof recordingAttempt>>, "supervisor">,
+	expected: Partial<ReturnType<typeof recording.supervisor.diagnostics>>,
+) {
+	expect(recording.supervisor.diagnostics()).toEqual({
+		selected: 1,
+		digestMismatch: 0,
+		unavailable: 0,
+		suppressionDenied: 0,
+		replacement: 0,
+		supplement: 0,
+		...expected,
+	});
+}
+
+it("counts only the first release of each supervised Viewer selection", async () => {
+	const { root, version } = vitestCheckout();
+	await reviewedCheckout(root, version);
+	setAdaptivePreference({ enabled: true });
+	const lifetime = new AbortController();
+	const supervisor = await createRecallSupervisor(store, root, lifetime.signal, undefined, {
+		suppression: lifetime.signal,
+	});
+	const app = createApp({
+		storeFactory: () => store,
+		viewerAuthority,
+		accountLink: viewerAuthority,
+		supervisedRecall: supervisor.snapshot,
+	});
+	const session = randomUUID();
+	const probe = replayProbes[0];
+	try {
+		for (const mode of ["matching", "mismatched"]) {
+			const response = await app.request(`${origin}/api/pack`, {
+				method: "POST",
+				headers: { host, origin, "Content-Type": "application/json" },
+				body: JSON.stringify({
+					context: probe.prompt,
+					project: probe.project,
+					token_budget: 512,
+					cwd: root,
+					db_path: store.dbPath,
+					identity_target: buildViewerIdentityTarget(),
+					attempt: { source: "opencode", source_session_id: session, attempt_id: randomUUID() },
+					automatic_context: { source: "opencode", host_session_id: session },
+				}),
+			});
+			expect(response.status).toBe(200);
+			const turn = supervisor.select(session);
+			if (!turn) throw new Error("Missing supervised selection");
+			const digest = createHash("sha256")
+				.update(injection.wrapInjectedContext(turn.ordinary))
+				.digest("hex");
+			if (mode === "matching") {
+				expect(turn.release(digest)).toContain(`For enable-check on vitest ${version}:`);
+			} else {
+				expect(turn.release("different")).toBeUndefined();
+			}
+			expect(turn.release(digest)).toBeUndefined();
+		}
+		expectReleaseCounts({ supervisor }, { selected: 2, replacement: 1, digestMismatch: 1 });
+	} finally {
+		lifetime.abort();
+	}
+});
+
 function changeProjectedSource(mode: (typeof workflowModes)[number]) {
 	if (mode !== "changed source" && mode !== "changed successor" && mode !== "peer successor")
 		return;
@@ -3332,6 +3398,7 @@ function expectWorkflowDelivery(
 	expectRecordedPack(outputs[1], surface, recording.ordinary());
 	if (mode === "supplement only") {
 		const original = "CI job docs-advisory sets continue-on-error to true";
+		expectReleaseCounts(recording, { supplement: 1 });
 		const added = "CI job docs sets continue-on-error to false";
 		expect(recording.ordinary()).toContain(original);
 		expect(recording.ordinary()).not.toContain(added);
@@ -3347,10 +3414,13 @@ function expectWorkflowDelivery(
 		mode === "last fresh millisecond" ||
 		mode === "renewed before selection"
 	) {
+		expectReleaseCounts(recording, { replacement: 1 });
 		expect(recording.candidate()).toContain(changed);
 		expectRecordedPack(outputs[0], surface, recording.candidate());
 		expect(JSON.stringify(outputs[0])).not.toContain("continue-on-error to true");
 	} else {
+		const denied = mode === "suppression off" || mode === "suppression revoked";
+		expectReleaseCounts(recording, denied ? { suppressionDenied: 1 } : { unavailable: 1 });
 		expect(recording.candidate()).toBe("");
 		expectRecordedPack(outputs[0], surface, recording.ordinary());
 		expect(JSON.stringify(outputs[0])).not.toContain(changed);
@@ -3413,6 +3483,26 @@ function cycleRecordingPreference(binding: string) {
 	expect(current.enabled).toBe(true);
 	expect(current.binding).not.toBe(binding);
 	return current.binding;
+}
+
+function expectedRelease(mode: string) {
+	switch (mode) {
+		case "disabled turn":
+			return {};
+		case "continuous":
+		case "release 503":
+		case "disabled during release":
+			return { replacement: 1 };
+		case "mismatched ordinary digest":
+			return { digestMismatch: 1 };
+		case "suppression off":
+		case "suppression revoked":
+			return { suppressionDenied: 1 };
+		case "superseded request":
+			return { selected: 2, unavailable: 1 };
+		default:
+			return { unavailable: 1 };
+	}
 }
 
 hostPilot.each(
@@ -3491,6 +3581,7 @@ hostPilot.each(
 				},
 			});
 			const releases = mode === "disabled turn" ? 0 : 1;
+			expectReleaseCounts(recording, expectedRelease(mode));
 			if (mode === "superseded request") {
 				expect(competing).toEqual({ status: 200, selected: true, assemblies: 2 });
 			}
