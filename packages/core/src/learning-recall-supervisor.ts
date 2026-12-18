@@ -121,8 +121,8 @@ async function prepareHost(
 	let revision = 0;
 	// A workflow grant pins its original generation. Only local checkout facts
 	// can be prepared again after the host observes a preference change.
-	async function refresh() {
-		if (pin) return;
+	async function refresh(owner: PackDeliveryStore) {
+		if (owner !== store || pin) return;
 		const attempt = ++revision;
 		prepared = undefined;
 		const nextBinding = binding();

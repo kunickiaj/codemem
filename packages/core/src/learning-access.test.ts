@@ -535,6 +535,8 @@ it.each(["advance", "off/on", "grant", "close", "abort during renewal"] as const
 		const supervisor = await createRecallSupervisor(store, pin.root, lifetime.signal, pin, {
 			schedule,
 		});
+		await supervisor.refresh(store);
+		expect(schedule).toHaveBeenCalledOnce();
 		expect(supervisor.snapshot()).toBeDefined();
 		const job = schedule.mock.calls[0]?.[1];
 		if (!job) throw new Error("Missing renewal");

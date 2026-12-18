@@ -139,8 +139,7 @@ function viewer() {
 	return createApp({ storeFactory: () => store, viewerAuthority, accountLink: viewerAuthority });
 }
 
-async function learningClient(scope: "repository" | "installation" = "repository") {
-	const app = viewer();
+async function learningClient(scope: "repository" | "installation" = "repository", app = viewer()) {
 	const session = await app.request(`${origin}/api/account/session`, { headers: { host } });
 	const headers = {
 		host,
@@ -1910,6 +1909,7 @@ async function listenForRecall(
 	const lifetime = new AbortController();
 	const app = createApp({
 		supervisedRecall: supervisor?.snapshot,
+		refreshRecall: supervisor?.refresh,
 		...(checkout && { checkoutShadow: { ...checkout, signal: lifetime.signal } }),
 		storeFactory: () => bound,
 		viewerAuthority: authority,
@@ -3128,6 +3128,22 @@ async function supervisedTurn(app: ReturnType<typeof createApp>, root: string, s
 	return response.json();
 }
 
+it("ignores a checkout refresh from a different Viewer store", async () => {
+	const { root, version } = vitestCheckout();
+	await reviewedCheckout(root, version);
+	const lifetime = new AbortController();
+	try {
+		const supervisor = await createRecallSupervisor(store, root, lifetime.signal);
+		setAdaptivePreference({ enabled: true });
+		await supervisor.refresh(frozen);
+		expect(supervisor.snapshot()).toBeUndefined();
+		await supervisor.refresh(store);
+		expect(supervisor.snapshot()).toBeDefined();
+	} finally {
+		lifetime.abort();
+	}
+});
+
 it("rechecks preferences in the same Viewer session without reviving a pending release", async () => {
 	const { root, version } = vitestCheckout();
 	await reviewedCheckout(root, version);
@@ -3135,11 +3151,22 @@ it("rechecks preferences in the same Viewer session without reviving a pending r
 	const supervisor = await createRecallSupervisor(store, root, lifetime.signal, undefined, {
 		suppression: lifetime.signal,
 	});
+	const refreshRecall = vi.fn(supervisor.refresh);
 	const app = createApp({
 		storeFactory: () => store,
 		viewerAuthority,
+		accountLink: viewerAuthority,
 		supervisedRecall: supervisor.snapshot,
+		refreshRecall,
 	});
+	const post = await learningClient("installation", app);
+	const toggle = async () => {
+		const { enabled, binding } = readAdaptivePreference();
+		refreshRecall.mockClear();
+		await post({ kind: "setAdaptive", enabled: !enabled, binding });
+		expect(refreshRecall).toHaveBeenCalledExactlyOnceWith(store);
+		await refreshRecall.mock.results[0].value;
+	};
 	const session = randomUUID();
 	const retrieve = async () => {
 		await supervisedTurn(app, root, session);
@@ -3152,18 +3179,15 @@ it("rechecks preferences in the same Viewer session without reviving a pending r
 	};
 	try {
 		expect(await retrieve()).toBeUndefined();
-		setAdaptivePreference({ enabled: true });
-		await supervisor.refresh();
+		await toggle();
 		expect((await retrieve())?.()).toContain(`For enable-check on vitest ${version}:`);
-		setAdaptivePreference({ enabled: false });
+		await toggle();
 		expect(await retrieve()).toBeUndefined();
-		setAdaptivePreference({ enabled: true });
-		await supervisor.refresh();
+		await toggle();
 		const stale = await retrieve();
 		expect(stale).toBeDefined();
-		setAdaptivePreference({ enabled: false });
-		setAdaptivePreference({ enabled: true });
-		await supervisor.refresh();
+		await toggle();
+		await toggle();
 		expect(stale?.()).toBeUndefined();
 		expect((await retrieve())?.()).toContain(`For enable-check on vitest ${version}:`);
 		const revoked = await retrieve();
