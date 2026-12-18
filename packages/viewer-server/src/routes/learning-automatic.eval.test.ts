@@ -3381,6 +3381,7 @@ hostPilot.each(
 			"withdrawn approval",
 			"release 503",
 			"disabled turn",
+			"disabled during release",
 		].map((mode) => ({
 			surface,
 			mode,
@@ -3430,6 +3431,7 @@ hostPilot.each(
 					viewer: listener.target,
 					releaseStatus: mode === "release 503" ? 503 : undefined,
 					disableAfterMarker: mode === "disabled turn",
+					disableDuringRelease: mode === "disabled during release",
 					enabled: () => readAdaptivePreference().enabled,
 					onRetryProbe: (counts) => observations.push(counts),
 				},
@@ -3442,9 +3444,10 @@ hostPilot.each(
 			if (mode === "superseded request") {
 				expect(competing).toEqual({ status: 200, selected: true, assemblies: 2 });
 			}
+			const checks = mode === "continuous" || mode === "disabled during release" ? 2 : 1;
 			expect(observations).toEqual([
-				{ offers: 1, checks: 1, releases },
-				{ offers: 2, checks: 1, releases },
+				{ offers: 1, checks, releases },
+				{ offers: 2, checks, releases },
 			]);
 			expect(outputs).toHaveLength(3);
 			const [first, retry, resumed] = outputs.map((messages) => JSON.stringify(messages));
@@ -3452,7 +3455,8 @@ hostPilot.each(
 			expect(first).not.toContain("pending-context-");
 			if (mode !== "continuous") {
 				expect(first).not.toContain(qualifier);
-				if (mode === "release 503") expect(recording.candidate()).toContain(qualifier);
+				if (mode === "release 503" || mode === "disabled during release")
+					expect(recording.candidate()).toContain(qualifier);
 				else expect(recording.candidate()).toBe("");
 				expectRecordedPack(outputs[0], surface, recording.ordinary());
 			} else {

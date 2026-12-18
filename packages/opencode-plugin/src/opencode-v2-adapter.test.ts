@@ -448,6 +448,21 @@ describe("supervised HTTP recall opt-out", () => {
 		expect(context.session.hook.mock.calls.map(([name]) => name)).not.toContain("http.request");
 	});
 
+	it("restores ordinary recall when a turn is disabled during release", async () => {
+		const { run, cleanup, release, turn } = await setup({ ordinaryText: RECALL_TEXT });
+		release.mockImplementationOnce(async () => {
+			turn.enabled = false;
+			return `${RECALL_TEXT} ✓`;
+		});
+		const input = primary();
+		await run(input);
+		turn.enabled = true;
+		await run(primary());
+		await cleanup();
+		expect(release).toHaveBeenCalledOnce();
+		expect(await input.request.text()).toBe(await primary(`prompt${RECALL_TEXT}`).request.text());
+	});
+
 	it("honors a turn disabled while reading the request body", async () => {
 		const { run, cleanup, release, turn } = await setup({ ordinaryText: RECALL_TEXT });
 		const input = primary();
