@@ -65,21 +65,30 @@ function failure(error: unknown) {
 	return "failed";
 }
 
-async function processRevision(store: Store, runtime: Runtime, repository: string, id: number) {
-	const started = performance.now();
+async function processRevision(
+	store: Store,
+	runtime: Runtime,
+	repository: string,
+	id: number,
+	beforeRetry?: (elapsedMs: number) => Promise<void>,
+) {
+	let elapsedMs = 0;
 	const attempts: ReturnType<typeof recordAttempts> = [];
 	let simulatedWaitMs = 0;
 	const wallTime = () => Date.now() + simulatedWaitMs;
 	for (let number = 1; number <= 3; number++) {
+		const started = performance.now();
 		const [attempt] = await runAttempt(store, runtime, repository, id, wallTime, number);
+		elapsedMs += performance.now() - started;
 		if (!attempt) break;
 		attempts.push(attempt);
 		if (!runtime.retryMalformed || number === 3) break;
 		if (attempt.outcome !== "invalid_json" && attempt.outcome !== "invalid_schema") break;
+		if (number === 1) await beforeRetry?.(elapsedMs);
 		// Advance the lease clock only. Real elapsed time includes provider work.
 		simulatedWaitMs += 60_000;
 	}
-	return { revision: String(id), elapsedMs: performance.now() - started, attempts };
+	return { revision: String(id), elapsedMs, attempts };
 }
 
 async function runAttempt(
@@ -280,6 +289,19 @@ export function replayPreservationWorkflows(
 	);
 }
 
+export function replayRetryWorkflows(runtime: Runtime) {
+	return isolatedCases(
+		{ ...runtime, retryMalformed: "simulate-lease-expiry" },
+		{
+			merged: "verify_assets",
+			unmerged: "check_links",
+			reverted: "package_size",
+			unrelated: "typography",
+		},
+		{ reverted: "true" },
+	);
+}
+
 export function replayActionWorkflows(runtime: Runtime) {
 	return isolatedCases(
 		runtime,
@@ -339,24 +361,52 @@ function appendDecoy(store: Store, job: string) {
 	);
 }
 
+function checkoutReader(
+	store: Store,
+	repo: ReturnType<typeof createWorkflowRepository>,
+	scenario: Scenario,
+	runtime: Runtime,
+	repository: string,
+	query: string,
+) {
+	const { root, git } = repo;
+	const { signal, grant } = runtime;
+	let head: string | undefined;
+	return async () => {
+		// Both reads use the same final checkout, even when a retry is needed.
+		if (!head && scenario === "reverted") git("revert", "--no-edit", "HEAD");
+		head ??= git("rev-parse", "HEAD");
+		const pin = { root, repository, branch: "main", head, signal, grant, preferenceVersion: 1 };
+		const output = await packs(store, pin, query);
+		const workflow = git("show", `${head}:.github/workflows/ci.yml`);
+		signal.throwIfAborted();
+		grant.throwIfAborted();
+		return { output, workflow };
+	};
+}
+
 async function runFixture(
 	runtime: Runtime,
 	scenario: Scenario,
 	isolatedJob?: string,
 	initial = "true",
 ) {
-	const { directory, signal, grant, provider, requestedModel } = runtime;
+	const { directory, signal, provider, requestedModel } = runtime;
 	const job = isolatedJob ?? jobs[scenario];
 	const query = scenario === "smoke" ? "CI job shards true" : `CI job ${job} continue-on-error`;
 	const repo = createWorkflowRepository(directory, job, initial);
-	const { root, git } = repo;
-	const repository = await gitIdentity(root, signal);
+	const repository = await gitIdentity(repo.root, signal);
 	if (!repository) throw new Error("missing_fixture_identity");
 	const store = openLearningPilotStore();
 	try {
 		ensureMemorySourceIdentitySchema(store.db);
 		store.db.exec("INSERT INTO local_adaptive_learning VALUES (1,1,1)");
 		const revisions = [];
+		const readCheckout = checkoutReader(store, repo, scenario, runtime, repository, query);
+		let firstPass: { elapsedMs: number; output: Awaited<ReturnType<typeof packs>> } | undefined;
+		const capture = async (elapsedMs: number) => {
+			firstPass = { elapsedMs, output: (await readCheckout()).output };
+		};
 		for (const [i, body] of corpus(scenario, job, initial).entries()) {
 			if (isolatedJob && i === 1) {
 				appendDecoy(store, job);
@@ -364,23 +414,18 @@ async function runFixture(
 			}
 			if (i === 2) change(repo, scenario, initial);
 			const { id, at } = append(store, repository, body, i + 1);
-			revisions.push({ at, ...(await processRevision(store, runtime, repository, id)) });
+			const revision = await processRevision(
+				store,
+				runtime,
+				repository,
+				id,
+				isolatedJob && i === 2 ? capture : undefined,
+			);
+			revisions.push({ at, ...revision });
 		}
-		if (scenario === "reverted") git("revert", "--no-edit", "HEAD");
-		const pin = {
-			root,
-			repository,
-			branch: "main",
-			head: git("rev-parse", "HEAD"),
-			signal,
-			grant,
-			preferenceVersion: 1,
-		};
-		const output = await packs(store, pin, query);
-		const workflow = git("show", `${pin.head}:.github/workflows/ci.yml`);
-		signal.throwIfAborted();
-		grant.throwIfAborted();
+		const { output, workflow } = await readCheckout();
 		return {
+			firstPass,
 			provider,
 			requestedModel,
 			query,

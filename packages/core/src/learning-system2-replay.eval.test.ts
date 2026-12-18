@@ -9,12 +9,14 @@ import {
 	replayHeldOutWorkflows,
 	replayIsolatedWorkflows,
 	replayPreservationWorkflows,
+	replayRetryWorkflows,
 	replaySyntheticWorkflow,
 } from "./learning-system2-replay.eval.js";
 import {
 	scoreHeldOutWorkflows,
 	scoreIsolatedWorkflows,
 	scorePreservationWorkflows,
+	scoreRetryWorkflows,
 } from "./learning-workflow-outcomes.eval.js";
 
 let directory: string;
@@ -266,6 +268,36 @@ it("does not count an earlier reservation as a retry if the second preflight fai
 	).rejects.toThrow("comparison_reservation_mismatch");
 	expect(run).toHaveBeenCalledTimes(1);
 });
+
+it("grades the first pack before retry and the final pack from the same provider sequence", async () => {
+	const { runtime, run } = fixture();
+	const invalid = new InvalidComparisonReply(metadata, "invalid_text");
+	const answer = { proposal, ...metadata };
+	run
+		.mockResolvedValueOnce(answer)
+		.mockRejectedValueOnce(invalid)
+		.mockResolvedValueOnce(answer)
+		.mockRejectedValueOnce(invalid)
+		.mockRejectedValueOnce(invalid)
+		.mockRejectedValueOnce(invalid)
+		.mockResolvedValueOnce({ ...answer, proposal: { ...proposal, kind: "unrelated" } });
+	const runs = await replayRetryWorkflows(runtime);
+	expect(run).toHaveBeenCalledTimes(7);
+	expect(runs.map((row) => row.simulatedWaitMs)).toEqual([0, 60000, 120000, 0]);
+	const { first, eventual } = scoreRetryWorkflows(runs);
+	expect(first.tasks.map((t) => t.probes.provider)).toEqual([1, 1, 1, 1]);
+	expect(eventual.tasks.map((t) => t.probes.provider)).toEqual([1, 2, 3, 1]);
+	expect(first.tasks.map((t) => t.adaptive.useful)).toEqual([1, 0, 0, 1]);
+	expect(eventual.tasks.map((t) => t.adaptive.useful)).toEqual([1, 1, 0, 1]);
+	expect(eventual.tasks[2]?.trials.relationships.exhausted).toBe(1);
+	expect(first.tasks[2]?.trials.relationships.exhausted).toBe(0);
+	const retry = runs[1];
+	if (!retry?.firstPass) throw new Error("missing snapshot");
+	retry.firstPass.output.batch += " changed";
+	expect(() => scoreRetryWorkflows(runs)).toThrow("changed_retry_baseline");
+	retry.firstPass = undefined;
+	expect(() => scoreRetryWorkflows(runs)).toThrow("unverified_retry_snapshot");
+}, 15000);
 
 it("records malformed replies and preserves ordinary recall", async () => {
 	const { runtime, run } = fixture();
