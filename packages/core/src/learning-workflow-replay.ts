@@ -1,6 +1,9 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { beginLearningAccess } from "./learning-access.js";
 import { readLearningBranchHistory } from "./learning-branch-snapshots.js";
-import { workflowSuccessor } from "./learning-comparison-verification.js";
+import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
+import { type BranchHistory, workflowSuccessor } from "./learning-comparison-verification.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
 	buildLearningShadowPack,
@@ -132,7 +135,17 @@ export async function replayWorkflowSuccessor(
 	const request = { ...runtime, signal: AbortSignal.any([runtime.signal, runtime.grant]) };
 	if (request.signal.aborted || baseline.response.items.length > 32) return null;
 	const history = await readLearningBranchHistory(request);
-	if (!history || request.signal.aborted || !store.db.open || store.db.inTransaction) return null;
+	if (!history) return null;
+	return projectWorkflow(store, baseline, request, history);
+}
+
+function projectWorkflow(
+	store: PackDeliveryStore,
+	baseline: PackArtifacts,
+	request: Request,
+	history: BranchHistory,
+) {
+	if (request.signal.aborted || !store.db.open || store.db.inTransaction) return null;
 	return beginLearningAccess(store, request.repository).useShadowReads((read) => {
 		const rows = ordinaryRows(baseline, read);
 		if (!rows) return null;
@@ -154,4 +167,74 @@ export async function replayWorkflowSuccessor(
 		if (!pack || request.signal.aborted) return null;
 		return { pack, seedId: seed.id, candidate, branch: request.branch, head: request.head };
 	});
+}
+
+function currentPilot(store: PackDeliveryStore, request: Request) {
+	if (request.signal.aborted || !store.db.open || store.db.inTransaction) return false;
+	return (
+		store.db
+			.prepare("SELECT version FROM local_adaptive_learning WHERE id=1 AND enabled=1")
+			.pluck()
+			.get() === request.preferenceVersion
+	);
+}
+
+// Disposable repositories have a plain, loose main ref. Reject symbolic or
+// packed indirection so a ref update cannot escape the watched paths.
+function workflowInputs(root: string) {
+	try {
+		return looseMainInputs(root);
+	} catch {
+		// A disappearing or inaccessible checkout cannot supply current facts.
+		return;
+	}
+}
+
+function looseMainInputs(root: string) {
+	const git = join(root, ".git");
+	const directories = [git, join(git, "refs"), join(git, "refs/heads")];
+	const files = [join(git, "HEAD"), join(git, "refs/heads/main"), join(git, "config")];
+	if (!directories.every((path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory()))
+		return;
+	if (!files.every((path) => lstatSync(path, { throwIfNoEntry: false })?.isFile())) return;
+	const excluded = [
+		"commondir",
+		"config.worktree",
+		"objects/info/alternates",
+		"shallow",
+		"packed-refs",
+		"reftable",
+	].map((name) => join(git, name));
+	if (excluded.some((path) => lstatSync(path, { throwIfNoEntry: false }))) return;
+	return { directory: root, paths: [...directories, ...files, ...excluded] };
+}
+
+/** Prepare Git evidence off the prompt path. Only the private pilot may use this projection. */
+export async function prepareWorkflowReplay(store: PackDeliveryStore, runtime: Request) {
+	if (!isComparisonPilotStore(store) || runtime.branch !== "main") return null;
+	const request = { ...runtime, signal: AbortSignal.any([runtime.signal, runtime.grant]) };
+	if (!currentPilot(store, request)) return null;
+	const inputs = workflowInputs(request.root);
+	if (!inputs) return null;
+	const evidence = createCheckoutEvidence();
+	let history: BranchHistory | null = null;
+	const facts = await evidence.refresh(inputs, async () => {
+		if (readFileSync(join(request.root, ".git/refs/heads/main"), "utf8") !== `${request.head}\n`)
+			return null;
+		history = await readLearningBranchHistory(request);
+		return history ? { repositoryIdentity: request.repository, version: request.head } : null;
+	});
+	if (!facts || !currentPilot(store, request)) return null;
+	const current = () => currentPilot(store, request) && evidence.read(request.root) === facts;
+	return (baseline: PackArtifacts) => {
+		if (
+			!history ||
+			!baseline.response.rendered_items?.length ||
+			baseline.response.items.length > 32 ||
+			!current()
+		)
+			return null;
+		const result = projectWorkflow(store, baseline, request, history);
+		return current() ? result : null;
+	};
 }
