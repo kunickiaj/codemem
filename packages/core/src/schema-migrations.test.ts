@@ -181,6 +181,23 @@ it("schedules only already queued pointers when adding local candidate selection
 	).toEqual([{ memory_id: 1, ranked: 0, earlier_id: null }]);
 });
 
+it("orders existing rankings before new searches without reusing a deleted position", () => {
+	discoveryBeforeRechecks();
+	applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 19));
+	db.exec(`INSERT INTO local_learning_discovery(id,preference,owner,started_at,after_id)
+		VALUES(1,1,'fixture','2026-01-01',1);
+		UPDATE local_learning_pending SET ranked=1`);
+	const through20 = SCHEMA_MIGRATIONS.slice(0, 20);
+	expect(applySchemaMigrations(db, through20)).toEqual([20]);
+	expect(applySchemaMigrations(db, through20)).toEqual([]);
+	const order = db.prepare("SELECT rank_order FROM local_learning_pending").pluck();
+	expect(order.get()).toBe(1);
+	db.exec(`DELETE FROM local_learning_pending;
+		INSERT INTO local_learning_pending(memory_id,revision,owner_stamp) VALUES (1,2,'fixture');
+		UPDATE local_learning_pending SET ranked=1`);
+	expect(order.get()).toBe(2);
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",
