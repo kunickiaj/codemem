@@ -21,6 +21,7 @@ import { buildViewerIdentityTarget, type CheckoutComparison, MemoryStore } from 
 import { serve } from "@hono/node-server";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beginLearningAccess } from "../../../core/src/learning-access.js";
 import {
 	beginAttemptCapture,
 	matchesTaskCapture,
@@ -3121,6 +3122,7 @@ const workflowModes = [
 	"current",
 	"advanced",
 	"revoked",
+	"lost replacement access",
 	"changed source",
 	"changed successor",
 	"peer successor",
@@ -3129,6 +3131,23 @@ const workflowModes = [
 ] as const;
 
 type WorkflowMode = (typeof workflowModes)[number];
+
+function loseReplacementAccess(repository: string) {
+	const visible = () =>
+		beginLearningAccess(store, repository).useShadowReads((read) => [
+			read.memory(1)?.rev,
+			read.memory(3)?.rev,
+		]);
+	expect(visible()).toEqual([1, 1]);
+	const changed = store.db
+		.prepare(
+			"UPDATE memory_items SET actor_id = 'other-synthetic-actor' WHERE id = 3 AND actor_id = ? RETURNING rev",
+		)
+		.get(store.actorId);
+	expect(changed).toEqual({ rev: 1 });
+	expect(store.db.prepare("SELECT 1 FROM project_learning_comparisons").get()).toBeUndefined();
+	expect(visible()).toEqual([1, undefined]);
+}
 
 function expectWorkflowJudgment(mode: WorkflowMode) {
 	const pairs = store.db
@@ -3186,6 +3205,7 @@ async function recordScheduledWorkflow(
 				const release = await recording.select(session);
 				if (mode === "advanced") repo.commit("true");
 				if (mode === "revoked") grant.abort();
+				if (mode === "lost replacement access") loseReplacementAccess(workflow.repository);
 				return release;
 			},
 		});
@@ -3207,10 +3227,9 @@ async function recordScheduledWorkflow(
 			expectRecordedPack(outputs[0], surface, recording.ordinary());
 		}
 		expectRecordedPack(outputs[1], surface, recording.ordinary());
-		if (failure) {
+		if (failure || mode === "lost replacement access")
 			expect(JSON.stringify(outputs[0])).not.toContain(changed);
-			expectWorkflowJudgment(mode);
-		}
+		if (failure) expectWorkflowJudgment(mode);
 		expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
 		expect(JSON.stringify(outputs)).not.toContain("pending-context-");
 	} finally {
