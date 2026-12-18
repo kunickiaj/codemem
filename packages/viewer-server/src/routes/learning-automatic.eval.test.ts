@@ -3077,10 +3077,12 @@ function cycleRecordingPreference(binding: string) {
 
 hostPilot.each(
 	recordingSurfaces.flatMap((surface) =>
-		["continuous", "off/on", "changed manifest", "withdrawn approval"].map((mode) => ({
-			surface,
-			mode,
-		})),
+		["continuous", "off/on", "changed manifest", "withdrawn approval", "release 503"].map(
+			(mode) => ({
+				surface,
+				mode,
+			}),
+		),
 	),
 )(
 	"rejects the original selection on adapter retry with $mode on $surface",
@@ -3112,6 +3114,7 @@ hostPilot.each(
 				},
 				adapter: {
 					viewer: listener.target,
+					releaseStatus: mode === "release 503" ? 503 : undefined,
 					enabled: () => readAdaptivePreference().enabled,
 					onRetryProbe: (counts) => observations.push(counts),
 				},
@@ -3130,7 +3133,8 @@ hostPilot.each(
 			expect(first).not.toContain("pending-context-");
 			if (mode !== "continuous") {
 				expect(first).not.toContain(qualifier);
-				expect(recording.candidate()).toBe("");
+				if (mode === "release 503") expect(recording.candidate()).toContain(qualifier);
+				else expect(recording.candidate()).toBe("");
 				expectRecordedPack(outputs[0], surface, recording.ordinary());
 			} else {
 				expect(first).toContain(qualifier);

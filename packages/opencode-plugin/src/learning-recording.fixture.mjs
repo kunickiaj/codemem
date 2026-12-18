@@ -58,6 +58,7 @@ export default Plugin.define({
 			const marker = `pending-context-${crypto.randomUUID()}`;
 			turns.set(sessionID, {
 				sessionID, marker, surface,
+				ordinaryText: part.text,
 				get enabled() {
 					probe.checks++;
 					return true;

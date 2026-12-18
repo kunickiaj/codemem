@@ -256,7 +256,7 @@ const capturePrompt = (sessionID: string, id: string, directory?: string) => ({
 	},
 });
 
-describe("supervised HTTP recall", () => {
+function supervisedHttpFixture() {
 	const endpoint = "http://127.0.0.1:12345/chat/completions";
 	const marker = `pending-context-${crypto.randomUUID()}`;
 	const content = `prompt[codemem context]\n${marker}`;
@@ -271,10 +271,23 @@ describe("supervised HTTP recall", () => {
 		};
 	}
 
-	async function setup(enabled: boolean) {
+	async function setup({
+		enabled = true,
+		ordinaryText,
+	}: {
+		enabled?: boolean;
+		ordinaryText?: string;
+	} = {}) {
 		const { context } = makeContext([]);
 		const release = vi.fn(async () => `${RECALL_TEXT} ✓`);
-		const turn = { sessionID: "session", surface: "message", marker, enabled, release };
+		const turn = {
+			sessionID: "session",
+			surface: "message",
+			marker,
+			enabled,
+			release,
+			ordinaryText,
+		};
 		const cleanup = await adapter.createOpenCodeV2Adapter({
 			createRuntime: async () => makeRuntime(),
 			supervisedHttpRecall: { endpoint, take: () => turn },
@@ -283,7 +296,11 @@ describe("supervised HTTP recall", () => {
 		if (!run) throw new Error("Missing HTTP hook");
 		return { run, cleanup, release };
 	}
+	return { setup, primary, content, endpoint, marker };
+}
 
+describe("supervised HTTP recall", () => {
+	const { setup, primary, content, endpoint, marker } = supervisedHttpFixture();
 	it("does not register an HTTP hook at standard startup", async () => {
 		const { context } = makeContext([]);
 		const cleanup = await adapter.createOpenCodeV2Adapter({
@@ -296,7 +313,7 @@ describe("supervised HTTP recall", () => {
 	it.each(["off", "session", "endpoint", "duplicate", "auxiliary", "disposed", "error"])(
 		"withholds the candidate on %s",
 		async (reason) => {
-			const { run, cleanup, release } = await setup(reason !== "off");
+			const { run, cleanup, release } = await setup({ enabled: reason !== "off" });
 			const input = primary(
 				reason === "duplicate" ? content.repeat(2) : content,
 				reason === "endpoint" ? `${endpoint}?other` : endpoint,
@@ -313,10 +330,54 @@ describe("supervised HTTP recall", () => {
 		},
 	);
 
+	it.each(["error", "empty", "invalid", "marker"])(
+		"restores ordinary recall once on %s",
+		async (reason) => {
+			const ordinary = `${RECALL_TEXT} 你好`;
+			const { run, cleanup, release } = await setup({ ordinaryText: ordinary });
+			if (reason === "error") release.mockRejectedValueOnce(new Error("unavailable"));
+			if (reason === "empty") release.mockResolvedValueOnce("[codemem context]\n ");
+			if (reason === "invalid") release.mockResolvedValueOnce("invalid");
+			if (reason === "marker") release.mockResolvedValueOnce(`[codemem context]\n${marker}`);
+			const input = primary();
+			const retry = primary();
+			const original = retry.request;
+			await run(input);
+			await run(retry);
+			await cleanup();
+			const body = await input.request.text();
+			expect(body).toBe(await primary(`prompt${ordinary}`).request.text());
+			expect(input.request.headers.get("content-length")).toBe(String(Buffer.byteLength(body)));
+			expect(retry.request).toBe(original);
+			expect(release).toHaveBeenCalledOnce();
+		},
+	);
+
+	it.each(["replaced", "aborted", "disposed"])(
+		"skips fallback when the request is %s",
+		async (reason) => {
+			const { run, cleanup, release } = await setup({ ordinaryText: RECALL_TEXT });
+			const input = primary();
+			const controller = new AbortController();
+			input.request = new Request(input.request, { signal: controller.signal });
+			const expected = reason === "replaced" ? primary("other").request : input.request;
+			release.mockImplementationOnce(async () => {
+				if (reason === "replaced") input.request = expected;
+				if (reason === "aborted") controller.abort();
+				if (reason === "disposed") await cleanup();
+				throw new Error("unavailable");
+			});
+			await run(input);
+			if (reason !== "disposed") await cleanup();
+			expect(release).toHaveBeenCalledOnce();
+			expect(input.request).toBe(expected);
+		},
+	);
+
 	it.each(["endpoint", "session", "encoding"])(
 		"keeps the matching turn after an unrelated request (%s)",
 		async (reason) => {
-			const { run, cleanup, release } = await setup(true);
+			const { run, cleanup, release } = await setup();
 			const unrelated = primary(content, reason === "endpoint" ? `${endpoint}?other` : endpoint);
 			if (reason === "session") unrelated.sessionID = "other";
 			if (reason === "encoding") unrelated.request.headers.set("content-encoding", "gzip");
@@ -333,7 +394,7 @@ describe("supervised HTTP recall", () => {
 	);
 
 	it("replaces only the outgoing copy once and counts UTF-8 bytes", async () => {
-		const { run, cleanup, release } = await setup(true);
+		const { run, cleanup, release } = await setup();
 		const input = primary();
 		const retry = primary();
 		const original = input.request;
