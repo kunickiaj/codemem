@@ -25,23 +25,28 @@ function usableContext(text, marker) {
     text.slice(prefix.length).trim().length > 0 && !text.includes(marker);
 }
 
-async function releaseContext(turn) {
+async function releaseContext(turn, { enabled }) {
   // The supervisor snapshots the ordinary part before inserting this turn's marker.
   const { ordinaryText, marker } = turn;
-  try {
-    const text = await turn.release();
-    if (usableContext(text, marker)) return text;
-  } catch {
-    // Never log the release error: it can include request contents.
+  if (enabled) {
+    try {
+      const text = await turn.release();
+      if (usableContext(text, marker)) return text;
+    } catch {
+      // Never log the release error: it can include request contents.
+    }
   }
   if (usableContext(ordinaryText, marker)) return ordinaryText;
 }
 
 async function releaseRequest(input, turn, signal) {
   const request = input.request;
-  const replace = replaceContext(await request.clone().text(), turn);
-  if (!replace || signal.aborted || request.signal.aborted) return;
-  const text = await releaseContext(turn);
+  const raw = await request.clone().text();
+  if (signal.aborted || request.signal.aborted || input.request !== request) return;
+  const enabled = turn.enabled === true;
+  const replace = replaceContext(raw, turn);
+  if (!replace) return;
+  const text = await releaseContext(turn, { enabled });
   if (!text || signal.aborted ||
       request.signal.aborted || input.request !== request) return;
   const body = replace(text);
@@ -70,7 +75,7 @@ export function registerHttpRecall(context, { endpoint, take }, signal) {
       const turn = take(input.sessionID);
       if (!turn || turn.sessionID !== input.sessionID || consumed.has(turn)) return;
       consumed.add(turn);
-      if (turn.enabled === true) await releaseRequest(input, turn, signal);
+      await releaseRequest(input, turn, signal);
     } catch {
       // Leave the original request intact. Never log a request or its contents.
     }

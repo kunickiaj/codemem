@@ -126,8 +126,10 @@ after those moves. These tests use isolated providers and databases.
 
 Only the local evaluation harness registers the HTTP hook. It saves the
 ordinary context as `ordinaryText` before replacing the outgoing part with
-a unique marker. If release fails or returns unusable text, the hook restores
-that ordinary context on the matching request. It consumes the turn once,
+a unique marker. If the supervisor disables the turn after insertion, the hook
+restores ordinary context on the matching request without requesting the
+adaptive text. It also restores ordinary context if release fails or returns
+unusable text. It consumes the turn once,
 even on failure. It leaves cancelled or replaced requests alone.
 
 ## Supervised checkout discovery

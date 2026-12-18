@@ -3077,12 +3077,17 @@ function cycleRecordingPreference(binding: string) {
 
 hostPilot.each(
 	recordingSurfaces.flatMap((surface) =>
-		["continuous", "off/on", "changed manifest", "withdrawn approval", "release 503"].map(
-			(mode) => ({
-				surface,
-				mode,
-			}),
-		),
+		[
+			"continuous",
+			"off/on",
+			"changed manifest",
+			"withdrawn approval",
+			"release 503",
+			"disabled turn",
+		].map((mode) => ({
+			surface,
+			mode,
+		})),
 	),
 )(
 	"rejects the original selection on adapter retry with $mode on $surface",
@@ -3115,6 +3120,7 @@ hostPilot.each(
 				adapter: {
 					viewer: listener.target,
 					releaseStatus: mode === "release 503" ? 503 : undefined,
+					disableAfterMarker: mode === "disabled turn",
 					enabled: () => readAdaptivePreference().enabled,
 					onRetryProbe: (counts) => observations.push(counts),
 				},
@@ -3123,9 +3129,10 @@ hostPilot.each(
 					return messages;
 				},
 			});
+			const releases = mode === "disabled turn" ? 0 : 1;
 			expect(observations).toEqual([
-				{ offers: 1, checks: 1, releases: 1 },
-				{ offers: 2, checks: 1, releases: 1 },
+				{ offers: 1, checks: 1, releases },
+				{ offers: 2, checks: 1, releases },
 			]);
 			expect(outputs).toHaveLength(3);
 			const [first, retry, resumed] = outputs.map((messages) => JSON.stringify(messages));
