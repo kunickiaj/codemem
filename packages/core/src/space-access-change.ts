@@ -6,8 +6,7 @@
  * bound to the key pinned for a paired device. A membership that is current but has no
  * retained proof yet is pending: sync skips it now and can include it after the next
  * refresh, so it counts toward who gains and never toward who already had access.
- * Per-pairing Project filters are not applied, so a listed device is one that can receive
- * the memories, from this device or from another member.
+ * An outgoing filter rules out this sender only. Other members may forward copies.
  *
  * A private memory filed in a shared Space reaches no other device, so the counts say how
  * many of the memories are private and the device lists apply to the rest.
@@ -23,6 +22,7 @@ import {
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
+import { effectiveSyncProjectFilters, syncProjectAllowedByFilters } from "./sync-replication.js";
 
 export interface SpaceAccessDevice {
 	device_id: string;
@@ -40,10 +40,12 @@ export interface SpaceAccessChange {
 	 * the new one. Null when they were not counted.
 	 */
 	private_memory_count: number | null;
-	/** Members of the new Space that are not members of the old one. */
+	/** Devices gaining direct delivery, including pending memberships. */
 	gaining_devices: SpaceAccessDevice[];
-	/** Members of the old Space that are not members of the new one. */
+	/** Devices losing direct delivery. */
 	losing_devices: SpaceAccessDevice[];
+	/** Peers this device cannot send the Project to in either Space. */
+	filtered_devices?: SpaceAccessDevice[];
 	/** True when either Space has a member besides this device. */
 	shared_with_others: boolean;
 	/**
@@ -52,15 +54,13 @@ export interface SpaceAccessChange {
 	 * device lists can then be incomplete.
 	 */
 	members_known: boolean;
-	/**
-	 * False when some memory that moves does not go to the members of the Space it is
-	 * filed in, which takes a personal Space on one side of the move. The device lists
-	 * then do not say which devices receive the memories.
-	 */
+	/** False when direct delivery alone cannot determine the audience. */
 	recipients_known: boolean;
 }
 
 export interface SpaceAccessChangeInput {
+	/** Null means unassigned. Omitted for mixed or uncounted Projects. */
+	projectName?: string | null;
 	fromScopeId: string;
 	toScopeId: string;
 	/** This device, which is left out of both lists. Read from the store when omitted. */
@@ -191,6 +191,7 @@ export function spaceAccessChangeFacts(change: SpaceAccessChange): unknown[] {
 		change.shared_with_others,
 		change.members_known,
 		change.recipients_known,
+		...(change.filtered_devices ? [change.filtered_devices.map((device) => device.device_id)] : []),
 	];
 }
 
@@ -200,6 +201,27 @@ function clampedPrivateCount(input: SpaceAccessChangeInput): number | null {
 	return Math.max(0, Math.min(input.privateMemoryCount, input.memoryCount));
 }
 
+function directRecipients(db: Database, members: SpaceMembers, input: SpaceAccessChangeInput) {
+	const peers = [...members.receiving, ...members.pending];
+	const filtered: string[] = [];
+	let uncertain = false;
+	const allowed = (peer: string) => {
+		const filters = effectiveSyncProjectFilters(db, peer);
+		if (input.projectName === undefined) {
+			if (filters.include.length || filters.exclude.length) uncertain = true;
+			return true;
+		}
+		if (syncProjectAllowedByFilters(input.projectName, filters)) return true;
+		filtered.push(peer);
+		// Even a filtered peer may already hold a copy it can forward.
+		if (peers.length > 1) uncertain = true;
+		return false;
+	};
+	const receiving = members.receiving.filter(allowed);
+	const pending = members.pending.filter(allowed);
+	return { receiving, pending, uncertain, filtered };
+}
+
 export function spaceAccessChange(db: Database, input: SpaceAccessChangeInput): SpaceAccessChange {
 	const self = input.localDeviceId ?? localDeviceId(db);
 	const from = spaceMembers(db, input.fromScopeId, self);
@@ -207,9 +229,13 @@ export function spaceAccessChange(db: Database, input: SpaceAccessChangeInput): 
 	const names = deviceNames(db);
 	const named = (deviceIds: readonly string[]): SpaceAccessDevice[] =>
 		deviceIds.map((deviceId) => ({ device_id: deviceId, name: names.get(deviceId) ?? null }));
-	const hadAccess = new Set(from.receiving);
+	const before = directRecipients(db, from, input);
+	const after = directRecipients(db, to, input);
+	const hadAccess = new Set(before.receiving);
 	// A pending member of the new Space can start receiving after the next refresh.
-	const canReceiveNew = new Set([...to.receiving, ...to.pending]);
+	const canReceiveNew = new Set([...after.receiving, ...after.pending]);
+	const onlyPrivate = input.memoryCount != null && input.memoryCount === input.privateMemoryCount;
+	const filtered = [...new Set([...before.filtered, ...after.filtered])].sort();
 	return {
 		from_scope_id: input.fromScopeId,
 		to_scope_id: input.toScopeId,
@@ -218,10 +244,14 @@ export function spaceAccessChange(db: Database, input: SpaceAccessChangeInput): 
 		gaining_devices: named(
 			[...canReceiveNew].filter((deviceId) => !hadAccess.has(deviceId)).sort(),
 		),
-		losing_devices: named(from.receiving.filter((deviceId) => !canReceiveNew.has(deviceId))),
-		shared_with_others: hadAccess.size > 0 || canReceiveNew.size > 0,
+		losing_devices: named(before.receiving.filter((deviceId) => !canReceiveNew.has(deviceId))),
+		...(filtered.length && !onlyPrivate && !input.reachDiffers
+			? { filtered_devices: named(filtered) }
+			: {}),
+		shared_with_others: from.receiving.length + to.receiving.length + to.pending.length > 0,
 		members_known: from.known && to.known,
-		recipients_known: !input.reachDiffers,
+		recipients_known:
+			!input.reachDiffers && (onlyPrivate || !(before.uncertain || after.uncertain)),
 	};
 }
 
@@ -299,6 +329,14 @@ function lossSentence(change: SpaceAccessChange): string {
 }
 
 function membershipSentence(change: SpaceAccessChange): string {
+	if (change.filtered_devices?.length) {
+		const direct = `Project filters prevent this device from sending to ${deviceList(change.filtered_devices)}.`;
+		if (!change.recipients_known) {
+			return `${direct} Review whether another device can forward these memories.`;
+		}
+		if (!change.members_known) return `${direct} Other devices may also be affected.`;
+		return direct;
+	}
 	if (!change.recipients_known) {
 		return "This device can't tell which devices receive these memories.";
 	}

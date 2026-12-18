@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-10
 
-**Status:** Accepted
+**Status:** Accepted, amended 2026-12-17 to focus Phase 4 on Space audiences
 
 **Amends:** [ADR 0007](0007-one-sync-and-sharing-model-per-concept.md) (Decisions 1, 2, and 3, and the alternative "Keep Spaces as an advanced user choice")
 
@@ -20,10 +20,10 @@ device, and it would not have stopped a new device from receiving everything
 its owner has.
 
 This ADR keeps Space as the unit a person manages. A Space holds Projects and
-lists who receives them. One Project can add a recipient of its own. A person
-sorts their devices into groups, and a new device receives nothing from that
-person's Spaces until it is placed. Every change to who receives something is
-shown before it applies.
+lists who receives them. Projects with different audiences belong in different
+Spaces. Owners group their devices. Team access can include new devices
+automatically, and Sharing shows when it does. Before access changes, people
+see which devices will gain or lose access and why.
 
 The 0.51 retirement of Spaces is withdrawn. Space and device group join the
 four concepts of ADR 0007 Decision 1. The rest of ADR 0007 stands: who can
@@ -102,8 +102,8 @@ These are the defects this ADR has to remove.
   devices is private, and it stops being private when the owner adds someone.
   Nothing is converted or recreated.
 - ADR 0007 Decision 1 gains two rows. Spaces are managed in Sharing. Device
-  groups are managed with devices. Which screen holds the controls for one
-  Project's recipients is left to the screen design.
+  groups are managed with devices. Sharing shows which devices can receive
+  each Project and where a pairing filter still limits delivery.
 
 ### 2. A Project is in at most one Space
 
@@ -117,24 +117,14 @@ These are the defects this ADR has to remove.
 - A coordinator group's default Space becomes an ordinary Space. The
   preference that named a default is removed.
 
-### 3. One Project can add recipients of its own
+### 3. A Project inherits its Space's audience
 
-- An extra adds a person, a Team, a device, or a device group for one Project.
-  It never removes a recipient that the Space has. A Project that needs fewer
-  recipients than its Space moves to another Space.
-- The Project stays listed in its Space, marked with its extras.
-- A Project with an extra gets a boundary of its own, stored as the
-  `managed_project` scope that ADR 0007 introduced. Its members are the
-  Space's audience plus the extras. The per-Project move shipped in 0.50.4
-  puts it there.
-- That move needs every device in the Space on 0.50.4 or later. In a Space
-  with an older device, extras are unavailable, and the Viewer names the
-  device. The move also has to work on a device connected to two coordinator
-  groups (`codemem-qqx6v`).
-- Whether a Project's memories sit on the Space's boundary or on its own is an
-  implementation detail and has no screen.
-- Projects that the opt-in move already put on their own boundaries are placed
-  in a Space with the same audience. No memories move back.
+- If a Project needs more or fewer recipients, choose a Space with that
+  audience or create one. Review the access change before moving the Project.
+- Phase 4 defers extra recipients on individual Projects. A second audience
+  would require keeping two sets of permissions in sync for every Space edit.
+- Existing `managed_project` scopes keep their grants and exclusions. No
+  automatic conversion moves their memories or changes their recipients.
 
 ### 4. Devices are grouped by their owner
 
@@ -144,10 +134,12 @@ These are the defects this ADR has to remove.
   expands a Team to its members' devices.
 - A new device receives nothing through device groups or device entries until
   its owner puts it in a group or adds it to a Space.
-- Access through a Team still follows the Team's device mode from ADR 0005
-  Section 2. A Team that reviews devices does not reach a new device until it
-  is included. A Team that includes all of a member's devices reaches it at
-  once.
+- New Teams include devices their members enroll without a second approval,
+  as specified in ADR 0005 Section 2. Existing Teams keep their mode,
+  including explicit device review. Show automatic inclusion on the Team,
+  in affected Spaces, and before adding such a Team to a Space. Explain that
+  a new device can gain access through the Team before its owner places it
+  in a group.
 - Changing a group, or a Space's audience, changes which devices receive
   memories. It needs the admin secret, as ADR 0007 Decision 4 requires.
 - Codemem does not infer whether a device is personal or employer-owned. A
@@ -160,24 +152,25 @@ These are the defects this ADR has to remove.
 
 ### 5. Recipients attach to the Space
 
-- A Team's or a person's access is recorded on the Space, or on one Project as
-  an extra. Admission reads the same record. A device is never refused a Space
-  because of one Project inside it.
+- Record a Team's or a person's access on the Space. Admission reads the same
+  record. A missing Project grant cannot block admission to the Space.
 - A Space can be shared with several Teams and with people who belong to none
   of them.
-- A recipient from outside the Space's coordinator group joins by invitation
-  and receives that Space only. They do not see the group's Teams, members, or
-  other devices. A Space invitation, and a Team from another group as a
-  recipient, both need a new protocol and a security review before
-  implementation.
+- Defer invitations and Team sharing across coordinator groups. They need
+  a separate protocol and security review to limit access to the invited Space.
 
 ### 6. Every change to access is shown before it applies
 
 - Before a change applies, the Viewer and the CLI list each device, person,
   and Team that gains or loses memories, with counts.
-- A change that alters nobody's access applies without a prompt.
+- Compare effective access before and after the change. Apply each sender's
+  Project filters in the direction sync uses. If one sender blocks a Project
+  but another can forward it, show that the recipient can still receive it.
+  Distinguish future delivery from copies already received.
+- If evidence is missing, show what is unknown and hold the affected change
+  for review. Only a verified unchanged audience can skip confirmation.
 - This covers moving a Project between Spaces, editing an audience, editing a
-  device group, adding or removing an extra, and any bulk reassignment.
+  device group, changing Team device coverage, and any bulk reassignment.
 - A path that changes a memory's Space without this review is a defect.
 
 ### 7. 0.51 does not retire Spaces
@@ -186,10 +179,26 @@ These are the defects this ADR has to remove.
   (`codemem-lvgba.57.1`), retiring emptied older scopes (`codemem-lvgba.57`),
   and deleting the older scope kinds.
 - Kept from ADR 0007 Decision 3: approving a join request grants nothing.
-- The Space-to-Project move stops being an upgrade step. It remains the
-  mechanism behind Decision 3, one Project at a time.
+- The optional Space-to-Project move is unnecessary for upgrades, Space
+  audience edits and Team admission.
 - A Space is the unit that older clients already sync, so a Space with an
   older device keeps working.
+
+## Phase 4 acceptance
+
+1. Show an existing Space's Projects, effective recipients and remaining
+   filter exceptions. Preview an audience edit with gains, losses and counts.
+   Verify that sync enforces the approved edit.
+2. Share an existing Space containing two Projects with an existing Team
+   that reviews devices. An eligible device receives both without individual
+   Project grants. A device outside the audience receives neither.
+3. Separately, verify an owner-only Project reaches the intended devices.
+   An excluded device holding an old copy cannot forward it to another
+   excluded device. Check snapshot and incremental sync, including legacy
+   fallback after restart. Unrelated sharing must continue.
+
+An owner-only test cannot prove Team admission. Neither test requires
+converting every Space or retiring unrelated sync paths.
 
 ## Not decided here
 
@@ -205,8 +214,8 @@ These are the defects this ADR has to remove.
   ADR 0005 Section 2 requires that an owner can add a device without an
   admin's approval, so removing the mode depends on the same self-service
   route.
-- **The sync cost of many boundaries.** Each extra adds a boundary, and the
-  cost per sync pass has not been measured.
+- **Extra recipients on one Project.** Revisit this if separate Spaces
+  prove impractical for recurring sharing needs.
 - **Screen design.** It has its own brief.
 
 ## Consequences
@@ -216,18 +225,14 @@ These are the defects this ADR has to remove.
 - The unit on the screen is the unit sync enforces.
 - No install has to move its history before a release.
 - A Space with a device on an older version keeps syncing.
-- A Project identity defect cannot change who receives a memory inside a
-  Space.
-- An employer-owned or shared machine receives only what its owner placed it
-  on.
+- Owners can see whether a device receives a Project through a group,
+  direct membership or a Team, and where filters narrow delivery.
 
 ### Negative
 
-- A Project is stored in one of two ways, on its Space's boundary or on its
-  own. The code has to keep both equivalent for the person using it.
-- The number of Spaces grows with the number of distinct audiences, because an
-  extra can only add.
-- Extras wait for every device in a Space to reach 0.50.4.
+- Each distinct audience can require a separate Space, even for one Project.
+- Existing Project grants and pairing filters still need enforcement until
+  an approved change replaces them.
 - This reverses a direction that 0.50 documented. The user guide and upgrade
   notes that describe moving Spaces into Projects need rewriting, and Space
   management needs screens in Sharing.
@@ -243,10 +248,11 @@ release on devices their owner may not control. ADR 0007 also leaves two of
 the defects above in place: nothing shows which Spaces a device belongs to,
 and a change to a Project's Space does not say who gains what.
 
-### Spaces with no per-Project recipients
+### Add recipients to individual Projects in Phase 4
 
-Rejected. Sharing one repository with one person is common, and it would force
-a new Space for each exception.
+Deferred. Sharing one repository with one more person may require another
+Space. That cost affects the exception. Maintaining a second audience would
+complicate every membership change, including removals.
 
 ### Projects only, with saved audiences a person applies to each Project
 
