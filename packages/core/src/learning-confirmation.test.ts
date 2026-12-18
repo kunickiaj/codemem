@@ -1099,6 +1099,31 @@ const localCandidates = () =>
 		)
 		.all();
 
+it.each([0, 1000])(
+	"revisits newer rankings when a repository arrives after %i ms",
+	async (delay) => {
+		vi.useFakeTimers();
+		toggleAdaptive();
+		const late = memory({ text: "Run cobalt compiler tests on Linux.", repository: "" });
+		await vi.advanceTimersByTimeAsync(1000);
+		const newer = memory({ text: "Run cobalt compiler tests on Windows." });
+		const worker = createProjectLearningMaintenance(store);
+		try {
+			worker.start();
+			await vi.advanceTimersByTimeAsync(delay);
+			if (delay) expect(localCandidates()).toEqual([{ memory_id: newer.id, earlier_id: null }]);
+			store.db
+				.prepare(`UPDATE sessions SET metadata_json=? WHERE id=(
+			SELECT session_id FROM memory_items WHERE id=?)`)
+				.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: REPO }), late.id);
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(localCandidates()).toContainEqual({ memory_id: newer.id, earlier_id: late.id });
+		} finally {
+			await worker.stop();
+		}
+	},
+);
+
 it("selects only earlier local observations from the same opt-in and repository", async () => {
 	vi.useFakeTimers();
 	const text = "Run the cobalt compiler checks on every platform.";

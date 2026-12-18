@@ -110,7 +110,8 @@ Each pass ranks one queued observation against up to 16 earlier IDs from the
 same repository and opt-in. The worker checks the current preference, owner,
 revision, access and erasure before comparing words. It stores the best matching
 ID, if any, without copying text. Removing that candidate from the queue
-schedules a new search.
+schedules a new search. When an earlier observation joins the queue late,
+reconsider the next 16 IDs in the same repository and opt-in.
 Word overlap cannot verify a relationship. Any later use must check both sources
 again and obtain separate permission before sending evidence to a provider.
 

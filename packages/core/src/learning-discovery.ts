@@ -1,6 +1,6 @@
 import { beginLearningAccess } from "./learning-access.js";
 import { discoveryOwner } from "./learning-delivery.js";
-import { rankPendingObservation } from "./learning-local-candidates.js";
+import { rankPendingObservation, revisitNewerRankings } from "./learning-local-candidates.js";
 import { eligibleObservation } from "./learning-observation-comparison.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import { isTransientSqliteBusy } from "./maintenance-jobs.js";
@@ -35,6 +35,7 @@ function queueCandidate(
 			.prepare(`INSERT INTO local_learning_pending(memory_id,revision,owner_stamp)
 			VALUES (?,?,?)`)
 			.run(row.id, row.rev, read.ownerStamp);
+		revisitNewerRankings(store, read.ownerStamp, row.id);
 	});
 }
 

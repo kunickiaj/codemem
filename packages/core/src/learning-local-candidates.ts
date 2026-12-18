@@ -7,6 +7,18 @@ import { repositoryIdentitySql } from "./project.js";
 type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
 type Pointer = { memory_id: number; revision: number; owner_stamp: string };
 type Pending = Pointer & { repository: string | null };
+const candidateWindow = 16;
+
+export function revisitNewerRankings(store: PackDeliveryStore, owner: string, id: number) {
+	// Only the next window of IDs can now see this earlier observation.
+	store.db
+		.prepare(`UPDATE local_learning_pending SET ranked=0, earlier_id=NULL
+		WHERE ranked=1 AND memory_id IN (
+			SELECT memory_id FROM local_learning_pending WHERE owner_stamp=? AND memory_id>?
+			ORDER BY memory_id LIMIT ${candidateWindow}
+		)`)
+		.run(owner, id);
+}
 
 function currentObservation(read: Reads, pointer: Pointer, since: number) {
 	if (pointer.owner_stamp !== read.ownerStamp) return;
@@ -26,7 +38,7 @@ function selectEarlier(
 		.prepare<[string, number], Pointer & { updated_at: string }>(`
 		SELECT p.memory_id,p.revision,p.owner_stamp,m.updated_at FROM local_learning_pending p
 		JOIN memory_items m ON m.id=p.memory_id AND m.rev=p.revision
-		WHERE p.owner_stamp=? AND p.memory_id < ? ORDER BY p.memory_id DESC LIMIT 16`)
+		WHERE p.owner_stamp=? AND p.memory_id < ? ORDER BY p.memory_id DESC LIMIT ${candidateWindow}`)
 		.all(read.ownerStamp, newer.id);
 	const words = terms(newer);
 	let best: number | null = null;
