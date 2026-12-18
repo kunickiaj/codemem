@@ -99,6 +99,13 @@ before queuing it and revisits local observations that lacked a repository when
 their session records one. Each pass can check eight edits and eight new local
 observations. Replicated rows do not count against the local limit.
 
+Only successful edits schedule a recheck. If SQLite skips an edit, the original
+pending revision stays in place. For sessions without a repository, keep up to
+1,024 waiting IDs per device, preferring the highest memory IDs. This limits
+growth from sessions outside repositories. Older IDs that fall out of this
+queue no longer qualify for late discovery. The limit does not affect source
+memories or ready edits. Reassigning a known repository discards queued work.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send

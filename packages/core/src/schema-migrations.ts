@@ -709,6 +709,45 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				END;`);
 		},
 	},
+	{
+		id: 18,
+		name: "local_learning_queue_lifetime",
+		up(db) {
+			const trimWaiting = `DELETE FROM local_learning_rechecks WHERE memory_id IN (
+				SELECT memory_id FROM local_learning_rechecks WHERE waiting=1
+				ORDER BY memory_id DESC LIMIT -1 OFFSET 1024
+			);`;
+			db.exec(`
+				${trimWaiting}
+				CREATE TRIGGER local_learning_limit_waiting AFTER INSERT ON local_learning_rechecks
+				WHEN NEW.waiting=1
+				BEGIN
+					${trimWaiting}
+				END;
+				-- A skipped UPDATE OR IGNORE could leave both the original pending
+				-- revision and a recheck from step 17's BEFORE trigger.
+				DELETE FROM local_learning_rechecks WHERE waiting=0 AND EXISTS (
+					SELECT 1 FROM local_learning_pending p WHERE p.memory_id=local_learning_rechecks.memory_id
+				);
+				DROP TRIGGER local_learning_recheck_edit;
+				DROP TRIGGER local_learning_refresh_pending;
+				-- Move the pointer in one trigger, only after the row actually changed.
+				CREATE TRIGGER local_learning_recheck_edit AFTER UPDATE OF
+					id, rev, active, deleted_at, session_id, actor_id, origin_device_id, scope_id,
+					import_key, visibility, body_text, title ON memory_items
+				BEGIN
+					INSERT INTO local_learning_rechecks(memory_id,waiting)
+					SELECT memory_id,0 FROM local_learning_pending WHERE memory_id=OLD.id
+					ON CONFLICT(memory_id) DO NOTHING;
+					DELETE FROM local_learning_pending WHERE memory_id=OLD.id;
+					DELETE FROM local_learning_rechecks WHERE memory_id=OLD.id AND
+						(NEW.active IS NOT 1 OR NEW.deleted_at IS NOT NULL OR NEW.id IS NOT OLD.id
+						 OR NEW.session_id IS NOT OLD.session_id OR NEW.actor_id IS NOT OLD.actor_id
+						 OR NEW.origin_device_id IS NOT OLD.origin_device_id OR NEW.scope_id IS NOT OLD.scope_id
+						 OR NEW.import_key IS NOT OLD.import_key);
+				END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
