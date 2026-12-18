@@ -213,6 +213,21 @@ it("scores missing and stale settings against batch separately for each new task
 	});
 }, 15000);
 
+it("checks follow-up settings against their own Git histories and rejects mixed cohorts", async () => {
+	const { runtime } = fixture();
+	const results = await replayPreservationWorkflows(runtime, "follow-up");
+	expect(() => scorePreservationWorkflows(results)).toThrow("unexpected_workflow_tip");
+	const report = scorePreservationWorkflows(results, "follow-up");
+	expect(report.tasks).toHaveLength(4);
+	for (const task of report.tasks) {
+		expect(task).toMatchObject({
+			batch: { useful: 1 },
+			probes: { provider: 1, rendered: 1 },
+			disclosures: { provider: 0, ordinary: 0, batch: 0, adaptive: 0 },
+		});
+	}
+}, 15000);
+
 it("records malformed replies and preserves ordinary recall", async () => {
 	const { runtime, run } = fixture();
 	run.mockRejectedValueOnce(new InvalidComparisonReply(metadata, "invalid_text"));
