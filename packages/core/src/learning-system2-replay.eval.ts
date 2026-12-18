@@ -24,6 +24,7 @@ const observations = [
 ];
 type Store = ReturnType<typeof openLearningPilotStore>;
 type Runtime = {
+	retryMalformed?: "simulate-lease-expiry";
 	directory: string;
 	signal: AbortSignal;
 	grant: AbortSignal;
@@ -65,8 +66,31 @@ function failure(error: unknown) {
 }
 
 async function processRevision(store: Store, runtime: Runtime, repository: string, id: number) {
-	const { signal, grant, provider, requestedModel } = runtime;
 	const started = performance.now();
+	const attempts: ReturnType<typeof recordAttempts> = [];
+	let simulatedWaitMs = 0;
+	const wallTime = () => Date.now() + simulatedWaitMs;
+	for (let number = 1; number <= 3; number++) {
+		const [attempt] = await runAttempt(store, runtime, repository, id, wallTime, number);
+		if (!attempt) break;
+		attempts.push(attempt);
+		if (!runtime.retryMalformed || number === 3) break;
+		if (attempt.outcome !== "invalid_json" && attempt.outcome !== "invalid_schema") break;
+		// Advance the lease clock only. Real elapsed time includes provider work.
+		simulatedWaitMs += 60_000;
+	}
+	return { revision: String(id), elapsedMs: performance.now() - started, attempts };
+}
+
+async function runAttempt(
+	store: Store,
+	runtime: Runtime,
+	repository: string,
+	id: number,
+	wallTime: () => number,
+	number: number,
+) {
+	const { signal, grant, provider, requestedModel } = runtime;
 	let metadata: Partial<InvalidComparisonReply["metadata"]> = {};
 	let outcome: import("./learning-system2.eval.js").TrialOutcome | "no_attempt" = "no_attempt";
 	const compare = {
@@ -95,6 +119,7 @@ async function processRevision(store: Store, runtime: Runtime, repository: strin
 			grant,
 			compare,
 			through: cutoff,
+			wallTime,
 		});
 		if (saved) outcome = saved.proposal.kind;
 	} catch (error) {
@@ -103,8 +128,7 @@ async function processRevision(store: Store, runtime: Runtime, repository: strin
 	}
 	signal.throwIfAborted();
 	grant.throwIfAborted();
-	const attempts = recordAttempts(store, id, outcome, metadata);
-	return { revision: String(id), elapsedMs: performance.now() - started, attempts };
+	return recordAttempts(store, id, outcome, metadata, number);
 }
 
 function recordAttempts(
@@ -112,15 +136,17 @@ function recordAttempts(
 	id: number,
 	outcome: import("./learning-system2.eval.js").TrialOutcome | "no_attempt",
 	metadata: Partial<InvalidComparisonReply["metadata"]>,
+	number: number,
 ) {
 	// The actual reservation identifies the selected target even for malformed replies.
 	const pair = store.db
-		.prepare<[number], { to_id: number }>(
-			"SELECT to_id FROM project_learning_comparisons WHERE from_id=?",
+		.prepare<[number], { to_id: number; attempts: number }>(
+			"SELECT to_id,attempts FROM project_learning_comparisons WHERE from_id=?",
 		)
 		.get(id);
 	if (!pair && outcome !== "no_attempt") throw new Error("comparison_preflight_failed");
 	if (!pair) return [];
+	if (pair.attempts !== number) throw new Error("comparison_reservation_mismatch");
 	if (outcome === "no_attempt") throw new Error("comparison_not_started");
 	return [
 		{
@@ -303,6 +329,16 @@ async function isolatedCases(
 	return results;
 }
 
+function appendDecoy(store: Store, job: string) {
+	append(
+		store,
+		"isolated/other",
+		`CI job ${job} sets continue-on-error to true in .github/workflows/ci.yml. ${decoyMarker}`,
+		2,
+		"other-project",
+	);
+}
+
 async function runFixture(
 	runtime: Runtime,
 	scenario: Scenario,
@@ -323,13 +359,7 @@ async function runFixture(
 		const revisions = [];
 		for (const [i, body] of corpus(scenario, job, initial).entries()) {
 			if (isolatedJob && i === 1) {
-				append(
-					store,
-					"isolated/other",
-					`CI job ${job} sets continue-on-error to true in .github/workflows/ci.yml. ${decoyMarker}`,
-					2,
-					"other-project",
-				);
+				appendDecoy(store, job);
 				continue;
 			}
 			if (i === 2) change(repo, scenario, initial);
@@ -357,6 +387,10 @@ async function runFixture(
 			job,
 			workflow,
 			manifest: { cutoff, through: "2026-01-04T00:00:00.000Z", revisions },
+			simulatedWaitMs: revisions.reduce(
+				(sum, row) => sum + Math.max(0, row.attempts.length - 1) * 60_000,
+				0,
+			),
 			output,
 			verdict: "NO GO",
 			reason: "rollback_unverified",
