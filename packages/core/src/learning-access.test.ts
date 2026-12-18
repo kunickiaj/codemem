@@ -30,9 +30,11 @@ import {
 	isLearningPilotStore,
 	openLearningPilotStore,
 } from "./learning-pilot-store.js";
+import { createRecallSupervisor } from "./learning-recall-supervisor.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import * as subscriptions from "./learning-subscription.js";
 import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
+import * as workflowReplay from "./learning-workflow-replay.js";
 import { prepareWorkflowReplay, replayWorkflowSuccessor } from "./learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
@@ -507,6 +509,76 @@ it.each(["advance", "checkout", "grant", "off/on", "withdraw", "close"] as const
 		expect(options.compare).toHaveBeenCalledOnce();
 	},
 );
+
+it.each(["advance", "off/on", "grant", "close", "abort during renewal"] as const)(
+	"stops background workflow renewal on %s",
+	async (change) => {
+		const { pin, git, grant, options } = await workflowReplayFixture();
+		const lifetime = new AbortController();
+		const cancel = vi.fn();
+		const schedule = vi.fn((_delay: number, _job: () => Promise<void>) => cancel);
+		const supervisor = await createRecallSupervisor(
+			store,
+			pin.root,
+			lifetime.signal,
+			pin,
+			schedule,
+		);
+		expect(supervisor.snapshot()).toBeDefined();
+		const job = schedule.mock.calls[0]?.[1];
+		if (!job) throw new Error("Missing renewal");
+		const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
+		switch (change) {
+			case "advance":
+				git("commit", "--allow-empty", "-qm", "Advance main");
+				pin.head = git("rev-parse", "HEAD");
+				break;
+			case "off/on":
+				toggleComparisonPilot(false);
+				toggleComparisonPilot(true);
+				break;
+			case "grant":
+				grant.abort();
+				expect(cancel).toHaveBeenCalledOnce();
+				break;
+			case "close":
+				store.close();
+				break;
+			case "abort during renewal":
+				history.mockImplementationOnce(async () => {
+					lifetime.abort();
+					return null;
+				});
+				break;
+		}
+		await job();
+		expect(supervisor.snapshot()).toBeUndefined();
+		expect(schedule).toHaveBeenCalledOnce();
+		expect(history).toHaveBeenCalledTimes(change === "abort during renewal" ? 1 : 0);
+		expect(options.compare).toHaveBeenCalledOnce();
+		lifetime.abort();
+	},
+);
+
+it("does not reschedule a successful renewal if its grant expires before publication", async () => {
+	const { pin, grant } = await workflowReplayFixture();
+	const schedule = vi.fn((_delay: number, _job: () => Promise<void>) => vi.fn());
+	const supervisor = await createRecallSupervisor(store, pin.root, pin.signal, pin, schedule);
+	const job = schedule.mock.calls[0]?.[1];
+	if (!job) throw new Error("Missing renewal");
+	const prepare = workflowReplay.prepareWorkflowReplay;
+	const renewed = vi
+		.spyOn(workflowReplay, "prepareWorkflowReplay")
+		.mockImplementationOnce(async (...args) => {
+			const replay = await prepare(...args);
+			grant.abort();
+			return replay;
+		});
+	await job();
+	expect(renewed).toHaveResolvedWith(expect.any(Function));
+	expect(schedule).toHaveBeenCalledOnce();
+	expect(supervisor.snapshot()).toBeUndefined();
+});
 
 it("rejects a ref that changes after reading history but before preparation completes", async () => {
 	const { pin, git } = await workflowReplayFixture();

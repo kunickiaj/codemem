@@ -3057,11 +3057,12 @@ it("restores ordinary recall in a fresh session after opt-out without reviving a
 async function recordingAttempt(
 	root: string,
 	workflow?: Parameters<typeof createRecallSupervisor>[3],
+	schedule?: Parameters<typeof createRecallSupervisor>[4],
 ) {
 	const bound = store;
 	const trace = vi.spyOn(bound, "buildMemoryPackWithTraceAsync");
 	const lifetime = new AbortController();
-	const supervisor = await createRecallSupervisor(bound, root, lifetime.signal, workflow);
+	const supervisor = await createRecallSupervisor(bound, root, lifetime.signal, workflow, schedule);
 	let ordinary = "";
 	let candidate = "";
 	async function select(session: string) {
@@ -3126,6 +3127,8 @@ const workflowModes = [
 	"last fresh millisecond",
 	"expired attempt",
 	"expired checkout",
+	"renewed before selection",
+	"renewed after selection",
 	"changed source",
 	"changed successor",
 	"peer successor",
@@ -3134,6 +3137,36 @@ const workflowModes = [
 ] as const;
 
 type WorkflowMode = (typeof workflowModes)[number];
+
+function workflowRenewal(mode: WorkflowMode) {
+	if (mode !== "renewed before selection" && mode !== "renewed after selection") return;
+	const start = Math.floor(performance.now());
+	const time = vi.spyOn(performance, "now").mockReturnValue(start);
+	let next: (() => Promise<void>) | undefined;
+	return {
+		schedule(delay: number, job: () => Promise<void>) {
+			expect(delay).toBe(45_000);
+			expect(next).toBeUndefined();
+			next = job;
+			return () => {
+				next = undefined;
+			};
+		},
+		async advance() {
+			if (!next) throw new Error("Missing workflow renewal");
+			const job = next;
+			next = undefined;
+			time.mockReturnValue(start + 45_000);
+			await job();
+			expect(next).toBeDefined();
+			time.mockReturnValue(start + 60_000);
+		},
+		stopped() {
+			time.mockRestore();
+			expect(next).toBeUndefined();
+		},
+	};
+}
 
 function workflowReleaseClock(mode: WorkflowMode) {
 	if (
@@ -3232,10 +3265,12 @@ async function recordScheduledWorkflow(
 	const change = changeProjectedSource(mode);
 	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
 	const clock = workflowReleaseClock(mode);
-	const recording = await recordingAttempt(repo.root, workflow);
+	const renewal = workflowRenewal(mode);
+	const recording = await recordingAttempt(repo.root, workflow, renewal?.schedule);
 	clock?.prepared();
 	try {
 		expect(history).toHaveBeenCalledOnce();
+		if (mode === "renewed before selection") await renewal?.advance();
 		const { outputs } = await probeRollback(directory, surface, {
 			root: repo.root,
 			prompt: "CI job shards true",
@@ -3246,6 +3281,7 @@ async function recordScheduledWorkflow(
 			},
 			async select(session) {
 				const release = await recording.select(session);
+				if (mode === "renewed after selection") await renewal?.advance();
 				if (mode === "advanced") repo.commit("true");
 				if (mode === "revoked") grant.abort();
 				if (mode === "lost replacement access") loseReplacementAccess(workflow.repository);
@@ -3257,11 +3293,15 @@ async function recordScheduledWorkflow(
 			expect(change).toHaveBeenCalledWith(mode === "changed source" ? 1 : 3);
 			expect(change).toHaveReturnedWith(1);
 		}
-		expect(history).toHaveBeenCalledOnce();
+		expect(history).toHaveBeenCalledTimes(renewal ? 2 : 1);
 		expect(outputs).toHaveLength(3);
 		expect(recording.ordinary()).toContain("continue-on-error to true");
 		const changed = "CI job shards sets continue-on-error to false";
-		if (mode === "current" || mode === "last fresh millisecond") {
+		if (
+			mode === "current" ||
+			mode === "last fresh millisecond" ||
+			mode === "renewed before selection"
+		) {
 			expect(recording.candidate()).toContain(changed);
 			expectRecordedPack(outputs[0], surface, recording.candidate());
 			expect(JSON.stringify(outputs[0])).not.toContain("continue-on-error to true");
@@ -3278,6 +3318,7 @@ async function recordScheduledWorkflow(
 		recording.stop();
 		recording.trace.mockRestore();
 		await recording.listener.close();
+		renewal?.stopped();
 	}
 }
 

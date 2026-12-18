@@ -140,6 +140,12 @@ checkout stamps without running Git or inference. Only a verified workflow
 setting can replace the ordinary passage. A changed ref or revoked grant
 restores ordinary recall. This test uses a local recording endpoint.
 
+The disposable workflow supervisor schedules a fresh check of the same
+commit after 45 seconds. Each request keeps the evidence it started with.
+At 60 seconds that evidence expires, even if a later check succeeded. A
+failed check stops renewal. Changing the pinned commit or turning learning
+off and back on requires a new supervisor.
+
 Only the local evaluation harness registers the HTTP hook. The adapter calls
 `prepare(sessionID)` for the latest user's ordinary recall. The supervisor
 can decline or return a function that accepts the turn synchronously. The
