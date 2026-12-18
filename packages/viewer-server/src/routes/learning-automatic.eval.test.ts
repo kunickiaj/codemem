@@ -1887,9 +1887,15 @@ function preserveHttpConstructors() {
 
 async function listenForRecall(
 	bound: MemoryStore,
-	snapshot?: RuntimeSnapshot,
-	checkout?: Omit<CheckoutShadowOptions, "signal">,
-	supervisor?: Awaited<ReturnType<typeof createRecallSupervisor>>,
+	{
+		snapshot,
+		checkout,
+		supervisor,
+	}: {
+		snapshot?: RuntimeSnapshot;
+		checkout?: Omit<CheckoutShadowOptions, "signal">;
+		supervisor?: Awaited<ReturnType<typeof createRecallSupervisor>>;
+	} = {},
 ) {
 	const { home, config } = isolateRecall();
 	const host = "127.0.0.1";
@@ -1904,6 +1910,7 @@ async function listenForRecall(
 		accountLink: authority,
 	});
 	const requests: string[] = [];
+	let original: Request | undefined;
 	const allowed = new Set(["/api/prompt-pack-profile", "/api/pack", "/api/prompt-pack-ledger"]);
 	if (checkout) allowed.add("/api/checkout-shadow");
 	const restore = preserveHttpConstructors();
@@ -1914,6 +1921,7 @@ async function listenForRecall(
 		async fetch(request) {
 			const path = new URL(request.url).pathname;
 			if (!allowed.has(path)) return new Response(null, { status: 404 });
+			if (supervisor && path === "/api/pack") original ??= request.clone();
 			if (snapshot && path === "/api/pack") await captureRuntimeAttempt(request, bound, snapshot);
 			const response = await app.fetch(request);
 			requests.push(`${path} ${response.status}`);
@@ -1931,6 +1939,19 @@ async function listenForRecall(
 	return {
 		target: { home, port, db: bound.dbPath, config },
 		requests,
+		async compete() {
+			if (!original) throw new Error("Missing original pack request");
+			const body = await original.json();
+			body.attempt.attempt_id = randomUUID();
+			body.attempt.request_id = randomUUID();
+			const response = await fetch(original.url, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+			await response.arrayBuffer();
+			return response.status;
+		},
 		async close() {
 			lifetime.abort();
 			try {
@@ -2151,7 +2172,7 @@ hostPilot.each([
 			if (session === events.owner()) assembled.resolve();
 		});
 		const events = runtimeEvents(manager, replay.sample);
-		const listener = await listenForRecall(store, replay.capture);
+		const listener = await listenForRecall(store, { snapshot: replay.capture });
 		try {
 			const { outputs } = await probeCheckoutAdapter(
 				directory,
@@ -2228,11 +2249,13 @@ hostPilot.each(
 		const fixture = await catalogCheckout("testing", "host", probe);
 		vi.useRealTimers();
 		const comparisons: CheckoutComparison[] = [];
-		const listener = await listenForRecall(store, undefined, {
-			create: createViewerShadow,
-			sample: vi.fn(),
-			onComparison(result) {
-				comparisons.push(result);
+		const listener = await listenForRecall(store, {
+			checkout: {
+				create: createViewerShadow,
+				sample: vi.fn(),
+				onComparison(result) {
+					comparisons.push(result);
+				},
 			},
 		});
 		try {
@@ -2315,7 +2338,10 @@ hostPilot.each([
 		vi.useRealTimers();
 		const pilot = viewerAttemptPilot(scenario);
 		const { replay } = pilot;
-		const listener = await listenForRecall(store, pilot.snapshot, pilot.checkout);
+		const listener = await listenForRecall(store, {
+			snapshot: pilot.snapshot,
+			checkout: pilot.checkout,
+		});
 		try {
 			const outputs = await viewerAdapter(listener, fixture.member, probe, "retry");
 			compareDeliveries(pilot.session());
@@ -2376,19 +2402,21 @@ hostPilot.each(
 		const sample = vi.fn();
 		const onBound = vi.fn();
 		const stopped = vi.fn();
-		const listener = await listenForRecall(store, undefined, {
-			onBound,
-			create(bound, location) {
-				const shadow = createViewerShadow(bound, location);
-				if (!shadow) return;
-				const stop = shadow.manager.stop;
-				shadow.manager.stop = () => {
-					stopped();
-					stop();
-				};
-				return shadow;
+		const listener = await listenForRecall(store, {
+			checkout: {
+				onBound,
+				create(bound, location) {
+					const shadow = createViewerShadow(bound, location);
+					if (!shadow) return;
+					const stop = shadow.manager.stop;
+					shadow.manager.stop = () => {
+						stopped();
+						stop();
+					};
+					return shadow;
+				},
+				sample,
 			},
-			sample,
 		});
 		try {
 			await viewerAdapter(listener, fixture.cwd, replayProbes[0], delivery);
@@ -2515,7 +2543,7 @@ hostPilot.each(["natural", "blocked", "direct", "workspace", "excluded"] as cons
 		const fixture = await setupRegistration(scenario);
 		vi.useRealTimers();
 		const pilot = setupPilot(fixture, scenario);
-		const listener = await listenForRecall(store, pilot.capture);
+		const listener = await listenForRecall(store, { snapshot: pilot.capture });
 		try {
 			const { control, shadow, outputs } = await probeCheckoutAdapter(
 				directory,
@@ -3028,6 +3056,7 @@ async function recordingAttempt(root: string) {
 	let ordinary = "";
 	let candidate = "";
 	async function select(session: string) {
+		expect(trace).toHaveBeenCalledOnce();
 		const turn = supervisor.select(session);
 		if (!turn) throw new Error("Missing host attempt");
 		ordinary = turn.ordinary;
@@ -3037,9 +3066,10 @@ async function recordingAttempt(root: string) {
 			return { text: candidate || ordinary, singleUse: !!candidate };
 		};
 	}
-	const listener = await listenForRecall(bound, undefined, undefined, supervisor);
+	const listener = await listenForRecall(bound, { supervisor });
 	return {
 		listener,
+		supervisor,
 		select,
 		trace,
 		ordinary: () => ordinary,
@@ -3098,6 +3128,7 @@ hostPilot.each(
 		const recording = await recordingAttempt(root);
 		const { listener } = recording;
 		const observations: unknown[] = [];
+		let competing: { status: number; selected: boolean; assemblies: number } | undefined;
 		const prompt = replayProbes[0].prompt;
 		try {
 			const { outputs } = await probeRollback(directory, surface, {
@@ -3107,10 +3138,11 @@ hostPilot.each(
 					const release = await recording.select(session);
 					if (mode === "stopped supervisor") recording.stop();
 					if (mode === "superseded request") {
-						await fetch(`http://127.0.0.1:${listener.target.port}/api/pack`, {
-							method: "POST",
-							body: "{}",
-						});
+						competing = {
+							status: await listener.compete(),
+							selected: !!recording.supervisor.select(session),
+							assemblies: recording.trace.mock.calls.length,
+						};
 					}
 					if (mode === "off/on") binding = cycleRecordingPreference(binding);
 					if (mode === "withdrawn approval") await viewerDecision(pair, "withdraw", scope);
@@ -3135,6 +3167,9 @@ hostPilot.each(
 				},
 			});
 			const releases = mode === "disabled turn" ? 0 : 1;
+			if (mode === "superseded request") {
+				expect(competing).toEqual({ status: 200, selected: true, assemblies: 2 });
+			}
 			expect(observations).toEqual([
 				{ offers: 1, checks: 1, releases },
 				{ offers: 2, checks: 1, releases },
