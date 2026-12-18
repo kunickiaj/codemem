@@ -79,7 +79,8 @@ and generate hooks stay isolated. Both the default message surface and legacy
 The standard OpenCode 2 plugin does not run checkout discovery. Only
 [supervised evaluations](docs/opencode-v2-contract.md#supervised-checkout-discovery)
 can opt in through a local viewer or a custom adapter factory. Discovery
-does not affect recall. In a separate loopback test, the adapter restores
+does not affect recall. In a separate loopback test, the adapter stages a
+one-use marker only on the outgoing copy of the context. It restores
 ordinary recall if the supervisor disables a pending turn or cannot deliver
 the selected context.
 

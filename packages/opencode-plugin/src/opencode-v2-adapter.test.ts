@@ -299,6 +299,114 @@ function supervisedHttpFixture() {
 	return { setup, primary, content, endpoint, marker };
 }
 
+describe("supervised HTTP recall staging", () => {
+	const { endpoint } = supervisedHttpFixture();
+
+	it("keeps a changed system part when preparation finishes", async () => {
+		const runtime = makeRecallRuntime();
+		const transform = runtime.transformMessages.getMockImplementation();
+		if (!transform) throw new Error("Missing recall transform");
+		runtime.transformMessages.mockImplementation(async (input, output) => {
+			await transform(input, output);
+			return { applied: true, surface: "system" };
+		});
+		const fixture = makeContext();
+		const system: Array<{ text: string }> = [];
+		const accept = vi.fn(() => true);
+		const prepare = vi.fn(async () => {
+			const part = system.at(-1);
+			if (!part) throw new Error("Missing system recall");
+			part.text = "changed";
+			return accept;
+		});
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => runtime,
+			supervisedHttpRecall: { endpoint, prepare, take: () => undefined },
+		})(fixture.context);
+		try {
+			await fixture.invokeContext({
+				sessionID: "session",
+				messages: [userMessage("latest", "prompt")],
+				system,
+			});
+			expect(system.at(-1)?.text).toBe("changed");
+			expect(accept).not.toHaveBeenCalled();
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it.each([
+		"ready",
+		"declined",
+		"failed",
+		"changed",
+		"moved",
+		"duplicate",
+		"session",
+		"refused",
+	] as const)("stages only the current outgoing copy when preparation is %s", async (mode) => {
+		const runtime = makeRecallRuntime();
+		const fixture = makeContext();
+		const input = { sessionID: "session", messages: [userMessage("latest", "prompt")] };
+		const accept = vi.fn((_snapshot: { marker: string }) => mode !== "refused");
+		const prepare = vi.fn(async () => {
+			const parts = input.messages[0]?.content;
+			if (!parts?.[1]) throw new Error("Missing ordinary recall");
+			switch (mode) {
+				case "failed":
+					throw new Error("unavailable");
+				case "declined":
+					return;
+				case "changed":
+					parts[1].text = "changed";
+					break;
+				case "session":
+					input.sessionID = "other";
+					break;
+				case "moved":
+					input.messages.push(userMessage("next", "next"));
+					break;
+				case "duplicate":
+					parts.push(retainedRecallPart("latest"));
+					break;
+			}
+			return accept;
+		});
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => runtime,
+			supervisedHttpRecall: { endpoint, prepare, take: () => undefined },
+		})(fixture.context);
+		try {
+			await fixture.invokeContext(input);
+			expect(prepare).toHaveBeenCalledWith("session");
+			expect(runtime.reportDiagnostic).not.toHaveBeenCalled();
+			const canonical = runtime.transformMessages.mock.calls[0]?.[1];
+			expect(canonical).toBeDefined();
+			const outgoing = input.messages[0]?.content[1]?.text;
+			expect(JSON.stringify(canonical)).not.toContain("pending-context-");
+			if (mode !== "ready") {
+				expect(accept).toHaveBeenCalledTimes(mode === "refused" ? 1 : 0);
+				expect(JSON.stringify(input)).not.toContain("pending-context-");
+				expect(outgoing).toBe(mode === "changed" ? "changed" : RECALL_TEXT);
+				return;
+			}
+			expect(accept).toHaveBeenCalledOnce();
+			const snapshot = accept.mock.calls[0]?.[0];
+			if (!snapshot) throw new Error("Missing staged turn");
+			expect(snapshot).toMatchObject({
+				sessionID: "session",
+				surface: "message",
+				ordinaryText: RECALL_TEXT,
+				marker: expect.stringMatching(/^pending-context-/),
+			});
+			expect(outgoing).toBe(`[codemem context]\n${snapshot.marker}`);
+		} finally {
+			await cleanup();
+		}
+	});
+});
+
 describe("supervised HTTP recall opt-out", () => {
 	const { setup, primary, content } = supervisedHttpFixture();
 	it("does not register an HTTP hook at standard startup", async () => {

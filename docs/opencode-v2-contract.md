@@ -124,9 +124,15 @@ after those moves. These tests use isolated providers and databases.
 
 ## Supervised HTTP recall
 
-Only the local evaluation harness registers the HTTP hook. It saves the
-ordinary context as `ordinaryText` before replacing the outgoing part with
-a unique marker. If the supervisor disables the turn after insertion, the hook
+Only the local evaluation harness registers the HTTP hook. The adapter calls
+`prepare(sessionID)` for the latest user's ordinary recall. The supervisor
+can decline or return a function that accepts the turn synchronously. The
+adapter rechecks the session, user message and ordinary text before it passes
+`ordinaryText`, the session ID, surface and marker to that function. Only an
+explicit `true` replaces the outgoing copy with the marker. The cache keeps
+the ordinary text.
+
+If the supervisor disables the turn after insertion, the hook
 restores ordinary context on the matching request without requesting the
 adaptive text. It also restores ordinary context if release fails or returns
 unusable text. It consumes the turn once,

@@ -29,11 +29,40 @@ export default Plugin.define({
 		}
 		const turns = new Map();
 		const probes = new Map();
+		async function prepare(sessionID) {
+			const { ticket, retryProbe, disableAfterMarker } = await exchange(sessionID);
+			// Reoffer the identical object without staging a new marker on retry.
+			if (retryProbe && !ticket) return;
+			turns.delete(sessionID);
+			if (!ticket) return;
+			const probe = { offers: 0, checks: 0, releases: 0 };
+			if (retryProbe) probes.set(sessionID, probe);
+			return (snapshot) => {
+				if (surface !== snapshot.surface) throw new Error("Unexpected staged surface");
+				turns.set(sessionID, {
+					...snapshot,
+					disableAfterMarker,
+					active: true,
+					get enabled() {
+						probe.checks++;
+						return this.active;
+					},
+					async release() {
+						probe.releases++;
+						const result = await exchange(sessionID, ticket);
+						return runtime.wrapInjectedContext(result.text);
+					},
+				});
+				return true;
+			};
+		}
 		const cleanup = await createOpenCodeV2Adapter({
 			supervisedHttpRecall: {
 				endpoint: new URL("/chat/completions", url).href,
+				prepare,
 				take(sessionID) {
 					const turn = turns.get(sessionID);
+					if (turn?.disableAfterMarker) turn.active = false;
 					const probe = probes.get(sessionID);
 					if (probe && turn) probe.offers++;
 					else turns.delete(sessionID);
@@ -41,38 +70,6 @@ export default Plugin.define({
 				},
 			},
 		})(ctx);
-		const hook = await ctx.session.hook("context", async ({ sessionID, messages, system }) => {
-			const { ticket, retryProbe, disableAfterMarker } = await exchange(sessionID);
-			// Reoffer the identical object without inserting another marker into
-			// the ordinary cached pack. The adapter must reject it before release.
-			if (retryProbe && !ticket) return;
-			turns.delete(sessionID);
-			if (!ticket) return;
-			const probe = { offers: 0, checks: 0, releases: 0 };
-			if (retryProbe) probes.set(sessionID, probe);
-			const parts = surface === "system"
-				? system
-				: messages.findLast((message) => message.role === "user")?.content;
-			const part = parts?.find((item) => item.metadata?.codememPart?.synthetic);
-			if (!part?.text?.startsWith("[codemem context]\n")) throw new Error("Missing ordinary recall");
-			const marker = `pending-context-${crypto.randomUUID()}`;
-			let enabled = true;
-			turns.set(sessionID, {
-				sessionID, marker, surface,
-				ordinaryText: part.text,
-				get enabled() {
-					probe.checks++;
-					return enabled;
-				},
-				async release() {
-					probe.releases++;
-					const result = await exchange(sessionID, ticket);
-					return runtime.wrapInjectedContext(result.text);
-				},
-			});
-			part.text = runtime.wrapInjectedContext(marker);
-			if (disableAfterMarker) enabled = false;
-		});
 		const observer = await ctx.session.hook("http.request", async ({ sessionID, kind }) => {
 			const probe = probes.get(sessionID);
 			if (kind === "primary" && probe) await exchange(sessionID, undefined, probe);
@@ -81,7 +78,6 @@ export default Plugin.define({
 			turns.clear();
 			probes.clear();
 			await observer.dispose();
-			await hook.dispose();
 			await cleanup();
 		};
 	},

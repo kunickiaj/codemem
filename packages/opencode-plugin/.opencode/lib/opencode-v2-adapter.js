@@ -150,6 +150,17 @@ const copyLatestInjectedContextToV2System = (system, canonicalMessages) => {
   return null;
 };
 
+function applySystemContext(input, canonicalMessages) {
+  const system = Array.isArray(input?.system) ? input.system : [];
+  const transformed = copyLatestInjectedContextToV2System(system, canonicalMessages);
+  if (!transformed) return false;
+  if (!Array.isArray(input?.system)) {
+    throw new TypeError("OpenCode V2 context input omitted the mutable system array");
+  }
+  system.splice(0, system.length, ...transformed);
+  return true;
+}
+
 export const transformV2Context = async (runtime, input, { isActive = () => true } = {}) => {
   const messages = Array.isArray(input?.messages) ? input.messages : [];
   const canonicalMessages = translateV2Messages(messages, input?.sessionID || null);
@@ -170,16 +181,9 @@ export const transformV2Context = async (runtime, input, { isActive = () => true
   }
   try {
     if (result?.surface === "system") {
-      const system = Array.isArray(input?.system) ? input.system : [];
-      const transformed = copyLatestInjectedContextToV2System(system, canonicalMessages);
-      if (transformed && !Array.isArray(input?.system)) {
-        throw new TypeError("OpenCode V2 context input omitted the mutable system array");
-      }
-      if (transformed) {
-        input.system.splice(0, input.system.length, ...transformed);
-      }
+      const transformed = applySystemContext(input, canonicalMessages);
       await result?.completeDelivery?.("handed_off");
-      return;
+      return transformed && result.applied ? "system" : undefined;
     }
     if (!Array.isArray(input?.messages)) {
       if (result?.applied) {
@@ -191,6 +195,7 @@ export const transformV2Context = async (runtime, input, { isActive = () => true
     const transformed = copyInjectedContextToV2Messages(messages, canonicalMessages);
     input.messages.splice(0, input.messages.length, ...transformed);
     await result?.completeDelivery?.("handed_off");
+    if (result?.applied && result.surface === "message") return "message";
   } catch (error) {
     await result?.completeDelivery?.("failed");
     throw error;
@@ -932,19 +937,47 @@ const createAdapterRuntime = async (context, notificationBridge, options) => {
   return runtime;
 };
 
+function currentRecallPart(input, surface, user) {
+  if (!user?.id || input.messages.findLast((message) => message?.role === "user") !== user) return;
+  const parts = surface === "system" ? input.system : user.content;
+  if (!Array.isArray(parts)) return;
+  const marked = parts.filter(hasV2CodememMarker);
+  if (marked.length === 1 && isV2CodememTextPart(marked[0], user.id)) return marked[0];
+}
+
+async function stageHttpRecall(input, surface, state) {
+  const { sessionID } = input;
+  const user = input.messages.findLast((message) => message?.role === "user");
+  const part = currentRecallPart(input, surface, user);
+  const ordinaryText = part?.text;
+  if (!sessionID || typeof ordinaryText !== "string" || !ordinaryText.startsWith("[codemem context]\n")) return;
+  const accept = await state.prepareHttpRecall(sessionID);
+  if (typeof accept !== "function" || !state.active || input.sessionID !== sessionID) return;
+  if (currentRecallPart(input, surface, user) !== part || part.text !== ordinaryText) return;
+
+  // Only the translated outgoing copy receives a marker. Keep the runtime cache ordinary.
+  const marker = `pending-context-${crypto.randomUUID()}`;
+  if (accept({ sessionID, surface, ordinaryText, marker }) === true) {
+    part.text = `[codemem context]\n${marker}`;
+  }
+}
+
 const registerContextHook = (context, state, options) =>
   context.session.hook("context", async (input) => {
     if (!state.active) return;
     try {
       await state.scheduleContext.schedule(contextScheduleKey(input), async () => {
-        if (state.active) {
-          const sessionID = input?.sessionID;
-          if (!(await canCaptureSession(context, state, options, { sessionID }))) {
-            if (state.active) state.shadow?.invalidate(sessionID);
-            return;
-          }
-          state.shadow?.sample(sessionID).catch(() => {});
-          await transformV2Context(state.runtime, input, { isActive: () => state.active });
+        if (!state.active) return;
+        const sessionID = input?.sessionID;
+        if (!(await canCaptureSession(context, state, options, { sessionID }))) {
+          if (state.active) state.shadow?.invalidate(sessionID);
+          return;
+        }
+        state.shadow?.sample(sessionID).catch(() => {});
+        const surface = await transformV2Context(state.runtime, input, { isActive: () => state.active });
+        if (state.active && surface && state.prepareHttpRecall && input.sessionID === sessionID) {
+          // Ordinary recall already succeeded. A failed evaluation leaves that copy intact.
+          await stageHttpRecall(input, surface, state).catch(() => {});
         }
       });
     } catch {
@@ -1045,6 +1078,8 @@ const activateAdapter = async (context, runtime, registrations, options) => {
     registrations.push(await registerContextHook(context, state, options));
     if (options.supervisedHttpRecall) {
       registrations.push(await registerHttpRecall(context, options.supervisedHttpRecall, state.abortController.signal));
+      const { prepare, take } = options.supervisedHttpRecall;
+      if (typeof prepare === "function" && typeof take === "function") state.prepareHttpRecall = prepare;
     }
     registrations.push(await registerCaptureHook(context, state, options));
     registrations.push(...(await registerV2Tools(context, runtime, () => state.active)));
