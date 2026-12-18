@@ -115,10 +115,14 @@ export type LearningPreferences = {
 	adaptive?: AdaptivePreference;
 };
 
-type AdaptivePreference = { enabled: boolean; binding: string };
+type AdaptivePreference = { enabled: boolean; binding: string; discoveryPaused?: true };
 function validAdaptive(value: unknown): value is AdaptivePreference {
 	const data = object(value);
-	return typeof data.enabled === "boolean" && handle(data.binding);
+	return (
+		typeof data.enabled === "boolean" &&
+		handle(data.binding) &&
+		(data.discoveryPaused === undefined || (data.enabled && data.discoveryPaused === true))
+	);
 }
 
 function deliveryChannel(value: unknown): value is DeliveryChannel {

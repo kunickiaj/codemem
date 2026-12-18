@@ -65,6 +65,14 @@ it("sets adaptive learning without a project and rejects stale toggles across of
 	const current = await read();
 	expect(current.adaptive.enabled).toBe(true);
 	expect(current.enabledChannels).toEqual([]);
+	store.db.exec(`UPDATE local_learning_discovery SET after_id=42 WHERE id=1;
+		INSERT INTO local_learning_pending(memory_id,revision,owner_stamp) VALUES(42,2,'fixture')`);
+	expect((await post({ ...enable, binding: current.adaptive.binding }, null)).status).toBe(409);
+	expect((await read()).adaptive).toEqual(current.adaptive);
+	expect(store.db.prepare("SELECT after_id FROM local_learning_discovery").pluck().get()).toBe(42);
+	expect(store.db.prepare("SELECT memory_id FROM local_learning_pending").pluck().all()).toEqual([
+		42,
+	]);
 	expect(
 		(await post({ ...enable, enabled: false, binding: current.adaptive.binding }, null)).status,
 	).toBe(200);
