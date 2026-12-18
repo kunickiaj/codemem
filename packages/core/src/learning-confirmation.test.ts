@@ -20,6 +20,7 @@ import {
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import type { PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
+import { readLocalCandidate } from "./learning-local-candidates.js";
 import { OfflineTaskRunner } from "./learning-offline-task.js";
 import { openLearningPilotStore } from "./learning-pilot-store.js";
 import {
@@ -1209,6 +1210,105 @@ it("rechecks the earlier source and ignores an intervening off/on cycle", async 
 		toggleAdaptive();
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(localCandidates()).toEqual([]);
+	} finally {
+		await worker.stop();
+	}
+});
+
+async function rankedPair() {
+	vi.useFakeTimers();
+	toggleAdaptive();
+	const earlier = memory({ text: "Check cobalt compiler flags on Linux." });
+	await vi.advanceTimersByTimeAsync(1000);
+	const newer = memory({ text: "Check cobalt compiler flags on macOS." });
+	const worker = createProjectLearningMaintenance(store);
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(2000);
+	} finally {
+		await worker.stop();
+	}
+	const request = { repository: REPO, preferenceVersion: 1, memoryId: newer.id };
+	expect(localCandidates()).toContainEqual({ memory_id: newer.id, earlier_id: earlier.id });
+	return { earlier, newer, request };
+}
+
+it.each(["earlier", "newer"] as const)(
+	"rejects an erased %s source before using a local match",
+	async (side) => {
+		const pair = await rankedPair();
+		const id = pair[side].id;
+		beginLearningAccess(store, REPO).useShadowReads((read) => read.comparisonStamp(id));
+		expect(
+			store.db
+				.prepare(`INSERT INTO learning_erasure_markers(token)
+		SELECT source_token FROM learning_source_refs WHERE memory_id=?`)
+				.run(id).changes,
+		).toBe(1);
+		expect(readLocalCandidate(store, pair.request)).toBeNull();
+		const pending = store.db
+			.prepare("SELECT ranked, earlier_id FROM local_learning_pending WHERE memory_id=?")
+			.get(pair.newer.id);
+		if (side === "newer") expect(pending).toBeUndefined();
+		else expect(pending).toEqual({ ranked: 0, earlier_id: null });
+	},
+);
+
+it("schedules another search rather than substituting a better match during a read", async () => {
+	vi.useFakeTimers();
+	toggleAdaptive();
+	const weaker = memory({ text: "Check cobalt compiler flags on Linux." });
+	const closer = memory({ text: "Check cobalt compiler flags on macOS." });
+	await vi.advanceTimersByTimeAsync(1000);
+	const newer = memory({ text: "Check cobalt compiler flags on macOS before release." });
+	const worker = createProjectLearningMaintenance(store);
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(3000);
+	} finally {
+		await worker.stop();
+	}
+	expect(localCandidates()).toContainEqual({ memory_id: newer.id, earlier_id: closer.id });
+	// Simulate a stale ranking that predates admission of the closer source.
+	store.db
+		.prepare("UPDATE local_learning_pending SET earlier_id=? WHERE memory_id=?")
+		.run(weaker.id, newer.id);
+	expect(
+		readLocalCandidate(store, { repository: REPO, preferenceVersion: 1, memoryId: newer.id }),
+	).toBeNull();
+	expect(
+		store.db
+			.prepare("SELECT ranked, earlier_id FROM local_learning_pending WHERE memory_id=?")
+			.get(newer.id),
+	).toEqual({ ranked: 0, earlier_id: null });
+});
+
+it("requires the current repository, preference and visible sources to reuse a match", async () => {
+	const { earlier, newer, request } = await rankedPair();
+	expect(readLocalCandidate(store, { ...request, repository: OTHER })).toBeNull();
+	expect(readLocalCandidate(store, { ...request, preferenceVersion: 2 })).toBeNull();
+	expect(readLocalCandidate(store, request)).toEqual({
+		newer: { id: newer.id, rev: newer.memoryRev },
+		earlier: { id: earlier.id, rev: earlier.memoryRev },
+	});
+	store.db
+		.prepare("UPDATE memory_items SET visibility='shared',scope_id='other' WHERE id=?")
+		.run(earlier.id);
+	expect(readLocalCandidate(store, request)).toBeNull();
+	toggleAdaptive();
+	expect(readLocalCandidate(store, request)).toBeNull();
+});
+
+it("does not reset later rankings for edits made after those observations", async () => {
+	const { earlier, newer } = await rankedPair();
+	store.db
+		.prepare("UPDATE memory_items SET rev=rev+1,updated_at=? WHERE id=?")
+		.run(new Date().toISOString(), earlier.id);
+	const worker = createProjectLearningMaintenance(store);
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(localCandidates()).toContainEqual({ memory_id: newer.id, earlier_id: null });
 	} finally {
 		await worker.stop();
 	}

@@ -1,6 +1,8 @@
 import { beginLearningAccess } from "./learning-access.js";
 import { similarity, terms, timestamp } from "./learning-candidate-ranking.js";
+import { discoveryOwner } from "./learning-delivery.js";
 import { eligibleObservation } from "./learning-observation-comparison.js";
+import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import type { PackDeliveryGuard, PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { repositoryIdentitySql } from "./project.js";
 
@@ -14,10 +16,15 @@ export function revisitNewerRankings(store: PackDeliveryStore, owner: string, id
 	store.db
 		.prepare(`UPDATE local_learning_pending SET ranked=0, earlier_id=NULL
 		WHERE ranked=1 AND memory_id IN (
-			SELECT memory_id FROM local_learning_pending WHERE owner_stamp=? AND memory_id>?
-			ORDER BY memory_id LIMIT ${candidateWindow}
+			SELECT p.memory_id FROM local_learning_pending p
+			JOIN memory_items m ON m.id=p.memory_id AND m.rev=p.revision
+			WHERE p.owner_stamp=? AND p.memory_id>? ORDER BY p.memory_id LIMIT ${candidateWindow}
+		) AND EXISTS (
+			SELECT 1 FROM memory_items newer, memory_items earlier
+			WHERE newer.id=local_learning_pending.memory_id AND earlier.id=?
+			AND julianday(earlier.updated_at)<julianday(newer.created_at)
 		)`)
-		.run(owner, id);
+		.run(owner, id, id);
 }
 
 function currentObservation(read: Reads, pointer: Pointer, since: number) {
@@ -41,7 +48,7 @@ function selectEarlier(
 		WHERE p.owner_stamp=? AND p.memory_id < ? ORDER BY p.memory_id DESC LIMIT ${candidateWindow}`)
 		.all(read.ownerStamp, newer.id);
 	const words = terms(newer);
-	let best: number | null = null;
+	let best: { id: number; rev: number } | null = null;
 	let score = 0;
 	for (const pointer of candidates) {
 		const updated = timestamp(pointer.updated_at);
@@ -50,7 +57,7 @@ function selectEarlier(
 		if (!earlier || timestamp(earlier.created_at) > updated) continue;
 		const overlap = similarity(words, terms(earlier));
 		if (overlap <= score) continue;
-		best = earlier.id;
+		best = { id: earlier.id, rev: earlier.rev };
 		score = overlap;
 	}
 	return best;
@@ -80,6 +87,46 @@ export function rankPendingObservation(
 		const earlier = selectEarlier(store, read, newer, since);
 		return db
 			.prepare("UPDATE local_learning_pending SET ranked=1, earlier_id=? WHERE memory_id=?")
-			.run(earlier, next.memory_id);
+			.run(earlier?.id ?? null, next.memory_id);
+	});
+}
+
+/** Resolve a hint under the current owner lock. Never substitute a different pair on this read. */
+export function readLocalCandidate(
+	store: PackDeliveryStore,
+	request: { repository: string; preferenceVersion: number; memoryId: number },
+) {
+	const { db } = store;
+	if (db.inTransaction || isComparisonPilotStore(store) || !store.hasCurrentIdentity()) return null;
+	if (!request.repository.trim()) return null;
+	return beginLearningAccess(store, request.repository).useShadowReads((read) => {
+		const pointer = db
+			.prepare<
+				[number, string, number, string],
+				Pointer & {
+					started_at: string;
+					earlier_id: number;
+				}
+			>(`SELECT q.*,d.started_at FROM local_learning_pending q
+			JOIN local_learning_discovery d ON d.id=1
+			JOIN local_adaptive_learning p ON p.id=d.id AND p.enabled=1 AND p.version=d.preference
+			WHERE q.memory_id=? AND q.owner_stamp=? AND q.ranked=1 AND q.earlier_id IS NOT NULL
+			AND p.version=? AND d.owner=?`)
+			.get(request.memoryId, read.ownerStamp, request.preferenceVersion, discoveryOwner(store));
+		if (!pointer) return null;
+		const since = timestamp(pointer.started_at);
+		const newer = currentObservation(read, pointer, since);
+		if (!newer) {
+			db.prepare("DELETE FROM local_learning_pending WHERE memory_id=?").run(pointer.memory_id);
+			return null;
+		}
+		const earlier = selectEarlier(store, read, newer, since);
+		if (!earlier || earlier.id !== pointer.earlier_id) {
+			db.prepare(
+				"UPDATE local_learning_pending SET ranked=0, earlier_id=NULL WHERE memory_id=?",
+			).run(newer.id);
+			return null;
+		}
+		return { newer: { id: newer.id, rev: newer.rev }, earlier };
 	});
 }
