@@ -174,6 +174,12 @@ observations and read the model's rationale. Recheck access, the active
 subscription grant and both revisions before display. Keep these suggestions
 separate from lessons that a user can approve.
 
+The owner can rate a suggested relationship as accurate, inaccurate or unsure.
+Each rating or undo appends a local event tied to the displayed suggestion
+and the previous feedback version. Reject stale changes and erase the history
+when either source anchor is removed. Ratings do not verify a relationship,
+authorize suppression or change automatic recall.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send

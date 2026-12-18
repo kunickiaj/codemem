@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { beginLearningAccess } from "./learning-access.js";
 import { beginComparisonStore } from "./learning-comparison-store.js";
 import {
@@ -11,6 +12,34 @@ import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
 type Candidate = { id: string; from_id: number; to_id: number };
+type Rating = "accurate" | "inaccurate" | "unsure" | "undo";
+export type ComparisonRating = {
+	kind: "rateComparison";
+	id: string;
+	token: string;
+	rating: Rating;
+};
+
+function latest(store: PackDeliveryStore, id: string) {
+	return store.db
+		.prepare<[string], { version: number; token: string; rating: Rating }>(`
+		SELECT version,token,rating FROM project_learning_comparison_feedback
+		WHERE comparison_id=? ORDER BY version DESC LIMIT 1`)
+		.get(id);
+}
+
+function feedback(
+	store: PackDeliveryStore,
+	binding: string,
+	proposal: NonNullable<ReturnType<typeof displayProposal>>,
+) {
+	const last = latest(store, proposal.id);
+	const token = createHash("sha256")
+		.update(JSON.stringify(["comparison-rating", binding, proposal, last?.version ?? 0]))
+		.digest("hex");
+	const rating = last?.rating === "undo" ? null : (last?.rating ?? null);
+	return { ...proposal, rating, token };
+}
 
 function recentCandidates(store: PackDeliveryStore, owner: string) {
 	return store.db
@@ -71,11 +100,33 @@ export function recentComparisons(store: PackDeliveryStore, repository: string, 
 	const grant = currentComparisonSubscription(store, version);
 	if (!grant) return;
 	const records = beginComparisonStore(store, repository, new AbortController().signal);
+	const binding = comparisonDisplayBinding(store, version);
 	const proposals = [];
 	for (const row of recentCandidates(store, read.ownerStamp)) {
 		const proposal = displayProposal(records, row, read, version, grant);
-		if (proposal) proposals.push(proposal);
+		if (proposal) proposals.push(feedback(store, binding, proposal));
 		if (proposals.length === 5) break;
 	}
-	if (proposals.length) return { binding: comparisonDisplayBinding(store, version), proposals };
+	if (proposals.length) return { binding, proposals };
+}
+
+/** Rebuild the visible suggestion under the same lock as the append. A retry never overwrites a later decision. */
+export function rateComparison(
+	store: PackDeliveryStore,
+	repository: string,
+	read: Reads,
+	operation: ComparisonRating,
+) {
+	const { id, token, rating } = operation;
+	const item = recentComparisons(store, repository, read)?.proposals.find((p) => p.id === id);
+	if (!item) return null;
+	const last = latest(store, id);
+	if (last?.token === token && last.rating === rating) return { id, rating: item.rating };
+	if (token !== item.token || rating === item.rating || (rating === "undo" && !item.rating))
+		return null;
+	store.db
+		.prepare(`INSERT INTO project_learning_comparison_feedback
+		(comparison_id,version,token,rating,recorded_at) VALUES (?,?,?,?,?)`)
+		.run(id, (last?.version ?? 0) + 1, token, rating, new Date().toISOString());
+	return { id, rating: rating === "undo" ? null : rating };
 }

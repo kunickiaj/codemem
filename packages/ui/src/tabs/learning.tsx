@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { AccountRequestError } from "../lib/api/account";
 import {
+	type ComparisonRating,
 	type Decision,
 	decideLesson,
 	type LearningDecisionRequest,
@@ -9,6 +10,7 @@ import {
 	type LearningRequest,
 	learningDetail,
 	learningPage,
+	rateComparison,
 } from "../lib/api/learning";
 import { loadProjectScopeInventory } from "../lib/api/sync";
 import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-request";
@@ -44,7 +46,11 @@ async function reviewProjects(signal: AbortSignal) {
 	}
 }
 
-function failure(error: unknown, pending: Decide | null) {
+function failure(
+	error: unknown,
+	pending: Decide | null,
+	fallback = "Could not load Learning. Refresh to try again.",
+) {
 	const status = error instanceof AccountRequestError ? error.status : 0;
 	if (status === 409) return { message: STALE, pending: null, stale: true };
 	if (status === 401 || status === 403 || status === 404)
@@ -62,7 +68,7 @@ function failure(error: unknown, pending: Decide | null) {
 			message: "The decision was rejected. Refresh and review the lesson again.",
 			pending: null,
 		};
-	return { message: "Could not load Learning. Refresh to try again.", pending: null };
+	return { message: fallback, pending: null };
 }
 
 class LearningTab {
@@ -230,6 +236,7 @@ class LearningTab {
 					<LearningQueue
 						page={page}
 						comparisonBinding={this.preferences.comparisonBinding}
+						rate={(operation) => void this.rate(operation)}
 						open={(displayRevision) => {
 							this.queueOrigin = { displayRevision, after: this.pageAfter };
 							void this.show({ kind: "detail", displayRevision });
@@ -323,7 +330,11 @@ class LearningTab {
 		this.message = "";
 	}
 
-	private async run(work: (signal: AbortSignal) => Promise<void>, parent?: AbortSignal) {
+	private async run(
+		work: (signal: AbortSignal) => Promise<void>,
+		parent?: AbortSignal,
+		fallback?: string,
+	) {
 		const read = createReadDeadline(undefined, parent);
 		const recover = this.message !== STALE;
 		this.active = read;
@@ -333,7 +344,7 @@ class LearningTab {
 			return this.active === read && !read.signal.aborted;
 		} catch (error) {
 			if (this.active !== read || parent?.aborted) return false;
-			const result = failure(error, this.pending);
+			const result = failure(error, this.pending, fallback);
 			this.message = result.message;
 			this.pending = result.pending;
 			if (result.stale && recover) return this.loadQueue(parent, STALE);
@@ -345,6 +356,28 @@ class LearningTab {
 				this.paint();
 			}
 		}
+	}
+
+	private async rate(operation: ComparisonRating) {
+		if (this.active || !this.preferences.comparisonBinding) return;
+		const repository = this.repository;
+		this.clear();
+		const saved = await this.run(
+			async (signal) => {
+				await rateComparison(repository, operation, signal);
+				signal.throwIfAborted();
+				await this.list(signal);
+				signal.throwIfAborted();
+				this.message = operation.rating === "undo" ? "Rating removed." : "Rating saved.";
+			},
+			undefined,
+			"Could not confirm the rating. Refresh to check whether it was saved.",
+		);
+		if (!saved || this.repository !== repository) return;
+		const proposal = this.mount.querySelector<HTMLDetailsElement>(`#comparison-${operation.id}`);
+		if (!proposal) return;
+		proposal.open = true;
+		if (document.activeElement === document.body) proposal.querySelector("summary")?.focus();
 	}
 
 	private async list(signal: AbortSignal, after?: string) {

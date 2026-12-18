@@ -1,11 +1,13 @@
 import { useState } from "preact/hooks";
 import {
 	type Comparison,
+	type ComparisonRating,
 	type Decision,
 	type Excerpt,
 	type LearningDetail,
 	type LearningItem,
 	type LearningPage,
+	RATINGS,
 	RELATIONSHIPS,
 	SCOPE_LABELS,
 	type Scope,
@@ -60,7 +62,38 @@ function QueueSection({
 	);
 }
 
-function ProposedRelationships({ proposals }: { proposals: Comparison[] }) {
+type Rate = (request: ComparisonRating) => void;
+function RatingControls({ item, rate }: { item: Comparison; rate: Rate }) {
+	const { id, token, rating } = item;
+	if (!token) return null;
+	const choices = Object.keys(RATINGS) as (keyof typeof RATINGS)[];
+	const save = (choice: ComparisonRating["rating"]) =>
+		rate({ kind: "rateComparison", id, token, rating: choice });
+	return (
+		<fieldset>
+			<legend>Is this relationship accurate?</legend>
+			{rating && <p>Your rating: {RATINGS[rating]}</p>}
+			{choices.map((choice) => (
+				<button
+					key={choice}
+					type="button"
+					className="settings-button"
+					disabled={choice === rating}
+					onClick={() => save(choice)}
+				>
+					{RATINGS[choice]}
+				</button>
+			))}
+			{rating && (
+				<button type="button" className="settings-button" onClick={() => save("undo")}>
+					Undo rating
+				</button>
+			)}
+		</fieldset>
+	);
+}
+
+function ProposedRelationships({ proposals, rate }: { proposals: Comparison[]; rate: Rate }) {
 	return (
 		<section>
 			<h3>Proposed relationships</h3>
@@ -70,7 +103,7 @@ function ProposedRelationships({ proposals }: { proposals: Comparison[] }) {
 			<ul className="learning-items">
 				{proposals.map((item) => (
 					<li key={item.id}>
-						<details>
+						<details id={`comparison-${item.id}`}>
 							<summary>
 								{item.newer.title || "Newer observation"} · {RELATIONSHIPS[item.kind]}{" "}
 								{item.earlier.title || "earlier observation"}
@@ -83,6 +116,7 @@ function ProposedRelationships({ proposals }: { proposals: Comparison[] }) {
 							<blockquote>{item.newer.body}</blockquote>
 							<strong>Earlier observation</strong>
 							<blockquote>{item.earlier.body}</blockquote>
+							<RatingControls item={item} rate={rate} />
 						</details>
 					</li>
 				))}
@@ -94,11 +128,13 @@ function ProposedRelationships({ proposals }: { proposals: Comparison[] }) {
 export function LearningQueue({
 	page,
 	comparisonBinding,
+	rate,
 	open,
 	more,
 }: {
 	page: LearningPage;
 	comparisonBinding?: string;
+	rate: Rate;
 	open: (id: string) => void;
 	more: () => void;
 }) {
@@ -115,7 +151,7 @@ export function LearningQueue({
 				/>
 			</div>
 			{page.comparisons && page.comparisons.binding === comparisonBinding && (
-				<ProposedRelationships proposals={page.comparisons.proposals} />
+				<ProposedRelationships proposals={page.comparisons.proposals} rate={rate} />
 			)}
 			{page.next && (
 				<button type="button" className="settings-button" onClick={more}>

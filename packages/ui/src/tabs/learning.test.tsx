@@ -512,6 +512,56 @@ async function selectProject() {
 	await shown("A wrapper lesson");
 }
 
+it.each(["saved", "disconnected"])("handles a proposed relationship rating: %s", async (result) => {
+	const subscription = { provider: "codex", model: "gpt-6-luna" };
+	preferences.mockImplementation(() =>
+		json({ ...muted, adaptive: { enabled: true, binding: id, subscription } }),
+	);
+	const suggestion = {
+		id,
+		kind: "qualifies",
+		rationale: "Only on Windows.",
+		provider: "codex",
+		requestedModel: subscription.model,
+		newer: { title: "Current", body: "New setting." },
+		earlier: { title: "Old", body: "Previous setting." },
+	};
+	const queue = (rating: string | null, token: string) =>
+		json({ ...page, comparisons: { binding: id, proposals: [{ ...suggestion, rating, token }] } });
+	send.mockReturnValueOnce(queue(null, token));
+	await selectProject();
+	const summary = [...root.querySelectorAll("summary")].find((s) =>
+		s.textContent?.includes("Current"),
+	);
+	if (!summary) throw new Error("Missing proposal");
+	summary.click();
+	summary.focus();
+	if (result === "disconnected") {
+		send.mockRejectedValueOnce(new Error("Disconnected"));
+		await act(async () => press("Unsure"));
+		await shown("Could not confirm the rating. Refresh to check whether it was saved.");
+		return;
+	}
+	send
+		.mockReturnValueOnce(json({ id, rating: "unsure" }))
+		.mockReturnValueOnce(queue("unsure", amended));
+	await act(async () => press("Unsure"));
+	await shown("Your rating: Unsure");
+	expect(document.activeElement?.closest("details")?.open).toBe(true);
+	expect(document.activeElement?.textContent).toContain("Current");
+	expect(send).toHaveBeenCalledWith({
+		repositoryIdentity,
+		operation: { kind: "rateComparison", id, token, rating: "unsure" },
+	});
+	send.mockReturnValueOnce(json({ id, rating: null })).mockReturnValueOnce(queue(null, token));
+	await act(async () => press("Undo rating"));
+	await shown("Rating removed.");
+	expect(send).toHaveBeenCalledWith({
+		repositoryIdentity,
+		operation: { kind: "rateComparison", id, token: amended, rating: "undo" },
+	});
+});
+
 it("distinguishes proposed relationships from guidance and hides evidence on opt-out", async () => {
 	const subscription = { provider: "codex", model: "gpt-6-luna" };
 	preferences.mockImplementation(() =>
