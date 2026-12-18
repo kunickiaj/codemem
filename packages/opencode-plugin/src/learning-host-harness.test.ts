@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { observeHost } from "./learning-host-harness.js";
+import { observeHost, rollbackTickets } from "./learning-host-harness.js";
 
 const { launch, inspect } = vi.hoisted(() => ({
 	launch: vi.fn(() => {
@@ -34,6 +34,25 @@ function pilot() {
 	mkdirSync(root);
 	return { parent, root, run: () => observeHost(parent, root, "test", null, async () => null) };
 }
+
+it("rejects overlapping context requests before a retry probe", async () => {
+	const { parent, root } = pilot();
+	const exchange = rollbackTickets(
+		{
+			root,
+			adapter: {
+				viewer: { home: parent, port: 0, db: ":memory:", config: join(parent, "config.json") },
+				enabled: () => true,
+				onRetryProbe: vi.fn(),
+			},
+			select: async () => async () => ({ text: "candidate", singleUse: true }),
+		},
+		[],
+	);
+	const headers = { "x-fixture-directory": root };
+	await exchange("session", headers);
+	await expect(exchange("session", headers)).rejects.toThrow("Overlapping host attempts");
+});
 
 it("disables ancestor discovery and passes only the explicit fixture config", async () => {
 	vi.stubEnv("LEARNING_PARENT_ONLY", "synthetic");
