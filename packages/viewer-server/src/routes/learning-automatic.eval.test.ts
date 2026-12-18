@@ -3052,6 +3052,58 @@ function recordingAttempt(root: string) {
 	return { capture, select, trace, ordinary: () => ordinary, candidate: () => candidate };
 }
 
+hostPilot(
+	"rejects the original selection on adapter retry while learning stays enabled",
+	async () => {
+		const { root, version } = vitestCheckout();
+		await reviewedCheckout(root, version);
+		setAdaptivePreference({ enabled: true });
+		const binding = readAdaptivePreference().binding;
+		vi.useRealTimers();
+		const recording = recordingAttempt(root);
+		const listener = await listenForRecall(store, recording.capture);
+		const observations: unknown[] = [];
+		const prompt = replayProbes[0].prompt;
+		try {
+			const { outputs } = await probeRollback(directory, "message", {
+				root,
+				prompt,
+				select: recording.select,
+				adapter: {
+					viewer: listener.target,
+					enabled: () => readAdaptivePreference().enabled,
+					onRetryProbe: (counts) => observations.push(counts),
+				},
+				async beforeProvider(messages) {
+					expect(readAdaptivePreference()).toMatchObject({ enabled: true, binding });
+					return messages;
+				},
+			});
+			expect(observations).toEqual([
+				{ offers: 1, checks: 1, releases: 1 },
+				{ offers: 2, checks: 1, releases: 1 },
+			]);
+			expect(outputs).toHaveLength(3);
+			const [first, retry, resumed] = outputs.map((messages) => JSON.stringify(messages));
+			const qualifier = `For enable-check on vitest ${version}:`;
+			expect(first).toContain(qualifier);
+			expect(recording.ordinary()).toBeTruthy();
+			expect(retry).toContain(JSON.stringify(recording.ordinary()).slice(1, -1));
+			for (const body of [retry, resumed]) {
+				expect(body).toContain(JSON.stringify(prompt).slice(1, -1));
+				expect(body).not.toContain(qualifier);
+				expect(body).not.toContain("pending-context-");
+			}
+			expect(resumed).toContain("Resume the earlier task.");
+			expect(resumed).toContain('"role":"assistant"');
+		} finally {
+			recording.trace.mockRestore();
+			await listener.close();
+		}
+	},
+	45000,
+);
+
 hostPilot.each(["disabled after first send", "disabled", "withdrawn before send"])(
 	"records adapter retry and resumed history with learning %s",
 	async (mode) => {
