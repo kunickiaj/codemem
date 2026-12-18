@@ -169,6 +169,22 @@ it("retains the advisory job and adds the requested current job despite a false 
 	expect(report.tasks.map((task) => task.removals)).toEqual([0, 1, 1, 0]);
 }, 15000);
 
+it("adds a verified unrelated job without letting unrelated decisions replace settings", async () => {
+	const { runtime, run } = fixture();
+	run.mockResolvedValue({ proposal: { ...proposal, kind: "unrelated" }, ...metadata });
+	const results = await replayPreservationWorkflows(runtime);
+	for (const { scenario, output } of results) {
+		if (scenario !== "unrelated") {
+			expect(output.adaptive).toBe(output.ordinary);
+			continue;
+		}
+		expect(output.ordinaryIds).toEqual([3]);
+		expect(output.adaptiveIds).toEqual(expect.arrayContaining([3, 1]));
+		expect(output.adaptive).toContain("CI job advisory sets continue-on-error to true");
+		expect(output.adaptive).toContain("CI job spellcheck sets continue-on-error to false");
+	}
+}, 15000);
+
 it("scores missing and stale settings against batch separately for each new task", async () => {
 	const { runtime, run } = fixture();
 	for (const kind of ["supersedes", "contradicts", "supersedes", "unrelated"]) {
@@ -178,6 +194,8 @@ it("scores missing and stale settings against batch separately for each new task
 	const report = scorePreservationWorkflows(results);
 	expect(report.verdict).toBe("NO GO");
 	expect(report.tasks.map((task) => task.batch.useful)).toEqual([1, 1, 1, 1]);
+	expect(report.tasks.map((task) => task.adaptive.useful)).toEqual([1, 1, 1, 1]);
+	expect(report.tasks.map((task) => task.adaptive.stale)).toEqual([0, 0, 0, 0]);
 	expect(() => scoreIsolatedWorkflows(results)).toThrow("unexpected_workflow_tip");
 	const spellcheck = results.find((task) => task.scenario === "unrelated");
 	if (!spellcheck) throw new Error("missing spellcheck");

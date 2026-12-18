@@ -217,8 +217,8 @@ function checkoutProof(request: Request, selected: string, alternative: string) 
 	if (!setting || subject !== `.github/workflows/ci.yml:jobs.${setting[1]}.continue-on-error`)
 		return null;
 	const evidence = [repository, branch, head, subject, selected, alternative];
-	// Both jobs exist at the tip. A mistaken comparison can help locate the
-	// requested job, but cannot justify removing the other one.
+	// Both jobs exist at the tip. The comparison locates the requested job
+	// but cannot justify removing the other one.
 	if (tip.facts.some((item) => item.body === selected)) {
 		const other = fact(tip, selected);
 		if (!other || other === subject || request.query !== `CI job ${setting[1]} continue-on-error`)
@@ -247,14 +247,16 @@ function checkoutAlternative(store: PackDeliveryStore, request: Request, read: R
 		return null;
 	const { from, to } = pair.input;
 	const { kind } = pair.result.proposal;
-	if (from.id !== seedId || (kind !== "supersedes" && kind !== "contradicts")) return null;
+	if (from.id !== seedId) return null;
+	const canReplace = kind === "supersedes" || kind === "contradicts";
+	if (!canReplace && kind !== "unrelated") return null;
 	const siblings = projectionRows(store.db, read.ownerStamp, request.preferenceVersion, to.id);
 	if (siblings?.length !== 1 || siblings[0]?.id !== id) return null;
 	const selected = read.memory(from.id);
 	const alternative = read.memory(to.id);
 	if (!selected || !alternative || selected.created_at <= alternative.created_at) return null;
 	const proof = checkoutProof(request, selected.body_text, alternative.body_text);
-	if (!proof) return null;
+	if (!proof || (!canReplace && proof.action !== "supplement")) return null;
 	return { ...proof, id, successorId: to.id };
 }
 
