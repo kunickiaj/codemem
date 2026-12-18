@@ -122,6 +122,14 @@ and a nested directory, plus one session moving across two projects and a linked
 worktree. Core tests verify extraction into each project's sharing scope and recall
 after those moves. These tests use isolated providers and databases.
 
+## Supervised HTTP recall
+
+Only the local evaluation harness registers the HTTP hook. It saves the
+ordinary context as `ordinaryText` before replacing the outgoing part with
+a unique marker. If release fails or returns unusable text, the hook restores
+that ordinary context on the matching request. It consumes the turn once,
+even on failure. It leaves cancelled or replaced requests alone.
+
 ## Supervised checkout discovery
 
 The standard plugin does not run checkout discovery. A supervised evaluation

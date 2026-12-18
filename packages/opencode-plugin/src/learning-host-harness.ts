@@ -500,6 +500,7 @@ type RollbackPlan = {
 	adapter?: {
 		viewer: TestViewer;
 		enabled: () => boolean;
+		releaseStatus?: 503;
 		onRetryProbe?: (counts: { offers: number; checks: number; releases: number }) => void;
 	};
 	prompt?: string;
@@ -570,6 +571,8 @@ export async function probeRollback(
 			for await (const chunk of req) id += chunk;
 			session ??= id;
 			if (!id || id !== session) throw new Error("Unexpected rollback session");
+			// Exercise failure after selection, even with a valid candidate in the body.
+			if (req.headers["x-fixture-ticket"]) res.statusCode = plan.adapter?.releaseStatus ?? 200;
 			res.end(JSON.stringify(await exchange(id, req.headers)));
 		} catch (error) {
 			failure = error;
@@ -584,11 +587,10 @@ export async function probeRollback(
 		const address = server.address();
 		if (!address || typeof address === "string") throw new Error("Missing rollback listener");
 		const base = `http://127.0.0.1:${address.port}`;
-		stage(
-			root,
-			base,
-			plan.adapter ? "learning-recording.fixture.mjs" : "learning-rollback.fixture.mjs",
-		);
+		const fixture = plan.adapter
+			? "learning-recording.fixture.mjs"
+			: "learning-rollback.fixture.mjs";
+		stage(root, base, fixture);
 		copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
 		cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
 		const viewer = plan.adapter && { ...plan.adapter.viewer, surface };
