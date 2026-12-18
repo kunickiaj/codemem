@@ -32,8 +32,9 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-async function viewer() {
+async function viewer(refreshRecall?: (owner: MemoryStore) => Promise<void>) {
 	const app = createApp({
+		...(refreshRecall && { supervisedRecall: () => undefined, refreshRecall }),
 		storeFactory: () => store,
 		viewerAuthority,
 		accountLink: viewerAuthority,
@@ -174,6 +175,18 @@ it("keeps old clients, custom commands and non-subscription runtimes local", asy
 	expect(
 		store.db.prepare("SELECT comparison_grant FROM local_learning_discovery").pluck().get(),
 	).toBeNull();
+});
+
+it("keeps a saved preference when preparation fails and skips preparation for stale writes", async () => {
+	const refresh = vi.fn().mockRejectedValue(new Error("Unavailable checkout"));
+	const post = await viewer(refresh);
+	const read = async () => (await post({ kind: "preferences" }, null)).json();
+	const { adaptive } = await read();
+	const enable = { kind: "setAdaptive", enabled: true, binding: adaptive.binding };
+	expect((await post(enable, null)).status).toBe(200);
+	expect((await read()).adaptive.enabled).toBe(true);
+	expect((await post(enable, null)).status).toBe(409);
+	expect(refresh).toHaveBeenCalledExactlyOnceWith(store);
 });
 
 it("sets adaptive learning without a project and rejects stale toggles across off/on cycles", async () => {

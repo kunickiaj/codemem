@@ -184,6 +184,8 @@ export interface AppOptions extends SyncAppOptions {
 	checkoutShadow?: CheckoutShadowOptions;
 	/** @internal Disposable host only. Observe the original assembly without changing the response. */
 	supervisedRecall?: CheckoutSnapshot;
+	/** @internal Prepare local evidence after a supervised Viewer preference change. */
+	refreshRecall?: (owner: MemoryStore) => Promise<void>;
 	/** @internal Test preview only. Requires an actual loopback bind and no account surface. */
 	spacePlacementPreview?: boolean;
 	/**
@@ -345,9 +347,22 @@ function registerViewerBoundary(
 	if (opts?.viewerAuthority)
 		app.route(
 			"/",
-			accountLearningRoutes(opts.viewerAuthority, (request) =>
-				reviewLearning(storeFactory(), request),
-			),
+			accountLearningRoutes(opts.viewerAuthority, (request) => {
+				const store = storeFactory();
+				const result = reviewLearning(store, request);
+				if (
+					result &&
+					request.operation.kind === "setAdaptive" &&
+					opts.supervisedRecall &&
+					opts.refreshRecall
+				) {
+					// Preparation cannot delay or undo an already committed preference.
+					void Promise.resolve()
+						.then(() => opts.refreshRecall?.(store))
+						.catch(() => undefined);
+				}
+				return result;
+			}),
 		);
 	if (options.ownerRecovery) app.route("/", accountOwnerRecoveryRoutes(options.ownerRecovery));
 	if (options.readContext)
