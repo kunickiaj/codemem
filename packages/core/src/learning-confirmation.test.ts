@@ -1263,6 +1263,42 @@ async function subscriptionPair(onError?: () => void) {
 	return { worker, preflight, run, earlier, newer };
 }
 
+it.each(["input_json", "result_json"])(
+	"isolates a damaged comparison %s from other suggestions",
+	async (field) => {
+		const { worker, preflight } = await subscriptionPair();
+		try {
+			await vi.advanceTimersByTimeAsync(3000);
+			memory({ text: "Check cobalt compiler flags on Windows." });
+			await vi.advanceTimersByTimeAsync(3000);
+			const list = () => {
+				const page = reviewLearning(store, {
+					repositoryIdentity: REPO,
+					operation: { kind: "list" },
+				});
+				if (!page || !("comparisons" in page) || !page.comparisons)
+					throw new Error("Missing suggestions");
+				return page.comparisons.proposals;
+			};
+			const suggestions = list();
+			expect(suggestions).toHaveLength(2);
+			const [{ id, token }, other] = suggestions;
+			store.db.prepare(`UPDATE project_learning_comparisons SET ${field}='{}' WHERE id=?`).run(id);
+			expect(list()).toEqual([other]);
+			expect(
+				reviewLearning(store, {
+					repositoryIdentity: REPO,
+					operation: { kind: "rateComparison", id, token, rating: "accurate" },
+				}),
+			).toBeNull();
+		} finally {
+			await worker.stop();
+			preflight.mockRestore();
+			vi.unstubAllEnvs();
+		}
+	},
+);
+
 it.each(["off", "erasure", "provider", "revision"])(
 	"shows only current automatic evidence until %s",
 	async (reason) => {

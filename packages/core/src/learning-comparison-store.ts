@@ -65,6 +65,16 @@ export function currentComparisonLease(
 	return input;
 }
 
+// A damaged record can be omitted from display, but verification must account for possible conflict.
+export function replayPair(comparisons: ReturnType<typeof beginComparisonStore>, id: string) {
+	try {
+		return comparisons.replay(id);
+	} catch (error) {
+		if (error instanceof Error && error.message === "invalid_learning_comparison") return "corrupt";
+		throw error;
+	}
+}
+
 function comparisonId(ownerStamp: string, input: Input) {
 	return createHash("sha256")
 		.update(JSON.stringify(["comparison-v1", ownerStamp, input]))

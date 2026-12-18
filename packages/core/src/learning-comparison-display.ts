@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { beginLearningAccess } from "./learning-access.js";
-import { beginComparisonStore } from "./learning-comparison-store.js";
+import { beginComparisonStore, replayPair } from "./learning-comparison-store.js";
 import {
 	comparisonDisplayBinding,
 	currentComparisonSubscription,
@@ -59,8 +59,8 @@ function displayProposal(
 	version: number,
 	grant: NonNullable<ReturnType<typeof currentComparisonSubscription>>,
 ) {
-	const record = records.replay(row.id);
-	if (!record) return;
+	const record = replayPair(records, row.id);
+	if (!record || record === "corrupt") return;
 	const { input, result } = record;
 	if (
 		input.preferenceVersion !== version ||

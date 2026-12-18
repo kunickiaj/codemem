@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { beginLearningAccess } from "./learning-access.js";
-import { beginComparisonStore, projectionRows } from "./learning-comparison-store.js";
+import { beginComparisonStore, projectionRows, replayPair } from "./learning-comparison-store.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
 	type LearningResolverClaim,
@@ -161,16 +161,6 @@ function resolve(request: Request, findings: Finding[]) {
 			proofId: item.link.proofId,
 		};
 	});
-}
-
-function replayPair(comparisons: ReturnType<typeof beginComparisonStore>, id: string) {
-	try {
-		return comparisons.replay(id);
-	} catch (error) {
-		// A corrupt sibling may contain opposing evidence. Abstain for this seed only.
-		if (error instanceof Error && error.message === "invalid_learning_comparison") return "corrupt";
-		throw error;
-	}
 }
 
 /** Shadow retrieval hints only. Never suppress a whole observation or render model text. */
