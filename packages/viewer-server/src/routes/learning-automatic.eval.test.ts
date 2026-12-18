@@ -3052,9 +3052,23 @@ function recordingAttempt(root: string) {
 	return { capture, select, trace, ordinary: () => ordinary, candidate: () => candidate };
 }
 
-hostPilot(
-	"rejects the original selection on adapter retry while learning stays enabled",
-	async () => {
+const recordingSurfaces = ["message", "system"] as const;
+function expectRecordedPack(
+	messages: unknown,
+	surface: (typeof recordingSurfaces)[number],
+	text: string,
+) {
+	if (!Array.isArray(messages) || !text) throw new Error("Missing recorded pack");
+	const role = surface === "message" ? "user" : "system";
+	const matching = messages.filter(
+		(message) => typeof message.content === "string" && message.content.includes(text),
+	);
+	expect(matching.map((message) => message.role)).toEqual([role]);
+}
+
+hostPilot.each(recordingSurfaces)(
+	"rejects the original selection on adapter retry while learning stays enabled on %s",
+	async (surface) => {
 		const { root, version } = vitestCheckout();
 		await reviewedCheckout(root, version);
 		setAdaptivePreference({ enabled: true });
@@ -3065,7 +3079,7 @@ hostPilot(
 		const observations: unknown[] = [];
 		const prompt = replayProbes[0].prompt;
 		try {
-			const { outputs } = await probeRollback(directory, "message", {
+			const { outputs } = await probeRollback(directory, surface, {
 				root,
 				prompt,
 				select: recording.select,
@@ -3087,8 +3101,8 @@ hostPilot(
 			const [first, retry, resumed] = outputs.map((messages) => JSON.stringify(messages));
 			const qualifier = `For enable-check on vitest ${version}:`;
 			expect(first).toContain(qualifier);
-			expect(recording.ordinary()).toBeTruthy();
-			expect(retry).toContain(JSON.stringify(recording.ordinary()).slice(1, -1));
+			expectRecordedPack(outputs[0], surface, recording.candidate());
+			expectRecordedPack(outputs[1], surface, recording.ordinary());
 			for (const body of [retry, resumed]) {
 				expect(body).toContain(JSON.stringify(prompt).slice(1, -1));
 				expect(body).not.toContain(qualifier);
@@ -3104,9 +3118,16 @@ hostPilot(
 	45000,
 );
 
-hostPilot.each(["disabled after first send", "disabled", "withdrawn before send"])(
-	"records adapter retry and resumed history with learning %s",
-	async (mode) => {
+hostPilot.each(
+	recordingSurfaces.flatMap((surface) =>
+		["disabled after first send", "disabled", "withdrawn before send"].map((mode) => ({
+			surface,
+			mode,
+		})),
+	),
+)(
+	"records adapter retry and resumed history with learning $mode on $surface",
+	async ({ surface, mode }) => {
 		const { root, version } = vitestCheckout();
 		await reviewedCheckout(root, version);
 		if (mode !== "disabled") setAdaptivePreference({ enabled: true });
@@ -3116,7 +3137,7 @@ hostPilot.each(["disabled after first send", "disabled", "withdrawn before send"
 		const prompt = replayProbes[0].prompt;
 		try {
 			const packReads: number[] = [];
-			const { outputs, removed } = await probeRollback(directory, "message", {
+			const { outputs, removed } = await probeRollback(directory, surface, {
 				root,
 				prompt,
 				adapter: { viewer: listener.target, enabled: () => readAdaptivePreference().enabled },
@@ -3148,10 +3169,9 @@ hostPilot.each(["disabled after first send", "disabled", "withdrawn before send"
 			expect(resumed).toContain('"role":"assistant"');
 			const artifact = await recording.trace.mock.results[0].value;
 			const baseline = artifact.response.pack_text.trim();
-			expect(baseline).toBeTruthy();
-			expect(retry).toContain(JSON.stringify(baseline).slice(1, -1));
+			expectRecordedPack(outputs[1], surface, baseline);
 			if (mode !== "disabled after first send") {
-				expect(first).toContain(JSON.stringify(baseline).slice(1, -1));
+				expectRecordedPack(outputs[0], surface, baseline);
 				if (mode === "disabled") expect(first).toEqual(retry);
 				else expect(recording.ordinary()).toBe(baseline);
 				expect(recording.candidate()).toBe("");
@@ -3160,7 +3180,7 @@ hostPilot.each(["disabled after first send", "disabled", "withdrawn before send"
 			expect(recording.ordinary()).toBe(baseline);
 			const candidate = recording.candidate();
 			expect(candidate).toContain(`For enable-check on vitest ${version}: ${rationale}`);
-			expect(first).toContain(JSON.stringify(candidate).slice(1, -1));
+			expectRecordedPack(outputs[0], surface, candidate);
 			for (const body of [retry, resumed])
 				expect(body).not.toContain(`For enable-check on vitest ${version}:`);
 		} finally {
