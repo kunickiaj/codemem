@@ -3195,6 +3195,8 @@ const workflowModes = [
 	"WebSocket fallback opt-out",
 	"WebSocket fallback after send",
 	"WebSocket fallback after send opt-out",
+	"WebSocket fallback disconnect",
+	"WebSocket fallback disconnect opt-out",
 	"Viewer opt-out",
 	"Viewer off/on",
 	"suppression off",
@@ -3351,12 +3353,14 @@ function workflowResponder(mode: WorkflowMode) {
 
 function fallbackPlan(mode: WorkflowMode) {
 	const protocol = "websocket" as const;
-	async function beforeRejection() {
+	async function beforeFailure() {
 		if (mode.endsWith("opt-out")) await withdrawWorkflowPreference("Viewer opt-out");
 	}
+	if (mode.includes("disconnect"))
+		return { protocol, continuation: recordContinuation(beforeFailure, "disconnect") };
 	if (mode.includes("after send"))
-		return { protocol, rejectFrame: recordContinuation(beforeRejection, "reject") };
-	return { protocol, rejectUpgrade: beforeRejection };
+		return { protocol, rejectFrame: recordContinuation(beforeFailure, "reject") };
+	return { protocol, rejectUpgrade: beforeFailure };
 }
 
 function workflowCompletion(mode: WorkflowMode, root: string) {
@@ -3526,7 +3530,7 @@ function expectSocketFallback(
 	recording: Awaited<ReturnType<typeof recordingAttempt>>,
 	outputs: unknown[],
 ) {
-	const transmitted = mode.includes("after send");
+	const transmitted = mode.includes("after send") || mode.includes("disconnect");
 	expect(outputs).toHaveLength(transmitted ? 2 : 1);
 	expect(readAdaptivePreference().enabled).toBe(!mode.endsWith("opt-out"));
 	expectReleaseCounts(recording, { replacement: transmitted ? 1 : 0 });
@@ -3537,6 +3541,7 @@ function expectSocketFallback(
 	expectWorkflowJudgment(mode);
 	expect(recording.ordinary()).toContain("continue-on-error to true");
 	const fallback = outputs.at(-1);
+	if (mode.includes("disconnect")) expect(fallback).toMatchObject({ type: "response.create" });
 	expect(fallback).not.toHaveProperty("previous_response_id");
 	expectResponsesPack(fallback, surface, recording.ordinary());
 	expect(JSON.stringify(fallback)).not.toContain("continue-on-error to false");

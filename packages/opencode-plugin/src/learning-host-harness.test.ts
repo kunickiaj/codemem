@@ -108,6 +108,18 @@ it("stops the workflow responder after a rejected input or answer", async () => 
 	expect(workflowAnswer).toHaveBeenCalledOnce();
 });
 
+it("declines another selection when the socket reconnects after redemption", async () => {
+	const { root } = pilot();
+	const select = vi.fn(async () => async () => ({ text: "first", singleUse: true }));
+	const exchange = rollbackTickets({ root, select, protocol: "websocket" }, []);
+	const headers = { "x-fixture-directory": root, "x-fixture-removed": "0" };
+	const first = await exchange("session", headers);
+	if (!("ticket" in first) || typeof first.ticket !== "string") throw new Error("Missing ticket");
+	await exchange("session", { ...headers, "x-fixture-ticket": first.ticket });
+	await expect(exchange("session", headers)).resolves.toEqual({ ticket: null });
+	expect(select).toHaveBeenCalledOnce();
+});
+
 it("reserves the first selection before yielding and redeems it only once", async () => {
 	const { root } = pilot();
 	const finish = vi.fn(async () => ({ text: "first", singleUse: true }));
