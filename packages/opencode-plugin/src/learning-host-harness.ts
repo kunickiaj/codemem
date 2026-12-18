@@ -780,6 +780,19 @@ function rollbackRoute(plan: RollbackPlan, outputs: unknown[]) {
 	return plan.protocol === "responses" ? routeResponses : routeCompletion;
 }
 
+function rollbackPath(plan: RollbackPlan) {
+	if (plan.supervisedExchange) return `/supervised/${randomUUID()}`;
+	return `/rollback/${plan.protocol ?? "chat"}/${randomUUID()}`;
+}
+
+function stageRollback(plan: RollbackPlan, base: string) {
+	const { root } = plan;
+	const fixture = plan.adapter ? "learning-recording.fixture.mjs" : "learning-rollback.fixture.mjs";
+	stage(root, base, plan.supervisedExchange ? "supervised-client.mjs" : fixture, plan.protocol);
+	copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
+	cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
+}
+
 export async function probeRollback(
 	parent: string,
 	surface: "message" | "system",
@@ -787,19 +800,20 @@ export async function probeRollback(
 ) {
 	const { root } = plan;
 	const home = plan.adapter?.viewer.home ?? mkdtempSync(join(parent, "host-"));
-	const path = plan.supervisedExchange
-		? `/supervised/${randomUUID()}`
-		: `/rollback/${plan.protocol ?? "chat"}/${randomUUID()}`;
+	const path = rollbackPath(plan);
 	const outputs: unknown[] = [];
 	let session: string | undefined;
 	const removed: number[] = [];
 	const exchange = plan.supervisedExchange ?? rollbackTickets(plan, removed);
 	const provider = rollbackProvider(plan, outputs);
 	const route = rollbackRoute(plan, outputs);
+	// The responder stops after its first failure. A retryable status would
+	// keep OpenCode retrying until the host timeout obscures that failure.
+	const failureStatus = plan.workflowAnswer ? 400 : 500;
 	let failure: unknown;
 	const server = createServer(async (req, res) => {
 		try {
-			if (failure && plan.workflowAnswer) return res.writeHead(500).end();
+			if (failure && plan.workflowAnswer) return res.writeHead(failureStatus).end();
 			if (req.url !== path) return await route(req, res, provider);
 			let id = "";
 			for await (const chunk of req) id += chunk;
@@ -810,18 +824,13 @@ export async function probeRollback(
 			res.end(JSON.stringify(await exchange(id, req.headers)));
 		} catch (error) {
 			failure ??= error;
-			res.writeHead(500).end();
+			res.writeHead(failureStatus).end();
 		}
 	});
 	const stop = monitorSocket(server, plan, outputs);
 	try {
 		const base = await listenRollback(server);
-		const fixture = plan.adapter
-			? "learning-recording.fixture.mjs"
-			: "learning-rollback.fixture.mjs";
-		stage(root, base, plan.supervisedExchange ? "supervised-client.mjs" : fixture, plan.protocol);
-		copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
-		cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
+		stageRollback(plan, base);
 		const viewer = plan.adapter && { ...plan.adapter.viewer, surface };
 		const options = { adapterMode: surface, viewer };
 		const prompt = plan.prompt ?? "Preserve this ordinary history.";
@@ -836,6 +845,8 @@ export async function probeRollback(
 		await invoke(root, home, base + path, resume, null, { ...options, resumeID: session });
 		if (failure) throw failure;
 		return { outputs, removed };
+	} catch (error) {
+		throw failure ?? error;
 	} finally {
 		server.closeAllConnections();
 		server.close();

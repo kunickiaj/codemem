@@ -3845,6 +3845,61 @@ function mockScheduledComparison(mode: WorkflowMode) {
 	return { prepare, compare };
 }
 
+hostPilot(
+	"reports the original supervised responder failure on resume",
+	async () => {
+		vi.useRealTimers();
+		mockScheduledComparison("current");
+		const pilot = await workflowHostFixture(directory, {
+			emptyDirectory: join(directory, "never-opened"),
+		});
+		store.close();
+		store = pilot.store;
+		const lifetime = new AbortController();
+		const client = await createSupervisedClient(store, pilot.repo.root, lifetime.signal, {
+			workflow: pilot.workflow,
+			suppression: lifetime.signal,
+		});
+		const listener = await listenForRecall(store, { client });
+		const failure = new Error("Synthetic resume failed");
+		const answer = vi
+			.fn()
+			.mockResolvedValueOnce("false")
+			.mockResolvedValueOnce("true")
+			.mockRejectedValue(failure);
+		try {
+			const result = await probeRollback(directory, "message", {
+				root: pilot.repo.root,
+				prompt: "CI job shards true",
+				adapter: {
+					viewer: { ...listener.target, limit: 1 },
+					enabled: () => readAdaptivePreference().enabled,
+				},
+				supervisedExchange: client.exchange,
+				workflowAnswer: answer,
+				afterFirst() {
+					setAdaptivePreference({ enabled: false });
+				},
+			}).catch((error: unknown) => error);
+			expect(answer).toHaveBeenCalledTimes(3);
+			expect(answer.mock.calls[2][0].prompt).toBe("Resume the earlier task.");
+			// Never include the host command, request text or child output in diagnostics.
+			if (result !== failure) {
+				const { code, signal, killed } = result as {
+					code?: number;
+					signal?: string;
+					killed?: boolean;
+				};
+				throw new Error(`Lost original failure: code=${code} signal=${signal} killed=${killed}`);
+			}
+		} finally {
+			lifetime.abort();
+			await listener.close();
+		}
+	},
+	45000,
+);
+
 hostPilot.each(
 	recordingSurfaces.flatMap((surface) => ["current", "revoked"].map((mode) => ({ surface, mode }))),
 )(
