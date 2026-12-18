@@ -1,4 +1,5 @@
 import { beginLearningAccess } from "./learning-access.js";
+import { backgroundComparisons } from "./learning-background-comparison.js";
 import { readLearningCheckpoint } from "./learning-claim-store.js";
 import { learningConfirmationAdapter } from "./learning-confirmation.js";
 import { findConfirmationCandidate } from "./learning-confirmation-store.js";
@@ -265,6 +266,7 @@ async function processProject(
 /** Local consumers run on normal maintenance only, separate from supervised extraction. */
 type ProjectRuntime = Runtime &
 	LocalConsumer & {
+		subscriptionComparisons?: true;
 		/** Only an explicit supervised disk host replaces receipt preparation with extraction. */
 		extract?: DiskExtraction;
 		onReconciliation?: (read: ReconciliationReader) => void;
@@ -346,22 +348,13 @@ function projectSignal(controller: AbortController, parent?: AbortSignal) {
 	return parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
 }
 
-/** Discover opt-ins and confirmations even when the Viewer runs in another process. */
-export function createProjectLearningMaintenance(
+function projectAttempts(
 	store: PackDeliveryStore,
-	runtime: ProjectRuntime = {},
+	signal: AbortSignal,
+	clock: LearningMaintenanceClock,
+	report: (error: unknown) => void,
 ) {
-	const clock = runtime.clock ?? systemClock;
-	const controller = new AbortController();
-	const signal = projectSignal(controller, runtime.signal);
-	const extraction = diskExtractionSchedule(store, clock, signal, runtime);
-	const select = localWorkSchedule(store, runtime);
-	let cancel: (() => void) | undefined;
-	let active: Promise<void> | undefined;
 	const failures = new Map<string, Failure>();
-	function report(error: unknown) {
-		if (!signal.aborted && !(error instanceof SemanticIdentityChangedError)) runtime.onError?.();
-	}
 	async function attempt(project: Project, key: string) {
 		const failure = failures.get(key);
 		if (failure && failure.retryAt > clock.now()) return;
@@ -373,6 +366,29 @@ export function createProjectLearningMaintenance(
 			failures.set(key, retryAfterFailure(failure, clock.now()));
 			report(error);
 		}
+	}
+	return { failures, attempt };
+}
+
+/** Discover opt-ins and confirmations even when the Viewer runs in another process. */
+export function createProjectLearningMaintenance(
+	store: PackDeliveryStore,
+	runtime: ProjectRuntime = {},
+) {
+	const clock = runtime.clock ?? systemClock;
+	const controller = new AbortController();
+	const signal = projectSignal(controller, runtime.signal);
+	const extraction = diskExtractionSchedule(store, clock, signal, runtime);
+	const select = localWorkSchedule(store, runtime);
+	const comparisons =
+		runtime.subscriptionComparisons && !runtime.extract && !runtime.localComparison
+			? backgroundComparisons(store, signal, () => runtime.onError?.())
+			: undefined;
+	let cancel: (() => void) | undefined;
+	let active: Promise<void> | undefined;
+	const { failures, attempt } = projectAttempts(store, signal, clock, report);
+	function report(error: unknown) {
+		if (!signal.aborted && !(error instanceof SemanticIdentityChangedError)) runtime.onError?.();
 	}
 	async function pass() {
 		const owner = projectPassOwner(store, signal);
@@ -389,6 +405,7 @@ export function createProjectLearningMaintenance(
 		}
 		for (const key of retired) failures.delete(key);
 		if (!signal.aborted && !store.db.inTransaction) discoverLocalObservations(store, owner.guard);
+		comparisons?.tick(owner.guard);
 		return select?.(owner.guard, signal);
 	}
 	function schedule(delay: number) {
@@ -412,6 +429,7 @@ export function createProjectLearningMaintenance(
 		async stop() {
 			controller.abort();
 			await active?.catch(() => undefined);
+			await comparisons?.drain();
 		},
 	};
 }

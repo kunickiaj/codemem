@@ -53,6 +53,18 @@ function currentId(read: Reads, input: Input) {
 	return comparisonId(read.ownerStamp, input);
 }
 
+/** Check a committed reservation under the caller's source lock. This grants no provider access. */
+export function currentComparisonLease(
+	db: PackDeliveryStore["db"],
+	read: Reads,
+	reservation: Lease,
+) {
+	if (!db.inTransaction) return null;
+	const input = activeInput(db, reservation, Date.now());
+	if (!input || currentId(read, input) !== reservation.id) return null;
+	return input;
+}
+
 function comparisonId(ownerStamp: string, input: Input) {
 	return createHash("sha256")
 		.update(JSON.stringify(["comparison-v1", ownerStamp, input]))
@@ -134,12 +146,16 @@ function reserveWithExpiry(
 ) {
 	if (!id) return null;
 	const lease = reservePair(db, id, input, now);
-	const retryAt = db
+	return { lease, retryAt: retryTime(db, id) };
+}
+
+function retryTime(db: PackDeliveryStore["db"], id: string | null) {
+	if (!id) return;
+	return db
 		.prepare<[string], number>(`SELECT retry_at FROM project_learning_comparisons
 			WHERE id=? AND result_json IS NULL AND attempts<3`)
 		.pluck()
 		.get(id);
-	return { lease, retryAt };
 }
 
 function withinCutoff(db: PackDeliveryStore["db"], input: Input, through: string) {
@@ -162,6 +178,10 @@ function reservationMethods(
 	wallTime: () => number,
 ) {
 	return {
+		retryAt(raw: Input) {
+			const input = inputSchema.parse(raw);
+			return access.useShadowReads((read) => retryTime(db, current(read, input)));
+		},
 		reserve(raw: Input, now?: number) {
 			const input = inputSchema.parse(raw);
 			return access.useShadowReads((read) =>

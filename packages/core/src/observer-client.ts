@@ -955,7 +955,7 @@ export function loadObserverConfig(
 }
 
 /** Learning consent must not depend on auto-detection, credential probes or custom commands. */
-export function configuredObserverSubscription() {
+export function configuredObserverSubscription(): "claude" | "codex" | null {
 	const data = readObserverConfigData();
 	if (!data) return null;
 	const runtime = normalizeObserverRuntime(
