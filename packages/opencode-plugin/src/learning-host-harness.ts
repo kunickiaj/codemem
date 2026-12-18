@@ -489,6 +489,7 @@ export async function probeCheckoutAdapter(
 type Finalize = () => Promise<{ text: string; singleUse: boolean }>;
 type RollbackPlan = {
 	root: string;
+	adapter?: { viewer: TestViewer; enabled: () => boolean };
 	prompt?: string;
 	select: (session: string) => Promise<Finalize>;
 	releaseAt?: "context" | "http.request";
@@ -508,7 +509,8 @@ function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 			return finish();
 		}
 		if (pending) throw new Error("Overlapping host attempts");
-		removed.push(Number(headers["x-fixture-removed"]));
+		if (plan.adapter && !plan.adapter.enabled()) return { ticket: null };
+		if (!plan.adapter) removed.push(Number(headers["x-fixture-removed"]));
 		pending = { id: randomUUID(), finish: await plan.select(id) };
 		return { ticket: pending.id, releaseAt: plan.releaseAt };
 	};
@@ -520,7 +522,7 @@ export async function probeRollback(
 	plan: RollbackPlan,
 ) {
 	const { root } = plan;
-	const home = mkdtempSync(join(parent, "host-"));
+	const home = plan.adapter?.viewer.home ?? mkdtempSync(join(parent, "host-"));
 	const path = `/rollback/${randomUUID()}`;
 	const outputs: unknown[] = [];
 	let session: string | undefined;
@@ -554,17 +556,21 @@ export async function probeRollback(
 		const address = server.address();
 		if (!address || typeof address === "string") throw new Error("Missing rollback listener");
 		const base = `http://127.0.0.1:${address.port}`;
-		stage(root, base, "learning-rollback.fixture.mjs");
+		stage(
+			root,
+			base,
+			plan.adapter ? "learning-recording.fixture.mjs" : "learning-rollback.fixture.mjs",
+		);
 		copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
 		cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
-		await invoke(root, home, base + path, plan.prompt ?? "Preserve this ordinary history.", null, {
-			adapterMode: surface,
-		});
+		const options = { adapterMode: surface, viewer: plan.adapter?.viewer };
+		const prompt = plan.prompt ?? "Preserve this ordinary history.";
+		await invoke(root, home, base + path, prompt, null, options);
 		if (!session) throw new Error("Missing rollback session");
-		await invoke(root, home, base + path, plan.prompt ?? "Resume the earlier task.", null, {
-			adapterMode: surface,
-			resumeID: session,
-		});
+		const resume = plan.adapter
+			? "Resume the earlier task."
+			: (plan.prompt ?? "Resume the earlier task.");
+		await invoke(root, home, base + path, resume, null, { ...options, resumeID: session });
 		if (failure) throw failure;
 		return { outputs, removed };
 	} finally {

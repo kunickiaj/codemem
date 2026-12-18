@@ -3017,6 +3017,108 @@ it("restores ordinary recall in a fresh session after opt-out without reviving a
 	expect(historyDigest()).toBe(history);
 });
 
+function recordingAttempt(root: string) {
+	const bound = store;
+	const trace = vi.spyOn(bound, "buildMemoryPackWithTraceAsync");
+	let attempt: { id: string; session: string; initial: CheckoutFacts; binding: string } | undefined;
+	let ordinary = "";
+	let candidate = "";
+	function capture() {
+		const initial = checkoutEvidence(root);
+		const preference = readAdaptivePreference();
+		return (id: string, session: string) => {
+			if (preference.enabled) attempt = { id, session, initial, binding: preference.binding };
+		};
+	}
+	async function select(session: string) {
+		const current = attempt;
+		attempt = undefined;
+		if (!current || current.session !== session || trace.mock.results.length !== 1)
+			throw new Error("Missing host attempt");
+		const artifacts = await trace.mock.results[0].value;
+		ordinary = artifacts.response.pack_text.trim();
+		return async () => {
+			const preference = readAdaptivePreference();
+			if (!preference.enabled || preference.binding !== current.binding)
+				return { text: ordinary, singleUse: false };
+			const replay = replayCheckout(bound, current.id, session, artifacts, current.initial, () =>
+				checkoutEvidence(root),
+			);
+			if (!replay) throw new Error("Missing authorized checkout replay");
+			candidate = replay.pack_text.trim();
+			return { text: candidate, singleUse: true };
+		};
+	}
+	return { capture, select, trace, ordinary: () => ordinary, candidate: () => candidate };
+}
+
+hostPilot.each(["disabled after first send", "disabled", "withdrawn before send"])(
+	"records adapter retry and resumed history with learning %s",
+	async (mode) => {
+		const { root, version } = vitestCheckout();
+		await reviewedCheckout(root, version);
+		if (mode !== "disabled") setAdaptivePreference({ enabled: true });
+		vi.useRealTimers();
+		const recording = recordingAttempt(root);
+		const listener = await listenForRecall(store, recording.capture);
+		const prompt = replayProbes[0].prompt;
+		try {
+			const packReads: number[] = [];
+			const { outputs, removed } = await probeRollback(directory, "message", {
+				root,
+				prompt,
+				adapter: { viewer: listener.target, enabled: () => readAdaptivePreference().enabled },
+				async beforeProvider(messages) {
+					packReads.push(
+						listener.requests.filter((request) => request.startsWith("/api/pack ")).length,
+					);
+					return messages;
+				},
+				async select(session) {
+					const release = await recording.select(session);
+					if (mode === "withdrawn before send") setAdaptivePreference({ enabled: false });
+					return release;
+				},
+				afterFirst() {
+					if (mode === "disabled after first send") setAdaptivePreference({ enabled: false });
+				},
+			});
+			expect(outputs).toHaveLength(3);
+			expect(packReads).toEqual([1, 1, 2]);
+			expect(removed).toEqual([]);
+			expect(readAdaptivePreference().enabled).toBe(false);
+			const [first, retry, resumed] = outputs.map((messages) => JSON.stringify(messages));
+			for (const body of [first, retry, resumed]) {
+				expect(body).toContain(JSON.stringify(prompt).slice(1, -1));
+				expect(body).not.toContain("pending-context-");
+			}
+			expect(resumed).toContain("Resume the earlier task.");
+			expect(resumed).toContain('"role":"assistant"');
+			const artifact = await recording.trace.mock.results[0].value;
+			const baseline = artifact.response.pack_text.trim();
+			expect(baseline).toBeTruthy();
+			expect(retry).toContain(JSON.stringify(baseline).slice(1, -1));
+			if (mode !== "disabled after first send") {
+				expect(first).toContain(JSON.stringify(baseline).slice(1, -1));
+				if (mode === "disabled") expect(first).toEqual(retry);
+				else expect(recording.ordinary()).toBe(baseline);
+				expect(recording.candidate()).toBe("");
+				return;
+			}
+			expect(recording.ordinary()).toBe(baseline);
+			const candidate = recording.candidate();
+			expect(candidate).toContain(`For enable-check on vitest ${version}: ${rationale}`);
+			expect(first).toContain(JSON.stringify(candidate).slice(1, -1));
+			for (const body of [retry, resumed])
+				expect(body).not.toContain(`For enable-check on vitest ${version}:`);
+		} finally {
+			recording.trace.mockRestore();
+			await listener.close();
+		}
+	},
+	45000,
+);
+
 hostPilot.each(
 	[...cacheChanges, "unchanged" as const].flatMap((reason) =>
 		(["message", "system"] as const).flatMap((surface) =>
