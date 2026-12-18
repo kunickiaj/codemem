@@ -37,7 +37,7 @@ it("charges each attempt but credits the recovered relationship once", () => {
 			noAttempt: 1,
 			exhausted: 0,
 		},
-		attempts: { total: 3, invalidJson: 1, failed: 1 },
+		attempts: { total: 3, invalidJson: 1, fencedJson: 0, unknownJsonFormat: 1, failed: 1 },
 		costUsdMicros: { knownTotal: 12, unknown: 0, perRevision: 6 },
 		latencyMs: { perRevision: 5 },
 		repeatedCorrections: { perRevision: 0.5 },

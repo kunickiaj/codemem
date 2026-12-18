@@ -129,9 +129,25 @@ it("counts usage for fenced comparison JSON without retaining the answer", async
 	);
 	expect(error).toBeInstanceOf(InvalidSemanticReply);
 	expect(error).toMatchObject({
-		metadata: { reportedModel: "claude-haiku-5-5", outputTokens: 20 },
+		metadata: { reportedModel: "claude-haiku-5-5", outputTokens: 20, fencedJson: true },
 	});
 	expect(JSON.stringify(error)).not.toContain("abstain");
+});
+
+it.each([
+	["```\r\n{}\r\n```", true],
+	["```json\n{broken}\n```", false],
+	["```json\n{}\n```\nextra", false],
+	["```\n{}\n```\n```\n{}\n```", false],
+	["{broken}", false],
+] as const)("reports the JSON fence status without accepting %s", async (result, fencedJson) => {
+	const { options, request, replies } = fixture("claude");
+	replies.answer = JSON.stringify({ ...claude, result });
+	const run = await preflightComparison(options, request.signal);
+	await expect(run({ instructions: "compare", evidence: "synthetic" })).rejects.toMatchObject({
+		diagnostic: "invalid_text",
+		metadata: { fencedJson },
+	});
 });
 
 it("distinguishes a blank comparison answer from invalid JSON", async () => {

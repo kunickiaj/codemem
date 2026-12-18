@@ -5,23 +5,26 @@ const key = z.string().trim().min(1).max(128);
 const instant = z.iso.datetime({ precision: 3 });
 const count = z.int().nonnegative();
 const kind = learningProposal.shape.kind;
-const attempt = z.strictObject({
-	target: key,
-	outcome: z.enum([
-		...kind.options,
-		"invalid_json",
-		"invalid_schema",
-		"failed",
-		"cancelled",
-		"refused",
-		"missing_answer",
-	]),
-	reportedModel: key.nullable(),
-	reportedEffort: key.nullable(),
-	inputTokens: count.nullable(),
-	outputTokens: count.nullable(),
-	costUsdMicros: count.nullable(),
-});
+const attempt = z
+	.strictObject({
+		target: key,
+		outcome: z.enum([
+			...kind.options,
+			"invalid_json",
+			"invalid_schema",
+			"failed",
+			"cancelled",
+			"refused",
+			"missing_answer",
+		]),
+		reportedModel: key.nullable(),
+		fencedJson: z.boolean().optional(),
+		reportedEffort: key.nullable(),
+		inputTokens: count.nullable(),
+		outputTokens: count.nullable(),
+		costUsdMicros: count.nullable(),
+	})
+	.refine((call) => call.fencedJson === undefined || call.outcome === "invalid_json");
 export type TrialOutcome = z.infer<typeof attempt>["outcome"];
 const trial = z.strictObject({
 	revision: key,
@@ -138,6 +141,7 @@ export function scoreSystem2Trials(input: unknown, independentOutcomes: unknown)
 			relationships[name] += score[name];
 	}
 	const calls = revisions.flatMap((row) => row.attempts);
+	const invalidJson = calls.filter((call) => call.outcome === "invalid_json");
 	return {
 		eligible: revisions.length,
 		relationships,
@@ -145,7 +149,9 @@ export function scoreSystem2Trials(input: unknown, independentOutcomes: unknown)
 			total: calls.length,
 			refused: calls.filter((call) => call.outcome === "refused").length,
 			missingAnswer: calls.filter((call) => call.outcome === "missing_answer").length,
-			invalidJson: calls.filter((call) => call.outcome === "invalid_json").length,
+			invalidJson: invalidJson.length,
+			fencedJson: invalidJson.filter((call) => call.fencedJson).length,
+			unknownJsonFormat: invalidJson.filter((call) => call.fencedJson === undefined).length,
 			invalidSchema: calls.filter((call) => call.outcome === "invalid_schema").length,
 			failed: calls.filter((call) => call.outcome === "failed").length,
 			cancelled: calls.filter((call) => call.outcome === "cancelled").length,

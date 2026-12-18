@@ -271,7 +271,7 @@ it("does not count an earlier reservation as a retry if the second preflight fai
 
 it("grades the first pack before retry and the final pack from the same provider sequence", async () => {
 	const { runtime, run } = fixture();
-	const invalid = new InvalidComparisonReply(metadata, "invalid_text");
+	const invalid = new InvalidComparisonReply({ ...metadata, fencedJson: true }, "invalid_text");
 	const answer = { proposal, ...metadata };
 	run
 		.mockResolvedValueOnce(answer)
@@ -285,6 +285,12 @@ it("grades the first pack before retry and the final pack from the same provider
 	expect(run).toHaveBeenCalledTimes(7);
 	expect(runs.map((row) => row.simulatedWaitMs)).toEqual([0, 60000, 120000, 0]);
 	const { first, eventual } = scoreRetryWorkflows(runs);
+	expect(first.tasks[2]?.trials.attempts).toMatchObject({
+		invalidJson: 1,
+		fencedJson: 1,
+		unknownJsonFormat: 0,
+	});
+	expect(eventual.tasks[2]?.trials.attempts).toMatchObject({ invalidJson: 3, fencedJson: 3 });
 	expect(first.tasks.map((t) => t.probes.provider)).toEqual([1, 1, 1, 1]);
 	expect(eventual.tasks.map((t) => t.probes.provider)).toEqual([1, 2, 3, 1]);
 	expect(first.tasks.map((t) => t.adaptive.useful)).toEqual([1, 0, 0, 1]);
