@@ -2538,6 +2538,11 @@ async function makeRuntimeRecallFixture(
 		surface?: "message" | "system";
 		retainedTokenBudget?: number;
 		createCheckoutShadow?: () => unknown;
+		supervisedHttpRecall?: {
+			endpoint: string;
+			prepare: () => Promise<unknown>;
+			take: () => unknown;
+		};
 	} = {},
 ) {
 	for (const [name, value] of Object.entries({
@@ -2600,6 +2605,7 @@ async function makeRuntimeRecallFixture(
 	});
 	const setup = adapter.createOpenCodeV2Adapter({
 		createCheckoutShadow: options.createCheckoutShadow,
+		supervisedHttpRecall: options.supervisedHttpRecall,
 	});
 	const cleanup = await setup(fixture.context);
 	return {
@@ -2832,6 +2838,73 @@ describe("OpenCode 2 retained recall cleanup and handoff regressions", () => {
 		}
 	});
 });
+
+it.each(["partial", "full"])(
+	"stages only surviving context after %s duplicate removal",
+	async (mode) => {
+		const { endpoint, primary } = supervisedHttpFixture();
+		const accept = vi.fn(
+			(_snapshot: { ordinaryText: string; ordinaryDigest: string; marker: string }) => true,
+		);
+		const prepare = vi
+			.fn(async (): Promise<typeof accept | undefined> => accept)
+			.mockResolvedValueOnce(undefined);
+		const release = vi.fn(async () => undefined);
+		const fixture = await makeRuntimeRecallFixture({
+			retainedTokenBudget: 800,
+			supervisedHttpRecall: {
+				endpoint,
+				prepare,
+				take: () => ({ ...accept.mock.calls[0]?.[0], enabled: true, release }),
+			},
+		});
+		try {
+			const sessionID = "session";
+			const first = [userMessage("first", "First recall")];
+			await fixture.invokeContext({ sessionID, messages: first });
+			const retained = injectedTexts(first[0]);
+			expect(retained).toHaveLength(1);
+			if (mode === "partial")
+				fixture.retrieve.mockResolvedValueOnce(
+					structuredRecallPack([
+						[1, "Remember the adapter contract."],
+						[2, "New fact survives"],
+					]),
+				);
+			const messages = [userMessage("first", "First recall"), userMessage("next", "Next recall")];
+			await fixture.invokeContext({ sessionID, messages });
+			expect(fixture.retrieve).toHaveBeenCalledTimes(2);
+			expect(injectedTexts(messages[0])).toEqual(retained);
+			expect(fixture.measurements()).toContainEqual(
+				expect.objectContaining({ duplicates_omitted: 1 }),
+			);
+			if (mode === "full") {
+				expect(prepare).toHaveBeenCalledOnce();
+				expect(injectedTexts(messages[1])).toEqual([]);
+				return;
+			}
+			const snapshot = accept.mock.calls[0]?.[0];
+			if (!snapshot) throw new Error("Missing filtered context");
+			expect(snapshot.ordinaryText).toContain("New fact survives");
+			expect(snapshot.ordinaryText).not.toContain("Remember the adapter contract.");
+			expect(snapshot.ordinaryDigest).toBe(
+				createHash("sha256").update(snapshot.ordinaryText).digest("hex"),
+			);
+			const run = fixture.context.session.hook.mock.calls.find(
+				([name]) => name === "http.request",
+			)?.[1];
+			if (!run) throw new Error("Missing HTTP hook");
+			const input = primary(`prompt${injectedTexts(messages[1]).join("")}`);
+			await run(input);
+			expect(release).toHaveBeenCalledOnce();
+			expect(await input.request.text()).toBe(
+				await primary(`prompt${snapshot.ordinaryText}`).request.text(),
+			);
+		} finally {
+			await fixture.dispose();
+		}
+	},
+);
 
 describe("OpenCode 2 retained recall overlap regressions", () => {
 	it.each(["ample", "tight"] as const)(
