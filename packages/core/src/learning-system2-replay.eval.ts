@@ -173,6 +173,7 @@ function recordAttempts(
 		{
 			target: String(pair.to_id),
 			outcome,
+			...(metadata.fencedJson !== undefined && { fencedJson: metadata.fencedJson }),
 			reportedModel: metadata.reportedModel ?? null,
 			reportedEffort: metadata.reportedEffort ?? null,
 			inputTokens: metadata.inputTokens ?? null,

@@ -287,12 +287,28 @@ export async function preflightComparison(options: Subscription, signal: AbortSi
 		try {
 			return { proposal: JSON.parse(turn.text) as unknown, ...metadata };
 		} catch {
-			throw new InvalidComparisonReply(metadata, "invalid_text");
+			throw new InvalidComparisonReply(
+				{ ...metadata, fencedJson: isFencedJson(turn.text) },
+				"invalid_text",
+			);
 		}
 	};
 }
 
+// Measure formatting separately without admitting the inner value as a proposal.
+function isFencedJson(text: string) {
+	const lines = text.trim().split(/\r?\n/);
+	if (!/^```(?:json)?$/i.test(lines[0] ?? "") || lines.at(-1) !== "```") return false;
+	try {
+		JSON.parse(lines.slice(1, -1).join("\n"));
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 type ComparisonMetadata = ReturnType<typeof comparisonUsage> & {
+	fencedJson?: boolean;
 	reportedModel: string | null;
 	reportedEffort: "high" | null;
 	requestedEffort: "high";
