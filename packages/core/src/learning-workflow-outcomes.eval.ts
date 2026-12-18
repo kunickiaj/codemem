@@ -102,6 +102,12 @@ export function scoreIsolatedWorkflows(runs: IsolatedRun[]) {
 }
 
 const preservationAnswers = {
+	retry: {
+		merged: { job: "verify_assets", current: true },
+		unmerged: { job: "check_links", current: false },
+		reverted: { job: "package_size", current: true },
+		unrelated: { job: "typography", current: false },
+	},
 	original: {
 		merged: { job: "archive", current: true },
 		unmerged: { job: "metrics", current: false },
@@ -115,6 +121,32 @@ const preservationAnswers = {
 		unrelated: { job: "links", current: false },
 	},
 };
+
+function firstAttempt(run: IsolatedRun) {
+	const { manifest, firstPass, handoffs, output } = run;
+	const [earlier, later] = manifest.revisions;
+	if (!earlier || !later || earlier.attempts.length) throw new Error("unexpected_retry_history");
+	const retries = Math.max(0, later.attempts.length - 1);
+	if (run.simulatedWaitMs !== retries * 60_000 || !!firstPass !== retries > 0)
+		throw new Error("unverified_retry_snapshot");
+	if (!firstPass) return run;
+	if (firstPass.output.ordinary !== output.ordinary || firstPass.output.batch !== output.batch)
+		throw new Error("changed_retry_baseline");
+	const first = { ...later, elapsedMs: firstPass.elapsedMs, attempts: later.attempts.slice(0, 1) };
+	return {
+		...run,
+		manifest: { ...manifest, revisions: [earlier, first] },
+		output: firstPass.output,
+		handoffs: handoffs.slice(0, 1),
+		simulatedWaitMs: 0,
+	};
+}
+
+export function scoreRetryWorkflows(runs: IsolatedRun[]) {
+	const eventual = scorePreservationWorkflows(runs, "retry");
+	const first = scorePreservationWorkflows(runs.map(firstAttempt), "retry");
+	return { first, eventual };
+}
 
 export function scorePreservationWorkflows(
 	runs: IsolatedRun[],
