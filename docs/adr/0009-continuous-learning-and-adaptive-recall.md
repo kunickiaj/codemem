@@ -133,6 +133,14 @@ for a later pass. Reserve eligible pairs under the same lock as the source
 checks. The reservation binds both revisions and source stamps to the owner,
 opt-in, provider, model and policy. Notify the consumer synchronously after
 commit. A lease prevents duplicate work but cannot authorize sending evidence.
+
+Workers that reserve a pair or encounter a live lease remember the ranking
+number and expiry time. Alternate due retries with other work. At expiry,
+recheck both sources and the current opt-in before trying to reserve again.
+The comparison store rejects completed comparisons and limits each pair
+to three attempts for the same revisions, owner, opt-in, model and policy.
+Consumers must finish or cancel before the lease expires. The 60 seconds
+start at reservation and include time spent waiting for a provider.
 Word overlap cannot verify a relationship. Any later use must check both sources
 again and obtain separate permission before sending evidence to a provider.
 
