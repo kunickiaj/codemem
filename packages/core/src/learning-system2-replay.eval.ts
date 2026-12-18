@@ -225,15 +225,16 @@ async function scheduleHostComparison(
 	repository: string,
 	grant: AbortSignal,
 	emptyDirectory: string,
+	onError?: () => void,
 ) {
 	let tick: (() => Promise<void>) | undefined;
-	let failed = false;
 	const runner = createObserverComparisonMaintenance(store, {
 		observer: () => ({ observerRuntime: "claude_sidecar" }),
 		emptyDirectory,
 		signal: new AbortController().signal,
 		onError: () => {
-			failed = true;
+			if (!onError) throw new Error("observer_comparison_failed");
+			onError();
 		},
 		clock: {
 			now: Date.now,
@@ -260,7 +261,6 @@ async function scheduleHostComparison(
 		for (let i = 0; i <= observations.length; i++) {
 			if (!tick) throw new Error("missing_observer_visit");
 			await tick();
-			if (failed) throw new Error("observer_comparison_failed");
 		}
 	} finally {
 		await runner.stop();
@@ -271,7 +271,7 @@ async function scheduleHostComparison(
  * Tests must mock preflightComparison before calling this fixture. */
 export async function workflowHostFixture(
 	directory: string,
-	{ emptyDirectory }: { emptyDirectory: string },
+	{ emptyDirectory, onError }: { emptyDirectory: string; onError?: () => void },
 ): Promise<{
 	store: ReturnType<ReturnType<typeof createComparisonPilot>>;
 	repo: ReturnType<typeof createWorkflowRepository>;
@@ -291,7 +291,7 @@ export async function workflowHostFixture(
 			if (i === 2) repo.commit("false");
 			append(store, repository, body, i + 1, "engine");
 		}
-		await scheduleHostComparison(store, repository, grant.signal, emptyDirectory);
+		await scheduleHostComparison(store, repository, grant.signal, emptyDirectory, onError);
 		const workflow = {
 			repository,
 			branch: "main",
