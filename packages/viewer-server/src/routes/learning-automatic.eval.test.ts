@@ -3066,13 +3066,26 @@ function expectRecordedPack(
 	expect(matching.map((message) => message.role)).toEqual([role]);
 }
 
-hostPilot.each(recordingSurfaces)(
-	"rejects the original selection on adapter retry while learning stays enabled on %s",
-	async (surface) => {
+function cycleRecordingPreference(binding: string) {
+	setAdaptivePreference({ enabled: false });
+	setAdaptivePreference({ enabled: true });
+	const current = readAdaptivePreference();
+	expect(current.enabled).toBe(true);
+	expect(current.binding).not.toBe(binding);
+	return current.binding;
+}
+
+hostPilot.each(
+	recordingSurfaces.flatMap((surface) =>
+		["continuous", "off/on"].map((mode) => ({ surface, mode })),
+	),
+)(
+	"rejects the original selection on adapter retry with $mode learning on $surface",
+	async ({ surface, mode }) => {
 		const { root, version } = vitestCheckout();
 		await reviewedCheckout(root, version);
 		setAdaptivePreference({ enabled: true });
-		const binding = readAdaptivePreference().binding;
+		let binding = readAdaptivePreference().binding;
 		vi.useRealTimers();
 		const recording = recordingAttempt(root);
 		const listener = await listenForRecall(store, recording.capture);
@@ -3082,7 +3095,11 @@ hostPilot.each(recordingSurfaces)(
 			const { outputs } = await probeRollback(directory, surface, {
 				root,
 				prompt,
-				select: recording.select,
+				async select(session) {
+					const release = await recording.select(session);
+					if (mode === "off/on") binding = cycleRecordingPreference(binding);
+					return release;
+				},
 				adapter: {
 					viewer: listener.target,
 					enabled: () => readAdaptivePreference().enabled,
@@ -3100,8 +3117,14 @@ hostPilot.each(recordingSurfaces)(
 			expect(outputs).toHaveLength(3);
 			const [first, retry, resumed] = outputs.map((messages) => JSON.stringify(messages));
 			const qualifier = `For enable-check on vitest ${version}:`;
-			expect(first).toContain(qualifier);
-			expectRecordedPack(outputs[0], surface, recording.candidate());
+			if (mode === "off/on") {
+				expect(first).not.toContain(qualifier);
+				expect(recording.candidate()).toBe("");
+				expectRecordedPack(outputs[0], surface, recording.ordinary());
+			} else {
+				expect(first).toContain(qualifier);
+				expectRecordedPack(outputs[0], surface, recording.candidate());
+			}
 			expectRecordedPack(outputs[1], surface, recording.ordinary());
 			for (const body of [retry, resumed]) {
 				expect(body).toContain(JSON.stringify(prompt).slice(1, -1));
