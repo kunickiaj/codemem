@@ -46,6 +46,7 @@ import { createLearningConfirmationMaintenance } from "../../../core/src/learnin
 import type { LearningConfirmationInput } from "../../../core/src/learning-confirmation-store.js";
 import { beginLearningDelivery } from "../../../core/src/learning-delivery.js";
 import { OfflineTaskRunner, offlineManifest } from "../../../core/src/learning-offline-task.js";
+import { createComparisonPilot } from "../../../core/src/learning-pilot-store.js";
 import { createRecallSupervisor } from "../../../core/src/learning-recall-supervisor.js";
 import {
 	evaluateOfflineTask,
@@ -78,6 +79,7 @@ import {
 } from "../../../core/src/learning-shadow-replay.js";
 import * as subscriptions from "../../../core/src/learning-subscription.js";
 import { createSupervisedPilot } from "../../../core/src/learning-supervised.eval.js";
+import { createSupervisedClient } from "../../../core/src/learning-supervised-client.js";
 import { workflowHostFixture } from "../../../core/src/learning-system2-replay.eval.js";
 import * as workflowReplay from "../../../core/src/learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
@@ -1283,19 +1285,24 @@ function replayCheckout(
 	});
 }
 
-async function reviewedCheckout(root: string, version: string, adapterRoot?: string) {
+async function reviewedCheckout(
+	root: string,
+	version: string,
+	adapterRoot?: string,
+	reopen = () => open("git.sqlite"),
+) {
 	const git = resolveGitRepositoryIdentity(root);
 	if (!git) throw new Error("Missing disposable Git identity");
 	repository = git.identity;
 	store.close();
-	store = open("git.sqlite");
+	store = reopen();
 	rows = seedNativeReplay(store, root, adapterRoot);
 	const scope = { taskKey: "enable-check", tool: "vitest", toolVersion: version };
 	const pair = await generatedReviews(scope);
 	await decide("suppress", scope);
 	await viewerDecision(pair, "replace", scope);
 	store.close();
-	store = open("git.sqlite");
+	store = reopen();
 	return { pair, scope };
 }
 
@@ -1896,10 +1903,12 @@ async function listenForRecall(
 		snapshot,
 		checkout,
 		supervisor,
+		client,
 	}: {
 		snapshot?: RuntimeSnapshot;
 		checkout?: Omit<CheckoutShadowOptions, "signal">;
 		supervisor?: Awaited<ReturnType<typeof createRecallSupervisor>>;
+		client?: Awaited<ReturnType<typeof createSupervisedClient>>;
 	} = {},
 ) {
 	const { home, config } = isolateRecall();
@@ -1910,6 +1919,7 @@ async function listenForRecall(
 	const app = createApp({
 		supervisedRecall: supervisor?.snapshot,
 		refreshRecall: supervisor?.refresh,
+		...client?.viewer,
 		...(checkout && { checkoutShadow: { ...checkout, signal: lifetime.signal } }),
 		storeFactory: () => bound,
 		viewerAuthority: authority,
@@ -3127,6 +3137,90 @@ async function supervisedTurn(app: ReturnType<typeof createApp>, root: string, s
 	expect(response.status).toBe(200);
 	return response.json();
 }
+
+it("rejects an ordinary store before starting a supervised client", async () => {
+	await expect(
+		createSupervisedClient(store, directory, new AbortController().signal),
+	).rejects.toThrow("disposable");
+});
+
+it.each(["release", "opt-out", "stop", "digest", "no suppression"] as const)(
+	"binds supervised client tickets to one session and one release: %s",
+	async (mode) => {
+		const { root, version } = vitestCheckout();
+		await reviewedCheckout(root, version, undefined, createComparisonPilot(directory));
+		setAdaptivePreference({ enabled: true });
+		const lifetime = new AbortController();
+		try {
+			const client = await createSupervisedClient(store, root, lifetime.signal, {
+				suppression: mode === "no suppression" ? undefined : lifetime.signal,
+			});
+			const app = createApp({ storeFactory: () => store, viewerAuthority, ...client.viewer });
+			const session = randomUUID();
+			const pack = await supervisedTurn(app, root, session);
+			const qualifier = `For enable-check on vitest ${version}:`;
+			expect(pack.pack_text).not.toContain(qualifier);
+			const headers = { "x-recall-directory": root };
+			const { ticket } = client.exchange(session, headers);
+			expect(ticket).toBeDefined();
+			const digest = createHash("sha256")
+				.update(injection.wrapInjectedContext(pack.pack_text.trim()))
+				.digest("hex");
+			const release = {
+				...headers,
+				"x-recall-ticket": ticket,
+				"x-recall-ordinary": mode === "digest" ? "wrong" : digest,
+			};
+			expect(client.exchange(randomUUID(), release)).toEqual({});
+			expect(client.exchange(session, { ...release, "x-recall-directory": directory })).toEqual({});
+			if (mode === "opt-out") setAdaptivePreference({ enabled: false });
+			if (mode === "stop") lifetime.abort();
+			const result = client.exchange(session, release);
+			if (mode === "release") expect(result.text).toContain(qualifier);
+			else expect(result).toEqual({});
+			expect(client.exchange(session, { ...release, "x-recall-ordinary": digest })).toEqual({});
+		} finally {
+			lifetime.abort();
+		}
+	},
+);
+
+hostPilot(
+	"delivers supervised client recall through the installed adapter and resumes with ordinary history",
+	async () => {
+		const { root, version } = vitestCheckout();
+		await reviewedCheckout(root, version, undefined, createComparisonPilot(directory));
+		setAdaptivePreference({ enabled: true });
+		vi.useRealTimers();
+		const lifetime = new AbortController();
+		const client = await createSupervisedClient(store, root, lifetime.signal, {
+			suppression: lifetime.signal,
+		});
+		const listener = await listenForRecall(store, { client });
+		try {
+			const { outputs } = await probeRollback(directory, "message", {
+				root,
+				prompt: replayProbes[0].prompt,
+				supervisedExchange: client.exchange,
+				adapter: { viewer: listener.target, enabled: () => readAdaptivePreference().enabled },
+				afterFirst() {
+					setAdaptivePreference({ enabled: false });
+				},
+			});
+			expect(outputs).toHaveLength(3);
+			const qualifier = `For enable-check on vitest ${version}:`;
+			expect(JSON.stringify(outputs[0])).toContain(qualifier);
+			expect(JSON.stringify(outputs[1])).toContain(manual);
+			expect(JSON.stringify(outputs.slice(1))).not.toContain(qualifier);
+			expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+			expect(client.diagnostics()).toMatchObject({ selected: 1, replacement: 1 });
+		} finally {
+			lifetime.abort();
+			await listener.close();
+		}
+	},
+	45000,
+);
 
 it("renews local evidence past one minute and retires timers on preference changes", async () => {
 	const { root, version } = vitestCheckout();

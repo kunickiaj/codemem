@@ -553,7 +553,11 @@ type RollbackPlan = {
 		onRetryProbe?: (counts: { offers: number; checks: number; releases: number }) => void;
 	};
 	prompt?: string;
-	select: (session: string) => Promise<Finalize>;
+	select?: (session: string) => Promise<Finalize>;
+	supervisedExchange?: (
+		session: string,
+		headers: import("node:http").IncomingHttpHeaders,
+	) => unknown;
 	releaseAt?: "context" | "http.request";
 	afterFirst?: () => void;
 	afterSuccess?: () => Promise<void>;
@@ -562,6 +566,8 @@ type RollbackPlan = {
 };
 
 export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
+	const selector = plan.select;
+	if (!selector) throw new Error("Missing rollback selector");
 	let pending: { id: string; finish: Finalize } | undefined;
 	let selecting = false;
 	let issued = false;
@@ -582,7 +588,7 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 		pending = undefined;
 		return finish(typeof digest === "string" ? digest : undefined);
 	}
-	async function select(id: string, removedCount: string | string[] | undefined) {
+	const select = async (id: string, removedCount: string | string[] | undefined) => {
 		if (selecting || pending) throw new Error("Overlapping host attempts");
 		if (plan.adapter && !plan.adapter.enabled()) return { ticket: null };
 		if (issued && retryProbe) return { retryProbe };
@@ -591,7 +597,7 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 		if (!plan.adapter) removed.push(Number(removedCount));
 		selecting = true;
 		try {
-			pending = { id: randomUUID(), finish: await plan.select(id) };
+			pending = { id: randomUUID(), finish: await selector(id) };
 		} finally {
 			selecting = false;
 		}
@@ -603,7 +609,7 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 			disableAfterMarker: plan.adapter?.disableAfterMarker,
 			disableDuringRelease: plan.adapter?.disableDuringRelease,
 		};
-	}
+	};
 	return async (id: string, headers: import("node:http").IncomingHttpHeaders) => {
 		if (headers["x-fixture-directory"] !== plan.root) throw new Error("Unexpected host checkout");
 		const probe = headers["x-fixture-probe"];
@@ -776,11 +782,13 @@ export async function probeRollback(
 ) {
 	const { root } = plan;
 	const home = plan.adapter?.viewer.home ?? mkdtempSync(join(parent, "host-"));
-	const path = `/rollback/${plan.protocol ?? "chat"}/${randomUUID()}`;
+	const path = plan.supervisedExchange
+		? `/supervised/${randomUUID()}`
+		: `/rollback/${plan.protocol ?? "chat"}/${randomUUID()}`;
 	const outputs: unknown[] = [];
 	let session: string | undefined;
 	const removed: number[] = [];
-	const exchange = rollbackTickets(plan, removed);
+	const exchange = plan.supervisedExchange ?? rollbackTickets(plan, removed);
 	const provider = rollbackProvider(plan, outputs);
 	const route = rollbackRoute(plan, outputs);
 	let failure: unknown;
@@ -806,7 +814,7 @@ export async function probeRollback(
 		const fixture = plan.adapter
 			? "learning-recording.fixture.mjs"
 			: "learning-rollback.fixture.mjs";
-		stage(root, base, fixture, plan.protocol);
+		stage(root, base, plan.supervisedExchange ? "supervised-client.mjs" : fixture, plan.protocol);
 		copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
 		cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
 		const viewer = plan.adapter && { ...plan.adapter.viewer, surface };

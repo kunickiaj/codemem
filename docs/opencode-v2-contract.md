@@ -124,6 +124,15 @@ after those moves. These tests use isolated providers and databases.
 
 ## Supervised HTTP recall
 
+The host explicitly loads `supervised-client.mjs` and creates a disposable
+store with `createComparisonPilot`. `createSupervisedClient` rejects ordinary
+stores. Pass its `viewer` options to the local Viewer and its `exchange`
+callback to the private loopback recorder. The recorder binds a single-use
+ticket to the checkout and session. The adapter sends the ordinary context
+digest at release. Only the outgoing Chat Completions request receives the
+replacement. Abort the client before closing the store. Standard plugin
+startup and the public Viewer routes do not expose this exchange.
+
 The local recording test uses a disposable Viewer and a single checkout.
 With adaptive learning enabled, the supervisor checks the installed Vitest
 version before the session starts. It binds the original pack to a new ledger
