@@ -3,13 +3,23 @@ import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import {
 	observeHost,
 	rollbackProvider,
 	rollbackTickets,
 	syntheticWorkflowInput,
 } from "./learning-host-harness.js";
+
+it("requires exactly one source of recall selections", () => {
+	type Plan = Parameters<typeof rollbackProvider>[0];
+	expectTypeOf<{ root: string }>().not.toExtend<Plan>();
+	expectTypeOf<{
+		root: string;
+		select: NonNullable<Plan["select"]>;
+		supervisedExchange: () => void;
+	}>().not.toExtend<Plan>();
+});
 
 const { launch, inspect } = vi.hoisted(() => ({
 	launch: vi.fn(() => {

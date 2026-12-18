@@ -3827,27 +3827,88 @@ function expectWorkflowDelivery(
 	expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
 }
 
+function mockScheduledComparison(mode: WorkflowMode) {
+	const compare = vi.fn(async () => ({
+		proposal:
+			mode === "supplement only"
+				? { kind: "unrelated", confidence: 0.9, rationale: "Different jobs." }
+				: { kind: "supersedes", confidence: 0.9, rationale: "The same job changed setting." },
+		reportedModel: subscriptions.subscriptionModels.claude,
+		requestedEffort: "high" as const,
+		reportedEffort: null,
+		inputTokens: null,
+		outputTokens: null,
+	}));
+	const prepare = vi.spyOn(subscriptions, "preflightComparison").mockResolvedValue(compare);
+	if (mode === "failed preflight") prepare.mockRejectedValue(new Error("Subscription unavailable"));
+	if (mode === "failed comparison") compare.mockRejectedValue(new Error("Comparison failed"));
+	return { prepare, compare };
+}
+
+hostPilot.each(
+	recordingSurfaces.flatMap((surface) => ["current", "revoked"].map((mode) => ({ surface, mode }))),
+)(
+	"delivers automatic System 2 recall through the supervised client on $surface with $mode evidence",
+	async ({ surface, mode }) => {
+		vi.useRealTimers();
+		const { prepare, compare } = mockScheduledComparison("current");
+		const pilot = await workflowHostFixture(directory, {
+			emptyDirectory: join(directory, "never-opened"),
+		});
+		store.close();
+		store = pilot.store;
+		expectWorkflowJudgment("current");
+		const lifetime = new AbortController();
+		const client = await createSupervisedClient(store, pilot.repo.root, lifetime.signal, {
+			workflow: pilot.workflow,
+			suppression: lifetime.signal,
+		});
+		const listener = await listenForRecall(store, { client });
+		try {
+			const { outputs } = await probeRollback(directory, surface, {
+				root: pilot.repo.root,
+				prompt: "CI job shards true",
+				adapter: {
+					viewer: { ...listener.target, limit: 1 },
+					enabled: () => readAdaptivePreference().enabled,
+				},
+				supervisedExchange(session, headers) {
+					if (mode === "revoked" && headers["x-recall-ticket"]) pilot.grant.abort();
+					return client.exchange(session, headers);
+				},
+				afterFirst() {
+					setAdaptivePreference({ enabled: false });
+				},
+			});
+			expect(prepare).toHaveBeenCalledOnce();
+			expect(compare).toHaveBeenCalledOnce();
+			expect(outputs).toHaveLength(3);
+			const changed = "CI job shards sets continue-on-error to false";
+			const original = "CI job shards sets continue-on-error to true";
+			expectRecordedPack(outputs[0], surface, mode === "current" ? changed : original);
+			expect(JSON.stringify(outputs[0])).not.toContain(mode === "current" ? original : changed);
+			expectRecordedPack(outputs[1], surface, original);
+			expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
+			expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+			expect(client.diagnostics()).toMatchObject({
+				selected: 1,
+				replacement: mode === "current" ? 1 : 0,
+			});
+		} finally {
+			lifetime.abort();
+			await listener.close();
+		}
+	},
+	45000,
+);
+
 hostPilot.each(
 	recordingSurfaces.flatMap((surface) => workflowModes.map((mode) => ({ surface, mode }))),
 )(
 	"records prepared workflow recall on $surface with $mode evidence",
 	async ({ surface, mode }) => {
 		vi.useRealTimers();
-		const compare = vi.fn(async () => ({
-			proposal:
-				mode === "supplement only"
-					? { kind: "unrelated", confidence: 0.9, rationale: "Different jobs." }
-					: { kind: "supersedes", confidence: 0.9, rationale: "The same job changed setting." },
-			reportedModel: subscriptions.subscriptionModels.claude,
-			requestedEffort: "high" as const,
-			reportedEffort: null,
-			inputTokens: null,
-			outputTokens: null,
-		}));
-		const prepare = vi.spyOn(subscriptions, "preflightComparison").mockResolvedValue(compare);
-		if (mode === "failed preflight")
-			prepare.mockRejectedValue(new Error("Subscription unavailable"));
-		if (mode === "failed comparison") compare.mockRejectedValue(new Error("Comparison failed"));
+		const { prepare, compare } = mockScheduledComparison(mode);
 		await recordScheduledWorkflow(surface, mode, join(directory, "never-opened"));
 		expect(prepare).toHaveBeenCalledOnce();
 		expect(compare).toHaveBeenCalledTimes(mode === "failed preflight" ? 0 : 1);
