@@ -786,6 +786,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				END;`);
 		},
 	},
+	{
+		id: 21,
+		name: "local_learning_comparison_consent",
+		up(db) {
+			db.exec("ALTER TABLE local_learning_discovery ADD COLUMN comparison_grant TEXT");
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

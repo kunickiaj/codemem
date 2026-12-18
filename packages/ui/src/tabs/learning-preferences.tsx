@@ -150,6 +150,8 @@ export class LearningPreferenceControls {
 		const snapshot = this.snapshot;
 		const preference = snapshot?.adaptive;
 		if (!snapshot || !preference) return null;
+		const subscription = preference.subscription;
+		const provider = subscription?.provider === "claude" ? "Claude" : "Codex";
 		return (
 			<div className="learning-preferences">
 				<label>
@@ -170,6 +172,7 @@ export class LearningPreferenceControls {
 								kind: "setAdaptive",
 								enabled: !preference.enabled,
 								binding: preference.binding,
+								...(subscription?.consent && { consent: subscription.consent }),
 							});
 						}}
 					/>
@@ -182,11 +185,24 @@ export class LearningPreferenceControls {
 							current identity.{" "}
 						</strong>
 					)}
-					Find new observations locally across projects and prepare lessons from evidence you
-					confirm. Turning this off keeps your reviews and decisions. If you turn it back on, you’ll
-					need to reconfirm standing instructions. This setting does not change automatic recall.
-					Compaction can keep earlier guidance in a summary. Start a new session if it gets in the
-					way.
+					{preference.comparisonPaused && (
+						<strong>Background comparisons are paused. Check your observer settings. </strong>
+					)}
+					{subscription ? (
+						<>
+							Allow codemem to send pairs of new observations from the same repository to your{" "}
+							{provider} subscription ({subscription.model}) for background comparisons. codemem
+							checks each repository separately and only uses observations created after opt-in.{" "}
+						</>
+					) : (
+						<>
+							Find new observations locally across projects and prepare lessons from evidence you
+							confirm.{" "}
+						</>
+					)}
+					Turning this off keeps your reviews and decisions. If you turn it back on, you’ll need to
+					reconfirm standing instructions. This setting does not change automatic recall. Compaction
+					can keep earlier guidance in a summary. Start a new session if it gets in the way.
 				</p>
 			</div>
 		);

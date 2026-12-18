@@ -105,7 +105,7 @@ export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
 export type LearningPreferenceRequest = {
 	operation:
 		| { kind: "preferences" }
-		| { kind: "setAdaptive"; enabled: boolean; binding: string }
+		| { kind: "setAdaptive"; enabled: boolean; binding: string; consent?: string }
 		| { kind: "setPreference"; ownerBinding: string; channel: DeliveryChannel; enabled: boolean };
 };
 export type LearningPreferences = {
@@ -115,12 +115,30 @@ export type LearningPreferences = {
 	adaptive?: AdaptivePreference;
 };
 
-type AdaptivePreference = { enabled: boolean; binding: string; discoveryPaused?: true };
+type AdaptivePreference = {
+	enabled: boolean;
+	binding: string;
+	discoveryPaused?: true;
+	comparisonPaused?: true;
+	subscription?: { provider: "claude" | "codex"; model: string; consent?: string };
+};
+function validSubscription(value: unknown, enabled: boolean) {
+	if (value === undefined) return true;
+	const data = object(value);
+	return (
+		(data.provider === "claude" || data.provider === "codex") &&
+		typeof data.model === "string" &&
+		/^[a-z0-9.-]{1,80}$/.test(data.model) &&
+		(enabled ? data.consent === undefined : handle(data.consent))
+	);
+}
 function validAdaptive(value: unknown): value is AdaptivePreference {
 	const data = object(value);
 	return (
 		typeof data.enabled === "boolean" &&
 		handle(data.binding) &&
+		validSubscription(data.subscription, data.enabled) &&
+		(data.comparisonPaused === undefined || (data.enabled && data.comparisonPaused === true)) &&
 		(data.discoveryPaused === undefined || (data.enabled && data.discoveryPaused === true))
 	);
 }

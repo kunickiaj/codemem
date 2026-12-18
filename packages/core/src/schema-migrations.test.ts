@@ -198,6 +198,19 @@ it("orders existing rankings before new searches without reusing a deleted posit
 	expect(order.get()).toBe(2);
 });
 
+it("does not grant provider access to existing discovery positions", () => {
+	discoveryBeforeRechecks();
+	applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 20));
+	db.exec(`INSERT INTO local_learning_discovery(id,preference,owner,started_at,after_id)
+		VALUES(1,1,'fixture','2026-01-01',42)`);
+	const through21 = SCHEMA_MIGRATIONS.slice(0, 21);
+	expect(applySchemaMigrations(db, through21)).toEqual([21]);
+	expect(applySchemaMigrations(db, through21)).toEqual([]);
+	expect(
+		db.prepare("SELECT comparison_grant,after_id FROM local_learning_discovery").get(),
+	).toEqual({ comparison_grant: null, after_id: 42 });
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",
