@@ -236,7 +236,17 @@ export async function replayIsolatedWorkflows(runtime: Runtime) {
 	return isolatedCases(runtime, isolationJobs, {});
 }
 
-export function replayPreservationWorkflows(runtime: Runtime) {
+export function replayPreservationWorkflows(
+	runtime: Runtime,
+	cohort: "original" | "follow-up" = "original",
+) {
+	if (cohort === "follow-up") {
+		return isolatedCases(
+			runtime,
+			{ merged: "types", unmerged: "style", reverted: "sanity", unrelated: "links" },
+			{ merged: "true", unmerged: "true" },
+		);
+	}
 	return isolatedCases(
 		runtime,
 		{ merged: "archive", unmerged: "metrics", reverted: "release_notes", unrelated: "spellcheck" },

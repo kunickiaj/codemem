@@ -101,13 +101,26 @@ export function scoreIsolatedWorkflows(runs: IsolatedRun[]) {
 	return scoreProbedTasks(runs, isolated);
 }
 
-export function scorePreservationWorkflows(runs: IsolatedRun[]) {
-	const report = scoreProbedTasks(runs, {
+const preservationAnswers = {
+	original: {
 		merged: { job: "archive", current: true },
 		unmerged: { job: "metrics", current: false },
 		reverted: { job: "release_notes", current: true },
 		unrelated: { job: "spellcheck", current: false },
-	});
+	},
+	"follow-up": {
+		merged: { job: "types", current: false },
+		unmerged: { job: "style", current: true },
+		reverted: { job: "sanity", current: false },
+		unrelated: { job: "links", current: false },
+	},
+};
+
+export function scorePreservationWorkflows(
+	runs: IsolatedRun[],
+	cohort: keyof typeof preservationAnswers = "original",
+) {
+	const report = scoreProbedTasks(runs, preservationAnswers[cohort]);
 	const tasks = report.tasks.map((task) => ({
 		...task,
 		lostUseful: task.adaptive.useful < task.batch.useful,
