@@ -8,7 +8,7 @@ import {
 	type WorkflowProjection,
 } from "./learning-replacement.js";
 import type { LearningMaintenanceClock } from "./learning-shadow-maintenance.js";
-import { prepareWorkflowReplay } from "./learning-workflow-replay.js";
+import { prepareLocalWorkflowShadow, prepareWorkflowReplay } from "./learning-workflow-replay.js";
 import type { PackArtifacts, PackAssemblyRequest } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import type { RetrievalLedgerWriteOutcome } from "./retrieval-ledger.js";
@@ -22,6 +22,47 @@ type Request = {
 
 function ordinaryDigest(text: string) {
 	return createHash("sha256").update(`[codemem context]\n${text}`).digest("hex");
+}
+
+function insertedAttempt(
+	result: RetrievalLedgerWriteOutcome,
+	attemptId: string,
+	sessionID: string,
+) {
+	if (!result.ok || !result.value.inserted) return false;
+	const { attempt } = result.value;
+	return attempt.attemptId === attemptId && attempt.sourceSessionId === sessionID;
+}
+
+/** The owner supplies the checkout before any Viewer request. Only proof metadata
+ * leaves this callback, never a pack or authority to replace ordinary recall. */
+export async function prepareViewerWorkflowShadow(
+	store: PackDeliveryStore,
+	pin: Parameters<typeof prepareLocalWorkflowShadow>[1],
+	observe: (event: { attemptId: string; comparisonId: string; proofId: string }) => void,
+) {
+	const { root, repository, signal } = pin;
+	const project = await prepareLocalWorkflowShadow(store, pin);
+	if (!project) return;
+	return function snapshot() {
+		if (signal.aborted) return;
+		return (owner: PackDeliveryStore, { context, sessionID, attemptId, cwd }: Request) => {
+			if (owner !== store || cwd !== root || context.hostSessionId !== sessionID || signal.aborted)
+				return;
+			const evaluate = beginWorkflowAttempt(store, context, attemptId, repository);
+			let consumed = false;
+			return (result: RetrievalLedgerWriteOutcome, pack: PackArtifacts) => {
+				if (consumed || signal.aborted) return;
+				consumed = true;
+				if (!insertedAttempt(result, attemptId, sessionID)) return;
+				const projection = evaluate(pack, () => project(pack));
+				const candidate = projection?.candidate;
+				if (candidate?.action === "successor" && !signal.aborted) {
+					observe({ attemptId, comparisonId: candidate.id, proofId: candidate.proofId });
+				}
+			};
+		};
+	};
 }
 
 type Workflow = Omit<Parameters<typeof prepareWorkflowReplay>[1], "root" | "signal">;
