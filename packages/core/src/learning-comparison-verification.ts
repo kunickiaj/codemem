@@ -255,7 +255,8 @@ function checkoutAlternative(store: PackDeliveryStore, request: Request, read: R
 	const { kind } = pair.result.proposal;
 	if (from.id !== seedId) return null;
 	const canReplace = kind === "supersedes" || kind === "contradicts";
-	if (!canReplace && kind !== "unrelated") return null;
+	// An abstention locates a pair for exact lookup, never a replacement.
+	if (!canReplace && kind !== "unrelated" && kind !== "abstain") return null;
 	const siblings = projectionRows(store.db, read.ownerStamp, request.preferenceVersion, to.id);
 	if (siblings?.length !== 1 || siblings[0]?.id !== id) return null;
 	const selected = read.memory(from.id);
