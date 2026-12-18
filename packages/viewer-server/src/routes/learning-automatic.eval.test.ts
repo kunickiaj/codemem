@@ -3060,10 +3060,13 @@ async function recordingAttempt(root: string) {
 		const turn = supervisor.select(session);
 		if (!turn) throw new Error("Missing host attempt");
 		ordinary = turn.ordinary;
-		return async () => {
-			candidate = turn.release() ?? "";
-			expect(turn.release()).toBeUndefined();
-			return { text: candidate || ordinary, singleUse: !!candidate };
+		return async (ordinaryDigest?: string) => {
+			candidate = turn.release(ordinaryDigest) ?? "";
+			const exact = createHash("sha256")
+				.update(injection.wrapInjectedContext(ordinary))
+				.digest("hex");
+			expect(turn.release(exact)).toBeUndefined();
+			return { text: candidate, singleUse: !!candidate };
 		};
 	}
 	const listener = await listenForRecall(bound, { supervisor });
@@ -3105,6 +3108,7 @@ hostPilot.each(
 	recordingSurfaces.flatMap((surface) =>
 		[
 			"continuous",
+			"mismatched ordinary digest",
 			"stopped supervisor",
 			"superseded request",
 			"off/on",
@@ -3136,6 +3140,9 @@ hostPilot.each(
 				prompt,
 				async select(session) {
 					const release = await recording.select(session);
+					if (mode === "mismatched ordinary digest") {
+						return () => release(createHash("sha256").update("different pack").digest("hex"));
+					}
 					if (mode === "stopped supervisor") recording.stop();
 					if (mode === "superseded request") {
 						competing = {

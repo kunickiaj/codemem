@@ -494,7 +494,7 @@ export async function probeCheckoutAdapter(
 	}
 }
 
-type Finalize = () => Promise<{ text: string; singleUse: boolean }>;
+type Finalize = (ordinaryDigest?: string) => Promise<{ text: string; singleUse: boolean }>;
 type RollbackPlan = {
 	root: string;
 	adapter?: {
@@ -525,18 +525,18 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 		if (adapter.disableAfterMarker) pending = undefined;
 		return {};
 	}
-	function redeem(ticket: string | string[]) {
+	function redeem(ticket: string | string[], digest: string | string[] | undefined) {
 		if (!pending || ticket !== pending.id) throw new Error("Invalid rollback ticket");
 		const { finish } = pending;
 		pending = undefined;
-		return finish();
+		return finish(typeof digest === "string" ? digest : undefined);
 	}
 	return async (id: string, headers: import("node:http").IncomingHttpHeaders) => {
 		if (headers["x-fixture-directory"] !== plan.root) throw new Error("Unexpected host checkout");
 		const probe = headers["x-fixture-probe"];
 		if (probe) return recordRetryProbe(probe);
 		const ticket = headers["x-fixture-ticket"];
-		if (ticket) return redeem(ticket);
+		if (ticket) return redeem(ticket, headers["x-fixture-ordinary"]);
 		if (pending) throw new Error("Overlapping host attempts");
 		if (plan.adapter && !plan.adapter.enabled()) return { ticket: null };
 		if (reoffer) return { retryProbe };

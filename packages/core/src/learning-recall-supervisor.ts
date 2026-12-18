@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { directVitestCheckout } from "./learning-checkout-discovery.js";
 import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
@@ -12,6 +13,10 @@ type Request = {
 	cwd: string;
 	context: NonNullable<PackAssemblyRequest["automaticContext"]>;
 };
+
+function ordinaryDigest(text: string) {
+	return createHash("sha256").update(`[codemem context]\n${text}`).digest("hex");
+}
 
 /** One disposable host and one pack at a time. No startup registration or provider calls. */
 export async function createRecallSupervisor(
@@ -72,9 +77,10 @@ export async function createRecallSupervisor(
 		let consumed = false;
 		return {
 			ordinary: turn.ordinary,
-			release() {
+			release(digest: string | undefined) {
 				if (consumed) return;
 				consumed = true;
+				if (digest !== ordinaryDigest(turn.ordinary)) return;
 				try {
 					return turn.release();
 				} catch {
