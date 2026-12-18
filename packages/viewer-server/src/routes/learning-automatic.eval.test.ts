@@ -3186,6 +3186,7 @@ function changeProjectedSource(mode: (typeof workflowModes)[number]) {
 
 const workflowModes = [
 	"current",
+	"opt-out after success",
 	"Viewer opt-out",
 	"Viewer off/on",
 	"suppression off",
@@ -3333,17 +3334,34 @@ function expectWorkflowJudgment(mode: WorkflowMode) {
 }
 
 function workflowResponder(mode: WorkflowMode) {
-	if (mode !== "current") return;
+	if (mode !== "current" && mode !== "opt-out after success") return;
 	return vi.fn(async ({ fact }: { fact: string | null }) => {
 		if (!fact) return "absent";
 		return fact.includes("to true") ? "true" : "false";
 	});
 }
 
-function expectWorkflowAnswer(answer: ReturnType<typeof workflowResponder>, outputs: unknown[]) {
+function workflowCompletion(mode: WorkflowMode) {
+	if (mode !== "opt-out after success") return {};
+	return { afterSuccess: () => withdrawWorkflowPreference("Viewer opt-out") };
+}
+
+function expectWorkflowAnswer(
+	mode: WorkflowMode,
+	answer: ReturnType<typeof workflowResponder>,
+	outputs: unknown[],
+) {
 	if (!answer) return;
-	expect(answer).toHaveBeenCalledTimes(3);
 	expect(answer.mock.calls[0][0].fact).toContain("to false");
+	if (mode === "opt-out after success") {
+		expect(answer).toHaveBeenCalledTimes(2);
+		expect(answer.mock.calls[1][0].fact).toContain("to true");
+		expect(outputs[1]).toContainEqual(
+			expect.objectContaining({ role: "assistant", content: "false" }),
+		);
+		return;
+	}
+	expect(answer).toHaveBeenCalledTimes(3);
 	expect(answer.mock.calls[1][0].fact).toContain("to true");
 	expect(outputs[1]).not.toContainEqual(
 		expect.objectContaining({ role: "assistant", content: "false" }),
@@ -3388,6 +3406,7 @@ async function recordScheduledWorkflow(
 		const { outputs } = await probeRollback(directory, surface, {
 			root: repo.root,
 			workflowAnswer: answer,
+			...workflowCompletion(mode),
 			prompt: mode === "supplement only" ? "CI job docs continue-on-error" : "CI job shards true",
 			adapter: {
 				viewer: { ...recording.listener.target, limit: 1 },
@@ -3405,7 +3424,7 @@ async function recordScheduledWorkflow(
 				return clock?.atRelease(release) ?? release;
 			},
 		});
-		expectWorkflowAnswer(answer, outputs);
+		expectWorkflowAnswer(mode, answer, outputs);
 		if (change) {
 			expect(change).toHaveBeenCalledOnce();
 			expect(change).toHaveBeenCalledWith(mode === "changed source" ? 1 : 3);
@@ -3434,8 +3453,18 @@ function expectWorkflowDelivery(
 	recording: Awaited<ReturnType<typeof recordingAttempt>>,
 	outputs: unknown[],
 ) {
-	expect(outputs).toHaveLength(3);
 	expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+	if (mode === "opt-out after success") {
+		expect(outputs).toHaveLength(2);
+		expect(readAdaptivePreference().enabled).toBe(false);
+		expectWorkflowJudgment(mode);
+		expectReleaseCounts(recording, { replacement: 1 });
+		expectRecordedPack(outputs[0], surface, recording.candidate());
+		expectRecordedPack(outputs[1], surface, recording.ordinary());
+		expect(JSON.stringify(outputs[1])).not.toContain("continue-on-error to false");
+		return;
+	}
+	expect(outputs).toHaveLength(3);
 	if (mode === "Viewer opt-out" || mode === "Viewer off/on") {
 		expect(readAdaptivePreference().enabled).toBe(mode === "Viewer off/on");
 		expectWorkflowJudgment(mode);

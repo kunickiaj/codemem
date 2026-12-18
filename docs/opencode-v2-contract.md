@@ -140,9 +140,14 @@ adapter. Only the recorded request shows what the local endpoint received.
 
 The rollback harness can also pass a fixed synthetic prompt and workflow
 fact to a test responder. It selects those literals from the outgoing
-messages and never forwards the full request. The local endpoint discards
-the first answer and returns HTTP 429 to force a retry. It streams the retry
-answer back to OpenCode so the resumed session can verify the recorded reply.
+messages and never forwards the full request. In retry tests the local endpoint
+discards the first answer and returns HTTP 429. It streams the retry answer
+back to OpenCode so the resumed session can verify the recorded reply.
+In successful-turn tests the endpoint streams the first answer instead.
+After OpenCode exits, the test disables learning through the Viewer API and
+resumes the session in a new process. The assistant's reply is part of the
+conversation history. The resumed request must contain the ordinary passage
+without the adaptive injection or its placeholder.
 Only `true`, `false` and `absent` are accepted. The default tests use a local
 responder. A separately authorized subscription trial tests this bridge,
 not a native provider connection.

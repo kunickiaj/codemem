@@ -61,6 +61,32 @@ it("passes only fixed synthetic prompt and fact literals to the workflow respond
 	});
 });
 
+it("streams a successful first answer and expects resume instead of a retry", async () => {
+	const afterSuccess = vi.fn(async () => {});
+	const workflowAnswer = vi.fn(async () => "false");
+	const respond = rollbackProvider(
+		{ root: pilot().root, select: vi.fn(), afterSuccess, workflowAnswer },
+		[],
+	);
+	const response = new ServerResponse(new IncomingMessage(new Socket()));
+	const write = vi.spyOn(response, "write");
+	const first = {
+		role: "user",
+		content:
+			"CI job shards true\n[codemem context]\nCI job shards sets continue-on-error to false in .github/workflows/ci.yml.",
+	};
+	await respond(response, [first]);
+	expect(response.statusCode).toBe(200);
+	expect(response.writableEnded).toBe(true);
+	expect(write).toHaveBeenCalledWith(expect.stringContaining('"content":"false"'));
+	// Only the host process exiting can trigger the preference change.
+	expect(afterSuccess).not.toHaveBeenCalled();
+	await expect(
+		respond(new ServerResponse(new IncomingMessage(new Socket())), [first]),
+	).rejects.toThrow("Missing synthetic prompt");
+	expect(workflowAnswer).toHaveBeenCalledOnce();
+});
+
 it("stops the workflow responder after a rejected input or answer", async () => {
 	const messages = [
 		{
