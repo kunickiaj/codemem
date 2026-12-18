@@ -558,6 +558,57 @@ it.each(["competing comparison", "withdrawn alternative", "advanced checkout", "
 	},
 );
 
+it.each(["complete", "pending", "corrupt"])(
+	"rechecks checkout recovery with %s history after re-enabling",
+	async (history) => {
+		const { root, git, options, old, repository } = await workflowFixture("newer");
+		const pin = {
+			root,
+			repository,
+			branch: "main",
+			head: git("rev-parse", "HEAD"),
+			signal: options.signal,
+			grant: options.grant,
+			preferenceVersion: 3,
+		};
+		const baseline = buildMemoryPackWithTrace(
+			store,
+			"CI job shards false",
+			1,
+			500,
+			undefined,
+			undefined,
+			{ compressionMode: "off" },
+			{ source: "opencode", hostSessionId: "renewed" },
+		);
+		const prior = await replayWorkflowSuccessor(store, baseline, pin);
+		if (!prior) throw new Error("Expected initial comparison");
+		if (history === "pending")
+			store.db.exec("UPDATE project_learning_comparisons SET result_json=NULL");
+		if (history === "corrupt")
+			store.db.exec(`UPDATE project_learning_comparisons SET input_json='{}'`);
+		toggleComparisonPilot(false);
+		toggleComparisonPilot(true);
+		const renewed = { ...pin, grant: new AbortController().signal, preferenceVersion: 5 };
+		expect(await replayWorkflowSuccessor(store, baseline, renewed)).toBeNull();
+		const saved = await compareNewObservation(store, { ...options, ...renewed });
+		expect(saved?.to.id).toBe(old);
+		expect(saved?.id).not.toBe(prior.candidate.id);
+		expect(await replayWorkflowSuccessor(store, baseline, pin)).toBeNull();
+		const replay = await replayWorkflowSuccessor(store, baseline, renewed);
+		if (history === "corrupt") expect(replay).toBeNull();
+		else
+			expect(replay?.candidate).toMatchObject({
+				action: "checkout",
+				id: saved?.id,
+				successorId: old,
+			});
+		expect(
+			store.db.prepare("SELECT count(*) FROM project_learning_comparisons").pluck().get(),
+		).toBe(2);
+	},
+);
+
 it("renders only the verified successor at the ordinary budget and rechecks the pinned branch", async () => {
 	const { pin, retrieve, old, options, git, grant } = await workflowReplayFixture();
 	const baseline = retrieve();
