@@ -123,6 +123,11 @@ const requestSchema = z.union([
 		operation: z.discriminatedUnion("kind", [
 			z.strictObject({ kind: z.literal("preferences") }),
 			z.strictObject({
+				kind: z.literal("setComparisonLimit"),
+				binding: handle,
+				limit: z.number().int().min(0).max(10000),
+			}),
+			z.strictObject({
 				kind: z.literal("setAdaptive"),
 				binding: handle,
 				enabled: z.boolean(),

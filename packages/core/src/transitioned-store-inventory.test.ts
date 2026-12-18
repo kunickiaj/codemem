@@ -41,6 +41,7 @@ const reviewedMetadata: Record<string, string> = {
 	legacy_team_setup_drafts: "Team setup draft state.",
 	local_adaptive_learning: "Local opt-in flag and preference version across projects.",
 	local_learning_discovery: "Opt-in version, opaque owner stamp, start time and memory ID cursor.",
+	local_learning_budget: "Local day and comparison attempts shared across projects and workers.",
 	local_learning_pending:
 		"Local memory IDs, revisions, opaque owner stamps and candidate selection status.",
 	local_learning_rechecks: "Local memory IDs and a flag for missing repository identity.",

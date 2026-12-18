@@ -162,6 +162,17 @@ that needs work. A failed check leaves the pair pending without spending a
 lease attempt. Wait a minute before trying again. Each worker runs at most
 one comparison at a time while local discovery continues.
 
+Learning preferences set a daily comparison limit across all projects and
+workers sharing a store. The default is 50. Choose 0 to pause comparisons
+or up to 10,000 per local calendar day. Changing the limit preserves today's
+count and does not grant consent. Each reservation counts, including
+retries and interruptions before handoff. A failed subscription check costs
+no slot. Restarting or toggling learning does not reset the count. Leave
+excess work pending until the next day. If the local date moves backward,
+pause comparisons until it reaches the last recorded date so a clock change
+cannot reset the allowance. This limits attempts, not tokens or
+the share of a provider's subscription allowance.
+
 After the status check, repeat the ranking and reserve the pair. Recheck
 the committed lease, owner, grant and both source revisions under the writer
 lock before sending just the two titles and bodies. Repeat those checks

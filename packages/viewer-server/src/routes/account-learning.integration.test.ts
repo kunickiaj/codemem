@@ -189,6 +189,21 @@ it("keeps a saved preference when preparation fails and skips preparation for st
 	expect(refresh).toHaveBeenCalledExactlyOnceWith(store);
 });
 
+it("edits the global comparison limit independently of consent and rejects stale updates", async () => {
+	const post = await viewer();
+	const initial = await (await post({ kind: "preferences" }, null)).json();
+	expect(initial.budget).toMatchObject({ limit: 50, attempts: 0 });
+	const change = { kind: "setComparisonLimit", binding: initial.budget.binding, limit: 12 };
+	for (const limit of [-1, 0.5, 10001, "20"])
+		expect((await post({ ...change, limit }, null)).status).toBe(400);
+	expect((await post(change)).status).toBe(400);
+	const saved = await (await post(change, null)).json();
+	expect(saved.budget).toMatchObject({ limit: 12, attempts: 0 });
+	expect(saved.adaptive).toEqual(initial.adaptive);
+	expect((await post({ ...change, limit: 99 }, null)).status).toBe(409);
+	expect((await (await post({ kind: "preferences" }, null)).json()).budget).toEqual(saved.budget);
+});
+
 it("sets adaptive learning without a project and rejects stale toggles across off/on cycles", async () => {
 	const post = await viewer();
 	const read = async () => (await post({ kind: "preferences" }, null)).json();
@@ -220,6 +235,12 @@ it("keeps delivery preferences muted by default and does not reserve or deliver 
 	const initial = await (await post(preferences, null)).json();
 	expect(initial).toEqual({
 		adaptive: { enabled: false, binding: expect.stringMatching(/^[a-f0-9]{64}$/) },
+		budget: {
+			attempts: 0,
+			limit: 50,
+			clockPaused: false,
+			binding: expect.stringMatching(/^[a-f0-9]{64}$/),
+		},
 		ownerBinding: expect.stringMatching(/^[a-f0-9]{64}$/),
 		noticeOwner: expect.stringMatching(/^[a-f0-9]{64}$/),
 		enabledChannels: [],

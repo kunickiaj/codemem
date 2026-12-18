@@ -2,6 +2,7 @@ import { beginLearningAccess } from "./learning-access.js";
 import { similarity, terms, timestamp } from "./learning-candidate-ranking.js";
 import { beginComparisonStore } from "./learning-comparison-store.js";
 import {
+	comparisonBudget,
 	currentComparisonSubscription,
 	discoveryOwner,
 	localComparisonPolicy,
@@ -158,7 +159,20 @@ function reserveComparison(
 		if (records.available(input)) return { lease: null, retryAt: undefined, available: true };
 		return { lease: null, retryAt: records.retryAt(input) };
 	}
-	return records.reserveWithRetry(input);
+	if (stage !== "prepared") return records.reserveWithRetry(input);
+	// Recheck under the same writer lock as the lease. Another worker may
+	// have used the final slot during subscription preflight.
+	const budget = comparisonBudget(store);
+	// Keep the pair due. The preflight gate will reopen on the next local day.
+	if (!budget || budget.clockPaused || budget.attempts >= budget.limit)
+		return { lease: null, retryAt: Date.now() };
+	const result = records.reserveWithRetry(input);
+	if (result?.lease) {
+		store.db
+			.prepare("UPDATE local_learning_budget SET day=?,attempts=? WHERE id=1")
+			.run(budget.day, budget.attempts + 1);
+	}
+	return result;
 }
 
 /** Only the selected pair can acquire a lease, before releasing the owner lock. */
@@ -375,6 +389,8 @@ export function subscriptionQueue(store: PackDeliveryStore) {
 			.transaction(() => currentComparisonSubscription(store, next.preferenceVersion))
 			.immediate();
 		if (!grant) return;
+		const budget = comparisonBudget(store);
+		if (!budget || budget.clockPaused || budget.attempts >= budget.limit) return;
 		const route = {
 			provider: grant.provider,
 			requestedModel: grant.model,

@@ -1284,6 +1284,107 @@ async function subscriptionPair(
 	return { worker, preflight, run, earlier, newer };
 }
 
+it("pauses queued comparisons at zero and resumes when the owner raises the limit", async () => {
+	const { worker, preflight, run } = await subscriptionPair();
+	const delivery = beginLearningDelivery(store);
+	const setLimit = (limit: number) => {
+		const budget = delivery.preferences({ kind: "preferences" })?.budget;
+		if (!budget) throw new Error("Missing budget");
+		return delivery.preferences({ kind: "setComparisonLimit", binding: budget.binding, limit })
+			?.budget;
+	};
+	try {
+		expect(setLimit(0)).toMatchObject({ limit: 0, attempts: 0 });
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(preflight).not.toHaveBeenCalled();
+		expect(setLimit(2)).toMatchObject({ limit: 2, attempts: 0 });
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(run).toHaveBeenCalledOnce();
+		expect(setLimit(0)).toMatchObject({ limit: 0, attempts: 1 });
+		expect(setLimit(100)).toMatchObject({ limit: 100, attempts: 1 });
+	} finally {
+		await worker.stop();
+		preflight.mockRestore();
+	}
+});
+
+it("pauses comparisons on a backward date without restoring spent slots", async () => {
+	const { worker, preflight, run } = await subscriptionPair();
+	const delivery = beginLearningDelivery(store);
+	const budget = () => delivery.preferences({ kind: "preferences" })?.budget;
+	try {
+		const tomorrow = new Date();
+		tomorrow.setDate(tomorrow.getDate() + 1);
+		const day =
+			tomorrow.getFullYear() * 10000 + (tomorrow.getMonth() + 1) * 100 + tomorrow.getDate();
+		store.db.prepare("UPDATE local_learning_budget SET day=?,attempts=12").run(day);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(preflight).not.toHaveBeenCalled();
+		expect(budget()).toMatchObject({ clockPaused: true, attempts: 12 });
+		vi.setSystemTime(tomorrow);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(run).toHaveBeenCalledOnce();
+		expect(budget()).toMatchObject({ clockPaused: false, attempts: 13 });
+	} finally {
+		await worker.stop();
+		preflight.mockRestore();
+	}
+});
+
+it("shares the daily comparison limit across workers and resumes pending work tomorrow", async () => {
+	const { worker, preflight, run } = await subscriptionPair();
+	const other = open();
+	try {
+		const today = () => Number(new Date().toLocaleDateString("sv-SE").replaceAll("-", ""));
+		const count = () =>
+			other.db.prepare("SELECT attempts FROM local_learning_budget").pluck().get();
+		other.db.prepare("UPDATE local_learning_budget SET day=?,attempts=49").run(today());
+		preflight.mockImplementationOnce(async () => {
+			other.db.prepare("UPDATE local_learning_budget SET attempts=50").run();
+			return run;
+		});
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(preflight).toHaveBeenCalledOnce();
+		expect(run).not.toHaveBeenCalled();
+		expect(
+			store.db.prepare("SELECT count(*) FROM project_learning_comparisons").pluck().get(),
+		).toBe(0);
+		vi.setSystemTime(Date.now() + 86400000);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(run).toHaveBeenCalledOnce();
+		expect(count()).toBe(1);
+		toggleAdaptive();
+		toggleAdaptive();
+		expect(count()).toBe(1);
+	} finally {
+		await worker.stop();
+		other.close();
+		preflight.mockRestore();
+	}
+});
+
+it("charges the last daily slot for a failed call but not a failed preflight", async () => {
+	const { worker, preflight, run } = await subscriptionPair(vi.fn());
+	try {
+		preflight.mockRejectedValueOnce(new Error("offline"));
+		await vi.advanceTimersByTimeAsync(5000);
+		const count = () =>
+			store.db.prepare("SELECT attempts FROM local_learning_budget").pluck().get();
+		expect(count()).toBe(0);
+		run.mockRejectedValueOnce(new Error("provider failed"));
+		await vi.advanceTimersByTimeAsync(61000);
+		expect(count()).toBe(1);
+		store.db.prepare("UPDATE local_learning_budget SET attempts=49").run();
+		run.mockRejectedValueOnce(new Error("retry failed"));
+		await vi.advanceTimersByTimeAsync(130000);
+		expect(count()).toBe(50);
+		expect(run).toHaveBeenCalledTimes(2);
+	} finally {
+		await worker.stop();
+		preflight.mockRestore();
+	}
+});
+
 it.each(["changed", "reverted", "foreign", "detached", "opt-out", "edited"])(
 	"checks completed suggestions against the launch checkout: %s",
 	async (scenario) => {
