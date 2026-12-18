@@ -302,6 +302,40 @@ function supervisedHttpFixture() {
 describe("supervised HTTP recall staging", () => {
 	const { endpoint } = supervisedHttpFixture();
 
+	it("keeps a changed system part when preparation finishes", async () => {
+		const runtime = makeRecallRuntime();
+		const transform = runtime.transformMessages.getMockImplementation();
+		if (!transform) throw new Error("Missing recall transform");
+		runtime.transformMessages.mockImplementation(async (input, output) => {
+			await transform(input, output);
+			return { applied: true, surface: "system" };
+		});
+		const fixture = makeContext();
+		const system: Array<{ text: string }> = [];
+		const accept = vi.fn(() => true);
+		const prepare = vi.fn(async () => {
+			const part = system.at(-1);
+			if (!part) throw new Error("Missing system recall");
+			part.text = "changed";
+			return accept;
+		});
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => runtime,
+			supervisedHttpRecall: { endpoint, prepare, take: () => undefined },
+		})(fixture.context);
+		try {
+			await fixture.invokeContext({
+				sessionID: "session",
+				messages: [userMessage("latest", "prompt")],
+				system,
+			});
+			expect(system.at(-1)?.text).toBe("changed");
+			expect(accept).not.toHaveBeenCalled();
+		} finally {
+			await cleanup();
+		}
+	});
+
 	it.each([
 		"ready",
 		"declined",
@@ -346,6 +380,7 @@ describe("supervised HTTP recall staging", () => {
 		try {
 			await fixture.invokeContext(input);
 			expect(prepare).toHaveBeenCalledWith("session");
+			expect(runtime.reportDiagnostic).not.toHaveBeenCalled();
 			const canonical = runtime.transformMessages.mock.calls[0]?.[1];
 			expect(canonical).toBeDefined();
 			const outgoing = input.messages[0]?.content[1]?.text;

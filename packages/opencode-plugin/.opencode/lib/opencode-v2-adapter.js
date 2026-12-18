@@ -976,7 +976,8 @@ const registerContextHook = (context, state, options) =>
         state.shadow?.sample(sessionID).catch(() => {});
         const surface = await transformV2Context(state.runtime, input, { isActive: () => state.active });
         if (state.active && surface && state.prepareHttpRecall && input.sessionID === sessionID) {
-          await stageHttpRecall(input, surface, state);
+          // Ordinary recall already succeeded. A failed evaluation leaves that copy intact.
+          await stageHttpRecall(input, surface, state).catch(() => {});
         }
       });
     } catch {
