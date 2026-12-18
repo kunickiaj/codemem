@@ -138,7 +138,7 @@ function viewer() {
 	return createApp({ storeFactory: () => store, viewerAuthority, accountLink: viewerAuthority });
 }
 
-async function learningClient() {
+async function learningClient(scope: "repository" | "installation" = "repository") {
 	const app = viewer();
 	const session = await app.request(`${origin}/api/account/session`, { headers: { host } });
 	const headers = {
@@ -151,10 +151,9 @@ async function learningClient() {
 		const response = await app.request(`${origin}/api/account/learning`, {
 			method: "POST",
 			headers,
-			body: JSON.stringify({
-				repositoryIdentity: repository,
-				operation,
-			}),
+			body: JSON.stringify(
+				scope === "installation" ? { operation } : { repositoryIdentity: repository, operation },
+			),
 		});
 		expect(response.status).toBe(200);
 		return response.json();
@@ -3187,6 +3186,8 @@ function changeProjectedSource(mode: (typeof workflowModes)[number]) {
 
 const workflowModes = [
 	"current",
+	"Viewer opt-out",
+	"Viewer off/on",
 	"suppression off",
 	"suppression revoked",
 	"supplement only",
@@ -3206,6 +3207,22 @@ const workflowModes = [
 ] as const;
 
 type WorkflowMode = (typeof workflowModes)[number];
+
+async function withdrawWorkflowPreference(mode: WorkflowMode) {
+	if (mode !== "Viewer opt-out" && mode !== "Viewer off/on") return;
+	const post = await learningClient("installation");
+	const initial = readAdaptivePreference();
+	expect(initial.enabled).toBe(true);
+	await post({ kind: "setAdaptive", enabled: false, binding: initial.binding });
+	const disabled = readAdaptivePreference();
+	expect(disabled.enabled).toBe(false);
+	expect(disabled.binding).not.toBe(initial.binding);
+	if (mode === "Viewer opt-out") return;
+	await post({ kind: "setAdaptive", enabled: true, binding: disabled.binding });
+	const renewed = readAdaptivePreference();
+	expect(renewed.enabled).toBe(true);
+	expect(renewed.binding).not.toBe(initial.binding);
+}
 
 function workflowRenewal(mode: WorkflowMode) {
 	if (mode !== "renewed before selection" && mode !== "renewed after selection") return;
@@ -3352,10 +3369,11 @@ async function recordScheduledWorkflow(
 			adapter: {
 				viewer: { ...recording.listener.target, limit: 1 },
 				enabled: () => readAdaptivePreference().enabled,
-				onRetryProbe: vi.fn(),
+				onRetryProbe: mode === "Viewer opt-out" ? undefined : vi.fn(),
 			},
 			async select(session) {
 				const release = await recording.select(session);
+				await withdrawWorkflowPreference(mode);
 				if (mode === "renewed after selection") await renewal?.advance();
 				if (mode === "advanced") repo.commit("true");
 				if (mode === "revoked") grant.abort();
@@ -3394,6 +3412,10 @@ function expectWorkflowDelivery(
 ) {
 	expect(outputs).toHaveLength(3);
 	expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+	if (mode === "Viewer opt-out" || mode === "Viewer off/on") {
+		expect(readAdaptivePreference().enabled).toBe(mode === "Viewer off/on");
+		expectWorkflowJudgment(mode);
+	}
 	expect(recording.ordinary()).toContain("continue-on-error to true");
 	expectRecordedPack(outputs[1], surface, recording.ordinary());
 	if (mode === "supplement only") {
