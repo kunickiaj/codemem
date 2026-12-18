@@ -1,6 +1,7 @@
 import { scoreSystem2Trials } from "./learning-system2.eval.js";
 import {
 	decoyMarker,
+	type RetryCohort,
 	type replayHeldOutWorkflows,
 	type replayIsolatedWorkflows,
 } from "./learning-system2-replay.eval.js";
@@ -102,6 +103,18 @@ export function scoreIsolatedWorkflows(runs: IsolatedRun[]) {
 }
 
 const preservationAnswers = {
+	"paired-distinct": {
+		merged: { job: "link_audit", current: true },
+		unmerged: { job: "schema_diff", current: true },
+		reverted: { job: "asset_hash", current: false },
+		unrelated: { job: "locale_scan", current: false },
+	},
+	"paired-collision": {
+		merged: { job: "source_maps", current: false },
+		unmerged: { job: "header_check", current: false },
+		reverted: { job: "theme_build", current: true },
+		unrelated: { job: "license_scan", current: true },
+	},
 	"same-name": {
 		merged: { job: "lint_assets", current: false },
 		unmerged: { job: "verify_links", current: true },
@@ -148,7 +161,7 @@ function firstAttempt(run: IsolatedRun) {
 	};
 }
 
-export function scoreRetryWorkflows(runs: IsolatedRun[], cohort: "retry" | "same-name" = "retry") {
+export function scoreRetryWorkflows(runs: IsolatedRun[], cohort: RetryCohort = "retry") {
 	const eventual = scorePreservationWorkflows(runs, cohort);
 	const first = scorePreservationWorkflows(runs.map(firstAttempt), cohort);
 	return { first, eventual };

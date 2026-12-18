@@ -400,10 +400,38 @@ export function replayPreservationWorkflows(
 	);
 }
 
-export function replayRetryWorkflows(runtime: Runtime, cohort: "retry" | "same-name" = "retry") {
+export type RetryCohort = "retry" | "same-name" | "paired-distinct" | "paired-collision";
+
+export function replayRetryWorkflows(runtime: Runtime, cohort: RetryCohort = "retry") {
+	const scheduled = { ...runtime, retryMalformed: "simulate-lease-expiry" as const };
+	if (cohort === "paired-distinct") {
+		return isolatedCases(
+			scheduled,
+			{
+				merged: "link_audit",
+				unmerged: "schema_diff",
+				reverted: "asset_hash",
+				unrelated: "locale_scan",
+			},
+			{ unmerged: "true" },
+		);
+	}
+	if (cohort === "paired-collision") {
+		return isolatedCases(
+			scheduled,
+			{
+				merged: "source_maps",
+				unmerged: "header_check",
+				reverted: "theme_build",
+				unrelated: "license_scan",
+			},
+			{ merged: "true", reverted: "true", unrelated: "true" },
+			project,
+		);
+	}
 	if (cohort === "same-name") {
 		return isolatedCases(
-			{ ...runtime, retryMalformed: "simulate-lease-expiry" },
+			scheduled,
 			{
 				merged: "lint_assets",
 				unmerged: "verify_links",
@@ -415,7 +443,7 @@ export function replayRetryWorkflows(runtime: Runtime, cohort: "retry" | "same-n
 		);
 	}
 	return isolatedCases(
-		{ ...runtime, retryMalformed: "simulate-lease-expiry" },
+		scheduled,
 		{
 			merged: "verify_assets",
 			unmerged: "check_links",
