@@ -564,7 +564,7 @@ type RollbackPlan = {
 export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 	let pending: { id: string; finish: Finalize } | undefined;
 	let selecting = false;
-	let reoffer = false;
+	let issued = false;
 	const retryProbe = !!plan.adapter?.onRetryProbe;
 	function recordRetryProbe(probe: string | string[]) {
 		const { adapter } = plan;
@@ -585,7 +585,9 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 	async function select(id: string, removedCount: string | string[] | undefined) {
 		if (selecting || pending) throw new Error("Overlapping host attempts");
 		if (plan.adapter && !plan.adapter.enabled()) return { ticket: null };
-		if (reoffer) return { retryProbe };
+		if (issued && retryProbe) return { retryProbe };
+		// A reconnect can request context again for the same single-use Viewer attempt.
+		if (issued && plan.protocol === "websocket") return { ticket: null };
 		if (!plan.adapter) removed.push(Number(removedCount));
 		selecting = true;
 		try {
@@ -593,7 +595,7 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 		} finally {
 			selecting = false;
 		}
-		reoffer = retryProbe;
+		issued = true;
 		return {
 			ticket: pending.id,
 			releaseAt: plan.releaseAt,

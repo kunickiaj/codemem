@@ -166,6 +166,12 @@ the release callback. The recorder sees the adaptive passage once on the socket
 and the ordinary passage on HTTP, even if learning is still enabled. Opt-out
 cannot retract the frame the recorder already received.
 
+If the recorder drops the connection after reading the frame without sending
+a close code or response event, OpenCode cannot tell whether the provider
+accepted the request. It reconnects and requests context again. The fixture
+issues only one WebSocket ticket per run. Both surfaces retry with ordinary
+context and no previous response ID, with or without Viewer opt-out.
+
 Each disposable supervisor counts selections and the result of the first
 release attempt per selection. Its in-memory diagnostics distinguish
 replacements, supplements, digest mismatches, unavailable evidence and

@@ -49,7 +49,10 @@ function reply(socket: WebSocket, step: "tool" | "answer") {
 	for (const event of events) socket.send(JSON.stringify(event));
 }
 
-export function recordContinuation(disable: () => Promise<void>, outcome: "tool" | "reject" = "tool") {
+export function recordContinuation(
+	afterFirstFrame: () => Promise<void>,
+	outcome: "tool" | "reject" | "disconnect" = "tool",
+) {
 	return (server: Server, frames: unknown[]) => {
 		const sockets = new WebSocketServer({ server, path: "/responses" });
 		let connections = 0;
@@ -61,7 +64,8 @@ export function recordContinuation(disable: () => Promise<void>, outcome: "tool"
 				try {
 					const first = ++sent === 1;
 					frames.push(JSON.parse(data.toString()));
-					if (first) await disable();
+					if (first) await afterFirstFrame();
+					if (first && outcome === "disconnect") return socket.terminate();
 					if (outcome === "reject") return socket.close(1009, "Synthetic message too large");
 					reply(socket, first ? "tool" : "answer");
 				} catch (error) {
@@ -74,7 +78,9 @@ export function recordContinuation(disable: () => Promise<void>, outcome: "tool"
 			for (const socket of sockets.clients) socket.terminate();
 			sockets.close();
 			if (failure) throw failure;
-			if (connections !== 1) throw new Error(`Expected one socket, received ${connections}`);
+			const expected = outcome === "disconnect" ? 2 : 1;
+			if (connections !== expected)
+				throw new Error(`Expected ${expected} sockets, received ${connections}, ${sent} frames`);
 			if (outcome === "reject" && sent !== 1) throw new Error(`Expected one frame, received ${sent}`);
 		};
 	};
