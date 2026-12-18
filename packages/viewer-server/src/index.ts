@@ -30,6 +30,7 @@ import { accountLearningRoutes } from "./routes/account-learning.js";
 import { accountOperationRoutes } from "./routes/account-operations.js";
 import { accountOwnerRecoveryRoutes } from "./routes/account-owner-recovery.js";
 import { accountStatusRoutes } from "./routes/account-status.js";
+import type { CheckoutSnapshot } from "./routes/checkout-attempts.js";
 import { type CheckoutShadowOptions, checkoutShadowRoutes } from "./routes/checkout-shadow.js";
 import { type ConfigRouteOptions, configRoutes } from "./routes/config.js";
 import { enrolledDeviceBlockRoutes } from "./routes/device-block-enrolled.js";
@@ -181,6 +182,8 @@ export { VERSION };
 export interface AppOptions extends SyncAppOptions {
 	/** Internal evaluation only. The store owner aborts before closing its connection. */
 	checkoutShadow?: CheckoutShadowOptions;
+	/** @internal Disposable host only. Observe the original assembly without changing the response. */
+	supervisedRecall?: CheckoutSnapshot;
 	/** @internal Test preview only. Requires an actual loopback bind and no account surface. */
 	spacePlacementPreview?: boolean;
 	/**
@@ -259,7 +262,8 @@ function registerThinHostRoutes(
 			? checkoutShadowRoutes(storeFactory, opts.viewerAuthority, opts.checkoutShadow)
 			: undefined;
 	if (checkout) app.route("/", checkout.app);
-	app.route("/", packTransportRoutes(storeFactory, { capabilities, checkout: checkout?.snapshot }));
+	const snapshot = checkout?.snapshot ?? (opts?.viewerAuthority && opts.supervisedRecall);
+	app.route("/", packTransportRoutes(storeFactory, { capabilities, checkout: snapshot }));
 }
 
 function registerStaticRoutes(app: Hono, canPreviewSpacePlacement?: () => boolean): void {

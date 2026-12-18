@@ -124,6 +124,14 @@ after those moves. These tests use isolated providers and databases.
 
 ## Supervised HTTP recall
 
+The local recording test uses a disposable Viewer and a single checkout.
+With adaptive learning enabled, the supervisor checks the installed Vitest
+version before the session starts. It binds the original pack to a new ledger
+entry for that session. At release, it rechecks the checkout and preference
+generation and runs confirmed replay against current approvals and access.
+A newer pack request retires the previous selection. The harness supplies
+synthetic evidence and review decisions and records the outgoing HTTP requests.
+
 Only the local evaluation harness registers the HTTP hook. The adapter calls
 `prepare(sessionID)` for the latest user's ordinary recall. The supervisor
 can decline or return a function that accepts the turn synchronously. The

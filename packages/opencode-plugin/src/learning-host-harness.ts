@@ -582,7 +582,7 @@ export async function probeRollback(
 			if (req.headers["x-fixture-ticket"]) res.statusCode = plan.adapter?.releaseStatus ?? 200;
 			res.end(JSON.stringify(await exchange(id, req.headers)));
 		} catch (error) {
-			failure = error;
+			failure ??= error;
 			res.writeHead(500).end();
 		}
 	});
