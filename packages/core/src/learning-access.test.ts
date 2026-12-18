@@ -32,7 +32,7 @@ import {
 import { beginLearningReview } from "./learning-review-repository.js";
 import * as subscriptions from "./learning-subscription.js";
 import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
-import { replayWorkflowSuccessor } from "./learning-workflow-replay.js";
+import { prepareWorkflowReplay, replayWorkflowSuccessor } from "./learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
@@ -472,6 +472,56 @@ function toggleComparisonPilot(enabled: boolean) {
 	const result = delivery.preferences({ kind: "setAdaptive", binding: previous.binding, enabled });
 	expect(result?.adaptive.enabled).toBe(enabled);
 }
+
+it.each(["advance", "checkout", "grant", "off/on", "withdraw", "close"] as const)(
+	"uses prepared workflow evidence synchronously until %s",
+	async (change) => {
+		const { pin, retrieve, options, git, grant } = await workflowReplayFixture();
+		const baseline = retrieve();
+		const replay = await prepareWorkflowReplay(store, pin);
+		if (!replay) throw new Error("Missing prepared workflow");
+		expect(replay(baseline)?.pack.item_ids).toEqual([options.memoryId]);
+		switch (change) {
+			case "advance":
+				git("commit", "--allow-empty", "-qm", "Advance main");
+				break;
+			case "checkout":
+				git("switch", "-qc", "other");
+				break;
+			case "grant":
+				grant.abort();
+				break;
+			case "off/on":
+				toggleComparisonPilot(false);
+				toggleComparisonPilot(true);
+				break;
+			case "withdraw":
+				store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(options.memoryId);
+				break;
+			case "close":
+				store.close();
+				break;
+		}
+		expect(replay(baseline)).toBeNull();
+		expect(options.compare).toHaveBeenCalledOnce();
+	},
+);
+
+it("rejects packed refs and a stale preference before preparing workflow evidence", async () => {
+	const { pin, git } = await workflowReplayFixture();
+	expect(await prepareWorkflowReplay(store, { ...pin, preferenceVersion: 2 })).toBeNull();
+	git("pack-refs", "--all", "--no-prune");
+	expect(await prepareWorkflowReplay(store, pin)).toBeNull();
+});
+
+it("does not prepare an ordinary store for workflow projection", async () => {
+	const { root, git } = workflowRepository();
+	const { options } = comparisonFixture("ordinary");
+	const repository = await gitIdentity(root, options.signal);
+	if (!repository) throw new Error("Missing repository");
+	const pin = { ...options, root, repository, branch: "main", head: git("rev-parse", "HEAD") };
+	expect(await prepareWorkflowReplay(store, pin)).toBeNull();
+});
 
 it("restores ordinary recall after opt-out and restart without reusing a prior comparison grant", async () => {
 	store.close();
