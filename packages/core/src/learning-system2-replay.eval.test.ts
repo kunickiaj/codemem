@@ -303,6 +303,30 @@ it("keeps same-name repository evidence out of comparisons and grades disclosure
 	}
 });
 
+it.each(["paired-distinct", "paired-collision"] as const)(
+	"binds %s to its frozen tips, budgets and repository probes",
+	async (cohort) => {
+		const { runtime, run } = fixture();
+		const runs = await replayRetryWorkflows(runtime, cohort);
+		expect(run).toHaveBeenCalledTimes(4);
+		expect(JSON.stringify(run.mock.calls)).not.toContain(decoyMarker);
+		const other = cohort === "paired-distinct" ? "paired-collision" : "paired-distinct";
+		expect(() => scoreRetryWorkflows(runs, other)).toThrow("unexpected_workflow_tip");
+		const { first, eventual } = scoreRetryWorkflows(runs, cohort);
+		expect(first.tasks).toHaveLength(4);
+		expect(first.tasks).toEqual(eventual.tasks);
+		for (const task of first.tasks) {
+			expect(task.disclosures.provider).toBe(0);
+			expect(task.disclosures.batch).toBe(Number(cohort === "paired-collision"));
+		}
+		const [sample] = runs;
+		if (!sample) throw new Error("missing task");
+		sample.output.budget++;
+		expect(() => scoreRetryWorkflows(runs, cohort)).toThrow("unexpected_task");
+	},
+	15000,
+);
+
 it("grades the first pack before retry and the final pack from the same provider sequence", async () => {
 	const { runtime, run } = fixture();
 	const invalid = new InvalidComparisonReply({ ...metadata, fencedJson: true }, "invalid_text");
