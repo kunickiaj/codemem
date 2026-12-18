@@ -82,6 +82,7 @@ import { workflowHostFixture } from "../../../core/src/learning-system2-replay.e
 import * as workflowReplay from "../../../core/src/learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
 import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
+import { recordContinuation } from "../../../core/test/learning-websocket-recorder.js";
 import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
 import { __testUtils as injection } from "../../../opencode-plugin/.opencode/lib/runtime.js";
 import {
@@ -3188,6 +3189,8 @@ const workflowModes = [
 	"current",
 	"opt-out after success",
 	"Responses opt-out",
+	"WebSocket continuation",
+	"WebSocket ordinary",
 	"Viewer opt-out",
 	"Viewer off/on",
 	"suppression off",
@@ -3342,7 +3345,14 @@ function workflowResponder(mode: WorkflowMode) {
 	});
 }
 
-function workflowCompletion(mode: WorkflowMode) {
+function workflowCompletion(mode: WorkflowMode, root: string) {
+	if (mode === "WebSocket continuation" || mode === "WebSocket ordinary") {
+		writeFileSync(join(root, "synthetic.txt"), "Synthetic tool result.");
+		return {
+			protocol: "websocket" as const,
+			continuation: recordContinuation(() => withdrawWorkflowPreference("Viewer opt-out")),
+		};
+	}
 	if (mode === "Responses opt-out")
 		return {
 			protocol: "responses" as const,
@@ -3412,12 +3422,16 @@ async function recordScheduledWorkflow(
 		const { outputs } = await probeRollback(directory, surface, {
 			root: repo.root,
 			workflowAnswer: answer,
-			...workflowCompletion(mode),
+			...workflowCompletion(mode, repo.root),
 			prompt: mode === "supplement only" ? "CI job docs continue-on-error" : "CI job shards true",
 			adapter: {
 				viewer: { ...recording.listener.target, limit: 1 },
-				enabled: () => readAdaptivePreference().enabled,
-				onRetryProbe: mode === "Viewer opt-out" ? undefined : vi.fn(),
+				enabled: () => mode !== "WebSocket ordinary" && readAdaptivePreference().enabled,
+				onRetryProbe: ["Viewer opt-out", "WebSocket continuation", "WebSocket ordinary"].includes(
+					mode,
+				)
+					? undefined
+					: vi.fn(),
 			},
 			async select(session) {
 				const release = await recording.select(session);
@@ -3444,6 +3458,7 @@ async function recordScheduledWorkflow(
 				project: "engine",
 			});
 		}
+		expectContinuation(mode, outputs);
 		expectWorkflowDelivery(mode, surface, recording, outputs);
 	} finally {
 		recording.stop();
@@ -3461,10 +3476,32 @@ function expectResponsesPack(body: unknown, surface: string, text: string) {
 		expect(input.findLast((item) => item.role === "developer")).toMatchObject({ content: context });
 		return;
 	}
-	expect(input.at(-1)).toMatchObject({
+	expect(input.findLast((item) => item.role === "user")).toMatchObject({
 		role: "user",
 		content: expect.arrayContaining([{ type: "input_text", text: context }]),
 	});
+}
+
+function expectContinuation(mode: WorkflowMode, outputs: unknown[]) {
+	if (mode !== "WebSocket continuation" && mode !== "WebSocket ordinary") return;
+	expect(readAdaptivePreference().enabled).toBe(false);
+	expect(outputs).toHaveLength(2);
+	expect(outputs[1]).toMatchObject({
+		type: "response.create",
+		input: expect.arrayContaining([
+			expect.objectContaining({
+				type: "function_call_output",
+				call_id: "call_probe",
+				output: expect.stringContaining("Synthetic tool result."),
+			}),
+		]),
+	});
+	if (mode === "WebSocket ordinary") {
+		expect(outputs[1]).toHaveProperty("previous_response_id", "resp_probe");
+		expect(JSON.stringify(outputs[0])).toContain("continue-on-error to true");
+		return;
+	}
+	expect(outputs[1]).not.toHaveProperty("previous_response_id");
 }
 
 function expectWorkflowDelivery(
@@ -3474,12 +3511,16 @@ function expectWorkflowDelivery(
 	outputs: unknown[],
 ) {
 	expect(JSON.stringify(outputs)).not.toContain("pending-context-");
-	if (mode === "opt-out after success" || mode === "Responses opt-out") {
+	if (mode === "WebSocket ordinary") {
+		expectReleaseCounts(recording, { selected: 0 });
+		return;
+	}
+	if (["opt-out after success", "Responses opt-out", "WebSocket continuation"].includes(mode)) {
 		expect(outputs).toHaveLength(2);
 		expect(readAdaptivePreference().enabled).toBe(false);
 		expectWorkflowJudgment(mode);
 		expectReleaseCounts(recording, { replacement: 1 });
-		const check = mode === "Responses opt-out" ? expectResponsesPack : expectRecordedPack;
+		const check = mode === "opt-out after success" ? expectRecordedPack : expectResponsesPack;
 		check(outputs[0], surface, recording.candidate());
 		check(outputs[1], surface, recording.ordinary());
 		expect(JSON.stringify(outputs[1])).not.toContain("continue-on-error to false");

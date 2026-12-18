@@ -14,7 +14,7 @@ function responsesText(body, surface) {
   if (part?.type === "input_text") return part.text;
 }
 
-function replaceContext(raw, { surface, marker }, path) {
+export function replaceContext(raw, { surface, marker }, path) {
   const body = JSON.parse(raw);
   if (!/^pending-context-[a-f0-9-]{36}$/.test(marker)) return;
   const ordinary = `[codemem context]\n${marker}`;

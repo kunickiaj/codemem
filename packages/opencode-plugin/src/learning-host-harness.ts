@@ -540,7 +540,8 @@ export function syntheticWorkflowInput(messages: unknown, index: number) {
 
 type RollbackPlan = {
 	root: string;
-	protocol?: "chat" | "responses";
+	protocol?: Protocol;
+	continuation?: (server: import("node:http").Server, frames: unknown[]) => () => void;
 	adapter?: {
 		viewer: TestViewer;
 		enabled: () => boolean;
@@ -708,6 +709,21 @@ export function rollbackProvider(plan: RollbackPlan, outputs: unknown[]) {
 	};
 }
 
+function titleOnly(req: import("node:http").IncomingMessage, res: ServerResponse) {
+	if (req.headers["x-fixture-kind"] !== "title") throw new Error("Unexpected HTTP fallback");
+	completeResponses(res, "Synthetic title");
+}
+
+async function listenRollback(server: import("node:http").Server) {
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", resolve);
+	});
+	const address = server.address();
+	if (!address || typeof address === "string") throw new Error("Missing rollback listener");
+	return `http://127.0.0.1:${address.port}`;
+}
+
 export async function probeRollback(
 	parent: string,
 	surface: "message" | "system",
@@ -721,7 +737,9 @@ export async function probeRollback(
 	const removed: number[] = [];
 	const exchange = rollbackTickets(plan, removed);
 	const provider = rollbackProvider(plan, outputs);
-	const route = plan.protocol === "responses" ? routeResponses : routeCompletion;
+	const route = { responses: routeResponses, chat: routeCompletion, websocket: titleOnly }[
+		plan.protocol ?? "chat"
+	];
 	let failure: unknown;
 	const server = createServer(async (req, res) => {
 		try {
@@ -739,14 +757,9 @@ export async function probeRollback(
 			res.writeHead(500).end();
 		}
 	});
+	const stop = plan.continuation?.(server, outputs);
 	try {
-		await new Promise<void>((resolve, reject) => {
-			server.once("error", reject);
-			server.listen(0, "127.0.0.1", resolve);
-		});
-		const address = server.address();
-		if (!address || typeof address === "string") throw new Error("Missing rollback listener");
-		const base = `http://127.0.0.1:${address.port}`;
+		const base = await listenRollback(server);
 		const fixture = plan.adapter
 			? "learning-recording.fixture.mjs"
 			: "learning-rollback.fixture.mjs";
@@ -759,6 +772,7 @@ export async function probeRollback(
 		await invoke(root, home, base + path, prompt, null, options);
 		if (failure) throw failure;
 		if (!session) throw new Error("Missing rollback session");
+		if (stop) return { outputs, removed };
 		await plan.afterSuccess?.();
 		const resume = plan.adapter
 			? "Resume the earlier task."
@@ -769,6 +783,7 @@ export async function probeRollback(
 	} finally {
 		server.closeAllConnections();
 		server.close();
+		stop?.();
 	}
 }
 
