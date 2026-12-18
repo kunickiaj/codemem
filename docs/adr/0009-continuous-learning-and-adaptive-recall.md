@@ -126,6 +126,13 @@ After a restart, alternate fresh rankings with earlier ones so neither waits
 for the other queue to empty. A restart or another worker can offer the same
 ranking. The consumer owns retries after an offer, must reserve work before
 dispatch and must recheck permission at handoff.
+
+When a comparison consumer is attached, keep separate positions for pairs
+and standalone observations. If the consumer is unavailable, leave the pair
+for a later pass. Reserve eligible pairs under the same lock as the source
+checks. The reservation binds both revisions and source stamps to the owner,
+opt-in, provider, model and policy. Notify the consumer synchronously after
+commit. A lease prevents duplicate work but cannot authorize sending evidence.
 Word overlap cannot verify a relationship. Any later use must check both sources
 again and obtain separate permission before sending evidence to a provider.
 

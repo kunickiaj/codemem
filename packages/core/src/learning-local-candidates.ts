@@ -1,5 +1,6 @@
 import { beginLearningAccess } from "./learning-access.js";
 import { similarity, terms, timestamp } from "./learning-candidate-ranking.js";
+import { beginComparisonStore } from "./learning-comparison-store.js";
 import { discoveryOwner } from "./learning-delivery.js";
 import { eligibleObservation } from "./learning-observation-comparison.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
@@ -92,10 +93,59 @@ export function rankPendingObservation(
 	});
 }
 
-/** Resolve a hint under the current owner lock. Never substitute a different pair on this read. */
-export function readLocalCandidate(
+type Request = {
+	repository: string;
+	preferenceVersion: number;
+	memoryId: number;
+	rankOrder?: number;
+};
+type Revision = { id: number; rev: number };
+export type LocalWork = {
+	repository: string;
+	preferenceVersion: number;
+	newer: Revision;
+	earlier: Revision | null;
+};
+type Lease = NonNullable<ReturnType<ReturnType<typeof beginComparisonStore>["reserve"]>>;
+
+export type LocalConsumer = {
+	onLocalWork?: (work: LocalWork) => undefined;
+	localComparison?: {
+		provider: string;
+		requestedModel: string;
+		policyVersion: string;
+		ready: () => boolean;
+		/** Synchronously enqueue the lease. Provider work must not run on the maintenance tick. */
+		onReserved: (work: LocalWork, lease: Lease) => undefined;
+	};
+};
+
+function reserveComparison(
 	store: PackDeliveryStore,
-	request: { repository: string; preferenceVersion: number; memoryId: number; rankOrder?: number },
+	read: Reads,
+	work: LocalWork,
+	route: NonNullable<LocalConsumer["localComparison"]>,
+	signal: AbortSignal,
+) {
+	if (!work.earlier || signal.aborted) return null;
+	const from = read.comparisonStamp(work.newer.id);
+	const to = read.comparisonStamp(work.earlier.id);
+	if (!from || !to) return null;
+	return beginComparisonStore(store, work.repository, signal).reserve({
+		from: { ...work.newer, stamp: from },
+		to: { ...work.earlier, stamp: to },
+		preferenceVersion: work.preferenceVersion,
+		provider: route.provider,
+		requestedModel: route.requestedModel,
+		policyVersion: route.policyVersion,
+	});
+}
+
+/** Only the selected pair can acquire a lease, before releasing the owner lock. */
+function resolveRanking(
+	store: PackDeliveryStore,
+	request: Request,
+	reservation?: { route: NonNullable<LocalConsumer["localComparison"]>; signal: AbortSignal },
 ) {
 	const { db } = store;
 	if (db.inTransaction || isComparisonPilotStore(store) || !store.hasCurrentIdentity()) return null;
@@ -130,21 +180,43 @@ export function readLocalCandidate(
 			).run(newer.id);
 			return null;
 		}
-		return { newer: { id: newer.id, rev: newer.rev }, earlier };
+		const { repository, preferenceVersion } = request;
+		const work = {
+			repository,
+			preferenceVersion,
+			newer: { id: newer.id, rev: newer.rev },
+			earlier,
+		};
+		if (!reservation || !earlier) return { work, lease: null };
+		const lease = reserveComparison(store, read, work, reservation.route, reservation.signal);
+		return lease ? { work, lease } : null;
 	});
 }
 
-export type LocalWork = NonNullable<ReturnType<typeof readLocalCandidate>> & {
-	repository: string;
-	preferenceVersion: number;
-};
+export function readLocalCandidate(store: PackDeliveryStore, request: Request) {
+	const result = resolveRanking(store, request);
+	if (!result) return null;
+	const { newer, earlier } = result.work;
+	return { newer, earlier };
+}
 
 type Progress = {
+	kind: "all" | "standalone" | "pairs";
 	version: number;
 	boundary: number;
 	replay: number;
 	fresh: number;
 	preferReplay: boolean;
+};
+
+function startProgress(kind: Progress["kind"]): Progress {
+	return { kind, version: 0, boundary: 0, replay: 0, fresh: 0, preferReplay: false };
+}
+
+const filters = {
+	all: "",
+	standalone: "AND q.earlier_id IS NULL",
+	pairs: "AND q.earlier_id IS NOT NULL",
 };
 
 function nextRanking(store: PackDeliveryStore, progress: Progress) {
@@ -170,7 +242,8 @@ function nextRanking(store: PackDeliveryStore, progress: Progress) {
 			SELECT q.memory_id AS memoryId, q.rank_order AS rankOrder, ${repositoryIdentitySql("s.metadata_json")} AS repository
 			FROM local_learning_pending q JOIN memory_items m ON m.id=q.memory_id
 			JOIN sessions s ON s.id=m.session_id
-			WHERE q.ranked=1 AND q.rank_order>? AND q.rank_order<=? ORDER BY q.rank_order LIMIT 1`);
+			WHERE q.ranked=1 AND q.rank_order>? AND q.rank_order<=? ${filters[progress.kind]}
+			ORDER BY q.rank_order LIMIT 1`);
 	const order = progress.preferReplay
 		? (["replay", "fresh"] as const)
 		: (["fresh", "replay"] as const);
@@ -195,30 +268,50 @@ function selectWork(
 	progress: Progress,
 	guard: PackDeliveryGuard,
 	signal: AbortSignal,
+	route: LocalConsumer["localComparison"],
 ) {
 	if (signal.aborted || store.db.inTransaction || isComparisonPilotStore(store)) return;
 	const next = nextRanking(store, progress);
 	if (!next) return;
 	guard.assertCurrent();
-	const selected = readLocalCandidate(store, next);
+	if (route && !route.ready()) return;
+	if (signal.aborted) return;
+	const selected = resolveRanking(store, next, route ? { route, signal } : undefined);
 	guard.assertCurrent();
 	if (signal.aborted) return;
 	progress[next.source] = next.rankOrder;
 	progress.preferReplay = next.source === "fresh";
-	if (selected)
-		return { repository: next.repository, preferenceVersion: next.preferenceVersion, ...selected };
+	return selected;
 }
 
 /** Scheduling only. A restart can offer work again, so consumers still need durable leases. */
-export function localWorkSchedule(store: PackDeliveryStore, offer: (work: LocalWork) => void) {
-	const progress = { version: 0, boundary: 0, replay: 0, fresh: 0, preferReplay: false };
+export function localWorkSchedule(
+	store: PackDeliveryStore,
+	{ onLocalWork, localComparison }: LocalConsumer,
+) {
+	if (!onLocalWork && !localComparison) return;
+	const queues: Progress[] = [];
+	if (onLocalWork) queues.push(startProgress(localComparison ? "standalone" : "all"));
+	if (localComparison) queues.push(startProgress("pairs"));
+	function next(guard: PackDeliveryGuard, signal: AbortSignal) {
+		for (const progress of queues) {
+			const route = progress.kind === "pairs" ? localComparison : undefined;
+			const selected = selectWork(store, progress, guard, signal, route);
+			if (selected) return selected;
+		}
+	}
 	return (guard: PackDeliveryGuard, signal: AbortSignal) => {
-		let work: LocalWork | undefined;
+		let selected: ReturnType<typeof selectWork>;
 		try {
-			work = selectWork(store, progress, guard, signal);
+			selected = next(guard, signal);
 		} catch (error) {
 			if (!isTransientSqliteBusy(error)) throw error;
+			return;
+		} finally {
+			queues.reverse();
 		}
-		if (work) return offer(work);
+		if (!selected) return;
+		if (selected.lease) localComparison?.onReserved(selected.work, selected.lease);
+		else onLocalWork?.(selected.work);
 	};
 }
