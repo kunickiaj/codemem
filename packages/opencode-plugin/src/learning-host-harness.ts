@@ -60,7 +60,14 @@ interface Observation {
 }
 type SessionCreated = (session: Pick<Observation, "sessionID" | "directory">) => void;
 
-function stage(root: string, baseURL: string, fixture = "learning-host-shadow.fixture.mjs") {
+type Protocol = "chat" | "responses";
+
+function stage(
+	root: string,
+	baseURL: string,
+	fixture = "learning-host-shadow.fixture.mjs",
+	protocol: Protocol = "chat",
+) {
 	const sdk = realpathSync(join(plugin, "node_modules/@opencode/plugin"));
 	const scope = join(root, "node_modules/@opencode");
 	mkdirSync(scope, { recursive: true });
@@ -78,8 +85,14 @@ function stage(root: string, baseURL: string, fixture = "learning-host-shadow.fi
 			model: { providerID: "contract", model: "contract-model" },
 			providers: {
 				contract: {
-					package: "@opencode/ai/providers/openai-compatible",
-					settings: { apiKey: baseURL, baseURL, provider: "contract" },
+					package:
+						protocol === "responses"
+							? "@opencode/ai/providers/openai/responses"
+							: "@opencode/ai/providers/openai-compatible",
+					settings:
+						protocol === "responses"
+							? { apiKey: "synthetic", baseURL, transport: "http", encoding: "none" }
+							: { apiKey: baseURL, baseURL, provider: "contract" },
 					models: {
 						"contract-model": {
 							modelID: "contract-model",
@@ -526,6 +539,7 @@ export function syntheticWorkflowInput(messages: unknown, index: number) {
 
 type RollbackPlan = {
 	root: string;
+	protocol?: Protocol;
 	adapter?: {
 		viewer: TestViewer;
 		enabled: () => boolean;
@@ -594,7 +608,63 @@ export function rollbackTickets(plan: RollbackPlan, removed: number[]) {
 	};
 }
 
+function completeResponses(response: ServerResponse, text = "ok") {
+	const id = `msg_${randomUUID()}`;
+	const item = {
+		type: "message",
+		role: "assistant",
+		id,
+		status: "completed",
+		content: [{ type: "output_text", text, annotations: [] }],
+	};
+	const events = [
+		{
+			type: "response.output_item.added",
+			output_index: 0,
+			item: { ...item, status: "in_progress", content: [] },
+		},
+		{
+			type: "response.output_text.delta",
+			item_id: id,
+			output_index: 0,
+			content_index: 0,
+			delta: text,
+		},
+		{ type: "response.output_text.done", item_id: id, output_index: 0, content_index: 0, text },
+		{ type: "response.output_item.done", output_index: 0, item },
+		{
+			type: "response.completed",
+			response: {
+				id: `resp_${randomUUID()}`,
+				status: "completed",
+				model: "contract-model",
+				output: [item],
+			},
+		},
+	];
+	response.writeHead(200, { "Content-Type": "text/event-stream" });
+	for (const event of events)
+		response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+	response.end();
+}
+
+async function routeResponses(
+	req: import("node:http").IncomingMessage,
+	res: ServerResponse,
+	provider: ReturnType<typeof rollbackProvider>,
+) {
+	if (req.url !== "/responses" || req.method !== "POST")
+		throw new Error("Unexpected Responses route");
+	req.setEncoding("utf8");
+	let raw = "";
+	for await (const chunk of req) raw += chunk;
+	const body = JSON.parse(raw);
+	if (!Array.isArray(body.tools) || !body.tools.length) return completeResponses(res);
+	return provider(res, body);
+}
+
 export function rollbackProvider(plan: RollbackPlan, outputs: unknown[]) {
+	const complete = plan.protocol === "responses" ? completeResponses : localCompletion;
 	let stopped = false;
 	return async (response: ServerResponse, messages: unknown) => {
 		if (stopped) throw new Error("Workflow responder stopped");
@@ -610,7 +680,7 @@ export function rollbackProvider(plan: RollbackPlan, outputs: unknown[]) {
 		if (index === 0 && !plan.afterSuccess) {
 			plan.afterFirst?.();
 			retryCompletion(response);
-		} else localCompletion(response, answer);
+		} else complete(response, answer);
 		stopped = false;
 	};
 }
@@ -622,17 +692,18 @@ export async function probeRollback(
 ) {
 	const { root } = plan;
 	const home = plan.adapter?.viewer.home ?? mkdtempSync(join(parent, "host-"));
-	const path = `/rollback/${randomUUID()}`;
+	const path = `/rollback/${plan.protocol ?? "chat"}/${randomUUID()}`;
 	const outputs: unknown[] = [];
 	let session: string | undefined;
 	const removed: number[] = [];
 	const exchange = rollbackTickets(plan, removed);
 	const provider = rollbackProvider(plan, outputs);
+	const route = plan.protocol === "responses" ? routeResponses : routeCompletion;
 	let failure: unknown;
 	const server = createServer(async (req, res) => {
 		try {
 			if (failure && plan.workflowAnswer) return res.writeHead(500).end();
-			if (req.url !== path) return await routeCompletion(req, res, provider);
+			if (req.url !== path) return await route(req, res, provider);
 			let id = "";
 			for await (const chunk of req) id += chunk;
 			session ??= id;
@@ -656,7 +727,7 @@ export async function probeRollback(
 		const fixture = plan.adapter
 			? "learning-recording.fixture.mjs"
 			: "learning-rollback.fixture.mjs";
-		stage(root, base, fixture);
+		stage(root, base, fixture, plan.protocol);
 		copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
 		cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
 		const viewer = plan.adapter && { ...plan.adapter.viewer, surface };

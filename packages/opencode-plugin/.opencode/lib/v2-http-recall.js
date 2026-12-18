@@ -3,19 +3,31 @@ function encoded(text) {
   return JSON.stringify(text).slice(1, -1);
 }
 
-function replaceContext(raw, { surface, marker }) {
+function responsesText(body, surface) {
+  if (!Array.isArray(body?.input) || "messages" in body) return;
+  const role = surface === "system" ? "developer" : "user";
+  const message = body.input.findLast((item) => item?.role === role);
+  if (message?.type !== "message") return;
+  if (role === "developer") return message.content;
+  if (!Array.isArray(message.content)) return;
+  const part = message.content.at(-1);
+  if (part?.type === "input_text") return part.text;
+}
+
+function replaceContext(raw, { surface, marker }, path) {
   const body = JSON.parse(raw);
-  if (!Array.isArray(body?.messages) || !/^pending-context-[a-f0-9-]{36}$/.test(marker)) return;
+  if (!/^pending-context-[a-f0-9-]{36}$/.test(marker)) return;
   const ordinary = `[codemem context]\n${marker}`;
   const role = surface === "system" ? "system" : "user";
   if (surface !== "message" && surface !== "system") return;
-  const message = body.messages.findLast((item) => item?.role === role);
-  if (typeof message?.content !== "string" || !message.content.endsWith(ordinary)) return;
+  const content = path === "/responses" ? responsesText(body, surface)
+    : body?.messages?.findLast((item) => item?.role === role)?.content;
+  if (typeof content !== "string" || !content.endsWith(ordinary)) return;
   // Preserve all other bytes, including tool arguments and large JSON numbers.
   if (raw.split(marker).length !== 2) return;
   const parts = raw.split(encoded(ordinary));
   if (parts.length !== 2 || !parts[1].startsWith('"')) return;
-  if (!parts[0].endsWith(`"${encoded(message.content.slice(0, -ordinary.length))}`)) return;
+  if (!parts[0].endsWith(`"${encoded(content.slice(0, -ordinary.length))}`)) return;
   return (text) => parts.join(encoded(text));
 }
 
@@ -25,11 +37,11 @@ function usableContext(text, marker) {
     text.slice(prefix.length).trim().length > 0 && !text.includes(marker);
 }
 
-async function releaseRequest(input, turn, signal) {
+async function releaseRequest(input, turn, signal, path) {
   const request = input.request;
   const raw = await request.clone().text();
   if (signal.aborted || request.signal.aborted || input.request !== request) return;
-  const replace = replaceContext(raw, turn);
+  const replace = replaceContext(raw, turn, path);
   if (!replace) return;
   const { ordinaryText, marker } = turn;
   let text = ordinaryText;
@@ -59,7 +71,8 @@ function supported(request, endpoint) {
 // the original preference binding, checkout, owner and access at use time.
 export function registerHttpRecall(context, { endpoint, take }, signal) {
   const url = new URL(endpoint);
-  if (`${url.origin}/chat/completions` !== endpoint || url.hostname !== "127.0.0.1" ||
+  if (!["/chat/completions", "/responses"].includes(url.pathname) ||
+      `${url.origin}${url.pathname}` !== endpoint || url.hostname !== "127.0.0.1" ||
       url.protocol !== "http:") throw new Error("Expected supervised loopback endpoint");
   const consumed = new WeakSet();
   return context.session.hook("http.request", async (input) => {
@@ -69,7 +82,7 @@ export function registerHttpRecall(context, { endpoint, take }, signal) {
       const turn = take(input.sessionID);
       if (!turn || turn.sessionID !== input.sessionID || consumed.has(turn)) return;
       consumed.add(turn);
-      await releaseRequest(input, turn, signal);
+      await releaseRequest(input, turn, signal, url.pathname);
     } catch {
       // Leave the original request intact. Never log a request or its contents.
     }
