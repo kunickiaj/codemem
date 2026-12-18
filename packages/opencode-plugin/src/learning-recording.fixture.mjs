@@ -8,6 +8,8 @@ export default Plugin.define({
 	id: "learning-recording",
 	async setup(ctx) {
 		const url = new URL(process.env.CODEMEM_SHADOW_FIXTURE);
+		const surface = process.env.CODEMEM_INJECT_SURFACE;
+		if (surface !== "message" && surface !== "system") throw new Error("Unexpected recall surface");
 		if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || process.env.CODEMEM_TEST_VIEWER !== "1")
 			throw new Error("Expected disposable Viewer and recording endpoint");
 		async function exchange(sessionID, ticket, probe) {
@@ -39,7 +41,7 @@ export default Plugin.define({
 				},
 			},
 		})(ctx);
-		const hook = await ctx.session.hook("context", async ({ sessionID, messages }) => {
+		const hook = await ctx.session.hook("context", async ({ sessionID, messages, system }) => {
 			const { ticket, retryProbe } = await exchange(sessionID);
 			// Reoffer the identical object without inserting another marker into
 			// the ordinary cached pack. The adapter must reject it before release.
@@ -48,12 +50,14 @@ export default Plugin.define({
 			if (!ticket) return;
 			const probe = { offers: 0, checks: 0, releases: 0 };
 			if (retryProbe) probes.set(sessionID, probe);
-			const parts = messages.findLast((message) => message.role === "user")?.content;
+			const parts = surface === "system"
+				? system
+				: messages.findLast((message) => message.role === "user")?.content;
 			const part = parts?.find((item) => item.metadata?.codememPart?.synthetic);
 			if (!part?.text?.startsWith("[codemem context]\n")) throw new Error("Missing ordinary recall");
 			const marker = `pending-context-${crypto.randomUUID()}`;
 			turns.set(sessionID, {
-				sessionID, marker, surface: "message",
+				sessionID, marker, surface,
 				get enabled() {
 					probe.checks++;
 					return true;

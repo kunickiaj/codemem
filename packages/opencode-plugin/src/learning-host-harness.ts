@@ -135,9 +135,17 @@ type TestViewer = {
 	config: string;
 	project?: "engine" | "adapter";
 	delivery?: "single" | "retry";
+	surface?: "message" | "system";
 };
 
-function recallEnvironment({ home, port, db, config, project = "engine" }: TestViewer) {
+function recallEnvironment({
+	home,
+	port,
+	db,
+	config,
+	project = "engine",
+	surface = "message",
+}: TestViewer) {
 	return {
 		CODEMEM_TEST_VIEWER: "1",
 		CODEMEM_VIEWER: "1",
@@ -154,7 +162,7 @@ function recallEnvironment({ home, port, db, config, project = "engine" }: TestV
 		CODEMEM_DB: db,
 		CODEMEM_PROJECT: project,
 		CODEMEM_INJECT_CONTEXT: "1",
-		CODEMEM_INJECT_SURFACE: "message",
+		CODEMEM_INJECT_SURFACE: surface,
 		CODEMEM_INJECT_TOKEN_BUDGET: "512",
 		// A failed Viewer request cannot fall back to an installed CLI.
 		CODEMEM_RUNNER: join(home, "no-cli"),
@@ -583,7 +591,8 @@ export async function probeRollback(
 		);
 		copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));
 		cpSync(join(plugin, ".opencode/lib"), join(root, ".opencode/lib"), { recursive: true });
-		const options = { adapterMode: surface, viewer: plan.adapter?.viewer };
+		const viewer = plan.adapter && { ...plan.adapter.viewer, surface };
+		const options = { adapterMode: surface, viewer };
 		const prompt = plan.prompt ?? "Preserve this ordinary history.";
 		await invoke(root, home, base + path, prompt, null, options);
 		if (!session) throw new Error("Missing rollback session");
