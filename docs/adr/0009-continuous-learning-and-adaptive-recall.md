@@ -87,10 +87,10 @@ System 2, including older guidance that ordinary prompt retrieval missed.
 Use the same process for permitted historical backfill, with a separate
 checkpoint so a backlog cannot delay new corrections.
 
-The normal maintenance worker currently discovers new local observations only.
+The normal maintenance worker discovers and ranks new observations locally.
 The Viewer records the time and highest memory ID when the user enables learning.
 The worker checks ownership and repository identity even for projects without
-confirmed passages. It queues only memory IDs, revisions and owner stamps.
+confirmed passages. It queues memory IDs, revisions, owner stamps and ranking status.
 These entries grant no permission to send evidence or change recall. Turning
 learning off clears pending discovery work and stops new discovery.
 
@@ -105,6 +105,15 @@ pending revision stays in place. For sessions without a repository, keep up to
 growth from sessions outside repositories. Older IDs that fall out of this
 queue no longer qualify for late discovery. The limit does not affect source
 memories or ready edits. Reassigning a known repository discards queued work.
+
+Each pass ranks one queued observation against up to 16 earlier IDs from the
+same repository and opt-in. The worker checks the current preference, owner,
+revision, access and erasure before comparing words. It stores the best matching
+ID, if any, without copying text. Removing that candidate from the queue
+schedules a new search. When an earlier observation joins the queue late,
+reconsider the next 16 IDs in the same repository and opt-in.
+Word overlap cannot verify a relationship. Any later use must check both sources
+again and obtain separate permission before sending evidence to a provider.
 
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,

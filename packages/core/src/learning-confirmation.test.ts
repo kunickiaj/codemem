@@ -42,6 +42,7 @@ import { learningStandingIntent } from "./learning-standing-intent.js";
 import * as subscriptions from "./learning-subscription.js";
 import type { ReconciliationReader } from "./learning-synthesis.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
+import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { buildMemoryPackWithTraceAsync } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
@@ -1091,6 +1092,128 @@ it("skips peer backlogs and revisits local observations when their repository ar
 	}
 });
 
+const localCandidates = () =>
+	store.db
+		.prepare(
+			"SELECT memory_id, earlier_id FROM local_learning_pending WHERE ranked=1 ORDER BY memory_id",
+		)
+		.all();
+
+it.each([0, 1000])(
+	"revisits newer rankings when a repository arrives after %i ms",
+	async (delay) => {
+		vi.useFakeTimers();
+		toggleAdaptive();
+		const late = memory({ text: "Run cobalt compiler tests on Linux.", repository: "" });
+		await vi.advanceTimersByTimeAsync(1000);
+		const newer = memory({ text: "Run cobalt compiler tests on Windows." });
+		const worker = createProjectLearningMaintenance(store);
+		try {
+			worker.start();
+			await vi.advanceTimersByTimeAsync(delay);
+			if (delay) expect(localCandidates()).toEqual([{ memory_id: newer.id, earlier_id: null }]);
+			store.db
+				.prepare(`UPDATE sessions SET metadata_json=? WHERE id=(
+			SELECT session_id FROM memory_items WHERE id=?)`)
+				.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: REPO }), late.id);
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(localCandidates()).toContainEqual({ memory_id: newer.id, earlier_id: late.id });
+		} finally {
+			await worker.stop();
+		}
+	},
+);
+
+it("selects only earlier local observations from the same opt-in and repository", async () => {
+	vi.useFakeTimers();
+	const text = "Run the cobalt compiler checks on every platform.";
+	memory({ text });
+	toggleAdaptive();
+	const first = memory({ text: "Run cobalt compiler checks on Linux." });
+	const other = memory({ text, repository: OTHER });
+	await vi.advanceTimersByTimeAsync(1000);
+	const latest = memory({ text });
+	const worker = createProjectLearningMaintenance(store);
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(4000);
+		const standalone = [
+			{ memory_id: first.id, earlier_id: null },
+			{ memory_id: other.id, earlier_id: null },
+		];
+		expect(localCandidates()).toEqual([
+			...standalone,
+			{ memory_id: latest.id, earlier_id: first.id },
+		]);
+		expect(store.db.prepare("SELECT * FROM project_learning_comparisons").all()).toEqual([]);
+		store.db.prepare("UPDATE memory_items SET active=0 WHERE id=?").run(first.id);
+		expect(localCandidates()).toEqual([standalone[1]]);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(localCandidates()).toEqual([standalone[1], { memory_id: latest.id, earlier_id: null }]);
+		toggleAdaptive();
+		expect(localCandidates()).toEqual([]);
+	} finally {
+		await worker.stop();
+	}
+});
+
+it("retires stale queue entries before ranking and advances to the next eligible observation", async () => {
+	vi.useFakeTimers();
+	toggleAdaptive();
+	const wrongOwner = memory({ text: "Wrong owner." });
+	const stale = memory({ text: "Wrong revision." });
+	const foreign = memory({ text: "Imported after discovery." });
+	const valid = memory({ text: "Still current." });
+	const worker = createProjectLearningMaintenance(store);
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(0);
+		store.db
+			.prepare("UPDATE local_learning_pending SET owner_stamp='other' WHERE memory_id=?")
+			.run(wrongOwner.id);
+		store.db
+			.prepare("UPDATE local_learning_pending SET revision=revision+1 WHERE memory_id=?")
+			.run(stale.id);
+		store.db.transaction(() =>
+			recordForeignMemoryRevision(store.db, foreign.memoryImportKey, "import"),
+		)();
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(store.db.prepare("SELECT memory_id FROM local_learning_pending").pluck().all()).toEqual([
+			valid.id,
+		]);
+		expect(localCandidates()).toEqual([{ memory_id: valid.id, earlier_id: null }]);
+	} finally {
+		await worker.stop();
+	}
+});
+
+it("rechecks the earlier source and ignores an intervening off/on cycle", async () => {
+	vi.useFakeTimers();
+	toggleAdaptive();
+	const first = memory({ text: "Use the cobalt compiler on Linux." });
+	await vi.advanceTimersByTimeAsync(1000);
+	const second = memory({ text: "Use the cobalt compiler on macOS." });
+	const worker = createProjectLearningMaintenance(store);
+	try {
+		worker.start();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(localCandidates()).toEqual([{ memory_id: first.id, earlier_id: null }]);
+		store.db.transaction(() =>
+			recordForeignMemoryRevision(store.db, first.memoryImportKey, "import"),
+		)();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(localCandidates()).toContainEqual({ memory_id: second.id, earlier_id: null });
+		memory({ text: "Use the cobalt compiler on Windows." });
+		await vi.advanceTimersByTimeAsync(1000);
+		toggleAdaptive();
+		toggleAdaptive();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(localCandidates()).toEqual([]);
+	} finally {
+		await worker.stop();
+	}
+});
+
 it("reports paused discovery across connections until the current identity opts in again", () => {
 	ensureLocalIdentitySwitchSchema(store.db);
 	store.db
@@ -1143,6 +1266,7 @@ it("resumes local discovery from the opt-in boundary and stops on an identity ch
 		memory({ text: "New identity generation." });
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(pending()).toEqual([next.id]);
+		expect(localCandidates()).toEqual([]);
 		expect(onError).not.toHaveBeenCalled();
 	} finally {
 		await worker.stop();
@@ -1167,6 +1291,9 @@ it("leaves the Viewer writer lock alone when caught up and sweeps late confirmat
 		await vi.advanceTimersByTimeAsync(2000);
 		store.db.exec("COMMIT");
 		expect(onError).not.toHaveBeenCalled();
+		expect(localCandidates()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(localCandidates()).toContainEqual({ memory_id: older.memoryId, earlier_id: null });
 		confirm(older);
 		confirm(input());
 		await vi.advanceTimersByTimeAsync(1000);

@@ -748,6 +748,23 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				END;`);
 		},
 	},
+	{
+		id: 19,
+		name: "local_learning_candidate_selection",
+		up(db) {
+			db.exec(`
+				ALTER TABLE local_learning_pending ADD COLUMN ranked INTEGER NOT NULL DEFAULT 0
+					CHECK (ranked IN (0,1));
+				ALTER TABLE local_learning_pending ADD COLUMN earlier_id INTEGER;
+				CREATE INDEX local_learning_unranked ON local_learning_pending(memory_id) WHERE ranked=0;
+				CREATE INDEX local_learning_owner_history ON local_learning_pending(owner_stamp, memory_id);
+				CREATE INDEX local_learning_earlier ON local_learning_pending(earlier_id) WHERE earlier_id IS NOT NULL;
+				CREATE TRIGGER local_learning_retire_candidate AFTER DELETE ON local_learning_pending
+				BEGIN
+					UPDATE local_learning_pending SET ranked=0, earlier_id=NULL WHERE earlier_id=OLD.memory_id;
+				END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

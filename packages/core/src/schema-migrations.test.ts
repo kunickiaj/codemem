@@ -77,7 +77,7 @@ function discoveryFixture() {
 	db.exec(`INSERT INTO sessions(id,started_at) VALUES (1,'2026-01-01');
 		INSERT INTO memory_items(id,session_id,kind,title,body_text,created_at,updated_at,rev)
 		VALUES (1,1,'decision','Original','Local observation','2026-01-01','2026-01-01',1);
-		INSERT INTO local_learning_pending VALUES (1,1,'fixture')`);
+		INSERT INTO local_learning_pending(memory_id,revision,owner_stamp) VALUES (1,1,'fixture')`);
 }
 
 function discoveryBeforeRechecks() {
@@ -167,6 +167,18 @@ describe("local discovery queue lifetime", () => {
 		assign.run(JSON.stringify({ codemem_repository_identity: "fixture/second" }));
 		expect(waiting()).toBeUndefined();
 	});
+});
+
+it("schedules only already queued pointers when adding local candidate selection", () => {
+	const through17 = discoveryBeforeRechecks();
+	applySchemaMigrations(db, through17);
+	applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 18));
+	const through19 = SCHEMA_MIGRATIONS.slice(0, 19);
+	expect(applySchemaMigrations(db, through19)).toEqual([19]);
+	expect(applySchemaMigrations(db, through19)).toEqual([]);
+	expect(
+		db.prepare("SELECT memory_id,ranked,earlier_id FROM local_learning_pending").all(),
+	).toEqual([{ memory_id: 1, ranked: 0, earlier_id: null }]);
 });
 
 describe("local learning standing intent", () => {

@@ -1,6 +1,9 @@
 import { beginLearningAccess } from "./learning-access.js";
 import { discoveryOwner } from "./learning-delivery.js";
+import { rankPendingObservation, revisitNewerRankings } from "./learning-local-candidates.js";
 import { eligibleObservation } from "./learning-observation-comparison.js";
+import { isComparisonPilotStore } from "./learning-pilot-store.js";
+import { isTransientSqliteBusy } from "./maintenance-jobs.js";
 import {
 	captureDeliveryProof,
 	type PackDeliveryGuard,
@@ -32,6 +35,7 @@ function queueCandidate(
 			.prepare(`INSERT INTO local_learning_pending(memory_id,revision,owner_stamp)
 			VALUES (?,?,?)`)
 			.run(row.id, row.rev, read.ownerStamp);
+		revisitNewerRankings(store, read.ownerStamp, row.id);
 	});
 }
 
@@ -73,6 +77,8 @@ function processBatch(store: PackDeliveryStore, guard: PackDeliveryGuard, curren
 
 /** These pointers are work hints only. They convey no authority to use or send evidence. */
 export function discoverLocalObservations(store: PackDeliveryStore, guard: PackDeliveryGuard) {
+	// Supervised pilots use their own evidence permissions and comparison schedule.
+	if (store.db.inTransaction || isComparisonPilotStore(store)) return;
 	const { db } = store;
 	const position = db.prepare<[], Position>(`SELECT d.* FROM local_learning_discovery d
 		JOIN local_adaptive_learning p ON p.id=d.id AND p.version=d.preference AND p.enabled=1`);
@@ -82,16 +88,24 @@ export function discoverLocalObservations(store: PackDeliveryStore, guard: PackD
 	if (
 		!db
 			.prepare(`SELECT 1 FROM memory_items WHERE id > ?
-		UNION ALL SELECT 1 FROM local_learning_rechecks WHERE waiting=0 LIMIT 1`)
+		UNION ALL SELECT 1 FROM local_learning_rechecks WHERE waiting=0
+		UNION ALL SELECT 1 FROM local_learning_pending WHERE ranked=0 LIMIT 1`)
 			.get(previous.after_id)
 	)
 		return;
 	if (previous.owner !== discoveryOwner(store)) return;
-	db.transaction(() => {
+	const run = db.transaction(() => {
 		guard.assertCurrent();
 		const current = position.get();
 		if (!current || current.owner !== discoveryOwner(store)) return;
+		rankPendingObservation(store, guard, Date.parse(current.started_at));
 		processBatch(store, guard, current);
 		guard.assertCurrent();
-	}).immediate();
+	});
+	try {
+		run.immediate();
+	} catch (error) {
+		// The Viewer can be saving a decision. The next tick retries the same work.
+		if (!isTransientSqliteBusy(error)) throw error;
+	}
 }
