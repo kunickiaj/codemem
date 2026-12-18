@@ -818,6 +818,20 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			db.exec("ALTER TABLE project_learning_comparisons ADD COLUMN checkout_outcome TEXT");
 		},
 	},
+	{
+		id: 24,
+		name: "local_learning_budget",
+		up(db) {
+			db.exec(`CREATE TABLE local_learning_budget (
+				id INTEGER PRIMARY KEY CHECK(id=1),
+				day INTEGER NOT NULL CHECK(day>=0),
+				attempts INTEGER NOT NULL CHECK(attempts>=0),
+				daily_limit INTEGER NOT NULL DEFAULT 50 CHECK(daily_limit BETWEEN 0 AND 10000),
+				version INTEGER NOT NULL DEFAULT 0 CHECK(version>=0)
+			) STRICT;
+			INSERT INTO local_learning_budget(id,day,attempts) VALUES(1,0,0);`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

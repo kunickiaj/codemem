@@ -13,6 +13,7 @@ export type LearningChannel = (typeof channels)[number];
 type PreferenceChange = { channel: LearningChannel; enabled: boolean };
 export type LearningPreferenceOperation =
 	| { kind: "preferences" }
+	| { kind: "setComparisonLimit"; binding: string; limit: number }
 	| { kind: "setAdaptive"; binding: string; enabled: boolean; consent?: string }
 	| ({ kind: "setPreference"; ownerBinding: string } & PreferenceChange);
 
@@ -28,6 +29,47 @@ export interface LearningInterruption {
 function localDay() {
 	const now = new Date();
 	return now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+}
+
+export function comparisonBudget(store: PackDeliveryStore) {
+	const today = localDay();
+	const row = store.db
+		.prepare<[], { day: number; attempts: number; daily_limit: number; version: number }>(
+			"SELECT day,attempts,daily_limit,version FROM local_learning_budget WHERE id=1",
+		)
+		.get();
+	if (!row) return;
+	return {
+		day: today,
+		attempts: row.day >= today ? row.attempts : 0,
+		limit: row.daily_limit,
+		version: row.version,
+		clockPaused: row.day > today,
+	};
+}
+
+function budgetPreference(
+	store: PackDeliveryStore,
+	owner: string,
+	operation: LearningPreferenceOperation,
+) {
+	const budget = comparisonBudget(store);
+	if (!budget) return;
+	const binding = (version: number) => key(owner, "comparison-limit", String(version));
+	const { attempts, clockPaused, version, limit } = budget;
+	if (operation.kind !== "setComparisonLimit")
+		return { attempts, clockPaused, limit, binding: binding(version) };
+	if (
+		operation.binding !== binding(version) ||
+		!Number.isSafeInteger(operation.limit) ||
+		operation.limit < 0 ||
+		operation.limit > 10000
+	)
+		return;
+	store.db
+		.prepare("UPDATE local_learning_budget SET daily_limit=?,version=version+1 WHERE id=1")
+		.run(operation.limit);
+	return { attempts, clockPaused, limit: operation.limit, binding: binding(version + 1) };
 }
 
 function deliveryOwner(store: PackDeliveryStore) {
@@ -283,6 +325,8 @@ export function beginLearningDelivery(store: PackDeliveryStore) {
 			return current(() => {
 				// The storage key survives an Identity round trip. The write binding does not.
 				const ownerBinding = preferenceOwnerBinding(store, owner);
+				const budget = budgetPreference(store, ownerBinding, operation);
+				if (operation.kind === "setComparisonLimit" && !budget) return null;
 				if (operation.kind === "setPreference") {
 					if (operation.ownerBinding !== ownerBinding) return null;
 					set(operation);
@@ -291,7 +335,7 @@ export function beginLearningDelivery(store: PackDeliveryStore) {
 				if (!adaptive) return null;
 				// Only for reconnecting in-memory notices. Writes require the rotating binding.
 				const noticeOwner = key(owner, "viewer-passage-notices");
-				return { ownerBinding, noticeOwner, enabledChannels: list(), adaptive };
+				return { ownerBinding, noticeOwner, enabledChannels: list(), adaptive, budget };
 			});
 		},
 		reserve(request: LearningInterruption) {

@@ -106,6 +106,7 @@ export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
 export type LearningPreferenceRequest = {
 	operation:
 		| { kind: "preferences" }
+		| { kind: "setComparisonLimit"; binding: string; limit: number }
 		| { kind: "setAdaptive"; enabled: boolean; binding: string; consent?: string }
 		| { kind: "setPreference"; ownerBinding: string; channel: DeliveryChannel; enabled: boolean };
 };
@@ -114,7 +115,23 @@ export type LearningPreferences = {
 	noticeOwner?: string;
 	enabledChannels: DeliveryChannel[];
 	adaptive?: AdaptivePreference;
+	budget?: { binding: string; limit: number; attempts: number; clockPaused: boolean };
 };
+
+function validBudget(raw: unknown): raw is NonNullable<LearningPreferences["budget"]> {
+	const { binding, limit, attempts, clockPaused } = object(raw);
+	return (
+		handle(binding) &&
+		typeof limit === "number" &&
+		Number.isSafeInteger(limit) &&
+		limit >= 0 &&
+		limit <= 10000 &&
+		typeof attempts === "number" &&
+		Number.isSafeInteger(attempts) &&
+		attempts >= 0 &&
+		typeof clockPaused === "boolean"
+	);
+}
 
 type AdaptivePreference = {
 	enabled: boolean;
@@ -148,6 +165,17 @@ function deliveryChannel(value: unknown): value is DeliveryChannel {
 	return DELIVERY_CHANNELS.some((channel) => value === channel);
 }
 
+function readBudget(raw: unknown, operation: LearningPreferenceRequest["operation"]) {
+	if (raw === undefined && operation.kind !== "setComparisonLimit") return;
+	if (!validBudget(raw)) throw new AccountRequestError(0, "invalid_response");
+	if (
+		operation.kind === "setComparisonLimit" &&
+		(raw.limit !== operation.limit || raw.binding === operation.binding)
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	return raw;
+}
+
 export async function learningPreferences(
 	body: LearningPreferenceRequest,
 	signal: AbortSignal,
@@ -157,7 +185,9 @@ export async function learningPreferences(
 		noticeOwner: rawNoticeOwner,
 		enabledChannels,
 		adaptive: raw,
+		budget: rawBudget,
 	} = object(await requestLearning(body, signal));
+	const budget = readBudget(rawBudget, body.operation);
 	const adaptive = validAdaptive(raw) ? raw : undefined;
 	const noticeOwner = handle(rawNoticeOwner) ? rawNoticeOwner : undefined;
 	if (
@@ -183,6 +213,7 @@ export async function learningPreferences(
 		enabledChannels,
 		...(noticeOwner && { noticeOwner }),
 		...(adaptive && { adaptive }),
+		...(budget && { budget }),
 	};
 }
 export type LearningItem = Revision & {

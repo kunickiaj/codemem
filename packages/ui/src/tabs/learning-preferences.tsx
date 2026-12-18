@@ -17,12 +17,15 @@ const LABELS: Record<DeliveryChannel, string> = {
 type Request = ReturnType<typeof createReadDeadline>;
 type Operation = LearningPreferenceRequest["operation"];
 function successMessage(operation: Operation) {
+	if (operation.kind === "setComparisonLimit") return "Daily comparison limit saved.";
 	if (operation.kind === "preferences") return "";
 	if (operation.kind === "setPreference") return "Preference saved.";
 	return operation.enabled ? "Adaptive learning is on." : "Adaptive learning is off.";
 }
 
 function staleMessage(operation: Operation) {
+	if (operation.kind === "setComparisonLimit")
+		return "Preferences changed. Check the current limit and try again.";
 	return operation.kind === "setAdaptive"
 		? "Adaptive learning changed. Your preference was not saved."
 		: "The local owner changed. Your preference was not saved.";
@@ -30,7 +33,7 @@ function staleMessage(operation: Operation) {
 
 export class LearningPreferenceControls {
 	private read: Request | null = null;
-	private write: (Request & { kind: "setAdaptive" | "setPreference" }) | null = null;
+	private write: (Request & { kind: Exclude<Operation["kind"], "preferences"> }) | null = null;
 	private snapshot: LearningPreferences | null = null;
 	private message = "";
 	private writeOutcome = "";
@@ -150,6 +153,59 @@ export class LearningPreferenceControls {
 		void this.load("write", request, operation);
 	}
 
+	private budgetControl(snapshot: LearningPreferences) {
+		const budget = snapshot.budget;
+		if (!budget) return null;
+		const { binding, attempts, limit, clockPaused } = budget;
+		const remaining = Math.max(0, limit - attempts);
+		return (
+			<form
+				className="learning-preferences"
+				onSubmit={(event) => {
+					event.preventDefault();
+					const input = event.currentTarget.querySelector("input");
+					if (!input?.reportValidity()) return;
+					this.change(snapshot, {
+						kind: "setComparisonLimit",
+						binding,
+						limit: input.valueAsNumber,
+					});
+				}}
+			>
+				<div className="learning-channel-options">
+					<label>
+						Daily comparison limit{" "}
+						<input
+							key={binding}
+							type="number"
+							required
+							min={0}
+							max={10000}
+							step={1}
+							defaultValue={limit}
+							disabled={!!this.write}
+							aria-describedby="comparison-usage"
+						/>
+					</label>
+					<button type="submit" disabled={!!this.write}>
+						Save limit
+					</button>
+				</div>
+				<p id="comparison-usage">
+					{clockPaused ? (
+						<strong>Comparisons paused. Check your device date.</strong>
+					) : (
+						<strong>
+							{attempts} used today · {remaining} remaining.
+						</strong>
+					)}{" "}
+					All projects share this limit. Retries count. Set 0 to pause background comparisons. The
+					count resets at local midnight.
+				</p>
+			</form>
+		);
+	}
+
 	private adaptiveControl() {
 		const snapshot = this.snapshot;
 		const preference = snapshot?.adaptive;
@@ -217,6 +273,7 @@ export class LearningPreferenceControls {
 		return (
 			<>
 				{this.adaptiveControl()}
+				{snapshot && this.budgetControl(snapshot)}
 				<fieldset className="learning-preferences" aria-describedby="learning-preference-help">
 					<legend>Delivery preferences</legend>
 					<p id="learning-preference-help">

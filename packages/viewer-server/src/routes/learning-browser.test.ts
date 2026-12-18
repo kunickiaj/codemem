@@ -206,6 +206,23 @@ async function evidenceViewer(
 }
 
 it.runIf(process.env.CODEMEM_LEARNING_BROWSER === "1")(
+	"saves a daily comparison limit without turning on adaptive learning",
+	async ({ onTestFinished }) => {
+		const { page } = await evidenceViewer(onTestFinished, (db) => [sourceMemory(db)]);
+		const limit = page.getByRole("spinbutton", { name: "Daily comparison limit" });
+		expect(await limit.inputValue()).toBe("50");
+		await limit.fill("15");
+		await page.getByRole("button", { name: "Save limit" }).click();
+		await page.getByText("Daily comparison limit saved.").waitFor();
+		await page.reload();
+		await page.locator("#tabBtn-learning").click();
+		expect(await limit.inputValue()).toBe("15");
+		await page.getByText("0 used today · 15 remaining.").waitFor();
+		expect(await page.getByRole("switch", { name: "Adaptive learning" }).isChecked()).toBe(false);
+	},
+);
+
+it.runIf(process.env.CODEMEM_LEARNING_BROWSER === "1")(
 	"separates a recorded Git check from a model suggestion and hides it on opt-out",
 	async ({ onTestFinished }) => {
 		vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
