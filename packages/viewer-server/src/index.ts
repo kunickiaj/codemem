@@ -52,7 +52,7 @@ import {
 } from "./routes/memory-tool-call.js";
 import { memoryToolRoutes } from "./routes/memory-tools.js";
 import { observerStatusRoutes } from "./routes/observer-status.js";
-import { packTransportRoutes } from "./routes/pack.js";
+import { type PackRelease, packTransportRoutes } from "./routes/pack.js";
 import { projectWithdrawalRoutes } from "./routes/project-withdrawal.js";
 import { rawEventsRoutes } from "./routes/raw-events.js";
 import { SPACE_PLACEMENT_PATH, spacePlacementGetHandler } from "./routes/space-placement.js";
@@ -184,6 +184,8 @@ export interface AppOptions extends SyncAppOptions {
 	checkoutShadow?: CheckoutShadowOptions;
 	/** @internal Bind a host-owned turn without changing the ordinary response. */
 	supervisedRecall?: CheckoutSnapshot;
+	/** @internal Release only a fresh, matching attempt from the owning Viewer. */
+	releaseRecall?: PackRelease;
 	/** @internal Prepare local evidence after a Viewer preference change. */
 	refreshRecall?: (owner: MemoryStore) => Promise<void>;
 	/** @internal Test preview only. Requires an actual loopback bind and no account surface. */
@@ -265,7 +267,15 @@ function registerThinHostRoutes(
 			: undefined;
 	if (checkout) app.route("/", checkout.app);
 	const snapshot = checkout?.snapshot ?? (opts?.viewerAuthority && opts.supervisedRecall);
-	app.route("/", packTransportRoutes(storeFactory, { capabilities, checkout: snapshot }));
+	app.route(
+		"/",
+		packTransportRoutes(storeFactory, {
+			capabilities,
+			checkout: snapshot,
+			authority: opts?.viewerAuthority,
+			release: opts?.releaseRecall,
+		}),
+	);
 }
 
 function registerStaticRoutes(app: Hono, canPreviewSpacePlacement?: () => boolean): void {
@@ -352,7 +362,8 @@ function registerViewerBoundary(
 				const result = reviewLearning(store, request);
 				if (
 					result &&
-					request.operation.kind === "setAdaptive" &&
+					(request.operation.kind === "setAdaptive" ||
+						request.operation.kind === "setCorrections") &&
 					opts.supervisedRecall &&
 					opts.refreshRecall
 				) {

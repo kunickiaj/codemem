@@ -119,10 +119,10 @@ it("binds new comparison consent to the displayed subscription and rejects a sta
 	expect((await read()).comparisonPaused).toBeUndefined();
 });
 
-async function correctionViewer() {
+async function correctionViewer(refreshRecall?: (owner: MemoryStore) => Promise<void>) {
 	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
 	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
-	const post = await viewer();
+	const post = await viewer(refreshRecall);
 	const read = async () => (await (await post({ kind: "preferences" }, null)).json()).adaptive;
 	const enable = async () => {
 		const { binding, subscription } = await read();
@@ -138,6 +138,21 @@ async function correctionViewer() {
 	const allow = { kind: "setCorrections", binding: active.corrections.binding, enabled: true };
 	return { post, read, enable, active, allow };
 }
+
+it("refreshes the owning Viewer only for committed correction changes", async () => {
+	const refresh = vi.fn(async (_owner: MemoryStore) => {});
+	const { post, read, allow } = await correctionViewer(refresh);
+	refresh.mockClear();
+	expect((await post(allow, null)).status).toBe(200);
+	const { corrections } = await read();
+	expect((await post(allow, null)).status).toBe(409);
+	expect(refresh).toHaveBeenCalledExactlyOnceWith(store);
+	refresh.mockClear();
+	expect(
+		(await post({ ...allow, enabled: false, binding: corrections.binding }, null)).status,
+	).toBe(200);
+	expect(refresh).toHaveBeenCalledExactlyOnceWith(store);
+});
 
 it("requires separate correction permission and rejects replay without resetting discovery", async () => {
 	const { post, read, enable, active, allow } = await correctionViewer();

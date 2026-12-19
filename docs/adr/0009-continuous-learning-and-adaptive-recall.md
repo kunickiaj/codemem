@@ -334,8 +334,12 @@ The foreground Viewer can prepare workflow corrections for an embedded host
 after a loopback bind. The host must supply separate, revocable suppression
 permission. The Viewer uses its launch directory and existing store. Each
 release requires the session, attempt ID and digest of the ordinary context.
-The normal CLI supplies no suppression permission. The pack response remains
-ordinary, and the release function is available only in the owning process.
+On normal startup, the Viewer checks the owner's saved permission after
+binding to loopback. Withdrawal cancels pending corrections. Re-enabling
+requires a fresh retrieval. The first `POST /api/pack` returns ordinary
+context. A second call to the same route can release a correction for that
+attempt after the Viewer rechecks permission and evidence. The client keeps
+ordinary context on failure and never caches the correction.
 
 The Viewer records separate permission for automatic corrections on this
 device. After enabling subscription comparisons, the owner sees a fictional

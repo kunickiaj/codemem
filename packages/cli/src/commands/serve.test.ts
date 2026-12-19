@@ -10,6 +10,7 @@ import {
 	buildForegroundRunnerArgs,
 	buildMaintenanceWorkerArgs,
 	commandHasExactDbPath,
+	createSavedViewerRecall,
 	createViewerRecall,
 	extractViewerPid,
 	isLikelyMaintenanceWorkerCommand,
@@ -842,15 +843,158 @@ describe("Viewer recall startup", () => {
 		const suppression = new AbortController();
 		const owner = { suppression: suppression.signal, ready: vi.fn() };
 		try {
-			expect(createViewerRecall(store, "127.0.0.1", lifetime.signal)).toBeUndefined();
+			const ordinary = createViewerRecall(store, "127.0.0.1", lifetime.signal);
+			ordinary?.bound("127.0.0.1");
+			expect(ordinary?.options.supervisedRecall?.()).toBeUndefined();
+			expect(createViewerRecall(store, "0.0.0.0", lifetime.signal)).toBeUndefined();
 			expect(createViewerRecall(store, "0.0.0.0", lifetime.signal, owner)).toBeUndefined();
 			suppression.abort();
 			expect(createViewerRecall(store, "127.0.0.1", lifetime.signal, owner)).toBeUndefined();
 			expect(create).not.toHaveBeenCalled();
 		} finally {
+			lifetime.abort();
 			store.close();
 		}
 	});
+
+	it("starts a fresh host on late opt-in and retires it on withdrawal and shutdown", async () => {
+		using directory = fs.mkdtempDisposableSync(join(tmpdir(), "codemem-recall-"));
+		const config = join(directory.path, "config.json");
+		writeFileSync(config, "{}");
+		vi.stubEnv("CODEMEM_CONFIG", config);
+		const store = new MemoryStore(":memory:");
+		const lifetime = new AbortController();
+		const create = vi.spyOn(core, "createGrantedRecallHost");
+		const recall = createSavedViewerRecall(store, "127.0.0.1", lifetime.signal);
+		if (!recall) throw new Error("Missing Viewer");
+		try {
+			recall.bound("0.0.0.0");
+			await recall.options.refreshRecall(store);
+			expect(create).not.toHaveBeenCalled();
+			recall.bound("127.0.0.1");
+			expect(create).toHaveBeenCalledExactlyOnceWith(store, process.cwd(), lifetime.signal);
+			expect(create.mock.results.at(-1)?.value).toBeUndefined();
+			vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+			vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
+			const read = () =>
+				core.reviewLearning(store, { operation: { kind: "preferences" } }) as {
+					adaptive: {
+						binding: string;
+						subscription: { consent: string };
+						corrections: { binding: string };
+					};
+				};
+			const initial = read().adaptive;
+			core.reviewLearning(store, {
+				operation: {
+					kind: "setAdaptive",
+					binding: initial.binding,
+					enabled: true,
+					consent: initial.subscription.consent,
+				},
+			});
+			const toggle = async ({ enabled }: { enabled: boolean }) => {
+				const binding = read().adaptive.corrections.binding;
+				expect(
+					core.reviewLearning(store, { operation: { kind: "setCorrections", binding, enabled } }),
+				).not.toBeNull();
+				await recall.options.refreshRecall(store);
+			};
+			await toggle({ enabled: true });
+			const first = create.mock.results.at(-1)?.value;
+			expect(first?.signal.aborted).toBe(false);
+			await toggle({ enabled: false });
+			expect(first?.signal.aborted).toBe(true);
+			await toggle({ enabled: true });
+			const second = create.mock.results.at(-1)?.value;
+			expect(second?.signal.aborted).toBe(false);
+			expect(second).not.toBe(first);
+			lifetime.abort();
+			expect(second?.signal.aborted).toBe(true);
+		} finally {
+			lifetime.abort();
+			vi.unstubAllEnvs();
+			store.close();
+		}
+	});
+});
+
+describe("Saved Viewer permission at startup", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it("releases only through the current owner's prepared host", async () => {
+		const store = new MemoryStore(":memory:");
+		const other = new MemoryStore(":memory:");
+		const lifetime = new AbortController();
+		const grant = new AbortController();
+		const release = vi.fn(() => "correction");
+		const start = vi.fn(async () => release);
+		const changed = vi.spyOn(store, "onIdentityChanged");
+		vi.spyOn(core, "createGrantedRecallHost").mockReturnValue({
+			start,
+			snapshot: vi.fn(),
+			signal: grant.signal,
+			retire: () => grant.abort(),
+		});
+		try {
+			const recall = createSavedViewerRecall(store, "127.0.0.1", lifetime.signal);
+			if (!recall) throw new Error("Missing Viewer");
+			const handoff = (owner: MemoryStore) =>
+				recall.options.releaseRecall(owner, "chat", "attempt", "digest");
+			expect(handoff(store)).toBeUndefined();
+			recall.bound("127.0.0.1");
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(handoff(other)).toBeUndefined();
+			expect(handoff(store)).toBe("correction");
+			changed.mock.calls[0]?.[0]();
+			expect(handoff(store)).toBeUndefined();
+			expect(release).toHaveBeenCalledExactlyOnceWith("chat", "attempt", "digest");
+		} finally {
+			lifetime.abort();
+			other.close();
+			store.close();
+		}
+	});
+
+	it.each(["identity", "failure", "shutdown"])(
+		"keeps ordinary recall after %s during startup",
+		async (mode) => {
+			const store = new MemoryStore(":memory:");
+			const lifetime = new AbortController();
+			const grant = new AbortController();
+			const pending = Promise.withResolvers<() => undefined>();
+			const start = vi.fn(() => pending.promise);
+			const changed = vi.spyOn(store, "onIdentityChanged");
+			vi.spyOn(core, "createGrantedRecallHost").mockReturnValue({
+				start,
+				snapshot: vi.fn(),
+				signal: AbortSignal.any([lifetime.signal, grant.signal]),
+				retire: () => grant.abort(),
+			});
+			try {
+				const recall = createViewerRecall(store, "127.0.0.1", lifetime.signal);
+				if (!recall) throw new Error("Missing Viewer");
+				recall.bound("127.0.0.1");
+				expect(start).toHaveBeenCalledOnce();
+				const listener = changed.mock.calls[0]?.[0];
+				if (!listener) throw new Error("Missing identity listener");
+				if (mode === "identity") listener();
+				if (mode === "shutdown") lifetime.abort();
+				if (mode === "failure") pending.reject(new Error("Unavailable checkout"));
+				else pending.resolve(() => undefined);
+				await new Promise((resolve) => setImmediate(resolve));
+				expect(grant.signal.aborted).toBe(true);
+				expect(recall.options.supervisedRecall?.()).toBeUndefined();
+			} finally {
+				lifetime.abort();
+				store.close();
+			}
+		},
+	);
+});
+
+describe("Explicit Viewer recall owner", () => {
+	afterEach(() => vi.restoreAllMocks());
 
 	it.each(["shutdown", "revoked", "failed", "ready"])(
 		"checks the bound address and host lifetime: %s",
