@@ -14,6 +14,7 @@ type PreferenceChange = { channel: LearningChannel; enabled: boolean };
 export type LearningPreferenceOperation =
 	| { kind: "preferences" }
 	| { kind: "setComparisonLimit"; binding: string; limit: number }
+	| { kind: "setCorrections"; binding: string; enabled: boolean }
 	| { kind: "setAdaptive"; binding: string; enabled: boolean; consent?: string }
 	| ({ kind: "setPreference"; ownerBinding: string } & PreferenceChange);
 
@@ -201,8 +202,45 @@ export function currentComparisonSubscription(store: PackDeliveryStore, version:
 	const offer = comparisonOffer(key(owner, "comparison-grant", String(version)));
 	if (offer?.consent === grant) return { provider: offer.provider, model: offer.model };
 	// NULL means local-only. An empty grant cannot authorize comparisons but preserves the warning.
-	db.prepare("UPDATE local_learning_discovery SET comparison_grant='' WHERE id=1").run();
+	db.prepare(
+		"UPDATE local_learning_discovery SET comparison_grant='',correction_grant=NULL WHERE id=1",
+	).run();
 	return null;
+}
+
+function correctionPreference(
+	store: PackDeliveryStore,
+	adaptive: string,
+	grant: string,
+	operation: LearningPreferenceOperation,
+) {
+	const row = store.db
+		.prepare<[], { correction_grant: string | null; correction_version: number }>(
+			"SELECT correction_grant,correction_version FROM local_learning_discovery WHERE id=1",
+		)
+		.get();
+	if (!row || !Number.isSafeInteger(row.correction_version)) return null;
+	const proof = (version: number) =>
+		key(grant, "verified-workflow-corrections-v1", String(version));
+	const status = (version: number, enabled: boolean) => ({
+		enabled,
+		reviewed: version > 0,
+		binding: key(adaptive, "correction-display", proof(version), String(enabled)),
+	});
+	const version = row.correction_version;
+	const current = status(version, version > 0 && row.correction_grant === proof(version));
+	if (operation.kind !== "setCorrections") return current;
+	if (
+		operation.binding !== current.binding ||
+		current.enabled === operation.enabled ||
+		!Number.isSafeInteger(version + 1)
+	)
+		return null;
+	store.db
+		.prepare(`UPDATE local_learning_discovery SET correction_grant=?,correction_version=?
+		WHERE id=1`)
+		.run(operation.enabled ? proof(version + 1) : null, version + 1);
+	return status(version + 1, operation.enabled);
 }
 
 function adaptiveStatus(
@@ -210,6 +248,7 @@ function adaptiveStatus(
 	version: number,
 	enabled: boolean,
 	binding: string,
+	operation: LearningPreferenceOperation,
 ) {
 	if (!enabled) {
 		const subscription = comparisonOffer(key(discoveryOwner(store), "comparison-display", binding));
@@ -220,10 +259,19 @@ function adaptiveStatus(
 			"SELECT comparison_grant FROM local_learning_discovery WHERE id=1 AND preference=? AND owner=?",
 		)
 		.get(version, discoveryOwner(store));
-	if (!active) return { binding, enabled, discoveryPaused: true };
+	if (!active) {
+		store.db
+			.prepare(`UPDATE local_learning_discovery SET correction_grant=NULL,correction_version=correction_version+1
+			WHERE id=1 AND correction_grant IS NOT NULL`)
+			.run();
+		return { binding, enabled, discoveryPaused: true };
+	}
 	if (active.comparison_grant === null) return { binding, enabled };
 	const subscription = currentComparisonSubscription(store, version);
-	if (subscription) return { binding, enabled, subscription };
+	if (subscription) {
+		const corrections = correctionPreference(store, binding, active.comparison_grant, operation);
+		return { binding, enabled, subscription, ...(corrections && { corrections }) };
+	}
 	return { binding, enabled, comparisonPaused: true };
 }
 
@@ -258,7 +306,9 @@ function adaptivePreference(
 	const binding = (v: number) => adaptiveBinding(ownerBinding, v);
 	const enabled = row?.enabled === 1;
 	if (operation.kind !== "setAdaptive") {
-		return adaptiveStatus(store, version, enabled, binding(version));
+		const status = adaptiveStatus(store, version, enabled, binding(version), operation);
+		if (operation.kind === "setCorrections" && !("corrections" in status)) return null;
+		return status;
 	}
 	if (operation.binding !== binding(version)) return null;
 	// A redundant enable would clear pending observations and move the opt-in boundary.
@@ -289,7 +339,7 @@ function adaptivePreference(
 			VALUES (1, ?, ?, ?, COALESCE((SELECT MAX(id) FROM memory_items), 0), ?)`)
 			.run(version + 1, owner, new Date().toISOString(), grant);
 	}
-	return adaptiveStatus(store, version + 1, operation.enabled, binding(version + 1));
+	return adaptiveStatus(store, version + 1, operation.enabled, binding(version + 1), operation);
 }
 
 /** Internal only. A slot permits one attempt, never a delivery or acceptance claim. */

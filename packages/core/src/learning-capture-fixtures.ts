@@ -1,4 +1,5 @@
 export const rewindCorrections = `
+	DELETE FROM schema_migrations WHERE id = 25;
 	DROP TABLE local_learning_budget;
 	DELETE FROM schema_migrations WHERE id = 24;
 	DELETE FROM schema_migrations WHERE id = 23;

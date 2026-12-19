@@ -119,6 +119,77 @@ it("binds new comparison consent to the displayed subscription and rejects a sta
 	expect((await read()).comparisonPaused).toBeUndefined();
 });
 
+async function correctionViewer() {
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
+	const post = await viewer();
+	const read = async () => (await (await post({ kind: "preferences" }, null)).json()).adaptive;
+	const enable = async () => {
+		const { binding, subscription } = await read();
+		const response = await post(
+			{ kind: "setAdaptive", enabled: true, binding, consent: subscription.consent },
+			null,
+		);
+		expect(response.status).toBe(200);
+		return (await response.json()).adaptive;
+	};
+	const active = await enable();
+	expect(active.corrections).toMatchObject({ enabled: false, reviewed: false });
+	const allow = { kind: "setCorrections", binding: active.corrections.binding, enabled: true };
+	return { post, read, enable, active, allow };
+}
+
+it("requires separate correction permission and rejects replay without resetting discovery", async () => {
+	const { post, read, enable, active, allow } = await correctionViewer();
+	expect((await post(allow)).status).toBe(400);
+	expect((await post({ ...allow, binding: active.binding }, null)).status).toBe(409);
+	expect((await post(allow, null)).status).toBe(200);
+	const saved = await read();
+	expect(saved.binding).toBe(active.binding);
+	expect(saved.corrections).toMatchObject({ enabled: true, reviewed: true });
+	expect((await post(allow, null)).status).toBe(409);
+	const off = { ...allow, binding: saved.corrections.binding, enabled: false };
+	expect((await post(off, null)).status).toBe(200);
+	const disabled = await read();
+	expect(disabled.corrections).toMatchObject({ enabled: false, reviewed: true });
+	expect((await post(allow, null)).status).toBe(409);
+	expect((await post({ ...allow, binding: disabled.corrections.binding }, null)).status).toBe(200);
+	expect(
+		(await post({ kind: "setAdaptive", enabled: false, binding: saved.binding }, null)).status,
+	).toBe(200);
+	expect((await read()).corrections).toBeUndefined();
+	expect((await enable()).corrections).toMatchObject({ enabled: false, reviewed: false });
+	expect((await post(off, null)).status).toBe(409);
+});
+
+it.each(["provider", "identity"])(
+	"withdraws correction permission across a %s round trip",
+	async (mode) => {
+		const { post, read, allow } = await correctionViewer();
+		expect((await post(allow, null)).status).toBe(200);
+		const original = store.actorId;
+		const switchActor = (actor: string, generation: number) => {
+			ensureLocalIdentitySwitchSchema(store.db);
+			store.db
+				.prepare(`INSERT INTO local_identity_generation(id,actor_id,generation,updated_at)
+			VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET actor_id=excluded.actor_id,generation=excluded.generation`)
+				.run(actor, generation, now);
+			store.actorId = actor;
+			vi.stubEnv("CODEMEM_ACTOR_ID", actor);
+		};
+		if (mode === "identity") switchActor("different-owner", 1);
+		else vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "api_http");
+		expect((await read()).corrections).toBeUndefined();
+		if (mode === "identity") switchActor(original, 2);
+		else vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+		expect((await read()).corrections).toBeUndefined();
+		expect((await post(allow, null)).status).toBe(409);
+		expect(
+			store.db.prepare("SELECT correction_grant FROM local_learning_discovery").pluck().get(),
+		).toBeNull();
+	},
+);
+
 it.each(["{", "", "[]", null])(
 	"withdraws comparison permission on invalid config %j",
 	async (bad) => {

@@ -107,6 +107,7 @@ export type LearningPreferenceRequest = {
 	operation:
 		| { kind: "preferences" }
 		| { kind: "setComparisonLimit"; binding: string; limit: number }
+		| { kind: "setCorrections"; binding: string; enabled: boolean }
 		| { kind: "setAdaptive"; enabled: boolean; binding: string; consent?: string }
 		| { kind: "setPreference"; ownerBinding: string; channel: DeliveryChannel; enabled: boolean };
 };
@@ -134,6 +135,7 @@ function validBudget(raw: unknown): raw is NonNullable<LearningPreferences["budg
 }
 
 type AdaptivePreference = {
+	corrections?: { binding: string; enabled: boolean; reviewed: boolean };
 	enabled: boolean;
 	binding: string;
 	discoveryPaused?: true;
@@ -150,8 +152,27 @@ function validSubscription(value: unknown, enabled: boolean) {
 		(enabled ? data.consent === undefined : handle(data.consent))
 	);
 }
+function validCorrections(raw: unknown) {
+	const { binding, enabled, reviewed } = object(raw);
+	return (
+		handle(binding) &&
+		typeof enabled === "boolean" &&
+		typeof reviewed === "boolean" &&
+		(!enabled || reviewed)
+	);
+}
+
 function validAdaptive(value: unknown): value is AdaptivePreference {
 	const data = object(value);
+	if (
+		data.corrections !== undefined &&
+		(!data.enabled ||
+			!data.subscription ||
+			data.comparisonPaused ||
+			data.discoveryPaused ||
+			!validCorrections(data.corrections))
+	)
+		return false;
 	return (
 		typeof data.enabled === "boolean" &&
 		handle(data.binding) &&
@@ -176,6 +197,19 @@ function readBudget(raw: unknown, operation: LearningPreferenceRequest["operatio
 	return raw;
 }
 
+function checkCorrectionWrite(
+	operation: LearningPreferenceRequest["operation"],
+	saved: AdaptivePreference["corrections"],
+) {
+	if (operation.kind !== "setCorrections") return;
+	if (
+		!saved?.reviewed ||
+		saved.enabled !== operation.enabled ||
+		saved.binding === operation.binding
+	)
+		throw new AccountRequestError(0, "invalid_response");
+}
+
 export async function learningPreferences(
 	body: LearningPreferenceRequest,
 	signal: AbortSignal,
@@ -189,6 +223,7 @@ export async function learningPreferences(
 	} = object(await requestLearning(body, signal));
 	const budget = readBudget(rawBudget, body.operation);
 	const adaptive = validAdaptive(raw) ? raw : undefined;
+	checkCorrectionWrite(body.operation, adaptive?.corrections);
 	const noticeOwner = handle(rawNoticeOwner) ? rawNoticeOwner : undefined;
 	if (
 		!handle(ownerBinding) ||

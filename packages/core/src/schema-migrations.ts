@@ -832,6 +832,16 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			INSERT INTO local_learning_budget(id,day,attempts) VALUES(1,0,0);`);
 		},
 	},
+	{
+		id: 25,
+		name: "local_learning_correction_permission",
+		up(db) {
+			// The discovery row is deleted on opt-out. Existing comparisons confer no permission.
+			db.exec(`ALTER TABLE local_learning_discovery ADD COLUMN correction_grant TEXT;
+				ALTER TABLE local_learning_discovery ADD COLUMN correction_version INTEGER
+				NOT NULL DEFAULT 0 CHECK(correction_version>=0);`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
