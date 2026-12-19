@@ -1,0 +1,178 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
+import { createCoordinatorApp } from "./coordinator-api.js";
+import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
+
+const ORIGIN = "https://coordinator.example.test";
+const GROUP = "group-a";
+const SECRET = "test-secret";
+const REMOTE = "example.test/team/garden-api";
+
+let store: BetterSqliteCoordinatorStore;
+let app: ReturnType<typeof createCoordinatorApp>;
+let nonce = 0;
+
+beforeEach(async () => {
+	store = new BetterSqliteCoordinatorStore(":memory:");
+	vi.spyOn(store, "close").mockResolvedValue();
+	app = createCoordinatorApp({
+		storeFactory: () => store,
+		// Signature checks are covered by the shared authorizer. This seam keeps requests in-process.
+		requestVerifier: async () => true,
+		runtime: { adminSecret: () => SECRET, now: () => new Date().toISOString() },
+	});
+	await store.createGroup(GROUP);
+	for (const [deviceId, scopeId] of [
+		["laptop", "space-personal"],
+		["studio", "space-workshop"],
+	] as const) {
+		await store.enrollDevice(GROUP, {
+			deviceId,
+			fingerprint: `${deviceId}-fp`,
+			publicKey: `${deviceId}-public-key`,
+		});
+		await store.upsertPresence({
+			groupId: GROUP,
+			deviceId,
+			addresses: [],
+			ttlS: 300,
+			capabilities: { sync_features: [PROJECT_SPACE_RECORDS_FEATURE] },
+		});
+		await store.createScope({ scopeId, label: scopeId, groupId: GROUP, membershipEpoch: 1 });
+		await store.grantScopeMembership({
+			scopeId,
+			deviceId,
+			effectId: `grant:${scopeId}`,
+			membershipEpoch: 1,
+		});
+	}
+});
+
+async function setSpace(body: Record<string, unknown>, secret: string | null = SECRET) {
+	const response = await app.request(`${ORIGIN}/v1/admin/groups/${GROUP}/project-spaces`, {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			...(secret ? { "X-Codemem-Coordinator-Admin": secret } : {}),
+		},
+		body: JSON.stringify(body),
+	});
+	return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+async function readAs(deviceId: string | null, query = `group_id=${GROUP}`) {
+	nonce += 1;
+	const headers: Record<string, string> = deviceId
+		? {
+				"X-Opencode-Device": deviceId,
+				"X-Opencode-Signature": "v2:test-signature",
+				"X-Opencode-Timestamp": String(Math.floor(Date.now() / 1000)),
+				"X-Opencode-Nonce": `test-nonce-${nonce}`,
+			}
+		: {};
+	const response = await app.request(`${ORIGIN}/v1/project-spaces?${query}`, { headers });
+	return { status: response.status, text: await response.text() };
+}
+
+const garden = (scopeId: string | null, effectId: string, approvedRemotes: string[] = []) => ({
+	project_name: "garden-api",
+	scope_id: scopeId,
+	approved_remotes: approvedRemotes,
+	effect_id: effectId,
+});
+
+it("lets only the admin secret record a Project's Space", async () => {
+	expect((await setSpace(garden("space-personal", "effect-1"), null)).status).toBe(401);
+	expect((await setSpace(garden("space-personal", "effect-1"), "wrong")).status).toBe(401);
+
+	const created = await setSpace(garden("space-personal", "effect-1", [REMOTE]));
+
+	expect(created).toMatchObject({ status: 201, body: { change: { revision: 1 } } });
+	const list = await app.request(`${ORIGIN}/v1/admin/groups/${GROUP}/project-spaces`, {
+		headers: { "X-Codemem-Coordinator-Admin": SECRET },
+	});
+	expect(await list.json()).toMatchObject({
+		items: [{ project_name: "garden-api", scope_id: "space-personal" }],
+	});
+	expect((await app.request(`${ORIGIN}/v1/admin/groups/${GROUP}/project-spaces`)).status).toBe(401);
+});
+
+it("answers each refusal with its code", async () => {
+	expect(await setSpace(garden("space-missing", "effect-1"))).toEqual({
+		status: 404,
+		body: { error: "project_space_scope_not_found" },
+	});
+	expect(
+		await setSpace({ ...garden("space-personal", "effect-1"), approved_remotes: "x" }),
+	).toEqual({ status: 400, body: { error: "invalid_project_space_input" } });
+	await store.upsertPresence({ groupId: GROUP, deviceId: "laptop", addresses: [], ttlS: 300 });
+	expect(await setSpace(garden("space-personal", "effect-1"))).toEqual({
+		status: 409,
+		body: { error: "project_space_older_members" },
+	});
+});
+
+it("shows a device only the records and changes of its own Spaces", async () => {
+	await setSpace(garden("space-personal", "effect-1", [REMOTE]));
+	await setSpace(garden("space-workshop", "effect-2", [REMOTE]));
+
+	const laptop = await readAs("laptop");
+	const studio = await readAs("studio");
+
+	expect(laptop.status).toBe(200);
+	expect(JSON.parse(laptop.text)).toMatchObject({
+		scope_ids: ["space-personal"],
+		records: [],
+		changes: [
+			{ revision: 1, left_scope_id: null, entered_scope_id: "space-personal" },
+			{
+				revision: 2,
+				left_scope_id: "space-personal",
+				entered_scope_id: null,
+				approved_remotes: [],
+			},
+		],
+		complete: true,
+	});
+	expect(laptop.text).not.toContain("space-workshop");
+	expect(JSON.parse(studio.text)).toMatchObject({
+		scope_ids: ["space-workshop"],
+		records: [
+			{ project_name: "garden-api", scope_id: "space-workshop", approved_remotes: [REMOTE] },
+		],
+		changes: [{ revision: 2, left_scope_id: null, entered_scope_id: "space-workshop" }],
+	});
+	expect(studio.text).not.toContain("space-personal");
+	expect(
+		JSON.parse((await readAs("laptop", `group_id=${GROUP}&after_revision=1`)).text),
+	).toMatchObject({
+		changes: [{ revision: 2 }],
+	});
+});
+
+it("hides a Space that moved to another group from members granted before the move", async () => {
+	await store.createGroup("group-b");
+	await store.enrollDevice("group-b", {
+		deviceId: "laptop",
+		fingerprint: "laptop-fp",
+		publicKey: "laptop-public-key",
+	});
+	await store.updateScope({ scopeId: "space-personal", groupId: "group-b" });
+	const response = await app.request(`${ORIGIN}/v1/admin/groups/group-b/project-spaces`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", "X-Codemem-Coordinator-Admin": SECRET },
+		body: JSON.stringify(garden("space-personal", "effect-1", [REMOTE])),
+	});
+	expect(response.status).toBe(201);
+
+	const laptop = await readAs("laptop", "group_id=group-b");
+
+	expect(JSON.parse(laptop.text)).toMatchObject({ scope_ids: [], records: [], changes: [] });
+	expect(laptop.text).not.toContain("garden-api");
+});
+
+it("refuses reads that are unsigned or malformed", async () => {
+	expect((await readAs(null)).status).toBe(401);
+	expect((await readAs("laptop", "")).status).toBe(400);
+	expect((await readAs("laptop", `group_id=${GROUP}&after_revision=-1`)).status).toBe(400);
+});

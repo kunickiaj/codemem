@@ -92,6 +92,7 @@ import {
 } from "./coordinator-membership-effects.js";
 import { registerCoordinatorPeerRevocationCheckRoute } from "./coordinator-peer-revocation-route.js";
 import { registerCoordinatorProjectMoveRoutes } from "./coordinator-project-move-route.js";
+import { registerCoordinatorProjectSpaceRoutes } from "./coordinator-project-space-route.js";
 import {
 	type CoordinatorRelayAdmissionOptions,
 	registerCoordinatorRelayAdmissionRoute,
@@ -362,6 +363,19 @@ function presenceCapabilities(value: unknown): Record<string, unknown> | undefin
 	return value as Record<string, unknown>;
 }
 
+/** ADR 0009 Project-to-Space records: admin writes and Space members' signed reads. */
+function registerProjectSpaceRoutes(
+	app: Hono,
+	opts: CreateCoordinatorAppOptions,
+	admin: Omit<Parameters<typeof registerCoordinatorProjectSpaceRoutes>[1], "authorizeRequest">,
+): void {
+	registerCoordinatorProjectSpaceRoutes(app, {
+		...admin,
+		authorizeRequest: (store, request) =>
+			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
+	});
+}
+
 function registerCoordinatorRuntimeRoutes(
 	app: Hono,
 	opts: CreateCoordinatorAppOptions,
@@ -415,6 +429,7 @@ function registerCoordinatorRuntimeRoutes(
 		authorizeRequest: (store, request) =>
 			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
 	});
+	registerProjectSpaceRoutes(app, opts, existingStoreAdmin);
 	registerCoordinatorDeviceRemovalCommands(app, existingStoreAdmin);
 	registerManagedTransferPermissionRoute(app, existingStoreAdmin, opts.managedTransfers);
 	registerOptionalCoordinatorAuth(app, opts, {
