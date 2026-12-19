@@ -373,6 +373,12 @@ incorrect proposals, abstentions, repeated corrections, processing latency
 and cost per eligible revision. Report missing outcomes and unknown costs
 separately. A supervised run with supplied links cannot satisfy this gate.
 
+For each supervised comparison arm, report how many tasks have observed
+follow-up and how many lack it. Count explicit repeats only on observed
+tasks. If any task lacks an outcome, report the observed subtotal and leave
+the total unknown. A scripted replay without user follow-up cannot show
+zero repeated corrections or qualify for rollout.
+
 After release, evaluate whether System 1 can classify routine cases and
 route uncertain or conflicting evidence to System 2. If System 1 is absent,
 disabled or unavailable, go directly to System 2. Neither model can relax

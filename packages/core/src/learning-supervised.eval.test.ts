@@ -353,6 +353,41 @@ it("rejects missing, overlapping or out-of-range renderer coverage", () => {
 	}
 });
 
+it("distinguishes observed zero repeats from missing follow-up and missing arms", () => {
+	const first = fixture();
+	const second = { ...fixture(), id: "second" };
+	const report = run([
+		{ ...first, baseline: { ...first.baseline, repeatedCorrections: 0 } },
+		{
+			...second,
+			baseline: { ...second.baseline, repeatedCorrections: 0 },
+			batch: null,
+			adaptive: { ...second.adaptive, repeatedCorrections: null },
+		},
+	]);
+	expect(report.results.baseline).toMatchObject({
+		repeatedCorrections: 0,
+		observedCorrectionTasks: 2,
+		unknownCorrectionTasks: 0,
+	});
+	for (const arm of [report.results.batch, report.results.adaptive]) {
+		expect(arm).toMatchObject({
+			repeatedCorrections: null,
+			observedRepeatedCorrections: 1,
+			observedCorrectionTasks: 1,
+			unknownCorrectionTasks: 1,
+		});
+	}
+});
+
+it("withholds a GO when follow-up alone is unknown", () => {
+	const row = fixture();
+	const report = run([{ ...row, adaptive: { ...row.adaptive, repeatedCorrections: null } }]);
+	expect(report.verdict).toBe("NO GO");
+	expect(report.reasons).toEqual(["incomplete_evidence"]);
+	expect(report.results.adaptive.repeatedCorrections).toBeNull();
+});
+
 it("blinds matched arms, snapshots human grades and seals them before revealing results", () => {
 	const row = fixture();
 	const pilot = createSupervisedPilot([row]);

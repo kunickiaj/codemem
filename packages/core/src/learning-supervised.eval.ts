@@ -24,7 +24,7 @@ const outcome = z
 		// Opaque references to the evidence the supervisor must audit separately.
 		suppressionReviews: z.array(digest),
 		latencyMs: z.number().nonnegative(),
-		repeatedCorrections: count,
+		repeatedCorrections: count.nullable(),
 		duplicateInterruptions: count,
 		inputTokens: count,
 		outputTokens: count,
@@ -284,7 +284,8 @@ function metrics() {
 		accepted: 0,
 		rejected: 0,
 		undecided: 0,
-		repeatedCorrections: 0,
+		observedRepeatedCorrections: 0,
+		observedCorrectionTasks: 0,
 		duplicateInterruptions: 0,
 		latencyMs: 0,
 		inputTokens: 0,
@@ -297,6 +298,21 @@ function metrics() {
 	};
 }
 type Metrics = ReturnType<typeof metrics>;
+
+function recordCorrections(m: Metrics, repeats: number | null) {
+	if (repeats === null) return;
+	m.observedCorrectionTasks++;
+	m.observedRepeatedCorrections += repeats;
+}
+
+function withCorrectionCoverage(m: Metrics) {
+	const unknownCorrectionTasks = m.tasks - m.observedCorrectionTasks;
+	return {
+		...m,
+		unknownCorrectionTasks,
+		repeatedCorrections: unknownCorrectionTasks ? null : m.observedRepeatedCorrections,
+	};
+}
 
 function measure(m: Metrics, { task, arm, review, audit, passages, references }: Entry) {
 	m.tasks++;
@@ -314,13 +330,8 @@ function measure(m: Metrics, { task, arm, review, audit, passages, references }:
 		if (suppression === "unknown") m.unknownSuppressions++;
 	}
 	m.packTokens += estimateTokens(result.items.join("\n"));
-	for (const key of [
-		"latencyMs",
-		"inputTokens",
-		"outputTokens",
-		"repeatedCorrections",
-		"duplicateInterruptions",
-	] as const)
+	recordCorrections(m, result.repeatedCorrections);
+	for (const key of ["latencyMs", "inputTokens", "outputTokens", "duplicateInterruptions"] as const)
 		m[key] += result[key];
 	if (result.chargesUsd === null) m.unknownCharges++;
 	else m.chargesUsd += result.chargesUsd;
@@ -379,6 +390,7 @@ function retainsClaims(matched: Map<Arm, Set<string>>) {
 function checkCoverage(m: Metrics, reasons: Set<string>) {
 	if (
 		m.missing ||
+		m.observedCorrectionTasks !== m.tasks ||
 		m.ungraded ||
 		m.unknown ||
 		m.unknownSuppressions ||
@@ -431,7 +443,11 @@ function summarize(tasks: Task[], entries: Entry[]) {
 	return {
 		verdict: reasons.size ? "NO GO" : "GO",
 		reasons: [...reasons],
-		results,
+		results: {
+			baseline: withCorrectionCoverage(results.baseline),
+			batch: withCorrectionCoverage(results.batch),
+			adaptive: withCorrectionCoverage(results.adaptive),
+		},
 		replayCoverage: replayCoverage(tasks),
 		obsoleteRegressions: regressions,
 		records: entries.map(({ task, arm, id, review, audit, passages, outcomeHash, references }) => ({
