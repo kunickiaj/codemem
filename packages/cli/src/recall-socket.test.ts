@@ -1,17 +1,21 @@
 import { execFile } from "node:child_process";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, statSync } from "node:fs";
-import { connect } from "node:net";
+import { connect, Server } from "node:net";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { socketRecallOwner } from "./recall-socket.js";
 
+vi.mock("node:fs", async (original) => ({ ...(await original<typeof import("node:fs")>()) }));
+
 const digest = "a".repeat(64);
 const request = JSON.stringify(["session", "attempt", digest]);
 const lifetimes = new Set<AbortController>();
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	for (const lifetime of lifetimes) lifetime.abort();
 	lifetimes.clear();
 });
@@ -133,6 +137,37 @@ it.skipIf(!process.geteuid)(
 		expect(await send("attempt")).toBe("[codemem context]\nordinary");
 		suppression.abort();
 		expect(await send("attempt")).toBe("[codemem context]\nordinary");
+	},
+);
+
+it.skipIf(!process.geteuid)("retires host preparation after a late listener error", async () => {
+	const listen = vi.spyOn(Server.prototype, "listen");
+	const suppression = new AbortController();
+	const owner = socketRecallOwner(suppression.signal, vi.fn());
+	try {
+		await owner.ready(vi.fn(), new AbortController().signal);
+		const server = listen.mock.instances[0];
+		if (!(server instanceof Server)) throw new Error("Missing server");
+		server.emit("error", new Error("Listener unavailable"));
+		expect(owner.suppression.aborted).toBe(true);
+		expect(suppression.signal.aborted).toBe(false);
+	} finally {
+		suppression.abort();
+	}
+});
+
+it.skipIf(!process.geteuid)(
+	"does not publish when the private directory is unavailable",
+	async () => {
+		vi.spyOn(fs, "mkdtempSync").mockImplementationOnce(() => {
+			throw new Error("Unavailable directory");
+		});
+		const publish = vi.fn();
+		const owner = socketRecallOwner(new AbortController().signal, publish);
+		await expect(owner.ready(vi.fn(), new AbortController().signal)).rejects.toThrow(
+			"Unavailable directory",
+		);
+		expect(publish).not.toHaveBeenCalled();
 	},
 );
 

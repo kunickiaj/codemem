@@ -64,9 +64,11 @@ function serveRequest(socket: Socket, release: Release) {
 
 /** Only an explicitly authorized embedding host receives the address. */
 export function socketRecallOwner(
-	suppression: AbortSignal,
+	permission: AbortSignal,
 	publish: (path: string) => void | Promise<void>,
 ) {
+	const failure = new AbortController();
+	const suppression = AbortSignal.any([permission, failure.signal]);
 	return {
 		suppression,
 		async ready(release: Release, lifetime: AbortSignal) {
@@ -103,7 +105,7 @@ export function socketRecallOwner(
 					server.once("error", reject);
 					server.listen(path, resolve);
 				});
-				server.on("error", stop);
+				server.on("error", () => failure.abort());
 				if (signal.aborted) return stop();
 				chmodSync(path, 0o600);
 				if (!privatePath(directory, path)) return stop();
