@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
@@ -191,6 +196,49 @@ it("reproduces reviewed repeats without exposing the ledger to blinded graders",
 	expect(report.results.adaptive.repeatedCorrections).toBe(0);
 	expect(report.verdict).toBe("GO");
 	expect(() => verifyOfflineReview([row], saved, evidence.slice(1))).toThrow();
+});
+
+function terminalReview(...args: string[]) {
+	const entry = fileURLToPath(new URL("./learning-review.eval.ts", import.meta.url));
+	const script = `
+		import { Interface } from "node:readline/promises";
+		import { pathToFileURL } from "node:url";
+		process.stdin.isTTY = process.stdout.isTTY = true;
+		Interface.prototype.question = async prompt => prompt.includes('Passage 1/1: "Pin Node 22."') ? "2" : "1";
+		await import(pathToFileURL(process.argv[1]).href);
+	`;
+	return spawnSync(
+		process.execPath,
+		["--import", "tsx", "--input-type=module", "--eval", script, entry, ...args],
+		{
+			encoding: "utf8",
+			timeout: 4000,
+			env: { PATH: process.env.PATH, HOME: tmpdir() },
+		},
+	);
+}
+
+it("reviews and verifies the same separate evidence file through the terminal", () => {
+	const { row, evidence } = frozenReplay();
+	const root = mkdtempSync(join(tmpdir(), "review-windows-"));
+	try {
+		const source = join(root, "tasks.json");
+		const report = join(root, "report.json");
+		const windows = join(root, "windows.json");
+		writeFileSync(source, JSON.stringify([row]));
+		writeFileSync(windows, JSON.stringify(evidence));
+		const review = terminalReview("review", source, report, windows);
+		expect(review.status, review.stderr).toBe(0);
+		const saved = JSON.parse(readFileSync(report, "utf8"));
+		expect(saved.report.results.baseline.repeatedCorrections).toBe(1);
+		expect(verifyOfflineReview([row], saved, evidence).verdict).toBe("GO");
+		const verified = terminalReview("verify", source, report, windows);
+		expect(verified.status, verified.stderr).toBe(0);
+		expect(verified.stdout).toContain("Reproduced offline result: GO");
+		expect(terminalReview("verify", source, report).status).toBe(1);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 it("ignores supplied replay counts when independent reviews are absent, ambiguous or stale", async () => {
