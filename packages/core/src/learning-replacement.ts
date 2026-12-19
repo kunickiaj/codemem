@@ -468,6 +468,8 @@ export function beginWorkflowAttempt(
 		const read = () => currentAttemptRecord(store, access, attemptId, baseline);
 		const record = read();
 		if (!record || record.attempt.sourceSessionId !== session) return;
+		const { deliveryStatus } = record.attempt;
+		if (deliveryStatus !== "not_attempted" && deliveryStatus !== "handed_off") return;
 		const started = Date.parse(record.attempt.startedAt);
 		const fresh = () => {
 			const elapsed = Date.now() - started;

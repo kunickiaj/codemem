@@ -102,6 +102,7 @@ import {
 	resolveGitRepositoryIdentity,
 	resolveProject,
 } from "../../../core/src/project.js";
+import { updateRetrievalDelivery } from "../../../core/src/retrieval-ledger.js";
 import { recordContinuation } from "../../../core/test/learning-websocket-recorder.js";
 import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
 import { __testUtils as injection } from "../../../opencode-plugin/.opencode/lib/runtime.js";
@@ -3270,6 +3271,12 @@ async function ordinaryWorkflowRequest(port: number, root: string, earlier: numb
 	return { session, attemptId, text: result.pack_text.trim() };
 }
 
+function recordDeliveryOutcome(attemptId: string, mode: string) {
+	if (mode === "failed" || mode === "unknown") {
+		expect(updateRetrievalDelivery(store.db, attemptId, mode).changed).toBe(true);
+	}
+}
+
 it.each([
 	"current",
 	"digest",
@@ -3280,6 +3287,8 @@ it.each([
 	"stop",
 	"new turn",
 	"disabled before selection",
+	"failed",
+	"unknown",
 ])(
 	"rechecks ordinary Viewer guidance before local release: %s",
 	async (mode) => {
@@ -3292,7 +3301,7 @@ it.each([
 		if (!release) throw new Error("Missing prepared release");
 		const listener = await listenForRecall(store, { workflowShadow: release.snapshot });
 		try {
-			const { session, text } = await ordinaryWorkflowRequest(
+			const { session, text, attemptId } = await ordinaryWorkflowRequest(
 				listener.target.port,
 				pin.root,
 				earlier,
@@ -3313,6 +3322,7 @@ it.each([
 			if (!turn) throw new Error("Missing selection");
 			expect(release.select(session)).toBeUndefined();
 			const digest = createHash("sha256").update(`[codemem context]\n${text}`).digest("hex");
+			recordDeliveryOutcome(attemptId, mode);
 			if (mode === "checkout") commit("true");
 			if (mode === "opt-out") setAdaptivePreference({ enabled: false });
 			if (mode === "revoked") suppression.abort();
