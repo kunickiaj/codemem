@@ -872,7 +872,12 @@ describe("Viewer recall startup", () => {
 			await recall.options.refreshRecall(store);
 			expect(create).not.toHaveBeenCalled();
 			recall.bound("127.0.0.1");
-			expect(create).toHaveBeenCalledExactlyOnceWith(store, process.cwd(), lifetime.signal);
+			expect(create).toHaveBeenCalledExactlyOnceWith(
+				store,
+				process.cwd(),
+				lifetime.signal,
+				recall.options.turnHost.released,
+			);
 			expect(create.mock.results.at(-1)?.value).toBeUndefined();
 			vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
 			vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");

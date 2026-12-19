@@ -1,4 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempDisposableSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as core from "@codemem/core";
 import { buildViewerIdentityTarget, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -52,6 +56,129 @@ function fixture() {
 	}
 	return { ...turns, prepare, read, bound };
 }
+
+function trainingViewer(root: string) {
+	const lifetime = new AbortController();
+	const turnHost = core.createTurnHost(store, root, lifetime.signal);
+	const authority = {
+		getListenerAddress: () => ({ host: "127.0.0.1", address: "127.0.0.1", port: 38888 }),
+	};
+	const app = packTransportRoutes(() => store, { authority, turnHost });
+	const digests = new Map<string, string>();
+	const post = async (path: string, body: object, headers: Record<string, string>) => {
+		const response = await app.request(path, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", ...headers },
+			body: JSON.stringify(body),
+		});
+		const text = await response.text();
+		expect(response.status, text).toBe(200);
+		expect(text).not.toContain("msg_training");
+		return JSON.parse(text) as { pack_text?: string };
+	};
+	const target = { db_path: store.dbPath, identity_target: buildViewerIdentityTarget() };
+	const message = { "X-Codemem-Message": "msg_training" };
+	async function fresh(extra: Record<string, string> = {}, cwd = root) {
+		const request = payload();
+		const result = await post(
+			"/api/pack",
+			{
+				...request,
+				cwd,
+				project: "fixture",
+				attempt: { ...request.attempt, request_id: randomUUID() },
+			},
+			{ ...message, ...extra },
+		);
+		const id = request.attempt.attempt_id;
+		if (result.pack_text)
+			digests.set(
+				id,
+				createHash("sha256").update(`[codemem context]\n${result.pack_text.trim()}`).digest("hex"),
+			);
+		return id;
+	}
+	async function clone(original: string) {
+		const attempt = payload().attempt;
+		await post(
+			"/api/prompt-pack-ledger",
+			{
+				...target,
+				...attempt,
+				request_id: randomUUID(),
+				action: "cache_reuse",
+				original_attempt_id: original,
+			},
+			message,
+		);
+		return attempt.attempt_id;
+	}
+	function finish(id: string, extra: Record<string, string> = {}) {
+		expect(
+			store.db
+				.prepare(
+					"SELECT project,retrieval_status,selected_count FROM retrieval_attempts WHERE attempt_id=?",
+				)
+				.get(id),
+		).toMatchObject({ retrieval_status: "succeeded", selected_count: 1 });
+		return post(
+			"/api/prompt-pack-ledger",
+			{
+				...target,
+				attempt_id: id,
+				action: "delivery",
+				delivery_status: digests.has(id) ? "handed_off" : "unknown",
+			},
+			{ "X-Codemem-Supplied": digests.get(id) ?? "none", ...extra },
+		);
+	}
+	const captured = () =>
+		store.db
+			.prepare("SELECT attempt_id FROM local_training_feedback WHERE claim_json IS NULL")
+			.pluck()
+			.all();
+	return { lifetime, turnHost, fresh, clone, finish, captured };
+}
+
+it("binds missing context to the fresh and reused user turn only on the local listener", async () => {
+	using directory = mkdtempDisposableSync(join(tmpdir(), "training-viewer-"));
+	const root = realpathSync(directory.path);
+	execFileSync("git", ["init", "-q", root]);
+	const { lifetime, turnHost, fresh, clone, finish, captured } = trainingViewer(root);
+	try {
+		await turnHost.refresh();
+		await fresh();
+		expect(captured()).toEqual([]);
+		store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
+		await turnHost.refresh();
+		await fresh({ Origin: "http://localhost" });
+		await fresh({}, "/other");
+		await fresh({ "X-Codemem-Message": "" });
+		const empty = await fresh();
+		expect(captured()).toEqual([empty]);
+		const session = store.startSession({ cwd: root, project: "fixture" });
+		store.remember(session, "decision", "Recall candidate", "Recall candidate details");
+		await finish(await fresh(), { "Sec-Fetch-Site": "same-origin" });
+		const first = await fresh();
+		expect(captured()).toEqual([empty]);
+		await finish(first);
+		const retry = await clone(first);
+		await finish(retry);
+		expect(new Set(captured())).toEqual(new Set([empty, first, retry]));
+		expect(
+			store.db
+				.prepare("SELECT attempt_id FROM local_training_feedback WHERE claim_json IS NOT NULL")
+				.pluck()
+				.all(),
+		).toEqual([first]);
+		const pending = await fresh();
+		lifetime.abort();
+		await finish(pending);
+		expect(captured()).toHaveLength(3);
+	} finally {
+		lifetime.abort();
+	}
+});
 
 describe("finalizing a pack on the existing Viewer listener", () => {
 	it("offers a check only on a fresh bound attempt requested by a capable client", async () => {

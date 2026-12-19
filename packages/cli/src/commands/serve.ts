@@ -8,6 +8,7 @@ import {
 	clearLegacySourceTransportPins,
 	createGrantedRecallHost,
 	createLocalRecallHost,
+	createTurnHost,
 	holdSelectedSpaces,
 	initDatabase,
 	isEmbeddingDisabled,
@@ -1473,7 +1474,10 @@ type RecallOwner = {
 
 type ReleaseRecall = Parameters<RecallOwner["ready"]>[0];
 type ViewerRecall = {
-	options: Pick<import("@codemem/server").AppOptions, "supervisedRecall" | "refreshRecall"> & {
+	options: Pick<
+		import("@codemem/server").AppOptions,
+		"supervisedRecall" | "refreshRecall" | "turnHost"
+	> & {
 		releaseRecall?: (owner: MemoryStore, ...args: Parameters<ReleaseRecall>) => string | undefined;
 	};
 	bound(address: string): void;
@@ -1495,6 +1499,7 @@ export function createSavedViewerRecall(
 	if (signal.aborted || !isLoopbackOnlyHost(host)) return;
 	const root = process.cwd();
 	let listening = false;
+	const turnHost = createTurnHost(store, root, signal);
 	let active: GrantedHost | undefined;
 	let release: ReleaseRecall | undefined;
 	function retire() {
@@ -1506,7 +1511,7 @@ export function createSavedViewerRecall(
 		if (!listening || owner !== store || signal.aborted) return;
 		retire();
 		try {
-			const next = createGrantedRecallHost(store, root, signal);
+			const next = createGrantedRecallHost(store, root, signal, turnHost.released);
 			if (!next) return;
 			active = next;
 			const prepared = await next.start().catch(() => undefined);
@@ -1521,6 +1526,7 @@ export function createSavedViewerRecall(
 	return {
 		options: {
 			supervisedRecall: () => active?.snapshot(),
+			turnHost,
 			refreshRecall,
 			releaseRecall(owner, ...args) {
 				if (owner === store && active && !active.signal.aborted && !signal.aborted)
@@ -1530,8 +1536,12 @@ export function createSavedViewerRecall(
 		bound(actual: string) {
 			if (signal.aborted || listening || !isLoopbackOnlyHost(actual)) return;
 			listening = true;
-			const unsubscribe = store.onIdentityChanged(retire);
+			const unsubscribe = store.onIdentityChanged(() => {
+				retire();
+				turnHost.reset();
+			});
 			signal.addEventListener("abort", unsubscribe, { once: true });
+			void turnHost.refresh().catch(() => {});
 			void refreshRecall(store);
 		},
 	};

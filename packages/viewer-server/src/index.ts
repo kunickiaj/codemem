@@ -186,6 +186,7 @@ export interface AppOptions extends SyncAppOptions {
 	checkoutShadow?: CheckoutShadowOptions;
 	/** @internal Bind a host-owned turn without changing the ordinary response. */
 	supervisedRecall?: CheckoutSnapshot;
+	turnHost?: import("@codemem/core").TurnHost;
 	/** @internal Release only a fresh, matching attempt from the owning Viewer. */
 	releaseRecall?: PackRelease;
 	/** @internal Prepare local evidence after a Viewer preference change. */
@@ -274,6 +275,7 @@ function registerThinHostRoutes(
 			checkout: snapshot,
 			authority: opts?.viewerAuthority,
 			release: opts?.releaseRecall,
+			turnHost: opts?.turnHost,
 		}),
 	);
 }

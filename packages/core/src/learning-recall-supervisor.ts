@@ -9,6 +9,7 @@ import {
 	type WorkflowProjection,
 } from "./learning-replacement.js";
 import type { LearningMaintenanceClock } from "./learning-shadow-maintenance.js";
+import type { TurnHost } from "./learning-turn-host.js";
 import { prepareLocalWorkflowShadow, prepareWorkflowReplay } from "./learning-workflow-replay.js";
 import type { PackArtifacts, PackAssemblyRequest } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
@@ -133,7 +134,7 @@ function correctionBinding(store: PackDeliveryStore) {
 	return permission?.enabled ? permission.binding : undefined;
 }
 
-type SavedPermission = { binding: string; retire: () => void };
+type SavedPermission = { binding: string; retire: () => void; released?: TurnHost["released"] };
 
 function hostBinding(store: PackDeliveryStore, signal: AbortSignal, permission?: SavedPermission) {
 	const delivery = beginLearningDelivery(store);
@@ -228,7 +229,9 @@ async function prepareHost(
 	return { read, refresh };
 }
 
-type Projection = WorkflowProjection | { pack: { pack_text: string }; candidate?: never };
+type Projection = (WorkflowProjection | { pack: { pack_text: string }; candidate?: never }) & {
+	onRelease?: () => void;
+};
 
 /** Only a live suppression grant permits replacement. Verified supplements preserve ordinary recall. */
 export function permittedRecallText(projection: Projection | undefined, suppression?: AbortSignal) {
@@ -252,7 +255,12 @@ export async function createRecallSupervisor(
 	return { ...releaseChannel(store, root, read, suppression), refresh };
 }
 
-async function discoverLocalReplay(store: PackDeliveryStore, root: string, signal: AbortSignal) {
+async function discoverLocalReplay(
+	store: PackDeliveryStore,
+	root: string,
+	signal: AbortSignal,
+	released?: TurnHost["released"],
+) {
 	const pin = await pinLaunchCheckout(root, signal);
 	if (!pin) return;
 	const project = await prepareLocalWorkflowShadow(store, pin);
@@ -261,7 +269,11 @@ async function discoverLocalReplay(store: PackDeliveryStore, root: string, signa
 		current: project.current,
 		bind({ context, attemptId }: Request) {
 			const evaluate = beginWorkflowAttempt(store, context, attemptId, pin.repository);
-			return (pack: PackArtifacts) => evaluate(pack, () => project(pack));
+			return (pack: PackArtifacts) => {
+				const result = evaluate(pack, () => project(pack));
+				if (!result || !released) return result;
+				return { ...result, onRelease: () => released(attemptId, result) };
+			};
 		},
 	};
 }
@@ -285,7 +297,8 @@ export async function prepareLocalWorkflowRelease(
 	const lifetime = AbortSignal.any([signal, suppression]);
 	if (lifetime.aborted) return;
 	const { read, refresh } = await prepareHost(store, root, lifetime, schedule, undefined, {
-		prepare: discoverLocalReplay,
+		prepare: (owner, directory, lifetime) =>
+			discoverLocalReplay(owner, directory, lifetime, permission?.released),
 		retryMissing: true,
 		permission,
 	});
@@ -300,6 +313,7 @@ export function createGrantedRecallHost(
 	store: PackDeliveryStore,
 	root: string,
 	signal: AbortSignal,
+	released?: TurnHost["released"],
 ) {
 	if (signal.aborted) return;
 	const binding = correctionBinding(store);
@@ -310,7 +324,7 @@ export function createGrantedRecallHost(
 	const host = createLocalRecallHost(store, root, {
 		signal: lifetime,
 		suppression: grant.signal,
-		permission: { binding, retire },
+		permission: { binding, retire, released },
 	});
 	return { snapshot: host.snapshot, start: host.start, signal: lifetime, retire };
 }
@@ -432,6 +446,13 @@ function trackReleases(suppression?: AbortSignal) {
 		try {
 			const projection = project();
 			const text = permittedRecallText(projection, suppression);
+			if (text && projection?.onRelease) {
+				try {
+					projection.onRelease();
+				} catch {
+					// Training cannot prevent an authorized correction.
+				}
+			}
 			if (!projection) counts.unavailable++;
 			else if (text === undefined) counts.suppressionDenied++;
 			else if (projection.candidate?.action === "supplement") counts.supplement++;

@@ -820,6 +820,7 @@ export {
 export { createGrantedRecallHost, createLocalRecallHost } from "./learning-recall-supervisor.js";
 export { beginCheckoutComparison, type CheckoutComparison } from "./learning-replacement.js";
 export { reviewLearning } from "./learning-review.js";
+export { createTurnHost, type TurnHost } from "./learning-turn-host.js";
 export type {
 	LegacyPairingAssignmentConversionInput,
 	LegacyPairingAssignmentConversionResult,
