@@ -200,19 +200,49 @@ it.each(["message", "system"])(
 	},
 );
 
-it("keeps CLI fallback ordinary without reporting a Viewer attempt", async () => {
-	cliPack = { pack_text: "CLI context", metrics: { total_items: 1 } };
-	const runtime = await fixture({ viewer: "0" });
-	const input = {
-		sessionID: "session-sentinel",
-		system: [],
-		messages: [{ id: "msg", role: "user", content: [{ type: "text", text: query }] }],
-	};
-	const onViewerAttempt = vi.fn();
-	await transformV2Context(runtime, input, { onViewerAttempt });
-	expect(JSON.stringify(input)).toContain("CLI context");
-	expect(onViewerAttempt).not.toHaveBeenCalled();
-});
+it.each(["disabled", "unavailable", "conflicting"])(
+	"keeps fallback ordinary with a %s Viewer",
+	async (mode) => {
+		cliPack = { pack_text: "CLI context", metrics: { total_items: 1 } };
+		const runtime = await fixture({ viewer: mode === "disabled" ? "0" : "1" });
+		const attempts = [];
+		fetch.mockImplementation(async (_url, init) => {
+			if (init.method === "GET") return response(compatibleProfile());
+			const body = JSON.parse(init.body);
+			if (body.action) return response({});
+			attempts.push(body.attempt.attempt_id);
+			if (mode === "unavailable") return response({}, 503);
+			return response({
+				pack_text: attempts.length === 1 ? "original context" : "repair context",
+				metrics: { total_items: 1 },
+				ledger_outcome: {
+					ok: false,
+					errorCode: "retrieval_ledger_write_failed",
+					reason: "idempotency_conflict",
+				},
+			});
+		});
+		const input = {
+			sessionID: "session-sentinel",
+			system: [],
+			messages: [{ id: "msg", role: "user", content: [{ type: "text", text: query }] }],
+		};
+		const onViewerAttempt = vi.fn();
+		await transformV2Context(runtime, input, { onViewerAttempt });
+		expect(onViewerAttempt).not.toHaveBeenCalled();
+		if (mode === "conflicting") {
+			expect(attempts).toHaveLength(2);
+			expect(new Set(attempts).size).toBe(2);
+			expect(commands("pack")).toHaveLength(0);
+			expect(JSON.stringify(input)).toContain("original context");
+			expect(JSON.stringify(input)).not.toContain("repair context");
+			return;
+		}
+		expect(attempts).toHaveLength(mode === "disabled" ? 0 : 1);
+		expect(commands("pack")).toHaveLength(1);
+		expect(JSON.stringify(input)).toContain("CLI context");
+	},
+);
 
 it("counts successful viewer packs silently and does not invoke CLI fallback", async () => {
 	// Arrange
