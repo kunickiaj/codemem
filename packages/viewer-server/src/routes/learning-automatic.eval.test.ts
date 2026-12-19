@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -4375,6 +4375,115 @@ hostPilot(
 		} finally {
 			lifetime.abort();
 			await listener.close();
+		}
+	},
+	45000,
+);
+
+async function runningViewer(root: string) {
+	const { home, config } = isolateRecall();
+	const db = store.dbPath;
+	if (dirname(db) !== directory) throw new Error("Expected disposable Viewer database");
+	const entry = new URL("../../../cli/src/commands/serve.ts", import.meta.url);
+	const invocation = {
+		mode: "start",
+		host: "127.0.0.1",
+		port: 0,
+		dbPath: db,
+		configPath: config,
+		background: false,
+	};
+	// Inline startup leaves argv[1] unset so the Viewer cannot launch a maintenance worker.
+	const script = `import {startForegroundViewer} from ${JSON.stringify(entry.href)};
+		await startForegroundViewer(${JSON.stringify(invocation)});`;
+	const child = spawn(
+		process.execPath,
+		[
+			"--conditions=source",
+			"--import",
+			createRequire(import.meta.url).resolve("tsx"),
+			"--input-type=module",
+			"--eval",
+			script,
+		],
+		{
+			cwd: root,
+			timeout: 40000,
+			env: {
+				HOME: home,
+				PATH: process.env.PATH,
+				CODEMEM_CONFIG: config,
+				CODEMEM_DB: db,
+				CODEMEM_EMBEDDING_DISABLED: "1",
+				CODEMEM_DEVICE_ID: "local",
+				CODEMEM_ACTOR_ID: "synthetic-learning-eval",
+				CODEMEM_OBSERVER_RUNTIME: "claude_sidecar",
+				CODEMEM_CLAUDE_COMMAND: "claude",
+				CODEMEM_SYNC_ENABLED: "0",
+				CODEMEM_RAW_EVENTS: "0",
+				NO_COLOR: "1",
+			},
+		},
+	);
+	const closed = once(child, "close");
+	const close = async () => {
+		child.kill();
+		await closed;
+	};
+	let output = "";
+	child.stderr.resume();
+	try {
+		const port = await new Promise<number>((ready, fail) => {
+			child.stdout.on("data", (chunk) => {
+				output += chunk;
+				const match = /Listening on http:\/\/127\.0\.0\.1:(\d+)\s/.exec(output);
+				if (match) ready(Number(match[1]));
+			});
+			closed.then(([code]) => fail(new Error(`Viewer exited before listening: ${code}`)), fail);
+		});
+		return { target: { home, config, db, port }, close };
+	} catch (error) {
+		await close();
+		throw error;
+	}
+}
+
+hostPilot.each(recordingSurfaces)(
+	"reuses a running CLI Viewer for OpenCode on %s",
+	async (surface) => {
+		const { pin, controller } = await ordinaryViewerWorkflow("engine");
+		setCorrectionPermission(true);
+		const viewer = await runningViewer(pin.root);
+		try {
+			const exchange = vi.fn(() => ({}));
+			const { outputs } = await probeRollback(directory, surface, {
+				supervisedExchange: exchange,
+				root: pin.root,
+				prompt: "CI job shards true",
+				adapter: {
+					viewer: { ...viewer.target, limit: 1, releasePack: true },
+					enabled: () => readAdaptivePreference().enabled,
+				},
+				releaseSession() {
+					const session = store.db
+						.prepare(
+							"SELECT DISTINCT source_session_id FROM retrieval_attempts WHERE source_session_id IS NOT NULL",
+						)
+						.pluck()
+						.all();
+					expect(session).toHaveLength(1);
+					return String(session[0]);
+				},
+				afterFirst() {
+					setCorrectionPermission(false);
+				},
+			});
+			expect(exchange).not.toHaveBeenCalled();
+			expectClientRollback(outputs, surface, "current");
+			expectRecordedPack(outputs[2], surface, "CI job shards sets continue-on-error to true");
+		} finally {
+			controller.abort();
+			await viewer.close();
 		}
 	},
 	45000,
