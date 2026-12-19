@@ -1202,6 +1202,20 @@ export {
 	normalizeProjectInviteSummaries,
 } from "./project-invite-identity.js";
 export { normalizeProjectLabel } from "./project-label.js";
+export {
+	type ProjectRecordAdminTarget,
+	type ProjectRecordWriteResult,
+	previewProjectRecord,
+	projectRecordRemoteForm,
+	readProjectRecordEvidence,
+	writeProjectRecord,
+} from "./project-record-admin.js";
+export {
+	type ProjectRecordEvidence,
+	type ProjectRecordPreview,
+	type ProjectRecordProposal,
+	previewProjectRecordChange,
+} from "./project-record-preview.js";
 export type {
 	ProjectRelabelChange,
 	ProjectRelabelPlan,
@@ -1246,7 +1260,7 @@ export {
 	listProjectScopeWithdrawals,
 	withdrawProjectScope,
 } from "./project-scope-withdrawal.js";
-export { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+export { approvedRemoteForm, PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 export { refreshRequestedProjectSpaces } from "./project-space-sync-refresh.js";
 export type { ProjectWithdrawalState } from "./project-withdrawal-state.js";
 export {
