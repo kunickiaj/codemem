@@ -186,6 +186,7 @@ function coordinator(db: Db) {
 			};
 		}),
 		supportsReassignScope: vi.fn(async () => "supported" as const),
+		recordProjectSpaces: vi.fn(async () => undefined),
 		// The coordinator lists the new scope to its admin member, which caches it.
 		refreshAuthorization: vi.fn(async () => {
 			db.prepare(
@@ -854,5 +855,45 @@ describe("recipient-policy additions for a Project in an older shared scope", ()
 		).run(at(), at());
 
 		expect(refusal(PROJECT)).toBe("recipient_policy_project_mapping_conflict");
+	});
+});
+
+describe("recipient-policy boundary Project records", () => {
+	it("records the Project's names for its boundary, with its remote, before any memory moves", async () => {
+		const memoryId = insertNeverSharedProject(db);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { boundary, effects } = coordinator(db);
+		const scopeWhenRecorded: unknown[] = [];
+		vi.mocked(boundary.recordProjectSpaces).mockImplementation(async () => {
+			scopeWhenRecorded.push(scopeOf(db, memoryId));
+		});
+
+		expect((await reconcile(db, effects, "worker-record")).safeErrorCode).toBeNull();
+
+		expect(boundary.recordProjectSpaces).toHaveBeenCalledWith({
+			groupId: GROUP,
+			scopeId: BOUNDARY,
+			projectNames: ["api"],
+			approvedRemote: "git.example.invalid/acme/api",
+			operationId: `recipient-policy-boundary:${BOUNDARY}`,
+		});
+		expect(scopeWhenRecorded).toEqual(["local-default"]);
+		expect(scopeOf(db, memoryId)).toBe(BOUNDARY);
+	});
+
+	it("records both the memory's and its session's names when they differ", async () => {
+		const memoryId = insertNeverSharedProject(db);
+		db.prepare("UPDATE memory_items SET project = 'api-notes' WHERE id = ?").run(memoryId);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { boundary, effects } = coordinator(db);
+
+		expect((await reconcile(db, effects, "worker-names")).safeErrorCode).toBeNull();
+
+		expect(boundary.recordProjectSpaces).toHaveBeenCalledWith(
+			expect.objectContaining({ projectNames: ["api", "api-notes"] }),
+		);
+		expect(scopeOf(db, memoryId)).toBe(BOUNDARY);
 	});
 });

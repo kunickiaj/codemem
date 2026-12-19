@@ -692,7 +692,6 @@ async function advanceProject(
 	p: Awaited<ReturnType<typeof projectPropagationFixture>>,
 	operationId: string,
 	recipient: ReturnType<typeof propagationDevice>,
-	options: { recordedBeforeJoin?: boolean } = {},
 ) {
 	const reconciled = await p.post(`/api/sync/project-invites/${operationId}/reconcile`, {});
 	expect(reconciled.status, await reconciled.clone().text()).toBe(200);
@@ -700,19 +699,17 @@ async function advanceProject(
 		await device.run(() => registerCoordinatorPresence(device.store, device.config));
 		await device.run(() => refreshAuthorizedCoordinatorPeerTrust(device.store, device.config));
 	}
-	// Devices read their Project records on every coordinator tick.
+	// Devices read their Project records on every coordinator tick. A recipient without a
+	// confirmed read would hold every arrival without asking for another.
 	await refreshProjectRecords([recipient, p.a]);
 	const advance = () => p.post(`/api/sync/share-operations/${operationId}/advance`, {});
-	if (options.recordedBeforeJoin) {
-		// A new member reads the Project's record only once it is in the Space. It holds the
-		// owner's memories until then, and refreshes its records while answering the push.
-		const held = await advance();
-		expect(await held.json()).toEqual({ error: "initial_sync_scope_incomplete" });
-	}
+	// The advance records the Project for its Space, which the recipient can read only once it is
+	// a member. It holds the owner's memories until then, and refreshes while answering the push.
+	// The fixture's session names the Project explicitly, so the owner's memories pass filing.
+	const held = await advance();
+	expect(await held.json()).toEqual({ error: "initial_sync_scope_incomplete" });
 	const advanced = await advance();
 	expect(advanced.status, await advanced.clone().text()).toBe(200);
-	// The invite creates the Space but no Project record, so nothing travels there until one exists.
-	await recordLifecycleProject(p, operationId, [recipient, p.a]);
 }
 
 async function refreshProjectRecords(devices: ReturnType<typeof propagationDevice>[]) {
@@ -724,33 +721,6 @@ async function refreshProjectRecords(devices: ReturnType<typeof propagationDevic
 			}),
 		);
 	}
-}
-
-/**
- * Records the Project for the Space its invite created, as the owner would (ADR 0009), and has
- * each device read the records, so the Project's memories may travel there. The fixture's session
- * names the Project explicitly, so its memories pass the owner's filing check by name.
- */
-async function recordLifecycleProject(
-	p: Awaited<ReturnType<typeof projectPropagationFixture>>,
-	operationId: string,
-	devices: ReturnType<typeof propagationDevice>[],
-) {
-	const scopeId = p.a.store.db
-		.prepare(`SELECT effect_id FROM share_operation_steps
-			WHERE operation_id = ? AND step_key LIKE 'managed_boundary:%'`)
-		.pluck()
-		.get(operationId);
-	const recorded = await p.f.post(`/v1/admin/groups/${groupId}/project-spaces`, {
-		project_name: "Lifecycle Project",
-		scope_id: scopeId,
-		approved_remotes: ["git.example.invalid/example/lifecycle-project"],
-		effect_id: `record:${operationId}`,
-	});
-	// A later invite of the same Project finds its record already in place.
-	const body = await recorded.json<{ error?: string }>();
-	if (recorded.status !== 201) expect(body).toEqual({ error: "project_space_unchanged" });
-	await refreshProjectRecords(devices);
 }
 
 async function propagatePermanentBlock(p: Awaited<ReturnType<typeof projectPropagationFixture>>) {
@@ -901,7 +871,7 @@ it("completes mounted Project rejoin with an applied operation before ordinary B
 	assertAppliedProjectOperation(p);
 	const survivorInvite = await p.issue("Survivor");
 	await p.accept(survivorInvite.invite.encoded, c);
-	await advanceProject(p, survivorInvite.operation_id, c, { recordedBeforeJoin: true });
+	await advanceProject(p, survivorInvite.operation_id, c);
 	expect(
 		c.store.db
 			.prepare("SELECT 1 FROM memory_items WHERE title = ?")

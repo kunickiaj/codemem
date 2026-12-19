@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import { type Database, fromJson } from "./db.js";
 import { claimLocalOrigin, hasUnattributedOrigin, isImportedMemory } from "./local-origin-claim.js";
+import type { RecordProjectSpacesInput } from "./managed-project-record.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
+import { approvedRemoteForm } from "./project-space-filing.js";
 import { assertLegacyShareGrantAllowed } from "./recipient-policy-reconciler.js";
 import { serializeRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
 import {
@@ -39,6 +41,8 @@ export interface ManagedProjectPlan {
 	reassignedMemoryIds: number[];
 	memberDeviceIds: string[];
 	reassignmentSourceDeviceIds: string[];
+	/** The Project names its memories carry. Each gets a coordinator record for the boundary. */
+	projectNames: string[];
 }
 
 function provisioningStepIdentity(project: ManagedProjectPlan): string {
@@ -78,6 +82,8 @@ export interface ShareProvisioningDependencies {
 	}): Promise<CoordinatorScopeMembership>;
 	supportsReassignScope(deviceId: string): Promise<ReassignScopeCapability>;
 	refreshAuthorization(groupId: string): Promise<void>;
+	/** Records each Project name in the boundary Space with the coordinator (ADR 0009). */
+	recordProjectSpaces(input: RecordProjectSpacesInput): Promise<void>;
 	runInitialSync(recipientDeviceId: string): Promise<{
 		ok: boolean;
 		failureCategory?: string;
@@ -104,6 +110,9 @@ interface MemoryCandidateRow {
 	visibility: string | null;
 	scope_id: string | null;
 	project: string | null;
+	/** The memory's and its session's own names, which a send checks separately. */
+	memory_project: string | null;
+	session_project: string | null;
 	cwd: string | null;
 	git_remote: string | null;
 	git_branch: string | null;
@@ -161,7 +170,8 @@ function peerFilters(
 function memoryCandidates(db: Database): MemoryCandidateRow[] {
 	return db
 		.prepare(`SELECT mi.id, mi.import_key, mi.visibility, mi.scope_id, mi.origin_device_id,
-			COALESCE(mi.project, s.project) AS project, s.cwd, s.git_remote, s.git_branch,
+			COALESCE(mi.project, s.project) AS project, mi.project AS memory_project,
+			s.project AS session_project, s.cwd, s.git_remote, s.git_branch,
 			mi.workspace_id, s.user AS session_user, s.tool_version AS session_tool_version,
 			s.metadata_json AS session_metadata_json, s.import_key AS session_import_key,
 			mi.metadata_json
@@ -570,11 +580,7 @@ function buildManagedProjectPlan(
 	const sourceScopeIds = [
 		...new Set(matched.map((row) => clean(row.scope_id) ?? "local-default")),
 	].toSorted();
-	const projectNames = [
-		...new Set(
-			matched.map((row) => clean(row.project)).filter((item): item is string => item != null),
-		),
-	].toSorted();
+	const projectNames = memoryProjectNames(matched);
 	const memberDeviceIds = plannedMemberDeviceIds(db, {
 		...context,
 		operationId: context.operation.operation_id,
@@ -601,13 +607,32 @@ function buildManagedProjectPlan(
 		reassignedMemoryIds: ids(reassignedRows),
 		memberDeviceIds: [...new Set(memberDeviceIds)].toSorted(),
 		reassignmentSourceDeviceIds: reassignmentSourceDevices(db, reassignedRows, boundaryId),
+		projectNames: recordedProjectNames(matched),
 	};
+}
+
+/**
+ * Every name the memories carry, their own and their sessions'. A copy goes out in the boundary
+ * only when each of its names is recorded there.
+ */
+function recordedProjectNames(rows: readonly MemoryCandidateRow[]): string[] {
+	const names = rows.flatMap((row) => [clean(row.memory_project), clean(row.session_project)]);
+	return [...new Set(names.filter((name): name is string => name != null))].toSorted();
+}
+
+function memoryProjectNames(rows: readonly MemoryCandidateRow[]): string[] {
+	return [
+		...new Set(
+			rows.map((row) => clean(row.project)).filter((item): item is string => item != null),
+		),
+	].toSorted();
 }
 
 /** Share's coordinator calls for a boundary, with its own errors for a device that can't move. */
 function shareBoundaryEffects(dependencies: ShareProvisioningDependencies) {
 	return {
 		createOrGetBoundary: dependencies.createOrGetBoundary,
+		recordProjectSpaces: dependencies.recordProjectSpaces,
 		assertCapable: async (deviceIds: string[]) => {
 			for (const deviceId of deviceIds) {
 				const capability = await dependencies.supportsReassignScope(deviceId);
@@ -917,6 +942,12 @@ function withRemainingMemories(
 		localOnlyMemoryIds: ids(localOnlyRows),
 		reassignedMemoryIds: ids(reassignedRows),
 		reassignmentSourceDeviceIds: reassignmentSourceDevices(db, reassignedRows, project.boundaryId),
+		projectNames: [
+			...new Set([
+				...project.projectNames,
+				...recordedProjectNames([...localOnlyRows, ...reassignedRows]),
+			]),
+		].toSorted(),
 	};
 }
 
@@ -980,6 +1011,7 @@ export async function provisionManagedBoundary(
 	},
 	effects: {
 		createOrGetBoundary: ShareProvisioningDependencies["createOrGetBoundary"];
+		recordProjectSpaces: ShareProvisioningDependencies["recordProjectSpaces"];
 		grantMembers(): Promise<void>;
 		/** Throws unless every device can handle reassignment ops, as the caller's preflight does. */
 		assertCapable(deviceIds: string[]): Promise<void>;
@@ -1002,6 +1034,7 @@ export async function provisionManagedBoundary(
 		}
 	});
 	await effects.grantMembers();
+	await recordBoundaryProjects(input, effects, runStep);
 	await runStep(
 		`memory_reassignment:${stepIdentity}`,
 		`memory-reassignment:${operationId}:${stepIdentity}`,
@@ -1016,24 +1049,94 @@ export async function provisionManagedBoundary(
 	// A memory written after the move above, or between a crash and this retry, would stay on
 	// its old scope once the mapping exists. Moving whatever is left and mapping in one
 	// transaction leaves nothing behind.
-	// A memory captured since planning can bring a device the preflight never checked, so that
-	// device is checked first, and the transaction stops if the selection gained another since.
-	await runStep(`project_assignment:${stepIdentity}`, project.boundaryId, async () => {
-		// Planning checked these devices, and this device makes the move itself.
-		const validated = new Set([input.initiatingDeviceId, ...reassignCapabilityDevices(project)]);
-		const unchecked = (plan: ManagedProjectPlan) =>
-			reassignCapabilityDevices(plan).filter((deviceId) => !validated.has(deviceId));
-		const newlyRequired = unchecked(withRemainingMemories(db, project, input.initiatingDeviceId));
-		await effects.assertCapable(newlyRequired);
-		for (const deviceId of newlyRequired) validated.add(deviceId);
-		db.transaction(() => {
-			effects.beforeMove?.();
-			const remaining = withRemainingMemories(db, project, input.initiatingDeviceId);
-			if (unchecked(remaining).length > 0) throw new Error("reassign_capability_changed");
-			moveProjectMemories(db, remaining, operationId, input.initiatingDeviceId);
-			exactMapping(db, project);
-		}).immediate();
-	});
+	await runStep(`project_assignment:${stepIdentity}`, project.boundaryId, () =>
+		moveRemainingMemories(db, input, effects),
+	);
+}
+
+/**
+ * Moves the memories left outside the boundary and maps the Project, in one transaction. Devices
+ * and Project names those memories bring are checked and recorded first, and the transaction
+ * stops if the selection gained another since.
+ */
+async function moveRemainingMemories(
+	db: Database,
+	input: {
+		project: ManagedProjectPlan;
+		groupId: string;
+		operationId: string;
+		initiatingDeviceId: string;
+	},
+	effects: {
+		recordProjectSpaces: ShareProvisioningDependencies["recordProjectSpaces"];
+		assertCapable(deviceIds: string[]): Promise<void>;
+		beforeMove?(): void;
+	},
+): Promise<void> {
+	const { project, operationId, initiatingDeviceId } = input;
+	// Planning checked these devices and recorded these names, and this device makes the move.
+	const validated = new Set([initiatingDeviceId, ...reassignCapabilityDevices(project)]);
+	const recorded = new Set(project.projectNames);
+	const unchecked = (plan: ManagedProjectPlan) =>
+		reassignCapabilityDevices(plan).filter((deviceId) => !validated.has(deviceId));
+	const unrecorded = (plan: ManagedProjectPlan) =>
+		plan.projectNames.filter((name) => !recorded.has(name));
+	const before = withRemainingMemories(db, project, initiatingDeviceId);
+	const newlyRequired = unchecked(before);
+	await effects.assertCapable(newlyRequired);
+	for (const deviceId of newlyRequired) validated.add(deviceId);
+	if (unrecorded(before).length > 0) {
+		await effects.recordProjectSpaces(projectRecordInput(input, before));
+		for (const name of before.projectNames) recorded.add(name);
+	}
+	db.transaction(() => {
+		effects.beforeMove?.();
+		const remaining = withRemainingMemories(db, project, initiatingDeviceId);
+		if (unchecked(remaining).length > 0) throw new Error("reassign_capability_changed");
+		if (unrecorded(remaining).length > 0) throw new Error("project_names_changed");
+		moveProjectMemories(db, remaining, operationId, initiatingDeviceId);
+		exactMapping(db, project);
+	}).immediate();
+}
+
+function projectRecordInput(
+	input: { groupId: string; operationId: string },
+	project: ManagedProjectPlan,
+): RecordProjectSpacesInput {
+	return {
+		groupId: input.groupId,
+		scopeId: project.boundaryId,
+		projectNames: project.projectNames,
+		approvedRemote: approvedRemoteForm(project.canonicalIdentity),
+		operationId: input.operationId,
+	};
+}
+
+/**
+ * Records the Project's names for its boundary once its members are granted and before any memory
+ * moves, so the moved memories may travel there. A name recorded in another Space stops the step.
+ */
+function recordBoundaryProjects(
+	input: {
+		project: ManagedProjectPlan;
+		groupId: string;
+		operationId: string;
+		stepIdentity: string;
+	},
+	effects: { recordProjectSpaces: ShareProvisioningDependencies["recordProjectSpaces"] },
+	runStep: ManagedBoundaryStepRunner,
+): Promise<void> {
+	const { project, operationId, stepIdentity } = input;
+	// The names are part of the step, so a retry whose memories carry another name records again.
+	const names = createHash("sha256")
+		.update(JSON.stringify(project.projectNames))
+		.digest("hex")
+		.slice(0, 16);
+	return runStep(
+		`project_record:${stepIdentity}:${names}`,
+		`project-record:${operationId}:${stepIdentity}:${names}`,
+		() => effects.recordProjectSpaces(projectRecordInput(input, project)),
+	);
 }
 
 const GIT_IDENTITY_SOURCES = new Set(["git_remote", "git_remote_branch", "git_repository"]);
@@ -1204,6 +1307,7 @@ export function planRecipientPolicyBoundary(
 			reassignedMemoryIds: ids(reassignedRows),
 			memberDeviceIds: [input.initiatingDeviceId],
 			reassignmentSourceDeviceIds,
+			projectNames: recordedProjectNames(matched),
 		},
 		requiredCapabilityDeviceIds: reassignedRows.length > 0 ? reassignmentSourceDeviceIds : [],
 	};

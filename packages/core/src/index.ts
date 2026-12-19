@@ -133,6 +133,7 @@ export {
 	coordinatorListGroupsAction,
 	coordinatorListJoinRequestsAction,
 	coordinatorListLegacyTeamCompletionsAction,
+	coordinatorListProjectSpacesAction,
 	coordinatorListRemovedDevicesAction,
 	coordinatorListReviewedRecipientInviteEvidenceAction,
 	coordinatorListScopeMembershipsAction,
@@ -144,6 +145,7 @@ export {
 	coordinatorReviewJoinRequestAction,
 	coordinatorRevokeBootstrapGrantAction,
 	coordinatorRevokeScopeMembershipAction,
+	coordinatorSetProjectSpaceAction,
 	coordinatorUnarchiveGroupAction,
 	coordinatorUpdateScopeAction,
 	isPeerTrustBindingCompatible,
@@ -954,6 +956,7 @@ export {
 	startMaintenanceJob,
 	updateMaintenanceJob,
 } from "./maintenance-jobs.js";
+export { recordProjectSpacesWith } from "./managed-project-record.js";
 export {
 	type DuplicatedMemoryCopies,
 	listDuplicatedMemoryCopies,
