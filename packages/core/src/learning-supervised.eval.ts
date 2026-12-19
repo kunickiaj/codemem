@@ -560,6 +560,25 @@ function reusedAttempts(tasks: Task[]) {
 	return reused;
 }
 
+type ReviewedOutput = NonNullable<Task[Arm]>;
+
+function checkIndependentCorrections(
+	owners: Map<string, ReviewedOutput>,
+	output: ReviewedOutput,
+	window: FollowUp["window"],
+) {
+	// Keep indexing even after a collision: another event may implicate a third arm.
+	for (const event of window.review?.corrections ?? []) {
+		const key = JSON.stringify([window.project, window.sourceSessionId, event.eventId]);
+		const previous = owners.get(key);
+		if (previous) {
+			previous.repeatedCorrections = null;
+			output.repeatedCorrections = null;
+		}
+		owners.set(key, output);
+	}
+}
+
 function preparePilot(input: unknown, followUps: readonly FollowUp[]) {
 	const rows = z
 		.array(z.record(z.string(), z.unknown()))
@@ -569,6 +588,7 @@ function preparePilot(input: unknown, followUps: readonly FollowUp[]) {
 	const tasks = rows.map((row) => row.parsed);
 	validate(tasks);
 	const reused = reusedAttempts(tasks);
+	const owners = new Map<string, ReviewedOutput>();
 	for (const { parsed, original } of rows) {
 		if (!parsed.replay) continue;
 		for (const arm of arms) {
@@ -577,6 +597,8 @@ function preparePilot(input: unknown, followUps: readonly FollowUp[]) {
 			const binding = followUpBinding(original, arm);
 			const matches = followUps.filter((item) => item.binding === binding);
 			output.repeatedCorrections = reviewedRepeats(parsed, arm, matches, reused);
+			if (matches[0] && output.repeatedCorrections !== null)
+				checkIndependentCorrections(owners, output, matches[0].window);
 		}
 	}
 	const entries = rows.flatMap(({ parsed, original }) => blind(parsed, original));
