@@ -3,13 +3,16 @@ import { settingsState, settingsView } from "./data/state";
 
 const openDiagnosticsDrawer = vi.hoisted(() => vi.fn());
 const saveConfig = vi.hoisted(() => vi.fn());
+const openSyncConfirmDialog = vi.hoisted(() => vi.fn());
 
 vi.mock("../../components/diagnostics", () => ({ openDiagnosticsDrawer }));
+vi.mock("../sync/sync-dialogs", () => ({ openSyncConfirmDialog }));
 vi.mock("../../lib/api", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../lib/api")>()),
 	saveConfig,
 }));
 
+import { CoordinatorJoinConfirmationRequiredError } from "../../lib/api";
 import {
 	completeFirstRunStep,
 	dismissFirstRunGuide,
@@ -38,6 +41,7 @@ beforeEach(() => {
 	settingsState.hideTooltip = null;
 	openDiagnosticsDrawer.mockReset();
 	saveConfig.mockReset();
+	openSyncConfirmDialog.mockReset();
 });
 
 function editSyncEnabled() {
@@ -151,5 +155,44 @@ describe("Settings observer diagnostics handoff", () => {
 		expect(settingsView.value).toMatchObject({ dirty: false, open: false });
 		expect(startPolling).toHaveBeenCalledOnce();
 		expect(refresh).toHaveBeenCalledOnce();
+	});
+
+	it("asks before a save that stops paired devices from receiving memories, then saves", async () => {
+		// Arrange
+		editSyncEnabled();
+		const laptop = { device_id: "laptop-id", name: "laptop", memories: 1, projects: [] };
+		saveConfig
+			.mockRejectedValueOnce(new CoordinatorJoinConfirmationRequiredError("Joining…", [laptop]))
+			.mockResolvedValueOnce({});
+		openSyncConfirmDialog.mockResolvedValueOnce(true);
+
+		// Act
+		await saveSettings(vi.fn(), vi.fn());
+
+		// Assert
+		expect(openSyncConfirmDialog).toHaveBeenCalledWith(
+			expect.objectContaining({ details: ["laptop: no memories yet"] }),
+		);
+		expect(saveConfig.mock.calls[1]?.[1]).toEqual({ confirmCoordinatorJoin: true });
+		expect(settingsView.value).toMatchObject({ dirty: false, open: false });
+	});
+
+	it("leaves the form as it was when the coordinator join is cancelled", async () => {
+		editSyncEnabled();
+		settingsView.value = {
+			...settingsView.value,
+			renderState: { ...settingsView.value.renderState, statusText: "" },
+		};
+		saveConfig.mockRejectedValueOnce(new CoordinatorJoinConfirmationRequiredError("Joining…", []));
+		openSyncConfirmDialog.mockResolvedValueOnce(false);
+
+		await saveSettings(vi.fn(), vi.fn());
+
+		expect(saveConfig).toHaveBeenCalledOnce();
+		expect(settingsView.value).toMatchObject({ dirty: true, open: true });
+		expect(settingsView.value.renderState).toMatchObject({
+			isSaving: false,
+			statusText: "",
+		});
 	});
 });

@@ -1,5 +1,8 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { acceptCoordinatorInvite } from "./coordinator-join-confirmation";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	acceptCoordinatorInvite,
+	saveConfigWithJoinConfirmation,
+} from "./coordinator-join-confirmation";
 
 const DETAIL =
 	"Joining a coordinator permanently turns off syncing without a coordinator for this device's key, including other codemem profiles that use the same key.";
@@ -97,4 +100,70 @@ it("lists nothing when no paired device is affected", async () => {
 	expect(confirm).toHaveBeenCalledWith(
 		expect.objectContaining({ description: `${DETAIL} This can't be undone.`, details: [] }),
 	);
+});
+
+describe("saveConfigWithJoinConfirmation", () => {
+	function configServer() {
+		const bodies: Record<string, unknown>[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_url: string, init?: RequestInit) => {
+				const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+				bodies.push(body);
+				if (body.confirm_coordinator_join !== true) {
+					return Response.json(
+						{
+							error: "coordinator_join_confirmation_required",
+							detail: DETAIL,
+							paired_devices: [
+								{
+									device_id: "laptop-id",
+									name: "laptop",
+									memories: 1,
+									projects: [{ project: "docs", memories: 1 }],
+								},
+							],
+						},
+						{ status: 409 },
+					);
+				}
+				return Response.json({ path: "config.json" });
+			}),
+		);
+		return bodies;
+	}
+
+	it("lists the paired devices and resubmits the same changes with the confirm field", async () => {
+		const bodies = configServer();
+		const confirm = vi.fn(async () => true);
+
+		const result = await saveConfigWithJoinConfirmation(
+			{ sync_coordinator_group: "docs-group" },
+			confirm,
+		);
+
+		expect(confirm).toHaveBeenCalledWith(
+			expect.objectContaining({
+				description: `${DETAIL} This can't be undone. After joining, these paired devices stop receiving memories from this device:`,
+				details: ["laptop: 1 memory (docs: 1)"],
+			}),
+		);
+		expect(bodies).toEqual([
+			{ sync_coordinator_group: "docs-group" },
+			{ config: { sync_coordinator_group: "docs-group" }, confirm_coordinator_join: true },
+		]);
+		expect(result).toEqual({ path: "config.json" });
+	});
+
+	it("saves nothing when the confirmation is cancelled", async () => {
+		const bodies = configServer();
+
+		const result = await saveConfigWithJoinConfirmation(
+			{ sync_coordinator_group: "docs-group" },
+			async () => false,
+		);
+
+		expect(result).toBeNull();
+		expect(bodies).toHaveLength(1);
+	});
 });

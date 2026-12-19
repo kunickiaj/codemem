@@ -257,6 +257,7 @@ export {
 	COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
 	COORDINATOR_FREE_SNAPSHOT,
 	type CoordinatorFreeEligibility,
+	coordinatorConfigured,
 	coordinatorFreeEligibility,
 	coordinatorFreeInboundRejections,
 	coordinatorFreeOutboundOps,

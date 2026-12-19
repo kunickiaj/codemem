@@ -7,7 +7,9 @@
 
 import {
 	CodememConfigMutationError,
+	type CoordinatorJoinPairedPreview,
 	coerceObserverCommand,
+	coordinatorConfigured,
 	generateWithOpenCodeV2,
 	getCodememConfigPath,
 	getCodememEnvOverrides,
@@ -19,6 +21,7 @@ import {
 	RICH_TIER_ANTHROPIC_DEFAULTS,
 	RICH_TIER_DEFAULTS,
 	readCodememConfigFile,
+	readCoordinatorSyncConfig,
 	resolveObserverDefaultModel,
 	resolveObserverRuntime,
 	SIMPLE_TIER_ANTHROPIC_DEFAULTS,
@@ -26,6 +29,7 @@ import {
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import { createInMemoryRequestRateLimiter } from "../request-rate-limit.js";
+import { COORDINATOR_JOIN_CONFIRMATION } from "./coordinator-join-confirmation.js";
 
 type ConfigData = Record<string, unknown>;
 
@@ -157,6 +161,8 @@ export interface ConfigRouteOptions {
 	getObserverApplyStatus?: () => { state: "active" | "applying" | "failed"; message?: string };
 	/** Called after a save changes any coordinator setting, so Team setup checks again. */
 	onCoordinatorConfigChanged?: () => void;
+	/** The paired devices that stop receiving Local only memories if this config gains a coordinator. */
+	pairedDeliveryPreview?: (config: ConfigData) => CoordinatorJoinPairedPreview;
 }
 
 function loadProviderOptions(): string[] {
@@ -483,6 +489,26 @@ function applyRuntimeEffects(changedKeys: string[], opts: ConfigRouteOptions): s
 	return applied;
 }
 
+/** A save that would set a coordinator while paired devices still receive Local only memories. */
+class CoordinatorJoinRefusal extends Error {
+	constructor(readonly preview: CoordinatorJoinPairedPreview) {
+		super(COORDINATOR_JOIN_CONFIRMATION.error);
+	}
+}
+
+/**
+ * A coordinator setting closes syncing without a coordinator, so a save that adds one while
+ * paired devices would stop receiving memories needs the explicit confirm field.
+ */
+function coordinatorJoinGate(opts: ConfigRouteOptions, confirmed: boolean) {
+	return (beforeConfig: ConfigData, nextConfig: ConfigData): void => {
+		if (confirmed || !opts.pairedDeliveryPreview) return;
+		if (!coordinatorConfigured(readCoordinatorSyncConfig(nextConfig))) return;
+		const preview = opts.pairedDeliveryPreview(beforeConfig);
+		if (preview.paired_devices.length > 0) throw new CoordinatorJoinRefusal(preview);
+	};
+}
+
 class ConfigUpdateError extends Error {
 	readonly status: 400 | 403;
 
@@ -492,7 +518,19 @@ class ConfigUpdateError extends Error {
 	}
 }
 
-async function parseConfigUpdates(c: Context): Promise<ConfigData> {
+async function parseConfigUpdates(
+	c: Context,
+): Promise<{ updates: ConfigData; confirmCoordinatorJoin: boolean }> {
+	const payload = await parseConfigPayload(c);
+	const config = payload.config;
+	const updates =
+		config != null && typeof config === "object" && !Array.isArray(config)
+			? (config as ConfigData)
+			: payload;
+	return { updates, confirmCoordinatorJoin: payload.confirm_coordinator_join === true };
+}
+
+async function parseConfigPayload(c: Context): Promise<ConfigData> {
 	let payload: unknown;
 	try {
 		payload = (await c.req.json()) as unknown;
@@ -510,9 +548,6 @@ async function parseConfigUpdates(c: Context): Promise<ConfigData> {
 	) {
 		throw new ConfigUpdateError("config must be an object", 400);
 	}
-	if (config != null && typeof config === "object" && !Array.isArray(config)) {
-		return config as ConfigData;
-	}
 	return payload as ConfigData;
 }
 
@@ -520,6 +555,7 @@ function saveViewerConfig(
 	updates: ConfigData,
 	configPath: string,
 	providers: Set<string>,
+	joinGate: (beforeConfig: ConfigData, nextConfig: ConfigData) => void,
 ): {
 	beforeConfig: ConfigData;
 	nextConfig: ConfigData;
@@ -544,6 +580,7 @@ function saveViewerConfig(
 			);
 			if (error) throw new ConfigUpdateError(error, 400);
 		}
+		joinGate(beforeConfig, nextConfig);
 		return nextConfig;
 	}, configPath);
 	return { beforeConfig, nextConfig, touchedKeys, savedPath: result.path };
@@ -608,10 +645,17 @@ function viewerConfigSavePayload(
 
 async function handleConfigPost(c: Context, opts: ConfigRouteOptions) {
 	try {
-		const updates = await parseConfigUpdates(c);
-		const saved = saveViewerConfig(updates, getCodememConfigPath(), new Set(loadProviderOptions()));
+		const { updates, confirmCoordinatorJoin } = await parseConfigUpdates(c);
+		const saved = saveViewerConfig(
+			updates,
+			getCodememConfigPath(),
+			new Set(loadProviderOptions()),
+			coordinatorJoinGate(opts, confirmCoordinatorJoin),
+		);
 		return c.json(viewerConfigSavePayload(saved, opts));
 	} catch (error) {
+		if (error instanceof CoordinatorJoinRefusal)
+			return c.json({ ...COORDINATOR_JOIN_CONFIRMATION, ...error.preview }, 409);
 		if (error instanceof ConfigUpdateError) return c.json({ error: error.message }, error.status);
 		if (error instanceof CodememConfigMutationError) return c.json({ error: error.message }, 409);
 		const message = error instanceof Error ? error.message : "failed to write config";
