@@ -14,6 +14,12 @@ import type {
 } from "./coordinator-legacy-team-completion.js";
 import type { ManagedTransferAuthoritySnapshot } from "./coordinator-managed-transfer-permission.js";
 import type {
+	CoordinatorListProjectSpaceChangesInput,
+	CoordinatorProjectSpaceChange,
+	CoordinatorProjectSpaceRecord,
+	CoordinatorSetProjectSpaceInput,
+} from "./coordinator-project-space-store.js";
+import type {
 	AttachmentKey,
 	SourceAttachmentAckProof,
 	SourceAttachmentAckResult,
@@ -695,6 +701,17 @@ export interface CoordinatorStore
 	listScopeMembershipAuditEvents(
 		opts: CoordinatorListScopeMembershipAuditInput,
 	): Promise<CoordinatorScopeMembershipAuditEvent[]>;
+	/** Record a Project's Space (ADR 0009). The caller must have checked the admin secret. */
+	setProjectSpace(input: CoordinatorSetProjectSpaceInput): Promise<CoordinatorProjectSpaceChange>;
+	/** Records in the group, or only those whose Space is listed. */
+	listProjectSpaces(
+		groupId: string,
+		scopeIds?: readonly string[],
+	): Promise<CoordinatorProjectSpaceRecord[]>;
+	/** Changes that moved a Project into or out of the listed Spaces, oldest first. */
+	listProjectSpaceChanges(
+		input: CoordinatorListProjectSpaceChangesInput,
+	): Promise<CoordinatorProjectSpaceChange[]>;
 	getBootstrapGrant(grantId: string): Promise<CoordinatorBootstrapGrant | null>;
 	getBootstrapGrantAuthorization(
 		input: CoordinatorBootstrapGrantAuthorizationInput,
