@@ -20,8 +20,16 @@ async function releasePack(target, release, signal) {
   }
 }
 
+function localViewer(target) {
+  return /^http:\/\/(?:127\.0\.0\.1|\[::1\]):\d{1,5}\/api\/pack$/.test(target.packUrl);
+}
+
+export function viewerContextRelease(target, release, signal) {
+  if (localViewer(target) && !signal.aborted) return releasePack(target, release, signal);
+}
+
 export function viewerPackRelease(target, endpoint, signal) {
-  if (!/^http:\/\/(?:127\.0\.0\.1|\[::1\]):\d{1,5}\/api\/pack$/.test(target.packUrl)) return;
+  if (!localViewer(target)) return;
   const pending = new Map();
   return {
     endpoint,

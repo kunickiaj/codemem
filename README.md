@@ -84,10 +84,11 @@ can opt in through a local viewer or a custom adapter factory. Discovery
 does not affect recall. In a separate loopback test, the adapter stages a
 one-use marker only on the outgoing copy of the context. It restores
 ordinary recall if the supervisor disables a pending turn or cannot deliver
-the selected context. The supervised Viewer test uses `POST /api/pack`
-for both retrieval and the final permission check. The adapter skips the
-second call when the Viewer has no check ready. It keeps ordinary context
-if the outgoing hook never runs or the Viewer is unavailable.
+the selected context. The supervised Viewer test checks permission during
+OpenCode’s normal `context` hook. The plugin calls `POST /api/pack` a second
+time only when the Viewer has a check ready. If that check fails, OpenCode
+keeps ordinary context. OpenCode handles all model requests. Turning off
+corrections affects the next retrieval, including in a resumed session.
 
 1. Install the OpenCode plugin and MCP config:
 

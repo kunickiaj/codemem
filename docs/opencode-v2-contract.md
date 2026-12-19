@@ -146,17 +146,18 @@ again if the fresh response includes `X-Codemem-Pack: check`. Older Viewers
 and Viewers without a prepared check need no second call. The header grants
 no permission and the adapter never reuses it from the cache.
 
-At handoff the adapter sends the same database and identity targets with
+During the `context` hook the adapter sends the same database and identity targets with
 `X-Codemem-Pack: release` and a `release` object containing `session_id`, `attempt_id` and
 `ordinary_digest`. The Viewer rechecks permission and the original attempt
 without building another pack. A 204 response, error or timeout leaves the
 ordinary request intact. This path needs no separate listener.
 
-OpenCode 2.4.3 passed the same model object to the context and HTTP hooks
-and a fresh object on retry. The adapter checks that reference and the exact
-ordinary text before replacing anything. Missing, copied or reused references
-cannot authorize a correction. A later context invalidates a pending release,
-even if the text matches. No placeholder enters the outgoing context.
+The supervised Viewer client changes only the outgoing context part. OpenCode
+owns provider requests, authentication, streaming and retries. This client
+does not register a model HTTP hook or send a model request. It keeps the
+ordinary pack in the cache and discards returned copies of corrected parts
+before the next retrieval. Turning corrections off cannot change a request
+that OpenCode already prepared, earlier messages or summaries.
 
 The local recording test uses a disposable Viewer and a single checkout.
 With adaptive learning enabled, the supervisor checks the installed Vitest
