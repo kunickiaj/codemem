@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-10
 
-**Status:** Accepted, amended 2026-12-17 to focus Phase 4 on Space audiences
+**Status:** Accepted, amended 2026-12-17 to focus Phase 4 on Space audiences. Phase 4 verified 2026-12-18.
 
 **Amends:** [ADR 0007](0007-one-sync-and-sharing-model-per-concept.md) (Decisions 1, 2, and 3, and the alternative "Keep Spaces as an advanced user choice")
 
@@ -199,6 +199,36 @@ These are the defects this ADR has to remove.
 
 An owner-only test cannot prove Team admission. Neither test requires
 converting every Space or retiring unrelated sync paths.
+
+### Phase 4 verification (2026-12-18)
+
+These checks ran on one owner's five devices with 0.51.0 and the preview
+from [#3441](https://github.com/kunickiaj/codemem/pull/3441).
+
+1. A new Space for all five devices received one repository's Project from two
+   authors. Before each move, the preview listed the memories that would move
+   and the devices that would gain or lose access. Every device then held every
+   shared memory in the new Space and none in the old one. Two devices were
+   then removed from an older Space. They reported that Space as inactive,
+   stopped syncing it, and dropped the copies they had received from it.
+2. An existing Team Space holds several Projects written by three member
+   devices. A member device held shared memories from every one of those
+   Projects, through Space membership alone. Three devices outside the Team
+   held none.
+3. An owner-only Project reached the owner's three personal devices. The two
+   devices removed from its Space held no copies, so they had nothing to
+   forward.
+
+These sync problems turned up during the cleanup. Each is tracked as a
+separate bug:
+
+- When a receiving device holds an extra copy of a memory in a Space that the
+  sender doesn't belong to, it refuses the sender's whole batch for the Space
+  that memory moved to.
+- The first sync between two devices that had never synced brought back older
+  copies of moved memories as second copies in the old Space.
+- When a device removed a copy of a memory locally, it didn't send the delete
+  to other members of that Space.
 
 ## Not decided here
 
