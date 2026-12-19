@@ -886,6 +886,12 @@ describe("Viewer recall startup", () => {
 				pending.resolve(() => undefined);
 				await new Promise((resolve) => setImmediate(resolve));
 				expect(ready).toHaveBeenCalledTimes(mode === "ready" || mode === "failed" ? 1 : 0);
+				if (mode === "ready") {
+					expect(ready).toHaveBeenCalledWith(
+						expect.any(Function),
+						create.mock.calls[0]?.[2].signal,
+					);
+				}
 				expect(create.mock.calls[0]?.[2].signal.aborted).toBe(mode !== "ready");
 			} finally {
 				lifetime.abort();

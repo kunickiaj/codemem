@@ -1466,6 +1466,7 @@ type RecallOwner = {
 	suppression: AbortSignal;
 	ready: (
 		release: (session: string, attemptId: string, digest: string) => string | undefined,
+		lifetime: AbortSignal,
 	) => void | Promise<void>;
 };
 
@@ -1495,7 +1496,7 @@ export function createViewerRecall(
 			void recall
 				.start()
 				.then(async (release) => {
-					if (release && !lifetime.aborted) await owner.ready(release);
+					if (release && !lifetime.aborted) await owner.ready(release, lifetime);
 				})
 				.catch(() => failure.abort());
 		},
