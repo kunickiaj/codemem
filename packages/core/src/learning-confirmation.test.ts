@@ -1766,6 +1766,7 @@ it.each(["fact", "narrative", "history", "ambiguous", "quoted", "both", "title"]
 			if (!project) throw new Error("Missing projection");
 			const result = project(baseline);
 			if (["fact", "narrative", "quoted", "both"].includes(mode)) {
+				if (mode === "both") expect(text).toContain(".nvmrc pins Node.js to 22.10.0.");
 				expect(result?.pack.pack_text).not.toContain("Unrelated successor details.");
 				expect(result?.pack.pack_text).toBe(
 					text
@@ -1795,6 +1796,7 @@ function addRankingObservation(repository: string, mode: string) {
 	if (mode === "narrative") facts[0] = rationale;
 	if (mode === "history") facts[0] = `Last year: ${originalSetting}`;
 	if (mode === "ambiguous") facts.push(changedSetting);
+	if (mode === "both") facts.unshift(".nvmrc pins Node.js to 22.10.0.");
 	if (mode === "quoted") facts.push(`Last year: ${originalSetting}`);
 	if (["fact", "narrative", "history", "ambiguous", "quoted", "both", "title"].includes(mode))
 		facts.push(otherFact);
@@ -1802,11 +1804,10 @@ function addRankingObservation(repository: string, mode: string) {
 		mode === "plain"
 			? originalSetting
 			: [narrative, facts.map((f) => `- ${f}`).join("\n")].join("\n\n");
-	const item = memory({
-		repository,
-		title: mode === "title" ? originalSetting : "Revisited shards setting",
-		text,
-	});
+	let title = "Revisited shards setting";
+	if (mode === "title") title = originalSetting;
+	if (mode === "multiple settings") title = "Reverted shards setting";
+	const item = memory({ repository, title, text });
 	store.db
 		.prepare(
 			"UPDATE sessions SET git_branch=? WHERE id=(SELECT session_id FROM memory_items WHERE id=?)",
@@ -1825,7 +1826,11 @@ async function verifiedRankingPair(mode: string) {
 	if (mode === "reverted") commit("true");
 	const repository = await gitIdentity(root, new AbortController().signal);
 	if (!repository) throw new Error("Missing repository");
-	const pair = await subscriptionPair(undefined, { directory: root, repository });
+	const pair = await subscriptionPair(undefined, {
+		directory: root,
+		repository,
+		observation: mode === "multiple settings" ? "both" : undefined,
+	});
 	store.db.prepare("UPDATE sessions SET git_branch='main'").run();
 	const history = vi.spyOn(branchSnapshots, "readLaunchHistory");
 	await vi.advanceTimersByTimeAsync(3000);
@@ -1860,6 +1865,7 @@ function invalidateRanking(mode: string, repository: string, id: number) {
 }
 
 it.each([
+	"multiple settings",
 	"mixed",
 	"narrative",
 	"plain",
@@ -1876,13 +1882,20 @@ it.each([
 		const { repository, earlier, newer, worker, run, commit } = await verifiedRankingPair(mode);
 		try {
 			invalidateRanking(mode, repository, newer.id);
+			const original = store.get(earlier.id)?.body_text;
+			if (mode === "multiple settings")
+				expect(original).toContain(".nvmrc pins Node.js to 22.10.0.");
+			else expect(original).toBe(originalSetting);
 			if (mode !== "reverted") commit("true");
 			const latest = addRankingObservation(repository, mode);
+			expect(latest.id).toBeGreaterThan(newer.id);
 			await vi.advanceTimersByTimeAsync(3000);
-			const preferred = ["mixed", "narrative", "plain"].includes(mode) ? newer : earlier;
+			const preferred = ["mixed", "narrative", "plain", "multiple settings"].includes(mode)
+				? newer
+				: earlier;
 			expect(localCandidates()).toContainEqual({ memory_id: latest.id, earlier_id: preferred.id });
 			expect(run).toHaveBeenCalledTimes(2);
-			expect(store.get(earlier.id)?.body_text).toBe(originalSetting);
+			expect(store.get(earlier.id)?.body_text).toBe(original);
 			if (mode === "mixed") expect(store.get(latest.id)?.body_text).toContain(rationale);
 		} finally {
 			await worker.stop();

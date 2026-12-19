@@ -99,8 +99,8 @@ async function checkCheckout(
 			newer.created_at <= earlier.created_at
 		)
 			return;
-		const before = checkoutStatement(earlier);
 		const after = checkoutStatement(newer);
+		const before = after && checkoutStatement(earlier, after.subject);
 		const proofId = before && after ? transition(pin, before.body, after.body) : null;
 		const outcome = JSON.stringify({
 			branch: pin.branch,
