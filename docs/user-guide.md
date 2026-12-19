@@ -1390,7 +1390,7 @@ Normal sharing uses product terms:
 
 - A **Team** organizes collaborating people and their devices. Team membership can supply inherited access only to Projects explicitly shared with that Team.
 - A **Project** is the canonical repository selected for sharing. Linked worktrees are member paths of that Project, while unrelated repositories with similar names remain separate.
-- A **Space** is the underlying access boundary that groups related Projects. Normal Project sharing does not require choosing one.
+- A **Space** is a set of devices that receive the same Projects. A Project is in one Space, and moving it to another Space changes which devices receive it. See [When do I need a Space?](sharing-guide.md#when-do-i-need-a-space).
 
 Advanced screens and diagnostics may call a Space a **Sharing domain**, a coordinator group an administrative container, and the stored boundary a `scope_id`. Those internal terms explain enforcement; users do not need them to share a Project or add a device. Coordinator-group membership alone never grants Project access.
 
@@ -1537,7 +1537,7 @@ When selected history may already have replicated, all participating owner devic
 - Use coordinator-backed discovery when peers are reachable but their addresses change frequently or mDNS does not work across network boundaries such as VPNs.
 - Set `sync_coordinator_url` and `sync_coordinator_group` to enable it.
 - The Settings UI exposes coordinator URL, group, timeout, and presence TTL fields under Device Sync.
-- Use **Share** in Projects for normal teammate sharing. Manual project-to-Space assignment, grants, addresses, fingerprints, filters, epochs, and cursors are operator/compatibility details; Device Sync is for runtime configuration.
+- Use **Share** in Projects for normal teammate sharing, and a Project's Space to choose which of your devices receive it. Grants, addresses, fingerprints, filters, epochs, and cursors are operator and compatibility details. Device Sync is for runtime configuration.
 - The coordinator is self-hosted/operator-run and only helps peers discover fresh addresses; direct peer-to-peer sync remains the data path.
 - See [docs/coordinator-discovery.md](coordinator-discovery.md) for setup, config, and current limitations.
 - See [docs/anchor-peer-deployment.md](anchor-peer-deployment.md) if you want an always-on peer as a sync backstop for personal or team Sharing domains.

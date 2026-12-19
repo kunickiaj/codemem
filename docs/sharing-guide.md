@@ -21,7 +21,11 @@ To add another device for someone who already has an Identity, create an **Add d
 
 ## When do I need a Space?
 
-You do not need to choose a Space to use the normal Project sharing flow. Spaces are the underlying access boundaries that keep different sets of memories apart; they still exist for sync and older setups. **Advanced Space assignment** in a Project's details changes its mapping and needs individual review when workspaces are ambiguous. Use it only when maintaining an existing mapping or troubleshooting a boundary. A coordinator group is for discovery and administration; being in one does not grant access to a Project. **Only me** memories stay local even when their Project is shared.
+A Space is a set of devices that receive the same Projects, such as all of your own devices, only your personal devices, or a Team's devices. A Project is in one Space, and its memories go to that Space's devices. Spaces stay supported ([ADR 0008](adr/0008-spaces-are-the-visible-sharing-unit.md)).
+
+When a Project should reach a different set of devices, move it to a Space with those devices. In **Projects**, open the Project's details, choose the Space, and select **Save Space**. For a grouped row, use **Advanced Space assignment**. Before saving, the preview lists the memories that move and the devices that start or stop receiving them. A device can move only the memories it wrote, so repeat the change on each device that wrote memories for the Project. The [changelog](../CHANGELOG.md) upgrade notes give the full steps, including how to create a Space and remove a device from one.
+
+A coordinator group is for discovery and administration. Being in one does not grant access to a Project. **Only me** memories stay local even when their Project is shared.
 
 Grouped rows count **Project entries**. Entries can include a repository, recorded workspace paths, and Projects received from other devices. The count does not tell you how many worktrees currently exist on disk. The **N entries** button under the group's name expands them directly below the Project header. The arrow at the end of the row opens **Advanced Space assignment**. If you see **Project match needs review**, choose **Review entries**, check the remote or recorded path, and use the individual entry's Space controls. **Project matches needing review** lists the checks for each entry. This review concerns Project attribution and is separate from Identity enrollment. Received entries remain read-only on this device.
 
