@@ -287,13 +287,14 @@ export async function refreshProjectSpaceCache(
 	// The clock `confirmedRecently` reads, so a confirmation's age is measured on one clock.
 	now: () => string = () => new Date(Date.now()).toISOString(),
 ): Promise<ProjectSpaceRefreshResult> {
+	// Stamped when the read starts: the records are current as of then, not as of the reply.
+	const at = now();
 	try {
 		const { pages, complete } = await fetchPages(
 			fetchPage,
 			authority.groupId,
 			readCursor(db, authority),
 		);
-		const at = now();
 		if (!complete) {
 			db.transaction(() => persistProgress(db, authority, pages, at)).immediate();
 			return { status: "stale", error: TOO_MANY_PAGES };

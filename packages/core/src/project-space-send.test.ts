@@ -14,7 +14,12 @@ import {
 	refreshProjectSpaceCache,
 } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
-import { applyProjectSpaceRemovals, refreshProjectSpacesForSync } from "./project-space-send.js";
+import {
+	applyProjectSpaceRemovals,
+	PROJECT_SPACE_RECHECK_ERROR,
+	refreshProjectSpacesForSync,
+	refreshRequestedProjectSpaces,
+} from "./project-space-send.js";
 import {
 	confirmTestProjectSpaces,
 	type TestProjectSpaceChange,
@@ -241,7 +246,16 @@ describe("copies captured before this device enrolled", () => {
 	});
 });
 
+const recheck = (op: ReplicationOp | undefined) =>
+	`op ${op?.op_id}: ${PROJECT_SPACE_RECHECK_ERROR}`;
+
+/** The clock moves on, so the next confirmation is later than any refusal before it. */
+const laterConfirmation = () => vi.setSystemTime(Date.now() + 1_000);
+
 describe("the receiver's check of arrivals in a coordinator Space", () => {
+	beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date(STAMP) }));
+	afterEach(() => vi.useRealTimers());
+
 	it("refuses an arrival its own record does not put there and applies the rest of the batch", async () => {
 		await recordProjects(RECORDS);
 		const ops = [
@@ -250,8 +264,16 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 			upsertOp("key:no-record", "orchard", PEER),
 			upsertOp("key:meadow-in-b", "meadow", PEER, SPACE_B),
 		];
-		const result = applyReplicationOps(db, ops, LOCAL);
-		expect(result).toMatchObject({ applied: 2, skipped: 2, errors: [] });
+		const held = applyReplicationOps(db, ops, LOCAL);
+		expect(held).toMatchObject({ applied: 2, errors: [recheck(ops[1]), recheck(ops[2])] });
+		// Records confirmed after the refusal still disagree, so the refusal is final.
+		laterConfirmation();
+		await recordProjects(RECORDS);
+		expect(applyReplicationOps(db, ops, LOCAL)).toMatchObject({
+			applied: 0,
+			skipped: 4,
+			errors: [],
+		});
 		const stored = db.prepare("SELECT import_key FROM memory_items ORDER BY import_key").pluck();
 		expect(stored.all()).toEqual(["key:in-a", "key:meadow-in-b"]);
 		// Refused ops stay unrecorded, so a later delivery under a matching record still applies.
@@ -477,5 +499,97 @@ describe("received copies whose origin names no device", () => {
 
 		// A copy of this device's own named by folder would stay on the device.
 		expect(sendable([op])).toEqual(["key:peer-folder"]);
+	});
+});
+
+describe("an arrival refused under records older than its sender's", () => {
+	beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date(STAMP) }));
+	afterEach(() => vi.useRealTimers());
+
+	const orchard = () => upsertOp("key:orchard", "orchard", PEER);
+	const stored = () => db.prepare("SELECT import_key FROM memory_items").pluck().all();
+
+	it("is held until this device's records catch up, then applies", async () => {
+		await recordProjects(RECORDS);
+		// The sender already holds orchard's new record in Space A. This device does not yet.
+		expect(applyReplicationOps(db, [orchard()], LOCAL).errors).toEqual([recheck(orchard())]);
+		laterConfirmation();
+		await recordProjects({ ...RECORDS, orchard: SPACE_A });
+		expect(applyReplicationOps(db, [orchard()], LOCAL)).toMatchObject({ applied: 1, errors: [] });
+		expect(stored()).toEqual(["key:orchard"]);
+	});
+
+	it("stays held when the only confirmation was read before the refusal", async () => {
+		await recordProjects(RECORDS);
+		laterConfirmation();
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: RECORDS,
+			// The op arrives while this read is in flight, so the reply may predate the sender's.
+			beforeReply: () => {
+				laterConfirmation();
+				expect(applyReplicationOps(db, [orchard()], LOCAL).errors).toEqual([recheck(orchard())]);
+			},
+		});
+		expect(applyReplicationOps(db, [orchard()], LOCAL).errors).toEqual([recheck(orchard())]);
+		expect(stored()).toEqual([]);
+	});
+
+	it("keeps a settled refusal final while a newer one in the same batch waits", async () => {
+		const pasture = () => upsertOp("key:pasture", "pasture", PEER);
+		await recordProjects(RECORDS);
+		expect(applyReplicationOps(db, [orchard()], LOCAL).errors).toEqual([recheck(orchard())]);
+		laterConfirmation();
+		await recordProjects(RECORDS);
+		// Orchard's refusal is final now. Pasture is first refused after that read, so it waits.
+		vi.setSystemTime(Date.now() + 1);
+		for (let pass = 0; pass < 2; pass += 1)
+			expect(applyReplicationOps(db, [orchard(), pasture()], LOCAL).errors).toEqual([
+				recheck(pasture()),
+			]);
+		laterConfirmation();
+		await recordProjects(RECORDS);
+		expect(applyReplicationOps(db, [orchard(), pasture()], LOCAL)).toMatchObject({
+			skipped: 2,
+			errors: [],
+		});
+	});
+
+	it("asks for a refresh only after it holds an arrival", async () => {
+		await recordProjects(RECORDS);
+		const options = { keysDir: join(dir, "keys") };
+		await refreshRequestedProjectSpaces(db, options);
+		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).not.toBeNull();
+		applyReplicationOps(db, [orchard()], LOCAL);
+		await refreshRequestedProjectSpaces(db, options);
+		// The coordinator is unreachable here, so the refresh it asked for is recorded as failed.
+		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBeNull();
+	});
+});
+
+describe("a held arrival after a failed refresh", () => {
+	beforeEach(() => {
+		withCoordinator();
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date(STAMP) });
+	});
+	afterEach(() => vi.useRealTimers());
+
+	const lastAttempt = () =>
+		db.prepare("SELECT last_attempt_at FROM project_space_cache_state").pluck().get();
+
+	it("asks for another refresh when the retry finds the records unconfirmed", async () => {
+		const op = upsertOp("key:orchard", "orchard", PEER);
+		await recordProjects({ pasture: SPACE_A });
+		const options = { keysDir: join(dir, "keys") };
+		applyReplicationOps(db, [op], LOCAL);
+		await refreshRequestedProjectSpaces(db, options);
+		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBeNull();
+		const failedAt = lastAttempt();
+
+		vi.setSystemTime(Date.now() + 60_000);
+		expect(applyReplicationOps(db, [op], LOCAL).errors).toHaveLength(1);
+		await refreshRequestedProjectSpaces(db, options);
+		expect(lastAttempt()).not.toBe(failedAt);
 	});
 });

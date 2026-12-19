@@ -19,6 +19,8 @@ export function confirmTestProjectSpaces(
 		groupId: string;
 		records?: Record<string, string>;
 		changes?: TestProjectSpaceChange[];
+		/** Runs while the coordinator's reply is on its way, after the read started. */
+		beforeReply?: () => void;
 	},
 ) {
 	const records = options.records ?? {};
@@ -27,18 +29,21 @@ export function confirmTestProjectSpaces(
 	return refreshProjectSpaceCache(
 		db,
 		{ coordinatorId: authorityId(options.coordinatorUrl), groupId: options.groupId },
-		async ({ nonce }) => ({
-			version: 1,
-			scope_ids: [...new Set([...Object.values(records), ...left])],
-			records: Object.entries(records).map(([project_name, scope_id]) => ({
-				project_name,
-				scope_id,
-				approved_remotes: [],
-				revision: 1,
-			})),
-			changes,
-			complete: true,
-			request_nonce: nonce,
-		}),
+		async ({ nonce }) => {
+			options.beforeReply?.();
+			return {
+				version: 1,
+				scope_ids: [...new Set([...Object.values(records), ...left])],
+				records: Object.entries(records).map(([project_name, scope_id]) => ({
+					project_name,
+					scope_id,
+					approved_remotes: [],
+					revision: 1,
+				})),
+				changes,
+				complete: true,
+				request_nonce: nonce,
+			};
+		},
 	);
 }
