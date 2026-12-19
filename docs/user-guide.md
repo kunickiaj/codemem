@@ -674,7 +674,7 @@ codemem maintenance project relabel --apply
 ```
 
 It renames only memories this device wrote, in sessions whose memories all stay on this
-device. Without a coordinator, shared memories in the Local-only Space can still go to
+device. Without a coordinator, shared memories in the **Paired devices** Space can still go to
 devices paired with `codemem sync pair`, so their sessions keep their names too. Shared memories keep their names for now: sync sends a memory's session name,
 and a device that received a memory keeps its own session for it, so a renamed shared
 memory could reach a third device under its old name.
@@ -1022,7 +1022,7 @@ Team membership organizes people and devices, but it is not permission to every 
 
 When **Projects** shows **Sharing review**, local Identity suggestions are optional: no action is needed to preserve your current setup. **Review this suggestion** shows the recorded evidence. **Apply** records the selected review decision only; it does not grant or revoke access, assign an Identity, or change project mappings. Recording a local preference does not remove existing recipients. Use **Update sharing** in the project list to change recipients explicitly, or **Devices** for Identity and device setup; these actions are not review responses. If the suggested action requires input elsewhere, choose a review response before applying anything. Use the review checkboxes and **Apply selected** for a subset, or **Apply all** to record every ready choice.
 
-For an unfamiliar Project, open **Details** with the arrow at the end of its row to check its **Project match source**, recorded workspace path, session and active-memory counts, and latest recorded session. Project match source describes how Codemem matches the Project (for example, by remote or workspace path), not a person's Identity or ownership. A Project can come from sessions or a saved mapping even with no active memories. The Projects list leaves those empty Projects out by default and its summary counts them, for example `84 projects · 11 empty not shown`. Choose the **No memories** filter to list every empty Project. An empty Project stays listed so its saved settings can be inspected when it has a saved Space assignment, including an explicit Local only assignment, or saved recipients. An empty Project that needs attention also stays listed. An empty entry in a group that still has listed entries stays in that group. Hiding an empty Project deletes nothing. A Project's name alone does not explain who created it or why; missing activity is shown as unknown.
+For an unfamiliar Project, open **Details** with the arrow at the end of its row to check its **Project match source**, recorded workspace path, session and active-memory counts, and latest recorded session. Project match source describes how Codemem matches the Project (for example, by remote or workspace path), not a person's Identity or ownership. A Project can come from sessions or a saved mapping even with no active memories. The Projects list leaves those empty Projects out by default and its summary counts them, for example `84 projects · 11 empty not shown`. Choose the **No memories** filter to list every empty Project. An empty Project stays listed so its saved settings can be inspected when it has a saved Space assignment, including an explicit assignment to **Paired devices** or **This device only**, or saved recipients. An empty Project that needs attention also stays listed. An empty entry in a group that still has listed entries stays in that group. Hiding an empty Project deletes nothing. A Project's name alone does not explain who created it or why; missing activity is shown as unknown.
 
 Entries with the same Project name in the same Space form one row when they belong to the same repository, or when only one repository has recorded that name; a folder with no git remote joins that row. The row shows how many entries it holds and their latest activity, and **Worktrees** lists each folder. Entries with the same name in different Spaces, or from different repositories, stay on separate rows, and only those show a **Name collision** review. A Project that stays on this device shows **stays on this device** in its details; it is not a warning. Sharing stays unavailable for any entry whose name another entry on this device also uses, as before. Entries whose recorded name is not a Project name, such as an exception message, a bare `/` or an internal sync placeholder, are left out of the default list and counted in the summary, for example `· 4 without a usable name not shown`. Choose the **No usable name** filter to list them. An entry without a usable name and without memories is listed by either filter. Before a row offers **Save Space** for all its entries, Codemem checks the chosen Space against the same rules that apply when the Space is saved. When an entry first needs a confirmation that a group save cannot give, such as for a name another entry also uses, the row shows that review instead, and you save each entry from its own row. Grouping and hiding change only the list: no mapping, memory or session changes.
 
@@ -1122,7 +1122,7 @@ Shares created by earlier versions could include such imported memories, and mem
 
 The invite is single-use, expires, and is limited to the reviewed Projects. It names one Identity, not a Team, and the recipient cannot add Projects during acceptance. Existing and future selected-Project memories arrive after setup; unrelated Projects remain absent.
 
-Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, the Projects of a person or Team in **Sharing**, and moving a Project out of local-only in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project local-only on any device.
+Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, the Projects of a person or Team in **Sharing**, and moving a Project out of **This device only** in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project in **This device only** on any device.
 
 When you remove someone from a Project, their devices receive nothing more from it, and each one removes its copies of that Project's memories when it next syncs with this device. Their other Projects keep syncing.
 
@@ -1411,6 +1411,7 @@ Normal sharing uses product terms:
 - A **Team** organizes collaborating people and their devices. Team membership can supply inherited access only to Projects explicitly shared with that Team.
 - A **Project** is the canonical repository selected for sharing. Linked worktrees are member paths of that Project, while unrelated repositories with similar names remain separate.
 - A **Space** is a set of devices that receive the same Projects. A Project is in one Space, and moving it to another Space changes which devices receive it. See [When do I need a Space?](sharing-guide.md#when-do-i-need-a-space).
+- Each device has its own Space for Projects not assigned to another Space. Its name says who receives it. Without a coordinator, it is **Paired devices**: devices paired with `codemem sync pair` receive its shared memories. Once a coordinator is configured, it is **This device only**, and its memories stay on this device.
 
 Advanced screens and diagnostics may call a Space a **Sharing domain**, a coordinator group an administrative container, and the stored boundary a `scope_id`. Those internal terms explain enforcement; users do not need them to share a Project or add a device. Coordinator-group membership alone never grants Project access.
 
@@ -1427,7 +1428,7 @@ same machine:
 
 Safe defaults:
 
-- Unknown projects default to local-only until you map them.
+- Unknown projects stay in the device's own Space (**Paired devices** or **This device only**) until you map them.
 - `Only me` keeps a memory local even if the project normally shares.
 - Private same-person sync uses a personal Sharing domain, not a broad work or
   coordinator group grant.
@@ -1436,7 +1437,7 @@ Safe defaults:
 - Broad mappings or basename collisions should be reviewed before you rely on
   them. If `codemem` exists under both work and personal paths, map the canonical
   workspace path/remote instead of trusting the basename.
-- Removing a Local-only project mapping can expose existing memories through a
+- Removing a project mapping to **Paired devices** or **This device only** can expose existing memories through a
   fallback Sharing domain. Review the access warning and select Remove again to
   confirm; if mappings change in between, review the new warning first.
 - Assigning a shared mapping to a Project with existing Local memories also
@@ -1449,7 +1450,7 @@ For a mixed personal/work laptop using advanced manual mappings, start conservat
 1. Create or select one personal Sharing domain and one work/team Sharing
    domain in the Sync settings UI.
 2. Map each known project to the smallest correct Sharing domain.
-3. Leave unknown projects local-only until reviewed.
+3. Leave unknown projects in the device's own Space until reviewed.
 4. Pair peers normally, then confirm each peer card shows the expected
    authorized Sharing domains.
 5. Use project include/exclude filters only to narrow what an already-authorized
@@ -1944,7 +1945,7 @@ The wire error is intentionally generic. Check the peer serving the bootstrap sn
 3. **Does the grant's worker device match the bootstrapping device?** The `worker_device_id` on the grant must match the device ID of the worker attempting bootstrap. A mismatch (e.g., using a grant issued for a different worker) will be rejected.
 
 ## Retrieval scope
-- New memories are stamped with the Sharing domain resolved from their project mapping; unmapped projects stay local-only.
+- New memories are stamped with the Sharing domain resolved from their project mapping; unmapped projects stay in the device's own Space (**Paired devices** or **This device only**).
 - Owned feed items expose a visibility control so you can explicitly switch a memory between `Only me` and `Share with peers`.
 - Choosing `Only me` keeps the memory local; choosing `Share with peers` keeps it eligible only for peers authorized for the memory's Sharing domain.
 - The feed supports `All`, `Mine`, and `Theirs` scopes without splitting memories into separate databases.

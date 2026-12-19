@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
@@ -2245,5 +2248,117 @@ describe("historical repository project reassignment", () => {
 		} finally {
 			db.close();
 		}
+	});
+});
+
+describe("device-local Space name", () => {
+	let db: InstanceType<typeof Database>;
+	let configDir: string;
+
+	function useConfig(config: Record<string, unknown>): void {
+		const path = join(configDir, "config.json");
+		writeFileSync(path, JSON.stringify(config));
+		vi.stubEnv("CODEMEM_CONFIG", path);
+		for (const name of ["URL", "GROUP", "GROUPS"])
+			vi.stubEnv(`CODEMEM_SYNC_COORDINATOR_${name}`, undefined);
+	}
+
+	function arrangeConflictingRepositoryMappings(): string {
+		const repository = "https://git.example.invalid/exampleco/conflict.git";
+		for (const [scopeId, cwd, startedAt] of [
+			["conflict-a", "/workspace/conflict-main", "2026-09-22T00:00:00.000Z"],
+			["conflict-b", "/workspace/conflict-worktree", "2026-09-23T00:00:00.000Z"],
+		]) {
+			db.prepare(
+				`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, membership_epoch,
+					status, created_at, updated_at)
+				 VALUES (?, ?, 'team', 'coordinator', 1, 'active', ?, ?)`,
+			).run(scopeId, scopeId, startedAt, startedAt);
+			db.prepare(
+				`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+					priority, source, created_at, updated_at)
+				 VALUES (NULL, ?, ?, 10, 'user', ?, ?)`,
+			).run(cwd, scopeId, startedAt, startedAt);
+			db.prepare(
+				"INSERT INTO sessions(started_at, cwd, project, metadata_json) VALUES (?, ?, ?, ?)",
+			).run(
+				startedAt,
+				cwd,
+				"conflict",
+				JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repository }),
+			);
+		}
+		return repository;
+	}
+
+	function warningMessage(workspaceIdentity: string, code: string): string | undefined {
+		return listProjectScopeCandidates(db, { limit: null })
+			.find((project) => project.workspace_identity === workspaceIdentity)
+			?.guardrail_warnings.find((warning) => warning.code === code)?.message;
+	}
+
+	beforeEach(() => {
+		configDir = mkdtempSync(join(tmpdir(), "codemem-local-space-name-"));
+		useConfig({});
+		db = new Database(":memory:");
+		initTestSchema(db);
+	});
+
+	afterEach(() => {
+		db.close();
+		vi.unstubAllEnvs();
+		rmSync(configDir, { recursive: true, force: true });
+	});
+
+	const localLabel = () =>
+		listSharingDomainSettingsScopes(db).find((scope) => scope.scope_id === LOCAL_DEFAULT_SCOPE_ID)
+			?.label;
+
+	it("lists the device-local Space as Paired devices without a coordinator", () => {
+		expect(localLabel()).toBe("Paired devices");
+	});
+
+	it("lists the device-local Space as This device only with a coordinator", () => {
+		useConfig({ sync_coordinator_url: "https://coordinator.example.test" });
+
+		expect(localLabel()).toBe("This device only");
+	});
+
+	it.each([
+		[
+			"without a coordinator",
+			{},
+			"No Space matches this project, so future memories go to your paired devices until you assign a Space.",
+		],
+		[
+			"with a coordinator",
+			{ sync_coordinator_group: "fixture-group" },
+			"No Space matches this project, so future memories stay on this device until you assign a Space.",
+		],
+	])("tells an unmapped Project %s where its memories go", (_state, config, message) => {
+		useConfig(config);
+		insertMemory(db, insertSession(db));
+
+		expect(
+			warningMessage("https://git.example.invalid/exampleco/api.git", "unknown_project_local_only"),
+		).toBe(message);
+	});
+
+	it.each([
+		[
+			"without a coordinator",
+			{},
+			"Repository worktrees resolve to conflicting Spaces. Memories go to your paired devices until the mappings agree.",
+		],
+		[
+			"with a coordinator",
+			{ sync_coordinator_group: "fixture-group" },
+			"Repository worktrees resolve to conflicting Spaces. Memories stay on this device until the mappings agree.",
+		],
+	])("tells conflicting worktree mappings %s where memories go", (_state, config, message) => {
+		useConfig(config);
+		const repository = arrangeConflictingRepositoryMappings();
+
+		expect(warningMessage(repository, "conflicting_repository_mappings")).toBe(message);
 	});
 });

@@ -24,7 +24,12 @@ const REPO = "https://git.example.test/org/ledger.git";
 const TIME = "2026-12-01T00:00:00.000Z";
 const HOST = "127.0.0.1:38888";
 const UNAVAILABLE = { error: "space_placement_unavailable" };
-const NO_PLACEMENT = { spaces: [], localProjects: [], reviewProjects: [] };
+const NO_PLACEMENT = {
+	spaces: [],
+	localLabel: "Paired devices",
+	localProjects: [],
+	reviewProjects: [],
+};
 
 let directory: string;
 let keysDir: string;
@@ -162,6 +167,7 @@ it("lists this device's Spaces with devices and Projects, ignoring caller-suppli
 				projects: [{ id: "Ledger", label: "Ledger", memoryCount: 1 }],
 			},
 		],
+		localLabel: "Paired devices",
 		localProjects: [],
 		reviewProjects: [],
 	});

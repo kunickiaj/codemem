@@ -375,7 +375,8 @@ function scopeDisplayLabel(scope: SharingDomainScope): string {
 			: scope.label || "Untitled Space";
 	const team = teamName(scope.group_id);
 	if (team) return `${name} · Team: ${team}`;
-	if (scope.authority_type === "local") return `${name} · Local device`;
+	// The device's own Spaces are named for who receives them, so they need no group.
+	if (scope.authority_type === "local") return name;
 	if (scope.authority_type === "coordinator") return `${name} · Coordinator Space`;
 	return `${name} · ${scope.authority_type || "Other"} Space`;
 }
@@ -387,10 +388,11 @@ function assignableScopes(): SharingDomainScope[] {
 	);
 }
 
-function scopeGroupLabel(scope: SharingDomainScope): string {
+/** Null for the device's own Spaces, which the pickers list under their own names. */
+function scopeGroupLabel(scope: SharingDomainScope): string | null {
 	const team = teamName(scope.group_id);
 	if (team) return `Team: ${team}`;
-	if (scope.authority_type === "local") return "Local device";
+	if (scope.authority_type === "local") return null;
 	if (scope.authority_type === "coordinator") return "Coordinator Spaces";
 	return "Other Spaces";
 }
@@ -402,10 +404,10 @@ function scopeGroupKey(scope: SharingDomainScope): string {
 
 function groupedAssignableScopes(): Array<{
 	key: string;
-	label: string;
+	label: string | null;
 	scopes: SharingDomainScope[];
 }> {
-	const groups = new Map<string, { label: string; scopes: SharingDomainScope[] }>();
+	const groups = new Map<string, { label: string | null; scopes: SharingDomainScope[] }>();
 	for (const scope of assignableScopes()) {
 		const key = scopeGroupKey(scope);
 		const label = scopeGroupLabel(scope);

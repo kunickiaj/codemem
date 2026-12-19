@@ -22319,7 +22319,7 @@ describe("recipient access changes need a device with the admin secret", () => {
 	});
 });
 
-describe("Local-only saves to an existing mapping on a device without the admin secret", () => {
+describe("Saves to the device-local Space through an existing mapping on a device without the admin secret", () => {
 	const memberConfig = () =>
 		core.readCoordinatorSyncConfig({
 			sync_coordinator_url: "https://coord.example.test",

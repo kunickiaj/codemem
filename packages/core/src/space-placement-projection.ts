@@ -2,6 +2,7 @@ import type { Database } from "better-sqlite3";
 import { normalizeProjectLabel } from "./project-label.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
+import { deviceCoordinatorConfigured, spaceDisplayLabel } from "./space-display-label.js";
 
 const NO_PROJECT = "No Project";
 
@@ -27,6 +28,8 @@ interface Space extends ProjectLabel {
 
 interface SpacePlacementPanel {
 	spaces: readonly Space[];
+	/** The name users see for the device-local Space, which holds `localProjects`. */
+	localLabel: string;
 	localProjects: readonly SpaceProject[];
 	reviewProjects: readonly ProjectLabel[];
 }
@@ -147,12 +150,13 @@ function splitProjects(projectsBySpace: ReadonlyMap<string, SpaceProject[]>): Pr
 
 /**
  * The Spaces this device belongs to, with their member devices and the shared
- * memories in each by Project, plus Projects kept on this device only.
+ * memories in each by Project, plus the Projects in the device-local Space.
  */
 export function readSpacePlacementPanel(
 	db: Database,
 	runtime: { deviceId: string } & ScopeVisibilityOptions,
 ): SpacePlacementPanel {
+	const coordinatorConfigured = deviceCoordinatorConfigured();
 	return db
 		.transaction(() => {
 			const visible = resolveVisibleScopeIds(db, runtime.deviceId, runtime);
@@ -160,8 +164,10 @@ export function readSpacePlacementPanel(
 			const scopeIds = spaces.map(({ scope_id }) => scope_id);
 			const projects = projectsFrom(readProjectCounts(db, scopeIds, { sharedOnly: true }));
 			const devices = devicesFrom(readDevices(db, scopeIds), runtime.deviceId);
+			// Without a coordinator, paired devices receive only the shared memories, so those are
+			// what the card counts. With one, every memory in the Space stays on this device.
 			const local = projectsFrom(
-				readProjectCounts(db, [LOCAL_DEFAULT_SCOPE_ID], { sharedOnly: false }),
+				readProjectCounts(db, [LOCAL_DEFAULT_SCOPE_ID], { sharedOnly: !coordinatorConfigured }),
 			);
 			return {
 				spaces: spaces.map((row) => ({
@@ -170,6 +176,10 @@ export function readSpacePlacementPanel(
 					devices: devices.get(row.scope_id) ?? [],
 					projects: projects.get(row.scope_id) ?? [],
 				})),
+				localLabel: spaceDisplayLabel(
+					{ scopeId: LOCAL_DEFAULT_SCOPE_ID, label: "" },
+					{ coordinatorConfigured },
+				),
 				localProjects: local.get(LOCAL_DEFAULT_SCOPE_ID) ?? [],
 				reviewProjects: splitProjects(projects),
 			};

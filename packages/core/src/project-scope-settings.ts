@@ -35,6 +35,11 @@ import {
 	spaceAccessChangeFacts,
 	spaceLabel,
 } from "./space-access-change.js";
+import {
+	deviceCoordinatorConfigured,
+	spaceDisplayLabel,
+	THIS_DEVICE_ONLY_SPACE_LABEL,
+} from "./space-display-label.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import {
 	type MemoryReachColumns,
@@ -398,6 +403,36 @@ function scopeDisplayName(scope: SharingDomainSettingsScope | undefined, scopeId
 	return scope?.label || scopeId;
 }
 
+/** Who receives the device-local Space: this device alone, or the devices paired with it. */
+type LocalSpaceReach = "device" | "paired";
+
+const UNMAPPED_PROJECT_MESSAGES: Record<LocalSpaceReach, string> = {
+	device:
+		"No Space matches this project, so future memories stay on this device until you assign a Space.",
+	paired:
+		"No Space matches this project, so future memories go to your paired devices until you assign a Space.",
+};
+
+const CONFLICTING_WORKTREES_MESSAGES: Record<LocalSpaceReach, string> = {
+	device:
+		"Repository worktrees resolve to conflicting Spaces. Memories stay on this device until the mappings agree.",
+	paired:
+		"Repository worktrees resolve to conflicting Spaces. Memories go to your paired devices until the mappings agree.",
+};
+
+/**
+ * Who receives the device-local Space. `scopes` come from listSharingDomainSettingsScopes, which
+ * names that Space from the same coordinator config read, so its label answers without reading
+ * the config again for every candidate.
+ */
+function localSpaceReach(scopes: readonly SharingDomainSettingsScope[]): LocalSpaceReach {
+	const local = scopes.find((scope) => scope.scope_id === LOCAL_DEFAULT_SCOPE_ID);
+	const staysOnDevice = local
+		? local.label === THIS_DEVICE_ONLY_SPACE_LABEL
+		: deviceCoordinatorConfigured();
+	return staysOnDevice ? "device" : "paired";
+}
+
 function scopeLookup(
 	scopes: SharingDomainSettingsScope[],
 ): Map<string, SharingDomainSettingsScope> {
@@ -593,6 +628,7 @@ function candidateCollisionMap(
 function projectScopeCandidateGuardrailWarnings(
 	project: ProjectScopeCandidate,
 	collisions: Map<string, ProjectScopeCandidate[]>,
+	localReach: LocalSpaceReach,
 ): ProjectScopeGuardrailWarning[] {
 	const warnings: ProjectScopeGuardrailWarning[] = [];
 	if (project.read_only) return warnings;
@@ -600,8 +636,7 @@ function projectScopeCandidateGuardrailWarnings(
 		warnings.push({
 			code: "unknown_project_local_only",
 			severity: "info",
-			message:
-				"No Sharing domain mapping matches this project, so future memories stay Local only until you assign one.",
+			message: UNMAPPED_PROJECT_MESSAGES[localReach],
 			requires_confirmation: false,
 			workspace_identity: project.workspace_identity,
 			scope_id: LOCAL_DEFAULT_SCOPE_ID,
@@ -624,13 +659,17 @@ function projectScopeCandidateGuardrailWarnings(
 	return warnings.map(withGuardrailConfirmationToken);
 }
 
-function withCandidateGuardrails<T extends ProjectScopeCandidate>(candidates: T[]): T[] {
+function withCandidateGuardrails<T extends ProjectScopeCandidate>(
+	candidates: T[],
+	scopes: readonly SharingDomainSettingsScope[],
+): T[] {
 	const collisions = candidateCollisionMap(candidates);
+	const localReach = localSpaceReach(scopes);
 	return candidates.map((candidate) => ({
 		...candidate,
 		guardrail_warnings: dedupeGuardrailWarnings([
 			...candidate.guardrail_warnings,
-			...projectScopeCandidateGuardrailWarnings(candidate, collisions),
+			...projectScopeCandidateGuardrailWarnings(candidate, collisions, localReach),
 		]),
 	}));
 }
@@ -739,14 +778,14 @@ function projectMatchesInventoryQuery(
 function repositoryConflictWarnings(
 	conflicting: boolean,
 	workspaceIdentity: string,
+	localReach: LocalSpaceReach,
 ): ProjectScopeGuardrailWarning[] {
 	if (!conflicting) return [];
 	return [
 		{
 			code: "conflicting_repository_mappings",
 			severity: "warning",
-			message:
-				"Repository worktrees resolve to conflicting Sharing domains. Memories stay Local only until the mappings agree.",
+			message: CONFLICTING_WORKTREES_MESSAGES[localReach],
 			requires_confirmation: true,
 			workspace_identity: workspaceIdentity,
 		},
@@ -800,7 +839,11 @@ function buildProjectScopeCandidate(
 		suggested_scope_id: null,
 		suggestion_reason: null,
 		suggestion_signal: null,
-		guardrail_warnings: repositoryConflictWarnings(conflicting, identity.value),
+		guardrail_warnings: repositoryConflictWarnings(
+			conflicting,
+			identity.value,
+			localSpaceReach(scopes),
+		),
 	} satisfies ProjectScopeCandidateWithOrigins;
 	if (conflicting) return baseCandidate;
 	const suggestion = suggestProjectScope(baseCandidate, scopes);
@@ -873,10 +916,14 @@ function assertCanonicalPattern(workspaceIdentity: string | null, projectPattern
 	throw new Error("project_pattern must use a canonical path, remote, or workspace pattern");
 }
 
-function rowToScope(row: Record<string, unknown>): SharingDomainSettingsScope {
+function rowToScope(
+	row: Record<string, unknown>,
+	options: { coordinatorConfigured: boolean },
+): SharingDomainSettingsScope {
+	const scopeId = String(row.scope_id ?? "");
 	return {
-		scope_id: String(row.scope_id ?? ""),
-		label: String(row.label ?? ""),
+		scope_id: scopeId,
+		label: spaceDisplayLabel({ scopeId, label: String(row.label ?? "") }, options),
 		kind: String(row.kind ?? "user"),
 		authority_type: String(row.authority_type ?? "local"),
 		coordinator_id: clean(row.coordinator_id as string | null | undefined),
@@ -903,8 +950,10 @@ function rowToMapping(row: Record<string, unknown>): ProjectScopeSettingsMapping
 	};
 }
 
+/** Active Spaces, each with the label users see. */
 export function listSharingDomainSettingsScopes(db: Database): SharingDomainSettingsScope[] {
 	ensureScopeBackfillScopes(db);
+	const labelOptions = { coordinatorConfigured: deviceCoordinatorConfigured() };
 	return db
 		.prepare(
 			`SELECT scope_id, label, kind, authority_type, coordinator_id, group_id,
@@ -914,7 +963,7 @@ export function listSharingDomainSettingsScopes(db: Database): SharingDomainSett
 			 ORDER BY CASE WHEN scope_id = ? THEN 0 ELSE 1 END, label COLLATE NOCASE, scope_id`,
 		)
 		.all(LOCAL_DEFAULT_SCOPE_ID)
-		.map((row) => rowToScope(row as Record<string, unknown>));
+		.map((row) => rowToScope(row as Record<string, unknown>, labelOptions));
 }
 
 export function listProjectScopeSettingsMappings(db: Database): ProjectScopeSettingsMapping[] {
@@ -1774,6 +1823,7 @@ function candidatesForProjectScopeDraft(
 			mappings: effectiveMappings,
 			scopes,
 		}),
+		scopes,
 	);
 	return candidates.filter((candidate) =>
 		affectedMappings.some((mapping) =>
@@ -2128,6 +2178,7 @@ export function listProjectScopeCandidates(
 				left.display_project.localeCompare(right.display_project) ||
 				left.workspace_identity.localeCompare(right.workspace_identity),
 		),
+		scopes,
 	);
 	return limit == null ? sorted : sorted.slice(0, limit);
 }
@@ -2439,7 +2490,7 @@ export function listProjectScopeInventory(
 	);
 	appendMappingOnlyProjects(mappings, byIdentity, inventory, repositoryIdentityByWorkspace);
 
-	const counted = withCandidateGuardrails(inventory).map((project, index) => {
+	const counted = withCandidateGuardrails(inventory, scopes).map((project, index) => {
 		const original = inventory[index];
 		return {
 			...project,

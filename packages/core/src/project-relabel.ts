@@ -103,7 +103,7 @@ function repositoryFolders(db: Database): Map<string, Set<string>> {
 /**
  * Memories this device wrote, in sessions whose every memory stays on this device. Another
  * device's copy changes only when the device that wrote it sends the new name. Without a
- * coordinator, shared memories in the Local-only Space can still go to explicitly paired
+ * coordinator, shared memories in the device-local Space can still go to explicitly paired
  * devices, so those sessions stay as they are too.
  */
 function readCandidates(store: MemoryStore): CandidateRow[] {

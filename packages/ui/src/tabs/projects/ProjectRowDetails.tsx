@@ -18,10 +18,10 @@ import {
 	projectDomId,
 	relationshipLabel,
 	resolutionLabel,
-	scopeOptionLabel,
 	scopeSummary,
 	warningCount,
 } from "./project-view";
+import { SpaceOptions } from "./SpaceOptions";
 
 interface ProjectRowDetailsProps {
 	callbacks: ProjectInventoryCallbacks;
@@ -171,15 +171,7 @@ function ProjectSpaceSelect(props: DetailsContentProps) {
 						{scopeSummary(project.resolved_scope_id, view)} — not assignable
 					</option>
 				) : null}
-				{view.scopeGroups.map((group) => (
-					<optgroup key={group.key} label={group.label}>
-						{group.scopes.map((scope) => (
-							<option key={scope.scope_id} value={scope.scope_id}>
-								{scopeOptionLabel(scope, group.scopes)}
-							</option>
-						))}
-					</optgroup>
-				))}
+				<SpaceOptions groups={view.scopeGroups} />
 			</NativeSelect>
 			<button
 				className="settings-button"

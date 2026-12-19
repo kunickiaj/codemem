@@ -112,7 +112,7 @@ export async function shareFixtureProjectsWithPeerB(
 
 	// peer-b joins by accepting a Project invite, which enrolls it, pins both
 	// devices, and gives each shared fixture Project its own boundary. Memories
-	// outside a shared Project stay Local only and never sync.
+	// outside a shared Project stay in the device-local Space and never sync.
 	writePeerConfig(
 		ctx,
 		"peer-b",
