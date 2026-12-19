@@ -148,6 +148,22 @@ ordinary pack in the cache and discards returned copies of corrected parts
 before the next retrieval. Turning corrections off cannot change a request
 that OpenCode already prepared, earlier messages or summaries.
 
+## Local turn feedback
+
+When the loopback Viewer advertises `X-Codemem-Training: turn` on the current
+profile response, the installed adapter sends `X-Codemem-Message` on pack and
+cache reuse requests. Delivery uses `X-Codemem-Supplied` with the SHA-256
+digest of the final marked part after correction, or `none` when absent.
+On both message and system surfaces, the adapter queues delivery updates
+until the correction check finishes, even when training is off. Failed and
+unknown deliveries report `none` when training is on.
+The adapter keeps each retry's digest separate even if the ledger write finishes
+later. These headers never enter CLI arguments or model requests.
+
+The Viewer matches complete claims against its own rendering. Later plugins
+or the host can change the context. This record cannot prove that a provider
+received it or that the model used it.
+
 ## Supervised HTTP recall
 
 The host explicitly loads `supervised-client.mjs` and creates a disposable

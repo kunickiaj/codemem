@@ -437,6 +437,14 @@ describe("Viewer corrections during context preparation", () => {
 		const input = { sessionID: "session", system: [], messages: [userMessage("latest", "prompt")] };
 		return {
 			fixture,
+			digest: () =>
+				(
+					runtime.transformMessages.mock.calls.at(-1) as unknown as [
+						unknown,
+						unknown,
+						{ suppliedTurn: { digest: Promise<string> } },
+					]
+				)[2].suppliedTurn.digest,
 			releaseViewerContext,
 			cleanup,
 			input,
@@ -449,16 +457,21 @@ describe("Viewer corrections during context preparation", () => {
 	it.each(["message", "system"])(
 		"removes a returned correction on the next %s retrieval",
 		async (surface) => {
-			const { fixture, releaseViewerContext, cleanup, input, optOut } = await setup(surface);
+			const { fixture, releaseViewerContext, cleanup, input, optOut, digest } =
+				await setup(surface);
 			try {
 				expect(fixture.context.session.hook.mock.calls.map(([name]) => name)).toEqual(["context"]);
 				await fixture.invokeContext(input);
 				expect(JSON.stringify(input)).toContain("new fact");
+				expect(await digest()).toBe(
+					createHash("sha256").update("[codemem context]\nnew fact").digest("hex"),
+				);
 				const retry = structuredClone(input);
 				optOut();
 				await fixture.invokeContext(retry);
 				expect(JSON.stringify(retry)).not.toContain("new fact");
 				expect(JSON.stringify(retry)).toContain("Remember the adapter contract.");
+				expect(await digest()).toBe(createHash("sha256").update(RECALL_TEXT).digest("hex"));
 				expect(releaseViewerContext).toHaveBeenCalledOnce();
 				expect(JSON.stringify(input)).toContain("new fact");
 			} finally {

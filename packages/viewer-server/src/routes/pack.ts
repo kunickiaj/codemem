@@ -542,10 +542,12 @@ async function handleLedgerRequest(c: Context, getStore: StoreFactory, options: 
 	}
 }
 
-function handleProfileRequest(c: Context, getStore: StoreFactory, capabilities: readonly string[]) {
+function handleProfileRequest(c: Context, getStore: StoreFactory, options: PackOptions) {
 	try {
 		const store = getStore();
 		if (!store.hasCurrentIdentity()) return c.json(viewerIdentityMismatch(), 409);
+		if (optionalTraining(() => options.turnHost?.enabled(store)))
+			c.header("X-Codemem-Training", "turn");
 		return c.json({
 			service: "codemem-viewer",
 			protocol_version: PROMPT_TRANSPORT_PROTOCOL_RANGE.protocolVersion,
@@ -554,7 +556,7 @@ function handleProfileRequest(c: Context, getStore: StoreFactory, capabilities: 
 			identity_target: currentIdentityTarget(),
 			// Optional routes this viewer serves. Clients treat a missing entry
 			// (including older viewers that omit the field) as unsupported.
-			capabilities: [...capabilities],
+			capabilities: [...(options.capabilities ?? [])],
 		});
 	} catch {
 		return c.json(
@@ -744,9 +746,8 @@ function packRequestError(c: Context, reason: string) {
 
 export function packTransportRoutes(getStore: StoreFactory, options: PackOptions = {}) {
 	const app = new Hono();
-	const capabilities = options.capabilities ?? [];
 
-	app.get("/api/prompt-pack-profile", (c) => handleProfileRequest(c, getStore, capabilities));
+	app.get("/api/prompt-pack-profile", (c) => handleProfileRequest(c, getStore, options));
 
 	app.post("/api/pack", async (c) => {
 		// Taking a new snapshot retires the previous attempt before JSON parsing.

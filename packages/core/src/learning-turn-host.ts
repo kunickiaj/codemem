@@ -27,6 +27,12 @@ function recentTurns() {
 	return { pending, current, remember };
 }
 
+function trainingEnabled(store: PackDeliveryStore) {
+	return (
+		store.db.prepare("SELECT enabled FROM local_training_preference WHERE id=1").pluck().get() === 1
+	);
+}
+
 /** One local Viewer lifetime. Only the launch checkout selects the repository. */
 export function createTurnHost(store: PackDeliveryStore, root: string, signal: AbortSignal) {
 	const { pending, current, remember } = recentTurns();
@@ -41,8 +47,7 @@ export function createTurnHost(store: PackDeliveryStore, root: string, signal: A
 	async function refresh() {
 		reset();
 		if (signal.aborted || !store.hasCurrentIdentity()) return;
-		if (!store.db.prepare("SELECT enabled FROM local_training_preference WHERE id=1").pluck().get())
-			return;
+		if (!trainingEnabled(store)) return;
 		const version = generation;
 		const identity = await gitIdentity(root, signal);
 		if (identity && version === generation && !signal.aborted) repository = identity;
@@ -84,6 +89,9 @@ export function createTurnHost(store: PackDeliveryStore, root: string, signal: A
 		if (!item.receipt) pending.delete(id);
 		item.finish(digest);
 	}
-	return { reset, refresh, prepare, retry, released, delivery };
+	function enabled(owner: PackDeliveryStore) {
+		return owner === store && !!repository && trainingEnabled(store);
+	}
+	return { reset, refresh, prepare, retry, released, delivery, enabled };
 }
 export type TurnHost = ReturnType<typeof createTurnHost>;

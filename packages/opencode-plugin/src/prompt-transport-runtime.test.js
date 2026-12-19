@@ -204,6 +204,69 @@ it.each(["message", "system"])(
 	},
 );
 
+it.each([
+	["enabled", "message", "handed_off"],
+	["enabled", "system", "handed_off"],
+	["enabled", "message", "failed"],
+	["disabled", "message", "handed_off"],
+	["remote", "message", "handed_off"],
+])(
+	"limits turn headers to an opted-in local Viewer: %s %s retry %s",
+	async (mode, surface, retryStatus) => {
+		vi.stubEnv("CODEMEM_INJECT_SURFACE", surface);
+		vi.stubEnv("CODEMEM_VIEWER_HOST", mode === "remote" ? "192.0.2.1" : "127.0.0.1");
+		const runtime = await fixture();
+		const posts = [];
+		const delayed = Promise.withResolvers();
+		fetch.mockImplementation(async (_url, init) => {
+			if (init.method === "GET")
+				return {
+					...response(compatibleProfile()),
+					headers: new Headers(mode === "disabled" ? {} : { "X-Codemem-Training": "turn" }),
+				};
+			const body = JSON.parse(init.body);
+			posts.push({ body, headers: init.headers });
+			if (body.action === "cache_reuse") await delayed.promise;
+			return response(
+				body.action
+					? { ok: true }
+					: { pack_text: "retrieved context", metrics: { total_items: 1 } },
+			);
+		});
+		const messageId = "msg_test";
+		const turn = async (digest, status = "handed_off") => {
+			const input = {
+				sessionID: "session-sentinel",
+				system: [],
+				messages: [{ id: messageId, role: "user", content: [{ type: "text", text: query }] }],
+			};
+			await transformV2Context(runtime, input, {
+				isActive: () => status !== "failed",
+				suppliedTurn: { messageId, digest: Promise.resolve(digest) },
+			});
+			expect(JSON.stringify(input)).not.toContain(digest);
+			await drain();
+		};
+		await turn("a".repeat(64));
+		await turn("b".repeat(64), retryStatus);
+		delayed.resolve();
+		await drain();
+		const attempts = posts.filter((p) => !p.body.action || p.body.action === "cache_reuse");
+		expect(attempts.map((p) => p.headers["X-Codemem-Message"])).toEqual(
+			mode === "enabled" ? [messageId, messageId] : [undefined, undefined],
+		);
+		const deliveries = posts.filter((p) => p.body.action === "delivery");
+		expect(deliveries.map((p) => p.body.delivery_status)).toEqual(["handed_off", retryStatus]);
+		const retryDigest = retryStatus === "failed" ? "none" : "b".repeat(64);
+		expect(deliveries.map((p) => p.headers["X-Codemem-Supplied"])).toEqual(
+			mode === "enabled" ? ["a".repeat(64), retryDigest] : [undefined, undefined],
+		);
+		expect(deliveries.map((p) => p.body.attempt_id)).toEqual(
+			attempts.map((p) => p.body.attempt?.attempt_id ?? p.body.attempt_id),
+		);
+	},
+);
+
 it("keeps ordinary Viewer context without scheduling a check on an older or opted-out Viewer", async () => {
 	const runtime = await fixture();
 	fetch.mockImplementation(async (_url, init) => {

@@ -1500,10 +1500,26 @@ function appendFreshContext(latestUser, injected, { latestMessageId, sessionID, 
   }
 }
 
-function viewerHeaders(operation, payload) {
+function viewerHeaders(operation, payload, training, host, profile) {
   const headers = { "Content-Type": "application/json" };
   if (operation === "pack" && payload.automatic_context) headers["X-Codemem-Pack"] = "prepare";
+  if (!training || !["127.0.0.1", "::1", "[::1]"].includes(host)) return headers;
+  if (profile.headers?.get?.("X-Codemem-Training") !== "turn") return headers;
+  if (training?.messageId && /^[a-zA-Z0-9_-]{1,512}$/.test(training.messageId)) headers["X-Codemem-Message"] = training.messageId;
+  if (training?.digest) headers["X-Codemem-Supplied"] = training.digest;
   return headers;
+}
+
+function turnRecall(turn, build, reuse, surface) {
+  return {
+    buildInjectedContext: (query, context) => build(query, {
+      ...context,
+      training: turn && turn.messageId === context.requestKey ? { messageId: turn.messageId } : undefined,
+    }),
+    recordCacheReuse: (cached, context) => reuse(cached, {
+      ...context, surface, training: turn && turn.messageId === context.messageId,
+    }),
+  };
 }
 
 function viewerSuccess(body, response) {
@@ -3086,7 +3102,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     spoolMaxEntries: rawEventSpoolMaxEntries,
   });
 
-  const postViewerJson = async ({ url, operation, payload, validate, viewerOnly = false }) => {
+  const postViewerJson = async ({ url, operation, payload, validate, viewerOnly = false, training }) => {
     const timing = { startedAt: performance.now(), stage: "skipped" };
     let signal;
     const finish = createPromptTransportResult({
@@ -3154,7 +3170,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       response = await fetch(url, {
         method: "POST",
         redirect: "manual",
-        headers: viewerHeaders(operation, payload),
+        headers: viewerHeaders(operation, payload, training, viewerHost, profileResponse),
         body: JSON.stringify(payload),
         signal,
       });
@@ -3198,7 +3214,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     return finish(viewerSuccess(body, response), "success", response.status);
   };
 
-  const runPromptPackLedger = async (payload, { viewerOnly = false } = {}) => {
+  const runPromptPackLedger = async (payload, { viewerOnly = false, training } = {}) => {
     const viewerPayload = {
       ...payload,
       db_path: promptPackDbPath,
@@ -3207,6 +3223,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     const httpResult = await postViewerJson({
       url: promptPackLedgerUrl,
       operation: "prompt-pack-ledger",
+      training,
       viewerOnly,
       payload: viewerPayload,
       validate: isValidLedgerHttpPayload,
@@ -3612,21 +3629,19 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       };
     }
     const runPack = async () => {
-      const packArgs = buildPackArgs({
+      const packOptions = {
         query,
         filesModified: sessionContext.filesModified,
         injectLimit,
         injectTokenBudget: requestPackBudget,
-        internalLedger: true,
-      });
+      };
+      const packArgs = buildPackArgs({ ...packOptions, internalLedger: true });
       const httpResult = await postViewerJson({
         url: packUrl,
         operation: "pack",
+        training: context.training,
         payload: buildPackHttpBody({
-          query,
-          filesModified: sessionContext.filesModified,
-          injectLimit,
-          injectTokenBudget: requestPackBudget,
+          ...packOptions,
           projectName: normalizeProjectLabel(process.env.CODEMEM_PROJECT),
           cwd,
           dbPath: promptPackDbPath,
@@ -4504,7 +4519,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       }
     },
     transformMessages: async (input, output, options = {}) => {
-      const delivery = createTransformDelivery(options.deferDeliveryConfirmation === true);
+      const delivery = createTransformDelivery(options.deferDeliveryConfirmation === true, options.suppliedTurn?.digest);
       if (injectSurface === "system" && options.enableSystemSurface !== true) {
         return { applied: false, surface: injectSurface, completeDelivery: delivery.complete };
       }
@@ -4538,7 +4553,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
             ? async (message) => hostNotify({ message, variant: "info" })
             : null,
           resolveInjectQuery,
-          buildInjectedContext,
+          ...turnRecall(options.suppliedTurn, buildInjectedContext, recordCachedPromptPack, injectSurface),
           messageInjectionCache,
           emptyRecallCache,
           injectTokenBudget,
@@ -4549,7 +4564,6 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
           beginFinalization: delivery.beginFinalization,
           compactionInjectionSkips,
           confirmDelivery: delivery.confirm,
-          recordCacheReuse: (cached, context) => recordCachedPromptPack(cached, { ...context, surface: injectSurface }),
           recordSkipped: (reason, sessionID) => {
             const latestMessageID = latestUser ? resolveEntryMessageId(latestUser.entry) : null;
             const requestKey = latestMessageID

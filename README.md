@@ -336,6 +336,10 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > before releasing a replacement. If the turn is disabled while the adapter
 > waits for the replacement, the adapter sends ordinary context instead.
 > The recorder tests both Chat Completions and Responses over local HTTP.
+>
+> Optional turn feedback starts off. When enabled, OpenCode 2 sends the local
+> Viewer the user message ID and a digest of the context Codemem supplied.
+> This identifies the turn for review without sending ratings to the model.
 
 ## How it works
 
