@@ -1,0 +1,270 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	BetterSqliteCoordinatorStore,
+	connectCoordinator,
+} from "./better-sqlite-coordinator-store.js";
+import { sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
+import {
+	CoordinatorProjectSpaceError,
+	PROJECT_SPACE_RECORDS_FEATURE,
+} from "./coordinator-project-space-store.js";
+import type { CoordinatorStore } from "./coordinator-store-contract.js";
+import { D1CoordinatorStore } from "./d1-coordinator-store.js";
+
+const GROUP = "group-a";
+const CURRENT = { sync_features: [PROJECT_SPACE_RECORDS_FEATURE] };
+
+let dir: string;
+let closers: Array<() => void | Promise<void>>;
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "codemem-project-space-"));
+	closers = [];
+});
+
+afterEach(async () => {
+	for (const close of closers) await close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const stores: Array<[string, () => CoordinatorStore]> = [
+	[
+		"SQLite",
+		() => {
+			const store = new BetterSqliteCoordinatorStore(join(dir, "coordinator.sqlite"));
+			closers.push(() => store.close());
+			return store;
+		},
+	],
+	[
+		"D1",
+		() => {
+			const db = connectCoordinator(join(dir, "d1.sqlite"));
+			closers.push(() => db.close());
+			return new D1CoordinatorStore(sqliteD1(db));
+		},
+	],
+];
+
+async function seed(store: CoordinatorStore, presence: Record<string, unknown> = CURRENT) {
+	await store.createGroup(GROUP);
+	for (const deviceId of ["laptop", "studio"]) {
+		await store.enrollDevice(GROUP, {
+			deviceId,
+			fingerprint: (deviceId === "laptop" ? "1" : "2").repeat(64),
+			publicKey: `${deviceId}-public-key`,
+		});
+		await store.upsertPresence({
+			groupId: GROUP,
+			deviceId,
+			addresses: [],
+			ttlS: 300,
+			capabilities: presence,
+		});
+	}
+	for (const [scopeId, deviceId] of [
+		["space-personal", "laptop"],
+		["space-workshop", "studio"],
+	] as const) {
+		await store.createScope({ scopeId, label: scopeId, groupId: GROUP, membershipEpoch: 1 });
+		await store.grantScopeMembership({
+			scopeId,
+			deviceId,
+			effectId: `grant:${scopeId}:${deviceId}`,
+			membershipEpoch: 1,
+		});
+	}
+}
+
+function record(scopeId: string | null, effectId: string, approvedRemotes: string[] = []) {
+	return {
+		groupId: GROUP,
+		projectName: "garden-api",
+		scopeId,
+		approvedRemotes,
+		effectId,
+		actorId: "docs-admin",
+	};
+}
+
+async function refusal(promise: Promise<unknown>): Promise<string> {
+	try {
+		await promise;
+	} catch (error) {
+		if (error instanceof CoordinatorProjectSpaceError) return error.code;
+		throw error;
+	}
+	throw new Error("expected a refusal");
+}
+
+describe.each(stores)("%s coordinator Project-to-Space records", (_name, open) => {
+	it("records a Project's Space, moves it, and logs both changes in order", async () => {
+		const store = open();
+		await seed(store);
+
+		const first = await store.setProjectSpace(
+			record("space-personal", "effect-1", [
+				"example.test/team/garden-api",
+				"example.test/team/garden-api",
+			]),
+		);
+		const moved = await store.setProjectSpace(
+			record("space-workshop", "effect-2", ["example.test/team/garden-api"]),
+		);
+
+		expect(first).toMatchObject({
+			revision: 1,
+			from_scope_id: null,
+			to_scope_id: "space-personal",
+		});
+		expect(first.approved_remotes).toEqual(["example.test/team/garden-api"]);
+		expect(moved).toMatchObject({
+			revision: 2,
+			from_scope_id: "space-personal",
+			to_scope_id: "space-workshop",
+			actor_type: "admin",
+			actor_id: "docs-admin",
+		});
+		expect(await store.listProjectSpaces(GROUP)).toMatchObject([
+			{ project_name: "garden-api", scope_id: "space-workshop", revision: 2 },
+		]);
+		expect(await store.listProjectSpaces(GROUP, ["space-personal"])).toEqual([]);
+		const oldSpace = await store.listProjectSpaceChanges({
+			groupId: GROUP,
+			scopeIds: ["space-personal"],
+		});
+		expect(oldSpace.map((change) => change.revision)).toEqual([1, 2]);
+		expect(
+			await store.listProjectSpaceChanges({
+				groupId: GROUP,
+				scopeIds: ["space-personal"],
+				afterRevision: 1,
+			}),
+		).toMatchObject([{ effect_id: "effect-2" }]);
+	});
+
+	it("removes the record when a Project leaves every Space", async () => {
+		const store = open();
+		await seed(store);
+		await store.setProjectSpace(record("space-personal", "effect-1"));
+
+		const removed = await store.setProjectSpace(record(null, "effect-2"));
+
+		expect(removed).toMatchObject({ from_scope_id: "space-personal", to_scope_id: null });
+		expect(await store.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
+	it("returns the original change when an effect id is replayed with the same request", async () => {
+		const store = open();
+		await seed(store);
+		const first = await store.setProjectSpace(record("space-personal", "effect-1"));
+		await store.setProjectSpace(record("space-workshop", "effect-2"));
+
+		expect(await store.setProjectSpace(record("space-personal", "effect-1"))).toEqual(first);
+		expect(await store.listProjectSpaces(GROUP)).toMatchObject([{ scope_id: "space-workshop" }]);
+		expect(await refusal(store.setProjectSpace(record("space-workshop", "effect-1")))).toBe(
+			"project_space_effect_conflict",
+		);
+	});
+
+	it("refuses unknown Spaces, Spaces in another group, and changes that change nothing", async () => {
+		const store = open();
+		await seed(store);
+		await store.createGroup("group-b");
+		await store.createScope({ scopeId: "space-elsewhere", label: "Elsewhere", groupId: "group-b" });
+
+		expect(await refusal(store.setProjectSpace(record("space-missing", "effect-1")))).toBe(
+			"project_space_scope_not_found",
+		);
+		expect(await refusal(store.setProjectSpace(record("space-elsewhere", "effect-2")))).toBe(
+			"project_space_scope_not_found",
+		);
+		expect(await refusal(store.setProjectSpace(record(null, "effect-3")))).toBe(
+			"project_space_unchanged",
+		);
+		await store.setProjectSpace(record("space-personal", "effect-4"));
+		expect(await refusal(store.setProjectSpace(record("space-personal", "effect-5")))).toBe(
+			"project_space_unchanged",
+		);
+		expect(
+			await store.listProjectSpaceChanges({ groupId: GROUP, scopeIds: ["space-personal"] }),
+		).toHaveLength(1);
+	});
+
+	it("holds a change while a member of an affected Space has not reported record support", async () => {
+		const store = open();
+		await seed(store, { sync_features: ["older_feature"] });
+
+		expect(await refusal(store.setProjectSpace(record("space-personal", "effect-1")))).toBe(
+			"project_space_older_members",
+		);
+		await store.upsertPresence({
+			groupId: GROUP,
+			deviceId: "laptop",
+			addresses: [],
+			ttlS: 300,
+			capabilities: CURRENT,
+		});
+		await store.setProjectSpace(record("space-personal", "effect-1"));
+
+		// The old Space's members count too: studio has not upgraded.
+		expect(await refusal(store.setProjectSpace(record("space-workshop", "effect-2")))).toBe(
+			"project_space_older_members",
+		);
+		expect(await store.listProjectSpaces(GROUP)).toMatchObject([{ scope_id: "space-personal" }]);
+	});
+});
+
+describe.each(stores)("%s coordinator Project-to-Space checks", (_name, open) => {
+	it("ignores stale memberships when holding a change for older members", async () => {
+		const store = open();
+		await seed(store);
+		await store.upsertPresence({ groupId: GROUP, deviceId: "laptop", addresses: [], ttlS: 300 });
+		expect(await refusal(store.setProjectSpace(record("space-personal", "effect-1")))).toBe(
+			"project_space_older_members",
+		);
+
+		// Raising the Space's epoch leaves laptop's row behind, so laptop is no longer a member.
+		await store.updateScope({ scopeId: "space-personal", membershipEpoch: 2 });
+
+		expect(await store.setProjectSpace(record("space-personal", "effect-1"))).toMatchObject({
+			to_scope_id: "space-personal",
+		});
+	});
+
+	it("refuses approved remotes that could carry credentials", async () => {
+		const store = open();
+		await seed(store);
+
+		for (const remote of [
+			"https://user:token@example.test/team/garden-api",
+			"git@example.test:team/garden-api",
+			"example.test/team/garden-api?token=secret",
+			"user@example.test/team/garden-api",
+		]) {
+			expect(
+				await refusal(store.setProjectSpace(record("space-personal", "effect-1", [remote]))),
+			).toBe("invalid_project_space_input");
+		}
+		expect(
+			await store.listProjectSpaceChanges({ groupId: GROUP, scopeIds: ["space-personal"] }),
+		).toEqual([]);
+	});
+
+	it("rejects input the coordinator must not store", async () => {
+		const store = open();
+		await seed(store);
+
+		for (const bad of [
+			{ ...record("space-personal", "effect-1"), projectName: " " },
+			{ ...record("space-personal", ""), effectId: "" },
+			{ ...record("space-personal", "effect-1"), approvedRemotes: ["example.test/a", "nul\0"] },
+			record(null, "effect-1", ["example.test/team/garden-api"]),
+		]) {
+			expect(await refusal(store.setProjectSpace(bad))).toBe("invalid_project_space_input");
+		}
+	});
+});

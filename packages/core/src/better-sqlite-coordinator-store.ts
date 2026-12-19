@@ -15,6 +15,16 @@ import {
 } from "./coordinator-legacy-membership-fence.js";
 import { membershipGrantStatement } from "./coordinator-membership-enrollment.js";
 import type { CoordinatorPeerRemovalLookupInput } from "./coordinator-peer-removal-query.js";
+import {
+	type CoordinatorListProjectSpaceChangesInput,
+	type CoordinatorProjectSpaceChange,
+	type CoordinatorProjectSpaceRecord,
+	type CoordinatorSetProjectSpaceInput,
+	listProjectSpaceChanges,
+	listProjectSpaces,
+	type ProjectSpaceSql,
+	setProjectSpace,
+} from "./coordinator-project-space-store.js";
 import { scopePolicyUpdate } from "./coordinator-scope-policy-update.js";
 /**
  * BetterSqliteCoordinatorStore — SQLite-backed state for the coordinator relay server.
@@ -4200,6 +4210,38 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				 ORDER BY scope_id ASC`)
 			.all(normalizedDeviceId)
 			.map((row) => rowToRecord<CoordinatorScopeMembership>(row));
+	}
+
+	private projectSpaceSql(): ProjectSpaceSql {
+		const db = this.db;
+		return {
+			transaction: async (statements) => {
+				db.transaction(() => {
+					for (const statement of statements) db.prepare(statement.sql).run(...statement.values);
+				}).immediate();
+			},
+			get: async <T>(statement: { sql: string; values: unknown[] }) =>
+				(db.prepare(statement.sql).get(...statement.values) as T | undefined) ?? null,
+			all: async <T>(statement: { sql: string; values: unknown[] }) =>
+				db.prepare(statement.sql).all(...statement.values) as T[],
+		};
+	}
+
+	setProjectSpace(input: CoordinatorSetProjectSpaceInput): Promise<CoordinatorProjectSpaceChange> {
+		return setProjectSpace(this.projectSpaceSql(), input);
+	}
+
+	listProjectSpaces(
+		groupId: string,
+		scopeIds?: readonly string[],
+	): Promise<CoordinatorProjectSpaceRecord[]> {
+		return listProjectSpaces(this.projectSpaceSql(), groupId, scopeIds);
+	}
+
+	listProjectSpaceChanges(
+		input: CoordinatorListProjectSpaceChangesInput,
+	): Promise<CoordinatorProjectSpaceChange[]> {
+		return listProjectSpaceChanges(this.projectSpaceSql(), input);
 	}
 
 	async listScopeMembershipAuditEvents(
