@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import { gitIdentity } from "./learning-checkout-discovery.js";
 import { beginSuppliedTurn } from "./learning-supplied-turn.js";
+import type { TrainingMode } from "./learning-training-sample.js";
+import { beginTurnFeedback } from "./learning-turn-feedback.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import type { RetrievalLedgerWriteOutcome } from "./retrieval-ledger.js";
 
@@ -8,6 +11,62 @@ type Bind = NonNullable<ReturnType<typeof beginSuppliedTurn>>;
 type Receipt = NonNullable<ReturnType<Bind>>;
 type Projection = Parameters<Receipt["released"]>[0];
 type Pending = { receipt?: Receipt; finish: Receipt["finish"]; expires: number };
+type Turn = { sessionId: string; messageId: string };
+type Change = Parameters<ReturnType<typeof beginTurnFeedback>["rate"]>[1];
+export type TrainingOperation =
+	| Parameters<ReturnType<typeof beginTurnFeedback>["history"]>[0]
+	| { kind: "trainingPreferences" }
+	| { kind: "setTraining"; binding: string; enabled: boolean; mode?: TrainingMode }
+	| ({ kind: "listTurn"; sampleBinding?: string } & Turn)
+	| ({ kind: "rateTurn" } & Turn & Change);
+
+function trainingPreference(
+	store: PackDeliveryStore,
+	operation: Extract<TrainingOperation, { kind: "trainingPreferences" | "setTraining" }>,
+	refresh: () => Promise<void>,
+) {
+	// One preference for the whole store, including before checkout discovery.
+	const api = beginTurnFeedback(store, "local-training");
+	if (operation.kind === "trainingPreferences") return api.preferences();
+	const before = api.preferences();
+	const next = api.preferences(operation);
+	if (next && next.version !== before?.version) void refresh().catch(() => undefined);
+	return next;
+}
+
+function turnReview(
+	store: PackDeliveryStore,
+	root: string,
+	signal: AbortSignal,
+	repository: () => string | undefined,
+	refresh: () => Promise<void>,
+) {
+	return (owner: PackDeliveryStore, operation: TrainingOperation) => {
+		if (owner !== store || signal.aborted) return null;
+		if (operation.kind === "trainingPreferences" || operation.kind === "setTraining") {
+			return trainingPreference(store, operation, refresh);
+		}
+		if (!("sessionId" in operation))
+			return beginTurnFeedback(store, "local-training").history(operation);
+		const identity = repository();
+		if (!identity) return null;
+		const api = beginTurnFeedback(store, identity);
+		const turn = { location: root, sessionId: operation.sessionId, messageId: operation.messageId };
+		if (operation.kind === "rateTurn") return api.rate(turn, operation) ? { saved: true } : null;
+		const result = api.review(turn, operation.sampleBinding);
+		const targets = result.targets.map(
+			({ target, version, attemptId, excerpt, claim, rating }) => ({
+				target,
+				version,
+				attemptId,
+				excerpt,
+				replacement: !!claim?.replacement,
+				rating,
+			}),
+		);
+		return { targets, suggested: result.suggested };
+	};
+}
 
 function recentTurns() {
 	const pending = new Map<string, Pending>();
@@ -92,6 +151,8 @@ export function createTurnHost(store: PackDeliveryStore, root: string, signal: A
 	function enabled(owner: PackDeliveryStore) {
 		return owner === store && !!repository && trainingEnabled(store);
 	}
-	return { reset, refresh, prepare, retry, released, delivery, enabled };
+	const review = turnReview(store, root, signal, () => repository, refresh);
+	const checkoutDigest = createHash("sha256").update(root).digest("hex");
+	return { reset, refresh, prepare, retry, released, delivery, enabled, review, checkoutDigest };
 }
 export type TurnHost = ReturnType<typeof createTurnHost>;

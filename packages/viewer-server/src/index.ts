@@ -359,7 +359,7 @@ function registerViewerBoundary(
 			"/",
 			accountLearningRoutes(opts.viewerAuthority, (request) => {
 				const store = storeFactory();
-				const result = reviewLearning(store, request);
+				const result = reviewLearning(store, request, opts.turnHost);
 				if (
 					result &&
 					(request.operation.kind === "setAdaptive" ||

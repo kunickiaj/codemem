@@ -1,7 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempDisposableSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createLearningConfirmationMaintenance, MemoryStore, reviewLearning } from "@codemem/core";
+import {
+	buildViewerIdentityTarget,
+	createLearningConfirmationMaintenance,
+	createTurnHost,
+	MemoryStore,
+	reviewLearning,
+} from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginLearningAccess } from "../../../core/src/learning-access.js";
 import { beginLearningReview } from "../../../core/src/learning-review-repository.js";
@@ -32,8 +39,12 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-async function viewer(refreshRecall?: (owner: MemoryStore) => Promise<void>) {
+async function viewer(
+	refreshRecall?: (owner: MemoryStore) => Promise<void>,
+	turnHost?: ReturnType<typeof createTurnHost>,
+) {
 	const app = createApp({
+		turnHost,
 		...(refreshRecall && { supervisedRecall: () => undefined, refreshRecall }),
 		storeFactory: () => store,
 		viewerAuthority,
@@ -55,6 +66,229 @@ async function viewer(refreshRecall?: (owner: MemoryStore) => Promise<void>) {
 			),
 		});
 }
+
+async function trainingClient(turnHost: ReturnType<typeof createTurnHost>) {
+	const post = await viewer(undefined, turnHost);
+	const send = (operation: unknown) => post(operation, null);
+	const read = async (operation: unknown) => {
+		const response = await send(operation);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("Cache-Control")).toBe("no-store");
+		return response.json();
+	};
+	return { send, read };
+}
+
+async function captureEmptyTurn(
+	turnHost: ReturnType<typeof createTurnHost>,
+	cwd: string,
+	message = "msg_one",
+) {
+	const app = createApp({
+		turnHost,
+		storeFactory: () => store,
+		viewerAuthority,
+		accountLink: viewerAuthority,
+	});
+	const response = await app.request(`${origin}/api/pack`, {
+		method: "POST",
+		headers: { host, "Content-Type": "application/json", "X-Codemem-Message": message },
+		body: JSON.stringify({
+			cwd,
+			context: "fixture",
+			db_path: store.dbPath,
+			identity_target: buildViewerIdentityTarget(),
+			attempt: {
+				attempt_id: crypto.randomUUID(),
+				request_id: crypto.randomUUID(),
+				source: "opencode",
+				source_session_id: "ses_one",
+			},
+			automatic_context: { source: "opencode", host_session_id: "ses_one" },
+		}),
+	});
+	expect(response.status).toBe(200);
+}
+
+async function checkHistoryPages(
+	host: ReturnType<typeof createTurnHost>,
+	root: string,
+	oldest: string,
+	foreign: string,
+) {
+	const { send, read } = await trainingClient(host);
+	const history = { kind: "trainingHistory" };
+	for (let index = 0; index < 20; index++) await captureEmptyTurn(host, root, `msg_extra_${index}`);
+	const first = await read(history);
+	expect(first.attempts).toHaveLength(20);
+	const cursor = first.attempts[19];
+	expect(first.next).toBe(cursor.anchor);
+	const older = { ...history, before: first.next };
+	const last = await read(older);
+	expect(last.attempts).toEqual([expect.objectContaining({ anchor: oldest })]);
+	expect(last.next).toBeNull();
+	expect(JSON.stringify([first, last])).not.toContain(foreign);
+	await read({
+		kind: "eraseTraining",
+		binding: first.binding,
+		anchor: cursor.anchor,
+		token: cursor.token,
+	});
+	expect((await send(older)).status).toBe(409);
+	expect((await send({ ...history, before: foreign })).status).toBe(409);
+}
+
+it("keeps the global switch but isolates turns and controls after a persisted owner change", async () => {
+	using directory = mkdtempDisposableSync(join(tmpdir(), "viewer-owner-"));
+	const root = realpathSync(directory.path);
+	execFileSync("git", ["init", "-q", root]);
+	const lifetime = new AbortController();
+	const host = createTurnHost(store, root, lifetime.signal);
+	const { send, read } = await trainingClient(host);
+	const initial = await read({ kind: "trainingPreferences" });
+	const active = await read({ kind: "setTraining", enabled: true, binding: initial.binding });
+	await vi.waitFor(() => expect(host.enabled(store)).toBe(true));
+	await captureEmptyTurn(host, root);
+	const turn = { kind: "listTurn", sessionId: "ses_one", messageId: "msg_one" };
+	const { targets } = await read(turn);
+	const change = {
+		...turn,
+		kind: "rateTurn",
+		target: targets[0].target,
+		version: 0,
+		action: "missing",
+	};
+	await read(change);
+	const history = await read({ kind: "trainingHistory" });
+	expect(history.attempts).toHaveLength(1);
+	store.onIdentityChanged(() => void host.refresh());
+	store.db
+		.prepare(`INSERT INTO actors(actor_id,display_name,is_local,status,created_at,updated_at)
+	VALUES ('second-owner','Second owner',1,'active',?,?)`)
+		.run(now, now);
+	vi.stubEnv("CODEMEM_ACTOR_ID", "second-owner");
+	expect(store.refreshPersistedLocalIdentity("second-owner")).toBe(true);
+	expect(host.enabled(store)).toBe(false);
+	await vi.waitFor(() => expect(host.enabled(store)).toBe(true));
+	expect(await read({ kind: "trainingPreferences" })).toMatchObject({
+		enabled: true,
+		binding: expect.not.stringMatching(active.binding),
+	});
+	expect(
+		(await send({ kind: "setTraining", enabled: false, binding: active.binding })).status,
+	).toBe(409);
+	expect(await read(turn)).toEqual({ targets: [] });
+	expect((await read({ kind: "trainingHistory" })).attempts).toEqual([]);
+	const { anchor, token } = history.attempts[0];
+	expect(
+		(await send({ kind: "eraseTraining", anchor, token, binding: history.binding })).status,
+	).toBe(409);
+	expect((await send({ ...change, version: 1, action: "undo" })).status).toBe(409);
+	await captureEmptyTurn(host, root);
+	const current = await read(turn);
+	expect(current.targets).toHaveLength(1);
+	expect(current.targets[0].target).not.toBe(change.target);
+	expect(current.targets[0].rating).toBeNull();
+	await checkHistoryPages(host, root, current.targets[0].target, anchor);
+	lifetime.abort();
+});
+
+it("refreshes training without restart and isolates ratings by turn, version and owner", async () => {
+	using directory = mkdtempDisposableSync(join(tmpdir(), "viewer-training-"));
+	const root = realpathSync(directory.path);
+	execFileSync("git", ["init", "-q", root]);
+	const lifetime = new AbortController();
+	const host = createTurnHost(store, root, lifetime.signal);
+	const { send, read } = await trainingClient(host);
+	const second = await trainingClient(host);
+	const initial = await read({ kind: "trainingPreferences" });
+	expect(initial.enabled).toBe(false);
+	const enable = { kind: "setTraining", enabled: true, binding: initial.binding };
+	const active = await read(enable);
+	expect((await send(enable)).status).toBe(409);
+	await vi.waitFor(() => expect(host.enabled(store)).toBe(true));
+	await captureEmptyTurn(host, root);
+	const turn = { kind: "listTurn", sessionId: "ses_one", messageId: "msg_one" };
+	const { targets } = await read(turn);
+	expect(targets).toHaveLength(1);
+	expect(targets[0]).toMatchObject({ version: 0, excerpt: null, rating: null });
+	const change = {
+		...turn,
+		kind: "rateTurn",
+		target: targets[0].target,
+		version: 0,
+		action: "missing",
+		correction: "private feedback",
+	};
+	for (const other of [{ sessionId: "ses_other" }, { messageId: "msg_other" }]) {
+		expect(await read({ ...turn, ...other })).toEqual({ targets: [] });
+		expect((await send({ ...change, ...other })).status).toBe(409);
+	}
+	expect(await read(change)).toEqual({ saved: true });
+	expect((await second.send(change)).status).toBe(409);
+	const listed = await second.read(turn);
+	expect(listed.targets[0]).toMatchObject({ rating: "missing", version: 1 });
+	expect(JSON.stringify(listed)).not.toContain("private feedback");
+	expect((await read({ kind: "preferences" })).adaptive.enabled).toBe(false);
+	const off = await read({ kind: "setTraining", enabled: false, binding: active.binding });
+	expect((await send({ ...change, version: 1 })).status).toBe(409);
+	await read({ ...enable, binding: off.binding });
+	await vi.waitFor(() => expect(host.enabled(store)).toBe(true));
+	expect(await read(turn)).toEqual({ targets: [] });
+	expect((await send({ ...change, version: 1 })).status).toBe(409);
+	vi.spyOn(store, "hasCurrentIdentity").mockReturnValue(false);
+	expect((await send(turn)).status).toBe(409);
+	lifetime.abort();
+});
+
+it("undoes across clients and erases retained feedback without reopening controls or deleting the ledger", async () => {
+	using directory = mkdtempDisposableSync(join(tmpdir(), "viewer-history-"));
+	const root = realpathSync(directory.path);
+	execFileSync("git", ["init", "-q", root]);
+	const lifetime = new AbortController();
+	const host = createTurnHost(store, root, lifetime.signal);
+	const { read, send } = await trainingClient(host);
+	const native = await trainingClient(host);
+	const history = { kind: "trainingHistory" };
+	const initial = await read(history);
+	const { binding } = await read({ kind: "setTraining", enabled: true, binding: initial.binding });
+	await vi.waitFor(() => expect(host.enabled(store)).toBe(true));
+	await captureEmptyTurn(host, root);
+	const turn = { sessionId: "ses_one", messageId: "msg_one" };
+	const list = () => native.read({ ...turn, kind: "listTurn" });
+	const target = (await list()).targets[0].target;
+	const change = {
+		...turn,
+		kind: "rateTurn",
+		target,
+		action: "missing",
+		correction: "private feedback",
+	};
+	await native.read({ ...change, version: 0 });
+	const page = await read(history);
+	expect(JSON.stringify(page)).not.toMatch(/private feedback|ses_one|msg_one|claim_json/);
+	const { anchor, token, ratings } = page.attempts[0];
+	expect(ratings).toEqual([{ target, rating: "missing" }]);
+	const undo = { kind: "undoTraining", binding, anchor, token, target };
+	await read(undo);
+	expect((await list()).targets[0]).toMatchObject({ rating: null, version: 2 });
+	await native.read({ ...change, version: 2 });
+	expect((await send(undo)).status).toBe(409);
+	expect((await send({ kind: "eraseTraining", binding, anchor, token })).status).toBe(409);
+	await read({ kind: "setTraining", enabled: false, binding });
+	const retained = await read(history);
+	expect(retained.attempts[0].active).toBe(false);
+	const updated = { binding: retained.binding, anchor, token: retained.attempts[0].token };
+	expect((await send({ ...undo, ...updated })).status).toBe(409);
+	expect((await send({ ...history, owner: "other" })).status).toBe(400);
+	store.db.pragma("foreign_keys=OFF");
+	store.db.exec("UPDATE retrieval_attempts SET retention_pinned=1");
+	await read({ kind: "eraseTraining", ...updated });
+	expect((await read(history)).attempts).toEqual([]);
+	expect(store.db.prepare("SELECT * FROM local_training_feedback").all()).toEqual([]);
+	expect(store.db.prepare("SELECT count(*) FROM retrieval_attempts").pluck().get()).toBe(1);
+	lifetime.abort();
+});
 
 it("accepts only explicit comparison ratings and hides unavailable proposals", async () => {
 	const post = await viewer();

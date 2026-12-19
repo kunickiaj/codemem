@@ -117,11 +117,48 @@ const operation = z.discriminatedUnion("kind", [
 const repositoryIdentity = z
 	.string()
 	.refine((value) => value.trim().length > 0 && !/[\0\p{Cs}]/u.test(value));
+const historySnapshot = { binding: handle, anchor: z.uuid(), token: handle };
+const turn = {
+	sessionId: z.string().regex(/^[a-zA-Z0-9_-]{1,512}$/),
+	messageId: z.string().regex(/^[a-zA-Z0-9_-]{1,512}$/),
+};
 const requestSchema = z.union([
 	z.strictObject({ repositoryIdentity, operation }),
 	z.strictObject({
 		operation: z.discriminatedUnion("kind", [
 			z.strictObject({ kind: z.literal("preferences") }),
+			z.strictObject({ kind: z.literal("trainingPreferences") }),
+			z.strictObject({ kind: z.literal("trainingHistory"), before: z.uuid().optional() }),
+			z.strictObject({ kind: z.literal("undoTraining"), ...historySnapshot, target: z.uuid() }),
+			z.strictObject({ kind: z.literal("eraseTraining"), ...historySnapshot }),
+			z.strictObject({
+				kind: z.literal("setTraining"),
+				binding: handle,
+				enabled: z.boolean(),
+				mode: z.enum(["off", "on_demand", "active", "intensive"]).optional(),
+			}),
+			z.strictObject({ kind: z.literal("listTurn"), ...turn, sampleBinding: handle.optional() }),
+			z.strictObject({
+				kind: z.literal("rateTurn"),
+				...turn,
+				target: z.uuid(),
+				version: z.number().int().nonnegative(),
+				action: z.enum([
+					"useful",
+					"irrelevant",
+					"wrong",
+					"outdated",
+					"incorrect_replacement",
+					"missing",
+					"skip",
+					"undo",
+				]),
+				correction: z
+					.string()
+					.max(2000)
+					.refine((value) => !!value.trim() && !/[\0\p{Cs}]/u.test(value))
+					.optional(),
+			}),
 			z.strictObject({
 				kind: z.literal("setCorrections"),
 				binding: handle,
@@ -165,7 +202,9 @@ async function readLearningRequest(request: Request): Promise<LearningRequest | 
 	const { kind } = parsed.data.operation;
 	if (
 		payload.byteLength > 8192 &&
-		!["previewPassage", "confirmPassage", "previewSource", "confirmSource"].includes(kind)
+		!["previewPassage", "confirmPassage", "previewSource", "confirmSource", "rateTurn"].includes(
+			kind,
+		)
 	)
 		return null;
 	return parsed.data;

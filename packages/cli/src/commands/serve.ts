@@ -1538,7 +1538,8 @@ export function createSavedViewerRecall(
 			listening = true;
 			const unsubscribe = store.onIdentityChanged(() => {
 				retire();
-				turnHost.reset();
+				// Refresh clears pending captures synchronously before discovering the new owner.
+				void turnHost.refresh().catch(() => {});
 			});
 			signal.addEventListener("abort", unsubscribe, { once: true });
 			void turnHost.refresh().catch(() => {});
