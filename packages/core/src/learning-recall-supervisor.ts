@@ -131,7 +131,13 @@ async function prepareHost(
 	signal: AbortSignal,
 	schedule: Schedule,
 	workflow?: Workflow,
-	prepare: typeof prepareReplay = prepareReplay,
+	{
+		prepare = prepareReplay,
+		retryMissing = false,
+	}: {
+		prepare?: typeof prepareReplay;
+		retryMissing?: boolean;
+	} = {},
 ) {
 	const delivery = beginLearningDelivery(store);
 
@@ -157,7 +163,7 @@ async function prepareHost(
 	lifetime.addEventListener("abort", () => cancel?.(), { once: true });
 
 	function scheduleNext() {
-		if (!prepared || lifetime.aborted) return;
+		if (lifetime.aborted || !activeBinding || (!prepared && !retryMissing)) return;
 		const attempt = revision;
 		cancel = schedule(45_000, async () => {
 			if (attempt !== revision || lifetime.aborted) return;
@@ -169,7 +175,11 @@ async function prepareHost(
 			const next = await prepare(store, root, lifetime, pin).catch(() => undefined);
 			// An intervening Viewer refresh owns both the evidence and its timer.
 			if (attempt !== revision || lifetime.aborted) return;
-			prepared = binding() === activeBinding ? next : undefined;
+			if (binding() !== activeBinding) {
+				prepared = undefined;
+				return;
+			}
+			prepared = next;
 			scheduleNext();
 		});
 	}
@@ -247,14 +257,10 @@ export async function prepareLocalWorkflowRelease(
 ) {
 	const lifetime = AbortSignal.any([signal, suppression]);
 	if (lifetime.aborted) return;
-	const { read, refresh } = await prepareHost(
-		store,
-		root,
-		lifetime,
-		schedule,
-		undefined,
-		discoverLocalReplay,
-	);
+	const { read, refresh } = await prepareHost(store, root, lifetime, schedule, undefined, {
+		prepare: discoverLocalReplay,
+		retryMissing: true,
+	});
 	return {
 		...releaseChannel(store, root, read, suppression, { requireCurrentSelection: true }),
 		refresh,
