@@ -3138,14 +3138,19 @@ function expectReleaseCounts(
 	});
 }
 
-async function supervisedTurn(app: ReturnType<typeof createApp>, root: string, session: string) {
-	const probe = replayProbes[0];
+async function supervisedTurn(
+	app: ReturnType<typeof createApp>,
+	root: string,
+	session: string,
+	probe: { prompt: string; project: string; limit?: number } = replayProbes[0],
+) {
 	const response = await app.request(`${origin}/api/pack`, {
 		method: "POST",
 		headers: { host, origin, "Content-Type": "application/json" },
 		body: JSON.stringify({
 			context: probe.prompt,
 			project: probe.project,
+			limit: probe.limit,
 			token_budget: 512,
 			cwd: root,
 			db_path: store.dbPath,
@@ -3179,27 +3184,27 @@ function rememberWorkflow(project: string | null, identity: string, value: strin
 	);
 }
 
+function workflowConsent() {
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
+	const offer = readAdaptivePreference();
+	if (!("subscription" in offer) || !offer.subscription || !("consent" in offer.subscription))
+		throw new Error("Missing subscription offer");
+	return {
+		kind: "setAdaptive",
+		enabled: true,
+		binding: offer.binding,
+		consent: offer.subscription.consent,
+	} as const;
+}
+
 async function compareOrdinaryWorkflow(
 	root: string,
 	identity: string,
 	project = resolveProject(root),
 ) {
 	vi.useFakeTimers();
-	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
-	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
 	const { compare } = mockScheduledComparison("current");
-	const delivery = beginLearningDelivery(store);
-	const offer = readAdaptivePreference();
-	if (!("subscription" in offer) || !offer.subscription || !("consent" in offer.subscription))
-		throw new Error("Missing subscription offer");
-	expect(
-		delivery.preferences({
-			kind: "setAdaptive",
-			enabled: true,
-			binding: offer.binding,
-			consent: offer.subscription.consent,
-		})?.adaptive.enabled,
-	).toBe(true);
 	const worker = createProjectLearningMaintenance(store, {
 		subscriptionComparisons: true,
 		launchDirectory: root,
@@ -3227,6 +3232,7 @@ async function ordinaryViewerWorkflow(project?: string) {
 	const controller = new AbortController();
 	const identity = await gitIdentity(root, controller.signal);
 	if (!identity) throw new Error("Missing repository");
+	expect(beginLearningDelivery(store).preferences(workflowConsent())?.adaptive.enabled).toBe(true);
 	const earlier = await compareOrdinaryWorkflow(root, identity, project);
 	const pin = {
 		root,
@@ -3418,6 +3424,64 @@ it.each(["recover", "opt-out", "abort"])(
 	},
 	15000,
 );
+
+it("applies Viewer consent to new worker evidence in an existing session", async () => {
+	vi.useRealTimers();
+	store.close();
+	store = open("session.sqlite");
+	const { root, commit } = createWorkflowRepository(directory);
+	commit("false");
+	const lifetime = new AbortController();
+	const identity = await gitIdentity(root, lifetime.signal);
+	if (!identity) throw new Error("Missing repository");
+	const consent = workflowConsent();
+	const release = await prepareLocalWorkflowRelease(store, root, {
+		signal: lifetime.signal,
+		suppression: new AbortController().signal,
+	});
+	if (!release) throw new Error("Missing host");
+	try {
+		const refreshRecall = vi.fn(release.refresh);
+		const app = createApp({
+			storeFactory: () => store,
+			viewerAuthority,
+			accountLink: viewerAuthority,
+			supervisedRecall: release.snapshot,
+			refreshRecall,
+		});
+		const post = await learningClient("installation", app);
+		const session = randomUUID();
+		const retrieve = () =>
+			supervisedTurn(app, root, session, {
+				prompt: "CI job shards true",
+				project: "engine",
+				limit: 1,
+			});
+		await retrieve();
+		expect(release.select(session)).toBeUndefined();
+		await post(consent);
+		expect(refreshRecall).toHaveBeenCalledExactlyOnceWith(store);
+		await refreshRecall.mock.results[0].value;
+		const earlier = await compareOrdinaryWorkflow(root, identity, "engine");
+		const pack = await retrieve();
+		expect(pack.item_ids).toEqual([earlier]);
+		const digest = createHash("sha256")
+			.update(injection.wrapInjectedContext(pack.pack_text.trim()))
+			.digest("hex");
+		expect(release.select(session)?.release(digest)).toContain("continue-on-error to false");
+		expect((await retrieve()).pack_text).toBe(pack.pack_text);
+		const pending = release.select(session);
+		if (!pending) throw new Error("Missing pending turn");
+		await post({ kind: "setAdaptive", enabled: false, binding: readAdaptivePreference().binding });
+		expect(pending.release(digest)).toBeUndefined();
+		expect(release.diagnostics()).toMatchObject({ replacement: 1, digestMismatch: 0 });
+		expect((await retrieve()).item_ids).toEqual([earlier]);
+		expect(release.select(session)).toBeUndefined();
+		expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
+	} finally {
+		lifetime.abort();
+	}
+}, 15000);
 
 it("keeps ordinary Viewer HTTP recall intact when a workflow observer rejects", async () => {
 	const { pin, controller, earlier } = await ordinaryViewerWorkflow();
