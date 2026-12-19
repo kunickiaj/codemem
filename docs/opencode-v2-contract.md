@@ -249,6 +249,11 @@ replaced requests alone.
 
 ## Supervised checkout discovery
 
+The adapter can associate a fresh Viewer injection with its ledger attempt
+after the context transform completes. It keeps that ID out of the model
+context. Cached retries and CLI fallback cannot supply a fresh Viewer attempt.
+The ID alone grants no permission to replace guidance.
+
 The standard plugin does not run checkout discovery. A supervised evaluation
 can pass `checkoutViaViewer: true` to the adapter to use an enabled viewer
 at `127.0.0.1` or `::1`. An explicit `createCheckoutShadow` factory takes
