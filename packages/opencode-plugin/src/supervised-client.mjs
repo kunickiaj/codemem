@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin";
 import { createOpenCodeV2Adapter } from "../.opencode/lib/opencode-v2-adapter.js";
+import { socketHttpRecall } from "../.opencode/lib/recall-socket.js";
 
 // Loaded explicitly by a disposable host, never by the installed plugin.
 export default Plugin.define({
@@ -11,6 +12,17 @@ export default Plugin.define({
 			!/^\/supervised\/[a-f0-9-]{36}$/.test(url.pathname))
 			throw new Error("Expected a disposable loopback recorder");
 		const lifetime = new AbortController();
+		const path = process.env.CODEMEM_TEST_RECALL_SOCKET;
+		if (path) {
+			const supervisedHttpRecall = socketHttpRecall({
+				endpoint: `${url.origin}/chat/completions`, path, signal: lifetime.signal,
+			});
+			const cleanup = await createOpenCodeV2Adapter({ supervisedHttpRecall })(ctx);
+			return async () => {
+				lifetime.abort();
+				await cleanup();
+			};
+		}
 		const directory = ctx.location.directory;
 		async function exchange(sessionID, headers = {}) {
 			if (ctx.location.directory !== directory) return {};
