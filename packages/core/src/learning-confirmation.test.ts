@@ -2100,12 +2100,17 @@ function stageSchedule(
 }
 
 function scheduleSources(repository: string, scenario: string, id: number) {
-	if (scenario !== "changed") return [id];
+	if (scenario !== "changed" && scenario !== "narrative") return [id];
+	const fact = "The release checklist includes a signed archive.";
 	const retained = memory({
 		repository,
 		title: "Release checklist archive",
-		text: "The release checklist includes a signed archive.",
+		text: scenario === "narrative" ? `- ${fact}` : fact,
 	});
+	if (scenario === "narrative")
+		store.db
+			.prepare("UPDATE memory_items SET facts=?,narrative=NULL WHERE id=?")
+			.run(JSON.stringify([fact]), retained.id);
 	return [id, retained.id];
 }
 

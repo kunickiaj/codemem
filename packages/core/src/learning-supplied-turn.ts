@@ -24,6 +24,12 @@ function contextDigest(text: string) {
 	return digest(`[codemem context]\n${text.trim()}`);
 }
 
+function bodySeparator(memory: NonNullable<ReturnType<Read["memory"]>>) {
+	if (memory.narrative) return "\n";
+	// formatItem separates the facts block from the header even without a narrative.
+	return memory.facts ? "\n\n" : " - ";
+}
+
 // Match complete standard renderings within the renderer's own attribution spans.
 // Compact summaries and text quoted by other memories cannot identify a claim.
 function ordinaryClaims(read: Read, pack: PackArtifacts["response"]): Claims {
@@ -36,7 +42,7 @@ function ordinaryClaims(read: Read, pack: PackArtifacts["response"]): Claims {
 		const structured = memory.narrative || memory.facts;
 		const body = memory.body_text;
 		if (!body?.trim()) continue;
-		const expected = structured ? `${header}\n${body}` : `${header} - ${body}`;
+		const expected = `${header}${bodySeparator(memory)}${body}`;
 		if (!spans.some(({ start, end }) => pack.pack_text.slice(start, end) === expected)) continue;
 		if (!structured) {
 			claims.push({ selected, field: "body_text", start: 0, end: body.length, excerpt: body });
