@@ -15,9 +15,9 @@ const disposeLateRegistration = (registrationTask) => {
     });
 };
 
-const registerWithinTimeout = async (context, handlers, timeoutMs) => {
+export const registerWithinTimeout = async (context, definition, handlers, timeoutMs) => {
   const registrationTask = Promise.resolve().then(() =>
-    context.rpc.register(CodememNotifications, handlers)
+    context.rpc.register(definition, handlers)
   );
   let timeout;
   const timeoutTask = new Promise((resolve) => {
@@ -71,6 +71,7 @@ export const registerV2NotificationBridge = async (context, options = {}) => {
   );
   const registration = await registerWithinTimeout(
     context,
+    CodememNotifications,
     { drain: async () => ({ notices: backlog.drain() }) },
     registrationTimeoutMs
   );

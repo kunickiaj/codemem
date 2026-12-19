@@ -10,3 +10,4 @@ export interface CodememNotification {
 
 export declare const CODEMEM_NOTIFICATION_RPC_ID: "codemem.notifications";
 export declare const CodememNotifications: Rpc.PortableDefinition;
+export declare const CodememFeedback: Rpc.PortableDefinition;

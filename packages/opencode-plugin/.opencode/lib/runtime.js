@@ -36,6 +36,7 @@ import {
   MAX_MESSAGE_INJECTION_CACHE_ENTRIES,
   setSessionMessageInjectionCacheEntry,
 } from "./recall-lifecycle.js";
+import { viewerFeedback } from "./v2-feedback.js";
 import { viewerContextRelease, viewerPackRelease } from "./viewer-pack-release.js";
 
 const TRUTHY_VALUES = ["1", "true", "yes"];
@@ -2505,6 +2506,7 @@ const resolveViewerDatabase = (cwd, dbPath) => {
 };
 
 const viewerRecallTools = ({ enabled, packUrl, host, port, dbPath, identityTarget }) => ({
+  reviewTurn: enabled && viewerFeedback(packUrl, (profile) => viewerProfileFailureKind(profile, dbPath, identityTarget) === null),
   releaseViewerContext: (release, signal) => enabled && viewerContextRelease({ packUrl, dbPath, identityTarget }, release, signal),
   createViewerRecall: (endpoint, signal) => enabled && viewerPackRelease({ packUrl, dbPath, identityTarget }, endpoint, signal),
   createCheckoutShadow: (location) => enabled && viewerCheckoutShadow({

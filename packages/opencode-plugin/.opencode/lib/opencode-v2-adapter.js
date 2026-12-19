@@ -13,6 +13,7 @@ import {
 } from "./memory-tools.js";
 import { addCallerToPooledMcpTools, createCallSequence } from "./pooled-mcp-caller.js";
 import { createCodememRuntime } from "./runtime.js";
+import { registerFeedback } from "./v2-feedback.js";
 import { bindViewerRequests, registerHttpRecall } from "./v2-http-recall.js";
 import { registerV2NotificationBridge } from "./v2-notification-bridge.js";
 import { readV2SessionOwnership } from "./v2-session-location.js";
@@ -1170,6 +1171,10 @@ const activateAdapter = async (context, runtime, registrations, options) => {
     }
     registrations.push(await registerCaptureHook(context, state, options));
     registrations.push(...(await registerV2Tools(context, runtime, () => state.active)));
+    if (options.viewerContextRecall) {
+      const feedback = await registerFeedback(context, state, checkoutLocation(context));
+      if (feedback) registrations.push(feedback);
+    }
     state.eventTask = consumeEvents(context, state, options);
   } catch (error) {
     await rollBackActivation(state, options);

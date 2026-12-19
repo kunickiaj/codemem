@@ -418,6 +418,77 @@ describe("ordinary context during supervised Viewer delivery", () => {
 	});
 });
 
+it("keeps exact-turn feedback out of tools, events and the notification drain", async () => {
+	const fixture = makeContext();
+	const runtime = makeRuntime();
+	const reviewTurn = vi.fn(async () => ({ targets: [{ excerpt: "private excerpt" }] }));
+	const emit = vi.fn();
+	const dispose = vi.fn();
+	type Handler = (input: object, call: { signal: AbortSignal }) => Promise<unknown>;
+	const services: Record<string, Record<string, Handler>> = {};
+	Object.assign(fixture.context, {
+		rpc: {
+			register: async ({ id }: { id: string }, handlers: Record<string, Handler>) => {
+				services[id] = handlers;
+				return { dispose, events: { emit } };
+			},
+		},
+	});
+	const cleanup = await adapter.createOpenCodeV2Adapter({
+		viewerContextRecall: true,
+		createRuntime: async () => ({ ...runtime, reviewTurn }),
+	})(fixture.context);
+	const feedback = services["codemem.feedback"];
+	const drain = services["codemem.notifications"]?.drain;
+	if (!feedback?.listTurn || !drain) throw new Error("Missing RPC registration");
+	const call = { signal: new AbortController().signal };
+	const turn = { sessionId: "ses_one", messageId: "msg_one" };
+	try {
+		expect(Object.keys(feedback).sort()).toEqual([
+			"listTurn",
+			"rateTurn",
+			"setTraining",
+			"trainingPreferences",
+		]);
+		expect(await feedback.listTurn({ ...turn, messageId: " " }, call)).toEqual({
+			unavailable: true,
+		});
+		fixture.context.session.get.mockResolvedValueOnce({
+			id: turn.sessionId,
+			projectID: "other",
+			location: fixture.context.location,
+		});
+		expect(await feedback.listTurn(turn, call)).toEqual({ unavailable: true });
+		expect(reviewTurn).not.toHaveBeenCalled();
+		expect(await feedback.listTurn(turn, call)).toEqual({
+			targets: [{ excerpt: "private excerpt" }],
+		});
+		expect(reviewTurn).toHaveBeenCalledWith(
+			{ kind: "listTurn", ...turn },
+			expect.objectContaining({ directory: fixture.context.location.directory }),
+		);
+		reviewTurn.mockImplementationOnce(async () => {
+			fixture.context.location.directory = "/other";
+			return { targets: [{ excerpt: "private excerpt" }] };
+		});
+		expect(await feedback.listTurn(turn, call)).toEqual({ unavailable: true });
+		expect(await drain({}, call)).toEqual({ notices: [] });
+		expect(fixture.addedTools).toEqual([]);
+		for (const spy of [
+			emit,
+			runtime.handleEvent,
+			runtime.handleToolResult,
+			runtime.transformMessages,
+			runtime.reportDiagnostic,
+		])
+			expect(spy).not.toHaveBeenCalled();
+	} finally {
+		await cleanup();
+	}
+	expect(dispose).toHaveBeenCalledTimes(2);
+	expect(await feedback.listTurn(turn, call)).toEqual({ unavailable: true });
+});
+
 describe("Viewer corrections during context preparation", () => {
 	async function setup(surface: string) {
 		const fixture = makeContext();

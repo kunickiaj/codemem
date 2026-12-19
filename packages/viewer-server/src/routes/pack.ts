@@ -543,11 +543,14 @@ async function handleLedgerRequest(c: Context, getStore: StoreFactory, options: 
 }
 
 function handleProfileRequest(c: Context, getStore: StoreFactory, options: PackOptions) {
+	c.header("Cache-Control", "no-store");
 	try {
 		const store = getStore();
 		if (!store.hasCurrentIdentity()) return c.json(viewerIdentityMismatch(), 409);
 		if (optionalTraining(() => options.turnHost?.enabled(store)))
 			c.header("X-Codemem-Training", "turn");
+		if (options.turnHost && c.req.header("X-Codemem-Checkout") === options.turnHost.checkoutDigest)
+			c.header("X-Codemem-Checkout", "matched");
 		return c.json({
 			service: "codemem-viewer",
 			protocol_version: PROMPT_TRANSPORT_PROTOCOL_RANGE.protocolVersion,

@@ -140,6 +140,26 @@ function trainingViewer(root: string) {
 	return { lifetime, turnHost, fresh, clone, finish, captured };
 }
 
+it("confirms only the launch checkout for native feedback without returning its path", async () => {
+	const lifetime = new AbortController();
+	const turnHost = core.createTurnHost(store, location.root, lifetime.signal);
+	const app = packTransportRoutes(() => store, { turnHost });
+	try {
+		for (const directory of [location.root, location.directory, "/other"]) {
+			const response = await app.request("/api/prompt-pack-profile", {
+				headers: { "X-Codemem-Checkout": createHash("sha256").update(directory).digest("hex") },
+			});
+			expect(response.headers.get("X-Codemem-Checkout")).toBe(
+				directory === location.root ? "matched" : null,
+			);
+			expect(response.headers.get("Cache-Control")).toBe("no-store");
+			expect(await response.text()).not.toContain(location.root);
+		}
+	} finally {
+		lifetime.abort();
+	}
+});
+
 it("binds missing context to the fresh and reused user turn only on the local listener", async () => {
 	using directory = mkdtempDisposableSync(join(tmpdir(), "training-viewer-"));
 	const root = realpathSync(directory.path);
