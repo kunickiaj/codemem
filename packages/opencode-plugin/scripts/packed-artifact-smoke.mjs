@@ -177,6 +177,9 @@ try {
 	assert(tarListing.includes("package/rpc.d.ts"), "Packed artifact is missing rpc.d.ts");
 	assert(tarListing.includes("package/tui.js"), "Packed artifact is missing tui.js");
 	assert(tarListing.includes("package/tui.d.ts"), "Packed artifact is missing tui.d.ts");
+	const entries = new Set(tarListing.split(/\r?\n/));
+	assert(entries.has("package/gui/plugin.toml"), "Packed artifact is missing gui/plugin.toml");
+	assert(entries.has("package/gui/src/init.ts"), "Packed artifact is missing gui/src/init.ts");
 	assert(
 		tarListing.includes("package/.opencode/plugins/codemem.js"),
 		"Packed artifact is missing .opencode/plugins/codemem.js",
@@ -249,6 +252,10 @@ try {
 	const packageJson = JSON.parse(readFileSync(join(installedPackageRoot, "package.json"), "utf8"));
 	assert(packageJson.name === "@codemem/opencode-plugin", "Installed package name mismatch");
 	assert(packageJson.types === "./index.d.ts", "Installed package is missing its type entrypoint");
+	assert(
+		packageJson.exports?.["./gui-experimental"] === "./gui/plugin.toml",
+		"Installed package is missing its Desktop manifest export",
+	);
 	const typeConsumer = join(installDir, "consumer.ts");
 	writeFileSync(
 		typeConsumer,
