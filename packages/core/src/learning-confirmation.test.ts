@@ -1437,8 +1437,34 @@ async function ordinaryWorkflowFixture() {
 	}
 }
 
+it("rejects a foreign Viewer binder and retires the snapshot on cancellation", async () => {
+	const { pin, controller, context } = await ordinaryWorkflowFixture();
+	const snapshot = await prepareViewerWorkflowShadow(store, pin, vi.fn());
+	const bind = snapshot?.();
+	if (!bind) throw new Error("Missing binder");
+	const request = {
+		sessionID: context.hostSessionId,
+		context,
+		attemptId: randomUUID(),
+		cwd: pin.root,
+	};
+	const other = open();
+	try {
+		expect(bind(other, request)).toBeUndefined();
+		expect(bind(store, { ...request, cwd: directory })).toBeUndefined();
+		expect(bind(store, { ...request, sessionID: randomUUID() })).toBeUndefined();
+		controller.abort();
+		expect(bind(store, request)).toBeUndefined();
+		expect(snapshot?.()).toBeUndefined();
+	} finally {
+		other.close();
+	}
+});
+
 it.each([
 	"current",
+	"observer",
+	"cancelled",
 	"session",
 	"checkout",
 	"opt-out",
@@ -1449,8 +1475,11 @@ it.each([
 	"sibling",
 	"competing",
 ])("binds the ordinary workflow shadow to the Viewer attempt: %s", async (scenario) => {
-	const { pin, commit, context, assemble, preflight, repository } = await ordinaryWorkflowFixture();
-	const observe = vi.fn();
+	const { pin, commit, context, assemble, preflight, repository, controller } =
+		await ordinaryWorkflowFixture();
+	const observe = vi.fn(() => {
+		if (scenario === "observer") throw new Error("Observer unavailable");
+	});
 	const snapshot = await prepareViewerWorkflowShadow(store, pin, observe);
 	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
 	const attemptId = randomUUID();
@@ -1469,6 +1498,7 @@ it.each([
 	const outcome = recordPromptPackArtifacts(store.db, metadata, "CI job shards true", {}, pack);
 	expect(outcome).toMatchObject({ ok: true, value: { inserted: true } });
 	if (scenario === "checkout") commit("true");
+	if (scenario === "cancelled") controller.abort();
 	if (scenario === "opt-out") toggleAdaptive();
 	if (scenario === "model")
 		store.db
@@ -1484,7 +1514,7 @@ it.each([
 		record(recordPromptPackArtifacts(store.db, metadata, "CI job shards true", {}, pack), pack);
 	record(outcome, pack);
 	record(outcome, pack);
-	if (scenario === "current" || scenario === "rating") {
+	if (scenario === "current" || scenario === "rating" || scenario === "observer") {
 		expect(observe).toHaveBeenCalledExactlyOnceWith({
 			attemptId,
 			comparisonId: expect.stringMatching(/^[a-f0-9]{64}$/),

@@ -34,12 +34,23 @@ function insertedAttempt(
 	return attempt.attemptId === attemptId && attempt.sourceSessionId === sessionID;
 }
 
+type ShadowProof = { attemptId: string; comparisonId: string; proofId: string };
+type ShadowObserver = (event: ShadowProof) => void | Promise<void>;
+
+async function notifyShadow(observe: ShadowObserver, event: ShadowProof) {
+	try {
+		await observe(event);
+	} catch {
+		// An optional observer must not interrupt ordinary delivery or trigger retries.
+	}
+}
+
 /** The owner supplies the checkout before any Viewer request. Only proof metadata
  * leaves this callback, never a pack or authority to replace ordinary recall. */
 export async function prepareViewerWorkflowShadow(
 	store: PackDeliveryStore,
 	pin: Parameters<typeof prepareLocalWorkflowShadow>[1],
-	observe: (event: { attemptId: string; comparisonId: string; proofId: string }) => void,
+	observe: ShadowObserver,
 ) {
 	const { root, repository, signal } = pin;
 	const project = await prepareLocalWorkflowShadow(store, pin);
@@ -58,7 +69,11 @@ export async function prepareViewerWorkflowShadow(
 				const projection = evaluate(pack, () => project(pack));
 				const candidate = projection?.candidate;
 				if (candidate?.action === "successor" && !signal.aborted) {
-					observe({ attemptId, comparisonId: candidate.id, proofId: candidate.proofId });
+					void notifyShadow(observe, {
+						attemptId,
+						comparisonId: candidate.id,
+						proofId: candidate.proofId,
+					});
 				}
 			};
 		};
