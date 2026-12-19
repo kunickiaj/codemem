@@ -7,6 +7,7 @@ import type {
 	ProjectInventoryProjectViewModel,
 	ProjectsInventoryViewModel,
 } from "../projects-inventory-model";
+import { inventoryColumnCount } from "./project-record-state";
 import {
 	detailFields,
 	firstScopeSelection,
@@ -380,7 +381,7 @@ export function ProjectRowDetails(props: ProjectRowDetailsProps) {
 	);
 	return (
 		<tr className="project-inventory-details-row">
-			<td className="project-inventory-details-cell" colSpan={7}>
+			<td className="project-inventory-details-cell" colSpan={inventoryColumnCount()}>
 				<details
 					className="project-inventory-details"
 					onToggle={(event) => onOpenChange(event.currentTarget.open)}

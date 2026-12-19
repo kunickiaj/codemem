@@ -1,0 +1,112 @@
+import { payloadError, readJsonPayload } from "./internal";
+
+const PATH = "/api/sync/project-records/v1";
+
+export interface ProjectRecord {
+	project_name: string;
+	scope_id: string;
+	approved_remotes: string[];
+	revision: number;
+}
+
+export interface ProjectRecordList {
+	records: ProjectRecord[];
+	scopes: Array<{ scope_id: string; label: string }>;
+}
+
+/**
+ * The Projects tab's records. Without a coordinator there are none. A member without the admin
+ * secret gets the records this device cached, and so does an admin while the coordinator can't
+ * be reached (`stale`).
+ */
+export type ProjectRecordListing =
+	| { coordinator: false }
+	| ({ coordinator: true; admin: boolean; stale?: boolean } & ProjectRecordList);
+
+export interface DetectedRemote {
+	remote: string;
+	memories: number;
+}
+
+type Access = "gains" | "loses";
+
+/** The server's preview of a record change (ADR 0009 Decision 2). */
+export interface ProjectRecordPreview {
+	project_name: string;
+	current: { scope_id: string; approved_remotes: string[]; revision: number } | null;
+	proposed: { scope_id: string | null; approved_remotes: string[] };
+	unchanged: boolean;
+	devices: Array<{
+		device_id: string;
+		name: string | null;
+		access: Access;
+		memories: number | null;
+	}>;
+	people: Array<{ identity_id: string; access: Access; devices: string[] }>;
+	teams: Array<{ team_id: string; name: string; gains: string[]; loses: string[] }>;
+	authors: Array<{
+		device_id: string;
+		name: string | null;
+		memories: number | null;
+		status: "online" | "offline" | "retired";
+	}>;
+	uncounted_devices: Array<{ device_id: string; name: string | null }>;
+	older_clients: Array<{ device_id: string; name: string | null; scope_id: string }>;
+	unknown: string[];
+}
+
+export interface ProjectRecordProposal {
+	projectName: string;
+	scopeId: string | null;
+	approvedRemotes: string[];
+}
+
+/** A failed request, named by the server's error code. */
+export class ProjectRecordError extends Error {}
+
+async function request<T>(path: string, body?: unknown): Promise<T> {
+	const response = await fetch(`${PATH}${path}`, {
+		method: body === undefined ? "GET" : "POST",
+		headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+		body: body === undefined ? undefined : JSON.stringify(body),
+	});
+	const { payload } = await readJsonPayload<T & { error?: string }>(response);
+	if (!response.ok || !payload)
+		throw new ProjectRecordError(payloadError(payload) || "coordinator_unavailable");
+	return payload;
+}
+
+const changeBody = (proposal: ProjectRecordProposal) => ({
+	project_name: proposal.projectName,
+	scope_id: proposal.scopeId,
+	approved_remotes: proposal.approvedRemotes,
+});
+
+export function loadProjectRecords(): Promise<ProjectRecordListing> {
+	return request<ProjectRecordListing>("");
+}
+
+export async function loadDetectedRemotes(projectName: string): Promise<DetectedRemote[]> {
+	const query = new URLSearchParams({ project: projectName });
+	return (await request<{ remotes: DetectedRemote[] }>(`/remotes?${query}`)).remotes;
+}
+
+export async function previewProjectRecord(
+	proposal: ProjectRecordProposal,
+): Promise<ProjectRecordPreview> {
+	return (await request<{ preview: ProjectRecordPreview }>("/preview", changeBody(proposal)))
+		.preview;
+}
+
+/** Writes the previewed change at the revision the preview read. */
+export async function applyProjectRecord(
+	preview: ProjectRecordPreview,
+): Promise<"recorded" | "unchanged"> {
+	const body = {
+		project_name: preview.project_name,
+		scope_id: preview.proposed.scope_id,
+		approved_remotes: preview.proposed.approved_remotes,
+		expected_revision: preview.current?.revision ?? null,
+	};
+	return (await request<{ result: "recorded" | "unchanged" }>("/apply", body)).result;
+}

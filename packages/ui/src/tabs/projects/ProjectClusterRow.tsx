@@ -10,6 +10,12 @@ import type {
 } from "../projects-inventory-model";
 import { ProjectDetailsToggle, ProjectRow, RecipientSummary } from "./ProjectRow";
 import { ProjectClusterMenu } from "./ProjectRowMenu";
+import { ProjectSpaceCell } from "./ProjectSpaceCell";
+import {
+	inventoryColumnCount,
+	inventoryTableClass,
+	spaceColumnShown,
+} from "./project-record-state";
 import { isAssignable, projectDomId, scopeIsAvailable } from "./project-view";
 import { SpaceOptions } from "./SpaceOptions";
 
@@ -20,6 +26,11 @@ interface ProjectClusterRowProps {
 }
 
 /** The most recent session among a group's entries, or null when none has a valid time. */
+/** The record name the group's row shows the Space for: its first entry's. */
+function clusterProjectName(model: ProjectInventoryClusterViewModel): string {
+	return model.projects[0]?.project.project ?? model.label;
+}
+
 function latestSessionAcross(model: ProjectInventoryClusterViewModel): string | null {
 	let latest: string | null = null;
 	let latestMs = Number.NEGATIVE_INFINITY;
@@ -219,6 +230,11 @@ function ClusterHeader(props: ClusterHeaderProps) {
 				</div>
 			</th>
 			<ClusterStats {...props} />
+			<ProjectSpaceCell
+				projectName={clusterProjectName(model)}
+				scopeLabels={props.view.scopeLabels}
+				titleId={titleId}
+			/>
 			<ClusterActions {...props} />
 		</tr>
 	);
@@ -325,7 +341,7 @@ function ClusterDetails(props: ClusterDetailsProps) {
 	const { onOpenChange, open, summary } = props;
 	return (
 		<tr className="project-inventory-details-row project-inventory-cluster-details-row">
-			<td className="project-inventory-details-cell" colSpan={7}>
+			<td className="project-inventory-details-cell" colSpan={inventoryColumnCount()}>
 				<details
 					className="project-inventory-details"
 					onToggle={(event) => onOpenChange(event.currentTarget.open)}
@@ -363,7 +379,7 @@ function ClusterEntries({
 }) {
 	return (
 		<tr className="project-cluster-entries-row" hidden={!model.worktreesOpen}>
-			<td colSpan={7}>
+			<td colSpan={inventoryColumnCount()}>
 				<section
 					aria-label={`Project entries for ${model.label}`}
 					className="project-cluster-entries"
@@ -371,7 +387,7 @@ function ClusterEntries({
 					ref={regionRef}
 					tabIndex={-1}
 				>
-					<table className="project-inventory-table project-entries-table">
+					<table className={inventoryTableClass("project-inventory-table project-entries-table")}>
 						<caption className="sr-only">Project entries for {model.label}</caption>
 						<thead className="sr-only">
 							<tr>
@@ -382,6 +398,7 @@ function ClusterEntries({
 									"Sessions",
 									"Last activity",
 									"Shared with",
+									...(spaceColumnShown() ? ["Space"] : []),
 									"Actions",
 								].map((label) => (
 									<th key={label} scope="col">
@@ -396,6 +413,7 @@ function ClusterEntries({
 										callbacks={callbacks}
 										child
 										clusterKey={model.key}
+										clusterProjectName={clusterProjectName(model)}
 										key={`${project.project.read_only ? "received" : "local"}:${project.key}`}
 										model={project}
 										view={view}

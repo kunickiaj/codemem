@@ -12,6 +12,7 @@ import { showGlobalNotice } from "../lib/notice";
 import { state } from "../lib/state";
 import { openProjectShareFlow, renderProjectShareFlow } from "./project-sharing";
 import { renderProjectInventory as renderProjectInventoryView } from "./projects/ProjectInventory";
+import { refreshProjectRecords } from "./projects/project-record-state";
 import { projectClusterKey } from "./projects/project-view";
 import type {
 	ClusterMappingCheckState,
@@ -1390,6 +1391,8 @@ function renderLoadedProjectPage([result, settings, intentResult]: Awaited<
 	recipientPolicyIntentDisplayReady = intentResult.ok;
 	recipientPolicyIntent = intentResult.ok ? intentResult.intent : emptyRecipientPolicyIntent;
 	renderProjectInventory(result);
+	// The coordinator's records may have changed too, so each inventory load reads them again.
+	void refreshProjectRecords();
 }
 
 function renderLoadedProjectSharing([shareInventory, recipientPolicyReview]: [
