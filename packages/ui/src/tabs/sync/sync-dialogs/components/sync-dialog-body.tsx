@@ -9,8 +9,28 @@ import { AutocompleteInput } from "../../../../components/primitives/autocomplet
 import { DialogCloseButton } from "../../../../components/primitives/dialog-close-button";
 import { TextInput } from "../../../../components/primitives/text-input";
 import { dialogToneClassName, resolveCurrentDialog } from "../internal";
-import type { SyncDialogRequest } from "../types";
+import type { ConfirmDialogRequest, InputDialogRequest, SyncDialogRequest } from "../types";
 import { DuplicatePersonDialogContent } from "./duplicate-person-content";
+
+/** The description, and a confirmation's details listed under it. */
+function DialogDescriptionText({
+	request,
+}: {
+	request: ConfirmDialogRequest | InputDialogRequest;
+}) {
+	const details = request.kind === "confirm" ? (request.details ?? []) : [];
+	if (details.length === 0) return <>{request.description}</>;
+	return (
+		<>
+			{request.description}
+			<ul className="sync-dialog-details">
+				{details.map((detail) => (
+					<li key={detail}>{detail}</li>
+				))}
+			</ul>
+		</>
+	);
+}
 
 export function SyncDialogBody({
 	descriptionId,
@@ -67,7 +87,7 @@ export function SyncDialogBody({
 			<div className="modal-body">
 				{request.kind !== "duplicate-person" ? (
 					<div className="small" id={descriptionId}>
-						{request.description}
+						<DialogDescriptionText request={request} />
 					</div>
 				) : null}
 				{request.kind === "duplicate-person" ? (

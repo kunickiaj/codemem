@@ -8,7 +8,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-function serverAskingForConfirmation() {
+function serverAskingForConfirmation(extra: Record<string, unknown> = {}) {
 	const bodies: Record<string, unknown>[] = [];
 	vi.stubGlobal(
 		"fetch",
@@ -17,7 +17,7 @@ function serverAskingForConfirmation() {
 			bodies.push(body);
 			if (body.confirm_coordinator_join !== true) {
 				return Response.json(
-					{ error: "coordinator_join_confirmation_required", detail: DETAIL },
+					{ error: "coordinator_join_confirmation_required", detail: DETAIL, ...extra },
 					{ status: 409 },
 				);
 			}
@@ -52,4 +52,49 @@ it("does not join when the warning is cancelled", async () => {
 		acceptCoordinatorInvite("invite", {}, "legacy_team_invite", async () => false),
 	).rejects.toThrow("Invitation not accepted.");
 	expect(bodies).toHaveLength(1);
+});
+
+it("lists the paired devices that stop receiving memories from this device before the join", async () => {
+	// Arrange
+	serverAskingForConfirmation({
+		paired_devices: [
+			{
+				device_id: "laptop-id",
+				name: "laptop",
+				memories: 3,
+				projects: [
+					{ project: "docs", memories: 2 },
+					{ project: null, memories: 1 },
+				],
+			},
+			{ device_id: "studio-id", name: null, memories: 0, projects: [] },
+		],
+	});
+	const confirm = vi.fn(async () => false);
+
+	// Act
+	await expect(
+		acceptCoordinatorInvite("invite", {}, "legacy_team_invite", confirm),
+	).rejects.toThrow("Invitation not accepted.");
+
+	// Assert
+	expect(confirm).toHaveBeenCalledWith(
+		expect.objectContaining({
+			description: `${DETAIL} This can't be undone. After joining, these paired devices stop receiving memories from this device:`,
+			details: ["laptop: 3 memories (docs: 2, No Project: 1)", "studio-id: no memories yet"],
+		}),
+	);
+});
+
+it("lists nothing when no paired device is affected", async () => {
+	serverAskingForConfirmation({ paired_devices: [] });
+	const confirm = vi.fn(async () => false);
+
+	await expect(
+		acceptCoordinatorInvite("invite", {}, "legacy_team_invite", confirm),
+	).rejects.toThrow();
+
+	expect(confirm).toHaveBeenCalledWith(
+		expect.objectContaining({ description: `${DETAIL} This can't be undone.`, details: [] }),
+	);
 });

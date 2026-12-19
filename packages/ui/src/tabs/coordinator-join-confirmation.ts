@@ -1,12 +1,32 @@
 import * as api from "../lib/api";
+import type { PairedDeviceLoss } from "../lib/api/sync";
 import { openSyncConfirmDialog } from "./sync/sync-dialogs";
 
 type ImportArguments = Parameters<typeof api.importCoordinatorInvite>;
 
-export function coordinatorJoinConfirmation(detail: string) {
+const memories = (count: number) => (count === 1 ? "1 memory" : `${count} memories`);
+
+function pairedDeviceLine(device: PairedDeviceLoss): string {
+	const name = device.name ?? device.device_id;
+	if (device.projects.length === 0) return `${name}: no memories yet`;
+	const projects = device.projects
+		.map((entry) => `${entry.project ?? "No Project"}: ${entry.memories}`)
+		.join(", ");
+	return `${name}: ${memories(device.memories)} (${projects})`;
+}
+
+export function coordinatorJoinConfirmation(
+	detail: string,
+	pairedDevices: PairedDeviceLoss[] = [],
+) {
+	const pairedLoss =
+		pairedDevices.length > 0
+			? " After joining, these paired devices stop receiving memories from this device:"
+			: "";
 	return {
 		title: "Join this coordinator?",
-		description: `${detail} This can't be undone.`,
+		description: `${detail} This can't be undone.${pairedLoss}`,
+		details: pairedDevices.map(pairedDeviceLine),
 		confirmLabel: "Join coordinator",
 		cancelLabel: "Cancel",
 		autoFocusAction: "cancel",
@@ -25,8 +45,8 @@ export async function acceptCoordinatorInvite(
 		return await api.importCoordinatorInvite(invite, identity, inviteKind);
 	} catch (error) {
 		if (!(error instanceof api.CoordinatorJoinConfirmationRequiredError)) throw error;
-		if ((await confirm(coordinatorJoinConfirmation(error.message))) !== true)
-			throw new Error("Invitation not accepted.");
+		const request = coordinatorJoinConfirmation(error.message, error.pairedDevices);
+		if ((await confirm(request)) !== true) throw new Error("Invitation not accepted.");
 		return api.importCoordinatorInvite(invite, identity, inviteKind, {
 			confirmCoordinatorJoin: true,
 		});

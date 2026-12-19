@@ -106,7 +106,8 @@ interface PeerRow {
 	trust_provenance: string | null;
 }
 
-function explicitlyPaired(db: Database, peerDeviceId: string): boolean {
+/** A peer paired with `sync pair` whose pinned key no coordinator vouched for. */
+export function explicitlyPaired(db: Database, peerDeviceId: string): boolean {
 	const peer = db
 		.prepare(`SELECT pinned_fingerprint, public_key, explicit_pairing_fingerprint,
 			discovered_via_coordinator_id, discovered_via_group_id, pending_bootstrap_grant_id,

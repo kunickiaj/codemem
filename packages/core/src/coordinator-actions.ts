@@ -28,6 +28,10 @@ import {
 	resolveInviteProfile,
 } from "./coordinator-invite-review.js";
 import { encodeInvitePayload, type InvitePayload, inviteLink } from "./coordinator-invites.js";
+import {
+	type CoordinatorJoinPairedPreview,
+	coordinatorJoinPairedPreview,
+} from "./coordinator-join-paired-preview.js";
 import type {
 	CoordinatorLegacyTeamCompletionManifestV1,
 	CoordinatorLegacyTeamCompletionRecord,
@@ -2666,6 +2670,8 @@ interface InviteJoinTransport {
 	signed: boolean;
 	/** The user confirmed that joining turns off sync without a coordinator for this key. */
 	confirmed: boolean;
+	/** The config before the join, which decides what paired devices would stop receiving. */
+	config: Record<string, unknown>;
 }
 
 function postInviteJoin(
@@ -2681,6 +2687,14 @@ function postInviteJoin(
 
 export const COORDINATOR_JOIN_CONFIRMATION_REQUIRED = "coordinator_join_confirmation_required";
 
+/** Joining needs the user's confirmation. The preview lists what paired devices stop receiving. */
+export class CoordinatorJoinConfirmationRequiredError extends Error {
+	constructor(readonly preview: CoordinatorJoinPairedPreview) {
+		super(COORDINATOR_JOIN_CONFIRMATION_REQUIRED);
+		this.name = "CoordinatorJoinConfirmationRequiredError";
+	}
+}
+
 /**
  * A coordinator can enroll this device's key as soon as it receives the join, signed or not,
  * and before any setting is saved here. So before the request, the store records that history
@@ -2688,12 +2702,20 @@ export const COORDINATOR_JOIN_CONFIRMATION_REQUIRED = "coordinator_join_confirma
  * refuses the join. That permanently turns off sync without a coordinator for this key, so a
  * store that isn't managed yet needs the user's confirmation first.
  */
-function prepareStoreForJoin({ device, confirmed }: InviteJoinTransport): void {
+function prepareStoreForJoin({ device, confirmed, config }: InviteJoinTransport): void {
 	const conn = connect(device.dbPath);
 	try {
 		// Only a durable mark on the key means joining takes nothing more away.
 		const keyManaged = keyHasManagedMark(conn, { keysDir: device.keysDir });
-		if (!confirmed && !keyManaged) throw new Error(COORDINATOR_JOIN_CONFIRMATION_REQUIRED);
+		if (!confirmed && !keyManaged) {
+			throw new CoordinatorJoinConfirmationRequiredError(
+				coordinatorJoinPairedPreview(conn, {
+					localDeviceId: device.deviceId,
+					config,
+					attestation: { keysDir: device.keysDir },
+				}),
+			);
+		}
 		recordStoreCoordinatorHistory(conn, "enrollment");
 		markCoordinatorManaged(conn, { keysDir: device.keysDir });
 	} finally {
@@ -2747,6 +2769,10 @@ const INVITE_JOIN_REFUSALS = new Set([
 	"recipient_invite_review_unavailable",
 ]);
 
+function readInviteConfig(configPath?: string | null): Record<string, unknown> {
+	return configPath ? readCodememConfigFileAtPath(configPath) : readCodememConfigFile();
+}
+
 export async function coordinatorImportInviteAction(opts: {
 	inviteValue: string;
 	dbPath?: string | null;
@@ -2771,9 +2797,7 @@ export async function coordinatorImportInviteAction(opts: {
 	if (!publicKey) throw new Error("public key missing");
 	const coordinatorUrl = String(payload.coordinator_url ?? "").trim();
 	if (!coordinatorUrl) throw new Error("Invite is missing a coordinator URL.");
-	const config = opts.configPath
-		? readCodememConfigFileAtPath(opts.configPath)
-		: readCodememConfigFile();
+	const config = readInviteConfig(opts.configPath);
 	const projectInvite = Boolean(payload.operation_id);
 	const { recipientActorId, recipientDisplayName, displayName } = resolveInviteProfile(
 		payload,
@@ -2846,6 +2870,7 @@ export async function coordinatorImportInviteAction(opts: {
 			device: { deviceId, dbPath: resolvedDbPath, keysDir },
 			signed: recipientInvite || projectInvite,
 			confirmed: opts.confirmCoordinatorJoin === true,
+			config,
 		},
 		joinBody,
 		{ recipientLegacyRetry: recipientInvite && !projectInvite },

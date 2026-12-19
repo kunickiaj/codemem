@@ -1,10 +1,18 @@
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeInvitePayload, ensureDeviceIdentity, MemoryStore } from "@codemem/core";
+import {
+	encodeInvitePayload,
+	ensureDeviceIdentity,
+	fingerprintPublicKey,
+	MemoryStore,
+	updatePeerAddresses,
+} from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
 import { inviteImportFailureResponse } from "./routes/sync.js";
+
+const LAPTOP_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILaptopFixtureKeyNotARealKey00000000000000";
 
 let directory: string;
 let store: MemoryStore;
@@ -55,6 +63,7 @@ it("asks for confirmation before a join, without contacting the coordinator, the
 		error: "coordinator_join_confirmation_required",
 		detail:
 			"Joining a coordinator permanently turns off syncing without a coordinator for this device's key, including other codemem profiles that use the same key.",
+		paired_devices: [],
 	});
 	expect(fetchMock).not.toHaveBeenCalled();
 
@@ -62,6 +71,41 @@ it("asks for confirmation before a join, without contacting the coordinator, the
 
 	expect(confirmed.status).toBe(200);
 	expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it("lists the paired devices that stop receiving Local only memories before a join", async () => {
+	// Arrange
+	const fetchMock = vi.fn(async () => Response.json({ ok: true, status: "enrolled" }));
+	vi.stubGlobal("fetch", fetchMock);
+	// Reopen once the device has its identity, so its memories carry it as their origin.
+	ensureDeviceIdentity(store.db, { keysDir: join(directory, "keys") });
+	store.close();
+	store = new MemoryStore(join(directory, "mem.sqlite"));
+	updatePeerAddresses(store.db, "laptop-id", ["127.0.0.1:7337"], {
+		pinnedFingerprint: fingerprintPublicKey(LAPTOP_KEY),
+		publicKey: LAPTOP_KEY,
+		replaceTrust: true,
+	});
+	store.db
+		.prepare("UPDATE sync_peers SET name = 'laptop' WHERE peer_device_id = 'laptop-id'")
+		.run();
+	const session = store.startSession({ cwd: directory, project: "docs" });
+	store.remember(session, "discovery", "Docs note", "Docs body", 0.5, [], { visibility: "shared" });
+
+	// Act
+	const refused = await importInvite();
+
+	// Assert
+	expect(refused.status).toBe(409);
+	expect((await refused.json()).paired_devices).toEqual([
+		{
+			device_id: "laptop-id",
+			name: "laptop",
+			memories: 1,
+			projects: [{ project: "docs", memories: 1 }],
+		},
+	]);
+	expect(fetchMock).not.toHaveBeenCalled();
 });
 
 const RECORD_UNAVAILABLE = {

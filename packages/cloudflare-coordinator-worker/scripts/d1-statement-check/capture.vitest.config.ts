@@ -38,6 +38,8 @@ export default defineConfig({
 			"src/coordinator-free-lane.test.ts",
 			"src/coordinator-free-outbound.test.ts",
 			"src/coordinator-free-snapshot.test.ts",
+			// The join preview reads the device's own store before it contacts a coordinator.
+			"src/coordinator-join-paired-preview.test.ts",
 		],
 		// The root config's worker cap does not apply to this standalone config. Unlike the
 		// root config, capture uses all 4 vCPUs of a standard runner: on a 4-CPU Linux
