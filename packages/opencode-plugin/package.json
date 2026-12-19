@@ -6,6 +6,7 @@
 	"main": "./index.js",
 	"types": "./index.d.ts",
 	"exports": {
+		"./gui-experimental": "./gui/plugin.toml",
 		".": {
 			"types": "./index.d.ts",
 			"import": "./index.js"
@@ -20,6 +21,8 @@
 		}
 	},
 	"files": [
+		"gui/src/init.ts",
+		"gui/plugin.toml",
 		"index.js",
 		"index.d.ts",
 		"rpc.js",

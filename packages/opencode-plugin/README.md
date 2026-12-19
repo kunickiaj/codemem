@@ -40,6 +40,11 @@ Native review clients use the separate `codemem.feedback` RPC service.
 The server checks the session location and the local Viewer checkout before
 submitting a rating. Feedback never goes through notification replay or model tools.
 
+The experimental Desktop panel targets OpenCode 2.6.4. In a local session,
+choose **Review context** on your own message. Interactive training starts
+off. Turning it on enables review of future turns across projects on this
+device. **Skip** moves on without a rating. **Undo** removes the current rating.
+
 ## Troubleshooting and rollback
 
 - No automatic recall on OpenCode 2: recall requires a non-empty latest

@@ -342,6 +342,8 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > This identifies the turn for review without sending ratings to the model.
 > Native review clients use a [location-scoped RPC](docs/opencode-v2-contract.md#native-feedback-rpc)
 > separate from the notification queue.
+> The experimental Desktop plugin adds **Review context** to your messages
+> in local sessions. Interactive training is optional and starts off.
 
 ## How it works
 

@@ -184,6 +184,20 @@ posting to the Learning API and before returning the result. It checks the
 Viewer's launch directory, database and identity against the plugin location
 and configuration. The service registers no model tools or notification events.
 
+### Experimental Desktop review
+
+The `./gui-experimental` manifest targets contract 1.22 and requests only
+`server-rpc`. The user message menu supplies both IDs. The assistant footer
+cannot identify the original user message. Each window keeps its own selection
+and discards the excerpt and draft on a route change, focus loss or panel close.
+Reopen **Review context** to read the current ratings. The panel distinguishes
+retries and labels replacements. These excerpts show what the plugin supplied.
+They cannot confirm what the model received or used.
+
+Run `pnpm exec tsc -p packages/opencode-plugin/gui` to check the Desktop SDK
+contract separately from the server and TUI. The mocked window tests do not
+verify native layout, focus or menu placement.
+
 ## Supervised HTTP recall
 
 The host explicitly loads `supervised-client.mjs` and creates a disposable
