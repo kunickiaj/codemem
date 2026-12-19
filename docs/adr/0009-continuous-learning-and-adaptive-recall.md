@@ -409,9 +409,9 @@ event, retrieval attempt, claim and memory revision. Require a separate
 receipt for the claim's handoff and a complete review through the cutoff.
 Count corrections after the first as repeats for that claim across attempts
 in the same session. Duplicate events or ambiguous links leave the count
-unknown. If two otherwise valid reviews in the same project and session
-claim the same correction event, both counts are unknown. A handoff does
-not show that a model used the claim.
+unknown. If multiple otherwise valid reviews in the same project and session
+claim the same correction event, every review that claims it has an unknown
+count. A handoff does not show that a model used the claim.
 
 Supervised replay freezes the project, claim, review deadline and attempt
 IDs for each arm before grading. The offline review functions take the

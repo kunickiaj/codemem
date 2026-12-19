@@ -211,6 +211,31 @@ it("keeps a correction attributed to two arms out of both totals", async () => {
 	expect(report.results.adaptive.repeatedCorrections).toBe(0);
 });
 
+it.each(["shared", "chained"])(
+	"excludes all three arms with %s correction events",
+	async (scenario) => {
+		const { row, evidence } = frozenReplay();
+		const [baseline, batch, adaptive] = evidence.map(({ window }) => window.review);
+		const [first, second] = baseline.corrections;
+		batch.corrections[0].eventId = first.eventId;
+		// The middle arm must still index its next event after the first collision.
+		if (scenario === "chained") {
+			baseline.corrections.pop();
+			batch.corrections.push({ ...second, ...batch.links[1] });
+		}
+		const index = batch.corrections.length - 1;
+		adaptive.corrections.push({ ...batch.corrections[index], ...adaptive.links[index] });
+		for (const { window } of evidence)
+			expect(scoreAttemptCorrections(window).corrections).toBe(window.review.corrections.length);
+
+		const saved = await conductOfflineReview([row], answer, evidence);
+		const report = verifyOfflineReview([row], JSON.parse(JSON.stringify(saved)), evidence);
+		expect(report.reasons).toContain("incomplete_evidence");
+		for (const result of Object.values(report.results))
+			expect(result.repeatedCorrections).toBeNull();
+	},
+);
+
 it("allows independent sessions to reuse local correction IDs", async () => {
 	const { row, evidence } = frozenReplay();
 	const [baseline, batch] = evidence;
