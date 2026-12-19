@@ -272,8 +272,8 @@ function currentPreference(store: PackDeliveryStore, request: Request) {
 	);
 }
 
-// Support only a plain, loose main ref. Reject symbolic or
-// packed indirection so a ref update cannot escape the watched paths.
+// A loose main takes precedence over packed refs. Clones commonly pack
+// remote refs, so track that file without relying on it to resolve main.
 function workflowInputs(root: string) {
 	try {
 		return looseMainInputs(root);
@@ -295,11 +295,15 @@ function looseMainInputs(root: string) {
 		"config.worktree",
 		"objects/info/alternates",
 		"shallow",
-		"packed-refs",
 		"reftable",
 	].map((name) => join(git, name));
 	if (excluded.some((path) => lstatSync(path, { throwIfNoEntry: false }))) return;
-	return { directory: root, paths: [...directories, ...files, ...excluded] };
+	const packedRefs = join(git, "packed-refs");
+	return {
+		directory: root,
+		packedRefs,
+		paths: [...directories, ...files, ...excluded, packedRefs],
+	};
 }
 
 /** Prepare Git evidence off the prompt path. Only the private pilot may use this projection. */
@@ -362,6 +366,8 @@ async function prepareProjection(
 	const evidence = createCheckoutEvidence();
 	let history: BranchHistory | null = null;
 	const facts = await evidence.refresh(inputs, async () => {
+		const packed = lstatSync(inputs.packedRefs, { throwIfNoEntry: false });
+		if (packed && !packed.isFile()) return null;
 		if (readFileSync(join(request.root, ".git/refs/heads/main"), "utf8") !== `${request.head}\n`)
 			return null;
 		history = await readLearningBranchHistory(request);

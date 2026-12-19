@@ -1543,11 +1543,42 @@ async function ordinaryWorkflowFixture(observation?: string) {
 			head: git("rev-parse", "HEAD"),
 			signal: controller.signal,
 		};
-		return { pin, controller, commit, earlier, newer, repository, preflight, assemble, context };
+		return {
+			pin,
+			controller,
+			commit,
+			git,
+			earlier,
+			newer,
+			repository,
+			preflight,
+			assemble,
+			context,
+		};
 	} finally {
 		await worker.stop();
 	}
 }
+
+it("checks loose main beside packed refs and retires evidence when Git repacks them", async () => {
+	const { pin, controller, git, newer, assemble } = await ordinaryWorkflowFixture();
+	try {
+		const baseline = await assemble();
+		git("pack-refs", "--all", "--no-prune");
+		const project = await prepareLocalWorkflowShadow(store, pin);
+		expect(project?.(baseline)?.candidate.successorId).toBe(newer.id);
+		git("branch", "another");
+		git("pack-refs", "--all", "--no-prune");
+		expect(project?.(baseline)).toBeNull();
+		const refreshed = await prepareLocalWorkflowShadow(store, pin);
+		expect(refreshed?.(baseline)?.candidate.successorId).toBe(newer.id);
+		git("pack-refs", "--all");
+		expect(refreshed?.(baseline)).toBeNull();
+		expect(await prepareLocalWorkflowShadow(store, pin)).toBeNull();
+	} finally {
+		controller.abort();
+	}
+});
 
 it("rejects a foreign Viewer binder and retires the snapshot on cancellation", async () => {
 	const { pin, controller, context } = await ordinaryWorkflowFixture();

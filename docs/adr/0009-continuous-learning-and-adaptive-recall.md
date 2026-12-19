@@ -348,6 +348,10 @@ The foreground Viewer can prepare workflow corrections for an embedded host
 after a loopback bind. The host must supply separate, revocable suppression
 permission. The Viewer uses its launch directory and existing store. Each
 release requires the session, attempt ID and digest of the ordinary context.
+The Viewer requires a loose `refs/heads/main` matching the verified commit.
+Clones can also have a regular `packed-refs` file. The Viewer tracks that
+path even when absent and discards prepared evidence when Git creates,
+replaces or removes the file. It never reads `main` from packed refs.
 On normal startup, the Viewer checks the owner's saved permission after
 binding to loopback. Withdrawal cancels pending corrections. Re-enabling
 requires a fresh retrieval. The first `POST /api/pack` returns ordinary

@@ -628,10 +628,17 @@ it("rejects other branches and unsupported workflow pack sizes", async () => {
 	expect(await prepareWorkflowReplay(store, { ...pin, branch: "feature" })).toBeNull();
 });
 
-it("rejects packed refs and a stale preference before preparing workflow evidence", async () => {
-	const { pin, git } = await workflowReplayFixture();
+it("requires a current preference and loose main when Git packs refs", async () => {
+	const { pin, git, retrieve } = await workflowReplayFixture();
 	expect(await prepareWorkflowReplay(store, { ...pin, preferenceVersion: 2 })).toBeNull();
+	const baseline = retrieve();
+	const replay = await prepareWorkflowReplay(store, pin);
+	expect(replay?.(baseline)).toBeTruthy();
 	git("pack-refs", "--all", "--no-prune");
+	expect(replay?.(baseline)).toBeNull();
+	const refreshed = await prepareWorkflowReplay(store, pin);
+	expect(refreshed?.(baseline)).toBeTruthy();
+	git("pack-refs", "--all");
 	expect(await prepareWorkflowReplay(store, pin)).toBeNull();
 });
 
