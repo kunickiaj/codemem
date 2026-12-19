@@ -45,6 +45,20 @@ choose **Review context** on your own message. Interactive training starts
 off. Turning it on enables review of future turns across projects on this
 device. **Skip** moves on without a rating. **Undo** removes the current rating.
 
+In the OpenCode 2.6.4 TUI, run `/codemem-review` or choose **Review Codemem
+context** in the command palette. Use ← and → for turns, `j` and `k` for items,
+and `Esc` to close. Press `c` to add a local correction before you rate an
+item. Press `z` to undo a rating. Press `s` to skip without grading or close
+the panel on the last item.
+
+Use the Desktop mode button or press `v` in the TUI to cycle through
+On demand, Active and Intensive. Switching between these modes keeps earlier
+turns available for review. Active prioritizes
+replacements and recent fallback items without a query match. It also
+samples one in sixteen ordinary turns. Intensive suggests
+an item on each eligible turn you open. Only the first panel to request a
+suggestion receives it, even if you skip the item.
+
 ## Troubleshooting and rollback
 
 - No automatic recall on OpenCode 2: recall requires a non-empty latest

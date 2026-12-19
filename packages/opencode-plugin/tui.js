@@ -24,6 +24,15 @@ export const createCodememTuiPlugin = ({
 	({
 		id: "codemem.tui",
 		async setup(context) {
+			let stopReview;
+			if (context.ui?.panel && context.keymap?.layer) {
+				try {
+					const { registerReview } = await import("./tui/panel.jsx");
+					stopReview = registerReview(context);
+				} catch {
+					// Older hosts can still display notifications without session panels.
+				}
+			}
 			const seen = new Set();
 			let active = true;
 			const seenLimit =
@@ -52,7 +61,7 @@ export const createCodememTuiPlugin = ({
 			try {
 				notifications = context.client.rpc(CodememNotifications);
 			} catch {
-				return undefined;
+				return stopReview;
 			}
 
 			let unsubscribe = () => {};
@@ -98,6 +107,7 @@ export const createCodememTuiPlugin = ({
 				} catch {
 					// Best-effort cleanup only.
 				}
+				stopReview?.();
 			};
 		},
 	});

@@ -382,6 +382,7 @@ describe("lint feedback configured paths", () => {
 			"packages/**/src/**/*.ts",
 			"packages/**/src/**/*.tsx",
 			"packages/**/src/**/*.js",
+			"packages/opencode-plugin/tui/*.{js,jsx}",
 			"packages/opencode-plugin/.opencode/lib/**/*.js",
 			"packages/opencode-plugin/.opencode/plugins/**/*.js",
 			".opencode/plugins/**/*.js",
@@ -428,17 +429,21 @@ describe("lint feedback configured paths", () => {
 	});
 
 	it.each([
+		"packages/opencode-plugin/tui/panel.jsx",
+		"packages/opencode-plugin/tui/review.js",
 		"packages/ui/playwright.config.ts",
 		"packages/ui/playwright.visual.config.ts",
 		"packages/ui/visual/tooltip.spec.ts",
 		"packages/ui/visual/fixtures/feed.ts",
 		"packages/ui/scripts/visual-compare.mjs",
-	])("admits configured UI visual source path %s", (candidate) => {
+	])("admits configured UI and TUI source path %s", (candidate) => {
 		expect(resolveWorktreePath(repositoryRoot, candidate)).toBe(candidate);
 	});
 
 	it.each([
 		"packages/core/playwright.config.ts",
+		"packages/opencode-plugin/tui/nested/panel.jsx",
+		"packages/opencode-plugin/tui/review.ts",
 		"packages/ui/playwright/nested.config.ts",
 		"packages/ui/playwright.config.tsx",
 		"packages/ui/playwright.config.json",

@@ -154,6 +154,7 @@ export function resolveWorktreePath(worktree: string, candidate: string): string
 function isConfiguredLintPath(relativePath: string): boolean {
 	// Keep this allowlist synchronized with biome.json files.includes; the focused test enforces the mirror.
 	if (/^packages\/.+\/src\/.+\.(?:js|ts|tsx)$/.test(relativePath)) return true;
+	if (/^packages\/opencode-plugin\/tui\/[^/]+\.jsx?$/.test(relativePath)) return true;
 	if (/^packages\/opencode-plugin\/\.opencode\/(?:lib|plugins)\/.+\.js$/.test(relativePath)) {
 		return true;
 	}

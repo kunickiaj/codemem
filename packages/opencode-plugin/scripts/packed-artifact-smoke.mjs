@@ -178,6 +178,8 @@ try {
 	assert(tarListing.includes("package/tui.js"), "Packed artifact is missing tui.js");
 	assert(tarListing.includes("package/tui.d.ts"), "Packed artifact is missing tui.d.ts");
 	const entries = new Set(tarListing.split(/\r?\n/));
+	assert(entries.has("package/tui/panel.jsx"), "Packed artifact is missing tui/panel.jsx");
+	assert(entries.has("package/tui/review.js"), "Packed artifact is missing tui/review.js");
 	assert(entries.has("package/gui/plugin.toml"), "Packed artifact is missing gui/plugin.toml");
 	assert(entries.has("package/gui/src/init.ts"), "Packed artifact is missing gui/src/init.ts");
 	assert(

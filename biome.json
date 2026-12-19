@@ -70,6 +70,7 @@
 			"packages/**/src/**/*.ts",
 			"packages/**/src/**/*.tsx",
 			"packages/**/src/**/*.js",
+			"packages/opencode-plugin/tui/*.{js,jsx}",
 			"packages/opencode-plugin/.opencode/lib/**/*.js",
 			"packages/opencode-plugin/.opencode/plugins/**/*.js",
 			".opencode/plugins/**/*.js",
