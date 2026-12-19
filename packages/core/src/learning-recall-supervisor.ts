@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { pinLaunchCheckout } from "./learning-branch-snapshots.js";
 import { directVitestCheckout } from "./learning-checkout-discovery.js";
 import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
@@ -130,6 +131,7 @@ async function prepareHost(
 	signal: AbortSignal,
 	schedule: Schedule,
 	workflow?: Workflow,
+	prepare: typeof prepareReplay = prepareReplay,
 ) {
 	const delivery = beginLearningDelivery(store);
 
@@ -147,7 +149,7 @@ async function prepareHost(
 	const preparedBinding = binding();
 	const pin = workflow && { ...workflow };
 	const lifetime = pin ? AbortSignal.any([signal, pin.grant]) : signal;
-	let prepared = preparedBinding && (await prepareReplay(store, root, lifetime, pin));
+	let prepared = preparedBinding && (await prepare(store, root, lifetime, pin));
 
 	let activeBinding = preparedBinding;
 	let revision = 0;
@@ -164,7 +166,7 @@ async function prepareHost(
 				prepared = undefined;
 				return;
 			}
-			const next = await prepareReplay(store, root, lifetime, pin).catch(() => undefined);
+			const next = await prepare(store, root, lifetime, pin).catch(() => undefined);
 			// An intervening Viewer refresh owns both the evidence and its timer.
 			if (attempt !== revision || lifetime.aborted) return;
 			prepared = binding() === activeBinding ? next : undefined;
@@ -183,7 +185,7 @@ async function prepareHost(
 		prepared = undefined;
 		const nextBinding = binding();
 		if (!nextBinding) return;
-		const next = await prepareReplay(store, root, lifetime);
+		const next = await prepare(store, root, lifetime);
 		if (attempt !== revision || binding() !== nextBinding) return;
 		activeBinding = nextBinding;
 		prepared = next;
@@ -219,32 +221,43 @@ export async function createRecallSupervisor(
 	return { ...releaseChannel(store, root, read, suppression), refresh };
 }
 
-/** Explicit host only. A comparison grant never substitutes for suppression permission. */
-export async function prepareLocalWorkflowRelease(
-	store: PackDeliveryStore,
-	pin: Parameters<typeof prepareLocalWorkflowShadow>[1],
-	suppression: AbortSignal,
-) {
-	if (suppression.aborted) return;
-	const { root, repository, signal } = pin;
+async function discoverLocalReplay(store: PackDeliveryStore, root: string, signal: AbortSignal) {
+	const pin = await pinLaunchCheckout(root, signal);
+	if (!pin) return;
 	const project = await prepareLocalWorkflowShadow(store, pin);
-	if (!project || signal.aborted || suppression.aborted) return;
-	const replay = {
-		current: () => !suppression.aborted && project.current(),
+	if (!project || signal.aborted) return;
+	return {
+		current: project.current,
 		bind({ context, attemptId }: Request) {
-			const evaluate = beginWorkflowAttempt(store, context, attemptId, repository);
+			const evaluate = beginWorkflowAttempt(store, context, attemptId, pin.repository);
 			return (pack: PackArtifacts) => evaluate(pack, () => project(pack));
 		},
 	};
-	const channel = releaseChannel(store, root, () => replay, suppression);
+}
+
+/** Explicit host only. A comparison grant never substitutes for suppression permission. */
+export async function prepareLocalWorkflowRelease(
+	store: PackDeliveryStore,
+	root: string,
+	{
+		signal,
+		suppression,
+		schedule = scheduleRenewal,
+	}: { signal: AbortSignal; suppression: AbortSignal; schedule?: Schedule },
+) {
+	const lifetime = AbortSignal.any([signal, suppression]);
+	if (lifetime.aborted) return;
+	const { read, refresh } = await prepareHost(
+		store,
+		root,
+		lifetime,
+		schedule,
+		undefined,
+		discoverLocalReplay,
+	);
 	return {
-		...channel,
-		select(session: string) {
-			if (replay.current()) return channel.select(session);
-			// Retire any outstanding turn even if the preference later changes back.
-			channel.snapshot();
-			return;
-		},
+		...releaseChannel(store, root, read, suppression, { requireCurrentSelection: true }),
+		refresh,
 	};
 }
 
@@ -253,10 +266,16 @@ function releaseChannel(
 	root: string,
 	read: Awaited<ReturnType<typeof prepareHost>>["read"],
 	suppression?: AbortSignal,
+	{ requireCurrentSelection = false } = {},
 ) {
 	let generation = 0;
 	let pending:
-		| { session: string; ordinary: string; project: () => Projection | undefined }
+		| {
+				session: string;
+				ordinary: string;
+				current: () => boolean;
+				project: () => Projection | undefined;
+		  }
 		| undefined;
 	const releases = trackReleases(suppression);
 
@@ -276,6 +295,7 @@ function releaseChannel(
 				if (!insertedAttempt(result, attemptId, sessionID) || !current()) return;
 				pending = {
 					session: sessionID,
+					current,
 					ordinary: artifacts.response.pack_text.trim(),
 					project: () => {
 						if (!current()) return;
@@ -291,6 +311,7 @@ function releaseChannel(
 		const turn = pending;
 		pending = undefined;
 		if (!turn || turn.session !== session) return;
+		if (requireCurrentSelection && !turn.current()) return;
 		return releases.select(turn.ordinary, turn.project);
 	}
 	return { snapshot, select, diagnostics: releases.diagnostics };

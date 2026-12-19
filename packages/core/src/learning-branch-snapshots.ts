@@ -109,6 +109,30 @@ async function snapshot(git: Git, commit: string): Promise<Snapshot> {
 	return { commit, firstParent: parent, facts };
 }
 
+/** Only the host supplies the checkout. History verification rechecks this pin. */
+export async function pinLaunchCheckout(root: string, signal: AbortSignal): Promise<Pin | null> {
+	try {
+		if (
+			signal.aborted ||
+			(await realpath(root)) !== root ||
+			(await realpath(join(root, ".git"))) !== join(root, ".git")
+		)
+			return null;
+		const repository = await gitIdentity(root, signal);
+		if (!repository) return null;
+		const git = localGit(root, signal);
+		const branch = /^refs\/heads\/([^\n]+)\n$/.exec(
+			await git("symbolic-ref", "--quiet", "HEAD"),
+		)?.[1];
+		if (!branch) return null;
+		const head = (await git("rev-parse", "--verify", "HEAD")).trim();
+		if (!signal.aborted && oid.test(head)) return { root, repository, branch, head, signal };
+	} catch {
+		// Detached, missing or inaccessible checkouts cannot provide a pin.
+	}
+	return null;
+}
+
 /** Only the host supplies a directory. The comparison can restrict, never select, the checkout. */
 export async function readLaunchHistory(
 	directory: string,
@@ -117,16 +141,12 @@ export async function readLaunchHistory(
 ) {
 	try {
 		const root = resolveProjectRoot(await realpath(directory));
-		if (!root || (await realpath(join(root, ".git"))) !== join(root, ".git")) return null;
-		if ((await gitIdentity(root, signal)) !== repository) return null;
-		const git = localGit(root, signal);
-		const branch = /^refs\/heads\/([^\n]+)\n$/.exec(
-			await git("symbolic-ref", "--quiet", "HEAD"),
-		)?.[1];
-		if (!branch) return null;
-		const head = (await git("rev-parse", "--verify", "HEAD")).trim();
-		const history = await readLearningBranchHistory({ root, repository, branch, head, signal });
-		if (history && !signal.aborted) return { history, repository, branch, head };
+		if (!root) return null;
+		const pin = await pinLaunchCheckout(root, signal);
+		if (!pin || pin.repository !== repository) return null;
+		const history = await readLearningBranchHistory(pin);
+		if (history && !signal.aborted)
+			return { history, repository, branch: pin.branch, head: pin.head };
 	} catch {
 		// Missing, detached or inaccessible launch checkouts leave the proposal unverified.
 	}

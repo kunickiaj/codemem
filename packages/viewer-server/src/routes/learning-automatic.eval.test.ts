@@ -3235,7 +3235,7 @@ async function ordinaryViewerWorkflow(project?: string) {
 		branch: "main",
 		signal: controller.signal,
 	};
-	return { pin, controller, earlier, commit };
+	return { pin, controller, earlier, commit, git };
 }
 
 async function ordinaryWorkflowRequest(port: number, root: string, earlier: number) {
@@ -3279,7 +3279,10 @@ it.each([
 	async (mode) => {
 		const { pin, controller, earlier, commit } = await ordinaryViewerWorkflow();
 		const suppression = new AbortController();
-		const release = await prepareLocalWorkflowRelease(store, pin, suppression.signal);
+		const release = await prepareLocalWorkflowRelease(store, pin.root, {
+			signal: pin.signal,
+			suppression: suppression.signal,
+		});
 		if (!release) throw new Error("Missing prepared release");
 		const listener = await listenForRecall(store, { workflowShadow: release.snapshot });
 		try {
@@ -3323,6 +3326,49 @@ it.each([
 			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
 		} finally {
 			controller.abort();
+			await listener.close();
+		}
+	},
+	15000,
+);
+
+it.each(["renew", "refresh", "foreign", "off/on", "detached", "revoked"])(
+	"refreshes ordinary checkout evidence from the host root: %s",
+	async (mode) => {
+		const { pin, controller, earlier, git } = await ordinaryViewerWorkflow();
+		const suppression = new AbortController();
+		const clock = workflowRenewal("renewed before selection");
+		if (!clock) throw new Error("Missing clock");
+		const release = await prepareLocalWorkflowRelease(store, pin.root, {
+			signal: pin.signal,
+			suppression: suppression.signal,
+			schedule: clock.schedule,
+		});
+		if (!release) throw new Error("Missing host");
+		const listener = await listenForRecall(store, { supervisor: release });
+		try {
+			const request = () => ordinaryWorkflowRequest(listener.target.port, pin.root, earlier);
+			const first = await request();
+			if (mode === "renew") await clock.advance();
+			if (mode === "foreign") await release.refresh(frozen);
+			if (mode === "revoked") suppression.abort();
+			if (mode === "detached") git("switch", "--detach", "-q");
+			if (mode === "off/on") cycleRecordingPreference(readAdaptivePreference().binding);
+			if (["refresh", "off/on", "detached"].includes(mode)) await release.refresh(store);
+			const turn = release.select(first.session);
+			if (mode === "foreign") expect(turn).toBeDefined();
+			else expect(turn).toBeUndefined();
+			if (["revoked", "detached", "off/on"].includes(mode)) {
+				expect(release.snapshot()).toBeUndefined();
+				return;
+			}
+			const next = await request();
+			const digest = createHash("sha256").update(`[codemem context]\n${next.text}`).digest("hex");
+			expect(release.select(next.session)?.release(digest)).toContain("continue-on-error to false");
+			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
+		} finally {
+			controller.abort();
+			clock.stopped();
 			await listener.close();
 		}
 	},
@@ -4121,7 +4167,10 @@ hostPilot.each(workflowSurfaces)(
 	async ({ surface, mode }) => {
 		const { pin, controller } = await ordinaryViewerWorkflow("engine");
 		const suppression = new AbortController();
-		const release = await prepareLocalWorkflowRelease(store, pin, suppression.signal);
+		const release = await prepareLocalWorkflowRelease(store, pin.root, {
+			signal: pin.signal,
+			suppression: suppression.signal,
+		});
 		if (!release) throw new Error("Missing local release");
 		const exchange = createRecorderExchange(release, pin.root, pin.signal);
 		const listener = await listenForRecall(store, { workflowShadow: release.snapshot });
