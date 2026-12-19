@@ -204,7 +204,11 @@ After saving a proposed replacement, the worker can check it against the
 checkout where it started. Only a matching repository with a named branch
 and a full local history qualifies. Check the last 16 first-parent commits
 for an exact change to the same job's `continue-on-error` setting in
-`.github/workflows/ci.yml`. Record the branch, commit and proof identifier
+`.github/workflows/ci.yml` or to an exact Node.js version in the same
+root `.nvmrc` or `.node-version` file. A pin describes the committed file
+and cannot tell us which runtime a session used. If an observation contains
+multiple recognized settings, keep ordinary recall.
+Record the branch, commit and proof identifier
 alongside the comparison. A missing proof is inconclusive. This records a
 historical check and cannot authorize changes to recall on a later checkout.
 Learning shows the branch and abbreviated commit for a recorded check.

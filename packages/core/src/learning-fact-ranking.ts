@@ -3,6 +3,7 @@ import { timestamp } from "./learning-candidate-ranking.js";
 import { latestComparisonFeedback, readCheckoutOutcome } from "./learning-comparison-display.js";
 import { beginComparisonStore, projectionRows, replayPair } from "./learning-comparison-store.js";
 import { localComparisonPolicy } from "./learning-delivery.js";
+import { nodePinStatement } from "./learning-node-pin.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 type Reads = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
@@ -13,7 +14,7 @@ type Observation = NonNullable<ReturnType<Reads["memory"]>>;
 const setting =
 	/^CI job ([A-Za-z_][A-Za-z0-9_-]*) sets continue-on-error to (true|false) in \.github\/workflows\/ci\.yml\.$/;
 
-export function workflowStatement(row: Observation) {
+export function checkoutStatement(row: Observation) {
 	if (!row.facts && !row.narrative) return parseStatement(row.body_text);
 	try {
 		const facts: unknown = JSON.parse(row.facts ?? "[]");
@@ -31,7 +32,8 @@ export function workflowStatement(row: Observation) {
 function parseStatement(body: string | null) {
 	if (!body) return;
 	const job = setting.exec(body)?.[1];
-	if (job) return { job, body };
+	if (job) return { subject: `.github/workflows/ci.yml:jobs.${job}.continue-on-error`, body };
+	return nodePinStatement(body);
 }
 
 function branch(store: PackDeliveryStore, row: Observation) {
@@ -101,8 +103,8 @@ export function preferVerifiedFact(
 	candidates: Map<number, Observation>,
 	best: Observation,
 ) {
-	const claim = workflowStatement(newer);
-	if (!claim || workflowStatement(best)?.job !== claim.job) return best;
+	const claim = checkoutStatement(newer);
+	if (!claim || checkoutStatement(best)?.subject !== claim.subject) return best;
 	const scope = branch(store, newer);
 	if (!scope || scope !== branch(store, best)) return best;
 	const version = store.db
@@ -118,7 +120,11 @@ export function preferVerifiedFact(
 		const edge = successor(store, read, version, selected.id, newer.id);
 		if (!edge) return selected;
 		const next = candidates.get(edge.from_id);
-		if (!next || branch(store, next) !== scope || workflowStatement(next)?.job !== claim.job)
+		if (
+			!next ||
+			branch(store, next) !== scope ||
+			checkoutStatement(next)?.subject !== claim.subject
+		)
 			return selected;
 		if (!verifiedAtCapture(store, records, edge.id, scope, newer.created_at)) return selected;
 		selected = next;

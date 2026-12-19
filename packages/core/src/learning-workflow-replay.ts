@@ -9,7 +9,7 @@ import {
 	workflowSuccessor,
 } from "./learning-comparison-verification.js";
 import { currentComparisonSubscription } from "./learning-delivery.js";
-import { workflowStatement } from "./learning-fact-ranking.js";
+import { checkoutStatement } from "./learning-fact-ranking.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
 	buildLearningShadowPack,
@@ -81,8 +81,8 @@ function ordinaryRows(baseline: PackArtifacts, read: Reads) {
 }
 
 function correctedObservation(seed: Memory, next: Memory) {
-	const before = workflowStatement(seed)?.body;
-	const after = workflowStatement(next)?.body;
+	const before = checkoutStatement(seed)?.body;
+	const after = checkoutStatement(next)?.body;
 	if (!before || !after || seed.title.includes(before)) return;
 	// Keep the original attribution for the surrounding evidence. Only the
 	// verified field gets the newer source, never its other observations.
@@ -214,7 +214,7 @@ export async function replayWorkflowSuccessor(
 
 function successorExcerpt(row: Memory) {
 	if (!row.narrative && !row.facts) return row;
-	const statement = workflowStatement(row);
+	const statement = checkoutStatement(row);
 	if (!statement) return null;
 	// The checkout verifies the setting, not the rest of the newer observation.
 	return { ...row, title: statement.body, body_text: statement.body, narrative: null, facts: null };
@@ -233,7 +233,7 @@ function projectWorkflow(
 		if (!rows) return null;
 		const choices = rows.flatMap((seed) => {
 			if (seed.narrative || seed.facts) {
-				if (select !== localWorkflowSuccessor || !workflowStatement(seed)) return [];
+				if (select !== localWorkflowSuccessor || !checkoutStatement(seed)) return [];
 			} else if (seed.title !== seed.body_text) return [];
 			const candidate = select(
 				store,

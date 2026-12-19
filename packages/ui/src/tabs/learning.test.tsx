@@ -628,7 +628,7 @@ it.each(["saved", "disconnected"])("handles a proposed relationship rating: %s",
 });
 
 it.each([
-	[true, "Git history confirms the workflow setting changed"],
+	[true, "Git history confirms the setting changed"],
 	[false, "Git history was inconclusive"],
 	[undefined, "No Git check recorded."],
 ] as const)("shows a historical Git check separately from ratings: %s", async (matched, label) => {

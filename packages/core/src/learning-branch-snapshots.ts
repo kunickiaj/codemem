@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { parseDocument } from "yaml";
 import { absent, gitIdentity } from "./learning-checkout-discovery.js";
 import type { BranchHistory } from "./learning-comparison-verification.js";
+import { nodePin, nodePinFiles } from "./learning-node-pin.js";
 import { resolveProjectRoot } from "./project.js";
 
 const workflow = ".github/workflows/ci.yml";
@@ -92,6 +93,27 @@ async function pinned(pin: Pin, git: Git) {
 	return (await git("rev-parse", "--verify", "HEAD")) === `${head}\n`;
 }
 
+async function snapshotFacts(git: Git, commit: string) {
+	const entries = await git("ls-tree", "-z", commit, "--", workflow, ...nodePinFiles);
+	const facts: Snapshot["facts"][number][] = [];
+	for (const entry of entries.split("\0")) {
+		const match = /^100(?:644|755) blob ([0-9a-f]+)\t(.+)$/.exec(entry);
+		const blob = match?.[1];
+		const file = match?.[2];
+		if (!blob || !oid.test(blob) || !file) continue;
+		// An unreadable blob interrupts proof for this file, not the other settings.
+		const text = await git("cat-file", "blob", blob).catch(() => undefined);
+		if (text === undefined) continue;
+		if (file === workflow) {
+			facts.push(...workflowFacts(text));
+		} else {
+			const pin = nodePin(file, text);
+			if (pin) facts.push(pin);
+		}
+	}
+	return facts;
+}
+
 async function snapshot(git: Git, commit: string): Promise<Snapshot> {
 	// Only follow object IDs from the commit header. Never resolve a revision,
 	// path or Git option from the observation or a model response.
@@ -103,9 +125,7 @@ async function snapshot(git: Git, commit: string): Promise<Snapshot> {
 			.find((line) => line.startsWith("parent "))
 			?.slice(7) ?? null;
 	if (parent !== null && !oid.test(parent)) throw new Error("invalid_parent");
-	const entry = await git("ls-tree", commit, "--", workflow);
-	const blob = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(entry)?.[1];
-	const facts = blob && oid.test(blob) ? workflowFacts(await git("cat-file", "blob", blob)) : [];
+	const facts = await snapshotFacts(git, commit);
 	return { commit, firstParent: parent, facts };
 }
 

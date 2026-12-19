@@ -1230,7 +1230,12 @@ it("rechecks the earlier source and ignores an intervening off/on cycle", async 
 
 async function subscriptionPair(
 	onError?: () => void,
-	checkout?: { directory: string; repository: string; observation?: string },
+	checkout?: {
+		directory: string;
+		repository: string;
+		observation?: string;
+		statements?: { before: string; after: string; title: string; narrative?: string };
+	},
 ) {
 	vi.useFakeTimers();
 	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
@@ -1274,24 +1279,30 @@ async function subscriptionPair(
 			consent: offered.subscription.consent,
 		})?.adaptive.enabled,
 	).toBe(true);
+	const before = checkout?.statements?.before ?? originalSetting;
+	const narrative = checkout?.statements?.narrative;
 	const earlier =
 		checkout?.observation && checkout.observation !== "plain-seed"
 			? addRankingObservation(checkout.repository, checkout.observation)
 			: memory({
 					repository: checkout?.repository,
-					title:
-						checkout && "CI job shards sets continue-on-error to true in .github/workflows/ci.yml.",
-					text: checkout
-						? "CI job shards sets continue-on-error to true in .github/workflows/ci.yml."
-						: "Check cobalt compiler flags on Linux.",
+					title: narrative ?? (checkout && before),
+					text: checkout ? before : "Check cobalt compiler flags on Linux.",
 				});
+	if (narrative)
+		store.db
+			.prepare("UPDATE memory_items SET narrative=?,facts=?,body_text=? WHERE id=?")
+			.run(narrative, JSON.stringify([before]), `${narrative}\n\n- ${before}`, earlier.id);
 	memory({ repository: OTHER, text: "Private cobalt compiler flags." });
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(preflight).not.toHaveBeenCalled();
 	const mixedNext = checkout?.observation === "plain-seed" || checkout?.observation === "both";
 	const newer = memory({
 		repository: checkout?.repository,
-		text: checkout ? changedSetting : "Check cobalt compiler flags on macOS.",
+		title: checkout?.statements?.title,
+		text: checkout
+			? (checkout.statements?.after ?? changedSetting)
+			: "Check cobalt compiler flags on macOS.",
 	});
 	if (mixedNext) {
 		const extra = "Unrelated successor details.";
@@ -1401,6 +1412,97 @@ it("charges the last daily slot for a failed call but not a failed preflight", a
 		await worker.stop();
 		preflight.mockRestore();
 	}
+});
+
+it.each([
+	[".nvmrc", "v24.12.0\n", true],
+	[".node-version", "24.12.0\r\n", true],
+	[".nvmrc", "24.12.0", true, "mixed"],
+	[".nvmrc", "24.12.0", true, "binary sibling"],
+	[".nvmrc", "lts/*\n", false],
+	[".nvmrc", "24.12.0\n22.10.0\n", false],
+	[".nvmrc", "24.12.0-beta.1", false],
+	[".nvmrc", "24.12.0", false, "gap"],
+	[".nvmrc", "24.12.0", false, "other file"],
+	[".nvmrc", "24.12.0", false, "symlink"],
+	[".nvmrc", "24.12.0", false, "uncommitted"],
+] as const)("checks committed Node pins: %s %j %s %s", async (file, value, matched, scenario) => {
+	onTestFinished(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	});
+	const { root, git } = createWorkflowRepository(directory);
+	const record = (path: string, content: string) => {
+		writeFileSync(join(root, path), content);
+		git("add", path);
+		git("commit", "-qm", "Update Node pin");
+	};
+	record(file, "22.10.0\n");
+	if (scenario === "binary sibling") {
+		writeFileSync(join(root, ".node-version"), Buffer.from([255]));
+		git("add", ".node-version");
+	}
+	if (scenario === "gap") record(file, "lts/*");
+	if (scenario === "symlink") {
+		writeFileSync(join(root, file), value);
+		const oid = git("hash-object", "-w", file);
+		git("update-index", "--cacheinfo", `120000,${oid},${file}`);
+		git("commit", "-qm", "Record a symlink instead of a version file");
+	} else if (scenario === "uncommitted") writeFileSync(join(root, file), value);
+	else record(scenario === "other file" ? ".node-version" : file, value);
+	const signal = new AbortController().signal;
+	const repository = await gitIdentity(root, signal);
+	if (!repository) throw new Error("Missing repository");
+	const before = `${file} pins Node.js to 22.10.0.`;
+	const target = scenario === "other file" ? ".node-version" : file;
+	const after = `${target} pins Node.js to 24.12.0.`;
+	const narrative = scenario === "mixed" ? "We picked Node 22 for the initial rollout." : undefined;
+	const { worker, run, earlier, newer } = await subscriptionPair(undefined, {
+		directory: root,
+		repository,
+		statements: { before, after, title: `Node version pin change from ${file}`, narrative },
+	});
+	try {
+		await vi.advanceTimersByTimeAsync(3000);
+	} finally {
+		await worker.stop();
+	}
+	expect(run).toHaveBeenCalledOnce();
+	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+	const baseline = await buildMemoryPackWithTraceAsync(
+		store,
+		"Node pins 22.10.0",
+		1,
+		512,
+		{},
+		{ compressionMode: "off" },
+		{ source: "opencode", hostSessionId: randomUUID() },
+	);
+	expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
+	const project = await prepareLocalWorkflowShadow(store, {
+		root,
+		repository,
+		branch: "main",
+		head: git("rev-parse", "HEAD"),
+		signal,
+	});
+	if (!project) throw new Error("Missing shadow");
+	const history = vi.spyOn(branchSnapshots, "readLearningBranchHistory");
+	const result = project(baseline);
+	expect(history).not.toHaveBeenCalled();
+	expect(run).toHaveBeenCalledOnce();
+	expect(baseline.response.pack_text).toContain(before);
+	if (!matched) {
+		expect(result).toBeNull();
+		return;
+	}
+	expect(result?.pack.item_ids).toEqual([narrative ? earlier.id : newer.id]);
+	if (narrative)
+		expect(result?.pack.pack_text).toContain(`${narrative}\n\n- Current [${newer.id}]: ${after}`);
+	expect(result?.pack.pack_text).toContain(after);
+	expect(result?.pack.pack_text).not.toContain(before);
+	toggleAdaptive();
+	expect(project(baseline)).toBeNull();
 });
 
 async function ordinaryWorkflowFixture(observation?: string) {
