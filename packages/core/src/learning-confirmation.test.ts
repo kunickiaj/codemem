@@ -46,7 +46,11 @@ import {
 import { learningStandingIntent } from "./learning-standing-intent.js";
 import * as subscriptions from "./learning-subscription.js";
 import type { ReconciliationReader } from "./learning-synthesis.js";
-import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
+import {
+	createWorkflowRepository,
+	regularShards,
+	restrictedShards,
+} from "./learning-workflow-fixtures.js";
 import { prepareLocalWorkflowShadow } from "./learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
@@ -1978,6 +1982,87 @@ it("follows two verified changes within the window while retaining the rationale
 		vi.unstubAllEnvs();
 	}
 });
+
+it.each(["changed", "reverted"])(
+	"checks shard scheduling without replacing compound evidence: %s",
+	async (scenario) => {
+		onTestFinished(() => {
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+		});
+		const { root, git } = createWorkflowRepository(directory);
+		const commit = (workflow: string) => {
+			writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
+			git("commit", "-qam", "Update shard schedule");
+		};
+		commit(restrictedShards);
+		commit(regularShards);
+		if (scenario === "reverted") commit(restrictedShards);
+		const head = git("rev-parse", "HEAD");
+		const signal = new AbortController().signal;
+		const repository = await gitIdentity(root, signal);
+		if (!repository) throw new Error("Missing repository");
+		const before = `The shard job runs only for non-pull-request events or ci:full, invokes pnpm run test:ci:parallel --shard=\${{ matrix.shard }}/2.`;
+		const narrative = "The release checklist explains the shard job.";
+		const { worker, earlier, run } = await subscriptionPair(undefined, {
+			directory: root,
+			repository,
+			statements: {
+				before,
+				narrative,
+				title: "Change the shard job for test runs",
+				after:
+					"ci.yml invokes node scripts/ci-changed-tests.mjs test:ci:parallel for shard jobs on each event.",
+			},
+		});
+		const history = vi.spyOn(branchSnapshots, "readLaunchHistory");
+		try {
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(history).toHaveBeenCalledOnce();
+			const pin = await history.mock.results[0].value;
+			expect(pin?.history.snapshots.at(-1)?.facts).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						subject: ".github/workflows/ci.yml:jobs.ts-test-shards.pull_request",
+					}),
+					expect.objectContaining({
+						body: "CI job ts-test-shards sets continue-on-error to false in .github/workflows/ci.yml.",
+					}),
+				]),
+			);
+			expect(
+				reviewLearning(store, { repositoryIdentity: repository, operation: { kind: "list" } }),
+			).toHaveProperty("comparisons.proposals.0.checkout", {
+				branch: "main",
+				commit: head.slice(0, 12),
+				matched: scenario === "changed",
+			});
+			vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+			const baseline = await buildMemoryPackWithTraceAsync(
+				store,
+				"release checklist",
+				1,
+				512,
+				{},
+				{ compressionMode: "off" },
+				{ source: "opencode", hostSessionId: randomUUID() },
+			);
+			expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
+			expect(baseline.response.pack_text).toContain(before);
+			const project = await prepareLocalWorkflowShadow(store, {
+				root,
+				repository,
+				branch: "main",
+				head,
+				signal,
+			});
+			expect(project?.(baseline)).toBeNull();
+			expect(run).toHaveBeenCalledOnce();
+		} finally {
+			await worker.stop();
+		}
+	},
+);
 
 it.each(["changed", "reverted", "foreign", "detached", "opt-out", "edited", "both", "history"])(
 	"checks completed suggestions against the launch checkout: %s",
