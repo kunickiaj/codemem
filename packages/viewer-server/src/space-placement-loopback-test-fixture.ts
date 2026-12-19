@@ -12,22 +12,14 @@ type BoundListener = { host: string; port: number; address: string };
 export function createDisposablePlacementApp(
 	viewerAuthority: ViewerAuthorityOptions | undefined,
 	getStore: () => MemoryStore,
-	{ enabled = true }: { enabled?: boolean } = {},
 ) {
-	return createApp({ viewerAuthority, storeFactory: getStore, spacePlacementPreview: enabled });
+	return createApp({ viewerAuthority, storeFactory: getStore });
 }
 
-export async function listenForPlacementTest(
-	getStore: () => MemoryStore,
-	options?: { enabled?: boolean },
-) {
+export async function listenForPlacementTest(getStore: () => MemoryStore) {
 	const host = "127.0.0.1";
 	let listener: BoundListener | null = null;
-	const app = createDisposablePlacementApp(
-		{ getListenerAddress: () => listener },
-		getStore,
-		options,
-	);
+	const app = createDisposablePlacementApp({ getListenerAddress: () => listener }, getStore);
 	const server = serve({
 		hostname: host,
 		port: 0,

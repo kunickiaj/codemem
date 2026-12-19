@@ -1333,9 +1333,11 @@ function testRecipientFocusedRecipientActionsAndDialog() {
 		});
 		expect(onTeamRenamed).toHaveBeenCalledOnce();
 		await vi.waitFor(() =>
-			expect(document.querySelector('[role="status"]')?.textContent).toContain(
-				"Team renamed to Renamed Team",
-			),
+			expect(
+				[...document.querySelectorAll('[role="status"]')].some((node) =>
+					node.textContent?.includes("Team renamed to Renamed Team"),
+				),
+			).toBe(true),
 		);
 		const done = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
 			(button) => button.textContent === "Done",

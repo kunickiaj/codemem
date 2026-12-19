@@ -1,7 +1,6 @@
-import { type CoordinatorAccountLinkStatusRead, readCodememConfigFile } from "@codemem/core";
+import type { CoordinatorAccountLinkStatusRead } from "@codemem/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AppOptions, createApp } from "../index.js";
-import { SPACE_PLACEMENT_PATH } from "../routes/space-placement.js";
 import { createAccountLinkRegistry } from "./link-registry.js";
 
 const ORIGIN = "http://127.0.0.1:7441";
@@ -37,7 +36,7 @@ afterEach(() => vi.restoreAllMocks());
 async function fixture(
 	capabilities?: NonNullable<AccountOptions["readRemoteCapabilities"]>,
 	connection: Partial<AccountOptions> = {},
-	viewerOptions: Pick<AppOptions, "spacePlacementPreview" | "viewerAuthority"> = {},
+	viewerOptions: Pick<AppOptions, "viewerAuthority"> = {},
 ) {
 	const readContext = vi.fn((): Context => structuredClone(ready));
 	const readRemoteStatus = vi.fn(
@@ -105,46 +104,6 @@ function status(
 	};
 }
 
-it.each([
-	{ name: "matching account", remoteIdentity: local.identityId, identityMatches: true },
-	{ name: "mismatched account", remoteIdentity: "other", identityMatches: false },
-])("does not opt $name into placement through the account session", async (testCase) => {
-	expect(readCodememConfigFile()).toEqual({});
-	const f = await fixture(
-		undefined,
-		{},
-		{
-			spacePlacementPreview: true,
-			viewerAuthority: {
-				getListenerAddress: () => ({ host: "127.0.0.1", address: "127.0.0.1", port: 7441 }),
-			},
-		},
-	);
-	f.readRemoteStatus.mockResolvedValue(status("linked", testCase.remoteIdentity));
-	const headers = { Host: "127.0.0.1:7441", Origin: ORIGIN };
-	const protectedRead = await f.app.request(`${ORIGIN}${PATH}`, { headers });
-	expect(protectedRead.status).toBe(403);
-	expect(await protectedRead.json()).toEqual({ error: "account_csrf_invalid" });
-	const statusRead = await f.request();
-	expect(statusRead.status).toBe(200);
-	expect(await statusRead.json()).toMatchObject({
-		remote: { identityMatches: testCase.identityMatches },
-	});
-	f.readContext.mockClear();
-	f.readRemoteStatus.mockClear();
-
-	const shell = await f.app.request(`${ORIGIN}/?spacePlacementPreview=true`, { headers });
-	expect(shell.status).toBe(200);
-	expect(await shell.text()).not.toContain("codemem-internal-space-placement");
-	const response = await f.app.request(`${ORIGIN}${SPACE_PLACEMENT_PATH}`, {
-		headers: { ...headers, "X-Codemem-Account-Csrf": f.csrfToken },
-	});
-
-	expect(response.status).toBe(404);
-	expect(f.storeFactory).not.toHaveBeenCalled();
-	expect(f.readContext).not.toHaveBeenCalled();
-	expect(f.readRemoteStatus).not.toHaveBeenCalled();
-});
 function privateResponse(response: Response) {
 	expect(response.headers.get("Cache-Control")).toBe("no-store");
 	expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");

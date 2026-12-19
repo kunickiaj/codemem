@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Sharing** lists the Spaces this device belongs to, with the devices in each Space and its shared memories by Project. It also lists Projects kept on this device only, and Projects whose memories are split across Spaces. ([#3537](https://github.com/kunickiaj/codemem/pull/3537))
+
 ### Fixed
 
 - Before a Project changes Space, the preview applies the sending device's own Project filters, under the Project name that sync uses, and names the devices those filters keep out. When another device might still pass on a copy, the preview asks you to review the change instead of reporting no change. ([#3441](https://github.com/kunickiaj/codemem/pull/3441))

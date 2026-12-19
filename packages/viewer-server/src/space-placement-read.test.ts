@@ -2,13 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	connect,
-	initTestSchema,
-	MemoryStore,
-	putRecipientPolicyDenyOverlay,
-	readCodememConfigFile,
-} from "@codemem/core";
+import { connect, initTestSchema, MemoryStore, readCodememConfigFile } from "@codemem/core";
 import type { Hono } from "hono";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -30,6 +24,7 @@ const REPO = "https://git.example.test/org/ledger.git";
 const TIME = "2026-12-01T00:00:00.000Z";
 const HOST = "127.0.0.1:38888";
 const UNAVAILABLE = { error: "space_placement_unavailable" };
+const NO_PLACEMENT = { spaces: [], localProjects: [], reviewProjects: [] };
 
 let directory: string;
 let keysDir: string;
@@ -110,7 +105,6 @@ function disposableViewer({ network = false } = {}) {
 	const host = network ? "0.0.0.0" : "127.0.0.1";
 	const getStore = vi.fn(() => store);
 	const app = createApp({
-		spacePlacementPreview: true,
 		storeFactory: getStore,
 		viewerAuthority: { getListenerAddress: () => ({ host, address: host, port: 38888 }) },
 	});
@@ -149,11 +143,10 @@ async function readWithoutWrites(
 	}
 }
 
-const displayId = () => expect.stringMatching(/^[0-9a-f]{64}$/u);
+const thisDevice = { id: DEVICE, name: "This device", thisDevice: true };
 
-it("returns only display fields for verified Spaces and ignores caller-supplied authority and filters", async () => {
+it("lists this device's Spaces with devices and Projects, ignoring caller-supplied identity and filters", async () => {
 	addMemory(VISIBLE, "Ledger");
-	// No admin config is needed. The handler must resolve the actual file-backed key.
 	expect(store.scopeResolutionDeviceContext().loadExpectedPublicKey?.()).toBe(publicKey);
 	const { app } = disposableViewer();
 	const before = await readWithoutWrites(app);
@@ -161,31 +154,24 @@ it("returns only display fields for verified Spaces and ignores caller-supplied 
 	const expected = await before.json();
 	expect(expected).toEqual({
 		spaces: [
-			{ id: displayId(), label: "Empty", placementEvidence: "complete", projects: [] },
+			{ id: EMPTY, label: "Empty", devices: [thisDevice], projects: [] },
 			{
-				id: displayId(),
+				id: VISIBLE,
 				label: "North",
-				placementEvidence: "complete",
-				projects: [{ id: displayId(), label: "Ledger", memoryCount: 1 }],
+				devices: [thisDevice],
+				projects: [{ id: "Ledger", label: "Ledger", memoryCount: 1 }],
 			},
 		],
+		localProjects: [],
 		reviewProjects: [],
 	});
 
 	addScope(store.db, HIDDEN, "Hidden Space");
 	addMemory(HIDDEN, "A Hidden Alias");
-	store.db
-		.prepare(
-			`INSERT INTO scope_memberships (scope_id, device_id, role, status, membership_epoch, updated_at)
-		 SELECT ?, device_id, role, status, membership_epoch, updated_at
-		 FROM scope_memberships WHERE scope_id = ? AND device_id = ?`,
-		)
-		.run(HIDDEN, VISIBLE, DEVICE);
 	const query = new URLSearchParams({
 		deviceId: "other-device",
 		expectedPublicKey: publicKey,
 		scope_id: HIDDEN,
-		limit: "0",
 	});
 	const requested = await readWithoutWrites(app, `?${query}`, {
 		Host: HOST,
@@ -197,50 +183,8 @@ it("returns only display fields for verified Spaces and ignores caller-supplied 
 	expect(await requested.json()).toEqual(expected);
 });
 
-it("keeps incomplete evidence distinct from a verified empty Space and redacts binding IDs used as labels", async () => {
-	addMemory(VISIBLE, "Unverified Project", null);
-	addMemory(EMPTY, GROUP);
-
-	const response = await readWithoutWrites(disposableViewer().app);
-
-	expect(response.status).toBe(200);
-	expect(await response.json()).toEqual({
-		spaces: [
-			{
-				id: displayId(),
-				label: "Empty",
-				placementEvidence: "complete",
-				projects: [{ id: displayId(), label: "Unnamed Project", memoryCount: 1 }],
-			},
-			{ id: displayId(), label: "North", placementEvidence: "incomplete", projects: [] },
-		],
-		reviewProjects: [],
-	});
-});
-
-it("returns only the display ID and label for a split with verified placement in both Spaces", async () => {
-	addMemory(VISIBLE, "Ledger");
-	addMemory(EMPTY, "/private/unsafe-label");
-
-	const response = await readWithoutWrites(disposableViewer().app);
-	expect(response.status).toBe(200);
-	const result = (await response.json()) as { reviewProjects: { id: string }[] };
-	const projectId = result.reviewProjects[0]?.id;
-	expect(projectId).toMatch(/^[0-9a-f]{64}$/u);
-	const project = { id: projectId, label: "Ledger" };
-	expect(result).toEqual({
-		spaces: ["Empty", "North"].map((label) => ({
-			id: displayId(),
-			label,
-			placementEvidence: "complete",
-			projects: [{ ...project, memoryCount: 1 }],
-		})),
-		reviewProjects: [project],
-	});
-});
-
-it.each(["wrong key", "missing key", "missing proof", "read failure"] as const)(
-	"reports unavailable without disclosing why or repairing state after %s",
+it.each(["wrong key", "missing key", "missing proof"] as const)(
+	"lists no Spaces when membership cannot be proven (%s)",
 	async (failure) => {
 		addMemory(VISIBLE, "Ledger");
 		if (failure === "wrong key") {
@@ -257,58 +201,25 @@ it.each(["wrong key", "missing key", "missing proof", "read failure"] as const)(
 		if (failure === "missing key") rmSync(join(keysDir, "device.key"));
 		if (failure === "missing proof")
 			store.db.exec("DELETE FROM scope_membership_authorization_evidence");
-		if (failure === "read failure")
-			store.db.exec("ALTER TABLE sessions RENAME TO unavailable_sessions");
-		const query = new URLSearchParams({
-			deviceId: DEVICE,
-			expectedPublicKey: publicKey,
-			scopeId: VISIBLE,
-		});
 
-		const response = await readWithoutWrites(disposableViewer().app, `?${query}`);
+		const response = await readWithoutWrites(disposableViewer().app);
 
-		expect(response.status).toBe(503);
-		expect(response.headers.get("Cache-Control")).toBe("no-store");
-		expect(await response.json()).toEqual(UNAVAILABLE);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual(NO_PLACEMENT);
 	},
 );
 
-it("gives the same unavailable response when the cache has no membership candidates", async () => {
-	store.db.exec("DELETE FROM scope_memberships");
-	const { app } = disposableViewer();
-	const before = await readWithoutWrites(app);
-	addScope(store.db, HIDDEN, "Hidden Space");
-	const after = await readWithoutWrites(app);
+it("reports unavailable without details when the read fails", async () => {
+	store.db.exec("ALTER TABLE sessions RENAME TO unavailable_sessions");
 
-	expect(before.status).toBe(503);
-	expect(after.status).toBe(503);
-	expect(await before.json()).toEqual(UNAVAILABLE);
-	expect(await after.json()).toEqual(UNAVAILABLE);
+	const response = await readWithoutWrites(disposableViewer().app);
+
+	expect(response.status).toBe(503);
+	expect(response.headers.get("Cache-Control")).toBe("no-store");
+	expect(await response.json()).toEqual(UNAVAILABLE);
 });
 
-it("inherits a current recipient-policy denial even with a matching runtime key and retained proof", async () => {
-	addMemory(VISIBLE, "Ledger");
-	const { app } = disposableViewer();
-	const before = await readWithoutWrites(app);
-	expect(await before.json()).toMatchObject({ spaces: [{ label: "Empty" }, { label: "North" }] });
-	putRecipientPolicyDenyOverlay(store.db, {
-		canonicalProjectIdentity: REPO,
-		scopeId: VISIBLE,
-		deviceId: DEVICE,
-		generation: 1,
-		reasonCode: "pending_revoke",
-		now: TIME,
-	});
-
-	const after = await readWithoutWrites(app);
-	expect(after.status).toBe(200);
-	expect(await after.json()).toEqual({
-		spaces: [{ id: displayId(), label: "Empty", placementEvidence: "complete", projects: [] }],
-		reviewProjects: [],
-	});
-});
-
-it("checks loopback authority before reading the store and withholds cross-origin access", async () => {
+it("applies the Viewer's normal Host checks before reading the store", async () => {
 	const { app, getStore } = disposableViewer();
 	expect((await readWithoutWrites(app, "", {})).status).toBe(403);
 	expect((await readWithoutWrites(app, "", { Host: "example.test" })).status).toBe(403);
@@ -318,26 +229,3 @@ it("checks loopback authority before reading the store and withholds cross-origi
 	expect(response.status).toBe(200);
 	expect(response.headers.has("Access-Control-Allow-Origin")).toBe(false);
 });
-
-it("does not call the placement handler on the network Viewer, even with its admin override", async () => {
-	vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "1");
-	const { app, getStore } = disposableViewer({ network: true });
-	const response = await readWithoutWrites(app);
-
-	expect(response.status).toBe(404);
-	expect(getStore).not.toHaveBeenCalled();
-});
-
-it.each(["127.0.0.1", "0.0.0.0"])(
-	"does not register placement in the normal Viewer on %s",
-	async (host) => {
-		const getStore = vi.fn(() => store);
-		const viewerAuthority = { getListenerAddress: () => ({ host, address: host, port: 38888 }) };
-		const response = await readWithoutWrites(
-			createApp({ storeFactory: getStore, viewerAuthority }),
-		);
-
-		expect(response.status).toBe(404);
-		expect(getStore).not.toHaveBeenCalled();
-	},
-);

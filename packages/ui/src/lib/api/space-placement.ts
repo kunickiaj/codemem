@@ -3,38 +3,47 @@ import type { ReadRequestOptions } from "../read-request";
 import { fetchJson } from "./internal";
 
 const PATH = "/api/sync/space-placement";
-type Placement = Pick<SpacesPanelData, "spaces" | "reviewProjects">;
-type ProjectLabel = Placement["reviewProjects"][number];
-type Space = Placement["spaces"][number];
+type ProjectLabel = SpacesPanelData["reviewProjects"][number];
+type Space = SpacesPanelData["spaces"][number];
+type SpaceProject = Space["projects"][number];
+type SpaceDevice = Space["devices"][number];
 
-export function hasSpacePlacementPreview(): boolean {
-	return !!document.head.querySelector(
-		'meta[name="codemem-internal-space-placement"][content="enabled"]',
-	);
+function hasString(value: object, key: string): boolean {
+	return key in value && typeof (value as Record<string, unknown>)[key] === "string";
 }
 
 function isProjectLabel(value: unknown): value is ProjectLabel {
 	return (
 		typeof value === "object" &&
 		value !== null &&
-		"id" in value &&
-		typeof value.id === "string" &&
-		"label" in value &&
-		typeof value.label === "string"
+		hasString(value, "id") &&
+		hasString(value, "label")
 	);
 }
 
-function isSpaceProject(value: unknown): value is Space["projects"][number] {
+function isSpaceProject(value: unknown): value is SpaceProject {
 	if (!isProjectLabel(value) || !("memoryCount" in value)) return false;
 	const count = value.memoryCount;
-	return count === null || (typeof count === "number" && Number.isSafeInteger(count) && count >= 0);
+	return typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
+}
+
+function isSpaceDevice(value: unknown): value is SpaceDevice {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		hasString(value, "id") &&
+		hasString(value, "name") &&
+		"thisDevice" in value &&
+		typeof value.thisDevice === "boolean"
+	);
 }
 
 function isSpace(value: unknown): value is Space {
 	return (
 		isProjectLabel(value) &&
-		"placementEvidence" in value &&
-		(value.placementEvidence === "complete" || value.placementEvidence === "incomplete") &&
+		"devices" in value &&
+		Array.isArray(value.devices) &&
+		value.devices.every(isSpaceDevice) &&
 		"projects" in value &&
 		Array.isArray(value.projects) &&
 		value.projects.every(isSpaceProject)
@@ -42,16 +51,20 @@ function isSpace(value: unknown): value is Space {
 }
 
 export async function loadSpacePlacement(options: ReadRequestOptions): Promise<SpacesPanelData> {
-	const data = await fetchJson<Partial<Placement> | null>(PATH, options);
+	const data = await fetchJson<Partial<SpacesPanelData> | null>(PATH, options);
 	if (
 		!Array.isArray(data?.spaces) ||
-		data.spaces.length === 0 ||
 		!data.spaces.every(isSpace) ||
+		!Array.isArray(data.localProjects) ||
+		!data.localProjects.every(isSpaceProject) ||
 		!Array.isArray(data.reviewProjects) ||
 		!data.reviewProjects.every(isProjectLabel)
 	) {
 		throw new Error("Invalid Space placement response");
 	}
-	// The preview read only proves placements inside managed Spaces.
-	return { spaces: data.spaces, reviewProjects: data.reviewProjects, localProjects: [] };
+	return {
+		spaces: data.spaces,
+		localProjects: data.localProjects,
+		reviewProjects: data.reviewProjects,
+	};
 }

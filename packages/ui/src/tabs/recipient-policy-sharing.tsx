@@ -5,7 +5,6 @@ import { Chip } from "../components/primitives/chip";
 import { TextInput } from "../components/primitives/text-input";
 import { RelativeTime } from "../components/RelativeTime";
 import type { AccountView } from "../lib/api/account";
-import { hasSpacePlacementPreview } from "../lib/api/space-placement";
 import type {
 	DeviceIdentityInventoryV1,
 	LegacyTeamSetupPendingCandidateSummaryV1,
@@ -1405,7 +1404,7 @@ function RecipientPolicySharing(props: {
 					disabled until a refresh succeeds.
 				</p>
 			) : null}
-			{hasSpacePlacementPreview() && <SharingSpaces />}
+			<SharingSpaces />
 			<div
 				aria-label="Sharing views"
 				className="recipient-policy-sharing-tabs recipient-policy-sharing-responsive-tabs"
