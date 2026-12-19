@@ -21,6 +21,7 @@ import { buildViewerIdentityTarget, type CheckoutComparison, MemoryStore } from 
 import { serve } from "@hono/node-server";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { socketRecallOwner } from "../../../cli/src/recall-socket.js";
 import { beginLearningAccess } from "../../../core/src/learning-access.js";
 import {
 	beginAttemptCapture,
@@ -4306,6 +4307,56 @@ hostPilot(
 			}
 		} finally {
 			lifetime.abort();
+			await listener.close();
+		}
+	},
+	45000,
+);
+
+hostPilot.each(recordingSurfaces)(
+	"releases ordinary worker evidence through the private OpenCode socket on %s",
+	async (surface) => {
+		const { pin, controller } = await ordinaryViewerWorkflow("engine");
+		let recallSocket: string | undefined;
+		let session: string | undefined;
+		const suppression = new AbortController();
+		const owner = socketRecallOwner(suppression.signal, (path) => {
+			recallSocket = path;
+		});
+		const host = createLocalRecallHost(store, pin.root, {
+			signal: pin.signal,
+			suppression: owner.suppression,
+		});
+		const listener = await listenForRecall(store, { workflowShadow: host.snapshot });
+		try {
+			const release = await host.start();
+			if (!release) throw new Error("Missing host");
+			const handoff = vi.fn((id: string, attempt: string, digest: string) => {
+				session ??= id;
+				return release(id, attempt, digest);
+			});
+			await owner.ready(handoff, pin.signal);
+			if (!recallSocket) throw new Error("Missing socket");
+			const exchange = vi.fn(() => ({}));
+			const { outputs } = await probeRollback(directory, surface, {
+				root: pin.root,
+				prompt: "CI job shards true",
+				adapter: {
+					viewer: { ...listener.target, limit: 1, recallSocket },
+					enabled: () => readAdaptivePreference().enabled,
+				},
+				supervisedExchange: exchange,
+				socketSession: () => session,
+				afterFirst() {
+					setAdaptivePreference({ enabled: false });
+				},
+			});
+			expect(exchange).not.toHaveBeenCalled();
+			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
+			expectClientRollback(outputs, surface, "current");
+			expect(handoff.mock.results.filter((item) => typeof item.value === "string")).toHaveLength(1);
+		} finally {
+			controller.abort();
 			await listener.close();
 		}
 	},
