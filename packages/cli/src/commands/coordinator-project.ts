@@ -1,0 +1,258 @@
+/**
+ * `codemem coordinator project`: list, set and delete the coordinator records that file each
+ * Project into a Space (ADR 0009). Set and delete show the access preview, ask for confirmation,
+ * then write at the revision the preview read.
+ */
+import * as p from "@clack/prompts";
+import {
+	coordinatorListProjectSpacesAction,
+	MemoryStore,
+	normalizeCoordinatorAccountLinkOrigin,
+	type ProjectRecordAdminTarget,
+	type ProjectRecordPreview,
+	type ProjectRecordProposal,
+	type ProjectRecordWriteResult,
+	previewProjectRecord,
+	projectRecordRemoteForm,
+	RemoteCoordinatorRequestError,
+	readCodememConfigFile,
+	readCodememConfigFileAtPath,
+	resolveDbPath,
+	writeProjectRecord,
+} from "@codemem/core";
+import { Command } from "commander";
+import { helpStyle } from "../help-style.js";
+import {
+	addConfigOption,
+	addDbOption,
+	addJsonOption,
+	emitJsonError,
+	resolveDbOpt,
+} from "../shared-options.js";
+import { projectRecordPreviewLines } from "./coordinator-project-preview.js";
+
+interface Options {
+	config?: string;
+	db?: string;
+	dbPath?: string;
+	json?: boolean;
+	group?: string;
+	remote?: string[];
+	yes?: boolean;
+}
+
+type ChangeResult = ProjectRecordWriteResult | "not_confirmed" | "needs_review";
+
+class UsageError extends Error {}
+
+function adminTarget(options: Options): ProjectRecordAdminTarget {
+	const config = options.config
+		? readCodememConfigFileAtPath(options.config)
+		: readCodememConfigFile();
+	const remoteUrl = normalizeCoordinatorAccountLinkOrigin(config.sync_coordinator_url);
+	const adminSecret = String(config.sync_coordinator_admin_secret ?? "").trim();
+	const groupId = (options.group ?? String(config.sync_coordinator_group ?? "")).trim();
+	if (!remoteUrl || !adminSecret)
+		throw new UsageError("Select a coordinator config with a URL and an admin secret.");
+	if (!groupId) throw new UsageError("Pass --group or set sync_coordinator_group in the config.");
+	return { remoteUrl, adminSecret, groupId };
+}
+
+function failure(options: Options, code: string, message: string, exitCode = 1): void {
+	if (options.json) {
+		emitJsonError(code, message, exitCode);
+		return;
+	}
+	p.log.error(message);
+	process.exitCode = exitCode;
+}
+
+function errorDetail(error: unknown): string {
+	if (error instanceof RemoteCoordinatorRequestError) return error.code;
+	return error instanceof Error ? error.message : String(error);
+}
+
+function errorFailure(options: Options, error: unknown, scopeId?: string | null): void {
+	if (error instanceof UsageError) {
+		failure(options, "usage_error", error.message, 2);
+	} else if (error instanceof Error && error.message === "project_space_scope_not_found") {
+		failure(options, "space_not_found", `The coordinator has no Space ${scopeId}.`);
+	} else {
+		const detail = errorDetail(error);
+		failure(options, "coordinator_unavailable", `Could not reach the coordinator: ${detail}`);
+	}
+}
+
+async function previewWithStore(
+	options: Options,
+	target: ProjectRecordAdminTarget,
+	proposal: ProjectRecordProposal,
+): Promise<ProjectRecordPreview> {
+	const store = new MemoryStore(resolveDbPath(resolveDbOpt(options)));
+	try {
+		return await previewProjectRecord(store.db, target, proposal);
+	} finally {
+		store.close();
+	}
+}
+
+function canPrompt(options: Options): boolean {
+	return !options.json && Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
+}
+
+/** Incomplete evidence waits for review: --yes does not apply it, only a confirmed prompt does. */
+async function confirmChange(
+	options: Options,
+	preview: ProjectRecordPreview,
+): Promise<ChangeResult | null> {
+	if (preview.needs_review && !canPrompt(options)) return "needs_review";
+	if (options.yes && !preview.needs_review) return null;
+	if (!canPrompt(options)) return "not_confirmed";
+	const approved = await p.confirm({
+		message: `Change the record for ${preview.project_name}?`,
+		initialValue: false,
+	});
+	return p.isCancel(approved) || approved !== true ? "not_confirmed" : null;
+}
+
+const RESULT_TEXT: Record<ChangeResult, string> = {
+	recorded: "Recorded. Each device refiles its memories of this Project on its next sync.",
+	unchanged: "The record already says this. Nothing changed.",
+	conflict:
+		"The record changed after this preview. Nothing was written. Run the command again to see the new preview.",
+	older_clients:
+		"The coordinator is holding this change until the older devices update or leave the Space. Nothing was written.",
+	not_confirmed: "Nothing changed. Rerun with --yes to apply this preview.",
+	needs_review:
+		"The evidence is incomplete. Review it and confirm in a terminal; --yes does not apply it. Nothing changed.",
+};
+
+const FAILED: ReadonlySet<ChangeResult> = new Set(["conflict", "older_clients", "needs_review"]);
+
+function report(options: Options, preview: ProjectRecordPreview, result: ChangeResult): void {
+	if (FAILED.has(result)) process.exitCode = 1;
+	if (options.json) {
+		console.log(JSON.stringify({ preview, result }, null, 2));
+		return;
+	}
+	if (result === "recorded") p.log.success(RESULT_TEXT[result]);
+	else if (FAILED.has(result)) p.log.warn(RESULT_TEXT[result]);
+	else p.log.info(RESULT_TEXT[result]);
+}
+
+async function changeRecord(proposal: ProjectRecordProposal, options: Options): Promise<void> {
+	try {
+		const target = adminTarget(options);
+		const preview = await previewWithStore(options, target, proposal);
+		if (!options.json) console.log(projectRecordPreviewLines(preview).join("\n"));
+		if (preview.unchanged) return report(options, preview, "unchanged");
+		const held = await confirmChange(options, preview);
+		if (held) return report(options, preview, held);
+		report(options, preview, await writeProjectRecord(target, preview));
+	} catch (error) {
+		errorFailure(options, error, proposal.scopeId);
+	}
+}
+
+function approvedRemotes(values: readonly string[]): string[] {
+	return values.map((value) => {
+		const form = projectRecordRemoteForm(value);
+		if (!form) throw new UsageError(`${value} is not a repository remote.`);
+		return form;
+	});
+}
+
+function projectName(value: string): string {
+	const name = value.trim();
+	if (!name) throw new UsageError("Enter a Project name.");
+	return name;
+}
+
+async function setRecord(project: string, space: string, options: Options): Promise<void> {
+	let proposal: ProjectRecordProposal;
+	try {
+		const scopeId = space.trim();
+		if (!scopeId) throw new UsageError("Enter a Space ID.");
+		proposal = {
+			projectName: projectName(project),
+			scopeId,
+			approvedRemotes: approvedRemotes(options.remote ?? []),
+		};
+	} catch (error) {
+		return errorFailure(options, error);
+	}
+	await changeRecord(proposal, options);
+}
+
+async function deleteRecord(project: string, options: Options): Promise<void> {
+	let name: string;
+	try {
+		name = projectName(project);
+	} catch (error) {
+		return errorFailure(options, error);
+	}
+	await changeRecord({ projectName: name, scopeId: null, approvedRemotes: [] }, options);
+}
+
+async function listRecords(options: Options): Promise<void> {
+	try {
+		const records = await coordinatorListProjectSpacesAction(adminTarget(options));
+		if (options.json) {
+			console.log(JSON.stringify(records, null, 2));
+			return;
+		}
+		if (records.length === 0) return p.log.info("No Project records in this group.");
+		for (const record of records) {
+			const remotes = record.approved_remotes.length
+				? ` (approved remotes: ${record.approved_remotes.join(", ")})`
+				: "";
+			console.log(
+				`${record.project_name}: ${record.scope_id}${remotes}, revision ${record.revision}`,
+			);
+		}
+	} catch (error) {
+		errorFailure(options, error);
+	}
+}
+
+const collect = (value: string, previous: string[] = []) => [...previous, value];
+
+function withCommonOptions(command: Command): Command {
+	command.option("--group <id>", "coordinator group (defaults to sync_coordinator_group)");
+	addConfigOption(command);
+	addJsonOption(command);
+	return command;
+}
+
+function withChangeOptions(command: Command): Command {
+	withCommonOptions(command);
+	addDbOption(command);
+	command.option("-y, --yes", "apply without asking when the evidence is complete");
+	return command;
+}
+
+export function buildCoordinatorProjectCommand(): Command {
+	const list = withCommonOptions(
+		new Command("list").configureHelp(helpStyle).description("List Project records"),
+	).action((options: Options) => listRecords(options));
+	const set = withChangeOptions(
+		new Command("set")
+			.configureHelp(helpStyle)
+			.description("Preview and file a Project into a Space")
+			.argument("<project>", "Project name")
+			.argument("<space>", "Space ID")
+			.option("--remote <remote>", "approve a repository remote (repeatable)", collect),
+	).action(setRecord);
+	const remove = withChangeOptions(
+		new Command("delete")
+			.configureHelp(helpStyle)
+			.description("Preview and delete a Project record")
+			.argument("<project>", "Project name"),
+	).action(deleteRecord);
+	return new Command("project")
+		.configureHelp(helpStyle)
+		.description("Choose which Space each Project files into")
+		.addCommand(list)
+		.addCommand(set)
+		.addCommand(remove);
+}

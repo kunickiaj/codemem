@@ -34,6 +34,7 @@ describe("coordinator resource discovery", () => {
 		{ group: "grant", children: ["list", "revoke"] },
 		{ group: "invitation", children: ["create", "accept", "record-floor"] },
 		{ group: "request", children: ["list", "approve", "deny"] },
+		{ group: "project", children: ["list", "set", "delete"] },
 	])("discovers coordinator $group routes without flat legacy names", ({ group, children }) => {
 		// Arrange
 		const coordinator = atPath(makeProgram(), ["coordinator"]);

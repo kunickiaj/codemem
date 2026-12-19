@@ -78,6 +78,21 @@ async function seedScopeStatusFixture(store: MemoryStore, now: string, keysDir: 
 	await refreshTestScopeRows(store.db, { "local-device": localPublicKey });
 }
 
+/** The coordinator's visible command groups, as the command reference lists them. */
+const COORDINATOR_GROUPS = [
+	"account",
+	"owner",
+	"group",
+	"device",
+	"schema",
+	"domain",
+	"serve",
+	"grant",
+	"invitation",
+	"request",
+	"project",
+];
+
 describe("coordinator command parity", () => {
 	it("registers coordinator parity subcommands", () => {
 		const coordinator = syncCommand.commands.find((command) => command.name() === "coordinator");
@@ -89,20 +104,7 @@ describe("coordinator command parity", () => {
 				.map((command) => command.name())
 				.filter((name) => name !== "help")
 				.sort(),
-		).toEqual(
-			[
-				"account",
-				"owner",
-				"group",
-				"device",
-				"schema",
-				"domain",
-				"serve",
-				"grant",
-				"invitation",
-				"request",
-			].sort(),
-		);
+		).toEqual([...COORDINATOR_GROUPS].sort());
 	});
 });
 
@@ -253,18 +255,7 @@ describe("formatSyncAttempt", () => {
 	it("documents the coordinator command surface in help output", () => {
 		const coordinator = syncCommand.commands.find((command) => command.name() === "coordinator");
 		const help = coordinator?.helpInformation() ?? "";
-		for (const name of [
-			"account",
-			"owner",
-			"group",
-			"device",
-			"schema",
-			"domain",
-			"serve",
-			"grant",
-			"invitation",
-			"request",
-		]) {
+		for (const name of COORDINATOR_GROUPS) {
 			expect(help).toMatch(new RegExp(`^\\s+${name}(?:\\s|$)`, "m"));
 		}
 		expect(help).not.toContain("group-create");
