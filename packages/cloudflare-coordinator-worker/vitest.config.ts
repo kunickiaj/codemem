@@ -50,6 +50,8 @@ export default defineConfig(async () => {
 						MANAGED_SCOPE_UPGRADE_DB: "test-managed-scope-upgrade",
 						MANAGED_DRAIN_FRESH_DB: "test-managed-drain-fresh",
 						MANAGED_DRAIN_UPGRADE_DB: "test-managed-drain-upgrade",
+						PROJECT_SPACE_FRESH_DB: "test-project-space-fresh",
+						PROJECT_SPACE_UPGRADE_DB: "test-project-space-upgrade",
 						TEAM_ROSTER_FRESH_DB: "test-team-roster-fresh",
 						TEAM_ROSTER_UPGRADE_DB: "test-team-roster-upgrade",
 					},

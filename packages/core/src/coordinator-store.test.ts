@@ -56,6 +56,8 @@ const EXPECTED_COORDINATOR_TABLES = [
 	"coordinator_preserved_scope_vetoes",
 	"coordinator_project_inventory",
 	"coordinator_project_moves",
+	"coordinator_project_space_changes",
+	"coordinator_project_spaces",
 	"coordinator_reciprocal_approvals",
 	"coordinator_scope_membership_audit_log",
 	"coordinator_scope_membership_effect_receipts",

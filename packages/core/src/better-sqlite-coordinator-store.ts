@@ -350,6 +350,10 @@ import {
 	PROJECT_MOVES_STORAGE_PRESENT_SQL,
 } from "./coordinator-project-moves.js";
 import {
+	PROJECT_SPACE_PRESENT_SQL,
+	PROJECT_SPACE_SCHEMA_SQL,
+} from "./coordinator-project-space-schema.js";
+import {
 	readRecipientOwnerConsistency,
 	validateRecipientOwnerInput,
 } from "./coordinator-recipient-owner-consistency.js";
@@ -1271,6 +1275,8 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(MANAGED_MEMBER_APPROVAL_SCHEMA)).immediate();
 	if (db.prepare(MANAGED_TRANSFER_DRAIN_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(MANAGED_TRANSFER_DRAIN_SCHEMA_SQL)).immediate();
+	if (db.prepare(PROJECT_SPACE_PRESENT_SQL).pluck().get() !== 1)
+		db.transaction(() => db.exec(PROJECT_SPACE_SCHEMA_SQL)).immediate();
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }
