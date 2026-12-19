@@ -151,7 +151,7 @@ describe("public command tree", () => {
 			path: ["maintenance", "memory"],
 			children: ["prune", "deduplicate", "redact-secrets"],
 		},
-		{ path: ["maintenance", "project"], children: ["rename", "normalize"] },
+		{ path: ["maintenance", "project"], children: ["rename", "normalize", "relabel"] },
 		{
 			path: ["maintenance", "backfill"],
 			children: ["tags", "dedup-keys", "narrative", "structured"],

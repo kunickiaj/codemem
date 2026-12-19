@@ -42,6 +42,7 @@ import {
 	createProjectRenameCommand,
 } from "./db.js";
 import { createEmbeddingsCommand } from "./embed.js";
+import { createProjectRelabelCommand } from "./project-relabel.js";
 import { createDatabasePruneRetrievalLedgerCommand } from "./prune-retrieval-ledger.js";
 
 const maintenanceCmd = new Command("maintenance")
@@ -152,7 +153,8 @@ maintenanceCmd.addCommand(
 		.configureHelp(helpStyle)
 		.description("Repair project names in stored history")
 		.addCommand(createProjectRenameCommand())
-		.addCommand(createProjectNormalizeCommand()),
+		.addCommand(createProjectNormalizeCommand())
+		.addCommand(createProjectRelabelCommand()),
 );
 maintenanceCmd.addCommand(
 	new Command("backfill")

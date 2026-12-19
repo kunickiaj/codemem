@@ -5,6 +5,7 @@
 ### Added
 
 - **Sharing** lists the Spaces this device belongs to, with the devices in each Space and its shared memories by Project. It also lists Projects kept on this device only, and Projects whose memories are split across Spaces. ([#3537](https://github.com/kunickiaj/codemem/pull/3537))
+- `codemem maintenance project relabel` renames older memories that carry a folder, worktree, or branch name to their Git remote's name, the name capture now uses. It renames only memories this device wrote in sessions that stay on this device, previews by default, and keeps names someone appears to have chosen.
 
 ### Fixed
 

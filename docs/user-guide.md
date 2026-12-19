@@ -664,6 +664,26 @@ codemem maintenance project normalize
 codemem maintenance project normalize --apply
 ```
 
+Codemem names each Project after its Git remote, so every checkout and worktree of a
+repository files memories under one name. Older memories may still carry a folder,
+worktree, or branch name. `relabel` renames those memories to their remote's name:
+
+```fish
+codemem maintenance project relabel
+codemem maintenance project relabel --apply
+```
+
+It renames only memories this device wrote, in sessions whose memories all stay on this
+device. Without a coordinator, shared memories in the Local-only Space can still go to
+devices paired with `codemem sync pair`, so their sessions keep their names too. Shared memories keep their names for now: sync sends a memory's session name,
+and a device that received a memory keeps its own session for it, so a renamed shared
+memory could reach a third device under its old name.
+
+The preview lists each rename with its memory count, and the names it keeps. Relabel
+keeps a name that someone appears to have chosen, such as a Project named after a
+different repository, and names that a Space move depends on. It skips memories from
+sessions that did not record a Git remote.
+
 ## Automatic context injection
 - The OpenCode 1 plugin injects a memory pack next to the latest user message by default, keeping older prompt prefixes stable for provider prompt caches.
 - The OpenCode 2 entrypoint (beta integration, validated on OpenCode 2.4.3) captures activity, manages lifecycle cleanup, and exposes manual `mem-status`, `mem-recent`, and `mem-stats` tools through `tool.transform` with `codemode: false`. Automatic recall runs through `session.context` when the latest user message has a non-empty ID. Each identified turn performs one fresh retrieval, while retries and tool continuations replay retained context; missing or blank identity skips safely. Auxiliary hooks remain isolated; see the [pinned contract](opencode-v2-contract.md). To stop the OpenCode 2 path or return to OpenCode 1.18.29+, follow [troubleshooting and rollback](plugin-reference.md#opencode-host-support-troubleshooting-and-rollback); no database migration is needed.

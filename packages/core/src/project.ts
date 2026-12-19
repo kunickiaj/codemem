@@ -294,7 +294,8 @@ export function resolveGitRepositoryIdentity(cwd: string): GitRepositoryIdentity
 	}
 }
 
-function projectNameFromRemote(remote: string): string | null {
+/** The Project name capture gives a repository: its remote's last path segment without `.git`. */
+export function projectNameFromRemote(remote: string): string | null {
 	let path = remote;
 	if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote)) {
 		path = new URL(remote).pathname;

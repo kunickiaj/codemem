@@ -1190,6 +1190,13 @@ export {
 	normalizeProjectInviteSummaries,
 } from "./project-invite-identity.js";
 export { normalizeProjectLabel } from "./project-label.js";
+export type {
+	ProjectRelabelChange,
+	ProjectRelabelPlan,
+	ProjectRelabelSkip,
+	RelabelSkipReason,
+} from "./project-relabel.js";
+export { applyProjectRelabel, planProjectRelabel } from "./project-relabel.js";
 export type { ResumeProjectScopeSyncResult } from "./project-scope-resume.js";
 export { resumeProjectScopeSync } from "./project-scope-resume.js";
 export type {
