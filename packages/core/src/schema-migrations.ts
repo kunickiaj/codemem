@@ -915,6 +915,42 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				ALTER TABLE local_training_attempts ADD COLUMN sample_json TEXT;`);
 		},
 	},
+	{
+		id: 29,
+		name: "project_space_cache",
+		up(db) {
+			// This device's copy of the coordinator's Project-to-Space records (ADR 0009): the
+			// records, notices that a Project left one of its Spaces, and each group's refresh state.
+			db.exec(`CREATE TABLE project_space_records (
+		coordinator_id TEXT NOT NULL,
+		group_id TEXT NOT NULL,
+		project_name TEXT NOT NULL,
+		scope_id TEXT NOT NULL,
+		approved_remotes_json TEXT NOT NULL,
+		revision INTEGER NOT NULL,
+		PRIMARY KEY (coordinator_id, group_id, project_name)
+	);
+	CREATE TABLE project_space_removals (
+		coordinator_id TEXT NOT NULL,
+		group_id TEXT NOT NULL,
+		revision INTEGER NOT NULL,
+		project_name TEXT NOT NULL,
+		scope_id TEXT NOT NULL,
+		applied_at TEXT,
+		PRIMARY KEY (coordinator_id, group_id, revision, scope_id)
+	);
+	CREATE TABLE project_space_cache_state (
+		coordinator_id TEXT NOT NULL,
+		group_id TEXT NOT NULL,
+		change_cursor INTEGER NOT NULL DEFAULT 0,
+		member_scope_ids_json TEXT NOT NULL DEFAULT '[]',
+		last_attempt_at TEXT NOT NULL,
+		last_success_at TEXT,
+		last_error TEXT,
+		PRIMARY KEY (coordinator_id, group_id)
+	)`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

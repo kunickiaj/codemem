@@ -84,6 +84,9 @@ const reviewedMetadata: Record<string, string> = {
 	project_learning_retry_slots:
 		"Private numeric retry state with opaque source and processor bindings.",
 	peer_project_filter_management: "Migration marker.",
+	project_space_cache_state: "Refresh times, errors, a change cursor and Space IDs per group.",
+	project_space_records: "Project names, Space IDs and approved remotes from the coordinator.",
+	project_space_removals: "Project names and Space IDs that a Project left.",
 	peer_project_filter_retention: "Retained per-peer Project filters.",
 	pi_import_state: "Imported Pi session file sizes and times.",
 	policy_team_coordinator_links: "Team to coordinator group links.",

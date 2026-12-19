@@ -268,8 +268,9 @@ it("keeps existing training on demand until a mode is explicitly selected", () =
 	db.exec(TEST_SCHEMA_BASE_DDL);
 	applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 27));
 	db.exec("UPDATE local_training_preference SET enabled=1,version=3");
-	expect(applySchemaMigrations(db, SCHEMA_MIGRATIONS)).toEqual([28]);
-	expect(applySchemaMigrations(db, SCHEMA_MIGRATIONS)).toEqual([]);
+	const through28 = SCHEMA_MIGRATIONS.slice(0, 28);
+	expect(applySchemaMigrations(db, through28)).toEqual([28]);
+	expect(applySchemaMigrations(db, through28)).toEqual([]);
 	expect(db.prepare("SELECT * FROM local_training_preference").get()).toEqual({
 		id: 1,
 		enabled: 1,

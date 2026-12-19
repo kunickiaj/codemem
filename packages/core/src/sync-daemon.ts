@@ -1,3 +1,4 @@
+import { refreshConfiguredProjectSpaceCache } from "./project-space-cache.js";
 /**
  * Sync daemon: periodic background sync with all configured peers.
  *
@@ -304,6 +305,8 @@ export async function refreshCoordinatorForDaemon(
 			]),
 		}),
 	});
+	// Records for this device's Spaces. A failure is recorded and leaves them stale, never current.
+	await refreshConfiguredProjectSpaceCache(db, config, { keysDir, dbPath });
 	const { peers } = await refreshAuthorizedCoordinatorPeerTrust({ db, dbPath }, config, {
 		keysDir,
 	});
