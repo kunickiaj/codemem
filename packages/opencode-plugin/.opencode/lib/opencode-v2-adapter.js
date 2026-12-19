@@ -961,13 +961,13 @@ function currentRecallPart(input, surface, user) {
   if (marked.length === 1 && isV2CodememTextPart(marked[0], user.id)) return marked[0];
 }
 
-async function stageHttpRecall(input, surface, state) {
+async function stageHttpRecall(input, surface, state, attemptId) {
   const { sessionID } = input;
   const user = input.messages.findLast((message) => message?.role === "user");
   const part = currentRecallPart(input, surface, user);
   const ordinaryText = part?.text;
   if (!sessionID || typeof ordinaryText !== "string" || !ordinaryText.startsWith("[codemem context]\n")) return;
-  const accept = await state.prepareHttpRecall(sessionID);
+  const accept = await state.prepareHttpRecall(sessionID, ...attemptId ? [attemptId] : []);
   if (typeof accept !== "function" || !state.active || input.sessionID !== sessionID) return;
   if (currentRecallPart(input, surface, user) !== part || part.text !== ordinaryText) return;
 
@@ -991,10 +991,14 @@ const registerContextHook = (context, state, options) =>
           return;
         }
         state.shadow?.sample(sessionID).catch(() => {});
-        const surface = await transformV2Context(state.runtime, input, { isActive: () => state.active });
+        let attemptId;
+        const surface = await transformV2Context(state.runtime, input, {
+          isActive: () => state.active,
+          onViewerAttempt: (id) => { attemptId = id; },
+        });
         if (state.active && surface && state.prepareHttpRecall && input.sessionID === sessionID) {
           // Ordinary recall already succeeded. A failed evaluation leaves that copy intact.
-          await stageHttpRecall(input, surface, state).catch(() => {});
+          await stageHttpRecall(input, surface, state, attemptId).catch(() => {});
         }
       });
     } catch {

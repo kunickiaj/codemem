@@ -133,6 +133,14 @@ digest at release. Only the outgoing Chat Completions request receives the
 replacement. Abort the client before closing the store. Standard plugin
 startup and the public Viewer routes do not expose this exchange.
 
+For a separate Viewer process, a supervised host can pass `socketRecallOwner`
+to Viewer startup and privately supply its address to `socketHttpRecall`.
+The host must separately authorize suppression. The socket trusts processes
+running as the same OS user. Each request carries only the session, fresh
+Viewer attempt and ordinary context digest. The adapter uses the existing
+loopback hook and restores ordinary text on a missing or invalid reply.
+Neither the standard plugin nor project settings supply a socket address.
+
 The local recording test uses a disposable Viewer and a single checkout.
 With adaptive learning enabled, the supervisor checks the installed Vitest
 version before the session starts. It binds the original pack to a new ledger
