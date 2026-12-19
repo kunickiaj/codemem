@@ -809,6 +809,7 @@ export {
 	createProjectLearningMaintenance,
 	type LearningConfirmationMaintenanceOptions,
 } from "./learning-confirmation-maintenance.js";
+export { createLocalRecallHost } from "./learning-recall-supervisor.js";
 export { beginCheckoutComparison, type CheckoutComparison } from "./learning-replacement.js";
 export { reviewLearning } from "./learning-review.js";
 export type {

@@ -6,6 +6,7 @@ import * as p from "@clack/prompts";
 import {
 	canonicalViewerDbPath,
 	clearLegacySourceTransportPins,
+	createLocalRecallHost,
 	holdSelectedSpaces,
 	initDatabase,
 	isEmbeddingDisabled,
@@ -1267,18 +1268,21 @@ function createBoundApp(
 	listener: {
 		invocation: ResolvedServeInvocation;
 		accountLink: ReturnType<typeof createViewerAccountLink>;
+		recall?: ReturnType<typeof createViewerRecall>;
 	},
 ) {
 	let boundAddress: { host: string; port: number; address: string } | null = null;
 	return {
 		app: createApp({
 			...options,
+			...listener.recall?.options,
 			viewerAuthority: { getListenerAddress: () => boundAddress },
 			memoryToolCall: callMemoryToolForHost,
 		}),
 		setBoundAddress: (info: { address: string; port: number }) => {
 			boundAddress = { host: listener.invocation.host, port: info.port, address: info.address };
 			listener.accountLink.setBoundPort(info.port);
+			listener.recall?.bound(info.address);
 		},
 	};
 }
@@ -1458,31 +1462,86 @@ function createServeSyncTransports(
 	return { relay, coordinatorRefresh };
 }
 
-export async function startForegroundViewer(invocation: ResolvedServeInvocation): Promise<void> {
-	const serverModule = await import("@codemem/server");
-	const { createApp, closeStoreAsync, createViewerRawEventInbox, getStore } = serverModule;
-	const createRawEventInbox = createViewerRawEventInbox;
-	const coordinatorMaintenanceDependencies =
-		createServeCoordinatorMaintenanceDependencies(serverModule);
-	const { serve } = await import("@hono/node-server");
+type RecallOwner = {
+	suppression: AbortSignal;
+	ready: (
+		release: (session: string, attemptId: string, digest: string) => string | undefined,
+	) => void | Promise<void>;
+};
 
+type ViewerRecall = {
+	options: Pick<import("@codemem/server").AppOptions, "supervisedRecall" | "refreshRecall">;
+	bound(address: string): void;
+};
+
+/** Only the embedding host can supply authority. Never read it from request or project settings. */
+export function createViewerRecall(
+	store: MemoryStore,
+	host: string,
+	signal: AbortSignal,
+	owner?: RecallOwner,
+): ViewerRecall | undefined {
+	if (!owner || signal.aborted || owner.suppression.aborted || !isLoopbackOnlyHost(host)) return;
+	const failure = new AbortController();
+	const lifetime = AbortSignal.any([signal, owner.suppression, failure.signal]);
+	const recall = createLocalRecallHost(store, process.cwd(), {
+		signal: lifetime,
+		suppression: owner.suppression,
+	});
+	return {
+		options: { supervisedRecall: recall.snapshot, refreshRecall: recall.refresh },
+		bound(address: string) {
+			if (!isLoopbackOnlyHost(address) || lifetime.aborted) return;
+			void recall
+				.start()
+				.then(async (release) => {
+					if (release && !lifetime.aborted) await owner.ready(release);
+				})
+				.catch(() => failure.abort());
+		},
+	};
+}
+
+async function prepareForegroundRuntime(
+	invocation: ResolvedServeInvocation,
+	serverModule: typeof import("@codemem/server"),
+) {
+	const { getStore, closeStoreAsync, createViewerRawEventInbox } = serverModule;
 	if (invocation.dbPath) process.env.CODEMEM_DB = invocation.dbPath;
 	if (invocation.configPath) process.env.CODEMEM_CONFIG = invocation.configPath;
 	warnIfViewerExposed(invocation.host, invocation.port);
 	const dbPath = resolveDbPath(invocation.dbPath ?? undefined);
 	if (!(await takeOverViewerRuntime(dbPath, invocation))) return;
 	const preparedDb = prepareViewerDatabase(invocation.dbPath);
-
 	const observer = new ObserverClient();
 	const store = await openViewerStore(dbPath, { getStore, closeStoreAsync });
-
-	const rawEventProcessing = startRawEventProcessing(dbPath, store, observer, createRawEventInbox);
-
-	const syncAbort = new AbortController();
+	const rawEventProcessing = startRawEventProcessing(
+		dbPath,
+		store,
+		observer,
+		createViewerRawEventInbox,
+	);
 	const config = invocation.configPath
 		? readCodememConfigFileAtPath(invocation.configPath)
 		: readCodememConfigFile();
 	const syncConfig = await startupSyncConfig(config, store);
+	return { dbPath, preparedDb, store, rawEventProcessing, config, syncConfig };
+}
+
+export async function startForegroundViewer(
+	invocation: ResolvedServeInvocation,
+	recallOwner?: RecallOwner,
+): Promise<void> {
+	const serverModule = await import("@codemem/server");
+	const { createApp, closeStoreAsync } = serverModule;
+	const coordinatorMaintenanceDependencies =
+		createServeCoordinatorMaintenanceDependencies(serverModule);
+	const { serve } = await import("@hono/node-server");
+
+	const runtime = await prepareForegroundRuntime(invocation, serverModule);
+	if (!runtime) return;
+	const { dbPath, preparedDb, store, rawEventProcessing, config, syncConfig } = runtime;
+	const syncAbort = new AbortController();
 	const syncEnabled = syncConfig.syncEnabled;
 	const accountLink = createViewerAccountLink(store, invocation, serverModule);
 	const { relay, coordinatorRefresh } = createServeSyncTransports(
@@ -1502,7 +1561,12 @@ export async function startForegroundViewer(invocation: ResolvedServeInvocation)
 		syncRuntimeStatus,
 		coordinatorRefresh: coordinatorRefresh.viewer,
 	});
-	const { app, setBoundAddress } = createBoundApp(createApp, appOpts, { invocation, accountLink });
+	const recall = createViewerRecall(store, invocation.host, syncAbort.signal, recallOwner);
+	const { app, setBoundAddress } = createBoundApp(createApp, appOpts, {
+		invocation,
+		accountLink,
+		recall,
+	});
 	const pidPath = pidFilePath(dbPath);
 	let maintenanceWorker: ChildProcess | null = null;
 

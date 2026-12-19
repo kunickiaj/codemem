@@ -267,6 +267,42 @@ export async function prepareLocalWorkflowRelease(
 	};
 }
 
+/** The host receives a one-shot release function, never the ordinary pack or the store. */
+export function createLocalRecallHost(
+	store: PackDeliveryStore,
+	root: string,
+	{ signal, suppression }: { signal: AbortSignal; suppression: AbortSignal },
+) {
+	const lifetime = AbortSignal.any([signal, suppression]);
+	let preparation: ReturnType<typeof prepareLocalWorkflowRelease> | undefined;
+	let active: Awaited<ReturnType<typeof prepareLocalWorkflowRelease>>;
+
+	async function start() {
+		if (lifetime.aborted || preparation) return;
+		preparation = prepareLocalWorkflowRelease(store, root, { signal: lifetime, suppression });
+		const prepared = await preparation;
+		if (!prepared || lifetime.aborted) return;
+		active = prepared;
+		return (session: string, attemptId: string, digest: string) => {
+			if (!attemptId || lifetime.aborted) return;
+			return active?.select(session, attemptId)?.release(digest);
+		};
+	}
+	async function refresh(owner: PackDeliveryStore) {
+		if (owner !== store || lifetime.aborted || !preparation) return;
+		const prepared = await preparation;
+		if (!lifetime.aborted) await prepared?.refresh(owner);
+	}
+	lifetime.addEventListener(
+		"abort",
+		() => {
+			active = undefined;
+		},
+		{ once: true },
+	);
+	return { start, refresh, snapshot: () => active?.snapshot() };
+}
+
 function releaseChannel(
 	store: PackDeliveryStore,
 	root: string,
@@ -278,6 +314,7 @@ function releaseChannel(
 	let pending:
 		| {
 				session: string;
+				attemptId: string;
 				ordinary: string;
 				current: () => boolean;
 				project: () => Projection | undefined;
@@ -301,6 +338,7 @@ function releaseChannel(
 				if (!insertedAttempt(result, attemptId, sessionID) || !current()) return;
 				pending = {
 					session: sessionID,
+					attemptId,
 					current,
 					ordinary: artifacts.response.pack_text.trim(),
 					project: () => {
@@ -313,10 +351,11 @@ function releaseChannel(
 		};
 	}
 
-	function select(session: string) {
+	function select(session: string, attemptId?: string) {
 		const turn = pending;
 		pending = undefined;
 		if (!turn || turn.session !== session) return;
+		if (attemptId !== undefined && turn.attemptId !== attemptId) return;
 		if (requireCurrentSelection && !turn.current()) return;
 		return releases.select(turn.ordinary, turn.project);
 	}

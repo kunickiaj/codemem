@@ -54,6 +54,7 @@ import { beginLearningDelivery } from "../../../core/src/learning-delivery.js";
 import { OfflineTaskRunner, offlineManifest } from "../../../core/src/learning-offline-task.js";
 import { createComparisonPilot } from "../../../core/src/learning-pilot-store.js";
 import {
+	createLocalRecallHost,
 	createRecallSupervisor,
 	prepareLocalWorkflowRelease,
 	prepareViewerWorkflowShadow,
@@ -3490,6 +3491,38 @@ it("applies Viewer consent to new worker evidence in an existing session", async
 		expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
 	} finally {
 		lifetime.abort();
+	}
+}, 15000);
+
+it("binds startup release to the exact Viewer attempt and live suppression authority", async () => {
+	const { pin, controller, earlier } = await ordinaryViewerWorkflow();
+	const suppression = new AbortController();
+	const host = createLocalRecallHost(store, pin.root, {
+		signal: pin.signal,
+		suppression: suppression.signal,
+	});
+	const listener = await listenForRecall(store, { workflowShadow: host.snapshot });
+	try {
+		const request = () => ordinaryWorkflowRequest(listener.target.port, pin.root, earlier);
+		expect(host.snapshot()).toBeUndefined();
+		const release = await host.start();
+		if (!release) throw new Error("Missing host release");
+		expect(await host.start()).toBeUndefined();
+		const first = await request();
+		const digest = createHash("sha256").update(`[codemem context]\n${first.text}`).digest("hex");
+		expect(release(first.session, randomUUID(), digest)).toBeUndefined();
+		expect(release(first.session, first.attemptId, digest)).toBeUndefined();
+		const next = await request();
+		expect(release(next.session, next.attemptId, digest)).toContain("continue-on-error to false");
+		expect(release(next.session, next.attemptId, digest)).toBeUndefined();
+		const pending = await request();
+		suppression.abort();
+		expect(release(pending.session, pending.attemptId, digest)).toBeUndefined();
+		expect(host.snapshot()).toBeUndefined();
+		await request();
+	} finally {
+		controller.abort();
+		await listener.close();
 	}
 }, 15000);
 
