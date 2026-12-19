@@ -296,7 +296,11 @@ function adaptivePreference(
 	store: PackDeliveryStore,
 	ownerBinding: string,
 	operation: LearningPreferenceOperation,
-) {
+):
+	| (ReturnType<typeof adaptiveStatus> & {
+			corrections?: NonNullable<ReturnType<typeof correctionPreference>>;
+	  })
+	| null {
 	const row = store.db
 		.prepare<[], { version: number; enabled: number }>(
 			"SELECT version,enabled FROM local_adaptive_learning WHERE id=1",

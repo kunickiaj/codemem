@@ -55,6 +55,7 @@ import { beginLearningDelivery } from "../../../core/src/learning-delivery.js";
 import { OfflineTaskRunner, offlineManifest } from "../../../core/src/learning-offline-task.js";
 import { createComparisonPilot } from "../../../core/src/learning-pilot-store.js";
 import {
+	createGrantedRecallHost,
 	createLocalRecallHost,
 	createRecallSupervisor,
 	prepareLocalWorkflowRelease,
@@ -3495,6 +3496,69 @@ it("applies Viewer consent to new worker evidence in an existing session", async
 	}
 }, 15000);
 
+function setCorrectionPermission(enabled: boolean) {
+	const adaptive = readAdaptivePreference();
+	if (!("corrections" in adaptive) || !adaptive.corrections)
+		throw new Error("Missing correction offer");
+	const operation = {
+		kind: "setCorrections" as const,
+		binding: adaptive.corrections.binding,
+		enabled,
+	};
+	expect(beginLearningDelivery(store).preferences(operation)).not.toBeNull();
+}
+
+function changeCorrectionAuthority(change: string) {
+	if (change === "identity") {
+		ensureLocalIdentitySwitchSchema(store.db);
+		store.db
+			.prepare(
+				"INSERT INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES(1,?,2,?)",
+			)
+			.run("other-owner", cutoff);
+		store.db
+			.prepare("UPDATE local_identity_generation SET actor_id=?,generation=3 WHERE id=1")
+			.run(store.actorId);
+		return;
+	}
+	if (change === "provider") return vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "api_http");
+	if (change === "opt-out") return setAdaptivePreference({ enabled: false });
+	setCorrectionPermission(false);
+	if (change === "off/on") setCorrectionPermission(true);
+}
+
+it.each(["identity", "provider", "opt-out", "withdraw", "off/on"])(
+	"retires a saved correction before release after %s",
+	async (change) => {
+		const { pin, controller, earlier } = await ordinaryViewerWorkflow();
+		try {
+			const create = () => createGrantedRecallHost(store, pin.root, pin.signal);
+			expect(create()).toBeUndefined();
+			setCorrectionPermission(true);
+			const host = create();
+			if (!host) throw new Error("Missing saved grant");
+			const listener = await listenForRecall(store, { workflowShadow: host.snapshot });
+			try {
+				const release = await host.start();
+				if (!release) throw new Error("Missing authorized release");
+				const turn = await ordinaryWorkflowRequest(listener.target.port, pin.root, earlier);
+				const digest = createHash("sha256").update(`[codemem context]\n${turn.text}`).digest("hex");
+				changeCorrectionAuthority(change);
+				expect(release(turn.session, turn.attemptId, digest)).toBeUndefined();
+				expect(host.signal.aborted).toBe(true);
+				expect(host.snapshot()).toBeUndefined();
+				if (change === "off/on") expect(create()).toBeDefined();
+				else expect(create()).toBeUndefined();
+			} finally {
+				await listener.close();
+			}
+		} finally {
+			controller.abort();
+		}
+	},
+	15000,
+);
+
 it("binds startup release to the exact Viewer attempt and live suppression authority", async () => {
 	const { pin, controller, earlier } = await ordinaryViewerWorkflow();
 	const suppression = new AbortController();
@@ -4319,14 +4383,13 @@ hostPilot.each(recordingSurfaces)(
 		const { pin, controller } = await ordinaryViewerWorkflow("engine");
 		let recallSocket: string | undefined;
 		let session: string | undefined;
-		const suppression = new AbortController();
-		const owner = socketRecallOwner(suppression.signal, (path) => {
+		setCorrectionPermission(true);
+		const host = createGrantedRecallHost(store, pin.root, pin.signal);
+		if (!host) throw new Error("Missing saved permission");
+		const owner = socketRecallOwner(host.signal, (path) => {
 			recallSocket = path;
 		});
-		const host = createLocalRecallHost(store, pin.root, {
-			signal: pin.signal,
-			suppression: owner.suppression,
-		});
+		owner.suppression.addEventListener("abort", host.retire, { once: true });
 		const listener = await listenForRecall(store, { workflowShadow: host.snapshot });
 		try {
 			const release = await host.start();
@@ -4348,10 +4411,11 @@ hostPilot.each(recordingSurfaces)(
 				supervisedExchange: exchange,
 				socketSession: () => session,
 				afterFirst() {
-					setAdaptivePreference({ enabled: false });
+					setCorrectionPermission(false);
 				},
 			});
 			expect(exchange).not.toHaveBeenCalled();
+			expect(readAdaptivePreference().enabled).toBe(true);
 			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
 			expectClientRollback(outputs, surface, "current");
 			expect(handoff.mock.results.filter((item) => typeof item.value === "string")).toHaveLength(1);
