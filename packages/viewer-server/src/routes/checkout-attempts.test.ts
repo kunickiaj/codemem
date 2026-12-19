@@ -53,6 +53,73 @@ function fixture() {
 	return { ...turns, prepare, read, bound };
 }
 
+describe("finalizing a pack on the existing Viewer listener", () => {
+	const digest = "a".repeat(64);
+	const release = { session_id: sessionID, attempt_id: "attempt", ordinary_digest: digest };
+	const headers = { "Content-Type": "application/json", "X-Codemem-Pack": "release" };
+	function setup(address: string | undefined = "127.0.0.1") {
+		const finish = vi.fn(() => "current setting");
+		const authority = {
+			getListenerAddress: () => ({ host: "127.0.0.1", port: 38888, address: address || undefined }),
+		};
+		const checkout = vi.fn(() => undefined);
+		const app = packTransportRoutes(() => store, { authority, release: finish, checkout });
+		const send = (fields: object = {}, extra: Record<string, string> = {}) =>
+			app.request("/api/pack", {
+				method: "POST",
+				headers: { ...headers, ...extra },
+				body: JSON.stringify({
+					db_path: store.dbPath,
+					identity_target: buildViewerIdentityTarget(),
+					release,
+					...fields,
+				}),
+			});
+		return { finish, send, checkout };
+	}
+	it("passes the exact attempt to its owner without building another pack", async () => {
+		const build = vi.spyOn(store, "buildMemoryPackWithTraceAsync");
+		const { finish, send, checkout } = setup();
+		const response = await send();
+		expect(checkout).not.toHaveBeenCalled();
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({ pack_text: "current setting" });
+		expect(finish).toHaveBeenCalledExactlyOnceWith(store, sessionID, "attempt", digest);
+		finish.mockImplementationOnce(() => {
+			throw new Error("withdrawn");
+		});
+		expect((await send()).status).toBe(204);
+		expect(build).not.toHaveBeenCalled();
+	});
+	it("rejects missing binds, external listeners and browser calls", async () => {
+		for (const address of ["", "0.0.0.0"]) {
+			const { send, finish } = setup(address);
+			expect((await send()).status).toBe(403);
+			expect(finish).not.toHaveBeenCalled();
+		}
+		const { send, finish } = setup();
+		expect((await send({}, { Origin: "http://localhost" })).status).toBe(403);
+		expect((await send({}, { "Sec-Fetch-Site": "same-origin" })).status).toBe(403);
+		expect((await send({}, { "Content-Type": "text/plain" })).status).toBe(403);
+		expect(finish).not.toHaveBeenCalled();
+	});
+	it("requires current targets and a strict release body", async () => {
+		const { send, finish } = setup();
+		for (const fields of [
+			{ identity_target: null },
+			{ db_path: undefined },
+			{ context: "another query" },
+			{ release: { ...release, ordinary_digest: "bad" } },
+		]) {
+			expect((await send(fields)).status).toBe(400);
+		}
+		expect((await send({ db_path: "other.sqlite" })).status).toBe(409);
+		vi.spyOn(store, "hasCurrentIdentity").mockReturnValue(false);
+		expect((await send()).status).toBe(409);
+		expect(finish).not.toHaveBeenCalled();
+	});
+});
+
 describe("checkout evidence for traced packs", () => {
 	it("freezes eligibility before parsing without consuming a late sample", async () => {
 		const turns = fixture();
