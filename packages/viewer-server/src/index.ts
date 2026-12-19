@@ -59,6 +59,7 @@ import {
 import { memoryToolRoutes } from "./routes/memory-tools.js";
 import { observerStatusRoutes } from "./routes/observer-status.js";
 import { type PackRelease, packTransportRoutes } from "./routes/pack.js";
+import { projectRecordRoutes } from "./routes/project-records.js";
 import { projectWithdrawalRoutes } from "./routes/project-withdrawal.js";
 import { rawEventsRoutes } from "./routes/raw-events.js";
 import { SPACE_PLACEMENT_PATH, spacePlacementGetHandler } from "./routes/space-placement.js";
@@ -518,6 +519,7 @@ export function createApp(opts?: AppOptions) {
 	app.route("/", teamCreateRoutes(storeFactory, opts?.readCoordinatorConfig));
 	registerTeamAdminRoutes(app, storeFactory, opts);
 	app.route("/", projectWithdrawalRoutes(storeFactory));
+	app.route("/", projectRecordRoutes(storeFactory, opts?.readCoordinatorConfig));
 	app.route(
 		"/",
 		teamSetupRoutes({

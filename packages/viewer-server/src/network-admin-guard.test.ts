@@ -313,3 +313,42 @@ describe("the viewer app", () => {
 		expect(storeFactory).toHaveBeenCalled();
 	});
 });
+
+describe("Project records on a viewer app that listens on the network", () => {
+	afterEach(() => vi.unstubAllEnvs());
+
+	function viewer() {
+		vi.stubEnv(VIEWER_NETWORK_ADMIN_ENV, "");
+		const storeFactory = vi.fn<() => MemoryStore>(() => {
+			throw new Error("Synthetic store is deliberately unavailable");
+		});
+		const app = createApp({ storeFactory, viewerAuthority: { getListenerAddress: () => NETWORK } });
+		return (method: string, path: string) =>
+			app.request(`http://192.0.2.10:${PORT}${path}`, {
+				method,
+				headers: { Host: `192.0.2.10:${PORT}`, "Content-Type": "application/json" },
+				body: method === "POST" ? "{}" : undefined,
+			});
+	}
+
+	it.each([
+		["GET", "/api/sync/project-records/v1/remotes?project=garden"],
+		["POST", "/api/sync/project-records/v1/preview"],
+		["POST", "/api/sync/project-records/v1/apply"],
+	])("refuses %s %s", async (method, path) => {
+		const response = await viewer()(method, path);
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toEqual(REFUSAL);
+	});
+
+	it.each(["/api/sync/project-records/v1", "/api/sync/project-records/v1/review"])(
+		"keeps the read-only GET %s open",
+		async (path) => {
+			const response = await viewer()("GET", path);
+
+			expect(response.status).not.toBe(403);
+			expect(await response.text()).not.toContain("viewer_network_admin_disabled");
+		},
+	);
+});
