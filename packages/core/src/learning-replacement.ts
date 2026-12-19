@@ -462,7 +462,7 @@ export function beginWorkflowAttempt(
 ) {
 	const session = context.hostSessionId;
 	const consume = expectViewerAssembly(store.db, context, attemptId);
-	return (baseline: PackArtifacts, project: () => WorkflowProjection | null) => {
+	return <T extends WorkflowProjection>(baseline: PackArtifacts, project: () => T | null) => {
 		if (!consume(baseline) || store.db.inTransaction) return;
 		const access = beginLearningAccess(store, repository);
 		const read = () => currentAttemptRecord(store, access, attemptId, baseline);

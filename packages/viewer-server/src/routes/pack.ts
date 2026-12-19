@@ -9,6 +9,7 @@ import type {
 	RetrievalLedgerDeliveryOutcome,
 	RetrievalLedgerFailureReason,
 	RetrievalLedgerWriteOutcome,
+	TurnHost,
 } from "@codemem/core";
 import {
 	clonePromptPackAttempt,
@@ -438,7 +439,11 @@ function dispatchRecallMeasurement(
 	);
 }
 
-function dispatchLedger(store: MemoryStore, payload: LedgerPayload): LedgerOutcome | string {
+function dispatchLedger(
+	store: MemoryStore,
+	payload: LedgerPayload,
+	training?: ReturnType<typeof trainingRequest>,
+): LedgerOutcome | string {
 	const action = payload.action;
 	const metadata = attemptMetadata(payload);
 	if (action === "delivery") {
@@ -447,7 +452,10 @@ function dispatchLedger(store: MemoryStore, payload: LedgerPayload): LedgerOutco
 			return "delivery action requires a valid delivery_status";
 		}
 		const outcome = tryUpdateRetrievalDelivery(store.db, metadata.attemptId, status);
-		if (outcome.ok) dispatchRecallMeasurement(store, payload);
+		if (outcome.ok) {
+			dispatchRecallMeasurement(store, payload);
+			optionalTraining(() => training?.delivery(metadata.attemptId));
+		}
 		return outcome;
 	}
 	const measurement = dispatchRecallMeasurement(store, payload);
@@ -456,7 +464,11 @@ function dispatchLedger(store: MemoryStore, payload: LedgerPayload): LedgerOutco
 		if (typeof payload.original_attempt_id !== "string" || !payload.original_attempt_id) {
 			return "cache_reuse action requires original_attempt_id";
 		}
-		return clonePromptPackAttempt(store.db, payload.original_attempt_id, metadata);
+		const original = payload.original_attempt_id;
+		const finish = optionalTraining(() => training?.retry(original, metadata));
+		const cloned = clonePromptPackAttempt(store.db, original, metadata);
+		optionalTraining(() => finish?.(cloned));
+		return cloned;
 	}
 	if (action !== "record") return "ledger action is invalid";
 	if (
@@ -506,7 +518,7 @@ function validateLedgerPayload(value: unknown): LedgerValidation {
 	return { ok: true, payload: parsed.data };
 }
 
-async function handleLedgerRequest(c: Context, getStore: StoreFactory) {
+async function handleLedgerRequest(c: Context, getStore: StoreFactory, options: PackOptions) {
 	const body = await c.req.json().catch(() => INVALID_JSON);
 	if (body === INVALID_JSON) return c.json(invalidRequest("invalid json body"), 400);
 	const validated = validateLedgerPayload(body);
@@ -517,7 +529,8 @@ async function handleLedgerRequest(c: Context, getStore: StoreFactory) {
 			requireCurrentIdentity: true,
 		});
 		if (!target.ok) return c.json(target.body, target.status);
-		const outcome = dispatchLedger(store, validated.payload);
+		const training = optionalTraining(() => trainingRequest(c, options, store, validated.payload));
+		const outcome = dispatchLedger(store, validated.payload, training);
 		if (typeof outcome === "string") return c.json(invalidRequest(outcome), 400);
 		if (outcome.ok) return c.json(outcome);
 		return c.json(outcome, ledgerFailureStatus(outcome.reason));
@@ -621,11 +634,57 @@ const releaseRequest = z.strictObject({
 	}),
 });
 type PackOptions = {
+	turnHost?: TurnHost;
 	capabilities?: readonly string[];
 	checkout?: CheckoutSnapshot;
 	authority?: ViewerAuthorityOptions;
 	release?: PackRelease;
 };
+
+function optionalTraining<T>(read: () => T) {
+	try {
+		return read();
+	} catch {
+		// A stale owner or unavailable training store must not affect ordinary delivery.
+		return;
+	}
+}
+
+function trainingRequest(c: Context, options: PackOptions, store: MemoryStore, body: unknown) {
+	const host = options.turnHost;
+	if (!host || !options.authority || c.req.raw.signal.aborted) return;
+	if (c.req.header("Origin") !== undefined || c.req.header("Sec-Fetch-Site") !== undefined) return;
+	if (c.req.header("Content-Type")?.split(";")[0]?.trim() !== "application/json") return;
+	if (viewerListenerReach(options.authority, { requireBoundAddress: true }) !== "this_machine")
+		return;
+	// Both callers already validated the target. Training additionally requires explicit pairing.
+	if (!isRecord(body) || !body.db_path || !body.identity_target) return;
+	const messageId = c.req.header("X-Codemem-Message");
+	function turn(metadata: PromptPackAttemptMetadata) {
+		if (!messageId || !/^[a-zA-Z0-9_-]{1,512}$/.test(messageId)) return;
+		const { attemptId, sourceSessionId: sessionId, requestId } = metadata;
+		if (metadata.source !== "opencode" || !sessionId || !requestId) return;
+		return { attemptId, sessionId, requestId, messageId };
+	}
+	return {
+		prepare(request: PackRequestPayload) {
+			if (!request.attempt || !request.cwd || request.automatic_context?.source !== "opencode")
+				return;
+			const input = turn(attemptMetadata(request.attempt));
+			if (!input || request.automatic_context.host_session_id !== input.sessionId) return;
+			return host.prepare(store, { ...input, location: request.cwd });
+		},
+		retry(original: string, metadata: PromptPackAttemptMetadata) {
+			const input = turn(metadata);
+			if (input) return host.retry(store, original, input);
+		},
+		delivery(id: string) {
+			const digest = c.req.header("X-Codemem-Supplied");
+			if (digest === "none") host.delivery(store, id, null);
+			else if (digest && /^[a-f0-9]{64}$/.test(digest)) host.delivery(store, id, digest);
+		},
+	};
+}
 
 // Finalize the existing attempt without retrieving, recording or caching a second pack.
 function releasePack(c: Context, getStore: StoreFactory, options: PackOptions, body: unknown) {
@@ -704,6 +763,9 @@ export function packTransportRoutes(getStore: StoreFactory, options: PackOptions
 			if (!target.ok) return c.json(target.body, target.status);
 			if (!request.attempt) return await handleUntracedPackRequest(c, store, request);
 			const finish = bindCheckout(snapshot, store, parsed, request.automaticContext);
+			const capture = optionalTraining(() =>
+				trainingRequest(c, options, store, parsed)?.prepare(parsed),
+			);
 			const artifacts = await store.buildMemoryPackWithTraceAsync(
 				...packRequestArgs(request, c.req.raw.signal),
 			);
@@ -722,6 +784,8 @@ export function packTransportRoutes(getStore: StoreFactory, options: PackOptions
 					// Comparison runs synchronously, but delivery does not wait for observer promises.
 				});
 				advertisePackCheck(c, options, ledgerOutcome, finish);
+				const recorded = ledgerOutcome;
+				optionalTraining(() => capture?.(recorded, artifacts));
 			} catch {
 				// Ledger instrumentation is best-effort and must not block pack delivery.
 			}
@@ -737,7 +801,7 @@ export function packTransportRoutes(getStore: StoreFactory, options: PackOptions
 		}
 	});
 
-	app.post("/api/prompt-pack-ledger", (c) => handleLedgerRequest(c, getStore));
+	app.post("/api/prompt-pack-ledger", (c) => handleLedgerRequest(c, getStore, options));
 
 	return app;
 }
