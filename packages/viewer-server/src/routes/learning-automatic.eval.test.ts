@@ -573,7 +573,7 @@ async function supervisedReplay(probe: Probe, job: ReturnType<typeof jobs>[numbe
 		items,
 		latencyMs,
 		suppressionReviews,
-		repeatedCorrections: 0,
+		repeatedCorrections: null,
 		duplicateInterruptions: 0,
 		inputTokens: 0,
 		outputTokens: 0,
@@ -690,7 +690,14 @@ function checkScriptedAudits(tasks: SupervisedTasks) {
 		unknownSuppressions: 0,
 		incorrectSuppressions: 0,
 	});
-	expect(report.reasons).toEqual(["rollback_unverified"]);
+	for (const arm of Object.values(report.results)) {
+		expect(arm).toMatchObject({
+			observedCorrectionTasks: 0,
+			unknownCorrectionTasks: 4,
+			repeatedCorrections: null,
+		});
+	}
+	expect(report.reasons).toEqual(["rollback_unverified", "incomplete_evidence"]);
 	expect(report.verdict).toBe("NO GO");
 }
 
