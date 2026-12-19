@@ -1,0 +1,192 @@
+import { createHash } from "node:crypto";
+import { beginLearningAccess } from "./learning-access.js";
+import { recallStatements } from "./learning-comparison-verification.js";
+import { beginTurnFeedback, MAX_TURN_CLAIMS } from "./learning-turn-feedback.js";
+import type { prepareLocalWorkflowShadow } from "./learning-workflow-replay.js";
+import type { PackArtifacts } from "./pack.js";
+import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import { cacheReuseRequestId } from "./prompt-pack-ledger.js";
+import type { RetrievalLedgerWriteOutcome } from "./retrieval-ledger.js";
+
+type Feedback = ReturnType<typeof beginTurnFeedback>;
+type Attempt = Parameters<Feedback["prepare"]>[0];
+type Claims = Parameters<NonNullable<ReturnType<Feedback["prepare"]>>>[0];
+type Read = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
+type Project = NonNullable<Awaited<ReturnType<typeof prepareLocalWorkflowShadow>>>;
+type Projection = NonNullable<ReturnType<Project>>;
+type Snapshot = { digest: string; claims: Claims };
+
+function digest(text: string) {
+	return createHash("sha256").update(text).digest("hex");
+}
+
+function contextDigest(text: string) {
+	return digest(`[codemem context]\n${text.trim()}`);
+}
+
+function bodySeparator(memory: NonNullable<ReturnType<Read["memory"]>>) {
+	if (memory.narrative) return "\n";
+	// formatItem separates the facts block from the header even without a narrative.
+	return memory.facts ? "\n\n" : " - ";
+}
+
+// Match complete standard renderings within the renderer's own attribution spans.
+// Compact summaries and text quoted by other memories cannot identify a claim.
+function ordinaryClaims(read: Read, pack: PackArtifacts["response"]): Claims {
+	const claims: Claims = [];
+	for (const { id, spans } of pack.rendered_items ?? []) {
+		if (claims.length >= MAX_TURN_CLAIMS) break;
+		const memory = read.memory(id);
+		if (!memory) continue;
+		const selected = { id, rev: memory.rev };
+		const header = `[${id}] (${memory.kind}) ${memory.title}`;
+		const structured = memory.narrative || memory.facts;
+		const body = memory.body_text;
+		if (!body?.trim()) continue;
+		const expected = `${header}${bodySeparator(memory)}${body}`;
+		if (!spans.some(({ start, end }) => pack.pack_text.slice(start, end) === expected)) continue;
+		if (!structured) {
+			claims.push({ selected, field: "body_text", start: 0, end: body.length, excerpt: body });
+			continue;
+		}
+		claims.push(...structuredClaims(memory, MAX_TURN_CLAIMS - claims.length));
+	}
+	return claims;
+}
+
+function structuredClaims(memory: NonNullable<ReturnType<Read["memory"]>>, limit: number): Claims {
+	const claims: Claims = [];
+	const selected = { id: memory.id, rev: memory.rev };
+	const body = memory.body_text;
+	let facts: unknown;
+	try {
+		facts = JSON.parse(memory.facts ?? "[]");
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(facts) || !facts.every((f) => typeof f === "string")) return [];
+	const pieces = [memory.narrative, ...facts.map((f) => `- ${f}`)];
+	if ([memory.narrative, pieces.slice(1).join("\n")].filter(Boolean).join("\n\n") !== body)
+		return [];
+	let offset = 0;
+	for (const piece of pieces) {
+		if (claims.length === limit) break;
+		if (!piece) continue;
+		const start = body.indexOf(piece, offset);
+		offset = start + piece.length;
+		claims.push({ selected, field: "body_text", start, end: offset, excerpt: piece });
+	}
+	return claims;
+}
+
+function replacementClaims(read: Read, projection: Projection): Claims {
+	const { seedId, candidate, successorRev, pack } = projection;
+	if (candidate.action !== "successor") return [];
+	const seed = read.memory(seedId);
+	const next = read.memory(candidate.successorId);
+	if (!seed || !next || next.rev !== successorRev) return [];
+	const excerpt = recallStatements(seed, next)?.after;
+	if (!excerpt) return [];
+	const mixed = seed.narrative || seed.facts;
+	const rendered = pack.rendered_items.find((item) => item.id === (mixed ? seed.id : next.id));
+	const line = `Current [${next.id}]: ${excerpt}`;
+	const complete = rendered?.spans.some(({ start, end }) => {
+		const text = pack.pack_text.slice(start, end);
+		if (!mixed) return text === `[${next.id}] (note) ${excerpt}`;
+		return text.split("\n").some((value) => value === line || value === `- ${line}`);
+	});
+	if (!complete) return [];
+	return [
+		{
+			selected: { id: seed.id, rev: seed.rev },
+			replacement: { id: next.id, rev: next.rev },
+			field: "checkout_statement",
+			start: 0,
+			end: excerpt.length,
+			statementDigest: digest(excerpt),
+			excerpt,
+		},
+	];
+}
+
+function inserted(result: RetrievalLedgerWriteOutcome, attempt: Attempt) {
+	if (!result.ok || !result.value.inserted) return false;
+	const row = result.value.attempt;
+	return (
+		row.attemptId === attempt.attemptId &&
+		row.sourceSessionId === attempt.sessionId &&
+		row.requestId === attempt.requestId
+	);
+}
+
+function prepareRetry(api: Feedback, binding: string, original: Attempt, ordinary: Snapshot) {
+	return (input: Attempt) => {
+		if (
+			input.location !== original.location ||
+			input.sessionId !== original.sessionId ||
+			input.messageId !== original.messageId
+		)
+			return;
+		if (!input.requestId) return;
+		const attempt = {
+			...input,
+			requestId: cacheReuseRequestId(original.attemptId, input.requestId),
+		};
+		const supply = api.prepare(attempt, binding);
+		if (!supply) return;
+		return (result: RetrievalLedgerWriteOutcome) => {
+			if (!inserted(result, attempt)) return;
+			return (finalDigest: string | null) =>
+				supply(finalDigest === ordinary.digest ? ordinary.claims : []);
+		};
+	};
+}
+
+/** Bind before insertion. Only the Viewer renderer supplies artifacts or projections.
+ * The plugin reports a digest of its final part, never source IDs or proposed text. */
+export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, input: Attempt) {
+	const attempt = { ...input };
+	const api = beginTurnFeedback(store, repository);
+	const pref = api.preferences();
+	if (!pref?.enabled) return;
+	const supply = api.prepare(attempt, pref.binding);
+	if (!supply) return;
+	const access = beginLearningAccess(store, repository);
+	return (result: RetrievalLedgerWriteOutcome, artifacts: PackArtifacts) => {
+		if (!inserted(result, attempt)) return;
+		const ordinary: Snapshot = {
+			digest: contextDigest(artifacts.response.pack_text),
+			claims: access.useShadowReads((read) => ordinaryClaims(read, artifacts.response)),
+		};
+		let corrected: Snapshot | undefined;
+		const rendered = new Map(
+			artifacts.response.rendered_items?.map((item) => [item.id, item.fingerprint]),
+		);
+		return {
+			prepareRetry: prepareRetry(api, pref.binding, attempt, ordinary),
+			released(projection: Projection) {
+				if (!rendered.has(projection.seedId)) return;
+				const retained = new Set(
+					projection.pack.rendered_items
+						.filter(
+							(item) => item.id !== projection.seedId && rendered.get(item.id) === item.fingerprint,
+						)
+						.map((item) => item.id),
+				);
+				corrected = {
+					digest: contextDigest(projection.pack.pack_text),
+					claims: [
+						...access.useShadowReads((read) => replacementClaims(read, projection)),
+						...ordinary.claims.filter((claim) => retained.has(claim.selected.id)),
+					].slice(0, MAX_TURN_CLAIMS),
+				};
+			},
+			finish(finalDigest: string | null) {
+				if (finalDigest === ordinary.digest) return supply(ordinary.claims);
+				if (corrected && finalDigest === corrected.digest) return supply(corrected.claims);
+				// No complete attributable part. The turn can still be missing context.
+				return supply([]);
+			},
+		};
+	};
+}

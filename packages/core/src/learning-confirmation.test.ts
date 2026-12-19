@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,7 +45,9 @@ import {
 } from "./learning-shadow-worker.js";
 import { learningStandingIntent } from "./learning-standing-intent.js";
 import * as subscriptions from "./learning-subscription.js";
+import { beginSuppliedTurn } from "./learning-supplied-turn.js";
 import type { ReconciliationReader } from "./learning-synthesis.js";
+import { beginTurnFeedback } from "./learning-turn-feedback.js";
 import {
 	createWorkflowRepository,
 	regularShards,
@@ -57,7 +59,8 @@ import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { buildMemoryPackWithTraceAsync } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
-import { recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
+import { clonePromptPackAttempt, recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
+import { updateRetrievalDelivery } from "./retrieval-ledger.js";
 import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 import { MemoryStore } from "./store.js";
@@ -1992,6 +1995,195 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
+it("keeps the missing target and first hundred complete facts for large turns and retries", async () => {
+	const facts = Array.from({ length: 105 }, (_, i) => `Checklist item ${i}`);
+	const source = memory({ title: "Checklist", text: facts.map((f) => `- ${f}`).join("\n") });
+	store.db
+		.prepare("UPDATE memory_items SET facts=? WHERE id=?")
+		.run(JSON.stringify(facts), source.id);
+	store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
+	const turn = { location: "fixture", sessionId: randomUUID(), messageId: randomUUID() };
+	const attempt = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+	const bind = beginSuppliedTurn(store, REPO, attempt);
+	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+	const pack = await buildMemoryPackWithTraceAsync(
+		store,
+		"checklist",
+		1,
+		4096,
+		{},
+		{ compressionMode: "off" },
+		{ source: "opencode", hostSessionId: turn.sessionId },
+	);
+	expect(pack.response.pack_text).toContain("Checklist item 104");
+	const metadata = {
+		attemptId: attempt.attemptId,
+		requestId: attempt.requestId,
+		source: "opencode",
+		sourceSessionId: turn.sessionId,
+		startedAt: CLOCK,
+		completedAt: CLOCK,
+	};
+	const receipt = bind?.(
+		recordPromptPackArtifacts(store.db, metadata, "checklist", {}, pack),
+		pack,
+	);
+	if (!receipt) throw new Error("Missing capture");
+	const retry = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+	const ready = receipt.prepareRetry(retry);
+	const finish = ready?.(
+		clonePromptPackAttempt(store.db, attempt.attemptId, {
+			...metadata,
+			attemptId: retry.attemptId,
+			requestId: retry.requestId,
+		}),
+	);
+	const digest = createHash("sha256")
+		.update(`[codemem context]\n${pack.response.pack_text.trim()}`)
+		.digest("hex");
+	for (const [id, record] of [
+		[attempt.attemptId, receipt.finish],
+		[retry.attemptId, finish],
+	] as const) {
+		updateRetrievalDelivery(store.db, id, "handed_off");
+		expect(record?.(digest)).toBe(true);
+		const targets = beginTurnFeedback(store, REPO)
+			.list(turn)
+			.filter((t) => t.attemptId === id);
+		expect(targets.filter((t) => !t.claim)).toHaveLength(1);
+		expect(
+			targets
+				.filter((t) => t.claim)
+				.map((t) => t.excerpt)
+				.sort(),
+		).toEqual(
+			facts
+				.slice(0, 100)
+				.map((f) => `- ${f}`)
+				.sort(),
+		);
+	}
+});
+
+type TrainingProject = NonNullable<Awaited<ReturnType<typeof prepareLocalWorkflowShadow>>>;
+function checkSuppliedSchedule(
+	repository: string,
+	baseline: Parameters<TrainingProject>[0],
+	projection: NonNullable<ReturnType<TrainingProject>>,
+	sessionId: string,
+) {
+	const api = beginTurnFeedback(store, repository);
+	const pref = api.preferences();
+	if (!pref) throw new Error("Missing preferences");
+	const turn = { location: "fixture", sessionId, messageId: randomUUID() };
+	const input = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+	expect(beginSuppliedTurn(store, repository, input)).toBeUndefined();
+	api.preferences({ ...pref, enabled: true });
+	for (const scenario of ["corrected", "ordinary", "truncated", "foreign", "unreleased"]) {
+		const attempt = { ...input, attemptId: randomUUID(), requestId: randomUUID() };
+		const bind = beginSuppliedTurn(store, repository, attempt);
+		const now = new Date().toISOString();
+		const metadata = {
+			attemptId: attempt.attemptId,
+			requestId: attempt.requestId,
+			sourceSessionId: sessionId,
+			source: "opencode",
+			startedAt: now,
+			completedAt: now,
+		};
+		const outcome = recordPromptPackArtifacts(
+			store.db,
+			metadata,
+			baseline.trace.inputs.query,
+			{},
+			baseline,
+		);
+		const receipt = bind?.(outcome, baseline);
+		if (!receipt) throw new Error("Missing attempt binding");
+		stageSchedule(receipt, projection, scenario);
+		updateRetrievalDelivery(store.db, attempt.attemptId, "handed_off");
+		const text = scenario === "ordinary" ? baseline.response.pack_text : projection.pack.pack_text;
+		const part = `[codemem context]\n${text.trim()}`;
+		const digest = createHash("sha256")
+			.update(scenario === "truncated" ? part.slice(0, -1) : part)
+			.digest("hex");
+		expect(receipt.finish(digest)).toBe(true);
+		expect(receipt.finish(digest)).toBe(false);
+		const targets = api.list(turn).filter((t) => t.attemptId === attempt.attemptId);
+		expect(targets.filter((t) => !t.claim)).toHaveLength(1);
+		const claims = targets.filter((t) => t.claim);
+		if (["truncated", "foreign", "unreleased"].includes(scenario)) expect(claims).toEqual([]);
+		if (scenario === "ordinary")
+			expect(claims.some((t) => t.excerpt?.includes("ci:full"))).toBe(true);
+		if (scenario !== "corrected") continue;
+		expect(claims.filter((t) => t.claim?.replacement)).toMatchObject([
+			{
+				excerpt: "TypeScript test shards run on ordinary pull requests.",
+				claim: {
+					selected: { id: projection.seedId },
+					replacement: { id: projection.candidate.successorId },
+				},
+			},
+		]);
+		const retained = baseline.response.items.filter((item) => item.id !== projection.seedId);
+		expect(claims.filter((t) => !t.claim?.replacement).map((t) => t.excerpt)).toEqual(
+			retained.map((item) => item.body),
+		);
+		const retry = { ...attempt, attemptId: randomUUID(), requestId: randomUUID() };
+		expect(receipt.prepareRetry({ ...retry, messageId: randomUUID() })).toBeUndefined();
+		const clone = receipt.prepareRetry(retry);
+		const retryOutcome = clonePromptPackAttempt(store.db, attempt.attemptId, {
+			...metadata,
+			attemptId: retry.attemptId,
+			requestId: retry.requestId,
+		});
+		const finish = clone?.(retryOutcome);
+		const ordinary = createHash("sha256")
+			.update(`[codemem context]\n${baseline.response.pack_text.trim()}`)
+			.digest("hex");
+		expect(finish?.(ordinary)).toBe(false);
+		updateRetrievalDelivery(store.db, retry.attemptId, "handed_off");
+		expect(finish?.(ordinary)).toBe(true);
+		const retried = api.list(turn).filter((t) => t.attemptId === retry.attemptId);
+		expect(retried.some((t) => t.excerpt?.includes("ci:full"))).toBe(true);
+		expect(retried.some((t) => t.claim?.replacement)).toBe(false);
+		cycleTraining(api);
+		expect(receipt.prepareRetry({ ...retry, attemptId: randomUUID() })).toBeUndefined();
+	}
+}
+
+function cycleTraining(api: ReturnType<typeof beginTurnFeedback>) {
+	const off = api.preferences();
+	if (!off) throw new Error("Missing training state");
+	const paused = api.preferences({ ...off, enabled: false });
+	if (!paused) throw new Error("Training still active");
+	api.preferences({ ...paused, enabled: true });
+}
+
+function stageSchedule(
+	receipt: { released: (projection: NonNullable<ReturnType<TrainingProject>>) => void },
+	projection: NonNullable<ReturnType<TrainingProject>>,
+	scenario: string,
+) {
+	if (scenario === "unreleased") return;
+	receipt.released(scenario === "foreign" ? { ...projection, seedId: -1 } : projection);
+}
+
+function scheduleSources(repository: string, scenario: string, id: number) {
+	if (scenario !== "changed" && scenario !== "narrative") return [id];
+	const fact = "The release checklist includes a signed archive.";
+	const retained = memory({
+		repository,
+		title: "Release checklist archive",
+		text: scenario === "narrative" ? `- ${fact}` : fact,
+	});
+	if (scenario === "narrative")
+		store.db
+			.prepare("UPDATE memory_items SET facts=?,narrative=NULL WHERE id=?")
+			.run(JSON.stringify([fact]), retained.id);
+	return [id, retained.id];
+}
+
 it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 	"corrects only a standalone shard schedule backed by current history: %s",
 	async (scenario) => {
@@ -2054,16 +2246,18 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 				matched: scenario !== "reverted",
 			});
 			vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+			const sessionId = randomUUID();
+			const sources = scheduleSources(repository, scenario, earlier.id);
 			const baseline = await buildMemoryPackWithTraceAsync(
 				store,
 				narrative ? "release checklist" : "ci full label",
-				1,
+				sources.length,
 				512,
 				{},
 				{ compressionMode: "off" },
-				{ source: "opencode", hostSessionId: randomUUID() },
+				{ source: "opencode", hostSessionId: sessionId },
 			);
-			expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
+			expect(new Set(baseline.response.items.map((item) => item.id))).toEqual(new Set(sources));
 			expect(baseline.response.pack_text).toContain(before);
 			const project = await prepareLocalWorkflowShadow(store, {
 				root,
@@ -2073,6 +2267,7 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 				signal,
 			});
 			const result = project?.(baseline);
+			if (result) checkSuppliedSchedule(repository, baseline, result, sessionId);
 			if (scenario === "changed" || scenario === "narrative") {
 				const current = `Current [${newer.id}]: TypeScript test shards run on ordinary pull requests.`;
 				if (narrativeFact) {
