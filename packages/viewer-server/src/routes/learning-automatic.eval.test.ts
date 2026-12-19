@@ -3375,6 +3375,50 @@ it.each(["renew", "refresh", "foreign", "off/on", "detached", "revoked"])(
 	15000,
 );
 
+it.each(["recover", "opt-out", "abort"])(
+	"retries local discovery after a detached checkout: %s",
+	async (mode) => {
+		const { pin, controller, earlier, git } = await ordinaryViewerWorkflow();
+		const clock = workflowRenewal("renewed before selection");
+		if (!clock) throw new Error("Missing clock");
+		const release = await prepareLocalWorkflowRelease(store, pin.root, {
+			signal: pin.signal,
+			suppression: new AbortController().signal,
+			schedule: clock.schedule,
+		});
+		if (!release) throw new Error("Missing host");
+		const listener = await listenForRecall(store, { supervisor: release });
+		try {
+			const request = () => ordinaryWorkflowRequest(listener.target.port, pin.root, earlier);
+			const first = await request();
+			git("switch", "--detach", "-q");
+			await clock.advance();
+			expect(release.snapshot()).toBeUndefined();
+			const fallback = await request();
+			expect(release.select(fallback.session)).toBeUndefined();
+			git("switch", "-q", "main");
+			if (mode === "abort") return;
+			if (mode === "opt-out") {
+				setAdaptivePreference({ enabled: false });
+				await clock.advance({ stops: true });
+				expect(release.snapshot()).toBeUndefined();
+				return;
+			}
+			await clock.advance();
+			expect(release.select(first.session)).toBeUndefined();
+			const next = await request();
+			const digest = createHash("sha256").update(`[codemem context]\n${next.text}`).digest("hex");
+			expect(release.select(next.session)?.release(digest)).toContain("continue-on-error to false");
+			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
+		} finally {
+			controller.abort();
+			clock.stopped();
+			await listener.close();
+		}
+	},
+	15000,
+);
+
 it("keeps ordinary Viewer HTTP recall intact when a workflow observer rejects", async () => {
 	const { pin, controller, earlier } = await ordinaryViewerWorkflow();
 	const observe = vi.fn(async () => {
@@ -3707,6 +3751,7 @@ function workflowRenewal(mode: WorkflowMode) {
 	if (mode !== "renewed before selection" && mode !== "renewed after selection") return;
 	const start = Math.floor(performance.now());
 	const time = vi.spyOn(performance, "now").mockReturnValue(start);
+	let scheduledAt = start;
 	let next: (() => Promise<void>) | undefined;
 	return {
 		schedule(delay: number, job: () => Promise<void>) {
@@ -3717,14 +3762,16 @@ function workflowRenewal(mode: WorkflowMode) {
 				next = undefined;
 			};
 		},
-		async advance() {
+		async advance({ stops = false } = {}) {
 			if (!next) throw new Error("Missing workflow renewal");
 			const job = next;
 			next = undefined;
-			time.mockReturnValue(start + 45_000);
+			scheduledAt += 45_000;
+			time.mockReturnValue(scheduledAt);
 			await job();
-			expect(next).toBeDefined();
-			time.mockReturnValue(start + 60_000);
+			if (stops) expect(next).toBeUndefined();
+			else expect(next).toBeDefined();
+			time.mockReturnValue(scheduledAt + 15_000);
 		},
 		stopped() {
 			time.mockRestore();
