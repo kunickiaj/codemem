@@ -1,6 +1,7 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { scoreAttemptCorrections } from "./learning-correction-attribution.eval.js";
 import { estimateTokens } from "./pack.js";
 
 const arms = ["baseline", "batch", "adaptive"] as const;
@@ -52,6 +53,14 @@ const task = z.strictObject({
 			claims: items.min(1),
 			baseline: rendered,
 			adaptive: rendered,
+			followUp: z
+				.strictObject({
+					project: key,
+					claimId: key,
+					through: z.iso.datetime(),
+					attempts: z.partialRecord(z.enum(arms), z.array(z.uuid()).min(1)),
+				})
+				.optional(),
 			brief: z.strictObject({ context: z.string().min(1), titles: items.min(1) }).optional(),
 		})
 		.optional(),
@@ -508,7 +517,50 @@ function validateClaims(entry: Entry, review: Judgment) {
 	}
 }
 
-function preparePilot(input: unknown) {
+type FollowUp = {
+	binding: string;
+	window: Parameters<typeof scoreAttemptCorrections>[0];
+};
+
+/** Bind the independent review to the frozen task, including the exact output and arm. */
+export function followUpBinding(original: unknown, arm: Arm) {
+	return createHash("sha256")
+		.update(JSON.stringify([original, arm]))
+		.digest("hex");
+}
+
+function reviewedRepeats(row: Task, arm: Arm, evidence: FollowUp[], used: Set<string>) {
+	const plan = row.replay?.followUp;
+	const ids = plan?.attempts[arm];
+	const window = evidence[0]?.window;
+	if (!window || evidence.length !== 1) return null;
+	if (!plan || !ids || ids.some((id) => used.has(id))) return null;
+	if (
+		window.project !== plan.project ||
+		window.claimId !== plan.claimId ||
+		window.cutoff !== plan.through
+	)
+		return null;
+	const times = window.targets.map((target) => Date.parse(target.promptAt));
+	if (Math.min(...times) !== Date.parse(row.at)) return null;
+	const actual = new Set(window.targets.map((target) => target.attemptId));
+	if (actual.size !== ids.length || !ids.every((id) => actual.has(id))) return null;
+	return scoreAttemptCorrections(window).repeatedCorrections;
+}
+
+function reusedAttempts(tasks: Task[]) {
+	const seen = new Set<string>();
+	const reused = new Set<string>();
+	for (const task of tasks) {
+		for (const id of Object.values(task.replay?.followUp?.attempts ?? {}).flat()) {
+			if (seen.has(id)) reused.add(id);
+			seen.add(id);
+		}
+	}
+	return reused;
+}
+
+function preparePilot(input: unknown, followUps: readonly FollowUp[]) {
 	const rows = z
 		.array(z.record(z.string(), z.unknown()))
 		.min(1)
@@ -516,14 +568,25 @@ function preparePilot(input: unknown) {
 		.map((original) => ({ original, parsed: task.parse(original) }));
 	const tasks = rows.map((row) => row.parsed);
 	validate(tasks);
+	const reused = reusedAttempts(tasks);
+	for (const { parsed, original } of rows) {
+		if (!parsed.replay) continue;
+		for (const arm of arms) {
+			const output = parsed[arm];
+			if (!output) continue;
+			const binding = followUpBinding(original, arm);
+			const matches = followUps.filter((item) => item.binding === binding);
+			output.repeatedCorrections = reviewedRepeats(parsed, arm, matches, reused);
+		}
+	}
 	const entries = rows.flatMap(({ parsed, original }) => blind(parsed, original));
 	return { tasks, entries };
 }
 
 /** Offline only. Null means no verified handoff. An empty array is a known empty result.
  * Closing the review permanently seals the grades before revealing the arm mapping. */
-export function createSupervisedPilot(input: unknown) {
-	return reviewSession(preparePilot(input));
+export function createSupervisedPilot(input: unknown, followUps: readonly FollowUp[] = []) {
+	return reviewSession(preparePilot(input, followUps));
 }
 
 function reviewSession({ tasks, entries }: ReturnType<typeof preparePilot>) {
@@ -594,8 +657,12 @@ const recorded = z.object({
 });
 
 /** Rescore the JSON form of a fully graded and audited report in its original blind order. */
-export function reproducePilot(input: unknown, saved: unknown) {
-	const { tasks, entries } = preparePilot(input);
+export function reproducePilot(
+	input: unknown,
+	saved: unknown,
+	followUps: readonly FollowUp[] = [],
+) {
+	const { tasks, entries } = preparePilot(input, followUps);
 	const { records } = z.object({ records: z.array(recorded).length(entries.length) }).parse(saved);
 	const ids = new Set<string>();
 	const ordered = records.map(({ task, arm, id, review, audit }, index) => {

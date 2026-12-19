@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
@@ -5,6 +10,8 @@ import {
 	measureLearningAttribution,
 } from "./learning-attribution.js";
 import { scoreAttemptCorrections } from "./learning-correction-attribution.eval.js";
+import { conductOfflineReview, verifyOfflineReview } from "./learning-review.eval.js";
+import { followUpBinding } from "./learning-supervised.eval.js";
 import {
 	getRetrievalAttempt,
 	purgeStaleNonSelectedExposures,
@@ -111,6 +118,170 @@ function correctionTrial(
 		review: { through: cutoff, links, corrections },
 	};
 }
+
+function frozenReplay() {
+	const identity = "a".repeat(64);
+	const old = "Pin Node 22.";
+	const current = "Pin Node 24.";
+	const output = (text: string) => ({
+		identity,
+		budget: 512,
+		items: [text],
+		suppressionReviews: [],
+		latencyMs: 1,
+		repeatedCorrections: 99,
+		duplicateInterruptions: 0,
+		inputTokens: 1,
+		outputTokens: 1,
+		chargesUsd: 0,
+		subscriptionEquivalentUsd: 0,
+	});
+	const span = (text: string) => [
+		{ id: 1, fingerprint: identity, spans: [{ start: 0, end: text.length }] },
+	];
+	const arms = ["baseline", "batch", "adaptive"] as const;
+	const windows = arms.map((arm, index) => {
+		const window = correctionTrial();
+		window.review.corrections = window.review.corrections
+			.slice(0, 2 - index)
+			.map((event) => ({ ...event, eventId: `${arm}-${event.eventId}` }));
+		return { arm, window };
+	});
+	const attempts = Object.fromEntries(
+		windows.map(({ arm, window }) => [arm, window.review.links.map((link) => link.attemptId)]),
+	);
+	const row = {
+		id: "pin",
+		prompt: "Which version?",
+		at: promptAt,
+		cutoff: "2025-12-31T00:00:00Z",
+		identity,
+		budget: 512,
+		usefulClaims: [current],
+		baseline: output(old),
+		batch: output(current),
+		adaptive: output(current),
+		replay: {
+			claims: [old, current],
+			baseline: span(old),
+			adaptive: span(current),
+			followUp: { project: "engine", claimId: "node-pin", through: cutoff, attempts },
+		},
+		rollback: {
+			off: [old],
+			historyBefore: identity,
+			historyAfter: identity,
+			staleAttemptRejected: true,
+		},
+	};
+	const evidence = windows.map(({ arm, window }) => ({
+		binding: followUpBinding(row, arm),
+		window,
+	}));
+	return { row, evidence };
+}
+
+async function answer(prompt: string) {
+	expect(prompt).not.toMatch(/node-pin|synthetic-private-key|018f2db4/);
+	return prompt.includes('1: "Pin Node 22."') && prompt.endsWith("stop: ") ? "2" : "1";
+}
+
+it("reproduces reviewed repeats without exposing the ledger to blinded graders", async () => {
+	const { row, evidence } = frozenReplay();
+	const saved = await conductOfflineReview([row], answer, evidence);
+	expect(JSON.stringify(saved)).not.toMatch(/node-pin|synthetic-private-key|018f2db4/);
+	const report = verifyOfflineReview([row], JSON.parse(JSON.stringify(saved)), evidence);
+	expect(report.results.baseline.repeatedCorrections).toBe(1);
+	expect(report.results.batch.repeatedCorrections).toBe(0);
+	expect(report.results.adaptive.repeatedCorrections).toBe(0);
+	expect(report.verdict).toBe("GO");
+	expect(() => verifyOfflineReview([row], saved, evidence.slice(1))).toThrow();
+});
+
+function terminalReview(...args: string[]) {
+	const entry = fileURLToPath(new URL("./learning-review.eval.ts", import.meta.url));
+	const script = `
+		import { Interface } from "node:readline/promises";
+		import { pathToFileURL } from "node:url";
+		process.stdin.isTTY = process.stdout.isTTY = true;
+		Interface.prototype.question = async prompt => prompt.includes('Passage 1/1: "Pin Node 22."') ? "2" : "1";
+		await import(pathToFileURL(process.argv[1]).href);
+	`;
+	return spawnSync(
+		process.execPath,
+		["--import", "tsx", "--input-type=module", "--eval", script, entry, ...args],
+		{
+			encoding: "utf8",
+			timeout: 4000,
+			env: { PATH: process.env.PATH, HOME: tmpdir() },
+		},
+	);
+}
+
+it("reviews and verifies the same separate evidence file through the terminal", () => {
+	const { row, evidence } = frozenReplay();
+	const root = mkdtempSync(join(tmpdir(), "review-windows-"));
+	try {
+		const source = join(root, "tasks.json");
+		const report = join(root, "report.json");
+		const windows = join(root, "windows.json");
+		writeFileSync(source, JSON.stringify([row]));
+		writeFileSync(windows, JSON.stringify(evidence));
+		const review = terminalReview("review", source, report, windows);
+		expect(review.status, review.stderr).toBe(0);
+		const saved = JSON.parse(readFileSync(report, "utf8"));
+		expect(saved.report.results.baseline.repeatedCorrections).toBe(1);
+		expect(verifyOfflineReview([row], saved, evidence).verdict).toBe("GO");
+		const verified = terminalReview("verify", source, report, windows);
+		expect(verified.status, verified.stderr).toBe(0);
+		expect(verified.stdout).toContain("Reproduced offline result: GO");
+		expect(terminalReview("verify", source, report).status).toBe(1);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+it("ignores supplied replay counts when independent reviews are absent, ambiguous or stale", async () => {
+	const { row, evidence } = frozenReplay();
+	const [baseline, batch, adaptive] = evidence;
+	for (const reviews of [
+		[],
+		[baseline, batch],
+		[...evidence, adaptive],
+		[
+			baseline,
+			batch,
+			{ ...adaptive, binding: followUpBinding({ ...row, prompt: "changed" }, "adaptive") },
+		],
+		[baseline, batch, { ...adaptive, window: batch.window }],
+	]) {
+		const { report } = await conductOfflineReview([row], answer, reviews);
+		expect(report.results.adaptive.repeatedCorrections).toBeNull();
+		expect(report.reasons).toContain("incomplete_evidence");
+	}
+});
+
+it("requires the reviewed project, deadline and first prompt to match the frozen plan", async () => {
+	const { row, evidence } = frozenReplay();
+	const plan = row.replay.followUp;
+	for (const task of [
+		{ ...row, replay: { ...row.replay, followUp: { ...plan, project: "other" } } },
+		{
+			...row,
+			replay: { ...row.replay, followUp: { ...plan, through: "2026-01-02T00:01:00.000Z" } },
+		},
+		{ ...row, at: "2026-01-01T00:00:01.000Z" },
+	]) {
+		const reviews = (["baseline", "batch", "adaptive"] as const).map((arm, index) => ({
+			binding: followUpBinding(task, arm),
+			window: evidence[index].window,
+		}));
+		const { report } = await conductOfflineReview([task], answer, reviews);
+		expect(report.reasons).toEqual(["incomplete_evidence"]);
+		for (const result of Object.values(report.results))
+			expect(result.repeatedCorrections).toBeNull();
+	}
+});
 
 it("links two later corrections to separate delivered attempts for one claim", () => {
 	const trial = correctionTrial();

@@ -386,6 +386,18 @@ Count corrections after the first as repeats for that claim across attempts
 in the same session. Duplicate events or ambiguous links leave the count
 unknown. A handoff does not show that a model used the claim.
 
+Supervised replay freezes the project, claim, review deadline and attempt
+IDs for each arm before grading. The offline review functions take the
+reviewed windows separately and bind them to the exact task and arm.
+They ignore supplied repeat counts on replay tasks. Verification requires
+the same evidence. Blinded cards and saved reports omit the ledger rows.
+For terminal review, pass the same optional `follow-ups.json` after the
+report path to both `review` and `verify`. It contains an array of
+`{ binding, window }` entries, one per reviewed task and arm. Use
+`followUpBinding(task, arm)` on the frozen task and keep the authorized
+ledger snapshots local. Without that file, replay can grade passages but
+cannot qualify for rollout.
+
 After release, evaluate whether System 1 can classify routine cases and
 route uncertain or conflicting evidence to System 2. If System 1 is absent,
 disabled or unavailable, go directly to System 2. Neither model can relax

@@ -139,9 +139,11 @@ async function auditLosses(pilot: Pilot, ask: Ask) {
 	}
 }
 
-export async function conductOfflineReview(input: unknown, ask: Ask) {
-	const inputHash = digest(input);
-	const pilot = createSupervisedPilot(input);
+type FollowUps = Parameters<typeof createSupervisedPilot>[1];
+
+export async function conductOfflineReview(input: unknown, ask: Ask, followUps: FollowUps = []) {
+	const inputHash = digest([input, followUps]);
+	const pilot = createSupervisedPilot(input, followUps);
 	for (const [index, card] of pilot.cards.entries()) {
 		pilot.record(await gradeCard(ask, card, `${index + 1}/${pilot.cards.length}`));
 	}
@@ -149,27 +151,90 @@ export async function conductOfflineReview(input: unknown, ask: Ask) {
 	return { format, inputHash, report: pilot.finish() };
 }
 
-export function verifyOfflineReview(input: unknown, artifact: unknown) {
+export function verifyOfflineReview(input: unknown, artifact: unknown, followUps: FollowUps = []) {
 	const saved = z
 		.strictObject({
 			format: z.literal(format),
-			inputHash: z.literal(digest(input)),
+			inputHash: z.literal(digest([input, followUps])),
 			report: z.unknown(),
 		})
 		.parse(artifact);
-	return reproducePilot(input, saved.report);
+	return reproducePilot(input, saved.report, followUps);
+}
+
+const revision = z.object({ memoryImportKey: z.string(), memoryRev: z.int().nonnegative() });
+const link = revision.extend({
+	attemptId: z.uuid(),
+	promptEventId: z.string(),
+	claimId: z.string(),
+});
+const time = z.iso.datetime({ offset: true });
+const targetEvidence = z.object({
+	promptEventId: z.string(),
+	promptAt: time,
+	claimId: z.string(),
+	handedOffAt: time.nullable(),
+	observation: z.union([revision.extend({ observedAt: time }), z.enum(["absent", "unknown"])]),
+	attemptId: z.uuid().nullable(),
+	attempt: z
+		.object({
+			attemptId: z.uuid(),
+			startedAt: time,
+			completedAt: time.nullable(),
+			retentionPinned: z.boolean(),
+			retentionUntil: time.nullable(),
+			deliveryStatus: z.string(),
+			exposures: z.array(
+				z.object({
+					attemptId: z.uuid(),
+					disposition: z.string(),
+					handoffStatus: z.string(),
+					memoryActive: z.boolean().nullable(),
+					memoryDeletedAt: z.string().nullable(),
+				}),
+			),
+		})
+		.nullable(),
+});
+const evidenceFile = z.array(
+	z.object({
+		binding: z.string().regex(/^[a-f0-9]{64}$/),
+		window: z.object({
+			project: z.string(),
+			sourceSessionId: z.string(),
+			claimId: z.string(),
+			cutoff: time,
+			targets: z.array(targetEvidence),
+			review: z
+				.object({
+					through: time,
+					links: z.array(link),
+					corrections: z.array(link.extend({ eventId: z.string(), at: time })),
+				})
+				.nullable(),
+		}),
+	}),
+);
+
+function readFollowUps(path: string | undefined): FollowUps {
+	if (path === undefined) return [];
+	const raw = JSON.parse(readFileSync(path, "utf8"));
+	// Keep original field order and unscored ledger fields in the evidence digest.
+	evidenceFile.parse(raw);
+	return raw;
 }
 
 async function main() {
-	const [action, source, target] = process.argv.slice(2);
-	if (!source || !target || !["review", "verify"].includes(action ?? "")) {
-		console.error("Usage: review|verify <frozen.json> <report.json>");
+	const [action, source, target, windows, extra] = process.argv.slice(2);
+	if (!source || !target || extra !== undefined || !["review", "verify"].includes(action ?? "")) {
+		console.error("Usage: review|verify <frozen.json> <report.json> [follow-ups.json]");
 		process.exitCode = 1;
 		return;
 	}
 	const input = JSON.parse(readFileSync(source, "utf8"));
+	const followUps = readFollowUps(windows);
 	if (action === "verify") {
-		const report = verifyOfflineReview(input, JSON.parse(readFileSync(target, "utf8")));
+		const report = verifyOfflineReview(input, JSON.parse(readFileSync(target, "utf8")), followUps);
 		console.log("Reproduced offline result:", report.verdict, report.replayCoverage);
 		return;
 	}
@@ -177,22 +242,24 @@ async function main() {
 		throw new Error("Interactive terminal required");
 	if (existsSync(target))
 		throw Object.assign(new Error("Report already exists"), { code: "EEXIST" });
-	const answers = await promptReviewer(input);
+	const answers = await promptReviewer(input, followUps);
 	const json = JSON.stringify(answers, null, 2);
-	verifyOfflineReview(input, JSON.parse(json));
+	verifyOfflineReview(input, JSON.parse(json), followUps);
 	writeFileSync(target, json, { flag: "wx", mode: 0o600 });
 	console.log("Offline result only:", answers.report.verdict, answers.report.reasons);
 }
 
-async function promptReviewer(input: unknown) {
+async function promptReviewer(input: unknown, followUps: FollowUps) {
 	const terminal = createInterface({ input: process.stdin, output: process.stdout });
 	const controller = new AbortController();
 	// Closing readline alone can leave a pending question unresolved.
 	terminal.once("close", () => controller.abort());
 	terminal.once("SIGINT", () => terminal.close());
 	try {
-		return await conductOfflineReview(input, (prompt) =>
-			terminal.question(prompt, { signal: controller.signal }),
+		return await conductOfflineReview(
+			input,
+			(prompt) => terminal.question(prompt, { signal: controller.signal }),
+			followUps,
 		);
 	} finally {
 		terminal.close();
@@ -202,7 +269,7 @@ async function promptReviewer(input: unknown) {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
 	main().catch((error) => {
 		if (process.argv[2] === "verify")
-			console.error("Verification failed. Check that the frozen input and report match.");
+			console.error("Verification failed. Check the frozen input, report and follow-up file.");
 		else if (error?.code === "EEXIST")
 			console.error("Report already exists. Choose a new report path.");
 		else
