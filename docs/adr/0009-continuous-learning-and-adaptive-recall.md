@@ -215,6 +215,14 @@ historical check and cannot authorize changes to recall on a later checkout.
 Learning shows the branch and abbreviated commit for a recorded check.
 “No Git check recorded” also covers unavailable or interrupted reads.
 
+The background check can also verify a change in when TypeScript test
+shards run on pull requests. It compares complete assertions in the
+observation with the `ts-test-shards` job in committed workflow versions.
+The job condition, matrix and test command must match a supported
+configuration. This check concerns scheduling only. It cannot prove that a
+job succeeded or authorize rewriting a sentence that also describes other
+behavior. The same 16-commit history limit applies.
+
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
 but permission to process a transcript does not grant permission to send

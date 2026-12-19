@@ -15,6 +15,7 @@ import {
 	passage,
 } from "./learning-observation-comparison.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
+import { shardScheduleProof } from "./learning-shard-schedule.js";
 import { preflightComparison } from "./learning-subscription.js";
 import type { PackDeliveryGuard, PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { isSemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
@@ -70,6 +71,17 @@ function withPair<T>(
 	});
 }
 
+function checkoutProof(
+	pin: Parameters<typeof transition>[0],
+	earlier: Parameters<typeof checkoutStatement>[0],
+	newer: Parameters<typeof checkoutStatement>[0],
+) {
+	const after = checkoutStatement(newer);
+	if (!after) return shardScheduleProof(pin, earlier, newer);
+	const before = checkoutStatement(earlier, after.subject);
+	return before ? transition(pin, before.body, after.body) : null;
+}
+
 async function checkCheckout(
 	{ store, guard, signal, launchDirectory }: Attempt,
 	{ work, lease }: Reservation,
@@ -99,9 +111,7 @@ async function checkCheckout(
 			newer.created_at <= earlier.created_at
 		)
 			return;
-		const after = checkoutStatement(newer);
-		const before = after && checkoutStatement(earlier, after.subject);
-		const proofId = before && after ? transition(pin, before.body, after.body) : null;
+		const proofId = checkoutProof(pin, earlier, newer);
 		const outcome = JSON.stringify({
 			branch: pin.branch,
 			head: pin.head,
