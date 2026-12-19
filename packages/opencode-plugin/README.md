@@ -3,8 +3,8 @@
 Persistent memory plugin for [OpenCode](https://opencode.ai).
 
 Requires OpenCode 1.18.29 or newer. The same package also runs on OpenCode 2,
-validated against the exact stable `@opencode/cli@2.4.3` and
-`@opencode/plugin@2.4.3` releases. Codemem's OpenCode 2 integration is beta.
+validated against the exact stable `@opencode/cli@2.6.4` and
+`@opencode/plugin@2.6.4` releases. Codemem's OpenCode 2 integration is beta.
 
 ## Install
 
@@ -60,7 +60,7 @@ host registrations on unload. It exposes the manual `mem-status`, `mem-recent`,
 and `mem-stats` tools through `tool.transform` with `codemode: false`, keeping
 the hyphenated IDs. OpenCode 2 automatic recall runs through
 `session.context` when the latest user message has a non-empty ID. Each identified turn performs one fresh retrieval, while
-retries and tool continuations replay retained context. Missing or blank identity
+retries and tool continuations reuse the ordinary pack and recheck correction permission. Missing or blank identity
 skips recall safely, and auxiliary hooks remain isolated.
 
 The `./rpc` export defines the location-scoped notification contract. The

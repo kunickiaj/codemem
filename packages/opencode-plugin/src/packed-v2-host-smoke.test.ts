@@ -49,7 +49,7 @@ describe("packed stateless generation route", () => {
 	});
 });
 
-function installForVersion(override?: string, sdkVersion = "2.4.3") {
+function installForVersion(override?: string, sdkVersion = "2.6.4") {
 	const commands: string[][] = [];
 	const lockedRoots: string[] = [];
 	const links: string[][] = [];
@@ -97,13 +97,13 @@ describe("packed OpenCode 2 version selection", () => {
 
 	it("rejects a locked SDK version that disagrees with the pinned host", () => {
 		expect(() => installForVersion(undefined, "2.0.24")).toThrow(
-			"Locked OpenCode SDK must match host 2.4.3",
+			"Locked OpenCode SDK must match host 2.6.4",
 		);
 	});
 
 	it.each([
 		"2.0.24",
-		"2.4.3",
+		"2.6.4",
 		"2.0.3",
 		"2.0.3-beta.7",
 		"2.0.3-beta-branch.0",
@@ -230,7 +230,7 @@ describe("packed OpenCode 2 host config", () => {
 	it.each([undefined, "2.0.3-beta.7"])(
 		"requires the binary to match the selected version %s",
 		(override) => {
-			const selected = override ?? "2.4.3";
+			const selected = override ?? "2.6.4";
 			const checkVersion = (reported: string) =>
 				new Script(
 					`${smokeSection("const pinnedVersion =", "const contextMarker =")}
