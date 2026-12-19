@@ -9,6 +9,7 @@ const CodememDualPlugin = {
 	id: "codemem",
 	server: CodememPlugin,
 	setup: createOpenCodeV2Adapter({
+		viewerContextRecall: true,
 		createRuntime: (options) => createCodememRuntime({ ...options, hostGeneration: "v2" }),
 	}),
 };

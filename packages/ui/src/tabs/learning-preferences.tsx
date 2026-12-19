@@ -258,8 +258,9 @@ export class LearningPreferenceControls {
 				<legend>Automatic corrections</legend>
 				{this.correctionChoice(permission, toggle)}
 				<p id="correction-help">
-					Allow OpenCode to replace outdated guidance with a newer fact verified in the same
-					repository. This applies across projects on this device. Original memories are preserved.
+					OpenCode can send your model a newer fact verified in the same repository instead of
+					outdated guidance. This applies across projects on this device. Original memories are
+					preserved.
 				</p>
 				{!reviewed && (
 					<button
@@ -272,8 +273,8 @@ export class LearningPreferenceControls {
 					</button>
 				)}
 				<p>
-					This saves permission for compatible OpenCode sessions. The installed plugin still uses
-					ordinary recall. Withdrawing permission won’t remove earlier messages or summaries.
+					Turning this off takes effect the next time OpenCode retrieves memories. Prepared
+					requests, earlier messages and summaries may still contain corrections.
 				</p>
 			</fieldset>
 		);

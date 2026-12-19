@@ -4449,11 +4449,10 @@ async function runningViewer(root: string) {
 }
 
 hostPilot(
-	"keeps installed recall ordinary across a local redirect",
+	"keeps installed recall ordinary across a local redirect without correction permission",
 	async () => {
 		const { createServer } = await import("node:http");
 		const { pin, controller } = await ordinaryViewerWorkflow("engine");
-		setCorrectionPermission(true);
 		const viewer = await runningViewer(pin.root);
 		const forwarded = vi.fn();
 		const target = createServer(async (req, res) => {
@@ -4487,9 +4486,6 @@ hostPilot(
 				beforeProvider: async (messages) => {
 					requests.push(messages);
 					return messages;
-				},
-				afterFirst() {
-					setCorrectionPermission(false);
 				},
 			});
 			await expect(result).rejects.toThrow();
@@ -4542,7 +4538,7 @@ hostPilot.each(viewerClients)(
 				},
 			});
 			expect(exchange).not.toHaveBeenCalled();
-			expectClientRollback(outputs, surface, installedPlugin ? "ordinary" : "current");
+			expectClientRollback(outputs, surface, "current");
 			expectRecordedPack(outputs[2], surface, "CI job shards sets continue-on-error to true");
 		} finally {
 			controller.abort();
@@ -4582,9 +4578,10 @@ hostPilot.each(workflowSurfaces)(
 				root: pin.root,
 				prompt: "CI job shards true",
 				adapter: {
-					viewer: { ...listener.target, limit: 1, releasePack: true },
+					viewer: { ...listener.target, limit: 1 },
 					enabled: () => readAdaptivePreference().enabled,
 				},
+				installedPlugin: true,
 				supervisedExchange: exchange,
 				releaseSession: () => session,
 				afterFirst() {

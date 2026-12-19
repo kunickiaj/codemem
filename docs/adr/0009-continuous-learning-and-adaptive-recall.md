@@ -353,10 +353,11 @@ ordinary context on failure and never caches the correction.
 The Viewer records separate permission for automatic corrections on this
 device. After enabling subscription comparisons, the owner sees a fictional
 before-and-after example before granting permission. Subsequent changes use
-a compact switch. Existing opt-ins grant nothing. Opt-out removes the grant.
-Changing identity or the comparison subscription invalidates it. A saved
-preference alone does not activate the installed plugin or authorize new
-destinations for evidence.
+a compact switch. Opt-out removes the grant. Changing identity or the
+comparison subscription invalidates it. The installed OpenCode 2 plugin
+applies verified corrections during context preparation. OpenCode handles
+model requests. Withdrawal takes effect on the next retrieval and cannot
+change prepared requests, earlier messages or summaries.
 
 ## Release baseline and optional acceleration
 

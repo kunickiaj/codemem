@@ -266,6 +266,7 @@ it("previews corrections before consent and uses the compact switch for withdraw
 	});
 	await shown("Before: The shards job");
 	await shown("After: The shards job");
+	await shown("OpenCode can send your model a newer fact verified in the same repository");
 	expect(root.querySelectorAll('[role="switch"]')).toHaveLength(1);
 	expect(preferences).toHaveBeenCalledExactlyOnceWith({ operation: { kind: "preferences" } });
 	preferences.mockReturnValueOnce(snapshot(token, true, true));
@@ -276,6 +277,7 @@ it("previews corrections before consent and uses the compact switch for withdraw
 	});
 	expect(root.textContent).not.toContain("Before: The shards job");
 	expect(checkbox("Replace outdated guidance").checked).toBe(true);
+	await shown("Turning this off takes effect the next time OpenCode retrieves memories");
 	preferences.mockReturnValueOnce(snapshot(amended, false, true));
 	await act(async () => checkbox("Replace outdated guidance").click());
 	await shown("Automatic corrections are off.");
