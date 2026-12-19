@@ -256,7 +256,9 @@ it.runIf(process.env.CODEMEM_LEARNING_BROWSER === "1")(
 		await vi.waitFor(() => expect(binding).toBeDefined());
 		await page.getByRole("button", { name: "Refresh Learning" }).click();
 		await page.locator("summary").filter({ hasText: "Updated job" }).click();
-		const check = page.getByText("Git history shows this change on main at 123456789abc.");
+		const check = page.getByText(
+			"Git history confirms the workflow setting changed on main at 123456789abc.",
+		);
 		await check.waitFor();
 		await toggle.click();
 		await check.waitFor({ state: "detached" });

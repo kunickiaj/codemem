@@ -84,7 +84,7 @@ function verifiedAtCapture(
 		.pluck()
 		.get(id);
 	const outcome = readCheckoutOutcome(raw ?? null);
-	if (!outcome?.rankingProof || outcome.branch !== scope || outcome.checkedAt === undefined)
+	if (!outcome?.proofId || outcome.branch !== scope || outcome.checkedAt === undefined)
 		return false;
 	const age = timestamp(created) - outcome.checkedAt;
 	return age >= 0 && age < 60_000;
