@@ -16,7 +16,7 @@ The visible roots are `memory`, `session`, `service`, `status`, `sync`,
 | `status` | — | Alias for `service status`. |
 | `sync` | `enable`, `disable`, `peers`, `peers remove`, `pair`, `once`, `attempts`, `doctor`, `relay-keys`, `approve-relay-key`, `bootstrap`, `connect`, `rejoin` | Configure and diagnose peer-to-peer sync. |
 | `coordinator` | `account link`; `owner enroll`, `review`, `qualify`; `group grant-identity`, `create`, `list`; `device revoke`, `enroll`, `list`, `rename`, `disable`, `enable`, `remove`; `domain list`, `create`, `update`, `members`, `grant`, `revoke`; `grant list`, `revoke`; `invitation create`, `accept`; `request list`, `approve`, `deny`; `schema diagnose-team`, `upgrade-auth`, `upgrade-account`, `baseline-d1`; `serve` | Administer a self-hosted coordinator. |
-| `maintenance` | `database init`, `vacuum`, `stats`, `prune-events`, `prune-history`, `prune-retrieval-ledger`; `memory prune`, `deduplicate`, `redact-secrets`; `project rename <old> <new>`, `normalize`; `embeddings`; `backfill tags`, `dedup-keys`, `narrative`, `structured`; `status` | Run storage, memory, embedding, project, and backfill maintenance. |
+| `maintenance` | `database init`, `vacuum`, `stats`, `prune-events`, `prune-history`, `prune-retrieval-ledger`; `memory prune`, `deduplicate`, `redact-secrets`; `project rename <old> <new>`, `normalize`, `relabel`; `embeddings`; `backfill tags`, `dedup-keys`, `narrative`, `structured`; `status` | Run storage, memory, embedding, project, and backfill maintenance. |
 | `diagnostics` | `memory roles`, `compare`, `artifacts`, `relink`, `relink-plan`; `extraction report`, `replay`, `benchmark`; `capture status`, `retry`, `check`, `list-rejected`, `show-rejected`, `recover-rejected` | Inspect retrieval, extraction, and capture state. |
 | `config` | `workspace`, `where` | Update workspace configuration or show the configuration file path. |
 | `setup` | — | Run first-time integration setup. |
@@ -182,7 +182,11 @@ codemem maintenance project rename old-project new-project
 codemem maintenance project rename old-project new-project --apply
 codemem maintenance project normalize
 codemem maintenance project normalize --apply
+codemem maintenance project relabel
+codemem maintenance project relabel --apply
 ```
+
+`relabel` renames memories that stay on this device to their Git remote's name. Pass `--config <path>` when the service uses a config file other than the default, because whether a coordinator is configured decides which memories stay on this device. See [Maintain project labels](user-guide.md#maintain-project-labels).
 
 The coordinator also accepts hidden account-linking and schema-upgrade aliases
 used in messages from older deployed coordinators. New instructions use the

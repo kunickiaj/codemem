@@ -123,7 +123,8 @@ function explicitlyPaired(db: Database, peerDeviceId: string): boolean {
 	);
 }
 
-function coordinatorConfigured(config: CoordinatorSyncConfig): boolean {
+/** A configured coordinator closes the coordinator-free lane. */
+export function coordinatorConfigured(config: CoordinatorSyncConfig): boolean {
 	return (
 		config.syncCoordinatorUrl.trim() !== "" ||
 		config.syncCoordinatorGroup.trim() !== "" ||
