@@ -133,9 +133,14 @@ digest at release. Only the outgoing Chat Completions request receives the
 replacement. Abort the client before closing the store. Standard plugin
 startup and the public Viewer routes do not expose this exchange.
 
-The supervised Viewer path uses `POST /api/pack` twice. Retrieval returns
-ordinary context. At handoff the adapter sends the same database and identity
-targets with `X-Codemem-Pack: release` and a `release` object containing `session_id`, `attempt_id` and
+OpenCode requests ordinary context from `POST /api/pack` with
+`X-Codemem-Pack: prepare`. The supervised adapter only calls the same route
+again if the fresh response includes `X-Codemem-Pack: check`. Older Viewers
+and Viewers without a prepared check need no second call. The header grants
+no permission and the adapter never reuses it from the cache.
+
+At handoff the adapter sends the same database and identity targets with
+`X-Codemem-Pack: release` and a `release` object containing `session_id`, `attempt_id` and
 `ordinary_digest`. The Viewer rechecks permission and the original attempt
 without building another pack. A 204 response, error or timeout leaves the
 ordinary request intact. This path needs no separate listener.

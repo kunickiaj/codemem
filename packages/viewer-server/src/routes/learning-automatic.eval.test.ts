@@ -4532,6 +4532,7 @@ hostPilot.each(workflowSurfaces)(
 			expect(readAdaptivePreference().enabled).toBe(true);
 			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
 			expectClientRollback(outputs, surface, mode);
+			expect(handoff).toHaveBeenCalledOnce();
 			expect(handoff.mock.results.filter((item) => typeof item.value === "string")).toHaveLength(
 				mode === "current" ? 1 : 0,
 			);

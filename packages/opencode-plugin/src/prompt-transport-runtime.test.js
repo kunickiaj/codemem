@@ -176,7 +176,11 @@ it.each(["message", "system"])(
 			const body = JSON.parse(init.body);
 			if (body.action) return response({});
 			attempts.push(body.attempt.attempt_id);
-			return response({ pack_text: "retrieved context", metrics: { total_items: 1 } });
+			expect(init.headers["X-Codemem-Pack"]).toBe("prepare");
+			return {
+				...response({ pack_text: "retrieved context", metrics: { total_items: 1 } }),
+				headers: new Headers({ "X-Codemem-Pack": "check" }),
+			};
 		});
 		const onViewerAttempt = vi.fn().mockRejectedValue(new Error("Host unavailable"));
 		const turn = async () => {
@@ -199,6 +203,24 @@ it.each(["message", "system"])(
 		expect(onViewerAttempt).toHaveBeenCalledOnce();
 	},
 );
+
+it("keeps ordinary Viewer context without scheduling a check on an older or opted-out Viewer", async () => {
+	const runtime = await fixture();
+	fetch.mockImplementation(async (_url, init) => {
+		if (init.method === "GET") return response(compatibleProfile());
+		if (JSON.parse(init.body).action) return response({});
+		return response({ pack_text: "ordinary pack", metrics: { total_items: 1 } });
+	});
+	const input = {
+		sessionID: "session-sentinel",
+		system: [],
+		messages: [{ id: "message-sentinel", role: "user", content: [{ type: "text", text: query }] }],
+	};
+	const onViewerAttempt = vi.fn();
+	await transformV2Context(runtime, input, { onViewerAttempt });
+	expect(JSON.stringify(input)).toContain("ordinary pack");
+	expect(onViewerAttempt).not.toHaveBeenCalled();
+});
 
 it.each(["disabled", "unavailable", "conflicting"])(
 	"keeps fallback ordinary with a %s Viewer",
