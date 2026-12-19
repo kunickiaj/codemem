@@ -1630,14 +1630,20 @@ const changedSetting = originalSetting.replace("true", "false");
 const rationale = "We allowed failures to measure flakes during rollout.";
 const otherFact = "The report is retained for seven days.";
 
-it("keeps a plain seed when a whole replacement would import unrelated successor details", async () => {
-	const { pin, controller, earlier, assemble } = await ordinaryWorkflowFixture("plain-seed");
+it("replaces a plain seed with only the verified statement from a mixed successor", async () => {
+	const { pin, controller, earlier, newer, assemble } = await ordinaryWorkflowFixture("plain-seed");
 	try {
 		const baseline = await assemble();
 		expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
 		const project = await prepareLocalWorkflowShadow(store, pin);
 		if (!project) throw new Error("Missing projection");
-		expect(project(baseline)).toBeNull();
+		const result = project(baseline);
+		expect(result?.pack.item_ids).toEqual([newer.id]);
+		expect(result?.pack.pack_text).toContain(changedSetting);
+		expect(result?.pack.pack_text).not.toContain(originalSetting);
+		expect(result?.pack.pack_text).not.toContain("Unrelated successor details.");
+		expect(store.get(newer.id)?.body_text).toContain("Unrelated successor details.");
+		expect(baseline.response.pack_text).toContain(originalSetting);
 	} finally {
 		controller.abort();
 	}
