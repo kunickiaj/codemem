@@ -21,6 +21,7 @@ import { createComparisonMaintenance } from "./learning-comparison-maintenance.j
 import { beginComparisonStore } from "./learning-comparison-store.js";
 import { verifyComparisonSuccessors } from "./learning-comparison-verification.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
+import { evaluateLocalFeedback, reviewedFeedback } from "./learning-feedback.eval.js";
 import { beginLearningJudgments, learningProposal } from "./learning-judgment.js";
 import * as comparisons from "./learning-observation-comparison.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
@@ -267,6 +268,172 @@ function capturedTurn() {
 		missing: required(targets.find((t) => !t.claim)),
 	};
 }
+
+it.each(["attempt", "exposure"] as const)(
+	"excludes claims without a completed %s handoff but keeps missing-context reports",
+	(stage) => {
+		const { api, missing } = capturedTurn();
+		if (stage === "attempt")
+			store.db.exec("UPDATE retrieval_attempts SET delivery_status='failed'");
+		else store.db.exec("UPDATE retrieval_exposures SET handoff_status='unknown'");
+		expect(api.list(turn).map((item) => item.target)).toEqual([missing.target]);
+		expect(api.rate(turn, { target: missing.target, version: 0, action: "missing" })).toBe(true);
+		expect(evaluateLocalFeedback(store)).toMatchObject({
+			attempts: 1,
+			attemptsWithoutReviewableClaims: 1,
+			unansweredAttempts: 0,
+			missingContext: { reported: 1, unknown: 0 },
+			claims: { total: 0, unrated: 0 },
+			replacements: { total: 0, unrated: 0 },
+		});
+	},
+);
+
+it("checks independent reviews against current ratings and rejects overlap across splits", () => {
+	const { api, claim, missing } = capturedTurn();
+	const review = {
+		target: claim.target,
+		version: 1,
+		group: "pins",
+		evidence: "snapshot",
+		assessment: "rejected",
+		split: "tuning",
+	} as const;
+	expect(() => reviewedFeedback(store, [review])).toThrow("Unavailable feedback review");
+	expect(
+		api.rate(turn, { target: claim.target, version: 0, action: "wrong", correction: "private" }),
+	).toBe(true);
+	expect(api.rate(turn, { target: missing.target, version: 0, action: "missing" })).toBe(true);
+	const other = {
+		...review,
+		target: missing.target,
+		group: "jobs",
+		evidence: "history",
+		assessment: "confirmed",
+	} as const;
+	expect(reviewedFeedback(store, [review, other])).toEqual([
+		{ ...review, rating: "wrong" },
+		{ ...other, rating: "missing" },
+	]);
+	expect(() => reviewedFeedback(store, [review, review])).toThrow("Invalid feedback review");
+	expect(() => reviewedFeedback(store, [review, { ...other, split: "holdout" }])).toThrow(
+		"Overlapping feedback groups",
+	);
+	expect(() => reviewedFeedback(store, [{ ...review, evidence: "" }])).toThrow(
+		"Invalid feedback review",
+	);
+	expect(api.rate(turn, { target: claim.target, version: 1, action: "undo" })).toBe(true);
+	expect(() => reviewedFeedback(store, [review])).toThrow("Unavailable feedback review");
+});
+
+it("allows separate holdout topics only when evidence and source memories are disjoint", () => {
+	const { api, missing } = capturedTurn();
+	expect(api.rate(turn, { target: missing.target, version: 0, action: "missing" })).toBe(true);
+	const tuning = {
+		target: missing.target,
+		version: 1,
+		group: "pins",
+		evidence: "history",
+		assessment: "confirmed",
+		split: "tuning",
+	} as const;
+	for (const shared of [true, false]) {
+		const id = shared ? "shared" : "separate";
+		const next = { ...turn, messageId: id, attemptId: id, requestId: id };
+		const supply = required(api.prepare(next));
+		recordAttempt(next);
+		if (!shared) {
+			store.db.exec(`DELETE FROM retrieval_exposures WHERE attempt_id='separate';
+			UPDATE retrieval_attempts SET selected_count=0,candidate_count=0,persisted_candidate_count=0,
+			retrieval_status='no_results' WHERE attempt_id='separate'`);
+		}
+		expect(supply([])).toBe(true);
+		const { target } = required(api.list(next)[0]);
+		expect(api.rate(next, { target, version: 0, action: "missing" })).toBe(true);
+		const holdout = {
+			...tuning,
+			target,
+			group: "jobs",
+			evidence: "schedule",
+			split: "holdout",
+		} as const;
+		if (shared) {
+			expect(() => reviewedFeedback(store, [tuning, holdout])).toThrow(
+				"Overlapping feedback groups",
+			);
+			continue;
+		}
+		expect(reviewedFeedback(store, [tuning, holdout])).toHaveLength(2);
+		for (const overlap of [{ group: tuning.group }, { evidence: tuning.evidence }]) {
+			expect(() => reviewedFeedback(store, [tuning, { ...holdout, ...overlap }])).toThrow(
+				"Overlapping feedback groups",
+			);
+		}
+	}
+});
+
+it("counts only retained owner ratings, separating retry claims from missing-context reports", () => {
+	const { api, claim, missing } = capturedTurn();
+	const retry = { ...attempt, attemptId: "second", requestId: "cache_reuse:2:from:first" };
+	const supply = required(api.prepare(retry));
+	recordAttempt(retry);
+	expect(supply([ordinary])).toBe(true);
+	const other = required(api.list(turn).find((t) => t.attemptId === "second" && t.claim));
+	const retryTarget = { target: other.target, version: other.version };
+	expect(api.rate(turn, { ...retryTarget, action: "skip" })).toBe(true);
+	expect(
+		api.rate(turn, {
+			target: claim.target,
+			version: 0,
+			action: "incorrect_replacement",
+			correction: "private",
+		}),
+	).toBe(true);
+	expect(api.rate(turn, { target: missing.target, version: 0, action: "missing" })).toBe(true);
+	expect(evaluateLocalFeedback(store)).toEqual({
+		sample: "retained voluntary feedback",
+		turns: 1,
+		attempts: 2,
+		unansweredAttempts: 1,
+		attemptsWithoutReviewableClaims: 0,
+		missingContext: { reported: 1, unknown: 1 },
+		claims: {
+			total: 2,
+			rated: 1,
+			unrated: 1,
+			useful: 0,
+			irrelevant: 0,
+			wrong: 0,
+			outdated: 0,
+			incorrectReplacement: 1,
+		},
+		replacements: { total: 1, rated: 1, unrated: 0, incorrect: 1 },
+	});
+	expect(api.rate(turn, { target: claim.target, version: 1, action: "undo" })).toBe(true);
+	expect(api.rate(turn, { ...retryTarget, action: "outdated" })).toBe(true);
+	expect(evaluateLocalFeedback(store)).toMatchObject({
+		claims: { rated: 1, outdated: 1, incorrectReplacement: 0 },
+		replacements: { rated: 0, unrated: 1 },
+	});
+	store.db.exec(
+		"UPDATE local_training_attempts SET history_owner='another' WHERE attempt_id='second'",
+	);
+	expect(evaluateLocalFeedback(store)).toMatchObject({
+		attempts: 1,
+		claims: { rated: 0, outdated: 0 },
+	});
+	const history = required(api.history({ kind: "trainingHistory" }));
+	if (!("attempts" in history)) throw new Error("missing history");
+	const { anchor, token } = required(history.attempts[0]);
+	expect(api.history({ kind: "eraseTraining", binding: history.binding, anchor, token })).toEqual({
+		saved: true,
+	});
+	expect(evaluateLocalFeedback(store)).toMatchObject({
+		turns: 0,
+		attempts: 0,
+		claims: { total: 0, rated: 0 },
+	});
+});
 
 it("binds separate attempts to an exact owner, location, session and user message", () => {
 	const { api, claim } = capturedTurn();
