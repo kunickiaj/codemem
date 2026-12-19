@@ -144,6 +144,9 @@ Space, so the rule holds without a record.
   Members of the new Space receive the refiled copy from its author.
 - Every device removes its copies of other authors' memories from the old
   Space when it reads the removal notice. It does not refile them itself.
+- A record write also notifies the other Spaces the Project's memories
+  already sit in, such as those of a split folded under Decision 8, and their
+  members treat it as the Project leaving those Spaces.
 - A memory whose author is offline reaches the new Space when the author
   returns. A memory whose author is retired does not reach it. The preview
   counts both.

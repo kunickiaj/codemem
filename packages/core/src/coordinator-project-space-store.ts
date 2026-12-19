@@ -1,8 +1,13 @@
 /**
  * SQL shared by the SQLite and D1 coordinator stores for ADR 0009 Project-to-Space records.
  * Each change is one conditional insert, so both stores apply the same checks atomically: the
- * next revision, a fresh effect id, an active destination Space in the group, a real change,
- * and no active member of an affected Space whose last presence lacks the record feature.
+ * next revision, a fresh effect id, an active destination Space in the group, the record revision
+ * the caller read when it gives one, a real change, active source Spaces in the group, and no
+ * active member of an affected Space whose last presence lacks the record feature.
+ *
+ * Source Spaces are where the admin's preview found the Project's memories besides the old Space.
+ * The coordinator cannot see memories, so the admin names them, and their members read the change
+ * as they would a move out of the old Space: authors refile and other members drop their copies.
  */
 
 /** A device advertises this sync feature once it files and sends by Project-to-Space records. */
@@ -24,6 +29,8 @@ export interface CoordinatorProjectSpaceChange {
 	project_name: string;
 	from_scope_id: string | null;
 	to_scope_id: string | null;
+	/** Other Spaces the Project's memories sat in when the change was written. */
+	source_scope_ids: string[];
 	approved_remotes: string[];
 	actor_type: "admin";
 	actor_id: string | null;
@@ -38,11 +45,21 @@ export interface CoordinatorSetProjectSpaceInput {
 	approvedRemotes: readonly string[];
 	effectId: string;
 	actorId?: string | null;
+	/**
+	 * The revision of the Project's record the caller read, or null when it saw none. When given,
+	 * the change is refused unless the record is still at that revision. Omitted means no check.
+	 */
+	expectedRevision?: number | null;
+	/**
+	 * Other Spaces the Project's memories sit in, which the change also notifies. Each must be an
+	 * active Space in the group, and none the destination. Omitted means none.
+	 */
+	sourceScopeIds?: readonly string[];
 }
 
 export interface CoordinatorListProjectSpaceChangesInput {
 	groupId: string;
-	/** Only changes that moved a Project into or out of one of these Spaces. */
+	/** Only changes that moved a Project into or out of one of these Spaces, or named it a source. */
 	scopeIds: readonly string[];
 	afterRevision?: number;
 	limit?: number;
@@ -53,6 +70,7 @@ export type ProjectSpaceErrorCode =
 	| "project_space_effect_conflict"
 	| "project_space_scope_not_found"
 	| "project_space_unchanged"
+	| "project_space_revision_conflict"
 	| "project_space_older_members";
 
 export class CoordinatorProjectSpaceError extends Error {
@@ -87,6 +105,10 @@ interface NormalizedInput {
 	remotesJson: string;
 	effectId: string;
 	actorId: string | null;
+	/** Whether the change is conditional, and the revision it expects (null: no record). */
+	conditional: 0 | 1;
+	expectedRevision: number | null;
+	sourcesJson: string;
 }
 
 const RECORDS = "coordinator_project_spaces";
@@ -94,6 +116,7 @@ const CHANGES = "coordinator_project_space_changes";
 const MAX_TEXT = 256;
 const MAX_EFFECT_ID = 128;
 const MAX_REMOTES = 64;
+const MAX_SOURCES = 64;
 const MAX_LIST = 1000;
 
 function cleanText(value: unknown, max: number): string | null {
@@ -116,16 +139,40 @@ function normalizeRemotes(remotes: readonly string[]): string[] | null {
 	return [...new Set(cleaned as string[])].sort();
 }
 
+/** The source Spaces, sorted and without repeats, or null when they are not valid. */
+function normalizeSources(
+	sources: readonly string[] | undefined,
+	destination: string | null,
+): string[] | null {
+	if (sources === undefined) return [];
+	if (!Array.isArray(sources) || sources.length > MAX_SOURCES) return null;
+	const cleaned = sources.map((scopeId) => cleanText(scopeId, MAX_TEXT));
+	if (cleaned.some((scopeId) => scopeId === null || scopeId === destination)) return null;
+	return [...new Set(cleaned as string[])].sort();
+}
+
 function normalizeSetProjectSpaceInput(input: CoordinatorSetProjectSpaceInput): NormalizedInput {
 	const groupId = cleanText(input.groupId, MAX_TEXT);
 	const projectName = cleanText(input.projectName, MAX_TEXT);
 	const effectId = cleanText(input.effectId, MAX_EFFECT_ID);
 	const scopeId = input.scopeId === null ? null : cleanText(input.scopeId, MAX_TEXT);
 	const remotes = normalizeRemotes(input.approvedRemotes);
-	if (!groupId || !projectName || !effectId || (input.scopeId !== null && !scopeId) || !remotes) {
+	const sources = normalizeSources(input.sourceScopeIds, scopeId);
+	if (
+		!groupId ||
+		!projectName ||
+		!effectId ||
+		(input.scopeId !== null && !scopeId) ||
+		!remotes ||
+		!sources
+	) {
 		throw new CoordinatorProjectSpaceError("invalid_project_space_input");
 	}
 	if (scopeId === null && remotes.length) {
+		throw new CoordinatorProjectSpaceError("invalid_project_space_input");
+	}
+	const expected = input.expectedRevision;
+	if (expected != null && (!Number.isSafeInteger(expected) || expected < 1)) {
 		throw new CoordinatorProjectSpaceError("invalid_project_space_input");
 	}
 	return {
@@ -135,6 +182,9 @@ function normalizeSetProjectSpaceInput(input: CoordinatorSetProjectSpaceInput): 
 		remotesJson: JSON.stringify(remotes),
 		effectId,
 		actorId: cleanText(input.actorId, MAX_TEXT),
+		conditional: expected === undefined ? 0 : 1,
+		expectedRevision: expected ?? null,
+		sourcesJson: JSON.stringify(sources),
 	};
 }
 
@@ -153,7 +203,8 @@ const OLDER_MEMBER = `SELECT 1 FROM coordinator_scope_memberships m
 		AND (m.coordinator_id IS NULL OR m.coordinator_id IS s.coordinator_id)
 		AND (m.manifest_issuer_device_id IS NULL OR m.manifest_issuer_device_id IS s.manifest_issuer_device_id)
 		AND (m.manifest_hash IS NULL OR m.manifest_hash IS s.manifest_hash)
-		AND (m.scope_id = ?3 OR m.scope_id = ${CURRENT_SCOPE})
+		AND (m.scope_id = ?3 OR m.scope_id = ${CURRENT_SCOPE}
+			OR m.scope_id IN (SELECT value FROM json_each(?10)))
 		AND NOT EXISTS (
 			SELECT 1 FROM presence_records p,
 				json_each(
@@ -176,11 +227,24 @@ const UNCHANGED = `(?3 IS NULL AND ${CURRENT_SCOPE} IS NULL)
  * apply the other's.
  */
 const THIS_REQUEST = `c.effect_id = ?5 AND c.group_id = ?1 AND c.project_name = ?2
-	AND c.to_scope_id IS ?3 AND c.approved_remotes_json = ?4`;
+	AND c.to_scope_id IS ?3 AND c.approved_remotes_json = ?4 AND c.source_scope_ids_json = ?10`;
+
+/** The record is at the revision the caller read, or the caller asked for no check. */
+const EXPECTED_REVISION = `?8 = 0 OR (SELECT revision FROM ${RECORDS}
+	WHERE group_id = ?1 AND project_name = ?2) IS ?9`;
 
 const ACTIVE_DESTINATION = `?3 IS NULL OR EXISTS (
 	SELECT 1 FROM coordinator_scopes
 	WHERE scope_id = ?3 AND group_id = ?1 AND status = 'active'
+)`;
+
+/** Every source Space is an active Space in the group. */
+const ACTIVE_SOURCES = `NOT EXISTS (
+	SELECT 1 FROM json_each(?10) source
+	WHERE NOT EXISTS (
+		SELECT 1 FROM coordinator_scopes
+		WHERE scope_id = source.value AND group_id = ?1 AND status = 'active'
+	)
 )`;
 
 /** The statements that record one change and apply it to the Project's record, in order. */
@@ -193,15 +257,21 @@ function setProjectSpaceStatements(input: NormalizedInput, now: string): SqlStat
 		input.effectId,
 		input.actorId,
 		now,
+		input.conditional,
+		input.expectedRevision,
+		input.sourcesJson,
 	];
 	return [
 		positional(
 			`INSERT INTO ${CHANGES} (group_id, revision, effect_id, project_name, from_scope_id,
-					to_scope_id, approved_remotes_json, actor_type, actor_id, created_at)
+					to_scope_id, source_scope_ids_json, approved_remotes_json, actor_type, actor_id,
+					created_at)
 				SELECT ?1, COALESCE((SELECT MAX(revision) FROM ${CHANGES} WHERE group_id = ?1), 0) + 1,
-					?5, ?2, ${CURRENT_SCOPE}, ?3, ?4, 'admin', ?6, ?7
+					?5, ?2, ${CURRENT_SCOPE}, ?3, ?10, ?4, 'admin', ?6, ?7
 				WHERE NOT EXISTS (SELECT 1 FROM ${CHANGES} WHERE effect_id = ?5)
 					AND (${ACTIVE_DESTINATION})
+					AND (${ACTIVE_SOURCES})
+					AND (${EXPECTED_REVISION})
 					AND NOT (${UNCHANGED})
 					AND NOT EXISTS (${OLDER_MEMBER})`,
 			values,
@@ -242,13 +312,28 @@ function changeByEffectStatement(effectId: string): SqlStatement {
 
 /** Checks, in order, why a change with this input was not recorded. */
 function refusalStatements(input: NormalizedInput): Array<[ProjectSpaceErrorCode, SqlStatement]> {
-	const values = [input.groupId, input.projectName, input.scopeId, input.remotesJson];
+	const values = [
+		input.groupId,
+		input.projectName,
+		input.scopeId,
+		input.remotesJson,
+		null,
+		null,
+		null,
+		input.conditional,
+		input.expectedRevision,
+		input.sourcesJson,
+	];
 	return [
 		[
 			"project_space_scope_not_found",
-			positional(`SELECT NOT (${ACTIVE_DESTINATION}) AS refused`, values),
+			positional(`SELECT NOT ((${ACTIVE_DESTINATION}) AND (${ACTIVE_SOURCES})) AS refused`, values),
 		],
 		["project_space_unchanged", positional(`SELECT (${UNCHANGED}) AS refused`, values)],
+		[
+			"project_space_revision_conflict",
+			positional(`SELECT NOT (${EXPECTED_REVISION}) AS refused`, values),
+		],
 		[
 			"project_space_older_members",
 			positional(`SELECT EXISTS (${OLDER_MEMBER}) AS refused`, values),
@@ -278,7 +363,9 @@ function listProjectSpaceChangesStatement(
 		`SELECT * FROM ${CHANGES}
 			WHERE group_id = ?1 AND revision > ?2
 				AND (from_scope_id IN (SELECT value FROM json_each(?3))
-					OR to_scope_id IN (SELECT value FROM json_each(?3)))
+					OR to_scope_id IN (SELECT value FROM json_each(?3))
+					OR EXISTS (SELECT 1 FROM json_each(source_scope_ids_json) source
+						WHERE source.value IN (SELECT value FROM json_each(?3))))
 			ORDER BY revision LIMIT ?4`,
 		[
 			input.groupId,
@@ -298,8 +385,10 @@ interface RecordRow {
 	updated_at: string;
 }
 
-interface ChangeRow extends Omit<CoordinatorProjectSpaceChange, "approved_remotes"> {
+interface ChangeRow
+	extends Omit<CoordinatorProjectSpaceChange, "approved_remotes" | "source_scope_ids"> {
 	approved_remotes_json: string;
+	source_scope_ids_json: string;
 }
 
 function projectSpaceRecordFromRow(row: RecordRow): CoordinatorProjectSpaceRecord {
@@ -308,8 +397,12 @@ function projectSpaceRecordFromRow(row: RecordRow): CoordinatorProjectSpaceRecor
 }
 
 function projectSpaceChangeFromRow(row: ChangeRow): CoordinatorProjectSpaceChange {
-	const { approved_remotes_json, ...rest } = row;
-	return { ...rest, approved_remotes: JSON.parse(approved_remotes_json) as string[] };
+	const { approved_remotes_json, source_scope_ids_json, ...rest } = row;
+	return {
+		...rest,
+		source_scope_ids: JSON.parse(source_scope_ids_json) as string[],
+		approved_remotes: JSON.parse(approved_remotes_json) as string[],
+	};
 }
 
 /** A replayed effect id must repeat the same request. */
@@ -321,7 +414,8 @@ function assertSameProjectSpaceRequest(
 		change.group_id === input.groupId &&
 		change.project_name === input.projectName &&
 		change.to_scope_id === input.scopeId &&
-		JSON.stringify(change.approved_remotes) === input.remotesJson;
+		JSON.stringify(change.approved_remotes) === input.remotesJson &&
+		JSON.stringify(change.source_scope_ids) === input.sourcesJson;
 	if (!same) throw new CoordinatorProjectSpaceError("project_space_effect_conflict");
 }
 
@@ -335,7 +429,8 @@ export interface ProjectSpaceSql {
 
 /**
  * Records a Project's Space, or that it is in none, and returns the change. Replaying an effect
- * id with the same request returns its original change.
+ * id with the same request returns its original change, even once the revision it expected is
+ * stale: the change it made is what moved the record on.
  */
 export async function setProjectSpace(
 	sql: ProjectSpaceSql,

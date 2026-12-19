@@ -1150,7 +1150,8 @@ export async function coordinatorListProjectSpacesAction(
 
 /**
  * Records a Project's Space. Returns "unchanged" when the record already says exactly this; a
- * replayed effect id with the same request returns its original change as "recorded".
+ * replayed effect id with the same request returns its original change as "recorded". With an
+ * `expectedRevision` (null: no record), returns "conflict" when the record is no longer at it.
  */
 export async function coordinatorSetProjectSpaceAction(
 	opts: CoordinatorRemoteAdmin & {
@@ -1159,19 +1160,29 @@ export async function coordinatorSetProjectSpaceAction(
 		scopeId: string;
 		approvedRemotes: string[];
 		effectId: string;
+		expectedRevision?: number | null;
+		/** Other Spaces the Project's memories sit in, which the change also notifies. */
+		sourceScopeIds?: readonly string[];
 	},
-): Promise<"recorded" | "unchanged"> {
+): Promise<"recorded" | "unchanged" | "conflict"> {
 	try {
 		await remoteRequest("POST", projectSpacesUrl(opts, opts.groupId), opts.adminSecret, {
 			project_name: opts.projectName,
 			scope_id: opts.scopeId,
 			approved_remotes: opts.approvedRemotes,
 			effect_id: opts.effectId,
+			...(opts.expectedRevision === undefined ? {} : { expected_revision: opts.expectedRevision }),
+			...(opts.sourceScopeIds?.length ? { source_scope_ids: opts.sourceScopeIds } : {}),
 		});
 		return "recorded";
 	} catch (error) {
 		if (error instanceof RemoteCoordinatorRequestError && error.code === "project_space_unchanged")
 			return "unchanged";
+		if (
+			error instanceof RemoteCoordinatorRequestError &&
+			error.code === "project_space_revision_conflict"
+		)
+			return "conflict";
 		throw error;
 	}
 }

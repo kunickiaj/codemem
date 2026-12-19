@@ -3604,6 +3604,20 @@ describe("coordinatorSetProjectSpaceAction", () => {
 		);
 	});
 
+	it("sends the revision it read and reports a newer record as a conflict", async () => {
+		const fetch = vi
+			.fn()
+			.mockResolvedValue(
+				Response.json({ error: "project_space_revision_conflict" }, { status: 409 }),
+			);
+		vi.stubGlobal("fetch", fetch);
+		await expect(
+			coordinatorSetProjectSpaceAction({ ...change, expectedRevision: null }),
+		).resolves.toBe("conflict");
+		const body = JSON.parse(new TextDecoder().decode(fetch.mock.calls[0]?.[1]?.body));
+		expect(body).toMatchObject({ expected_revision: null });
+	});
+
 	it("passes on a refusal it cannot treat as done", async () => {
 		vi.stubGlobal(
 			"fetch",
@@ -3616,5 +3630,26 @@ describe("coordinatorSetProjectSpaceAction", () => {
 		await expect(coordinatorSetProjectSpaceAction(change)).rejects.toThrow(
 			"project_space_older_members",
 		);
+	});
+});
+
+describe("coordinatorSetProjectSpaceAction source Spaces", () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("sends the Spaces the Project's memories already sit in", async () => {
+		const fetch = vi.fn().mockResolvedValue(Response.json({ ok: true }, { status: 201 }));
+		vi.stubGlobal("fetch", fetch);
+		await coordinatorSetProjectSpaceAction({
+			remoteUrl: "https://coordinator.example.test/",
+			adminSecret: "admin-secret",
+			groupId: "team",
+			projectName: "api",
+			scopeId: "space-api",
+			approvedRemotes: [],
+			effectId: "project-record:2",
+			sourceScopeIds: ["space-old"],
+		});
+		const body = JSON.parse(new TextDecoder().decode(fetch.mock.calls[0]?.[1]?.body));
+		expect(body).toMatchObject({ source_scope_ids: ["space-old"] });
 	});
 });

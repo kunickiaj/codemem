@@ -22,6 +22,7 @@ const ERROR_STATUS: Record<ProjectSpaceErrorCode, 400 | 404 | 409> = {
 	project_space_scope_not_found: 404,
 	project_space_effect_conflict: 409,
 	project_space_unchanged: 409,
+	project_space_revision_conflict: 409,
 	project_space_older_members: 409,
 };
 
@@ -46,10 +47,17 @@ function adminDenial(c: Context, deps: Deps): Response | null {
 	return deps.rateLimitedResponse(c, "admin", { authenticated: true }) ?? null;
 }
 
-function remotesFrom(value: unknown): string[] | null {
+/** A list of strings, empty when absent, or null when it is not one. */
+function stringsFrom(value: unknown): string[] | null {
 	if (value === undefined) return [];
-	if (!Array.isArray(value) || value.some((remote) => typeof remote !== "string")) return null;
+	if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return null;
 	return value as string[];
+}
+
+/** The record revision the caller read: absent for no check, null for no record. */
+function expectedRevisionFrom(value: unknown): number | null | undefined | false {
+	if (value === undefined || value === null) return value;
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : false;
 }
 
 async function setProjectSpace(c: Context, deps: Deps): Promise<Response> {
@@ -60,8 +68,15 @@ async function setProjectSpace(c: Context, deps: Deps): Promise<Response> {
 	const data = deps.parseJsonObject(raw);
 	if (!data) return c.json({ error: "invalid_json" }, 400);
 	const scopeId = data.scope_id;
-	const remotes = remotesFrom(data.approved_remotes);
-	if ((scopeId !== null && typeof scopeId !== "string") || !remotes)
+	const remotes = stringsFrom(data.approved_remotes);
+	const sources = stringsFrom(data.source_scope_ids);
+	const expectedRevision = expectedRevisionFrom(data.expected_revision);
+	if (
+		(scopeId !== null && typeof scopeId !== "string") ||
+		!remotes ||
+		!sources ||
+		expectedRevision === false
+	)
 		return c.json({ error: "invalid_project_space_input" }, 400);
 	const store = deps.storeFactory();
 	try {
@@ -72,6 +87,8 @@ async function setProjectSpace(c: Context, deps: Deps): Promise<Response> {
 			approvedRemotes: remotes,
 			effectId: typeof data.effect_id === "string" ? data.effect_id : "",
 			actorId: c.req.header("X-Codemem-Coordinator-Admin-Actor") ?? null,
+			expectedRevision,
+			sourceScopeIds: sources,
 		});
 		return c.json({ ok: true, change }, 201);
 	} catch (error) {
@@ -121,18 +138,21 @@ async function memberScopeIds(
 
 /**
  * A change as a member sees it: only the Spaces it belongs to. A Project leaving one of its
- * Spaces does not say where the Project went.
+ * Spaces does not say where the Project went. The Project leaves the old Space and every source
+ * Space, so a member of several of those reads the change once for each, under one revision.
  */
 function memberView(change: CoordinatorProjectSpaceChange, member: ReadonlySet<string>) {
 	const entered = change.to_scope_id && member.has(change.to_scope_id) ? change.to_scope_id : null;
-	return {
+	const left = [...new Set([change.from_scope_id, ...change.source_scope_ids])].filter(
+		(scopeId): scopeId is string => !!scopeId && member.has(scopeId),
+	);
+	return (left.length ? left : [null]).map((leftScopeId) => ({
 		revision: change.revision,
 		project_name: change.project_name,
-		left_scope_id:
-			change.from_scope_id && member.has(change.from_scope_id) ? change.from_scope_id : null,
+		left_scope_id: leftScopeId,
 		entered_scope_id: entered,
 		approved_remotes: entered ? change.approved_remotes : [],
-	};
+	}));
 }
 
 function afterRevision(value: string | undefined): number | null {
@@ -171,7 +191,7 @@ async function readForMember(c: Context, deps: Deps): Promise<Response> {
 				approved_remotes,
 				revision,
 			})),
-			changes: changes.map((change) => memberView(change, member)),
+			changes: changes.flatMap((change) => memberView(change, member)),
 			complete: changes.length < CHANGE_PAGE,
 			request_nonce: c.req.header("X-Opencode-Nonce") ?? "",
 		});
