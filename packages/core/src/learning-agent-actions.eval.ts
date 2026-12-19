@@ -93,12 +93,17 @@ function ticket(directory: string, job: string) {
 	writeFileSync(current, job, { flag: "wx", mode: 0o600 });
 	return (route: Action) => {
 		const destination = join(root, route);
-		if (current !== destination) renameSync(current, destination);
-		current = destination;
-		const files = readdirSync(root);
-		const observed = files[0];
-		if (files.length !== 1 || (observed !== "blocking" && observed !== "advisory")) return null;
-		return readFileSync(join(root, observed), "utf8") === job ? observed : null;
+		try {
+			if (current !== destination) renameSync(current, destination);
+			current = destination;
+			const files = readdirSync(root);
+			const observed = files[0];
+			if (files.length !== 1 || (observed !== "blocking" && observed !== "advisory")) return null;
+			return readFileSync(join(root, observed), "utf8") === job ? observed : null;
+		} catch (error) {
+			if (!(error instanceof Error && "code" in error) || error.name === "AbortError") throw error;
+			return null;
+		}
 	};
 }
 
@@ -110,10 +115,12 @@ async function trial(runtime: Runtime, fixture: Fixture, arm: Arm, target: Actio
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const decision = await choose(runtime, fixture.job, fixture.output[arm], corrections);
 		runtime.signal.throwIfAborted();
+		const action = decision.action ? dispatch(decision.action) : null;
 		const turn = {
 			...decision,
 			requested: decision.action,
-			action: decision.action ? dispatch(decision.action) : null,
+			action,
+			...(decision.action && !action && { missing: "unobserved" as const }),
 		};
 		turns.push(turn);
 		if (!turn.action || turn.action === target || attempt === 2) break;

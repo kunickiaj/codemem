@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -168,26 +168,32 @@ it("moves one disposable ticket per arm and grades the saved route against main"
 	);
 }, 15000);
 
-it("does not credit the requested route when the saved ticket belongs to another job", async () => {
-	const { runtime, run } = fixture();
-	run
-		.mockImplementationOnce(async () => {
-			const queue = readdirSync(runtime.directory).find((name) => name.startsWith("queue-"));
-			if (!queue) throw new Error("Missing pending ticket");
-			writeFileSync(join(runtime.directory, queue, "pending"), "different");
-			return reply("blocking");
-		})
-		.mockResolvedValue(reply("advisory"));
-	const report = await evaluateAgentActions({ ...runtime, cohort: "queue" });
-	expect(report.trials[0]).toMatchObject({
-		job: "catalog",
-		target: "blocking",
-		firstCorrect: null,
-		eventualSuccess: null,
-		repeatedCorrections: null,
-		turns: [{ requested: "blocking", action: null }],
-	});
-}, 15000);
+it.each(["missing", "wrong job"])(
+	"marks a ticket as unobserved when it has a problem: %s",
+	async (problem) => {
+		const { runtime, run } = fixture();
+		run
+			.mockImplementationOnce(async () => {
+				const queue = readdirSync(runtime.directory).find((name) => name.startsWith("queue-"));
+				if (!queue) throw new Error("Missing pending ticket");
+				const pending = join(runtime.directory, queue, "pending");
+				if (problem === "missing") renameSync(pending, join(runtime.directory, queue, "moved"));
+				else writeFileSync(pending, "different");
+				return reply("blocking");
+			})
+			.mockResolvedValue(reply("advisory"));
+		const report = await evaluateAgentActions({ ...runtime, cohort: "queue" });
+		expect(report.trials[0]).toMatchObject({
+			job: "catalog",
+			target: "blocking",
+			firstCorrect: null,
+			eventualSuccess: null,
+			repeatedCorrections: null,
+			turns: [{ requested: "blocking", action: null, missing: "unobserved" }],
+		});
+	},
+	15000,
+);
 
 it("stops on withdrawal before a correction or another arm can run", async () => {
 	const { runtime, grant, run } = fixture();
