@@ -254,6 +254,16 @@ import {
 	projectInviteGuardEvidence,
 } from "./coordinator-project-invite-guards.js";
 import {
+	type CoordinatorListProjectSpaceChangesInput,
+	type CoordinatorProjectSpaceChange,
+	type CoordinatorProjectSpaceRecord,
+	type CoordinatorSetProjectSpaceInput,
+	listProjectSpaceChanges,
+	listProjectSpaces,
+	type ProjectSpaceSql,
+	setProjectSpace,
+} from "./coordinator-project-space-store.js";
+import {
 	readRecipientOwnerConsistency,
 	validateRecipientOwnerInput,
 } from "./coordinator-recipient-owner-consistency.js";
@@ -4550,6 +4560,48 @@ export class D1CoordinatorStore implements CoordinatorStore {
 					.bind(normalizedDeviceId),
 			)
 		).map((row) => rowToRecord<CoordinatorScopeMembership>(row));
+	}
+
+	private projectSpaceSql(): ProjectSpaceSql {
+		const db = this.db;
+		return {
+			transaction: async (statements) => {
+				if (!db.batch)
+					throw new Error("D1 batch support is required for Project-to-Space changes.");
+				await db.batch(
+					statements.map((statement) => db.prepare(statement.sql).bind(...statement.values)),
+				);
+			},
+			get: async <T>(statement: { sql: string; values: unknown[] }) =>
+				db
+					.prepare(statement.sql)
+					.bind(...statement.values)
+					.first<T>(),
+			all: async <T>(statement: { sql: string; values: unknown[] }) =>
+				(
+					await db
+						.prepare(statement.sql)
+						.bind(...statement.values)
+						.all<T>()
+				).results ?? [],
+		};
+	}
+
+	setProjectSpace(input: CoordinatorSetProjectSpaceInput): Promise<CoordinatorProjectSpaceChange> {
+		return setProjectSpace(this.projectSpaceSql(), input);
+	}
+
+	listProjectSpaces(
+		groupId: string,
+		scopeIds?: readonly string[],
+	): Promise<CoordinatorProjectSpaceRecord[]> {
+		return listProjectSpaces(this.projectSpaceSql(), groupId, scopeIds);
+	}
+
+	listProjectSpaceChanges(
+		input: CoordinatorListProjectSpaceChangesInput,
+	): Promise<CoordinatorProjectSpaceChange[]> {
+		return listProjectSpaceChanges(this.projectSpaceSql(), input);
 	}
 
 	async listScopeMembershipAuditEvents(
