@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
+import { refreshProjectSpacesForSync } from "./project-space-send.js";
 import * as schema from "./schema.js";
 import { recordSyncAttempt, type SyncPassOptions, type SyncResult, syncOnce } from "./sync-pass.js";
 import { runReachableSyncPass } from "./sync-reachability-pass.js";
@@ -15,6 +16,9 @@ export async function runSyncPass(
 	peerDeviceId: string,
 	options?: SyncPassOptions,
 ): Promise<SyncResult> {
+	// The pass reads the Project records first, so what it sends in a coordinator Space was
+	// confirmed during the pass. A failed refresh leaves the records unconfirmed.
+	await refreshProjectSpacesForSync(db, { keysDir: options?.keysDir, dbPath: options?.dbPath });
 	// Load stored addresses for this peer
 	const d = drizzle(db, { schema });
 	const row = d

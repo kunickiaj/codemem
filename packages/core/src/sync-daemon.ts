@@ -1,4 +1,4 @@
-import { refreshConfiguredProjectSpaceCache } from "./project-space-cache.js";
+import { refreshProjectSpacesForSync } from "./project-space-send.js";
 /**
  * Sync daemon: periodic background sync with all configured peers.
  *
@@ -292,6 +292,30 @@ export async function refreshCoordinatorForDaemon(
 	recordConfiguredCoordinatorHistory(db, config);
 	propagateCoordinatorManaged(db, { keysDir });
 	if (!coordinatorEnabled(config)) return { refreshed: false, peers: null };
+	try {
+		await refreshPresenceAndMemberships(db, dbPath, config, keysDir, spaceMigrationSelection);
+	} catch (error) {
+		// The records don't depend on presence. Refreshing them anyway keeps sends going while
+		// presence fails, and the presence error still ends this refresh.
+		await refreshProjectSpacesForSync(db, { keysDir, dbPath, config }).catch(() => undefined);
+		throw error;
+	}
+	// Records for this device's Spaces, and their removal notices. A failed refresh is recorded
+	// and leaves them stale, never current.
+	await refreshProjectSpacesForSync(db, { keysDir, dbPath, config });
+	const { peers } = await refreshAuthorizedCoordinatorPeerTrust({ db, dbPath }, config, {
+		keysDir,
+	});
+	return { refreshed: true, peers };
+}
+
+async function refreshPresenceAndMemberships(
+	db: Database,
+	dbPath: string,
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	keysDir?: string,
+	spaceMigrationSelection?: SpaceMigrationSelection,
+): Promise<void> {
 	// First, because presence and peer lookups throw when any one group rejects this device.
 	const revocations = await removeCoordinatorRevokedPeers({ db, dbPath }, config, { keysDir });
 	warnOnRevocationCheckChange(revocations.status);
@@ -305,12 +329,6 @@ export async function refreshCoordinatorForDaemon(
 			]),
 		}),
 	});
-	// Records for this device's Spaces. A failure is recorded and leaves them stale, never current.
-	await refreshConfiguredProjectSpaceCache(db, config, { keysDir, dbPath });
-	const { peers } = await refreshAuthorizedCoordinatorPeerTrust({ db, dbPath }, config, {
-		keysDir,
-	});
-	return { refreshed: true, peers };
 }
 
 function sameSpaceMigrationSelection(

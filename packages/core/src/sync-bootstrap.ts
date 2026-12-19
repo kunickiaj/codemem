@@ -49,6 +49,7 @@ import {
 	retainSnapshotMoveDelete,
 } from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
+import { arrivalRefusal, loadProjectSpaceRules } from "./project-space-send.js";
 import * as schema from "./schema.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
@@ -757,8 +758,34 @@ function readSnapshotReceipt(
 	return receipt;
 }
 
+/**
+ * The items this device's Project records accept in the snapshot's Space (ADR 0009 Decision 5).
+ * A deletion carries no content and always applies. Unconfirmed records pause the Space, so a
+ * replacing snapshot never drops copies it could not check.
+ */
+function recordedSnapshotItems(
+	db: Database,
+	items: SyncMemorySnapshotItem[],
+	scopeId: string | null,
+): SyncMemorySnapshotItem[] {
+	const rules = loadProjectSpaceRules(db);
+	// Checked once for the Space, so a snapshot with nothing to check pauses too.
+	if (arrivalRefusal(rules, scopeId, null) === "unconfirmed")
+		throw new TransferPausedError(scopeId ?? "");
+	return items.filter((item) => {
+		if (item.op_type !== "upsert") return true;
+		const refusal = arrivalRefusal(rules, scopeId, parseSnapshotPayload(item)?.project);
+		if (refusal === "unconfirmed") throw new TransferPausedError(scopeId ?? "");
+		return refusal === null;
+	});
+}
+
 function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshotItem[]) {
-	const eligible = retirementSnapshotItems(target.db, items, target.scopeId);
+	const eligible = recordedSnapshotItems(
+		target.db,
+		retirementSnapshotItems(target.db, items, target.scopeId),
+		target.scopeId,
+	);
 	const receiptKeys: string[] = [];
 	if (target.legacySourceScopes?.size) {
 		for (const item of eligible) {
@@ -928,8 +955,26 @@ function applyMoveSnapshotItem(
 		throw new TransferPausedError(receipt.source);
 	if (!plan) return null;
 	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
+	if (moveDestinationRefused(target, item, plan.scopeId)) return 0;
 	requirePlannedSnapshotWrites(target, plan, receipt);
 	return applyPlannedSnapshotMove(target, item, plan, { payload, origin, shared });
+}
+
+/**
+ * Whether the Project's record refuses the Space a retained move plan writes the item into. The
+ * item was checked against the snapshot's own Space, and the plan can name another one. As on the
+ * incremental path, a refused item writes nothing, its plan's discards included.
+ */
+function moveDestinationRefused(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	destination: string,
+): boolean {
+	if (item.op_type !== "upsert") return false;
+	const project = parseSnapshotPayload(item)?.project;
+	const refusal = arrivalRefusal(loadProjectSpaceRules(target.db), destination, project);
+	if (refusal === "unconfirmed") throw new TransferPausedError(destination);
+	return refusal === "unrecorded";
 }
 
 function applyPlannedSnapshotMove(

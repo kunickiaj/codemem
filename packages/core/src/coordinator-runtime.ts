@@ -17,6 +17,7 @@ import {
 	type PeerRevocationCheckStatus,
 } from "./coordinator-peer-revocation.js";
 import { PROJECT_MOVE_SYNC_FEATURE } from "./coordinator-project-moves.js";
+import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
 import {
 	clearCoordinatorDeviceRemoved,
 	recordCoordinatorDeviceRemoved,
@@ -299,6 +300,8 @@ export async function registerCoordinatorPresence(
 			sync_capability: LOCAL_SYNC_CAPABILITY,
 			sync_features: [
 				...coordinatorPresenceSyncFeatures(),
+				// The coordinator holds a record change while a member of an affected Space lacks it.
+				PROJECT_SPACE_RECORDS_FEATURE,
 				// Only a device that will actually acknowledge Space moves claims the capability.
 				...(config.spaceMigrationSelection || spaceMigrationActive(store.db, config)
 					? ["project_source_attachment_v2"]

@@ -385,6 +385,8 @@ async function syncManagedAToB({ f, source, recipient }) {
 	const { profile: a } = source;
 	const { paths: b, store: bStore, server: bServer } = recipient;
 	await recordProjectSpace(f, a.store);
+	// B accepts the memory only in the Space its own record names.
+	await recordProjectSpace(f, bStore);
 	const sessionA = a.store.startSession({ cwd: workspace, project: "synthetic-journey", gitRemote: projectId });
 	const portableId = a.store.remember(sessionA, "discovery", "Portable managed memory", "A authored this shared fact before revocation.", 0.8, [],
 		{ visibility: "shared", workspace_id: scopeId, workspace_kind: "shared", origin_source: "manual" });
@@ -512,6 +514,7 @@ async function continueManagedBToC({ f, recipient }, third) {
 	process.env.CODEMEM_CONFIG = b.configPath;
 	process.env.CODEMEM_KEYS_DIR = b.keysDir;
 	await recordProjectSpace(f, bStore);
+	await recordProjectSpace(f, cStore);
 	const sessionB = bStore.startSession({ cwd: workspace, project: "synthetic-journey", gitRemote: projectId });
 	f.h.upsertProjectScopeSettingsMappings(bStore.db, [{ workspace_identity: workspace, project_pattern: workspace, scope_id: scopeId, source: "user", priority: 100 }], { deviceId: b.deviceId });
 	const continuedId = bStore.remember(sessionB, "discovery", "B continues after A revocation", "B and C retain current policy access.", 0.8, [],

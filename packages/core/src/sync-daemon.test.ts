@@ -599,8 +599,8 @@ vi.mock("./scope-membership-cache.js", () => ({
 	}),
 }));
 
-vi.mock("./project-space-cache.js", () => ({
-	refreshConfiguredProjectSpaceCache: vi.fn().mockResolvedValue(new Map()),
+vi.mock("./project-space-send.js", () => ({
+	refreshProjectSpacesForSync: vi.fn().mockResolvedValue(undefined),
 }));
 
 // Mock orchestration and preflight to avoid needing real keys/network
@@ -1699,7 +1699,7 @@ describe("Project-to-Space records in the coordinator refresh", () => {
 		const { coordinatorEnabled, readCoordinatorSyncConfig } = await import(
 			"./coordinator-runtime.js"
 		);
-		const { refreshConfiguredProjectSpaceCache } = await import("./project-space-cache.js");
+		const { refreshProjectSpacesForSync } = await import("./project-space-send.js");
 		vi.mocked(coordinatorEnabled).mockReturnValue(true);
 		vi.mocked(readCoordinatorSyncConfig).mockReturnValue({
 			syncCoordinatorUrl: "http://coord",
@@ -1708,11 +1708,59 @@ describe("Project-to-Space records in the coordinator refresh", () => {
 
 		await refreshCoordinatorPresenceForDaemon(db, ":memory:", "/tmp/keys");
 
-		expect(refreshConfiguredProjectSpaceCache).toHaveBeenCalledWith(
-			db,
-			expect.objectContaining({ syncCoordinatorGroups: ["team"] }),
-			{ keysDir: "/tmp/keys", dbPath: ":memory:" },
-		);
+		expect(refreshProjectSpacesForSync).toHaveBeenCalledWith(db, {
+			keysDir: "/tmp/keys",
+			dbPath: ":memory:",
+			config: expect.objectContaining({ syncCoordinatorGroups: ["team"] }),
+		});
 		db.close();
+	});
+});
+
+describe("the records refresh when presence registration fails", () => {
+	let db: InstanceType<typeof Database>;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		db = new Database(":memory:");
+		initTestSchema(db);
+	});
+
+	afterEach(() => {
+		db.close();
+	});
+
+	it("still refreshes the Project records, then reports the presence failure", async () => {
+		const { coordinatorEnabled, readCoordinatorSyncConfig, registerCoordinatorPresence } =
+			await import("./coordinator-runtime.js");
+		const { refreshProjectSpacesForSync } = await import("./project-space-send.js");
+		vi.mocked(coordinatorEnabled).mockReturnValue(true);
+		vi.mocked(readCoordinatorSyncConfig).mockReturnValue({
+			syncCoordinatorUrl: "http://coord",
+			syncCoordinatorGroups: ["team"],
+		} as never);
+		vi.mocked(registerCoordinatorPresence).mockRejectedValueOnce(new Error("presence down"));
+
+		await expect(refreshCoordinatorForDaemon(db, ":memory:", "/tmp/keys")).rejects.toThrow(
+			"presence down",
+		);
+		expect(refreshProjectSpacesForSync).toHaveBeenCalledTimes(1);
+	});
+
+	it("reports the presence failure when the records refresh fails too", async () => {
+		const { coordinatorEnabled, readCoordinatorSyncConfig, registerCoordinatorPresence } =
+			await import("./coordinator-runtime.js");
+		const { refreshProjectSpacesForSync } = await import("./project-space-send.js");
+		vi.mocked(coordinatorEnabled).mockReturnValue(true);
+		vi.mocked(readCoordinatorSyncConfig).mockReturnValue({
+			syncCoordinatorUrl: "http://coord",
+			syncCoordinatorGroups: ["team"],
+		} as never);
+		vi.mocked(registerCoordinatorPresence).mockRejectedValueOnce(new Error("presence down"));
+		vi.mocked(refreshProjectSpacesForSync).mockRejectedValueOnce(new Error("records down"));
+
+		await expect(refreshCoordinatorForDaemon(db, ":memory:", "/tmp/keys")).rejects.toThrow(
+			"presence down",
+		);
 	});
 });

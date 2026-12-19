@@ -1,0 +1,481 @@
+/* ADR 0009 Decisions 4 to 6 on one device with a coordinator: what it sends in a coordinator
+ * Space, what it accepts there, and how it applies a Project's removal notice. */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { toJson } from "./db.js";
+import { recordOpCopy } from "./memory-copy-provenance.js";
+import {
+	projectSpaceCacheConfirmedAt,
+	readPendingProjectSpaceRemovals,
+	refreshProjectSpaceCache,
+} from "./project-space-cache.js";
+import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+import { applyProjectSpaceRemovals, refreshProjectSpacesForSync } from "./project-space-send.js";
+import {
+	confirmTestProjectSpaces,
+	type TestProjectSpaceChange,
+} from "./project-space-test-fixtures.js";
+import { authorityId } from "./scope-membership-cache.js";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyReplicationOps,
+	filterReplicationOpsForSyncWithStatus,
+	loadMemorySnapshotPageForPeer,
+	setSyncResetState,
+} from "./sync-replication.js";
+import { initTestSchema } from "./test-utils.js";
+import { TransferPausedError } from "./transitioned-transfer-window.js";
+import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
+
+const COORDINATOR = "https://coordinator.example.test";
+const GROUP = "group-1";
+const AUTHORITY = { coordinatorId: authorityId(COORDINATOR), groupId: GROUP };
+const LOCAL = "dev-local";
+const PEER = "dev-peer";
+const AUTHOR = "dev-author";
+const SPACE_A = "space-a";
+const SPACE_B = "space-b";
+const STAMP = "2026-12-19T00:00:00.000Z";
+const BASELINE = "2026-12-19T00:00:00Z|baseline-op";
+const CHOSEN = toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" });
+
+let dir: string;
+let db: InstanceType<typeof Database>;
+
+function useConfig(config: Record<string, unknown>) {
+	const path = join(dir, `config-${Math.random().toString(16).slice(2)}.json`);
+	writeFileSync(path, JSON.stringify(config));
+	vi.stubEnv("CODEMEM_CONFIG", path);
+}
+
+const withCoordinator = () =>
+	useConfig({ sync_coordinator_url: COORDINATOR, sync_coordinator_group: GROUP });
+
+const recordProjects = (records: Record<string, string>, changes?: TestProjectSpaceChange[]) =>
+	confirmTestProjectSpaces(db, { coordinatorUrl: COORDINATOR, groupId: GROUP, records, changes });
+
+const failRefresh = () =>
+	refreshProjectSpaceCache(db, AUTHORITY, async () => {
+		throw new Error("coordinator unreachable");
+	});
+
+function session(project: string, metadataJson: string | null): number {
+	return Number(
+		db
+			.prepare(`INSERT INTO sessions(started_at, cwd, project, user, tool_version, metadata_json)
+				VALUES (?, '', ?, 'user', 'test', ?)`)
+			.run(STAMP, project, metadataJson).lastInsertRowid,
+	);
+}
+
+/** A stored copy, with the op a sync would send it with. */
+function memory(key: string, opts: { project: string; origin: string; chosen?: boolean }) {
+	const sessionId = session(opts.project, opts.chosen ? CHOSEN : null);
+	const id = Number(
+		db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				import_key, rev, active, visibility, workspace_id, workspace_kind, scope_id, origin_device_id,
+				project, metadata_json)
+				VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 1, 'shared', ?, 'shared', ?, ?, ?, ?)`)
+			.run(
+				sessionId,
+				key,
+				STAMP,
+				STAMP,
+				key,
+				SPACE_A,
+				SPACE_A,
+				opts.origin,
+				opts.project,
+				toJson({ clock_device_id: opts.origin }),
+			).lastInsertRowid,
+	);
+	const op = upsertOp(key, opts.project, opts.origin);
+	recordOpCopy(db, op.op_id, id);
+	return op;
+}
+
+function upsertOp(key: string, project: string, device: string, scopeId = SPACE_A): ReplicationOp {
+	return {
+		op_id: `op-${key}`,
+		entity_type: "memory_item",
+		entity_id: key,
+		op_type: "upsert",
+		payload_json: toJson({
+			project,
+			title: key,
+			body_text: "body",
+			visibility: "shared",
+			scope_id: scopeId,
+			workspace_id: scopeId,
+			workspace_kind: "shared",
+			origin_device_id: device,
+		}),
+		clock_rev: 1,
+		clock_updated_at: STAMP,
+		clock_device_id: device,
+		device_id: device,
+		created_at: STAMP,
+		scope_id: scopeId,
+	};
+}
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "codemem-project-space-send-"));
+	db = new Database(":memory:");
+	initTestSchema(db);
+	db.prepare(
+		"INSERT INTO sync_device(device_id, public_key, fingerprint, created_at) VALUES (?, ?, 'fp', ?)",
+	).run(LOCAL, CANONICAL_PUBLIC_KEY, STAMP);
+	for (const scopeId of [SPACE_A, SPACE_B]) {
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+			group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
+			scopeId,
+			scopeId,
+			GROUP,
+			STAMP,
+			STAMP,
+		);
+		for (const device of [LOCAL, PEER, AUTHOR])
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+				updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(scopeId, device, STAMP);
+		setSyncResetState(
+			db,
+			{ generation: 1, snapshot_id: "snap-1", baseline_cursor: BASELINE },
+			scopeId,
+		);
+	}
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, public_key, claimed_local_actor, created_at) VALUES (?, ?, 0, ?)",
+	).run(PEER, CANONICAL_PUBLIC_KEY, STAMP);
+	await refreshTestScopeRows(db, {}, { keysDir: join(dir, "keys") });
+	withCoordinator();
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	db.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+/** Copies in Space A, each named for what decides whether it may go out there. */
+function seedCopies() {
+	return {
+		received: memory("key:received", { project: "garden", origin: AUTHOR }),
+		ownChosen: memory("key:own-chosen", { project: "garden", origin: LOCAL, chosen: true }),
+		ownFolder: memory("key:own-folder", { project: "garden", origin: LOCAL }),
+		unrecorded: memory("key:unrecorded", { project: "orchard", origin: AUTHOR }),
+		moved: memory("key:moved", { project: "meadow", origin: AUTHOR }),
+	};
+}
+
+const RECORDS = { garden: SPACE_A, meadow: SPACE_B };
+
+function sendable(ops: ReplicationOp[], held: string[] = []) {
+	const [allowed] = filterReplicationOpsForSyncWithStatus(db, ops, PEER, {
+		localDeviceId: LOCAL,
+		onProjectMoveHeld: (op) => held.push(op.op_id),
+	});
+	return allowed.map((op) => op.entity_id);
+}
+
+function snapshotKeys(): string[] {
+	return loadMemorySnapshotPageForPeer(db, {
+		peerDeviceId: PEER,
+		localDeviceId: LOCAL,
+		scopeId: SPACE_A,
+		generation: 1,
+		snapshotId: "snap-1",
+		baselineCursor: BASELINE,
+		limit: 50,
+	}).items.map((item) => item.entity_id);
+}
+
+describe("the send rule in a coordinator Space", () => {
+	it("sends a copy only where its record puts it, and own copies only when they pass filing", async () => {
+		const ops = Object.values(seedCopies());
+		await recordProjects(RECORDS);
+		expect(sendable(ops)).toEqual(["key:received", "key:own-chosen"]);
+		expect(snapshotKeys().sort()).toEqual(["key:own-chosen", "key:received"]);
+	});
+
+	it("holds every copy for a later pass while the records are not confirmed", async () => {
+		const ops = Object.values(seedCopies());
+		await recordProjects(RECORDS);
+		await failRefresh();
+		const held: string[] = [];
+		expect(sendable(ops, held)).toEqual([]);
+		// Held ops keep the cursor before them, so nothing is lost once the coordinator returns.
+		expect(held).toEqual(ops.map((op) => op.op_id));
+		expect(() => snapshotKeys()).toThrow(TransferPausedError);
+	});
+
+	it("sends nothing in a coordinator Space that has never been confirmed", () => {
+		const ops = Object.values(seedCopies());
+		expect(sendable(ops)).toEqual([]);
+	});
+
+	it("leaves sending unchanged without a coordinator", () => {
+		const ops = Object.values(seedCopies());
+		useConfig({});
+		expect(sendable(ops)).toEqual(ops.map((op) => op.entity_id));
+	});
+});
+
+describe("copies captured before this device enrolled", () => {
+	it.each(["local", ""])("files a copy with origin %j as this device's own", async (origin) => {
+		const ops = [
+			memory("key:pre-folder", { project: "garden", origin: LOCAL }),
+			memory("key:pre-chosen", { project: "garden", origin: LOCAL, chosen: true }),
+		];
+		db.prepare("UPDATE memory_items SET origin_device_id = ?").run(origin);
+		await recordProjects(RECORDS);
+		expect(sendable(ops)).toEqual(["key:pre-chosen"]);
+		expect(snapshotKeys()).toEqual(["key:pre-chosen"]);
+	});
+});
+
+describe("the receiver's check of arrivals in a coordinator Space", () => {
+	it("refuses an arrival its own record does not put there and applies the rest of the batch", async () => {
+		await recordProjects(RECORDS);
+		const ops = [
+			upsertOp("key:in-a", "garden", PEER),
+			upsertOp("key:meadow-in-a", "meadow", PEER),
+			upsertOp("key:no-record", "orchard", PEER),
+			upsertOp("key:meadow-in-b", "meadow", PEER, SPACE_B),
+		];
+		const result = applyReplicationOps(db, ops, LOCAL);
+		expect(result).toMatchObject({ applied: 2, skipped: 2, errors: [] });
+		const stored = db.prepare("SELECT import_key FROM memory_items ORDER BY import_key").pluck();
+		expect(stored.all()).toEqual(["key:in-a", "key:meadow-in-b"]);
+		// Refused ops stay unrecorded, so a later delivery under a matching record still applies.
+		const recorded = db.prepare("SELECT op_id FROM replication_ops ORDER BY op_id").pluck().all();
+		expect(recorded).toEqual(["op-key:in-a", "op-key:meadow-in-b"]);
+	});
+
+	it("fails arrivals while its records are unconfirmed, so the cursor waits", async () => {
+		await recordProjects(RECORDS);
+		await failRefresh();
+		const result = applyReplicationOps(db, [upsertOp("key:in-a", "garden", PEER)], LOCAL);
+		expect(result.applied).toBe(0);
+		expect(result.errors).toEqual(["op op-key:in-a: project_space_records_unconfirmed"]);
+	});
+
+	it("drops snapshot items its record does not put in the Space", async () => {
+		await recordProjects(RECORDS);
+		const item = (key: string, project: string): SyncMemorySnapshotItem => {
+			const op = upsertOp(key, project, PEER);
+			return {
+				entity_id: key,
+				op_type: "upsert",
+				payload_json: op.payload_json,
+				clock_rev: 1,
+				clock_updated_at: STAMP,
+				clock_device_id: PEER,
+			};
+		};
+		const reset = {
+			reset_required: true as const,
+			reason: "stale_cursor" as const,
+			generation: 2,
+			snapshot_id: "snap-2",
+			baseline_cursor: BASELINE,
+			retained_floor_cursor: null,
+			scope_id: SPACE_A,
+		};
+		const items = [item("key:in-a", "garden"), item("key:meadow-in-a", "meadow")];
+		applyBootstrapSnapshot(db, PEER, items, reset);
+		const stored = db.prepare("SELECT import_key FROM memory_items").pluck().all();
+		expect(stored).toEqual(["key:in-a"]);
+		await failRefresh();
+		expect(() => applyBootstrapSnapshot(db, PEER, items, reset)).toThrow(TransferPausedError);
+	});
+
+	it("pauses an unconfirmed snapshot that holds nothing to check, keeping its copies", async () => {
+		await recordProjects(RECORDS);
+		applyReplicationOps(db, [upsertOp("key:in-a", "garden", PEER)], LOCAL);
+		await failRefresh();
+		const reset = {
+			reset_required: true as const,
+			reason: "stale_cursor" as const,
+			generation: 2,
+			snapshot_id: "snap-2",
+			baseline_cursor: BASELINE,
+			retained_floor_cursor: null,
+			scope_id: SPACE_A,
+		};
+		expect(() => applyBootstrapSnapshot(db, PEER, [], reset)).toThrow(TransferPausedError);
+		const stored = db.prepare("SELECT import_key FROM memory_items WHERE active = 1").pluck();
+		expect(stored.all()).toEqual(["key:in-a"]);
+	});
+});
+
+describe("removal notices for a Project that left a Space", () => {
+	it("deletes other authors' copies locally, keeps this device's own, and marks the notice applied", async () => {
+		seedCopies();
+		const opsBefore = db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get();
+		await recordProjects({ garden: SPACE_B }, [
+			{ revision: 2, project_name: "garden", left_scope_id: SPACE_A },
+		]);
+		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toHaveLength(1);
+		const deleted = applyProjectSpaceRemovals(db);
+		expect(deleted).toHaveLength(1);
+		const left = db
+			.prepare("SELECT import_key FROM memory_items WHERE project = 'garden' ORDER BY import_key")
+			.pluck()
+			.all();
+		// Its own copies wait for this device to refile them as their author.
+		expect(left).toEqual(["key:own-chosen", "key:own-folder"]);
+		// Other projects' copies in the Space stay.
+		expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(4);
+		expect(db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBe(opsBefore);
+		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([]);
+	});
+
+	it("applies pending notices at the start of each pass, even when the coordinator is unreachable", async () => {
+		seedCopies();
+		await recordProjects({ garden: SPACE_B }, [
+			{ revision: 2, project_name: "garden", left_scope_id: SPACE_A },
+		]);
+		vi.stubEnv("CODEMEM_KEYS_DIR", join(dir, "keys"));
+		await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
+		expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(4);
+		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([]);
+		// The refresh itself failed and left the records unconfirmed.
+		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBeNull();
+	});
+
+	it("waits for records a full refresh confirms before applying a notice", async () => {
+		seedCopies();
+		await recordProjects(RECORDS);
+		// The refresh stops at the page limit: it keeps garden's notice but not its new record.
+		await refreshProjectSpaceCache(db, AUTHORITY, async ({ nonce, afterRevision }) => {
+			const revision = afterRevision + 1;
+			return {
+				version: 1,
+				scope_ids: [SPACE_A, SPACE_B],
+				records: [{ project_name: "garden", scope_id: SPACE_B, approved_remotes: [], revision }],
+				changes: [
+					revision === 1
+						? { revision, project_name: "garden", left_scope_id: SPACE_A }
+						: { revision, project_name: "other", left_scope_id: null },
+				],
+				complete: false,
+				request_nonce: nonce,
+			};
+		});
+		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBeNull();
+
+		// The stale record still names Space A, which must not settle the notice.
+		expect(applyProjectSpaceRemovals(db)).toEqual([]);
+		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toHaveLength(1);
+
+		await recordProjects({ ...RECORDS, garden: SPACE_B });
+		expect(applyProjectSpaceRemovals(db)).toHaveLength(1);
+		expect(
+			db
+				.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = 'key:received'")
+				.pluck()
+				.get(),
+		).toBe(0);
+		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([]);
+	});
+
+	it("keeps copies when the Project's record names the old Space again", async () => {
+		seedCopies();
+		await recordProjects({ garden: SPACE_A }, [
+			{ revision: 2, project_name: "garden", left_scope_id: SPACE_A },
+		]);
+		expect(applyProjectSpaceRemovals(db)).toEqual([]);
+		expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(5);
+		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([]);
+	});
+});
+
+describe("how long a records confirmation decides sends", () => {
+	/** Moves the last successful refresh back in time, as if no refresh ran since. */
+	function confirmedMinutesAgo(minutes: number) {
+		const at = new Date(Date.now() - minutes * 60_000).toISOString();
+		db.prepare(
+			`UPDATE project_space_cache_state SET last_success_at = ?, last_attempt_at = ?
+			 WHERE coordinator_id = ? AND group_id = ?`,
+		).run(at, at, AUTHORITY.coordinatorId, AUTHORITY.groupId);
+	}
+
+	it("sends under a confirmation within three sync intervals and holds the copy after them", async () => {
+		const op = memory("key:aging", { project: "garden", origin: AUTHOR });
+		await recordProjects(RECORDS);
+		// The default interval is 120 seconds, so a confirmation lasts six minutes.
+		confirmedMinutesAgo(5);
+		expect(sendable([op])).toEqual(["key:aging"]);
+		confirmedMinutesAgo(7);
+		const held: string[] = [];
+		expect(sendable([op], held)).toEqual([]);
+		expect(held).toEqual([op.op_id]);
+		expect(() => snapshotKeys()).toThrow(TransferPausedError);
+	});
+
+	it("follows the configured sync interval", async () => {
+		const op = memory("key:slow-interval", { project: "garden", origin: AUTHOR });
+		useConfig({
+			sync_coordinator_url: COORDINATOR,
+			sync_coordinator_group: GROUP,
+			sync_interval_s: 600,
+		});
+		await recordProjects(RECORDS);
+		confirmedMinutesAgo(25);
+		expect(sendable([op])).toEqual(["key:slow-interval"]);
+		confirmedMinutesAgo(31);
+		expect(sendable([op])).toEqual([]);
+	});
+
+	it("holds arrivals on a stale confirmation, so the cursor waits for a refresh", async () => {
+		await recordProjects(RECORDS);
+		confirmedMinutesAgo(7);
+		const result = applyReplicationOps(db, [upsertOp("key:late", "garden", PEER)], LOCAL);
+		expect(result.applied).toBe(0);
+		expect(result.errors).toEqual(["op op-key:late: project_space_records_unconfirmed"]);
+	});
+});
+
+describe("received copies whose origin names no device", () => {
+	/** A copy sync stored from a peer that kept a `local` or blank origin. */
+	function receivedUnattributed(key: string, origin: string) {
+		const op = memory(key, { project: "garden", origin });
+		db.prepare(
+			`UPDATE sessions SET user = 'sync', tool_version = 'sync_replication'
+			 WHERE id = (SELECT session_id FROM memory_items WHERE import_key = ?)`,
+		).run(key);
+		return op;
+	}
+
+	it.each(["local", ""])(
+		"leaves the old Space with a removal notice for origin %j",
+		async (origin) => {
+			receivedUnattributed("key:peer-unattributed", origin);
+			memory("key:own-unattributed", { project: "garden", origin });
+			await recordProjects({ garden: SPACE_B }, [
+				{ revision: 2, project_name: "garden", left_scope_id: SPACE_A },
+			]);
+
+			expect(applyProjectSpaceRemovals(db)).toHaveLength(1);
+			const left = db.prepare("SELECT import_key FROM memory_items").pluck().all();
+			// This device's own unattributed copy stays for it to refile as the author.
+			expect(left).toEqual(["key:own-unattributed"]);
+		},
+	);
+
+	it("goes out as a received copy, without this device's filing check", async () => {
+		const op = receivedUnattributed("key:peer-folder", "local");
+		await recordProjects(RECORDS);
+
+		// A copy of this device's own named by folder would stay on the device.
+		expect(sendable([op])).toEqual(["key:peer-folder"]);
+	});
+});
