@@ -379,6 +379,13 @@ tasks. If any task lacks an outcome, report the observed subtotal and leave
 the total unknown. A scripted replay without user follow-up cannot show
 zero repeated corrections or qualify for rollout.
 
+For an offline task, bind each reviewed correction to the original prompt
+event, retrieval attempt, claim and memory revision. Require a separate
+receipt for the claim's handoff and a complete review through the cutoff.
+Count corrections after the first as repeats for that claim across attempts
+in the same session. Duplicate events or ambiguous links leave the count
+unknown. A handoff does not show that a model used the claim.
+
 After release, evaluate whether System 1 can classify routine cases and
 route uncertain or conflicting evidence to System 2. If System 1 is absent,
 disabled or unavailable, go directly to System 2. Neither model can relax

@@ -4,6 +4,7 @@ import {
 	type LearningAttributionCase,
 	measureLearningAttribution,
 } from "./learning-attribution.js";
+import { scoreAttemptCorrections } from "./learning-correction-attribution.eval.js";
 import {
 	getRetrievalAttempt,
 	purgeStaleNonSelectedExposures,
@@ -74,6 +75,101 @@ function sample(
 		attempt: getRetrievalAttempt(db, attemptId),
 	};
 }
+
+function correctionTrial(exposure: RetrievalExposureInput = selected) {
+	const scope = { project: "engine", sourceSessionId: "session", source: "opencode" };
+	const claimId = "node-pin";
+	const first = sample([exposure], scope);
+	const second = sample([selected], {
+		...scope,
+		startedAt: "2026-01-01T01:00:00Z",
+		completedAt: "2026-01-01T01:00:01Z",
+	});
+	const targets = [
+		{ ...first, claimId, handedOffAt: "2026-01-01T00:00:02Z" },
+		{ ...second, claimId, promptAt: "2026-01-01T01:00:00Z", handedOffAt: "2026-01-01T01:00:02Z" },
+	];
+	const links = targets.map(({ promptEventId, attemptId }) => ({
+		...revision,
+		claimId,
+		promptEventId,
+		attemptId: attemptId ?? "",
+	}));
+	const corrections = links.map((link, index) => ({
+		...link,
+		eventId: `event-${index}`,
+		at: `2026-01-01T0${index}:05:00Z`,
+	}));
+	return {
+		...scope,
+		targets,
+		claimId,
+		cutoff,
+		review: { through: cutoff, links, corrections },
+	};
+}
+
+it("links two later corrections to separate delivered attempts for one claim", () => {
+	const trial = correctionTrial();
+	db.pragma("query_only = ON");
+	expect(scoreAttemptCorrections(trial)).toEqual({ corrections: 2, repeatedCorrections: 1 });
+	for (const count of [0, 1]) {
+		const review = { ...trial.review, corrections: trial.review.corrections.slice(0, count) };
+		expect(scoreAttemptCorrections({ ...trial, review })).toEqual({
+			corrections: count,
+			repeatedCorrections: 0,
+		});
+	}
+});
+
+it("requires a complete review of the exact claim and delivered attempt set", () => {
+	const trial = correctionTrial();
+	const { review, targets } = trial;
+	const first = targets[0];
+	const cases = [
+		{ ...trial, review: null },
+		{ ...trial, review: { ...review, corrections: [], links: [] } },
+		{
+			...trial,
+			review: {
+				...review,
+				corrections: [],
+				links: review.links.map((link) => ({ ...link, claimId: "other" })),
+			},
+		},
+		{ ...trial, review: { ...review, through: promptAt } },
+		{ ...trial, targets: [first, first] },
+		{ ...trial, project: "other" },
+		{ ...trial, sourceSessionId: "other" },
+		{ ...trial, targets: [{ ...first, handedOffAt: null }, targets[1]] },
+		{ ...trial, targets: [{ ...first, handedOffAt: promptAt }, targets[1]] },
+		{ ...trial, targets: [{ ...first, attempt: null }, targets[1]] },
+		correctionTrial(trimmed),
+		correctionTrial({ ...selected, handoffStatus: "unknown" }),
+		correctionTrial({ ...selected, memoryRev: 1 }),
+		correctionTrial({ ...selected, memoryActive: false }),
+	];
+	for (const row of cases)
+		expect(scoreAttemptCorrections(row)).toEqual({ corrections: null, repeatedCorrections: null });
+});
+
+it("rejects duplicate, premature, late or mismatched correction evidence", () => {
+	const trial = correctionTrial();
+	const [first, second] = trial.review.corrections;
+	for (const change of [
+		{ eventId: first.eventId },
+		{ at: trial.targets[1].handedOffAt },
+		{ at: later },
+		{ attemptId: first.attemptId },
+		{ promptEventId: first.promptEventId },
+		{ claimId: "other" },
+		{ memoryRev: 1 },
+		{ memoryImportKey: "other" },
+	]) {
+		const review = { ...trial.review, corrections: [first, { ...second, ...change }] };
+		expect(scoreAttemptCorrections({ ...trial, review }).repeatedCorrections).toBeNull();
+	}
+});
 
 it("partitions each eligible stage without emitting identifiers, source fields or model use", () => {
 	const correction = {
