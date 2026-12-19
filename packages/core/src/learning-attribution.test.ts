@@ -198,6 +198,33 @@ it("reproduces reviewed repeats without exposing the ledger to blinded graders",
 	expect(() => verifyOfflineReview([row], saved, evidence.slice(1))).toThrow();
 });
 
+it("keeps a correction attributed to two arms out of both totals", async () => {
+	const { row, evidence } = frozenReplay();
+	const [baseline, batch] = evidence;
+	batch.window.review.corrections[0].eventId = baseline.window.review.corrections[0].eventId;
+	const saved = await conductOfflineReview([row], answer, evidence);
+	const report = verifyOfflineReview([row], JSON.parse(JSON.stringify(saved)), evidence);
+	expect(report.verdict).not.toBe("GO");
+	expect(report.reasons).toContain("incomplete_evidence");
+	expect(report.results.baseline.repeatedCorrections).toBeNull();
+	expect(report.results.batch.repeatedCorrections).toBeNull();
+	expect(report.results.adaptive.repeatedCorrections).toBe(0);
+});
+
+it("allows independent sessions to reuse local correction IDs", async () => {
+	const { row, evidence } = frozenReplay();
+	const [baseline, batch] = evidence;
+	batch.window.review.corrections[0].eventId = baseline.window.review.corrections[0].eventId;
+	batch.window.sourceSessionId = "separate-session";
+	for (const target of batch.window.targets) {
+		if (!target.attempt) throw new Error("Missing fixture attempt");
+		target.attempt.sourceSessionId = batch.window.sourceSessionId;
+	}
+	const { report } = await conductOfflineReview([row], answer, evidence);
+	expect(report.results.baseline.repeatedCorrections).toBe(1);
+	expect(report.results.batch.repeatedCorrections).toBe(0);
+});
+
 function terminalReview(...args: string[]) {
 	const entry = fileURLToPath(new URL("./learning-review.eval.ts", import.meta.url));
 	const script = `
