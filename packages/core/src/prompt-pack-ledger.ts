@@ -335,14 +335,18 @@ function cloneableAttempt(
 	return { ok: true, attempt: original };
 }
 
+export function cacheReuseRequestId(originalAttemptId: string, requestId?: string | null) {
+	return requestId
+		? `cache_reuse:${requestId.slice(0, 400)}:from:${originalAttemptId}`
+		: `cache_reuse:from:${originalAttemptId}`;
+}
+
 export function clonePromptPackAttempt(
 	db: Database,
 	originalAttemptId: string,
 	metadata: PromptPackAttemptMetadata,
 ): RetrievalLedgerWriteOutcome {
-	const cacheRequestId = metadata.requestId
-		? `cache_reuse:${metadata.requestId.slice(0, 400)}:from:${originalAttemptId}`
-		: `cache_reuse:from:${originalAttemptId}`;
+	const cacheRequestId = cacheReuseRequestId(originalAttemptId, metadata.requestId);
 	const found = cloneableAttempt(db, originalAttemptId);
 	if (!found.ok) return found;
 	const original = found.attempt;

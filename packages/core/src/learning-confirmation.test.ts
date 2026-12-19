@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,7 +45,9 @@ import {
 } from "./learning-shadow-worker.js";
 import { learningStandingIntent } from "./learning-standing-intent.js";
 import * as subscriptions from "./learning-subscription.js";
+import { beginSuppliedTurn } from "./learning-supplied-turn.js";
 import type { ReconciliationReader } from "./learning-synthesis.js";
+import { beginTurnFeedback } from "./learning-turn-feedback.js";
 import {
 	createWorkflowRepository,
 	regularShards,
@@ -57,7 +59,8 @@ import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { buildMemoryPackWithTraceAsync } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
-import { recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
+import { clonePromptPackAttempt, recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
+import { updateRetrievalDelivery } from "./retrieval-ledger.js";
 import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 import { MemoryStore } from "./store.js";
@@ -1992,6 +1995,87 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
+type TrainingProject = NonNullable<Awaited<ReturnType<typeof prepareLocalWorkflowShadow>>>;
+function checkSuppliedSchedule(
+	repository: string,
+	baseline: Parameters<TrainingProject>[0],
+	projection: NonNullable<ReturnType<TrainingProject>>,
+	sessionId: string,
+) {
+	const api = beginTurnFeedback(store, repository);
+	const pref = api.preferences();
+	if (!pref) throw new Error("Missing preferences");
+	const turn = { location: "fixture", sessionId, messageId: randomUUID() };
+	const input = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+	expect(beginSuppliedTurn(store, repository, input)).toBeUndefined();
+	api.preferences({ ...pref, enabled: true });
+	for (const scenario of ["corrected", "ordinary", "truncated"]) {
+		const attempt = { ...input, attemptId: randomUUID(), requestId: randomUUID() };
+		const bind = beginSuppliedTurn(store, repository, attempt);
+		const now = new Date().toISOString();
+		const metadata = {
+			attemptId: attempt.attemptId,
+			requestId: attempt.requestId,
+			sourceSessionId: sessionId,
+			source: "opencode",
+			startedAt: now,
+			completedAt: now,
+		};
+		const outcome = recordPromptPackArtifacts(
+			store.db,
+			metadata,
+			baseline.trace.inputs.query,
+			{},
+			baseline,
+		);
+		const receipt = bind?.(outcome, baseline);
+		if (!receipt) throw new Error("Missing attempt binding");
+		receipt.released(projection);
+		updateRetrievalDelivery(store.db, attempt.attemptId, "handed_off");
+		const text = scenario === "ordinary" ? baseline.response.pack_text : projection.pack.pack_text;
+		const part = `[codemem context]\n${text.trim()}`;
+		const digest = createHash("sha256")
+			.update(scenario === "truncated" ? part.slice(0, -1) : part)
+			.digest("hex");
+		expect(receipt.finish(digest)).toBe(true);
+		expect(receipt.finish(digest)).toBe(false);
+		const targets = api.list(turn).filter((t) => t.attemptId === attempt.attemptId);
+		expect(targets.filter((t) => !t.claim)).toHaveLength(1);
+		const claims = targets.filter((t) => t.claim);
+		if (scenario === "truncated") expect(claims).toEqual([]);
+		if (scenario === "ordinary")
+			expect(claims.some((t) => t.excerpt?.includes("ci:full"))).toBe(true);
+		if (scenario !== "corrected") continue;
+		expect(claims).toMatchObject([
+			{
+				excerpt: "TypeScript test shards run on ordinary pull requests.",
+				claim: {
+					selected: { id: projection.seedId },
+					replacement: { id: projection.candidate.successorId },
+				},
+			},
+		]);
+		const retry = { ...attempt, attemptId: randomUUID(), requestId: randomUUID() };
+		expect(receipt.prepareRetry({ ...retry, messageId: randomUUID() })).toBeUndefined();
+		const clone = receipt.prepareRetry(retry);
+		const retryOutcome = clonePromptPackAttempt(store.db, attempt.attemptId, {
+			...metadata,
+			attemptId: retry.attemptId,
+			requestId: retry.requestId,
+		});
+		const finish = clone?.(retryOutcome);
+		const ordinary = createHash("sha256")
+			.update(`[codemem context]\n${baseline.response.pack_text.trim()}`)
+			.digest("hex");
+		expect(finish?.(ordinary)).toBe(false);
+		updateRetrievalDelivery(store.db, retry.attemptId, "handed_off");
+		expect(finish?.(ordinary)).toBe(true);
+		const retried = api.list(turn).filter((t) => t.attemptId === retry.attemptId);
+		expect(retried.some((t) => t.excerpt?.includes("ci:full"))).toBe(true);
+		expect(retried.some((t) => t.claim?.replacement)).toBe(false);
+	}
+}
+
 it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 	"corrects only a standalone shard schedule backed by current history: %s",
 	async (scenario) => {
@@ -2054,6 +2138,7 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 				matched: scenario !== "reverted",
 			});
 			vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+			const sessionId = randomUUID();
 			const baseline = await buildMemoryPackWithTraceAsync(
 				store,
 				narrative ? "release checklist" : "ci full label",
@@ -2061,7 +2146,7 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 				512,
 				{},
 				{ compressionMode: "off" },
-				{ source: "opencode", hostSessionId: randomUUID() },
+				{ source: "opencode", hostSessionId: sessionId },
 			);
 			expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
 			expect(baseline.response.pack_text).toContain(before);
@@ -2073,6 +2158,7 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 				signal,
 			});
 			const result = project?.(baseline);
+			if (result) checkSuppliedSchedule(repository, baseline, result, sessionId);
 			if (scenario === "changed" || scenario === "narrative") {
 				const current = `Current [${newer.id}]: TypeScript test shards run on ordinary pull requests.`;
 				if (narrativeFact) {

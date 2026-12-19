@@ -1,5 +1,6 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { beginLearningAccess } from "./learning-access.js";
+import { recallStatements } from "./learning-comparison-verification.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 type Db = PackDeliveryStore["db"];
@@ -10,7 +11,8 @@ type Source = { id: number; rev: number };
 type Claim = {
 	selected: Source;
 	replacement?: Source;
-	field: "title" | "body_text" | "narrative";
+	field: "title" | "body_text" | "narrative" | "checkout_statement";
+	statementDigest?: string;
 	start: number;
 	end: number;
 };
@@ -77,8 +79,22 @@ function selection(db: Db, sessionId: string, attempt: AttemptRow) {
 	return { rows, supplied };
 }
 
+function checkoutExcerpt(read: Read, claim: Claim) {
+	const { replacement: source, start, end } = claim;
+	if (!source) return null;
+	const memory = read.memory(source.id);
+	const earlier = read.memory(claim.selected.id);
+	if (!memory || memory.rev !== source.rev || earlier?.rev !== claim.selected.rev) return null;
+	const statement = recallStatements(earlier, memory)?.after;
+	if (!statement || start !== 0 || end !== statement.length) return null;
+	return createHash("sha256").update(statement).digest("hex") === claim.statementDigest
+		? statement
+		: null;
+}
+
 function excerpt(read: Read, claim: Claim) {
 	const { field, start, end } = claim;
+	if (field === "checkout_statement") return checkoutExcerpt(read, claim);
 	const source = claim.replacement ?? claim.selected;
 	const memory = read.memory(source.id);
 	if (!memory || memory.rev !== source.rev || !["title", "body_text", "narrative"].includes(field))
@@ -171,10 +187,19 @@ function record(
 	);
 	add.run(randomUUID(), attemptId, null);
 	const targets = new Set<string>();
-	for (const { selected, replacement, field, start, end } of claims) {
+	for (const { selected, replacement, field, start, end, statementDigest } of claims) {
 		const original = { id: selected.id, rev: selected.rev };
 		const successor = replacement && { id: replacement.id, rev: replacement.rev };
-		targets.add(JSON.stringify({ selected: original, replacement: successor, field, start, end }));
+		targets.add(
+			JSON.stringify({
+				selected: original,
+				replacement: successor,
+				field,
+				start,
+				end,
+				statementDigest: field === "checkout_statement" ? statementDigest : undefined,
+			}),
+		);
 	}
 	for (const target of targets) add.run(randomUUID(), attemptId, target);
 	return true;
@@ -273,11 +298,12 @@ export function beginTurnFeedback(store: PackDeliveryStore, repository: string) 
 				return preference(db, ownerStamp);
 			});
 		},
-		prepare(input: Attempt) {
+		prepare(input: Attempt, expectedBinding?: string) {
 			const attempt = { ...input };
 			return access.useShadowReads((read) => {
 				const key = turnKey(read.ownerStamp, attempt);
 				const pref = preference(db, read.ownerStamp);
+				if (expectedBinding !== undefined && expectedBinding !== pref.binding) return null;
 				if (!key || !pref.enabled || !attempt.attemptId?.trim() || !attempt.requestId?.trim())
 					return null;
 				if (

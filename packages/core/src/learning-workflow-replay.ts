@@ -264,7 +264,14 @@ function projectWorkflow(
 		if (!source) return null;
 		const pack = render(baseline, request, rows, seed, source, candidate.action);
 		if (!pack || request.signal.aborted) return null;
-		return { pack, seedId: seed.id, candidate, branch: request.branch, head: request.head };
+		return {
+			pack,
+			seedId: seed.id,
+			successorRev: next.rev,
+			candidate,
+			branch: request.branch,
+			head: request.head,
+		};
 	});
 }
 
