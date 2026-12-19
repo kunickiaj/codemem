@@ -1,6 +1,6 @@
 # OpenCode 2 contract
 
-OpenCode 2.4.3 provides the hook separation Codemem uses for safe recall
+OpenCode 2.6.4 provides the hook separation Codemem uses for safe recall
 correlation. Automatic recall runs only through `session.context` and requires a
 non-empty, non-whitespace latest user-message ID. The installed schema permits
 missing IDs, so missing or blank identities skip safely rather than inferring
@@ -11,11 +11,12 @@ identity.
 The executable contract uses matching exact versions; moving tags and semver
 ranges are intentionally unsupported.
 
-- `@opencode/cli@2.4.3`
-- `@opencode/plugin@2.4.3`
-- CLI identity: `opencode v2.4.3`
+- `@opencode/cli@2.6.4`
+- `@opencode/client@2.6.4`
+- `@opencode/plugin@2.6.4`
+- CLI identity: `opencode v2.6.4`
 
-Both packages are stable, published releases. Codemem still labels its own
+All three packages are stable, published releases. Codemem still labels its own
 OpenCode 2 integration beta; see the
 [adapter support matrix](architecture.md#adapter-support-matrix-and-rollout).
 
@@ -30,7 +31,7 @@ consumer API.
 
 ## Verified request contract
 
-OpenCode 2.4.3 separates primary context mutation from auxiliary model work:
+OpenCode 2.6.4 separates primary context mutation from auxiliary model work:
 
 - `session.context` handles primary agent-loop requests.
 - `session.compaction`, `session.generate`, and `session.title` handle auxiliary
@@ -167,7 +168,7 @@ A newer pack request retires the previous selection. The harness supplies
 synthetic evidence and review decisions and records the outgoing HTTP requests.
 
 The recorder accepts plain JSON at one configured loopback path, either
-`/chat/completions` or `/responses`. OpenCode 2.4.3 serializes Responses
+`/chat/completions` or `/responses`. The recorder checks for Responses
 context in the final `input_text` part of the latest user message or in
 the latest `developer` message. The test checks the original ordinary pack
 after opt-out on both surfaces. It does not test compressed requests,
@@ -330,6 +331,6 @@ hooks keep compaction, title, and transient generation away from primary recall
 injection.
 
 Codemem translates the OpenCode 2 message shape and performs one fresh retrieval per
-identified turn. Retries and tool continuations replay retained context
-byte-for-byte without another retrieval. The default message surface and legacy
+identified turn. Retries and tool continuations reuse the ordinary pack
+and recheck correction permission. The default message surface and legacy
 system surface both work; missing or blank latest-user identity skips safely.

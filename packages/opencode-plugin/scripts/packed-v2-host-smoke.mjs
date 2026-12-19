@@ -19,7 +19,7 @@ import { linkLockedPluginDependencies } from "./lib/locked-plugin-dependencies.m
 
 const packageRoot = process.cwd();
 const workspaceRoot = resolve(packageRoot, "..", "..");
-const pinnedVersion = "2.4.3";
+const pinnedVersion = "2.6.4";
 const advisoryVersion = process.env.CODEMEM_OPENCODE_V2_VERSION;
 const hostVersion = advisoryVersion ?? pinnedVersion;
 const exactVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/u;

@@ -203,11 +203,11 @@ npm install --prefix .opencode --save-exact @opencode-ai/plugin@1.18.29
 ```
 
 The same 0.45 package also runs on OpenCode 2 through its `setup()` entrypoint.
-Codemem validates that path against the exact stable `@opencode/cli@2.4.3` and
-`@opencode/plugin@2.4.3` releases and labels its OpenCode 2 integration beta.
+Codemem validates that path against the exact stable `@opencode/cli@2.6.4` and
+`@opencode/plugin@2.6.4` releases and labels its OpenCode 2 integration beta.
 `codemem setup --opencode-only` keeps writing the singular `plugin` key because
 OpenCode 1 requires it and OpenCode 2 translates it. Required CI gates run only
-against the 1.18.29 floor and the exact 2.4.3 pin; any compatibility run against
+against the 1.18.29 floor and the exact 2.6.4 pin; any compatibility run against
 a newer or moving OpenCode release is advisory and never blocks a Codemem change
 until the pin moves in its own reviewed PR. Rollback is a host-edge change:
 disable the V2 path with `CODEMEM_PLUGIN_IGNORE=1` or return to OpenCode 1
@@ -215,7 +215,7 @@ without any database migration.
 
 The OpenCode 2 contract pins matching CLI, client, and plugin packages. The
 workspace allows the CLI package's postinstall to install the platform binary
-used by the packed-host smoke test. The 2.4.3 script checks the exact platform
+used by the packed-host smoke test. The 2.6.4 script checks the exact platform
 package version before linking or copying its binary. If it needs to install
 the platform package, it uses an exact version in a temporary directory and
 disables dependency lifecycle scripts. Re-review the postinstall whenever the
@@ -223,8 +223,10 @@ exact pin changes. Update all three versions together and rerun the
 executable checks documented in [the OpenCode 2 contract](opencode-v2-contract.md);
 do not replace these pins with a moving tag or semver range.
 
-The reviewed 2.4.3 `postinstall.mjs` has SHA-256
-`0e5498455f4fcb95bf03ee1185e77839eb2465f8c5e86fe0cb1443d17f7eeef5`.
+The reviewed 2.6.4 `postinstall.mjs` has SHA-256
+`0b0d2e4f6f7b06de3652a27f7fdd0e653e6f4e252c65c9a0374e90c327ac4943`.
+It checks for SSE4.2 and POPCNT on x64 Linux and AVX on Intel macOS
+before selecting a binary.
 Its fallback install uses npm, outside pnpm's release-age and lockfile checks.
 Before updating the pin, verify the launcher and every optional platform package
 have cleared the release-age cutoff and verify the launcher tarball's integrity.

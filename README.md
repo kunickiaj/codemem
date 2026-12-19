@@ -54,8 +54,8 @@ covers macOS x64/arm64, Linux x64/arm64 (glibc 2.34+ or musl), and Windows x64.
 Codemem requires OpenCode 1.18.29 or newer. One installed
 `@codemem/opencode-plugin` package serves both host generations: OpenCode 1 calls
 its `server()` entrypoint and OpenCode 2 calls its `setup()` entrypoint. OpenCode 2
-support is validated against the exact stable `@opencode/cli@2.4.3` and
-`@opencode/plugin@2.4.3` releases; Codemem labels its OpenCode 2 integration
+support is validated against the exact stable `@opencode/cli@2.6.4` and
+`@opencode/plugin@2.6.4` releases; Codemem labels its OpenCode 2 integration
 **beta** until it has shipped through a full release cycle.
 
 On OpenCode 2 the plugin captures user and assistant messages, terminal usage,
@@ -71,7 +71,7 @@ Unavailable ownership checks skip capture and recall.
 Automatic recall runs through
 `session.context`: the latest user-message ID is required, and a missing or blank
 ID skips recall safely. Each identified turn performs one fresh retrieval; retries
-and tool continuations replay retained context byte-for-byte. Compaction, title,
+and tool continuations reuse the ordinary pack and recheck correction permission. Compaction, title,
 and generate hooks stay isolated. Both the default message surface and legacy
 `CODEMEM_INJECT_SURFACE=system` surface work. See
 [OpenCode host support, troubleshooting, and rollback](docs/plugin-reference.md#opencode-host-support-troubleshooting-and-rollback).

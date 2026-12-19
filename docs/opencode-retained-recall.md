@@ -3,8 +3,9 @@
 This retained-recall contract applies to the OpenCode message surface. OpenCode
 2 runs automatic recall through `session.context` only: it requires a
 non-empty, non-whitespace latest user-message ID and skips safely when that
-identity is missing or blank. Retries and tool continuations replay retained
-context byte-for-byte; compaction, title, and generate hooks stay isolated.
+identity is missing or blank. Retries and tool continuations reuse the ordinary
+pack byte-for-byte and recheck correction permission before applying any
+replacement. Compaction, title, and generate hooks stay isolated.
 
 Automatic message recall must preserve retained bytes and derive allowance from the current transform output, not a lifetime counter.
 
