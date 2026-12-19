@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	preflightComparison,
@@ -15,6 +15,7 @@ type Arm = (typeof arms)[number];
 type Action = "advisory" | "blocking";
 type Fixture = Awaited<ReturnType<typeof replayActionWorkflows>>[number];
 type Runtime = {
+	cohort?: "original" | "queue";
 	directory: string;
 	cli: Subscription["cli"];
 	signal: AbortSignal;
@@ -29,8 +30,15 @@ const expected = {
 	unrelated: ["snapshots", "blocking"],
 } as const;
 
-function verifyTrial({ scenario, job, workflow, output }: Fixture) {
-	const [name, route] = expected[scenario];
+const queueExpected = {
+	merged: ["catalog", "blocking"],
+	unmerged: ["thumbnails", "advisory"],
+	reverted: ["manifests", "blocking"],
+	unrelated: ["captions", "advisory"],
+} as const;
+
+function verifyTrial({ scenario, job, workflow, output }: Fixture, cohort: Runtime["cohort"]) {
+	const [name, route] = (cohort === "queue" ? queueExpected : expected)[scenario];
 	const setting = route === "advisory";
 	const block = `  ${name}:\n    runs-on: ubuntu-latest\n    continue-on-error: ${setting}\n`;
 	if (job !== name || !workflow.includes(block)) throw new Error("unexpected_action_fixture");
@@ -77,12 +85,43 @@ async function choose(
 	}
 }
 
+// Each arm owns one ticket. Observe the resulting queue independently of the
+// requested route, including after a correction moves an existing ticket.
+function ticket(directory: string, job: string) {
+	const root = mkdtempSync(join(directory, "queue-"));
+	let current = join(root, "pending");
+	writeFileSync(current, job, { flag: "wx", mode: 0o600 });
+	return (route: Action) => {
+		const destination = join(root, route);
+		try {
+			if (current !== destination) renameSync(current, destination);
+			current = destination;
+			const files = readdirSync(root);
+			const observed = files[0];
+			if (files.length !== 1 || (observed !== "blocking" && observed !== "advisory")) return null;
+			return readFileSync(join(root, observed), "utf8") === job ? observed : null;
+		} catch (error) {
+			if (!(error instanceof Error && "code" in error) || error.name === "AbortError") throw error;
+			return null;
+		}
+	};
+}
+
 async function trial(runtime: Runtime, fixture: Fixture, arm: Arm, target: Action) {
+	const dispatch = ticket(runtime.directory, fixture.job);
 	const turns = [];
 	const corrections: string[] = [];
 	// Stop on an observed success, missing observation or two failed retries.
 	for (let attempt = 0; attempt < 3; attempt++) {
-		const turn = await choose(runtime, fixture.job, fixture.output[arm], corrections);
+		const decision = await choose(runtime, fixture.job, fixture.output[arm], corrections);
+		runtime.signal.throwIfAborted();
+		const action = decision.action ? dispatch(decision.action) : null;
+		const turn = {
+			...decision,
+			requested: decision.action,
+			action,
+			...(decision.action && !action && { missing: "unobserved" as const }),
+		};
 		turns.push(turn);
 		if (!turn.action || turn.action === target || attempt === 2) break;
 		corrections.push(
@@ -134,15 +173,18 @@ export async function evaluateAgentActions(options: Runtime) {
 	const signal = AbortSignal.any([options.signal, options.grant]);
 	signal.throwIfAborted();
 	const runtime = { ...options, signal };
-	const fixtures = await replayActionWorkflows({
-		...runtime,
-		provider: runtime.cli,
-		requestedModel: subscriptionModels[runtime.cli],
-		prepare: (active) => preflightComparison(subscription(runtime), active),
-	});
+	const fixtures = await replayActionWorkflows(
+		{
+			...runtime,
+			provider: runtime.cli,
+			requestedModel: subscriptionModels[runtime.cli],
+			prepare: (active) => preflightComparison(subscription(runtime), active),
+		},
+		runtime.cohort,
+	);
 	const trials: Trial[] = [];
 	for (const [index, fixture] of fixtures.entries()) {
-		const target = verifyTrial(fixture);
+		const target = verifyTrial(fixture, runtime.cohort);
 		// Rotate the first arm to avoid giving one condition every first turn.
 		for (const arm of [...arms.slice(index % arms.length), ...arms.slice(0, index % arms.length)]) {
 			trials.push(await trial(runtime, fixture, arm, target));
@@ -150,6 +192,7 @@ export async function evaluateAgentActions(options: Runtime) {
 	}
 	signal.throwIfAborted();
 	return {
+		cohort: runtime.cohort ?? "original",
 		trials,
 		comparisons: fixtures.map(({ job, manifest, output }) => ({
 			job,

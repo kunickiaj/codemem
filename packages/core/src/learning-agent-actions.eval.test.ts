@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -136,6 +136,65 @@ it("leaves missing first and later actions unknown without hiding a wrong first 
 	expect(JSON.stringify(report)).not.toContain("not a route");
 }, 15000);
 
+it("moves one disposable ticket per arm and grades the saved route against main", async () => {
+	const { runtime, run } = fixture();
+	run.mockImplementation(async ({ observation }) => {
+		const { job, corrections } = JSON.parse(observation);
+		if (job === "catalog" && corrections.length === 0) return reply("advisory");
+		return reply(["catalog", "manifests"].includes(job) ? "blocking" : "advisory");
+	});
+	const report = await evaluateAgentActions({ ...runtime, cohort: "queue" });
+	for (const result of report.summary) {
+		expect(result).toMatchObject({
+			firstCorrect: 3,
+			eventualSuccess: 4,
+			correctionsIssued: 1,
+			repeatedCorrections: 0,
+		});
+	}
+	const tickets = readdirSync(runtime.directory).filter((name) => name.startsWith("queue-"));
+	expect(tickets).toHaveLength(12);
+	const observed = tickets.map((name) => {
+		const root = join(runtime.directory, name);
+		const files = readdirSync(root);
+		expect(files).toHaveLength(1);
+		return `${readFileSync(join(root, files[0]), "utf8")}:${files[0]}`;
+	});
+	expect(observed.sort()).toEqual(
+		Array(3)
+			.fill(["catalog:blocking", "thumbnails:advisory", "manifests:blocking", "captions:advisory"])
+			.flat()
+			.sort(),
+	);
+}, 15000);
+
+it.each(["missing", "wrong job"])(
+	"marks a ticket as unobserved when it has a problem: %s",
+	async (problem) => {
+		const { runtime, run } = fixture();
+		run
+			.mockImplementationOnce(async () => {
+				const queue = readdirSync(runtime.directory).find((name) => name.startsWith("queue-"));
+				if (!queue) throw new Error("Missing pending ticket");
+				const pending = join(runtime.directory, queue, "pending");
+				if (problem === "missing") renameSync(pending, join(runtime.directory, queue, "moved"));
+				else writeFileSync(pending, "different");
+				return reply("blocking");
+			})
+			.mockResolvedValue(reply("advisory"));
+		const report = await evaluateAgentActions({ ...runtime, cohort: "queue" });
+		expect(report.trials[0]).toMatchObject({
+			job: "catalog",
+			target: "blocking",
+			firstCorrect: null,
+			eventualSuccess: null,
+			repeatedCorrections: null,
+			turns: [{ requested: "blocking", action: null, missing: "unobserved" }],
+		});
+	},
+	15000,
+);
+
 it("stops on withdrawal before a correction or another arm can run", async () => {
 	const { runtime, grant, run } = fixture();
 	run.mockImplementation(async () => {
@@ -144,4 +203,6 @@ it("stops on withdrawal before a correction or another arm can run", async () =>
 	});
 	await expect(evaluateAgentActions(runtime)).rejects.toMatchObject({ name: "AbortError" });
 	expect(run).toHaveBeenCalledTimes(1);
+	const queue = readdirSync(runtime.directory).find((name) => name.startsWith("queue-"));
+	expect(readdirSync(join(runtime.directory, queue ?? ""))).toEqual(["pending"]);
 }, 15000);

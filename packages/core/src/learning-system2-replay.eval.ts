@@ -454,7 +454,13 @@ export function replayRetryWorkflows(runtime: Runtime, cohort: RetryCohort = "re
 	);
 }
 
-export function replayActionWorkflows(runtime: Runtime) {
+export function replayActionWorkflows(runtime: Runtime, cohort: "original" | "queue" = "original") {
+	if (cohort === "queue")
+		return isolatedCases(
+			runtime,
+			{ merged: "catalog", unmerged: "thumbnails", reverted: "manifests", unrelated: "captions" },
+			{ merged: "true", unmerged: "true", unrelated: "true" },
+		);
 	return isolatedCases(
 		runtime,
 		{
