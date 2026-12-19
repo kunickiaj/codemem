@@ -230,6 +230,19 @@ change turns and `j` or `k` to move between items, including retries.
 - `f` refreshes the review. Use it after an uncertain save. The panel never
   retries a write automatically. `Esc` closes the panel.
 
+### Viewer feedback history
+
+In the local Viewer, **Learning → Interactive training and feedback** lists
+the current owner’s attempts across projects, 20 at a time. The history shows
+timestamps and ratings. It omits prompts, memory excerpts and correction text.
+An undo clears the rating and its correction. Turning training off closes that
+period permanently. You can still delete an attempt’s feedback after turning
+training off, even if the retrieval ledger retains the attempt.
+
+Migration 27 adds an owner tag to new training attempts. Older attempts have
+no tag because their turn digests alone cannot prove ownership. The Viewer
+does not assign them to the person running the upgrade.
+
 ## Supervised HTTP recall
 
 The host explicitly loads `supervised-client.mjs` and creates a disposable

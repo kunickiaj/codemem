@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import { resolve } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import preact from "@preact/preset-vite";
@@ -65,6 +66,29 @@ async function openLearning(page: Page, status: number, recovery: Promise<void>)
 	await page.addScriptTag({ content: script });
 	await page.evaluate("Learning.createLearningTab(document.querySelector('main')).refresh()");
 }
+
+test("feedback actions fit narrow and wide Learning views",async({page})=>{
+	await openLearning(page,409,Promise.resolve());
+	await page.route("**/api/account/learning",route=>route.fulfill({json:{
+		enabled:true,binding:"a".repeat(64),next:null,
+		attempts:[{anchor:crypto.randomUUID(),token:"b".repeat(64),active:true,
+			startedAt:"2026-12-19T10:00:00Z",ratings:[{rating:"incorrect_replacement",target:crypto.randomUUID()}]}],
+	}}));
+	const root=resolve(import.meta.dirname,"../../static");
+	for(const name of ["tokens.css","themes.css","controls.css"])await page.addStyleTag({path:resolve(root,name)});
+	const html=readFileSync(resolve(root,"index.html"),"utf8");
+	await page.addStyleTag({content:html.slice(html.indexOf("<style>")+7,html.lastIndexOf("</style>"))});
+	const section=page.locator(".training-history");
+	await section.getByRole("button",{name:"Interactive training and feedback"}).click();
+	for(const width of [320,1100]){
+		await page.setViewportSize({width,height:740});
+		await expect(section.getByText("Incorrect replacement",{exact:false})).toBeVisible();
+		await section.getByRole("button",{name:"Delete feedback"}).click();
+		await expect(section.getByRole("button",{name:"Confirm deletion"})).toBeVisible();
+		expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.getBoundingClientRect().right<=innerWidth)).toBe(true);
+		await section.getByRole("button",{name:"Cancel"}).click();
+	}
+});
 
 for (const [status, action] of [
 	[409, "wait"],

@@ -20,6 +20,7 @@ import { LearningPreferenceControls } from "./learning-preferences";
 import { Replacement } from "./learning-replacement";
 import { SourceConfirmation } from "./learning-source";
 import { StandingInstructions } from "./learning-standing";
+import { TrainingControls } from "./learning-training";
 import { LearningDetailView, LearningQueue } from "./learning-view";
 
 type Decide = LearningDecisionRequest;
@@ -197,6 +198,7 @@ class LearningTab {
 					Learning
 				</h2>
 				{this.preferences.view()}
+				{this.preferences.ownerBinding && <TrainingControls key={this.preferences.ownerBinding} />}
 				<div className="section-actions learning-toolbar">
 					<label>
 						Project{" "}
