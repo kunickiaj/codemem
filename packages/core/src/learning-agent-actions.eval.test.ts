@@ -66,6 +66,7 @@ it("grades observed actions and repeated feedback independently of pack accuracy
 			firstCorrect: 1,
 			eventualSuccess: 3,
 			correctionsIssued: 5,
+			observedRepeatedCorrections: 2,
 			repeatedCorrections: 2,
 			firstUnknown: 0,
 			outcomeUnknown: 0,
@@ -117,16 +118,20 @@ it("leaves missing first and later actions unknown without hiding a wrong first 
 		firstUnknown: 1,
 		outcomeUnknown: 1,
 		correctionsUnknown: 1,
+		observedRepeatedCorrections: 2,
+		repeatedCorrections: null,
 	});
 	expect(report.summary[1]).toMatchObject({
 		firstUnknown: 0,
 		outcomeUnknown: 1,
 		correctionsUnknown: 1,
+		repeatedCorrections: null,
 	});
 	expect(report.summary[2]).toMatchObject({
 		firstUnknown: 0,
 		outcomeUnknown: 0,
 		correctionsUnknown: 0,
+		repeatedCorrections: 2,
 	});
 	expect(JSON.stringify(report)).not.toContain("not a route");
 }, 15000);

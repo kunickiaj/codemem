@@ -111,6 +111,9 @@ async function trial(runtime: Runtime, fixture: Fixture, arm: Arm, target: Actio
 type Trial = Awaited<ReturnType<typeof trial>>;
 function summarize(trials: Trial[], arm: Arm) {
 	const rows = trials.filter((row) => row.arm === arm);
+	const observed = rows.flatMap((row) => row.repeatedCorrections ?? []);
+	const observedRepeatedCorrections = observed.reduce((sum, count) => sum + count, 0);
+	const correctionsUnknown = rows.length - observed.length;
 	return {
 		arm,
 		tasks: rows.length,
@@ -119,8 +122,9 @@ function summarize(trials: Trial[], arm: Arm) {
 		eventualSuccess: rows.filter((row) => row.eventualSuccess === true).length,
 		outcomeUnknown: rows.filter((row) => row.eventualSuccess === null).length,
 		correctionsIssued: rows.reduce((n, row) => n + row.correctionsIssued, 0),
-		repeatedCorrections: rows.reduce((n, row) => n + (row.repeatedCorrections ?? 0), 0),
-		correctionsUnknown: rows.filter((row) => row.repeatedCorrections === null).length,
+		observedRepeatedCorrections,
+		repeatedCorrections: correctionsUnknown ? null : observedRepeatedCorrections,
+		correctionsUnknown,
 	};
 }
 
