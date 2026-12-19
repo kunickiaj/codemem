@@ -278,7 +278,7 @@ describe("a peer's delete of a memory held here only in a local-only scope", () 
 					{ minLength: 1, maxLength: 4 },
 				),
 			}),
-			async ({ mode, repeatDelete, upserts }) => {
+			({ mode, repeatDelete, upserts }) => {
 				const batches = [[OPS.delete()]];
 				if (repeatDelete) batches.push([OPS.delete()]);
 				for (const { revision, joinPreviousBatch } of upserts) {
@@ -292,9 +292,9 @@ describe("a peer's delete of a memory held here only in a local-only scope", () 
 					else batches.push([upsert]);
 				}
 
-				const trialDb = new Database(":memory:");
+				// Isolate every generated case without rebuilding the full schema each time.
+				const trialDb = new Database(db.serialize());
 				try {
-					await initInboundFixture(trialDb);
 					holdRow(trialDb, LOCAL_SCOPE, "third-device");
 					const copies = trialDb.prepare(
 						"SELECT * FROM memory_items WHERE import_key = ? AND scope_id = ? ORDER BY id",
