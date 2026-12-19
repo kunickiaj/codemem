@@ -11,6 +11,7 @@ import {
 	resolveLearningClaims,
 	type VerifiedLearningLink,
 } from "./learning-resolver.js";
+import { shardSchedulePair } from "./learning-shard-schedule.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 /** Independent, permitted repository facts in first-parent order through the pinned
@@ -97,6 +98,34 @@ export function transition(
 	return null;
 }
 
+export function shardScheduleProof(
+	pin: Parameters<typeof transition>[0],
+	...rows: Parameters<typeof shardSchedulePair>
+) {
+	const pair = shardSchedulePair(...rows);
+	return pair ? transition(pin, pair.before, pair.after) : null;
+}
+
+type Observation = NonNullable<ReturnType<Reads["memory"]>>;
+
+// The exact source field may differ from the canonical statement Git verifies.
+export function recallStatements(earlier: Observation, newer: Observation) {
+	const claim = checkoutStatement(newer);
+	if (!claim) {
+		const pair = shardSchedulePair(earlier, newer);
+		if (pair?.source) return { ...pair, source: pair.source, excerpt: true };
+		return;
+	}
+	const before = checkoutStatement(earlier, claim.subject)?.body;
+	if (before)
+		return {
+			before,
+			after: claim.body,
+			source: before,
+			excerpt: !!(newer.narrative || newer.facts),
+		};
+}
+
 function verify(
 	read: Reads,
 	request: Request,
@@ -113,11 +142,11 @@ function verify(
 	if (kind === "unrelated" || kind === "abstain") return null;
 	if (kind === "qualifies" || kind === "reinforces") return { action: "keep" as const, id, kind };
 	if (kind !== "supersedes") return { action: "review" as const, id, kind };
-	const claim = scope === "statement" ? checkoutStatement(newer) : undefined;
-	const before =
-		scope === "statement" ? checkoutStatement(earlier, claim?.subject)?.body : earlier.body_text;
-	const after = scope === "statement" ? claim?.body : newer.body_text;
-	const proofId = before && after && transition(request, before, after);
+	const statements =
+		scope === "statement"
+			? recallStatements(earlier, newer)
+			: { before: earlier.body_text, after: newer.body_text };
+	const proofId = statements && transition(request, statements.before, statements.after);
 	if (!proofId) return { action: "review" as const, id, kind };
 	const link: VerifiedLearningLink = {
 		fromRevisionId: from.stamp,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beginLearningAccess } from "./learning-access.js";
 import { readLaunchHistory } from "./learning-branch-snapshots.js";
 import { beginComparisonStore, currentComparisonLease } from "./learning-comparison-store.js";
-import { transition } from "./learning-comparison-verification.js";
+import { shardScheduleProof, transition } from "./learning-comparison-verification.js";
 import { currentComparisonSubscription, localComparisonPolicy } from "./learning-delivery.js";
 import { checkoutStatement } from "./learning-fact-ranking.js";
 import { learningProposal } from "./learning-judgment.js";
@@ -15,7 +15,6 @@ import {
 	passage,
 } from "./learning-observation-comparison.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
-import { shardScheduleProof } from "./learning-shard-schedule.js";
 import { preflightComparison } from "./learning-subscription.js";
 import type { PackDeliveryGuard, PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { isSemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";

@@ -223,8 +223,11 @@ configuration. This check concerns scheduling only. It cannot prove that a
 job succeeded or authorize rewriting a sentence that also describes other
 behavior. The same 16-commit history limit applies. Supervised replay
 can use this evidence when each observation body exactly matches the
-corresponding scheduling statement from Git. Installed recall does not
-use scheduling evidence to rank or replace observations.
+corresponding scheduling statement from Git. Installed recall can replace
+a standalone scheduling claim with the verified schedule. It matches the
+exact original field and leaves any surrounding history intact. A newer
+sentence can describe both scheduling and a command, but only the schedule
+enters the correction. Scheduling evidence does not affect ranking.
 
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
