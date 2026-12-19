@@ -16,6 +16,8 @@ import {
 	COORDINATOR_FREE_BINDING_UNVERIFIED,
 	COORDINATOR_FREE_WITNESS_UNAVAILABLE,
 	COORDINATOR_JOIN_CONFIRMATION_REQUIRED,
+	CoordinatorJoinConfirmationRequiredError,
+	type CoordinatorJoinPairedPreview,
 	coordinatorCreateGroupAction,
 	coordinatorCreateScopeAction,
 	coordinatorDisableDeviceAction,
@@ -58,6 +60,7 @@ import { buildCoordinatorEnableDeviceCommand } from "./coordinator-enable-device
 import { buildCoordinatorEnrollOwnerCommand } from "./coordinator-enroll-owner.js";
 import { buildCoordinatorGrantIdentityGroupCommand } from "./coordinator-grant-identity-group.js";
 import { buildCoordinatorInvitationCreateCommand } from "./coordinator-invitation-create.js";
+import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildCoordinatorLinkAccountCommand } from "./coordinator-link-account.js";
 import { buildCoordinatorDeviceListCommand } from "./coordinator-list-removed.js";
 import { buildCoordinatorQualifyOwnerCommand } from "./coordinator-qualify-owner.js";
@@ -199,6 +202,16 @@ function explainRecordFailure(error: unknown): never {
 	throw error;
 }
 
+/** A join that needs confirmation it didn't get, with what paired devices would lose. */
+class JoinNotConfirmedError extends Error {
+	constructor(
+		message: string,
+		readonly preview: CoordinatorJoinPairedPreview,
+	) {
+		super(message);
+	}
+}
+
 /** Accepts after the user confirms a join that turns off syncing without a coordinator. */
 async function acceptInviteWithJoinConfirmation(
 	profile: ReturnType<typeof inviteImportProfile>,
@@ -213,11 +226,16 @@ async function acceptInviteWithJoinConfirmation(
 	} catch (error) {
 		if (!(error instanceof Error) || error.message !== COORDINATOR_JOIN_CONFIRMATION_REQUIRED)
 			throw error;
+		const preview =
+			error instanceof CoordinatorJoinConfirmationRequiredError
+				? error.preview
+				: { paired_devices: [] };
+		const losses = pairedDeliveryLossLines(preview);
 		if (opts.json || !process.stdin.isTTY) {
-			throw new Error(
-				`${COORDINATOR_JOIN_WARNING} To join, run the command again with --confirm-coordinator-join.`,
-			);
+			const hint = `${COORDINATOR_JOIN_WARNING} To join, run the command again with --confirm-coordinator-join.`;
+			throw new JoinNotConfirmedError([...losses, hint].join("\n"), preview);
 		}
+		if (losses.length > 0) p.log.warn(losses.join("\n"));
 		const confirmed = await p.confirm({
 			message: `${COORDINATOR_JOIN_WARNING} Join this coordinator?`,
 			initialValue: false,
@@ -225,6 +243,22 @@ async function acceptInviteWithJoinConfirmation(
 		if (confirmed !== true) throw new Error("Invitation not accepted.");
 		return accept({ ...profile, confirmCoordinatorJoin: true });
 	}
+}
+
+function reportInviteAcceptFailure(err: unknown, opts: { json?: boolean }): void {
+	const message = formatImportInviteError(err);
+	if (opts.json && err instanceof JoinNotConfirmedError) {
+		// Scripts read the paired devices that would stop receiving memories from this device.
+		console.log(JSON.stringify({ error: "import_invite_failed", message, ...err.preview }));
+		process.exitCode = 1;
+		return;
+	}
+	if (opts.json) {
+		emitJsonError("import_invite_failed", message);
+		return;
+	}
+	p.log.error(message);
+	process.exitCode = 1;
 }
 
 function rejectConflictingInviteReviewOptions(opts: {
@@ -1276,13 +1310,7 @@ export function buildCoordinatorCommand(): Command {
 			p.log.message(`- status: ${result.status}`);
 			p.outro("Coordinator config updated");
 		} catch (err) {
-			const message = formatImportInviteError(err);
-			if (opts.json) {
-				emitJsonError("import_invite_failed", message);
-				return;
-			}
-			p.log.error(message);
-			process.exitCode = 1;
+			reportInviteAcceptFailure(err, opts);
 		}
 	});
 	invitation.addCommand(importInviteCmd).addCommand(buildCoordinatorRecordTokenFloorCommand());

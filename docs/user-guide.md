@@ -120,6 +120,10 @@ anything, and on a filesystem without hard links it asks for a configured key in
 - Joining a coordinator asks for confirmation first, because the join permanently turns off syncing without a
   coordinator for this device's key. Scripts that run `codemem coordinator invitation accept` with `--json` or
   without a terminal must add `--confirm-coordinator-join`.
+- Before joining, the Viewer and `codemem coordinator invitation accept` list the devices paired with
+  `codemem sync pair` that stop receiving memories from this device, with each device's Projects and memory
+  counts. `codemem sync connect` shows the same list and asks before saving the coordinator URL. Without a terminal
+  it saves nothing until you add `--confirm-coordinator-join`. When no paired device is affected, it doesn't ask.
 - Secret redaction now reaches peers for memories this device created. `codemem maintenance memory redact-secrets`
   lists as "Redacted here only" the memories in a synced scope that this device cannot show it created, because
   peers that received them keep the unredacted copy. Redact them on the device that wrote them, or remove them from
@@ -1999,6 +2003,14 @@ happens as soon as the join is sent, even if the coordinator refuses it. The
 Viewer asks you to confirm first. In a terminal, `invitation accept` asks as well;
 with `--json` or without a terminal, add `--confirm-coordinator-join` to join. A
 device that already uses a coordinator is not asked again.
+
+Devices paired with `codemem sync pair` stop receiving shared memories from this
+device once it joins. Before you confirm, the Viewer and `invitation accept`
+list each of those paired devices with the Projects and memory counts it receives
+today, after its Project filters. With `--json`, the refusal includes the list as `paired_devices`, one entry per
+device with `device_id`, `name`, `memories`, and `projects`. Each Project entry has
+`project` and `memories`, and `project` is `null` for memories written without a
+Project. After joining, those memories stay on this device.
 Changed access or device bindings require a fresh review and explicit
 acceptance. There is no automatic acceptance or `--yes` bypass; omitting the digest
 on a recipient import changes nothing. Do not combine `--review` and

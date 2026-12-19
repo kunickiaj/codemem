@@ -59,6 +59,7 @@ import {
 	COORDINATOR_FREE_LANE,
 	COORDINATOR_FREE_WITNESS_UNAVAILABLE,
 	COORDINATOR_JOIN_CONFIRMATION_REQUIRED,
+	CoordinatorJoinConfirmationRequiredError,
 	CoordinatorReciprocalApprovalRequestChangedError,
 	CoordinatorUrlRefusedError,
 	canonicalRepositoryProjectIdentity,
@@ -3833,8 +3834,11 @@ const COORDINATOR_RECORD_UNAVAILABLE = {
 export function inviteImportFailureResponse(
 	error: unknown,
 	invite: { projectInvite: boolean; recipientInvite: boolean },
-): { status: 400 | 409 | 503; body: Record<string, string> } {
+): { status: 400 | 409 | 503; body: Record<string, unknown> } {
 	const code = error instanceof Error ? error.message : String(error);
+	// The paired devices that would stop receiving Local only memories, for the confirmation.
+	if (error instanceof CoordinatorJoinConfirmationRequiredError)
+		return { status: 409, body: { ...COORDINATOR_JOIN_CONFIRMATION, ...error.preview } };
 	if (code === COORDINATOR_JOIN_CONFIRMATION_REQUIRED)
 		return { status: 409, body: COORDINATOR_JOIN_CONFIRMATION };
 	// The invitation is fine; this device couldn't record the join before sending it.

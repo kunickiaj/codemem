@@ -1,6 +1,14 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	connect as connectDb,
+	ensureDeviceIdentity,
+	fingerprintPublicKey,
+	initTestSchema,
+	MemoryStore,
+	updatePeerAddresses,
+} from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { syncCommand } from "./sync.js";
 
@@ -23,16 +31,17 @@ afterEach(() => {
 });
 
 /** Runs `sync connect <url>` and returns what it printed. */
-async function connect(url: string) {
+async function connect(url: string, ...extra: string[]) {
 	const written = vi.spyOn(process.stdout, "write").mockReturnValue(true);
 	const command = syncCommand.commands.find((candidate) => candidate.name() === "connect");
 	if (!command) throw new Error("sync connect command missing");
 	for (const option of command.options) {
 		command.setOptionValueWithSource(option.attributeName(), undefined, "default");
 	}
-	await command.parseAsync([url, "--config", configPath, "--db-path", join(dir, "mem.sqlite")], {
-		from: "user",
-	});
+	await command.parseAsync(
+		[url, "--config", configPath, "--db-path", join(dir, "mem.sqlite"), ...extra],
+		{ from: "user" },
+	);
 	return written.mock.calls.map(([chunk]) => String(chunk)).join("");
 }
 
@@ -66,4 +75,61 @@ it("saves a plain-http coordinator on another host once the switch is on", async
 
 	expect(process.exitCode).toBeUndefined();
 	expect(savedUrl()).toBe("http://coordinator.example.test");
+});
+
+const LAPTOP_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILaptopFixtureKeyNotARealKey00000000000000";
+
+/** A store paired with laptop that wrote one shared memory in the docs Project. */
+function pairWithLaptop() {
+	vi.stubEnv("CODEMEM_KEYS_DIR", join(dir, "keys"));
+	const db = connectDb(join(dir, "mem.sqlite"));
+	initTestSchema(db);
+	ensureDeviceIdentity(db, { keysDir: join(dir, "keys") });
+	db.close();
+	const store = new MemoryStore(join(dir, "mem.sqlite"));
+	try {
+		updatePeerAddresses(store.db, "laptop-id", ["127.0.0.1:7337"], {
+			pinnedFingerprint: fingerprintPublicKey(LAPTOP_KEY),
+			publicKey: LAPTOP_KEY,
+			replaceTrust: true,
+		});
+		store.db
+			.prepare("UPDATE sync_peers SET name = 'laptop' WHERE peer_device_id = 'laptop-id'")
+			.run();
+		const session = store.startSession({ cwd: dir, project: "docs" });
+		store.remember(session, "discovery", "Docs note", "Docs body", 0.5, [], {
+			visibility: "shared",
+		});
+	} finally {
+		store.close();
+	}
+}
+
+it("refuses without a terminal when paired devices would stop receiving memories", async () => {
+	// Arrange
+	pairWithLaptop();
+	const isTTY = process.stdin.isTTY;
+	process.stdin.isTTY = false;
+
+	try {
+		// Act
+		const printed = await connect("https://coordinator.example.test");
+
+		// Assert
+		expect(printed).toContain("- laptop: 1 memory (docs: 1)");
+		expect(printed).toContain("--confirm-coordinator-join");
+		expect(process.exitCode).toBe(1);
+		expect(savedUrl()).toBeUndefined();
+	} finally {
+		process.stdin.isTTY = isTTY;
+	}
+});
+
+it("connects with the confirmation flag when paired devices would stop receiving memories", async () => {
+	pairWithLaptop();
+
+	await connect("https://coordinator.example.test", "--confirm-coordinator-join");
+
+	expect(process.exitCode).toBeUndefined();
+	expect(savedUrl()).toBe("https://coordinator.example.test");
 });

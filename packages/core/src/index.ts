@@ -112,6 +112,7 @@ export type {
 } from "./coordinator-actions.js";
 export {
 	COORDINATOR_JOIN_CONFIRMATION_REQUIRED,
+	CoordinatorJoinConfirmationRequiredError,
 	coordinatorArchiveGroupAction,
 	coordinatorAuthControllerReviewAction,
 	coordinatorCreateAddDeviceInviteAction,
@@ -317,6 +318,12 @@ export {
 	extractInvitePayload,
 	inviteLink,
 } from "./coordinator-invites.js";
+export {
+	type CoordinatorJoinPairedPreview,
+	coordinatorJoinPairedPreview,
+	type PairedDeliveryLoss,
+	type PairedDeliveryLossProject,
+} from "./coordinator-join-paired-preview.js";
 export { LEGACY_OWNER_RESOLUTION_SCHEMA_STATEMENTS } from "./coordinator-legacy-owner-resolution-schema.js";
 export { upgradeCoordinatorOwnerResolutionSchemaFile } from "./coordinator-legacy-owner-resolution-upgrade.js";
 export type {

@@ -9,6 +9,7 @@ import net from "node:net";
 import * as p from "@clack/prompts";
 import {
 	assertCoordinatorUrlAccepted,
+	coordinatorJoinPairedPreview,
 	DeviceIdentityError,
 	describeCoordinatorUrlRefusal,
 	ensureDeviceIdentity,
@@ -51,6 +52,7 @@ import {
 	resolveDbOpt,
 } from "../shared-options.js";
 import { buildCoordinatorCommand } from "./coordinator.js";
+import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 import { buildSyncDuplicatesCommand } from "./sync-duplicates.js";
@@ -973,6 +975,50 @@ interface SyncConnectOptions {
 	config?: string;
 	dbPath?: string;
 	db?: string;
+	confirmCoordinatorJoin?: boolean;
+}
+
+/** The paired devices that stop receiving memories from this device once this store connects. */
+function connectPairedLosses(opts: SyncConnectOptions): string[] {
+	const dbPath = resolveDbPath(resolveDbOpt(opts));
+	// A store that doesn't exist yet has no paired devices, and connecting shouldn't create it.
+	if (!existsSync(dbPath)) return [];
+	const store = new MemoryStore(dbPath);
+	try {
+		const preview = coordinatorJoinPairedPreview(store.db, {
+			localDeviceId: store.deviceId,
+			config: readCliConfig(opts.config),
+		});
+		return pairedDeliveryLossLines(preview);
+	} finally {
+		store.close();
+	}
+}
+
+/**
+ * Connecting closes syncing without a coordinator, so when paired devices would stop receiving
+ * memories the user confirms first: in a terminal by a prompt, otherwise with the flag.
+ */
+async function connectConfirmed(nextUrl: string, opts: SyncConnectOptions): Promise<boolean> {
+	if (!nextUrl || opts.confirmCoordinatorJoin) return true;
+	const losses = connectPairedLosses(opts);
+	if (losses.length === 0) return true;
+	if (!process.stdin.isTTY) {
+		p.log.error(
+			[...losses, "To connect, run the command again with --confirm-coordinator-join."].join("\n"),
+		);
+		process.exitCode = 1;
+		return false;
+	}
+	p.log.warn(losses.join("\n"));
+	const confirmed = await p.confirm({
+		message: "Connect to this coordinator?",
+		initialValue: false,
+	});
+	if (confirmed === true) return true;
+	p.log.error("Coordinator not connected.");
+	process.exitCode = 1;
+	return false;
 }
 
 function targetsRuntimeConfig(path?: string): boolean {
@@ -1000,14 +1046,19 @@ const connectCmd = new Command("connect")
 	.configureHelp(helpStyle)
 	.description("Set the coordinator URL for sync")
 	.argument("<url>", "coordinator URL (e.g. https://coordinator.example.com)")
-	.option("--group <group>", "sync group ID");
+	.option("--group <group>", "sync group ID")
+	.option(
+		"--confirm-coordinator-join",
+		"Connect even though paired devices stop receiving memories from this device",
+	);
 addConfigOption(connectCmd);
 addDbOption(connectCmd);
-connectCmd.action((url: string, opts: SyncConnectOptions) => {
+connectCmd.action(async (url: string, opts: SyncConnectOptions) => {
 	const nextUrl = url.trim();
 	try {
 		// An empty URL disconnects. Any other must be one this device will use.
 		if (nextUrl) assertCoordinatorUrlAccepted(nextUrl);
+		if (!(await connectConfirmed(nextUrl, opts))) return;
 		mutateCliConfig((config) => {
 			if (!nextUrl) rememberCoordinatorBeforeDisconnect(config, opts);
 			config.sync_coordinator_url = nextUrl;

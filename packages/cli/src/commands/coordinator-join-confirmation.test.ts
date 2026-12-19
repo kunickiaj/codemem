@@ -1,11 +1,19 @@
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect, encodeInvitePayload, ensureDeviceIdentity, initTestSchema } from "@codemem/core";
+import {
+	connect,
+	encodeInvitePayload,
+	ensureDeviceIdentity,
+	fingerprintPublicKey,
+	initTestSchema,
+	MemoryStore,
+	updatePeerAddresses,
+} from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildCoordinatorCommand } from "./coordinator.js";
 
-const prompts = vi.hoisted(() => ({ confirm: vi.fn(), write: vi.fn() }));
+const prompts = vi.hoisted(() => ({ confirm: vi.fn(), write: vi.fn(), warn: vi.fn() }));
 vi.mock("@clack/prompts", () => ({
 	confirm: prompts.confirm,
 	intro: prompts.write,
@@ -15,6 +23,7 @@ vi.mock("@clack/prompts", () => ({
 		message: prompts.write,
 		success: prompts.write,
 		error: prompts.write,
+		warn: prompts.warn,
 	},
 }));
 
@@ -72,6 +81,73 @@ it("refuses a JSON join without the confirmation flag and says how to confirm", 
 	const output = JSON.parse(String(log.mock.calls[0]?.[0]));
 	expect(output.message).toContain(WARNING);
 	expect(output.message).toContain("--confirm-coordinator-join");
+});
+
+const LAPTOP_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILaptopFixtureKeyNotARealKey00000000000000";
+
+/** A device paired with laptop that wrote one shared memory in the docs Project. */
+function pairWithLaptop() {
+	const db = connect(join(directory, "mem.sqlite"));
+	initTestSchema(db);
+	ensureDeviceIdentity(db, { keysDir: join(directory, "keys") });
+	db.close();
+	const store = new MemoryStore(join(directory, "mem.sqlite"));
+	try {
+		updatePeerAddresses(store.db, "laptop-id", ["127.0.0.1:7337"], {
+			pinnedFingerprint: fingerprintPublicKey(LAPTOP_KEY),
+			publicKey: LAPTOP_KEY,
+			replaceTrust: true,
+		});
+		store.db
+			.prepare("UPDATE sync_peers SET name = 'laptop' WHERE peer_device_id = 'laptop-id'")
+			.run();
+		const session = store.startSession({ cwd: directory, project: "docs" });
+		store.remember(session, "discovery", "Docs note", "Docs body", 0.5, [], {
+			visibility: "shared",
+		});
+	} finally {
+		store.close();
+	}
+}
+
+const LAPTOP_LOSS = [
+	"After joining, these paired devices stop receiving memories from this device:",
+	"- laptop: 1 memory (docs: 1)",
+].join("\n");
+
+it("lists in JSON the paired devices that stop receiving memories from this device", async () => {
+	pairWithLaptop();
+	const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+	await accept("--json");
+
+	expect(fetchMock).not.toHaveBeenCalled();
+	expect(process.exitCode).toBe(1);
+	const output = JSON.parse(String(log.mock.calls[0]?.[0]));
+	expect(output.paired_devices).toEqual([
+		{
+			device_id: "laptop-id",
+			name: "laptop",
+			memories: 1,
+			projects: [{ project: "docs", memories: 1 }],
+		},
+	]);
+	expect(output.message).toContain(LAPTOP_LOSS);
+});
+
+it("shows the paired devices that stop receiving memories before asking in a terminal", async () => {
+	pairWithLaptop();
+	process.stdin.isTTY = true;
+	prompts.warn.mockClear();
+	prompts.confirm.mockReset().mockResolvedValue(false);
+
+	await accept();
+
+	expect(prompts.warn).toHaveBeenCalledWith(LAPTOP_LOSS);
+	expect(prompts.warn.mock.invocationCallOrder[0]).toBeLessThan(
+		prompts.confirm.mock.invocationCallOrder[0] ?? 0,
+	);
+	expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it("joins with the confirmation flag", async () => {

@@ -263,11 +263,32 @@ const PROJECT_INVITE_ACCEPTANCE_ERROR_CODES = new Set([
 	"recipient_identity_in_use",
 ]);
 
+/** A paired device that stops receiving memories from this device after a join. */
+export interface PairedDeviceLoss {
+	device_id: string;
+	name: string | null;
+	memories: number;
+	projects: Array<{ project: string | null; memories: number }>;
+}
+
+function pairedDeviceLosses(value: unknown): PairedDeviceLoss[] {
+	if (!Array.isArray(value)) return [];
+	return value.filter(
+		(entry): entry is PairedDeviceLoss =>
+			typeof entry?.device_id === "string" &&
+			typeof entry.memories === "number" &&
+			Array.isArray(entry.projects),
+	);
+}
+
 /** The server asks for confirmation before a join that turns off syncing without a coordinator. */
 export class CoordinatorJoinConfirmationRequiredError extends Error {
-	constructor(message: string) {
+	readonly pairedDevices: PairedDeviceLoss[];
+
+	constructor(message: string, pairedDevices: unknown = []) {
 		super(message);
 		this.name = "CoordinatorJoinConfirmationRequiredError";
+		this.pairedDevices = pairedDeviceLosses(pairedDevices);
 	}
 }
 
@@ -324,7 +345,10 @@ export async function importCoordinatorInvite(
 		const errorCode = payloadError(data);
 		const message = detail || errorCode || text || "request failed";
 		if (errorCode === "coordinator_join_confirmation_required")
-			throw new CoordinatorJoinConfirmationRequiredError(message);
+			throw new CoordinatorJoinConfirmationRequiredError(
+				message,
+				(data as { paired_devices?: unknown } | null)?.paired_devices,
+			);
 		if (
 			inviteKind === "project_share_invite" &&
 			errorCode &&

@@ -12,6 +12,8 @@ export type ConfirmDialogRequest = {
 	cancelLabel?: string;
 	confirmLabel?: string;
 	description: string;
+	/** Items listed under the description, such as what the action affects. */
+	details?: string[];
 	tone?: DialogTone;
 	title: string;
 };
