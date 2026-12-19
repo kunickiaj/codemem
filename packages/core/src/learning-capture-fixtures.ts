@@ -6,7 +6,7 @@ export const rewindCorrections = `
 	DROP TABLE local_training_sources;
 	DROP TABLE local_training_attempts;
 	DROP TABLE local_training_preference;
-	DELETE FROM schema_migrations WHERE id = 26;
+	DELETE FROM schema_migrations WHERE id IN (26,27,28);
 	DELETE FROM schema_migrations WHERE id = 25;
 	DROP TABLE local_learning_budget;
 	DELETE FROM schema_migrations WHERE id = 24;

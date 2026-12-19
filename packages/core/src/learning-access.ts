@@ -145,6 +145,7 @@ class LearningAccess {
 	private readonly storeId: string;
 	private readonly actor: string;
 	private readonly owner: string;
+	private readonly trainingOwner: string;
 	private sourceQuery?: Statement<unknown[], SourceRow>;
 	private foreignRevisionQuery?: Statement;
 	private erasureQuery?: Statement;
@@ -168,6 +169,7 @@ class LearningAccess {
 		this.storeId = storeId;
 		this.actor = proof.actorId;
 		this.owner = this.token("learning-owner", proof, repositoryIdentity);
+		this.trainingOwner = this.token("training-history", proof);
 	}
 
 	private token(...parts: unknown[]) {
@@ -1343,6 +1345,7 @@ class LearningAccess {
 	useShadowReads<T>(
 		use: (read: {
 			ownerStamp: string;
+			trainingOwner: string;
 			selectionStamp: (revisionId: string) => string | null;
 			comparisonStamp: (id: number) => string | null;
 			priorObservations: LearningAccess["priorObservations"];
@@ -1363,6 +1366,7 @@ class LearningAccess {
 			try {
 				return use({
 					ownerStamp: this.owner,
+					trainingOwner: this.trainingOwner,
 					comparisonStamp: (id) => (reading ? this.comparisonStamp(id) : null),
 					priorObservations: (before) => (reading ? this.priorObservations(before) : []),
 					selectionStamp: (id) =>

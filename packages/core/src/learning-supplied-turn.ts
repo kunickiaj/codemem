@@ -30,9 +30,37 @@ function bodySeparator(memory: NonNullable<ReturnType<Read["memory"]>>) {
 	return memory.facts ? "\n\n" : " - ";
 }
 
+// Recency can be useful, but a fallback with no match evidence deserves review.
+// Only the Viewer builds this trace. Never use the prompt or a client flag.
+function recentFallbackIds({ response, trace }: PackArtifacts) {
+	const { fallback_used, fallback, sources } = response.metrics;
+	const ids = new Set<number>();
+	if (
+		!fallback_used ||
+		fallback !== "recent" ||
+		sources.fts !== 0 ||
+		sources.semantic !== 0 ||
+		sources.fuzzy !== 0
+	)
+		return ids;
+	for (const { id, disposition, scores } of trace.retrieval.candidates) {
+		if (disposition !== "selected" || scores.fusion) continue;
+		const overlaps = [
+			scores.text_overlap,
+			scores.tag_overlap,
+			scores.query_path_overlap,
+			scores.working_set_overlap,
+		];
+		if (overlaps.every((value) => value === 0)) ids.add(id);
+	}
+	return ids;
+}
+
 // Match complete standard renderings within the renderer's own attribution spans.
 // Compact summaries and text quoted by other memories cannot identify a claim.
-function ordinaryClaims(read: Read, pack: PackArtifacts["response"]): Claims {
+function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
+	const pack = artifacts.response;
+	const fallback = recentFallbackIds(artifacts);
 	const claims: Claims = [];
 	for (const { id, spans } of pack.rendered_items ?? []) {
 		if (claims.length >= MAX_TURN_CLAIMS) break;
@@ -51,7 +79,9 @@ function ordinaryClaims(read: Read, pack: PackArtifacts["response"]): Claims {
 		}
 		claims.push(...structuredClaims(memory, MAX_TURN_CLAIMS - claims.length));
 	}
-	return claims;
+	return claims.map((claim) =>
+		fallback.has(claim.selected.id) ? { ...claim, uncertainty: "recent_without_match" } : claim,
+	);
 }
 
 function structuredClaims(memory: NonNullable<ReturnType<Read["memory"]>>, limit: number): Claims {
@@ -119,7 +149,7 @@ function inserted(result: RetrievalLedgerWriteOutcome, attempt: Attempt) {
 	);
 }
 
-function prepareRetry(api: Feedback, binding: string, original: Attempt, ordinary: Snapshot) {
+function prepareRetry(api: Feedback, generation: number, original: Attempt, ordinary: Snapshot) {
 	return (input: Attempt) => {
 		if (
 			input.location !== original.location ||
@@ -132,7 +162,7 @@ function prepareRetry(api: Feedback, binding: string, original: Attempt, ordinar
 			...input,
 			requestId: cacheReuseRequestId(original.attemptId, input.requestId),
 		};
-		const supply = api.prepare(attempt, binding);
+		const supply = api.prepare(attempt, generation);
 		if (!supply) return;
 		return (result: RetrievalLedgerWriteOutcome) => {
 			if (!inserted(result, attempt)) return;
@@ -149,21 +179,21 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 	const api = beginTurnFeedback(store, repository);
 	const pref = api.preferences();
 	if (!pref?.enabled) return;
-	const supply = api.prepare(attempt, pref.binding);
+	const supply = api.prepare(attempt, pref.version);
 	if (!supply) return;
 	const access = beginLearningAccess(store, repository);
 	return (result: RetrievalLedgerWriteOutcome, artifacts: PackArtifacts) => {
 		if (!inserted(result, attempt)) return;
 		const ordinary: Snapshot = {
 			digest: contextDigest(artifacts.response.pack_text),
-			claims: access.useShadowReads((read) => ordinaryClaims(read, artifacts.response)),
+			claims: access.useShadowReads((read) => ordinaryClaims(read, artifacts)),
 		};
 		let corrected: Snapshot | undefined;
 		const rendered = new Map(
 			artifacts.response.rendered_items?.map((item) => [item.id, item.fingerprint]),
 		);
 		return {
-			prepareRetry: prepareRetry(api, pref.binding, attempt, ordinary),
+			prepareRetry: prepareRetry(api, pref.version, attempt, ordinary),
 			released(projection: Projection) {
 				if (!rendered.has(projection.seedId)) return;
 				const retained = new Set(

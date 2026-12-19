@@ -165,10 +165,93 @@ function training() {
 	const pref = required(api.preferences());
 	expect(pref.enabled).toBe(false);
 	expect(api.prepare(attempt)).toBeNull();
-	expect(api.preferences({ ...pref, enabled: true })?.enabled).toBe(true);
+	expect(api.preferences({ binding: pref.binding, enabled: true })?.enabled).toBe(true);
 	expect(api.preferences({ ...pref, enabled: false })).toBeNull();
 	return api;
 }
+
+it.each(["active", "intensive"] as const)(
+	"shares one %s suggestion across clients and rejects stale controls",
+	(mode) => {
+		const a = training();
+		const initial = required(a.preferences());
+		const pref = required(a.preferences({ binding: initial.binding, enabled: true, mode }));
+		const b = beginTurnFeedback(store, REPO);
+		expect(b.preferences()).toEqual(pref);
+		expect(pref.mode).toBe(mode);
+		const supply = required(a.prepare(attempt));
+		recordAttempt();
+		expect(supply([mode === "active" ? replacement : ordinary])).toBe(true);
+		expect(b.review(turn, initial.binding).suggested).toBeUndefined();
+		const global = required(beginTurnFeedback(store, "local-training").preferences());
+		expect(global).toEqual(pref);
+		const first = a.review(turn, global.binding);
+		const item = required(first.targets.find((t) => t.claim));
+		expect(first.suggested).toBe(item.target);
+		expect(b.review(turn, pref.binding).suggested).toBeUndefined();
+		expect(b.rate(turn, { target: item.target, version: 0, action: "skip" })).toBe(true);
+		expect(a.review(turn, pref.binding).suggested).toBeUndefined();
+		const row = store.db
+			.prepare<[], { sample_json: string }>("SELECT sample_json FROM local_training_attempts")
+			.get();
+		expect(JSON.parse(required(row).sample_json)).toMatchObject({
+			mode,
+			policy: "turn-v1",
+			population: "opened_eligible_turns",
+			probability: 1,
+		});
+		const disabled = required(b.preferences({ binding: pref.binding, enabled: false }));
+		expect(disabled.mode).toBe("off");
+		expect(a.review(turn, pref.binding).targets).toEqual([]);
+		expect(a.rate(turn, { target: item.target, version: 0, action: "useful" })).toBe(false);
+		expect(a.preferences({ binding: pref.binding, enabled: true, mode })).toBeNull();
+	},
+);
+
+it("prioritizes an uncertain retry over an ordinary claim without duplicating the turn", () => {
+	const api = training();
+	const pref = required(
+		api.preferences({
+			binding: required(api.preferences()).binding,
+			enabled: true,
+			mode: "active",
+		}),
+	);
+	const first = required(api.prepare(attempt));
+	recordAttempt();
+	expect(first([ordinary])).toBe(true);
+	const retry = { ...attempt, attemptId: "second", requestId: "cache_reuse:2:from:first" };
+	const second = required(api.prepare(retry));
+	recordAttempt(retry);
+	expect(second([{ ...ordinary, uncertainty: "recent_without_match" }])).toBe(true);
+	const { targets, suggested } = api.review(turn, pref.binding);
+	expect(targets.find((t) => t.target === suggested)).toMatchObject({
+		attemptId: "second",
+		excerpt: ordinary.excerpt,
+	});
+	expect(beginTurnFeedback(store, REPO).review(turn, pref.binding).suggested).toBeUndefined();
+});
+
+it("keeps prior ratings and pending captures when switching enabled modes", () => {
+	const { api, claim } = capturedTurn();
+	expect(api.rate(turn, { target: claim.target, version: 0, action: "useful" })).toBe(true);
+	const retry = { ...attempt, attemptId: "second", requestId: "cache_reuse:2:from:first" };
+	const pending = required(api.prepare(retry));
+	const pref = required(api.preferences());
+	const active = required(
+		api.preferences({ binding: pref.binding, enabled: true, mode: "active" }),
+	);
+	expect(active.binding).not.toBe(pref.binding);
+	expect(api.list(turn)).toHaveLength(2);
+	expect(api.rate(turn, { target: claim.target, version: 1, action: "undo" })).toBe(true);
+	recordAttempt(retry);
+	expect(pending([ordinary])).toBe(true);
+	const back = required(
+		api.preferences({ binding: active.binding, enabled: true, mode: "on_demand" }),
+	);
+	expect(back.binding).not.toBe(pref.binding);
+	expect(back.version).toBe(pref.version);
+});
 
 function capturedTurn() {
 	const api = training();
@@ -305,9 +388,11 @@ it("revokes pending captures and open controls across off and on", () => {
 	const next = { ...attempt, attemptId: "pending", requestId: "pending" };
 	const supply = required(api.prepare(next));
 	recordAttempt(next);
-	const off = required(api.preferences({ ...required(api.preferences()), enabled: false }));
+	const off = required(
+		api.preferences({ binding: required(api.preferences()).binding, enabled: false }),
+	);
 	expect(api.list(turn)).toEqual([]);
-	expect(api.preferences({ ...off, enabled: true })?.enabled).toBe(true);
+	expect(api.preferences({ binding: off.binding, enabled: true })?.enabled).toBe(true);
 	expect(supply([ordinary])).toBe(false);
 	expect(api.list(turn)).toEqual([]);
 	expect(api.rate(turn, { target: claim.target, version: 0, action: "useful" })).toBe(false);
