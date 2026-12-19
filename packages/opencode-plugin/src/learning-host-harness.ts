@@ -143,7 +143,7 @@ function chatArgs(text: string, resumeID?: string) {
 }
 
 type TestViewer = {
-	recallSocket?: string;
+	releasePack?: boolean;
 	home: string;
 	port: number;
 	db: string;
@@ -155,7 +155,7 @@ type TestViewer = {
 };
 
 function recallEnvironment({
-	recallSocket,
+	releasePack,
 	home,
 	port,
 	db,
@@ -166,7 +166,7 @@ function recallEnvironment({
 }: TestViewer) {
 	return {
 		CODEMEM_TEST_VIEWER: "1",
-		...(recallSocket && { CODEMEM_TEST_RECALL_SOCKET: recallSocket }),
+		...(releasePack && { CODEMEM_TEST_RELEASE_PACK: "1" }),
 		CODEMEM_VIEWER: "1",
 		CODEMEM_VIEWER_HOST: "127.0.0.1",
 		CODEMEM_VIEWER_PORT: String(port),
@@ -552,7 +552,7 @@ type Selection =
 	  };
 
 type RollbackPlan = Selection & {
-	socketSession?: () => string | undefined;
+	releaseSession?: () => string | undefined;
 	root: string;
 	protocol?: Protocol;
 	rejectUpgrade?: () => Promise<void>;
@@ -840,7 +840,7 @@ export async function probeRollback(
 		const prompt = plan.prompt ?? "Preserve this ordinary history.";
 		await invoke(root, home, base + path, prompt, null, options);
 		if (failure) throw failure;
-		session ??= plan.socketSession?.();
+		session ??= plan.releaseSession?.();
 		if (!session) throw new Error("Missing rollback session");
 		if (stop) return { outputs, removed };
 		await plan.afterSuccess?.();

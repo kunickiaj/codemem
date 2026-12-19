@@ -21,7 +21,6 @@ import { buildViewerIdentityTarget, type CheckoutComparison, MemoryStore } from 
 import { serve } from "@hono/node-server";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { socketRecallOwner } from "../../../cli/src/recall-socket.js";
 import { beginLearningAccess } from "../../../core/src/learning-access.js";
 import {
 	beginAttemptCapture,
@@ -117,6 +116,7 @@ import {
 } from "../../../opencode-plugin/src/learning-host-harness.js";
 import { createApp } from "../index.js";
 import type { CheckoutShadowOptions } from "./checkout-shadow.js";
+import type { PackRelease } from "./pack.js";
 
 const host = "127.0.0.1:7337";
 const origin = `http://${host}`;
@@ -1923,6 +1923,7 @@ async function listenForRecall(
 	bound: MemoryStore,
 	{
 		workflowShadow,
+		releaseRecall,
 		snapshot,
 		checkout,
 		supervisor,
@@ -1930,6 +1931,7 @@ async function listenForRecall(
 	}: {
 		snapshot?: RuntimeSnapshot;
 		workflowShadow?: Awaited<ReturnType<typeof prepareViewerWorkflowShadow>>;
+		releaseRecall?: PackRelease;
 		checkout?: Omit<CheckoutShadowOptions, "signal">;
 		supervisor?: Awaited<ReturnType<typeof createRecallSupervisor>>;
 		client?: Awaited<ReturnType<typeof createSupervisedClient>>;
@@ -1942,6 +1944,7 @@ async function listenForRecall(
 	const lifetime = new AbortController();
 	const app = createApp({
 		supervisedRecall: workflowShadow ?? supervisor?.snapshot,
+		releaseRecall,
 		refreshRecall: supervisor?.refresh,
 		...client?.viewer,
 		...(checkout && { checkoutShadow: { ...checkout, signal: lifetime.signal } }),
@@ -4377,58 +4380,59 @@ hostPilot(
 	45000,
 );
 
-hostPilot.each(recordingSurfaces)(
-	"releases ordinary worker evidence through the private OpenCode socket on %s",
-	async (surface) => {
+const workflowSurfaces = recordingSurfaces.flatMap((surface) =>
+	["current", "revoked"].map((mode) => ({ surface, mode })),
+);
+
+hostPilot.each(workflowSurfaces)(
+	"releases ordinary worker evidence through the existing pack route on $surface with $mode permission",
+	async ({ surface, mode }) => {
 		const { pin, controller } = await ordinaryViewerWorkflow("engine");
-		let recallSocket: string | undefined;
 		let session: string | undefined;
 		setCorrectionPermission(true);
 		const host = createGrantedRecallHost(store, pin.root, pin.signal);
 		if (!host) throw new Error("Missing saved permission");
-		const owner = socketRecallOwner(host.signal, (path) => {
-			recallSocket = path;
+		const release = await host.start();
+		if (!release) throw new Error("Missing host");
+		const handoff = vi.fn((owner: MemoryStore, id: string, attempt: string, digest: string) => {
+			if (owner !== store) return;
+			if (!session && mode === "revoked") setCorrectionPermission(false);
+			session ??= id;
+			return release(id, attempt, digest);
 		});
-		owner.suppression.addEventListener("abort", host.retire, { once: true });
-		const listener = await listenForRecall(store, { workflowShadow: host.snapshot });
+		const listener = await listenForRecall(store, {
+			workflowShadow: host.snapshot,
+			releaseRecall: handoff,
+		});
 		try {
-			const release = await host.start();
-			if (!release) throw new Error("Missing host");
-			const handoff = vi.fn((id: string, attempt: string, digest: string) => {
-				session ??= id;
-				return release(id, attempt, digest);
-			});
-			await owner.ready(handoff, pin.signal);
-			if (!recallSocket) throw new Error("Missing socket");
 			const exchange = vi.fn(() => ({}));
 			const { outputs } = await probeRollback(directory, surface, {
 				root: pin.root,
 				prompt: "CI job shards true",
 				adapter: {
-					viewer: { ...listener.target, limit: 1, recallSocket },
+					viewer: { ...listener.target, limit: 1, releasePack: true },
 					enabled: () => readAdaptivePreference().enabled,
 				},
 				supervisedExchange: exchange,
-				socketSession: () => session,
+				releaseSession: () => session,
 				afterFirst() {
-					setCorrectionPermission(false);
+					if (mode === "current") setCorrectionPermission(false);
 				},
 			});
 			expect(exchange).not.toHaveBeenCalled();
 			expect(readAdaptivePreference().enabled).toBe(true);
 			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
-			expectClientRollback(outputs, surface, "current");
-			expect(handoff.mock.results.filter((item) => typeof item.value === "string")).toHaveLength(1);
+			expectClientRollback(outputs, surface, mode);
+			expect(handoff.mock.results.filter((item) => typeof item.value === "string")).toHaveLength(
+				mode === "current" ? 1 : 0,
+			);
+			expectRecordedPack(outputs[2], surface, "CI job shards sets continue-on-error to true");
 		} finally {
 			controller.abort();
 			await listener.close();
 		}
 	},
 	45000,
-);
-
-const workflowSurfaces = recordingSurfaces.flatMap((surface) =>
-	["current", "revoked"].map((mode) => ({ surface, mode })),
 );
 
 hostPilot.each(workflowSurfaces)(

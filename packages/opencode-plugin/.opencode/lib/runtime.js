@@ -36,6 +36,7 @@ import {
   MAX_MESSAGE_INJECTION_CACHE_ENTRIES,
   setSessionMessageInjectionCacheEntry,
 } from "./recall-lifecycle.js";
+import { viewerPackRelease } from "./viewer-pack-release.js";
 
 const TRUTHY_VALUES = ["1", "true", "yes"];
 const DISABLED_VALUES = ["0", "false", "off"];
@@ -2472,6 +2473,13 @@ const resolveViewerDatabase = (cwd, dbPath) => {
   return resolve(cwd, expanded || join(homedir(), ".codemem", "mem.sqlite"));
 };
 
+const viewerRecallTools = ({ enabled, packUrl, host, port, dbPath, identityTarget }) => ({
+  createViewerRecall: (endpoint, signal) => enabled && viewerPackRelease({ packUrl, dbPath, identityTarget }, endpoint, signal),
+  createCheckoutShadow: (location) => enabled && viewerCheckoutShadow({
+    host, port, dbPath, identityTarget,
+  }, location),
+});
+
 export const createCodememRuntime = async ({ location, host, hostGeneration = null }) => {
   const { project, directory, worktree } = location;
   const hostLog = typeof host?.log === "function" ? host.log : async () => {};
@@ -4423,10 +4431,10 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
 
   return {
     capturePendingPrompts,
-    createCheckoutShadow: (location) => viewerEnabled && viewerCheckoutShadow({
-      host: viewerUrlHost, port: viewerPort, dbPath: promptPackDbPath,
-      identityTarget: promptPackIdentityTarget,
-    }, location),
+    ...viewerRecallTools({
+      enabled: viewerEnabled, packUrl, host: viewerUrlHost,
+      port: viewerPort, dbPath: promptPackDbPath, identityTarget: promptPackIdentityTarget,
+    }),
     deactivate: deactivateRuntime,
     dispose: async () => {
       deactivateRuntime();

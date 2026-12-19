@@ -13,7 +13,7 @@ import {
 } from "./memory-tools.js";
 import { addCallerToPooledMcpTools, createCallSequence } from "./pooled-mcp-caller.js";
 import { createCodememRuntime } from "./runtime.js";
-import { registerHttpRecall } from "./v2-http-recall.js";
+import { bindViewerRequests, registerHttpRecall } from "./v2-http-recall.js";
 import { registerV2NotificationBridge } from "./v2-notification-bridge.js";
 import { readV2SessionOwnership } from "./v2-session-location.js";
 
@@ -961,7 +961,8 @@ function currentRecallPart(input, surface, user) {
   if (marked.length === 1 && isV2CodememTextPart(marked[0], user.id)) return marked[0];
 }
 
-async function stageHttpRecall(input, surface, state, attemptId) {
+async function stageHttpRecall(input, surface, state, attemptId, binding) {
+  if (state.beginViewerRequest && !binding?.valid()) return;
   const { sessionID } = input;
   const user = input.messages.findLast((message) => message?.role === "user");
   const part = currentRecallPart(input, surface, user);
@@ -971,9 +972,15 @@ async function stageHttpRecall(input, surface, state, attemptId) {
   if (typeof accept !== "function" || !state.active || input.sessionID !== sessionID) return;
   if (currentRecallPart(input, surface, user) !== part || part.text !== ordinaryText) return;
 
-  // Only the translated outgoing copy receives a marker. Keep the runtime cache ordinary.
-  const marker = `pending-context-${crypto.randomUUID()}`;
   const ordinaryDigest = createHash("sha256").update(ordinaryText).digest("hex");
+  if (binding) {
+    if (binding.valid() && binding.model === input.model) {
+      accept(Object.freeze({ sessionID, surface, ordinaryText, ordinaryDigest, binding }));
+    }
+    return;
+  }
+  // Legacy supervised recorders still supply their own marker-based exchange.
+  const marker = `pending-context-${crypto.randomUUID()}`;
   if (accept(Object.freeze({ sessionID, surface, ordinaryText, ordinaryDigest, marker })) === true) {
     part.text = `[codemem context]\n${marker}`;
   }
@@ -983,6 +990,7 @@ const registerContextHook = (context, state, options) =>
   context.session.hook("context", async (input) => {
     if (!state.active) return;
     try {
+      const binding = state.beginViewerRequest?.(input);
       await state.scheduleContext.schedule(contextScheduleKey(input), async () => {
         if (!state.active) return;
         const sessionID = input?.sessionID;
@@ -998,7 +1006,7 @@ const registerContextHook = (context, state, options) =>
         });
         if (state.active && surface && state.prepareHttpRecall && input.sessionID === sessionID) {
           // Ordinary recall already succeeded. A failed evaluation leaves that copy intact.
-          await stageHttpRecall(input, surface, state, attemptId).catch(() => {});
+          await stageHttpRecall(input, surface, state, attemptId, binding).catch(() => {});
         }
       });
     } catch {
@@ -1080,6 +1088,12 @@ const rollBackActivation = async (state, options) => {
   );
 };
 
+function supervisedChannel(runtime, options, signal) {
+  if (!options.supervisedViewerEndpoint) return options.supervisedHttpRecall;
+  const channel = runtime.createViewerRecall?.(options.supervisedViewerEndpoint, signal);
+  if (channel) return bindViewerRequests(channel);
+}
+
 const activateAdapter = async (context, runtime, registrations, options) => {
   const state = {
     active: true,
@@ -1097,9 +1111,11 @@ const activateAdapter = async (context, runtime, registrations, options) => {
       : options;
     state.shadow = startCheckoutShadow(context, state.abortController.signal, options, shadowProvider);
     registrations.push(await registerContextHook(context, state, options));
-    if (options.supervisedHttpRecall) {
-      registrations.push(await registerHttpRecall(context, options.supervisedHttpRecall, state.abortController.signal));
-      const { prepare, take } = options.supervisedHttpRecall;
+    const recall = supervisedChannel(runtime, options, state.abortController.signal);
+    if (recall) {
+      state.beginViewerRequest = recall.begin;
+      registrations.push(await registerHttpRecall(context, recall, state.abortController.signal));
+      const { prepare, take } = recall;
       if (typeof prepare === "function" && typeof take === "function") state.prepareHttpRecall = prepare;
     }
     registrations.push(await registerCaptureHook(context, state, options));
