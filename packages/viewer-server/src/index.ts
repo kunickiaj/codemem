@@ -182,9 +182,9 @@ export { VERSION };
 export interface AppOptions extends SyncAppOptions {
 	/** Internal evaluation only. The store owner aborts before closing its connection. */
 	checkoutShadow?: CheckoutShadowOptions;
-	/** @internal Disposable host only. Observe the original assembly without changing the response. */
+	/** @internal Bind a host-owned turn without changing the ordinary response. */
 	supervisedRecall?: CheckoutSnapshot;
-	/** @internal Prepare local evidence after a supervised Viewer preference change. */
+	/** @internal Prepare local evidence after a Viewer preference change. */
 	refreshRecall?: (owner: MemoryStore) => Promise<void>;
 	/** @internal Test preview only. Requires an actual loopback bind and no account surface. */
 	spacePlacementPreview?: boolean;

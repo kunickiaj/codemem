@@ -330,6 +330,13 @@ pilot. Provide independent switches for automatic suppression, cross-project
 recall and proactive delivery. Verify that disabling each removes its effect
 and that disabling learning restores baseline behavior without erasing history.
 
+The foreground Viewer can prepare workflow corrections for an embedded host
+after a loopback bind. The host must supply separate, revocable suppression
+permission. The Viewer uses its launch directory and existing store. Each
+release requires the session, attempt ID and digest of the ordinary context.
+The normal CLI supplies no suppression permission. The pack response remains
+ordinary, and the release function is available only in the owning process.
+
 ## Release baseline and optional acceleration
 
 Before release, replay the automatic System 2 path without hand-picked

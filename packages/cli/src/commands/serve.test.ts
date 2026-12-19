@@ -10,6 +10,7 @@ import {
 	buildForegroundRunnerArgs,
 	buildMaintenanceWorkerArgs,
 	commandHasExactDbPath,
+	createViewerRecall,
 	extractViewerPid,
 	isLikelyMaintenanceWorkerCommand,
 	isLikelyViewerCommand,
@@ -829,6 +830,69 @@ describe("serve startup records coordinator settings", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+});
+
+describe("Viewer recall startup", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it("does not prepare without separate permission or for an external listener", () => {
+		const create = vi.spyOn(core, "createLocalRecallHost");
+		const store = new MemoryStore(":memory:");
+		const lifetime = new AbortController();
+		const suppression = new AbortController();
+		const owner = { suppression: suppression.signal, ready: vi.fn() };
+		try {
+			expect(createViewerRecall(store, "127.0.0.1", lifetime.signal)).toBeUndefined();
+			expect(createViewerRecall(store, "0.0.0.0", lifetime.signal, owner)).toBeUndefined();
+			suppression.abort();
+			expect(createViewerRecall(store, "127.0.0.1", lifetime.signal, owner)).toBeUndefined();
+			expect(create).not.toHaveBeenCalled();
+		} finally {
+			store.close();
+		}
+	});
+
+	it.each(["shutdown", "revoked", "failed", "ready"])(
+		"checks the bound address and host lifetime: %s",
+		async (mode) => {
+			const store = new MemoryStore(":memory:");
+			const lifetime = new AbortController();
+			const suppression = new AbortController();
+			const pending = Promise.withResolvers<() => undefined>();
+			const start = vi.fn(() => pending.promise);
+			const create = vi
+				.spyOn(core, "createLocalRecallHost")
+				.mockReturnValue({ start, refresh: vi.fn(), snapshot: vi.fn() });
+			const ready = vi.fn(async () => {
+				if (mode === "failed") throw new Error("host unavailable");
+			});
+			try {
+				const recall = createViewerRecall(store, "127.0.0.1", lifetime.signal, {
+					suppression: suppression.signal,
+					ready,
+				});
+				if (!recall) throw new Error("Missing recall");
+				expect(create).toHaveBeenCalledWith(
+					store,
+					process.cwd(),
+					expect.objectContaining({ suppression: suppression.signal }),
+				);
+				recall.bound("0.0.0.0");
+				expect(start).not.toHaveBeenCalled();
+				recall.bound("127.0.0.1");
+				expect(start).toHaveBeenCalledOnce();
+				if (mode === "shutdown") lifetime.abort();
+				if (mode === "revoked") suppression.abort();
+				pending.resolve(() => undefined);
+				await new Promise((resolve) => setImmediate(resolve));
+				expect(ready).toHaveBeenCalledTimes(mode === "ready" || mode === "failed" ? 1 : 0);
+				expect(create.mock.calls[0]?.[2].signal.aborted).toBe(mode !== "ready");
+			} finally {
+				lifetime.abort();
+				store.close();
+			}
+		},
+	);
 });
 
 describe("serve relay wiring", () => {
