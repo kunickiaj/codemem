@@ -391,6 +391,10 @@ IDs for each arm before grading. The offline review functions take the
 reviewed windows separately and bind them to the exact task and arm.
 They ignore supplied repeat counts on replay tasks. Verification requires
 the same evidence. Blinded cards and saved reports omit the ledger rows.
+Only the in-process `conductOfflineReview` and `verifyOfflineReview`
+functions accept reviewed windows. The terminal review command can grade
+passages, but replay through that command always lacks follow-up evidence
+and cannot qualify for rollout.
 
 After release, evaluate whether System 1 can classify routine cases and
 route uncertain or conflicting evidence to System 2. If System 1 is absent,

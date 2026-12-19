@@ -213,6 +213,28 @@ it("ignores supplied replay counts when independent reviews are absent, ambiguou
 	}
 });
 
+it("requires the reviewed project, deadline and first prompt to match the frozen plan", async () => {
+	const { row, evidence } = frozenReplay();
+	const plan = row.replay.followUp;
+	for (const task of [
+		{ ...row, replay: { ...row.replay, followUp: { ...plan, project: "other" } } },
+		{
+			...row,
+			replay: { ...row.replay, followUp: { ...plan, through: "2026-01-02T00:01:00.000Z" } },
+		},
+		{ ...row, at: "2026-01-01T00:00:01.000Z" },
+	]) {
+		const reviews = (["baseline", "batch", "adaptive"] as const).map((arm, index) => ({
+			binding: followUpBinding(task, arm),
+			window: evidence[index].window,
+		}));
+		const { report } = await conductOfflineReview([task], answer, reviews);
+		expect(report.reasons).toEqual(["incomplete_evidence"]);
+		for (const result of Object.values(report.results))
+			expect(result.repeatedCorrections).toBeNull();
+	}
+});
+
 it("links two later corrections to separate delivered attempts for one claim", () => {
 	const trial = correctionTrial();
 	db.pragma("query_only = ON");
