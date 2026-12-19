@@ -3,6 +3,7 @@ import { beginLearningAccess } from "./learning-access.js";
 import { latestComparisonFeedback } from "./learning-comparison-display.js";
 import { beginComparisonStore, projectionRows, replayPair } from "./learning-comparison-store.js";
 import { currentComparisonSubscription, localComparisonPolicy } from "./learning-delivery.js";
+import { workflowStatement } from "./learning-fact-ranking.js";
 import { matchesLocalRanking } from "./learning-local-candidates.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
@@ -96,7 +97,13 @@ export function transition(
 	return null;
 }
 
-function verify(read: Reads, request: Request, id: string, pair: Pair) {
+function verify(
+	read: Reads,
+	request: Request,
+	id: string,
+	pair: Pair,
+	scope: "body" | "statement" = "body",
+) {
 	const { from, to, preferenceVersion } = pair.input;
 	if (to.id !== request.seedId || preferenceVersion !== request.preferenceVersion) return null;
 	const newer = read.memory(from.id);
@@ -106,7 +113,9 @@ function verify(read: Reads, request: Request, id: string, pair: Pair) {
 	if (kind === "unrelated" || kind === "abstain") return null;
 	if (kind === "qualifies" || kind === "reinforces") return { action: "keep" as const, id, kind };
 	if (kind !== "supersedes") return { action: "review" as const, id, kind };
-	const proofId = transition(request, earlier.body_text, newer.body_text);
+	const before = scope === "statement" ? workflowStatement(earlier)?.body : earlier.body_text;
+	const after = scope === "statement" ? workflowStatement(newer)?.body : newer.body_text;
+	const proofId = before && after && transition(request, before, after);
 	if (!proofId) return { action: "review" as const, id, kind };
 	const link: VerifiedLearningLink = {
 		fromRevisionId: from.stamp,
@@ -304,7 +313,7 @@ export function localWorkflowSuccessor(store: PackDeliveryStore, request: Reques
 		)
 	)
 		return null;
-	const finding = verify(read, request, row.id, pair);
+	const finding = verify(read, request, row.id, pair, "statement");
 	if (finding?.action !== "candidate") return null;
 	const [candidate] = resolve(request, [finding]);
 	return candidate?.action === "successor" ? candidate : null;

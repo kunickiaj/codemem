@@ -9,9 +9,11 @@ import {
 	workflowSuccessor,
 } from "./learning-comparison-verification.js";
 import { currentComparisonSubscription } from "./learning-delivery.js";
+import { workflowStatement } from "./learning-fact-ranking.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
 	buildLearningShadowPack,
+	type LearningShadowPack,
 	type LearningShadowPackSnapshot,
 } from "./learning-shadow-pack.js";
 import type { PackArtifacts } from "./pack.js";
@@ -65,12 +67,55 @@ function ordinaryRows(baseline: PackArtifacts, read: Reads) {
 	for (const item of baseline.response.items) {
 		if (item.compressed_ids?.length || item.duplicate_ids?.length) return null;
 		const row = read.memory(item.id);
-		if (!row || row.tracked || row.title !== item.title || row.body_text !== item.body) return null;
+		if (
+			!row ||
+			row.tracked ||
+			row.title !== item.title ||
+			(row.narrative || row.body_text) !== item.body
+		)
+			return null;
 		if (!baseline.response.rendered_items?.some((rendered) => rendered.id === row.id)) return null;
 		rows.push(row);
 	}
 	return rows;
 }
+
+function correctedObservation(seed: Memory, next: Memory) {
+	const before = workflowStatement(seed)?.body;
+	const after = workflowStatement(next)?.body;
+	if (!before || !after || seed.title.includes(before)) return;
+	// Keep the original attribution for the surrounding evidence. Only the
+	// verified field gets the newer source, never its other observations.
+	const replacement = `Current [${next.id}]: ${after}`;
+	const facts: string[] = JSON.parse(seed.facts ?? "[]");
+	const updated = facts.map((fact) => (fact === before ? replacement : fact));
+	const narrative = seed.narrative === before ? replacement : seed.narrative;
+	const bullets = updated.map((fact) => `- ${fact}`).join("\n");
+	const row = {
+		...seed,
+		narrative,
+		facts: seed.facts && JSON.stringify(updated),
+		body_text: [narrative, bullets].filter(Boolean).join("\n\n"),
+	};
+	const prefix = seed.narrative === before ? "" : "- ";
+	return { row, before: prefix + before, replacement: prefix + replacement };
+}
+
+// Timeline and observations can repeat a source. Require every other line,
+// including historical quotations of the old setting, to survive verbatim.
+function matchesStatementEdit(
+	original: string,
+	rendered: string,
+	edit: NonNullable<ReturnType<typeof correctedObservation>>,
+) {
+	const expected = original
+		.split("\n")
+		.map((line) => (line === edit.before ? edit.replacement : line))
+		.join("\n");
+	return expected !== original && rendered === expected;
+}
+
+type Action = NonNullable<ReturnType<typeof workflowSuccessor>>["action"];
 
 function render(
 	baseline: PackArtifacts,
@@ -78,17 +123,29 @@ function render(
 	rows: Memory[],
 	seed: Memory,
 	next: Memory,
-	action: NonNullable<ReturnType<typeof workflowSuccessor>>["action"],
+	action: Action,
 ) {
 	const { sections } = baseline.trace.assembly;
+	const mixed = seed.narrative || seed.facts;
+	if (!mixed && (next.narrative || next.facts)) return null;
+	const edit = mixed ? correctedObservation(seed, next) : undefined;
+	if (mixed && !edit) return null;
 	const memories = rows.map((row) => {
 		const positions = (["summary", "timeline", "observations"] as const).filter((section) =>
 			sections[section].includes(row.id),
 		);
+		if (row.id === seed.id && edit) return mapping(edit.row, positions, "retained");
 		if (row.id === seed.id && action !== "supplement") return mapping(next, positions, "successor");
 		return mapping(row, positions, "retained");
 	});
 	if (action === "supplement") memories.push(mapping(next, ["observations"], "successor"));
+	const pack = renderMemories(baseline, request, memories);
+	if (!pack) return null;
+	if (!edit) return checkWholeReplacement(baseline, pack, seed, next, action);
+	return matchesStatementEdit(baseline.response.pack_text, pack.pack_text, edit) ? pack : null;
+}
+
+function renderMemories(baseline: PackArtifacts, request: Request, memories: Mapping[]) {
 	const pack = buildLearningShadowPack(baseline, {
 		memories,
 		rendering: { compressionMode: "off" },
@@ -102,10 +159,21 @@ function render(
 			decisions: [],
 		},
 	});
-	if (!pack?.item_ids.includes(next.id)) return null;
-	if (action !== "supplement" && pack.pack_text.includes(seed.body_text)) return null;
+	if (!pack) return null;
 	const budget = baseline.response.metrics.token_budget;
 	if (budget !== null && pack.pack_tokens > budget) return null;
+	return pack;
+}
+
+function checkWholeReplacement(
+	baseline: PackArtifacts,
+	pack: LearningShadowPack,
+	seed: Memory,
+	next: Memory,
+	action: Action,
+) {
+	if (!pack.item_ids.includes(next.id)) return null;
+	if (action !== "supplement" && pack.pack_text.includes(seed.body_text)) return null;
 	const emitted = pack.rendered_items.find((item) => item.id === next.id);
 	if (
 		!emitted?.spans.some(({ start, end }) =>
@@ -156,7 +224,9 @@ function projectWorkflow(
 		const rows = ordinaryRows(baseline, read);
 		if (!rows) return null;
 		const choices = rows.flatMap((seed) => {
-			if (seed.title !== seed.body_text || seed.narrative || seed.facts) return [];
+			if (seed.narrative || seed.facts) {
+				if (select !== localWorkflowSuccessor || !workflowStatement(seed)) return [];
+			} else if (seed.title !== seed.body_text) return [];
 			const candidate = select(
 				store,
 				{
