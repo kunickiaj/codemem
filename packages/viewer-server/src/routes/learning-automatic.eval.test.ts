@@ -27,7 +27,10 @@ import {
 	matchesTaskCapture,
 } from "../../../core/src/learning-attempt-capture.js";
 import * as branchSnapshots from "../../../core/src/learning-branch-snapshots.js";
-import { matchesCheckoutRange as matchesPilotRange } from "../../../core/src/learning-checkout-discovery.js";
+import {
+	gitIdentity,
+	matchesCheckoutRange as matchesPilotRange,
+} from "../../../core/src/learning-checkout-discovery.js";
 import {
 	createCheckoutEvidence,
 	createSessionCheckout,
@@ -42,12 +45,18 @@ import {
 	previewLearningConfirmation,
 	recordLearningConfirmation,
 } from "../../../core/src/learning-confirmation.js";
-import { createLearningConfirmationMaintenance } from "../../../core/src/learning-confirmation-maintenance.js";
+import {
+	createLearningConfirmationMaintenance,
+	createProjectLearningMaintenance,
+} from "../../../core/src/learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "../../../core/src/learning-confirmation-store.js";
 import { beginLearningDelivery } from "../../../core/src/learning-delivery.js";
 import { OfflineTaskRunner, offlineManifest } from "../../../core/src/learning-offline-task.js";
 import { createComparisonPilot } from "../../../core/src/learning-pilot-store.js";
-import { createRecallSupervisor } from "../../../core/src/learning-recall-supervisor.js";
+import {
+	createRecallSupervisor,
+	prepareViewerWorkflowShadow,
+} from "../../../core/src/learning-recall-supervisor.js";
 import {
 	evaluateOfflineTask,
 	previewAttemptScope,
@@ -81,9 +90,14 @@ import * as subscriptions from "../../../core/src/learning-subscription.js";
 import { createSupervisedPilot } from "../../../core/src/learning-supervised.eval.js";
 import { createSupervisedClient } from "../../../core/src/learning-supervised-client.js";
 import { workflowHostFixture } from "../../../core/src/learning-system2-replay.eval.js";
+import { createWorkflowRepository } from "../../../core/src/learning-workflow-fixtures.js";
 import * as workflowReplay from "../../../core/src/learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "../../../core/src/local-identity-switch.js";
-import { resolveGitRepositoryIdentity } from "../../../core/src/project.js";
+import {
+	REPOSITORY_IDENTITY_METADATA_KEY,
+	resolveGitRepositoryIdentity,
+	resolveProject,
+} from "../../../core/src/project.js";
 import { recordContinuation } from "../../../core/test/learning-websocket-recorder.js";
 import { viewerCheckoutShadow } from "../../../opencode-plugin/.opencode/lib/checkout-shadow.js";
 import { __testUtils as injection } from "../../../opencode-plugin/.opencode/lib/runtime.js";
@@ -1900,12 +1914,14 @@ function preserveHttpConstructors() {
 async function listenForRecall(
 	bound: MemoryStore,
 	{
+		workflowShadow,
 		snapshot,
 		checkout,
 		supervisor,
 		client,
 	}: {
 		snapshot?: RuntimeSnapshot;
+		workflowShadow?: Awaited<ReturnType<typeof prepareViewerWorkflowShadow>>;
 		checkout?: Omit<CheckoutShadowOptions, "signal">;
 		supervisor?: Awaited<ReturnType<typeof createRecallSupervisor>>;
 		client?: Awaited<ReturnType<typeof createSupervisedClient>>;
@@ -1917,7 +1933,7 @@ async function listenForRecall(
 	const authority = { getListenerAddress: () => ({ host, address: host, port }) };
 	const lifetime = new AbortController();
 	const app = createApp({
-		supervisedRecall: supervisor?.snapshot,
+		supervisedRecall: workflowShadow ?? supervisor?.snapshot,
 		refreshRecall: supervisor?.refresh,
 		...client?.viewer,
 		...(checkout && { checkoutShadow: { ...checkout, signal: lifetime.signal } }),
@@ -3137,6 +3153,122 @@ async function supervisedTurn(app: ReturnType<typeof createApp>, root: string, s
 	expect(response.status).toBe(200);
 	return response.json();
 }
+
+function rememberWorkflow(root: string, identity: string, value: string) {
+	const session = store.db
+		.prepare("INSERT INTO sessions(started_at,project,metadata_json) VALUES (?,?,?)")
+		.run(
+			new Date().toISOString(),
+			resolveProject(root),
+			JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: identity }),
+		);
+	const text = `CI job shards sets continue-on-error to ${value} in .github/workflows/ci.yml.`;
+	return store.remember(
+		Number(session.lastInsertRowid),
+		"decision",
+		text,
+		text,
+		0.8,
+		[],
+		{ actor_id: store.actorId, visibility: "private" },
+		{ replicate: false },
+	);
+}
+
+async function compareOrdinaryWorkflow(root: string, identity: string) {
+	vi.useFakeTimers();
+	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
+	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
+	const { compare } = mockScheduledComparison("current");
+	const delivery = beginLearningDelivery(store);
+	const offer = readAdaptivePreference();
+	if (!("subscription" in offer) || !offer.subscription || !("consent" in offer.subscription))
+		throw new Error("Missing subscription offer");
+	expect(
+		delivery.preferences({
+			kind: "setAdaptive",
+			enabled: true,
+			binding: offer.binding,
+			consent: offer.subscription.consent,
+		})?.adaptive.enabled,
+	).toBe(true);
+	const worker = createProjectLearningMaintenance(store, {
+		subscriptionComparisons: true,
+		launchDirectory: root,
+	});
+	worker.start();
+	try {
+		const earlier = rememberWorkflow(root, identity, "true");
+		await vi.advanceTimersByTimeAsync(2000);
+		rememberWorkflow(root, identity, "false");
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(compare).toHaveBeenCalledOnce();
+		return earlier;
+	} finally {
+		await worker.stop();
+		vi.useRealTimers();
+	}
+}
+
+it("keeps ordinary Viewer HTTP recall intact when a workflow observer rejects", async () => {
+	vi.useRealTimers();
+	store.close();
+	store = open("ordinary.sqlite");
+	const { root, git, commit } = createWorkflowRepository(directory);
+	commit("false");
+	const controller = new AbortController();
+	const identity = await gitIdentity(root, controller.signal);
+	if (!identity) throw new Error("Missing repository");
+	const earlier = await compareOrdinaryWorkflow(root, identity);
+	const observe = vi.fn(async () => {
+		throw new Error("Observer failed");
+	});
+	const workflowShadow = await prepareViewerWorkflowShadow(
+		store,
+		{
+			root,
+			repository: identity,
+			head: git("rev-parse", "HEAD"),
+			branch: "main",
+			signal: controller.signal,
+		},
+		observe,
+	);
+	if (!workflowShadow) throw new Error("Missing workflow shadow");
+	const listener = await listenForRecall(store, { workflowShadow });
+	try {
+		const session = randomUUID();
+		const attemptId = randomUUID();
+		const url = `http://127.0.0.1:${listener.target.port}`;
+		const response = await fetch(`${url}/api/pack`, {
+			method: "POST",
+			headers: { origin: url, "content-type": "application/json" },
+			body: JSON.stringify({
+				context: "CI job shards true",
+				limit: 1,
+				token_budget: 512,
+				cwd: root,
+				db_path: store.dbPath,
+				identity_target: buildViewerIdentityTarget(),
+				attempt: { source: "opencode", source_session_id: session, attempt_id: attemptId },
+				automatic_context: { source: "opencode", host_session_id: session },
+			}),
+		});
+		expect(response.status).toBe(200);
+		const result = await response.json();
+		expect(result.item_ids).toEqual([earlier]);
+		expect(result.pack_text).toContain("continue-on-error to true");
+		expect(JSON.stringify(result)).not.toContain("continue-on-error to false");
+		expect(observe).toHaveBeenCalledExactlyOnceWith({
+			attemptId,
+			comparisonId: expect.any(String),
+			proofId: expect.any(String),
+		});
+	} finally {
+		controller.abort();
+		await listener.close();
+	}
+}, 15000);
 
 it("rejects an ordinary store before starting a supervised client", async () => {
 	await expect(
