@@ -44,6 +44,10 @@ import {
 } from "./coordinator-managed-transfer-window-schema.js";
 import { nativeBackend } from "./coordinator-owner-enrollment-start-test-fixtures.js";
 import {
+	PROJECT_SPACE_MIGRATION,
+	PROJECT_SPACE_SCHEMA_SQL,
+} from "./coordinator-project-space-schema.js";
+import {
 	SOURCE_ATTACHMENT_MIGRATION_NAME,
 	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 } from "./coordinator-source-attachment-storage.js";
@@ -439,6 +443,26 @@ it("records 0065 only when both drain tables and the active permit index match",
 	db.exec(baseline);
 	expect(names(db)).not.toContain(MANAGED_TRANSFER_DRAIN_MIGRATION);
 	db.exec("DROP TRIGGER fixture_drain_trigger");
+	db.exec(baseline);
+	expect(names(db)).toEqual(baselined.filter((name) => name <= MANAGED_TRANSFER_DRAIN_MIGRATION));
+});
+it("records 0066 only when both Project-to-Space tables and their indexes match", () => {
+	expect(migrationText(PROJECT_SPACE_MIGRATION)).toBe(PROJECT_SPACE_SCHEMA_SQL);
+	const db = chainThrough(MANAGED_TRANSFER_DRAIN_MIGRATION);
+	db.exec(ledger);
+	const baseline = coordinatorAuthStageBaselineSql("current");
+	db.exec(baseline);
+	expect(names(db)).not.toContain(PROJECT_SPACE_MIGRATION);
+	apply(db, PROJECT_SPACE_MIGRATION);
+	db.exec("DROP INDEX coordinator_project_space_changes_from");
+	db.exec(baseline);
+	expect(names(db)).not.toContain(PROJECT_SPACE_MIGRATION);
+	apply(db, PROJECT_SPACE_MIGRATION);
+	db.exec(`CREATE TRIGGER fixture_project_space_trigger BEFORE UPDATE ON coordinator_project_spaces
+		BEGIN SELECT 1; END`);
+	db.exec(baseline);
+	expect(names(db)).not.toContain(PROJECT_SPACE_MIGRATION);
+	db.exec("DROP TRIGGER fixture_project_space_trigger");
 	db.exec(baseline);
 	expect(names(db)).toEqual(baselined);
 });
