@@ -114,6 +114,15 @@ schedules a new search. When an earlier observation joins the queue late,
 reconsider the next 16 IDs in the same repository and opt-in if the earlier
 observation was last edited before the newer one was created.
 
+If word overlap picks an outdated workflow setting, prefer its verified
+successor within the same window. Each step needs a single undisputed
+transition for the same job and branch, checked against Git in the 60 seconds
+before the new observation was captured. Use capture time so a delayed retry
+doesn't change candidates just because the queue paused. An exact statement
+can appear in a fact, the narrative or the entire body. A historical mention
+inside a sentence doesn't qualify. This changes which pair the worker compares.
+It leaves the original rationale and all other facts available for retrieval.
+
 When reading a match, check the current opt-in version and owner, then repeat
 the selection with current access to both sources. If the newer observation
 is no longer eligible, retire it. If the earlier match no longer wins, return

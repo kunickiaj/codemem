@@ -20,23 +20,37 @@ const checkoutOutcome = z.strictObject({
 		.max(512)
 		.regex(/^[^\s\p{Cc}\p{Cf}]+$/u),
 	head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+	checkedAt: z.number().int().nonnegative().optional(),
+	rankingProof: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
 	proofId: z
 		.string()
 		.regex(/^[a-f0-9]{64}$/)
 		.nullable(),
 });
 
-function historicalCheck(raw: string | null) {
+export function readCheckoutOutcome(raw: string | null) {
 	if (!raw) return;
 	try {
 		const result = checkoutOutcome.safeParse(JSON.parse(raw));
 		if (!result.success) return;
-		const { branch, head, proofId } = result.data;
-		return { branch, commit: head.slice(0, 12), matched: proofId !== null };
+		return result.data;
 	} catch {
 		// Invalid optional metadata must not hide the original suggestion.
 		return;
 	}
+}
+
+function historicalCheck(raw: string | null) {
+	const outcome = readCheckoutOutcome(raw);
+	if (!outcome) return;
+	return {
+		branch: outcome.branch,
+		commit: outcome.head.slice(0, 12),
+		matched: outcome.proofId !== null,
+	};
 }
 type Rating = "accurate" | "inaccurate" | "unsure" | "undo";
 export type ComparisonRating = {

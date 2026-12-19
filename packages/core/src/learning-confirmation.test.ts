@@ -23,7 +23,7 @@ import {
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import type { PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
-import { readLocalCandidate } from "./learning-local-candidates.js";
+import { matchesLocalRanking, readLocalCandidate } from "./learning-local-candidates.js";
 import { OfflineTaskRunner } from "./learning-offline-task.js";
 import { openLearningPilotStore } from "./learning-pilot-store.js";
 import { prepareViewerWorkflowShadow } from "./learning-recall-supervisor.js";
@@ -1610,6 +1610,150 @@ it.each([
 		expect(history).not.toHaveBeenCalled();
 		expect(preflight).toHaveBeenCalledOnce();
 	} finally {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	}
+});
+
+const originalSetting = "CI job shards sets continue-on-error to true in .github/workflows/ci.yml.";
+const changedSetting = originalSetting.replace("true", "false");
+const rationale = "We allowed failures to measure flakes during rollout.";
+
+function addRankingObservation(repository: string, mode: string) {
+	const branch = mode === "branch" ? "release/1" : "main";
+	const narrative = mode === "narrative" ? originalSetting : rationale;
+	const facts = [originalSetting];
+	if (mode === "narrative") facts[0] = rationale;
+	if (mode === "history") facts[0] = `Last year: ${originalSetting}`;
+	if (mode === "ambiguous") facts.push(changedSetting);
+	const text =
+		mode === "plain"
+			? originalSetting
+			: [narrative, facts.map((f) => `- ${f}`).join("\n")].join("\n\n");
+	const item = memory({ repository, title: "Revisited shards setting", text });
+	store.db
+		.prepare(
+			"UPDATE sessions SET git_branch=? WHERE id=(SELECT session_id FROM memory_items WHERE id=?)",
+		)
+		.run(branch, item.id);
+	if (mode !== "plain")
+		store.db
+			.prepare("UPDATE memory_items SET narrative=?,facts=? WHERE id=?")
+			.run(narrative, JSON.stringify(facts), item.id);
+	return item;
+}
+
+async function verifiedRankingPair(mode: string) {
+	const { root, commit } = createWorkflowRepository(directory);
+	commit("false");
+	if (mode === "reverted") commit("true");
+	const repository = await gitIdentity(root, new AbortController().signal);
+	if (!repository) throw new Error("Missing repository");
+	const pair = await subscriptionPair(undefined, { directory: root, repository });
+	store.db.prepare("UPDATE sessions SET git_branch='main'").run();
+	const history = vi.spyOn(branchSnapshots, "readLaunchHistory");
+	await vi.advanceTimersByTimeAsync(3000);
+	await history.mock.results[0].value;
+	expect(pair.run).toHaveBeenCalledOnce();
+	return { ...pair, repository, commit, history };
+}
+
+function invalidateRanking(mode: string, repository: string, id: number) {
+	if (mode === "expired") vi.setSystemTime(Date.now() + 60000);
+	if (mode === "erased")
+		store.db.prepare("DELETE FROM learning_source_refs WHERE memory_id=?").run(id);
+	if (mode === "disputed") {
+		const page = reviewLearning(store, {
+			repositoryIdentity: repository,
+			operation: { kind: "list" },
+		});
+		if (!page || !("comparisons" in page) || !page.comparisons) throw new Error("Missing check");
+		const proposal = page.comparisons.proposals[0];
+		expect(
+			reviewLearning(store, {
+				repositoryIdentity: repository,
+				operation: {
+					kind: "rateComparison",
+					id: proposal.id,
+					token: proposal.token,
+					rating: "inaccurate",
+				},
+			}),
+		).toMatchObject({ rating: "inaccurate" });
+	}
+}
+
+it.each([
+	"mixed",
+	"narrative",
+	"plain",
+	"history",
+	"ambiguous",
+	"branch",
+	"expired",
+	"disputed",
+	"erased",
+	"reverted",
+])(
+	"ranks the verified predecessor for a possible revert without changing history: %s",
+	async (mode) => {
+		const { repository, earlier, newer, worker, run, commit } = await verifiedRankingPair(mode);
+		try {
+			invalidateRanking(mode, repository, newer.id);
+			if (mode !== "reverted") commit("true");
+			const latest = addRankingObservation(repository, mode);
+			await vi.advanceTimersByTimeAsync(3000);
+			const preferred = ["mixed", "narrative", "plain"].includes(mode) ? newer : earlier;
+			expect(localCandidates()).toContainEqual({ memory_id: latest.id, earlier_id: preferred.id });
+			expect(run).toHaveBeenCalledTimes(2);
+			expect(store.get(earlier.id)?.body_text).toBe(originalSetting);
+			if (mode === "mixed") expect(store.get(latest.id)?.body_text).toContain(rationale);
+		} finally {
+			await worker.stop();
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+		}
+	},
+);
+
+it("rejects a queued successor when a later observation disputes its predecessor", async () => {
+	const { repository, worker, newer, preflight } = await verifiedRankingPair("plain");
+	try {
+		preflight.mockRejectedValue(new Error("offline"));
+		const queued = addRankingObservation(repository, "plain");
+		await vi.advanceTimersByTimeAsync(3000);
+		const request = { repository, preferenceVersion: 1, memoryId: queued.id };
+		const matches = () =>
+			beginLearningAccess(store, repository).useShadowReads((read) =>
+				matchesLocalRanking(store, read, request, newer.id),
+			);
+		expect(matches()).toBe(true);
+		addWorkflowDispute({ repository, signal: new AbortController().signal }, "competing");
+		expect(matches()).toBe(false);
+		expect(readLocalCandidate(store, request)).toBeNull();
+	} finally {
+		await worker.stop();
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	}
+});
+
+it("follows two verified changes within the window while retaining the rationale", async () => {
+	const { repository, worker, run, commit, history } = await verifiedRankingPair("mixed");
+	try {
+		commit("true");
+		const latest = addRankingObservation(repository, "mixed");
+		await vi.advanceTimersByTimeAsync(3000);
+		await history.mock.results[1].value;
+		const next = memory({ repository, title: "Observe shards again", text: originalSetting });
+		store.db.prepare("UPDATE sessions SET git_branch='main' WHERE git_branch IS NULL").run();
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(localCandidates()).toContainEqual({ memory_id: next.id, earlier_id: latest.id });
+		expect(run).toHaveBeenCalledTimes(3);
+		expect(store.get(latest.id)?.narrative).toBe(rationale);
+		expect(store.get(latest.id)?.body_text).toContain(originalSetting);
+	} finally {
+		await worker.stop();
 		vi.restoreAllMocks();
 		vi.unstubAllEnvs();
 	}
