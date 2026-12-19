@@ -6,6 +6,7 @@ import * as p from "@clack/prompts";
 import {
 	canonicalViewerDbPath,
 	clearLegacySourceTransportPins,
+	createGrantedRecallHost,
 	createLocalRecallHost,
 	holdSelectedSpaces,
 	initDatabase,
@@ -1470,19 +1471,81 @@ type RecallOwner = {
 	) => void | Promise<void>;
 };
 
+type ReleaseRecall = Parameters<RecallOwner["ready"]>[0];
 type ViewerRecall = {
-	options: Pick<import("@codemem/server").AppOptions, "supervisedRecall" | "refreshRecall">;
+	options: Pick<import("@codemem/server").AppOptions, "supervisedRecall" | "refreshRecall"> & {
+		releaseRecall?: (owner: MemoryStore, ...args: Parameters<ReleaseRecall>) => string | undefined;
+	};
 	bound(address: string): void;
 };
 
-/** Only the embedding host can supply authority. Never read it from request or project settings. */
+type GrantedHost = NonNullable<ReturnType<typeof createGrantedRecallHost>>;
+
+/** Only the Viewer that prepared this attempt can release it. */
+export function createSavedViewerRecall(
+	store: MemoryStore,
+	host: string,
+	signal: AbortSignal,
+):
+	| {
+			options: Required<ViewerRecall["options"]>;
+			bound(actual: string): void;
+	  }
+	| undefined {
+	if (signal.aborted || !isLoopbackOnlyHost(host)) return;
+	const root = process.cwd();
+	let listening = false;
+	let active: GrantedHost | undefined;
+	let release: ReleaseRecall | undefined;
+	function retire() {
+		active?.retire();
+		active = undefined;
+		release = undefined;
+	}
+	async function refreshRecall(owner: MemoryStore) {
+		if (!listening || owner !== store || signal.aborted) return;
+		retire();
+		try {
+			const next = createGrantedRecallHost(store, root, signal);
+			if (!next) return;
+			active = next;
+			const prepared = await next.start().catch(() => undefined);
+			if (active !== next) return;
+			if (!prepared || next.signal.aborted) return retire();
+			release = prepared;
+		} catch {
+			// Preference reads can fail while ownership changes. Keep ordinary recall available.
+			retire();
+		}
+	}
+	return {
+		options: {
+			supervisedRecall: () => active?.snapshot(),
+			refreshRecall,
+			releaseRecall(owner, ...args) {
+				if (owner === store && active && !active.signal.aborted && !signal.aborted)
+					return release?.(...args);
+			},
+		},
+		bound(actual: string) {
+			if (signal.aborted || listening || !isLoopbackOnlyHost(actual)) return;
+			listening = true;
+			const unsubscribe = store.onIdentityChanged(retire);
+			signal.addEventListener("abort", unsubscribe, { once: true });
+			void refreshRecall(store);
+		},
+	};
+}
+
+/** Explicit embedding hosts retain their separate authority. */
 export function createViewerRecall(
 	store: MemoryStore,
 	host: string,
 	signal: AbortSignal,
 	owner?: RecallOwner,
 ): ViewerRecall | undefined {
-	if (!owner || signal.aborted || owner.suppression.aborted || !isLoopbackOnlyHost(host)) return;
+	if (!owner) return createSavedViewerRecall(store, host, signal);
+	if (signal.aborted || owner.suppression.aborted || !isLoopbackOnlyHost(host)) return;
 	const failure = new AbortController();
 	const lifetime = AbortSignal.any([signal, owner.suppression, failure.signal]);
 	const recall = createLocalRecallHost(store, process.cwd(), {

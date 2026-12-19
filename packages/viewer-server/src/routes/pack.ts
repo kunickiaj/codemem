@@ -24,6 +24,7 @@ import {
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import * as z from "zod";
+import { type ViewerAuthorityOptions, viewerListenerReach } from "../viewer-authority.js";
 import type { CheckoutSnapshot } from "./checkout-attempts.js";
 import { currentIdentityTarget, validateViewerTarget } from "./target-validation.js";
 
@@ -604,25 +605,80 @@ function ledgerFields(
 	};
 }
 
-export function packTransportRoutes(
-	getStore: StoreFactory,
-	options: { capabilities?: readonly string[]; checkout?: CheckoutSnapshot } = {},
-) {
+export type PackRelease = (
+	store: MemoryStore,
+	session: string,
+	attempt: string,
+	digest: string,
+) => string | undefined;
+const releaseRequest = z.strictObject({
+	db_path: z.string().min(1),
+	identity_target: z.record(z.string(), z.unknown()),
+	release: z.strictObject({
+		session_id: z.string().min(1).max(MAX_METADATA_FIELD_CHARS),
+		attempt_id: z.string().min(1).max(MAX_METADATA_FIELD_CHARS),
+		ordinary_digest: z.string().regex(/^[a-f0-9]{64}$/),
+	}),
+});
+type PackOptions = {
+	capabilities?: readonly string[];
+	checkout?: CheckoutSnapshot;
+	authority?: ViewerAuthorityOptions;
+	release?: PackRelease;
+};
+
+// Finalize the existing attempt without retrieving, recording or caching a second pack.
+function releasePack(c: Context, getStore: StoreFactory, options: PackOptions, body: unknown) {
+	c.header("Cache-Control", "no-store");
+	if (
+		!options.release ||
+		!options.authority ||
+		viewerListenerReach(options.authority, { requireBoundAddress: true }) !== "this_machine" ||
+		c.req.header("Origin") !== undefined ||
+		c.req.header("Sec-Fetch-Site") !== undefined ||
+		c.req.header("Content-Type")?.split(";")[0]?.trim() !== "application/json"
+	)
+		return c.body(null, 403);
+	const request = releaseRequest.safeParse(body);
+	if (!request.success) return c.json(invalidRequest("invalid pack release"), 400);
+	try {
+		const store = getStore();
+		const target = validateViewerTarget(store, request.data, {
+			requireCurrentIdentity: true,
+			requirePairedTargets: true,
+		});
+		if (!target.ok) return c.json(target.body, target.status);
+		if (c.req.raw.signal.aborted) return c.body(null, 204);
+		const { session_id, attempt_id, ordinary_digest } = request.data.release;
+		const text = options.release(store, session_id, attempt_id, ordinary_digest);
+		if (text) return c.json({ pack_text: text });
+	} catch {
+		// Permission or evidence may change between retrieval and handoff.
+	}
+	return c.body(null, 204);
+}
+
+function packRequestError(c: Context, reason: string) {
+	if (reason.startsWith("request body contains unsupported field:"))
+		return c.json(viewerContractUnsupported(), 409);
+	return c.json(invalidRequest(reason), 400);
+}
+
+export function packTransportRoutes(getStore: StoreFactory, options: PackOptions = {}) {
 	const app = new Hono();
 	const capabilities = options.capabilities ?? [];
 
 	app.get("/api/prompt-pack-profile", (c) => handleProfileRequest(c, getStore, capabilities));
 
 	app.post("/api/pack", async (c) => {
+		// Taking a new snapshot retires the previous attempt before JSON parsing.
+		if (c.req.header("X-Codemem-Pack") === "release")
+			return releasePack(c, getStore, options, await c.req.json().catch(() => INVALID_JSON));
 		const snapshot = snapshotCheckout(options.checkout);
 		const parsed = await c.req.json().catch(() => INVALID_JSON);
 		if (parsed === INVALID_JSON) return c.json(invalidRequest("invalid json body"), 400);
 		const request = validatePackRequest(parsed);
-		if (typeof request === "string") {
-			if (request.startsWith("request body contains unsupported field:"))
-				return c.json(viewerContractUnsupported(), 409);
-			return c.json(invalidRequest(request), 400);
-		}
+		if (typeof request === "string") return packRequestError(c, request);
 		try {
 			const store = getStore();
 			const target = validateViewerTarget(store, parsed, { requireCurrentIdentity: true });
