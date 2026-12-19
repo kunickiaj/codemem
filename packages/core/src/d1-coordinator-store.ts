@@ -4359,7 +4359,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			}
 		}
 		const now = nowISO();
-		const write = membershipGrantStatement(normalized, { effectId, now });
+		const write = membershipGrantStatement(normalized, { effectId, now }, scope);
 		await runLegacyMembershipBatch(this.db, normalized.scopeId, verdict, [
 			this.db.prepare(write.sql).bind(...write.values),
 			prepareGrantEffectReceipt(this.db, {

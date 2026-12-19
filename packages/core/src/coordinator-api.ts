@@ -97,6 +97,7 @@ import {
 	registerCoordinatorRelayAdmissionRoute,
 } from "./coordinator-relay-admission-route.js";
 import { type CoordinatorRelayInfo, relayInfoByGroup } from "./coordinator-relay-info.js";
+import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
 import { scopeAuthorizationResponse } from "./coordinator-scope-authorization-response.js";
 import type {
 	CoordinatorBootstrapGrantAuthorizationError,
@@ -997,13 +998,6 @@ async function authorizeScopeGroupMember(
 	return { auth, response: rateLimitedResponse(c, String(auth.enrollment.device_id), true) };
 }
 
-function activeCurrentMembership(
-	membership: CoordinatorScopeMembership,
-	scope: CoordinatorScope,
-): boolean {
-	return membership.status === "active" && membership.membership_epoch >= scope.membership_epoch;
-}
-
 /**
  * Membership reads renew a transitioned group's transfer window, so no cache
  * may keep one, and each answer echoes the nonce its verified request signed.
@@ -1038,7 +1032,10 @@ async function scopeCatalogueResponse(
 		const items = scopes.filter((scope) => {
 			if (scope.status !== "active") return false;
 			const membership = membershipByScope.get(scope.scope_id);
-			return Boolean(membership && activeCurrentMembership(membership, scope));
+			// A membership granted under another group, coordinator or manifest stays
+			// behind when the Space moves. List the Space only under the binding that
+			// the member authorization route would also accept.
+			return Boolean(membership && isCurrentScopeMember(scope, membership));
 		});
 		// Catalogue version describes discovery format only, never member/key authority.
 		return c.json({ version: 1, items, request_nonce: nonce });
