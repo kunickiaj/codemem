@@ -139,9 +139,11 @@ async function auditLosses(pilot: Pilot, ask: Ask) {
 	}
 }
 
-export async function conductOfflineReview(input: unknown, ask: Ask) {
-	const inputHash = digest(input);
-	const pilot = createSupervisedPilot(input);
+type FollowUps = Parameters<typeof createSupervisedPilot>[1];
+
+export async function conductOfflineReview(input: unknown, ask: Ask, followUps: FollowUps = []) {
+	const inputHash = digest([input, followUps]);
+	const pilot = createSupervisedPilot(input, followUps);
 	for (const [index, card] of pilot.cards.entries()) {
 		pilot.record(await gradeCard(ask, card, `${index + 1}/${pilot.cards.length}`));
 	}
@@ -149,15 +151,15 @@ export async function conductOfflineReview(input: unknown, ask: Ask) {
 	return { format, inputHash, report: pilot.finish() };
 }
 
-export function verifyOfflineReview(input: unknown, artifact: unknown) {
+export function verifyOfflineReview(input: unknown, artifact: unknown, followUps: FollowUps = []) {
 	const saved = z
 		.strictObject({
 			format: z.literal(format),
-			inputHash: z.literal(digest(input)),
+			inputHash: z.literal(digest([input, followUps])),
 			report: z.unknown(),
 		})
 		.parse(artifact);
-	return reproducePilot(input, saved.report);
+	return reproducePilot(input, saved.report, followUps);
 }
 
 async function main() {

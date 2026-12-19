@@ -128,7 +128,7 @@ it("collects blinded grades before audits and reproduces the serialized review",
 		/Removal |Grades sealed|baseline|adaptive|batch/,
 	);
 	expect(prompts.at(-1)).toContain(`Source 1, [0, ${old.length})`);
-	expect(verifyOfflineReview(tasks, saved).verdict).toBe("GO");
+	expect(verifyOfflineReview(tasks, saved).reasons).toEqual(["incomplete_evidence"]);
 	expect(() => verifyOfflineReview([{ ...tasks[0], prompt: "Changed" }], saved)).toThrow();
 	const changed = structuredClone(saved);
 	changed.report.results.adaptive.useful = 0;
@@ -213,7 +213,7 @@ it("shows task context and titles but grades each distinct statement once per ca
 	const report = verifyOfflineReview([row], JSON.parse(JSON.stringify(result)));
 	expect(report.results.baseline).toMatchObject({ items: 4, obsolete: 1, useful: 1, unknown: 0 });
 	expect(report.results.adaptive).toMatchObject({ items: 1, useful: 1, suppressions: 3 });
-	expect(report.verdict).toBe("GO");
+	expect(report.reasons).toEqual(["incomplete_evidence"]);
 });
 
 it("does not reward removing only a duplicate obsolete statement", async () => {
@@ -310,7 +310,7 @@ it("grades two claims in one retained memory and audits only the removed passage
 	]);
 	pilot.recordAudit({ id: audit.id, suppressions: ["verified"] });
 	const report = pilot.finish();
-	expect(report.verdict).toBe("GO");
+	expect(report.reasons).toEqual(["incomplete_evidence"]);
 	expect(report.results.baseline).toMatchObject({
 		useful: 1,
 		obsolete: 1,
@@ -320,7 +320,7 @@ it("grades two claims in one retained memory and audits only the removed passage
 	expect(report.results.adaptive).toMatchObject({ useful: 2, suppressions: 1 });
 	const saved = JSON.parse(JSON.stringify(report));
 	expect(reproducePilot([row], saved)).toEqual(report);
-	saved.verdict = "NO GO";
+	saved.verdict = "GO";
 	expect(() => reproducePilot([row], saved)).toThrow("Pilot report mismatch");
 	expect(run([row]).reasons).toEqual(["incomplete_evidence"]);
 });

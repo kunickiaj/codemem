@@ -386,6 +386,12 @@ Count corrections after the first as repeats for that claim across attempts
 in the same session. Duplicate events or ambiguous links leave the count
 unknown. A handoff does not show that a model used the claim.
 
+Supervised replay freezes the project, claim, review deadline and attempt
+IDs for each arm before grading. The offline review functions take the
+reviewed windows separately and bind them to the exact task and arm.
+They ignore supplied repeat counts on replay tasks. Verification requires
+the same evidence. Blinded cards and saved reports omit the ledger rows.
+
 After release, evaluate whether System 1 can classify routine cases and
 route uncertain or conflicting evidence to System 2. If System 1 is absent,
 disabled or unavailable, go directly to System 2. Neither model can relax
