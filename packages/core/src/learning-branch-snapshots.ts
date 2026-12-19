@@ -6,6 +6,7 @@ import { parseDocument } from "yaml";
 import { absent, gitIdentity } from "./learning-checkout-discovery.js";
 import type { BranchHistory } from "./learning-comparison-verification.js";
 import { nodePin, nodePinFiles } from "./learning-node-pin.js";
+import { shardScheduleFact } from "./learning-shard-schedule.js";
 import { resolveProjectRoot } from "./project.js";
 
 const workflow = ".github/workflows/ci.yml";
@@ -25,15 +26,23 @@ type Pin = {
 function workflowFacts(text: string): Snapshot["facts"] {
 	const doc = parseDocument(text, { strict: true, uniqueKeys: true });
 	if (doc.errors.length || doc.warnings.length) return [];
-	let jobs: unknown;
+	let definition: unknown;
 	try {
-		jobs = doc.toJS({ maxAliasCount: 0 })?.jobs;
+		definition = doc.toJS({ maxAliasCount: 0 });
 	} catch {
 		// Keep an explicit gap in history without expanding aliases or losing later facts.
 		return [];
 	}
+	if (!definition || typeof definition !== "object" || !("jobs" in definition)) return [];
+	return jobFacts(definition);
+}
+
+function jobFacts(definition: { jobs: unknown }): Snapshot["facts"] {
+	const { jobs } = definition;
 	if (!jobs || typeof jobs !== "object" || Array.isArray(jobs)) return [];
 	const facts = [];
+	const schedule = shardScheduleFact(definition);
+	if (schedule) facts.push(schedule);
 	for (const [name, job] of Object.entries(jobs)) {
 		if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name) || !job || typeof job !== "object") continue;
 		if (!Object.hasOwn(job, "continue-on-error")) continue;
