@@ -97,7 +97,9 @@ function HistoricalCheck({ item }: { item: Comparison }) {
 	if (item.kind !== "supersedes") return null;
 	if (!item.checkout) return <p>No Git check recorded.</p>;
 	const { branch, commit, matched } = item.checkout;
-	const result = matched ? "Git history shows this change" : "Git history was inconclusive";
+	const result = matched
+		? "Git history confirms the workflow setting changed"
+		: "Git history was inconclusive";
 	return (
 		<p>
 			{result} on <bdi>{branch}</bdi> at <code>{commit}</code>.

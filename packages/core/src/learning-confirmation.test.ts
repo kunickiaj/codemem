@@ -1274,25 +1274,31 @@ async function subscriptionPair(
 			consent: offered.subscription.consent,
 		})?.adaptive.enabled,
 	).toBe(true);
-	const earlier = checkout?.observation
-		? addRankingObservation(checkout.repository, checkout.observation)
-		: memory({
-				repository: checkout?.repository,
-				title:
-					checkout && "CI job shards sets continue-on-error to true in .github/workflows/ci.yml.",
-				text: checkout
-					? "CI job shards sets continue-on-error to true in .github/workflows/ci.yml."
-					: "Check cobalt compiler flags on Linux.",
-			});
+	const earlier =
+		checkout?.observation && checkout.observation !== "plain-seed"
+			? addRankingObservation(checkout.repository, checkout.observation)
+			: memory({
+					repository: checkout?.repository,
+					title:
+						checkout && "CI job shards sets continue-on-error to true in .github/workflows/ci.yml.",
+					text: checkout
+						? "CI job shards sets continue-on-error to true in .github/workflows/ci.yml."
+						: "Check cobalt compiler flags on Linux.",
+				});
 	memory({ repository: OTHER, text: "Private cobalt compiler flags." });
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(preflight).not.toHaveBeenCalled();
+	const mixedNext = checkout?.observation === "plain-seed" || checkout?.observation === "both";
 	const newer = memory({
 		repository: checkout?.repository,
-		text: checkout
-			? "CI job shards sets continue-on-error to false in .github/workflows/ci.yml."
-			: "Check cobalt compiler flags on macOS.",
+		text: checkout ? changedSetting : "Check cobalt compiler flags on macOS.",
 	});
+	if (mixedNext) {
+		const extra = "Unrelated successor details.";
+		store.db
+			.prepare("UPDATE memory_items SET narrative=?,facts=?,body_text=? WHERE id=?")
+			.run(extra, JSON.stringify([changedSetting]), `${extra}\n\n- ${changedSetting}`, newer.id);
+	}
 	return { worker, preflight, run, earlier, newer };
 }
 
@@ -1624,7 +1630,20 @@ const changedSetting = originalSetting.replace("true", "false");
 const rationale = "We allowed failures to measure flakes during rollout.";
 const otherFact = "The report is retained for seven days.";
 
-it.each(["fact", "narrative", "history", "ambiguous", "quoted"])(
+it("keeps a plain seed when a whole replacement would import unrelated successor details", async () => {
+	const { pin, controller, earlier, assemble } = await ordinaryWorkflowFixture("plain-seed");
+	try {
+		const baseline = await assemble();
+		expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
+		const project = await prepareLocalWorkflowShadow(store, pin);
+		if (!project) throw new Error("Missing projection");
+		expect(project(baseline)).toBeNull();
+	} finally {
+		controller.abort();
+	}
+});
+
+it.each(["fact", "narrative", "history", "ambiguous", "quoted", "both", "title"])(
 	"projects only a verified statement from a structured observation: %s",
 	async (mode) => {
 		const { pin, controller, earlier, newer, assemble } = await ordinaryWorkflowFixture(mode);
@@ -1638,7 +1657,8 @@ it.each(["fact", "narrative", "history", "ambiguous", "quoted"])(
 			const project = await prepareLocalWorkflowShadow(store, pin);
 			if (!project) throw new Error("Missing projection");
 			const result = project(baseline);
-			if (mode === "fact" || mode === "narrative" || mode === "quoted") {
+			if (["fact", "narrative", "quoted", "both"].includes(mode)) {
+				expect(result?.pack.pack_text).not.toContain("Unrelated successor details.");
 				expect(result?.pack.pack_text).toBe(
 					text
 						.replaceAll(`- ${originalSetting}`, `- Current [${newer.id}]: ${changedSetting}`)
@@ -1668,12 +1688,17 @@ function addRankingObservation(repository: string, mode: string) {
 	if (mode === "history") facts[0] = `Last year: ${originalSetting}`;
 	if (mode === "ambiguous") facts.push(changedSetting);
 	if (mode === "quoted") facts.push(`Last year: ${originalSetting}`);
-	if (["fact", "narrative", "history", "ambiguous", "quoted"].includes(mode)) facts.push(otherFact);
+	if (["fact", "narrative", "history", "ambiguous", "quoted", "both", "title"].includes(mode))
+		facts.push(otherFact);
 	const text =
 		mode === "plain"
 			? originalSetting
 			: [narrative, facts.map((f) => `- ${f}`).join("\n")].join("\n\n");
-	const item = memory({ repository, title: "Revisited shards setting", text });
+	const item = memory({
+		repository,
+		title: mode === "title" ? originalSetting : "Revisited shards setting",
+		text,
+	});
 	store.db
 		.prepare(
 			"UPDATE sessions SET git_branch=? WHERE id=(SELECT session_id FROM memory_items WHERE id=?)",
@@ -1802,7 +1827,7 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
-it.each(["changed", "reverted", "foreign", "detached", "opt-out", "edited"])(
+it.each(["changed", "reverted", "foreign", "detached", "opt-out", "edited", "both", "history"])(
 	"checks completed suggestions against the launch checkout: %s",
 	async (scenario) => {
 		const { root, git, commit } = createWorkflowRepository(directory);
@@ -1814,6 +1839,7 @@ it.each(["changed", "reverted", "foreign", "detached", "opt-out", "edited"])(
 		const { worker, preflight, earlier } = await subscriptionPair(undefined, {
 			directory: root,
 			repository: scenario === "foreign" ? `${OTHER}-checkout` : repository,
+			observation: ["both", "history"].includes(scenario) ? scenario : undefined,
 		});
 		const original = branchSnapshots.readLaunchHistory;
 		const history = vi
@@ -1849,14 +1875,15 @@ it.each(["changed", "reverted", "foreign", "detached", "opt-out", "edited"])(
 			const result = JSON.parse(String(outcome()));
 			expect(result.head).toBe(git("rev-parse", "HEAD"));
 			expect(result.branch).toBe("main");
-			if (scenario === "changed") expect(result.proofId).toMatch(/^[a-f0-9]{64}$/);
+			const matched = ["changed", "both"].includes(scenario);
+			if (matched) expect(result.proofId).toMatch(/^[a-f0-9]{64}$/);
 			else expect(result.proofId).toBeNull();
 			const list = () =>
 				reviewLearning(store, { repositoryIdentity: repository, operation: { kind: "list" } });
 			expect(list()).toHaveProperty("comparisons.proposals.0.checkout", {
 				branch: "main",
 				commit: result.head.slice(0, 12),
-				matched: scenario === "changed",
+				matched,
 			});
 			store.db.prepare("UPDATE project_learning_comparisons SET checkout_outcome=?").run("{");
 			expect(list()).toMatchObject({ comparisons: { proposals: [{ kind: "supersedes" }] } });

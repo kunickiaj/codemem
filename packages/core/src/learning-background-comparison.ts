@@ -99,15 +99,14 @@ async function checkCheckout(
 			newer.created_at <= earlier.created_at
 		)
 			return;
-		const proofId = transition(pin, earlier.body_text, newer.body_text);
 		const before = workflowStatement(earlier);
 		const after = workflowStatement(newer);
-		const rankingProof = before && after && transition(pin, before.body, after.body);
+		const proofId = before && after ? transition(pin, before.body, after.body) : null;
 		const outcome = JSON.stringify({
 			branch: pin.branch,
 			head: pin.head,
 			proofId,
-			...(rankingProof && { rankingProof, checkedAt: Date.now() }),
+			...(proofId && { checkedAt: Date.now() }),
 		});
 		store.db
 			.prepare(`UPDATE project_learning_comparisons SET checkout_outcome=?

@@ -21,10 +21,6 @@ const checkoutOutcome = z.strictObject({
 		.regex(/^[^\s\p{Cc}\p{Cf}]+$/u),
 	head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
 	checkedAt: z.number().int().nonnegative().optional(),
-	rankingProof: z
-		.string()
-		.regex(/^[a-f0-9]{64}$/)
-		.optional(),
 	proofId: z
 		.string()
 		.regex(/^[a-f0-9]{64}$/)
