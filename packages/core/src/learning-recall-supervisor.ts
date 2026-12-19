@@ -216,6 +216,35 @@ export async function createRecallSupervisor(
 	}: { schedule?: Schedule; suppression?: AbortSignal } = {},
 ) {
 	const { read, refresh } = await prepareHost(store, root, signal, schedule, workflow);
+	return { ...releaseChannel(store, root, read, suppression), refresh };
+}
+
+/** Explicit host only. A comparison grant never substitutes for suppression permission. */
+export async function prepareLocalWorkflowRelease(
+	store: PackDeliveryStore,
+	pin: Parameters<typeof prepareLocalWorkflowShadow>[1],
+	suppression: AbortSignal,
+) {
+	if (suppression.aborted) return;
+	const { root, repository, signal } = pin;
+	const project = await prepareLocalWorkflowShadow(store, pin);
+	if (!project || signal.aborted || suppression.aborted) return;
+	const replay = {
+		current: () => !signal.aborted && !suppression.aborted,
+		bind({ context, attemptId }: Request) {
+			const evaluate = beginWorkflowAttempt(store, context, attemptId, repository);
+			return (pack: PackArtifacts) => evaluate(pack, () => project(pack));
+		},
+	};
+	return releaseChannel(store, root, () => replay, suppression);
+}
+
+function releaseChannel(
+	store: PackDeliveryStore,
+	root: string,
+	read: Awaited<ReturnType<typeof prepareHost>>["read"],
+	suppression?: AbortSignal,
+) {
 	let generation = 0;
 	let pending:
 		| { session: string; ordinary: string; project: () => Projection | undefined }
@@ -235,9 +264,7 @@ export async function createRecallSupervisor(
 				return;
 			const compare = replay.bind(request);
 			return (result: RetrievalLedgerWriteOutcome, artifacts: PackArtifacts) => {
-				if (!result.ok || !result.value.inserted || !current()) return;
-				const { attempt } = result.value;
-				if (attempt.attemptId !== attemptId || attempt.sourceSessionId !== sessionID) return;
+				if (!insertedAttempt(result, attemptId, sessionID) || !current()) return;
 				pending = {
 					session: sessionID,
 					ordinary: artifacts.response.pack_text.trim(),
@@ -257,7 +284,7 @@ export async function createRecallSupervisor(
 		if (!turn || turn.session !== session) return;
 		return releases.select(turn.ordinary, turn.project);
 	}
-	return { snapshot, select, refresh, diagnostics: releases.diagnostics };
+	return { snapshot, select, diagnostics: releases.diagnostics };
 }
 
 function trackReleases(suppression?: AbortSignal) {

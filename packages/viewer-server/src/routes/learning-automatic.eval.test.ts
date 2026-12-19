@@ -55,6 +55,7 @@ import { OfflineTaskRunner, offlineManifest } from "../../../core/src/learning-o
 import { createComparisonPilot } from "../../../core/src/learning-pilot-store.js";
 import {
 	createRecallSupervisor,
+	prepareLocalWorkflowRelease,
 	prepareViewerWorkflowShadow,
 } from "../../../core/src/learning-recall-supervisor.js";
 import {
@@ -3210,7 +3211,7 @@ async function compareOrdinaryWorkflow(root: string, identity: string) {
 	}
 }
 
-it("keeps ordinary Viewer HTTP recall intact when a workflow observer rejects", async () => {
+async function ordinaryViewerWorkflow() {
 	vi.useRealTimers();
 	store.close();
 	store = open("ordinary.sqlite");
@@ -3220,45 +3221,95 @@ it("keeps ordinary Viewer HTTP recall intact when a workflow observer rejects", 
 	const identity = await gitIdentity(root, controller.signal);
 	if (!identity) throw new Error("Missing repository");
 	const earlier = await compareOrdinaryWorkflow(root, identity);
+	const pin = {
+		root,
+		repository: identity,
+		head: git("rev-parse", "HEAD"),
+		branch: "main",
+		signal: controller.signal,
+	};
+	return { pin, controller, earlier, commit };
+}
+
+async function ordinaryWorkflowRequest(port: number, root: string, earlier: number) {
+	const session = randomUUID();
+	const attemptId = randomUUID();
+	const url = `http://127.0.0.1:${port}`;
+	const response = await fetch(`${url}/api/pack`, {
+		method: "POST",
+		headers: { origin: url, "content-type": "application/json" },
+		body: JSON.stringify({
+			context: "CI job shards true",
+			limit: 1,
+			token_budget: 512,
+			cwd: root,
+			db_path: store.dbPath,
+			identity_target: buildViewerIdentityTarget(),
+			attempt: { source: "opencode", source_session_id: session, attempt_id: attemptId },
+			automatic_context: { source: "opencode", host_session_id: session },
+		}),
+	});
+	expect(response.status).toBe(200);
+	const result = await response.json();
+	expect(result.item_ids).toEqual([earlier]);
+	expect(result.pack_text).toContain("continue-on-error to true");
+	expect(JSON.stringify(result)).not.toContain("continue-on-error to false");
+	return { session, attemptId, text: result.pack_text.trim() };
+}
+
+it.each(["current", "digest", "session", "checkout", "opt-out", "revoked", "stop", "new turn"])(
+	"rechecks ordinary Viewer guidance before local release: %s",
+	async (mode) => {
+		const { pin, controller, earlier, commit } = await ordinaryViewerWorkflow();
+		const suppression = new AbortController();
+		const release = await prepareLocalWorkflowRelease(store, pin, suppression.signal);
+		if (!release) throw new Error("Missing prepared release");
+		const listener = await listenForRecall(store, { workflowShadow: release.snapshot });
+		try {
+			const { session, text } = await ordinaryWorkflowRequest(
+				listener.target.port,
+				pin.root,
+				earlier,
+			);
+			if (mode === "session") {
+				expect(release.select(randomUUID())).toBeUndefined();
+				expect(release.select(session)).toBeUndefined();
+				return;
+			}
+			const turn = release.select(session);
+			if (!turn) throw new Error("Missing selection");
+			expect(release.select(session)).toBeUndefined();
+			const digest = createHash("sha256").update(`[codemem context]\n${text}`).digest("hex");
+			if (mode === "checkout") commit("true");
+			if (mode === "opt-out") setAdaptivePreference({ enabled: false });
+			if (mode === "revoked") suppression.abort();
+			if (mode === "stop") controller.abort();
+			if (mode === "new turn") release.snapshot();
+			const replacement = turn.release(mode === "digest" ? "wrong" : digest);
+			if (mode === "current") {
+				expect(replacement).toContain("continue-on-error to false");
+				expect(replacement).not.toContain("continue-on-error to true");
+			} else expect(replacement).toBeUndefined();
+			expect(turn.release(digest)).toBeUndefined();
+			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
+		} finally {
+			controller.abort();
+			await listener.close();
+		}
+	},
+	15000,
+);
+
+it("keeps ordinary Viewer HTTP recall intact when a workflow observer rejects", async () => {
+	const { pin, controller, earlier } = await ordinaryViewerWorkflow();
 	const observe = vi.fn(async () => {
 		throw new Error("Observer failed");
 	});
-	const workflowShadow = await prepareViewerWorkflowShadow(
-		store,
-		{
-			root,
-			repository: identity,
-			head: git("rev-parse", "HEAD"),
-			branch: "main",
-			signal: controller.signal,
-		},
-		observe,
-	);
+	const workflowShadow = await prepareViewerWorkflowShadow(store, pin, observe);
 	if (!workflowShadow) throw new Error("Missing workflow shadow");
 	const listener = await listenForRecall(store, { workflowShadow });
 	try {
-		const session = randomUUID();
-		const attemptId = randomUUID();
-		const url = `http://127.0.0.1:${listener.target.port}`;
-		const response = await fetch(`${url}/api/pack`, {
-			method: "POST",
-			headers: { origin: url, "content-type": "application/json" },
-			body: JSON.stringify({
-				context: "CI job shards true",
-				limit: 1,
-				token_budget: 512,
-				cwd: root,
-				db_path: store.dbPath,
-				identity_target: buildViewerIdentityTarget(),
-				attempt: { source: "opencode", source_session_id: session, attempt_id: attemptId },
-				automatic_context: { source: "opencode", host_session_id: session },
-			}),
-		});
-		expect(response.status).toBe(200);
-		const result = await response.json();
-		expect(result.item_ids).toEqual([earlier]);
-		expect(result.pack_text).toContain("continue-on-error to true");
-		expect(JSON.stringify(result)).not.toContain("continue-on-error to false");
+		const { attemptId } = await ordinaryWorkflowRequest(listener.target.port, pin.root, earlier);
 		expect(observe).toHaveBeenCalledExactlyOnceWith({
 			attemptId,
 			comparisonId: expect.any(String),
