@@ -22,6 +22,19 @@ export async function createSupervisedClient(
 		suppression: options.suppression,
 	});
 	signal.throwIfAborted();
+	return {
+		viewer: { supervisedRecall: supervisor.snapshot, refreshRecall: supervisor.refresh },
+		exchange: createRecorderExchange(supervisor, root, signal),
+		diagnostics: supervisor.diagnostics,
+	};
+}
+
+/** Private loopback recorder only. The host supplies an already authorized selection source. */
+export function createRecorderExchange(
+	supervisor: Pick<Supervisor, "select">,
+	root: string,
+	signal: AbortSignal,
+) {
 	let pending:
 		| {
 				session: string;
@@ -61,9 +74,5 @@ export async function createSupervisedClient(
 		pending = { session, ticket: randomUUID(), turn };
 		return { ticket: pending.ticket };
 	}
-	return {
-		viewer: { supervisedRecall: supervisor.snapshot, refreshRecall: supervisor.refresh },
-		exchange,
-		diagnostics: supervisor.diagnostics,
-	};
+	return exchange;
 }

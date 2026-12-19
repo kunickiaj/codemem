@@ -247,19 +247,24 @@ export async function prepareLocalWorkflowShadow(store: PackDeliveryStore, pin: 
 			return version && currentComparisonSubscription(store, version) ? version : null;
 		});
 		if (!preferenceVersion) return null;
-		const project = await prepareProjection(
-			store,
-			{ ...pin, preferenceVersion, grant: pin.signal },
-			localWorkflowSuccessor,
-		);
+		const request = { ...pin, preferenceVersion, grant: pin.signal };
+		const project = await prepareProjection(store, request, localWorkflowSuccessor);
 		if (!project) return null;
-		return (baseline: PackArtifacts) => {
+		const current = () => {
+			try {
+				return currentPreference(store, request) && store.hasCurrentIdentity();
+			} catch {
+				return false;
+			}
+		};
+		const evaluate = (baseline: PackArtifacts) => {
 			try {
 				return store.hasCurrentIdentity() ? project(baseline) : null;
 			} catch {
 				return null;
 			}
 		};
+		return Object.assign(evaluate, { current });
 	} catch {
 		return null;
 	}

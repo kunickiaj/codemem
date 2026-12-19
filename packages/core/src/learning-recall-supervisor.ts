@@ -230,13 +230,22 @@ export async function prepareLocalWorkflowRelease(
 	const project = await prepareLocalWorkflowShadow(store, pin);
 	if (!project || signal.aborted || suppression.aborted) return;
 	const replay = {
-		current: () => !signal.aborted && !suppression.aborted,
+		current: () => !suppression.aborted && project.current(),
 		bind({ context, attemptId }: Request) {
 			const evaluate = beginWorkflowAttempt(store, context, attemptId, repository);
 			return (pack: PackArtifacts) => evaluate(pack, () => project(pack));
 		},
 	};
-	return releaseChannel(store, root, () => replay, suppression);
+	const channel = releaseChannel(store, root, () => replay, suppression);
+	return {
+		...channel,
+		select(session: string) {
+			if (replay.current()) return channel.select(session);
+			// Retire any outstanding turn even if the preference later changes back.
+			channel.snapshot();
+			return;
+		},
+	};
 }
 
 function releaseChannel(

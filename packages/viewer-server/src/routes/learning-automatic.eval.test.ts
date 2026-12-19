@@ -89,7 +89,10 @@ import {
 } from "../../../core/src/learning-shadow-replay.js";
 import * as subscriptions from "../../../core/src/learning-subscription.js";
 import { createSupervisedPilot } from "../../../core/src/learning-supervised.eval.js";
-import { createSupervisedClient } from "../../../core/src/learning-supervised-client.js";
+import {
+	createRecorderExchange,
+	createSupervisedClient,
+} from "../../../core/src/learning-supervised-client.js";
 import { workflowHostFixture } from "../../../core/src/learning-system2-replay.eval.js";
 import { createWorkflowRepository } from "../../../core/src/learning-workflow-fixtures.js";
 import * as workflowReplay from "../../../core/src/learning-workflow-replay.js";
@@ -3155,12 +3158,12 @@ async function supervisedTurn(app: ReturnType<typeof createApp>, root: string, s
 	return response.json();
 }
 
-function rememberWorkflow(root: string, identity: string, value: string) {
+function rememberWorkflow(project: string | null, identity: string, value: string) {
 	const session = store.db
 		.prepare("INSERT INTO sessions(started_at,project,metadata_json) VALUES (?,?,?)")
 		.run(
 			new Date().toISOString(),
-			resolveProject(root),
+			project,
 			JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: identity }),
 		);
 	const text = `CI job shards sets continue-on-error to ${value} in .github/workflows/ci.yml.`;
@@ -3176,7 +3179,11 @@ function rememberWorkflow(root: string, identity: string, value: string) {
 	);
 }
 
-async function compareOrdinaryWorkflow(root: string, identity: string) {
+async function compareOrdinaryWorkflow(
+	root: string,
+	identity: string,
+	project = resolveProject(root),
+) {
 	vi.useFakeTimers();
 	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "claude_sidecar");
 	vi.stubEnv("CODEMEM_CLAUDE_COMMAND", "claude");
@@ -3199,9 +3206,9 @@ async function compareOrdinaryWorkflow(root: string, identity: string) {
 	});
 	worker.start();
 	try {
-		const earlier = rememberWorkflow(root, identity, "true");
+		const earlier = rememberWorkflow(project, identity, "true");
 		await vi.advanceTimersByTimeAsync(2000);
-		rememberWorkflow(root, identity, "false");
+		rememberWorkflow(project, identity, "false");
 		await vi.advanceTimersByTimeAsync(3000);
 		expect(compare).toHaveBeenCalledOnce();
 		return earlier;
@@ -3211,7 +3218,7 @@ async function compareOrdinaryWorkflow(root: string, identity: string) {
 	}
 }
 
-async function ordinaryViewerWorkflow() {
+async function ordinaryViewerWorkflow(project?: string) {
 	vi.useRealTimers();
 	store.close();
 	store = open("ordinary.sqlite");
@@ -3220,7 +3227,7 @@ async function ordinaryViewerWorkflow() {
 	const controller = new AbortController();
 	const identity = await gitIdentity(root, controller.signal);
 	if (!identity) throw new Error("Missing repository");
-	const earlier = await compareOrdinaryWorkflow(root, identity);
+	const earlier = await compareOrdinaryWorkflow(root, identity, project);
 	const pin = {
 		root,
 		repository: identity,
@@ -3257,7 +3264,17 @@ async function ordinaryWorkflowRequest(port: number, root: string, earlier: numb
 	return { session, attemptId, text: result.pack_text.trim() };
 }
 
-it.each(["current", "digest", "session", "checkout", "opt-out", "revoked", "stop", "new turn"])(
+it.each([
+	"current",
+	"digest",
+	"session",
+	"checkout",
+	"opt-out",
+	"revoked",
+	"stop",
+	"new turn",
+	"disabled before selection",
+])(
 	"rechecks ordinary Viewer guidance before local release: %s",
 	async (mode) => {
 		const { pin, controller, earlier, commit } = await ordinaryViewerWorkflow();
@@ -3271,6 +3288,13 @@ it.each(["current", "digest", "session", "checkout", "opt-out", "revoked", "stop
 				pin.root,
 				earlier,
 			);
+			if (mode === "disabled before selection") {
+				setAdaptivePreference({ enabled: false });
+				expect(release.select(session)).toBeUndefined();
+				expect(release.snapshot()).toBeUndefined();
+				expect(release.diagnostics().selected).toBe(0);
+				return;
+			}
 			if (mode === "session") {
 				expect(release.select(randomUUID())).toBeUndefined();
 				expect(release.select(session)).toBeUndefined();
@@ -3291,6 +3315,11 @@ it.each(["current", "digest", "session", "checkout", "opt-out", "revoked", "stop
 				expect(replacement).not.toContain("continue-on-error to true");
 			} else expect(replacement).toBeUndefined();
 			expect(turn.release(digest)).toBeUndefined();
+			expect(release.diagnostics()).toMatchObject({
+				selected: 1,
+				replacement: mode === "current" ? 1 : 0,
+				digestMismatch: mode === "digest" ? 1 : 0,
+			});
 			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
 		} finally {
 			controller.abort();
@@ -4083,9 +4112,66 @@ hostPilot(
 	45000,
 );
 
-hostPilot.each(
-	recordingSurfaces.flatMap((surface) => ["current", "revoked"].map((mode) => ({ surface, mode }))),
-)(
+const workflowSurfaces = recordingSurfaces.flatMap((surface) =>
+	["current", "revoked"].map((mode) => ({ surface, mode })),
+);
+
+hostPilot.each(workflowSurfaces)(
+	"delivers ordinary worker evidence through OpenCode on $surface with $mode permission",
+	async ({ surface, mode }) => {
+		const { pin, controller } = await ordinaryViewerWorkflow("engine");
+		const suppression = new AbortController();
+		const release = await prepareLocalWorkflowRelease(store, pin, suppression.signal);
+		if (!release) throw new Error("Missing local release");
+		const exchange = createRecorderExchange(release, pin.root, pin.signal);
+		const listener = await listenForRecall(store, { workflowShadow: release.snapshot });
+		try {
+			const { outputs } = await probeRollback(directory, surface, {
+				root: pin.root,
+				prompt: "CI job shards true",
+				adapter: {
+					viewer: { ...listener.target, limit: 1 },
+					enabled: () => readAdaptivePreference().enabled,
+				},
+				supervisedExchange(session, headers) {
+					if (mode === "revoked" && headers["x-recall-ticket"]) suppression.abort();
+					return exchange(session, headers);
+				},
+				afterFirst() {
+					setAdaptivePreference({ enabled: false });
+				},
+			});
+			expect(subscriptions.preflightComparison).toHaveBeenCalledOnce();
+			expectClientRollback(outputs, surface, mode);
+			expect(release.diagnostics()).toMatchObject({
+				selected: 1,
+				replacement: mode === "current" ? 1 : 0,
+				digestMismatch: 0,
+			});
+		} finally {
+			controller.abort();
+			await listener.close();
+		}
+	},
+	45000,
+);
+
+function expectClientRollback(
+	outputs: unknown[],
+	surface: (typeof recordingSurfaces)[number],
+	mode: string,
+) {
+	expect(outputs).toHaveLength(3);
+	const changed = "CI job shards sets continue-on-error to false";
+	const original = "CI job shards sets continue-on-error to true";
+	expectRecordedPack(outputs[0], surface, mode === "current" ? changed : original);
+	expect(JSON.stringify(outputs[0])).not.toContain(mode === "current" ? original : changed);
+	expectRecordedPack(outputs[1], surface, original);
+	expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
+	expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+}
+
+hostPilot.each(workflowSurfaces)(
 	"delivers automatic System 2 recall through the supervised client on $surface with $mode evidence",
 	async ({ surface, mode }) => {
 		vi.useRealTimers();
@@ -4120,14 +4206,7 @@ hostPilot.each(
 			});
 			expect(prepare).toHaveBeenCalledOnce();
 			expect(compare).toHaveBeenCalledOnce();
-			expect(outputs).toHaveLength(3);
-			const changed = "CI job shards sets continue-on-error to false";
-			const original = "CI job shards sets continue-on-error to true";
-			expectRecordedPack(outputs[0], surface, mode === "current" ? changed : original);
-			expect(JSON.stringify(outputs[0])).not.toContain(mode === "current" ? original : changed);
-			expectRecordedPack(outputs[1], surface, original);
-			expect(JSON.stringify(outputs.slice(1))).not.toContain(changed);
-			expect(JSON.stringify(outputs)).not.toContain("pending-context-");
+			expectClientRollback(outputs, surface, mode);
 			expect(client.diagnostics()).toMatchObject({
 				selected: 1,
 				replacement: mode === "current" ? 1 : 0,
