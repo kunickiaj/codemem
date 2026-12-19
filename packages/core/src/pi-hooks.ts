@@ -16,7 +16,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { resolveHookProject } from "./claude-hooks.js";
+import { hookProjectNameSource, resolveHookProject } from "./claude-hooks.js";
 import { normalizeProjectLabel } from "./project-label.js";
 
 // ---------------------------------------------------------------------------
@@ -399,6 +399,7 @@ export interface PiHookRawEventEnvelope {
 	ts_wall_ms: number;
 	cwd: string | null;
 	project: string | null;
+	project_name_source?: "chosen";
 	started_at: string | null;
 }
 
@@ -440,6 +441,7 @@ export function buildRawEventEnvelopeFromPiEvent(
 		ts_wall_ms: isoToWallMs(ts),
 		cwd,
 		project,
+		...hookProjectNameSource(),
 		started_at: piEvent === "session_start" ? ts : null,
 	};
 }

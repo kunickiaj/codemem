@@ -51,15 +51,19 @@ interface NormalizedEvent {
 	tsMonoMs: number | null;
 	cwd: string | null;
 	project: string | null;
+	/** "chosen" when the host took `project` from CODEMEM_PROJECT. It travels with `project`. */
+	projectNameSource: ChosenProjectName;
 	startedAt: string | null;
 }
+
+type ChosenProjectName = "chosen" | null;
 
 interface NormalizedRequest {
 	source: string;
 	defaultStreamId: string | null;
 	events: NormalizedEvent[];
 	received: number;
-	requestMeta: Pick<NormalizedEvent, "cwd" | "project" | "startedAt">;
+	requestMeta: Pick<NormalizedEvent, "cwd" | "project" | "projectNameSource" | "startedAt">;
 }
 
 type SessionMetadata = NormalizedRequest["requestMeta"];
@@ -143,6 +147,18 @@ function optionalProjectIdentity(
 ): string | null {
 	const identity = optionalString(value, key);
 	return cleanProjectIdentity(identity == null ? null : stripPrivate(identity) || null);
+}
+
+/**
+ * Reads the Project identity an envelope object carries. Only "chosen" is recorded, and only
+ * beside a Project name. Other strings are ignored so a newer host's values do not fail ingest.
+ */
+function optionalProject(
+	value: Record<string, unknown>,
+): Pick<NormalizedEvent, "project" | "projectNameSource"> {
+	const project = optionalProjectIdentity(value, "project");
+	const source = optionalString(value, "project_name_source");
+	return { project, projectNameSource: project && source === "chosen" ? "chosen" : null };
 }
 
 function optionalContentString(value: Record<string, unknown>, key: string): string | null {
@@ -289,7 +305,7 @@ function normalizeEvent(
 		tsWallMs,
 		tsMonoMs,
 		cwd: optionalProjectIdentity(item, "cwd"),
-		project: optionalProjectIdentity(item, "project"),
+		...optionalProject(item),
 		startedAt: optionalContentString(item, "started_at"),
 	};
 }
@@ -313,7 +329,7 @@ function normalizeRequest(request: Record<string, unknown>): NormalizedRequest {
 		received: rawEvents.length,
 		requestMeta: {
 			cwd: optionalProjectIdentity(request, "cwd"),
-			project: optionalProjectIdentity(request, "project"),
+			...optionalProject(request),
 			startedAt: optionalContentString(request, "started_at"),
 		},
 	};
@@ -337,22 +353,51 @@ function sessionMetadataForEvents({
 	const eventMeta = metadataEvents.reduce(
 		(meta, event) => ({
 			cwd: event.cwd ?? meta.cwd,
-			project: event.project ?? meta.project,
+			...laterProject(event, meta),
 			startedAt: event.startedAt ?? meta.startedAt,
 		}),
-		{ cwd: null, project: null, startedAt: null } as SessionMetadata,
+		{ cwd: null, project: null, projectNameSource: null, startedAt: null } as SessionMetadata,
 	);
+	const fallback = applyRequestMeta
+		? requestMeta
+		: { cwd: null, project: null, projectNameSource: null, startedAt: null };
 	const incoming = {
-		cwd: eventMeta.cwd ?? (applyRequestMeta ? requestMeta.cwd : null),
-		project: eventMeta.project ?? (applyRequestMeta ? requestMeta.project : null),
-		startedAt: eventMeta.startedAt ?? (applyRequestMeta ? requestMeta.startedAt : null),
+		cwd: eventMeta.cwd ?? fallback.cwd,
+		...laterProject(eventMeta, fallback),
+		startedAt: eventMeta.startedAt ?? fallback.startedAt,
 	};
 	if (candidates.length > 0) return incoming;
 	return {
 		cwd: previous?.cwd ?? incoming.cwd,
-		project: previous?.project ?? incoming.project,
+		...projectOf(previous ?? incoming, incoming),
 		startedAt: previous?.startedAt ?? incoming.startedAt,
 	};
+}
+
+/** The first Project name that is set, with how it was set. */
+function projectOf(
+	preferred: Pick<SessionMetadata, "project" | "projectNameSource">,
+	fallback: Pick<SessionMetadata, "project" | "projectNameSource">,
+): Pick<SessionMetadata, "project" | "projectNameSource"> {
+	const picked = preferred.project ? preferred : fallback;
+	return {
+		project: picked.project,
+		projectNameSource: picked.projectNameSource === "chosen" ? "chosen" : null,
+	};
+}
+
+/**
+ * A batch event's Project over the ones before it, or over the request's own. An event that
+ * repeats the name without saying how it was set keeps an earlier choice, as it would arriving in
+ * its own request. An event that names another Project drops it.
+ */
+function laterProject(
+	event: Pick<SessionMetadata, "project" | "projectNameSource">,
+	earlier: Pick<SessionMetadata, "project" | "projectNameSource">,
+): Pick<SessionMetadata, "project" | "projectNameSource"> {
+	if (event.project && event.project === earlier.project && !event.projectNameSource)
+		return projectOf(earlier, event);
+	return projectOf(event, earlier);
 }
 
 function attributedEvent(
@@ -363,7 +408,9 @@ function attributedEvent(
 	if (event.payload.codemem_host_generation !== "v2") return event;
 	const applyRequestMeta = singleHost || request.defaultStreamId === event.hostSessionId;
 	const cwd = event.cwd ?? (applyRequestMeta ? request.requestMeta.cwd : null);
-	const project = event.project ?? (applyRequestMeta ? request.requestMeta.project : null);
+	const { project, projectNameSource } = applyRequestMeta
+		? laterProject(event, request.requestMeta)
+		: event;
 	if (!cwd) return event;
 	const digest = createHash("sha256")
 		.update(JSON.stringify([event.hostSessionId, cwd, project]))
@@ -372,6 +419,7 @@ function attributedEvent(
 		...event,
 		cwd,
 		project,
+		projectNameSource,
 		startedAt: event.startedAt ?? (applyRequestMeta ? request.requestMeta.startedAt : null),
 		streamId: `opencode-v2:${digest}`,
 	};
@@ -418,7 +466,8 @@ function unseenStreamEvents(
 function readStreamPosition(store: RawEventIngestStore, source: string, streamId: string) {
 	const sessionRow = store.db
 		.prepare(
-			`SELECT last_received_event_seq, cwd, project, started_at AS startedAt
+			`SELECT last_received_event_seq, cwd, project, project_name_source AS projectNameSource,
+				started_at AS startedAt
 			 FROM raw_event_sessions WHERE source = ? AND stream_id = ?`,
 		)
 		.get(source, streamId) as (SessionMetadata & { last_received_event_seq: number }) | undefined;
@@ -434,6 +483,69 @@ function readStreamPosition(store: RawEventIngestStore, source: string, streamId
 			Number(maxRow.max_event_seq ?? -1),
 		),
 	};
+}
+
+/** Records a stream's position and context. Existing context is kept unless an event brings new. */
+const UPSERT_RAW_EVENT_SESSION = `INSERT INTO raw_event_sessions(
+		source, stream_id, opencode_session_id, cwd, project, project_name_source, started_at,
+		last_seen_ts_wall_ms, last_received_event_seq, last_flushed_event_seq, updated_at
+	 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?)
+	 ON CONFLICT(source, stream_id) DO UPDATE SET
+		opencode_session_id = excluded.opencode_session_id,
+		cwd = COALESCE(excluded.cwd, raw_event_sessions.cwd),
+		-- A new name brings its own source. The same name without one keeps a recorded choice.
+		project_name_source = CASE
+			WHEN excluded.project IS NOT NULL
+				AND excluded.project IS NOT raw_event_sessions.project
+			THEN excluded.project_name_source
+			ELSE COALESCE(excluded.project_name_source, raw_event_sessions.project_name_source)
+		END,
+		project = COALESCE(excluded.project, raw_event_sessions.project),
+		started_at = COALESCE(excluded.started_at, raw_event_sessions.started_at),
+		last_seen_ts_wall_ms = CASE
+			WHEN excluded.last_seen_ts_wall_ms IS NULL THEN raw_event_sessions.last_seen_ts_wall_ms
+			WHEN raw_event_sessions.last_seen_ts_wall_ms IS NULL THEN excluded.last_seen_ts_wall_ms
+			ELSE MAX(excluded.last_seen_ts_wall_ms, raw_event_sessions.last_seen_ts_wall_ms)
+		END,
+		last_received_event_seq = MAX(
+			excluded.last_received_event_seq,
+			raw_event_sessions.last_received_event_seq
+		),
+		updated_at = excluded.updated_at`;
+
+/** Records the stream's position and the context its events carried. */
+function writeStreamSession(
+	store: RawEventIngestStore,
+	stream: {
+		source: string;
+		streamId: string;
+		hostSessionId: string;
+		events: NormalizedEvent[];
+		lastReceived: number;
+		now: string;
+	},
+	{ cwd, project, projectNameSource, startedAt }: SessionMetadata,
+): void {
+	const lastSeen = stream.events.reduce<number | null>(
+		(max, event) =>
+			event.tsWallMs == null ? max : Math.max(max ?? event.tsWallMs, event.tsWallMs),
+		null,
+	);
+	const session = store.db
+		.prepare(UPSERT_RAW_EVENT_SESSION)
+		.run(
+			stream.source,
+			stream.streamId,
+			stream.hostSessionId,
+			cwd,
+			project,
+			projectNameSource,
+			startedAt,
+			lastSeen,
+			stream.lastReceived,
+			stream.now,
+		);
+	accountRawEventWrite(store.db, session.changes);
 }
 
 function persistStream(
@@ -477,42 +589,18 @@ function persistStream(
 		lastReceived = assignedSeq;
 	}
 
-	const { cwd, project, startedAt } = sessionMetadataForEvents({
+	const metadata = sessionMetadataForEvents({
 		events,
 		candidates,
 		requestMeta: request.requestMeta,
 		applyRequestMeta: singleStream || request.defaultStreamId === streamId,
 		previous: position.sessionRow,
 	});
-	const lastSeen = events.reduce<number | null>(
-		(max, event) =>
-			event.tsWallMs == null ? max : Math.max(max ?? event.tsWallMs, event.tsWallMs),
-		null,
+	writeStreamSession(
+		store,
+		{ source, streamId, hostSessionId, events, lastReceived, now },
+		metadata,
 	);
-	const session = store.db
-		.prepare(
-			`INSERT INTO raw_event_sessions(
-				source, stream_id, opencode_session_id, cwd, project, started_at,
-				last_seen_ts_wall_ms, last_received_event_seq, last_flushed_event_seq, updated_at
-			 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, -1, ?)
-			 ON CONFLICT(source, stream_id) DO UPDATE SET
-				opencode_session_id = excluded.opencode_session_id,
-				cwd = COALESCE(excluded.cwd, raw_event_sessions.cwd),
-				project = COALESCE(excluded.project, raw_event_sessions.project),
-				started_at = COALESCE(excluded.started_at, raw_event_sessions.started_at),
-				last_seen_ts_wall_ms = CASE
-					WHEN excluded.last_seen_ts_wall_ms IS NULL THEN raw_event_sessions.last_seen_ts_wall_ms
-					WHEN raw_event_sessions.last_seen_ts_wall_ms IS NULL THEN excluded.last_seen_ts_wall_ms
-					ELSE MAX(excluded.last_seen_ts_wall_ms, raw_event_sessions.last_seen_ts_wall_ms)
-				END,
-				last_received_event_seq = MAX(
-					excluded.last_received_event_seq,
-					raw_event_sessions.last_received_event_seq
-				),
-				updated_at = excluded.updated_at`,
-		)
-		.run(source, streamId, hostSessionId, cwd, project, startedAt, lastSeen, lastReceived, now);
-	accountRawEventWrite(store.db, session.changes);
 	return { inserted, skippedDuplicate };
 }
 

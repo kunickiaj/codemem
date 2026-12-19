@@ -2161,6 +2161,10 @@ const resolveProjectName = (project, cwd) =>
   inferProjectFromCwd(cwd) ||
   null;
 
+// A name from CODEMEM_PROJECT was chosen on purpose, so it files into its Project's Space by name.
+const resolveProjectNameSource = () =>
+  normalizeProjectLabel(process.env.CODEMEM_PROJECT) ? "chosen" : null;
+
 const selectRawEventId = ({ payload, nextEventId }) => {
   const fromPayload =
     payload &&
@@ -2181,6 +2185,7 @@ const buildRawEventEnvelope = ({
   nextEventId,
   captureContext,
   hostGeneration,
+  projectNameSource,
 }) => ({
   session_stream_id: sessionID,
   session_id: sessionID,
@@ -2192,10 +2197,17 @@ const buildRawEventEnvelope = ({
   payload,
   cwd,
   project,
+  ...(project && projectNameSource === "chosen" ? { project_name_source: "chosen" } : {}),
   started_at: startedAt,
   ...(hostGeneration === "v2" ? { host_generation: "v2" } : {}),
   ...(captureContext ? { capture_context: captureContext } : {}),
 });
+
+// Resolved once, like the runtime's Project name, so every envelope pairs the name with its source.
+const rawEventEnvelopeBuilder = (hostGeneration) => {
+  const projectNameSource = resolveProjectNameSource();
+  return (input) => buildRawEventEnvelope({ ...input, hostGeneration, projectNameSource });
+};
 
 const trimEventQueue = ({ events, maxEvents, hardMaxEvents, onUnsentPressure, onForcedDrop }) => {
   if (!Number.isFinite(maxEvents) || maxEvents <= 0) {
@@ -3079,7 +3091,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
 
   rawEventDelivery = createRawEventDelivery({
     backoffMs: rawEventsBackoffMs,
-    buildEnvelope: (input) => buildRawEventEnvelope({ ...input, hostGeneration }),
+    buildEnvelope: rawEventEnvelopeBuilder(hostGeneration),
     classifyViewerFailure: classifyRawEventViewerFailure,
     cwd,
     discardResponseBody,
@@ -4925,6 +4937,7 @@ export const __testUtils = {
   inferProjectFromCwd,
   normalizeProjectLabel,
   resolveProjectName,
+  resolveProjectNameSource,
   buildInjectQuery,
   buildPackArgs,
   deterministicUuid,

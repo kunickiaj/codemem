@@ -191,6 +191,7 @@ const RAW_EVENT_ROUTING_KEYS = new Set([
 	"ts_wall_ms",
 	"ts_mono_ms",
 	"host_generation",
+	"project_name_source",
 ]);
 
 /** Captured content of a raw event. Each is cleaned before it is kept. */

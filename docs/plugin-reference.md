@@ -894,6 +894,11 @@ When ingesting plugin payloads, codemem stores a normalized project label instea
   - `\\server\share\team\project-x` -> `project-x`
 - `CODEMEM_PROJECT` takes precedence and is normalized the same way. Use it only when
   you want to force the same label for every project the OpenCode process captures.
+- OpenCode, Claude, Codex, and Pi capture record that a `CODEMEM_PROJECT` name was
+  chosen on purpose. With a coordinator configured, memories from that session file into
+  the Space the coordinator records for that Project name, even when the checkout's
+  remote or folder has another name. A name derived from a remote or folder still has to
+  pass the remote check in [ADR 0009](adr/0009-one-coordinator-record-files-each-project.md).
 - Without an override, OpenCode uses the repository name from the current checkout's
   `origin` remote, including inside a linked worktree. If it can't read a name from
   `origin`, it falls back to OpenCode's project name or the checkout folder.

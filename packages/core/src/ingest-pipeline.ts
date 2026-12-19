@@ -79,6 +79,7 @@ import {
 import { DEFAULT_OBSERVER_MAX_CHARS } from "./observer-prompt-budget.js";
 import { resolveProject } from "./project.js";
 import { normalizeProjectLabel } from "./project-label.js";
+import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { resolveAdjacentDelegatedContext } from "./raw-event-context.js";
 import {
 	completeRawEventFlush,
@@ -648,6 +649,15 @@ function requireHistoricalSession(
 	return { sessionId, project: linked.project };
 }
 
+/** ADR 0009 Decision 5: a name the host took from CODEMEM_PROJECT files by name. */
+function chosenProjectName(
+	project: string | null,
+	payload: IngestPayload,
+): Record<string, "chosen"> {
+	if (!project || payload.projectNameSource !== "chosen") return {};
+	return { [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" };
+}
+
 function createIngestSession(
 	payload: IngestPayload,
 	store: MemoryStore,
@@ -678,6 +688,7 @@ function createIngestSession(
 		event_count: events.length,
 		started_at: payload.startedAt,
 		session_context: sessionContextForStorage(sessionContext),
+		...chosenProjectName(project, payload),
 	};
 
 	const sessionId =

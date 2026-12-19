@@ -2738,6 +2738,8 @@ export class MemoryStore {
 				cwd: schema.rawEventSessions.cwd,
 				opencode_session_id: schema.rawEventSessions.opencode_session_id,
 				project: schema.rawEventSessions.project,
+				// Added by schema step 30, after the Drizzle baseline.
+				project_name_source: sql<string | null>`project_name_source`,
 				started_at: schema.rawEventSessions.started_at,
 				last_seen_ts_wall_ms: schema.rawEventSessions.last_seen_ts_wall_ms,
 				last_received_event_seq: schema.rawEventSessions.last_received_event_seq,
@@ -2751,6 +2753,7 @@ export class MemoryStore {
 			cwd: row.cwd,
 			opencode_session_id: row.opencode_session_id,
 			project: row.project,
+			project_name_source: row.project_name_source,
 			started_at: row.started_at,
 			last_seen_ts_wall_ms: row.last_seen_ts_wall_ms,
 			last_received_event_seq: row.last_received_event_seq,

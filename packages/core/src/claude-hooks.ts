@@ -208,6 +208,16 @@ export function resolveHookProject(cwd: string | null, payloadProject: unknown):
 }
 
 /**
+ * The envelope field that records a Project name taken from CODEMEM_PROJECT, which
+ * `resolveHookProject` prefers over every other source. Empty when the name came from elsewhere.
+ */
+export function hookProjectNameSource(): { project_name_source?: "chosen" } {
+	return normalizeProjectLabel(process.env.CODEMEM_PROJECT)
+		? { project_name_source: "chosen" }
+		: {};
+}
+
+/**
  * Try to infer project from tool_input paths or transcript_path in a hook payload.
  */
 function resolveHookProjectFromPayloadPaths(hookPayload: Record<string, unknown>): string | null {
@@ -539,6 +549,7 @@ export interface ClaudeHookRawEventEnvelope {
 	ts_wall_ms: number;
 	cwd: string | null;
 	project: string | null;
+	project_name_source?: "chosen";
 	started_at: string | null;
 }
 
@@ -583,6 +594,7 @@ export function buildRawEventEnvelopeFromHook(
 		ts_wall_ms: isoToWallMs(ts),
 		cwd,
 		project,
+		...hookProjectNameSource(),
 		started_at: hookEventName === "SessionStart" ? ts : null,
 	};
 }
