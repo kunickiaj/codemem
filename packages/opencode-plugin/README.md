@@ -36,6 +36,10 @@ OpenCode 2 automatically loads the package's `./tui` companion. It displays
 best-effort injection, compatibility, persistence, and update notices from the
 server plugin without making notification delivery part of capture or recall.
 
+Native review clients use the separate `codemem.feedback` RPC service.
+The server checks the session location and the local Viewer checkout before
+submitting a rating. Feedback never goes through notification replay or model tools.
+
 ## Troubleshooting and rollback
 
 - No automatic recall on OpenCode 2: recall requires a non-empty latest

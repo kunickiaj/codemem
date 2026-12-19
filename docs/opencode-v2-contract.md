@@ -164,6 +164,26 @@ The Viewer matches complete claims against its own rendering. Later plugins
 or the host can change the context. This record cannot prove that a provider
 received it or that the model used it.
 
+### Native feedback RPC
+
+The `./rpc` export provides `CodememFeedback` (`codemem.feedback`). Pass the
+current OpenCode location with each call. All four methods require `sessionId`.
+`trainingPreferences` reads the store-wide switch. `setTraining` takes its
+current `binding` and `enabled`. Changing identities keeps the switch but
+invalidates the previous owner's controls.
+
+`listTurn` also requires the exact user `messageId`. Each target identifies
+one attempt and includes the current version, rating, excerpt and replacement
+flag. A null excerpt allows a missing-context report. `rateTurn` takes both
+IDs, `target`, `version`, `action` and an optional `correction`. The service
+does not broadcast ratings or return correction text. On `{ unavailable: true }`,
+refresh the list before another edit. Never replay a write automatically.
+
+The server checks session ownership before contacting the local Viewer, before
+posting to the Learning API and before returning the result. It checks the
+Viewer's launch directory, database and identity against the plugin location
+and configuration. The service registers no model tools or notification events.
+
 ## Supervised HTTP recall
 
 The host explicitly loads `supervised-client.mjs` and creates a disposable
