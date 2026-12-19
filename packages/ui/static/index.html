@@ -5168,6 +5168,13 @@
       .learning-edit input { max-width: 100%; }
       .learning-preferences { min-inline-size: 0; margin-block: var(--sp-3); border: 1px solid var(--border); }
       .learning-channel-options { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
+      .training-history { padding: var(--sp-3); overflow-wrap: anywhere; }
+      .training-history ol { list-style: none; padding: 0; }
+      .training-history button { white-space: normal; max-width: 100%; min-height: 44px; }
+      .training-history p:empty { margin: 0; }
+      .training-attempt { border-top: 1px solid var(--border); padding-block: var(--sp-3); }
+      .training-attempt .learning-channel-options { align-items: center; margin-block: var(--sp-2); }
+      .training-attempt time { font-variant-numeric: tabular-nums; }
       .learning-channel-options label { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 28px; }
       @media (max-width: 42rem) { .learning-queue { grid-template-columns: minmax(0, 1fr); } }
     </style>

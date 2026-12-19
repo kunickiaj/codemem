@@ -577,6 +577,102 @@ async function selectProject() {
 	await shown("A wrapper lesson");
 }
 
+it("shows feedback on demand and offers deletion but no undo after withdrawal", async () => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	const anchor = crypto.randomUUID();
+	const entry = {
+		anchor,
+		token,
+		startedAt: "2026-12-19T10:00:00Z",
+		active: true,
+		ratings: [{ target: anchor, rating: "missing" }],
+	};
+	const current = { enabled: true, binding: id, attempts: [entry], next: null };
+	preferences.mockReturnValueOnce(json(current));
+	await act(async () => press("Interactive training and feedback"));
+	await shown("Something was missing");
+	expect(checkbox("Interactive training").checked).toBe(true);
+	preferences.mockReturnValueOnce(json({ enabled: false, binding: amended })).mockReturnValueOnce(
+		json({
+			...current,
+			enabled: false,
+			binding: amended,
+			attempts: [{ ...entry, active: false }],
+		}),
+	);
+	await act(async () => checkbox("Interactive training").click());
+	await shown("Previous training period");
+	expect(root.textContent).not.toContain("Undo rating");
+	await act(async () => press("Delete feedback"));
+	await shown("Confirm deletion");
+	preferences
+		.mockReturnValueOnce(json({ saved: true }))
+		.mockReturnValueOnce(json({ ...current, enabled: false, binding: amended, attempts: [] }));
+	await act(async () => press("Confirm deletion"));
+	await shown("No saved attempts");
+	expect(preferences).toHaveBeenCalledWith({
+		operation: { kind: "eraseTraining", binding: amended, anchor, token },
+	});
+});
+
+it.each(["undo", "delete"])("keeps the older feedback page after %s", async (action) => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	const before = crypto.randomUUID();
+	const entry = {
+		anchor: crypto.randomUUID(),
+		token,
+		startedAt: "2026-12-19T10:00:00Z",
+		active: true,
+		ratings: [{ target: crypto.randomUUID(), rating: "wrong" }],
+	};
+	const older = { enabled: true, binding: id, attempts: [entry], next: null };
+	preferences
+		.mockReturnValueOnce(json({ ...older, next: before }))
+		.mockReturnValueOnce(json(older))
+		.mockReturnValueOnce(json({ saved: true }))
+		.mockReturnValueOnce(json({ ...older, attempts: [] }));
+	await act(async () => press("Interactive training and feedback"));
+	await shown("Older attempts");
+	await act(async () => press("Older attempts"));
+	await shown("Undo rating");
+	if (action === "delete") await act(async () => press("Delete feedback"));
+	await act(async () => press(action === "delete" ? "Confirm deletion" : "Undo rating"));
+	await shown("Feedback history");
+	expect(preferences).toHaveBeenLastCalledWith({ operation: { kind: "trainingHistory", before } });
+});
+
+it("clears stale feedback after an undo conflict and never retries the write", async () => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	const anchor = crypto.randomUUID(),
+		target = crypto.randomUUID();
+	const entry = {
+		anchor,
+		token,
+		startedAt: "2026-12-19T10:00:00Z",
+		active: true,
+		ratings: [{ target, rating: "incorrect_replacement" }],
+	};
+	preferences
+		.mockClear()
+		.mockReturnValueOnce(json({ enabled: true, binding: id, attempts: [entry], next: null }))
+		.mockReturnValueOnce(json({}, 409));
+	await act(async () => press("Interactive training and feedback"));
+	await shown("Incorrect replacement");
+	await act(async () => press("Undo rating"));
+	await shown("Could not verify feedback");
+	expect(root.textContent).not.toContain("Incorrect replacement");
+	expect(preferences).toHaveBeenCalledTimes(2);
+	expect(preferences).toHaveBeenLastCalledWith({
+		operation: { kind: "undoTraining", binding: id, anchor, token, target },
+	});
+});
+
 it.each(["saved", "disconnected"])("handles a proposed relationship rating: %s", async (result) => {
 	const subscription = { provider: "codex", model: "gpt-6-luna" };
 	preferences.mockImplementation(() =>

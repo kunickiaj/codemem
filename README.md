@@ -349,6 +349,8 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > Active and Intensive modes suggest items inside the review panel. They
 > never open it automatically or send chat messages.
 > Active prioritizes replacements and recent memories with no query match.
+> In the local Viewer, open **Learning → Interactive training and feedback**
+> to change the switch, undo a current rating or delete feedback from a past attempt.
 
 ## How it works
 

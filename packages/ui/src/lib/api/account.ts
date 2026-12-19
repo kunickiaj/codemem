@@ -11,6 +11,7 @@ import {
 	validRecoveryPreview,
 	validRecoveryResult,
 } from "./owner-recovery-validation";
+import type { TrainingRequest } from "./training";
 
 export type AccountIntent = "connect" | "refresh" | "disconnect" | "sign_in";
 export type AccountOperation = {
@@ -226,6 +227,7 @@ type AccountJsonBody =
 	| RecoveryConfirmation
 	| RecoveryImport
 	| LearningRequest
+	| TrainingRequest
 	| LearningPreferenceRequest;
 
 async function request<T>(
@@ -270,7 +272,7 @@ export function getAccountStatus(groupId?: string, signal?: AbortSignal): Promis
 }
 
 export function requestLearning(
-	body: LearningRequest | LearningPreferenceRequest,
+	body: LearningRequest | LearningPreferenceRequest | TrainingRequest,
 	signal: AbortSignal,
 ): Promise<unknown> {
 	return request("/api/account/learning", { method: "POST", body, signal });
