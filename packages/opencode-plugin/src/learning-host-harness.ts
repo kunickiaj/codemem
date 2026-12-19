@@ -74,9 +74,13 @@ function stage(
 	mkdirSync(scope, { recursive: true });
 	symlinkSync(sdk, join(scope, "plugin"), "junction");
 	symlinkSync(realpathSync(join(sdk, "../ai")), join(scope, "ai"), "junction");
-	mkdirSync(join(root, "shadow"));
+	if (fixture === "installed") {
+		symlinkSync(plugin, join(root, "shadow"), "junction");
+	} else {
+		mkdirSync(join(root, "shadow"));
+		copyFileSync(join(plugin, "src", fixture), join(root, "shadow/index.js"));
+	}
 	mkdirSync(join(root, ".opencode/lib"), { recursive: true });
-	copyFileSync(join(plugin, "src", fixture), join(root, "shadow/index.js"));
 	const ownership = ".opencode/lib/v2-session-location.js";
 	copyFileSync(join(plugin, ownership), join(root, ownership));
 	writeFileSync(
@@ -552,6 +556,7 @@ type Selection =
 	  };
 
 type RollbackPlan = Selection & {
+	installedPlugin?: boolean;
 	releaseSession?: () => string | undefined;
 	root: string;
 	protocol?: Protocol;
@@ -569,6 +574,7 @@ type RollbackPlan = Selection & {
 	prompt?: string;
 	releaseAt?: "context" | "http.request";
 	afterFirst?: () => void;
+	redirectPort?: number;
 	afterSuccess?: () => Promise<void>;
 	beforeProvider?: (messages: unknown) => Promise<unknown>;
 	workflowAnswer?: (input: ReturnType<typeof syntheticWorkflowInput>) => Promise<string>;
@@ -706,6 +712,12 @@ async function routeResponses(
 	return provider(res, body);
 }
 
+function rejectFirstRequest(response: ServerResponse, plan: RollbackPlan) {
+	plan.afterFirst?.();
+	if (!plan.redirectPort) return retryCompletion(response);
+	response.writeHead(307, { Location: `http://127.0.0.1:${plan.redirectPort}/redirect` }).end();
+}
+
 export function rollbackProvider(plan: RollbackPlan, outputs: unknown[]) {
 	const complete = plan.protocol === "responses" ? completeResponses : localCompletion;
 	let stopped = false;
@@ -720,10 +732,8 @@ export function rollbackProvider(plan: RollbackPlan, outputs: unknown[]) {
 		const answer = await plan.workflowAnswer?.(syntheticWorkflowInput(messages, turn));
 		if (plan.workflowAnswer && answer !== "true" && answer !== "false" && answer !== "absent")
 			throw new Error("Unexpected workflow answer");
-		if (index === 0 && !plan.afterSuccess) {
-			plan.afterFirst?.();
-			retryCompletion(response);
-		} else complete(response, answer);
+		if (index === 0 && !plan.afterSuccess) rejectFirstRequest(response, plan);
+		else complete(response, answer);
 		stopped = false;
 	};
 }
@@ -791,6 +801,7 @@ function rollbackPath(plan: RollbackPlan) {
 
 function stageRollback(plan: RollbackPlan, base: string) {
 	const { root } = plan;
+	if (plan.installedPlugin) return stage(root, base, "installed", plan.protocol);
 	const fixture = plan.adapter ? "learning-recording.fixture.mjs" : "learning-rollback.fixture.mjs";
 	stage(root, base, plan.supervisedExchange ? "supervised-client.mjs" : fixture, plan.protocol);
 	copyFileSync(join(plugin, "rpc.js"), join(root, "rpc.js"));

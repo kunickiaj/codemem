@@ -124,6 +124,13 @@ after those moves. These tests use isolated providers and databases.
 
 ## Supervised HTTP recall
 
+The installed plugin keeps ordinary recall even when the Viewer has permission
+to apply corrections. In a disposable test, OpenCode 2.4.3 forwarded a
+corrected request to another loopback port after a 307 response despite
+`redirect: "error"`. Checking the first URL cannot guarantee where the
+correction goes. Only use the supervised adapter with a controlled recorder
+and fictional evidence.
+
 The host explicitly loads `supervised-client.mjs` and creates a disposable
 store with `createComparisonPilot`. `createSupervisedClient` rejects ordinary
 stores. Pass its `viewer` options to the local Viewer and its `exchange`
