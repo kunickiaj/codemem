@@ -373,6 +373,13 @@ incorrect proposals, abstentions, repeated corrections, processing latency
 and cost per eligible revision. Report missing outcomes and unknown costs
 separately. A supervised run with supplied links cannot satisfy this gate.
 
+In the synthetic CI routing trial, each recall arm gets a separate ticket
+and the same 500-token limit. The evaluator applies the requested route,
+reads the ticket back and checks its destination against the workflow on
+the pinned main branch. A missing or mismatched observation leaves the
+outcome unknown. Scripted feedback measures retries in the simulation
+only. It cannot show whether users had to repeat themselves.
+
 For each supervised comparison arm, report how many tasks have observed
 follow-up and how many lack it. Count explicit repeats only on observed
 tasks. If any task lacks an outcome, report the observed subtotal and leave
