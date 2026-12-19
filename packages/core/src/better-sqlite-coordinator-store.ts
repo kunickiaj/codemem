@@ -4039,7 +4039,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			const normalized = normalizeCoordinatorGrantScopeMembershipInput(opts, scope, existing);
 			assertScopeMembershipDeviceEnrolled(this.db, normalized.groupId, normalized.deviceId);
 			const now = nowISO();
-			const write = membershipGrantStatement(normalized, { effectId, now });
+			const write = membershipGrantStatement(normalized, { effectId, now }, scope);
 			const result = this.db.prepare(write.sql).run(...write.values);
 			if (result.changes <= 0) {
 				throw new Error("scope membership grant was not applied.");
