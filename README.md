@@ -76,19 +76,16 @@ and generate hooks stay isolated. Both the default message surface and legacy
 `CODEMEM_INJECT_SURFACE=system` surface work. See
 [OpenCode host support, troubleshooting, and rollback](docs/plugin-reference.md#opencode-host-support-troubleshooting-and-rollback).
 
-The OpenCode 2 adapter can identify a fresh Viewer retrieval internally.
-Replaying cached context does not repeat that handoff. The standard
-OpenCode 2 plugin does not run checkout discovery. Only
-[supervised evaluations](docs/opencode-v2-contract.md#supervised-checkout-discovery)
-can opt in through a local viewer or a custom adapter factory. Discovery
-does not affect recall. In a separate loopback test, the adapter stages a
-one-use marker only on the outgoing copy of the context. It restores
-ordinary recall if the supervisor disables a pending turn or cannot deliver
-the selected context. The supervised Viewer test checks permission during
-OpenCode’s normal `context` hook. The plugin calls `POST /api/pack` a second
-time only when the Viewer has a check ready. If that check fails, OpenCode
-keeps ordinary context. OpenCode handles all model requests. Turning off
-corrections affects the next retrieval, including in a resumed session.
+With Adaptive learning enabled, you can allow **Automatic corrections** in
+the Viewer. The OpenCode 2 plugin can then replace outdated guidance in
+model context when the Viewer verifies a newer fact in the same repository.
+This currently covers changes to `continue-on-error` for the same GitHub
+Actions job. The Viewer checks its launch checkout. If the check fails,
+OpenCode keeps ordinary recall. Original memories stay intact.
+
+Turning off corrections affects the next retrieval, including in a resumed
+session. Prepared requests, earlier messages and summaries may still contain
+corrections. OpenCode handles all model requests.
 
 1. Install the OpenCode plugin and MCP config:
 

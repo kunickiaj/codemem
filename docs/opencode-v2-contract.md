@@ -122,26 +122,14 @@ and a nested directory, plus one session moving across two projects and a linked
 worktree. Core tests verify extraction into each project's sharing scope and recall
 after those moves. These tests use isolated providers and databases.
 
-## Supervised HTTP recall
+## Viewer corrections in OpenCode 2
 
-The installed plugin keeps ordinary recall even when the Viewer has permission
-to apply corrections. In a disposable test, OpenCode 2.4.3 forwarded a
-corrected request to another loopback port after a 307 response despite
-`redirect: "error"`. Checking the first URL cannot guarantee where the
-correction goes. Only use the supervised adapter with a controlled recorder
-and fictional evidence.
-
-The host explicitly loads `supervised-client.mjs` and creates a disposable
-store with `createComparisonPilot`. `createSupervisedClient` rejects ordinary
-stores. Pass its `viewer` options to the local Viewer and its `exchange`
-callback to the private loopback recorder. The recorder binds a single-use
-ticket to the checkout and session. The adapter sends the ordinary context
-digest at release. Only the outgoing Chat Completions request receives the
-replacement. Abort the client before closing the store. Standard plugin
-startup and the public Viewer routes do not expose this exchange.
+The installed plugin uses the Viewer's Automatic corrections permission.
+Corrected guidance travels with ordinary model context under OpenCode's
+provider settings, including its redirect policy.
 
 OpenCode requests ordinary context from `POST /api/pack` with
-`X-Codemem-Pack: prepare`. The supervised adapter only calls the same route
+`X-Codemem-Pack: prepare`. The adapter only calls the same route
 again if the fresh response includes `X-Codemem-Pack: check`. Older Viewers
 and Viewers without a prepared check need no second call. The header grants
 no permission and the adapter never reuses it from the cache.
@@ -152,12 +140,23 @@ During the `context` hook the adapter sends the same database and identity targe
 without building another pack. A 204 response, error or timeout leaves the
 ordinary request intact. This path needs no separate listener.
 
-The supervised Viewer client changes only the outgoing context part. OpenCode
+The installed plugin changes only the outgoing context part. OpenCode
 owns provider requests, authentication, streaming and retries. This client
 does not register a model HTTP hook or send a model request. It keeps the
 ordinary pack in the cache and discards returned copies of corrected parts
 before the next retrieval. Turning corrections off cannot change a request
 that OpenCode already prepared, earlier messages or summaries.
+
+## Supervised HTTP recall
+
+The host explicitly loads `supervised-client.mjs` and creates a disposable
+store with `createComparisonPilot`. `createSupervisedClient` rejects ordinary
+stores. Pass its `viewer` options to the local Viewer and its `exchange`
+callback to the private loopback recorder. The recorder binds a single-use
+ticket to the checkout and session. The adapter sends the ordinary context
+digest at release. Only the outgoing Chat Completions request receives the
+replacement. Abort the client before closing the store. Standard plugin
+startup and the public Viewer routes do not expose this exchange.
 
 The local recording test uses a disposable Viewer and a single checkout.
 With adaptive learning enabled, the supervisor checks the installed Vitest
