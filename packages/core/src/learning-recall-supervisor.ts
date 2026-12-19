@@ -125,6 +125,37 @@ async function prepareReplay(
 	};
 }
 
+function correctionBinding(store: PackDeliveryStore) {
+	if (!store.db.open || !store.hasCurrentIdentity()) return;
+	const preference = beginLearningDelivery(store).preferences({ kind: "preferences" })?.adaptive;
+	if (!preference?.enabled) return;
+	const permission = preference.corrections;
+	return permission?.enabled ? permission.binding : undefined;
+}
+
+type SavedPermission = { binding: string; retire: () => void };
+
+function hostBinding(store: PackDeliveryStore, signal: AbortSignal, permission?: SavedPermission) {
+	const delivery = beginLearningDelivery(store);
+	return () => {
+		try {
+			if (signal.aborted) return;
+			if (permission) {
+				if (correctionBinding(store) === permission.binding) return permission.binding;
+				permission.retire();
+				return;
+			}
+			if (!store.db.open || !store.hasCurrentIdentity()) return;
+			const preference = delivery.preferences({ kind: "preferences" })?.adaptive;
+			return preference?.enabled ? preference.binding : undefined;
+		} catch {
+			// An unavailable owner or preference leaves the ordinary pack in place.
+			permission?.retire();
+			return;
+		}
+	};
+}
+
 async function prepareHost(
 	store: PackDeliveryStore,
 	root: string,
@@ -134,24 +165,14 @@ async function prepareHost(
 	{
 		prepare = prepareReplay,
 		retryMissing = false,
+		permission,
 	}: {
 		prepare?: typeof prepareReplay;
 		retryMissing?: boolean;
+		permission?: SavedPermission;
 	} = {},
 ) {
-	const delivery = beginLearningDelivery(store);
-
-	function binding() {
-		try {
-			if (signal.aborted || !store.db.open || !store.hasCurrentIdentity()) return;
-			const preference = delivery.preferences({ kind: "preferences" })?.adaptive;
-			return preference?.enabled ? preference.binding : undefined;
-		} catch {
-			// An unavailable owner or preference leaves the ordinary pack in place.
-			return;
-		}
-	}
-
+	const binding = hostBinding(store, signal, permission);
 	const preparedBinding = binding();
 	const pin = workflow && { ...workflow };
 	const lifetime = pin ? AbortSignal.any([signal, pin.grant]) : signal;
@@ -253,13 +274,20 @@ export async function prepareLocalWorkflowRelease(
 		signal,
 		suppression,
 		schedule = scheduleRenewal,
-	}: { signal: AbortSignal; suppression: AbortSignal; schedule?: Schedule },
+		permission,
+	}: {
+		signal: AbortSignal;
+		suppression: AbortSignal;
+		schedule?: Schedule;
+		permission?: SavedPermission;
+	},
 ) {
 	const lifetime = AbortSignal.any([signal, suppression]);
 	if (lifetime.aborted) return;
 	const { read, refresh } = await prepareHost(store, root, lifetime, schedule, undefined, {
 		prepare: discoverLocalReplay,
 		retryMissing: true,
+		permission,
 	});
 	return {
 		...releaseChannel(store, root, read, suppression, { requireCurrentSelection: true }),
@@ -267,11 +295,35 @@ export async function prepareLocalWorkflowRelease(
 	};
 }
 
+/** A saved grant owns exactly one host generation, including any in-flight turn. */
+export function createGrantedRecallHost(
+	store: PackDeliveryStore,
+	root: string,
+	signal: AbortSignal,
+) {
+	if (signal.aborted) return;
+	const binding = correctionBinding(store);
+	if (!binding) return;
+	const grant = new AbortController();
+	const lifetime = AbortSignal.any([signal, grant.signal]);
+	const retire = () => grant.abort();
+	const host = createLocalRecallHost(store, root, {
+		signal: lifetime,
+		suppression: grant.signal,
+		permission: { binding, retire },
+	});
+	return { snapshot: host.snapshot, start: host.start, signal: lifetime, retire };
+}
+
 /** The host receives a one-shot release function, never the ordinary pack or the store. */
 export function createLocalRecallHost(
 	store: PackDeliveryStore,
 	root: string,
-	{ signal, suppression }: { signal: AbortSignal; suppression: AbortSignal },
+	{
+		signal,
+		suppression,
+		permission,
+	}: { signal: AbortSignal; suppression: AbortSignal; permission?: SavedPermission },
 ) {
 	const lifetime = AbortSignal.any([signal, suppression]);
 	let preparation: ReturnType<typeof prepareLocalWorkflowRelease> | undefined;
@@ -279,7 +331,11 @@ export function createLocalRecallHost(
 
 	async function start() {
 		if (lifetime.aborted || preparation) return;
-		preparation = prepareLocalWorkflowRelease(store, root, { signal: lifetime, suppression });
+		preparation = prepareLocalWorkflowRelease(store, root, {
+			signal: lifetime,
+			suppression,
+			permission,
+		});
 		const prepared = await preparation;
 		if (!prepared || lifetime.aborted) return;
 		active = prepared;
