@@ -17,6 +17,8 @@ const LABELS: Record<DeliveryChannel, string> = {
 type Request = ReturnType<typeof createReadDeadline>;
 type Operation = LearningPreferenceRequest["operation"];
 function successMessage(operation: Operation) {
+	if (operation.kind === "setCorrections")
+		return operation.enabled ? "Automatic corrections allowed." : "Automatic corrections are off.";
 	if (operation.kind === "setComparisonLimit") return "Daily comparison limit saved.";
 	if (operation.kind === "preferences") return "";
 	if (operation.kind === "setPreference") return "Preference saved.";
@@ -24,6 +26,8 @@ function successMessage(operation: Operation) {
 }
 
 function staleMessage(operation: Operation) {
+	if (operation.kind === "setCorrections")
+		return "Correction preferences changed. Check the current setting and try again.";
 	if (operation.kind === "setComparisonLimit")
 		return "Preferences changed. Check the current limit and try again.";
 	return operation.kind === "setAdaptive"
@@ -206,6 +210,75 @@ export class LearningPreferenceControls {
 		);
 	}
 
+	private correctionChoice(
+		{ reviewed, enabled }: { reviewed: boolean; enabled: boolean },
+		toggle: () => void,
+	) {
+		if (reviewed)
+			return (
+				<label>
+					<input
+						type="checkbox"
+						role="switch"
+						checked={enabled}
+						aria-checked={enabled}
+						aria-describedby="correction-help"
+						disabled={!!this.write}
+						onChange={(event) => {
+							event.currentTarget.checked = enabled;
+							toggle();
+						}}
+					/>
+					Replace outdated guidance
+				</label>
+			);
+		return (
+			<div>
+				<p>
+					<strong>Example · GitHub Actions</strong>
+				</p>
+				<p>Before: The shards job can fail without blocking CI.</p>
+				<p>After: The shards job must pass.</p>
+				<p>
+					Evidence: <code>continue-on-error</code> changed from <code>true</code> to{" "}
+					<code>false</code> in the same workflow.
+				</p>
+			</div>
+		);
+	}
+
+	private correctionControl(snapshot: LearningPreferences) {
+		const permission = snapshot.adaptive?.corrections;
+		if (!permission) return null;
+		const { binding, enabled, reviewed } = permission;
+		const toggle = () =>
+			this.change(snapshot, { kind: "setCorrections", binding, enabled: !enabled });
+		return (
+			<fieldset className="learning-preferences">
+				<legend>Automatic corrections</legend>
+				{this.correctionChoice(permission, toggle)}
+				<p id="correction-help">
+					Allow OpenCode to replace outdated guidance with a newer fact verified in the same
+					repository. This applies across projects on this device. Original memories are preserved.
+				</p>
+				{!reviewed && (
+					<button
+						type="button"
+						aria-describedby="correction-help"
+						disabled={!!this.write}
+						onClick={toggle}
+					>
+						Allow automatic corrections
+					</button>
+				)}
+				<p>
+					This saves permission for compatible OpenCode sessions. The installed plugin still uses
+					ordinary recall. Withdrawing permission won’t remove earlier messages or summaries.
+				</p>
+			</fieldset>
+		);
+	}
+
 	private adaptiveControl() {
 		const snapshot = this.snapshot;
 		const preference = snapshot?.adaptive;
@@ -260,9 +333,9 @@ export class LearningPreferenceControls {
 							confirm.{" "}
 						</>
 					)}
-					Turning this off keeps your reviews and decisions. If you turn it back on, you’ll need to
-					reconfirm standing instructions. This setting does not change automatic recall. Compaction
-					can keep earlier guidance in a summary. Start a new session if it gets in the way.
+					Turning this off clears correction permission and keeps your reviews and decisions. If you
+					turn it back on, you’ll need to reconfirm standing instructions. Compaction can keep
+					earlier guidance in a summary. Start a new session if it gets in the way.
 				</p>
 			</div>
 		);
@@ -273,6 +346,7 @@ export class LearningPreferenceControls {
 		return (
 			<>
 				{this.adaptiveControl()}
+				{snapshot && this.correctionControl(snapshot)}
 				{snapshot && this.budgetControl(snapshot)}
 				<fieldset className="learning-preferences" aria-describedby="learning-preference-help">
 					<legend>Delivery preferences</legend>

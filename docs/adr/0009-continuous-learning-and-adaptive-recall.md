@@ -337,6 +337,14 @@ release requires the session, attempt ID and digest of the ordinary context.
 The normal CLI supplies no suppression permission. The pack response remains
 ordinary, and the release function is available only in the owning process.
 
+The Viewer records separate permission for automatic corrections on this
+device. After enabling subscription comparisons, the owner sees a fictional
+before-and-after example before granting permission. Subsequent changes use
+a compact switch. Existing opt-ins grant nothing. Opt-out removes the grant.
+Changing identity or the comparison subscription invalidates it. A saved
+preference alone does not activate the installed plugin or authorize new
+destinations for evidence.
+
 ## Release baseline and optional acceleration
 
 Before release, replay the automatic System 2 path without hand-picked

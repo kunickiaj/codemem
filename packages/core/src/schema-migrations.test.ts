@@ -211,6 +211,28 @@ it("does not grant provider access to existing discovery positions", () => {
 	).toEqual({ comparison_grant: null, after_id: 42 });
 });
 
+it("leaves existing comparison opt-ins without automatic correction permission", () => {
+	discoveryBeforeRechecks();
+	applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 24));
+	db.exec(`INSERT INTO local_learning_discovery(id,preference,owner,started_at,after_id,comparison_grant)
+		VALUES(1,1,'fixture','2026-01-01',42,'existing')`);
+	const through25 = SCHEMA_MIGRATIONS.slice(0, 25);
+	expect(applySchemaMigrations(db, through25)).toEqual([25]);
+	expect(applySchemaMigrations(db, through25)).toEqual([]);
+	expect(
+		db
+			.prepare(
+				"SELECT comparison_grant,correction_grant,correction_version,after_id FROM local_learning_discovery",
+			)
+			.get(),
+	).toEqual({
+		comparison_grant: "existing",
+		correction_grant: null,
+		correction_version: 0,
+		after_id: 42,
+	});
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",

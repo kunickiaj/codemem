@@ -249,6 +249,43 @@ it("discloses the subscription before sending consent with the single switch", a
 	});
 });
 
+it("previews corrections before consent and uses the compact switch for withdrawal", async () => {
+	const snapshot = (binding: string, enabled: boolean, reviewed: boolean) =>
+		json({
+			...muted,
+			adaptive: {
+				enabled: true,
+				binding: id,
+				subscription: { provider: "claude", model: "claude-haiku-5-5" },
+				corrections: { binding, enabled, reviewed },
+			},
+		});
+	preferences.mockReturnValueOnce(snapshot(id, false, false));
+	await act(async () => {
+		await tab.refresh();
+	});
+	await shown("Before: The shards job");
+	await shown("After: The shards job");
+	expect(root.querySelectorAll('[role="switch"]')).toHaveLength(1);
+	expect(preferences).toHaveBeenCalledExactlyOnceWith({ operation: { kind: "preferences" } });
+	preferences.mockReturnValueOnce(snapshot(token, true, true));
+	await act(async () => press("Allow automatic corrections"));
+	await shown("Automatic corrections allowed.");
+	expect(preferences).toHaveBeenLastCalledWith({
+		operation: { kind: "setCorrections", enabled: true, binding: id },
+	});
+	expect(root.textContent).not.toContain("Before: The shards job");
+	expect(checkbox("Replace outdated guidance").checked).toBe(true);
+	preferences.mockReturnValueOnce(snapshot(amended, false, true));
+	await act(async () => checkbox("Replace outdated guidance").click());
+	await shown("Automatic corrections are off.");
+	expect(preferences).toHaveBeenLastCalledWith({
+		operation: { kind: "setCorrections", enabled: false, binding: token },
+	});
+	expect(checkbox("Replace outdated guidance").checked).toBe(false);
+	expect(checkbox("Adaptive learning").checked).toBe(true);
+});
+
 it("shows when comparisons stop without asking users to reset discovery", async () => {
 	preferences.mockReturnValueOnce(
 		json({ ...muted, adaptive: { enabled: true, binding: id, comparisonPaused: true } }),
@@ -350,6 +387,32 @@ it.each(["during save", "during recovery", "never"])(
 		expect(document.activeElement).toBe(move === "never" ? fresh : notices);
 	},
 );
+
+it("refreshes a stale correction preview without retrying permission", async () => {
+	preferences.mockReturnValueOnce(
+		json({
+			...muted,
+			adaptive: {
+				enabled: true,
+				binding: id,
+				subscription: { provider: "codex", model: "gpt-6-luna" },
+				corrections: { binding: token, enabled: false, reviewed: false },
+			},
+		}),
+	);
+	await act(async () => {
+		await tab.refresh();
+	});
+	preferences
+		.mockReturnValueOnce(json({}, 409))
+		.mockReturnValueOnce(json({ ...muted, adaptive: { enabled: false, binding: amended } }));
+	await act(async () => press("Allow automatic corrections"));
+	await shown("Correction preferences changed.");
+	expect(checkbox("Adaptive learning").checked).toBe(false);
+	expect(root.textContent).not.toContain("Allow automatic corrections");
+	expect(preferences).toHaveBeenCalledTimes(3);
+	expect(preferences).toHaveBeenLastCalledWith({ operation: { kind: "preferences" } });
+});
 
 it("announces a stale adaptive change outside delivery preferences", async () => {
 	const initial = { ...muted, adaptive: { enabled: false, binding: id } };
