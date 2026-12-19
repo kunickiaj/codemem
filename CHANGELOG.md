@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Before a Project changes Space, the preview applies the sending device's own Project filters, under the Project name that sync uses, and names the devices those filters keep out. When another device might still pass on a copy, the preview asks you to review the change instead of reporting no change. ([#3441](https://github.com/kunickiaj/codemem/pull/3441))
+
+### Documentation
+
+- ADR 0008 Phase 4: Spaces decide who receives ordinary shared memories. A Project belongs to one Space, and its memories follow it. Existing Team device modes don't change. Per-Project extra devices, invitations across groups, and automatic moves from Teams to Spaces are deferred. ([#3441](https://github.com/kunickiaj/codemem/pull/3441))
+
+### Upgrade notes: giving each Project the right devices
+
+These steps use commands that already exist. An agent can follow them for its user, and it should show the user the result of each preview before changing anything.
+
+1. **Decide which devices should receive each Project.** Codemem names a Project after its Git remote, so every checkout and worktree of a repository is one Project. A repository called `dotfiles` is the Project `dotfiles`, even if your checkout folder has another name.
+2. **Create a Space for each set of devices you need.** For example, a repository you use on personal and work machines needs a Space that holds all of those devices: `codemem coordinator domain create <group> <space-id> --label <name>`, then `codemem coordinator domain grant <group> <space-id> <device-id> --effect-id <unique-id>` for each device, with a new unique ID for each grant. Check the result with `codemem coordinator domain members <group> <space-id>`.
+3. **Move the Project on each device that wrote memories for it.** In the viewer's **Projects** tab, choose the new Space for the Project. Read the preview: it lists the memories that move and the devices that start or stop receiving them. A device can move only the memories it wrote, so repeat this on every device that wrote some. New memories from that repository go to the new Space from then on.
+4. **Check per-device Project filters.** A pairing's `--include` list can still block the Project, so add the Project name the preview shows on both devices of each pairing. Filters that only allow older names, such as a checkout folder name, block it.
+5. **Before you remove a device from a Space, move the memories that device wrote.** A device that leaves a Space can no longer edit or move the memories it wrote there. Its copies of other devices' memories in that Space are removed.
+6. **Remove the device:** `codemem coordinator domain revoke <group> <space-id> <device-id> --effect-id <unique-id>`. On its next coordinator refresh, the device marks the Space archived and stops syncing it. Its own membership row can still read `active`. Access checks ignore that row once the Space is archived.
+
+### Known issues
+
+- When a device holds an extra copy of a memory in a Space that the sender doesn't belong to, it refuses the sender's whole batch for the Space that memory moved to, and that Space stops syncing. `codemem sync attempts` shows `inbound scope rejected:sender_not_member`. Until a fix ships, remove the extra copy on the receiving device, or ask for help in an issue.
+- The first sync between two devices that have never synced can bring back older copies of memories that have since moved, as second copies in the old Space. Before you pair two devices for the first time, make sure neither one still holds copies in a Space the memories have left.
+- When a device removes its copy of a memory locally, it doesn't send that delete to the other devices in the Space, so they keep their copies.
+
 ## [0.51.0] - 2026-12-13
 
 0.51.0 fixes a Space migration that left a second live copy of moved memories on other devices, and removes the 0.50.0 beta's automatic Project moves. `codemem sync migration move` is now the only way to move a Project out of a Space. Devices that already hold such a duplicate retire it once after upgrading. The coordinator is already deployed at this version.
