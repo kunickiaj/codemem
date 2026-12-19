@@ -80,8 +80,10 @@ With Adaptive learning enabled, you can allow **Automatic corrections** in
 the Viewer. The OpenCode 2 plugin can then replace outdated guidance in
 model context when the Viewer verifies a newer fact in the same repository.
 This currently covers changes to `continue-on-error` for the same GitHub
-Actions job. The Viewer checks its launch checkout. If the check fails,
-OpenCode keeps ordinary recall. Original memories stay intact.
+Actions job. If a memory mixes a setting with history or other facts,
+the plugin can show the current setting alongside the original explanation.
+The Viewer checks its launch checkout. If the claim is ambiguous or the
+check fails, OpenCode keeps ordinary recall. Original memories stay intact.
 
 Turning off corrections affects the next retrieval, including in a resumed
 session. Prepared requests, earlier messages and summaries may still contain

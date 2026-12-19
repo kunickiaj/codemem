@@ -1230,7 +1230,7 @@ it("rechecks the earlier source and ignores an intervening off/on cycle", async 
 
 async function subscriptionPair(
 	onError?: () => void,
-	checkout?: { directory: string; repository: string },
+	checkout?: { directory: string; repository: string; observation?: string },
 ) {
 	vi.useFakeTimers();
 	vi.stubEnv("CODEMEM_OBSERVER_RUNTIME", "codex_sidecar");
@@ -1274,13 +1274,16 @@ async function subscriptionPair(
 			consent: offered.subscription.consent,
 		})?.adaptive.enabled,
 	).toBe(true);
-	const earlier = memory({
-		repository: checkout?.repository,
-		title: checkout && "CI job shards sets continue-on-error to true in .github/workflows/ci.yml.",
-		text: checkout
-			? "CI job shards sets continue-on-error to true in .github/workflows/ci.yml."
-			: "Check cobalt compiler flags on Linux.",
-	});
+	const earlier = checkout?.observation
+		? addRankingObservation(checkout.repository, checkout.observation)
+		: memory({
+				repository: checkout?.repository,
+				title:
+					checkout && "CI job shards sets continue-on-error to true in .github/workflows/ci.yml.",
+				text: checkout
+					? "CI job shards sets continue-on-error to true in .github/workflows/ci.yml."
+					: "Check cobalt compiler flags on Linux.",
+			});
 	memory({ repository: OTHER, text: "Private cobalt compiler flags." });
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(preflight).not.toHaveBeenCalled();
@@ -1394,7 +1397,7 @@ it("charges the last daily slot for a failed call but not a failed preflight", a
 	}
 });
 
-async function ordinaryWorkflowFixture() {
+async function ordinaryWorkflowFixture(observation?: string) {
 	onTestFinished(() => {
 		vi.restoreAllMocks();
 		vi.unstubAllEnvs();
@@ -1407,6 +1410,7 @@ async function ordinaryWorkflowFixture() {
 	const { worker, preflight, run, earlier, newer } = await subscriptionPair(undefined, {
 		directory: root,
 		repository,
+		observation,
 	});
 	try {
 		await vi.advanceTimersByTimeAsync(3000);
@@ -1618,6 +1622,43 @@ it.each([
 const originalSetting = "CI job shards sets continue-on-error to true in .github/workflows/ci.yml.";
 const changedSetting = originalSetting.replace("true", "false");
 const rationale = "We allowed failures to measure flakes during rollout.";
+const otherFact = "The report is retained for seven days.";
+
+it.each(["fact", "narrative", "history", "ambiguous", "quoted"])(
+	"projects only a verified statement from a structured observation: %s",
+	async (mode) => {
+		const { pin, controller, earlier, newer, assemble } = await ordinaryWorkflowFixture(mode);
+		try {
+			const original = store.get(earlier.id);
+			const baseline = await assemble();
+			expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
+			const text = baseline.response.pack_text;
+			expect(text).toContain(rationale);
+			expect(text).toContain(otherFact);
+			const project = await prepareLocalWorkflowShadow(store, pin);
+			if (!project) throw new Error("Missing projection");
+			const result = project(baseline);
+			if (mode === "fact" || mode === "narrative" || mode === "quoted") {
+				expect(result?.pack.pack_text).toBe(
+					text
+						.replaceAll(`- ${originalSetting}`, `- Current [${newer.id}]: ${changedSetting}`)
+						.replaceAll(`\n${originalSetting}`, `\nCurrent [${newer.id}]: ${changedSetting}`),
+				);
+				expect(result?.candidate.successorId).toBe(newer.id);
+				if (mode === "quoted")
+					expect(result?.pack.pack_text).toContain(`Last year: ${originalSetting}`);
+				else expect(result?.pack.pack_text).not.toContain(originalSetting);
+				const truncated = structuredClone(baseline);
+				truncated.response.pack_text = text.replace(otherFact, "");
+				expect(project(truncated)).toBeNull();
+			} else expect(result).toBeNull();
+			expect(store.get(earlier.id)?.body_text).toBe(original?.body_text);
+			expect(baseline.response.pack_text).toBe(text);
+		} finally {
+			controller.abort();
+		}
+	},
+);
 
 function addRankingObservation(repository: string, mode: string) {
 	const branch = mode === "branch" ? "release/1" : "main";
@@ -1626,6 +1667,8 @@ function addRankingObservation(repository: string, mode: string) {
 	if (mode === "narrative") facts[0] = rationale;
 	if (mode === "history") facts[0] = `Last year: ${originalSetting}`;
 	if (mode === "ambiguous") facts.push(changedSetting);
+	if (mode === "quoted") facts.push(`Last year: ${originalSetting}`);
+	if (["fact", "narrative", "history", "ambiguous", "quoted"].includes(mode)) facts.push(otherFact);
 	const text =
 		mode === "plain"
 			? originalSetting
