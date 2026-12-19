@@ -85,6 +85,10 @@ repository root. For example, `.nvmrc pins Node.js to 24.12.0.` describes
 the file, not the runtime in your shell. Both versions must come from the
 same file. If a memory mixes a setting with history or other facts,
 the plugin can show the current setting alongside the original explanation.
+It can also correct a standalone claim about whether TypeScript test shards
+require the `ci:full` label on pull requests. The Viewer checks the
+`ts-test-shards` job in `.github/workflows/ci.yml`. If the old sentence
+also describes a command, the plugin keeps the entire sentence.
 The Viewer checks its launch checkout on `main`. Git can store other refs
 in `packed-refs`, but `main` must still have its own loose ref. If Git packs
 `main` and removes that ref, the claim is ambiguous, or the check fails,

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { parse } from "yaml";
-import { shardScheduleFact, shardScheduleProof } from "./learning-shard-schedule.js";
+import { shardScheduleProof } from "./learning-comparison-verification.js";
+import { shardScheduleFact } from "./learning-shard-schedule.js";
 
 import {
 	regularShards as regular,

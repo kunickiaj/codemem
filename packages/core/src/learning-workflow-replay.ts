@@ -6,10 +6,10 @@ import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
 import {
 	type BranchHistory,
 	localWorkflowSuccessor,
+	recallStatements,
 	workflowSuccessor,
 } from "./learning-comparison-verification.js";
 import { currentComparisonSubscription } from "./learning-delivery.js";
-import { checkoutStatement } from "./learning-fact-ranking.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
 	buildLearningShadowPack,
@@ -81,10 +81,9 @@ function ordinaryRows(baseline: PackArtifacts, read: Reads) {
 }
 
 function correctedObservation(seed: Memory, next: Memory) {
-	const claim = checkoutStatement(next);
-	const before = checkoutStatement(seed, claim?.subject)?.body;
-	const after = claim?.body;
-	if (!before || !after || seed.title.includes(before)) return;
+	const statements = recallStatements(seed, next);
+	if (!statements || seed.title.includes(statements.source)) return;
+	const { source: before, after } = statements;
 	// Keep the original attribution for the surrounding evidence. Only the
 	// verified field gets the newer source, never its other observations.
 	const replacement = `Current [${next.id}]: ${after}`;
@@ -213,12 +212,19 @@ export async function replayWorkflowSuccessor(
 	return projectWorkflow(store, baseline, request, history);
 }
 
-function successorExcerpt(row: Memory) {
-	if (!row.narrative && !row.facts) return row;
-	const statement = checkoutStatement(row);
+function successorExcerpt(seed: Memory, row: Memory) {
+	if (seed.narrative || seed.facts) return row;
+	const statement = recallStatements(seed, row);
 	if (!statement) return null;
+	if (!statement.excerpt) return row;
 	// The checkout verifies the setting, not the rest of the newer observation.
-	return { ...row, title: statement.body, body_text: statement.body, narrative: null, facts: null };
+	return {
+		...row,
+		title: statement.after,
+		body_text: statement.after,
+		narrative: null,
+		facts: null,
+	};
 }
 
 function projectWorkflow(
@@ -254,7 +260,7 @@ function projectWorkflow(
 		const { seed, candidate } = choice;
 		const next = read.memory(candidate.successorId);
 		if (!next || next.tracked || rows.some((row) => row.id === next.id)) return null;
-		const source = select === localWorkflowSuccessor ? successorExcerpt(next) : next;
+		const source = select === localWorkflowSuccessor ? successorExcerpt(seed, next) : next;
 		if (!source) return null;
 		const pack = render(baseline, request, rows, seed, source, candidate.action);
 		if (!pack || request.signal.aborted) return null;

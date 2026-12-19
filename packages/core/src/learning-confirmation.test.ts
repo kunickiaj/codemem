@@ -1983,8 +1983,8 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
-it.each(["changed", "reverted"])(
-	"checks shard scheduling without replacing compound evidence: %s",
+it.each(["changed", "plain", "reverted", "compound"])(
+	"corrects only a standalone shard schedule backed by current history: %s",
 	async (scenario) => {
 		onTestFinished(() => {
 			vi.restoreAllMocks();
@@ -2002,15 +2002,19 @@ it.each(["changed", "reverted"])(
 		const signal = new AbortController().signal;
 		const repository = await gitIdentity(root, signal);
 		if (!repository) throw new Error("Missing repository");
-		const before = `The shard job runs only for non-pull-request events or ci:full, invokes pnpm run test:ci:parallel --shard=\${{ matrix.shard }}/2.`;
-		const narrative = "The release checklist explains the shard job.";
-		const { worker, earlier, run } = await subscriptionPair(undefined, {
+		const before =
+			scenario === "compound"
+				? `The shard job runs only for non-pull-request events or ci:full, invokes pnpm run test:ci:parallel --shard=\${{ matrix.shard }}/2.`
+				: "TypeScript test shards run on pull requests only with the ci:full label.";
+		const narrative =
+			scenario === "plain" ? undefined : "The release checklist explains the shard job.";
+		const { worker, earlier, newer, run } = await subscriptionPair(undefined, {
 			directory: root,
 			repository,
 			statements: {
 				before,
 				narrative,
-				title: "Change the shard job for test runs",
+				title: "Change the TypeScript test shards job for pull requests",
 				after:
 					"ci.yml invokes node scripts/ci-changed-tests.mjs test:ci:parallel for shard jobs on each event.",
 			},
@@ -2035,12 +2039,12 @@ it.each(["changed", "reverted"])(
 			).toHaveProperty("comparisons.proposals.0.checkout", {
 				branch: "main",
 				commit: head.slice(0, 12),
-				matched: scenario === "changed",
+				matched: scenario !== "reverted",
 			});
 			vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
 			const baseline = await buildMemoryPackWithTraceAsync(
 				store,
-				"release checklist",
+				narrative ? "release checklist" : "ci full label",
 				1,
 				512,
 				{},
@@ -2056,7 +2060,25 @@ it.each(["changed", "reverted"])(
 				head,
 				signal,
 			});
-			expect(project?.(baseline)).toBeNull();
+			const result = project?.(baseline);
+			if (scenario === "changed") {
+				const current = `Current [${newer.id}]: TypeScript test shards run on ordinary pull requests.`;
+				expect(result?.pack.pack_text).toBe(
+					baseline.response.pack_text.replaceAll(before, current),
+				);
+				expect(store.get(earlier.id)?.body_text).toContain(before);
+				toggleAdaptive();
+				expect(project?.(baseline)).toBeNull();
+			} else if (scenario === "plain") {
+				expect(result?.pack.item_ids).toEqual([newer.id]);
+				expect(result?.pack.pack_text).toContain(
+					"TypeScript test shards run on ordinary pull requests.",
+				);
+				expect(result?.pack.pack_text).not.toContain("ci-changed-tests");
+				expect(result?.pack.pack_text).not.toContain("Change the TypeScript");
+			} else {
+				expect(result).toBeNull();
+			}
 			expect(run).toHaveBeenCalledOnce();
 		} finally {
 			await worker.stop();

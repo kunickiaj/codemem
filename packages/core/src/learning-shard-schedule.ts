@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { transition } from "./learning-comparison-verification.js";
 
 const subject = ".github/workflows/ci.yml:jobs.ts-test-shards.pull_request";
 const restricted = "TypeScript test shards require ci:full on pull requests.";
@@ -68,19 +67,17 @@ const everyEvent =
 function schedule(row: Observation) {
 	const claims = [];
 	for (const text of fields(row)) {
-		if (text === restricted || labelled.test(text) || fullRun.test(text)) claims.push(restricted);
-		if (text === regular || everyEvent.test(text)) claims.push(regular);
+		if (text === restricted || labelled.test(text) || fullRun.test(text))
+			claims.push({ text, body: restricted, compound: fullRun.test(text) });
+		if (text === regular || everyEvent.test(text))
+			claims.push({ text, body: regular, compound: everyEvent.test(text) });
 	}
 	return claims.length === 1 ? claims[0] : undefined;
 }
 
-export function shardScheduleProof(
-	pin: Parameters<typeof transition>[0],
-	earlier: Observation,
-	newer: Observation,
-) {
+export function shardSchedulePair(earlier: Observation, newer: Observation) {
 	const before = schedule(earlier);
 	const after = schedule(newer);
-	if (!before || !after) return null;
-	return transition(pin, before, after);
+	if (!before || !after) return;
+	return { before: before.body, after: after.body, source: before.compound ? null : before.text };
 }
