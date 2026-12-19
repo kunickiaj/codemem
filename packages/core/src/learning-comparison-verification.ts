@@ -3,7 +3,7 @@ import { beginLearningAccess } from "./learning-access.js";
 import { latestComparisonFeedback } from "./learning-comparison-display.js";
 import { beginComparisonStore, projectionRows, replayPair } from "./learning-comparison-store.js";
 import { currentComparisonSubscription, localComparisonPolicy } from "./learning-delivery.js";
-import { workflowStatement } from "./learning-fact-ranking.js";
+import { checkoutStatement } from "./learning-fact-ranking.js";
 import { matchesLocalRanking } from "./learning-local-candidates.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import {
@@ -113,8 +113,8 @@ function verify(
 	if (kind === "unrelated" || kind === "abstain") return null;
 	if (kind === "qualifies" || kind === "reinforces") return { action: "keep" as const, id, kind };
 	if (kind !== "supersedes") return { action: "review" as const, id, kind };
-	const before = scope === "statement" ? workflowStatement(earlier)?.body : earlier.body_text;
-	const after = scope === "statement" ? workflowStatement(newer)?.body : newer.body_text;
+	const before = scope === "statement" ? checkoutStatement(earlier)?.body : earlier.body_text;
+	const after = scope === "statement" ? checkoutStatement(newer)?.body : newer.body_text;
 	const proofId = before && after && transition(request, before, after);
 	if (!proofId) return { action: "review" as const, id, kind };
 	const link: VerifiedLearningLink = {

@@ -257,7 +257,7 @@ it.runIf(process.env.CODEMEM_LEARNING_BROWSER === "1")(
 		await page.getByRole("button", { name: "Refresh Learning" }).click();
 		await page.locator("summary").filter({ hasText: "Updated job" }).click();
 		const check = page.getByText(
-			"Git history confirms the workflow setting changed on main at 123456789abc.",
+			"Git history confirms the setting changed on main at 123456789abc.",
 		);
 		await check.waitFor();
 		await toggle.click();

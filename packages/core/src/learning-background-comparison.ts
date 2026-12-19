@@ -6,7 +6,7 @@ import { readLaunchHistory } from "./learning-branch-snapshots.js";
 import { beginComparisonStore, currentComparisonLease } from "./learning-comparison-store.js";
 import { transition } from "./learning-comparison-verification.js";
 import { currentComparisonSubscription, localComparisonPolicy } from "./learning-delivery.js";
-import { workflowStatement } from "./learning-fact-ranking.js";
+import { checkoutStatement } from "./learning-fact-ranking.js";
 import { learningProposal } from "./learning-judgment.js";
 import { matchesLocalRanking, subscriptionQueue } from "./learning-local-candidates.js";
 import {
@@ -99,8 +99,8 @@ async function checkCheckout(
 			newer.created_at <= earlier.created_at
 		)
 			return;
-		const before = workflowStatement(earlier);
-		const after = workflowStatement(newer);
+		const before = checkoutStatement(earlier);
+		const after = checkoutStatement(newer);
 		const proofId = before && after ? transition(pin, before.body, after.body) : null;
 		const outcome = JSON.stringify({
 			branch: pin.branch,

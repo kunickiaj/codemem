@@ -98,7 +98,7 @@ function HistoricalCheck({ item }: { item: Comparison }) {
 	if (!item.checkout) return <p>No Git check recorded.</p>;
 	const { branch, commit, matched } = item.checkout;
 	const result = matched
-		? "Git history confirms the workflow setting changed"
+		? "Git history confirms the setting changed"
 		: "Git history was inconclusive";
 	return (
 		<p>
