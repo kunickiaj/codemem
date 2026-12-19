@@ -85,8 +85,10 @@ repository root. For example, `.nvmrc pins Node.js to 24.12.0.` describes
 the file, not the runtime in your shell. Both versions must come from the
 same file. If a memory mixes a setting with history or other facts,
 the plugin can show the current setting alongside the original explanation.
-The Viewer checks its launch checkout. If the claim is ambiguous or the
-check fails, OpenCode keeps ordinary recall. Original memories stay intact.
+The Viewer checks its launch checkout on `main`. Git can store other refs
+in `packed-refs`, but `main` must still have its own loose ref. If Git packs
+`main` and removes that ref, the claim is ambiguous, or the check fails,
+OpenCode keeps ordinary recall. Original memories stay intact.
 
 Turning off corrections affects the next retrieval, including in a resumed
 session. Prepared requests, earlier messages and summaries may still contain
