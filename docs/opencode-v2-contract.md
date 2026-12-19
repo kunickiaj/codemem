@@ -194,9 +194,41 @@ Reopen **Review context** to read the current ratings. The panel distinguishes
 retries and labels replacements. These excerpts show what the plugin supplied.
 They cannot confirm what the model received or used.
 
+The Desktop mode button and TUI `v` shortcut change one device-wide setting.
+On demand opens the usual list. Active prioritizes replacements, then
+recent fallback items with uncertain relevance. The Viewer flags a fallback
+only when search returned no matches and the selected item had no text, tag,
+file-path or working-set overlap. This signal affects review order only.
+Active samples one in sixteen other turns by the first hex digit of the keyed turn ID.
+Intensive suggests one item for each eligible turn you open. Switching
+between enabled modes preserves earlier cards. Disabling training invalidates open controls and turning
+it back on starts in On demand.
+
+Suggestions appear only inside a review panel. Both clients send the current
+preference binding with the turn lookup. The Viewer records the sampling
+reason and probability before returning a suggested target. A second client
+can still review the same items but receives no duplicate suggestion.
+An unanswered suggestion is neither a rating nor proof that anyone saw it.
+
 Run `pnpm exec tsc -p packages/opencode-plugin/gui` to check the Desktop SDK
 contract separately from the server and TUI. The mocked window tests do not
 verify native layout, focus or menu placement.
+
+### Terminal review
+
+Open `/codemem-review` or **Review Codemem context** in the command palette.
+OpenCode owns the `session.panel` layout and uses full screen in narrow
+terminals. The panel starts on the latest user message. Use ← and → to
+change turns and `j` or `k` to move between items, including retries.
+
+- `t` turns interactive training on or off across projects on this device.
+- `u`, `i`, `w` and `o` rate an excerpt useful, irrelevant, wrong or outdated.
+  `r` flags an incorrect replacement. `m` reports missing context on an attempt.
+- `c` adds a local correction to the next rating for this item. Moving away
+  discards the draft. `s` skips without grading and closes the panel on the
+  last item. `z` undoes the current rating.
+- `f` refreshes the review. Use it after an uncertain save. The panel never
+  retries a write automatically. `Esc` closes the panel.
 
 ## Supervised HTTP recall
 

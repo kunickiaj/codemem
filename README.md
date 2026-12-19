@@ -344,6 +344,11 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > separate from the notification queue.
 > The experimental Desktop plugin adds **Review context** to your messages
 > in local sessions. Interactive training is optional and starts off.
+> In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
+> [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
+> Active and Intensive modes suggest items inside the review panel. They
+> never open it automatically or send chat messages.
+> Active prioritizes replacements and recent memories with no query match.
 
 ## How it works
 

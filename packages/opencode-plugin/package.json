@@ -28,6 +28,7 @@
 		"rpc.js",
 		"rpc.d.ts",
 		"tui.js",
+		"tui/",
 		"tui.d.ts",
 		"src/opencode-v2-contract-fixture.ts",
 		"v2-contract-fixture/",
