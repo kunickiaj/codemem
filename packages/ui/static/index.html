@@ -3,7 +3,6 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <!-- viewer-internal-capabilities -->
     <title>codemem viewer</title>
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1926,6 +1925,17 @@
       /* The account card sits directly in the Sharing column; space it from the setup cards and tabs below. */
       .recipient-policy-sharing > .recipient-policy-sharing-card { margin-bottom: var(--sp-4); }
       .recipient-policy-sharing > .spaces-panel { margin-bottom: var(--sp-4); }
+      .spaces-panel > .recipient-policy-sharing-grid { align-items: start; }
+      .spaces-panel .recipient-policy-sharing-card,
+      .spaces-panel .recipient-policy-sharing-card * { min-width: 0; }
+      .spaces-panel .recipient-policy-sharing-card { align-content: start; }
+      .spaces-panel .recipient-policy-sharing-chips > span {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .spaces-panel > .recipient-policy-sharing-attention { margin-bottom: var(--sp-3); }
       .sharing-member-preview {
         overflow-wrap: anywhere;
       }

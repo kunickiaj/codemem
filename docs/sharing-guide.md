@@ -23,6 +23,8 @@ To add another device for someone who already has an Identity, create an **Add d
 
 A Space is a set of devices that receive the same Projects, such as all of your own devices, only your personal devices, or a Team's devices. A Project is in one Space, and its memories go to that Space's devices. Spaces stay supported ([ADR 0008](adr/0008-spaces-are-the-visible-sharing-unit.md)).
 
+**Spaces** at the top of **Sharing** lists the Spaces this device belongs to. Open a Space to see the devices that receive it and how many shared memories of each Project it holds. **This device only** lists Projects whose memories stay on this device. **Projects in more than one Space** lists Projects whose memories are split, so each part reaches a different set of devices.
+
 When a Project should reach a different set of devices, move it to a Space with those devices. In **Projects**, open the Project's details, choose the Space, and select **Save Space**. For a grouped row, use **Advanced Space assignment**. Before saving, the preview lists the memories that move and the devices that start or stop receiving them. A device can move only the memories it wrote, so repeat the change on each device that wrote memories for the Project. The [changelog](../CHANGELOG.md) upgrade notes give the full steps, including how to create a Space and remove a device from one.
 
 A coordinator group is for discovery and administration. Being in one does not grant access to a Project. **Only me** memories stay local even when their Project is shared.

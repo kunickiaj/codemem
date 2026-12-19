@@ -76,11 +76,7 @@ import {
 import { updateStatusRoutes } from "./routes/update-status.js";
 import { getStore } from "./shared-store.js";
 import { createSyncApp as createPeerSyncApp, type SyncAppOptions } from "./sync-app.js";
-import {
-	type ViewerAuthorityOptions,
-	viewerAuthorityGuard,
-	viewerListenerReach,
-} from "./viewer-authority.js";
+import { type ViewerAuthorityOptions, viewerAuthorityGuard } from "./viewer-authority.js";
 
 export type {
 	AccountContext,
@@ -186,8 +182,6 @@ export interface AppOptions extends SyncAppOptions {
 	supervisedRecall?: CheckoutSnapshot;
 	/** @internal Prepare local evidence after a Viewer preference change. */
 	refreshRecall?: (owner: MemoryStore) => Promise<void>;
-	/** @internal Test preview only. Requires an actual loopback bind and no account surface. */
-	spacePlacementPreview?: boolean;
 	/**
 	 * Trusted listener context for loopback Host validation. Defaults to accountLink's
 	 * callback, which the CLI always supplies with the actual bound port. Without
@@ -268,7 +262,7 @@ function registerThinHostRoutes(
 	app.route("/", packTransportRoutes(storeFactory, { capabilities, checkout: snapshot }));
 }
 
-function registerStaticRoutes(app: Hono, canPreviewSpacePlacement?: () => boolean): void {
+function registerStaticRoutes(app: Hono): void {
 	const staticRoot =
 		process.env.CODEMEM_VIEWER_STATIC_DIR ?? join(import.meta.dirname ?? ".", "../static");
 
@@ -292,18 +286,12 @@ function registerStaticRoutes(app: Hono, canPreviewSpacePlacement?: () => boolea
 		);
 	}
 	const indexHtml = readFileSync(indexPath, "utf-8");
-	const previewHtml = canPreviewSpacePlacement
-		? indexHtml.replace(
-				"<!-- viewer-internal-capabilities -->",
-				'<meta name="codemem-internal-space-placement" content="enabled">',
-			)
-		: indexHtml;
 	app.get("*", (c) => {
 		if (c.req.path.startsWith("/api/")) {
 			return c.json({ error: "not found" }, 404);
 		}
 		c.header("Cache-Control", "no-store");
-		return c.html(canPreviewSpacePlacement?.() ? previewHtml : indexHtml);
+		return c.html(indexHtml);
 	});
 }
 
@@ -392,22 +380,6 @@ function registerViewerTargetGuards(options: { app: Hono; storeFactory: () => Me
 	app.use("/api/pi/sessions/search", viewerTargetGuard);
 }
 
-function registerSpacePlacementPreview(
-	app: Hono,
-	storeFactory: () => MemoryStore,
-	opts?: AppOptions,
-): (() => boolean) | undefined {
-	const authority = opts?.viewerAuthority;
-	// Account guards protect the account routes, but grant no authority for this read.
-	if (opts?.spacePlacementPreview !== true || opts.accountLink || !authority) return;
-	// The app is constructed before its socket binds. Check the actual address at request time.
-	const allowed = () =>
-		viewerListenerReach(authority, { requireBoundAddress: true }) === "this_machine";
-	const read = spacePlacementGetHandler(storeFactory);
-	app.get(SPACE_PLACEMENT_PATH, (c, next) => (allowed() ? read(c) : next()));
-	return allowed;
-}
-
 function registerViewerSyncRoutes(
 	app: Hono,
 	storeFactory: () => MemoryStore,
@@ -494,7 +466,6 @@ export function createApp(opts?: AppOptions) {
 	registerRequestGuards(app, opts);
 
 	registerViewerTargetGuards({ app, storeFactory });
-	const canPreviewSpacePlacement = registerSpacePlacementPreview(app, storeFactory, opts);
 
 	// API routes
 	app.route("/", healthRoutes(storeFactory));
@@ -516,6 +487,7 @@ export function createApp(opts?: AppOptions) {
 	app.route("/", rawEventsRoutes(storeFactory, sweeper, opts?.rawEventInbox, opts?.rawEventTarget));
 	installRecipientAccessChangeGate(app, storeFactory, opts?.readCoordinatorConfig);
 	registerViewerSyncRoutes(app, storeFactory, opts, () => invalidateTeamSetupSummary());
+	app.get(SPACE_PLACEMENT_PATH, spacePlacementGetHandler(storeFactory));
 	registerViewerDeviceRemoval(app, storeFactory, opts);
 	app.route("/", teamCreateRoutes(storeFactory, opts?.readCoordinatorConfig));
 	registerTeamAdminRoutes(app, storeFactory, opts);
@@ -536,7 +508,7 @@ export function createApp(opts?: AppOptions) {
 	);
 	app.route("/", updateStatusRoutes({ getUpdateStatus: opts?.getUpdateStatus }));
 
-	registerStaticRoutes(app, canPreviewSpacePlacement);
+	registerStaticRoutes(app);
 
 	return app;
 }

@@ -1,4 +1,5 @@
 import { render } from "preact";
+import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SpacesPanel, type SpacesPanelData, type SpacesPanelState } from "./spaces-panel";
 
@@ -7,12 +8,16 @@ const data: SpacesPanelData = {
 		{
 			id: "workshop",
 			label: "Workshop",
+			devices: [
+				{ id: "self", name: "This device", thisDevice: true },
+				{ id: "lathe", name: "Lathe", thisDevice: false },
+			],
 			projects: [
 				{ id: "atlas", label: "Atlas", memoryCount: 2 },
-				{ id: "lantern", label: "Lantern", memoryCount: null },
+				{ id: "lantern", label: "Lantern", memoryCount: 1200 },
 			],
 		},
-		{ id: "studio", label: "Studio", projects: [] },
+		{ id: "studio", label: "Studio", devices: [], projects: [] },
 	],
 	localProjects: [{ id: "sketchbook", label: "Sketchbook", memoryCount: 0 }],
 	reviewProjects: [{ id: "paper-trail", label: "Paper Trail" }],
@@ -35,76 +40,84 @@ function show(state: SpacesPanelState = { status: "ready", data }, onRetry = vi.
 	return onRetry;
 }
 
+const cards = () => [...root.querySelectorAll("article")];
+const chips = (node: Element) => [...node.querySelectorAll("span")].map((chip) => chip.textContent);
+
 describe("SpacesPanel", () => {
-	it("shows the Spaces, local projects, and split placements as separate groups", () => {
+	it("shows one card per Space, then this device's own Projects", () => {
 		show();
 
-		expect([...root.querySelectorAll("h2, h3")].map((heading) => heading.textContent)).toEqual([
-			"Spaces",
+		expect(cards().map((card) => card.querySelector("h3")?.textContent)).toEqual([
+			"Workshop",
+			"Studio",
 			"This device only",
-			"Review",
 		]);
-		const [local, review] = root.querySelectorAll("h3");
-		expect(local.parentElement?.querySelector("li")?.textContent).toBe("Sketchbook · 0 memories");
-		expect(review.parentElement?.querySelector("li")?.textContent).toBe("Paper Trail");
-		expect(root.querySelectorAll("button, a, input")).toHaveLength(0);
+		for (const card of cards()) {
+			expect(card.getAttribute("aria-labelledby")).toBe(card.querySelector("h3")?.id);
+		}
+		expect(chips(cards()[2])).toEqual(["Sketchbook · 0"]);
 	});
 
-	it("uses focusable native summaries and lets each Space open independently", () => {
+	it("lists each Space's devices and Projects with memory counts", () => {
 		show();
 
-		const [workshop, studio] = root.querySelectorAll("details");
-		const summary = workshop.querySelector("summary");
-		expect(summary).toBe(workshop.firstElementChild);
-		expect(summary?.textContent).toBe("Workshop 2 projects");
-		expect(workshop.open).toBe(false);
-		summary?.focus();
-		expect(document.activeElement).toBe(summary);
-		// jsdom exposes focus and activation but does not synthesize clicks from key presses.
-		summary?.click();
-		expect(workshop.open).toBe(true);
-		expect(studio.open).toBe(false);
-		summary?.click();
-		expect(workshop.open).toBe(false);
+		const [workshop, studio] = cards();
+		expect([...workshop.querySelectorAll("strong")].map((label) => label.textContent)).toEqual([
+			"Devices · 2",
+			"Projects · 2",
+		]);
+		expect(chips(workshop)).toEqual(["This device", "Lathe", "Atlas · 2", "Lantern · 1,200"]);
+		expect(workshop.querySelector('[title="Lantern: 1,200 memories"]')).not.toBeNull();
+		expect(chips(studio)).toEqual(["None", "None"]);
 	});
 
-	it("omits an unknown memory count and describes an empty Space", () => {
+	it("collapses long chip lists behind a toggle", () => {
+		const projects = Array.from({ length: 10 }, (_, index) => ({
+			id: `p${index}`,
+			label: `P${index}`,
+			memoryCount: 1,
+		}));
+		show({ status: "ready", data: { spaces: [], localProjects: projects, reviewProjects: [] } });
+
+		const more = root.querySelector<HTMLButtonElement>(".recipient-policy-sharing-more");
+		expect(more?.textContent).toBe("+2 more");
+		expect(chips(cards()[0])).toHaveLength(8);
+		act(() => more?.click());
+		expect(chips(cards()[0])).toHaveLength(10);
+		expect(more?.textContent).toBe("Show fewer");
+	});
+
+	it("explains Projects split across Spaces above the cards", () => {
 		show();
 
-		const [workshop, studio] = root.querySelectorAll("details");
-		expect([...workshop.querySelectorAll("li")].map((row) => row.textContent)).toEqual([
-			"Atlas · 2 memories",
-			"Lantern",
-		]);
-		expect(studio.querySelector("p")?.textContent).toBe("No projects");
+		const notice = root.querySelector('[role="note"]');
+		expect(notice?.querySelector("strong")?.textContent).toBe("Projects in more than one Space");
+		expect(chips(notice as Element)).toEqual(["Paper Trail"]);
+		expect(notice?.compareDocumentPosition(cards()[0]) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 	});
 
-	it("shows the ready empty state without a local group, Review group, or Retry button", () => {
+	it("shows the empty state without cards, notice, or Retry", () => {
 		show({ status: "ready", data: { spaces: [], localProjects: [], reviewProjects: [] } });
 
-		expect(root.textContent).toContain("No Spaces yet");
-		expect(root.textContent).not.toContain("This device only");
-		expect(root.textContent).not.toContain("Review");
-		expect(root.querySelector("button, summary")).toBeNull();
+		expect(root.textContent).toContain("This device is not in any Space yet.");
+		expect(cards()).toHaveLength(0);
+		expect(root.querySelector('[role="note"], button')).toBeNull();
 	});
 
-	it("announces loading without showing an empty result or a Retry button", () => {
+	it("announces loading without an empty result or Retry", () => {
 		show({ status: "loading" });
 
 		expect(root.querySelector('[role="status"]')?.textContent).toBe("Loading Spaces…");
-		expect(root.textContent).not.toContain("No Spaces yet");
-		expect(root.querySelector("button, summary")).toBeNull();
+		expect(root.textContent).not.toContain("not in any Space");
+		expect(root.querySelector("button, article")).toBeNull();
 	});
 
-	it("shows Retry when Spaces are unavailable and calls the supplied callback on activation", () => {
+	it("shows Retry when Spaces are unavailable and calls the supplied callback", () => {
 		const onRetry = show({ status: "unavailable" });
 
 		expect(root.querySelector('[role="status"]')?.textContent).toBe("Could not load Spaces.");
-		expect(root.textContent).not.toContain("No Spaces yet");
-		expect(onRetry).not.toHaveBeenCalled();
 		const retry = root.querySelector("button");
 		expect(retry?.textContent).toBe("Retry");
-		expect(retry?.disabled).toBe(false);
 		retry?.click();
 		expect(onRetry).toHaveBeenCalledExactlyOnceWith();
 	});

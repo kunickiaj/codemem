@@ -1,11 +1,13 @@
-import { useId } from "preact/hooks";
+import { useId, useState } from "preact/hooks";
+import { Chip } from "./primitives/chip";
 
 type ProjectLabel = { id: string; label: string };
-type SpaceProject = ProjectLabel & { memoryCount: number | null };
+type SpaceProject = ProjectLabel & { memoryCount: number };
+type SpaceDevice = { id: string; name: string; thisDevice: boolean };
 type Space = {
 	id: string;
 	label: string;
-	placementEvidence?: "complete" | "incomplete";
+	devices: readonly SpaceDevice[];
 	projects: readonly SpaceProject[];
 };
 
@@ -22,97 +24,142 @@ export type SpacesPanelState =
 
 type SpacesPanelProps = { state: SpacesPanelState; onRetry: () => void };
 
-const listStyle = { paddingInlineStart: "var(--sp-5)", marginBlockStart: "var(--sp-1)" };
-const groupStyle = { marginBlockStart: "var(--sp-3)" };
+const CHIP_LIMIT = 8;
 
 function countLabel(count: number, singular: string, plural: string): string {
 	return `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
 }
 
-function ProjectList({ projects }: { projects: readonly SpaceProject[] }) {
-	if (!projects.length) return <p className="section-meta">No projects</p>;
-
+function LimitedChips<T>({
+	items,
+	render,
+}: {
+	items: readonly T[];
+	render: (item: T) => preact.JSX.Element;
+}) {
+	const [expanded, setExpanded] = useState(false);
+	if (items.length === 0) return <span className="small">None</span>;
+	const visible = expanded ? items : items.slice(0, CHIP_LIMIT);
+	const hidden = items.length - CHIP_LIMIT;
 	return (
-		<ul style={listStyle}>
-			{projects.map(({ id, label, memoryCount }) => (
-				<li key={id}>
-					{label}
-					{memoryCount !== null && (
-						<span style={{ color: "var(--text-secondary)", fontSize: "var(--font-size-sm)" }}>
-							{" · "}
-							{countLabel(memoryCount, "memory", "memories")}
-						</span>
-					)}
-				</li>
-			))}
-		</ul>
-	);
-}
-
-function SpaceDisclosure({ space }: { space: Space }) {
-	const incomplete = space.placementEvidence === "incomplete";
-	return (
-		<details
-			className="settings-config-details"
-			style={{
-				marginBlockStart: "var(--sp-1)",
-				fontSize: "inherit",
-				borderBlockEnd: "1px solid var(--border)",
-			}}
-		>
-			<summary style={{ paddingBlock: "var(--sp-1)", minHeight: "24px" }}>
-				<strong style={{ color: "var(--text-primary)" }}>{space.label}</strong>
-				{!incomplete && (
-					<span className="mono" style={{ marginInlineStart: "var(--sp-2)" }}>
-						{" "}
-						{countLabel(space.projects.length, "project", "projects")}
-					</span>
-				)}
-			</summary>
-			<div style={{ paddingBlockEnd: "var(--sp-2)" }}>
-				{incomplete && <p className="section-meta">Project counts are unavailable.</p>}
-				{(!incomplete || space.projects.length > 0) && <ProjectList projects={space.projects} />}
-			</div>
-		</details>
-	);
-}
-
-function ReviewGroup({ projects }: { projects: readonly ProjectLabel[] }) {
-	if (!projects.length) return null;
-
-	return (
-		<div style={groupStyle}>
-			<h3>Review</h3>
-			<p style={{ color: "var(--text-secondary)", fontSize: "var(--font-size-sm)" }}>
-				Conflicting Space assignments
-			</p>
-			<ul style={listStyle}>
-				{projects.map(({ id, label }) => (
-					<li key={id}>{label}</li>
-				))}
-			</ul>
+		<div className="recipient-policy-sharing-chips">
+			{visible.map(render)}
+			{hidden > 0 && (
+				<button
+					aria-expanded={expanded}
+					className="recipient-policy-sharing-more"
+					onClick={() => setExpanded((current) => !current)}
+					type="button"
+				>
+					{expanded ? "Show fewer" : `+${hidden} more`}
+				</button>
+			)}
 		</div>
 	);
 }
 
-function LocalProjectsGroup({ projects }: { projects: readonly SpaceProject[] }) {
-	if (!projects.length) return null;
-
+function ProjectChips({ projects }: { projects: readonly SpaceProject[] }) {
 	return (
-		<div style={groupStyle}>
-			<h3>This device only</h3>
-			<ProjectList projects={projects} />
+		<LimitedChips
+			items={projects}
+			render={({ id, label, memoryCount }) => (
+				<Chip
+					key={id}
+					title={`${label}: ${countLabel(memoryCount, "memory", "memories")}`}
+					variant="tag"
+				>
+					{label} · {memoryCount.toLocaleString()}
+				</Chip>
+			)}
+		/>
+	);
+}
+
+function SpaceCard({ space }: { space: Space }) {
+	const titleId = useId();
+	return (
+		<article
+			aria-labelledby={titleId}
+			className="peer-card peer-card--padded recipient-policy-sharing-card"
+		>
+			<div className="peer-title recipient-policy-sharing-card-title">
+				<h3 id={titleId}>{space.label}</h3>
+			</div>
+			<div className="recipient-policy-sharing-identity-rows">
+				<div>
+					<strong>Devices · {space.devices.length}</strong>
+					<LimitedChips
+						items={space.devices}
+						render={(device) => (
+							<Chip key={device.id} tone="device" variant="provenance">
+								{device.name}
+							</Chip>
+						)}
+					/>
+				</div>
+				<div>
+					<strong>Projects · {space.projects.length}</strong>
+					<ProjectChips projects={space.projects} />
+				</div>
+			</div>
+		</article>
+	);
+}
+
+function LocalProjectsCard({ projects }: { projects: readonly SpaceProject[] }) {
+	const titleId = useId();
+	if (!projects.length) return null;
+	return (
+		<article
+			aria-labelledby={titleId}
+			className="peer-card peer-card--padded recipient-policy-sharing-card"
+		>
+			<div className="peer-title recipient-policy-sharing-card-title">
+				<h3 id={titleId}>This device only</h3>
+			</div>
+			<div className="recipient-policy-sharing-identity-rows">
+				<div>
+					<strong>Projects · {projects.length}</strong>
+					<ProjectChips projects={projects} />
+				</div>
+			</div>
+		</article>
+	);
+}
+
+function SplitProjectsNotice({ projects }: { projects: readonly ProjectLabel[] }) {
+	if (!projects.length) return null;
+	return (
+		<div className="peer-card peer-card--padded recipient-policy-sharing-attention" role="note">
+			<strong>Projects in more than one Space</strong>
+			<p className="small">
+				Each Space's devices receive that Space's memories of these Projects. To keep a Project in
+				one Space, choose its Space in Projects on each device that wrote memories for it.
+			</p>
+			<LimitedChips
+				items={projects}
+				render={({ id, label }) => (
+					<Chip key={id} variant="tag">
+						{label}
+					</Chip>
+				)}
+			/>
 		</div>
 	);
 }
 
 function SpacesContent({ state, onRetry }: SpacesPanelProps) {
-	if (state.status === "loading") return <p role="status">Loading Spaces…</p>;
-
+	if (state.status === "loading") {
+		return (
+			<p className="small" role="status">
+				Loading Spaces…
+			</p>
+		);
+	}
 	if (state.status === "unavailable") {
 		return (
 			<div>
-				<p className="section-meta" role="status">
+				<p className="small" role="status">
 					Could not load Spaces.
 				</p>
 				<button className="settings-button" onClick={() => onRetry()} type="button">
@@ -121,25 +168,29 @@ function SpacesContent({ state, onRetry }: SpacesPanelProps) {
 			</div>
 		);
 	}
-
 	const { spaces, localProjects, reviewProjects } = state.data;
 	return (
-		<div style={{ overflowWrap: "anywhere" }}>
-			{spaces.length === 0 && <p className="section-meta">No Spaces yet</p>}
-			{spaces.map((space) => (
-				<SpaceDisclosure key={space.id} space={space} />
-			))}
-			<LocalProjectsGroup projects={localProjects} />
-			<ReviewGroup projects={reviewProjects} />
-		</div>
+		<>
+			<SplitProjectsNotice projects={reviewProjects} />
+			{spaces.length === 0 && <p className="small">This device is not in any Space yet.</p>}
+			<div className="recipient-policy-sharing-grid recipient-policy-sharing-responsive-grid">
+				{spaces.map((space) => (
+					<SpaceCard key={space.id} space={space} />
+				))}
+				<LocalProjectsCard projects={localProjects} />
+			</div>
+		</>
 	);
 }
 
 export function SpacesPanel(props: SpacesPanelProps) {
 	const headingId = useId();
 	return (
-		<section className="card spaces-panel" aria-labelledby={headingId}>
-			<h2 id={headingId}>Spaces</h2>
+		<section aria-labelledby={headingId} className="spaces-panel">
+			<div className="recipient-policy-sharing-header">
+				<h2 id={headingId}>Spaces</h2>
+				<p className="small">Each Space's devices receive the shared memories of its Projects.</p>
+			</div>
 			<SpacesContent {...props} />
 		</section>
 	);

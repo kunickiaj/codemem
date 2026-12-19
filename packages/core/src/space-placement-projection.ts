@@ -1,8 +1,9 @@
 import type { Database } from "better-sqlite3";
-import { safeLabel } from "./legacy-team-setup-label-policy.js";
+import { normalizeProjectLabel } from "./project-label.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
-import { placementId, readVerifiedSpacePlacement } from "./space-placement-source.js";
+
+const NO_PROJECT = "No Project";
 
 interface ProjectLabel {
 	id: string;
@@ -10,12 +11,17 @@ interface ProjectLabel {
 }
 
 interface SpaceProject extends ProjectLabel {
-	memoryCount: number | null;
+	memoryCount: number;
+}
+
+interface SpaceDevice {
+	id: string;
+	name: string;
+	thisDevice: boolean;
 }
 
 interface Space extends ProjectLabel {
-	/** Coverage of the eligible shared rows in this verified Space. */
-	placementEvidence: "complete" | "incomplete";
+	devices: readonly SpaceDevice[];
 	projects: readonly SpaceProject[];
 }
 
@@ -28,18 +34,26 @@ interface SpacePlacementPanel {
 interface SpaceRow {
 	scope_id: string;
 	label: string;
-	coordinator_id: string | null;
-	group_id: string | null;
-	manifest_issuer_device_id: string | null;
+}
+
+interface ProjectCountRow {
+	scope_id: string;
+	project: string | null;
+	count: number;
+}
+
+interface DeviceRow {
+	scope_id: string;
+	device_id: string;
+	name: string | null;
 }
 
 function readSpaces(db: Database, visible: readonly string[]): SpaceRow[] {
 	// ADR 0008 keeps the known coordinator Spaces, including the old default.
-	// Like the legacy Space mover, exclude personal and managed Project IDs even
-	// when their kind has been recorded with a different value.
+	// Managed Project scopes and per-device personal scopes are not Spaces.
 	return db
 		.prepare<[string, string, string], SpaceRow>(
-			`SELECT scope_id, label, coordinator_id, group_id, manifest_issuer_device_id
+			`SELECT scope_id, label
 			FROM replication_scopes
 			WHERE scope_id IN (SELECT value FROM json_each(?))
 			  AND authority_type = 'coordinator' AND status = 'active'
@@ -51,92 +65,89 @@ function readSpaces(db: Database, visible: readonly string[]): SpaceRow[] {
 		.all(JSON.stringify(visible), LOCAL_DEFAULT_SCOPE_ID, LEGACY_SHARED_REVIEW_SCOPE_ID);
 }
 
-function readSharedTotals(db: Database, scopeIds: readonly string[]): ReadonlyMap<string, number> {
-	const rows = db
-		.prepare<[string], { scope_id: string; count: number }>(
-			`SELECT scope_id, COUNT(*) AS count FROM memory_items
-			WHERE scope_id IN (SELECT value FROM json_each(?))
-			  AND active = 1 AND deleted_at IS NULL AND visibility = 'shared'
-			GROUP BY scope_id`,
+function readProjectCounts(
+	db: Database,
+	scopeIds: readonly string[],
+	{ sharedOnly }: { sharedOnly: boolean },
+): ProjectCountRow[] {
+	return db
+		.prepare<[string, number], ProjectCountRow>(
+			`SELECT m.scope_id, COALESCE(m.project, s.project) AS project, COUNT(*) AS count
+			FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id
+			WHERE m.scope_id IN (SELECT value FROM json_each(?))
+			  AND m.active = 1 AND m.deleted_at IS NULL
+			  AND (? = 0 OR m.visibility = 'shared')
+			GROUP BY m.scope_id, COALESCE(m.project, s.project)`,
+		)
+		.all(JSON.stringify(scopeIds), sharedOnly ? 1 : 0);
+}
+
+function readDevices(db: Database, scopeIds: readonly string[]): DeviceRow[] {
+	return db
+		.prepare<[string], DeviceRow>(
+			`SELECT m.scope_id, m.device_id,
+			  COALESCE(NULLIF(TRIM(p.name), ''), NULLIF(TRIM(d.display_name), '')) AS name
+			FROM scope_memberships m
+			LEFT JOIN sync_peers p ON p.peer_device_id = m.device_id
+			LEFT JOIN identity_devices d ON d.device_id = m.device_id AND d.status = 'active'
+			WHERE m.scope_id IN (SELECT value FROM json_each(?)) AND m.status = 'active'
+			GROUP BY m.scope_id, m.device_id`,
 		)
 		.all(JSON.stringify(scopeIds));
-	return new Map(rows.map((row) => [placementId("space", row.scope_id), row.count]));
 }
 
-function placementLabelForbiddenIds(
-	spaces: readonly SpaceRow[],
-	deviceId: string,
-): ReadonlySet<string> {
-	const ids = spaces.flatMap((row) => [
-		row.scope_id,
-		row.coordinator_id,
-		row.group_id,
-		row.manifest_issuer_device_id,
-	]);
-	return new Set(
-		[deviceId, ...ids]
-			.map((id) => id?.trim().normalize("NFKC").toLowerCase())
-			.filter((id): id is string => Boolean(id)),
-	);
+/** Merge rows whose Project names normalize to the same label, sorted by label. */
+function projectsFrom(rows: readonly ProjectCountRow[]): Map<string, SpaceProject[]> {
+	const counts = new Map<string, Map<string, number>>();
+	for (const row of rows) {
+		const label = normalizeProjectLabel(row.project) ?? NO_PROJECT;
+		const byLabel = counts.get(row.scope_id) ?? new Map<string, number>();
+		byLabel.set(label, (byLabel.get(label) ?? 0) + row.count);
+		counts.set(row.scope_id, byLabel);
+	}
+	const result = new Map<string, SpaceProject[]>();
+	for (const [scopeId, byLabel] of counts) {
+		const projects = [...byLabel]
+			.map(([label, memoryCount]) => ({ id: label, label, memoryCount }))
+			.sort((a, b) => a.label.localeCompare(b.label));
+		result.set(scopeId, projects);
+	}
+	return result;
 }
 
-type Evidence = ReturnType<typeof readVerifiedSpacePlacement>;
+function devicesFrom(rows: readonly DeviceRow[], selfId: string): Map<string, SpaceDevice[]> {
+	const result = new Map<string, SpaceDevice[]>();
+	for (const row of rows) {
+		const thisDevice = row.device_id === selfId;
+		const name = thisDevice ? "This device" : (row.name ?? `Device ${row.device_id.slice(0, 8)}`);
+		const devices = result.get(row.scope_id) ?? [];
+		devices.push({ id: row.device_id, name, thisDevice });
+		result.set(row.scope_id, devices);
+	}
+	for (const devices of result.values()) {
+		devices.sort(
+			(a, b) => Number(b.thisDevice) - Number(a.thisDevice) || a.name.localeCompare(b.name),
+		);
+	}
+	return result;
+}
 
-function coveredCounts(evidence: Evidence): ReadonlyMap<string, number> {
-	const known = new Map<string, number>();
-	for (const { placements } of evidence) {
-		for (const { spaceId, memoryCount } of placements) {
-			known.set(spaceId, (known.get(spaceId) ?? 0) + memoryCount);
+function splitProjects(projectsBySpace: ReadonlyMap<string, SpaceProject[]>): ProjectLabel[] {
+	const spacesPerLabel = new Map<string, number>();
+	for (const projects of projectsBySpace.values()) {
+		for (const { label } of projects) {
+			if (label !== NO_PROJECT) spacesPerLabel.set(label, (spacesPerLabel.get(label) ?? 0) + 1);
 		}
 	}
-	return known;
-}
-
-function panelFromEvidence(
-	spaces: readonly SpaceRow[],
-	evidence: Evidence,
-	sharedTotals: ReadonlyMap<string, number>,
-	forbiddenIds: ReadonlySet<string>,
-): SpacePlacementPanel {
-	const known = coveredCounts(evidence);
-	const complete = (spaceId: string) =>
-		(known.get(spaceId) ?? 0) === (sharedTotals.get(spaceId) ?? 0);
-	const reviewProjects: ProjectLabel[] = [];
-	const projectsBySpace = new Map<string, SpaceProject[]>();
-	for (const { projectId: id, placements } of evidence) {
-		const label =
-			placements.flatMap(({ observedLabels }) => observedLabels).sort()[0] ?? "Unnamed Project";
-		if (placements.length > 1) reviewProjects.push({ id, label });
-		for (const { spaceId, memoryCount } of placements) {
-			const projects = projectsBySpace.get(spaceId) ?? [];
-			// Rows without usable evidence might belong to any Project in this Space.
-			projects.push({
-				id,
-				label,
-				memoryCount: complete(spaceId) ? memoryCount : null,
-			});
-			projectsBySpace.set(spaceId, projects);
-		}
-	}
-	return {
-		spaces: spaces.map((row) => {
-			const id = placementId("space", row.scope_id);
-			return {
-				id,
-				label: safeLabel(row.label, "Unnamed Space", forbiddenIds),
-				placementEvidence: complete(id) ? "complete" : "incomplete",
-				projects: projectsBySpace.get(id) ?? [],
-			};
-		}),
-		localProjects: [],
-		reviewProjects,
-	};
+	return [...spacesPerLabel]
+		.filter(([, spaces]) => spaces > 1)
+		.map(([label]) => ({ id: label, label }))
+		.sort((a, b) => a.label.localeCompare(b.label));
 }
 
 /**
- * Internal panel projection. The key or loader must come from the runtime's
- * signing identity. Visibility and evidence come from the same read snapshot.
- * No visible Spaces is only a lack of positive evidence, not a complete inventory.
+ * The Spaces this device belongs to, with their member devices and the shared
+ * memories in each by Project, plus Projects kept on this device only.
  */
 export function readSpacePlacementPanel(
 	db: Database,
@@ -147,9 +158,21 @@ export function readSpacePlacementPanel(
 			const visible = resolveVisibleScopeIds(db, runtime.deviceId, runtime);
 			const spaces = readSpaces(db, visible);
 			const scopeIds = spaces.map(({ scope_id }) => scope_id);
-			const forbiddenIds = placementLabelForbiddenIds(spaces, runtime.deviceId);
-			const evidence = readVerifiedSpacePlacement(db, new Set(scopeIds), forbiddenIds);
-			return panelFromEvidence(spaces, evidence, readSharedTotals(db, scopeIds), forbiddenIds);
+			const projects = projectsFrom(readProjectCounts(db, scopeIds, { sharedOnly: true }));
+			const devices = devicesFrom(readDevices(db, scopeIds), runtime.deviceId);
+			const local = projectsFrom(
+				readProjectCounts(db, [LOCAL_DEFAULT_SCOPE_ID], { sharedOnly: false }),
+			);
+			return {
+				spaces: spaces.map((row) => ({
+					id: row.scope_id,
+					label: row.label.trim() || "Unnamed Space",
+					devices: devices.get(row.scope_id) ?? [],
+					projects: projects.get(row.scope_id) ?? [],
+				})),
+				localProjects: local.get(LOCAL_DEFAULT_SCOPE_ID) ?? [],
+				reviewProjects: splitProjects(projects),
+			};
 		})
 		.deferred();
 }
