@@ -76,7 +76,9 @@ and generate hooks stay isolated. Both the default message surface and legacy
 `CODEMEM_INJECT_SURFACE=system` surface work. See
 [OpenCode host support, troubleshooting, and rollback](docs/plugin-reference.md#opencode-host-support-troubleshooting-and-rollback).
 
-The standard OpenCode 2 plugin does not run checkout discovery. Only
+The OpenCode 2 adapter can identify a fresh Viewer retrieval internally.
+Replaying cached context does not repeat that handoff. The standard
+OpenCode 2 plugin does not run checkout discovery. Only
 [supervised evaluations](docs/opencode-v2-contract.md#supervised-checkout-discovery)
 can opt in through a local viewer or a custom adapter factory. Discovery
 does not affect recall. In a separate loopback test, the adapter stages a

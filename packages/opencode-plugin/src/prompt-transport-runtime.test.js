@@ -14,12 +14,14 @@ vi.mock("node:child_process", () => ({
 	}),
 }));
 
+import { transformV2Context } from "../.opencode/lib/opencode-v2-adapter.js";
 import { __testUtils, createCodememRuntime } from "../.opencode/lib/runtime.js";
 
 const dbPath = "/fixture/db-sentinel.sqlite";
 const actorID = "actor-sentinel";
 const query = "query-sentinel";
 const pack = { pack_text: "", metrics: { total_items: 0 } };
+let cliPack;
 const runners = [];
 let clock;
 let signals;
@@ -108,6 +110,7 @@ it("redacts the canonical pack query in diagnostics without changing execution a
 });
 
 beforeEach(() => {
+	cliPack = pack;
 	clock = 0;
 	signals = [];
 	vi.spyOn(Date, "now").mockImplementation(() => clock);
@@ -145,7 +148,7 @@ beforeEach(() => {
 		child.stdin.write = vi.fn();
 		child.stdin.end = () =>
 			queueMicrotask(() => {
-				child.stdout.emit("data", JSON.stringify(pack));
+				child.stdout.emit("data", JSON.stringify(cliPack));
 				child.emit("exit", 0);
 			});
 		child.kill = vi.fn();
@@ -160,6 +163,55 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
+});
+
+it.each(["message", "system"])(
+	"reports only the fresh Viewer attempt on the %s surface",
+	async (surface) => {
+		vi.stubEnv("CODEMEM_INJECT_SURFACE", surface);
+		const runtime = await fixture();
+		const attempts = [];
+		fetch.mockImplementation(async (_url, init) => {
+			if (init.method === "GET") return response(compatibleProfile());
+			const body = JSON.parse(init.body);
+			if (body.action) return response({});
+			attempts.push(body.attempt.attempt_id);
+			return response({ pack_text: "retrieved context", metrics: { total_items: 1 } });
+		});
+		const onViewerAttempt = vi.fn().mockRejectedValue(new Error("Host unavailable"));
+		const turn = async () => {
+			const input = {
+				sessionID: "session-sentinel",
+				system: [],
+				messages: [
+					{ id: "message-sentinel", role: "user", content: [{ type: "text", text: query }] },
+				],
+			};
+			await transformV2Context(runtime, input, { onViewerAttempt });
+			expect(JSON.stringify(input)).toContain("retrieved context");
+			expect(JSON.stringify(input)).not.toContain(attempts[0]);
+		};
+		await turn();
+		expect(attempts).toEqual([expect.any(String)]);
+		expect(onViewerAttempt).toHaveBeenCalledExactlyOnceWith(attempts[0]);
+		await turn();
+		expect(attempts).toHaveLength(1);
+		expect(onViewerAttempt).toHaveBeenCalledOnce();
+	},
+);
+
+it("keeps CLI fallback ordinary without reporting a Viewer attempt", async () => {
+	cliPack = { pack_text: "CLI context", metrics: { total_items: 1 } };
+	const runtime = await fixture({ viewer: "0" });
+	const input = {
+		sessionID: "session-sentinel",
+		system: [],
+		messages: [{ id: "msg", role: "user", content: [{ type: "text", text: query }] }],
+	};
+	const onViewerAttempt = vi.fn();
+	await transformV2Context(runtime, input, { onViewerAttempt });
+	expect(JSON.stringify(input)).toContain("CLI context");
+	expect(onViewerAttempt).not.toHaveBeenCalled();
 });
 
 it("counts successful viewer packs silently and does not invoke CLI fallback", async () => {

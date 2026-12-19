@@ -162,7 +162,16 @@ function applySystemContext(input, canonicalMessages) {
   return true;
 }
 
-export const transformV2Context = async (runtime, input, { isActive = () => true } = {}) => {
+async function notifyViewerAttempt(notify, attemptId) {
+  try {
+    await notify(attemptId);
+  } catch {
+    // Optional host bookkeeping cannot undo an ordinary handoff.
+  }
+}
+
+export const transformV2Context = async (runtime, input, { isActive = () => true, onViewerAttempt } = {}) => {
+  const sessionID = input?.sessionID;
   const messages = Array.isArray(input?.messages) ? input.messages : [];
   const canonicalMessages = translateV2Messages(messages, input?.sessionID || null);
   const result = await runtime.transformMessages(
@@ -180,11 +189,17 @@ export const transformV2Context = async (runtime, input, { isActive = () => true
     await result?.completeDelivery?.("failed");
     return;
   }
+  const delivered = (surface) => {
+    if (onViewerAttempt && result.viewerAttemptId && sessionID && sessionID === input.sessionID && isActive()) {
+      void notifyViewerAttempt(onViewerAttempt, result.viewerAttemptId);
+    }
+    return surface;
+  };
   try {
     if (result?.surface === "system") {
       const transformed = applySystemContext(input, canonicalMessages);
       await result?.completeDelivery?.("handed_off");
-      return transformed && result.applied ? "system" : undefined;
+      return transformed && result.applied ? delivered("system") : undefined;
     }
     if (!Array.isArray(input?.messages)) {
       if (result?.applied) {
@@ -196,7 +211,7 @@ export const transformV2Context = async (runtime, input, { isActive = () => true
     const transformed = copyInjectedContextToV2Messages(messages, canonicalMessages);
     input.messages.splice(0, input.messages.length, ...transformed);
     await result?.completeDelivery?.("handed_off");
-    if (result?.applied && result.surface === "message") return "message";
+    if (result?.applied && result.surface === "message") return delivered("message");
   } catch (error) {
     await result?.completeDelivery?.("failed");
     throw error;

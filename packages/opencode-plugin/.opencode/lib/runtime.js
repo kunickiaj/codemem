@@ -1483,6 +1483,36 @@ const scopeMessagesToSession = (messages, sessionID) => messages.filter((entry) 
   return !entrySession || !sessionID || entrySession === sessionID;
 });
 
+function appendFreshContext(latestUser, injected, { latestMessageId, sessionID, confirmDelivery, report }) {
+  try {
+    latestUser.entry.parts.push(
+      buildInjectedContextPart(latestUser.entry, latestUser.index, injected.text, {
+        messageId: latestMessageId || undefined,
+        sessionID: sessionID || undefined,
+        recall: injected.recall,
+      })
+    );
+  } catch (error) {
+    if (injected.attemptId) confirmDelivery?.(injected.attemptId, "failed", injected.evaluation);
+    report("delivery_failed", 0, injected.duplicates || 0);
+    throw error;
+  }
+}
+
+function packAttempt(identity, transport) {
+  return {
+    attemptId: identity?.attemptId || null,
+    requestId: identity?.requestId || null,
+    fromViewer: transport === "viewer",
+  };
+}
+
+function transformResult(applied, surface, delivery) {
+  const result = { applied, surface, completeDelivery: delivery.complete };
+  if (applied && delivery.complete && delivery.viewerAttemptId) result.viewerAttemptId = delivery.viewerAttemptId;
+  return result;
+}
+
 const applyInjectedContextToMessages = async ({
   injectEnabled,
   input,
@@ -1497,6 +1527,7 @@ const applyInjectedContextToMessages = async ({
   confirmDelivery,
   recordCacheReuse,
   recordSkipped,
+  onViewerAttempt,
   injectTokenBudget = DEFAULT_INJECT_TOKEN_BUDGET,
   retainedTokenBudget = DEFAULT_RETAINED_TOKEN_BUDGET,
   workingSet = [],
@@ -1644,25 +1675,12 @@ const applyInjectedContextToMessages = async ({
     if (injected?.text && estimateTokens(injected.text) <= deliveryBudget) {
       latestWasBuilt = true;
       if (Array.isArray(latestUser.entry.parts)) {
-        try {
-          latestUser.entry.parts.push(
-            buildInjectedContextPart(latestUser.entry, latestUser.index, injected.text, {
-              messageId: latestMessageId || undefined,
-              sessionID: sessionID || undefined,
-              recall: injected.recall,
-            })
-          );
-        } catch (error) {
-          if (injected.attemptId) {
-            confirmDelivery?.(injected.attemptId, "failed", injected.evaluation);
-          }
-          report("delivery_failed", 0, duplicates);
-          throw error;
-        }
+        appendFreshContext(latestUser, injected, { latestMessageId, sessionID, confirmDelivery, report });
         newlyDelivered = estimateTokens(injected.text);
         reason = "delivered";
         if (injected.attemptId) {
           confirmDelivery?.(injected.attemptId, "handed_off", injected.evaluation);
+          if (injected.fromViewer) onViewerAttempt?.(injected.attemptId);
         }
         if (canReplay) {
           commitDelivery(() => setSessionMessageInjectionCacheEntry(
@@ -3913,8 +3931,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       ...refilter(context.retainedItems),
       refilter,
       ...(metrics ? { metrics } : {}),
-      attemptId: injectedIdentity?.attemptId || null,
-      requestId: injectedIdentity?.requestId || null,
+      ...packAttempt(injectedIdentity, result.transport),
       queryHash,
       promptNumber: promptCounter,
     };
@@ -4493,6 +4510,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       let applied = false;
       try {
         applied = await applyInjectedContextToMessages({
+          onViewerAttempt: (id) => { delivery.viewerAttemptId = id; },
           injectEnabled,
           input,
           output,
@@ -4512,10 +4530,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
           beginFinalization: delivery.beginFinalization,
           compactionInjectionSkips,
           confirmDelivery: delivery.confirm,
-          recordCacheReuse: (cached, context) => recordCachedPromptPack(cached, {
-            ...context,
-            surface: injectSurface,
-          }),
+          recordCacheReuse: (cached, context) => recordCachedPromptPack(cached, { ...context, surface: injectSurface }),
           recordSkipped: (reason, sessionID) => {
             const latestMessageID = latestUser ? resolveEntryMessageId(latestUser.entry) : null;
             const requestKey = latestMessageID
@@ -4544,7 +4559,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
           `inject.messages_transform.result sessionID=${sessionID || "unknown"} applied=${Boolean(applied)} messages=${Array.isArray(output?.messages) ? output.messages.length : 0} parts=${partsCount}`
         );
       }
-      return { applied, surface: injectSurface, completeDelivery: delivery.complete };
+      return transformResult(applied, injectSurface, delivery);
     },
     transformSystem: async (input, output) => {
       if (injectSurface !== "system") {
