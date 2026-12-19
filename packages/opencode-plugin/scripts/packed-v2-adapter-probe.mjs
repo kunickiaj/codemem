@@ -304,6 +304,7 @@ function createV2Subscription(rows, state, toolsHandled, markTerminalHandled) {
 
 function createV2Context(rows) {
 	let contextHook;
+	let httpHook;
 	let toolHook;
 	let notificationHandlers;
 	let notificationListener;
@@ -353,6 +354,10 @@ function createV2Context(rows) {
 				get: async ({ sessionID }) => ({ id: sessionID, projectID: "packed-v2",
 					location: { directory: process.cwd() } }),
 				hook: async (name, callback) => {
+					if (name === "http.request") {
+						httpHook = callback;
+						return { dispose: async () => {} };
+					}
 					assert(name === "context", "packed V2 setup registered an auxiliary session hook");
 					contextHook = callback;
 					return {
@@ -383,6 +388,7 @@ function createV2Context(rows) {
 			},
 		},
 		getContextHook: () => contextHook,
+		getHttpHook: () => httpHook,
 		getHook: () => toolHook,
 		getMemoryTools: () => memoryTools,
 		getNotificationClient: () => ({
@@ -534,6 +540,7 @@ async function driveV2(mod, tui, receiver) {
 	const memoryTools = fixture.getMemoryTools();
 	assert(typeof cleanup === "function", "packed V2 setup did not return cleanup");
 	assert(typeof contextHook === "function", "packed V2 setup did not register production recall");
+	assert(fixture.getHttpHook() === undefined, "packed V2 setup unexpectedly registered HTTP recall");
 	assert(typeof hook === "function", "packed V2 setup did not register tool capture");
 	assert(
 		JSON.stringify(memoryTools.map((tool) => tool.name).sort()) ===

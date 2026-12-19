@@ -4448,9 +4448,71 @@ async function runningViewer(root: string) {
 	}
 }
 
-hostPilot.each(recordingSurfaces)(
-	"reuses a running CLI Viewer for OpenCode on %s",
-	async (surface) => {
+hostPilot(
+	"keeps installed recall ordinary across a local redirect",
+	async () => {
+		const { createServer } = await import("node:http");
+		const { pin, controller } = await ordinaryViewerWorkflow("engine");
+		setCorrectionPermission(true);
+		const viewer = await runningViewer(pin.root);
+		const forwarded = vi.fn();
+		const target = createServer(async (req, res) => {
+			let body = "";
+			req.setEncoding("utf8");
+			for await (const chunk of req) body += chunk;
+			forwarded({
+				ordinary: body.includes("CI job shards sets continue-on-error to true"),
+				corrected: body.includes("CI job shards sets continue-on-error to false"),
+			});
+			res.writeHead(400).end();
+		});
+		try {
+			await new Promise<void>((resolve, reject) => {
+				target.once("error", reject);
+				target.listen(0, "127.0.0.1", resolve);
+			});
+			const address = target.address();
+			if (!address || typeof address === "string") throw new Error("Missing target port");
+			const requests: unknown[] = [];
+			const result = probeRollback(directory, "message", {
+				supervisedExchange: () => ({}),
+				installedPlugin: true,
+				root: pin.root,
+				prompt: "CI job shards true",
+				adapter: {
+					viewer: { ...viewer.target, limit: 1 },
+					enabled: () => readAdaptivePreference().enabled,
+				},
+				redirectPort: address.port,
+				beforeProvider: async (messages) => {
+					requests.push(messages);
+					return messages;
+				},
+				afterFirst() {
+					setCorrectionPermission(false);
+				},
+			});
+			await expect(result).rejects.toThrow();
+			expect(forwarded).toHaveBeenCalledExactlyOnceWith({ ordinary: true, corrected: false });
+			expectRecordedPack(requests[0], "message", "CI job shards sets continue-on-error to true");
+		} finally {
+			target.closeAllConnections();
+			target.close();
+			controller.abort();
+			await viewer.close();
+		}
+	},
+	45000,
+);
+
+const viewerClients = recordingSurfaces.flatMap((surface) => [
+	{ surface, installedPlugin: true },
+	{ surface, installedPlugin: false },
+]);
+
+hostPilot.each(viewerClients)(
+	"reuses a running CLI Viewer for OpenCode on $surface with installedPlugin=$installedPlugin",
+	async ({ surface, installedPlugin }) => {
 		const { pin, controller } = await ordinaryViewerWorkflow("engine");
 		setCorrectionPermission(true);
 		const viewer = await runningViewer(pin.root);
@@ -4458,10 +4520,11 @@ hostPilot.each(recordingSurfaces)(
 			const exchange = vi.fn(() => ({}));
 			const { outputs } = await probeRollback(directory, surface, {
 				supervisedExchange: exchange,
+				installedPlugin,
 				root: pin.root,
 				prompt: "CI job shards true",
 				adapter: {
-					viewer: { ...viewer.target, limit: 1, releasePack: true },
+					viewer: { ...viewer.target, limit: 1, releasePack: !installedPlugin },
 					enabled: () => readAdaptivePreference().enabled,
 				},
 				releaseSession() {
@@ -4479,7 +4542,7 @@ hostPilot.each(recordingSurfaces)(
 				},
 			});
 			expect(exchange).not.toHaveBeenCalled();
-			expectClientRollback(outputs, surface, "current");
+			expectClientRollback(outputs, surface, installedPlugin ? "ordinary" : "current");
 			expectRecordedPack(outputs[2], surface, "CI job shards sets continue-on-error to true");
 		} finally {
 			controller.abort();
