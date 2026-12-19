@@ -2009,7 +2009,7 @@ function checkSuppliedSchedule(
 	const input = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
 	expect(beginSuppliedTurn(store, repository, input)).toBeUndefined();
 	api.preferences({ ...pref, enabled: true });
-	for (const scenario of ["corrected", "ordinary", "truncated"]) {
+	for (const scenario of ["corrected", "ordinary", "truncated", "foreign", "unreleased"]) {
 		const attempt = { ...input, attemptId: randomUUID(), requestId: randomUUID() };
 		const bind = beginSuppliedTurn(store, repository, attempt);
 		const now = new Date().toISOString();
@@ -2030,7 +2030,7 @@ function checkSuppliedSchedule(
 		);
 		const receipt = bind?.(outcome, baseline);
 		if (!receipt) throw new Error("Missing attempt binding");
-		receipt.released(projection);
+		stageSchedule(receipt, projection, scenario);
 		updateRetrievalDelivery(store.db, attempt.attemptId, "handed_off");
 		const text = scenario === "ordinary" ? baseline.response.pack_text : projection.pack.pack_text;
 		const part = `[codemem context]\n${text.trim()}`;
@@ -2042,11 +2042,11 @@ function checkSuppliedSchedule(
 		const targets = api.list(turn).filter((t) => t.attemptId === attempt.attemptId);
 		expect(targets.filter((t) => !t.claim)).toHaveLength(1);
 		const claims = targets.filter((t) => t.claim);
-		if (scenario === "truncated") expect(claims).toEqual([]);
+		if (["truncated", "foreign", "unreleased"].includes(scenario)) expect(claims).toEqual([]);
 		if (scenario === "ordinary")
 			expect(claims.some((t) => t.excerpt?.includes("ci:full"))).toBe(true);
 		if (scenario !== "corrected") continue;
-		expect(claims).toMatchObject([
+		expect(claims.filter((t) => t.claim?.replacement)).toMatchObject([
 			{
 				excerpt: "TypeScript test shards run on ordinary pull requests.",
 				claim: {
@@ -2055,6 +2055,10 @@ function checkSuppliedSchedule(
 				},
 			},
 		]);
+		const retained = baseline.response.items.filter((item) => item.id !== projection.seedId);
+		expect(claims.filter((t) => !t.claim?.replacement).map((t) => t.excerpt)).toEqual(
+			retained.map((item) => item.body),
+		);
 		const retry = { ...attempt, attemptId: randomUUID(), requestId: randomUUID() };
 		expect(receipt.prepareRetry({ ...retry, messageId: randomUUID() })).toBeUndefined();
 		const clone = receipt.prepareRetry(retry);
@@ -2073,7 +2077,36 @@ function checkSuppliedSchedule(
 		const retried = api.list(turn).filter((t) => t.attemptId === retry.attemptId);
 		expect(retried.some((t) => t.excerpt?.includes("ci:full"))).toBe(true);
 		expect(retried.some((t) => t.claim?.replacement)).toBe(false);
+		cycleTraining(api);
+		expect(receipt.prepareRetry({ ...retry, attemptId: randomUUID() })).toBeUndefined();
 	}
+}
+
+function cycleTraining(api: ReturnType<typeof beginTurnFeedback>) {
+	const off = api.preferences();
+	if (!off) throw new Error("Missing training state");
+	const paused = api.preferences({ ...off, enabled: false });
+	if (!paused) throw new Error("Training still active");
+	api.preferences({ ...paused, enabled: true });
+}
+
+function stageSchedule(
+	receipt: { released: (projection: NonNullable<ReturnType<TrainingProject>>) => void },
+	projection: NonNullable<ReturnType<TrainingProject>>,
+	scenario: string,
+) {
+	if (scenario === "unreleased") return;
+	receipt.released(scenario === "foreign" ? { ...projection, seedId: -1 } : projection);
+}
+
+function scheduleSources(repository: string, scenario: string, id: number) {
+	if (scenario !== "changed") return [id];
+	const retained = memory({
+		repository,
+		title: "Release checklist archive",
+		text: "The release checklist includes a signed archive.",
+	});
+	return [id, retained.id];
 }
 
 it.each(["changed", "narrative", "plain", "reverted", "compound"])(
@@ -2139,16 +2172,17 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 			});
 			vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
 			const sessionId = randomUUID();
+			const sources = scheduleSources(repository, scenario, earlier.id);
 			const baseline = await buildMemoryPackWithTraceAsync(
 				store,
 				narrative ? "release checklist" : "ci full label",
-				1,
+				sources.length,
 				512,
 				{},
 				{ compressionMode: "off" },
 				{ source: "opencode", hostSessionId: sessionId },
 			);
-			expect(baseline.response.items.map((item) => item.id)).toEqual([earlier.id]);
+			expect(new Set(baseline.response.items.map((item) => item.id))).toEqual(new Set(sources));
 			expect(baseline.response.pack_text).toContain(before);
 			const project = await prepareLocalWorkflowShadow(store, {
 				root,

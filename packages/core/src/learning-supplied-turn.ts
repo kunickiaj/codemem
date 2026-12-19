@@ -151,12 +151,26 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 			claims: access.useShadowReads((read) => ordinaryClaims(read, artifacts.response)),
 		};
 		let corrected: Snapshot | undefined;
+		const rendered = new Map(
+			artifacts.response.rendered_items?.map((item) => [item.id, item.fingerprint]),
+		);
 		return {
 			prepareRetry: prepareRetry(api, pref.binding, attempt, ordinary),
 			released(projection: Projection) {
+				if (!rendered.has(projection.seedId)) return;
+				const retained = new Set(
+					projection.pack.rendered_items
+						.filter(
+							(item) => item.id !== projection.seedId && rendered.get(item.id) === item.fingerprint,
+						)
+						.map((item) => item.id),
+				);
 				corrected = {
 					digest: contextDigest(projection.pack.pack_text),
-					claims: access.useShadowReads((read) => replacementClaims(read, projection)),
+					claims: [
+						...access.useShadowReads((read) => replacementClaims(read, projection)),
+						...ordinary.claims.filter((claim) => retained.has(claim.selected.id)),
+					],
 				};
 			},
 			finish(finalDigest: string | null) {
