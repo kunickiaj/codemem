@@ -30,6 +30,7 @@ type Stored = {
 	correction: string | null;
 };
 type AttemptRow = { attempt_id: string; request_id: string };
+const MAX_ATTEMPTS_PER_TURN = 20;
 
 function preference(db: Db, owner: string) {
 	const row = db
@@ -148,6 +149,12 @@ function record(
 ) {
 	const { attemptId, requestId, sessionId } = attempt;
 	if (claims.length > 100 || preference(db, read.ownerStamp).version !== generation) return false;
+	// Preserve earlier ratings when a host repeatedly retries the same message.
+	const full = db
+		.prepare(`SELECT 1 FROM local_training_attempts
+		WHERE turn_key=? AND generation=? LIMIT 1 OFFSET ?`)
+		.get(key, generation, MAX_ATTEMPTS_PER_TURN - 1);
+	if (full) return false;
 	const selected = selection(db, sessionId, { attempt_id: attemptId, request_id: requestId });
 	if (!selected) return false;
 	const stamps = stampSources(read, selected, claims);
@@ -178,11 +185,10 @@ function currentTargets(db: Db, read: Read, turn: Turn) {
 	const pref = preference(db, read.ownerStamp);
 	if (!key || !pref.enabled) return [];
 	const attempts = db
-		.prepare<[string, number], AttemptRow>(
-			"SELECT attempt_id,request_id FROM local_training_attempts WHERE turn_key=? AND generation=? LIMIT 21",
+		.prepare<[string, number, number], AttemptRow>(
+			"SELECT attempt_id,request_id FROM local_training_attempts WHERE turn_key=? AND generation=? LIMIT ?",
 		)
-		.all(key, pref.version);
-	if (attempts.length > 20) return [];
+		.all(key, pref.version, MAX_ATTEMPTS_PER_TURN);
 	const sources = db.prepare<[string], { memory_id: number; stamp: string }>(
 		"SELECT memory_id,stamp FROM local_training_sources WHERE attempt_id=?",
 	);

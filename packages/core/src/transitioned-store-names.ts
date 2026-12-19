@@ -43,6 +43,7 @@ export const transitionedNames = {
 	learning_checkpoints: "project_learning_checkpoints",
 	learning_source_refs: "project_learning_source_refs",
 	learning_erasure_markers: "project_learning_erasure_markers",
+	local_training_feedback: "project_learning_turn_feedback",
 } as const;
 
 export type TransitionedName = keyof typeof transitionedNames;
@@ -77,6 +78,7 @@ export const renamedOptionalTables = [
 	...invalidatedLearningTables,
 	"learning_source_refs",
 	"learning_erasure_markers",
+	"local_training_feedback",
 ] as const satisfies readonly TransitionedName[];
 
 const physicalByLogical = new Map<string, string>(Object.entries(transitionedNames));

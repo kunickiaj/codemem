@@ -45,6 +45,9 @@ const reviewedMetadata: Record<string, string> = {
 	local_learning_pending:
 		"Local memory IDs, revisions, opaque owner stamps and candidate selection status.",
 	local_learning_rechecks: "Local memory IDs and a flag for missing repository identity.",
+	local_training_preference: "Global training switch and version.",
+	local_training_attempts: "Opaque turn binding, attempt and request IDs, and preference version.",
+	local_training_sources: "Attempt and memory IDs with opaque revision stamps.",
 	local_identity_generation: "Current local actor.",
 	local_identity_switches: "Identity switch attempts and receipts.",
 	maintenance_jobs: "Job titles, progress and errors from maintenance runs.",
@@ -204,6 +207,7 @@ const expectedMoved = [
 	"learning_checkpoints",
 	"learning_source_refs",
 	"learning_erasure_markers",
+	"local_training_feedback",
 ];
 
 /** Content-like columns that stay under a released name, with the reason. */
@@ -359,6 +363,8 @@ function seedContentCanaries(path: string, canary: string): void {
 	new MemoryStore(path).close();
 	const db = connect(path);
 	try {
+		db.prepare(`INSERT INTO local_training_feedback(target,attempt_id,rating,correction)
+			VALUES('fixture','no-results','missing',?)`).run(canary);
 		const session = Number(
 			db
 				.prepare(

@@ -273,6 +273,22 @@ it("allows only missing-context feedback when the queued prompt has no supplied 
 	expect(api.list(turn)).toMatchObject([{ claim: null, excerpt: null, rating: null }]);
 });
 
+it("keeps the first twenty attempts reviewable when the same message retries again", () => {
+	const { api, claim } = capturedTurn();
+	expect(api.rate(turn, { target: claim.target, version: 0, action: "useful" })).toBe(true);
+	for (let i = 2; i <= 21; i++) {
+		const retry = { ...attempt, attemptId: `retry-${i}`, requestId: `request-${i}` };
+		const supply = required(api.prepare(retry));
+		recordAttempt(retry);
+		const accepted = supply([ordinary]);
+		if (i <= 20) expect(accepted).toBe(true);
+	}
+	const targets = api.list(turn);
+	expect(targets.find((t) => t.target === claim.target)?.rating).toBe("useful");
+	expect(new Set(targets.map((t) => t.attemptId)).size).toBe(20);
+	expect(targets.some((t) => t.attemptId === "retry-21")).toBe(false);
+});
+
 it("cannot replay a completed capture after ledger retention removes its attempt", () => {
 	const api = training();
 	const supply = required(api.prepare(attempt));
