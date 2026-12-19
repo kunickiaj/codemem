@@ -1232,13 +1232,25 @@ it("rechecks the earlier source and ignores an intervening off/on cycle", async 
 	}
 });
 
+function setStructuredEvidence(id: number, narrative: string, fact: string) {
+	store.db
+		.prepare("UPDATE memory_items SET narrative=?,facts=?,body_text=? WHERE id=?")
+		.run(narrative, JSON.stringify([fact]), `${narrative}\n\n- ${fact}`, id);
+}
+
 async function subscriptionPair(
 	onError?: () => void,
 	checkout?: {
 		directory: string;
 		repository: string;
 		observation?: string;
-		statements?: { before: string; after: string; title: string; narrative?: string };
+		statements?: {
+			before: string;
+			after: string;
+			title: string;
+			narrative?: string;
+			narrativeFact?: string;
+		};
 	},
 ) {
 	vi.useFakeTimers();
@@ -1293,10 +1305,9 @@ async function subscriptionPair(
 					title: narrative ?? (checkout && before),
 					text: checkout ? before : "Check cobalt compiler flags on Linux.",
 				});
-	if (narrative)
-		store.db
-			.prepare("UPDATE memory_items SET narrative=?,facts=?,body_text=? WHERE id=?")
-			.run(narrative, JSON.stringify([before]), `${narrative}\n\n- ${before}`, earlier.id);
+	const narrativeFact = checkout?.statements?.narrativeFact;
+	if (narrativeFact) setStructuredEvidence(earlier.id, before, narrativeFact);
+	else if (narrative) setStructuredEvidence(earlier.id, narrative, before);
 	memory({ repository: OTHER, text: "Private cobalt compiler flags." });
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(preflight).not.toHaveBeenCalled();
@@ -1310,9 +1321,7 @@ async function subscriptionPair(
 	});
 	if (mixedNext) {
 		const extra = "Unrelated successor details.";
-		store.db
-			.prepare("UPDATE memory_items SET narrative=?,facts=?,body_text=? WHERE id=?")
-			.run(extra, JSON.stringify([changedSetting]), `${extra}\n\n- ${changedSetting}`, newer.id);
+		setStructuredEvidence(newer.id, extra, changedSetting);
 	}
 	return { worker, preflight, run, earlier, newer };
 }
@@ -1983,7 +1992,7 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
-it.each(["changed", "plain", "reverted", "compound"])(
+it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 	"corrects only a standalone shard schedule backed by current history: %s",
 	async (scenario) => {
 		onTestFinished(() => {
@@ -2008,12 +2017,15 @@ it.each(["changed", "plain", "reverted", "compound"])(
 				: "TypeScript test shards run on pull requests only with the ci:full label.";
 		const narrative =
 			scenario === "plain" ? undefined : "The release checklist explains the shard job.";
+		const narrativeFact =
+			scenario === "narrative" ? "Release notes include the build number." : undefined;
 		const { worker, earlier, newer, run } = await subscriptionPair(undefined, {
 			directory: root,
 			repository,
 			statements: {
 				before,
 				narrative,
+				narrativeFact,
 				title: "Change the TypeScript test shards job for pull requests",
 				after:
 					"ci.yml invokes node scripts/ci-changed-tests.mjs test:ci:parallel for shard jobs on each event.",
@@ -2061,8 +2073,12 @@ it.each(["changed", "plain", "reverted", "compound"])(
 				signal,
 			});
 			const result = project?.(baseline);
-			if (scenario === "changed") {
+			if (scenario === "changed" || scenario === "narrative") {
 				const current = `Current [${newer.id}]: TypeScript test shards run on ordinary pull requests.`;
+				if (narrativeFact) {
+					expect(baseline.response.pack_text).toContain(`\n${before}\n\n- ${narrativeFact}`);
+					expect(result?.pack.pack_text).toContain(`\n${current}\n\n- ${narrativeFact}`);
+				}
 				expect(result?.pack.pack_text).toBe(
 					baseline.response.pack_text.replaceAll(before, current),
 				);
