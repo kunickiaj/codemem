@@ -6,8 +6,9 @@ import { readLaunchHistory } from "./learning-branch-snapshots.js";
 import { beginComparisonStore, currentComparisonLease } from "./learning-comparison-store.js";
 import { transition } from "./learning-comparison-verification.js";
 import { currentComparisonSubscription, localComparisonPolicy } from "./learning-delivery.js";
+import { workflowStatement } from "./learning-fact-ranking.js";
 import { learningProposal } from "./learning-judgment.js";
-import { subscriptionQueue } from "./learning-local-candidates.js";
+import { matchesLocalRanking, subscriptionQueue } from "./learning-local-candidates.js";
 import {
 	comparisonInstructions,
 	eligibleObservation,
@@ -53,12 +54,16 @@ function withPair<T>(
 		const newer = read.memory(input.from.id);
 		const earlier = read.memory(input.to.id);
 		if (!eligibleObservation(newer) || !eligibleObservation(earlier)) return;
-		const ranked = store.db
-			.prepare(`SELECT 1 FROM local_learning_pending newer
-			JOIN local_learning_pending earlier ON earlier.memory_id=newer.earlier_id
-			WHERE newer.ranked=1 AND newer.memory_id=? AND newer.revision=? AND newer.owner_stamp=?
-			AND earlier.memory_id=? AND earlier.revision=? AND earlier.owner_stamp=?`)
-			.get(newer.id, newer.rev, read.ownerStamp, earlier.id, earlier.rev, read.ownerStamp);
+		const ranked = matchesLocalRanking(
+			store,
+			read,
+			{
+				repository: work.repository,
+				preferenceVersion: work.preferenceVersion,
+				memoryId: newer.id,
+			},
+			earlier.id,
+		);
 		if (!ranked || signal.aborted || Date.now() >= deadline) return;
 		guard.assertCurrent();
 		return { value: use(JSON.stringify({ newer: passage(newer), earlier: passage(earlier) })) };
@@ -95,7 +100,15 @@ async function checkCheckout(
 		)
 			return;
 		const proofId = transition(pin, earlier.body_text, newer.body_text);
-		const outcome = JSON.stringify({ branch: pin.branch, head: pin.head, proofId });
+		const before = workflowStatement(earlier);
+		const after = workflowStatement(newer);
+		const rankingProof = before && after && transition(pin, before.body, after.body);
+		const outcome = JSON.stringify({
+			branch: pin.branch,
+			head: pin.head,
+			proofId,
+			...(rankingProof && { rankingProof, checkedAt: Date.now() }),
+		});
 		store.db
 			.prepare(`UPDATE project_learning_comparisons SET checkout_outcome=?
 			WHERE id=? AND lease=? AND checkout_outcome IS NULL`)

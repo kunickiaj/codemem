@@ -7,6 +7,7 @@ import {
 	discoveryOwner,
 	localComparisonPolicy,
 } from "./learning-delivery.js";
+import { preferVerifiedFact } from "./learning-fact-ranking.js";
 import { eligibleObservation } from "./learning-observation-comparison.js";
 import { isComparisonPilotStore } from "./learning-pilot-store.js";
 import { isTransientSqliteBusy } from "./maintenance-jobs.js";
@@ -44,6 +45,7 @@ function currentObservation(read: Reads, pointer: Pointer, since: number) {
 function selectEarlier(
 	store: PackDeliveryStore,
 	read: Reads,
+	repository: string,
 	newer: NonNullable<ReturnType<typeof currentObservation>>,
 	since: number,
 ) {
@@ -55,7 +57,8 @@ function selectEarlier(
 		WHERE p.owner_stamp=? AND p.memory_id < ? ORDER BY p.memory_id DESC LIMIT ${candidateWindow}`)
 		.all(read.ownerStamp, newer.id);
 	const words = terms(newer);
-	let best: { id: number; rev: number } | null = null;
+	const eligible = new Map<number, typeof newer>();
+	let best: typeof newer | undefined;
 	let score = 0;
 	for (const pointer of candidates) {
 		const updated = timestamp(pointer.updated_at);
@@ -63,11 +66,14 @@ function selectEarlier(
 		const earlier = currentObservation(read, pointer, since);
 		if (!earlier || timestamp(earlier.created_at) > updated) continue;
 		const overlap = similarity(words, terms(earlier));
+		if (overlap > 0) eligible.set(earlier.id, earlier);
 		if (overlap <= score) continue;
-		best = { id: earlier.id, rev: earlier.rev };
+		best = earlier;
 		score = overlap;
 	}
-	return best;
+	if (!best) return null;
+	const { id, rev } = preferVerifiedFact(store, read, repository, newer, eligible, best);
+	return { id, rev };
 }
 
 /** A local ranking hint grants no permission to send evidence or suppress guidance. */
@@ -88,10 +94,11 @@ export function rankPendingObservation(
 	const retire = () =>
 		db.prepare("DELETE FROM local_learning_pending WHERE memory_id=?").run(next.memory_id);
 	if (!next.repository?.trim()) return retire();
-	beginLearningAccess(store, next.repository, guard).useShadowReads((read) => {
+	const repository = next.repository;
+	beginLearningAccess(store, repository, guard).useShadowReads((read) => {
 		const newer = currentObservation(read, next, since);
 		if (!newer) return retire();
-		const earlier = selectEarlier(store, read, newer, since);
+		const earlier = selectEarlier(store, read, repository, newer, since);
 		return db
 			.prepare("UPDATE local_learning_pending SET ranked=1, earlier_id=? WHERE memory_id=?")
 			.run(earlier?.id ?? null, next.memory_id);
@@ -204,7 +211,7 @@ export function matchesLocalRanking(
 	if (!pointer || pointer.earlier_id !== earlierId) return false;
 	const since = timestamp(pointer.started_at);
 	const newer = currentObservation(read, pointer, since);
-	return !!newer && selectEarlier(store, read, newer, since)?.id === earlierId;
+	return !!newer && selectEarlier(store, read, request.repository, newer, since)?.id === earlierId;
 }
 
 /** Only the selected pair can acquire a lease, before releasing the owner lock. */
@@ -222,7 +229,7 @@ function resolveRanking(store: PackDeliveryStore, request: Request, reservation?
 			db.prepare("DELETE FROM local_learning_pending WHERE memory_id=?").run(pointer.memory_id);
 			return null;
 		}
-		const earlier = selectEarlier(store, read, newer, since);
+		const earlier = selectEarlier(store, read, request.repository, newer, since);
 		if ((earlier?.id ?? null) !== pointer.earlier_id) {
 			db.prepare(
 				"UPDATE local_learning_pending SET ranked=0, earlier_id=NULL WHERE memory_id=?",
