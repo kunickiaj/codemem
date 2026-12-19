@@ -99,16 +99,21 @@ export function scoreAttemptCorrections(window: Window) {
 	const attempts = reviewedAttempts(window);
 	if (!attempts) return unknown;
 	const events = new Set<string>();
+	const instants = new Set<string>();
 	for (const event of review.corrections) {
 		const target = attempts.get(event.attemptId);
+		// An imported copy can have a new event ID or a different UTC offset.
+		const instant = `${event.attemptId}:${Date.parse(event.at)}`;
 		if (
 			!event.eventId.trim() ||
 			events.has(event.eventId) ||
+			instants.has(instant) ||
 			!target ||
 			!linkedCorrection(event, target, cutoff)
 		)
 			return unknown;
 		events.add(event.eventId);
+		instants.add(instant);
 	}
 	return { corrections: events.size, repeatedCorrections: Math.max(0, events.size - 1) };
 }

@@ -76,10 +76,13 @@ function sample(
 	};
 }
 
-function correctionTrial(exposure: RetrievalExposureInput = selected) {
+function correctionTrial(
+	exposure: RetrievalExposureInput = selected,
+	overrides: Partial<RecordRetrievalAttemptInput> = {},
+) {
 	const scope = { project: "engine", sourceSessionId: "session", source: "opencode" };
 	const claimId = "node-pin";
-	const first = sample([exposure], scope);
+	const first = sample([exposure], { ...scope, ...overrides });
 	const second = sample([selected], {
 		...scope,
 		startedAt: "2026-01-01T01:00:00Z",
@@ -143,14 +146,40 @@ it("requires a complete review of the exact claim and delivered attempt set", ()
 		{ ...trial, sourceSessionId: "other" },
 		{ ...trial, targets: [{ ...first, handedOffAt: null }, targets[1]] },
 		{ ...trial, targets: [{ ...first, handedOffAt: promptAt }, targets[1]] },
+		{
+			...trial,
+			targets: [{ ...first, handedOffAt: cutoff }, targets[1]],
+			review: { ...review, corrections: [] },
+		},
 		{ ...trial, targets: [{ ...first, attempt: null }, targets[1]] },
 		correctionTrial(trimmed),
+		correctionTrial(selected, { trigger: "explicit" }),
+		correctionTrial(selected, { surface: "mcp_pack" }),
+		correctionTrial(selected, { source: "other" }),
 		correctionTrial({ ...selected, handoffStatus: "unknown" }),
 		correctionTrial({ ...selected, memoryRev: 1 }),
 		correctionTrial({ ...selected, memoryActive: false }),
 	];
 	for (const row of cases)
 		expect(scoreAttemptCorrections(row)).toEqual({ corrections: null, repeatedCorrections: null });
+});
+
+it("does not attribute follow-up to expired attempts", () => {
+	const trial = correctionTrial(selected, { retentionDays: 7 });
+	const review = { ...trial.review, through: later };
+	expect(
+		scoreAttemptCorrections({ ...trial, cutoff: later, review }).repeatedCorrections,
+	).toBeNull();
+});
+
+it("leaves same-instant corrections on one attempt unknown even with distinct event IDs", () => {
+	const trial = correctionTrial();
+	const [first, second] = trial.review.corrections;
+	const copy = { ...first, eventId: "copy", at: "2026-01-01T01:05:00+01:00" };
+	const review = { ...trial.review, corrections: [first, copy] };
+	expect(scoreAttemptCorrections({ ...trial, review }).repeatedCorrections).toBeNull();
+	const concurrent = { ...trial.review, corrections: [{ ...first, at: second.at }, second] };
+	expect(scoreAttemptCorrections({ ...trial, review: concurrent }).repeatedCorrections).toBe(1);
 });
 
 it("rejects duplicate, premature, late or mismatched correction evidence", () => {
