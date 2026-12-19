@@ -52,3 +52,21 @@ export async function acceptCoordinatorInvite(
 		});
 	}
 }
+
+/**
+ * Saves settings, asking first when a coordinator setting would stop paired devices from
+ * receiving memories from this device. Resolves null when the user cancels, with nothing saved.
+ */
+export async function saveConfigWithJoinConfirmation(
+	changes: Record<string, unknown>,
+	confirm: typeof openSyncConfirmDialog = openSyncConfirmDialog,
+): Promise<unknown | null> {
+	try {
+		return await api.saveConfig(changes);
+	} catch (error) {
+		if (!(error instanceof api.CoordinatorJoinConfirmationRequiredError)) throw error;
+		const request = coordinatorJoinConfirmation(error.message, error.pairedDevices);
+		if ((await confirm(request)) !== true) return null;
+		return api.saveConfig(changes, { confirmCoordinatorJoin: true });
+	}
+}

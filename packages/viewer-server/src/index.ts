@@ -17,7 +17,13 @@ import type {
 	ObserverClient,
 	UpdateStatus,
 } from "@codemem/core";
-import { type RawEventSweeper, reviewLearning, VERSION, verifiedLocalKeyId } from "@codemem/core";
+import {
+	coordinatorJoinPairedPreview,
+	type RawEventSweeper,
+	reviewLearning,
+	VERSION,
+	verifiedLocalKeyId,
+} from "@codemem/core";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { type AccountLinkOptions, createAccountGuard } from "./account/guard.js";
@@ -309,7 +315,7 @@ function registerConfigRoutes(
 	app: Hono,
 	opts: AppOptions | undefined,
 	sweeper: RawEventSweeper | null,
-	onCoordinatorConfigChanged: () => void,
+	hooks: { onCoordinatorConfigChanged: () => void; storeFactory: () => MemoryStore },
 ): void {
 	app.route(
 		"/",
@@ -317,7 +323,11 @@ function registerConfigRoutes(
 			getSweeper: () => sweeper,
 			scheduleObserverApply: opts?.scheduleObserverApply,
 			getObserverApplyStatus: opts?.getObserverApplyStatus,
-			onCoordinatorConfigChanged,
+			onCoordinatorConfigChanged: hooks.onCoordinatorConfigChanged,
+			pairedDeliveryPreview: (config) => {
+				const store = hooks.storeFactory();
+				return coordinatorJoinPairedPreview(store.db, { localDeviceId: store.deviceId, config });
+			},
 		}),
 	);
 }
@@ -494,7 +504,10 @@ export function createApp(opts?: AppOptions) {
 			getObserver,
 		}),
 	);
-	registerConfigRoutes(app, opts, sweeper, () => invalidateTeamSetupSummary());
+	registerConfigRoutes(app, opts, sweeper, {
+		onCoordinatorConfigChanged: () => invalidateTeamSetupSummary(),
+		storeFactory,
+	});
 	app.route("/", rawEventsRoutes(storeFactory, sweeper, opts?.rawEventInbox, opts?.rawEventTarget));
 	installRecipientAccessChangeGate(app, storeFactory, opts?.readCoordinatorConfig);
 	registerViewerSyncRoutes(app, storeFactory, opts, () => invalidateTeamSetupSummary());

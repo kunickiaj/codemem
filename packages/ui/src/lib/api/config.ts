@@ -5,6 +5,7 @@
 
 import type { ReadRequestOptions } from "../read-request";
 import { fetchJson, payloadError } from "./internal";
+import { CoordinatorJoinConfirmationRequiredError } from "./sync";
 
 export async function loadObserverStatus(options: ReadRequestOptions = {}): Promise<unknown> {
 	return fetchJson("/api/observer-status", options);
@@ -22,11 +23,17 @@ export async function applyObserverConfig(): Promise<unknown> {
 	return payload;
 }
 
-export async function saveConfig(payload: Record<string, unknown>): Promise<unknown> {
+export async function saveConfig(
+	payload: Record<string, unknown>,
+	options: { confirmCoordinatorJoin?: boolean } = {},
+): Promise<unknown> {
+	const body = options.confirmCoordinatorJoin
+		? { config: payload, confirm_coordinator_join: true }
+		: payload;
 	const resp = await fetch("/api/config", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(payload),
+		body: JSON.stringify(body),
 	});
 	const text = await resp.text();
 	let parsed: unknown = null;
@@ -37,6 +44,12 @@ export async function saveConfig(payload: Record<string, unknown>): Promise<unkn
 	}
 	if (!resp.ok) {
 		const message = payloadError(parsed) || text || "request failed";
+		const refusal = parsed as { detail?: unknown; paired_devices?: unknown } | null;
+		if (message === "coordinator_join_confirmation_required")
+			throw new CoordinatorJoinConfirmationRequiredError(
+				typeof refusal?.detail === "string" ? refusal.detail : message,
+				refusal?.paired_devices,
+			);
 		throw new Error(message);
 	}
 	return parsed;

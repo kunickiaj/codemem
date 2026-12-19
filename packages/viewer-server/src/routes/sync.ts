@@ -292,6 +292,7 @@ import {
 	servesLegacyPlaintext,
 } from "../sync-server-mode.js";
 import { serveCoordinatorFree } from "./coordinator-free-lane.js";
+import { COORDINATOR_JOIN_CONFIRMATION } from "./coordinator-join-confirmation.js";
 
 export type {
 	AdvancePendingProjectSharesResult,
@@ -3812,12 +3813,6 @@ async function authorizeBootstrapGrantRequest(
  * The pin names no group, so the coordinator history alone records that a coordinator
  * vouched for this device. Both are written together, or neither is.
  */
-const COORDINATOR_JOIN_CONFIRMATION = {
-	error: COORDINATOR_JOIN_CONFIRMATION_REQUIRED,
-	detail:
-		"Joining a coordinator permanently turns off syncing without a coordinator for this device's key, including other codemem profiles that use the same key.",
-};
-
 const COORDINATOR_RECORD_UNVERIFIED = {
 	error: COORDINATOR_FREE_BINDING_UNVERIFIED,
 	detail:

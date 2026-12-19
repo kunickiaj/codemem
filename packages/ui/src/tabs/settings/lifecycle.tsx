@@ -8,6 +8,7 @@ import * as api from "../../lib/api";
 import { $, $button } from "../../lib/dom";
 import { showGlobalNotice } from "../../lib/notice";
 import { state } from "../../lib/state";
+import { saveConfigWithJoinConfirmation } from "../coordinator-join-confirmation";
 import {
 	completeFirstRunStep,
 	focusFirstRunGuide,
@@ -253,7 +254,10 @@ export function closeSettings(startPolling: () => void, refreshCallback: () => v
 }
 
 export async function saveSettings(startPolling: () => void, refreshCallback: () => void) {
-	if (getSettingsViewState().renderState.isSaving) return;
+	const { renderState } = getSettingsViewState();
+	if (renderState.isSaving) return;
+	// A cancelled coordinator join puts the form back as it was before Save.
+	const previousStatusText = renderState.statusText;
 	updateRenderState({ isSaving: true, statusText: "Saving changes…" });
 
 	try {
@@ -272,7 +276,11 @@ export async function saveSettings(startPolling: () => void, refreshCallback: ()
 			return;
 		}
 
-		const result = await api.saveConfig(changed);
+		const result = await saveConfigWithJoinConfirmation(changed);
+		if (result === null) {
+			updateRenderState({ isSaving: false, statusText: previousStatusText });
+			return;
+		}
 		const notice = buildSettingsNotice(result);
 		updateRenderState({ isSaving: false, statusText: "Saved changes" });
 		setDirty(false);

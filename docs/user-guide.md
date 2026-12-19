@@ -124,6 +124,7 @@ anything, and on a filesystem without hard links it asks for a configured key in
   `codemem sync pair` that stop receiving memories from this device, with each device's Projects and memory
   counts. `codemem sync connect` shows the same list and asks before saving the coordinator URL. Without a terminal
   it saves nothing until you add `--confirm-coordinator-join`. When no paired device is affected, it doesn't ask.
+  Saving a coordinator group in the Viewer's settings shows the same list and asks before saving.
 - Secret redaction now reaches peers for memories this device created. `codemem maintenance memory redact-secrets`
   lists as "Redacted here only" the memories in a synced scope that this device cannot show it created, because
   peers that received them keep the unredacted copy. Redact them on the device that wrote them, or remove them from
