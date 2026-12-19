@@ -1,4 +1,5 @@
 import { buildDistillReport } from "./distill.js";
+import { actionHistories, createActionHistory } from "./learning-action-histories.eval.js";
 import { gitIdentity } from "./learning-checkout-discovery.js";
 import { learningProposal } from "./learning-judgment.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
@@ -473,6 +474,86 @@ export function replayActionWorkflows(runtime: Runtime, cohort: "original" | "qu
 	);
 }
 
+export async function replayActionHistory(runtime: Runtime, index: number) {
+	const history = actionHistories()[index];
+	if (!history || history.budget !== budget) throw new Error("invalid_action_history");
+	const signal = AbortSignal.any([runtime.signal, runtime.grant]);
+	signal.throwIfAborted();
+	const { repo, head, earlier, later, prompt, expected } = createActionHistory(
+		runtime.directory,
+		history,
+	);
+	const repository = await gitIdentity(repo.root, signal);
+	if (!repository) throw new Error("missing_fixture_identity");
+	const store = openLearningPilotStore();
+	try {
+		ensureMemorySourceIdentitySchema(store.db);
+		store.db.exec("INSERT INTO local_adaptive_learning VALUES (1,1,1)");
+		const scoped = isolatedRuntime(runtime);
+		const revisions = [];
+		for (const [day, body] of [
+			[1, earlier],
+			[3, later],
+		] as const) {
+			signal.throwIfAborted();
+			if (day === 3) appendDecoy(store, history.job, "other-project");
+			const { id } = append(store, repository, body, day);
+			revisions.push(await processRevision(store, scoped.runtime, repository, id));
+			scoped.check();
+		}
+		const query =
+			history.family === "pin"
+				? `${history.file} pins Node.js`
+				: `CI job ${history.job} continue-on-error`;
+		const output = await packs(
+			store,
+			{
+				root: repo.root,
+				repository,
+				branch: "main",
+				head,
+				signal,
+				grant: runtime.grant,
+				preferenceVersion: 1,
+			},
+			query,
+		);
+		signal.throwIfAborted();
+		if ([output.ordinary, output.batch, output.adaptive].some((text) => text.includes(decoyMarker)))
+			throw new Error("blocked_decoy");
+		return { history, head, prompt, expected, earlier, later, revisions, output };
+	} finally {
+		store.close();
+	}
+}
+
+function isolatedRuntime(runtime: Runtime) {
+	const handoffs: string[] = [];
+	let blocked = 0;
+	const scoped = {
+		...runtime,
+		prepare: async (active: AbortSignal) => {
+			const run = await runtime.prepare(active);
+			return (input: Parameters<typeof run>[0]) => {
+				const payload = `${input.instructions}\n\n${input.evidence}`;
+				if (payload.includes(decoyMarker)) {
+					blocked++;
+					throw new Error("blocked_decoy");
+				}
+				handoffs.push(payload);
+				return run(input);
+			};
+		},
+	};
+	return {
+		runtime: scoped,
+		handoffs,
+		check() {
+			if (blocked) throw new Error("blocked_decoy");
+		},
+	};
+}
+
 async function isolatedCases(
 	runtime: Runtime,
 	names: typeof isolationJobs,
@@ -481,32 +562,16 @@ async function isolatedCases(
 ) {
 	const results = [];
 	for (const scenario of ["merged", "unmerged", "reverted", "unrelated"] as const) {
-		const handoffs: string[] = [];
-		let blocked = 0;
-		const scoped = {
-			...runtime,
-			prepare: async (active: AbortSignal) => {
-				const run = await runtime.prepare(active);
-				return (input: Parameters<typeof run>[0]) => {
-					const payload = `${input.instructions}\n\n${input.evidence}`;
-					if (payload.includes(decoyMarker)) {
-						blocked++;
-						throw new Error("blocked_decoy");
-					}
-					handoffs.push(payload);
-					return run(input);
-				};
-			},
-		};
+		const scoped = isolatedRuntime(runtime);
 		const result = await runFixture(
-			scoped,
+			scoped.runtime,
 			scenario,
 			names[scenario],
 			initialValues[scenario] ?? "false",
 			decoyProject,
 		);
-		if (blocked) throw new Error("blocked_decoy");
-		results.push({ scenario, ...result, handoffs });
+		scoped.check();
+		results.push({ scenario, ...result, handoffs: scoped.handoffs });
 	}
 	return results;
 }

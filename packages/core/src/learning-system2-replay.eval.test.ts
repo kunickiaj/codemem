@@ -6,6 +6,7 @@ import { InvalidComparisonReply } from "./learning-subscription.js";
 import { scoreSystem2Trials } from "./learning-system2.eval.js";
 import {
 	decoyMarker,
+	replayActionHistory,
 	replayHeldOutWorkflows,
 	replayIsolatedWorkflows,
 	replayPreservationWorkflows,
@@ -51,6 +52,31 @@ function fixture() {
 	};
 	return { run, runtime, grant };
 }
+
+it.each([0, 8, 16])("isolates the comparison from the action key for history %i", async (index) => {
+	const { runtime, run } = fixture();
+	const { output, prompt, earlier, later, revisions } = await replayActionHistory(runtime, index);
+	expect(run).toHaveBeenCalledTimes(1);
+	const evidence = run.mock.calls[0]?.[0].evidence;
+	expect(evidence).toContain(earlier);
+	expect(evidence).toContain(later);
+	expect(evidence).not.toContain(prompt);
+	expect(evidence).not.toContain(decoyMarker);
+	expect(revisions.flatMap((r) => r.attempts)).toMatchObject([{ outcome: "supersedes" }]);
+	expect(output.budget).toBe(500);
+	for (const text of [output.ordinary, output.batch, output.adaptive]) {
+		expect(text.length).toBeGreaterThan(0);
+		expect(text).not.toContain(decoyMarker);
+	}
+});
+
+it("rejects unknown histories and withdrawn comparisons before preparing a provider", async () => {
+	const { runtime, grant, run } = fixture();
+	await expect(replayActionHistory(runtime, 24)).rejects.toThrow("invalid_action_history");
+	grant.abort();
+	await expect(replayActionHistory(runtime, 0)).rejects.toMatchObject({ name: "AbortError" });
+	expect(run).not.toHaveBeenCalled();
+});
 
 it("selects an earlier observation automatically and renders only a Git-verified change", async () => {
 	const { runtime, run } = fixture();
