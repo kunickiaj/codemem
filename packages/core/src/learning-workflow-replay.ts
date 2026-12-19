@@ -81,8 +81,9 @@ function ordinaryRows(baseline: PackArtifacts, read: Reads) {
 }
 
 function correctedObservation(seed: Memory, next: Memory) {
-	const before = checkoutStatement(seed)?.body;
-	const after = checkoutStatement(next)?.body;
+	const claim = checkoutStatement(next);
+	const before = checkoutStatement(seed, claim?.subject)?.body;
+	const after = claim?.body;
 	if (!before || !after || seed.title.includes(before)) return;
 	// Keep the original attribution for the surrounding evidence. Only the
 	// verified field gets the newer source, never its other observations.
@@ -233,7 +234,7 @@ function projectWorkflow(
 		if (!rows) return null;
 		const choices = rows.flatMap((seed) => {
 			if (seed.narrative || seed.facts) {
-				if (select !== localWorkflowSuccessor || !checkoutStatement(seed)) return [];
+				if (select !== localWorkflowSuccessor) return [];
 			} else if (seed.title !== seed.body_text) return [];
 			const candidate = select(
 				store,

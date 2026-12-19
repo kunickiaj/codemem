@@ -1766,6 +1766,7 @@ it.each(["fact", "narrative", "history", "ambiguous", "quoted", "both", "title"]
 			if (!project) throw new Error("Missing projection");
 			const result = project(baseline);
 			if (["fact", "narrative", "quoted", "both"].includes(mode)) {
+				if (mode === "both") expect(text).toContain(".nvmrc pins Node.js to 22.10.0.");
 				expect(result?.pack.pack_text).not.toContain("Unrelated successor details.");
 				expect(result?.pack.pack_text).toBe(
 					text
@@ -1795,6 +1796,7 @@ function addRankingObservation(repository: string, mode: string) {
 	if (mode === "narrative") facts[0] = rationale;
 	if (mode === "history") facts[0] = `Last year: ${originalSetting}`;
 	if (mode === "ambiguous") facts.push(changedSetting);
+	if (mode === "both") facts.unshift(".nvmrc pins Node.js to 22.10.0.");
 	if (mode === "quoted") facts.push(`Last year: ${originalSetting}`);
 	if (["fact", "narrative", "history", "ambiguous", "quoted", "both", "title"].includes(mode))
 		facts.push(otherFact);

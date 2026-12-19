@@ -14,14 +14,19 @@ type Observation = NonNullable<ReturnType<Reads["memory"]>>;
 const setting =
 	/^CI job ([A-Za-z_][A-Za-z0-9_-]*) sets continue-on-error to (true|false) in \.github\/workflows\/ci\.yml\.$/;
 
-export function checkoutStatement(row: Observation) {
-	if (!row.facts && !row.narrative) return parseStatement(row.body_text);
+export function checkoutStatement(row: Observation, subject?: string) {
+	const matches = (claim: ReturnType<typeof parseStatement>) =>
+		claim && (subject === undefined || claim.subject === subject);
+	if (!row.facts && !row.narrative) {
+		const claim = parseStatement(row.body_text);
+		return matches(claim) ? claim : undefined;
+	}
 	try {
 		const facts: unknown = JSON.parse(row.facts ?? "[]");
 		if (!Array.isArray(facts) || facts.some((item) => typeof item !== "string")) return;
 		const bullets = facts.map((item) => `- ${item}`).join("\n");
 		if ([row.narrative, bullets].filter(Boolean).join("\n\n") !== row.body_text) return;
-		const claims = [row.narrative, ...facts].map(parseStatement).filter(Boolean);
+		const claims = [row.narrative, ...facts].map(parseStatement).filter(matches);
 		if (claims.length === 1) return claims[0];
 	} catch {
 		// Malformed optional fields leave ordinary word-overlap ranking intact.
@@ -104,7 +109,7 @@ export function preferVerifiedFact(
 	best: Observation,
 ) {
 	const claim = checkoutStatement(newer);
-	if (!claim || checkoutStatement(best)?.subject !== claim.subject) return best;
+	if (!claim || !checkoutStatement(best, claim.subject)) return best;
 	const scope = branch(store, newer);
 	if (!scope || scope !== branch(store, best)) return best;
 	const version = store.db

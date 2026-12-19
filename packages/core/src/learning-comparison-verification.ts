@@ -113,8 +113,10 @@ function verify(
 	if (kind === "unrelated" || kind === "abstain") return null;
 	if (kind === "qualifies" || kind === "reinforces") return { action: "keep" as const, id, kind };
 	if (kind !== "supersedes") return { action: "review" as const, id, kind };
-	const before = scope === "statement" ? checkoutStatement(earlier)?.body : earlier.body_text;
-	const after = scope === "statement" ? checkoutStatement(newer)?.body : newer.body_text;
+	const claim = scope === "statement" ? checkoutStatement(newer) : undefined;
+	const before =
+		scope === "statement" ? checkoutStatement(earlier, claim?.subject)?.body : earlier.body_text;
+	const after = scope === "statement" ? claim?.body : newer.body_text;
 	const proofId = before && after && transition(request, before, after);
 	if (!proofId) return { action: "review" as const, id, kind };
 	const link: VerifiedLearningLink = {
