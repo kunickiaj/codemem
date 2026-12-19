@@ -1995,6 +1995,92 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
+it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion"])(
+	"uses only confirmed unmatched recent context for Active review: %s",
+	async (scenario) => {
+		memory({
+			title: scenario === "overlap" ? "Checklist" : "Printer",
+			text: "Check printer settings.",
+		});
+		vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+		const api = beginTurnFeedback(store, REPO);
+		const before = api.preferences();
+		if (!before) throw new Error("Missing preference");
+		const pref = api.preferences({ binding: before.binding, enabled: true, mode: "active" });
+		if (!pref) throw new Error("Missing active preference");
+		const turn = { location: "fixture", sessionId: randomUUID(), messageId: randomUUID() };
+		const attempt = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+		const bind = beginSuppliedTurn(store, REPO, attempt);
+		// Automatic recall permits unrelated recent fallback only for task browsing.
+		const query = scenario === "matched" ? "printer" : "list tasks about xylophonist";
+		const pack = await buildMemoryPackWithTraceAsync(
+			store,
+			query,
+			1,
+			4096,
+			{},
+			{ compressionMode: "off" },
+			{ source: "opencode", hostSessionId: turn.sessionId },
+		);
+		expect(pack.response.metrics.fallback_used).toBe(scenario !== "matched");
+		const candidate = pack.trace.retrieval.candidates.find((c) => c.disposition === "selected");
+		if (!candidate) throw new Error("No selected item");
+		if (scenario === "overlap") expect(candidate.scores.text_overlap).toBeGreaterThan(0);
+		// Inject conflicting evidence into an otherwise unmatched recent fallback.
+		if (scenario === "fuzzy") pack.response.metrics.sources.fuzzy = 1;
+		if (scenario === "fusion") {
+			candidate.scores.fusion = {
+				fts_score: null,
+				fts_rank: null,
+				semantic_score: 0.8,
+				semantic_rank: 1,
+				fused_score: 1 / 61,
+				rank_constant: 60,
+				fusion_rank: 1,
+				secondary_score: 0,
+			};
+		}
+		const metadata = {
+			attemptId: attempt.attemptId,
+			requestId: attempt.requestId,
+			source: "opencode",
+			sourceSessionId: turn.sessionId,
+			startedAt: CLOCK,
+			completedAt: CLOCK,
+		};
+		const receipt = bind?.(recordPromptPackArtifacts(store.db, metadata, query, {}, pack), pack);
+		updateRetrievalDelivery(store.db, attempt.attemptId, "handed_off");
+		const part = `[codemem context]\n${pack.response.pack_text.trim()}`;
+		const digest = createHash("sha256")
+			.update(scenario === "truncated" ? part.slice(0, -1) : part)
+			.digest("hex");
+		expect(receipt?.finish(digest)).toBe(true);
+		const review = api.review(turn, pref.binding);
+		const item = review.targets.find((t) => t.claim);
+		if (scenario === "truncated") {
+			expect(item).toBeUndefined();
+			expect(review.suggested).toBeUndefined();
+			return;
+		}
+		expect(item).toBeDefined();
+		if (scenario !== "fallback") {
+			expect(item?.claim?.uncertainty).toBeUndefined();
+			return;
+		}
+		expect(item?.claim?.uncertainty).toBe("recent_without_match");
+		expect(review.suggested).toBe(item?.target);
+		const row = store.db
+			.prepare<[], { sample_json: string }>("SELECT sample_json FROM local_training_attempts")
+			.get();
+		expect(JSON.parse(row?.sample_json ?? "null")).toMatchObject({
+			uncertain: true,
+			reason: "priority",
+			probability: 1,
+		});
+		expect(api.review(turn, pref.binding).suggested).toBeUndefined();
+	},
+);
+
 it("keeps the missing target and first hundred complete facts for large turns and retries", async () => {
 	const facts = Array.from({ length: 105 }, (_, i) => `Checklist item ${i}`);
 	const source = memory({ title: "Checklist", text: facts.map((f) => `- ${f}`).join("\n") });
@@ -2078,7 +2164,7 @@ function checkSuppliedSchedule(
 	const turn = { location: "fixture", sessionId, messageId: randomUUID() };
 	const input = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
 	expect(beginSuppliedTurn(store, repository, input)).toBeUndefined();
-	api.preferences({ ...pref, enabled: true });
+	api.preferences({ binding: pref.binding, enabled: true });
 	for (const scenario of ["corrected", "ordinary", "truncated", "foreign", "unreleased"]) {
 		const attempt = { ...input, attemptId: randomUUID(), requestId: randomUUID() };
 		const bind = beginSuppliedTurn(store, repository, attempt);
@@ -2155,9 +2241,9 @@ function checkSuppliedSchedule(
 function cycleTraining(api: ReturnType<typeof beginTurnFeedback>) {
 	const off = api.preferences();
 	if (!off) throw new Error("Missing training state");
-	const paused = api.preferences({ ...off, enabled: false });
+	const paused = api.preferences({ binding: off.binding, enabled: false });
 	if (!paused) throw new Error("Training still active");
-	api.preferences({ ...paused, enabled: true });
+	api.preferences({ binding: paused.binding, enabled: true });
 }
 
 function stageSchedule(

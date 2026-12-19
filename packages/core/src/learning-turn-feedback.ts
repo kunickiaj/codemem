@@ -1,6 +1,8 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { beginLearningAccess } from "./learning-access.js";
 import { recallStatements } from "./learning-comparison-verification.js";
+import { type HistoryOperation, trainingHistory } from "./learning-training-history.js";
+import { sampleTrainingTurn, type TrainingMode } from "./learning-training-sample.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
 type Db = PackDeliveryStore["db"];
@@ -10,6 +12,7 @@ type Attempt = Turn & { attemptId: string; requestId: string };
 type Source = { id: number; rev: number };
 type Claim = {
 	selected: Source;
+	uncertainty?: "recent_without_match";
 	replacement?: Source;
 	field: "title" | "body_text" | "narrative" | "checkout_statement";
 	statementDigest?: string;
@@ -37,13 +40,17 @@ export const MAX_TURN_CLAIMS = 100;
 
 function preference(db: Db, owner: string) {
 	const row = db
-		.prepare<[], { enabled: number; version: number }>(
-			"SELECT enabled,version FROM local_training_preference WHERE id=1",
-		)
+		.prepare<
+			[],
+			{ enabled: number; version: number; mode_version: number; mode: Exclude<TrainingMode, "off"> }
+		>("SELECT enabled,version,mode,mode_version FROM local_training_preference WHERE id=1")
 		.get();
 	if (!row || !Number.isSafeInteger(row.version)) throw new Error("training_unavailable");
-	const binding = createHmac("sha256", owner).update(`training:${row.version}`).digest("hex");
-	return { enabled: row.enabled === 1, version: row.version, binding };
+	const binding = createHmac("sha256", owner)
+		.update(`training:${row.version}:${row.mode_version}`)
+		.digest("hex");
+	const mode: TrainingMode = row.enabled === 1 ? row.mode : "off";
+	return { enabled: row.enabled === 1, version: row.version, binding, mode };
 }
 
 function turnKey(owner: string, { location, sessionId, messageId }: Turn) {
@@ -165,7 +172,7 @@ function record(
 	claims: SuppliedClaim[],
 ) {
 	const { attemptId, requestId, sessionId } = attempt;
-	if (claims.length > MAX_TURN_CLAIMS || preference(db, read.ownerStamp).version !== generation)
+	if (claims.length > MAX_TURN_CLAIMS || preference(db, read.trainingOwner).version !== generation)
 		return false;
 	// Preserve earlier ratings when a host repeatedly retries the same message.
 	const full = db
@@ -178,9 +185,9 @@ function record(
 	const stamps = stampSources(read, selected, claims);
 	if (!stamps) return false;
 	const inserted = db
-		.prepare(`INSERT INTO local_training_attempts VALUES(?,?,?,?)
+		.prepare(`INSERT INTO local_training_attempts(attempt_id,turn_key,request_id,generation,history_owner) VALUES(?,?,?,?,?)
 		ON CONFLICT(attempt_id) DO NOTHING`)
-		.run(attemptId, key, requestId, generation);
+		.run(attemptId, key, requestId, generation, read.trainingOwner);
 	if (!inserted.changes) return false;
 	const addSource = db.prepare("INSERT INTO local_training_sources VALUES(?,?,?)");
 	for (const [id, stamp] of stamps) addSource.run(attemptId, id, stamp);
@@ -189,13 +196,15 @@ function record(
 	);
 	add.run(randomUUID(), attemptId, null);
 	const targets = new Set<string>();
-	for (const { selected, replacement, field, start, end, statementDigest } of claims) {
+	for (const { selected, replacement, field, start, end, statementDigest, uncertainty } of claims) {
 		const original = { id: selected.id, rev: selected.rev };
 		const successor = replacement && { id: replacement.id, rev: replacement.rev };
 		targets.add(
 			JSON.stringify({
 				selected: original,
 				replacement: successor,
+				uncertainty:
+					!replacement && uncertainty === "recent_without_match" ? uncertainty : undefined,
 				field,
 				start,
 				end,
@@ -209,7 +218,7 @@ function record(
 
 function currentTargets(db: Db, read: Read, turn: Turn) {
 	const key = turnKey(read.ownerStamp, turn);
-	const pref = preference(db, read.ownerStamp);
+	const pref = preference(db, read.trainingOwner);
 	if (!key || !pref.enabled) return [];
 	const attempts = db
 		.prepare<[string, number, number], AttemptRow>(
@@ -283,29 +292,99 @@ function rate(db: Db, targets: ReturnType<typeof currentTargets>, change: Change
 	);
 }
 
+function samplingDecision({ claim }: ReturnType<typeof currentTargets>[number]) {
+	if (claim?.replacement) return "replacement";
+	if (claim?.uncertainty === "recent_without_match") return "uncertain";
+	return "ordinary";
+}
+
+// Consume a suggestion on listing, never on rating. A lost response or a
+// skipped card must not cause another client to prompt for the same turn.
+function suggest(
+	db: Db,
+	read: Read,
+	turn: Turn,
+	binding: string,
+	targets: ReturnType<typeof currentTargets>,
+) {
+	const pref = preference(db, read.trainingOwner);
+	const key = turnKey(read.ownerStamp, turn);
+	if (!key || pref.binding !== binding || !pref.enabled) return;
+	const claims = targets.filter((t) => t.claim);
+	if (!claims.length || targets.some((t) => t.version !== 0)) return;
+	const attempts = db
+		.prepare<[string, number], { claims: number; sample_json: string | null }>(`
+		SELECT a.sample_json,count(f.claim_json) AS claims FROM local_training_attempts a
+		JOIN local_training_feedback f ON a.attempt_id=f.attempt_id
+		WHERE a.turn_key=? AND a.generation=? GROUP BY a.attempt_id`)
+		.all(key, pref.version);
+	if (
+		attempts.some((a) => a.sample_json !== null || !a.claims) ||
+		attempts.reduce((n, a) => n + a.claims, 0) !== claims.length
+	)
+		return;
+	const sample = sampleTrainingTurn({
+		mode: pref.mode,
+		turnKey: key,
+		skipped: false,
+		decisions: claims.map(samplingDecision),
+	});
+	if (!sample) return;
+	const item =
+		claims.find((t) => t.claim?.replacement) ??
+		claims.find((t) => samplingDecision(t) === "uncertain") ??
+		claims[0];
+	if (!item) return;
+	db.prepare(
+		"UPDATE local_training_attempts SET sample_json=? WHERE turn_key=? AND generation=?",
+	).run(JSON.stringify({ ...sample, population: "opened_eligible_turns" }), key, pref.version);
+	return item.target;
+}
+
+type PreferenceChange = { binding: string; enabled: boolean; mode?: TrainingMode };
+function trainingPreference(db: Db, owner: string, change?: PreferenceChange) {
+	const pref = preference(db, owner);
+	if (!change) return pref;
+	if (change.binding !== pref.binding || typeof change.enabled !== "boolean") return null;
+	const mode = change.mode ?? (change.enabled ? "on_demand" : "off");
+	if (
+		!["off", "on_demand", "active", "intensive"].includes(mode) ||
+		change.enabled !== (mode !== "off")
+	)
+		return null;
+	if (mode === pref.mode) return pref;
+	db.prepare(
+		`UPDATE local_training_preference SET enabled=?,mode=?,version=version+?,
+		mode_version=mode_version+1 WHERE id=1`,
+	).run(
+		Number(change.enabled),
+		mode === "off" ? "on_demand" : mode,
+		Number(change.enabled !== pref.enabled),
+	);
+	return preference(db, owner);
+}
+
 /** Internal owner-side operations. Bind the host turn before the ledger attempt exists. */
 export function beginTurnFeedback(store: PackDeliveryStore, repository: string) {
 	const { db } = store;
 	const access = beginLearningAccess(store, repository);
 	return {
-		preferences(change?: { binding: string; enabled: boolean }) {
-			return access.useShadowReads(({ ownerStamp }) => {
-				const pref = preference(db, ownerStamp);
-				if (!change) return pref;
-				if (change.binding !== pref.binding || typeof change.enabled !== "boolean") return null;
-				if (change.enabled !== pref.enabled)
-					db.prepare(
-						"UPDATE local_training_preference SET enabled=?,version=version+1 WHERE id=1",
-					).run(Number(change.enabled));
-				return preference(db, ownerStamp);
-			});
+		history(operation: HistoryOperation) {
+			return access.useShadowReads((read) =>
+				trainingHistory(db, read.trainingOwner, preference(db, read.trainingOwner), operation),
+			);
 		},
-		prepare(input: Attempt, expectedBinding?: string) {
+		preferences(change?: PreferenceChange) {
+			return access.useShadowReads(({ trainingOwner }) =>
+				trainingPreference(db, trainingOwner, change),
+			);
+		},
+		prepare(input: Attempt, expectedGeneration?: number) {
 			const attempt = { ...input };
 			return access.useShadowReads((read) => {
 				const key = turnKey(read.ownerStamp, attempt);
-				const pref = preference(db, read.ownerStamp);
-				if (expectedBinding !== undefined && expectedBinding !== pref.binding) return null;
+				const pref = preference(db, read.trainingOwner);
+				if (expectedGeneration !== undefined && expectedGeneration !== pref.version) return null;
 				if (!key || !pref.enabled || !attempt.attemptId?.trim() || !attempt.requestId?.trim())
 					return null;
 				if (
@@ -326,6 +405,13 @@ export function beginTurnFeedback(store: PackDeliveryStore, repository: string) 
 		},
 		list(turn: Turn) {
 			return access.useShadowReads((read) => currentTargets(db, read, turn));
+		},
+		review(turn: Turn, sampleBinding?: string) {
+			return access.useShadowReads((read) => {
+				const targets = currentTargets(db, read, turn);
+				const suggested = sampleBinding && suggest(db, read, turn, sampleBinding, targets);
+				return { targets, suggested };
+			});
 		},
 		rate(turn: Turn, change: Change) {
 			return access.useShadowReads((read) => rate(db, currentTargets(db, read, turn), change));

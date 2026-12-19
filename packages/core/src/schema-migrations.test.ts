@@ -252,6 +252,33 @@ it("starts training disabled without importing earlier retrievals or adaptive pr
 	});
 });
 
+it("does not assign pre-history attempts to the owner running the upgrade", () => {
+	db.exec(TEST_SCHEMA_BASE_DDL);
+	applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 26));
+	db.exec("INSERT INTO local_training_attempts VALUES('old','opaque','request',1)");
+	const steps = SCHEMA_MIGRATIONS.slice(0, 27);
+	expect(applySchemaMigrations(db, steps)).toEqual([27]);
+	expect(applySchemaMigrations(db, steps)).toEqual([]);
+	expect(db.prepare("SELECT history_owner FROM local_training_attempts").get()).toEqual({
+		history_owner: null,
+	});
+});
+
+it("keeps existing training on demand until a mode is explicitly selected", () => {
+	db.exec(TEST_SCHEMA_BASE_DDL);
+	applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 27));
+	db.exec("UPDATE local_training_preference SET enabled=1,version=3");
+	expect(applySchemaMigrations(db, SCHEMA_MIGRATIONS)).toEqual([28]);
+	expect(applySchemaMigrations(db, SCHEMA_MIGRATIONS)).toEqual([]);
+	expect(db.prepare("SELECT * FROM local_training_preference").get()).toEqual({
+		id: 1,
+		enabled: 1,
+		version: 3,
+		mode: "on_demand",
+		mode_version: 0,
+	});
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",

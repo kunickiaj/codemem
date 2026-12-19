@@ -896,6 +896,25 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			END;`);
 		},
 	},
+	{
+		id: 27,
+		name: "local_training_history_owner",
+		up(db) {
+			// A turn digest cannot prove who owns an earlier attempt without its original inputs.
+			db.exec(`ALTER TABLE local_training_attempts ADD COLUMN history_owner TEXT;
+				CREATE INDEX local_training_history ON local_training_attempts(history_owner);`);
+		},
+	},
+	{
+		id: 28,
+		name: "local_training_modes",
+		up(db) {
+			db.exec(`ALTER TABLE local_training_preference ADD COLUMN mode TEXT NOT NULL
+				DEFAULT 'on_demand' CHECK(mode IN ('on_demand','active','intensive'));
+				ALTER TABLE local_training_preference ADD COLUMN mode_version INTEGER NOT NULL DEFAULT 0;
+				ALTER TABLE local_training_attempts ADD COLUMN sample_json TEXT;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
