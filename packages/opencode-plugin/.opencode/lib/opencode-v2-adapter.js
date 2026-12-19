@@ -170,7 +170,7 @@ async function notifyViewerAttempt(notify, attemptId) {
   }
 }
 
-export const transformV2Context = async (runtime, input, { isActive = () => true, onViewerAttempt } = {}) => {
+export const transformV2Context = async (runtime, input, { isActive = () => true, onViewerAttempt, suppliedTurn } = {}) => {
   const sessionID = input?.sessionID;
   const messages = Array.isArray(input?.messages) ? input.messages : [];
   const canonicalMessages = translateV2Messages(messages, input?.sessionID || null);
@@ -183,6 +183,7 @@ export const transformV2Context = async (runtime, input, { isActive = () => true
       pruneAbsentCacheEntries: false,
       requireLatestUserMessageID: true,
       cacheSuccessfulEmpty: true,
+      ...(suppliedTurn ? { suppliedTurn } : {}),
     },
   );
   if (!isActive()) {
@@ -1018,6 +1019,30 @@ async function finishRecall(input, surface, state, attemptId, binding, options) 
   if (state.prepareHttpRecall) return stageHttpRecall(input, surface, state, attemptId, binding);
 }
 
+async function supplyViewerTurn(input, state, options, binding) {
+  const sessionID = input.sessionID;
+  const latest = () => input.messages?.findLast((message) => message?.role === "user");
+  const messageId = latest()?.id;
+  const pending = options.viewerContextRecall && messageId ? Promise.withResolvers() : null;
+  let attemptId;
+  let digest = "none";
+  try {
+    const surface = await transformV2Context(state.runtime, input, {
+      isActive: () => state.active,
+      onViewerAttempt: (id) => { attemptId = id; },
+      suppliedTurn: pending && { messageId, digest: pending.promise },
+    });
+    if (!state.active || !surface || input.sessionID !== sessionID) return;
+    await finishRecall(input, surface, state, attemptId, binding, options).catch(() => {});
+    if (!pending || !state.active || input.sessionID !== sessionID || latest()?.id !== messageId) return;
+    const text = currentRecallPart(input, surface, latest())?.text;
+    if (text?.startsWith("[codemem context]\n")) digest = createHash("sha256").update(text).digest("hex");
+  } finally {
+    // A delayed cache clone must use this turn's final part, not the next hook's messages.
+    pending?.resolve(digest);
+  }
+}
+
 const registerContextHook = (context, state, options) =>
   context.session.hook("context", async (input) => {
     if (!state.active) return;
@@ -1032,13 +1057,7 @@ const registerContextHook = (context, state, options) =>
           return;
         }
         state.shadow?.sample(sessionID).catch(() => {});
-        let attemptId;
-        const surface = await transformV2Context(state.runtime, input, {
-          isActive: () => state.active,
-          onViewerAttempt: (id) => { attemptId = id; },
-        });
-        if (!state.active || !surface || input.sessionID !== sessionID) return;
-        await finishRecall(input, surface, state, attemptId, binding, options).catch(() => {});
+        await supplyViewerTurn(input, state, options, binding);
       });
     } catch {
       await reportDiagnosticWithinTimeout(
