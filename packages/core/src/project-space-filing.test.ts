@@ -1,0 +1,245 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import type { Database } from "./db.js";
+import { refreshProjectSpaceCache } from "./project-space-cache.js";
+import {
+	approvedRemoteForm,
+	fileByProjectRecord,
+	PROJECT_NAME_SOURCE_METADATA_KEY,
+	type SessionProjectEvidence,
+	sessionProjectNameSource,
+} from "./project-space-filing.js";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
+import { MemoryStore } from "./store.js";
+
+const COORDINATOR = "https://coordinator.example.test";
+const GROUP = "group-a";
+const APPROVED = "example.test/team/garden-api";
+const STAMP = "2026-12-19T00:00:00.000Z";
+const CONFIG = {
+	syncCoordinatorUrl: COORDINATOR,
+	syncCoordinatorGroups: [GROUP],
+} as CoordinatorSyncConfig;
+
+const chosen = JSON.stringify({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" });
+const session = (overrides: Partial<SessionProjectEvidence> = {}): SessionProjectEvidence => ({
+	project: "garden-api",
+	gitRemote: `git@${APPROVED.replace("/", ":")}.git`,
+	metadataJson: null,
+	...overrides,
+});
+
+let dir: string;
+let store: MemoryStore;
+let db: Database;
+
+/** Reopens the store with the signing key it runs with, which its enrollment proof must match. */
+function openStore(publicKey = CANONICAL_PUBLIC_KEY) {
+	const path = join(dir, "mem.sqlite");
+	const previous = store ?? new MemoryStore(path);
+	const deviceId = previous.deviceId;
+	previous.close();
+	store = new MemoryStore(path, { runtimeSigningKey: { deviceId, publicKey } });
+	db = store.db;
+}
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "codemem-project-filing-"));
+	store = undefined as unknown as MemoryStore;
+	openStore();
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	store.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+/** Puts this device in `memberOf`, and records each Project in the group with the given Space. */
+async function seed(memberOf: string[], records: Record<string, string>) {
+	for (const scopeId of new Set([...memberOf, ...Object.values(records)])) {
+		db.prepare(`INSERT INTO replication_scopes
+			(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+			VALUES (?, ?, 'team', 'coordinator', ?, ?, 1, 'active', ?, ?)`).run(
+			scopeId,
+			scopeId,
+			COORDINATOR,
+			GROUP,
+			STAMP,
+			STAMP,
+		);
+	}
+	for (const scopeId of memberOf) {
+		db.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+			VALUES (?,?,'member','active',1,?)`).run(scopeId, store.deviceId, STAMP);
+	}
+	await refreshTestScopeRows(db, {}, { keysDir: join(dir, "keys") });
+	await refreshProjectSpaceCache(
+		db,
+		{ coordinatorId: COORDINATOR, groupId: GROUP },
+		async ({ nonce }) => ({
+			version: 1,
+			// The coordinator answers with the records of every Space this test names.
+			scope_ids: [...new Set(Object.values(records))],
+			records: Object.entries(records).map(([project_name, scope_id], index) => ({
+				project_name,
+				scope_id,
+				approved_remotes: [APPROVED],
+				revision: index + 1,
+			})),
+			changes: [],
+			complete: true,
+			request_nonce: nonce,
+		}),
+	);
+}
+
+const file = (evidence: SessionProjectEvidence, config = CONFIG) =>
+	fileByProjectRecord(db, {
+		session: evidence,
+		canWrite: (scopeId) => store.isScopeWritable(scopeId),
+		config,
+	});
+
+describe("approvedRemoteForm", () => {
+	it.each([
+		["git@example.test:team/garden-api.git", APPROVED],
+		["https://user@Example.test/team/garden-api.git", APPROVED],
+		["ssh://git@example.test:2222/team/garden-api/", "example.test:2222/team/garden-api"],
+		["file:///srv/git/garden-api", null],
+		["/home/dev/garden-api", null],
+		["git@example.test:/team/garden-api.git", APPROVED],
+		["C:/work/garden-api", null],
+		["", null],
+	])("turns %s into %s", (identity, expected) => {
+		expect(approvedRemoteForm(identity)).toBe(expected);
+	});
+});
+
+describe("sessionProjectNameSource", () => {
+	it.each([
+		["a recorded choice", session({ metadataJson: chosen, project: "renamed" }), "chosen"],
+		["the remote's name", session(), "remote"],
+		["a name that is not the remote's", session({ project: "garden" }), "folder"],
+		["a checkout without a remote", session({ gitRemote: null }), "folder"],
+		["no Project", session({ project: null }), null],
+	])("reads %s", (_case, evidence, expected) => {
+		expect(sessionProjectNameSource(evidence)).toBe(expected);
+	});
+});
+
+describe("fileByProjectRecord", () => {
+	it("leaves filing as it is when no coordinator is configured", async () => {
+		await seed(["space-workshop"], { "garden-api": "space-workshop" });
+
+		expect(file(session(), { syncCoordinatorUrl: "", syncCoordinatorGroups: [] } as never)).toBe(
+			null,
+		);
+	});
+
+	it.each([
+		["a chosen name", session({ metadataJson: chosen, gitRemote: null }), "space-workshop"],
+		["an approved remote", session(), "space-workshop"],
+		[
+			"a remote that is not approved",
+			session({ gitRemote: "git@example.test:other/garden-api.git" }),
+			LOCAL_DEFAULT_SCOPE_ID,
+		],
+		["a folder name", session({ gitRemote: null }), LOCAL_DEFAULT_SCOPE_ID],
+		["no Project", session({ project: null }), LOCAL_DEFAULT_SCOPE_ID],
+		[
+			"a Project with no record",
+			session({ metadataJson: chosen, project: "other" }),
+			LOCAL_DEFAULT_SCOPE_ID,
+		],
+	])("files %s by the record", async (_case, evidence, expected) => {
+		await seed(["space-workshop"], { "garden-api": "space-workshop" });
+
+		expect(file(evidence)?.scopeId).toBe(expected);
+	});
+
+	it("keeps a folder name on this device even when its checkout has an approved remote", async () => {
+		await seed(["space-workshop"], { garden: "space-workshop" });
+
+		expect(file(session({ project: "garden" }))?.scopeId).toBe(LOCAL_DEFAULT_SCOPE_ID);
+	});
+
+	it("keeps a memory on this device when it is not in the recorded Space", async () => {
+		await seed(["space-personal"], { "garden-api": "space-workshop" });
+
+		expect(file(session({ metadataJson: chosen }))?.scopeId).toBe(LOCAL_DEFAULT_SCOPE_ID);
+	});
+});
+
+describe("filing and write authority", () => {
+	beforeEach(() => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", COORDINATOR);
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", GROUP);
+	});
+
+	const startGardenSession = () =>
+		store.startSession({
+			cwd: "/work/garden-api",
+			project: "garden-api",
+			gitRemote: `https://${APPROVED}.git`,
+		});
+
+	it("accepts a write the record allows when an old mapping row names a Space this device left", async () => {
+		await seed(["space-workshop"], { "garden-api": "space-workshop" });
+		db.prepare(
+			`INSERT INTO project_scope_mappings(
+			 workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+			 ) VALUES (?, ?, 'space-left', 1000, 'user', ?, ?)`,
+		).run("/work/garden-api", "/work/garden-api", STAMP, STAMP);
+
+		const id = store.rememberForUser(startGardenSession(), "decision", "Record wins", "body");
+
+		const row = db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").get(id) as {
+			scope_id: string;
+		};
+		expect(row.scope_id).toBe("space-workshop");
+	});
+
+	it("keeps a memory on this device when its signing key no longer matches its enrollment", async () => {
+		await seed(["space-workshop"], { "garden-api": "space-workshop" });
+		openStore("a-different-runtime-key");
+
+		const id = store.rememberForUser(startGardenSession(), "decision", "Key changed", "body");
+
+		const row = db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").get(id) as {
+			scope_id: string;
+		};
+		expect(row.scope_id).toBe(LOCAL_DEFAULT_SCOPE_ID);
+	});
+});
+
+describe("remember", () => {
+	it("files by the record instead of this device's mapping rows and keeps the name source", async () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", COORDINATOR);
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", GROUP);
+		await seed(["space-workshop", "space-personal"], { "garden-api": "space-workshop" });
+		db.prepare(
+			`INSERT INTO project_scope_mappings(
+			 workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+			 ) VALUES (?, ?, 'space-personal', 1000, 'user', ?, ?)`,
+		).run("/work/garden-api", "/work/garden-api", STAMP, STAMP);
+		const sessionId = store.startSession({
+			cwd: "/work/garden-api",
+			project: "garden-api",
+			gitRemote: `https://${APPROVED}.git`,
+		});
+
+		const id = store.remember(sessionId, "decision", "Use the record", "body", 0.5);
+
+		const row = db
+			.prepare("SELECT scope_id, metadata_json FROM memory_items WHERE id = ?")
+			.get(id) as { scope_id: string; metadata_json: string };
+		expect(row.scope_id).toBe("space-workshop");
+		expect(JSON.parse(row.metadata_json)[PROJECT_NAME_SOURCE_METADATA_KEY]).toBe("remote");
+	});
+});

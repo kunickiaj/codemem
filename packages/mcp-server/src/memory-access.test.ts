@@ -6,6 +6,7 @@ import {
 	getRetrievalAttempt,
 	initTestSchema,
 	MemoryStore,
+	PROJECT_NAME_SOURCE_METADATA_KEY,
 	purgeRetrievalAttemptsForPrivacy,
 	queryRetrievalAttempts,
 } from "@codemem/core";
@@ -1553,3 +1554,31 @@ function countMemoriesByTitle(store: MemoryStore, title: string): number {
 		.get(title) as { count: number };
 	return row.count;
 }
+
+describe("MCP memory_remember Project name source", () => {
+	let tmpDir: string;
+	let store: MemoryStore;
+
+	beforeEach(() => {
+		tmpDir = mkdtempSync(join(tmpdir(), "codemem-mcp-name-source-"));
+		store = new MemoryStore(join(tmpDir, "mem.sqlite"));
+	});
+
+	afterEach(() => {
+		store.close();
+		rmSync(tmpDir, { recursive: true, force: true });
+	});
+
+	const nameSource = (memId: number) =>
+		store.get(memId)?.metadata_json?.[PROJECT_NAME_SOURCE_METADATA_KEY];
+
+	it("records a Project named by CODEMEM_PROJECT as chosen, so it files by name", () => {
+		const input = { kind: "decision", title: "Named", body: "Body", confidence: 0.8 };
+
+		const named = rememberMemoryForMcp(store, input, { cwd: tmpDir, envProject: "garden-api" });
+		const unnamed = rememberMemoryForMcp(store, { ...input, title: "Unnamed" }, { cwd: tmpDir });
+
+		expect(nameSource(named.memId)).toBe("chosen");
+		expect(nameSource(unnamed.memId)).toBeUndefined();
+	});
+});

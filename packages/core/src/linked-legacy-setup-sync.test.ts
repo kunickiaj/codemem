@@ -33,8 +33,10 @@ import {
 	linkedLegacySetupFixture,
 } from "./linked-legacy-setup-test-fixtures.js";
 import { readOpenLocalIdentitySwitch } from "./local-identity-switch.js";
+import { readCachedProjectSpaces, refreshProjectSpaceCache } from "./project-space-cache.js";
+import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { reconcileRecipientPolicyProject } from "./recipient-policy-reconciler.js";
-import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
+import { authorityId, refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import { MemoryStore } from "./store.js";
 import { verifySignature } from "./sync-auth.js";
 import { LOCAL_SYNC_FEATURES } from "./sync-capability.js";
@@ -238,6 +240,33 @@ async function createBoundary(j: Joined, project: string, scopeId: string): Prom
 			VALUES (?,?,?,1000,'fixture',?,?)`)
 			.run(project, project, scopeId, LEGACY_SETUP.now, LEGACY_SETUP.now);
 	}
+	// Capture files by the coordinator's Project record (ADR 0009), which each device caches.
+	// Records are cached under the configured coordinator, which these devices reach by j.origin.
+	const authority = { coordinatorId: authorityId(j.origin), groupId: LEGACY_SETUP.groupId };
+	for (const machine of [j.a, j.b]) {
+		const records = [
+			...[...readCachedProjectSpaces(machine.store.db, authority).values()].map((record) => ({
+				project_name: record.projectName,
+				scope_id: record.scopeId,
+				approved_remotes: record.approvedRemotes,
+				revision: record.revision,
+			})),
+			{ project_name: project, scope_id: scopeId, approved_remotes: [], revision: 1 },
+		];
+		const result = await refreshProjectSpaceCache(
+			machine.store.db,
+			authority,
+			async ({ nonce }) => ({
+				version: 1,
+				scope_ids: records.map((record) => record.scope_id),
+				records,
+				changes: [],
+				complete: true,
+				request_nonce: nonce,
+			}),
+		);
+		expect(result.status).toBe("refreshed");
+	}
 }
 
 async function publish(j: Joined, project: string): Promise<void> {
@@ -287,7 +316,12 @@ function pinBoth(j: Joined) {
 function memory(machine: Machine, title: string, scopeId: string): void {
 	const project =
 		scopeId === SHARE_SCOPE ? LEGACY_SETUP.excludedProject : LEGACY_SETUP.reviewedProject;
-	const session = machine.store.startSession({ cwd: "", project, gitRemote: project });
+	const session = machine.store.startSession({
+		cwd: "",
+		project,
+		gitRemote: project,
+		metadata: { [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" },
+	});
 	const id = machine.store.remember(
 		session,
 		"discovery",

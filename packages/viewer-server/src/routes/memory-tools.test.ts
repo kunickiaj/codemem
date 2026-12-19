@@ -11,6 +11,7 @@ import {
 	initTestSchema,
 	insertTestSession,
 	MemoryStore,
+	PROJECT_NAME_SOURCE_METADATA_KEY,
 	type RawEventSweeper,
 } from "@codemem/core";
 import Database from "better-sqlite3";
@@ -884,6 +885,28 @@ it("caps ranked rows and excludes stored metadata and bodies from GET /api/memor
 				},
 			],
 		});
+	} finally {
+		cleanup();
+	}
+});
+
+it("records a Project named in a Viewer remember as chosen, so it files by name", async () => {
+	const { app, getStore, cleanup } = createTestApp();
+	try {
+		const res = await app.request("/api/memories/remember", {
+			method: "POST",
+			headers: jsonHeaders(),
+			body: JSON.stringify({
+				kind: "decision",
+				title: "Named",
+				body: "Body",
+				confidence: 0.8,
+				project: "garden-api",
+			}),
+		});
+
+		const { id } = (await res.json()) as { id: number };
+		expect(getStore()?.get(id)?.metadata_json?.[PROJECT_NAME_SOURCE_METADATA_KEY]).toBe("chosen");
 	} finally {
 		cleanup();
 	}
