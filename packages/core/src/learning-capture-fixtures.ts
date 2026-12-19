@@ -1,4 +1,12 @@
 export const rewindCorrections = `
+	DROP TRIGGER local_training_changed_source;
+	DROP TRIGGER local_training_forget_source;
+	DROP TRIGGER local_training_forget_attempt;
+	DROP TABLE local_training_feedback;
+	DROP TABLE local_training_sources;
+	DROP TABLE local_training_attempts;
+	DROP TABLE local_training_preference;
+	DELETE FROM schema_migrations WHERE id = 26;
 	DELETE FROM schema_migrations WHERE id = 25;
 	DROP TABLE local_learning_budget;
 	DELETE FROM schema_migrations WHERE id = 24;

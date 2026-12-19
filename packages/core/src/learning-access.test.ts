@@ -33,6 +33,7 @@ import {
 import { createRecallSupervisor, permittedRecallText } from "./learning-recall-supervisor.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import * as subscriptions from "./learning-subscription.js";
+import { beginTurnFeedback } from "./learning-turn-feedback.js";
 import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
 import * as workflowReplay from "./learning-workflow-replay.js";
 import { prepareWorkflowReplay, replayWorkflowSuccessor } from "./learning-workflow-replay.js";
@@ -120,6 +121,238 @@ function source(
 		origin: "correction",
 	};
 }
+
+const turn = { location: "local-checkout", sessionId: "ses_fixture", messageId: "msg_user" };
+const attempt = { ...turn, attemptId: "first", requestId: "request-1" };
+const ordinary = {
+	selected: { id: 1, rev: 1 },
+	field: "body_text",
+	start: 0,
+	end: 15,
+	excerpt: "fixture excerpt",
+} as const;
+const replacement = {
+	...ordinary,
+	replacement: { id: 2, rev: 1 },
+	end: 12,
+	excerpt: "new decision",
+};
+
+function recordAttempt(input = attempt, delivery = "handed_off") {
+	store.db
+		.prepare(`INSERT INTO retrieval_attempts
+	(attempt_id,request_id,source_session_id,source,trigger,surface,contract_version,recorder_version,
+	started_at,retrieval_status,delivery_status,candidate_count,selected_count,persisted_candidate_count)
+	VALUES(?,?,?,'opencode','automatic','prompt_pack',1,'fixture',?,'succeeded',?,1,1,1)`)
+		.run(input.attemptId, input.requestId, input.sessionId, CLOCK, delivery);
+	store.db
+		.prepare(`INSERT INTO retrieval_exposures
+	(attempt_id,memory_id,memory_rev,memory_import_key,rank,disposition,handoff_status)
+	VALUES(?,1,1,'original',1,'selected',?)`)
+		.run(input.attemptId, delivery);
+}
+
+function required<T>(value: T | null | undefined): T {
+	if (value == null) throw new Error("Missing training fixture");
+	return value;
+}
+
+function training() {
+	source("original");
+	source("successor");
+	store.db.exec("UPDATE memory_items SET body_text='new decision' WHERE id=2");
+	const api = beginTurnFeedback(store, REPO);
+	const pref = required(api.preferences());
+	expect(pref.enabled).toBe(false);
+	expect(api.prepare(attempt)).toBeNull();
+	expect(api.preferences({ ...pref, enabled: true })?.enabled).toBe(true);
+	expect(api.preferences({ ...pref, enabled: false })).toBeNull();
+	return api;
+}
+
+function capturedTurn() {
+	const api = training();
+	const supply = required(api.prepare(attempt));
+	recordAttempt();
+	expect(supply([replacement, replacement])).toBe(true);
+	expect(supply([ordinary])).toBe(false);
+	const targets = api.list(turn);
+	expect(targets).toHaveLength(2);
+	return {
+		api,
+		claim: required(targets.find((t) => t.claim)),
+		missing: required(targets.find((t) => !t.claim)),
+	};
+}
+
+it("binds separate attempts to an exact owner, location, session and user message", () => {
+	const { api, claim } = capturedTurn();
+	expect(claim.excerpt).toBe("new decision");
+	expect(api.prepare(attempt)).toBeNull();
+	for (const other of [{ location: "elsewhere" }, { sessionId: "other" }, { messageId: "other" }]) {
+		expect(api.list({ ...turn, ...other })).toEqual([]);
+		expect(api.rate({ ...turn, ...other }, { ...claim, action: "wrong" })).toBe(false);
+	}
+	expect(beginTurnFeedback(store, "another/repo").list(turn)).toEqual([]);
+	const retry = { ...attempt, attemptId: "second", requestId: "cache_reuse:2:from:first" };
+	const supply = required(api.prepare(retry));
+	recordAttempt(retry);
+	expect(supply([ordinary])).toBe(true);
+	const other = required(api.list(turn).find((t) => t.attemptId === "second" && t.claim));
+	expect(other.excerpt).toBe("fixture excerpt");
+	expect(
+		api.rate(turn, { target: other.target, version: 0, action: "incorrect_replacement" }),
+	).toBe(false);
+	expect(
+		api.rate(turn, { target: claim.target, version: 0, action: "incorrect_replacement" }),
+	).toBe(true);
+	expect(
+		api
+			.list(turn)
+			.filter((t) => t.rating)
+			.map((t) => t.attemptId),
+	).toEqual(["first"]);
+});
+
+it("keeps one current rating, treats skip as silence and clears correction text on undo", () => {
+	const { api, claim, missing } = capturedTurn();
+	const second = beginTurnFeedback(store, REPO);
+	const first = { target: claim.target, version: 0 };
+	expect(api.rate(turn, { ...first, action: "skip" })).toBe(true);
+	expect(api.rate(turn, { ...first, action: "missing" })).toBe(false);
+	expect(api.rate(turn, { ...first, action: "wrong", correction: "x".repeat(2001) })).toBe(false);
+	const edit = { ...first, action: "wrong", correction: "private owner note" } as const;
+	expect(api.rate(turn, edit)).toBe(true);
+	expect(second.rate(turn, edit)).toBe(false);
+	expect(second.rate(turn, { ...first, action: "useful" })).toBe(false);
+	expect(second.rate(turn, { ...edit, version: 1 })).toBe(true);
+	expect(api.list(turn).find((t) => t.claim)).toMatchObject({
+		version: 1,
+		rating: "wrong",
+		correction: edit.correction,
+	});
+	expect(api.rate(turn, { ...first, action: "undo", version: 1 })).toBe(true);
+	expect(api.rate(turn, { ...first, action: "undo", version: 2 })).toBe(false);
+	expect(second.list(turn).find((t) => t.claim)).toMatchObject({
+		version: 2,
+		rating: null,
+		correction: null,
+	});
+	expect(api.rate(turn, { target: missing.target, version: 0, action: "useful" })).toBe(false);
+	expect(api.rate(turn, { target: missing.target, version: 0, action: "missing" })).toBe(true);
+	expect(store.db.prepare("SELECT body_text FROM memory_items ORDER BY id").pluck().all()).toEqual([
+		"fixture excerpt",
+		"new decision",
+	]);
+	expect(store.db.prepare("SELECT * FROM local_learning_discovery").all()).toEqual([]);
+});
+
+it("rejects mismatched attempts, selection, revisions and truncated rendered claims", () => {
+	const api = training();
+	const wrongSession = required(api.prepare({ ...attempt, sessionId: "other" }));
+	const wrongRequest = required(api.prepare({ ...attempt, requestId: "other" }));
+	const supply = required(api.prepare(attempt));
+	recordAttempt();
+	expect(wrongSession([ordinary])).toBe(false);
+	expect(wrongRequest([ordinary])).toBe(false);
+	expect(
+		supply([{ ...ordinary, selected: { id: 2, rev: 1 }, excerpt: "new decision", end: 12 }]),
+	).toBe(false);
+	expect(supply([{ ...replacement, replacement: { id: 2, rev: 2 } }])).toBe(false);
+	expect(supply([{ ...ordinary, excerpt: "fixture", end: 7 }])).toBe(false);
+	expect(supply([{ ...ordinary, excerpt: "different" }])).toBe(false);
+	expect(api.list(turn)).toEqual([]);
+});
+
+it("allows only missing-context feedback when the queued prompt has no supplied claim", () => {
+	const api = training();
+	const supply = required(api.prepare(attempt));
+	recordAttempt(attempt, "unknown");
+	expect(supply([ordinary])).toBe(false);
+	expect(supply([])).toBe(true);
+	expect(api.list(turn)).toMatchObject([{ claim: null, excerpt: null, rating: null }]);
+});
+
+it("keeps the first twenty attempts reviewable when the same message retries again", () => {
+	const { api, claim } = capturedTurn();
+	expect(api.rate(turn, { target: claim.target, version: 0, action: "useful" })).toBe(true);
+	for (let i = 2; i <= 21; i++) {
+		const retry = { ...attempt, attemptId: `retry-${i}`, requestId: `request-${i}` };
+		const supply = required(api.prepare(retry));
+		recordAttempt(retry);
+		const accepted = supply([ordinary]);
+		if (i <= 20) expect(accepted).toBe(true);
+	}
+	const targets = api.list(turn);
+	expect(targets.find((t) => t.target === claim.target)?.rating).toBe("useful");
+	expect(new Set(targets.map((t) => t.attemptId)).size).toBe(20);
+	expect(targets.some((t) => t.attemptId === "retry-21")).toBe(false);
+});
+
+it("cannot replay a completed capture after ledger retention removes its attempt", () => {
+	const api = training();
+	const supply = required(api.prepare(attempt));
+	recordAttempt();
+	expect(supply([ordinary])).toBe(true);
+	store.db.exec("DELETE FROM retrieval_exposures; DELETE FROM retrieval_attempts");
+	recordAttempt();
+	expect(supply([ordinary])).toBe(false);
+	expect(api.list(turn)).toEqual([]);
+});
+
+it("revokes pending captures and open controls across off and on", () => {
+	const { api, claim } = capturedTurn();
+	const next = { ...attempt, attemptId: "pending", requestId: "pending" };
+	const supply = required(api.prepare(next));
+	recordAttempt(next);
+	const off = required(api.preferences({ ...required(api.preferences()), enabled: false }));
+	expect(api.list(turn)).toEqual([]);
+	expect(api.preferences({ ...off, enabled: true })?.enabled).toBe(true);
+	expect(supply([ordinary])).toBe(false);
+	expect(api.list(turn)).toEqual([]);
+	expect(api.rate(turn, { target: claim.target, version: 0, action: "useful" })).toBe(false);
+});
+
+it("rechecks the current owner before displaying or rating a supplied excerpt", () => {
+	const { api, claim } = capturedTurn();
+	ensureLocalIdentitySwitchSchema(store.db);
+	store.db
+		.prepare(
+			"INSERT INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES(1,?,2,?)",
+		)
+		.run("another", CLOCK);
+	expect(() => api.list(turn)).toThrow();
+	expect(() => api.rate(turn, { target: claim.target, version: 0, action: "useful" })).toThrow();
+});
+
+it.each([
+	"UPDATE memory_items SET rev=2 WHERE id=2",
+	"UPDATE memory_items SET actor_id='someone-else' WHERE id=1",
+	"UPDATE memory_items SET active=0 WHERE id=2",
+	"DELETE FROM memory_items WHERE id=1",
+	"DELETE FROM sessions WHERE id=2",
+	"DELETE FROM retrieval_attempts",
+])("erases ratings and private correction text transactionally: %s", (sql) => {
+	const { api, missing } = capturedTurn();
+	expect(
+		api.rate(turn, {
+			target: missing.target,
+			version: 0,
+			action: "missing",
+			correction: "private",
+		}),
+	).toBe(true);
+	store.db.pragma("foreign_keys=OFF");
+	store.db.exec(sql);
+	expect(api.list(turn)).toEqual([]);
+	for (const table of [
+		"local_training_attempts",
+		"local_training_sources",
+		"local_training_feedback",
+	]) {
+		expect(store.db.prepare(`SELECT * FROM ${table}`).all()).toEqual([]);
+	}
+});
 
 function batch(origin: LearningProvenance, claimKey = CLAIM_KEY) {
 	return { claim: { claimKey, claimRev: 1, source: origin }, applicability: [CONDITIONS] };

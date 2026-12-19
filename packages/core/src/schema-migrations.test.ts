@@ -233,6 +233,25 @@ it("leaves existing comparison opt-ins without automatic correction permission",
 	});
 });
 
+it("starts training disabled without importing earlier retrievals or adaptive preferences", () => {
+	db.exec(TEST_SCHEMA_BASE_DDL);
+	applySchemaMigrations(db, SCHEMA_MIGRATIONS.slice(0, 25));
+	db.exec("INSERT INTO local_adaptive_learning VALUES(1,1,3)");
+	const through26 = SCHEMA_MIGRATIONS.slice(0, 26);
+	expect(applySchemaMigrations(db, through26)).toEqual([26]);
+	expect(applySchemaMigrations(db, through26)).toEqual([]);
+	expect(db.prepare("SELECT * FROM local_training_preference").get()).toEqual({
+		id: 1,
+		enabled: 0,
+		version: 0,
+	});
+	expect(db.prepare("SELECT * FROM local_training_attempts").all()).toEqual([]);
+	expect(db.prepare("SELECT * FROM local_adaptive_learning").get()).toMatchObject({
+		enabled: 1,
+		version: 3,
+	});
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",

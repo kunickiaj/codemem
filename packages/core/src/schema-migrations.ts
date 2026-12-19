@@ -842,6 +842,60 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				NOT NULL DEFAULT 0 CHECK(correction_version>=0);`);
 		},
 	},
+	{
+		id: 26,
+		name: "local_turn_feedback",
+		up(db) {
+			db.exec(`CREATE TABLE local_training_preference (
+				id INTEGER PRIMARY KEY CHECK(id=1),
+				enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+				version INTEGER NOT NULL CHECK(version>=0)
+			) STRICT;
+			INSERT INTO local_training_preference VALUES(1,0,0);
+			CREATE TABLE local_training_attempts (
+				attempt_id TEXT PRIMARY KEY,
+				turn_key TEXT NOT NULL,
+				request_id TEXT NOT NULL,
+				generation INTEGER NOT NULL
+			) STRICT;
+			CREATE INDEX local_training_turn ON local_training_attempts(turn_key,generation);
+			CREATE TABLE local_training_sources (
+				attempt_id TEXT NOT NULL,
+				memory_id INTEGER NOT NULL,
+				stamp TEXT NOT NULL,
+				PRIMARY KEY(memory_id,attempt_id)
+			) STRICT;
+			CREATE INDEX local_training_attempt_sources ON local_training_sources(attempt_id);
+			CREATE TABLE local_training_feedback (
+				target TEXT PRIMARY KEY,
+				attempt_id TEXT NOT NULL,
+				claim_json TEXT,
+				version INTEGER NOT NULL DEFAULT 0 CHECK(version>=0),
+				rating TEXT,
+				correction TEXT
+			) STRICT;
+			CREATE INDEX local_training_attempt_feedback ON local_training_feedback(attempt_id);
+			-- Erasure must also work on handles with foreign_keys disabled. A turn-level
+			-- correction can mention any source, including a replaced predecessor.
+			CREATE TRIGGER local_training_drop_attempt AFTER DELETE ON local_training_attempts BEGIN
+				DELETE FROM local_training_feedback WHERE attempt_id=OLD.attempt_id;
+				DELETE FROM local_training_sources WHERE attempt_id=OLD.attempt_id;
+			END;
+			CREATE TRIGGER local_training_forget_attempt AFTER DELETE ON retrieval_attempts BEGIN
+				DELETE FROM local_training_attempts WHERE attempt_id=OLD.attempt_id;
+			END;
+			CREATE TRIGGER local_training_forget_source AFTER DELETE ON learning_source_refs
+			WHEN OLD.revision_id='' AND OLD.event_token='' BEGIN
+				DELETE FROM local_training_attempts WHERE attempt_id IN
+					(SELECT attempt_id FROM local_training_sources WHERE memory_id=OLD.memory_id);
+			END;
+			CREATE TRIGGER local_training_changed_source AFTER UPDATE OF source_stamp ON learning_source_refs
+			WHEN OLD.revision_id='' AND OLD.event_token='' AND NEW.source_stamp IS NOT OLD.source_stamp BEGIN
+				DELETE FROM local_training_attempts WHERE attempt_id IN
+					(SELECT attempt_id FROM local_training_sources WHERE memory_id=OLD.memory_id);
+			END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
