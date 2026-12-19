@@ -339,7 +339,7 @@ function readBoundaryInputs(db: Database): BoundaryInputs {
 
 /**
  * Whether the scope is an active coordinator scope, other than a managed boundary, that the
- * mappings give several Projects. A local scope such as Local only is never shared.
+ * mappings give several Projects. A local scope such as the device-local Space is never shared.
  */
 function isSharedMultiProjectScope(db: Database, scopeId: string, mappedProjects: Set<string>) {
 	if (mappedProjects.size < 2) return false;

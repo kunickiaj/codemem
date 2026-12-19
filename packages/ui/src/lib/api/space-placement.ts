@@ -55,6 +55,7 @@ export async function loadSpacePlacement(options: ReadRequestOptions): Promise<S
 	if (
 		!Array.isArray(data?.spaces) ||
 		!data.spaces.every(isSpace) ||
+		typeof data.localLabel !== "string" ||
 		!Array.isArray(data.localProjects) ||
 		!data.localProjects.every(isSpaceProject) ||
 		!Array.isArray(data.reviewProjects) ||
@@ -64,6 +65,7 @@ export async function loadSpacePlacement(options: ReadRequestOptions): Promise<S
 	}
 	return {
 		spaces: data.spaces,
+		localLabel: data.localLabel,
 		localProjects: data.localProjects,
 		reviewProjects: data.reviewProjects,
 	};

@@ -10,7 +10,8 @@ import type {
 } from "../projects-inventory-model";
 import { ProjectDetailsToggle, ProjectRow, RecipientSummary } from "./ProjectRow";
 import { ProjectClusterMenu } from "./ProjectRowMenu";
-import { isAssignable, projectDomId, scopeIsAvailable, scopeOptionLabel } from "./project-view";
+import { isAssignable, projectDomId, scopeIsAvailable } from "./project-view";
+import { SpaceOptions } from "./SpaceOptions";
 
 interface ProjectClusterRowProps {
 	callbacks: ProjectInventoryCallbacks;
@@ -258,15 +259,7 @@ function ClusterAssignmentControls(props: ClusterDetailsProps) {
 				value={scopeId}
 			>
 				<option value="">Choose Space…</option>
-				{view.scopeGroups.map((group) => (
-					<optgroup key={group.key} label={group.label}>
-						{group.scopes.map((scope) => (
-							<option key={scope.scope_id} value={scope.scope_id}>
-								{scopeOptionLabel(scope, group.scopes)}
-							</option>
-						))}
-					</optgroup>
-				))}
+				<SpaceOptions groups={view.scopeGroups} />
 			</NativeSelect>
 			<button
 				className="settings-button"

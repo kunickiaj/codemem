@@ -101,7 +101,9 @@ export function scopeSummary(
 	if (view.scopeLabels[scopeId]) return view.scopeLabels[scopeId];
 	for (const group of view.scopeGroups) {
 		const scope = group.scopes.find((candidate) => candidate.scope_id === scopeId);
-		if (scope) return `${scopeOptionLabel(scope, group.scopes)} · ${group.label}`;
+		if (!scope) continue;
+		const name = scopeOptionLabel(scope, group.scopes);
+		return group.label === null ? name : `${name} · ${group.label}`;
 	}
 	return "Unknown Space";
 }

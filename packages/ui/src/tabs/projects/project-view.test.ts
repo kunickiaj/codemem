@@ -8,6 +8,7 @@ import {
 	projectDomId,
 	projectHeading,
 	scopeIsAvailable,
+	scopeSummary,
 } from "./project-view";
 
 const view = {
@@ -38,6 +39,24 @@ describe("project Space selection", () => {
 
 		expect(scopeIsAvailable("active-space", view)).toBe(true);
 		expect(firstScopeSelection(project, "active-space", view)).toBe("active-space");
+	});
+});
+
+describe("project Space summary", () => {
+	const grouped = {
+		scopeLabels: {},
+		scopeGroups: [
+			{ label: null, scopes: [{ label: "Paired devices", scope_id: "local-default" }] },
+			...view.scopeGroups,
+		],
+	} as unknown as ProjectsInventoryViewModel;
+
+	it("names a Space from a group without a label by its own name", () => {
+		expect(scopeSummary("local-default", grouped)).toBe("Paired devices");
+	});
+
+	it("adds the group label for a Space in a labelled group", () => {
+		expect(scopeSummary("active-space", grouped)).toBe("Active Space · Active Team");
 	});
 });
 

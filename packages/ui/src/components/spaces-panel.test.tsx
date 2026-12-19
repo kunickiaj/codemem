@@ -19,6 +19,7 @@ const data: SpacesPanelData = {
 		},
 		{ id: "studio", label: "Studio", devices: [], projects: [] },
 	],
+	localLabel: "Paired devices",
 	localProjects: [{ id: "sketchbook", label: "Sketchbook", memoryCount: 0 }],
 	reviewProjects: [{ id: "paper-trail", label: "Paper Trail" }],
 };
@@ -44,13 +45,13 @@ const cards = () => [...root.querySelectorAll("article")];
 const chips = (node: Element) => [...node.querySelectorAll("span")].map((chip) => chip.textContent);
 
 describe("SpacesPanel", () => {
-	it("shows one card per Space, then this device's own Projects", () => {
+	it("shows one card per Space, then the device-local Space under its supplied name", () => {
 		show();
 
 		expect(cards().map((card) => card.querySelector("h3")?.textContent)).toEqual([
 			"Workshop",
 			"Studio",
-			"This device only",
+			"Paired devices",
 		]);
 		for (const card of cards()) {
 			expect(card.getAttribute("aria-labelledby")).toBe(card.querySelector("h3")?.id);
@@ -77,7 +78,15 @@ describe("SpacesPanel", () => {
 			label: `P${index}`,
 			memoryCount: 1,
 		}));
-		show({ status: "ready", data: { spaces: [], localProjects: projects, reviewProjects: [] } });
+		show({
+			status: "ready",
+			data: {
+				spaces: [],
+				localLabel: "This device only",
+				localProjects: projects,
+				reviewProjects: [],
+			},
+		});
 
 		const more = root.querySelector<HTMLButtonElement>(".recipient-policy-sharing-more");
 		expect(more?.textContent).toBe("+2 more");
@@ -97,7 +106,10 @@ describe("SpacesPanel", () => {
 	});
 
 	it("shows the empty state without cards, notice, or Retry", () => {
-		show({ status: "ready", data: { spaces: [], localProjects: [], reviewProjects: [] } });
+		show({
+			status: "ready",
+			data: { spaces: [], localLabel: "Paired devices", localProjects: [], reviewProjects: [] },
+		});
 
 		expect(root.textContent).toContain("This device is not in any Space yet.");
 		expect(cards()).toHaveLength(0);

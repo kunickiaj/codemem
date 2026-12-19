@@ -22,6 +22,7 @@ import {
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
+import { localSpaceDisplayLabel } from "./space-display-label.js";
 import { effectiveSyncProjectFilters, syncProjectAllowedByFilters } from "./sync-replication.js";
 
 export interface SpaceAccessDevice {
@@ -255,8 +256,9 @@ export function spaceAccessChange(db: Database, input: SpaceAccessChangeInput): 
 	};
 }
 
-/** The label stored for a Space, or its ID when it has none. */
+/** The label users see for a Space, or its ID when it has none. */
 export function spaceLabel(db: Database, scopeId: string): string {
+	if (scopeId === LOCAL_DEFAULT_SCOPE_ID) return localSpaceDisplayLabel();
 	if (!tableExists(db, "replication_scopes")) return scopeId;
 	const label = db
 		.prepare("SELECT label FROM replication_scopes WHERE scope_id = ?")

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -26,6 +26,16 @@ function sha256(value: unknown): string {
 
 let db: InstanceType<typeof Database>;
 let mappingId: number;
+let configDir: string;
+
+/** Point the sync config at a file with these settings, ignoring the environment's coordinator. */
+function useConfig(config: Record<string, unknown>): void {
+	const path = join(configDir, "config.json");
+	writeFileSync(path, JSON.stringify(config));
+	vi.stubEnv("CODEMEM_CONFIG", path);
+	for (const name of ["URL", "GROUP", "GROUPS"])
+		vi.stubEnv(`CODEMEM_SYNC_COORDINATOR_${name}`, undefined);
+}
 
 function addSession(cwd: string | null, metadata: string | null = null): number {
 	return Number(
@@ -72,6 +82,8 @@ function legacyFingerprint(): string {
 }
 
 beforeEach(() => {
+	configDir = mkdtempSync(join(tmpdir(), "codemem-fingerprint-config-"));
+	useConfig({});
 	vi.spyOn(project, "resolveGitRepositoryIdentity").mockReturnValue(null);
 	db = new Database(":memory:");
 	initTestSchema(db);
@@ -189,6 +201,28 @@ describe("preview transition streaming", () => {
 			db.close();
 			db = firstDb;
 		}
+	});
+});
+
+describe("preview Space names", () => {
+	const reassignmentMessage = () =>
+		preview().warnings.find((warning) => warning.code === "scope_reassignment_old_copies")?.message;
+
+	it("names the device-local Space for paired devices without a coordinator", () => {
+		addMemory(addSession("/workspace/fixture"), 1);
+
+		expect(reassignmentMessage()).toMatch(
+			/^1 memory this device wrote moves from Fixture Space to Paired devices\./,
+		);
+	});
+
+	it("names the device-local Space for this device when a coordinator is configured", () => {
+		useConfig({ sync_coordinator_group: "fixture-group" });
+		addMemory(addSession("/workspace/fixture"), 1);
+
+		expect(reassignmentMessage()).toMatch(
+			/^1 memory this device wrote moves from Fixture Space to This device only\./,
+		);
 	});
 });
 
@@ -362,7 +396,9 @@ describe("preview transition cursor and mutation", () => {
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	db.close();
+	rmSync(configDir, { recursive: true, force: true });
 });
 
 describe("project scope confirmation fingerprint", () => {

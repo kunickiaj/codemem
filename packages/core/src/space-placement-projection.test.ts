@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { refreshManagedScopeFixture } from "./managed-scope-test-fixtures.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
@@ -14,21 +14,37 @@ const PEER = "peer-device";
 const FIRST = "personal";
 const SECOND = "scope-second";
 const TIME = "2026-12-01T00:00:00.000Z";
-const NO_SPACES = { spaces: [], localProjects: [], reviewProjects: [] };
+const NO_SPACES = {
+	spaces: [],
+	localLabel: "Paired devices",
+	localProjects: [],
+	reviewProjects: [],
+};
 
 let db: Database.Database;
 let keysDir: string;
 
 beforeEach(() => {
 	keysDir = mkdtempSync(join(tmpdir(), "codemem-placement-test-"));
+	useConfig({});
 	db = new Database(":memory:");
 	initTestSchema(db);
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	db.close();
 	rmSync(keysDir, { recursive: true, force: true });
 });
+
+function useConfig(config: Record<string, unknown>): void {
+	const path = join(keysDir, "config.json");
+	writeFileSync(path, JSON.stringify(config));
+	vi.stubEnv("CODEMEM_CONFIG", path);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", undefined);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUP", undefined);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", undefined);
+}
 
 function scope(id: string, label: string, kind = "team"): void {
 	db.prepare(
@@ -130,6 +146,7 @@ it("shows each Space's name, active devices and shared memories by Project", asy
 				],
 			},
 		],
+		localLabel: "Paired devices",
 		localProjects: [],
 		reviewProjects: [],
 	});
@@ -143,11 +160,41 @@ it("lists Projects split across Spaces and Projects kept on this device", async 
 	memory(SECOND, "chezmoi");
 	memory(FIRST, null);
 	memory(SECOND, null);
-	memory("local-default", "sketchbook", { visibility: "private" });
+	memory("local-default", "sketchbook");
 
 	const panel = readSpacePlacementPanel(db, { deviceId: DEVICE, expectedPublicKey });
 	expect(panel.reviewProjects).toEqual([{ id: "chezmoi", label: "chezmoi" }]);
 	expect(panel.localProjects).toEqual([{ id: "sketchbook", label: "sketchbook", memoryCount: 1 }]);
+});
+
+it.each([
+	[
+		"without a coordinator, only shared memories, which paired devices receive",
+		{},
+		[{ id: "sketchbook", label: "sketchbook", memoryCount: 2 }],
+	],
+	[
+		"with a coordinator, every memory, since all stay on this device",
+		{ sync_coordinator_group: "fixture-group" },
+		[
+			{ id: "diary", label: "diary", memoryCount: 1 },
+			{ id: "sketchbook", label: "sketchbook", memoryCount: 3 },
+		],
+	],
+])("counts the device-local Space's memories %s", (_state, config, expected) => {
+	useConfig(config);
+	memory("local-default", "sketchbook");
+	memory("local-default", "sketchbook");
+	memory("local-default", "sketchbook", { visibility: "private" });
+	memory("local-default", "diary", { visibility: "private" });
+
+	expect(readSpacePlacementPanel(db, { deviceId: DEVICE }).localProjects).toEqual(expected);
+});
+
+it("names the device-local Space for who receives it", () => {
+	expect(readSpacePlacementPanel(db, { deviceId: DEVICE }).localLabel).toBe("Paired devices");
+	useConfig({ sync_coordinator_url: "https://coordinator.example.test" });
+	expect(readSpacePlacementPanel(db, { deviceId: DEVICE }).localLabel).toBe("This device only");
 });
 
 it("leaves out scopes that are not Spaces", async () => {

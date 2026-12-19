@@ -820,8 +820,8 @@ describe("recipient-policy additions for a Project in an older shared scope", ()
 		expect(refusal(PROJECT)).toBeNull();
 	});
 
-	it("still refuses a Project kept Local only beside other Projects", () => {
-		// Local only exists on every store, as scope backfill creates it.
+	it("still refuses a Project kept in the device-local Space beside other Projects", () => {
+		// The device-local Space exists on every store, as scope backfill creates it.
 		db.prepare(
 			`INSERT OR IGNORE INTO replication_scopes(
 			 scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at

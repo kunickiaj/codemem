@@ -354,7 +354,7 @@ function setupProjectsTest() {
 			{
 				authority_type: "local",
 				kind: "system",
-				label: "Local only",
+				label: "Paired devices",
 				scope_id: "local-default",
 				status: "active",
 			},
@@ -3379,7 +3379,8 @@ describe("Projects cached recipient presentation", () => {
 					guardrail_warnings: [
 						{
 							code: "unknown_project_local_only",
-							message: "This identity currently stays Local only.",
+							message:
+								"No Space matches this project, so future memories go to your paired devices until you assign a Space.",
 							requires_confirmation: false,
 							severity: "warning",
 						},
@@ -3525,14 +3526,28 @@ describe("Projects cached recipient presentation", () => {
 			options: Array.from(group.querySelectorAll("option")).map((option) => option.textContent),
 		}));
 		expect(groups).toEqual([
-			{ label: "Local device", options: ["Local only"] },
 			{ label: "Team: ExampleCo Team", options: ["ExampleCo Work (default)"] },
 		]);
+		const ungrouped = Array.from(document.querySelectorAll("select > option")).map(
+			(option) => option.textContent,
+		);
+		expect(ungrouped).toContain("Paired devices");
 		expect(document.body.textContent).toContain("ExampleCo Work (default) · Team: ExampleCo Team");
 		const keys = getProjectsInventoryController()
 			.getViewModel()
 			.scopeGroups.map((group) => group.key);
 		expect(keys).toEqual(["local:system", "team:exampleco"]);
+	});
+
+	it("names the device's own Space without a group in its summary", async () => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
+			inventoryPage([project({ resolved_scope_id: "local-default" })], { limit: 50 }),
+		);
+
+		await loadProjectsData();
+
+		expect(document.body.textContent).toContain("Paired devices");
+		expect(document.body.textContent).not.toContain("Local device");
 	});
 
 	it("disambiguates duplicate Space names in assignment options", async () => {
@@ -3544,7 +3559,7 @@ describe("Projects cached recipient presentation", () => {
 				{
 					authority_type: "local",
 					kind: "system",
-					label: "Local only",
+					label: "Paired devices",
 					scope_id: "local-default",
 					status: "active",
 				},
@@ -3683,7 +3698,7 @@ describe("Projects cached recipient presentation", () => {
 					{
 						code: "unknown_project_local_only",
 						message:
-							"No Space assignment matches this project, so future memories stay Local only until you assign one.",
+							"No Space matches this project, so future memories go to your paired devices until you assign a Space.",
 						requires_confirmation: true,
 						severity: "warning",
 					},

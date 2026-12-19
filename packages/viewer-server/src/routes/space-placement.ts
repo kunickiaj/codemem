@@ -10,11 +10,11 @@ export function spacePlacementGetHandler(getStore: () => MemoryStore) {
 		c.header("Cache-Control", "no-store");
 		try {
 			const store = getStore();
-			const { spaces, localProjects, reviewProjects } = readSpacePlacementPanel(store.db, {
-				...store.scopeResolutionDeviceContext(),
-				deviceId: store.deviceId,
-			});
-			return c.json({ spaces, localProjects, reviewProjects });
+			const { spaces, localLabel, localProjects, reviewProjects } = readSpacePlacementPanel(
+				store.db,
+				{ ...store.scopeResolutionDeviceContext(), deviceId: store.deviceId },
+			);
+			return c.json({ spaces, localLabel, localProjects, reviewProjects });
 		} catch {
 			return c.json({ error: "space_placement_unavailable" }, 503);
 		}

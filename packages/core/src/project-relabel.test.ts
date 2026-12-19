@@ -38,7 +38,7 @@ vi.mock("./opaque-project-assignment.js", async (importOriginal) => ({
 let dir: string;
 let store: MemoryStore;
 
-// A configured coordinator keeps the Local-only Space on this device.
+// A configured coordinator keeps the device-local Space on this device.
 const WITH_COORDINATOR = { sync_coordinator_group: "docs-group" };
 
 function useConfig(config: Record<string, unknown>) {
@@ -170,7 +170,7 @@ describe("project relabel keeps", () => {
 		expect(stored(local)).toEqual({ memory_project: "chezmoi", session_project: "chezmoi" });
 	});
 
-	it("shared Local-only sessions while paired devices can sync without a coordinator", () => {
+	it("shared device-local Space sessions while paired devices can sync without a coordinator", () => {
 		useConfig({});
 		const shared = capture("/src/chezmoi", "chezmoi");
 		const kept = capture("/src/codemem-feature-x", "codemem-feature-x");

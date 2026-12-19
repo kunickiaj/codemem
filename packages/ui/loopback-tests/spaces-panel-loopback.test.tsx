@@ -162,7 +162,9 @@ describe("Spaces placement over a disposable loopback Viewer", () => {
 		const notice = panel()?.querySelector('[role="note"]');
 		expect(notice?.querySelector("strong")?.textContent).toBe("Projects in more than one Space");
 		expect(notice?.querySelector("span")?.textContent).toBe("Ledger");
-		expect(panel()?.textContent).not.toMatch(/Hidden|This device only|Could not load Spaces/);
+		expect(panel()?.textContent).not.toMatch(
+			/Hidden|This device only|Paired devices|Could not load Spaces/,
+		);
 	});
 
 	it("offers Retry when the read fails and shows Spaces once it succeeds", async () => {

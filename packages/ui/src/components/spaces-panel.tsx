@@ -13,6 +13,8 @@ type Space = {
 
 export type SpacesPanelData = {
 	spaces: readonly Space[];
+	/** The name of the device-local Space, which depends on whether a coordinator is configured. */
+	localLabel: string;
 	localProjects: readonly SpaceProject[];
 	reviewProjects: readonly ProjectLabel[];
 };
@@ -106,7 +108,13 @@ function SpaceCard({ space }: { space: Space }) {
 	);
 }
 
-function LocalProjectsCard({ projects }: { projects: readonly SpaceProject[] }) {
+function LocalProjectsCard({
+	label,
+	projects,
+}: {
+	label: string;
+	projects: readonly SpaceProject[];
+}) {
 	const titleId = useId();
 	if (!projects.length) return null;
 	return (
@@ -115,7 +123,7 @@ function LocalProjectsCard({ projects }: { projects: readonly SpaceProject[] }) 
 			className="peer-card peer-card--padded recipient-policy-sharing-card"
 		>
 			<div className="peer-title recipient-policy-sharing-card-title">
-				<h3 id={titleId}>This device only</h3>
+				<h3 id={titleId}>{label}</h3>
 			</div>
 			<div className="recipient-policy-sharing-identity-rows">
 				<div>
@@ -168,7 +176,7 @@ function SpacesContent({ state, onRetry }: SpacesPanelProps) {
 			</div>
 		);
 	}
-	const { spaces, localProjects, reviewProjects } = state.data;
+	const { spaces, localLabel, localProjects, reviewProjects } = state.data;
 	return (
 		<>
 			<SplitProjectsNotice projects={reviewProjects} />
@@ -177,7 +185,7 @@ function SpacesContent({ state, onRetry }: SpacesPanelProps) {
 				{spaces.map((space) => (
 					<SpaceCard key={space.id} space={space} />
 				))}
-				<LocalProjectsCard projects={localProjects} />
+				<LocalProjectsCard label={localLabel} projects={localProjects} />
 			</div>
 		</>
 	);

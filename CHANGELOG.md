@@ -7,6 +7,10 @@
 - **Sharing** lists the Spaces this device belongs to, with the devices in each Space and its shared memories by Project. It also lists Projects kept on this device only, and Projects whose memories are split across Spaces. ([#3537](https://github.com/kunickiaj/codemem/pull/3537))
 - `codemem maintenance project relabel` renames older memories that carry a folder, worktree, or branch name to their Git remote's name, the name capture now uses. It renames only memories this device wrote in sessions that stay on this device, previews by default, and keeps names someone appears to have chosen.
 
+### Changed
+
+- The device's own Space, shown as **Local only** until now, is named for who receives it. Without a coordinator it is **Paired devices**, because devices paired with `codemem sync pair` receive its shared memories. With a coordinator configured it is **This device only**. Stored data does not change.
+
 ### Fixed
 
 - Before a Project changes Space, the preview applies the sending device's own Project filters, under the Project name that sync uses, and names the devices those filters keep out. When another device might still pass on a copy, the preview asks you to review the change instead of reporting no change. ([#3441](https://github.com/kunickiaj/codemem/pull/3441))
