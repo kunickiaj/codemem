@@ -54,6 +54,31 @@ function fixture() {
 }
 
 describe("finalizing a pack on the existing Viewer listener", () => {
+	it("offers a check only on a fresh bound attempt requested by a capable client", async () => {
+		const authority = {
+			getListenerAddress: () => ({ host: "127.0.0.1", address: "127.0.0.1", port: 38888 }),
+		};
+		const bind = vi.fn(() => vi.fn());
+		const release = vi.fn();
+		const app = packTransportRoutes(() => store, { authority, release, checkout: () => bind });
+		const send = async (body: object, headers: Record<string, string> = {}) => {
+			const result = await app.request("/api/pack", {
+				method: "POST",
+				headers,
+				body: JSON.stringify(body),
+			});
+			expect(result.status).toBe(200);
+			return result.headers.get("X-Codemem-Pack");
+		};
+		const prepare = { "X-Codemem-Pack": "prepare" };
+		const request = payload();
+		expect(await send(request, prepare)).toBe("check");
+		expect(await send(request, prepare)).toBeNull();
+		expect(await send(payload())).toBeNull();
+		expect(await send(payload(), { ...prepare, Origin: "http://localhost" })).toBeNull();
+		expect(await send({ ...payload(), automatic_context: undefined }, prepare)).toBeNull();
+		expect(release).not.toHaveBeenCalled();
+	});
 	const digest = "a".repeat(64);
 	const release = { session_id: sessionID, attempt_id: "attempt", ordinary_digest: digest };
 	const headers = { "Content-Type": "application/json", "X-Codemem-Pack": "release" };

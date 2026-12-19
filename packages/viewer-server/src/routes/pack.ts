@@ -658,6 +658,25 @@ function releasePack(c: Context, getStore: StoreFactory, options: PackOptions, b
 	return c.body(null, 204);
 }
 
+// A hint only saves an unnecessary handoff. It authorizes neither release nor reuse.
+function advertisePackCheck(
+	c: Context,
+	options: PackOptions,
+	outcome: RetrievalLedgerWriteOutcome,
+	finish: ReturnType<typeof bindCheckout>,
+) {
+	if (!finish) return;
+	if (!outcome.ok || !outcome.value.inserted || !options.release || !options.authority) return;
+	if (
+		c.req.header("X-Codemem-Pack") !== "prepare" ||
+		c.req.header("Origin") !== undefined ||
+		c.req.header("Sec-Fetch-Site") !== undefined
+	)
+		return;
+	if (viewerListenerReach(options.authority, { requireBoundAddress: true }) === "this_machine")
+		c.header("X-Codemem-Pack", "check");
+}
+
 function packRequestError(c: Context, reason: string) {
 	if (reason.startsWith("request body contains unsupported field:"))
 		return c.json(viewerContractUnsupported(), 409);
@@ -702,6 +721,7 @@ export function packTransportRoutes(getStore: StoreFactory, options: PackOptions
 				finish?.(ledgerOutcome, artifacts)?.catch(() => {
 					// Comparison runs synchronously, but delivery does not wait for observer promises.
 				});
+				advertisePackCheck(c, options, ledgerOutcome, finish);
 			} catch {
 				// Ledger instrumentation is best-effort and must not block pack delivery.
 			}

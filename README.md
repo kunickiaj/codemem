@@ -85,8 +85,9 @@ does not affect recall. In a separate loopback test, the adapter stages a
 one-use marker only on the outgoing copy of the context. It restores
 ordinary recall if the supervisor disables a pending turn or cannot deliver
 the selected context. The supervised Viewer test uses `POST /api/pack`
-for both retrieval and the final permission check. Ordinary context stays
-in place if the outgoing hook never runs or the Viewer is unavailable.
+for both retrieval and the final permission check. The adapter skips the
+second call when the Viewer has no check ready. It keeps ordinary context
+if the outgoing hook never runs or the Viewer is unavailable.
 
 1. Install the OpenCode plugin and MCP config:
 

@@ -1500,11 +1500,26 @@ function appendFreshContext(latestUser, injected, { latestMessageId, sessionID, 
   }
 }
 
-function packAttempt(identity, transport) {
+function viewerHeaders(operation, payload) {
+  const headers = { "Content-Type": "application/json" };
+  if (operation === "pack" && payload.automatic_context) headers["X-Codemem-Pack"] = "prepare";
+  return headers;
+}
+
+function viewerSuccess(body, response) {
+  const checkViewer = response.headers?.get?.("X-Codemem-Pack") === "check";
+  return { ok: true, body, checkViewer };
+}
+
+function viewerPackResult({ body, checkViewer }) {
+  return { exitCode: 0, stdout: JSON.stringify(body), stderr: "", transport: "viewer", checkViewer };
+}
+
+function packAttempt(identity, result) {
   return {
     attemptId: identity?.attemptId || null,
     requestId: identity?.requestId || null,
-    fromViewer: transport === "viewer",
+    checkViewer: result.transport === "viewer" && result.checkViewer === true,
   };
 }
 
@@ -1681,7 +1696,7 @@ const applyInjectedContextToMessages = async ({
         reason = "delivered";
         if (injected.attemptId) {
           confirmDelivery?.(injected.attemptId, "handed_off", injected.evaluation);
-          if (injected.fromViewer) onViewerAttempt?.(injected.attemptId);
+          if (injected.checkViewer) onViewerAttempt?.(injected.attemptId);
         }
         if (canReplay) {
           commitDelivery(() => setSessionMessageInjectionCacheEntry(
@@ -3138,7 +3153,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       response = await fetch(url, {
         method: "POST",
         redirect: "manual",
-        headers: { "Content-Type": "application/json" },
+        headers: viewerHeaders(operation, payload),
         body: JSON.stringify(payload),
         signal,
       });
@@ -3179,7 +3194,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     }
 
     promptPackTransportUnavailableUntil = 0;
-    return finish({ ok: true, body }, "success", response.status);
+    return finish(viewerSuccess(body, response), "success", response.status);
   };
 
   const runPromptPackLedger = async (payload, { viewerOnly = false } = {}) => {
@@ -3625,12 +3640,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       if (httpResult.ok) {
         return {
           packArgs,
-          result: {
-            exitCode: 0,
-            stdout: JSON.stringify(httpResult.body),
-            stderr: "",
-            transport: "viewer",
-          },
+          result: viewerPackResult(httpResult),
         };
       }
 
@@ -3939,7 +3949,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       ...refilter(context.retainedItems),
       refilter,
       ...(metrics ? { metrics } : {}),
-      ...packAttempt(injectedIdentity, result.transport),
+      ...packAttempt(injectedIdentity, result),
       queryHash,
       promptNumber: promptCounter,
     };
