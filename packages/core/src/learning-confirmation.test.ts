@@ -1995,6 +1995,76 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
+it("keeps the missing target and first hundred complete facts for large turns and retries", async () => {
+	const facts = Array.from({ length: 105 }, (_, i) => `Checklist item ${i}`);
+	const source = memory({ title: "Checklist", text: facts.map((f) => `- ${f}`).join("\n") });
+	store.db
+		.prepare("UPDATE memory_items SET facts=? WHERE id=?")
+		.run(JSON.stringify(facts), source.id);
+	store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
+	const turn = { location: "fixture", sessionId: randomUUID(), messageId: randomUUID() };
+	const attempt = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+	const bind = beginSuppliedTurn(store, REPO, attempt);
+	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+	const pack = await buildMemoryPackWithTraceAsync(
+		store,
+		"checklist",
+		1,
+		4096,
+		{},
+		{ compressionMode: "off" },
+		{ source: "opencode", hostSessionId: turn.sessionId },
+	);
+	expect(pack.response.pack_text).toContain("Checklist item 104");
+	const metadata = {
+		attemptId: attempt.attemptId,
+		requestId: attempt.requestId,
+		source: "opencode",
+		sourceSessionId: turn.sessionId,
+		startedAt: CLOCK,
+		completedAt: CLOCK,
+	};
+	const receipt = bind?.(
+		recordPromptPackArtifacts(store.db, metadata, "checklist", {}, pack),
+		pack,
+	);
+	if (!receipt) throw new Error("Missing capture");
+	const retry = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+	const ready = receipt.prepareRetry(retry);
+	const finish = ready?.(
+		clonePromptPackAttempt(store.db, attempt.attemptId, {
+			...metadata,
+			attemptId: retry.attemptId,
+			requestId: retry.requestId,
+		}),
+	);
+	const digest = createHash("sha256")
+		.update(`[codemem context]\n${pack.response.pack_text.trim()}`)
+		.digest("hex");
+	for (const [id, record] of [
+		[attempt.attemptId, receipt.finish],
+		[retry.attemptId, finish],
+	] as const) {
+		updateRetrievalDelivery(store.db, id, "handed_off");
+		expect(record?.(digest)).toBe(true);
+		const targets = beginTurnFeedback(store, REPO)
+			.list(turn)
+			.filter((t) => t.attemptId === id);
+		expect(targets.filter((t) => !t.claim)).toHaveLength(1);
+		expect(
+			targets
+				.filter((t) => t.claim)
+				.map((t) => t.excerpt)
+				.sort(),
+		).toEqual(
+			facts
+				.slice(0, 100)
+				.map((f) => `- ${f}`)
+				.sort(),
+		);
+	}
+});
+
 type TrainingProject = NonNullable<Awaited<ReturnType<typeof prepareLocalWorkflowShadow>>>;
 function checkSuppliedSchedule(
 	repository: string,

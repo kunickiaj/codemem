@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { beginLearningAccess } from "./learning-access.js";
 import { recallStatements } from "./learning-comparison-verification.js";
-import { beginTurnFeedback } from "./learning-turn-feedback.js";
+import { beginTurnFeedback, MAX_TURN_CLAIMS } from "./learning-turn-feedback.js";
 import type { prepareLocalWorkflowShadow } from "./learning-workflow-replay.js";
 import type { PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
@@ -35,6 +35,7 @@ function bodySeparator(memory: NonNullable<ReturnType<Read["memory"]>>) {
 function ordinaryClaims(read: Read, pack: PackArtifacts["response"]): Claims {
 	const claims: Claims = [];
 	for (const { id, spans } of pack.rendered_items ?? []) {
+		if (claims.length >= MAX_TURN_CLAIMS) break;
 		const memory = read.memory(id);
 		if (!memory) continue;
 		const selected = { id, rev: memory.rev };
@@ -48,12 +49,12 @@ function ordinaryClaims(read: Read, pack: PackArtifacts["response"]): Claims {
 			claims.push({ selected, field: "body_text", start: 0, end: body.length, excerpt: body });
 			continue;
 		}
-		claims.push(...structuredClaims(memory));
+		claims.push(...structuredClaims(memory, MAX_TURN_CLAIMS - claims.length));
 	}
 	return claims;
 }
 
-function structuredClaims(memory: NonNullable<ReturnType<Read["memory"]>>): Claims {
+function structuredClaims(memory: NonNullable<ReturnType<Read["memory"]>>, limit: number): Claims {
 	const claims: Claims = [];
 	const selected = { id: memory.id, rev: memory.rev };
 	const body = memory.body_text;
@@ -69,6 +70,7 @@ function structuredClaims(memory: NonNullable<ReturnType<Read["memory"]>>): Clai
 		return [];
 	let offset = 0;
 	for (const piece of pieces) {
+		if (claims.length === limit) break;
 		if (!piece) continue;
 		const start = body.indexOf(piece, offset);
 		offset = start + piece.length;
@@ -176,7 +178,7 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 					claims: [
 						...access.useShadowReads((read) => replacementClaims(read, projection)),
 						...ordinary.claims.filter((claim) => retained.has(claim.selected.id)),
-					],
+					].slice(0, MAX_TURN_CLAIMS),
 				};
 			},
 			finish(finalDigest: string | null) {

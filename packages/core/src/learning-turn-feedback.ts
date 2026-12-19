@@ -33,6 +33,7 @@ type Stored = {
 };
 type AttemptRow = { attempt_id: string; request_id: string };
 const MAX_ATTEMPTS_PER_TURN = 20;
+export const MAX_TURN_CLAIMS = 100;
 
 function preference(db: Db, owner: string) {
 	const row = db
@@ -164,7 +165,8 @@ function record(
 	claims: SuppliedClaim[],
 ) {
 	const { attemptId, requestId, sessionId } = attempt;
-	if (claims.length > 100 || preference(db, read.ownerStamp).version !== generation) return false;
+	if (claims.length > MAX_TURN_CLAIMS || preference(db, read.ownerStamp).version !== generation)
+		return false;
 	// Preserve earlier ratings when a host repeatedly retries the same message.
 	const full = db
 		.prepare(`SELECT 1 FROM local_training_attempts
