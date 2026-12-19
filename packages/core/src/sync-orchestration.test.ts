@@ -1,13 +1,13 @@
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
-import { refreshProjectSpacesForSync } from "./project-space-send.js";
+import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
 import { runSyncPass } from "./sync-orchestration.js";
 import { syncOnce } from "./sync-pass.js";
 import { initTestSchema } from "./test-utils.js";
 
 const calls = vi.hoisted(() => [] as string[]);
 
-vi.mock("./project-space-send.js", () => ({
+vi.mock("./project-space-sync-refresh.js", () => ({
 	refreshProjectSpacesForSync: vi.fn(async () => {
 		calls.push("refresh");
 	}),

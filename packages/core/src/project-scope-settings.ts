@@ -1230,17 +1230,42 @@ function recordSourceOwnedMemoryScopeMove(
 	},
 ): void {
 	assertScopeWritesAllowed([input.oldScopeId, input.newScopeId], input.canWriteScope);
+	recordOwnMemoryScopeMove(db, row, {
+		...input,
+		reason: {
+			key: "last_project_scope_mapping",
+			value: {
+				mapping_id: input.mappingId,
+				old_scope_id: input.oldScopeId,
+				new_scope_id: input.newScopeId,
+				updated_at: input.now,
+			},
+		},
+	});
+}
+
+/**
+ * Refiles a memory this device wrote into another Space, as Save Space does: a delete in the old
+ * Space, an upsert in the new one, and an access cleanup for the old Space's copies. `reason` is
+ * kept in the memory's metadata under its key.
+ */
+export function recordOwnMemoryScopeMove(
+	db: Database,
+	row: Pick<SourceOwnedMemoryScopeRow, "id" | "import_key" | "rev" | "metadata_json">,
+	input: {
+		deviceId: string;
+		oldScopeId: string;
+		newScopeId: string;
+		now: string;
+		reason: { key: string; value: Record<string, unknown> };
+	},
+): void {
 	const oldRev = Number(row.rev ?? 0);
 	const tombstoneRev = oldRev + 1;
 	const upsertRev = oldRev + 2;
 	const metadata = fromJson(row.metadata_json);
 	metadata.clock_device_id = input.deviceId;
-	metadata.last_project_scope_mapping = {
-		mapping_id: input.mappingId,
-		old_scope_id: input.oldScopeId,
-		new_scope_id: input.newScopeId,
-		updated_at: input.now,
-	};
+	metadata[input.reason.key] = input.reason.value;
 	db.prepare(
 		`UPDATE memory_items SET scope_id = ?, updated_at = ?, metadata_json = ?, rev = ? WHERE id = ?`,
 	).run(input.newScopeId, input.now, toJson(metadata), upsertRev, row.id);

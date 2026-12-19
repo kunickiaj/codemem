@@ -6,11 +6,12 @@ export interface TestProjectSpaceChange {
 	revision: number;
 	project_name: string;
 	left_scope_id: string | null;
+	entered_scope_id?: string | null;
 }
 
 /**
  * Confirms a group's Project records as a refresh from its coordinator would: each Project name
- * maps to its Space, and `changes` lists the Projects that left a Space.
+ * maps to its Space, and `changes` lists the Projects that left or entered a Space.
  */
 export function confirmTestProjectSpaces(
 	db: Database,
@@ -25,7 +26,9 @@ export function confirmTestProjectSpaces(
 ) {
 	const records = options.records ?? {};
 	const changes = options.changes ?? [];
-	const left = changes.flatMap((change) => (change.left_scope_id ? [change.left_scope_id] : []));
+	const left = changes.flatMap((change) =>
+		[change.left_scope_id, change.entered_scope_id].filter((scope): scope is string => !!scope),
+	);
 	return refreshProjectSpaceCache(
 		db,
 		{ coordinatorId: authorityId(options.coordinatorUrl), groupId: options.groupId },

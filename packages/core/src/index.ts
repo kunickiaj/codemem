@@ -1247,7 +1247,7 @@ export {
 	withdrawProjectScope,
 } from "./project-scope-withdrawal.js";
 export { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
-export { refreshRequestedProjectSpaces } from "./project-space-send.js";
+export { refreshRequestedProjectSpaces } from "./project-space-sync-refresh.js";
 export type { ProjectWithdrawalState } from "./project-withdrawal-state.js";
 export {
 	projectWithdrawalStates,
