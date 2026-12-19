@@ -301,6 +301,123 @@ function supervisedHttpFixture() {
 	return { setup, primary, content, endpoint, marker };
 }
 
+describe("ordinary context during supervised Viewer delivery", () => {
+	const { endpoint, primary } = supervisedHttpFixture();
+	async function setup() {
+		const fixture = makeContext();
+		const runtime = makeRecallRuntime();
+		const release = vi.fn(async () => `${RECALL_TEXT} corrected`);
+		let pending: unknown;
+		const channel = {
+			endpoint,
+			prepare: () => (snapshot: object) => {
+				pending = { ...snapshot, enabled: true, release };
+				return true;
+			},
+			take: () => {
+				const turn = pending;
+				pending = undefined;
+				return turn;
+			},
+		};
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => ({ ...runtime, createViewerRecall: () => channel }),
+			supervisedViewerEndpoint: endpoint,
+		})(fixture.context);
+		const run = fixture.context.session.hook.mock.calls.find(
+			([name]) => name === "http.request",
+		)?.[1];
+		if (!run) throw new Error("Missing HTTP hook");
+		async function stage(model: object | undefined) {
+			const input = { model, sessionID: "session", messages: [userMessage("latest", "prompt")] };
+			await fixture.invokeContext(input);
+			expect(input.messages[0]?.content[1]?.text).toBe(RECALL_TEXT);
+			return { model, ...primary(`prompt${RECALL_TEXT}`) };
+		}
+		return { stage, run, cleanup, release };
+	}
+
+	async function stageMismatch(
+		reason: string,
+		stage: Awaited<ReturnType<typeof setup>>["stage"],
+		model: object,
+	) {
+		const input = await stage(reason === "missing" ? undefined : model);
+		switch (reason) {
+			case "endpoint":
+				input.request = primary(`prompt${RECALL_TEXT}`, `${endpoint}?other`).request;
+				break;
+			case "encoding":
+				input.request.headers.set("content-encoding", "gzip");
+				break;
+			case "cloned":
+				input.model = {};
+				break;
+			case "reuse":
+				await stage(model);
+				break;
+			case "overlap":
+				await stage({});
+				break;
+			case "duplicate":
+				input.request = primary(`${RECALL_TEXT}${RECALL_TEXT}`).request;
+				break;
+			case "abort":
+				input.request = new Request(input.request, { signal: AbortSignal.abort() });
+				break;
+		}
+		return input;
+	}
+
+	it.each([
+		"bypass",
+		"endpoint",
+		"encoding",
+		"cloned",
+		"reuse",
+		"overlap",
+		"missing",
+		"duplicate",
+		"abort",
+	])("keeps ordinary text and never releases for %s", async (reason) => {
+		const { stage, run, cleanup, release } = await setup();
+		try {
+			const model = {};
+			const input = await stageMismatch(reason, stage, model);
+			const original = input.request;
+			if (reason !== "bypass") await run(input);
+			expect(input.request).toBe(original);
+			expect(await original.text()).toContain(JSON.stringify(RECALL_TEXT).slice(1, -1));
+			if (reason !== "bypass") await run({ model, ...primary(`prompt${RECALL_TEXT}`) });
+			expect(release).not.toHaveBeenCalled();
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it.each(["fresh", "superseded"])("rechecks the %s request after release", async (mode) => {
+		const { stage, run, cleanup, release } = await setup();
+		try {
+			const model = {};
+			const input = await stage(model);
+			if (mode === "superseded")
+				release.mockImplementationOnce(async () => {
+					await stage({});
+					return `${RECALL_TEXT} corrected`;
+				});
+			await run(input);
+			const expected = mode === "fresh" ? `${RECALL_TEXT} corrected` : RECALL_TEXT;
+			expect(await input.request.text()).toBe(await primary(`prompt${expected}`).request.text());
+			const retry = { model, ...primary(`prompt${RECALL_TEXT}`) };
+			await run(retry);
+			expect(await retry.request.text()).toBe(await primary(`prompt${RECALL_TEXT}`).request.text());
+			expect(release).toHaveBeenCalledOnce();
+		} finally {
+			await cleanup();
+		}
+	});
+});
+
 describe("supervised HTTP recall digest", () => {
 	const { endpoint } = supervisedHttpFixture();
 

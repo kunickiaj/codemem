@@ -133,13 +133,18 @@ digest at release. Only the outgoing Chat Completions request receives the
 replacement. Abort the client before closing the store. Standard plugin
 startup and the public Viewer routes do not expose this exchange.
 
-For a separate Viewer process, a supervised host can pass `socketRecallOwner`
-to Viewer startup and privately supply its address to `socketHttpRecall`.
-The host must separately authorize suppression. The socket trusts processes
-running as the same OS user. Each request carries only the session, fresh
-Viewer attempt and ordinary context digest. The adapter uses the existing
-loopback hook and restores ordinary text on a missing or invalid reply.
-Neither the standard plugin nor project settings supply a socket address.
+The supervised Viewer path uses `POST /api/pack` twice. Retrieval returns
+ordinary context. At handoff the adapter sends the same database and identity
+targets with `X-Codemem-Pack: release` and a `release` object containing `session_id`, `attempt_id` and
+`ordinary_digest`. The Viewer rechecks permission and the original attempt
+without building another pack. A 204 response, error or timeout leaves the
+ordinary request intact. This path needs no separate listener.
+
+OpenCode 2.4.3 passed the same model object to the context and HTTP hooks
+and a fresh object on retry. The adapter checks that reference and the exact
+ordinary text before replacing anything. Missing, copied or reused references
+cannot authorize a correction. A later context invalidates a pending release,
+even if the text matches. No placeholder enters the outgoing context.
 
 The local recording test uses a disposable Viewer and a single checkout.
 With adaptive learning enabled, the supervisor checks the installed Vitest

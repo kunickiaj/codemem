@@ -84,8 +84,9 @@ can opt in through a local viewer or a custom adapter factory. Discovery
 does not affect recall. In a separate loopback test, the adapter stages a
 one-use marker only on the outgoing copy of the context. It restores
 ordinary recall if the supervisor disables a pending turn or cannot deliver
-the selected context. A supervised host can also use a private Unix socket
-to request a correction from a separate Viewer process.
+the selected context. The supervised Viewer test uses `POST /api/pack`
+for both retrieval and the final permission check. Ordinary context stays
+in place if the outgoing hook never runs or the Viewer is unavailable.
 
 1. Install the OpenCode plugin and MCP config:
 
