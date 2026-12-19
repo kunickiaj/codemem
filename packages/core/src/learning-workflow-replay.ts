@@ -212,6 +212,14 @@ export async function replayWorkflowSuccessor(
 	return projectWorkflow(store, baseline, request, history);
 }
 
+function successorExcerpt(row: Memory) {
+	if (!row.narrative && !row.facts) return row;
+	const statement = workflowStatement(row);
+	if (!statement) return null;
+	// The checkout verifies the setting, not the rest of the newer observation.
+	return { ...row, title: statement.body, body_text: statement.body, narrative: null, facts: null };
+}
+
 function projectWorkflow(
 	store: PackDeliveryStore,
 	baseline: PackArtifacts,
@@ -245,7 +253,9 @@ function projectWorkflow(
 		const { seed, candidate } = choice;
 		const next = read.memory(candidate.successorId);
 		if (!next || next.tracked || rows.some((row) => row.id === next.id)) return null;
-		const pack = render(baseline, request, rows, seed, next, candidate.action);
+		const source = select === localWorkflowSuccessor ? successorExcerpt(next) : next;
+		if (!source) return null;
+		const pack = render(baseline, request, rows, seed, source, candidate.action);
 		if (!pack || request.signal.aborted) return null;
 		return { pack, seedId: seed.id, candidate, branch: request.branch, head: request.head };
 	});
