@@ -11,9 +11,7 @@ export default Plugin.define({
 			!/^\/supervised\/[a-f0-9-]{36}$/.test(url.pathname))
 			throw new Error("Expected a disposable loopback recorder");
 		if (process.env.CODEMEM_TEST_RELEASE_PACK === "1") {
-			return createOpenCodeV2Adapter({
-				supervisedViewerEndpoint: `${url.origin}/chat/completions`,
-			})(ctx);
+			return createOpenCodeV2Adapter({ viewerContextRecall: true })(ctx);
 		}
 		const lifetime = new AbortController();
 		const directory = ctx.location.directory;

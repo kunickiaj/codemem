@@ -418,6 +418,68 @@ describe("ordinary context during supervised Viewer delivery", () => {
 	});
 });
 
+describe("Viewer corrections during context preparation", () => {
+	async function setup(surface: string) {
+		const fixture = makeContext();
+		const runtime = makeRecallRuntime();
+		const transform = runtime.transformMessages.getMockImplementation();
+		if (!transform) throw new Error("Missing fixture transform");
+		let fresh = true;
+		runtime.transformMessages.mockImplementation(async (input, output) => {
+			await transform(input, output);
+			return { applied: true, surface, viewerAttemptId: fresh ? "fresh" : undefined };
+		});
+		const releaseViewerContext = vi.fn(async () => "[codemem context]\nnew fact");
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			viewerContextRecall: true,
+			createRuntime: async () => ({ ...runtime, releaseViewerContext }),
+		})(fixture.context);
+		const input = { sessionID: "session", system: [], messages: [userMessage("latest", "prompt")] };
+		return {
+			fixture,
+			releaseViewerContext,
+			cleanup,
+			input,
+			optOut: () => {
+				fresh = false;
+			},
+		};
+	}
+
+	it.each(["message", "system"])(
+		"removes a returned correction on the next %s retrieval",
+		async (surface) => {
+			const { fixture, releaseViewerContext, cleanup, input, optOut } = await setup(surface);
+			try {
+				expect(fixture.context.session.hook.mock.calls.map(([name]) => name)).toEqual(["context"]);
+				await fixture.invokeContext(input);
+				expect(JSON.stringify(input)).toContain("new fact");
+				const retry = structuredClone(input);
+				optOut();
+				await fixture.invokeContext(retry);
+				expect(JSON.stringify(retry)).not.toContain("new fact");
+				expect(JSON.stringify(retry)).toContain("Remember the adapter contract.");
+				expect(releaseViewerContext).toHaveBeenCalledOnce();
+				expect(JSON.stringify(input)).toContain("new fact");
+			} finally {
+				await cleanup();
+			}
+		},
+	);
+
+	it("retains the ordinary pack on a failed Viewer check", async () => {
+		const { fixture, releaseViewerContext, cleanup, input } = await setup("message");
+		try {
+			releaseViewerContext.mockRejectedValueOnce(new Error("Viewer unavailable"));
+			await fixture.invokeContext(input);
+			expect(releaseViewerContext).toHaveBeenCalledOnce();
+			expect(recallText(input.messages[0])).toBe(RECALL_TEXT);
+		} finally {
+			await cleanup();
+		}
+	});
+});
+
 describe("supervised HTTP recall digest", () => {
 	const { endpoint } = supervisedHttpFixture();
 

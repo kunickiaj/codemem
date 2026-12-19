@@ -953,6 +953,33 @@ const createAdapterRuntime = async (context, notificationBridge, options) => {
   return runtime;
 };
 
+function removePreviousCorrection(input) {
+  // A host may return a copy of the previous turn. Never translate it into ordinary history.
+  const keep = (part) => !hasV2CodememMarker(part) || part.metadata.codememPart.corrected !== true;
+  const remove = (parts) => {
+    if (Array.isArray(parts) && !parts.every(keep)) parts.splice(0, parts.length, ...parts.filter(keep));
+  };
+  remove(input.system);
+  for (const message of input.messages ?? []) remove(message?.content);
+}
+
+async function correctViewerContext(input, surface, state, attemptId) {
+  const { sessionID } = input;
+  const user = input.messages.findLast((message) => message?.role === "user");
+  const part = currentRecallPart(input, surface, user);
+  const ordinary = part?.text;
+  if (!attemptId || !sessionID || !ordinary?.startsWith("[codemem context]\n")) return;
+  const text = await state.runtime.releaseViewerContext({
+    session_id: sessionID, attempt_id: attemptId,
+    ordinary_digest: createHash("sha256").update(ordinary).digest("hex"),
+  }, state.abortController.signal);
+  if (!text || !state.active || input.sessionID !== sessionID || part.text !== ordinary) return;
+  if (currentRecallPart(input, surface, user) !== part) return;
+  // Only the outgoing V2 part changes. The runtime cached the ordinary pack.
+  part.metadata.codememPart.corrected = true;
+  part.text = text;
+}
+
 function currentRecallPart(input, surface, user) {
   if (!user?.id || input.messages.findLast((message) => message?.role === "user") !== user) return;
   const parts = surface === "system" ? input.system : user.content;
@@ -986,10 +1013,16 @@ async function stageHttpRecall(input, surface, state, attemptId, binding) {
   }
 }
 
+async function finishRecall(input, surface, state, attemptId, binding, options) {
+  if (options.viewerContextRecall) return correctViewerContext(input, surface, state, attemptId);
+  if (state.prepareHttpRecall) return stageHttpRecall(input, surface, state, attemptId, binding);
+}
+
 const registerContextHook = (context, state, options) =>
   context.session.hook("context", async (input) => {
     if (!state.active) return;
     try {
+      if (options.viewerContextRecall) removePreviousCorrection(input);
       const binding = state.beginViewerRequest?.(input);
       await state.scheduleContext.schedule(contextScheduleKey(input), async () => {
         if (!state.active) return;
@@ -1004,10 +1037,8 @@ const registerContextHook = (context, state, options) =>
           isActive: () => state.active,
           onViewerAttempt: (id) => { attemptId = id; },
         });
-        if (state.active && surface && state.prepareHttpRecall && input.sessionID === sessionID) {
-          // Ordinary recall already succeeded. A failed evaluation leaves that copy intact.
-          await stageHttpRecall(input, surface, state, attemptId, binding).catch(() => {});
-        }
+        if (!state.active || !surface || input.sessionID !== sessionID) return;
+        await finishRecall(input, surface, state, attemptId, binding, options).catch(() => {});
       });
     } catch {
       await reportDiagnosticWithinTimeout(
