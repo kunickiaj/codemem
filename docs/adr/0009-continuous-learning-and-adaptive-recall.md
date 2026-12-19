@@ -221,7 +221,10 @@ observation with the `ts-test-shards` job in committed workflow versions.
 The job condition, matrix and test command must match a supported
 configuration. This check concerns scheduling only. It cannot prove that a
 job succeeded or authorize rewriting a sentence that also describes other
-behavior. The same 16-commit history limit applies.
+behavior. The same 16-commit history limit applies. Supervised replay
+can use this evidence when each observation body exactly matches the
+corresponding scheduling statement from Git. Installed recall does not
+use scheduling evidence to rank or replace observations.
 
 Reuse the observer's provider and scheduling infrastructure where authorized.
 An existing connection can serve both stages without a second model setup,
