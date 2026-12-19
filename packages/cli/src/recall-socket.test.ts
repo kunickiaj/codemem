@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process";
 import { chmodSync, existsSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { socketRecallOwner } from "./recall-socket.js";
 
@@ -105,6 +108,33 @@ it.skipIf(!process.geteuid)("cleans up when the host cannot publish the address"
 		suppression.abort();
 	}
 });
+
+it.skipIf(!process.geteuid)(
+	"releases only a matching fresh attempt to the outgoing copy in another process",
+	async () => {
+		const { path, release, suppression } = await fixture();
+		const script = fileURLToPath(
+			new URL("../../opencode-plugin/src/recall-socket.fixture.mjs", import.meta.url),
+		);
+		const send = async (mode: string) => {
+			const { stdout } = await promisify(execFile)(process.execPath, [script, path, digest, mode], {
+				timeout: 5000,
+			});
+			return stdout;
+		};
+		expect(await send("cache")).toBe("[codemem context]\nordinary");
+		expect(await send("revoked")).toBe("[codemem context]\nordinary");
+		expect(release).not.toHaveBeenCalled();
+		expect(await send("wrong")).toBe("[codemem context]\nordinary");
+		expect(await send("attempt")).toBe("[codemem context]\ncorrection");
+		expect(release).toHaveBeenCalledTimes(2);
+		expect(release).toHaveBeenLastCalledWith("session", "attempt", digest);
+		release.mockReturnValueOnce({ invalid: true } as never);
+		expect(await send("attempt")).toBe("[codemem context]\nordinary");
+		suppression.abort();
+		expect(await send("attempt")).toBe("[codemem context]\nordinary");
+	},
+);
 
 it("does not publish a revoked socket", async () => {
 	const suppression = new AbortController();

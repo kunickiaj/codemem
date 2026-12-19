@@ -304,6 +304,30 @@ function supervisedHttpFixture() {
 describe("supervised HTTP recall digest", () => {
 	const { endpoint } = supervisedHttpFixture();
 
+	it("hands the fresh attempt to preparation without copying it into the context", async () => {
+		const runtime = makeRecallRuntime();
+		const transform = runtime.transformMessages.getMockImplementation();
+		if (!transform) throw new Error("Missing transform");
+		runtime.transformMessages.mockImplementation(async (input, output) => {
+			await transform(input, output);
+			return { applied: true, surface: "message", viewerAttemptId: "fresh-viewer-id" };
+		});
+		const fixture = makeContext();
+		const prepare = vi.fn();
+		const cleanup = await adapter.createOpenCodeV2Adapter({
+			createRuntime: async () => runtime,
+			supervisedHttpRecall: { endpoint, prepare, take: () => undefined },
+		})(fixture.context);
+		try {
+			const messages = [userMessage("latest", "prompt")];
+			await fixture.invokeContext({ sessionID: "session", messages });
+			expect(prepare).toHaveBeenCalledExactlyOnceWith("session", "fresh-viewer-id");
+			expect(JSON.stringify(messages)).not.toContain("fresh-viewer-id");
+		} finally {
+			await cleanup();
+		}
+	});
+
 	it("binds the frozen staging snapshot to the exact ordinary UTF-8 bytes", async () => {
 		const text = "[codemem context]\n  café 你好\r\n\t";
 		const fixture = makeContext();
