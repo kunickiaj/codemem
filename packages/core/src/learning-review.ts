@@ -16,6 +16,7 @@ import {
 } from "./learning-review-repository.js";
 import { reviewSource, type SourceOperation } from "./learning-source-review.js";
 import { reviewStanding, type StandingOperation } from "./learning-standing-intent.js";
+import type { TrainingOperation, TurnHost } from "./learning-turn-host.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { tableExists } from "./schema-lookups.js";
 
@@ -234,11 +235,25 @@ export function reviewLearning(
 	store: PackDeliveryStore,
 	request:
 		| { repositoryIdentity: string; operation: Operation }
-		| { operation: LearningPreferenceOperation },
+		| { operation: LearningPreferenceOperation | TrainingOperation },
+	turnHost?: TurnHost,
 ) {
 	if (store.db.inTransaction || !store.hasCurrentIdentity()) return null;
-	if (!("repositoryIdentity" in request))
-		return beginLearningDelivery(store).preferences(request.operation);
+	if (!("repositoryIdentity" in request)) {
+		const op = request.operation;
+		switch (op.kind) {
+			case "trainingPreferences":
+			case "trainingHistory":
+			case "undoTraining":
+			case "eraseTraining":
+			case "setTraining":
+			case "listTurn":
+			case "rateTurn":
+				return turnHost?.review(store, op) ?? null;
+			default:
+				return beginLearningDelivery(store).preferences(op);
+		}
+	}
 	const { repositoryIdentity, operation } = request;
 	if (operation.kind === "previewStanding" || operation.kind === "confirmStanding")
 		return reviewStanding(store, repositoryIdentity, operation);

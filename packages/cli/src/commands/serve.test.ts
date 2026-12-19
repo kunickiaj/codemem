@@ -946,12 +946,14 @@ describe("Saved Viewer permission at startup", () => {
 			if (!recall) throw new Error("Missing Viewer");
 			const handoff = (owner: MemoryStore) =>
 				recall.options.releaseRecall(owner, "chat", "attempt", "digest");
+			const refreshTraining = vi.spyOn(recall.options.turnHost, "refresh");
 			expect(handoff(store)).toBeUndefined();
 			recall.bound("127.0.0.1");
 			await new Promise((resolve) => setImmediate(resolve));
 			expect(handoff(other)).toBeUndefined();
 			expect(handoff(store)).toBe("correction");
 			changed.mock.calls[0]?.[0]();
+			expect(refreshTraining).toHaveBeenCalledTimes(2);
 			expect(handoff(store)).toBeUndefined();
 			expect(release).toHaveBeenCalledExactlyOnceWith("chat", "attempt", "digest");
 		} finally {

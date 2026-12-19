@@ -60,6 +60,49 @@ it.each([
 	expect(dispatch).toHaveBeenCalledWith({ repositoryIdentity: "fixture", operation });
 });
 
+it("requires local owner controls for exact-turn reviews and rejects capture inputs", async () => {
+	const { headers, post, submit, dispatch, authority, listener } = await fixture();
+	const turn = { kind: "listTurn", sessionId: "session", messageId: "message" };
+	const send = (operation: unknown) => post(JSON.stringify({ operation }));
+	expect((await submit(turn)).status).toBe(400);
+	for (const change of [
+		{ sessionId: " " },
+		{ messageId: "" },
+		{ location: "other" },
+		{ kind: "capture" },
+		{ attemptId: "fake" },
+		{ owner: "other" },
+	]) {
+		expect((await send({ ...turn, ...change })).status).toBe(400);
+	}
+	const rate = {
+		...turn,
+		kind: "rateTurn",
+		target: crypto.randomUUID(),
+		version: 0,
+		action: "wrong",
+	};
+	for (const change of [
+		{ action: "approve" },
+		{ version: -1 },
+		{ correction: " " },
+		{ correction: "x".repeat(2001) },
+		{ claim: "fake" },
+	]) {
+		expect((await send({ ...rate, ...change })).status).toBe(400);
+	}
+	authority.getListenerAddress
+		.mockReturnValueOnce(listener)
+		.mockReturnValueOnce({ ...listener, address: "0.0.0.0" });
+	expect((await send(turn)).status).toBe(403);
+	headers.set("Origin", "https://example.invalid");
+	expect((await send(rate)).status).toBe(403);
+	headers.set("Origin", origin);
+	headers.delete("X-Codemem-Account-Csrf");
+	expect((await send(rate)).status).toBe(403);
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
 it("requires a local account request and strict scope for passage confirmations", async () => {
 	const { headers, submit, dispatch, authority, listener } = await fixture();
 	const operation = {
