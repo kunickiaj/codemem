@@ -36,6 +36,7 @@ export {
 	type BoundaryReadinessObservation,
 	buildBoundaryReadinessInventory,
 } from "./boundary-readiness-inventory.js";
+export { type CachedProjectRecord, listCachedProjectRecords } from "./cached-project-records.js";
 export type {
 	ClaudeHookAdapterEvent,
 	ClaudeHookRawEventEnvelope,
@@ -1204,11 +1205,13 @@ export {
 export { normalizeProjectLabel } from "./project-label.js";
 export {
 	type ProjectRecordAdminTarget,
+	type ProjectRecordChange,
 	type ProjectRecordWriteResult,
 	previewProjectRecord,
 	projectRecordRemoteForm,
 	readProjectRecordEvidence,
 	writeProjectRecord,
+	writeProjectRecordChange,
 } from "./project-record-admin.js";
 export {
 	type ProjectRecordEvidence,

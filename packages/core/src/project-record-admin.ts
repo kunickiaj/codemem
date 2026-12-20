@@ -98,6 +98,16 @@ export async function previewProjectRecord(
 	return previewProjectRecordChange(db, proposal, evidence);
 }
 
+/** A change to write, at the record revision its preview read (null: no record). */
+export interface ProjectRecordChange {
+	projectName: string;
+	scopeId: string | null;
+	approvedRemotes: string[];
+	expectedRevision: number | null;
+	/** The other Spaces the Project's memories sit in, which the change also notifies. */
+	sourceScopeIds: string[];
+}
+
 /**
  * Writes the previewed change only while the record is at the revision the preview read, so a
  * change someone made after the preview comes back as "conflict" instead of being overwritten.
@@ -106,15 +116,29 @@ export async function writeProjectRecord(
 	target: ProjectRecordAdminTarget,
 	preview: ProjectRecordPreview,
 ): Promise<ProjectRecordWriteResult> {
+	return writeProjectRecordChange(target, {
+		projectName: preview.project_name,
+		scopeId: preview.proposed.scope_id,
+		approvedRemotes: preview.proposed.approved_remotes,
+		expectedRevision: preview.current?.revision ?? null,
+		sourceScopeIds: preview.source_scope_ids,
+	});
+}
+
+/** Writes a change a preview showed earlier, such as one the Viewer sends back to confirm. */
+export async function writeProjectRecordChange(
+	target: ProjectRecordAdminTarget,
+	change: ProjectRecordChange,
+): Promise<ProjectRecordWriteResult> {
 	try {
 		return await coordinatorSetProjectSpaceAction({
 			...target,
-			projectName: preview.project_name,
-			scopeId: preview.proposed.scope_id,
-			approvedRemotes: preview.proposed.approved_remotes,
+			projectName: change.projectName,
+			scopeId: change.scopeId,
+			approvedRemotes: change.approvedRemotes,
 			effectId: `project-record:${randomUUID()}`,
-			expectedRevision: preview.current?.revision ?? null,
-			sourceScopeIds: preview.source_scope_ids,
+			expectedRevision: change.expectedRevision,
+			sourceScopeIds: change.sourceScopeIds,
 		});
 	} catch (error) {
 		if (

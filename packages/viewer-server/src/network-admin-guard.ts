@@ -9,7 +9,7 @@
  * - every request under /api/coordinator/admin, reads included, because they use the
  *   admin secret and list other people's devices;
  * - the other reads that use the admin secret or return an invitation link: one share
- *   operation, a Project invitation, and bootstrap grants;
+ *   operation, a Project invitation, bootstrap grants, and the Project record preview and remotes;
  * - every request that changes something under /api/sync or /api/config;
  * - changes to a memory's visibility, Project or ownership, which decide who receives it;
  * - forgetting a memory, through its route or the memory tool, because it cannot be undone;
@@ -52,6 +52,10 @@ const EVERY_REQUEST = [
 	"/api/sync/project-invites/*",
 	"/api/sync/bootstrap-grants",
 	"/api/sync/bootstrap-grants/*",
+	// Named one by one: a wildcard here also matches the read-only list at the base path.
+	"/api/sync/project-records/v1/remotes",
+	"/api/sync/project-records/v1/preview",
+	"/api/sync/project-records/v1/apply",
 ];
 
 /** Refused when the request changes something. Reads under these stay open. */

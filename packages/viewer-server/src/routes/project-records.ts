@@ -1,0 +1,263 @@
+/**
+ * The Projects tab's coordinator records (ADR 0009 Decision 2): list a group's records, preview a
+ * change, and apply it at the revision the preview read. Each change decides which devices receive
+ * a Project's memories, so every route but the list needs the coordinator admin secret. Without it,
+ * the list answers with the records this device cached for its own Spaces.
+ */
+import {
+	approvedRemoteForm,
+	coordinatorEnabled,
+	coordinatorListProjectSpacesAction,
+	coordinatorListScopesAction,
+	listCachedProjectRecords,
+	type MemoryStore,
+	type ProjectRecordAdminTarget,
+	type ProjectRecordPreview,
+	type ProjectRecordProposal,
+	previewProjectRecord,
+	projectRecordRemoteForm,
+	RemoteCoordinatorRequestError,
+	readCodememConfigFile,
+	readCoordinatorSyncConfig,
+	repositoryIdentityFromMetadata,
+	writeProjectRecordChange,
+} from "@codemem/core";
+import { type Context, Hono } from "hono";
+import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
+
+export const PROJECT_RECORDS_PATH = "/api/sync/project-records/v1";
+
+type ReadConfig = typeof readCoordinatorSyncConfig;
+
+/** The admin target, or null when this device has no admin secret for exactly one group. */
+function adminTarget(readConfig: ReadConfig): ProjectRecordAdminTarget | null {
+	const config = readConfig();
+	const groups = config.syncCoordinatorGroups.map((group) => group.trim()).filter(Boolean);
+	const remoteUrl = config.syncCoordinatorUrl.trim();
+	const adminSecret = config.syncCoordinatorAdminSecret.trim();
+	if (!remoteUrl || !adminSecret || groups.length !== 1 || !groups[0]) return null;
+	return { remoteUrl, adminSecret, groupId: groups[0] };
+}
+
+const adminRequired = (c: Context) => c.json({ error: "coordinator_admin_required" }, 403);
+
+/** Maps a failed coordinator call to the errors the Projects tab knows. */
+function coordinatorFailure(c: Context, error: unknown) {
+	const code =
+		error instanceof RemoteCoordinatorRequestError ? error.code : (error as Error)?.message;
+	if (code === "project_space_scope_not_found") return c.json({ error: "space_not_found" }, 404);
+	return c.json({ error: "coordinator_unavailable" }, 503);
+}
+
+/** This device's cached records, with the labels it holds for their Spaces. */
+function cachedList(store: MemoryStore, config: ReturnType<ReadConfig>) {
+	const records = listCachedProjectRecords(store.db, config);
+	const scopeIds = [...new Set(records.map((record) => record.scope_id))];
+	const scopes = store.db
+		.prepare(
+			`SELECT scope_id, label FROM replication_scopes
+			 WHERE scope_id IN (SELECT value FROM json_each(?)) ORDER BY label, scope_id`,
+		)
+		.all(JSON.stringify(scopeIds)) as Array<{ scope_id: string; label: string }>;
+	return { records, scopes };
+}
+
+async function coordinatorList(target: ProjectRecordAdminTarget) {
+	const [records, scopes] = await Promise.all([
+		coordinatorListProjectSpacesAction(target),
+		coordinatorListScopesAction(target),
+	]);
+	return {
+		records: records.map(({ project_name, scope_id, approved_remotes, revision }) => ({
+			project_name,
+			scope_id,
+			approved_remotes,
+			revision,
+		})),
+		scopes: scopes
+			.filter((scope) => scope.status === "active")
+			.map(({ scope_id, label }) => ({ scope_id, label })),
+	};
+}
+
+/**
+ * Without a coordinator nothing here applies. A member without the admin secret, or with several
+ * groups, reads its cached records. An admin reads the coordinator's, or its cache while the
+ * coordinator can't be reached.
+ */
+async function listRecords(c: Context, store: MemoryStore, readConfig: ReadConfig) {
+	const config = readConfig();
+	if (!coordinatorEnabled(config)) return c.json({ coordinator: false });
+	const target = adminTarget(readConfig);
+	if (!target) return c.json({ coordinator: true, admin: false, ...cachedList(store, config) });
+	try {
+		return c.json({ coordinator: true, admin: true, ...(await coordinatorList(target)) });
+	} catch {
+		return c.json({ coordinator: true, admin: true, stale: true, ...cachedList(store, config) });
+	}
+}
+
+/**
+ * This store's memories of a Project by the approved-remote form of their session's remote. The
+ * remote is read as the filing check reads it: the session's `git_remote`, else the repository
+ * identity its metadata recorded, which capture keeps for sessions whose `git_remote` is empty.
+ */
+function detectedRemotes(store: MemoryStore, projectName: string) {
+	const rows = store.db
+		.prepare(
+			`SELECT s.git_remote AS remote, s.metadata_json AS metadata_json, COUNT(*) AS memories
+			 FROM memory_items m JOIN sessions s ON s.id = m.session_id
+			 WHERE m.active = 1 AND COALESCE(NULLIF(TRIM(m.project), ''), s.project) = ?
+			 GROUP BY s.git_remote, s.metadata_json`,
+		)
+		.all(projectName) as Array<{
+		remote: string | null;
+		metadata_json: string | null;
+		memories: number;
+	}>;
+	const counts = new Map<string, number>();
+	for (const row of rows) {
+		const form =
+			approvedRemoteForm(row.remote) ??
+			approvedRemoteForm(repositoryIdentityFromMetadata(row.metadata_json));
+		if (form) counts.set(form, (counts.get(form) ?? 0) + row.memories);
+	}
+	return [...counts.entries()]
+		.map(([remote, memories]) => ({ remote, memories }))
+		.sort((a, b) => b.memories - a.memories || a.remote.localeCompare(b.remote));
+}
+
+type ParsedChange =
+	| { ok: true; proposal: ProjectRecordProposal; expectedRevision: number | null | undefined }
+	| { ok: false; error: string };
+
+/** A Git remote URL, or a remote already in approved form such as `example.com/team/repo`. */
+function remoteForm(remote: unknown): string | null {
+	return typeof remote === "string" ? projectRecordRemoteForm(remote) : null;
+}
+
+function parseRemotes(value: unknown): string[] | null {
+	if (!Array.isArray(value) || value.length > 50) return null;
+	const forms = value.map(remoteForm);
+	return forms.every((form): form is string => form !== null) ? [...new Set(forms)].sort() : null;
+}
+
+function parseRevision(value: unknown): number | null | undefined | false {
+	if (value === undefined || value === null) return value;
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : false;
+}
+
+async function readChange(c: Context): Promise<ParsedChange> {
+	const body = await parseViewerJsonBody(c);
+	const name = typeof body?.project_name === "string" ? body.project_name.trim() : "";
+	const scopeId = body?.scope_id;
+	if (!body || !name || (scopeId !== null && (typeof scopeId !== "string" || !scopeId.trim())))
+		return { ok: false, error: "project_record_invalid" };
+	const remotes = parseRemotes(body.approved_remotes ?? []);
+	if (!remotes) return { ok: false, error: "invalid_remote" };
+	const expectedRevision = parseRevision(body.expected_revision);
+	if (expectedRevision === false) return { ok: false, error: "project_record_invalid" };
+	return {
+		ok: true,
+		proposal: { projectName: name, scopeId: scopeId?.trim() ?? null, approvedRemotes: remotes },
+		expectedRevision,
+	};
+}
+
+/** This device as the Viewer names it: its configured name, else its id. */
+function thisDevice(store: MemoryStore) {
+	const name = String(readCodememConfigFile().sync_device_name ?? "").trim();
+	return { device_id: store.deviceId, name: name || null };
+}
+
+/**
+ * Adds the devices the preview could not see to its Not counted list, so incomplete evidence
+ * always shows: members missing from the device listing, and this device when it has no sync id.
+ */
+function withUncountedEvidence(
+	preview: ProjectRecordPreview,
+	store: MemoryStore,
+): ProjectRecordPreview {
+	const unlisted = preview.unknown.flatMap((reason) =>
+		reason.startsWith("device_not_listed:")
+			? [{ device_id: reason.slice("device_not_listed:".length), name: null }]
+			: [],
+	);
+	const local = preview.unknown.includes("local_device_unknown") ? [thisDevice(store)] : [];
+	const known = new Set(preview.uncounted_devices.map((device) => device.device_id));
+	const added = [...unlisted, ...local].filter((device) => {
+		if (known.has(device.device_id)) return false;
+		known.add(device.device_id);
+		return true;
+	});
+	return { ...preview, uncounted_devices: [...preview.uncounted_devices, ...added] };
+}
+
+async function previewChange(c: Context, store: MemoryStore, target: ProjectRecordAdminTarget) {
+	const change = await readChange(c);
+	if (!change.ok) return c.json({ error: change.error }, 400);
+	try {
+		const preview = await previewProjectRecord(store.db, target, change.proposal);
+		return c.json({ preview: withUncountedEvidence(preview, store) });
+	} catch (error) {
+		return coordinatorFailure(c, error);
+	}
+}
+
+const APPLY_REFUSED = {
+	conflict: "project_record_conflict",
+	older_clients: "older_clients",
+} as const;
+
+async function applyChange(c: Context, store: MemoryStore, target: ProjectRecordAdminTarget) {
+	const change = await readChange(c);
+	if (!change.ok) return c.json({ error: change.error }, 400);
+	// The revision the preview read is required, so the write never overwrites a newer record.
+	if (change.expectedRevision === undefined)
+		return c.json({ error: "project_record_invalid" }, 400);
+	try {
+		// The Spaces the change also notifies come from this device's memories now, not the client.
+		const { source_scope_ids } = await previewProjectRecord(store.db, target, change.proposal);
+		const result = await writeProjectRecordChange(target, {
+			...change.proposal,
+			expectedRevision: change.expectedRevision,
+			sourceScopeIds: source_scope_ids,
+		});
+		if (result === "conflict" || result === "older_clients")
+			return c.json({ error: APPLY_REFUSED[result] }, 409);
+		return c.json({ result });
+	} catch (error) {
+		return coordinatorFailure(c, error);
+	}
+}
+
+export function projectRecordRoutes(
+	getStore: StoreFactory,
+	readConfig: ReadConfig = readCoordinatorSyncConfig,
+) {
+	const app = new Hono();
+	const withAdmin =
+		(handler: (c: Context, target: ProjectRecordAdminTarget) => Promise<Response> | Response) =>
+		(c: Context) => {
+			const target = adminTarget(readConfig);
+			return target ? handler(c, target) : adminRequired(c);
+		};
+	app.get(PROJECT_RECORDS_PATH, (c) => listRecords(c, getStore(), readConfig));
+	app.get(
+		`${PROJECT_RECORDS_PATH}/remotes`,
+		withAdmin((c) => {
+			const project = c.req.query("project")?.trim();
+			if (!project) return c.json({ error: "project_record_invalid" }, 400);
+			return c.json({ remotes: detectedRemotes(getStore(), project) });
+		}),
+	);
+	app.post(
+		`${PROJECT_RECORDS_PATH}/preview`,
+		withAdmin((c, target) => previewChange(c, getStore(), target)),
+	);
+	app.post(
+		`${PROJECT_RECORDS_PATH}/apply`,
+		withAdmin((c, target) => applyChange(c, getStore(), target)),
+	);
+	return app;
+}
