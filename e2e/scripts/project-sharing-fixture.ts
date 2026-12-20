@@ -301,41 +301,41 @@ function seedA(store: MemoryStore): void {
 			)
 			.run(SOURCE_SCOPE, deviceId, NOW);
 	}
-	const selectedSession = session(store, "selected-project", SELECTED_REMOTE);
+	const selectedSession = session(store, "selected", SELECTED_REMOTE);
 	const selectedId = remember(store, selectedSession, "selected existing");
 	store.endSession(selectedSession, { fixture: "selected-existing" });
 	stampSourceScope(store, selectedId, false);
 
-	const unrelatedSession = session(store, "unrelated-project", UNRELATED_REMOTE);
+	const unrelatedSession = session(store, "unrelated", UNRELATED_REMOTE);
 	const unrelatedId = remember(store, unrelatedSession, "unrelated existing");
 	store.endSession(unrelatedSession, { fixture: "unrelated-existing" });
 	stampSourceScope(store, unrelatedId, true);
 }
 
 function addFuture(store: MemoryStore): void {
-	const selectedSession = session(store, "selected-project", SELECTED_REMOTE);
+	const selectedSession = session(store, "selected", SELECTED_REMOTE);
 	remember(store, selectedSession, "selected future", null);
 	store.endSession(selectedSession, { fixture: "selected-future" });
 
-	const unrelatedSession = session(store, "unrelated-project", UNRELATED_REMOTE);
+	const unrelatedSession = session(store, "unrelated", UNRELATED_REMOTE);
 	const unrelatedId = remember(store, unrelatedSession, "unrelated future");
 	store.endSession(unrelatedSession, { fixture: "unrelated-future" });
 	stampSourceScope(store, unrelatedId, true);
 }
 
 function addDeviceFuture(store: MemoryStore): void {
-	const selectedSession = session(store, "selected-project", SELECTED_REMOTE);
+	const selectedSession = session(store, "selected", SELECTED_REMOTE);
 	remember(store, selectedSession, "selected after device", null);
 	store.endSession(selectedSession, { fixture: "selected-after-device" });
 
-	const unrelatedSession = session(store, "unrelated-project", UNRELATED_REMOTE);
+	const unrelatedSession = session(store, "unrelated", UNRELATED_REMOTE);
 	const unrelatedId = remember(store, unrelatedSession, "unrelated after device");
 	store.endSession(unrelatedSession, { fixture: "unrelated-after-device" });
 	stampSourceScope(store, unrelatedId, true);
 }
 
 function addAfterRevocation(store: MemoryStore): void {
-	const selectedSession = session(store, "selected-project", SELECTED_REMOTE);
+	const selectedSession = session(store, "selected", SELECTED_REMOTE);
 	remember(store, selectedSession, "selected after revocation", null);
 	store.endSession(selectedSession, { fixture: "selected-after-revocation" });
 }

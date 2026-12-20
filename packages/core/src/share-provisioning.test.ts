@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { claimLocalOrigin } from "./local-origin-claim.js";
 import {
 	PROJECT_RECORDED_ELSEWHERE,
@@ -8,9 +9,11 @@ import {
 	recordProjectSpacesWith,
 } from "./managed-project-record.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { refreshProjectSpaceCache } from "./project-space-cache.js";
+import { fileByProjectRecord, PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { copySendRefusal, type ProjectSpaceRules } from "./project-space-send.js";
 import { claimRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
-import { getCachedScopeAuthorization } from "./scope-membership-cache.js";
+import { authorityId, getCachedScopeAuthorization } from "./scope-membership-cache.js";
 import {
 	inviteTokenDigest,
 	persistShareOperation,
@@ -32,6 +35,15 @@ const createdAt = "2026-07-20T12:00:00.000Z";
 /** Metadata import writes on a memory it adds, including to a session started here. */
 const EXPORTED = '{"source":"export"}';
 const remote = "https://example.invalid/acme/api.git";
+/**
+ * The repository identity capture records on a session. A memory from before name sources were
+ * recorded files under a Project record only by this (ADR 0009 Decision 8).
+ */
+function sessionIdentity(identity: string, extra: Record<string, unknown> = {}): string {
+	return JSON.stringify({ ...extra, [REPOSITORY_IDENTITY_METADATA_KEY]: identity });
+}
+
+const CHOSEN_NAME = JSON.stringify({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" });
 
 function includeHistoricalRepositoryMemory(
 	db: InstanceType<typeof Database>,
@@ -53,9 +65,10 @@ function includeHistoricalRepositoryMemory(
 			.prepare(`INSERT INTO memory_items(
 				session_id, kind, title, body_text, confidence, tags_text, active, created_at,
 				updated_at, metadata_json, import_key, rev, visibility, scope_id
-			 ) VALUES (?, 'discovery', 'historical', 'body', 0.8, '', 1, ?, ?, '{}',
+			 ) VALUES (?, 'discovery', 'historical', 'body', 0.8, '', 1, ?, ?, ?,
 				'historical:api', 1, 'shared', 'source-space')`)
-			.run(historicalSessionId, createdAt, createdAt).lastInsertRowid,
+			// Its session recorded no repository, so only a name chosen on purpose files it.
+			.run(historicalSessionId, createdAt, createdAt, CHOSEN_NAME).lastInsertRowid,
 	);
 	expect(
 		countShareableProjectMemories(db, {
@@ -200,7 +213,7 @@ function insertSession(
 	input: { user: string; toolVersion: string; importKey?: string; imported?: boolean },
 ): number {
 	// `memory import` records `"source": "export"` on every session it creates.
-	const metadata = input.imported ? '{"source":"export"}' : "{}";
+	const metadata = sessionIdentity(remote, input.imported ? { source: "export" } : {});
 	return Number(
 		db
 			.prepare(`INSERT INTO sessions(started_at, project, git_remote, user, tool_version, import_key, metadata_json)
@@ -335,13 +348,21 @@ function seedExactShareStore(db: InstanceType<typeof Database>): void {
 		('unreviewed-source-member', '["api"]', '[]', ?)`).run(createdAt, createdAt, createdAt);
 	const selectedSession = Number(
 		db
-			.prepare("INSERT INTO sessions(started_at, project, git_remote) VALUES (?, 'api', ?)")
-			.run(createdAt, remote).lastInsertRowid,
+			.prepare(
+				"INSERT INTO sessions(started_at, project, git_remote, metadata_json) VALUES (?, 'api', ?, ?)",
+			)
+			.run(createdAt, remote, sessionIdentity(remote)).lastInsertRowid,
 	);
 	const unrelatedSession = Number(
 		db
-			.prepare("INSERT INTO sessions(started_at, project, git_remote) VALUES (?, 'other', ?)")
-			.run(createdAt, "https://example.invalid/acme/other.git").lastInsertRowid,
+			.prepare(
+				"INSERT INTO sessions(started_at, project, git_remote, metadata_json) VALUES (?, 'other', ?, ?)",
+			)
+			.run(
+				createdAt,
+				"https://example.invalid/acme/other.git",
+				sessionIdentity("https://example.invalid/acme/other.git"),
+			).lastInsertRowid,
 	);
 	const insertMemory = db.prepare(`INSERT INTO memory_items(
 		session_id, kind, title, body_text, confidence, tags_text, active, created_at,
@@ -441,15 +462,15 @@ describe("exact project share provisioning", () => {
 	it("includes locally authored legacy origins without adopting replicated local sentinels", () => {
 		const localSessionId = Number(
 			db
-				.prepare(`INSERT INTO sessions(started_at, project, git_remote, user, tool_version)
-					VALUES (?, 'api', ?, 'adam', 'codemem')`)
-				.run(createdAt, remote).lastInsertRowid,
+				.prepare(`INSERT INTO sessions(started_at, project, git_remote, user, tool_version, metadata_json)
+					VALUES (?, 'api', ?, 'adam', 'codemem', ?)`)
+				.run(createdAt, remote, sessionIdentity(remote)).lastInsertRowid,
 		);
 		const replicatedSessionId = Number(
 			db
-				.prepare(`INSERT INTO sessions(started_at, project, git_remote, user, tool_version)
-					VALUES (?, 'api', ?, 'sync', 'sync_replication')`)
-				.run(createdAt, remote).lastInsertRowid,
+				.prepare(`INSERT INTO sessions(started_at, project, git_remote, user, tool_version, metadata_json)
+					VALUES (?, 'api', ?, 'sync', 'sync_replication', ?)`)
+				.run(createdAt, remote, sessionIdentity(remote)).lastInsertRowid,
 		);
 		const insertLegacy = db.prepare(`INSERT INTO memory_items(
 				session_id, kind, title, body_text, confidence, tags_text, active, created_at,
@@ -1349,6 +1370,97 @@ describe("exact project share provisioning", () => {
 	});
 });
 
+describe("exact project share review of what a record can send", () => {
+	let db: InstanceType<typeof Database>;
+	let operationId: string;
+	beforeEach(() => {
+		db = new Database(":memory:");
+		seedExactShareStore(db);
+		operationId = seedAcceptedExactShare(db);
+	});
+	afterEach(() => db.close());
+
+	it("leaves out memories the Project's record would never send", () => {
+		const count = () =>
+			countShareableProjectMemories(db, { canonicalIdentity: remote, initiatingDeviceId: "owner" });
+		const before = count();
+		const insertMemory = db.prepare(`INSERT INTO memory_items(
+			session_id, kind, title, body_text, confidence, tags_text, active, created_at,
+			updated_at, metadata_json, import_key, rev, visibility, scope_id
+		) VALUES (?, 'discovery', ?, 'body', 0.8, '', 1, ?, ?, ?, ?, 1, 'shared', 'local-default')`);
+		const selectedSession = db
+			.prepare("SELECT session_id FROM memory_items WHERE title = 'selected-shared'")
+			.pluck()
+			.get() as number;
+		// Its name came from a folder, which the record never files.
+		const folderNamed = Number(
+			insertMemory.run(
+				selectedSession,
+				"folder named",
+				createdAt,
+				createdAt,
+				JSON.stringify({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "folder" }),
+				"selected:folder-named",
+			).lastInsertRowid,
+		);
+		// An older memory whose session left only the git_remote column, which is no evidence.
+		const unrecordedSession = Number(
+			db
+				.prepare("INSERT INTO sessions(started_at, project, git_remote) VALUES (?, 'api', ?)")
+				.run(createdAt, remote).lastInsertRowid,
+		);
+		const unrecorded = Number(
+			insertMemory.run(
+				unrecordedSession,
+				"no recorded remote",
+				createdAt,
+				createdAt,
+				"{}",
+				"selected:unrecorded",
+			).lastInsertRowid,
+		);
+
+		expect(count()).toBe(before);
+		const project = planShareProvisioning(db, { operationId, initiatingDeviceId: "owner" })
+			.projects[0];
+		expect(project?.memoryIds).not.toContain(folderNamed);
+		expect(project?.memoryIds).not.toContain(unrecorded);
+	});
+});
+
+describe("a Project without a Git remote", () => {
+	it("refuses to provision its share before any effect", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			const operationId = "share-folder-project";
+			insertAcceptedLegacyCwdOperation(db, operationId);
+			const sessionId = Number(
+				db
+					.prepare(
+						"INSERT INTO sessions(started_at, cwd, project, metadata_json) VALUES (?, '/workspace/api', 'api', '{}')",
+					)
+					.run(createdAt).lastInsertRowid,
+			);
+			db.prepare(`INSERT INTO memory_items(
+				session_id, kind, title, body_text, confidence, tags_text, active, created_at,
+				updated_at, metadata_json, rev, visibility, scope_id
+			 ) VALUES (?, 'discovery', 'folder memory', 'body', 0.8, '', 1, ?, ?, '{}', 1, 'shared',
+				'local-default')`).run(sessionId, createdAt, createdAt);
+			const plan = () => planShareProvisioning(db, { operationId, initiatingDeviceId: "owner" });
+			expect(plan).toThrow("recipient_policy_project_identity_local");
+			const deps = successfulProvisioningDependencies("managed-project:legacy-cwd");
+			await expect(
+				executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps),
+			).rejects.toThrow("recipient_policy_project_identity_local");
+			expect(deps.createOrGetBoundary).not.toHaveBeenCalled();
+			expect(deps.recordProjectSpaces).not.toHaveBeenCalled();
+		} finally {
+			db.close();
+		}
+	});
+});
+
 describe("historical repository share safeguards", () => {
 	it("rejects a stale cwd operation when recorded repository history is ambiguous", () => {
 		const db = new Database(":memory:");
@@ -1943,6 +2055,68 @@ describe("Project records for a shared Project's boundary", () => {
 		expect(coordinator.set).toHaveBeenCalledTimes(2);
 		expect(boundaryMemories()).toBeGreaterThan(0);
 	});
+});
+
+describe("Project records for a shared Project with nothing to send yet", () => {
+	it.each([
+		["one device", ["owner"]],
+		["a second device that syncs the Project", ["owner", "owner-proven"]],
+	])(
+		"records the Project from its remote when the inviter has %s, so later memories file into the boundary",
+		async (_case, inviterDevices) => {
+			const { db, operationId, boundaryId } = seedRecordsShare();
+			try {
+				db.prepare(
+					"UPDATE share_operations SET inviter_device_ids_json = ? WHERE operation_id = ?",
+				).run(JSON.stringify(inviterDevices), operationId);
+				// Every memory of the Project is older than recorded repositories, so none can be sent.
+				db.prepare("UPDATE sessions SET metadata_json = '{}' WHERE project = 'api'").run();
+				expect(
+					countShareableProjectMemories(db, {
+						canonicalIdentity: remote,
+						initiatingDeviceId: "owner",
+					}),
+				).toBe(0);
+				const coordinator = coordinatorRecords();
+
+				await provisionWithRecords(db, operationId, coordinator.client);
+
+				expect(storedRecords(coordinator.records)).toEqual({
+					api: [boundaryId, [RECORDS_APPROVED]],
+				});
+				expect(
+					db
+						.prepare("SELECT COUNT(*) FROM memory_items WHERE scope_id = ?")
+						.pluck()
+						.get(boundaryId),
+				).toBe(0);
+				const coordinatorUrl = "https://coordinator.example.test";
+				await refreshProjectSpaceCache(
+					db,
+					{ coordinatorId: authorityId(coordinatorUrl), groupId: "team" },
+					async ({ nonce }) => ({
+						version: 1,
+						scope_ids: [boundaryId],
+						records: [...coordinator.records.values()],
+						changes: [],
+						complete: true,
+						request_nonce: nonce,
+					}),
+				);
+				const filing = fileByProjectRecord(db, {
+					session: { project: "api", gitRemote: remote, metadataJson: sessionIdentity(remote) },
+					canWrite: (scopeId) => scopeId === boundaryId,
+					config: {
+						syncCoordinatorUrl: coordinatorUrl,
+						syncCoordinatorGroups: ["team"],
+					} as CoordinatorSyncConfig,
+				});
+				expect(filing).toEqual({ scopeId: boundaryId, nameSource: "remote" });
+			} finally {
+				db.close();
+			}
+		},
+	);
 });
 
 describe("Project records for names a share has not recorded yet", () => {

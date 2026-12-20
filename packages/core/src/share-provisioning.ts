@@ -5,7 +5,8 @@ import { claimLocalOrigin, hasUnattributedOrigin, isImportedMemory } from "./loc
 import type { RecordProjectSpacesInput } from "./managed-project-record.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
-import { approvedRemoteForm } from "./project-space-filing.js";
+import { projectNameFromRemote } from "./project.js";
+import { approvedRemoteForm, memoryFilingCheck } from "./project-space-filing.js";
 import { assertLegacyShareGrantAllowed } from "./recipient-policy-reconciler.js";
 import { serializeRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
 import {
@@ -264,12 +265,34 @@ function projectShareCandidates(db: Database, canonicalIdentity: string): Memory
 	);
 }
 
+/**
+ * Whether the Project's record lets this memory go out once a share moves it (ADR 0009
+ * Decision 5). The record approves only the Project's own remote, so a memory whose name came
+ * from a folder, or an older one whose session recorded no such remote, would never be sent. A
+ * share leaves those memories where they are.
+ */
+function filesUnderProjectRecord(row: MemoryCandidateRow, canonicalIdentity: string): boolean {
+	const approvedRemote = approvedRemoteForm(canonicalIdentity);
+	const check = memoryFilingCheck(
+		{ approvedRemotes: approvedRemote ? [approvedRemote] : [] },
+		{
+			project: clean(row.session_project) ?? clean(row.memory_project),
+			gitRemote: row.git_remote,
+			metadataJson: row.session_metadata_json,
+			memoryMetadataJson: row.metadata_json,
+		},
+	);
+	return check === "passes";
+}
+
 export function countShareableProjectMemories(
 	db: Database,
 	input: { canonicalIdentity: string; initiatingDeviceId: string },
 ): number {
-	return projectShareCandidates(db, input.canonicalIdentity).filter((row) =>
-		isInitiatingDeviceMemory(db, row, input.initiatingDeviceId),
+	return projectShareCandidates(db, input.canonicalIdentity).filter(
+		(row) =>
+			isInitiatingDeviceMemory(db, row, input.initiatingDeviceId) &&
+			filesUnderProjectRecord(row, input.canonicalIdentity),
 	).length;
 }
 
@@ -551,7 +574,8 @@ function selectProjectMemories(
 		(row) =>
 			shareableForManagedProject(row) &&
 			isInitiatingDeviceMemory(db, row, input.initiatingDeviceId) &&
-			memoryCandidateIdentity(row, input.repositoryIdentities) === input.canonicalIdentity,
+			memoryCandidateIdentity(row, input.repositoryIdentities) === input.canonicalIdentity &&
+			filesUnderProjectRecord(row, input.canonicalIdentity),
 	);
 	return {
 		matched,
@@ -580,7 +604,9 @@ function buildManagedProjectPlan(
 	const sourceScopeIds = [
 		...new Set(matched.map((row) => clean(row.scope_id) ?? "local-default")),
 	].toSorted();
-	const projectNames = memoryProjectNames(matched);
+	const projectNames = [
+		...new Set([...remoteProjectName(canonicalProjectIdentity), ...memoryProjectNames(matched)]),
+	].toSorted();
 	const memberDeviceIds = plannedMemberDeviceIds(db, {
 		...context,
 		operationId: context.operation.operation_id,
@@ -607,17 +633,33 @@ function buildManagedProjectPlan(
 		reassignedMemoryIds: ids(reassignedRows),
 		memberDeviceIds: [...new Set(memberDeviceIds)].toSorted(),
 		reassignmentSourceDeviceIds: reassignmentSourceDevices(db, reassignedRows, boundaryId),
-		projectNames: recordedProjectNames(matched),
+		projectNames: recordedProjectNames(canonicalProjectIdentity, matched),
 	};
 }
 
+/** The name capture gives a checkout of the Project's remote, which every record must carry. */
+function remoteProjectName(canonicalIdentity: string): string[] {
+	const name = projectNameFromRemote(canonicalIdentity);
+	return name ? [name] : [];
+}
+
 /**
- * Every name the memories carry, their own and their sessions'. A copy goes out in the boundary
- * only when each of its names is recorded there.
+ * The name capture gives the Project's remote, plus every name the memories carry, their own and
+ * their sessions'. A copy goes out in the boundary only when each of its names is recorded there.
+ * The remote's name comes from the Project itself, so the record exists even when none of this
+ * device's memories can be sent yet, and later memories captured in a checkout file under it.
  */
-function recordedProjectNames(rows: readonly MemoryCandidateRow[]): string[] {
+function recordedProjectNames(
+	canonicalIdentity: string,
+	rows: readonly MemoryCandidateRow[],
+): string[] {
 	const names = rows.flatMap((row) => [clean(row.memory_project), clean(row.session_project)]);
-	return [...new Set(names.filter((name): name is string => name != null))].toSorted();
+	return [
+		...new Set([
+			...remoteProjectName(canonicalIdentity),
+			...names.filter((name): name is string => name != null),
+		]),
+	].toSorted();
 }
 
 function memoryProjectNames(rows: readonly MemoryCandidateRow[]): string[] {
@@ -655,6 +697,12 @@ export function planShareProvisioning(
 	const evidence = loadProvisioningMappingEvidence(db);
 	const repositoryIdentities = evidence.repositoryIdentities;
 	assertValidProvisioningProjects(projects, evidence);
+	if (
+		projects.some((project) =>
+			projectIdentityLocal(db, project.canonical_project_identity, repositoryIdentities),
+		)
+	)
+		throw new Error(RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL);
 	const candidates = memoryCandidates(db);
 	const plans = projects.map((project) =>
 		buildManagedProjectPlan(db, project, candidates, repositoryIdentities, context),
@@ -945,7 +993,7 @@ function withRemainingMemories(
 		projectNames: [
 			...new Set([
 				...project.projectNames,
-				...recordedProjectNames([...localOnlyRows, ...reassignedRows]),
+				...recordedProjectNames(project.canonicalIdentity, [...localOnlyRows, ...reassignedRows]),
 			]),
 		].toSorted(),
 	};
@@ -1245,6 +1293,25 @@ function hasDuplicateExactMappings(
 	return new Set(workspaces).size !== workspaces.length;
 }
 
+/** A Project without a Git remote can't be shared: its record could approve no remote. */
+export const RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL = "recipient_policy_project_identity_local";
+
+/**
+ * Whether no session that started here gives this Project a network Git remote. Its memories'
+ * names came from a folder, so the Project's record would let none of them go out.
+ */
+export function projectIdentityLocal(
+	db: Database,
+	projectIdentity: string,
+	repositoryIdentities: ReadonlyMap<string, string> = repositoryIdentitiesByWorkspace(db),
+): boolean {
+	const canonicalIdentity = canonicalRepositoryProjectIdentity(
+		repositoryIdentities,
+		projectIdentity,
+	);
+	return !hasGitRemoteEvidence(db, canonicalIdentity, repositoryIdentities);
+}
+
 export type ManagedBoundaryRefusal =
 	| "boundary_assigned_elsewhere"
 	| "project_mapping_conflict"
@@ -1307,7 +1374,7 @@ export function planRecipientPolicyBoundary(
 			reassignedMemoryIds: ids(reassignedRows),
 			memberDeviceIds: [input.initiatingDeviceId],
 			reassignmentSourceDeviceIds,
-			projectNames: recordedProjectNames(matched),
+			projectNames: recordedProjectNames(canonicalIdentity, matched),
 		},
 		requiredCapabilityDeviceIds: reassignedRows.length > 0 ? reassignmentSourceDeviceIds : [],
 	};

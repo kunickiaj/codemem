@@ -1690,6 +1690,7 @@ export {
 	countUnattributedImportedProjectMemories,
 	executeShareProvisioning,
 	planShareProvisioning,
+	projectIdentityLocal,
 } from "./share-provisioning.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export {

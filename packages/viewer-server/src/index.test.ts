@@ -674,6 +674,29 @@ function insertTestMemory(
 }
 
 /** Create a test Hono app backed by a fresh in-memory DB. */
+const CODEMEM_TEST_REMOTE = "https://git.example.invalid/codemem.git";
+
+/**
+ * Starts a test session in a repository's checkout and records the repository on it, as capture
+ * does. An older memory files under its Project's record only by that recorded repository.
+ */
+function setTestSessionRepository(
+	db: MemoryStore["db"],
+	sessionId: number,
+	remote: string,
+	project: string,
+): void {
+	db.prepare(
+		"UPDATE sessions SET cwd = ?, git_remote = ?, project = ?, metadata_json = ? WHERE id = ?",
+	).run(
+		`/workspace/${project}`,
+		remote,
+		project,
+		JSON.stringify({ codemem_repository_identity: remote }),
+		sessionId,
+	);
+}
+
 function createTestApp(opts?: {
 	seedDevice?: boolean;
 	deviceId?: string;
@@ -18626,14 +18649,7 @@ describe("viewer-server", () => {
 					)
 					.run("2026-07-20T00:00:00Z", "2026-07-20T00:00:00Z");
 				const sessionId = insertTestSession(store.db);
-				store.db
-					.prepare("UPDATE sessions SET cwd = ?, git_remote = ?, project = ? WHERE id = ?")
-					.run(
-						"/workspace/codemem",
-						"https://git.example.invalid/codemem.git",
-						"codemem",
-						sessionId,
-					);
+				setTestSessionRepository(store.db, sessionId, CODEMEM_TEST_REMOTE, "codemem");
 				insertTestMemory(store, {
 					sessionId,
 					kind: "discovery",
@@ -18970,7 +18986,7 @@ describe("viewer-server", () => {
 				for (let index = 0; index < 260; index += 1) {
 					const suffix = String(index).padStart(3, "0");
 					insertMapping.run(
-						`workspace:pagination-${suffix}`,
+						`https://git.example.invalid/acme/pagination-${suffix}.git`,
 						`pagination-${suffix}`,
 						"2026-07-20T00:00:00Z",
 						"2026-07-20T00:00:00Z",
@@ -18983,6 +18999,13 @@ describe("viewer-server", () => {
 					project.display_project.startsWith("pagination-"),
 				);
 				if (!laterProject) throw new Error("later-page project missing");
+				const laterSession = insertTestSession(store.db);
+				setTestSessionRepository(
+					store.db,
+					laterSession,
+					laterProject.workspace_identity,
+					laterProject.display_project,
+				);
 				const laterPreview = await app.request("/api/sync/project-invites/preview", {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
@@ -19481,9 +19504,7 @@ describe("viewer-server", () => {
 					)
 					.run(store.actorId, "2026-07-20T12:00:00.000Z", "2026-07-20T12:00:00.000Z");
 				const sessionId = insertTestSession(store.db);
-				store.db
-					.prepare("UPDATE sessions SET git_remote = ?, project = ? WHERE id = ?")
-					.run("https://git.example.invalid/codemem.git", "codemem", sessionId);
+				setTestSessionRepository(store.db, sessionId, CODEMEM_TEST_REMOTE, "codemem");
 				const memoryId = insertTestMemory(store, {
 					sessionId,
 					kind: "discovery",
@@ -22471,4 +22492,136 @@ describe("Coordinator group defaults need the admin secret", () => {
 			else process.env.CODEMEM_CONFIG = prevConfig;
 		}
 	});
+});
+
+describe("Project invite review under Project records", () => {
+	/** A viewer configured to create invitations, with this device's sync identity. */
+	function withInviteViewer(
+		run: (input: {
+			app: ReturnType<typeof createTestApp>["app"];
+			store: MemoryStore;
+			deviceId: string;
+		}) => Promise<void>,
+	) {
+		return async () => {
+			const configPath = join(mkdtempSync(join(tmpdir(), "codemem-config-test-")), "config.json");
+			const prevConfig = process.env.CODEMEM_CONFIG;
+			const prevKeysDir = process.env.CODEMEM_KEYS_DIR;
+			process.env.CODEMEM_KEYS_DIR = mkdtempSync(join(tmpdir(), "codemem-project-invite-keys-"));
+			process.env.CODEMEM_CONFIG = configPath;
+			writeFileSync(
+				configPath,
+				JSON.stringify({
+					sync_coordinator_url: "https://coord.example.test",
+					sync_coordinator_group: "team-a",
+					sync_coordinator_admin_secret: "secret",
+				}),
+			);
+			const { app, ensureStore, cleanup } = createTestApp({ seedDevice: false });
+			try {
+				const store = ensureStore();
+				const [deviceId] = ensureDeviceIdentity(store.db, {
+					keysDir: process.env.CODEMEM_KEYS_DIR,
+				});
+				await run({ app, store, deviceId });
+			} finally {
+				cleanup();
+				if (prevConfig == null) delete process.env.CODEMEM_CONFIG;
+				else process.env.CODEMEM_CONFIG = prevConfig;
+				if (prevKeysDir == null) delete process.env.CODEMEM_KEYS_DIR;
+				else process.env.CODEMEM_KEYS_DIR = prevKeysDir;
+			}
+		};
+	}
+
+	async function projectId(app: ReturnType<typeof createTestApp>["app"], name: string) {
+		const inventory = (await (await app.request(`/api/sync/projects?q=${name}`)).json()) as {
+			projects: Array<{ workspace_identity: string }>;
+		};
+		const id = inventory.projects[0]?.workspace_identity;
+		if (!id) throw new Error(`${name} missing from the inventory`);
+		return id;
+	}
+
+	function post(app: ReturnType<typeof createTestApp>["app"], path: string, body: unknown) {
+		return app.request(path, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		});
+	}
+
+	it(
+		"refuses a Project without a Git remote, as Team sharing does",
+		withInviteViewer(async ({ app, store, deviceId }) => {
+			const sessionId = insertTestSession(store.db);
+			store.db
+				.prepare("UPDATE sessions SET cwd = ?, git_remote = NULL, project = ? WHERE id = ?")
+				.run("/workspace/folder-notes", "folder-notes", sessionId);
+			insertTestMemory(store, {
+				sessionId,
+				kind: "discovery",
+				title: "notes",
+				originDeviceId: deviceId,
+			});
+			const selection = {
+				teammate_name: "Brian",
+				project_ids: [await projectId(app, "folder-notes")],
+			};
+
+			const preview = await post(app, "/api/sync/project-invites/preview", selection);
+			const create = await post(app, "/api/sync/project-invites", {
+				...selection,
+				reviewed_project_set_digest: "0".repeat(64),
+			});
+
+			for (const response of [preview, create]) {
+				expect(response.status).toBe(400);
+				expect(await response.json()).toEqual({ error: "recipient_policy_project_identity_local" });
+			}
+		}),
+	);
+
+	it(
+		"counts only memories the Project's record would let go out",
+		withInviteViewer(async ({ app, store, deviceId }) => {
+			const sessionId = insertTestSession(store.db);
+			setTestSessionRepository(store.db, sessionId, CODEMEM_TEST_REMOTE, "codemem");
+			insertTestMemory(store, {
+				sessionId,
+				kind: "discovery",
+				title: "sent",
+				originDeviceId: deviceId,
+			});
+			// Its name came from a folder, which the record never files.
+			const folderNamed = insertTestMemory(store, {
+				sessionId,
+				kind: "discovery",
+				title: "folder named",
+				originDeviceId: deviceId,
+			});
+			store.db
+				.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+				.run(JSON.stringify({ project_name_source: "folder" }), folderNamed);
+			// An older memory whose session left only the git_remote column, which is no evidence.
+			const unrecordedSession = insertTestSession(store.db);
+			store.db
+				.prepare("UPDATE sessions SET cwd = ?, git_remote = ?, project = ? WHERE id = ?")
+				.run("/workspace/codemem", CODEMEM_TEST_REMOTE, "codemem", unrecordedSession);
+			insertTestMemory(store, {
+				sessionId: unrecordedSession,
+				kind: "discovery",
+				title: "no recorded remote",
+				originDeviceId: deviceId,
+			});
+
+			const preview = await post(app, "/api/sync/project-invites/preview", {
+				teammate_name: "Brian",
+				project_ids: [await projectId(app, "codemem")],
+			});
+
+			expect(preview.status).toBe(200);
+			expect(await preview.json()).toMatchObject({ existing_memory_count: 1 });
+		}),
+	);
 });

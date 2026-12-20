@@ -15,8 +15,11 @@ import { seedPeer } from "./seed.js";
 import { startServer, waitForServer } from "./viewer.js";
 import { waitFor } from "./wait.js";
 
-/** fixture-small sessions run in these directories, one per Project. */
-export const FIXTURE_PROJECT_PREFIX = "/workspace/e2e-fixture-";
+/**
+ * fixture-small Projects are repositories with a Git remote under this prefix. A Project without
+ * one can't be shared: its record could approve no remote.
+ */
+export const FIXTURE_GIT_REMOTE_PREFIX = "https://git.example.invalid/e2e/";
 
 export interface SharedFixturePeers {
 	peerAIdentity: PeerIdentity;
@@ -50,7 +53,9 @@ export async function shareFixtureProjectsWithPeerB(
 	if (!options.seedBeforeIdentity) {
 		readPeerIdentity(ctx, "peer-a", "03-peer-a-identity-before-seed");
 	}
-	seedPeer(ctx.compose, ctx.artifactsDir, "peer-a", "fixture-small", "03-seed-peer-a-small");
+	seedPeer(ctx.compose, ctx.artifactsDir, "peer-a", "fixture-small", "03-seed-peer-a-small", {
+		gitRemotePrefix: FIXTURE_GIT_REMOTE_PREFIX,
+	});
 	seedPeer(ctx.compose, ctx.artifactsDir, "peer-b", "empty", "04-seed-peer-b-empty");
 	options.afterSeed?.();
 
@@ -135,7 +140,7 @@ export async function shareFixtureProjectsWithPeerB(
 	await waitForServer(ctx, "peer-b", "23-peer-b-sync-ready");
 
 	const fixtureProjects = (await listInventoryProjects(ctx, "peer-a", "13-peer-a-projects")).filter((project) =>
-		project.workspace_identity.startsWith(FIXTURE_PROJECT_PREFIX),
+		project.workspace_identity.startsWith(FIXTURE_GIT_REMOTE_PREFIX),
 	);
 	assert(fixtureProjects.length === 2, `expected 2 fixture Projects on peer-a, got ${fixtureProjects.length}`);
 	await shareProjectsWithTeammate(ctx, {

@@ -65,13 +65,15 @@ describe("pre-upgrade repository sharing", () => {
 
 	afterEach(() => db.close());
 
-	it("counts metadata-less memories under the recorded repository identity", () => {
+	it("leaves out a metadata-less memory whose own session recorded no repository", () => {
+		// Another session in the checkout records the repository, so the memory matches the
+		// Project. Its own session recorded none, so the Project's record could never send it.
 		expect(
 			countShareableProjectMemories(db, {
 				canonicalIdentity: REPOSITORY,
 				initiatingDeviceId: "device-local",
 			}),
-		).toBe(1);
+		).toBe(0);
 	});
 
 	it("does not materialize the cwd alias as a second policy Project", () => {

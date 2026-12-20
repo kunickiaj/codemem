@@ -137,6 +137,9 @@ anything, and on a filesystem without hard links it asks for a configured key in
   the change, and saves nothing, when the Project has no Git remote, when its details already keep its memories
   somewhere else, when its sharing setup is already used by a different Project, or when the device manages more
   than one coordinator group. See the [Sharing guide](sharing-guide.md).
+- **Share exact Projects** now refuses a Project with no Git remote, as **Projects → Update sharing** does. Before,
+  the invitation was sent but none of the Project's memories reached the recipient. The review's existing-memory
+  count now includes only memories the recipient can receive. See [Share exact Projects](#share-exact-projects).
 - Approving a join request no longer shares anything. The approved device can find and pair with the group's
   devices, but it receives no memories until you share a Project with that person or add them to a Team. See
   [Share exact Projects](#share-exact-projects) and [Set up an existing Team](#set-up-an-existing-team).
@@ -1087,6 +1090,10 @@ No other projects will be shared.
 ```
 
 Project access uses canonical project identity, not a display name. Selecting `codemem` does not share a similarly named or sibling project in the same Space. **Only me** keeps a memory local, even when its project is shared.
+
+A Project with no Git remote can't be shared this way, because the recipient's devices can't match a folder to their copy. The review says so and creates no invitation. Add a Git remote to the repository, then try again.
+
+The existing-memory count includes only memories the recipient can receive. A memory stays on this device when its Project name came from its folder rather than the Git remote, or when it was written by an older version whose session recorded no Git remote.
 
 Memories brought in with `codemem memory import` that don't name the device that wrote them aren't shared. An export of memories written before sync was set up looks the same whichever device wrote it, so codemem can't tell whether you or someone else wrote them, and it won't present them as yours. They stay on this device, and the review says how many it leaves out:
 

@@ -1,12 +1,20 @@
 import { assert, assertStatus } from "../lib/assert.js";
 import { CLI_PREFIX, GROUP_ID, parseJson } from "../lib/coordinator.js";
-import { shareFixtureProjectsWithPeerB } from "../lib/fixture-share.js";
+import { FIXTURE_GIT_REMOTE_PREFIX, shareFixtureProjectsWithPeerB } from "../lib/fixture-share.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
 import { request } from "../lib/viewer.js";
 import { waitFor } from "../lib/wait.js";
 
-const ALPHA = { cwd: "/workspace/e2e-fixture-0", project: "e2e-project-alpha" };
-const BETA = { cwd: "/workspace/e2e-fixture-1", project: "e2e-project-beta" };
+const ALPHA = {
+	cwd: "/workspace/e2e-fixture-0",
+	project: "e2e-project-alpha",
+	gitRemote: `${FIXTURE_GIT_REMOTE_PREFIX}e2e-project-alpha.git`,
+};
+const BETA = {
+	cwd: "/workspace/e2e-fixture-1",
+	project: "e2e-project-beta",
+	gitRemote: `${FIXTURE_GIT_REMOTE_PREFIX}e2e-project-beta.git`,
+};
 type FixtureProject = typeof ALPHA;
 
 interface PeerState {
@@ -30,7 +38,7 @@ function remember(ctx: ScenarioContext, service: string, project: FixtureProject
 	const stdout = runFixture(
 		ctx,
 		service,
-		["remember", "--cwd", project.cwd, "--project", project.project, "--title", title],
+		["remember", "--cwd", project.cwd, "--project", project.project, "--git-remote", project.gitRemote, "--title", title],
 		artifact,
 	);
 	return parseJson<{ id: number; title: string; scope_id: string | null }>(stdout, artifact);
@@ -202,7 +210,7 @@ export async function runProjectWithdrawalScenario(ctx: ScenarioContext): Promis
 
 	// Act: ADR 0007 flow 4 from the owner's side. The owner stops sharing alpha with peer-b in
 	// the Viewer, then writes to both Projects.
-	const alphaProject = fixtureProjects.find((project) => project.workspace_identity === ALPHA.cwd);
+	const alphaProject = fixtureProjects.find((project) => project.workspace_identity === ALPHA.gitRemote);
 	assert(
 		alphaProject,
 		`alpha is not one of the shared fixture Projects: ${fixtureProjects.map((p) => p.workspace_identity).join(", ")}`,

@@ -8,6 +8,7 @@ import type {
 	ProjectInvitePreview,
 	ProjectScopeInventoryProject,
 } from "../lib/api/sync";
+import { PROJECT_IDENTITY_LOCAL_REFUSAL } from "./project-share-refusals";
 
 type ProjectShareRequest = { projectIds: string[]; teammateName: string };
 
@@ -44,6 +45,8 @@ function sharingError(cause: unknown, fallback: string): string {
 			return "Set up Team sharing before creating an invitation.";
 		case "team_selection_ambiguous":
 			return "Choose one active Team in settings before creating an invitation.";
+		case "recipient_policy_project_identity_local":
+			return PROJECT_IDENTITY_LOCAL_REFUSAL;
 		case "project_selection_ambiguous":
 			return "One selected project has a name collision. Review its project identity first.";
 		case "project_selection_unsupported":
