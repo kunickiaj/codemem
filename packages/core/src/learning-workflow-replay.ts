@@ -126,7 +126,7 @@ function render(
 	action: Action,
 ) {
 	const { sections } = baseline.trace.assembly;
-	const mixed = seed.narrative || seed.facts;
+	const mixed = action !== "supplement" && (seed.narrative || seed.facts);
 	if (!mixed && (next.narrative || next.facts)) return null;
 	const edit = mixed ? correctedObservation(seed, next) : undefined;
 	if (mixed && !edit) return null;
@@ -212,7 +212,23 @@ export async function replayWorkflowSuccessor(
 	return projectWorkflow(store, baseline, request, history);
 }
 
-function successorExcerpt(seed: Memory, row: Memory) {
+type Selector = typeof workflowSuccessor | typeof localWorkflowSuccessor;
+
+function successorExcerpt(
+	seed: Memory,
+	row: Memory,
+	candidate: NonNullable<ReturnType<Selector>>,
+	baseline: PackArtifacts,
+) {
+	if (candidate.action === "supplement") {
+		if (
+			!("statement" in candidate) ||
+			!Number.isSafeInteger(baseline.response.metrics.token_budget)
+		)
+			return null;
+		const text = `Current schedule: ${candidate.statement}`;
+		return { ...row, title: text, body_text: text, narrative: null, facts: null };
+	}
 	if (seed.narrative || seed.facts) return row;
 	const statement = recallStatements(seed, row);
 	if (!statement) return null;
@@ -232,7 +248,7 @@ function projectWorkflow(
 	baseline: PackArtifacts,
 	request: Request,
 	history: BranchHistory,
-	select: typeof workflowSuccessor = workflowSuccessor,
+	select: Selector = workflowSuccessor,
 ) {
 	if (request.signal.aborted || !store.db.open || store.db.inTransaction) return null;
 	return beginLearningAccess(store, request.repository).useShadowReads((read) => {
@@ -260,7 +276,8 @@ function projectWorkflow(
 		const { seed, candidate } = choice;
 		const next = read.memory(candidate.successorId);
 		if (!next || next.tracked || rows.some((row) => row.id === next.id)) return null;
-		const source = select === localWorkflowSuccessor ? successorExcerpt(seed, next) : next;
+		const source =
+			select === localWorkflowSuccessor ? successorExcerpt(seed, next, candidate, baseline) : next;
 		if (!source) return null;
 		const pack = render(baseline, request, rows, seed, source, candidate.action);
 		if (!pack || request.signal.aborted) return null;
@@ -368,11 +385,7 @@ export async function prepareLocalWorkflowShadow(store: PackDeliveryStore, pin: 
 	}
 }
 
-async function prepareProjection(
-	store: PackDeliveryStore,
-	request: Request,
-	select: typeof workflowSuccessor,
-) {
+async function prepareProjection(store: PackDeliveryStore, request: Request, select: Selector) {
 	if (!currentPreference(store, request)) return null;
 	const inputs = workflowInputs(request.root);
 	if (!inputs) return null;

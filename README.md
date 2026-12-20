@@ -88,7 +88,8 @@ the plugin can show the current setting alongside the original explanation.
 It can also correct a standalone claim about whether TypeScript test shards
 require the `ci:full` label on pull requests. The Viewer checks the
 `ts-test-shards` job in `.github/workflows/ci.yml`. If the old sentence
-also describes a command, the plugin keeps the entire sentence.
+also describes a command, the plugin keeps the entire sentence and adds
+the verified current schedule only if it fits without removing other context.
 The Viewer checks its launch checkout on `main`. Git can store other refs
 in `packed-refs`, but `main` must still have its own loose ref. If Git packs
 `main` and removes that ref, the claim is ambiguous, or the check fails,

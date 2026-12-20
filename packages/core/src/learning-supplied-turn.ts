@@ -199,7 +199,9 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 				const retained = new Set(
 					projection.pack.rendered_items
 						.filter(
-							(item) => item.id !== projection.seedId && rendered.get(item.id) === item.fingerprint,
+							(item) =>
+								(projection.candidate.action === "supplement" || item.id !== projection.seedId) &&
+								rendered.get(item.id) === item.fingerprint,
 						)
 						.map((item) => item.id),
 				);
