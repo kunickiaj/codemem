@@ -87,6 +87,7 @@ const reviewedMetadata: Record<string, string> = {
 	project_space_cache_state: "Refresh times, errors, a change cursor and Space IDs per group.",
 	project_space_records: "Project names, Space IDs and approved remotes from the coordinator.",
 	project_space_removals: "Project names and Space IDs that a Project left.",
+	project_space_refiles: "Project names whose record changed, for this device to refile.",
 	peer_project_filter_retention: "Retained per-peer Project filters.",
 	pi_import_state: "Imported Pi session file sizes and times.",
 	policy_team_coordinator_links: "Team to coordinator group links.",

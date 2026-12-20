@@ -599,7 +599,7 @@ vi.mock("./scope-membership-cache.js", () => ({
 	}),
 }));
 
-vi.mock("./project-space-send.js", () => ({
+vi.mock("./project-space-sync-refresh.js", () => ({
 	refreshProjectSpacesForSync: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -1699,7 +1699,7 @@ describe("Project-to-Space records in the coordinator refresh", () => {
 		const { coordinatorEnabled, readCoordinatorSyncConfig } = await import(
 			"./coordinator-runtime.js"
 		);
-		const { refreshProjectSpacesForSync } = await import("./project-space-send.js");
+		const { refreshProjectSpacesForSync } = await import("./project-space-sync-refresh.js");
 		vi.mocked(coordinatorEnabled).mockReturnValue(true);
 		vi.mocked(readCoordinatorSyncConfig).mockReturnValue({
 			syncCoordinatorUrl: "http://coord",
@@ -1733,7 +1733,7 @@ describe("the records refresh when presence registration fails", () => {
 	it("still refreshes the Project records, then reports the presence failure", async () => {
 		const { coordinatorEnabled, readCoordinatorSyncConfig, registerCoordinatorPresence } =
 			await import("./coordinator-runtime.js");
-		const { refreshProjectSpacesForSync } = await import("./project-space-send.js");
+		const { refreshProjectSpacesForSync } = await import("./project-space-sync-refresh.js");
 		vi.mocked(coordinatorEnabled).mockReturnValue(true);
 		vi.mocked(readCoordinatorSyncConfig).mockReturnValue({
 			syncCoordinatorUrl: "http://coord",
@@ -1750,7 +1750,7 @@ describe("the records refresh when presence registration fails", () => {
 	it("reports the presence failure when the records refresh fails too", async () => {
 		const { coordinatorEnabled, readCoordinatorSyncConfig, registerCoordinatorPresence } =
 			await import("./coordinator-runtime.js");
-		const { refreshProjectSpacesForSync } = await import("./project-space-send.js");
+		const { refreshProjectSpacesForSync } = await import("./project-space-sync-refresh.js");
 		vi.mocked(coordinatorEnabled).mockReturnValue(true);
 		vi.mocked(readCoordinatorSyncConfig).mockReturnValue({
 			syncCoordinatorUrl: "http://coord",

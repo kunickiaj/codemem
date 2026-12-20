@@ -211,7 +211,10 @@ function persistPages(
 	return { records: last.records.length, removals };
 }
 
-/** Keeps the pages' removal notices and returns the change cursor they reach. */
+/**
+ * Keeps the pages' removal notices and returns the change cursor they reach. Every change also
+ * becomes a refile notice: the memories this device wrote for that Project follow its record.
+ */
 function persistChanges(
 	db: Database,
 	authority: ProjectSpaceAuthority,
@@ -221,10 +224,20 @@ function persistChanges(
 		`INSERT OR IGNORE INTO project_space_removals (coordinator_id, group_id, revision,
 			project_name, scope_id) VALUES (?, ?, ?, ?, ?)`,
 	);
+	const insertRefile = db.prepare(
+		`INSERT OR IGNORE INTO project_space_refiles (coordinator_id, group_id, revision,
+			project_name) VALUES (?, ?, ?, ?)`,
+	);
 	let removals = 0;
 	let cursor = readCursor(db, authority);
 	for (const change of pages.flatMap((page) => page.changes)) {
 		cursor = Math.max(cursor, change.revision);
+		insertRefile.run(
+			authority.coordinatorId,
+			authority.groupId,
+			change.revision,
+			change.projectName,
+		);
 		// A change of only the approved remotes leaves and enters the same Space.
 		if (!change.leftScopeId || change.leftScopeId === change.enteredScopeId) continue;
 		removals += insertRemoval.run(

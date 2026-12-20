@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
-import { refreshProjectSpacesForSync } from "./project-space-send.js";
+import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
 import * as schema from "./schema.js";
 import { recordSyncAttempt, type SyncPassOptions, type SyncResult, syncOnce } from "./sync-pass.js";
 import { runReachableSyncPass } from "./sync-reachability-pass.js";

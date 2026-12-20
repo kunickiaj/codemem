@@ -27,7 +27,6 @@ import {
 	projectSpaceCacheConfirmedAt,
 	readCachedProjectSpaces,
 	readPendingProjectSpaceRemovals,
-	refreshConfiguredProjectSpaceCache,
 } from "./project-space-cache.js";
 import { passesFilingCheck, sessionProjectNameSource } from "./project-space-filing.js";
 import { authorityId } from "./scope-membership-cache.js";
@@ -180,7 +179,7 @@ export function copySendRefusal(
  * carry those too, so an unattributed origin counts only with local evidence: the copy was created
  * here, or it is neither a received copy nor an import (`canClaimLocalOrigin`).
  */
-function isOwnCopy(
+export function isOwnCopy(
 	db: Database,
 	rules: ProjectSpaceRules,
 	memoryId: number,
@@ -259,17 +258,9 @@ export function requestProjectSpaceRefresh(db: Database): void {
 	refreshRequested.add(db);
 }
 
-/**
- * Refreshes the records when an arrival was held since the last such refresh, so the sender's
- * retry is decided by records confirmed after the refusal. A failed refresh is recorded in the
- * cache state and leaves the arrival held.
- */
-export async function refreshRequestedProjectSpaces(
-	db: Database,
-	options: { keysDir?: string | null; dbPath?: string } = {},
-): Promise<void> {
-	if (!refreshRequested.delete(db)) return;
-	await refreshProjectSpacesForSync(db, options);
+/** Whether an arrival was held since the last refresh it asked for, clearing the request. */
+export function takeProjectSpaceRefreshRequest(db: Database): boolean {
+	return refreshRequested.delete(db);
 }
 
 /**
@@ -324,27 +315,8 @@ export function applyProjectSpaceRemovals(
  * The groups whose last refresh read every page. Stale records may still name a Space a Project
  * left, which would settle its notice without applying it.
  */
-function confirmedAuthorities(db: Database, config: CoordinatorSyncConfig) {
+export function confirmedAuthorities(db: Database, config: CoordinatorSyncConfig) {
 	return configuredAuthorities(config).filter(
 		(authority) => projectSpaceCacheConfirmedAt(db, authority) !== null,
 	);
-}
-
-/**
- * Refreshes the records and applies any removal notices. A sync pass calls this first, so what it
- * sends in a coordinator Space was confirmed during the pass. Notices also apply before the
- * refresh, while the last one's records are confirmed, so an unreachable coordinator delays none.
- */
-export async function refreshProjectSpacesForSync(
-	db: Database,
-	options: { keysDir?: string | null; dbPath?: string; config?: CoordinatorSyncConfig } = {},
-): Promise<void> {
-	const config = options.config ?? readCoordinatorSyncConfig();
-	if (!coordinatorEnabled(config)) return;
-	applyProjectSpaceRemovals(db, config);
-	await refreshConfiguredProjectSpaceCache(db, config, {
-		keysDir: options.keysDir,
-		dbPath: options.dbPath,
-	});
-	applyProjectSpaceRemovals(db, config);
 }

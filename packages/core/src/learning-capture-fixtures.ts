@@ -1,4 +1,6 @@
 export const rewindCorrections = `
+	DELETE FROM schema_migrations WHERE id = 31;
+	DROP TABLE project_space_refiles;
 	DELETE FROM schema_migrations WHERE id = 30;
 	ALTER TABLE raw_event_sessions DROP COLUMN project_name_source;
 	DELETE FROM schema_migrations WHERE id = 29;

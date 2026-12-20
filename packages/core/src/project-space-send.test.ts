@@ -14,12 +14,11 @@ import {
 	refreshProjectSpaceCache,
 } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+import { applyProjectSpaceRemovals, PROJECT_SPACE_RECHECK_ERROR } from "./project-space-send.js";
 import {
-	applyProjectSpaceRemovals,
-	PROJECT_SPACE_RECHECK_ERROR,
 	refreshProjectSpacesForSync,
 	refreshRequestedProjectSpaces,
-} from "./project-space-send.js";
+} from "./project-space-sync-refresh.js";
 import {
 	confirmTestProjectSpaces,
 	type TestProjectSpaceChange,

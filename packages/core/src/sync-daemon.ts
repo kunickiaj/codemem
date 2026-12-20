@@ -1,4 +1,4 @@
-import { refreshProjectSpacesForSync } from "./project-space-send.js";
+import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
 /**
  * Sync daemon: periodic background sync with all configured peers.
  *

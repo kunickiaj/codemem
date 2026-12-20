@@ -959,6 +959,22 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			db.exec("ALTER TABLE raw_event_sessions ADD COLUMN project_name_source TEXT");
 		},
 	},
+	{
+		id: 31,
+		name: "project_space_refiles",
+		up(db) {
+			// Record changes this device read, so it refiles the memories it wrote for each Project
+			// (ADR 0009 Decision 6). A notice stays pending until the refile commits.
+			db.exec(`CREATE TABLE project_space_refiles (
+		coordinator_id TEXT NOT NULL,
+		group_id TEXT NOT NULL,
+		revision INTEGER NOT NULL,
+		project_name TEXT NOT NULL,
+		applied_at TEXT,
+		PRIMARY KEY (coordinator_id, group_id, revision)
+	)`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

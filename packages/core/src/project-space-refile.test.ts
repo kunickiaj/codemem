@@ -1,0 +1,255 @@
+/* ADR 0009 Decision 6: when a Project's record changes, this device refiles the memories it wrote. */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { toJson } from "./db.js";
+import { refreshProjectSpaceCache } from "./project-space-cache.js";
+import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+import { applyProjectSpaceRefiles } from "./project-space-refile.js";
+import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
+import {
+	confirmTestProjectSpaces,
+	type TestProjectSpaceChange,
+} from "./project-space-test-fixtures.js";
+import { authorityId } from "./scope-membership-cache.js";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { initTestSchema } from "./test-utils.js";
+
+const COORDINATOR = "https://coordinator.example.test";
+const GROUP = "group-1";
+const LOCAL = "dev-local";
+const AUTHOR = "dev-author";
+const SPACE_A = "space-a";
+const SPACE_B = "space-b";
+const STAMP = "2026-12-19T00:00:00.000Z";
+const CHOSEN = toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" });
+
+let dir: string;
+let db: InstanceType<typeof Database>;
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "codemem-project-space-refile-"));
+	db = new Database(":memory:");
+	initTestSchema(db);
+	db.prepare(
+		"INSERT INTO sync_device(device_id, public_key, fingerprint, created_at) VALUES (?, ?, 'fp', ?)",
+	).run(LOCAL, CANONICAL_PUBLIC_KEY, STAMP);
+	for (const scopeId of [SPACE_A, SPACE_B]) {
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+			group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
+			scopeId,
+			scopeId,
+			GROUP,
+			STAMP,
+			STAMP,
+		);
+		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+			updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(scopeId, LOCAL, STAMP);
+	}
+	await refreshTestScopeRows(db, {}, { keysDir: join(dir, "keys") });
+	const path = join(dir, "config.json");
+	writeFileSync(
+		path,
+		JSON.stringify({ sync_coordinator_url: COORDINATOR, sync_coordinator_group: GROUP }),
+	);
+	vi.stubEnv("CODEMEM_CONFIG", path);
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	db.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const recordProjects = (records: Record<string, string>, changes: TestProjectSpaceChange[] = []) =>
+	confirmTestProjectSpaces(db, { coordinatorUrl: COORDINATOR, groupId: GROUP, records, changes });
+
+/** A stored memory of `garden`. Without `chosen` or `remote` its name came from a folder. */
+function memory(
+	key: string,
+	opts: { scope: string; origin?: string; chosen?: boolean; remote?: string },
+): void {
+	const sessionId = Number(
+		db
+			.prepare(`INSERT INTO sessions(started_at, cwd, project, git_remote, user, tool_version,
+				metadata_json) VALUES (?, '/work/garden', 'garden', ?, 'user', 'test', ?)`)
+			.run(STAMP, opts.remote ?? null, opts.chosen ? CHOSEN : null).lastInsertRowid,
+	);
+	db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+		import_key, rev, active, visibility, scope_id, origin_device_id, project, metadata_json)
+		VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 1, 'shared', ?, ?, 'garden', '{}')`).run(
+		sessionId,
+		key,
+		STAMP,
+		STAMP,
+		key,
+		opts.scope,
+		opts.origin ?? LOCAL,
+	);
+}
+
+const scopes = () =>
+	Object.fromEntries(
+		db
+			.prepare("SELECT import_key, scope_id FROM memory_items ORDER BY import_key")
+			.all()
+			.map((row) => {
+				const { import_key, scope_id } = row as { import_key: string; scope_id: string };
+				return [import_key, scope_id];
+			}),
+	);
+
+const ops = () =>
+	db
+		.prepare("SELECT entity_id, op_type, scope_id FROM replication_ops ORDER BY op_id")
+		.all()
+		.map((row) => {
+			const { entity_id, op_type, scope_id } = row as Record<string, string>;
+			return `${op_type} ${entity_id} ${scope_id}`;
+		})
+		.sort();
+
+const moved = (revision: number, left: string | null, entered: string | null) => ({
+	revision,
+	project_name: "garden",
+	left_scope_id: left,
+	entered_scope_id: entered,
+});
+
+describe("refiling this device's memories when a Project's record changes", () => {
+	it("moves its passing memories to the new Space and leaves the rest where they are", async () => {
+		memory("own-chosen", { scope: SPACE_A, chosen: true });
+		memory("own-unapproved", { scope: SPACE_A, remote: "https://example.test/fork/garden.git" });
+		memory("received", { scope: SPACE_A, origin: AUTHOR, chosen: true });
+		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+
+		expect(applyProjectSpaceRefiles(db)).toHaveLength(1);
+
+		expect(scopes()).toEqual({
+			"own-chosen": SPACE_B,
+			"own-unapproved": SPACE_A,
+			received: SPACE_A,
+		});
+		// As Save Space does, the old Space's copies are also cleaned up.
+		expect(ops()).toEqual([
+			"access_cleanup own-chosen local-default",
+			"delete own-chosen space-a",
+			"upsert own-chosen space-b",
+		]);
+	});
+
+	it("files this device's memories into a Space a new record names", async () => {
+		memory("own-chosen", { scope: "local-default", chosen: true });
+		await recordProjects({ garden: SPACE_A }, [moved(1, null, SPACE_A)]);
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-chosen": SPACE_A });
+	});
+
+	it("brings this device's memories back to Local only when the record is deleted", async () => {
+		memory("own-chosen", { scope: SPACE_A, chosen: true });
+		memory("own-unapproved", { scope: SPACE_A, remote: "https://example.test/fork/garden.git" });
+		await recordProjects({}, [moved(2, SPACE_A, null)]);
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-chosen": "local-default", "own-unapproved": "local-default" });
+	});
+
+	it("moves nothing again when a notice is replayed", async () => {
+		memory("own-chosen", { scope: SPACE_A, chosen: true });
+		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+		applyProjectSpaceRefiles(db);
+		const after = ops();
+
+		// A crash after the move but before the notice was marked looks like this.
+		db.prepare("UPDATE project_space_refiles SET applied_at = NULL").run();
+		expect(applyProjectSpaceRefiles(db)).toEqual([]);
+
+		expect(ops()).toEqual(after);
+		expect(scopes()).toEqual({ "own-chosen": SPACE_B });
+	});
+
+	it("waits while another group's records are stale, even for a confirmed group's notice", async () => {
+		const other = { coordinatorId: authorityId(COORDINATOR), groupId: "group-2" };
+		const path = join(dir, "config.json");
+		writeFileSync(
+			path,
+			JSON.stringify({
+				sync_coordinator_url: COORDINATOR,
+				sync_coordinator_groups: [GROUP, "group-2"],
+			}),
+		);
+		memory("own-chosen", { scope: SPACE_A, chosen: true });
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: "group-2",
+			records: { garden: SPACE_A },
+		});
+		await refreshProjectSpaceCache(db, other, async () => {
+			throw new Error("offline");
+		});
+		// The groups now disagree, which reads as no record and would send the memory to Local only.
+		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+
+		expect(applyProjectSpaceRefiles(db)).toEqual([]);
+
+		expect(scopes()).toEqual({ "own-chosen": SPACE_A });
+		expect(
+			db
+				.prepare("SELECT COUNT(*) FROM project_space_refiles WHERE applied_at IS NULL")
+				.pluck()
+				.get(),
+		).toBe(1);
+	});
+
+	it("waits for records a full refresh confirms, then refiles during the sync pass", async () => {
+		memory("own-chosen", { scope: SPACE_A, chosen: true });
+		await refreshProjectSpaceCache(
+			db,
+			{ coordinatorId: authorityId(COORDINATOR), groupId: GROUP },
+			async ({ nonce }) => ({
+				version: 1,
+				scope_ids: [SPACE_A, SPACE_B],
+				records: [],
+				changes: [moved(2, SPACE_A, SPACE_B)],
+				complete: false,
+				request_nonce: nonce,
+			}),
+		);
+		expect(applyProjectSpaceRefiles(db)).toEqual([]);
+		expect(scopes()).toEqual({ "own-chosen": SPACE_A });
+
+		await recordProjects({ garden: SPACE_B });
+		await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
+		expect(scopes()).toEqual({ "own-chosen": SPACE_B });
+	});
+});
+
+describe("memories that `memory import` brought in", () => {
+	it("leaves them where they are, because nothing shows this device wrote them", async () => {
+		memory("own-chosen", { scope: SPACE_A, chosen: true });
+		memory("imported", { scope: SPACE_A, origin: "local", chosen: true });
+		db.prepare(`UPDATE memory_items SET metadata_json = '{"source":"export"}'
+			WHERE import_key = 'imported'`).run();
+		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ imported: SPACE_A, "own-chosen": SPACE_B });
+	});
+
+	it("still refiles a memory written here before this device had a sync id", async () => {
+		memory("early", { scope: SPACE_A, origin: "local", chosen: true });
+		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ early: SPACE_B });
+	});
+});
