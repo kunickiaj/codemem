@@ -56,6 +56,13 @@ function listingState(listing: ProjectRecordListing): ProjectRecordsState {
 	};
 }
 
+/** The Project's coordinator record, or null without one or before the records load. */
+export function recordFor(projectName: string) {
+	const state = projectRecordsState.value;
+	if (state.status !== "ready") return null;
+	return state.list.records.find((record) => record.project_name === projectName) ?? null;
+}
+
 /** Whether the Projects tab shows its Space column. */
 export function spaceColumnShown(): boolean {
 	return projectRecordsState.value.status === "ready";

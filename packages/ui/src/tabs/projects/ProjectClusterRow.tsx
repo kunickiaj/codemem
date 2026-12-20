@@ -14,6 +14,7 @@ import { ProjectSpaceCell } from "./ProjectSpaceCell";
 import {
 	inventoryColumnCount,
 	inventoryTableClass,
+	recordFor,
 	spaceColumnShown,
 } from "./project-record-state";
 import { isAssignable, projectDomId, scopeIsAvailable } from "./project-view";
@@ -132,6 +133,8 @@ function ClusterStats({ model, summary, view }: ClusterContentProps) {
 }
 
 type ClusterHeaderProps = ClusterContentProps & {
+	/** False when the Project's coordinator record decides its Space, which Choose Space changes. */
+	assignmentShown: boolean;
 	assignmentOpen: boolean;
 	onOpenAssignment: () => void;
 	onToggleAssignment: () => void;
@@ -143,6 +146,7 @@ type ClusterHeaderProps = ClusterContentProps & {
 
 function ClusterActions({
 	assignmentOpen,
+	assignmentShown,
 	callbacks,
 	model,
 	onOpenAssignment,
@@ -163,14 +167,16 @@ function ClusterActions({
 					Manage sharing
 				</button>
 			) : null}
-			{summary.assignable.length > 0 ? (
+			{assignmentShown && summary.assignable.length > 0 ? (
 				<ProjectClusterMenu label={model.label} onOpenSpaceAssignment={onOpenAssignment} />
 			) : null}
-			<ProjectDetailsToggle
-				label={`Space assignment for ${model.label}`}
-				onToggle={onToggleAssignment}
-				open={assignmentOpen}
-			/>
+			{assignmentShown ? (
+				<ProjectDetailsToggle
+					label={`Space assignment for ${model.label}`}
+					onToggle={onToggleAssignment}
+					open={assignmentOpen}
+				/>
+			) : null}
 		</td>
 	);
 }
@@ -461,6 +467,7 @@ export function ProjectClusterRow(props: ProjectClusterRowProps) {
 		setDetailsOpen(true);
 		queueMicrotask(() => selectRef.current?.focus());
 	};
+	const assignmentShown = recordFor(clusterProjectName(model)) === null;
 	const titleId = projectDomId("project-cluster-title", model.key);
 	const entriesId = projectDomId("project-cluster-entries", model.key);
 	const reviewEntries = () => {
@@ -476,6 +483,7 @@ export function ProjectClusterRow(props: ProjectClusterRowProps) {
 			<ClusterHeader
 				{...props}
 				assignmentOpen={open}
+				assignmentShown={assignmentShown}
 				entriesId={entriesId}
 				onOpenAssignment={openAssignment}
 				onToggleAssignment={() => setDetailsOpen(!open)}
@@ -485,17 +493,19 @@ export function ProjectClusterRow(props: ProjectClusterRowProps) {
 				worktreesOpen={model.worktreesOpen}
 			/>
 			<ClusterEntries {...props} entriesId={entriesId} regionRef={regionRef} summary={summary} />
-			<ClusterDetails
-				{...props}
-				entriesId={entriesId}
-				onReviewEntries={reviewEntries}
-				onOpenChange={setDetailsOpen}
-				open={open}
-				scopeId={scopeId}
-				selectRef={selectRef}
-				setScopeId={setScopeId}
-				summary={summary}
-			/>
+			{assignmentShown ? (
+				<ClusterDetails
+					{...props}
+					entriesId={entriesId}
+					onReviewEntries={reviewEntries}
+					onOpenChange={setDetailsOpen}
+					open={open}
+					scopeId={scopeId}
+					selectRef={selectRef}
+					setScopeId={setScopeId}
+					summary={summary}
+				/>
+			) : null}
 		</tbody>
 	);
 }
