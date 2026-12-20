@@ -75,6 +75,7 @@ import {
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
 	type LegacySourceInboundWindow,
+	privatePayloadOutsidePersonalScope,
 	requireLegacyReceiptScopeAuthorization,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
@@ -497,6 +498,10 @@ function validateSnapshotScopes(
 		const payloadScopeId = normalizeBootstrapScopeId(payload.scope_id);
 		if (!bootstrapScopeId) throw new Error("scope_mismatch");
 		if (payloadScopeId && payloadScopeId !== bootstrapScopeId) {
+			throw new Error("scope_mismatch");
+		}
+		// A private memory comes only through its author's personal Space.
+		if (privatePayloadOutsidePersonalScope(bootstrapScopeId, payload)) {
 			throw new Error("scope_mismatch");
 		}
 	}

@@ -105,6 +105,41 @@ describe("storedMemoryReach in a personal Space", () => {
 		).toEqual(PRIVATE_STAYS);
 	});
 
+	it.each([
+		[
+			"a blank author ID and another author in its metadata",
+			memory({ visibility: "private", actor_id: "", metadata: { actor_id: "someone-else" } }),
+		],
+		[
+			"a blank workspace and another person's workspace in its metadata",
+			memory({
+				visibility: "private",
+				workspace_id: " ",
+				metadata: { workspace_id: "personal:someone-else" },
+			}),
+		],
+		[
+			"its author's workspace and another person's workspace in its metadata",
+			memory({
+				visibility: "private",
+				workspace_id: PERSONAL,
+				metadata: { workspace_id: "personal:someone-else" },
+			}),
+		],
+	])("keeps a private memory with %s from that Space's members", (_name, row) => {
+		expect(storedMemoryReach(row, PERSONAL)).toEqual(PRIVATE_STAYS);
+	});
+
+	it("sends a private memory whose blank fields leave its metadata naming its author", () => {
+		const row = memory({
+			visibility: "private",
+			actor_id: "",
+			workspace_id: "",
+			metadata: { actor_id: AUTHOR, workspace_id: PERSONAL },
+		});
+		expect(storedMemoryReach(row, PERSONAL)).toEqual({ private: true, reachesMembers: true });
+	});
+
 	it("treats a shared memory filed there as that Space's own", () => {
 		expect(storedMemoryReach(memory(), PERSONAL)).toEqual({ private: true, reachesMembers: true });
 	});

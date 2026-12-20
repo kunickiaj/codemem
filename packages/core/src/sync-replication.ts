@@ -2740,21 +2740,33 @@ function personalScopeAuthorizationRequirement(
 		!Array.isArray(payload.metadata_json)
 			? (payload.metadata_json as Record<string, unknown>)
 			: {};
+	// Each field is cleaned before metadata stands in for it, so a blank top-level value can't
+	// hide the metadata's.
+	const top = (key: string) => cleanText(payload?.[key]);
+	const meta = (key: string) => cleanText(metadata[key]);
+	const field = (key: string) => top(key) ?? meta(key);
 	const opScopeId = cleanText(op.scope_id);
 	const payloadScopeId = cleanText(payload?.scope_id);
-	const visibility = cleanText(payload?.visibility ?? metadata.visibility)?.toLowerCase() ?? null;
-	const workspaceId = cleanText(payload?.workspace_id ?? metadata.workspace_id);
-	const workspaceKind =
-		cleanText(payload?.workspace_kind ?? metadata.workspace_kind)?.toLowerCase() ?? null;
-	const actorId = cleanText(payload?.actor_id ?? metadata.actor_id);
-	const personalWorkspaceId = workspaceId?.startsWith("personal:") ? workspaceId : null;
+	const visibility = field("visibility")?.toLowerCase() ?? null;
+	const workspaceKind = field("workspace_kind")?.toLowerCase() ?? null;
+	const personalWorkspace = (id: string | null) => (id?.startsWith("personal:") ? id : null);
 	const hasPersonalSignal =
 		visibility === "private" ||
 		visibility === "personal" ||
 		workspaceKind === "personal" ||
-		Boolean(personalWorkspaceId);
-	const actorScopeId = actorId && hasPersonalSignal ? `personal:${actorId}` : null;
-	const candidates = [opScopeId, payloadScopeId, personalWorkspaceId, actorScopeId].filter(
+		Boolean(personalWorkspace(field("workspace_id")));
+	const actorScope = (id: string | null) => (id && hasPersonalSignal ? `personal:${id}` : null);
+	// A personal memory names its Space in each of these. Any that disagree leave no Space that
+	// may carry it.
+	const personalIdentifiers = hasPersonalSignal
+		? [
+				personalWorkspace(top("workspace_id")),
+				personalWorkspace(meta("workspace_id")),
+				actorScope(top("actor_id")),
+				actorScope(meta("actor_id")),
+			]
+		: [];
+	const candidates = [opScopeId, payloadScopeId, ...personalIdentifiers].filter(
 		(candidate): candidate is string => Boolean(candidate?.startsWith("personal:")),
 	);
 	const scopeId = candidates[0] ?? null;
@@ -2778,6 +2790,20 @@ export function memoryPersonalScopeRequirement(
 		private: requirement.required || !syncVisibilityAllowed(payload),
 		scopeId: requirement.scopeId,
 	};
+}
+
+/**
+ * Whether an incoming payload is private and arrives through a Space other than its author's
+ * personal Space. Outgoing ops never carry such a memory, so a peer that sends one is refused,
+ * as the managed snapshot receiver refuses it. A content-free op carries nothing to judge.
+ */
+export function privatePayloadOutsidePersonalScope(
+	scopeId: string | null,
+	payload: Record<string, unknown> | null,
+): boolean {
+	if (!payload) return false;
+	const requirement = memoryPersonalScopeRequirement({ scope_id: scopeId }, payload);
+	return requirement.private && requirement.scopeId !== scopeId;
 }
 
 /** The columns of a stored memory that decide which devices it reaches. */
@@ -4439,6 +4465,7 @@ function payloadContradictsInboundScope(
 	const metadata = metadataObject(payload);
 	const payloadScopeId = cleanText(payload?.scope_id ?? metadata.scope_id);
 	if (payloadScopeId && payloadScopeId !== opScopeId) return true;
+	if (privatePayloadOutsidePersonalScope(opScopeId, payload)) return true;
 
 	const workspaceId = cleanText(payload?.workspace_id ?? metadata.workspace_id);
 	if (workspaceId?.startsWith("personal:") && workspaceId !== opScopeId) return true;
@@ -4654,6 +4681,31 @@ function validateInboundLocalOnlyBatch(
 	return rejections;
 }
 
+/**
+ * A peer without scoped sync skips Space membership checks, but never sends a private memory
+ * outside its author's personal Space either, so its batch is refused for one.
+ */
+function privateOutsidePersonalRejections(
+	ops: ReplicationOp[],
+	options: InboundScopeValidationOptions,
+): InboundScopeRejection[] {
+	const peerDeviceId = cleanText(options.peerDeviceId);
+	return ops
+		.filter((op) => op.entity_type === "memory_item" && op.op_type !== ACCESS_CLEANUP_OP_TYPE)
+		.filter((op) => {
+			const scopeId = normalizeInboundScopeId(op.scope_id);
+			return privatePayloadOutsidePersonalScope(scopeId, parsePayload(op.payload_json));
+		})
+		.map((op) =>
+			inboundScopeRejection(
+				op,
+				"scope_mismatch",
+				peerDeviceId,
+				normalizeInboundScopeId(op.scope_id),
+			),
+		);
+}
+
 function ensureSyncScopeRejectionLogTable(db: Database): void {
 	db.exec(`
 		CREATE TABLE IF NOT EXISTS sync_scope_rejections (
@@ -4715,15 +4767,21 @@ export function rejectInboundScopeFailures(
 	localDeviceId: string,
 	options: InboundScopeValidationOptions,
 ): ApplyResult | null {
-	const localOnlyRejections = validateInboundLocalOnlyBatch(db, ops, options);
-	const rejections =
-		localOnlyRejections.length > 0
-			? localOnlyRejections
-			: options.enabled === false
-				? []
-				: validateInboundScopeBatch(db, ops, localDeviceId, options);
+	const rejections = inboundScopeRejections(db, ops, localDeviceId, options);
 	if (rejections.length === 0) return null;
 	return inboundRejectionResult(db, rejections);
+}
+
+function inboundScopeRejections(
+	db: Database,
+	ops: ReplicationOp[],
+	localDeviceId: string,
+	options: InboundScopeValidationOptions,
+): InboundScopeRejection[] {
+	const localOnlyRejections = validateInboundLocalOnlyBatch(db, ops, options);
+	if (localOnlyRejections.length > 0) return localOnlyRejections;
+	if (options.enabled === false) return privateOutsidePersonalRejections(ops, options);
+	return validateInboundScopeBatch(db, ops, localDeviceId, options);
 }
 
 function inboundRejectionResult(db: Database, rejections: InboundScopeRejection[]): ApplyResult {
