@@ -43,6 +43,7 @@ A coordinator admin decides which Space each Project files into. Each device the
 
 ```bash
 codemem coordinator project list
+codemem coordinator project review
 codemem coordinator project set garden space-team --remote git@example.com:team/garden.git
 codemem coordinator project delete garden
 ```
@@ -50,12 +51,15 @@ codemem coordinator project delete garden
 | Command | What it does |
 |---|---|
 | `coordinator project list` | Lists the group's Projects with their Space, approved remotes and revision. |
+| `coordinator project review` | Lists the Projects whose memories on this device sit in more than one Space, or in a Space no record names. |
 | `coordinator project set <project> <space>` | Files the Project into the Space. Each `--remote` approves a repository remote: memories from another remote stay where they are. |
 | `coordinator project delete <project>` | Deletes the Project's record. Each device moves the memories it wrote for that Project back to **This device only**. |
 
 `set` and `delete` first show which devices, people and Teams start or stop receiving the Project's memories, with counts from this device's database (`--db-path`). The preview also lists authors that are offline, whose memories move when they come back, and retired authors, whose memories never move. It names members of either Space that run an older codemem, because the coordinator holds the change until they update or leave the Space. When this device is not in the Project's current Space, it cannot count those memories, so the preview says so instead of guessing.
 
 The confirmation defaults to **No**. `--yes` skips it, except when the evidence is incomplete: then only an interactive confirmation applies the change. Without `--yes`, `--json` and noninteractive calls print the preview and write nothing. The change is written only if the record is still at the revision the preview read. If someone changed it in between, the command writes nothing and asks you to run it again. `--json` prints `{ "preview": ..., "result": ... }`, where `result` is `recorded`, `unchanged`, `conflict`, `older_clients`, `not_confirmed` or `needs_review`.
+
+`review` reads this device's database. Each item lists the Project's Spaces and remotes with memory counts, and a suggested Space: the record's Space, the destination of a committed Space move, or the Space this device's mapping rows used. A remote shown as `unknown` counts memories whose session recorded no Git remote. A memory written before this version moves into a record's Space only when its session's recorded repository is an approved remote. Each item shows a `set` command that resolves it: it files the Project into the suggested Space, or `<space>` when there is none, and approves the record's current remotes and each remote the item lists. It leaves out `unknown`, because those memories have no remote to approve. `set` shows the same preview before it writes. The item goes away once the Project is in one Space. `--json` prints the items, with the remotes that command approves in `resolve_remotes`.
 
 The commands use `sync_coordinator_url`, `sync_coordinator_admin_secret` and `sync_coordinator_group` from the saved config (`--config <path>`), and `--group` overrides the group.
 

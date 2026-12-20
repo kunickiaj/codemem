@@ -15,7 +15,7 @@ import {
 import type { Database } from "./db.js";
 import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
 import type { CachedProjectSpace, ProjectSpaceAuthority } from "./project-space-cache.js";
-import { passesFilingCheck, sessionProjectNameSource } from "./project-space-filing.js";
+import { memoryFilingCheck } from "./project-space-filing.js";
 import {
 	confirmedAuthorities,
 	isOwnCopy,
@@ -54,15 +54,18 @@ function clean(value: string | null): string | null {
 	return value?.trim() || null;
 }
 
-/** Whether the memory may file into the record's Space by how its Project name was set. */
+/**
+ * Whether the memory may file into the record's Space by how its Project name was set. An older
+ * memory without the evidence (unknown) stays where it is.
+ */
 function filesInto(record: CachedProjectSpace, row: AuthorMemoryRow): boolean {
-	const session = {
+	const evidence = {
 		project: clean(row.session_project) ?? clean(row.memory_project),
 		gitRemote: row.git_remote,
 		metadataJson: row.session_metadata_json,
+		memoryMetadataJson: row.metadata_json,
 	};
-	const source = sessionProjectNameSource(session);
-	return source !== null && passesFilingCheck(record, session, source);
+	return memoryFilingCheck(record, evidence) === "passes";
 }
 
 /**

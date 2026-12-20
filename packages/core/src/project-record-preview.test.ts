@@ -8,6 +8,7 @@ import type {
 	CoordinatorScopeMembership,
 } from "./coordinator-store-contract.js";
 import { toJson } from "./db.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
 	FILING_EVIDENCE_MISSING,
 	type ProjectRecordEvidence,
@@ -75,10 +76,20 @@ function device(
 	};
 }
 
-/** Stores memories of `garden`. A memory from another device arrived by sync. */
+/**
+ * Stores memories of `garden`. A memory from another device arrived by sync. Without `source` a
+ * memory was written before names were recorded, and `identity` is its session's repository.
+ */
 function memories(
 	count: number,
-	opts: { scope: string; author?: string; remote?: string; chosen?: boolean },
+	opts: {
+		scope: string;
+		author?: string;
+		remote?: string;
+		chosen?: boolean;
+		identity?: string;
+		source?: string;
+	},
 ): void {
 	const received = opts.author !== undefined;
 	const sessionId = Number(
@@ -90,20 +101,26 @@ function memories(
 				opts.remote ?? null,
 				received ? "sync" : "user",
 				received ? "sync_replication" : "test",
-				opts.chosen ? toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" }) : null,
+				sessionMetadata(opts),
 			).lastInsertRowid,
 	);
 	for (let i = 0; i < count; i++) {
 		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at,
 			updated_at, rev, active, visibility, scope_id, origin_device_id, project, metadata_json)
-			VALUES (?, 'discovery', 'title', 'body', ?, ?, 1, 1, 'shared', ?, ?, 'garden', '{}')`).run(
+			VALUES (?, 'discovery', 'title', 'body', ?, ?, 1, 1, 'shared', ?, ?, 'garden', ?)`).run(
 			sessionId,
 			NOW,
 			NOW,
 			opts.scope,
 			opts.author ?? ADMIN,
+			toJson(opts.source ? { [PROJECT_NAME_SOURCE_METADATA_KEY]: opts.source } : {}),
 		);
 	}
+}
+
+function sessionMetadata(opts: { chosen?: boolean; identity?: string }): string | null {
+	if (opts.chosen) return toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" });
+	return opts.identity ? toJson({ [REPOSITORY_IDENTITY_METADATA_KEY]: opts.identity }) : null;
 }
 
 function team(teamId: string, identities: string[]): void {
@@ -326,24 +343,6 @@ describe("predicting what each device's refile and removal will do", () => {
 		expect(preview.retired_authors).toEqual({ devices: 1, memories: 1 });
 	});
 
-	it("applies the proposed record's filing check to memories other devices wrote", () => {
-		memories(1, { scope: "space-a", author: "laptop", chosen: true });
-		memories(1, {
-			scope: "space-a",
-			author: "laptop",
-			remote: "https://example.test/fork/garden.git",
-		});
-
-		const preview = previewProjectRecordChange(db, move, evidence(alsoInB("laptop")));
-
-		// The memory from the unapproved remote stays in A with its author.
-		expect(gains(preview)).toEqual([
-			["legacy", 1],
-			["studio", 1],
-		]);
-		expect(preview.unknown).toEqual([]);
-	});
-
 	it("counts a received memory without filing evidence as unknown", () => {
 		memories(1, { scope: "space-a", author: "laptop" });
 
@@ -360,7 +359,7 @@ describe("predicting what each device's refile and removal will do", () => {
 
 	it("counts the memories an approved remote brings into the same Space for its members", () => {
 		const remote = "example.test/team/garden";
-		memories(1, { scope: "local-default", remote: `https://${remote}.git` });
+		memories(1, { scope: "local-default", identity: `https://${remote}.git` });
 
 		const preview = previewProjectRecordChange(
 			db,
@@ -394,6 +393,37 @@ describe("predicting what each device's refile and removal will do", () => {
 		const preview = previewProjectRecordChange(db, move, evidence({ memberships }));
 
 		expect(preview.uncounted_devices.map((d) => d.device_id)).toEqual(["legacy", "studio"]);
+	});
+
+	it("previews an older memory by its session's repository identity, as the refile files it", () => {
+		const approved = "example.test/team/garden";
+		memories(1, { scope: "local-default", identity: `git@example.test:team/garden.git` });
+		memories(1, { scope: "local-default", remote: `https://${approved}.git` });
+		memories(1, { scope: "local-default", identity: "/home/dev/garden" });
+
+		const preview = previewProjectRecordChange(
+			db,
+			{ projectName: "garden", scopeId: "space-a", approvedRemotes: [approved] },
+			evidence(),
+		);
+
+		expect(preview.authors).toEqual([
+			{ device_id: ADMIN, name: ADMIN, memories: 1, status: "online" },
+		]);
+	});
+
+	// A folder name stays with its author, as the refile leaves it.
+	it("applies the proposed record's filing check to the name source a received copy recorded", () => {
+		memories(1, { scope: "space-a", author: "laptop", source: "chosen" });
+		memories(1, { scope: "space-a", author: "laptop", source: "folder" });
+
+		const preview = previewProjectRecordChange(db, move, evidence(alsoInB("laptop")));
+
+		expect(gains(preview)).toEqual([
+			["legacy", 1],
+			["studio", 1],
+		]);
+		expect(preview.unknown).toEqual([]);
 	});
 });
 

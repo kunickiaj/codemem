@@ -11,14 +11,27 @@ import { type CachedProjectSpace, readCachedProjectSpaces } from "./project-spac
 import { authorityId } from "./scope-membership-cache.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 
-/** Session metadata key for how its Project name was set. Only a chosen name is recorded. */
+/**
+ * Metadata key for how a Project name was set. A session records only "chosen". Each memory
+ * captured by this version records its own source, so a memory without one is older.
+ */
 export const PROJECT_NAME_SOURCE_METADATA_KEY = "project_name_source";
 
 /**
  * How a memory's Project name was set: chosen on purpose, derived from a Git remote, or derived
- * from a folder. Capture records only "chosen"; the other two are read from the session.
+ * from a folder. A session records only "chosen"; the other two are read from the session.
  */
 export type ProjectNameSource = "chosen" | "remote" | "folder";
+
+const NAME_SOURCES: readonly unknown[] = ["chosen", "remote", "folder"];
+
+/** A stored memory's filing evidence: its session's and the source the memory recorded. */
+export interface MemoryFilingEvidence extends SessionProjectEvidence {
+	memoryMetadataJson: string | null;
+}
+
+/** Whether a stored memory may file into a record's Space, or "unknown" without evidence. */
+export type MemoryFilingCheck = "passes" | "fails" | "unknown";
 
 export interface SessionProjectEvidence {
 	project: string | null;
@@ -97,7 +110,7 @@ export function sessionProjectNameSource(
 
 /** Whether a name set this way may file into the record's Space. */
 export function passesFilingCheck(
-	record: CachedProjectSpace,
+	record: Pick<CachedProjectSpace, "approvedRemotes">,
 	session: SessionProjectEvidence,
 	nameSource: ProjectNameSource,
 ): boolean {
@@ -105,6 +118,44 @@ export function passesFilingCheck(
 	if (nameSource === "folder") return false;
 	const remote = sessionRemote(session);
 	return remote !== null && record.approvedRemotes.includes(remote);
+}
+
+/**
+ * How a stored memory's name was set, or null for a memory written before this version recorded
+ * it. A session's recorded choice still counts.
+ */
+export function memoryNameSource(evidence: MemoryFilingEvidence): ProjectNameSource | null {
+	const recorded = parseMetadata(evidence.memoryMetadataJson)[PROJECT_NAME_SOURCE_METADATA_KEY];
+	if (NAME_SOURCES.includes(recorded)) return recorded as ProjectNameSource;
+	return parseMetadata(evidence.metadataJson)[PROJECT_NAME_SOURCE_METADATA_KEY] === "chosen"
+		? "chosen"
+		: null;
+}
+
+/**
+ * The remote a stored memory files by. An older memory has only its session's recorded
+ * repository identity, because capture leaves the `git_remote` column empty for some sessions
+ * that have a remote. Null for a missing or local-path identity.
+ */
+export function memoryRemote(evidence: MemoryFilingEvidence): string | null {
+	if (memoryNameSource(evidence)) return sessionRemote(evidence);
+	return approvedRemoteForm(repositoryIdentityFromMetadata(evidence.metadataJson));
+}
+
+/**
+ * The filing check for a memory already stored (ADR 0009 Decisions 5 and 8). A memory with a
+ * recorded source takes the capture check. An older one passes only when its session's repository
+ * identity is an approved remote, and is unknown without a remote identity.
+ */
+export function memoryFilingCheck(
+	record: Pick<CachedProjectSpace, "approvedRemotes">,
+	evidence: MemoryFilingEvidence,
+): MemoryFilingCheck {
+	const source = memoryNameSource(evidence);
+	if (source) return passesFilingCheck(record, evidence, source) ? "passes" : "fails";
+	const remote = memoryRemote(evidence);
+	if (!remote) return "unknown";
+	return record.approvedRemotes.includes(remote) ? "passes" : "fails";
 }
 
 /** The Spaces the configured groups record for this Project, among those this device is in. */

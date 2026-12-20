@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
 import { recordOpCopy } from "./memory-copy-provenance.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
 	projectSpaceCacheConfirmedAt,
 	readPendingProjectSpaceRemovals,
@@ -68,18 +69,30 @@ const failRefresh = () =>
 		throw new Error("coordinator unreachable");
 	});
 
-function session(project: string, metadataJson: string | null): number {
+function session(project: string, metadataJson: string | null, gitRemote: string | null = null) {
 	return Number(
 		db
-			.prepare(`INSERT INTO sessions(started_at, cwd, project, user, tool_version, metadata_json)
-				VALUES (?, '', ?, 'user', 'test', ?)`)
-			.run(STAMP, project, metadataJson).lastInsertRowid,
+			.prepare(`INSERT INTO sessions(started_at, cwd, project, git_remote, user, tool_version,
+				metadata_json) VALUES (?, '', ?, ?, 'user', 'test', ?)`)
+			.run(STAMP, project, gitRemote, metadataJson).lastInsertRowid,
 	);
 }
 
-/** A stored copy, with the op a sync would send it with. */
-function memory(key: string, opts: { project: string; origin: string; chosen?: boolean }) {
-	const sessionId = session(opts.project, opts.chosen ? CHOSEN : null);
+/** A stored copy, with the op a sync would send it with. Its name source is not recorded. */
+function memory(
+	key: string,
+	opts: {
+		project: string;
+		origin: string;
+		chosen?: boolean;
+		identity?: string;
+		gitRemote?: string;
+	},
+) {
+	const identity = opts.identity
+		? toJson({ [REPOSITORY_IDENTITY_METADATA_KEY]: opts.identity })
+		: null;
+	const sessionId = session(opts.project, opts.chosen ? CHOSEN : identity, opts.gitRemote);
 	const id = Number(
 		db
 			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
@@ -207,6 +220,30 @@ describe("the send rule in a coordinator Space", () => {
 		await recordProjects(RECORDS);
 		expect(sendable(ops)).toEqual(["key:received", "key:own-chosen"]);
 		expect(snapshotKeys().sort()).toEqual(["key:own-chosen", "key:received"]);
+	});
+
+	it("sends an older own copy only when its session's repository identity is approved", async () => {
+		const approved = "example.test/team/garden";
+		const ops = [
+			memory("key:identity", {
+				project: "garden",
+				origin: LOCAL,
+				identity: `https://${approved}.git`,
+			}),
+			memory("key:column", {
+				project: "garden",
+				origin: LOCAL,
+				gitRemote: `https://${approved}.git`,
+			}),
+		];
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE_A },
+			approvedRemotes: { garden: [approved] },
+		});
+
+		expect(sendable(ops)).toEqual(["key:identity"]);
 	});
 
 	it("holds every copy for a later pass while the records are not confirmed", async () => {
