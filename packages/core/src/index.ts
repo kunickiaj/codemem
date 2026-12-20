@@ -1691,15 +1691,6 @@ export {
 	executeShareProvisioning,
 	planShareProvisioning,
 } from "./share-provisioning.js";
-export {
-	cancelExpiredSpaceAttempt,
-	filteredOutMembers,
-	moveSpaceProject,
-	planSpaceProjects,
-	type SpaceProjectOutcome,
-	type SpaceProjectPlan,
-} from "./space-migration-admin.js";
-export { readSpaceMigrationSelection } from "./space-migration-selection.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export {
 	hasPendingSummaryDedupBackfill,
@@ -1773,6 +1764,7 @@ export {
 	getSyncDaemonPhase,
 	holdSelectedSpaces,
 	refreshCoordinatorForDaemon,
+	releaseSpaceMovePauses,
 	runSyncDaemon,
 	setSyncDaemonError,
 	setSyncDaemonOk,

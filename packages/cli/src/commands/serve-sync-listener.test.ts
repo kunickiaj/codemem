@@ -27,10 +27,7 @@ it("shares one listener limiter between the sync routes and the guarded server",
 	expect(options).toMatchObject({ hostname: "127.0.0.1", port: 7337, createServer });
 });
 
-it.each([
-	["Space migration", true, false],
-	["a test fixture", false, true],
-])("limits the listener to its Spaces only for %s", (_case, spaceMigration, narrowed) => {
+it("limits the listener to a test fixture's Spaces", () => {
 	const serverModule = {
 		createSyncListenerLimiter: vi.fn(() => ({ check: () => ({ allowed: true, retryAfterS: 0 }) })),
 		createSyncApp: vi.fn((_options: Record<string, unknown>) => ({ fetch: vi.fn() })),
@@ -40,7 +37,6 @@ it.each([
 		groupId: "group",
 		coordinatorUrl: "https://coordinator.example.test",
 		sourceScopeIds: new Set(["space"]),
-		...(spaceMigration && { spaceMigration: true as const }),
 	};
 
 	syncListenerOptions(
@@ -49,18 +45,15 @@ it.each([
 		{ syncHost: "127.0.0.1", syncPort: 7337, spaceMigrationSelection: selection },
 	);
 
-	// A Space migration names every older Space, so narrowing would put all sync on relay.
 	const app = serverModule.createSyncApp.mock.calls[0]?.[0] ?? {};
 	const server = serverModule.createGuardedSyncServer.mock.calls[0]?.[0];
-	expect("legacySourceOpsScopeIds" in app).toBe(narrowed);
-	expect("legacySourceScopeIds" in (server?.directNoise ?? {})).toBe(narrowed);
-	// Either way, the admin device serves the move's Project name to the other devices.
+	expect("legacySourceOpsScopeIds" in app).toBe(true);
+	expect("legacySourceScopeIds" in (server?.directNoise ?? {})).toBe(true);
 	expect(server?.directNoise.privateProjectAssignment).toBe(true);
-	expect(fixtureSourceScopeIds(selection)).toBe(narrowed ? selection.sourceScopeIds : undefined);
+	expect(fixtureSourceScopeIds(selection)).toBe(selection.sourceScopeIds);
 });
 
 it.each([
-	["Space migration", { spaceMigration: true as const }, true],
 	["a test fixture", {}, true],
 	["ordinary sync", undefined, false],
 ])("serves the Project name over relay for %s", (_case, kind, served) => {

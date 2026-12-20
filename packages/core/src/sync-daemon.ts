@@ -31,20 +31,13 @@ import {
 } from "./db.js";
 import {
 	pinLegacySourceTransport,
-	readCommittedAttachmentKeys,
-	stageLegacySourceHistoryRefresh,
+	releaseUncommittedLegacySourcePauses,
 } from "./legacy-source-history-store.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
 import * as schema from "./schema.js";
 import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import type { SecretScanner } from "./secret-scanner.js";
-import {
-	advanceSpaceMigrationDevice,
-	type RelayAssignmentRoute,
-} from "./space-migration-device.js";
-import { restampAllCommittedNamedAttachments } from "./space-migration-restamp.js";
-import { markSpaceMigrationParticipation } from "./space-migration-selection.js";
 import { advertiseMdns, mdnsEnabled } from "./sync-discovery.js";
 import { buildBaseUrl } from "./sync-http-client.js";
 import { DeviceIdentityError, ensureDeviceIdentity } from "./sync-identity.js";
@@ -55,7 +48,6 @@ import type {
 	SyncReachabilityMaintenance,
 	SyncReachabilityOptions,
 } from "./sync-reachability-pass.js";
-import { recordScopeReassignment } from "./sync-replication.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -252,22 +244,22 @@ export interface CoordinatorDaemonRefresh {
 	peers: Record<string, unknown>[] | null;
 }
 
-/**
- * A test fixture pins its Spaces to the fixture transport. Space migration only stages their
- * history for refresh, so ordinary direct and relay sync keep running for every peer.
- */
+/** A test fixture pins its Spaces to the fixture transport. */
 export function holdSelectedSpaces(db: Database, selection: SpaceMigrationSelection): void {
-	if (selection.spaceMigration) {
-		stageLegacySourceHistoryRefresh(db, selection.groupId, selection.sourceScopeIds);
-		markSpaceMigrationParticipation(selection);
-		return;
-	}
 	pinLegacySourceTransport(
 		db,
 		selection.coordinatorUrl,
 		selection.groupId,
 		selection.sourceScopeIds,
 	);
+}
+
+/**
+ * Releases the pauses a 0.51 Space move left on this device, unless a test fixture pins its
+ * Spaces on purpose. Startup, each daemon tick and `sync once` call this.
+ */
+export function releaseSpaceMovePauses(db: Database, selection?: SpaceMigrationSelection): void {
+	if (!selection) releaseUncommittedLegacySourcePauses(db);
 }
 
 export async function refreshCoordinatorForDaemon(
@@ -277,14 +269,10 @@ export async function refreshCoordinatorForDaemon(
 	spaceMigrationSelection?: SpaceMigrationSelection,
 ): Promise<CoordinatorDaemonRefresh> {
 	const config = readCoordinatorSyncConfig();
+	releaseSpaceMovePauses(db, spaceMigrationSelection);
 	if (spaceMigrationSelection) {
 		holdSelectedSpaces(db, spaceMigrationSelection);
-		// Turning Space migration off stops taking part in moves, below. The ordinary refresh
-		// keeps presence current and releases the pinned Spaces' history holds.
-		if (
-			!spaceMigrationSelection.spaceMigration &&
-			!sameSpaceMigrationSelection(spaceMigrationSelection, config.spaceMigrationSelection, config)
-		)
+		if (!sameSpaceMigrationSelection(spaceMigrationSelection, config.spaceMigrationSelection))
 			return { refreshed: false, peers: null };
 	}
 	// Every refresh rereads the settings, so a coordinator added since startup is recorded
@@ -334,16 +322,7 @@ async function refreshPresenceAndMemberships(
 function sameSpaceMigrationSelection(
 	expected: SpaceMigrationSelection,
 	actual?: SpaceMigrationSelection,
-	config = readCoordinatorSyncConfig(),
 ): boolean {
-	// Space migration picks its Spaces at startup. The current settings must still allow it.
-	if (expected.spaceMigration)
-		return (
-			config.syncSpaceMigrationEnabled === true &&
-			config.syncCoordinatorUrl === expected.coordinatorUrl &&
-			config.syncCoordinatorGroups.length === 1 &&
-			config.syncCoordinatorGroups[0] === expected.groupId
-		);
 	return (
 		!!actual &&
 		actual.coordinatorUrl === expected.coordinatorUrl &&
@@ -538,8 +517,7 @@ export function namedAttachmentRoute(
 	route: SyncReachabilityOptions | undefined,
 	selection?: SpaceMigrationSelection,
 ) {
-	// Space migration leaves routing alone. Every transport already applies the stored Space pins.
-	if (!selection || !route || selection.spaceMigration) return route;
+	if (!selection || !route) return route;
 	// The durable source pin now guards the ordinary direct pass. A relay
 	// placeholder must not suppress that pass when the fixture runs without relay.
 	return route.relay ? { ...route, legacySourceScopeIds: selection.sourceScopeIds } : undefined;
@@ -705,98 +683,25 @@ export function createSerializedDaemonTickRunner(
 	};
 }
 
-/** The selection this device still takes part in. Space migration stops once its setting is off. */
-export function participatingSelection(
-	selection?: SpaceMigrationSelection,
-	config = readCoordinatorSyncConfig(),
-): SpaceMigrationSelection | undefined {
-	if (!selection?.spaceMigration) return selection;
-	return sameSpaceMigrationSelection(selection, undefined, config) ? selection : undefined;
-}
-
-/**
- * What a tick does after the coordinator refresh. Space migration runs alongside the ordinary
- * Project restamping, which also finishes boundary moves and files new local memories. Only a
- * test fixture's selection replaces it.
- */
-export function coordinatorPhaseSteps(selection?: SpaceMigrationSelection): {
-	restamp: boolean;
-	advance: boolean;
-} {
-	if (!selection) return { restamp: true, advance: false };
-	return { restamp: selection.spaceMigration === true, advance: true };
-}
-
-/** The relay channel a Space move's device uses to fetch the Project name from the admin device. */
-function relayAssignmentRoute(
-	reachability: SyncDaemonReachability | undefined,
-): RelayAssignmentRoute | undefined {
-	if (!reachability) return undefined;
-	return async (db, peerDeviceId) => {
-		const route = await tickReachability(reachability)?.forPeer(db, peerDeviceId);
-		if (!route?.relay) return undefined;
-		// Loaded on demand, like the relay passes, so a direct-only device never loads relay code.
-		const { isRelayPeerClient } = await import("./relay-peer-client.js");
-		if (!isRelayPeerClient(route.relay)) return undefined;
-		return { relay: route.relay, logicalOrigin: route.logicalOrigin };
-	};
-}
-
 async function runCoordinatorPhase(
 	context: SyncDaemonTickContext,
 	onAfterCoordinatorRefresh?: SyncDaemonTickCallback,
 	spaceMigrationSelection?: SpaceMigrationSelection,
-	relayRoute?: RelayAssignmentRoute,
 ) {
 	const { db, dbPath, keysDir } = context;
 	let peers: Record<string, unknown>[] | null = null;
-	let refreshed = false;
 	try {
-		({ peers, refreshed } = await refreshCoordinatorForDaemon(
-			db,
-			dbPath,
-			keysDir,
-			spaceMigrationSelection,
-		));
+		({ peers } = await refreshCoordinatorForDaemon(db, dbPath, keysDir, spaceMigrationSelection));
 	} catch {
 		// Leave the peer snapshot empty so the stale-peer preflight can read it itself.
 	}
 	try {
-		const selection = participatingSelection(spaceMigrationSelection);
-		const steps = coordinatorPhaseSteps(selection);
-		// The move's acknowledgment goes first, so a restamp failure can't hold up a paused Space.
-		if (selection && steps.advance && refreshed)
-			await advanceSpaceMigrationDevice({ ...context, relayRoute }, selection);
-		if (steps.restamp) await restampDeviceProjects(context);
 		await onAfterCoordinatorRefresh?.(context);
 		return { peers, callbackFailed: false };
 	} catch (error) {
 		reportSyncDaemonError(db, error, { prefix: "daemon tick callback failed" });
 		return { peers, callbackFailed: true };
 	}
-}
-
-async function restampDeviceProjects(context: SyncDaemonTickContext) {
-	if (getSyncDaemonPhase(context.db) === "needs_attention") return;
-	await restampNamedProjects(context.db);
-}
-
-/** File rows from moved Spaces, including late arrivals, under their committed Projects. */
-async function restampNamedProjects(db: Database) {
-	if (!readCommittedAttachmentKeys(db).length) return;
-	const deviceId = db
-		.prepare<[], string>("SELECT device_id FROM sync_device LIMIT 1")
-		.pluck()
-		.get();
-	if (!deviceId) return;
-	const { repaired } = await restampAllCommittedNamedAttachments(
-		{ db, deviceId },
-		recordScopeReassignment,
-	);
-	if (repaired > 0)
-		process.stderr.write(
-			`[codemem] sync: removed ${repaired} duplicate Space ${repaired === 1 ? "copy" : "copies"} of moved Project memories\n`,
-		);
 }
 
 /**
@@ -823,7 +728,6 @@ export async function runTickOnce(
 				{ db, dbPath, keysDir: resolvedKeysDir },
 				onAfterCoordinatorRefresh,
 				spaceMigrationSelection,
-				relayAssignmentRoute(reachability),
 			);
 		const { peers, callbackFailed } = await (runCoordinatorRefresh
 			? runCoordinatorRefresh(phase)

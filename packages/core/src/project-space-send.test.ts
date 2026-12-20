@@ -7,7 +7,12 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
+import {
+	legacySourceTransportScopes,
+	readLegacySourceHistoryState,
+} from "./legacy-source-history-store.js";
 import { recordOpCopy } from "./memory-copy-provenance.js";
+import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
 	projectSpaceCacheConfirmedAt,
@@ -22,11 +27,18 @@ import {
 } from "./project-space-sync-refresh.js";
 import {
 	confirmTestProjectSpaces,
+	installTestCommittedSpaceMove,
+	installTestPendingSpaceMove,
 	type TestProjectSpaceChange,
 } from "./project-space-test-fixtures.js";
-import { authorityId } from "./scope-membership-cache.js";
-import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { listProjectSplitReviewItems } from "./project-split-review.js";
+import { authorityId, refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
+import {
+	recordTestLocalIdentity,
+	refreshTestScopeRows,
+} from "./scope-membership-cache-test-fixtures.js";
 import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { releaseSpaceMovePauses } from "./sync-daemon.js";
 import {
 	applyReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
@@ -146,9 +158,7 @@ beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "codemem-project-space-send-"));
 	db = new Database(":memory:");
 	initTestSchema(db);
-	db.prepare(
-		"INSERT INTO sync_device(device_id, public_key, fingerprint, created_at) VALUES (?, ?, 'fp', ?)",
-	).run(LOCAL, CANONICAL_PUBLIC_KEY, STAMP);
+	recordTestLocalIdentity(db, LOCAL);
 	for (const scopeId of [SPACE_A, SPACE_B]) {
 		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
 			group_id, membership_epoch, status, created_at, updated_at)
@@ -627,5 +637,146 @@ describe("a held arrival after a failed refresh", () => {
 		expect(applyReplicationOps(db, [op], LOCAL).errors).toHaveLength(1);
 		await refreshRequestedProjectSpaces(db, options);
 		expect(lastAttempt()).not.toBe(failedAt);
+	});
+});
+
+describe("a Project a 0.51 Space move committed, with its record in the old Space", () => {
+	beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date(STAMP) }));
+	afterEach(() => vi.useRealTimers());
+
+	let destination: string;
+	beforeEach(async () => {
+		destination = installTestCommittedSpaceMove(db, {
+			groupId: GROUP,
+			sourceScopeId: SPACE_A,
+			projectName: "garden",
+			deviceId: LOCAL,
+		});
+		// The move's destination is a Project this device holds, and the peer is not in.
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+			group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, 'garden', 'managed_project', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
+			destination,
+			GROUP,
+			STAMP,
+			STAMP,
+		);
+		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+			updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(destination, LOCAL, STAMP);
+		await refreshTestScopeRows(db, {}, { keysDir: join(dir, "keys") });
+		await recordProjects({ garden: SPACE_A });
+	});
+
+	it("sends a copy where the record puts it, to a peer outside the move's destination", () => {
+		const { received } = seedCopies();
+		expect(sendable([received])).toEqual(["key:received"]);
+	});
+
+	it("files an arrival in the record's Space, not the move's destination", () => {
+		const op = upsertOp("key:arrival", "garden", PEER);
+		expect(applyReplicationOps(db, [op], LOCAL)).toMatchObject({ applied: 1, errors: [] });
+		const scopes = db.prepare("SELECT scope_id FROM memory_items WHERE import_key = ?").pluck();
+		expect(scopes.all("key:arrival")).toEqual([SPACE_A]);
+		expect(scopes.all("key:arrival")).not.toContain(destination);
+	});
+
+	it("holds an arrival of a Project with no record, by the record rule", () => {
+		const op = upsertOp("key:no-record", "orchard", PEER);
+		expect(applyReplicationOps(db, [op], LOCAL)).toMatchObject({
+			applied: 0,
+			errors: [recheck(op)],
+		});
+	});
+});
+
+describe("a Space a 0.51 move paused while it waited for confirmations", () => {
+	beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date(STAMP) }));
+	afterEach(() => vi.useRealTimers());
+
+	beforeEach(async () => {
+		installTestPendingSpaceMove(db, {
+			groupId: GROUP,
+			sourceScopeId: SPACE_A,
+			projectName: "garden",
+			deviceId: LOCAL,
+			coordinatorId: "coordinator-1",
+		});
+		// A move this device committed before the upgrade, out of another Space.
+		installTestCommittedSpaceMove(db, {
+			groupId: GROUP,
+			sourceScopeId: SPACE_B,
+			projectName: "meadow",
+			deviceId: LOCAL,
+		});
+		await recordProjects(RECORDS);
+	});
+
+	it("is released on upgrade, then sends and accepts only what the records allow", () => {
+		const ops = Object.values(seedCopies());
+		// What 0.51 left behind: every copy in the Space is held, and snapshots are paused.
+		expect(sendable(ops)).toEqual([]);
+		expect(() => snapshotKeys()).toThrow(TransferPausedError);
+
+		releaseSpaceMovePauses(db);
+
+		expect(legacySourceTransportScopes(db)?.size ?? 0).toBe(0);
+		expect(readLegacySourceHistoryState(db, SPACE_A).kind).toBe("installed");
+		expect(sendable(ops)).toEqual(["key:received", "key:own-chosen"]);
+		expect(snapshotKeys().sort()).toEqual(["key:own-chosen", "key:received"]);
+		const arrival = upsertOp("key:arrival", "garden", PEER);
+		const unrecorded = upsertOp("key:no-record", "orchard", PEER);
+		expect(applyReplicationOps(db, [arrival, unrecorded], LOCAL)).toMatchObject({
+			applied: 1,
+			errors: [recheck(unrecorded)],
+		});
+		// The committed move keeps its Project name, which the split review suggests from.
+		expect(readCommittedSpaceAttachments(db, SPACE_B).map((move) => move.projectName)).toEqual([
+			"meadow",
+		]);
+	});
+});
+
+describe("a Space move this device committed before the upgrade", () => {
+	it("keeps its Project name and review suggestion through a coordinator refresh that fails", async () => {
+		const destination = installTestCommittedSpaceMove(db, {
+			groupId: GROUP,
+			sourceScopeId: SPACE_B,
+			projectName: "meadow",
+			deviceId: LOCAL,
+		});
+		// meadow is split: one memory in Space A, one in the Space the move left.
+		memory("key:meadow-a", { project: "meadow", origin: LOCAL });
+		db.prepare("UPDATE memory_items SET scope_id = ? WHERE import_key = 'key:meadow-a'").run(
+			SPACE_A,
+		);
+		memory("key:meadow-b", { project: "meadow", origin: LOCAL });
+		db.prepare("UPDATE memory_items SET scope_id = ? WHERE import_key = 'key:meadow-b'").run(
+			SPACE_B,
+		);
+		await recordProjects({});
+		releaseSpaceMovePauses(db);
+		const suggested = () =>
+			listProjectSplitReviewItems(db).find((item) => item.project_name === "meadow");
+		expect(suggested()).toMatchObject({
+			suggested_scope_id: destination,
+			suggestion_source: "committed_move",
+		});
+		vi.stubGlobal("fetch", async () => {
+			throw new Error("coordinator unreachable");
+		});
+		try {
+			await refreshConfiguredScopeMembershipCache(db, undefined, { keysDir: join(dir, "keys") });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+
+		expect(readLegacySourceHistoryState(db, SPACE_B).kind).toBe("installed");
+		expect(readCommittedSpaceAttachments(db, SPACE_B).map((move) => move.projectName)).toEqual([
+			"meadow",
+		]);
+		expect(suggested()).toMatchObject({
+			suggested_scope_id: destination,
+			suggestion_source: "committed_move",
+		});
 	});
 });

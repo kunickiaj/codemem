@@ -13,22 +13,22 @@ import { columnExists, connect } from "./db.js";
 import {
 	installAuthoritativeLegacySourceHistory,
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+	legacySourceTransportScopes,
 	readLegacySourceHistoryState,
 } from "./legacy-source-history-store.js";
 import {
 	getOrCreateOpaqueProjectAssignment,
 	readPrivateProjectAssignment,
 } from "./opaque-project-assignment.js";
+import { installTestPendingSpaceMove } from "./project-space-test-fixtures.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { recordRetiredDeviceAliases } from "./retired-device-aliases.js";
 import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import { recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
 import {
-	coordinatorPhaseSteps,
 	createSerializedDaemonTickRunner,
 	getSyncDaemonPhase,
 	namedAttachmentRoute,
-	participatingSelection,
 	refreshCoordinatorForDaemon,
 	refreshCoordinatorPresenceForDaemon,
 	resolveSyncDaemonKeysDir,
@@ -76,28 +76,12 @@ it("requires an explicit fixture gate and a single coordinator group", () => {
 	}
 });
 
-it("turns on Space migration only with the exact setting and never beside a test fixture", () => {
-	const base = { ...namedFixtureConfig, sync_test_named_source_scope: undefined };
-	try {
-		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", undefined);
-		expect(parseSyncConfig({ ...base, sync_space_migration: "on" }).syncSpaceMigrationEnabled).toBe(
-			true,
-		);
-		for (const value of [undefined, "off", "report", "true"])
-			expect(
-				parseSyncConfig({ ...base, sync_space_migration: value }).syncSpaceMigrationEnabled,
-			).toBe(false);
-		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
-		expect(
-			parseSyncConfig({ ...namedFixtureConfig, sync_space_migration: "on" })
-				.syncSpaceMigrationEnabled,
-		).toBe(false);
-	} finally {
-		vi.unstubAllEnvs();
-	}
+it("ignores the released sync_space_migration setting", () => {
+	const parsed = parseSyncConfig({ ...namedFixtureConfig, sync_space_migration: "on" });
+	expect(parsed).not.toHaveProperty("syncSpaceMigrationEnabled");
 });
 
-it("keeps the ordinary route for Space migration and narrows only a test fixture to relay", () => {
+it("narrows a test fixture's route to relay", () => {
 	const route = { scopeId: "space", relay: {} } as unknown as Parameters<
 		typeof namedAttachmentRoute
 	>[0];
@@ -107,11 +91,10 @@ it("keeps the ordinary route for Space migration and narrows only a test fixture
 		coordinatorUrl: "https://coordinator.example.test",
 		sourceScopeIds,
 	};
-	expect(namedAttachmentRoute(route, { ...base, spaceMigration: true })).toBe(route);
 	expect(namedAttachmentRoute(route, base)).toMatchObject({ legacySourceScopeIds: sourceScopeIds });
 });
 
-it("installs a private assignment during the normal tick and keeps the source paused", async () => {
+it("keeps a prepared move paused and no longer installs its Project name in a tick", async () => {
 	await resetReachabilityMocks();
 	const dir = mkdtempSync(join(tmpdir(), "named-assignment-daemon-"));
 	const dbPath = join(dir, "local.sqlite");
@@ -197,7 +180,8 @@ it("installs a private assignment during the normal tick and keeps the source pa
 		expect(stateBeforeInstall?.kind).toBe("history_required");
 		expect(readLegacySourceHistoryState(db, key.sourceScopeId).kind).toBe("prepared");
 		expect(db.prepare("SELECT last_error FROM sync_daemon_state").pluck().get()).toBeNull();
-		expect(readPrivateProjectAssignment(db, key)?.projectName).toBe("Fixture");
+		// The device step that acknowledged the move and fetched the name is gone (ADR 0009).
+		expect(readPrivateProjectAssignment(db, key)).toBeNull();
 		expect(db.prepare("SELECT count(*) FROM replication_ops").pluck().get()).toBe(0);
 		expect(runSyncPass).toHaveBeenCalledWith(
 			expect.any(Database),
@@ -210,6 +194,43 @@ it("installs a private assignment during the normal tick and keeps the source pa
 		configMock.mockReset();
 		if (previousConfig) configMock.mockImplementation(previousConfig);
 		vi.restoreAllMocks();
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("releases a pending 0.51 move's pause in the first tick after the upgrade", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pending-move-daemon-"));
+	const dbPath = join(dir, "local.sqlite");
+	const db = new Database(dbPath);
+	const configMock = vi.mocked(readCoordinatorSyncConfig);
+	const previousConfig = configMock.getMockImplementation();
+	try {
+		configMock.mockReturnValue(
+			parseSyncConfig({ ...namedFixtureConfig, sync_test_named_source_scope: undefined }),
+		);
+		initTestSchema(db);
+		recordTestLocalIdentity(db, "local-device");
+		installTestPendingSpaceMove(db, {
+			groupId: "fixture-group",
+			sourceScopeId: "paused-space",
+			projectName: "garden",
+			deviceId: "local-device",
+			coordinatorId: "https://coordinator.example.test",
+		});
+		// The pin waits for a fresh coordinator history, which this device no longer reads.
+		expect(readLegacySourceHistoryState(db, "paused-space").kind).toBe("history_required");
+		expect([...(legacySourceTransportScopes(db) ?? [])]).toEqual(["paused-space"]);
+
+		await refreshCoordinatorForDaemon(db, dbPath, join(dir, "keys"));
+
+		expect(legacySourceTransportScopes(db)?.size ?? 0).toBe(0);
+		expect(readLegacySourceHistoryState(db, "paused-space").kind).toBe("installed");
+		// The device drops the move it can't confirm and records no outcome of its own for it.
+		expect(db.prepare("SELECT state FROM legacy_source_cutoff_attempts").pluck().all()).toEqual([]);
+	} finally {
+		configMock.mockReset();
+		if (previousConfig) configMock.mockImplementation(previousConfig);
 		db.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -875,63 +896,6 @@ describe("runSyncDaemon identity recovery", () => {
 			await daemon;
 			rmSync(tempDir, { recursive: true, force: true });
 		}
-	});
-});
-
-it("keeps ordinary Project restamping running during Space migration", () => {
-	const base = {
-		groupId: "team",
-		coordinatorUrl: "https://coord",
-		sourceScopeIds: new Set(["space"]),
-	};
-	expect(coordinatorPhaseSteps()).toEqual({ restamp: true, advance: false });
-	expect(coordinatorPhaseSteps({ ...base, spaceMigration: true })).toEqual({
-		restamp: true,
-		advance: true,
-	});
-	expect(coordinatorPhaseSteps(base)).toEqual({ restamp: false, advance: true });
-});
-
-describe("Space migration in the coordinator refresh", () => {
-	let db: InstanceType<typeof Database>;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		db = new Database(":memory:");
-		initTestSchema(db);
-	});
-
-	afterEach(() => {
-		db.close();
-	});
-
-	it("keeps refreshing after Space migration is switched off, without taking part in moves", async () => {
-		const { coordinatorEnabled, readCoordinatorSyncConfig, registerCoordinatorPresence } =
-			await import("./coordinator-runtime.js");
-		const config = {
-			syncCoordinatorUrl: "https://coord",
-			syncCoordinatorGroups: ["team"],
-			syncSpaceMigrationEnabled: false,
-		};
-		vi.mocked(coordinatorEnabled).mockReturnValue(true);
-		vi.mocked(readCoordinatorSyncConfig).mockReturnValue(config as never);
-		const selection = {
-			groupId: "team",
-			coordinatorUrl: "https://coord",
-			sourceScopeIds: new Set(["space"]),
-			spaceMigration: true as const,
-		};
-
-		expect(await refreshCoordinatorForDaemon(db, ":memory:", "/tmp/keys", selection)).toMatchObject(
-			{
-				refreshed: true,
-			},
-		);
-		expect(registerCoordinatorPresence).toHaveBeenCalledTimes(1);
-		expect(participatingSelection(selection, config as never)).toBeUndefined();
-		expect(
-			participatingSelection(selection, { ...config, syncSpaceMigrationEnabled: true } as never),
-		).toBe(selection);
 	});
 });
 

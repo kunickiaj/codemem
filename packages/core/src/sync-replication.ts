@@ -95,7 +95,6 @@ import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
-import { arrivalDestination, committedNamedDestination } from "./space-migration-restamp.js";
 import { SyncEntryTooLargeError, syncEntryBytes } from "./sync-entry-size.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
@@ -3083,8 +3082,6 @@ function storedCopyRefusal(
 	}
 	if (!syncProjectAllowed(db, copy.project, peerDeviceId))
 		return { reason: "project_filter", project: copy.project };
-	if (movedProjectWithholds(db, copy, peerDeviceId))
-		return { reason: "scope_filter", scope_id: copy.scopeId };
 	return projectSpaceCopyRefusal(db, copy, projectSpaces);
 }
 
@@ -3106,41 +3103,6 @@ function projectSpaceCopyRefusal(
 		scope_id: copy.scopeId,
 		projectMoveHeld: refusal === "unconfirmed",
 	};
-}
-
-/**
- * Once a Project of an older Space has moved, a copy still filed under the Space goes only to
- * that Project's members. Someone later removed from the Project stops receiving it this way too.
- * A copy whose memory and session name different Projects needs a peer in every moved one,
- * because the name sent depends on which payload carries it.
- */
-function movedProjectWithholds(
-	db: Database,
-	copy: StoredMemoryCopy,
-	peerDeviceId: string | null,
-): boolean {
-	const destinations = copyProjectNames(db, copy)
-		.map((name) => committedNamedDestination(db, copy.scopeId, name))
-		.filter((scopeId): scopeId is string => scopeId !== null);
-	if (!destinations.length) return false;
-	const peerId = cleanText(peerDeviceId);
-	if (!peerId) return true;
-	return destinations.some((scopeId) => !peerHoldsScopeAccess(db, scopeId, peerId));
-}
-
-/** Every Project name a copy can be sent under: its payload's, the memory's, and its session's. */
-function copyProjectNames(db: Database, copy: StoredMemoryCopy): Array<string | null> {
-	const stored = db
-		.prepare<[number], { memory: string | null; session: string | null }>(
-			`SELECT m.project AS memory, s.project AS session FROM memory_items m
-			LEFT JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`,
-		)
-		.get(copy.memoryId);
-	const payload = typeof copy.payload.project === "string" ? copy.payload.project : null;
-	const names = [payload, copy.project ?? null, stored?.memory ?? null, stored?.session ?? null];
-	// A copy with no name at all belongs to the Unassigned Project.
-	const named = [...new Set(names.filter((name): name is string => !!name?.trim()))];
-	return named.length ? named : [null];
 }
 
 function recordOutboundRefusal(
@@ -5596,23 +5558,9 @@ function inboundCopyPredicate(
 	return kept.length ? and(byKey, notInArray(schema.memoryItems.id, [...kept])) : byKey;
 }
 
-/**
- * A late arrival under an older Space goes to its committed named Project. `kept` are the
- * copies the sender may not change, which never decide where its op goes.
- */
-function inboundWriteScope(
-	db: Database,
-	localDeviceId: string,
-	move: MoveArrivalPlan | null,
-	op: ReplicationOp,
-	project?: unknown,
-	kept: readonly number[] = [],
-): string | null {
-	if (move) return move.scopeId;
-	const opScopeId = cleanText(op.scope_id);
-	const name = arrivalProjectName(db, op, project, kept);
-	const store = { db, deviceId: localDeviceId };
-	return arrivalDestination(store, opScopeId, op.entity_id, name) ?? opScopeId;
+/** An arrival goes to the Space it names, or where a boundary move's plan files it. */
+function inboundWriteScope(move: MoveArrivalPlan | null, op: ReplicationOp): string | null {
+	return move ? move.scopeId : cleanText(op.scope_id);
 }
 
 function storedMemoryProject(db: Database, memoryId: number): unknown {
@@ -5643,32 +5591,6 @@ function arrivalProjectName(
 			.all(op.entity_id) as number[]
 	).find((id) => !kept.includes(id));
 	return stored === undefined ? payloadProject : storedMemoryProject(db, stored);
-}
-
-/** Records a refused arrival as handled, so the cursor moves past it and no pass retries it. */
-function skipRefusedNamedArrival(
-	db: Database,
-	d: ReturnType<typeof drizzle>,
-	op: ReplicationOp,
-	{
-		move,
-		localDeviceId,
-		options,
-		kept,
-	}: {
-		move: MoveArrivalPlan | null;
-		localDeviceId: string;
-		options: ApplyReplicationOpsOptions;
-		kept: readonly number[];
-	},
-): boolean {
-	if (move) return false;
-	const refusal = namedArrivalRefusal(db, op, localDeviceId, options, kept);
-	if (!refusal) return false;
-	// A withdrawn Project's ops stay unrecorded, as on the withdrawn-scope path, so a resume
-	// can apply them. A sender's refusal is final.
-	if (refusal === "sender") insertReplicationOpRow(d, op);
-	return true;
 }
 
 /** One batch's Project records, keyed by the batch's own query handle. */
@@ -5703,53 +5625,6 @@ function projectSpaceArrivalRefused(
 	if (refusal !== "unrecorded" || !rules) return false;
 	settleArrivalRefusal(db, rules, op.op_id);
 	return true;
-}
-
-/**
- * Whether an op would land in a moved Project that this device withdrew from, or that its sender
- * isn't a member of, such as someone removed from the Project who is still in its Space. Such an
- * op is skipped here.
- */
-function namedArrivalRefusal(
-	db: Database,
-	op: ReplicationOp,
-	localDeviceId: string,
-	options: ApplyReplicationOpsOptions,
-	kept: readonly number[],
-): "withdrawn" | "sender" | null {
-	if (op.entity_type !== "memory_item" || (op.op_type !== "upsert" && op.op_type !== "delete"))
-		return null;
-	const opScopeId = cleanText(op.scope_id);
-	const name = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project, kept);
-	const store = { db, deviceId: localDeviceId };
-	const destination = arrivalDestination(store, opScopeId, op.entity_id, name);
-	if (!destination || destination === opScopeId) return null;
-	// Withdrawing keeps coordinator membership, so it is checked here, not by the assignment.
-	if (isProjectScopeWithdrawn(db, destination)) return "withdrawn";
-	const validation = options.inboundScopeValidation;
-	const sender = cleanText(
-		validation?.peerDeviceId ?? options.activityPeerDeviceId ?? op.device_id,
-	);
-	if (!sender || sender === localDeviceId) return null;
-	return peerHoldsScopeAccess(db, destination, sender, validation?.pinnedFingerprint)
-		? null
-		: "sender";
-}
-
-/**
- * Whether a peer holds effective authorization for this scope: a retained coordinator proof
- * for its pinned key, the same check a pushing peer must pass. Cached membership alone is not
- * enough.
- */
-export function peerHoldsScopeAccess(
-	db: Database,
-	scopeId: string,
-	peerId: string,
-	pinnedFingerprint?: string,
-): boolean {
-	const binding = admittedSenderKey(db, peerId, pinnedFingerprint);
-	if (!binding) return false;
-	return inboundSenderScopeFailure(db, scopeId, { deviceId: peerId, binding }) === null;
 }
 
 function moveAppliesIncoming(move: MoveArrivalPlan | null): boolean {
@@ -6312,7 +6187,7 @@ function inboundApplyTarget(
 		move,
 		kept: move ? [] : untouchedCopyIds(db, op, inboundSender(options), localDeviceId),
 	};
-	requireInboundWriteScope(db, op, localDeviceId, target, options.requiredInboundWriteScope);
+	requireInboundWriteScope(op, target.move, options.requiredInboundWriteScope);
 	return target;
 }
 
@@ -6326,21 +6201,12 @@ function inboundApplyMovePlan(
 }
 
 function requireInboundWriteScope(
-	db: Database,
 	op: ReplicationOp,
-	localDeviceId: string,
-	{ move, kept }: ReturnType<typeof inboundApplyTarget>,
+	move: MoveArrivalPlan | null,
 	scopeId: string | undefined,
 ) {
 	if (scopeId === undefined) return;
-	const destination = inboundWriteScope(
-		db,
-		localDeviceId,
-		move,
-		op,
-		parsePayload(op.payload_json)?.project,
-		kept,
-	);
+	const destination = inboundWriteScope(move, op);
 	if (op.scope_id !== scopeId || destination !== scopeId) throw new TransferPausedError(scopeId);
 }
 
@@ -6391,8 +6257,7 @@ function applyReplicationOpsInternal(
 				const { move, kept } = inboundApplyTarget(db, op, options, localDeviceId, receiptPlan);
 				if (
 					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
-					refuseOrKeepInboundMove(db, d, op, { move, kept }, queueVectorDelete) ||
-					skipRefusedNamedArrival(db, d, op, { move, localDeviceId, options, kept })
+					refuseOrKeepInboundMove(db, d, op, { move, kept }, queueVectorDelete)
 				) {
 					result.skipped++;
 					continue;
@@ -6569,7 +6434,7 @@ function applyReplicationOpsInternal(
 								files_modified: toJsonNullable(payload.files_modified),
 								user_prompt_id: payload.user_prompt_id,
 								prompt_number: payload.prompt_number,
-								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op, payload.project, kept)}, ${schema.memoryItems.scope_id})`,
+								scope_id: sql`COALESCE(${inboundWriteScope(move, op)}, ${schema.memoryItems.scope_id})`,
 								// Backfill project on existing rows when the inbound
 								// payload carries it; preserve the existing value when
 								// the sender (older code) omitted the field.
@@ -6639,7 +6504,7 @@ function applyReplicationOpsInternal(
 								files_modified: toJsonNullable(payload.files_modified),
 								user_prompt_id: payload.user_prompt_id,
 								prompt_number: payload.prompt_number,
-								scope_id: inboundWriteScope(db, localDeviceId, move, op, payload.project, kept),
+								scope_id: inboundWriteScope(move, op),
 								// Persist replicated project name so the Projects read
 								// model can surface this memory under its originating
 								// project identity without joining through sessions.
@@ -6704,7 +6569,7 @@ function applyReplicationOpsInternal(
 								rev: op.clock_rev,
 								updated_at: op.clock_updated_at,
 								metadata_json: toJson(deleteMetadata),
-								scope_id: sql`COALESCE(${inboundWriteScope(db, localDeviceId, move, op, undefined, kept)}, ${schema.memoryItems.scope_id})`,
+								scope_id: sql`COALESCE(${inboundWriteScope(move, op)}, ${schema.memoryItems.scope_id})`,
 							})
 							.where(eq(schema.memoryItems.id, existingForDelete.id))
 							.run();

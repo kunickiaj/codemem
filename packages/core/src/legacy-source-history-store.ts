@@ -13,6 +13,8 @@ const ATTEMPTS = "legacy_source_cutoff_attempts";
 const FENCES = "legacy_source_fences";
 const MISSING_HISTORY = "legacy_source_missing_history";
 const TRANSPORT_SOURCES = "legacy_source_transport_sources";
+/** Owned by opaque-project-assignment.ts, which imports this module. */
+const PRIVATE_ASSIGNMENTS = "legacy_source_private_assignments";
 
 /** Pin the fixture's transport rollout independently of its runtime settings. */
 export function pinLegacySourceTransport(
@@ -57,15 +59,31 @@ export function clearLegacySourceTransportPins(db: Database): number {
 	return db.prepare(`DELETE FROM ${TRANSPORT_SOURCES}`).run().changes;
 }
 
-/** The older Spaces of a group whose history this device has staged for refresh. */
-export function stagedLegacySourceIds(db: Database, groupId: string): Set<string> {
-	if (!tableExists(db, FENCES)) return new Set();
-	return new Set(
-		db
-			.prepare<[string], string>(`SELECT source_scope_id FROM ${FENCES} WHERE group_id = ?`)
-			.pluck()
-			.all(groupId),
-	);
+/**
+ * Releases every pause a 0.51 Space move left on this device. This device no longer confirms
+ * moves, so a move it has not committed can never finish here. Without this, a Space that a
+ * move paused before the upgrade would stay paused once no 0.51 device is left to cancel it.
+ *
+ * It drops the transport pins, each paused attempt with the Project name pulled for it, and the
+ * holds that wait for a fresh coordinator history. It writes no terminal state, because only the
+ * coordinator decides how a move ends, and this device no longer reads that history.
+ * Committed attempts, their Project names and the fences stay, so the split review can still
+ * suggest a committed move's destination. The Project records decide what this device sends
+ * and accepts in the released Spaces.
+ */
+export function releaseUncommittedLegacySourcePauses(db: Database): void {
+	if (!tableExists(db, FENCES)) return;
+	db.transaction(() => {
+		if (tableExists(db, TRANSPORT_SOURCES)) db.prepare(`DELETE FROM ${TRANSPORT_SOURCES}`).run();
+		if (tableExists(db, ATTEMPTS)) {
+			// The private names reference their attempts, so they go first.
+			if (tableExists(db, PRIVATE_ASSIGNMENTS))
+				db.prepare(`DELETE FROM ${PRIVATE_ASSIGNMENTS} WHERE attempt_id IN
+					(SELECT attempt_id FROM ${ATTEMPTS} WHERE state = 'paused')`).run();
+			db.prepare(`DELETE FROM ${ATTEMPTS} WHERE state = 'paused'`).run();
+		}
+		if (tableExists(db, MISSING_HISTORY)) db.prepare(`DELETE FROM ${MISSING_HISTORY}`).run();
+	}).immediate();
 }
 
 export function pinnedLegacySourceTransports(db: Database) {

@@ -145,56 +145,22 @@ anything, and on a filesystem without hard links it asks for a configured key in
 
 ### Move Spaces into Projects
 
-A move turns each Project inside an older Space into its own Project with the same people. Nobody gains
-access. A device that one of your devices already keeps a Project from, through its sync filters, stays out
-of that Project. Memories without a Project become the Space's own Unassigned Project. Private and deleted
-memories stay where they are.
+With a coordinator, each Project's record chooses the Space its memories file into. To move a Project
+that sits in more than one Space, run `codemem coordinator project review` on any device, then set the
+Project's record with `codemem coordinator project set` on the admin device. See
+[Choose a Project's Space](cli-reference.md#choose-a-projects-space).
 
-Moving is optional. Spaces stay supported, and a later release won't require a move
-([ADR 0008](adr/0008-spaces-are-the-visible-sharing-unit.md)).
+`codemem sync migration plan`, `move`, `cancel` and `refile` are gone, and devices ignore
+`"sync_space_migration": "on"`. A Project an earlier Space move committed shows in the review list with that
+move's destination as the suggested Space. Its memories stay where they are until you set its record. If a
+move was still waiting for devices to confirm when you upgraded, the upgraded device drops it and resumes
+syncing that Space when it starts, and each Project's record decides what it sends and accepts there. The
+coordinator can no longer commit that move once its 10-minute deadline passes. A device that still runs 0.51
+keeps the Space paused until you upgrade it too. A move the coordinator commits after this device upgrades
+isn't shown as `(moved)` on this device.
 
-Turn it on in three places:
-
-1. On the coordinator, set `CODEMEM_PROJECT_MOVES_ENABLED` to `true`. On Cloudflare it's a Worker variable in
-   `wrangler.jsonc`. For `codemem coordinator serve`, set it in the environment.
-2. On every device in the Space, add `"sync_space_migration": "on"` to the config and restart the Viewer.
-   Each device needs this Codemem version.
-3. Run the commands below on the admin device, the one with `sync_coordinator_admin_secret`.
-
-```fish
-codemem sync migration plan "Home"
-codemem sync migration move "Home"
-```
-
-`plan` lists the Space's Projects, how many shared memories each has, and which devices stay out. `move` moves
-each Project in turn. For each Project, `move` waits up to 10 minutes for every device in the Space to confirm.
-Sync keeps running while it waits. Devices confirm on their next sync, so keep them online. Each device fetches
-the new Project's name from the admin device over an encrypted connection, directly or through relay. If one
-doesn't confirm, `move` stops and says so. Run it again
-once that device syncs, or end the attempt:
-
-```fish
-codemem sync migration cancel "Home" --project garden
-```
-
-Use `--project <name>` or `--unassigned` to move or cancel one Project. Every device files its own copies under
-the new Project, including memories other devices wrote. A device that hasn't moved yet keeps sending under
-the Space, and the receiving devices file those memories under the Project.
-
-If some of a Project's memories landed in the wrong Space, move them before the Space moves. Run this on the
-device that wrote them:
-
-```fish
-codemem sync migration refile garden --from "Home" --to "Side Projects"
-```
-
-The memories then sync with the people in the Space you move them to.
-
-Before a device files any of its memories under a new Project for the first time, it writes a copy of its store
-next to the store, named after it with `.before-project-moves.sqlite` added. With the default store that's
-`~/.codemem/mem.sqlite.before-project-moves.sqlite`. Only your user can read it. The device writes it once and
-never deletes it, and it doesn't move memories if it can't write it. Delete it yourself once you're satisfied.
-Restoring it doesn't move any Project back.
+A device that upgraded from 0.51 keeps the store copy that earlier moves wrote next to the store, named after
+it with `.before-project-moves.sqlite` added. Delete it yourself once you're satisfied.
 
 ## Coordinator authentication and account-management upgrades
 

@@ -22,11 +22,6 @@ import type { CoordinatorStore } from "../../core/src/coordinator-store-contract
 import { D1CoordinatorStore, type D1DatabaseLike } from "../../core/src/d1-coordinator-store.js";
 import { directNoiseConnectionFactory } from "../../core/src/direct-noise-client.js";
 import { DIRECT_NOISE_LOGICAL_ORIGIN } from "../../core/src/direct-noise-upgrade.js";
-import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
-import {
-	installAuthoritativeLegacySourceHistory,
-	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
-} from "../../core/src/legacy-source-history-store.js";
 import {
 	managedOperationTarget,
 	pullManagedDirectOperations,
@@ -41,13 +36,8 @@ import {
 import { MANAGED_TRANSFER_MAX_WIRE_BYTES } from "../../core/src/managed-transfer-envelope.js";
 import type { ManagedTransferContext } from "../../core/src/managed-transfer-permission-contract.js";
 import { verifyAuthenticatedMemorySource } from "../../core/src/memory-source-identity.js";
-import {
-	getOrCreateOpaqueProjectAssignment,
-	persistPrivateProjectAssignment,
-} from "../../core/src/opaque-project-assignment.js";
 import { createPeerHttpExecutor } from "../../core/src/peer-http-client.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
-import { arrivalDestination } from "../../core/src/space-migration-restamp.js";
 import { buildAuthHeaders, verifySignature } from "../../core/src/sync-auth.js";
 import { fingerprintPublicKey } from "../../core/src/sync-fingerprint.js";
 import {
@@ -256,7 +246,6 @@ type Scenario =
 	| "sender plan drift"
 	| "receiver rollback"
 	| "receiver commit failure"
-	| "cross-Space arrival"
 	| "sender pin mismatch"
 	| "receiver pin mismatch"
 	| "oversized wire envelope";
@@ -339,92 +328,6 @@ function mismatchedPagePin(
 	return context;
 }
 
-async function installCrossSpaceArrival(f: Peers, data: Awaited<ReturnType<typeof planPages>>) {
-	const { sender, receiver, ids } = data;
-	const db = f.client.db;
-	const project = "snapshot-routed-project";
-	f.remote.store.db
-		.prepare(
-			"UPDATE sessions SET project=? WHERE id IN (SELECT session_id FROM memory_items WHERE scope_id=?)",
-		)
-		.run(project, SCOPE);
-	const request = { groupId: GROUP, sourceScopeId: SCOPE, nonce: "fixture-snapshot-project" };
-	const install = (entries: LegacySourceHistoryEntry[]) =>
-		installAuthoritativeLegacySourceHistory(
-			db,
-			{
-				...request,
-				request_nonce: request.nonce,
-				version: 2,
-				complete: true,
-				sourceGeneration: entries.length,
-				entries,
-			},
-			request,
-		);
-	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
-	install([]);
-	const { key } = getOrCreateOpaqueProjectAssignment(db, { ...request, projectName: project });
-	db.prepare(`INSERT INTO replication_scopes
-		(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
-		VALUES (?,'Fixture destination','managed_project','coordinator',?,?,1,'active','fixture','fixture')`).run(
-		key.destinationScopeId,
-		COORDINATOR,
-		GROUP,
-	);
-	db.prepare(`INSERT INTO scope_memberships
-		(scope_id,device_id,role,status,membership_epoch,updated_at)
-		VALUES (?,?,'member','active',1,'fixture')`).run(key.destinationScopeId, receiver.deviceId);
-	await refreshTestScopeRows(
-		db,
-		{ [sender.deviceId]: sender.publicKey, [receiver.deviceId]: receiver.publicKey },
-		{
-			keysDir: f.remote.peerKeysDir,
-			now: new Date(),
-		},
-	);
-	const prepared: LegacySourceHistoryEntry = {
-		key,
-		sourceGeneration: 1,
-		state: "prepared",
-		initiatorDeviceId: receiver.deviceId,
-		initiatorKeyId: receiver.keyId,
-		participantDeviceIds: [receiver.deviceId, sender.deviceId],
-		createsDestination: true,
-	};
-	install([prepared]);
-	expect(
-		persistPrivateProjectAssignment(db, key, {
-			localDeviceId: receiver.deviceId,
-			initiatorDeviceId: receiver.deviceId,
-			initiatorKeyId: receiver.keyId,
-			sourceGeneration: 1,
-			projectName: project,
-		}),
-	).toBe(true);
-	install([{ ...prepared, state: "committed" }]);
-	for (const id of ids) {
-		expect(arrivalDestination({ db, deviceId: receiver.deviceId }, SCOPE, id, project)).toBe(
-			key.destinationScopeId,
-		);
-	}
-	let attempts = 0;
-	db.function("fixture_cross_space_insert", () => {
-		attempts++;
-		return 0;
-	});
-	db.exec(`CREATE TEMP TRIGGER observe_snapshot_destination AFTER INSERT ON main.memory_items
-		WHEN NEW.scope_id <> '${SCOPE}' BEGIN SELECT fixture_cross_space_insert(); END;`);
-	return () => {
-		expect(attempts).toBe(0);
-		expect(
-			db
-				.prepare("SELECT import_key FROM memory_items WHERE scope_id=?")
-				.all(key.destinationScopeId),
-		).toEqual([]);
-	};
-}
-
 async function recordSenderCommand(
 	response: Response,
 	init: RequestInit | undefined,
@@ -463,8 +366,6 @@ function configureReceiverFailure(db: Peers["client"]["db"], scenario: Scenario)
 async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Scenario) {
 	const data = await buildPlans(f, fixture, scenario);
 	const { plans, sender, receiver, senderKeys, ids, observed, completed } = data;
-	const assertNoCrossSpaceWrite =
-		scenario === "cross-Space arrival" ? await installCrossSpaceArrival(f, data) : undefined;
 	const pinMismatch = scenario === "sender pin mismatch" || scenario === "receiver pin mismatch";
 	configureReceiverFailure(f.client.db, scenario);
 	const byTarget = new Map(
@@ -529,7 +430,6 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 			"sender plan drift": 0,
 			"receiver rollback": 0,
 			"receiver commit failure": 0,
-			"cross-Space arrival": 0,
 			"sender pin mismatch": 0,
 			"receiver pin mismatch": 0,
 			"oversized wire envelope": 0,
@@ -553,7 +453,6 @@ async function exercisePages(f: Peers, fixture: CoordinatorFixture, scenario: Sc
 			expect(await fixture.readPermits()).toEqual(expectedPermits(scenario));
 		}
 		if (pinMismatch) expect(observed.senderCalls).toBe(0);
-		assertNoCrossSpaceWrite?.();
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
@@ -610,7 +509,6 @@ it.each(
 				"sender plan drift",
 				"receiver rollback",
 				"receiver commit failure",
-				"cross-Space arrival",
 				"sender pin mismatch",
 				"receiver pin mismatch",
 				"oversized wire envelope",

@@ -2,8 +2,9 @@
 
 **Scope:** What remains on the coordinator of the automatic Project moves of the
 0.50.0 beta (`sync_boundary_migration`), and the signed read under the same path
-that the Space migration uses. Spaces move into Projects through the Space
-migration (see [Move Spaces into Projects](../user-guide.md#move-spaces-into-projects)).
+that 0.51 devices use for Space moves. Devices on this version no longer run Space
+moves. Each Project's coordinator record files it instead (see
+[Move Spaces into Projects](../user-guide.md#move-spaces-into-projects)).
 
 The automatic moves are gone. The coordinator no longer takes move requests,
 lists moves, or keeps Project lists from devices, and devices no longer finish,
@@ -31,7 +32,8 @@ them. Triggers still refuse every update and delete of a logged move.
 
 `GET /v1/project-moves?group_id=<group>&source_scope_id=<scope>`, signed by an
 enrolled device of the group, reads the attachment history for that source. A
-Space migration uses it. The signature covers both query parameters. The enrolled
+0.51 device's Space migration uses it. Devices on this version still read it for each Space they hold
+history for, so a move a 0.51 admin cancels or commits reaches them. The signature covers both query parameters. The enrolled
 caller must have current access to the legacy source. A managed Project scope
 cannot serve as the source.
 

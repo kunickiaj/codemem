@@ -1076,3 +1076,7 @@ describe("sync peers remove", () => {
 		}
 	});
 });
+
+it("has no sync migration commands: each Project's record moves it (ADR 0009 Decision 8)", () => {
+	expect(syncCommand.commands.map((command) => command.name())).not.toContain("migration");
+});

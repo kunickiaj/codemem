@@ -36,7 +36,6 @@ import { readPairingInstanceId } from "./pairing-instance.js";
 import { removePeerFromThisDevice } from "./peer-removal.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
-import { markSpaceMigrationParticipation } from "./space-migration-selection.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { holdSelectedSpaces } from "./sync-daemon.js";
@@ -92,11 +91,11 @@ it.each(["off", "on"] as const)(
 );
 
 it.each([
-	["one group whose Space this process's sync runs with", ["team-a"], "running", true],
-	["a Space that sync hasn't picked up since it started", ["team-a"], "none", false],
-	["a Space only an earlier run staged", ["team-a"], "staged", false],
-	["more than one group", ["team-a", "team-b"], "running", false],
-])("claims the Space attachment capability only for %s", async (_case, groups, sync, claims) => {
+	["a Space this process's sync runs with", "running"],
+	["a Space that sync hasn't picked up since it started", "none"],
+	["a Space only an earlier run staged", "staged"],
+	["a test fixture's Space", "fixture"],
+])("no longer claims the Space attachment capability for %s", async (_case, sync) => {
 	const keysDir = mkdtempSync(join(tmpdir(), "space-migration-presence-"));
 	const db = new Database(":memory:");
 	const post = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
@@ -113,17 +112,18 @@ it.each([
 			groupId: "team-a",
 			coordinatorUrl: "https://coord.example.test",
 			sourceScopeIds: new Set(["space"]),
-			spaceMigration: true as const,
 		};
 		if (sync === "running") holdSelectedSpaces(db, selection);
 		// History staged on disk by an earlier run that this process isn't running with.
 		if (sync === "staged") stageLegacySourceHistoryRefresh(db, "team-a", new Set(["space"]));
+		if (sync === "fixture") vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
 		await registerCoordinatorPresence(
 			{ db, dbPath: ":memory:" },
 			readCoordinatorSyncConfig({
 				sync_coordinator_url: "https://coord.example.test",
-				sync_coordinator_groups: groups,
+				sync_coordinator_groups: ["team-a"],
 				sync_space_migration: "on",
+				sync_test_named_source_scope: "space",
 			}),
 			{ keysDir },
 		);
@@ -131,10 +131,11 @@ it.each([
 		expect(requests.length).toBeGreaterThan(0);
 		for (const request of requests) {
 			const body = JSON.parse(Buffer.from(request[1]?.body as Uint8Array).toString("utf8"));
-			expect(body.capabilities.sync_features.includes("project_source_attachment_v2")).toBe(claims);
+			// This device no longer acknowledges Space moves, so a 0.51 admin's move refuses it.
+			expect(body.capabilities.sync_features).not.toContain("project_source_attachment_v2");
 		}
 	} finally {
-		markSpaceMigrationParticipation();
+		vi.unstubAllEnvs();
 		post.mockRestore();
 		db.close();
 		rmSync(keysDir, { recursive: true, force: true });

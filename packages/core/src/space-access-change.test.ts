@@ -10,8 +10,8 @@ import {
 } from "./scope-membership-cache-test-fixtures.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { describeSpaceAccessChange, spaceAccessChange } from "./space-access-change.js";
-import { filteredOutMembers } from "./space-migration-admin.js";
 import { setPeerProjectFilter } from "./sync-discovery.js";
+import { effectiveSyncProjectFilters, syncProjectAllowedByFilters } from "./sync-replication.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 
 const NOW = "2026-12-10T00:00:00Z";
@@ -72,13 +72,19 @@ describe("directional Project filters in the Space preview", () => {
 		privateMemoryCount: 0,
 		projectName,
 	};
+	/** The members this device's own sync filters never send the Project to. */
+	const filteredOut = (members: string[]) =>
+		members.filter(
+			(member) =>
+				!syncProjectAllowedByFilters(projectName, effectiveSyncProjectFilters(db, member)),
+		);
 
 	it("excludes a blocked recipient when the author is the only sender", async () => {
 		seedSpace("space-a", "A", {});
 		seedSpace("space-b", "B", { [target]: "target" });
 		await proveMemberships();
 		setPeerProjectFilter(db, target, { include: null, exclude: [projectName] });
-		expect(filteredOutMembers(db, [target], { deviceId: SELF, projectName })).toEqual([target]);
+		expect(filteredOut([target])).toEqual([target]);
 		expect(spaceAccessChange(db, { ...move, projectName: "other" }).gaining_devices).toHaveLength(
 			1,
 		);
@@ -101,9 +107,7 @@ describe("directional Project filters in the Space preview", () => {
 		seedSpace("space-b", "B", { [target]: "target", [relay]: "relay" });
 		await proveMemberships();
 		setPeerProjectFilter(db, target, { include: ["other"], exclude: null });
-		expect(filteredOutMembers(db, [target, relay], { deviceId: SELF, projectName })).toEqual([
-			target,
-		]);
+		expect(filteredOut([target, relay])).toEqual([target]);
 
 		// Only the second sender knows its outgoing filters. The preview reads the author's store.
 		const second = new Database(":memory:");
@@ -113,9 +117,11 @@ describe("directional Project filters in the Space preview", () => {
 			insertTestPeer(second, target);
 			insertTestPeer(second, SELF);
 			setPeerProjectFilter(second, SELF, { include: null, exclude: [projectName] });
-			expect(filteredOutMembers(second, [SELF, target], { deviceId: relay, projectName })).toEqual([
-				SELF,
-			]);
+			const secondFilteredOut = [SELF, target].filter(
+				(member) =>
+					!syncProjectAllowedByFilters(projectName, effectiveSyncProjectFilters(second, member)),
+			);
+			expect(secondFilteredOut).toEqual([SELF]);
 			const change = spaceAccessChange(db, move);
 			expect(change.recipients_known).toBe(false);
 			expect(describeSpaceAccessChange(change, { from: "A", to: "B" })).toContain(
