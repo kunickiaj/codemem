@@ -15,7 +15,6 @@ import {
 	readPeerIdentity,
 	writePeerConfig,
 } from "../lib/coordinator.js";
-import { quiesceProjectMoveFixture, verifyIdleCandidateFixture } from "../lib/project-move-quiescence.js";
 import { COORDINATOR_HTTPS_URL, serveCoordinatorOverHttps, TLS_ENV } from "../lib/coordinator-https.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
 import { startServer, waitForServer } from "../lib/viewer.js";
@@ -30,9 +29,10 @@ import { waitFor } from "../lib/wait.js";
  * holding memories it wrote before the upgrade: one in the third Project and one
  * without a Project.
  *
- * The scenario checks that after the devices restart, sync in the older scope
- * continues and no Project moves. With CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE=1 it runs the named attachment
- * rehearsal instead.
+ * Nothing crosses devices until the admin device records each Project in the
+ * older scope with its remote (ADR 0009). Then the Projects' memories reach every
+ * device, while peer-b's pre-upgrade memories, which recorded no repository, stay
+ * on peer-b. After the devices restart, sync continues and no Project moves.
  */
 
 const GROUP = "moves-group";
@@ -57,6 +57,13 @@ interface DeviceSummary {
 	readable: string[];
 	duplicates: string[];
 	memberships: Array<{ scope_id: string; kind: string; status: string }>;
+	/** Sync passes this device finished without an error. */
+	ok_attempts: number;
+}
+
+/** The Project name capture gives a checkout of `remote`. */
+function projectName(remote: string): string {
+	return remote.split("/").pop()?.replace(/\.git$/u, "") ?? remote;
 }
 
 function tsx(ctx: ScenarioContext, service: string, args: string[], artifact: string): string {
@@ -123,12 +130,7 @@ function boundaries(ctx: ScenarioContext, artifact: string): Map<string, string[
 	return result;
 }
 
-function config(
-	ctx: ScenarioContext,
-	service: Peer,
-	artifact: string,
-	{ named = false }: { named?: boolean } = {},
-) {
+function config(ctx: ScenarioContext, service: Peer, artifact: string) {
 	writePeerConfig(
 		ctx,
 		service,
@@ -141,8 +143,6 @@ function config(
 			sync_coordinator_url: COORDINATOR,
 			sync_coordinator_group: GROUP,
 			sync_device_name: `${PEOPLE[service]}'s device`,
-			...(process.env.CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE === "1" && { sync_relay_enabled: false }),
-			...(named && { sync_test_named_source_scope: SOURCE }),
 			...(service === "peer-a" ? { sync_coordinator_admin_secret: ADMIN_SECRET } : {}),
 		},
 		artifact,
@@ -217,7 +217,7 @@ function installReleasedStore(ctx: ScenarioContext, identity: PeerIdentity) {
 				VALUES (?, ?, ?, 500, 'e2e', ?, ?)`).run(PROJECTS.three, PROJECTS.three, SOURCE, now, now);
 			const session = db
 				.prepare(`INSERT INTO sessions(started_at, cwd, project, git_remote, user, tool_version)
-					VALUES (?, '/workspace/moves-three.git', 'moves-three.git', ?, 'e2e', '0.49.1')`)
+					VALUES (?, '/workspace/moves-three', 'moves-three', ?, 'e2e', '0.49.1')`)
 				.run(now, PROJECTS.three);
 			// Releases before 0.50 also stamped memories without a Project with the Team scope.
 			const noProject = db
@@ -328,20 +328,11 @@ async function connectDevices(ctx: ScenarioContext): Promise<Record<Peer, PeerId
 	return identities;
 }
 
-function configureRehearsalOldFilter(
-	ctx: ScenarioContext,
-	ids: Record<Peer, PeerIdentity>,
-	{ active }: { active: boolean },
-) {
-	for (const peer of PEERS.filter((peer) => peer !== "peer-c"))
-		fixture(ctx, peer, "fixture-peer-exclude", `old-filter-${peer}-${active ? "set" : "clear"}`, {
-			peer: ids["peer-c"].device_id, ...(active && { project: PROJECTS.one.split("/").at(-1) ?? "" }),
-		});
-}
-
-async function seedOlderTeamHistory(ctx: ScenarioContext, ids: Record<Peer, PeerIdentity>, named: boolean) {
-	// Arrange: Ana's admin device knows the Team. Ana and Ben map the three
-	// Projects to the older scope, and Ben maps new Projects there by pattern.
+/**
+ * Ana's admin device knows the Team. Ana and Ben map the three Projects to the older scope, and
+ * Ben maps new Projects there by pattern. Ana and Ben then write memories in them.
+ */
+function seedOlderTeamHistory(ctx: ScenarioContext, ids: Record<Peer, PeerIdentity>) {
 	fixture(ctx, "peer-a", "seed-team", "09-seed-team", {
 		group: GROUP,
 		people: JSON.stringify(
@@ -357,117 +348,92 @@ async function seedOlderTeamHistory(ctx: ScenarioContext, ids: Record<Peer, Peer
 	fixture(ctx, "peer-a", "write", "11-a-one", { project: PROJECTS.one, title: "one-a" });
 	fixture(ctx, "peer-a", "write", "11-a-two", { project: PROJECTS.two, title: "two-a" });
 	fixture(ctx, "peer-b", "write", "11-b-two", { project: PROJECTS.two, title: "two-b" });
-	const before = ["one-a", "two-a", "two-b", "three-b-0491", "unassigned-b-0491"];
+}
+
+/**
+ * Waits until every device finished two more successful sync passes, then checks that each still
+ * reads only what it wrote. Without a Project record, no memory goes out.
+ */
+async function assertNothingCrosses(ctx: ScenarioContext) {
+	const written: Record<Peer, readonly string[]> = {
+		"peer-a": ["one-a", "two-a"],
+		"peer-b": ["three-b-0491", "two-b", "unassigned-b-0491"],
+		"peer-c": [],
+		"peer-d": [],
+	};
+	const baseline = summaries(ctx, "12-before-records-baseline");
+	await waitFor(
+		async () => {
+			const now = summaries(ctx, "12-before-records-passes");
+			for (const peer of PEERS)
+				assert(
+					now[peer].ok_attempts >= baseline[peer].ok_attempts + 2,
+					`${peer} has not finished two more sync passes`,
+				);
+		},
+		{ description: "two more sync passes on every device", timeoutMs: 120_000, intervalMs: 5_000 },
+	);
+	await waitForReadable(ctx, written, "12-nothing-crosses-before-records");
+}
+
+/** Ana's admin device records each Project in the older scope with its own remote. */
+function recordProjects(ctx: ScenarioContext) {
+	for (const [key, remote] of Object.entries(PROJECTS).filter(([key]) => key !== "fresh")) {
+		const name = projectName(remote);
+		const result = ctx.compose.exec(
+			"peer-a",
+			[
+				"env",
+				...TLS_ENV,
+				...CLI_PREFIX,
+				"coordinator",
+				"project",
+				"set",
+				name,
+				SOURCE,
+				"--remote",
+				`example.invalid/e2e/${name}`,
+				"--yes",
+				...DB,
+				"--json",
+			],
+			`13-record-${key}`,
+			120_000,
+		);
+		assertStatus(result.status, 0, `recording ${name} failed: ${result.stderr}`);
+		const { result: written } = parseJson<{ result: string }>(result.stdout, `13-record-${key}`);
+		assert(written === "recorded", `recording ${name} returned ${written}`);
+	}
+}
+
+/**
+ * After the records exist, the memories written in each Project reach every device. The memories
+ * peer-b wrote before upgrading have no recorded repository, so they stay on peer-b.
+ */
+async function verifyRecordedProjectsSync(ctx: ScenarioContext): Promise<string[]> {
+	const sent = ["one-a", "two-a", "two-b"];
+	const kept = ["three-b-0491", "unassigned-b-0491"];
 	await waitForReadable(
 		ctx,
-		Object.fromEntries(PEERS.map((peer) => [
-			peer, named && peer === "peer-c" ? before.filter((title) => title !== "one-a") : before,
-		])),
-		"12-older-scope-synced",
+		Object.fromEntries(PEERS.map((peer) => [peer, peer === "peer-b" ? [...sent, ...kept] : sent])),
+		"14-recorded-projects-synced",
 	);
-	return before;
-}
-
-const CANDIDATE_ENV = [...TLS_ENV, "CODEMEM_TEST_NAMED_ATTACHMENT=1"];
-const CLOSED_DESTINATION = `managed-project:${"a".repeat(64)}`;
-
-function attachmentCommand<T>(
-	ctx: ScenarioContext, service: Peer, action: string, input: unknown, evidence?: unknown,
-): T {
-	const result = ctx.compose.exec(service, [
-		"env", ...CANDIDATE_ENV,
-		...(service === "peer-a" ? [`CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET=${ADMIN_SECRET}`] : []),
-		"pnpm", "exec", "tsx", "--conditions", "source", "e2e/scripts/project-move-attachment.ts",
-		action, JSON.stringify(input), ...(evidence ? [JSON.stringify(evidence)] : []),
-	], `13-attachment-${action}-${service}`, 30_000, { allowFailure: true });
-	assertStatus(result.status, 0, `${service} ${action}: ${result.stderr}`);
-	return parseJson<T>(result.stdout.trim().split("\n").at(-1) ?? "", action);
-}
-
-function provisionRehearsalDestination(ctx: ScenarioContext, ids: Record<Peer, PeerIdentity>) {
-	coordinator(ctx, ["domain", "create", GROUP, CLOSED_DESTINATION, "--label", "Rehearsal destination",
-		"--kind", "managed_project", "--coordinator-id", COORDINATOR], "13-attachment-destination");
-	const recipients = ["peer-a", "peer-c"] as const;
-	for (const peer of recipients)
-		coordinator(ctx, ["domain", "grant", GROUP, CLOSED_DESTINATION, ids[peer].device_id,
-			"--effect-id", `rehearsal-${peer}`], `13-attachment-grant-${peer}`);
-	return recipients.map((peer) => ids[peer].device_id);
-}
-
-async function rehearseNamedAttachment(ctx: ScenarioContext, ids: Record<Peer, PeerIdentity>, before: string[]) {
-	const recipients = provisionRehearsalDestination(ctx, ids);
-	const stopped = quiesceProjectMoveFixture(ctx, ids, "13-legacy-senders");
-	for (const peer of PEERS) {
-		assertStatus(ctx.compose.start(peer, `13-candidate-container-${peer}`).status, 0, `${peer} candidate sandbox failed`);
-		config(ctx, peer, `13-candidate-config-${peer}`, { named: true });
-	}
-	configureRehearsalOldFilter(ctx, ids, { active: false });
-	verifyIdleCandidateFixture(ctx, stopped, "13-candidate-idle");
-	// The restarted containers run only their idle process. Prepare before any
-	// candidate sync service can open a generation-zero transport window.
-	const attempt = attachmentCommand<Record<string, unknown>>(ctx, "peer-a", "prepare", {
-		groupId: GROUP, sourceScopeId: SOURCE, destinationScopeId: CLOSED_DESTINATION,
-		projectName: PROJECTS.one.split("/").at(-1), recipients,
-	}, stopped);
-	for (const peer of PEERS) startServer(ctx, peer, `13-candidate-start-${peer}`, { env: CANDIDATE_ENV });
-	for (const peer of PEERS) await waitForServer(ctx, peer, `13-candidate-ready-${peer}`);
-	for (const peer of PEERS) await waitFor(async () => {
-		const ack = attachmentCommand<{ kind: string; deviceId: string }>(ctx, peer, "ack", attempt, stopped);
-		assert(ack.kind === "acknowledged" && ack.deviceId === ids[peer].device_id, `${peer} ACK mismatched`);
-	}, { description: `${peer} prepared assignment ACK`, timeoutMs: 120_000, intervalMs: 2_000 });
-	const committed = attachmentCommand<{ kind: string }>(ctx, "peer-a", "commit", attempt);
-	assert(committed.kind === "committed", "Fixture commit did not finish");
-	await waitFor(async () => {
-		checkNamedResult(fixture(ctx, "peer-a", "summary", "14-author-moved"), before, "peer-a");
-	}, { description: "author service to move its committed row", timeoutMs: 60_000, intervalMs: 2_000 });
-	ctx.compose.exec("peer-a", ["node", "--input-type=module", "-e",
-		`import { statSync } from "node:fs"; const backup = statSync("/data/mem.sqlite.before-project-moves.sqlite"); if (!backup.isFile() || !backup.size || (backup.mode & 0o777) !== 0o600) process.exit(1);`,
-	], "14-author-private-backup", 15_000);
-	ctx.compose.exec("peer-c", ["env", ...CANDIDATE_ENV, ...CLI_PREFIX, "sync", "once",
-		...DB, "--peer", ids["peer-a"].device_id, "--json"], "14-candidate-sync-once", 30_000);
-	await waitFor(async () => {
-		const state = summaries(ctx, "14-named-result");
-		for (const peer of PEERS) checkNamedResult(state[peer], before, peer);
-	}, { description: "authored row and exact recipient copies", timeoutMs: 120_000, intervalMs: 2_000 });
-	assert(
-		JSON.stringify(boundaries(ctx, "14-named-boundaries").get(CLOSED_DESTINATION)) ===
-		JSON.stringify(recipients.toSorted()),
-		"Committed destination membership differs from the reviewed recipients",
-	);
-	ctx.compose.down("15-closed-cohort-down");
-}
-
-function checkNamedResult(state: DeviceSummary, before: string[], peer: Peer) {
-	const moves = peer === "peer-a" || peer === "peer-c";
-	const expectedScope = moves ? CLOSED_DESTINATION : SOURCE;
-	assert(state.rows.filter(({ title }) => title === "one-a").length === 1 &&
-		state.rows.some(({ title, scope_id }) => title === "one-a" && scope_id === expectedScope),
-		`${peer} has not preserved one copy of one-a in ${expectedScope}`);
-	assert(state.duplicates.length === 0 &&
-		JSON.stringify(state.readable) === JSON.stringify([...before].sort()),
-		`${peer} changed its readable history or duplicated a copy`);
-	assert(state.rows.filter(({ title }) => title !== "one-a").every(({ scope_id }) => scope_id === SOURCE),
-		`${peer} moved an unselected Project`);
+	return sent;
 }
 
 export async function runProjectMovesScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Project moves: one older Team scope with three Projects and memories without a Project, on four devices with a store upgraded from 0.49.1. After a restart, sync continues and no Project moves.",
+		"Project moves: one older Team scope with three Projects and memories without a Project, on four devices with a store upgraded from 0.49.1. Nothing syncs until each Project has a record. Then its memories reach every device, and after a restart sync continues and no Project moves.",
 	);
 	ctx.compose.down("00-compose-down-pre", true);
 	ctx.compose.up(["coordinator", ...PEERS], "01-compose-up");
 	const ids = await connectDevices(ctx);
-	const named = process.env.CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE === "1";
-	// Cam starts without this Project's legacy copy. Ben and Dee retain their
-	// copies, so the rehearsal distinguishes new delivery from replica adoption.
-	if (named) configureRehearsalOldFilter(ctx, ids, { active: true });
-	const before = await seedOlderTeamHistory(ctx, ids, named);
-	if (named) {
-		await rehearseNamedAttachment(ctx, ids, before);
-		return;
-	}
-	await verifyUpgradeWithoutCutover(ctx, before);
+	seedOlderTeamHistory(ctx, ids);
+	await assertNothingCrosses(ctx);
+	recordProjects(ctx);
+	const sent = await verifyRecordedProjectsSync(ctx);
+	await verifyUpgradeWithoutCutover(ctx, sent);
 }
 
 async function verifyUpgradeWithoutCutover(ctx: ScenarioContext, before: readonly string[]) {
@@ -477,10 +443,13 @@ async function verifyUpgradeWithoutCutover(ctx: ScenarioContext, before: readonl
 	const title = "legacy-sync-after-upgrade";
 	fixture(ctx, "peer-a", "write", "16-write-after-upgrade", { project: PROJECTS.one, title });
 	const expected = [...before, title];
+	const kept = ["three-b-0491", "unassigned-b-0491"];
 	await waitForReadable(
 		ctx,
-		Object.fromEntries(PEERS.map((peer) => [peer, expected])),
-		"17-legacy-sync-continues",
+		Object.fromEntries(
+			PEERS.map((peer) => [peer, peer === "peer-b" ? [...expected, ...kept] : expected]),
+		),
+		"17-sync-continues-after-restart",
 	);
 	assert(boundaries(ctx, "18-release-no-cutover").size === 0, "Upgrade release started a Project move");
 	if (!ctx.keepStackOnFailure) ctx.compose.down("19-upgrade-fixture-down");

@@ -40,8 +40,8 @@ interface FixtureProject {
 }
 
 const SHARED: FixtureProject = {
-	cwd: "/workspace/e2e-onboarding-research",
-	project: "e2e-onboarding-research",
+	cwd: "/workspace/onboarding-research",
+	project: "onboarding-research",
 	gitRemote: "https://git.example.invalid/e2e/onboarding-research.git",
 };
 const KEPT: FixtureProject = { cwd: "/workspace/e2e-fixture-1", project: "e2e-project-beta" };

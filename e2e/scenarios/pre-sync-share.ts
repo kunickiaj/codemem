@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assert, assertStatus } from "../lib/assert.js";
 import { CLI_PREFIX, parseJson } from "../lib/coordinator.js";
-import { shareFixtureProjectsWithPeerB } from "../lib/fixture-share.js";
+import { FIXTURE_GIT_REMOTE_PREFIX, shareFixtureProjectsWithPeerB } from "../lib/fixture-share.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
 import { waitFor } from "../lib/wait.js";
 
@@ -57,6 +57,7 @@ function importOtherDevicesPreSyncMemory(ctx: ScenarioContext): void {
 					id: 1,
 					project: "e2e-project-alpha",
 					cwd: "/workspace/e2e-fixture-0",
+					git_remote: `${FIXTURE_GIT_REMOTE_PREFIX}e2e-project-alpha.git`,
 					started_at: "2026-01-01T00:00:00Z",
 					user: "other",
 				},

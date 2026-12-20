@@ -100,15 +100,17 @@ function mapProjects(store: MemoryStore, args: Args): void {
 function write(store: MemoryStore, args: Args): void {
 	const project = required(args, "project");
 	const title = required(args, "title");
+	// Capture names a checkout with a remote after the remote's last path segment.
+	const name = project.split("/").pop()?.replace(/\.git$/u, "") ?? project;
 	const sessionId = store.startSession({
-		cwd: project === "none" ? "/tmp" : `/workspace/${project.split("/").pop()}`,
-		project: project === "none" ? null : (project.split("/").pop() ?? project),
+		cwd: project === "none" ? "/tmp" : `/workspace/${name}`,
+		project: project === "none" ? null : name,
+		gitRemote: project === "none" ? null : project,
 		user: "e2e",
 		toolVersion: "project-moves-e2e",
 	});
 	if (project === "none")
 		store.db.prepare("UPDATE sessions SET cwd = NULL, project = NULL WHERE id = ?").run(sessionId);
-	else store.db.prepare("UPDATE sessions SET git_remote = ? WHERE id = ?").run(project, sessionId);
 	store.remember(sessionId, "discovery", title, `${title} body`, 0.9, ["e2e"], {
 		visibility: "shared",
 	});
@@ -141,6 +143,9 @@ function summary(store: MemoryStore) {
 				JOIN replication_scopes s ON s.scope_id = m.scope_id
 				WHERE m.device_id = ? AND m.status = 'active' ORDER BY m.scope_id`)
 			.all(store.deviceId),
+		ok_attempts: Number(
+			db.prepare("SELECT COUNT(*) FROM sync_attempts WHERE ok = 1").pluck().get() ?? 0,
+		),
 	};
 }
 
@@ -154,11 +159,6 @@ async function main(): Promise<void> {
 		if (action === "seed-team") seedTeam(store, args);
 		else if (action === "map") mapProjects(store, args);
 		else if (action === "write") write(store, args);
-		else if (action === "fixture-peer-exclude") {
-			const matches = store.db.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?")
-				.run(args.project ? JSON.stringify([args.project]) : null, required(args, "peer"));
-			if (matches.changes !== 1) throw new Error("fixture peer filter did not update one pairing");
-		}
 		else if (action !== "summary") throw new Error(`unknown action ${action}`);
 		await store.flushPendingVectorWrites();
 		console.log(JSON.stringify(summary(store)));
