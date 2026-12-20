@@ -9,14 +9,13 @@ import {
 	readPeerIdentity,
 	writePeerConfig,
 } from "../lib/coordinator.js";
+import { FIXTURE_GIT_REMOTE_PREFIX } from "../lib/fixture-share.js";
 import { listInventoryProjects, shareProjectsWithTeammate } from "../lib/project-share.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
 import { seedPeer } from "../lib/seed.js";
 import { startServer, waitForServer } from "../lib/viewer.js";
 import { waitFor } from "../lib/wait.js";
 
-/** fixture-large sessions run in these directories, one per Project. */
-const FIXTURE_PROJECT_PREFIX = "/workspace/e2e-fixture-";
 
 interface PeerScopeState {
 	peer_device_id: string;
@@ -136,7 +135,9 @@ export async function runBootstrapScenario(ctx: ScenarioContext): Promise<void> 
 	// their origin, as they do when sync is enabled before memories are written.
 	// Memories written before sync was enabled are tracked separately (codemem-yfla4).
 	const peerAIdentity = readPeerIdentity(ctx, "peer-a", "03-peer-a-identity-before-seed");
-	seedPeer(ctx.compose, ctx.artifactsDir, "peer-a", "fixture-large", "03-seed-peer-a-large");
+	seedPeer(ctx.compose, ctx.artifactsDir, "peer-a", "fixture-large", "03-seed-peer-a-large", {
+		gitRemotePrefix: FIXTURE_GIT_REMOTE_PREFIX,
+	});
 	seedPeer(ctx.compose, ctx.artifactsDir, "peer-c", "empty", "04-seed-peer-c-empty");
 
 	// peer-a syncs rarely, so peer-c's own pull of each new boundary, the
@@ -220,7 +221,7 @@ export async function runBootstrapScenario(ctx: ScenarioContext): Promise<void> 
 	await waitForServer(ctx, "peer-c", "21-peer-c-sync-ready");
 
 	const fixtureProjects = (await listInventoryProjects(ctx, "peer-a", "13-peer-a-projects")).filter((project) =>
-		project.workspace_identity.startsWith(FIXTURE_PROJECT_PREFIX),
+		project.workspace_identity.startsWith(FIXTURE_GIT_REMOTE_PREFIX),
 	);
 	assert(fixtureProjects.length === 8, `expected 8 fixture Projects on peer-a, got ${fixtureProjects.length}`);
 	await shareProjectsWithTeammate(ctx, {

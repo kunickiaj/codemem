@@ -272,8 +272,8 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 	);
 	assert(inventory.status === 200, "project inventory failed");
 	assert(inventory.body.projects.length >= 2, "expected at least two canonical projects");
-	const selected = inventory.body.projects.find((project) => project.display_project === "selected-project");
-	const unrelated = inventory.body.projects.find((project) => project.display_project === "unrelated-project");
+	const selected = inventory.body.projects.find((project) => project.display_project === "selected");
+	const unrelated = inventory.body.projects.find((project) => project.display_project === "unrelated");
 	assert(selected && unrelated, "selected/unrelated canonical project fixtures missing");
 
 	const preview = await request<{ reviewed_project_set_digest: string; existing_memory_count: number }>(
@@ -551,7 +551,7 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 				assert(!titles.includes(forbidden), `${forbidden} leaked to peer-b`);
 			}
 		},
-		{ description: "selected future memory and unrelated-project isolation", timeoutMs: 120_000, intervalMs: 3_000 },
+		{ description: "selected future memory and unrelated Project isolation", timeoutMs: 120_000, intervalMs: 3_000 },
 	);
 
 	const finalA = fixture(ctx, "peer-a", "summary", "39-peer-a-final-summary");

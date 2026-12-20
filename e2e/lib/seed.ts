@@ -14,8 +14,13 @@ export function seedPeer(
 	service: string,
 	mode: SeedMode,
 	artifactName: string,
-	dbPath = "/data/mem.sqlite",
+	options: {
+		dbPath?: string;
+		/** Gives each fixture Project a Git remote under this prefix, named as capture names it. */
+		gitRemotePrefix?: string;
+	} = {},
 ): void {
+	const dbPath = options.dbPath ?? "/data/mem.sqlite";
 	if (mode === "local-import") {
 		const inputFile = process.env.CODEMEM_E2E_LOCAL_IMPORT?.trim();
 		assert(inputFile, "CODEMEM_E2E_LOCAL_IMPORT is required for local-import seed mode");
@@ -41,6 +46,7 @@ export function seedPeer(
 			mode,
 			"--db-path",
 			dbPath,
+			...(options.gitRemotePrefix ? ["--git-remote-prefix", options.gitRemotePrefix] : []),
 		],
 		artifactName,
 		300_000,
