@@ -62,7 +62,7 @@ The canonical plugin already exposes the required part identity and replay bound
 
 New blocks fit the lesser of the per-pack cap and remaining retained allowance.
 
-`CODEMEM_INJECT_RETAINED_TOKEN_BUDGET` is off by default for real-world testing. Only an explicit positive safe integer enables the ceiling (for example `8000`); unset, invalid, zero, and negative values mean no retained cap. When enabled, subtract full retained block estimates, take the minimum with `CODEMEM_INJECT_TOKEN_BUDGET` (default 800), then reserve the context prefix before either Viewer or CLI transport. Never forward zero as a pack budget. Automatic explicit-recall prompts still obey an enabled ceiling; explicit MCP calls do not.
+`CODEMEM_INJECT_RETAINED_TOKEN_BUDGET` is off by default for real-world testing. Only an explicit positive safe integer enables the ceiling (for example `8000`); unset, invalid, zero, and negative values mean no retained cap. When enabled, subtract full retained block estimates, take the minimum with `CODEMEM_INJECT_TOKEN_BUDGET` (default 1,200), then reserve the context prefix before either Viewer or CLI transport. Never forward zero as a pack budget. Automatic explicit-recall prompts still obey an enabled ceiling; explicit MCP calls do not.
 
 Generic pack calls keep their `null`/`0` unlimited semantics. A positive generic-pack budget now accounts for the whole rendered pack—headings, separators, and footer—so it can select fewer items. This applies to Core consumers (Claude, Codex, MCP, and CLI); it does not change explicit-recall semantics.
 

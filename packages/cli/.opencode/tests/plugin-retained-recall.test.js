@@ -206,7 +206,7 @@ describe("retained automatic recall lifecycle", () => {
     first.parts.push(block(first, "x".repeat(33000)));
     const options = setup();
     await apply(options, [first, user("two")]);
-    expect(options.buildInjectedContext).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tokenBudget: 800 }));
+    expect(options.buildInjectedContext).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tokenBudget: 1200 }));
     expect(first.parts.at(-1).text).toBe("x".repeat(33000));
   });
 

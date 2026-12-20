@@ -59,14 +59,14 @@ describe("buildInjectQuery", () => {
 
 describe("buildPackArgs", () => {
   test("initializes the documented budget default and preserves positive overrides", () => {
-    expect(__testUtils.resolveInjectTokenBudget(undefined)).toBe(800);
-    expect(__testUtils.resolveInjectTokenBudget("1200")).toBe(1200);
+    expect(__testUtils.resolveInjectTokenBudget(undefined)).toBe(1200);
+    expect(__testUtils.resolveInjectTokenBudget("800")).toBe(800);
   });
 
   test.each(["0", "-1", "invalid"])(
     "falls back to the default injection budget for %s",
     (value) => {
-      expect(__testUtils.resolveInjectTokenBudget(value)).toBe(800);
+      expect(__testUtils.resolveInjectTokenBudget(value)).toBe(1200);
     },
   );
 
@@ -92,10 +92,10 @@ describe("buildPackArgs", () => {
       automaticContext: { source: "opencode", host_session_id: "host-session" },
     });
 
-    expect(packBudget).toBe(795);
+    expect(packBudget).toBe(1195);
     expect(packBudget).toBeGreaterThan(0);
-    expect(args).toContain("795");
-    expect(body.token_budget).toBe(795);
+    expect(args).toContain("1195");
+    expect(body.token_budget).toBe(1195);
     expect(body.automatic_context).toEqual({
       source: "opencode",
       host_session_id: "host-session",
@@ -653,7 +653,7 @@ describe("applyInjectedContextToMessages", () => {
     expect(buildInjectedContext).toHaveBeenCalledTimes(1);
     expect(buildInjectedContext).toHaveBeenCalledWith(
       "fix prompt caching fix prompt caching",
-      expect.objectContaining({ sessionID: "sess-messages", requestKey: "user-1", surface: "message", tokenBudget: 800 }),
+      expect.objectContaining({ sessionID: "sess-messages", requestKey: "user-1", surface: "message", tokenBudget: 1200 }),
     );
     expect(confirmDelivery).toHaveBeenCalledTimes(1);
     expect(showToast).toHaveBeenCalledTimes(1);

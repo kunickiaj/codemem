@@ -59,7 +59,7 @@ const VIEWER_HEALTH_RECOVERY_THRESHOLD = 2;
 // instance from retrying recovery on every interval while the viewer boots.
 const VIEWER_HEALTH_RECOVERY_COOLDOWN_MS = 5 * 60_000;
 const RAW_EVENTS_STATUS_TIMEOUT_MS = 5_000;
-const DEFAULT_INJECT_TOKEN_BUDGET = 800;
+const DEFAULT_INJECT_TOKEN_BUDGET = 1200;
 const DEFAULT_RETAINED_TOKEN_BUDGET = Infinity;
 const CODEMEM_CONTEXT_PREFIX = "[codemem context]\n";
 const DEFAULT_EMBEDDING_MODEL = "Xenova/bge-small-en-v1.5";
