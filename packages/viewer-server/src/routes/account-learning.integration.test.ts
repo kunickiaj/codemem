@@ -1393,6 +1393,20 @@ it("withholds a page when an earlier excerpt expires while checking the next ite
 	expect(await response.json()).toEqual({ error: "learning_review_unavailable" });
 });
 
+it("lists only projects with visible learning activity and rechecks access", async () => {
+	const post = await viewer();
+	const { id } = seed();
+	const operation = { kind: "projectActivity", repositories: ["other", repository, repository] };
+	expect(await (await post(operation, null)).json()).toEqual({ active: [repository] });
+	expect(
+		(await post({ ...operation, repositories: Array(33).fill(repository) }, null)).status,
+	).toBe(400);
+	store.db.prepare("UPDATE memory_items SET active = 0 WHERE id = ?").run(id);
+	expect(await (await post(operation, null)).json()).toEqual({ active: [] });
+	vi.spyOn(store, "hasCurrentIdentity").mockReturnValue(false);
+	expect((await post(operation, null)).status).toBe(409);
+});
+
 it("withholds stale, foreign, shadow and revoked decisions without leaking counts", async () => {
 	const post = await viewer();
 	const { id, displayRevision, register } = seed();

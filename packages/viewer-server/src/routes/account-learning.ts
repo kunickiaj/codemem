@@ -127,6 +127,10 @@ const requestSchema = z.union([
 	z.strictObject({
 		operation: z.discriminatedUnion("kind", [
 			z.strictObject({ kind: z.literal("preferences") }),
+			z.strictObject({
+				kind: z.literal("projectActivity"),
+				repositories: z.array(repositoryIdentity).min(1).max(32),
+			}),
 			z.strictObject({ kind: z.literal("trainingPreferences") }),
 			z.strictObject({ kind: z.literal("trainingHistory"), before: z.uuid().optional() }),
 			z.strictObject({ kind: z.literal("undoTraining"), ...historySnapshot, target: z.uuid() }),

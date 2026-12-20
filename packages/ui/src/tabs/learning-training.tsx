@@ -4,6 +4,7 @@ import {
 	type TrainingAttempt,
 	type TrainingPage,
 	type TrainingRequest,
+	trainingModes,
 	trainingPage,
 } from "../lib/api/training";
 import { createReadDeadline, type ReadDeadline, waitForAbort } from "../lib/read-request";
@@ -58,8 +59,10 @@ function History({ page, run }: { page: TrainingPage; run: Run }) {
 	const { enabled, binding, attempts, next } = page;
 	return (
 		<>
-			<label>
+			<label className="learning-toggle">
 				<input
+					role="switch"
+					aria-checked={enabled}
 					type="checkbox"
 					checked={enabled}
 					onChange={() => run({ kind: "setTraining", binding, enabled: !enabled })}
@@ -70,7 +73,29 @@ function History({ page, run }: { page: TrainingPage; run: Run }) {
 				Review future OpenCode turns across projects on this device. Turning training off keeps past
 				feedback and closes those reviews.
 			</p>
-			<h3>Feedback history</h3>
+			{enabled && page.mode && (
+				<fieldset className="learning-modes">
+					<legend>Review suggestions</legend>
+					<div className="learning-channel-options">
+						{(Object.keys(trainingModes) as (keyof typeof trainingModes)[]).map((mode) => (
+							<label key={mode}>
+								<input
+									type="radio"
+									name="training-mode"
+									checked={page.mode === mode}
+									onChange={() => run({ kind: "setTraining", enabled: true, binding, mode })}
+								/>
+								{trainingModes[mode]}
+							</label>
+						))}
+					</div>
+					<p>
+						On demand lets you choose what to review. Active suggests selected memories. Intensive
+						suggests every eligible memory.
+					</p>
+				</fieldset>
+			)}
+			<h4>Feedback history</h4>
 			{!attempts.length && <p>{page.before ? "No older attempts." : "No saved attempts."}</p>}
 			<ol>
 				{attempts.map((entry) => (
@@ -121,9 +146,15 @@ export function TrainingControls() {
 	}
 	return (
 		<section className="learning-preferences training-history" aria-label="Interactive training">
-			<button type="button" disabled={!!active.current} onClick={() => run(latest)}>
-				{page || status ? "Refresh feedback" : "Interactive training and feedback"}
-			</button>
+			<div className="learning-setting-row">
+				<h4>Interactive training</h4>
+				<button type="button" disabled={!!active.current} onClick={() => run(latest)}>
+					{page || status ? "Refresh feedback" : "Manage training and feedback"}
+				</button>
+			</div>
+			{!page && !status && (
+				<p>Rate the memories OpenCode used for a reply and review your past feedback.</p>
+			)}
 			<p role="status">{status}</p>
 			{page && <History page={page} run={run} />}
 		</section>

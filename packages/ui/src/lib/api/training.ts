@@ -14,7 +14,10 @@ export type TrainingAttempt = Snapshot & {
 	active: boolean;
 	ratings: { target: string; rating: keyof typeof ratingLabels }[];
 };
+export const trainingModes = { on_demand: "On demand", active: "Active", intensive: "Intensive" };
+type TrainingMode = keyof typeof trainingModes | "off";
 export type TrainingPage = {
+	mode?: TrainingMode;
 	before?: string;
 	enabled: boolean;
 	binding: string;
@@ -24,7 +27,7 @@ export type TrainingPage = {
 export type TrainingRequest = {
 	operation:
 		| { kind: "trainingHistory"; before?: string }
-		| { kind: "setTraining"; enabled: boolean; binding: string }
+		| { kind: "setTraining"; enabled: boolean; binding: string; mode?: TrainingMode }
 		| ({ kind: "undoTraining"; target: string; binding: string } & Snapshot)
 		| ({ kind: "eraseTraining"; binding: string } & Snapshot);
 };
@@ -43,6 +46,11 @@ function validAttempt(row: TrainingAttempt) {
 	);
 }
 
+function validMode({ enabled, mode }: TrainingPage) {
+	if (mode === undefined) return true;
+	return enabled ? Object.hasOwn(trainingModes, mode) : mode === "off";
+}
+
 export async function trainingPage(
 	operation: TrainingRequest["operation"],
 	signal: AbortSignal,
@@ -53,11 +61,13 @@ export async function trainingPage(
 		const saved = (await requestLearning({ operation }, signal)) as {
 			saved?: boolean;
 			enabled?: boolean;
+			mode?: TrainingMode;
 			binding?: string;
 		};
 		if (operation.kind === "setTraining") {
 			if (
 				saved?.enabled !== operation.enabled ||
+				(operation.mode !== undefined && saved.mode !== operation.mode) ||
 				!handle(saved.binding) ||
 				saved.binding === operation.binding
 			)
@@ -70,6 +80,7 @@ export async function trainingPage(
 	if (
 		!handle(page?.binding) ||
 		typeof page.enabled !== "boolean" ||
+		!validMode(page) ||
 		!(page.next === null || id(page.next)) ||
 		!Array.isArray(page.attempts) ||
 		page.attempts.length > 20 ||

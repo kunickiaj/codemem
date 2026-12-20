@@ -17,6 +17,7 @@ import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-req
 import { ShadowConsent, transferableClaim } from "./learning-consent";
 import { PassageCorrections } from "./learning-passages";
 import { LearningPreferenceControls } from "./learning-preferences";
+import { LearningProjects, learningActivity } from "./learning-projects";
 import { Replacement } from "./learning-replacement";
 import { SourceConfirmation } from "./learning-source";
 import { StandingInstructions } from "./learning-standing";
@@ -74,6 +75,7 @@ function failure(
 
 class LearningTab {
 	private projects = new Map<string, string>();
+	private activity: Set<string> | null = new Set();
 	private repository = "";
 	private page: LearningPage | null = null;
 	private pageAfter?: string;
@@ -195,34 +197,29 @@ class LearningTab {
 				aria-busy={!!active}
 			>
 				<h2 id="learning-heading" tabIndex={-1}>
-					Learning
+					Learning settings
 				</h2>
+				<p className="learning-hint">These settings apply to all your projects on this device.</p>
 				{this.preferences.view()}
 				{this.preferences.ownerBinding && <TrainingControls key={this.preferences.ownerBinding} />}
-				<div className="section-actions learning-toolbar">
-					<label>
-						Project{" "}
-						<select
-							className="native-select"
-							value={this.repository}
-							onChange={(event) => {
-								this.repository = event.currentTarget.value;
-								void this.refresh();
-							}}
-						>
-							<option value="">Select a project</option>
-							{Array.from(this.projects, ([identity, label]) => (
-								<option key={identity} value={identity}>
-									{label} · {identity}
-								</option>
-							))}
-						</select>
-					</label>
+				<div className="learning-setting-row learning-toolbar">
+					<h3>Project lessons</h3>
 					<button type="button" className="settings-button" onClick={() => void this.refresh()}>
 						Refresh Learning
 					</button>
 				</div>
-				<p role="status">{active ? "Loading Learning…" : this.message}</p>
+				<LearningProjects
+					projects={this.projects}
+					active={this.activity}
+					selected={this.repository}
+					choose={(identity) => {
+						this.repository = identity;
+						void this.refresh(undefined, "", { reuseActivity: true });
+					}}
+				/>
+				<p role="status" className="learning-hint">
+					{active ? "Loading lessons…" : this.message}
+				</p>
 				{this.passageNotices()}
 				{this.passages()}
 				{pending && !active && (
@@ -413,27 +410,31 @@ class LearningTab {
 			?.focus();
 	}
 
-	async refresh(parent?: AbortSignal, notice = "") {
+	async refresh(parent?: AbortSignal, notice = "", options = { reuseActivity: false }) {
 		this.passageOwnerCheckFailed = false;
 		const prefs = this.preferences.refresh(parent, { reset: true });
-		const [ok] = await Promise.all([this.loadQueue(parent, notice), prefs]);
+		const [ok] = await Promise.all([this.loadQueue(parent, notice, options), prefs]);
 		return ok;
 	}
 
-	private loadQueue(parent?: AbortSignal, notice = "") {
+	private loadQueue(
+		parent?: AbortSignal,
+		notice = "",
+		{ reuseActivity } = { reuseActivity: false },
+	) {
 		this.clear();
 		this.queueOrigin = null;
 		this.message = notice;
 		return this.run(async (signal) => {
 			const projects = await reviewProjects(signal);
+			const activity = reuseActivity ? this.activity : await learningActivity(projects, signal);
 			if (signal.aborted) return;
+			this.activity = activity;
 			this.projects = projects;
 			if (projects.has(this.repository)) await this.list(signal);
 			else {
 				this.repository = "";
-				this.message = projects.size
-					? "Choose a project to review its lessons."
-					: "No projects with a repository identity are available.";
+				this.message = projects.size ? "" : "No projects are available.";
 			}
 		}, parent);
 	}
@@ -557,6 +558,7 @@ class LearningTab {
 		this.queueOrigin = null;
 		this.preferences.clear();
 		this.projects.clear();
+		this.activity = new Set();
 		this.repository = "";
 		render(null, this.mount);
 	}

@@ -221,7 +221,9 @@ async function session(signal?: AbortSignal): Promise<string> {
 
 type RecoveryConfirmation = { preview: RecoveryPreview; approvalDigest: string };
 type RecoveryImport = { selection: RecoverySelection; replyText: string };
+type ActivityRequest = { operation: { kind: "projectActivity"; repositories: string[] } };
 type AccountJsonBody =
+	| ActivityRequest
 	| Record<string, string | null>
 	| RecoveryPreviewRequest
 	| RecoveryConfirmation
@@ -272,7 +274,7 @@ export function getAccountStatus(groupId?: string, signal?: AbortSignal): Promis
 }
 
 export function requestLearning(
-	body: LearningRequest | LearningPreferenceRequest | TrainingRequest,
+	body: LearningRequest | LearningPreferenceRequest | TrainingRequest | ActivityRequest,
 	signal: AbortSignal,
 ): Promise<unknown> {
 	return request("/api/account/learning", { method: "POST", body, signal });
