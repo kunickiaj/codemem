@@ -2,7 +2,7 @@ import { connect } from "../../packages/core/src/db.ts";
 
 /**
  * Read-only state for the pre-sync share scenario: the origins of the seeded
- * fixture memories, the imported memory without a known author, and the
+ * fixture memories, the Space each Project's memories sit in, the imported memory without a known author, and the
  * inbound rejections this device recorded.
  */
 const db = connect("/data/mem.sqlite");
@@ -14,6 +14,15 @@ try {
 					`SELECT COALESCE(origin_device_id, '') AS origin, visibility, COUNT(*) AS count
 					 FROM memory_items WHERE title LIKE 'fixture-small memory %'
 					 GROUP BY 1, 2 ORDER BY 1, 2`,
+				)
+				.all(),
+			placement: db
+				.prepare(
+					`SELECT COALESCE(m.project, s.project, '') AS project,
+						COALESCE(m.scope_id, 'local-default') AS scope_id, m.visibility, COUNT(*) AS count
+					 FROM memory_items m JOIN sessions s ON s.id = m.session_id
+					 WHERE m.title LIKE 'fixture-small memory %'
+					 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
 				)
 				.all(),
 			imported: db

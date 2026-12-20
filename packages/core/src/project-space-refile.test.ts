@@ -75,7 +75,14 @@ const recordProjects = (records: Record<string, string>, changes: TestProjectSpa
  */
 function memory(
 	key: string,
-	opts: { scope: string; origin?: string; chosen?: boolean; remote?: string; identity?: string },
+	opts: {
+		scope: string;
+		origin?: string;
+		chosen?: boolean;
+		remote?: string;
+		identity?: string;
+		visibility?: string;
+	},
 ): void {
 	const identity = opts.identity
 		? toJson({ [REPOSITORY_IDENTITY_METADATA_KEY]: opts.identity })
@@ -89,12 +96,13 @@ function memory(
 	);
 	db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
 		import_key, rev, active, visibility, scope_id, origin_device_id, project, metadata_json)
-		VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 1, 'shared', ?, ?, 'garden', '{}')`).run(
+		VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 1, ?, ?, ?, 'garden', '{}')`).run(
 		sessionId,
 		key,
 		STAMP,
 		STAMP,
 		key,
+		opts.visibility ?? "shared",
 		opts.scope,
 		opts.origin ?? LOCAL,
 	);
@@ -236,6 +244,23 @@ describe("refiling this device's memories when a Project's record changes", () =
 		await recordProjects({ garden: SPACE_B });
 		await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
 		expect(scopes()).toEqual({ "own-chosen": SPACE_B });
+	});
+});
+
+describe("memories marked Only me", () => {
+	it("file into the record's Space with their Project and stay Only me", async () => {
+		memory("own-private", { scope: "local-default", chosen: true, visibility: "private" });
+		await recordProjects({ garden: SPACE_A }, [moved(1, null, SPACE_A)]);
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-private": SPACE_A });
+		expect(
+			db
+				.prepare("SELECT visibility FROM memory_items WHERE import_key = 'own-private'")
+				.pluck()
+				.get(),
+		).toBe("private");
 	});
 });
 

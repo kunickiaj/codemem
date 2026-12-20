@@ -34,7 +34,8 @@ export interface SharedFixturePeers {
  *
  * By default peer-a gets its sync identity before seeding, as when sync is
  * enabled before memories are written. With `seedBeforeIdentity`, the seeded
- * memories are written first, so they keep origin "local" until shared.
+ * memories are written first, so they keep origin "local" until shared or
+ * refiled into their Project's Space.
  */
 export async function shareFixtureProjectsWithPeerB(
 	ctx: ScenarioContext,
