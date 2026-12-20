@@ -109,11 +109,11 @@ export function shardScheduleProof(
 type Observation = NonNullable<ReturnType<Reads["memory"]>>;
 
 // The exact source field may differ from the canonical statement Git verifies.
-export function recallStatements(earlier: Observation, newer: Observation) {
+function projectionStatements(earlier: Observation, newer: Observation) {
 	const claim = checkoutStatement(newer);
 	if (!claim) {
 		const pair = shardSchedulePair(earlier, newer);
-		if (pair?.source) return { ...pair, source: pair.source, excerpt: true };
+		if (pair) return { ...pair, excerpt: true };
 		return;
 	}
 	const before = checkoutStatement(earlier, claim.subject)?.body;
@@ -124,6 +124,12 @@ export function recallStatements(earlier: Observation, newer: Observation) {
 			source: before,
 			excerpt: !!(newer.narrative || newer.facts),
 		};
+}
+
+// Only separable fields may be edited or attributed as replacements.
+export function recallStatements(earlier: Observation, newer: Observation) {
+	const pair = projectionStatements(earlier, newer);
+	if (pair?.source) return { ...pair, source: pair.source };
 }
 
 function verify(
@@ -144,8 +150,8 @@ function verify(
 	if (kind !== "supersedes") return { action: "review" as const, id, kind };
 	const statements =
 		scope === "statement"
-			? recallStatements(earlier, newer)
-			: { before: earlier.body_text, after: newer.body_text };
+			? projectionStatements(earlier, newer)
+			: { before: earlier.body_text, after: newer.body_text, source: earlier.body_text };
 	const proofId = statements && transition(request, statements.before, statements.after);
 	if (!proofId) return { action: "review" as const, id, kind };
 	const link: VerifiedLearningLink = {
@@ -158,7 +164,8 @@ function verify(
 		basis: "state_transition",
 		proofId,
 	};
-	return { action: "candidate" as const, id, kind, link, successorId: from.id };
+	const supplement = statements.source === null ? statements.after : null;
+	return { action: "candidate" as const, id, kind, link, successorId: from.id, supplement };
 }
 
 type Finding = NonNullable<ReturnType<typeof verify>>;
@@ -347,7 +354,10 @@ export function localWorkflowSuccessor(store: PackDeliveryStore, request: Reques
 	const finding = verify(read, request, row.id, pair, "statement");
 	if (finding?.action !== "candidate") return null;
 	const [candidate] = resolve(request, [finding]);
-	return candidate?.action === "successor" ? candidate : null;
+	if (candidate?.action !== "successor") return null;
+	if (finding.supplement)
+		return { ...candidate, action: "supplement" as const, statement: finding.supplement };
+	return candidate;
 }
 
 /** The renderer must use the same authorized read for selection and projection. */

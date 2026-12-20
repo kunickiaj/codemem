@@ -26,7 +26,10 @@ import { beginLearningDelivery } from "./learning-delivery.js";
 import { matchesLocalRanking, readLocalCandidate } from "./learning-local-candidates.js";
 import { OfflineTaskRunner } from "./learning-offline-task.js";
 import { openLearningPilotStore } from "./learning-pilot-store.js";
-import { prepareViewerWorkflowShadow } from "./learning-recall-supervisor.js";
+import {
+	prepareLocalWorkflowRelease,
+	prepareViewerWorkflowShadow,
+} from "./learning-recall-supervisor.js";
 import {
 	beginCheckoutComparison,
 	evaluateOfflineTask,
@@ -2198,10 +2201,15 @@ function checkSuppliedSchedule(
 		const targets = api.list(turn).filter((t) => t.attemptId === attempt.attemptId);
 		expect(targets.filter((t) => !t.claim)).toHaveLength(1);
 		const claims = targets.filter((t) => t.claim);
-		if (["truncated", "foreign", "unreleased"].includes(scenario)) expect(claims).toEqual([]);
-		if (scenario === "ordinary")
+		if (["truncated", "foreign", "unreleased"].includes(scenario)) {
+			expect(claims).toEqual([]);
+			continue;
+		}
+		if (scenario === "ordinary" || projection.candidate.action === "supplement") {
 			expect(claims.some((t) => t.excerpt?.includes("ci:full"))).toBe(true);
-		if (scenario !== "corrected") continue;
+			expect(claims.some((t) => t.claim?.replacement)).toBe(false);
+			continue;
+		}
 		expect(claims.filter((t) => t.claim?.replacement)).toMatchObject([
 			{
 				excerpt: "TypeScript test shards run on ordinary pull requests.",
@@ -2270,8 +2278,73 @@ function scheduleSources(repository: string, scenario: string, id: number) {
 	return [id, retained.id];
 }
 
-it.each(["changed", "narrative", "plain", "reverted", "compound"])(
-	"corrects only a standalone shard schedule backed by current history: %s",
+async function checkSupplementRelease(root: string) {
+	const suppression = new AbortController();
+	const host = await prepareLocalWorkflowRelease(store, root, {
+		signal: new AbortController().signal,
+		suppression: suppression.signal,
+	});
+	if (!host) throw new Error("Missing local release");
+	for (const phase of ["allowed", "revoked"]) {
+		const sessionID = randomUUID();
+		const attemptId = randomUUID();
+		const context = { source: "opencode", hostSessionId: sessionID } as const;
+		const record = host.snapshot()?.(store, { sessionID, attemptId, context, cwd: root });
+		if (!record) throw new Error("Missing release recorder");
+		const query = "release checklist";
+		const pack = await buildMemoryPackWithTraceAsync(
+			store,
+			query,
+			1,
+			512,
+			{},
+			{ compressionMode: "off" },
+			context,
+		);
+		const now = new Date().toISOString();
+		const metadata = {
+			attemptId,
+			source: "opencode",
+			sourceSessionId: sessionID,
+			startedAt: now,
+			completedAt: now,
+		};
+		record(recordPromptPackArtifacts(store.db, metadata, query, {}, pack), pack);
+		const pending = host.select(sessionID, attemptId);
+		if (!pending) throw new Error("Missing pending release");
+		const digest = createHash("sha256")
+			.update(`[codemem context]\n${pack.response.pack_text.trim()}`)
+			.digest("hex");
+		if (phase === "revoked") suppression.abort();
+		const result = pending.release(digest);
+		if (phase === "allowed") expect(result).toContain("Current schedule:");
+		else expect(result).toBeUndefined();
+	}
+}
+
+function checkScheduleSupplement(
+	project: TrainingProject | null,
+	baseline: Parameters<TrainingProject>[0],
+	newerId: number,
+) {
+	if (!project) throw new Error("Missing schedule projection");
+	const result = project(baseline);
+	expect(result?.candidate.action).toBe("supplement");
+	expect(result?.pack.pack_text).toBe(
+		`${baseline.response.pack_text}\n[${newerId}] (note) Current schedule: TypeScript test shards run on ordinary pull requests.`,
+	);
+	expect(result?.pack.pack_tokens).toBeLessThanOrEqual(512);
+	const tight = structuredClone(baseline);
+	tight.response.metrics.token_budget = baseline.response.metrics.pack_tokens;
+	expect(project(tight)).toBeNull();
+	tight.response.metrics.token_budget = null;
+	expect(project(tight)).toBeNull();
+	toggleAdaptive();
+	expect(project(baseline)).toBeNull();
+}
+
+it.each(["changed", "narrative", "plain", "reverted", "compound", "compound reverted"])(
+	"replaces standalone schedules and supplements compound claims only with current history: %s",
 	async (scenario) => {
 		onTestFinished(() => {
 			vi.restoreAllMocks();
@@ -2284,15 +2357,14 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 		};
 		commit(restrictedShards);
 		commit(regularShards);
-		if (scenario === "reverted") commit(restrictedShards);
+		if (scenario.endsWith("reverted")) commit(restrictedShards);
 		const head = git("rev-parse", "HEAD");
 		const signal = new AbortController().signal;
 		const repository = await gitIdentity(root, signal);
 		if (!repository) throw new Error("Missing repository");
-		const before =
-			scenario === "compound"
-				? `The shard job runs only for non-pull-request events or ci:full, invokes pnpm run test:ci:parallel --shard=\${{ matrix.shard }}/2.`
-				: "TypeScript test shards run on pull requests only with the ci:full label.";
+		const before = scenario.startsWith("compound")
+			? `The shard job runs only for non-pull-request events or ci:full, invokes pnpm run test:ci:parallel --shard=\${{ matrix.shard }}/2.`
+			: "TypeScript test shards run on pull requests only with the ci:full label.";
 		const narrative =
 			scenario === "plain" ? undefined : "The release checklist explains the shard job.";
 		const narrativeFact =
@@ -2329,7 +2401,7 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 			).toHaveProperty("comparisons.proposals.0.checkout", {
 				branch: "main",
 				commit: head.slice(0, 12),
-				matched: scenario !== "reverted",
+				matched: !scenario.endsWith("reverted"),
 			});
 			vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
 			const sessionId = randomUUID();
@@ -2366,6 +2438,9 @@ it.each(["changed", "narrative", "plain", "reverted", "compound"])(
 				expect(store.get(earlier.id)?.body_text).toContain(before);
 				toggleAdaptive();
 				expect(project?.(baseline)).toBeNull();
+			} else if (scenario === "compound") {
+				await checkSupplementRelease(root);
+				checkScheduleSupplement(project, baseline, newer.id);
 			} else if (scenario === "plain") {
 				expect(result?.pack.item_ids).toEqual([newer.id]);
 				expect(result?.pack.pack_text).toContain(
