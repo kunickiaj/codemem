@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wakeRecipientPoliciesForProjectIdentities } from "./device-identity-binding.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import {
 	provisionRecipientPolicyBoundary,
@@ -55,9 +56,11 @@ function insertNeverSharedProject(db: Db, gitRemote = PROJECT): number {
 	const sessionId = Number(
 		db
 			.prepare(
-				"INSERT INTO sessions(started_at, cwd, project, git_remote, metadata_json) VALUES (?, '/work/api', 'api', ?, '{}')",
+				"INSERT INTO sessions(started_at, cwd, project, git_remote, metadata_json) VALUES (?, '/work/api', 'api', ?, ?)",
 			)
-			.run(at(), gitRemote).lastInsertRowid,
+			// Capture records the repository on the session, which files these older memories.
+			.run(at(), gitRemote, JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: gitRemote }))
+			.lastInsertRowid,
 	);
 	return Number(
 		db

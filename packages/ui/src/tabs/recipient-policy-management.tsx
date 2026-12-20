@@ -15,6 +15,7 @@ import {
 	projectDisplayNameKey,
 	stableProjectPresentationLabels,
 } from "../lib/project-identity-presentation";
+import { PROJECT_IDENTITY_LOCAL_REFUSAL } from "./project-share-refusals";
 
 export interface RecipientPolicyManagementProject {
 	canonicalProjectIdentity: string;
@@ -174,8 +175,7 @@ const READ_ONLY_ADDITIONS =
 
 /** Why a Project can't gain a recipient, by the code the review or the save refused with. */
 const ADDITION_REFUSALS: Readonly<Record<string, string>> = {
-	recipient_policy_project_identity_local:
-		"This Project needs a Git remote to be shared this way. Add a Git remote to the Project's repository, then try again. Nothing changed.",
+	recipient_policy_project_identity_local: PROJECT_IDENTITY_LOCAL_REFUSAL,
 	recipient_policy_boundary_assigned_elsewhere:
 		"This Project can't be shared this way because its sharing setup is already used by a different Project. Change that Project's settings in Projects, then try again. Nothing changed.",
 	recipient_policy_group_selection_required:

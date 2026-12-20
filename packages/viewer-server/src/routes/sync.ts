@@ -183,6 +183,7 @@ import {
 	previewRecipientPolicyEdges,
 	previewRecipientPolicyOnboarding,
 	previewRecipientPolicyOnboardingFromReviewedIntent,
+	projectIdentityLocal,
 	projectScopeMappingSavesOnlyNarrow,
 	projectShareLifecycle,
 	projectWithdrawalStates,
@@ -1488,6 +1489,11 @@ function resolveProjectInviteSelection(
 			project.guardrail_warnings.some((warning) => warning.requires_confirmation)
 		) {
 			throw new Error("project_selection_unsupported");
+		}
+		// Team sharing refuses the same Project: its record could approve no remote, so none of
+		// its memories would ever reach the teammate.
+		if (projectIdentityLocal(store.db, project.workspace_identity)) {
+			throw new Error(RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL);
 		}
 		return {
 			canonicalIdentity: project.workspace_identity,

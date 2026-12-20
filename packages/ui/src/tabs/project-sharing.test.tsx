@@ -692,3 +692,30 @@ describe("imported memories left out of a share", () => {
 		expect(document.body.textContent).not.toMatch(/Space|scope|actor|enrollment/i);
 	});
 });
+
+describe("sharing a Project without a Git remote", () => {
+	it("explains the refusal with the copy Team sharing uses", async () => {
+		vi.mocked(api.previewProjectInvite).mockRejectedValue(
+			new Error("recipient_policy_project_identity_local"),
+		);
+		const mount = document.getElementById("mount");
+		if (!mount) throw new Error("mount missing");
+		act(() => renderProjectShareFlow(mount, [project]));
+		act(() => (mount.querySelector("button") as HTMLButtonElement).click());
+		act(() => {
+			const name = document.getElementById("project-share-teammate") as HTMLInputElement;
+			name.value = "Brian";
+			name.dispatchEvent(new Event("input", { bubbles: true }));
+			(document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+		});
+		await act(async () => {
+			(document.querySelector(".sync-dialog-confirm") as HTMLButtonElement).click();
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+
+		expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+			"This Project needs a Git remote to be shared this way. Add a Git remote to the Project's repository, then try again. Nothing changed.",
+		);
+	});
+});

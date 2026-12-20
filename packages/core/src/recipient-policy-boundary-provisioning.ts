@@ -21,12 +21,14 @@ import {
 	managedBoundaryRefusal,
 	planRecipientPolicyBoundary,
 	provisionManagedBoundary,
+	RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL,
 	type ShareProvisioningDependencies,
 } from "./share-provisioning.js";
 
+export { RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL };
+
 export const RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT =
 	"recipient_policy_project_mapping_conflict";
-export const RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL = "recipient_policy_project_identity_local";
 export const RECIPIENT_POLICY_OWNER_IDENTITY_REQUIRED = "recipient_policy_owner_identity_required";
 export const RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE =
 	"recipient_policy_boundary_assigned_elsewhere";
