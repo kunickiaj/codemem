@@ -391,6 +391,13 @@ incorrect proposals, abstentions, repeated corrections, processing latency
 and cost per eligible revision. Report missing outcomes and unknown costs
 separately. A supervised run with supplied links cannot satisfy this gate.
 
+In the supervised report, `chargesUsd` and `subscriptionEquivalentUsd` are
+independent totals. A missing task outcome makes both totals `null` for
+that arm. An unknown price makes only its own total `null`. Use
+`observedChargesUsd` and `observedSubscriptionEquivalentUsd` for the known
+subtotals. For each price, subtract `missing` and its unknown count
+(`unknownCharges` or `unknownEquivalent`) from `tasks` to get coverage.
+
 In the synthetic CI routing trial, each recall arm gets a separate ticket
 and the same 500-token limit. The evaluator applies the requested route,
 reads the ticket back and checks its destination against the workflow on

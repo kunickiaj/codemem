@@ -314,10 +314,15 @@ function recordCorrections(m: Metrics, repeats: number | null) {
 	m.observedRepeatedCorrections += repeats;
 }
 
-function withCorrectionCoverage(m: Metrics) {
+function withCoverage(m: Metrics) {
 	const unknownCorrectionTasks = m.tasks - m.observedCorrectionTasks;
 	return {
 		...m,
+		observedChargesUsd: m.chargesUsd,
+		observedSubscriptionEquivalentUsd: m.subscriptionEquivalentUsd,
+		chargesUsd: m.missing || m.unknownCharges ? null : m.chargesUsd,
+		subscriptionEquivalentUsd:
+			m.missing || m.unknownEquivalent ? null : m.subscriptionEquivalentUsd,
 		unknownCorrectionTasks,
 		repeatedCorrections: unknownCorrectionTasks ? null : m.observedRepeatedCorrections,
 	};
@@ -453,9 +458,9 @@ function summarize(tasks: Task[], entries: Entry[]) {
 		verdict: reasons.size ? "NO GO" : "GO",
 		reasons: [...reasons],
 		results: {
-			baseline: withCorrectionCoverage(results.baseline),
-			batch: withCorrectionCoverage(results.batch),
-			adaptive: withCorrectionCoverage(results.adaptive),
+			baseline: withCoverage(results.baseline),
+			batch: withCoverage(results.batch),
+			adaptive: withCoverage(results.adaptive),
 		},
 		replayCoverage: replayCoverage(tasks),
 		obsoleteRegressions: regressions,
@@ -678,6 +683,27 @@ const recorded = z.object({
 	audit: audit.optional(),
 });
 
+// Older reports put the observed subtotals in the total fields. Reconstruct that
+// exact format from the rescored data, never from the supplied totals.
+function legacyCosts({
+	observedChargesUsd,
+	observedSubscriptionEquivalentUsd,
+	...rest
+}: ReturnType<typeof withCoverage>) {
+	return {
+		...rest,
+		chargesUsd: observedChargesUsd,
+		subscriptionEquivalentUsd: observedSubscriptionEquivalentUsd,
+	};
+}
+
+function matchesSavedReport(report: ReturnType<typeof summarize>, saved: unknown) {
+	const serialized = JSON.parse(JSON.stringify(report));
+	if (isDeepStrictEqual(serialized, saved)) return true;
+	for (const arm of arms) serialized.results[arm] = legacyCosts(report.results[arm]);
+	return isDeepStrictEqual(serialized, saved);
+}
+
 /** Rescore the JSON form of a fully graded and audited report in its original blind order. */
 export function reproducePilot(
 	input: unknown,
@@ -713,7 +739,6 @@ export function reproducePilot(
 	if (required.length !== records.filter((record) => record.audit).length)
 		throw new Error("Incomplete audits");
 	const report = session.finish();
-	if (!isDeepStrictEqual(JSON.parse(JSON.stringify(report)), saved))
-		throw new Error("Pilot report mismatch");
+	if (!matchesSavedReport(report, saved)) throw new Error("Pilot report mismatch");
 	return report;
 }

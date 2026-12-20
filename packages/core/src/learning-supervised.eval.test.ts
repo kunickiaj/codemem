@@ -380,6 +380,62 @@ it("distinguishes observed zero repeats from missing follow-up and missing arms"
 	}
 });
 
+it("separates partial charges, missing arms and measured zero when replaying a pilot", () => {
+	const first = fixture();
+	const second = { ...fixture(), id: "second" };
+	const input = [
+		{ ...first, adaptive: { ...first.adaptive, chargesUsd: 0.25 } },
+		{
+			...second,
+			baseline: { ...second.baseline, subscriptionEquivalentUsd: null },
+			batch: null,
+			adaptive: { ...second.adaptive, chargesUsd: null },
+		},
+	];
+	const report = run(input);
+	expect(report.results.baseline).toMatchObject({
+		chargesUsd: 0,
+		unknownCharges: 0,
+		subscriptionEquivalentUsd: null,
+		observedSubscriptionEquivalentUsd: 0.01,
+		unknownEquivalent: 1,
+	});
+	expect(report.results.batch).toMatchObject({
+		missing: 1,
+		chargesUsd: null,
+		subscriptionEquivalentUsd: null,
+		observedChargesUsd: 0,
+		observedSubscriptionEquivalentUsd: 0.01,
+	});
+	expect(report.results.adaptive).toMatchObject({
+		chargesUsd: null,
+		observedChargesUsd: 0.25,
+		unknownCharges: 1,
+		subscriptionEquivalentUsd: 0.02,
+		unknownEquivalent: 0,
+	});
+	const saved = JSON.parse(JSON.stringify(report));
+	expect(reproducePilot(input, saved)).toEqual(report);
+	for (const arm of ["baseline", "batch", "adaptive"]) {
+		const result = saved.results[arm];
+		result.chargesUsd = result.observedChargesUsd;
+		result.subscriptionEquivalentUsd = result.observedSubscriptionEquivalentUsd;
+		delete result.observedChargesUsd;
+		delete result.observedSubscriptionEquivalentUsd;
+	}
+	expect(reproducePilot(input, saved)).toEqual(report);
+	saved.results.adaptive.chargesUsd = 0;
+	expect(() => reproducePilot(input, saved)).toThrow("Pilot report mismatch");
+});
+
+it("does not report unknown charges as free when all other evidence is complete", () => {
+	const row = fixture();
+	const report = run([{ ...row, adaptive: { ...row.adaptive, chargesUsd: null } }]);
+	expect(report.results.adaptive.chargesUsd).toBeNull();
+	expect(report.verdict).toBe("NO GO");
+	expect(report.reasons).toEqual(["incomplete_evidence"]);
+});
+
 it("withholds a GO when follow-up alone is unknown", () => {
 	const row = fixture();
 	const report = run([{ ...row, adaptive: { ...row.adaptive, repeatedCorrections: null } }]);
