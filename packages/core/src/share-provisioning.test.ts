@@ -2049,6 +2049,11 @@ describe("Project records for names a share has not recorded yet", () => {
 			.pluck()
 			.all(boundaryId) as number[];
 		expect(moved.length).toBeGreaterThan(0);
+		// These memories predate recorded name sources, so they file by the repository identity
+		// capture records on the session (ADR 0009 Decision 8), not by its git_remote column.
+		db.prepare(
+			"UPDATE sessions SET metadata_json = json_set(COALESCE(metadata_json, '{}'), ?, git_remote) WHERE git_remote = ?",
+		).run(`$.${REPOSITORY_IDENTITY_METADATA_KEY}`, remote);
 		for (const memoryId of moved)
 			expect(copySendRefusal(db, rules, { memoryId, scopeId: boundaryId })).toBeNull();
 	});

@@ -1265,6 +1265,11 @@ export {
 } from "./project-scope-withdrawal.js";
 export { approvedRemoteForm, PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 export { refreshRequestedProjectSpaces } from "./project-space-sync-refresh.js";
+export {
+	listProjectSplitReviewItems,
+	type ProjectSplitReviewItem,
+	type ProjectSplitSuggestionSource,
+} from "./project-split-review.js";
 export type { ProjectWithdrawalState } from "./project-withdrawal-state.js";
 export {
 	projectWithdrawalStates,

@@ -1,22 +1,26 @@
 /**
  * `codemem coordinator project`: list, set and delete the coordinator records that file each
  * Project into a Space (ADR 0009). Set and delete show the access preview, ask for confirmation,
- * then write at the revision the preview read.
+ * then write at the revision the preview read. Review lists the Projects whose memories are split
+ * across Spaces (Decision 8); set resolves each one.
  */
 import * as p from "@clack/prompts";
 import {
 	coordinatorListProjectSpacesAction,
+	listProjectSplitReviewItems,
 	MemoryStore,
 	normalizeCoordinatorAccountLinkOrigin,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordPreview,
 	type ProjectRecordProposal,
 	type ProjectRecordWriteResult,
+	type ProjectSplitReviewItem,
 	previewProjectRecord,
 	projectRecordRemoteForm,
 	RemoteCoordinatorRequestError,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
+	readCoordinatorSyncConfig,
 	resolveDbPath,
 	writeProjectRecord,
 } from "@codemem/core";
@@ -215,6 +219,55 @@ async function listRecords(options: Options): Promise<void> {
 	}
 }
 
+function reviewLines(item: ProjectSplitReviewItem): string[] {
+	const spaces = item.spaces.map((space) => `${space.label ?? space.scope_id} ${space.memories}`);
+	const remotes = item.remotes.map((entry) => `${entry.remote ?? "unknown"} ${entry.memories}`);
+	const lines = [`${item.project_name}: ${spaces.join(", ")}`, `  Remotes: ${remotes.join(", ")}`];
+	if (item.suggested_scope_id)
+		lines.push(`  Suggested Space: ${item.suggested_scope_id} (${item.suggestion_source})`);
+	lines.push(
+		item.can_write_records
+			? `  Resolve: ${resolveCommand(item)}`
+			: "  Resolve: on a device with the coordinator admin secret",
+	);
+	return lines;
+}
+
+/** Quotes a word for a POSIX or fish shell when it holds anything beyond plain path characters. */
+const shellWord = (value: string) =>
+	/^[\w@%+=:,./-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+
+/** The `set` command that files the item's Project with every remote it can approve. */
+function resolveCommand(item: ProjectSplitReviewItem): string {
+	const space = item.suggested_scope_id ? shellWord(item.suggested_scope_id) : "<space>";
+	const remotes = item.resolve_remotes.map((remote) => ` --remote ${shellWord(remote)}`);
+	return `codemem coordinator project set ${shellWord(item.project_name)} ${space}${remotes.join("")}`;
+}
+
+/** Lists this device's split Projects. Reads only; `set` resolves each one. */
+function reviewSplits(options: Options): void {
+	try {
+		const file = options.config
+			? readCodememConfigFileAtPath(options.config)
+			: readCodememConfigFile();
+		const store = new MemoryStore(resolveDbPath(resolveDbOpt(options)));
+		let items: ProjectSplitReviewItem[];
+		try {
+			items = listProjectSplitReviewItems(store.db, readCoordinatorSyncConfig(file));
+		} finally {
+			store.close();
+		}
+		if (options.json) {
+			console.log(JSON.stringify(items, null, 2));
+			return;
+		}
+		if (items.length === 0) p.log.info("No Projects to review.");
+		for (const item of items) console.log(reviewLines(item).join("\n"));
+	} catch (error) {
+		errorFailure(options, error);
+	}
+}
+
 const collect = (value: string, previous: string[] = []) => [...previous, value];
 
 function withCommonOptions(command: Command): Command {
@@ -249,10 +302,18 @@ export function buildCoordinatorProjectCommand(): Command {
 			.description("Preview and delete a Project record")
 			.argument("<project>", "Project name"),
 	).action(deleteRecord);
+	const review = new Command("review")
+		.configureHelp(helpStyle)
+		.description("List Projects whose memories are split across Spaces");
+	addConfigOption(review);
+	addJsonOption(review);
+	addDbOption(review);
+	review.action((options: Options) => reviewSplits(options));
 	return new Command("project")
 		.configureHelp(helpStyle)
 		.description("Choose which Space each Project files into")
 		.addCommand(list)
+		.addCommand(review)
 		.addCommand(set)
 		.addCommand(remove);
 }

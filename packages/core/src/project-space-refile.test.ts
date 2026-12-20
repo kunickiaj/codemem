@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { applyProjectSpaceRefiles } from "./project-space-refile.js";
@@ -68,16 +69,23 @@ afterEach(() => {
 const recordProjects = (records: Record<string, string>, changes: TestProjectSpaceChange[] = []) =>
 	confirmTestProjectSpaces(db, { coordinatorUrl: COORDINATOR, groupId: GROUP, records, changes });
 
-/** A stored memory of `garden`. Without `chosen` or `remote` its name came from a folder. */
+/**
+ * A stored memory of `garden`, written before names were recorded. Without `chosen` or an
+ * approved `identity` it does not pass the filing check.
+ */
 function memory(
 	key: string,
-	opts: { scope: string; origin?: string; chosen?: boolean; remote?: string },
+	opts: { scope: string; origin?: string; chosen?: boolean; remote?: string; identity?: string },
 ): void {
+	const identity = opts.identity
+		? toJson({ [REPOSITORY_IDENTITY_METADATA_KEY]: opts.identity })
+		: null;
+	const metadata = opts.chosen ? CHOSEN : identity;
 	const sessionId = Number(
 		db
 			.prepare(`INSERT INTO sessions(started_at, cwd, project, git_remote, user, tool_version,
 				metadata_json) VALUES (?, '/work/garden', 'garden', ?, 'user', 'test', ?)`)
-			.run(STAMP, opts.remote ?? null, opts.chosen ? CHOSEN : null).lastInsertRowid,
+			.run(STAMP, opts.remote ?? null, metadata).lastInsertRowid,
 	);
 	db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
 		import_key, rev, active, visibility, scope_id, origin_device_id, project, metadata_json)
@@ -251,5 +259,41 @@ describe("memories that `memory import` brought in", () => {
 		applyProjectSpaceRefiles(db);
 
 		expect(scopes()).toEqual({ early: SPACE_B });
+	});
+});
+
+describe("refiling a memory written before names were recorded", () => {
+	it("refiles an older memory only by its session's approved repository identity", async () => {
+		const approved = "example.test/team/garden";
+		memory("identity-approved", {
+			scope: "local-default",
+			identity: `git@${approved.replace("/", ":")}.git`,
+		});
+		memory("identity-other", {
+			scope: "local-default",
+			identity: "git@example.test:fork/other.git",
+		});
+		memory("identity-local-path", {
+			scope: "local-default",
+			identity: "/home/dev/garden",
+			remote: `https://${approved}.git`,
+		});
+		memory("column-only", { scope: "local-default", remote: `https://${approved}.git` });
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE_A },
+			approvedRemotes: { garden: [approved] },
+			changes: [moved(1, null, SPACE_A)],
+		});
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({
+			"column-only": "local-default",
+			"identity-approved": SPACE_A,
+			"identity-local-path": "local-default",
+			"identity-other": "local-default",
+		});
 	});
 });

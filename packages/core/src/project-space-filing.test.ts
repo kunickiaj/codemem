@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import {
 	approvedRemoteForm,
 	fileByProjectRecord,
+	memoryFilingCheck,
 	PROJECT_NAME_SOURCE_METADATA_KEY,
 	type SessionProjectEvidence,
 	sessionProjectNameSource,
@@ -130,6 +132,67 @@ describe("sessionProjectNameSource", () => {
 		["no Project", session({ project: null }), null],
 	])("reads %s", (_case, evidence, expected) => {
 		expect(sessionProjectNameSource(evidence)).toBe(expected);
+	});
+});
+
+/** A stored memory's evidence. Without `source` it was written before names were recorded. */
+const stored = (
+	overrides: {
+		source?: string;
+		identity?: string;
+		gitRemote?: string | null;
+		project?: string;
+	} = {},
+) => ({
+	project: overrides.project ?? "garden",
+	gitRemote: overrides.gitRemote ?? null,
+	metadataJson: overrides.identity
+		? JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: overrides.identity })
+		: null,
+	memoryMetadataJson: overrides.source
+		? JSON.stringify({ [PROJECT_NAME_SOURCE_METADATA_KEY]: overrides.source })
+		: "{}",
+});
+
+describe("memoryFilingCheck", () => {
+	const record = { approvedRemotes: [APPROVED] };
+
+	it.each([
+		[
+			"an older memory whose session identity is approved",
+			stored({ identity: `git@example.test:team/garden-api.git` }),
+			"passes",
+		],
+		[
+			"an older memory whose session identity is another remote",
+			stored({ identity: "git@example.test:fork/garden.git" }),
+			"fails",
+		],
+		["an older memory with no session identity", stored(), "unknown"],
+		[
+			"an older memory whose identity is a local path",
+			stored({ identity: "/home/dev/garden" }),
+			"unknown",
+		],
+		// Capture leaves the column empty for some sessions with a remote, so it is no evidence.
+		[
+			"an older memory with only an approved git_remote column",
+			stored({ gitRemote: `https://${APPROVED}.git` }),
+			"unknown",
+		],
+		["a recorded chosen name", stored({ source: "chosen" }), "passes"],
+		[
+			"a recorded folder name",
+			stored({ source: "folder", identity: `https://${APPROVED}` }),
+			"fails",
+		],
+		[
+			"a recorded remote name from an approved remote",
+			stored({ source: "remote", gitRemote: `https://${APPROVED}`, project: "garden-api" }),
+			"passes",
+		],
+	])("reads %s", (_case, evidence, expected) => {
+		expect(memoryFilingCheck(record, evidence)).toBe(expected);
 	});
 });
 

@@ -33,7 +33,7 @@ import type {
 import type { Database } from "./db.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
-import { passesFilingCheck, sessionProjectNameSource } from "./project-space-filing.js";
+import { memoryFilingCheck, memoryNameSource } from "./project-space-filing.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { type MemoryReachColumns, storedMemoryReach } from "./sync-replication.js";
 
@@ -180,25 +180,22 @@ function writtenHere(
 
 /**
  * Whether the memory passes the proposed record's filing check, or null when this device cannot
- * tell. A received copy files under a sync session, which keeps neither the author's remote nor
- * how it set the name, so its check is unknown unless the copy carries either.
+ * tell. This device's own memory takes the refile's check, where an older memory without a remote
+ * identity stays. A received copy files under a sync session, which keeps neither the author's
+ * remote nor its repository identity, so only a recorded chosen or folder name decides it.
  */
 function filesInto(row: ProjectMemoryRow, proposal: ProjectRecordProposal, own: boolean) {
-	const session = {
+	if (!proposal.scopeId) return false;
+	const evidence = {
 		project: clean(row.session_project) ?? clean(row.memory_project),
 		gitRemote: row.git_remote,
 		metadataJson: row.session_metadata_json,
+		memoryMetadataJson: row.metadata_json,
 	};
-	const source = sessionProjectNameSource(session);
-	if (!own && source === "folder" && !clean(row.git_remote)) return null;
-	if (source === null || !proposal.scopeId) return false;
-	const record = {
-		projectName: proposal.projectName,
-		scopeId: proposal.scopeId,
-		approvedRemotes: proposal.approvedRemotes,
-		revision: 0,
-	};
-	return passesFilingCheck(record, session, source);
+	if (own) return memoryFilingCheck(proposal, evidence) === "passes";
+	const source = memoryNameSource(evidence);
+	if (source === "chosen") return true;
+	return source === "folder" ? false : null;
 }
 
 /**

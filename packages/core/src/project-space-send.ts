@@ -28,7 +28,7 @@ import {
 	readCachedProjectSpaces,
 	readPendingProjectSpaceRemovals,
 } from "./project-space-cache.js";
-import { passesFilingCheck, sessionProjectNameSource } from "./project-space-filing.js";
+import { memoryFilingCheck } from "./project-space-filing.js";
 import { authorityId } from "./scope-membership-cache.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
@@ -123,6 +123,7 @@ interface CopyEvidence {
 	session_project: string | null;
 	git_remote: string | null;
 	metadata_json: string | null;
+	memory_metadata_json: string | null;
 }
 
 function clean(value: string | null | undefined): string | null {
@@ -130,17 +131,20 @@ function clean(value: string | null | undefined): string | null {
 	return text ? text : null;
 }
 
-/** This device's own memory must also pass the filing check its capture applies. */
+/**
+ * This device's own memory must also pass the filing check its capture applies, or for an older
+ * memory the check by its session's repository identity.
+ */
 function ownCopyFiles(rules: ProjectSpaceRules, copy: CopyEvidence, scopeId: string): boolean {
-	const session = {
+	const evidence = {
 		project: clean(copy.session_project) ?? clean(copy.memory_project),
 		gitRemote: copy.git_remote,
 		metadataJson: copy.metadata_json,
+		memoryMetadataJson: copy.memory_metadata_json,
 	};
-	const nameSource = sessionProjectNameSource(session);
-	const record = session.project ? rules.recordFor(session.project) : null;
-	if (!nameSource || record?.scopeId !== scopeId) return false;
-	return passesFilingCheck(record, session, nameSource);
+	const record = evidence.project ? rules.recordFor(evidence.project) : null;
+	if (record?.scopeId !== scopeId) return false;
+	return memoryFilingCheck(record, evidence) === "passes";
 }
 
 /**
@@ -157,7 +161,7 @@ export function copySendRefusal(
 	const row = db
 		.prepare(
 			`SELECT m.project AS memory_project, m.origin_device_id, s.project AS session_project,
-				s.git_remote, s.metadata_json
+				s.git_remote, s.metadata_json, m.metadata_json AS memory_metadata_json
 			 FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`,
 		)
 		.get(copy.memoryId) as CopyEvidence | undefined;

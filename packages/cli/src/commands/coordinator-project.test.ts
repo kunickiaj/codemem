@@ -270,3 +270,84 @@ describe("codemem coordinator project with memories already in a Space", () => {
 		).toHaveLength(1);
 	});
 });
+
+describe("codemem coordinator project review", () => {
+	const review = (...args: string[]) =>
+		buildCoordinatorProjectCommand().parseAsync(["review", ...args, "--db-path", dbPath], {
+			from: "user",
+		});
+
+	beforeEach(() => {
+		// garden now also has a memory in space-a, beside the one on this device.
+		const local = new MemoryStore(dbPath);
+		local.db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				active, scope_id, origin_device_id, project)
+				SELECT session_id, kind, 'second', body_text, created_at, updated_at, 1, 'space-a',
+					origin_device_id, project FROM memory_items LIMIT 1`)
+			.run();
+		local.close();
+	});
+
+	it("lists each split Project with its Spaces, remotes and suggestion", async () => {
+		await review("--json");
+
+		expect(lastJson()).toEqual([
+			{
+				project_name: "garden",
+				record_scope_id: null,
+				spaces: [
+					{ scope_id: "local-default", label: null, memories: 1 },
+					{ scope_id: "space-a", label: null, memories: 1 },
+				],
+				remotes: [{ remote: null, memories: 2 }],
+				suggested_scope_id: null,
+				suggestion_source: null,
+				resolve_remotes: [],
+				can_write_records: true,
+			},
+		]);
+
+		await review();
+		expect(printed()).toContain("garden: local-default 1, space-a 1");
+		expect(printed()).toContain("  Remotes: unknown 2");
+		expect(printed()).toContain("  Resolve: codemem coordinator project set garden <space>");
+	});
+
+	it("shows a Resolve command that approves each known remote, and running it does", async () => {
+		const local = new MemoryStore(dbPath);
+		const session = local.db
+			.prepare(
+				`INSERT INTO sessions(started_at, project, metadata_json) VALUES ('now', 'garden', ?)`,
+			)
+			.run(
+				JSON.stringify({ codemem_repository_identity: "git@example.test:team/garden.git" }),
+			).lastInsertRowid;
+		local.db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				active, scope_id, origin_device_id, project)
+				VALUES (?, 'discovery', 'remote', 'b', 'now', 'now', 1, 'space-b', 'admin', 'garden')`)
+			.run(session);
+		local.close();
+
+		await review();
+		const command = printed()
+			.split("\n")
+			.find((line) => line.startsWith("  Resolve: "))
+			?.replace("  Resolve: codemem coordinator project ", "");
+		expect(command).toBe("set garden <space> --remote example.test/team/garden");
+
+		await run(...(command ?? "").replace("<space>", "space-b").split(" "), "--yes", "--json");
+		expect((await records()).map((record) => record.approved_remotes)).toEqual([
+			["example.test/team/garden"],
+		]);
+	});
+
+	it("says there is nothing to review without a coordinator", async () => {
+		mocks.readCodememConfigFile.mockReturnValue({});
+
+		await review("--json");
+
+		expect(lastJson()).toEqual([]);
+	});
+});
