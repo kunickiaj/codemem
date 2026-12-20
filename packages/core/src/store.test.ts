@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -57,6 +57,42 @@ async function refreshStoreScope(
 			},
 		}),
 	).toMatchObject({ status: "refreshed" });
+}
+
+function createStoreFixture() {
+	const prev = {
+		config: process.env.CODEMEM_CONFIG,
+		actorId: process.env.CODEMEM_ACTOR_ID,
+		actorDisplayName: process.env.CODEMEM_ACTOR_DISPLAY_NAME,
+		crossSessionDedupWindowMs: process.env.CODEMEM_MEMORY_CROSS_SESSION_DEDUP_WINDOW_MS,
+		debug: process.env.CODEMEM_DEBUG,
+	};
+	const tmpDir = mkdtempSync(join(tmpdir(), "codemem-store-test-"));
+	process.env.CODEMEM_CONFIG = join(tmpDir, "config.json");
+	delete process.env.CODEMEM_ACTOR_ID;
+	delete process.env.CODEMEM_ACTOR_DISPLAY_NAME;
+	delete process.env.CODEMEM_MEMORY_CROSS_SESSION_DEDUP_WINDOW_MS;
+	delete process.env.CODEMEM_DEBUG;
+	const store = new MemoryStore(join(tmpDir, "test.sqlite"), {
+		keysDir: join(tmpDir, "keys"),
+	});
+	const restore = (key: string, value: string | undefined) => {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	};
+	return {
+		store,
+		tmpDir,
+		cleanup() {
+			store.close();
+			restore("CODEMEM_CONFIG", prev.config);
+			restore("CODEMEM_ACTOR_ID", prev.actorId);
+			restore("CODEMEM_ACTOR_DISPLAY_NAME", prev.actorDisplayName);
+			restore("CODEMEM_MEMORY_CROSS_SESSION_DEDUP_WINDOW_MS", prev.crossSessionDedupWindowMs);
+			restore("CODEMEM_DEBUG", prev.debug);
+			rmSync(tmpDir, { recursive: true, force: true });
+		},
+	};
 }
 
 describe("MemoryStore", () => {
@@ -575,40 +611,6 @@ describe("MemoryStore", () => {
 			expect(JSON.parse(op.payload_json).scope_id).toBe("local-default");
 		});
 
-		it("stamps mapped scope on new memory and replication op", () => {
-			const sessionId = insertTestSession(store.db);
-			store.db
-				.prepare("UPDATE sessions SET cwd = ?, project = ? WHERE id = ?")
-				.run("/work/acme/service", "service", sessionId);
-			store.db
-				.prepare(
-					`INSERT INTO project_scope_mappings(
-						workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
-					 ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				)
-				.run(
-					"/work/acme/service",
-					"/work/acme/*",
-					"acme-work",
-					10,
-					"user",
-					"2026-05-01T00:00:00Z",
-					"2026-05-01T00:00:00Z",
-				);
-
-			const memId = store.remember(sessionId, "feature", "Scoped mapped", "Feature body");
-			const memory = store.db
-				.prepare("SELECT import_key, scope_id FROM memory_items WHERE id = ?")
-				.get(memId) as { import_key: string; scope_id: string | null };
-			expect(memory.scope_id).toBe("acme-work");
-
-			const op = store.db
-				.prepare("SELECT scope_id, payload_json FROM replication_ops WHERE entity_id = ?")
-				.get(memory.import_key) as { scope_id: string | null; payload_json: string };
-			expect(op.scope_id).toBe("acme-work");
-			expect(JSON.parse(op.payload_json).scope_id).toBe("acme-work");
-		});
-
 		it("reassigns memory scope with an old-scope tombstone and new-scope upsert", () => {
 			const sessionId = insertTestSession(store.db);
 			store.db
@@ -926,48 +928,6 @@ describe("MemoryStore", () => {
 				count: number;
 			};
 			expect(count.count).toBe(1);
-		});
-
-		it("does not dedup duplicate titles across different scopes", () => {
-			const sessionA = insertTestSession(store.db);
-			const sessionB = insertTestSession(store.db);
-			store.db
-				.prepare("UPDATE sessions SET cwd = ?, project = ? WHERE id = ?")
-				.run("/work/acme/service", "service", sessionA);
-			store.db
-				.prepare("UPDATE sessions SET cwd = ?, project = ? WHERE id = ?")
-				.run("/oss/codemem", "codemem", sessionB);
-			store.db
-				.prepare(
-					`INSERT INTO project_scope_mappings(
-						workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
-					 ) VALUES (?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?)`,
-				)
-				.run(
-					"/work/acme/service",
-					"/work/acme/*",
-					"acme-work",
-					10,
-					"user",
-					"2026-05-01T00:00:00Z",
-					"2026-05-01T00:00:00Z",
-					"/oss/codemem",
-					"/oss/*",
-					"oss-codemem",
-					10,
-					"user",
-					"2026-05-01T00:00:00Z",
-					"2026-05-01T00:00:00Z",
-				);
-
-			const firstId = store.remember(sessionA, "discovery", "Shared title", "Original body", 0.9);
-			const secondId = store.remember(sessionB, "discovery", "Shared title", "Duplicate body", 0.5);
-
-			expect(secondId).not.toBe(firstId);
-			const scopes = store.db
-				.prepare("SELECT scope_id FROM memory_items ORDER BY id")
-				.all() as Array<{ scope_id: string | null }>;
-			expect(scopes).toEqual([{ scope_id: "acme-work" }, { scope_id: "oss-codemem" }]);
 		});
 
 		it("logs cross-session dedup hits when CODEMEM_DEBUG=1", () => {
@@ -2633,4 +2593,126 @@ it("retrieves moved memories only under the new session project", () => {
 		expect(store.recentByKinds(["bugfix"], 10, { project }).map((x) => x.id)).toEqual(ids);
 		expect(store.search("relocationneedle", 10, { project }).map((x) => x.id)).toEqual(ids);
 	}
+});
+
+describe("scope-mapped remember stamps (isolated)", () => {
+	let fixture: ReturnType<typeof createStoreFixture>;
+	let store: MemoryStore;
+	let tmpDir: string;
+
+	beforeEach(() => {
+		fixture = createStoreFixture();
+		store = fixture.store;
+		tmpDir = fixture.tmpDir;
+	});
+
+	afterEach(() => {
+		fixture.cleanup();
+	});
+
+	it("stamps mapped scope on new memory and replication op", () => {
+		// Real temp dirs, not hardcoded POSIX paths: on Windows the resolver
+		// path.resolve()s the cwd (drive prefix), which would never match a
+		// "/work/..." fixture pattern.
+		const acmeRoot = join(tmpDir, "acme");
+		const serviceDir = join(acmeRoot, "service");
+		mkdirSync(serviceDir, { recursive: true });
+		const sessionId = insertTestSession(store.db);
+		store.db
+			.prepare("UPDATE sessions SET cwd = ?, project = ? WHERE id = ?")
+			.run(serviceDir, "service", sessionId);
+		store.db
+			.prepare(
+				`INSERT INTO project_scope_mappings(
+					workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+				 ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				serviceDir.replaceAll("\\", "/"),
+				`${acmeRoot.replaceAll("\\", "/")}/*`,
+				"acme-work",
+				10,
+				"user",
+				"2026-05-01T00:00:00Z",
+				"2026-05-01T00:00:00Z",
+			);
+
+		const memId = store.remember(sessionId, "feature", "Scoped mapped", "Feature body");
+		const memory = store.db
+			.prepare("SELECT import_key, scope_id FROM memory_items WHERE id = ?")
+			.get(memId) as { import_key: string; scope_id: string | null };
+		expect(memory.scope_id).toBe("acme-work");
+
+		const op = store.db
+			.prepare("SELECT scope_id, payload_json FROM replication_ops WHERE entity_id = ?")
+			.get(memory.import_key) as { scope_id: string | null; payload_json: string };
+		expect(op.scope_id).toBe("acme-work");
+		expect(JSON.parse(op.payload_json).scope_id).toBe("acme-work");
+	});
+});
+
+describe("scope-mapped remember dedup (isolated)", () => {
+	let fixture: ReturnType<typeof createStoreFixture>;
+	let store: MemoryStore;
+	let tmpDir: string;
+
+	beforeEach(() => {
+		fixture = createStoreFixture();
+		store = fixture.store;
+		tmpDir = fixture.tmpDir;
+	});
+
+	afterEach(() => {
+		fixture.cleanup();
+	});
+
+	it("does not dedup duplicate titles across different scopes", () => {
+		// Real temp dirs for the same Windows reason as the mapped-scope
+		// stamp test above.
+		const acmeRoot = join(tmpDir, "acme");
+		const serviceDir = join(acmeRoot, "service");
+		const ossRoot = join(tmpDir, "oss");
+		const codememDir = join(ossRoot, "codemem");
+		mkdirSync(serviceDir, { recursive: true });
+		mkdirSync(codememDir, { recursive: true });
+		const sessionA = insertTestSession(store.db);
+		const sessionB = insertTestSession(store.db);
+		store.db
+			.prepare("UPDATE sessions SET cwd = ?, project = ? WHERE id = ?")
+			.run(serviceDir, "service", sessionA);
+		store.db
+			.prepare("UPDATE sessions SET cwd = ?, project = ? WHERE id = ?")
+			.run(codememDir, "codemem", sessionB);
+		store.db
+			.prepare(
+				`INSERT INTO project_scope_mappings(
+					workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+				 ) VALUES (?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				serviceDir.replaceAll("\\", "/"),
+				`${acmeRoot.replaceAll("\\", "/")}/*`,
+				"acme-work",
+				10,
+				"user",
+				"2026-05-01T00:00:00Z",
+				"2026-05-01T00:00:00Z",
+				codememDir.replaceAll("\\", "/"),
+				`${ossRoot.replaceAll("\\", "/")}/*`,
+				"oss-codemem",
+				10,
+				"user",
+				"2026-05-01T00:00:00Z",
+				"2026-05-01T00:00:00Z",
+			);
+
+		const firstId = store.remember(sessionA, "discovery", "Shared title", "Original body", 0.9);
+		const secondId = store.remember(sessionB, "discovery", "Shared title", "Duplicate body", 0.5);
+
+		expect(secondId).not.toBe(firstId);
+		const scopes = store.db
+			.prepare("SELECT scope_id FROM memory_items ORDER BY id")
+			.all() as Array<{ scope_id: string | null }>;
+		expect(scopes).toEqual([{ scope_id: "acme-work" }, { scope_id: "oss-codemem" }]);
+	});
 });
