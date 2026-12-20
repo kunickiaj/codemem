@@ -8,6 +8,7 @@ import { waitFor } from "../lib/wait.js";
 
 interface PeerState {
 	origins: Array<{ origin: string; visibility: string; count: number }>;
+	placement: Array<{ project: string; scope_id: string; visibility: string; count: number }>;
 	imported: Array<{ scope_id: string; origin: string }>;
 	rejections: Array<{ reason: string; scope_id: string | null; count: number }>;
 }
@@ -115,7 +116,7 @@ async function syncOnce(ctx: ScenarioContext, service: string, peerId: string, a
 export async function runPreSyncShareScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Pre-sync share: seed peer-a with fixture-small before it has a sync identity, so its memories keep origin 'local', share both fixture Projects with peer-b, and assert peer-b receives only the shared memories, peer-a records its own device as their origin, peer-b's pulls from peer-a succeed without inbound rejections, another device's imported pre-sync memory is left out of the share and stays on peer-a unchanged, and once that memory is moved the way earlier shares did, peer-a withholds the cleanup peer-b would refuse so peer-b keeps pulling (codemem-yfla4).",
+		"Pre-sync share: seed peer-a with fixture-small before it has a sync identity, so its memories keep origin 'local', share both fixture Projects with peer-b, and assert peer-b receives only the shared memories, peer-a records its own device as their origin, peer-a's Only me memories file into their Projects' Spaces with the shared ones and stay private there, peer-b's pulls from peer-a succeed without inbound rejections, another device's imported pre-sync memory is left out of the share and stays on peer-a unchanged, and once that memory is moved the way earlier shares did, peer-a withholds the cleanup peer-b would refuse so peer-b keeps pulling (codemem-yfla4).",
 	);
 	const { peerAIdentity, peerBIdentity } = await shareFixtureProjectsWithPeerB(ctx, {
 		seedBeforeIdentity: true,
@@ -136,12 +137,33 @@ export async function runPreSyncShareScenario(ctx: ScenarioContext): Promise<voi
 		{ description: "peer-b replicated fixture data", timeoutMs: 120_000, intervalMs: 3_000 },
 	);
 
-	// Assert: peer-a recorded itself as origin of the shared memories it moved,
-	// and left the private ones it didn't move as they were.
+	// Assert: peer-a recorded itself as origin of every fixture memory. The share
+	// moved the shared ones, and refile filed the Only me ones with their Project
+	// (ADR 0009 Decision 6), claiming them as it moved them.
 	const owner = peerState(ctx, "peer-a", "25-peer-a-origins");
 	const ownerOrigins = Object.fromEntries(owner.origins.map((row) => [`${row.origin}|${row.visibility}`, row.count]));
 	assert(ownerOrigins[`${ownerId}|shared`] === 16, `peer-a shared origins: ${JSON.stringify(owner.origins)}`);
-	assert(ownerOrigins["local|private"] === 8, `peer-a private origins: ${JSON.stringify(owner.origins)}`);
+	assert(ownerOrigins[`${ownerId}|private`] === 8, `peer-a private origins: ${JSON.stringify(owner.origins)}`);
+	assert(owner.origins.length === 2, `peer-a fixture origins: ${JSON.stringify(owner.origins)}`);
+
+	// Assert: each Project's memories sit in one Project Space, as its record says,
+	// with 4 still private there. The checks on peer-b above show none were sent.
+	const projects = [...new Set(owner.placement.map((row) => row.project))];
+	assert(projects.length === 2, `peer-a fixture Projects: ${JSON.stringify(owner.placement)}`);
+	for (const project of projects) {
+		const rows = owner.placement.filter((row) => row.project === project);
+		const scopes = [...new Set(rows.map((row) => row.scope_id))];
+		assert(
+			scopes.length === 1 && scopes[0]?.startsWith("managed-project:"),
+			`${project} is not in one Project Space on peer-a: ${JSON.stringify(rows)}`,
+		);
+		const privateRows = rows.find((row) => row.visibility === "private");
+		assert(privateRows?.count === 4, `${project} private memories on peer-a: ${JSON.stringify(rows)}`);
+	}
+	assert(
+		new Set(owner.placement.map((row) => row.scope_id)).size === 2,
+		`the fixture Projects share a Space on peer-a: ${JSON.stringify(owner.placement)}`,
+	);
 	const recipient = peerState(ctx, "peer-b", "25-peer-b-origins");
 	assert(
 		recipient.origins.length === 1 && recipient.origins[0]?.origin === ownerId,

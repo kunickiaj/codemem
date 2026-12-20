@@ -142,6 +142,7 @@ Space, so the rule holds without a record.
   new one, as Save Space does today for one device. A memory from an
   unapproved remote stays where it is and joins the Project's review item.
   Members of the new Space receive the refiled copy from its author.
+  A memory marked Only me files with its Project like any other, and sync never sends it to another device.
 - Every device removes its copies of other authors' memories from the old
   Space when it reads the removal notice. It does not refile them itself.
 - A record write also notifies the other Spaces the Project's memories
