@@ -4,6 +4,7 @@ import {
 	type MemoryFilters,
 	type MemoryItemResponse,
 	type MemoryStore,
+	PROJECT_NAME_SOURCE_METADATA_KEY,
 	toJson,
 } from "@codemem/core";
 import { resolveWriteProject } from "./project-scope.js";
@@ -71,12 +72,16 @@ export function rememberMemoryForMcp(
 			envProject: context.envProject,
 		});
 
+		// A write's Project is always named on purpose: by the caller or CODEMEM_PROJECT.
+		const metadata = toJson(
+			project ? { mcp: true, [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" } : { mcp: true },
+		);
 		const sessionInfo = store.db
 			.prepare(
 				`INSERT INTO sessions(started_at, ended_at, cwd, project, user, tool_version, metadata_json, import_key)
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			)
-			.run(now, now, cwd, project, user, "mcp-ts", toJson({ mcp: true }), randomUUID());
+			.run(now, now, cwd, project, user, "mcp-ts", metadata, randomUUID());
 		const sessionId = Number(sessionInfo.lastInsertRowid);
 
 		const memId = store.rememberForUser(
@@ -95,7 +100,7 @@ export function rememberMemoryForMcp(
 
 		store.db
 			.prepare("UPDATE sessions SET ended_at = ?, metadata_json = ? WHERE id = ?")
-			.run(context.now?.() ?? new Date().toISOString(), toJson({ mcp: true }), sessionId);
+			.run(context.now?.() ?? new Date().toISOString(), metadata, sessionId);
 
 		return { memId, title: input.title, body: input.body };
 	})();

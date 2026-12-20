@@ -15,6 +15,7 @@ import { resolve } from "node:path";
 import { and, desc, eq, gt, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { normalizeCaptureContext } from "./capture-context.js";
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import {
 	type DatabaseFileIdentity,
 	databaseFileAt,
@@ -67,7 +68,6 @@ import {
 	snapshotOwnershipPredicate,
 } from "./memory-reads.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
-
 import { allocateLocalCaptureMemorySource } from "./memory-source-identity.js";
 import { readCodememConfigFile } from "./observer-config.js";
 import type { PackArtifacts, PackAssemblyRequest } from "./pack.js";
@@ -86,6 +86,13 @@ import {
 } from "./pack-worker/pack-worker-executor.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY, resolveGitRepositoryIdentity } from "./project.js";
 import { cleanProjectIdentity } from "./project-identity.js";
+import {
+	fileByProjectRecord,
+	PROJECT_NAME_SOURCE_METADATA_KEY,
+	type ProjectNameSource,
+	type SessionProjectEvidence,
+	sessionProjectNameSource,
+} from "./project-space-filing.js";
 import { hydrateRawEvent, loadPriorDelegatedBriefEvents } from "./raw-event-context.js";
 import { populateMemoryRefs } from "./ref-populate.js";
 import type { RefQueryOptions, RefQueryResult } from "./ref-queries.js";
@@ -941,12 +948,16 @@ export class MemoryStore {
 	private lockedWriteScope(
 		sessionId: number,
 		provenance: ReturnType<MemoryStore["resolveProvenance"]>,
-		memory: { kind: string; title: string; dedupKey: string | null; now: string },
+		memory: {
+			kind: string;
+			title: string;
+			dedupKey: string | null;
+			now: string;
+			metadata: Record<string, unknown>;
+		},
 	): { scopeId: string; existingHit: DedupHit | null } {
-		const scopeId = resolveSessionScopeId(this.db, {
-			sessionId,
-			workspaceId: provenance.workspace_id,
-		});
+		const { scopeId, nameSource } = this.fileSession(sessionId, provenance.workspace_id);
+		if (nameSource) memory.metadata[PROJECT_NAME_SOURCE_METADATA_KEY] = nameSource;
 		const existingHit = this.findExistingDuplicateMemory(
 			sessionId,
 			memory.kind,
@@ -958,6 +969,41 @@ export class MemoryStore {
 		);
 		if (!existingHit) this.assertSharedMutationAllowed(provenance.visibility);
 		return { scopeId, existingHit };
+	}
+
+	/**
+	 * Where a session's new memory files and how its Project name was set. With a coordinator, the
+	 * Project's record decides. Without one, this device's mapping rows still do.
+	 */
+	private fileSession(
+		sessionId: number,
+		workspaceId: string | null,
+		options: { readOnly?: boolean } = {},
+	): { scopeId: string; nameSource: ProjectNameSource | null } {
+		const session = this.sessionProjectEvidence(sessionId);
+		const filed = fileByProjectRecord(this.db, {
+			session,
+			canWrite: (scopeId) => this.isScopeWritable(scopeId),
+			config: readCoordinatorSyncConfig(),
+		});
+		if (filed) return filed;
+		return {
+			scopeId: resolveSessionScopeId(this.db, { sessionId, workspaceId, ...options }),
+			nameSource: sessionProjectNameSource(session),
+		};
+	}
+
+	private sessionProjectEvidence(sessionId: number): SessionProjectEvidence {
+		const row = this.db
+			.prepare("SELECT project, git_remote, metadata_json FROM sessions WHERE id = ?")
+			.get(sessionId) as
+			| { project: string | null; git_remote: string | null; metadata_json: string | null }
+			| undefined;
+		return {
+			project: row?.project ?? null,
+			gitRemote: row?.git_remote ?? null,
+			metadataJson: row?.metadata_json ?? null,
+		};
 	}
 
 	private logDedupHit(hit: DedupHit, kind: string, title: string): void {
@@ -1303,11 +1349,8 @@ export class MemoryStore {
 	assertSessionScopeWritable(sessionId: number, metadata?: Record<string, unknown>): void {
 		const scannedMetadata = this.scanner.redactValue(metadata ?? {});
 		const provenance = this.resolveProvenance(scannedMetadata.value as Record<string, unknown>);
-		const scopeId = resolveSessionScopeId(this.db, {
-			sessionId,
-			workspaceId: provenance.workspace_id,
-			readOnly: true,
-		});
+		// The same filing capture uses, so a stale mapping row cannot refuse a write the record allows.
+		const { scopeId } = this.fileSession(sessionId, provenance.workspace_id, { readOnly: true });
 		if (!this.isScopeWritable(scopeId)) throw new ScopeWriteAuthorityError();
 	}
 
@@ -1381,11 +1424,7 @@ export class MemoryStore {
 		// Denormalize the session's project name onto memory_items so that
 		// cross-device sync (which does not replicate sessions) can still
 		// surface this memory under its real project identity on peers.
-		const sessionProject = (this.d
-			.select({ project: schema.sessions.project })
-			.from(schema.sessions)
-			.where(eq(schema.sessions.id, sessionId))
-			.get()?.project ?? null) as string | null;
+		const sessionProject = this.sessionProjectEvidence(sessionId).project;
 
 		let created: CreatedMemory | { existingHit: DedupHit };
 		try {
@@ -1396,6 +1435,7 @@ export class MemoryStore {
 					title: safeTitle,
 					dedupKey,
 					now,
+					metadata: metaPayload,
 				});
 				scopeId = locked.scopeId;
 				if (locked.existingHit) return { existingHit: locked.existingHit };

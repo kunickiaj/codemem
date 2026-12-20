@@ -28,6 +28,7 @@ import {
 	MEMORY_KIND_DESCRIPTIONS as MEMORY_KINDS,
 	memoryFilterValueMatchesType,
 	ObserverClient,
+	PROJECT_NAME_SOURCE_METADATA_KEY,
 	parseStrictInteger,
 	projectMatchesFilter,
 	REMEMBER_MEMORY_KINDS,
@@ -235,12 +236,16 @@ function rememberMemory(
 			envProject: process.env.CODEMEM_PROJECT,
 		});
 
+		// A write's Project is always named on purpose: by the caller or CODEMEM_PROJECT.
+		const metadata = toJson(
+			project ? { viewer: true, [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" } : { viewer: true },
+		);
 		const sessionInfo = store.db
 			.prepare(
 				`INSERT INTO sessions(started_at, ended_at, cwd, project, user, tool_version, metadata_json, import_key)
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			)
-			.run(now, now, cwd, project, user, "viewer-api", toJson({ viewer: true }), randomUUID());
+			.run(now, now, cwd, project, user, "viewer-api", metadata, randomUUID());
 		const sessionId = Number(sessionInfo.lastInsertRowid);
 
 		const memId = store.rememberForUser(
@@ -259,7 +264,7 @@ function rememberMemory(
 
 		store.db
 			.prepare("UPDATE sessions SET ended_at = ?, metadata_json = ? WHERE id = ?")
-			.run(new Date().toISOString(), toJson({ viewer: true }), sessionId);
+			.run(new Date().toISOString(), metadata, sessionId);
 
 		return { memId, title: input.title, body: input.body };
 	})();

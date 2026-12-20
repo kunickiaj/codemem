@@ -34,6 +34,7 @@ import {
 	type ObserverPromptBudget,
 	type ObserverTokenUsage,
 	observerBaseUrlForProviderOverride,
+	PROJECT_NAME_SOURCE_METADATA_KEY,
 	replayBatchExtraction,
 	replayBatchExtractionWithTierRouting,
 	resolveDbPath,
@@ -199,7 +200,10 @@ function createManualMemory(store: MemoryStore, opts: RememberMemoryOptions) {
 				project,
 				user: process.env.USER ?? "unknown",
 				toolVersion: "manual",
-				metadata: { manual: true },
+				// --project names the Project on purpose; otherwise it comes from the checkout.
+				metadata: opts.project?.trim()
+					? { manual: true, [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" }
+					: { manual: true },
 			});
 			const memId = store.rememberForUser(
 				newSessionId,

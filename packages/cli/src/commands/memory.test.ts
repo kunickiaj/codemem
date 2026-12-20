@@ -817,6 +817,8 @@ describe("memory remember confidence", () => {
 					"Manual confidence body",
 					"--confidence",
 					"0.9",
+					"--project",
+					"garden-api",
 					"--db-path",
 					dbPath,
 					"--json",
@@ -832,6 +834,8 @@ describe("memory remember confidence", () => {
 			try {
 				const row = verifyStore.get(parsed.id);
 				expect(row?.confidence).toBe(0.9);
+				// --project names the Project on purpose, so it files by name.
+				expect(row?.metadata_json?.project_name_source).toBe("chosen");
 			} finally {
 				verifyStore.close();
 			}

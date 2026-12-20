@@ -367,9 +367,24 @@ async function reconcileManagedBPolicy(state) {
 	return current;
 }
 
+/** Gives a device the coordinator's record for the Project, which capture files new memories by. */
+async function recordProjectSpace(f, store) {
+	const authority = { coordinatorId: f.h.authorityId(origin), groupId };
+	const result = await f.h.refreshProjectSpaceCache(store.db, authority, async ({ nonce }) => ({
+		version: 1,
+		scope_ids: [scopeId],
+		records: [{ project_name: "synthetic-journey", scope_id: scopeId, approved_remotes: ["example.test/synthetic-journey"], revision: 1 }],
+		changes: [],
+		complete: true,
+		request_nonce: nonce,
+	}));
+	assert.equal(result.status, "refreshed");
+}
+
 async function syncManagedAToB({ f, source, recipient }) {
 	const { profile: a } = source;
 	const { paths: b, store: bStore, server: bServer } = recipient;
+	await recordProjectSpace(f, a.store);
 	const sessionA = a.store.startSession({ cwd: workspace, project: "synthetic-journey", gitRemote: projectId });
 	const portableId = a.store.remember(sessionA, "discovery", "Portable managed memory", "A authored this shared fact before revocation.", 0.8, [],
 		{ visibility: "shared", workspace_id: scopeId, workspace_kind: "shared", origin_source: "manual" });
@@ -496,6 +511,7 @@ async function continueManagedBToC({ f, recipient }, third) {
 	const { store: cStore, paths: c, server: cServer } = third;
 	process.env.CODEMEM_CONFIG = b.configPath;
 	process.env.CODEMEM_KEYS_DIR = b.keysDir;
+	await recordProjectSpace(f, bStore);
 	const sessionB = bStore.startSession({ cwd: workspace, project: "synthetic-journey", gitRemote: projectId });
 	f.h.upsertProjectScopeSettingsMappings(bStore.db, [{ workspace_identity: workspace, project_pattern: workspace, scope_id: scopeId, source: "user", priority: 100 }], { deviceId: b.deviceId });
 	const continuedId = bStore.remember(sessionB, "discovery", "B continues after A revocation", "B and C retain current policy access.", 0.8, [],
