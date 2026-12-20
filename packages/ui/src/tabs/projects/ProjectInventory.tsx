@@ -7,6 +7,7 @@ import { ProjectClusterRow } from "./ProjectClusterRow";
 import { ProjectRecordDialogHost } from "./ProjectRecordDialogs";
 import { ProjectRow } from "./ProjectRow";
 import { inventoryTableClass, spaceColumnShown } from "./project-record-state";
+import { SplitProjects } from "./SplitProjects";
 
 interface ProjectInventoryProps {
 	callbacks: ProjectInventoryCallbacks;
@@ -32,6 +33,7 @@ function ProjectInventoryTable({
 	return (
 		<>
 			<ProjectRecordDialogHost scopeLabels={view.scopeLabels} />
+			<SplitProjects scopeLabels={view.scopeLabels} />
 			<table className={inventoryTableClass("project-inventory-table")}>
 				<caption className="sr-only">Projects</caption>
 				<thead>

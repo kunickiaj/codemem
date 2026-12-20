@@ -21,8 +21,15 @@ function recordFor(projectName: string) {
 	return state.list.records.find((record) => record.project_name === projectName) ?? null;
 }
 
-/** Opens Choose Space with the record as the coordinator has it now. */
-async function openChooseSpace(projectName: string): Promise<void> {
+/**
+ * Opens Choose Space with the record as the coordinator has it now. A Split Projects item lists its
+ * memories with no recorded remote, and opens on its suggested Space only when the Project has no
+ * record: the review's suggestion was read earlier, and the record just read is current.
+ */
+export async function openChooseSpace(
+	projectName: string,
+	review?: { suggestedScopeId: string | null; unknownRemoteMemories: number },
+): Promise<void> {
 	const state = await refreshProjectRecords();
 	if (state.status !== "ready" || !state.admin || state.stale) {
 		if (state.status !== "none") showGlobalNotice(UNREACHABLE_MESSAGE, "warning");
@@ -33,9 +40,10 @@ async function openChooseSpace(projectName: string): Promise<void> {
 		kind: "choose",
 		draft: {
 			projectName,
-			scopeId: record?.scope_id ?? null,
+			scopeId: record?.scope_id ?? review?.suggestedScopeId ?? null,
 			approvedRemotes: record?.approved_remotes ?? [],
 		},
+		unknownRemoteMemories: review?.unknownRemoteMemories ?? 0,
 	};
 }
 

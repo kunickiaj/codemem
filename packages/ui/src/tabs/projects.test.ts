@@ -1087,7 +1087,9 @@ describe("Projects inventory Space column", () => {
 
 	it("reads the records again each time the inventory reloads", async () => {
 		const listing = { coordinator: true, admin: true, records: [], scopes: [] };
-		const fetch = vi.fn(async () => new Response(JSON.stringify(listing), { status: 200 }));
+		const fetch = vi.fn(
+			async (_url: string) => new Response(JSON.stringify(listing), { status: 200 }),
+		);
 		vi.stubGlobal("fetch", fetch);
 
 		await loadProjectsData();
@@ -1095,7 +1097,13 @@ describe("Projects inventory Space column", () => {
 		await loadProjectsData();
 		await projectRecordsSettled();
 
-		expect(fetch).toHaveBeenCalledTimes(2);
+		// Each load reads the records list, then the Split Projects list.
+		expect(fetch.mock.calls.map(([url]) => url.replace(/^.*\/v1/u, ""))).toEqual([
+			"",
+			"/review",
+			"",
+			"/review",
+		]);
 	});
 
 	it("shows Space controls on a group entry whose record name differs from the group's", async () => {

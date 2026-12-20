@@ -1,8 +1,10 @@
 /**
  * The Projects tab's coordinator records (ADR 0009 Decision 2): list a group's records, preview a
  * change, and apply it at the revision the preview read. Each change decides which devices receive
- * a Project's memories, so every route but the list needs the coordinator admin secret. Without it,
- * the list answers with the records this device cached for its own Spaces.
+ * a Project's memories, so every route but the two lists needs the coordinator admin secret. Without
+ * it, the records list answers with the records this device cached for its own Spaces. The review
+ * list reads this device's database: each Project whose memories are split across Spaces
+ * (Decision 8).
  */
 import {
 	approvedRemoteForm,
@@ -10,6 +12,7 @@ import {
 	coordinatorListProjectSpacesAction,
 	coordinatorListScopesAction,
 	listCachedProjectRecords,
+	listProjectSplitReviewItems,
 	type MemoryStore,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordPreview,
@@ -243,6 +246,9 @@ export function projectRecordRoutes(
 			return target ? handler(c, target) : adminRequired(c);
 		};
 	app.get(PROJECT_RECORDS_PATH, (c) => listRecords(c, getStore(), readConfig));
+	app.get(`${PROJECT_RECORDS_PATH}/review`, (c) =>
+		c.json({ items: listProjectSplitReviewItems(getStore().db, readConfig()) }),
+	);
 	app.get(
 		`${PROJECT_RECORDS_PATH}/remotes`,
 		withAdmin((c) => {
