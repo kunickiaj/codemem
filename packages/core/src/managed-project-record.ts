@@ -27,7 +27,7 @@ export interface ProjectSpaceRecordClient {
 	list(groupId: string): Promise<CoordinatorProjectSpaceRecord[]>;
 	/**
 	 * Writes the record only while it is at `expectedRevision` (null: no record). Returns
-	 * "unchanged" when the record already says exactly this, and "conflict" when it moved on.
+	 * "unchanged" when the coordinator wrote nothing, and "conflict" when the record moved on.
 	 */
 	set(input: {
 		groupId: string;

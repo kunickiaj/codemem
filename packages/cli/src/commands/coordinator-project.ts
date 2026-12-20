@@ -42,6 +42,7 @@ interface Options {
 	json?: boolean;
 	group?: string;
 	remote?: string[];
+	sourceSpace?: string[];
 	yes?: boolean;
 }
 
@@ -80,7 +81,9 @@ function errorFailure(options: Options, error: unknown, scopeId?: string | null)
 	if (error instanceof UsageError) {
 		failure(options, "usage_error", error.message, 2);
 	} else if (error instanceof Error && error.message === "project_space_scope_not_found") {
-		failure(options, "space_not_found", `The coordinator has no Space ${scopeId}.`);
+		// A named source Space that doesn't exist names itself; otherwise it's the target Space.
+		const missing = "scopeId" in error ? String(error.scopeId) : scopeId;
+		failure(options, "space_not_found", `The coordinator has no Space ${missing}.`);
 	} else {
 		const detail = errorDetail(error);
 		failure(options, "coordinator_unavailable", `Could not reach the coordinator: ${detail}`);
@@ -181,6 +184,9 @@ async function setRecord(project: string, space: string, options: Options): Prom
 			projectName: projectName(project),
 			scopeId,
 			approvedRemotes: approvedRemotes(options.remote ?? []),
+			extraSourceScopeIds: [
+				...new Set((options.sourceSpace ?? []).map((value) => value.trim()).filter(Boolean)),
+			],
 		};
 	} catch (error) {
 		return errorFailure(options, error);
@@ -219,17 +225,23 @@ async function listRecords(options: Options): Promise<void> {
 	}
 }
 
-function reviewLines(item: ProjectSplitReviewItem): string[] {
+/** What the review prints to resolve an item, or why nothing needs to be set. */
+function resolveLine(item: ProjectSplitReviewItem, options: Options): string {
+	if (item.record_matches)
+		return "  Resolve: nothing to set. Sync files the memories that pass the record's check.";
+	// This device's database and config paths mean nothing on the admin device, so they're left out.
+	if (!item.can_write_records)
+		return `  Resolve: on a device with the coordinator admin secret: ${resolveCommand(item, {})}`;
+	return `  Resolve: ${resolveCommand(item, options)}`;
+}
+
+function reviewLines(item: ProjectSplitReviewItem, options: Options): string[] {
 	const spaces = item.spaces.map((space) => `${space.label ?? space.scope_id} ${space.memories}`);
 	const remotes = item.remotes.map((entry) => `${entry.remote ?? "unknown"} ${entry.memories}`);
 	const lines = [`${item.project_name}: ${spaces.join(", ")}`, `  Remotes: ${remotes.join(", ")}`];
 	if (item.suggested_scope_id)
 		lines.push(`  Suggested Space: ${item.suggested_scope_id} (${item.suggestion_source})`);
-	lines.push(
-		item.can_write_records
-			? `  Resolve: ${resolveCommand(item)}`
-			: "  Resolve: on a device with the coordinator admin secret",
-	);
+	lines.push(resolveLine(item, options));
 	return lines;
 }
 
@@ -237,12 +249,25 @@ function reviewLines(item: ProjectSplitReviewItem): string[] {
 const shellWord = (value: string) =>
 	/^[\w@%+=:,./-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
-/** The `set` command that files the item's Project with every remote it can approve. */
-function resolveCommand(item: ProjectSplitReviewItem): string {
+/**
+ * The `set` command that files the item's Project with every remote it can approve, against the
+ * same database and config `review` read.
+ */
+function resolveCommand(item: ProjectSplitReviewItem, options: Options): string {
 	const space = item.suggested_scope_id ? shellWord(item.suggested_scope_id) : "<space>";
-	const remotes = item.resolve_remotes.map((remote) => ` --remote ${shellWord(remote)}`);
-	return `codemem coordinator project set ${shellWord(item.project_name)} ${space}${remotes.join("")}`;
+	const words = [
+		...item.resolve_remotes.flatMap((remote) => ["--remote", shellWord(remote)]),
+		...item.resolve_source_spaces.flatMap((scopeId) => ["--source-space", shellWord(scopeId)]),
+		...explicitOption("--db-path", resolveDbOpt(options)),
+		...explicitOption("--config", options.config),
+	];
+	return ["codemem coordinator project set", shellWord(item.project_name), space, ...words].join(
+		" ",
+	);
 }
+
+const explicitOption = (flag: string, value: string | undefined) =>
+	value ? [flag, shellWord(value)] : [];
 
 /** Lists this device's split Projects. Reads only; `set` resolves each one. */
 function reviewSplits(options: Options): void {
@@ -262,7 +287,7 @@ function reviewSplits(options: Options): void {
 			return;
 		}
 		if (items.length === 0) p.log.info("No Projects to review.");
-		for (const item of items) console.log(reviewLines(item).join("\n"));
+		for (const item of items) console.log(reviewLines(item, options).join("\n"));
 	} catch (error) {
 		errorFailure(options, error);
 	}
@@ -294,7 +319,12 @@ export function buildCoordinatorProjectCommand(): Command {
 			.description("Preview and file a Project into a Space")
 			.argument("<project>", "Project name")
 			.argument("<space>", "Space ID")
-			.option("--remote <remote>", "approve a repository remote (repeatable)", collect),
+			.option("--remote <remote>", "approve a repository remote (repeatable)", collect)
+			.option(
+				"--source-space <space>",
+				"Also notify this Space that the Project left it. Repeatable.",
+				collect,
+			),
 	).action(setRecord);
 	const remove = withChangeOptions(
 		new Command("delete")

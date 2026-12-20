@@ -28,6 +28,13 @@ export interface ProjectRecordAdminTarget {
 	groupId: string;
 }
 
+/** The coordinator has no active Space by this id. `scopeId` names which one. */
+export class ProjectSpaceNotFoundError extends Error {
+	constructor(readonly scopeId: string) {
+		super("project_space_scope_not_found");
+	}
+}
+
 export type ProjectRecordWriteResult = "recorded" | "unchanged" | "conflict" | "older_clients";
 
 /**
@@ -68,9 +75,15 @@ export async function readProjectRecordEvidence(
 		)
 	).flat();
 	const listed = new Set(scopes.map((scope) => scope.scope_id));
+	const extras = proposal.extraSourceScopeIds ?? [];
+	const active = new Set(
+		scopes.filter((scope) => scope.status === "active").map((scope) => scope.scope_id),
+	);
+	const unknown = extras.find((scopeId) => !active.has(scopeId));
+	if (unknown) throw new ProjectSpaceNotFoundError(unknown);
 	const sources = await sourceSpaceMemberships(
 		target,
-		projectMemorySpaces(db, proposal.projectName).filter(
+		[...new Set([...projectMemorySpaces(db, proposal.projectName), ...extras])].filter(
 			(scopeId) => listed.has(scopeId) && !affected.includes(scopeId),
 		),
 	);

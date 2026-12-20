@@ -147,6 +147,21 @@ Space, so the rule holds without a record.
 - A record write also notifies the other Spaces the Project's memories
   already sit in, such as those of a split folded under Decision 8, and their
   members treat it as the Project leaving those Spaces.
+- A device moves a memory out of a coordinator Space it is still a member of
+  only when it has read a removal notice for the Project in that Space, from
+  any change. Each change
+  that takes the Project out of a Space notifies that Space, so the latest
+  notice always follows the last time the record named it. Without a notice, a
+  member holding a copy that refuses the author's cleanup, such as one sent
+  before the author had a sync identity, would keep it readable there. The admin device
+  names only the Spaces its own database shows, so a memory in a Space it can't
+  see stays there and keeps its review item until a write names that Space.
+  The author's review prints `set` with `--source-space` for each such Space
+  it's still an active member of, for the admin to run. Memories in Local only, and in a Space the device is
+  no longer in, move on any change: the device can't send to that Space, so
+  its own move changes nothing that Space's members hold. The coordinator lists
+  a change to a former member only by the Spaces it is still in, so a notice
+  for the Space it left never reaches it.
 - A memory whose author is offline reaches the new Space when the author
   returns. A memory whose author is retired does not reach it. The preview
   counts both.

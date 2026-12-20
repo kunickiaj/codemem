@@ -44,6 +44,8 @@ function item(overrides: Partial<SplitReviewItem> = {}): SplitReviewItem {
 		suggested_scope_id: "space-team",
 		suggestion_source: "mapping",
 		resolve_remotes: ["example.com/team/garden", "example.com/fork/garden"],
+		resolve_source_spaces: [],
+		record_matches: false,
 		can_write_records: true,
 		...overrides,
 	};

@@ -239,6 +239,113 @@ describe("refiling this device's memories when a Project's record changes", () =
 	});
 });
 
+describe("removal notices from earlier changes", () => {
+	it("moves a memory whose Space was notified by an earlier change than the record's", async () => {
+		// Offline across two changes: garden moved A→B at 2, then B's record changed again at 3.
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE_B },
+			revisions: { garden: 3 },
+			changes: [moved(2, SPACE_A, SPACE_B), moved(3, SPACE_B, SPACE_B)],
+		});
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B });
+	});
+
+	it("keeps a memory in a Space the record returned to, and moves it when the record leaves", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		// A→B at 2 notified A. B→A at 3 put the Project back in A.
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE_A },
+			revisions: { garden: 3 },
+			changes: [moved(2, SPACE_A, SPACE_B), moved(3, SPACE_B, SPACE_A)],
+		});
+		applyProjectSpaceRefiles(db);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+
+		// Leaving A again always notifies A, because the coordinator writes it from A.
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE_B },
+			revisions: { garden: 4 },
+			changes: [moved(4, SPACE_A, SPACE_B)],
+		});
+		applyProjectSpaceRefiles(db);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B });
+	});
+});
+
+describe("memories in a Space this device is no longer in", () => {
+	it("move on a change read through another Space, with no notice for the one it left", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		// This device left A. The coordinator lists a change only by the Spaces it is still in, so
+		// garden's move from A to B reaches it through B alone.
+		db.prepare(
+			"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+		).run(SPACE_A, LOCAL);
+		await recordProjects({ garden: SPACE_B }, [moved(2, null, SPACE_B)]);
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B });
+	});
+
+	it("still need a notice while this device is an active member there", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await recordProjects({ garden: SPACE_B }, [moved(2, null, SPACE_B)]);
+
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+	});
+});
+
+describe("memories outside the Space a record already names", () => {
+	it("stay where they are until a change to the record reaches this device", async () => {
+		// The record names B, but no change notifies this device. Moving the memory in A without one
+		// would send no removal notice to A, where a peer's copy could stay readable.
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		memory("own-local-only", { scope: "local-default", chosen: true });
+		await recordProjects({ garden: SPACE_B });
+
+		expect(applyProjectSpaceRefiles(db)).toEqual([]);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A, "own-local-only": "local-default" });
+		expect(ops()).toEqual([]);
+
+		// An admin writes the record it already has, and its new revision reaches this device.
+		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B, "own-local-only": SPACE_B });
+	});
+
+	it("leaves a coordinator Space only on a change that names it, and Local only on any", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		memory("own-local-only", { scope: "local-default", chosen: true });
+		// A rewrite of B that names no source Space reaches this device only through B.
+		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_B, SPACE_B)]);
+
+		applyProjectSpaceRefiles(db);
+
+		// No member of A was told to drop its copies, so this memory stays there, pending.
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A, "own-local-only": SPACE_B });
+		expect(ops().filter((op) => op.includes("own-in-a"))).toEqual([]);
+
+		// A later rewrite names A, so its members drop their copies as this device moves its own.
+		await recordProjects({ garden: SPACE_B }, [moved(3, SPACE_A, SPACE_B)]);
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B, "own-local-only": SPACE_B });
+	});
+});
+
 describe("memories that `memory import` brought in", () => {
 	it("leaves them where they are, because nothing shows this device wrote them", async () => {
 		memory("own-chosen", { scope: SPACE_A, chosen: true });
@@ -252,14 +359,31 @@ describe("memories that `memory import` brought in", () => {
 		expect(scopes()).toEqual({ imported: SPACE_A, "own-chosen": SPACE_B });
 	});
 
-	it("still refiles a memory written here before this device had a sync id", async () => {
-		memory("early", { scope: SPACE_A, origin: "local", chosen: true });
-		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+	it.each(["local", ""])(
+		"refiles a memory written here before this device had a sync id (origin %j) as this device's",
+		async (origin) => {
+			memory("early", { scope: SPACE_A, origin, chosen: true });
+			await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
 
-		applyProjectSpaceRefiles(db);
+			applyProjectSpaceRefiles(db);
 
-		expect(scopes()).toEqual({ early: SPACE_B });
-	});
+			expect(scopes()).toEqual({ early: SPACE_B });
+			// Recipients must store this device as the origin, or they refuse its later cleanup.
+			expect(
+				db
+					.prepare("SELECT origin_device_id FROM memory_items WHERE import_key = 'early'")
+					.pluck()
+					.get(),
+			).toBe(LOCAL);
+			const upsert = db
+				.prepare(
+					"SELECT payload_json FROM replication_ops WHERE entity_id = 'early' AND op_type = 'upsert'",
+				)
+				.pluck()
+				.get() as string;
+			expect(JSON.parse(upsert)).toMatchObject({ origin_device_id: LOCAL, scope_id: SPACE_B });
+		},
+	);
 });
 
 describe("refiling a memory written before names were recorded", () => {

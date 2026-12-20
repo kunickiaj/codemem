@@ -483,6 +483,8 @@ describe("the split review list", () => {
 					suggested_scope_id: null,
 					suggestion_source: null,
 					resolve_remotes: [],
+					resolve_source_spaces: [],
+					record_matches: false,
 					can_write_records: false,
 				},
 			],

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { type Database, fromJson, toJson } from "./db.js";
+import { claimLocalOrigin } from "./local-origin-claim.js";
 import { hasLocalInventoryIdentity } from "./local-project-inventory.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY, repositoryIdentityFromMetadata } from "./project.js";
 import { cleanProjectIdentity, isMalformedProjectIdentity } from "./project-identity.js";
@@ -1248,6 +1249,10 @@ function recordSourceOwnedMemoryScopeMove(
  * Refiles a memory this device wrote into another Space, as Save Space does: a delete in the old
  * Space, an upsert in the new one, and an access cleanup for the old Space's copies. `reason` is
  * kept in the memory's metadata under its key.
+ *
+ * A memory written before this device had a sync identity is claimed first, so both ops carry
+ * this device's ID. Recipients that stored "local" would refuse this device's later cleanup of
+ * the copy, and it would survive a revoke. Call it inside the write transaction.
  */
 export function recordOwnMemoryScopeMove(
 	db: Database,
@@ -1263,6 +1268,7 @@ export function recordOwnMemoryScopeMove(
 	const oldRev = Number(row.rev ?? 0);
 	const tombstoneRev = oldRev + 1;
 	const upsertRev = oldRev + 2;
+	claimLocalOrigin(db, row.id, input.deviceId);
 	const metadata = fromJson(row.metadata_json);
 	metadata.clock_device_id = input.deviceId;
 	metadata[input.reason.key] = input.reason.value;

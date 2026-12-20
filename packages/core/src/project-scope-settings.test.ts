@@ -2362,3 +2362,47 @@ describe("device-local Space name", () => {
 		expect(warningMessage(repository, "conflicting_repository_mappings")).toBe(message);
 	});
 });
+
+describe("Save Space and memories written before sync was set up", () => {
+	let db: InstanceType<typeof Database>;
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+	});
+	afterEach(() => {
+		db.close();
+	});
+
+	it("claims a memory written before this device had a sync id when Save Space moves it", () => {
+		insertScope(db, { scopeId: "acme-work", label: "Acme Work" });
+		const session = insertSession(db, {
+			cwd: "/workspace/work/exampleco/api",
+			gitRemote: "https://git.example.invalid/exampleco/api.git",
+			project: "api",
+		});
+		const memoryId = insertMemory(db, session, {
+			importKey: "key:early-api",
+			originDeviceId: null,
+			project: "api",
+			scopeId: LOCAL_DEFAULT_SCOPE_ID,
+		});
+
+		upsertProjectScopeSettingsMapping(db, {
+			deviceId: "source-device",
+			workspace_identity: "https://git.example.invalid/exampleco/api.git",
+			project_pattern: "api",
+			scope_id: "acme-work",
+		});
+
+		expect(
+			db.prepare("SELECT origin_device_id, scope_id FROM memory_items WHERE id = ?").get(memoryId),
+		).toEqual({ origin_device_id: "source-device", scope_id: "acme-work" });
+		const upsert = db
+			.prepare(
+				"SELECT payload_json FROM replication_ops WHERE entity_id = ? AND op_type = 'upsert'",
+			)
+			.pluck()
+			.get("key:early-api") as string;
+		expect(JSON.parse(upsert)).toMatchObject({ origin_device_id: "source-device" });
+	});
+});

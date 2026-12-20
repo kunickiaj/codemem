@@ -12,6 +12,10 @@ import {
 import type { Database } from "./db.js";
 import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";
 import { memoryRemote } from "./project-space-filing.js";
+import {
+	memoriesARecordChangeWouldFile,
+	ownMemoryCoordinatorSpaces,
+} from "./project-space-refile.js";
 import { loadProjectSpaceRules } from "./project-space-send.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { resolveSessionScope } from "./scope-stamping.js";
@@ -33,6 +37,18 @@ export interface ProjectSplitReviewItem {
 	 * each known remote above. Memories with no remote can't be approved, so they never count.
 	 */
 	resolve_remotes: string[];
+	/**
+	 * The coordinator Spaces, other than the suggested one, where this device's own memories sit.
+	 * The `set` command names each with `--source-space`, so their members drop their copies when
+	 * this device moves its own.
+	 */
+	resolve_source_spaces: string[];
+	/**
+	 * Whether no `set` would move anything: the record already names the suggested Space, approves
+	 * every known remote, and none of this device's memories outside that Space pass its check.
+	 * Those that fail it, such as memories with no remote, stay where they are.
+	 */
+	record_matches: boolean;
 	/** Whether this device holds the admin secret that writes records. */
 	can_write_records: boolean;
 }
@@ -182,6 +198,8 @@ export function listProjectSplitReviewItems(
 		if (!isSplit(spaces, recordScopeId)) continue;
 		const rows = db.prepare(PROJECT_MEMORIES).all(project) as ProjectMemoryEvidence[];
 		const remotes = remoteCounts(rows);
+		const known = remotes.flatMap(({ remote }) => (remote ? [remote] : []));
+		const suggested = suggestion(recordScopeId, moves.get(project), () => mappedScope(db, rows));
 		items.push({
 			project_name: project,
 			record_scope_id: recordScopeId,
@@ -191,13 +209,18 @@ export function listProjectSplitReviewItems(
 				memories,
 			})),
 			remotes,
-			...suggestion(recordScopeId, moves.get(project), () => mappedScope(db, rows)),
-			resolve_remotes: [
-				...new Set([
-					...(record?.approvedRemotes ?? []),
-					...remotes.flatMap(({ remote }) => (remote ? [remote] : [])),
-				]),
-			],
+			...suggested,
+			resolve_remotes: [...new Set([...(record?.approvedRemotes ?? []), ...known])],
+			resolve_source_spaces: ownMemoryCoordinatorSpaces(
+				db,
+				rules,
+				project,
+				suggested.suggested_scope_id,
+			),
+			record_matches:
+				record !== null &&
+				known.every((remote) => record.approvedRemotes.includes(remote)) &&
+				memoriesARecordChangeWouldFile(db, rules, project).length === 0,
 			can_write_records: canWrite,
 		});
 	}

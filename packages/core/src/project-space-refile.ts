@@ -7,6 +7,14 @@
  *
  * The target is read from the current records, not from the change, so applying a notice again
  * moves nothing and several changes to one Project move each memory once.
+ *
+ * A memory leaves a coordinator Space this device is a current member of only when this device
+ * also read a removal notice for the Project there. The notice reaches every member there, and each
+ * drops its copy, including one sent before this device had a sync id, which would refuse this
+ * device's cleanup. A change that doesn't name the Space, such as one whose admin device saw no
+ * memories there, leaves the memory where it is until a change that names it. Memories leave Local
+ * only, and Spaces this device is no longer in, on any change: no device it could send to holds
+ * them there.
  */
 import {
 	type CoordinatorSyncConfig,
@@ -80,18 +88,95 @@ function refileTarget(record: CachedProjectSpace | null, row: AuthorMemoryRow): 
 	return record.scopeId;
 }
 
+function ownMemories(db: Database, rules: ProjectSpaceRules, project: string, deviceId: string) {
+	return (db.prepare(AUTHOR_MEMORIES).all(project, deviceId) as AuthorMemoryRow[]).filter((row) =>
+		isOwnCopy(db, rules, row.id, row.origin_device_id),
+	);
+}
+
+/**
+ * This device's memories of a recorded Project that a change naming their Space would move into its
+ * record's Space: those that pass the check and sit in Local only or another Space. Only such a
+ * change moves them, because it also sends the removal notices for the Spaces they leave.
+ */
+export function memoriesARecordChangeWouldFile(
+	db: Database,
+	rules: ProjectSpaceRules,
+	project: string,
+): number[] {
+	const record = rules.recordFor(project);
+	if (!record || !rules.localDeviceId) return [];
+	return ownMemories(db, rules, project, rules.localDeviceId)
+		.filter((row) => refileTarget(record, row) !== null)
+		.map((row) => row.id);
+}
+
+/**
+ * Whether this device is a current member of a coordinator Space: an active membership at the
+ * Space's epoch, in a Space that is still active. Only then can it send there, and only then does
+ * its own move need the Space's members to drop their copies too.
+ */
+const ACTIVE_COORDINATOR_MEMBER = `SELECT 1 FROM scope_memberships sm
+	JOIN replication_scopes rs ON rs.scope_id = sm.scope_id
+	WHERE sm.scope_id = ? AND sm.device_id = ? AND sm.status = 'active'
+		AND rs.status = 'active' AND rs.authority_type = 'coordinator'
+		AND sm.membership_epoch >= rs.membership_epoch`;
+
+/**
+ * Whether a memory may leave this Space now. Leaving a coordinator Space this device is a current
+ * member of needs a removal notice for the Project there. Any other Space needs none: Local only,
+ * a Space another authority manages, and a coordinator Space this device left, was never in, or
+ * has no row for. This device can't send to those, so its own move changes nothing their members
+ * hold. A former member reads a change only through its other Spaces, which never name the one it
+ * left, so requiring a notice would strand its memory there.
+ *
+ * Any removal notice for the Space counts, however old. Members there receive this device's copy
+ * only while the record names the Space, and the coordinator writes each change from the record's
+ * current Space, so every change that takes the Project out of the Space again notifies its
+ * members. A notice from before a later return is therefore never the only one.
+ */
+function leavesSpace(db: Database, project: string, scopeId: string, deviceId: string) {
+	if (scopeId === LOCAL_DEFAULT_SCOPE_ID) return true;
+	if (!db.prepare(ACTIVE_COORDINATOR_MEMBER).get(scopeId, deviceId)) return true;
+	return !!db
+		.prepare("SELECT 1 FROM project_space_removals WHERE project_name = ? AND scope_id = ?")
+		.get(project, scopeId);
+}
+
+/**
+ * The coordinator Spaces this device's own memories of a Project sit in, other than `target`, where
+ * a record change must name the Space before those memories may leave it: the same active
+ * memberships `leavesSpace` checks. Memories in an inactive Space, or one this device left, move on
+ * any change, and the coordinator would refuse such a Space as a source.
+ */
+export function ownMemoryCoordinatorSpaces(
+	db: Database,
+	rules: ProjectSpaceRules,
+	project: string,
+	target: string | null,
+): string[] {
+	const deviceId = rules.localDeviceId;
+	if (!deviceId) return [];
+	const member = db.prepare(ACTIVE_COORDINATOR_MEMBER);
+	const scopes = ownMemories(db, rules, project, deviceId).map(
+		(row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID,
+	);
+	return [...new Set(scopes)]
+		.filter((scopeId) => scopeId !== target && !!member.get(scopeId, deviceId))
+		.sort();
+}
+
 function refileProject(db: Database, rules: ProjectSpaceRules, project: string, now: string) {
 	const deviceId = rules.localDeviceId;
 	if (!deviceId) throw new Error("local_device_id_required");
 	const record = rules.recordFor(project);
-	const rows = (db.prepare(AUTHOR_MEMORIES).all(project, deviceId) as AuthorMemoryRow[]).filter(
-		(row) => isOwnCopy(db, rules, row.id, row.origin_device_id),
-	);
 	const moved: number[] = [];
-	for (const row of rows) {
+	for (const row of ownMemories(db, rules, project, deviceId)) {
 		const target = refileTarget(record, row);
 		if (!target) continue;
 		const oldScopeId = clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID;
+		// Without a removal notice there, a peer's copy in the old Space would stay readable.
+		if (!leavesSpace(db, project, oldScopeId, deviceId)) continue;
 		recordOwnMemoryScopeMove(db, row, {
 			deviceId,
 			oldScopeId,

@@ -97,6 +97,10 @@ export interface SplitReviewItem {
 	suggestion_source: "record" | "committed_move" | "mapping" | null;
 	/** The record's approved remotes, then each known remote above. */
 	resolve_remotes: string[];
+	/** The Spaces besides the suggested one where this device's own memories sit. */
+	resolve_source_spaces: string[];
+	/** Whether the record already names the Space and approves every known remote. */
+	record_matches: boolean;
 	can_write_records: boolean;
 }
 
