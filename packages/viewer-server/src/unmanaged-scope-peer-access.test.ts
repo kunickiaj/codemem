@@ -16,6 +16,7 @@ import {
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { confirmTestProjectSpaces } from "../../core/src/project-space-test-fixtures.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { syncProtocolRoutes } from "./routes/sync.js";
 
@@ -30,6 +31,8 @@ const COORDINATOR_URL = "https://coord.example.test";
 const NOW = "2026-10-07T00:00:00.000Z";
 /** Both devices are proven members of this coordinator scope. */
 const SHARED_SCOPE = "shared-work";
+/** The Project whose record puts its memories in the shared Space. */
+const PROJECT = "peer-project";
 /** This device is a proven member, and the peer is not a member at all. */
 const NOT_SHARED_SCOPE = "not-shared-work";
 const UNMANAGED_SCOPES = [
@@ -129,6 +132,7 @@ function memoryOp(scopeId: string, entityId: string, rev: number) {
 			body_text: "Peer content",
 			created_at: NOW,
 			kind: "discovery",
+			project: PROJECT,
 			scope_id: scopeId,
 			title: entityId,
 			updated_at: NOW,
@@ -286,6 +290,11 @@ beforeEach(async () => {
 	for (const [authorityType, scopeId] of UNMANAGED_SCOPES)
 		seedScope(scopeId, authorityType, [localId, peer.deviceId], null);
 	await refresh();
+	await confirmTestProjectSpaces(store.db, {
+		coordinatorUrl: COORDINATOR_URL,
+		groupId: "g1",
+		records: { [PROJECT]: SHARED_SCOPE },
+	});
 	app = syncProtocolRoutes(() => store);
 });
 

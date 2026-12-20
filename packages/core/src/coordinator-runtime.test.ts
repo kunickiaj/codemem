@@ -47,7 +47,13 @@ import { initTestSchema } from "./test-utils.js";
 
 const EXPECTED_PRESENCE_CAPABILITIES = {
 	sync_capability: "scoped",
-	sync_features: ["peer_removal_check", "reassign_scope", "relay_aware"],
+	// The last says this device follows the coordinator's Project records (ADR 0009).
+	sync_features: [
+		"peer_removal_check",
+		"reassign_scope",
+		"relay_aware",
+		"project_space_records_v1",
+	],
 	// No lookup has run, so this device has applied no removal yet.
 	applied_removal_seq: 0,
 	// With direct Noise on, presence carries this device's signed statement that it offers it.

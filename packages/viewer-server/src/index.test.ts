@@ -31,6 +31,7 @@ import {
 	refreshManagedScopeFixture,
 	seedProvenMixedScopeFixture,
 } from "../../core/src/managed-scope-test-fixtures.js";
+import { confirmTestProjectSpaces } from "../../core/src/project-space-test-fixtures.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import * as syncApi from "../../ui/src/lib/api/sync.js";
 import { settleBackgroundRefreshes } from "./application/background-refresh.js";
@@ -1144,6 +1145,11 @@ async function cacheBootstrapScope(
 		scope.scopeId,
 	);
 	await refreshTestScopeRows(store.db, publicKeys);
+	// The configured group's Project records, confirmed with none, so an empty Space may be served.
+	await confirmTestProjectSpaces(store.db, {
+		coordinatorUrl: BOOTSTRAP_COORDINATOR_URL,
+		groupId: "g1",
+	});
 }
 
 /**

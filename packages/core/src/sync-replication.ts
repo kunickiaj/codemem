@@ -67,6 +67,13 @@ import {
 	retainPersonMoveDelete,
 } from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
+import {
+	arrivalRefusal,
+	copySendRefusal,
+	followsProjectRecords,
+	loadProjectSpaceRules,
+	type ProjectSpaceRules,
+} from "./project-space-send.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
@@ -1800,6 +1807,7 @@ function snapshotItemForPeer(
 	importKey: string,
 	options: LoadMemorySnapshotPageForPeerOptions,
 	duplicated: ReadonlySet<string>,
+	projectSpaces: ProjectSpaceRules | null = null,
 ): SyncMemorySnapshotItem | null {
 	if (options.sharedOnly && storedMemoryReach(row.memory, row.memory.scope_id ?? "").private)
 		return null;
@@ -1811,7 +1819,8 @@ function snapshotItemForPeer(
 		project: row.sessionProject,
 		scopeId: cleanText(row.memory.scope_id),
 	};
-	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated)) return null;
+	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, projectSpaces))
+		return null;
 	if (snapshotCopyCutoffRefuses(db, copy.scopeId, row.memory.id, importKey, options)) return null;
 	const deleted = Boolean(row.memory.deleted_at) || row.memory.active === 0;
 	const clock = [
@@ -2050,6 +2059,7 @@ function readMemorySnapshotPage(
 		limit,
 		maxBytes: options.maxBytes ?? SYNC_PAGE_MAX_BYTES,
 		receipts,
+		projectSpaces: snapshotProjectSpaces(db, effectiveScopeId),
 	};
 	const rowsAfter = scopedSnapshotRowsReader(db, effectiveScopeId);
 	// Scan at least a page's worth of rows to limit keyset round trips.
@@ -2105,6 +2115,18 @@ interface ScopedSnapshotFill {
 	limit: number;
 	maxBytes: number;
 	receipts: ReturnType<typeof scopedSnapshotReceiptWindow>;
+	projectSpaces: ProjectSpaceRules | null;
+}
+
+/**
+ * The Project records a snapshot of this Space is filtered by. A snapshot replaces what the peer
+ * holds, so without confirmed records it pauses instead of leaving out what it cannot vouch for.
+ */
+function snapshotProjectSpaces(db: Database, scopeId: string): ProjectSpaceRules | null {
+	const rules = loadProjectSpaceRules(db);
+	if (followsProjectRecords(rules, scopeId) && !rules.confirmed)
+		throw new TransferPausedError(scopeId);
+	return rules;
 }
 
 function fillScopedSnapshotBatch(
@@ -2117,7 +2139,7 @@ function fillScopedSnapshotBatch(
 	for (const [index, row] of rows.entries()) {
 		const importKey = String(row.memory.import_key ?? "").trim();
 		if (!importKey) continue;
-		const raw = snapshotItemForPeer(db, row, importKey, options, duplicated);
+		const raw = snapshotItemForPeer(db, row, importKey, options, duplicated, page.projectSpaces);
 		const candidate =
 			raw && (page.receipts ? page.receipts.prepare(raw) : { item: raw, pin: undefined });
 		if (candidate) {
@@ -3042,6 +3064,7 @@ function storedCopyRefusal(
 	copy: StoredMemoryCopy,
 	peerDeviceId: string | null,
 	duplicated: ReadonlySet<string>,
+	projectSpaces: ProjectSpaceRules | null,
 ): OutboundRefusal | null {
 	const scope = { scope_id: copy.scopeId };
 	if (storedCopyWithheld(copy, duplicated))
@@ -3060,7 +3083,27 @@ function storedCopyRefusal(
 		return { reason: "project_filter", project: copy.project };
 	if (movedProjectWithholds(db, copy, peerDeviceId))
 		return { reason: "scope_filter", scope_id: copy.scopeId };
-	return null;
+	return projectSpaceCopyRefusal(db, copy, projectSpaces);
+}
+
+/**
+ * With a coordinator, a copy's content goes out in a Space only where its Project's record puts
+ * it (ADR 0009 Decision 4). Unconfirmed records hold the op for a later pass instead of skipping
+ * it. A deletion carries no content and goes as before.
+ */
+function projectSpaceCopyRefusal(
+	db: Database,
+	copy: StoredMemoryCopy,
+	projectSpaces: ProjectSpaceRules | null,
+): OutboundRefusal | null {
+	if (copy.payload.deleted_at || Number(copy.payload.active ?? 1) === 0) return null;
+	const refusal = copySendRefusal(db, projectSpaces, copy);
+	if (!refusal) return null;
+	return {
+		reason: "scope_filter",
+		scope_id: copy.scopeId,
+		projectMoveHeld: refusal === "unconfirmed",
+	};
 }
 
 /**
@@ -3219,6 +3262,8 @@ interface OutboundPage {
 	coordinatorFree: CoordinatorFreeWindow;
 	/** Scope authorization, read once per device and scope for the page. */
 	authorize: PeerScopeAuthorizationLookup;
+	/** The Project records and their confirmation, with a coordinator, read once for the page. */
+	projectSpaces: ProjectSpaceRules | null;
 }
 
 /**
@@ -3255,6 +3300,7 @@ function outboundPage(
 		localDeviceId: options.localDeviceId ?? null,
 		coordinatorFree: lane ? { open: lane.peerEligible() } : null,
 		authorize: pageAuthorizationLookup(db),
+		projectSpaces: loadProjectSpaceRules(db),
 	};
 }
 
@@ -3355,7 +3401,7 @@ function outboundDecision(
 		scopeId: cleanText(copy.row.scope_id),
 	};
 	const refusal =
-		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated) ??
+		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated, page.projectSpaces) ??
 		coordinatorFreeCopyRefusal(db, page, copy.row);
 	if (refusal) return { refusal };
 	return { op: { ...op, payload_json: toJson(currentOpPayload(op, payload, copy)) } };
@@ -5623,6 +5669,33 @@ function skipRefusedNamedArrival(
 	return true;
 }
 
+/** One batch's Project records, keyed by the batch's own query handle. */
+const arrivalRulesByBatch = new WeakMap<object, ProjectSpaceRules | null>();
+
+/**
+ * With a coordinator, this device refuses a memory arriving in a Space that its own record for the
+ * Project doesn't name, or with no record (ADR 0009 Decision 5). The refused op is not recorded,
+ * so a later delivery under a matching record still applies, and the cursor moves past it like
+ * any other skipped op. Unconfirmed records fail the op instead, which holds the cursor for a retry.
+ */
+function projectSpaceArrivalRefused(
+	db: Database,
+	batch: object,
+	op: ReplicationOp,
+	{ move, kept }: { move: MoveArrivalPlan | null; kept: readonly number[] },
+): boolean {
+	if (!opCreatesContent(op)) return false;
+	let rules = arrivalRulesByBatch.get(batch);
+	if (rules === undefined) {
+		rules = loadProjectSpaceRules(db);
+		arrivalRulesByBatch.set(batch, rules);
+	}
+	const project = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project, kept);
+	const refusal = arrivalRefusal(rules, move?.scopeId ?? cleanText(op.scope_id), project);
+	if (refusal === "unconfirmed") throw new Error("project_space_records_unconfirmed");
+	return refusal === "unrecorded";
+}
+
 /**
  * Whether an op would land in a moved Project that this device withdrew from, or that its sender
  * isn't a member of, such as someone removed from the Project who is still in its Space. Such an
@@ -5672,6 +5745,20 @@ export function peerHoldsScopeAccess(
 
 function moveAppliesIncoming(move: MoveArrivalPlan | null): boolean {
 	return move?.action === "apply" || move?.action === "both";
+}
+
+/** The record check runs first, so a retained move plan can't move a copy or acknowledge the op. */
+function refuseOrKeepInboundMove(
+	db: Database,
+	d: ReturnType<typeof drizzle>,
+	op: ReplicationOp,
+	target: { move: MoveArrivalPlan | null; kept: readonly number[] },
+	queueVectorDelete: (memoryId: number) => void,
+): boolean {
+	return (
+		projectSpaceArrivalRefused(db, d, op, target) ||
+		keepInboundMove(db, d, op, target.move, queueVectorDelete)
+	);
 }
 
 function keepInboundMove(
@@ -6295,7 +6382,7 @@ function applyReplicationOpsInternal(
 				const { move, kept } = inboundApplyTarget(db, op, options, localDeviceId, receiptPlan);
 				if (
 					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
-					keepInboundMove(db, d, op, move, queueVectorDelete) ||
+					refuseOrKeepInboundMove(db, d, op, { move, kept }, queueVectorDelete) ||
 					skipRefusedNamedArrival(db, d, op, { move, localDeviceId, options, kept })
 				) {
 					result.skipped++;

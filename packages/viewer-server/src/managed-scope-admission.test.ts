@@ -272,6 +272,8 @@ describe("approval of a coordinator join request", () => {
 			expect(grant).not.toHaveBeenCalled();
 		} finally {
 			admin.close();
+			// Later tests in this file run without a coordinator.
+			writeFileSync(String(process.env.CODEMEM_CONFIG), "{}");
 		}
 	});
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { copyFileSync, fsyncSync, openSync } from "node:fs";
+import { copyFileSync, fsyncSync, openSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
@@ -21,6 +21,7 @@ import {
 	planProjectMove,
 } from "./project-move-arrival-plan.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
+import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -1649,4 +1650,96 @@ it(plannerMatrixName, () => {
 		count++;
 	}
 	expect(count).toBe(25_636);
+});
+
+describe("a retained move plan with Project records", () => {
+	it("checks the record before keeping a newer stored copy by moving it", async () => {
+		await announce();
+		const id = memory({ id: "received-copy", origin: peer });
+		db()
+			.prepare("UPDATE memory_items SET rev = 5, metadata_json = ? WHERE id = ?")
+			.run(JSON.stringify({ clock_device_id: peer }), id);
+		seedRetainedPersonDelete("received-copy", source, 3);
+		const config = join(String(process.env.CODEMEM_KEYS_DIR), `records-${sequence}.json`);
+		writeFileSync(
+			config,
+			JSON.stringify({ sync_coordinator_url: coordinatorId, sync_coordinator_group: groupId }),
+		);
+		vi.stubEnv("CODEMEM_CONFIG", config);
+		await confirmTestProjectSpaces(db(), { coordinatorUrl: coordinatorId, groupId, records: {} });
+
+		const op = {
+			op_id: "arrived:3",
+			entity_type: "memory_item",
+			entity_id: "received-copy",
+			op_type: "upsert" as const,
+			clock_rev: 3,
+			clock_updated_at: now,
+			clock_device_id: peer,
+			device_id: peer,
+			scope_id: boundary,
+			created_at: now,
+			payload_json: JSON.stringify({
+				scope_id: boundary,
+				kind: "discovery",
+				title: "Moved",
+				body_text: "incoming",
+				visibility: "shared",
+				origin_device_id: peer,
+			}),
+		};
+		applyReplicationOps(db(), [op], self, undefined, { activityPeerDeviceId: peer });
+
+		expect(scopeOf(id)).toBe(source);
+		expect(
+			db().prepare("SELECT count(*) FROM replication_ops WHERE op_id = 'arrived:3'").pluck().get(),
+		).toBe(0);
+	});
+});
+
+describe("a retained move plan that redirects a snapshot item", () => {
+	it.each(["snapshot", "snapshot merge"] as const)(
+		"%s leaves the item out when the record names the snapshot's Space, not the plan's",
+		async (path) => {
+			await announce();
+			const moved = memory({ id: "received-copy", scope: boundary, origin: peer });
+			const before = db().prepare("SELECT * FROM memory_items WHERE id = ?").get(moved);
+			const config = join(String(process.env.CODEMEM_KEYS_DIR), `records-${sequence}.json`);
+			writeFileSync(
+				config,
+				JSON.stringify({ sync_coordinator_url: coordinatorId, sync_coordinator_group: groupId }),
+			);
+			vi.stubEnv("CODEMEM_CONFIG", config);
+			// The record keeps garden in the older Space. The committed move would file it in the boundary.
+			await confirmTestProjectSpaces(db(), {
+				coordinatorUrl: coordinatorId,
+				groupId,
+				records: { garden: source },
+			});
+			const item = {
+				entity_id: "received-copy",
+				op_type: "upsert" as const,
+				clock_rev: 3,
+				clock_updated_at: now,
+				clock_device_id: peer,
+				payload_json: JSON.stringify({
+					scope_id: source,
+					project: "garden",
+					kind: "discovery",
+					title: "Moved",
+					body_text: "incoming",
+					visibility: "shared",
+					origin_device_id: peer,
+				}),
+			};
+
+			const apply = path === "snapshot" ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
+			expect(apply(db(), peer, [item], matrixReset(source)).ok).toBe(true);
+
+			expect(db().prepare("SELECT * FROM memory_items WHERE id = ?").get(moved)).toEqual(before);
+			expect(receivedCopies()).toEqual([
+				{ scope_id: boundary, origin_device_id: peer, body_text: "Test body" },
+			]);
+		},
+	);
 });

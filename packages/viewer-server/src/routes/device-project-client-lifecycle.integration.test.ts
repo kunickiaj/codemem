@@ -26,6 +26,7 @@ import { verifiedLocalKeyId } from "../../../core/src/device-retirement.js";
 import { initDatabase } from "../../../core/src/maintenance/init-vacuum.js";
 import { ensureMemoryRetirementDeliverySchema } from "../../../core/src/memory-retirement-delivery-schema.js";
 import { ensurePeerRemovalCheckState } from "../../../core/src/peer-removal-check-state.js";
+import { refreshConfiguredProjectSpaceCache } from "../../../core/src/project-space-cache.js";
 import {
 	canonicalKeyId,
 	listRetiredDeviceAliases,
@@ -633,7 +634,9 @@ async function projectPropagationFixture() {
 	}
 	const session = a.store.startSession({ cwd: f.directory, project: "Lifecycle Project" });
 	a.store.db
-		.prepare("UPDATE sessions SET git_remote = ? WHERE id = ?")
+		.prepare(
+			`UPDATE sessions SET git_remote = ?, metadata_json = '{"project_name_source":"chosen"}' WHERE id = ?`,
+		)
 		.run(projectIdentity, session);
 	a.store.remember(
 		session,
@@ -696,8 +699,50 @@ async function advanceProject(
 		await device.run(() => registerCoordinatorPresence(device.store, device.config));
 		await device.run(() => refreshAuthorizedCoordinatorPeerTrust(device.store, device.config));
 	}
+	// Devices read their Project records on every coordinator tick.
+	await refreshProjectRecords([recipient, p.a]);
 	const advanced = await p.post(`/api/sync/share-operations/${operationId}/advance`, {});
 	expect(advanced.status, await advanced.clone().text()).toBe(200);
+	// The invite creates the Space but no Project record, so nothing travels there until one exists.
+	await recordLifecycleProject(p, operationId, [recipient, p.a]);
+}
+
+async function refreshProjectRecords(devices: ReturnType<typeof propagationDevice>[]) {
+	for (const device of devices) {
+		await device.run(() =>
+			refreshConfiguredProjectSpaceCache(device.store.db, device.config, {
+				keysDir: device.local.keysDir,
+				dbPath: device.local.dbPath,
+			}),
+		);
+	}
+}
+
+/**
+ * Records the Project for the Space its invite created, as the owner would (ADR 0009), and has
+ * each device read the records, so the Project's memories may travel there. The fixture's session
+ * names the Project explicitly, so its memories pass the owner's filing check by name.
+ */
+async function recordLifecycleProject(
+	p: Awaited<ReturnType<typeof projectPropagationFixture>>,
+	operationId: string,
+	devices: ReturnType<typeof propagationDevice>[],
+) {
+	const scopeId = p.a.store.db
+		.prepare(`SELECT effect_id FROM share_operation_steps
+			WHERE operation_id = ? AND step_key LIKE 'managed_boundary:%'`)
+		.pluck()
+		.get(operationId);
+	const recorded = await p.f.post(`/v1/admin/groups/${groupId}/project-spaces`, {
+		project_name: "Lifecycle Project",
+		scope_id: scopeId,
+		approved_remotes: ["git.example.invalid/example/lifecycle-project"],
+		effect_id: `record:${operationId}`,
+	});
+	// A later invite of the same Project finds its record already in place.
+	const body = await recorded.json<{ error?: string }>();
+	if (recorded.status !== 201) expect(body).toEqual({ error: "project_space_unchanged" });
+	await refreshProjectRecords(devices);
 }
 
 async function propagatePermanentBlock(p: Awaited<ReturnType<typeof projectPropagationFixture>>) {

@@ -284,7 +284,8 @@ export async function refreshProjectSpaceCache(
 	db: Database,
 	authority: ProjectSpaceAuthority,
 	fetchPage: ProjectSpacePageFetcher,
-	now: () => string = () => new Date().toISOString(),
+	// The clock `confirmedRecently` reads, so a confirmation's age is measured on one clock.
+	now: () => string = () => new Date(Date.now()).toISOString(),
 ): Promise<ProjectSpaceRefreshResult> {
 	try {
 		const { pages, complete } = await fetchPages(
