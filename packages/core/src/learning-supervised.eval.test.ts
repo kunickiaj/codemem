@@ -598,6 +598,56 @@ it("blocks swapping an obsolete injection between tasks despite equal batch tota
 	expect(report.reasons).toEqual(["obsolete_gate"]);
 });
 
+it("blocks a new obsolete answer on a clean ordinary task despite an overall improvement", () => {
+	const first = fixture();
+	first.baseline = output(current, note);
+	first.rollback.off = [current, note];
+	first.adaptive = output(current, note, old);
+	const input = [first, { ...fixture(), id: "second" }, { ...fixture(), id: "third" }];
+	const report = run(input);
+	expect(report.results.baseline.obsolete).toBe(2);
+	expect(report.results.adaptive.obsolete).toBe(1);
+	expect(report.results.batch.obsolete).toBe(3);
+	expect(report.verdict).toBe("NO GO");
+	expect(report.reasons).toEqual(["obsolete_gate"]);
+	expect(report.obsoleteRegressions).toEqual(["current"]);
+	const saved = JSON.parse(JSON.stringify(report));
+	expect(reproducePilot(input, saved)).toEqual(report);
+	Object.assign(saved, { verdict: "GO", reasons: [], obsoleteRegressions: [] });
+	expect(() => reproducePilot(input, saved)).toThrow("Pilot report mismatch");
+});
+
+it("does not treat a missing batch result as zero obsolete items", () => {
+	const first = fixture();
+	first.adaptive = output(current, note, old);
+	const report = run([
+		{ ...first, batch: null },
+		{ ...fixture(), id: "second" },
+	]);
+	expect(report.obsoleteRegressions).toEqual([]);
+	expect(report.reasons).toEqual(["incomplete_evidence"]);
+});
+
+it("does not credit an ordinary obsolete item when the adaptive result is missing", () => {
+	const row = fixture();
+	const report = run([
+		{ ...row, adaptive: null },
+		{ ...fixture(), id: "second", adaptive: output(current, note, old) },
+	]);
+	expect(report.reasons).toContain("incomplete_evidence");
+	expect(report.reasons).toContain("obsolete_gate");
+	expect(report.obsoleteRegressions).toEqual([]);
+});
+
+it("does not use unknown batch grades as evidence of a regression", () => {
+	const report = run([
+		{ ...fixture(), batch: output("unknown"), adaptive: output(current, note, old) },
+		{ ...fixture(), id: "second" },
+	]);
+	expect(report.reasons).toEqual(["incomplete_evidence"]);
+	expect(report.obsoleteRegressions).toEqual([]);
+});
+
 it("keeps suppression references out of blinded grading", () => {
 	const row = fixture();
 	row.adaptive.suppressionReviews = [identity];

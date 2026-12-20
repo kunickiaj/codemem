@@ -398,6 +398,11 @@ that arm. An unknown price makes only its own total `null`. Use
 subtotals. For each price, subtract `missing` and its unknown count
 (`unknownCharges` or `unknownEquivalent`) from `tasks` to get coverage.
 
+Adaptive recall must reduce obsolete items overall across matched ordinary
+and adaptive tasks. On each task it must also do at least as well as each
+graded control (ordinary and batch). Missing or ungraded results and
+unknown item grades block rollout and do not count as zero obsolete items.
+
 For `latencyMs`, `inputTokens` and `outputTokens`, record `null` when a
 measurement is unavailable. Each arm reports the known subtotal and count
 of explicit nulls under `measurementCoverage` as `observedTotal` and

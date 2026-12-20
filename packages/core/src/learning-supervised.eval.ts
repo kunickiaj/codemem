@@ -433,14 +433,30 @@ function checkCoverage(m: Metrics, reasons: Set<string>) {
 	if (m.incorrectSuppressions) reasons.add("incorrect_suppression");
 }
 
-function obsoleteRegressions(entries: Entry[]) {
-	const excess = new Map<Task, number>();
+function gradedObsoleteCounts(entries: Entry[]) {
+	const counts = new Map<Task, Partial<Record<Arm, number>>>();
 	for (const { task, arm, review, passages } of entries) {
-		if (!review || arm === "baseline") continue;
-		const count = obsoleteCount(task, review, passages);
-		excess.set(task, (excess.get(task) ?? 0) + (arm === "adaptive" ? count : -count));
+		if (!review || review.items.some((item) => item.grade === "unknown")) continue;
+		const row = counts.get(task) ?? {};
+		row[arm] = obsoleteCount(task, review, passages);
+		counts.set(task, row);
 	}
-	return [...excess].filter(([, count]) => count > 0).map(([task]) => task.id);
+	return counts;
+}
+
+function compareObsolete(entries: Entry[]) {
+	const regressions: string[] = [];
+	let reduction: number | null = null;
+	for (const [task, { adaptive, baseline, batch }] of gradedObsoleteCounts(entries)) {
+		if (adaptive === undefined) continue;
+		if (baseline !== undefined) reduction = (reduction ?? 0) + baseline - adaptive;
+		if (
+			(baseline !== undefined && adaptive > baseline) ||
+			(batch !== undefined && adaptive > batch)
+		)
+			regressions.push(task.id);
+	}
+	return { regressions, reduction };
 }
 
 function replayCoverage(tasks: Task[]) {
@@ -468,9 +484,8 @@ function summarize(tasks: Task[], entries: Entry[]) {
 		if (!matched || !retainsClaims(matched)) reasons.add("useful_claim_lost");
 	}
 	for (const arm of arms) checkCoverage(results[arm], reasons);
-	const regressions = obsoleteRegressions(entries);
-	if (results.adaptive.obsolete >= results.baseline.obsolete || regressions.length)
-		reasons.add("obsolete_gate");
+	const { regressions, reduction } = compareObsolete(entries);
+	if ((reduction !== null && reduction <= 0) || regressions.length) reasons.add("obsolete_gate");
 	return {
 		verdict: reasons.size ? "NO GO" : "GO",
 		reasons: [...reasons],
