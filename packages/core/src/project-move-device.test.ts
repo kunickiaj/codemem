@@ -825,7 +825,9 @@ for (const { path, scope, cases } of arrivals()) {
 	it.each([
 		{ label: "metadata-only private origin", origin: peer, heldPrivate: true },
 		{ label: "legacy local origin", origin: "local", heldPrivate: false },
-		{ label: "incoming metadata-only private copy", origin: peer, metadataPrivate: true },
+		...(path === "ops"
+			? [{ label: "incoming metadata-only private copy", origin: peer, metadataPrivate: true }]
+			: []),
 	])(`${lane} handles $label`, async ({ origin, heldPrivate, metadataPrivate }) => {
 		await announce();
 		const id = memory({ id: "received-copy", scope: otherScope, origin });
@@ -845,11 +847,22 @@ for (const { path, scope, cases } of arrivals()) {
 			{ scope_id: otherScope, origin_device_id: origin, body_text: "Test body" },
 			{ scope_id: scope, origin_device_id: origin, body_text: "incoming" },
 		]);
-		if (metadataPrivate && path !== "ops")
-			expect(
-				db().prepare("SELECT visibility FROM memory_items WHERE id <> ?").pluck().get(id),
-			).toBe("private");
 	});
+
+	if (path !== "ops")
+		it(`${lane} refuses an incoming metadata-only private copy`, async () => {
+			await announce();
+			const id = memory({ id: "received-copy", scope: otherScope, origin: peer });
+			const before = db().prepare("SELECT * FROM memory_items WHERE id = ?").get(id);
+			// A private memory reaches a device only through its author's personal Space.
+			expect(() =>
+				applyTestArrival(path, scope, 3, now, { origin: peer, metadataPrivate: true }),
+			).toThrow("scope_mismatch");
+			expect(db().prepare("SELECT * FROM memory_items WHERE id = ?").get(id)).toEqual(before);
+			expect(receivedCopies()).toEqual([
+				{ scope_id: otherScope, origin_device_id: peer, body_text: "Test body" },
+			]);
+		});
 
 	it.each([peer, "", "local"])(`${lane} replays origin %j in place`, async (origin) => {
 		await announce();
