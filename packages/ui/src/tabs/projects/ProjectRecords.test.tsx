@@ -8,7 +8,7 @@ vi.mock("../../lib/notice", () => ({ showGlobalNotice: notice }));
 
 import type { ProjectRecordPreview } from "../../lib/api/project-records";
 import { ProjectRecordDialogHost } from "./ProjectRecordDialogs";
-import { ProjectSpaceCell } from "./ProjectSpaceCell";
+import { ProjectSpaceCell, spaceColumnNote } from "./ProjectSpaceCell";
 import { projectRecordsState, recordDialog, refreshProjectRecords } from "./project-record-state";
 
 const PATH = "/api/sync/project-records/v1";
@@ -126,21 +126,54 @@ async function click(name: string) {
 	await settle();
 }
 
+const spaceTrigger = () =>
+	mount.querySelector<HTMLButtonElement>(".project-inventory-space [data-project-space-trigger]");
+
+/** Opens Choose Space from the Space name, as an admin does. */
+async function openChooseSpace() {
+	const target = spaceTrigger();
+	if (!target) throw new Error("no Space name button");
+	act(() => target.click());
+	await settle();
+}
+
 async function openPreview(reply: ProjectRecordPreview) {
 	routes[`POST ${PATH}/preview`] = { body: { preview: reply } };
 	await renderTab();
-	await click("Choose Space");
+	await openChooseSpace();
 	await click("Preview change");
 }
 
 const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
 
 describe("the Space column", () => {
-	it("shows the record's Space and the admin's Choose Space action", async () => {
+	it("makes the record's Space name the admin's Choose Space button", async () => {
 		await renderTab();
 
 		const cell = mount.querySelector(".project-inventory-space");
-		expect(cell?.textContent).toBe("PersonalChoose Space");
+		expect(cell?.textContent).toBe("Personal");
+		const trigger = spaceTrigger();
+		expect(trigger?.tagName).toBe("BUTTON");
+		expect(trigger?.type).toBe("button");
+		expect(trigger?.getAttribute("aria-haspopup")).toBe("dialog");
+		expect(trigger?.getAttribute("aria-label")).toBe("Personal, choose Space for garden");
+		expect(button("Choose Space")).toBeUndefined();
+		expect(spaceColumnNote()).toBeNull();
+	});
+
+	it("opens Choose Space from the focused Space name and returns focus to it on close", async () => {
+		await renderTab();
+		const trigger = spaceTrigger();
+		if (!trigger) throw new Error("no Space name button");
+		trigger.focus();
+
+		act(() => trigger.click());
+		await settle();
+		expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe(
+			"Choose Space for garden",
+		);
+		await click("Cancel");
+		await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
 	});
 
 	it("shows nothing without a coordinator", async () => {
@@ -149,10 +182,20 @@ describe("the Space column", () => {
 		await renderTab();
 
 		expect(mount.querySelector(".project-inventory-space")).toBeNull();
-		expect(button("Choose Space")).toBeUndefined();
+		expect(spaceTrigger()).toBeNull();
+		expect(spaceColumnNote()).toBeNull();
 	});
 
-	it("shows a member the cached record's Space and Coordinator admin only", async () => {
+	it("returns focus to the Space name after the preview that followed Choose Space closes", async () => {
+		await openPreview(preview());
+		const trigger = spaceTrigger();
+
+		await click("Cancel");
+
+		await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+	});
+
+	it("shows a member the cached record's Space as plain text with one header note", async () => {
 		routes[`GET ${PATH}`] = {
 			body: {
 				coordinator: true,
@@ -166,10 +209,10 @@ describe("the Space column", () => {
 
 		await renderTab();
 
-		expect(mount.querySelector(".project-inventory-space")?.textContent).toBe(
-			"Garden teamCoordinator admin only",
-		);
-		expect(button("Choose Space")).toBeUndefined();
+		expect(mount.querySelector(".project-inventory-space")?.textContent).toBe("Garden team");
+		expect(mount.querySelector(".project-inventory-space button")).toBeNull();
+		expect(spaceTrigger()).toBeNull();
+		expect(spaceColumnNote()).toBe("Only a coordinator admin can change a Project's Space.");
 	});
 
 	it("shows a member This device only without a cached record", async () => {
@@ -179,16 +222,23 @@ describe("the Space column", () => {
 
 		await renderTab();
 
-		expect(mount.querySelector(".project-inventory-space")?.textContent).toBe(
-			"This device onlyCoordinator admin only",
-		);
+		expect(mount.querySelector(".project-inventory-space")?.textContent).toBe("This device only");
 	});
 
-	it("says the coordinator can't be reached when an admin opens Choose Space offline", async () => {
+	it("shows an admin's stale Spaces as plain text with the reload note", async () => {
 		routes[`GET ${PATH}`] = { body: { ...LIST, stale: true } };
 		await renderTab();
 
-		await click("Choose Space");
+		expect(mount.querySelector(".project-inventory-space")?.textContent).toBe("Personal");
+		expect(spaceTrigger()).toBeNull();
+		expect(spaceColumnNote()).toBe("Can't reach the coordinator. Reload to update Spaces.");
+	});
+
+	it("says the coordinator can't be reached when the records go stale as Choose Space opens", async () => {
+		await renderTab();
+		routes[`GET ${PATH}`] = { body: { ...LIST, stale: true } };
+
+		await openChooseSpace();
 
 		expect(notice).toHaveBeenCalledWith("Can't reach the coordinator. Try again.", "warning");
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -199,16 +249,14 @@ describe("the Space column", () => {
 
 		await renderTab();
 
-		expect(mount.querySelector(".project-inventory-space-name")?.textContent).toBe(
-			"This device only",
-		);
+		expect(spaceTrigger()?.textContent).toBe("This device only");
 	});
 });
 
 describe("Choose Space", () => {
 	it("lists the Spaces, approved remotes and detected remotes with their counts", async () => {
 		await renderTab();
-		await click("Choose Space");
+		await openChooseSpace();
 
 		expect(document.querySelector("h2")?.textContent).toBe("Choose Space for garden");
 		const options = [...document.querySelectorAll("#projectRecordSpace option")];
@@ -239,7 +287,7 @@ describe("Choose Space", () => {
 			},
 		};
 
-		await click("Choose Space");
+		await openChooseSpace();
 
 		expect(document.querySelector<HTMLSelectElement>("#projectRecordSpace")?.value).toBe(
 			"space-team",
@@ -248,7 +296,7 @@ describe("Choose Space", () => {
 
 	it("refuses a typed remote that is not a Git remote URL", async () => {
 		await renderTab();
-		await click("Choose Space");
+		await openChooseSpace();
 		const input = document.querySelector<HTMLInputElement>(
 			'input[placeholder="git@example.com:team/garden.git"]',
 		);
@@ -385,7 +433,7 @@ describe("the preview", () => {
 describe("a remote typed but not added with Enter", () => {
 	async function typeRemote(text: string) {
 		await renderTab();
-		await click("Choose Space");
+		await openChooseSpace();
 		const input = document.querySelector<HTMLInputElement>(
 			'input[placeholder="git@example.com:team/garden.git"]',
 		);

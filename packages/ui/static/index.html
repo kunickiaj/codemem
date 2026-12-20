@@ -1373,9 +1373,47 @@
       .project-record-warning { margin: var(--sp-2) 0 0; padding-left: var(--sp-3); border-left: 3px solid var(--status-degraded); }
       .project-split-review { margin: 0 0 var(--sp-4); }
       .project-split-items { display: grid; gap: var(--sp-3); margin: 0; padding: 0; list-style: none; }
-      .project-split-item { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); overflow-wrap: anywhere; }
+      .project-split-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: var(--sp-4); overflow-wrap: anywhere; }
+      .project-split-body { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); min-width: 0; }
       .project-split-lines { margin: 0; padding: 0; list-style: none; }
       .project-split-suggestion { margin: 0; }
+      .project-split-remotes > summary { cursor: pointer; color: var(--text-secondary); font-size: var(--font-size-sm); }
+      .project-split-remotes > .project-split-lines { margin-top: var(--sp-1); }
+      .project-space-name-action {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        text-decoration: underline;
+        text-decoration-color: var(--text-tertiary);
+        text-underline-offset: 3px;
+        cursor: pointer;
+      }
+      .project-space-name-action:hover { color: var(--accent); text-decoration-color: currentColor; }
+      .project-space-name-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+      .project-space-header-note {
+        display: block;
+        margin-top: var(--sp-1);
+        font-weight: var(--font-weight-regular);
+        letter-spacing: normal;
+        text-transform: none;
+      }
+      .project-space-table-note { margin: 0 0 var(--sp-2); color: var(--text-tertiary); }
+      /* Wide layouts show the note in the Space header, so this copy is for screen readers there. */
+      @media (min-width: 901px) {
+        .project-space-table-note {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          margin: -1px;
+          overflow: hidden;
+          clip: rect(0, 0, 0, 0);
+          clip-path: inset(50%);
+          white-space: nowrap;
+        }
+      }
       .project-details-toggle {
         display: inline-flex;
         align-items: center;
@@ -1434,16 +1472,6 @@
       .project-inventory-details { background: var(--surface-2); }
       .project-inventory-details-row,
       .project-inventory-details-cell { display: block; min-width: 0; }
-      .project-inventory-details-cell > .project-inventory-details:not([open]) > summary:not(:focus-visible) {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        margin: -1px;
-        padding: 0;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-      }
       .project-inventory-details > summary {
         display: flex;
         align-items: center;
@@ -1454,6 +1482,9 @@
         font-size: var(--font-size-sm);
       }
       .project-inventory-details-body { padding: 0 var(--sp-4) var(--sp-4) 44px; }
+      .project-inventory-details-cell .project-inventory-details-body { padding-top: var(--sp-3); }
+      .project-inventory-details-title { display: block; margin-bottom: var(--sp-2); color: var(--text-secondary); font-size: var(--font-size-sm); }
+      .project-warning-list { margin: 0; padding-left: var(--sp-5); }
       .project-inventory-domain { color: var(--accent); font-family: var(--font-mono); font-size: var(--font-size-sm); }
       .project-inventory-meta { margin-top: var(--sp-2); color: var(--text-secondary); font-size: var(--font-size-sm); }
       .project-detail-grid {
@@ -5529,7 +5560,7 @@
           </div>
         </div>
         <div class="projects-toolbar">
-          <input class="feed-search" id="projectsSearch" placeholder="Search by name, path, or git remote…" />
+          <input class="feed-search" id="projectsSearch" aria-label="Search projects" placeholder="Search by name, path, or Git remote" />
           <select id="projectsStatusFilter" aria-label="Filter projects"></select>
           <span class="small" id="projectsInventoryMeta">Loading project inventory…</span>
         </div>

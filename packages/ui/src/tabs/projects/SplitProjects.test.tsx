@@ -103,6 +103,7 @@ async function renderList() {
 
 const section = () => mount.querySelector(".project-split-review");
 const lines = () => [...mount.querySelectorAll(".project-split-item li, .project-split-item p")];
+const remoteSummary = () => mount.querySelector(".project-split-remotes > summary");
 const button = (name: string) =>
 	[...document.querySelectorAll<HTMLButtonElement>("button")].find(
 		(entry) => entry.textContent === name,
@@ -118,15 +119,39 @@ describe("the Split Projects list", () => {
 			"Personal · 12 memories",
 			"Garden team · 4 memories",
 			"This device only · 2 memories",
+			"Suggested Space: Garden team",
 			"example.com/team/garden · 14 memories",
 			"example.com/fork/garden · 2 memories",
 			"Unknown remote · 2 memories",
-			"Suggested: Garden team",
 		]);
-		expect(button("Choose Space")).toBeDefined();
+		expect(remoteSummary()?.textContent).toBe("Remote details · 2 memories without a Git remote");
+		expect(mount.querySelector<HTMLDetailsElement>(".project-split-remotes")?.open).toBe(false);
+		const choose = button("Choose Space");
+		expect(choose?.getAttribute("aria-label")).toBe("Choose Space for garden");
+		expect(choose?.getAttribute("aria-haspopup")).toBe("dialog");
 	});
 
-	it("marks a suggestion from a committed Space move, and shows none without one", async () => {
+	it("counts one memory without a Git remote in the singular, and none without a count", async () => {
+		routes[`GET ${PATH}/review`] = {
+			body: {
+				items: [
+					item({ remotes: [{ remote: null, memories: 1 }] }),
+					item({
+						project_name: "orchard",
+						remotes: [{ remote: "example.com/team/orchard", memories: 3 }],
+					}),
+				],
+			},
+		};
+
+		await renderList();
+
+		expect(
+			[...mount.querySelectorAll(".project-split-remotes > summary")].map((s) => s.textContent),
+		).toEqual(["Remote details · 1 memory without a Git remote", "Remote details"]);
+	});
+
+	it("names a suggestion from a committed Space move like any other, and shows none without one", async () => {
 		routes[`GET ${PATH}/review`] = {
 			body: {
 				items: [
@@ -139,7 +164,7 @@ describe("the Split Projects list", () => {
 		await renderList();
 
 		const suggestions = [...mount.querySelectorAll(".project-split-suggestion")];
-		expect(suggestions.map((line) => line.textContent)).toEqual(["Suggested: Garden team (moved)"]);
+		expect(suggestions.map((line) => line.textContent)).toEqual(["Suggested Space: Garden team"]);
 		expect(section()?.querySelector("h3")?.textContent).toBe("Split Projects 2");
 	});
 
@@ -154,13 +179,14 @@ describe("the Split Projects list", () => {
 		expect(section()).toBeNull();
 	});
 
-	it("shows Coordinator admin only to a device without the admin secret", async () => {
+	it("shows no action or per-item note to a device without the admin secret", async () => {
 		routes[`GET ${PATH}`] = { body: { ...LIST, admin: false } };
 
 		await renderList();
 
 		expect(button("Choose Space")).toBeUndefined();
-		expect(mount.querySelector(".project-split-item")?.textContent).toContain(
+		expect(mount.querySelector(".project-split-item button")).toBeNull();
+		expect(mount.querySelector(".project-split-item")?.textContent).not.toContain(
 			"Coordinator admin only",
 		);
 	});

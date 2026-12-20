@@ -97,16 +97,59 @@ export function refreshProjectRecords(): Promise<ProjectRecordsState> {
 	return loading;
 }
 
+const THIS_DEVICE_ONLY = "This device only";
+
+/**
+ * The device-local Space's name. The server names it for the coordinator setting it reads, while
+ * the Space column appears only when the record listing reports a coordinator, and the two reads
+ * can disagree. Every Projects tab surface uses this one name: **This device only** whenever the
+ * records report a coordinator, else the name the server gave.
+ */
+export function localSpaceLabel(serverLabel: string | undefined): string {
+	if (projectRecordsState.value.status === "ready") return THIS_DEVICE_ONLY;
+	return serverLabel || THIS_DEVICE_ONLY;
+}
+
 /** A Space's name from the coordinator's list, else from this device's labels. */
 export function spaceLabel(
 	scopeId: string | null | undefined,
 	localLabels: Record<string, string>,
 ): string {
-	if (!scopeId || scopeId === LOCAL_SPACE_ID) return "This device only";
+	if (!scopeId || scopeId === LOCAL_SPACE_ID) return localSpaceLabel(localLabels[LOCAL_SPACE_ID]);
 	const state = projectRecordsState.value;
 	const listed =
 		state.status === "ready"
 			? state.list.scopes.find((scope) => scope.scope_id === scopeId)?.label
 			: undefined;
 	return listed ?? localLabels[scopeId] ?? scopeId;
+}
+
+/** Whether this device can open Choose Space from the Space column: an admin with current records. */
+export function spacesEditable(): boolean {
+	const state = projectRecordsState.value;
+	return state.status === "ready" && state.admin && !state.stale;
+}
+
+/**
+ * The control that opened the record dialog, so focus can return to it when the dialog closes.
+ * A refresh can replace that control, so the Space column's trigger for the same Project stands in.
+ */
+let dialogTrigger: { element: HTMLElement | null; projectName: string } | null = null;
+
+export function rememberDialogTrigger(projectName: string, element: HTMLElement | null): void {
+	dialogTrigger = { element, projectName };
+}
+
+export function returnFocusToDialogTrigger(): void {
+	const trigger = dialogTrigger;
+	dialogTrigger = null;
+	if (!trigger) return;
+	if (trigger.element?.isConnected) {
+		trigger.element.focus();
+		return;
+	}
+	const standIn = [...document.querySelectorAll<HTMLElement>("[data-project-space-trigger]")].find(
+		(element) => element.dataset.projectSpaceTrigger === trigger.projectName,
+	);
+	standIn?.focus();
 }

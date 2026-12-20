@@ -135,6 +135,7 @@ function ClusterStats({ model, summary, view }: ClusterContentProps) {
 type ClusterHeaderProps = ClusterContentProps & {
 	/** False when the Project's coordinator record decides its Space, which Choose Space changes. */
 	assignmentShown: boolean;
+	assignmentId: string;
 	assignmentOpen: boolean;
 	onOpenAssignment: () => void;
 	onToggleAssignment: () => void;
@@ -145,6 +146,7 @@ type ClusterHeaderProps = ClusterContentProps & {
 };
 
 function ClusterActions({
+	assignmentId,
 	assignmentOpen,
 	assignmentShown,
 	callbacks,
@@ -172,6 +174,7 @@ function ClusterActions({
 			) : null}
 			{assignmentShown ? (
 				<ProjectDetailsToggle
+					controls={assignmentId}
 					label={`Space assignment for ${model.label}`}
 					onToggle={onToggleAssignment}
 					open={assignmentOpen}
@@ -239,7 +242,6 @@ function ClusterHeader(props: ClusterHeaderProps) {
 			<ProjectSpaceCell
 				projectName={clusterProjectName(model)}
 				scopeLabels={props.view.scopeLabels}
-				titleId={titleId}
 			/>
 			<ClusterActions {...props} />
 		</tr>
@@ -247,7 +249,7 @@ function ClusterHeader(props: ClusterHeaderProps) {
 }
 
 type ClusterDetailsProps = ClusterContentProps & {
-	onOpenChange: (open: boolean) => void;
+	assignmentId: string;
 	open: boolean;
 	scopeId: string;
 	selectRef: ReturnType<typeof useRef<HTMLSelectElement>>;
@@ -344,28 +346,22 @@ function ClusterWarnings({
 }
 
 function ClusterDetails(props: ClusterDetailsProps) {
-	const { onOpenChange, open, summary } = props;
+	const { assignmentId, open } = props;
 	return (
-		<tr className="project-inventory-details-row project-inventory-cluster-details-row">
+		<tr
+			className="project-inventory-details-row project-inventory-cluster-details-row"
+			hidden={!open}
+		>
 			<td className="project-inventory-details-cell" colSpan={inventoryColumnCount()}>
-				<details
-					className="project-inventory-details"
-					onToggle={(event) => onOpenChange(event.currentTarget.open)}
-					open={open}
-				>
-					<summary>
-						<span>Advanced Space assignment</span>
-						{summary.warningTotal > 0 ? (
-							<span className="badge badge-offline">Warnings · {summary.warningTotal}</span>
-						) : null}
-					</summary>
+				<div className="project-inventory-details" id={assignmentId}>
 					<div className="project-inventory-details-body">
+						<strong className="project-inventory-details-title">Advanced Space assignment</strong>
 						<div className="project-inventory-actions">
 							<ClusterAssignmentControls {...props} />
 							<ClusterWarnings {...props} />
 						</div>
 					</div>
-				</details>
+				</div>
 			</td>
 		</tr>
 	);
@@ -448,17 +444,18 @@ function ClusterEntries({
 	);
 }
 
-export function ProjectClusterRow(props: ProjectClusterRowProps) {
-	const { callbacks, model } = props;
+/** The group's Space assignment panel: whether it's open, and its Space draft. */
+function useClusterAssignment({
+	callbacks,
+	model,
+}: Pick<ProjectClusterRowProps, "callbacks" | "model">) {
 	const [open, setOpen] = useState(model.detailsOpen);
 	const [scopeId, setScopeId] = useState(model.draftScopeId ?? "");
 	const selectRef = useRef<HTMLSelectElement>(null);
-	const regionRef = useRef<HTMLElement>(null);
 	useEffect(() => {
 		if (model.detailsOpen) setOpen(true);
 	}, [model.detailsOpen]);
 	useEffect(() => setScopeId(model.draftScopeId ?? ""), [model.draftScopeId]);
-	const summary = buildClusterSummary(model);
 	const setDetailsOpen = (nextOpen: boolean) => {
 		setOpen(nextOpen);
 		callbacks.setClusterDetailsOpen(model.key, nextOpen);
@@ -467,9 +464,19 @@ export function ProjectClusterRow(props: ProjectClusterRowProps) {
 		setDetailsOpen(true);
 		queueMicrotask(() => selectRef.current?.focus());
 	};
+	return { open, openAssignment, scopeId, selectRef, setDetailsOpen, setScopeId };
+}
+
+export function ProjectClusterRow(props: ProjectClusterRowProps) {
+	const { callbacks, model } = props;
+	const { open, openAssignment, scopeId, selectRef, setDetailsOpen, setScopeId } =
+		useClusterAssignment(props);
+	const regionRef = useRef<HTMLElement>(null);
+	const summary = buildClusterSummary(model);
 	const assignmentShown = recordFor(clusterProjectName(model)) === null;
 	const titleId = projectDomId("project-cluster-title", model.key);
 	const entriesId = projectDomId("project-cluster-entries", model.key);
+	const assignmentId = projectDomId("project-cluster-assignment", model.key);
 	const reviewEntries = () => {
 		callbacks.setClusterWorktreesOpen(model.key, true);
 		queueMicrotask(() => regionRef.current?.focus());
@@ -482,6 +489,7 @@ export function ProjectClusterRow(props: ProjectClusterRowProps) {
 		>
 			<ClusterHeader
 				{...props}
+				assignmentId={assignmentId}
 				assignmentOpen={open}
 				assignmentShown={assignmentShown}
 				entriesId={entriesId}
@@ -496,9 +504,9 @@ export function ProjectClusterRow(props: ProjectClusterRowProps) {
 			{assignmentShown ? (
 				<ClusterDetails
 					{...props}
+					assignmentId={assignmentId}
 					entriesId={entriesId}
 					onReviewEntries={reviewEntries}
-					onOpenChange={setDetailsOpen}
 					open={open}
 					scopeId={scopeId}
 					selectRef={selectRef}
