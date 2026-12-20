@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { connect, initTestSchema, MemoryStore, queryRetrievalAttempts } from "@codemem/core";
 import { callCodememToolLocally } from "@codemem/mcp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beginLearningDelivery } from "../../../core/src/learning-delivery.js";
 import { parseToolArguments, runMemoryTool } from "./memory-tool.js";
+import { createPackCommand } from "./pack.js";
 
 const ENV_KEYS = ["CODEMEM_CONFIG", "CODEMEM_EMBEDDING_DISABLED", "HOME", "CODEMEM_PROJECT"];
 const savedEnv: Record<string, string | undefined> = {};
@@ -115,6 +117,65 @@ describe("runMemoryTool", () => {
 
 		expect(lastLine()).toMatchObject({ ok: false, error: "invalid_arguments" });
 		expect(process.exitCode).toBe(1);
+	});
+});
+
+describe("ordinary memory packs", () => {
+	const context = "Amber deployment";
+
+	async function readPacks(store: MemoryStore, id: number) {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		try {
+			await createPackCommand().parseAsync(
+				[context, "--project", "tool-fixture", "--db-path", databasePath, "--json"],
+				{ from: "user" },
+			);
+			expect(log).toHaveBeenCalledOnce();
+			const output = log.mock.calls[0]?.[0];
+			if (typeof output !== "string") throw new Error("Missing CLI pack JSON");
+			const cli = JSON.parse(output);
+			const mcp = await callCodememToolLocally(store, "memory_pack", { context });
+			if (!mcp.ok) throw new Error(mcp.error);
+			const expected = { item_ids: [id], pack_text: expect.stringContaining(context) };
+			expect(cli).toMatchObject(expected);
+			expect(mcp.result).toMatchObject(expected);
+			const result = mcp.result as { pack_text: string };
+			return { cli: cli.pack_text, mcp: result.pack_text };
+		} finally {
+			log.mockRestore();
+		}
+	}
+
+	it("preserves CLI and MCP selection and text through adaptive opt-in and withdrawal", async () => {
+		await run(
+			"memory_remember",
+			JSON.stringify({
+				kind: "decision",
+				title: context,
+				body: "Deploy the amber service on Thursdays.",
+				project: "tool-fixture",
+			}),
+		);
+		const { id } = lastLine().result as { id: number };
+		const store = new MemoryStore(databasePath);
+		try {
+			const delivery = beginLearningDelivery(store);
+			let adaptive = delivery.preferences({ kind: "preferences" })?.adaptive;
+			expect(adaptive?.enabled).toBe(false);
+			const ordinary = await readPacks(store, id);
+			for (const enabled of [true, false]) {
+				if (!adaptive) throw new Error("Missing adaptive preferences");
+				adaptive = delivery.preferences({
+					kind: "setAdaptive",
+					enabled,
+					binding: adaptive.binding,
+				})?.adaptive;
+				expect(adaptive?.enabled).toBe(enabled);
+				expect(await readPacks(store, id)).toEqual(ordinary);
+			}
+		} finally {
+			await store.closeAsync();
+		}
 	});
 });
 
