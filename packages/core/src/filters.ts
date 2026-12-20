@@ -184,12 +184,22 @@ function localCreationSourcesForFilter(
 	const creationClause = matchingLocalCreationClause(db);
 	if (!creationClause) return [];
 	if (!tableExists(db, "memory_source_bindings")) return [];
-	// Open the signing key only when matching creation evidence needs history access.
+	// Check visibility once per scope in the covering index. Keep the scope scan and
+	// evidence probe in one statement so neither can outlive its read snapshot.
+	// CROSS JOIN keeps SQLite from starting with every creation binding.
 	const candidate = db
-		.prepare(`SELECT 1 FROM memory_source_bindings msb
-		JOIN memory_items ON memory_items.import_key = msb.entity_id
-		WHERE msb.evidence = 'local_creation' AND ${creationClause}
-		AND NOT EXISTS (SELECT 1 FROM json_each(?) visible WHERE visible.value = COALESCE(memory_items.scope_id, '')) LIMIT 1`)
+		.prepare(`WITH outside_scopes AS MATERIALIZED (
+			SELECT scope_id FROM memory_items WHERE import_key IS NOT NULL
+			GROUP BY scope_id
+			HAVING NOT EXISTS (
+				SELECT 1 FROM json_each(?) visible WHERE visible.value = COALESCE(memory_items.scope_id, '')
+			)
+		)
+		SELECT 1 FROM outside_scopes
+		CROSS JOIN memory_items ON memory_items.scope_id IS outside_scopes.scope_id
+		CROSS JOIN memory_source_bindings msb ON memory_items.import_key = msb.entity_id
+		WHERE memory_items.import_key IS NOT NULL AND msb.evidence = 'local_creation'
+			AND ${creationClause} LIMIT 1`)
 		.get(JSON.stringify(visibleScopeIds));
 	return candidate ? localCreationSourceIds(db, context.deviceId.trim(), context) : [];
 }

@@ -150,6 +150,43 @@ it.each(["replication", "snapshot replace", "snapshot merge"])(
 	},
 );
 
+it("groups indexed scopes before looking up individual creation bindings", () => {
+	const id = rememberScoped("Scope probe");
+	const db = fixture.store.db;
+	const prepare = vi.spyOn(db, "prepare");
+	expect(fixture.store.get(id)?.id).toBe(id);
+	const sql = prepare.mock.calls.find(
+		([query]) =>
+			query.includes("msb.evidence = 'local_creation'") && query.includes("json_each(?) visible"),
+	)?.[0];
+	prepare.mockRestore();
+	if (!sql) throw new Error("Expected the local creation candidate probe");
+	const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("[]") as { detail: string }[];
+	const steps = plan.map((step) => step.detail);
+	const grouped = steps.indexOf("MATERIALIZE outside_scopes");
+	const scan = steps.findIndex((step) => step.startsWith("SCAN memory_items USING COVERING INDEX"));
+	const scope = steps.findIndex((step) => /^SEARCH memory_items .*scope_id=/.test(step));
+	const binding = steps.findIndex((step) => /^SEARCH msb .*entity_id=/.test(step));
+	expect(grouped).toBeGreaterThanOrEqual(0);
+	expect(scan).toBeGreaterThan(grouped);
+	expect(scope).toBeGreaterThan(scan);
+	expect(binding).toBeGreaterThan(scope);
+});
+
+it("does not cache positive or negative creation evidence across pack reads", () => {
+	const id = rememberScoped("Historical aubergine");
+	const foreign = rememberScoped("Imported aubergine", { import_key: "foreign-aubergine" });
+	const read = () => buildMemoryPackWithTrace(fixture.store, "aubergine", 10).response.item_ids;
+	expect(read()).toContain(id);
+	expect(read()).not.toContain(foreign);
+	fixture.store.db
+		.prepare("UPDATE memory_items SET title = ? WHERE id = ?")
+		.run("Edited aubergine", id);
+	expect(read()).not.toContain(id);
+	const next = rememberScoped("Later aubergine");
+	expect(read()).toContain(next);
+});
+
 it("explicit scope exclusions remove genuine historical capture from pack and trace", () => {
 	// Arrange
 	const id = rememberScoped("Scope exclusion capture");
