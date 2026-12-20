@@ -366,9 +366,6 @@ function DecisionSummary({
 				) : null}
 			</div>
 			<div className="small recipient-policy-review-meta">
-				{first.conditionCode === "suggest_local_identity"
-					? "Optional review · No action needed · "
-					: null}
 				{reviewGroupMeta(group)}
 				{stale ? (
 					<Chip variant="badge" tone="badge-offline">
@@ -530,12 +527,6 @@ function DecisionRow({
 				onDetailsToggle={() => setDetailsOpen((open) => !open)}
 				pending={pending}
 			/>
-			<div className="settings-note recipient-policy-review-details">
-				Apply records the selected review decision only. It does not grant or revoke access, assign
-				an Identity, or change project mappings. Doing nothing preserves your current setup. To
-				change recipients, use Update sharing in the project list below. For Identity or device
-				setup, open Devices.
-			</div>
 			<DecisionDetails
 				detailsId={detailsId}
 				group={group}
@@ -825,6 +816,9 @@ export function SharingDecisions({
 			</div>
 			{groups.length > 0 ? (
 				<>
+					<p className="small recipient-policy-review-note">
+						Apply saves your answer. It doesn't change who receives memories.
+					</p>
 					<BulkControls
 						actionableCount={choices.actionableGroups.length}
 						allSelected={choices.allSelected}

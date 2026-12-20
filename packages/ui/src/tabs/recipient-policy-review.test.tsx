@@ -152,9 +152,11 @@ describe("recipient policy optional review", () => {
 		if (!mount) throw new Error("review mount missing");
 		renderRecipientPolicyReview(mount, review({ reviewItems: [item] }));
 
-		expect(mount.textContent).toContain("Optional review · No action needed");
-		expect(mount.textContent).toContain("Doing nothing preserves your current setup.");
-		expect(mount.textContent).toContain("It does not grant or revoke access");
+		const note = "Apply saves your answer. It doesn't change who receives memories.";
+		expect(mount.querySelectorAll(".recipient-policy-review-note")).toHaveLength(1);
+		expect(mount.querySelector(".recipient-policy-review-note")?.textContent).toBe(note);
+		expect(mount.textContent).not.toContain("Optional review");
+		expect(mount.textContent).not.toContain("It does not grant or revoke access");
 		expect(mount.textContent).toContain("ready to record");
 		expect(mount.textContent).not.toContain("actionable");
 		expect(mount.textContent).not.toContain("Use the local Identity");
@@ -325,8 +327,7 @@ describe("recipient policy review responses", () => {
 		expect([...select.options].map((option) => option.value)).toEqual(["", "keep_current_setup"]);
 		expect(select.selectedOptions[0]?.textContent).toBe("Choose a review response");
 		expect(apply.disabled).toBe(true);
-		expect(mount.textContent).toContain("use Update sharing in the project list below");
-		expect(mount.textContent).toContain("For Identity or device setup, open Devices.");
+		expect(mount.textContent).toContain("Choose recipients first (Update sharing, below)");
 		apply.click();
 		expect(api.resolveRecipientPolicyReview).not.toHaveBeenCalled();
 		expect(api.resolveRecipientPolicyReviewBulk).not.toHaveBeenCalled();

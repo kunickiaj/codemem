@@ -3,7 +3,7 @@ import type { ReadRequestOptions } from "../read-request";
 import { fetchJson } from "./internal";
 
 const PATH = "/api/sync/space-placement";
-type ProjectLabel = SpacesPanelData["reviewProjects"][number];
+type ProjectLabel = { id: string; label: string };
 type Space = SpacesPanelData["spaces"][number];
 type SpaceProject = Space["projects"][number];
 type SpaceDevice = Space["devices"][number];
@@ -57,9 +57,7 @@ export async function loadSpacePlacement(options: ReadRequestOptions): Promise<S
 		!data.spaces.every(isSpace) ||
 		typeof data.localLabel !== "string" ||
 		!Array.isArray(data.localProjects) ||
-		!data.localProjects.every(isSpaceProject) ||
-		!Array.isArray(data.reviewProjects) ||
-		!data.reviewProjects.every(isProjectLabel)
+		!data.localProjects.every(isSpaceProject)
 	) {
 		throw new Error("Invalid Space placement response");
 	}
@@ -67,6 +65,5 @@ export async function loadSpacePlacement(options: ReadRequestOptions): Promise<S
 		spaces: data.spaces,
 		localLabel: data.localLabel,
 		localProjects: data.localProjects,
-		reviewProjects: data.reviewProjects,
 	};
 }

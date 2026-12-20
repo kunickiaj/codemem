@@ -21,7 +21,6 @@ const data: SpacesPanelData = {
 	],
 	localLabel: "Paired devices",
 	localProjects: [{ id: "sketchbook", label: "Sketchbook", memoryCount: 0 }],
-	reviewProjects: [{ id: "paper-trail", label: "Paper Trail" }],
 };
 
 let root: HTMLDivElement;
@@ -84,7 +83,6 @@ describe("SpacesPanel", () => {
 				spaces: [],
 				localLabel: "This device only",
 				localProjects: projects,
-				reviewProjects: [],
 			},
 		});
 
@@ -96,24 +94,15 @@ describe("SpacesPanel", () => {
 		expect(more?.textContent).toBe("Show fewer");
 	});
 
-	it("explains Projects split across Spaces above the cards", () => {
-		show();
-
-		const notice = root.querySelector('[role="note"]');
-		expect(notice?.querySelector("strong")?.textContent).toBe("Projects in more than one Space");
-		expect(chips(notice as Element)).toEqual(["Paper Trail"]);
-		expect(notice?.compareDocumentPosition(cards()[0]) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-	});
-
-	it("shows the empty state without cards, notice, or Retry", () => {
+	it("shows the empty state without cards or Retry", () => {
 		show({
 			status: "ready",
-			data: { spaces: [], localLabel: "Paired devices", localProjects: [], reviewProjects: [] },
+			data: { spaces: [], localLabel: "Paired devices", localProjects: [] },
 		});
 
 		expect(root.textContent).toContain("This device is not in any Space yet.");
 		expect(cards()).toHaveLength(0);
-		expect(root.querySelector('[role="note"], button')).toBeNull();
+		expect(root.querySelector("button")).toBeNull();
 	});
 
 	it("announces loading without an empty result or Retry", () => {

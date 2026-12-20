@@ -743,8 +743,6 @@ function projectsRecipientPolicySafetyTests(): void {
 		const submit = buttonNamed("Apply");
 		if (!select || !submit) throw new Error("review decision controls missing");
 		expect([...select.options].map((option) => option.value)).not.toContain("choose_recipients");
-		expect(document.body.textContent).toContain("use Update sharing in the project list below");
-		expect(document.body.textContent).toContain("For Identity or device setup, open Devices.");
 		expect(submit.disabled).toBe(false);
 		expect(api.resolveRecipientPolicyReview).not.toHaveBeenCalled();
 	});

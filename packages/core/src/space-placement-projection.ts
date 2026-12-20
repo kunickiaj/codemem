@@ -31,7 +31,6 @@ interface SpacePlacementPanel {
 	/** The name users see for the device-local Space, which holds `localProjects`. */
 	localLabel: string;
 	localProjects: readonly SpaceProject[];
-	reviewProjects: readonly ProjectLabel[];
 }
 
 interface SpaceRow {
@@ -135,19 +134,6 @@ function devicesFrom(rows: readonly DeviceRow[], selfId: string): Map<string, Sp
 	return result;
 }
 
-function splitProjects(projectsBySpace: ReadonlyMap<string, SpaceProject[]>): ProjectLabel[] {
-	const spacesPerLabel = new Map<string, number>();
-	for (const projects of projectsBySpace.values()) {
-		for (const { label } of projects) {
-			if (label !== NO_PROJECT) spacesPerLabel.set(label, (spacesPerLabel.get(label) ?? 0) + 1);
-		}
-	}
-	return [...spacesPerLabel]
-		.filter(([, spaces]) => spaces > 1)
-		.map(([label]) => ({ id: label, label }))
-		.sort((a, b) => a.label.localeCompare(b.label));
-}
-
 /**
  * The Spaces this device belongs to, with their member devices and the shared
  * memories in each by Project, plus the Projects in the device-local Space.
@@ -181,7 +167,6 @@ export function readSpacePlacementPanel(
 					{ coordinatorConfigured },
 				),
 				localProjects: local.get(LOCAL_DEFAULT_SCOPE_ID) ?? [],
-				reviewProjects: splitProjects(projects),
 			};
 		})
 		.deferred();
