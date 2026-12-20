@@ -599,6 +599,10 @@ vi.mock("./scope-membership-cache.js", () => ({
 	}),
 }));
 
+vi.mock("./project-space-cache.js", () => ({
+	refreshConfiguredProjectSpaceCache: vi.fn().mockResolvedValue(new Map()),
+}));
+
 // Mock orchestration and preflight to avoid needing real keys/network
 vi.mock("./sync-orchestration.js", () => ({
 	runSyncPass: vi.fn().mockResolvedValue({ ok: true, opsIn: 0, opsOut: 0, addressErrors: [] }),
@@ -1685,4 +1689,30 @@ describe("syncDaemonTick while this device is removed from sharing", () => {
 			).toBe("coordinator_policy");
 		},
 	);
+});
+
+describe("Project-to-Space records in the coordinator refresh", () => {
+	it("refreshes the records of this device's Spaces on every coordinator tick", async () => {
+		vi.clearAllMocks();
+		const db = new Database(":memory:");
+		initTestSchema(db);
+		const { coordinatorEnabled, readCoordinatorSyncConfig } = await import(
+			"./coordinator-runtime.js"
+		);
+		const { refreshConfiguredProjectSpaceCache } = await import("./project-space-cache.js");
+		vi.mocked(coordinatorEnabled).mockReturnValue(true);
+		vi.mocked(readCoordinatorSyncConfig).mockReturnValue({
+			syncCoordinatorUrl: "http://coord",
+			syncCoordinatorGroups: ["team"],
+		} as never);
+
+		await refreshCoordinatorPresenceForDaemon(db, ":memory:", "/tmp/keys");
+
+		expect(refreshConfiguredProjectSpaceCache).toHaveBeenCalledWith(
+			db,
+			expect.objectContaining({ syncCoordinatorGroups: ["team"] }),
+			{ keysDir: "/tmp/keys", dbPath: ":memory:" },
+		);
+		db.close();
+	});
 });

@@ -131,7 +131,7 @@ function groupIds(input: string[]): string[] {
 	return [...new Set(input.map((item) => item.trim()).filter(Boolean))].toSorted();
 }
 
-function authorityId(remoteUrl: string | null | undefined): string {
+export function authorityId(remoteUrl: string | null | undefined): string {
 	const remote = clean(remoteUrl);
 	if (!remote) return "local";
 	try {
@@ -212,7 +212,7 @@ function coordinatorUrl(opts: RefreshScopeMembershipCacheOptions): string {
 	return buildBaseUrl(remote);
 }
 
-function signedCoordinatorGet(
+export function signedCoordinatorGet(
 	db: Database,
 	url: string,
 	request: ScopeMembershipRequest,

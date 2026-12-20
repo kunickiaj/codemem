@@ -1,4 +1,8 @@
 export const rewindCorrections = `
+	DELETE FROM schema_migrations WHERE id = 29;
+	DROP TABLE project_space_cache_state;
+	DROP TABLE project_space_removals;
+	DROP TABLE project_space_records;
 	DROP TRIGGER local_training_changed_source;
 	DROP TRIGGER local_training_forget_source;
 	DROP TRIGGER local_training_forget_attempt;
