@@ -1962,6 +1962,13 @@ it("changes training intensity using the current feedback binding", async () => 
 	);
 });
 
+function retryFromKeyboard(label: string) {
+	const retry = [...root.querySelectorAll("button")].find((button) => button.textContent === label);
+	if (!retry) throw new Error(`Missing retry: ${label}`);
+	retry.focus();
+	retry.click();
+}
+
 it("retries failed settings without reloading projects", async () => {
 	preferences.mockReturnValueOnce(json({}, 500));
 	await act(async () => {
@@ -1969,10 +1976,11 @@ it("retries failed settings without reloading projects", async () => {
 	});
 	await shown("Could not check learning preferences");
 	const search = searchProjects("fixture");
-	await act(async () => press("Reload settings"));
+	await act(async () => retryFromKeyboard("Reload settings"));
 	await vi.waitFor(() => expect(checkbox("Questions").getAttribute("aria-disabled")).toBe("false"));
 	expect(root.querySelector('[role="combobox"]')).toBe(search);
 	expect(search.value).toBe("fixture");
+	expect(document.activeElement).toBe(root.querySelector("#learning-heading"));
 	expect(preferences).toHaveBeenCalledTimes(2);
 });
 
@@ -1986,8 +1994,9 @@ it("isolates a lesson retry from settings and keeps the existing controls during
 	expect(checkbox("Notices")).toBe(notices);
 	await shown("Could not load project lessons");
 	const reads = preferences.mock.calls.length;
-	await act(async () => press("Retry lessons"));
+	await act(async () => retryFromKeyboard("Retry lessons"));
 	await shown("A wrapper lesson");
+	expect(document.activeElement).toBe(root.querySelector(".learning-toolbar h3"));
 	expect(preferences).toHaveBeenCalledTimes(reads);
 });
 

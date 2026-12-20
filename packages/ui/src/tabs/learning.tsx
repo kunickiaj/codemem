@@ -196,7 +196,9 @@ class LearningTab {
 		}
 		return (
 			<>
-				{this.preferences.view()}
+				{this.preferences.view(() =>
+					this.mount.querySelector<HTMLElement>("#learning-heading")?.focus(),
+				)}
 				{this.preferences.ownerBinding && <TrainingControls key={this.preferences.ownerBinding} />}
 			</>
 		);
@@ -214,7 +216,9 @@ class LearningTab {
 		return (
 			<>
 				<div className="learning-setting-row learning-toolbar">
-					<h3>Project lessons</h3>
+					<h3 id="learning-lessons-heading" tabIndex={-1}>
+						Project lessons
+					</h3>
 					<button
 						type="button"
 						className="settings-button learning-refresh"
@@ -245,7 +249,14 @@ class LearningTab {
 					{!active && this.message}
 				</p>
 				{!active && this.message === LOAD_ERROR && (
-					<button type="button" className="settings-button" onClick={() => void this.loadQueue()}>
+					<button
+						type="button"
+						className="settings-button"
+						onClick={() => {
+							this.mount.querySelector<HTMLElement>("#learning-lessons-heading")?.focus();
+							void this.loadQueue();
+						}}
+					>
 						Retry lessons
 					</button>
 				)}

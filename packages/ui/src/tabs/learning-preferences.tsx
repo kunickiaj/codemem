@@ -358,7 +358,7 @@ export class LearningPreferenceControls {
 		);
 	}
 
-	view() {
+	view(focusSettings: () => void) {
 		const { snapshot, write } = this;
 		return (
 			<>
@@ -408,6 +408,7 @@ export class LearningPreferenceControls {
 						type="button"
 						className="settings-button"
 						onClick={() => {
+							focusSettings();
 							void this.refresh(undefined, { reset: true });
 							this.repaint();
 						}}
