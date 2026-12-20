@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
@@ -112,6 +112,24 @@ it("answers each refusal with its code", async () => {
 	});
 });
 
+it("refuses a write whose expected revision is stale", async () => {
+	await setSpace(garden("space-personal", "effect-1"));
+	await setSpace(garden("space-workshop", "effect-2"));
+
+	expect(await setSpace({ ...garden("space-personal", "effect-3"), expected_revision: 1 })).toEqual(
+		{
+			status: 409,
+			body: { error: "project_space_revision_conflict" },
+		},
+	);
+	expect(
+		await setSpace({ ...garden("space-personal", "effect-4"), expected_revision: "2" }),
+	).toEqual({ status: 400, body: { error: "invalid_project_space_input" } });
+	expect(
+		await setSpace({ ...garden("space-personal", "effect-5"), expected_revision: 2 }),
+	).toMatchObject({ status: 201, body: { change: { revision: 3 } } });
+});
+
 it("shows a device only the records and changes of its own Spaces", async () => {
 	await setSpace(garden("space-personal", "effect-1", [REMOTE]));
 	await setSpace(garden("space-workshop", "effect-2", [REMOTE]));
@@ -175,4 +193,68 @@ it("refuses reads that are unsigned or malformed", async () => {
 	expect((await readAs(null)).status).toBe(401);
 	expect((await readAs("laptop", "")).status).toBe(400);
 	expect((await readAs("laptop", `group_id=${GROUP}&after_revision=-1`)).status).toBe(400);
+});
+
+describe("a change that names the Spaces the Project's memories sit in", () => {
+	it("reaches a member of each source Space once per Space, and nobody else's Spaces", async () => {
+		await store.createScope({ scopeId: "space-garage", label: "garage", groupId: GROUP });
+		await store.grantScopeMembership({
+			scopeId: "space-garage",
+			deviceId: "laptop",
+			effectId: "grant:space-garage",
+			membershipEpoch: 1,
+		});
+
+		const created = await setSpace({
+			...garden("space-workshop", "effect-1"),
+			source_scope_ids: ["space-personal", "space-garage"],
+		});
+
+		expect(created).toMatchObject({
+			status: 201,
+			body: { change: { source_scope_ids: ["space-garage", "space-personal"] } },
+		});
+		expect(JSON.parse((await readAs("laptop")).text).changes).toEqual([
+			{
+				revision: 1,
+				project_name: "garden-api",
+				left_scope_id: "space-garage",
+				entered_scope_id: null,
+				approved_remotes: [],
+			},
+			{
+				revision: 1,
+				project_name: "garden-api",
+				left_scope_id: "space-personal",
+				entered_scope_id: null,
+				approved_remotes: [],
+			},
+		]);
+		const studio = await readAs("studio");
+		expect(JSON.parse(studio.text).changes).toMatchObject([
+			{ revision: 1, left_scope_id: null, entered_scope_id: "space-workshop" },
+		]);
+		expect(studio.text).not.toContain("space-personal");
+	});
+
+	it("refuses source Spaces that are not a list of Space ids", async () => {
+		expect(
+			await setSpace({
+				...garden("space-workshop", "effect-1"),
+				source_scope_ids: "space-personal",
+			}),
+		).toEqual({ status: 400, body: { error: "invalid_project_space_input" } });
+		expect(
+			await setSpace({
+				...garden("space-workshop", "effect-2"),
+				source_scope_ids: ["space-workshop"],
+			}),
+		).toEqual({ status: 400, body: { error: "invalid_project_space_input" } });
+		expect(
+			await setSpace({
+				...garden("space-workshop", "effect-3"),
+				source_scope_ids: ["space-missing"],
+			}),
+		).toEqual({ status: 404, body: { error: "project_space_scope_not_found" } });
+	});
 });

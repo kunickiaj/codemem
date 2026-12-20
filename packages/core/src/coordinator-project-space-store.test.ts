@@ -271,6 +271,61 @@ describe.each(stores)("%s coordinator Project-to-Space checks", (_name, open) =>
 	});
 });
 
+describe.each(stores)("%s conditional Project-to-Space writes", (_name, open) => {
+	const changes = (store: CoordinatorStore) =>
+		store.listProjectSpaceChanges({
+			groupId: GROUP,
+			scopeIds: ["space-personal", "space-workshop"],
+		});
+
+	it("refuses a write whose expected revision is stale and writes nothing", async () => {
+		const store = open();
+		await seed(store);
+		await store.setProjectSpace(record("space-personal", "effect-1"));
+		await store.setProjectSpace(record("space-workshop", "effect-2"));
+
+		const stale = record("space-personal", "effect-3", ["example.test/team/garden-api"]);
+		expect(await refusal(store.setProjectSpace({ ...stale, expectedRevision: 1 }))).toBe(
+			"project_space_revision_conflict",
+		);
+		// A caller that saw no record conflicts with one that exists.
+		const unseen = record("space-personal", "effect-4");
+		expect(await refusal(store.setProjectSpace({ ...unseen, expectedRevision: null }))).toBe(
+			"project_space_revision_conflict",
+		);
+		expect(await store.listProjectSpaces(GROUP)).toMatchObject([
+			{ scope_id: "space-workshop", revision: 2 },
+		]);
+		expect(await changes(store)).toHaveLength(2);
+	});
+
+	it("writes when the expected revision matches, including no record", async () => {
+		const store = open();
+		await seed(store);
+
+		const first = await store.setProjectSpace({
+			...record("space-personal", "effect-1"),
+			expectedRevision: null,
+		});
+		const moved = await store.setProjectSpace({
+			...record("space-workshop", "effect-2"),
+			expectedRevision: first.revision,
+		});
+
+		expect(moved).toMatchObject({ revision: 2, from_scope_id: "space-personal" });
+		expect(await store.listProjectSpaces(GROUP)).toMatchObject([{ scope_id: "space-workshop" }]);
+	});
+
+	it("returns the original change for a replay, even once its expected revision is stale", async () => {
+		const store = open();
+		await seed(store);
+		const request = { ...record("space-personal", "effect-1"), expectedRevision: null };
+		const first = await store.setProjectSpace(request);
+
+		expect(await store.setProjectSpace(request)).toEqual(first);
+	});
+});
+
 describe("concurrent requests that reuse an effect id", () => {
 	it("leave the losing request's Project untouched", async () => {
 		const store = new BetterSqliteCoordinatorStore(join(dir, "coordinator.sqlite"));
@@ -312,5 +367,86 @@ describe("concurrent requests that reuse an effect id", () => {
 		expect(await store.listProjectSpaces(GROUP)).toMatchObject([
 			{ project_name: "sensor-firmware", scope_id: "space-personal" },
 		]);
+	});
+});
+
+describe.each(stores)("%s source Spaces of a Project-to-Space change", (_name, open) => {
+	const fromPersonal = (effectId: string, sources: string[] = ["space-personal"]) => ({
+		...record("space-workshop", effectId),
+		sourceScopeIds: sources,
+	});
+
+	it("lists a first record's change for the members of the Spaces its memories sit in", async () => {
+		const store = open();
+		await seed(store);
+
+		const change = await store.setProjectSpace(fromPersonal("effect-1"));
+
+		expect(change).toMatchObject({
+			from_scope_id: null,
+			to_scope_id: "space-workshop",
+			source_scope_ids: ["space-personal"],
+		});
+		expect(
+			await store.listProjectSpaceChanges({ groupId: GROUP, scopeIds: ["space-personal"] }),
+		).toMatchObject([{ revision: 1, source_scope_ids: ["space-personal"] }]);
+		// The record names only its Space.
+		expect(await store.listProjectSpaces(GROUP, ["space-personal"])).toEqual([]);
+	});
+
+	it("refuses a source that is missing, inactive, in another group, or the destination", async () => {
+		const store = open();
+		await seed(store);
+		await store.createGroup("group-b");
+		await store.createScope({ scopeId: "space-elsewhere", label: "Elsewhere", groupId: "group-b" });
+		await store.createScope({ scopeId: "space-retired", label: "Retired", groupId: GROUP });
+		await store.updateScope({ scopeId: "space-retired", status: "inactive" });
+
+		for (const [effectId, source] of [
+			["effect-1", "space-missing"],
+			["effect-2", "space-elsewhere"],
+			["effect-3", "space-retired"],
+		])
+			expect(await refusal(store.setProjectSpace(fromPersonal(effectId, [source])))).toBe(
+				"project_space_scope_not_found",
+			);
+		expect(await refusal(store.setProjectSpace(fromPersonal("effect-4", ["space-workshop"])))).toBe(
+			"invalid_project_space_input",
+		);
+		expect(await store.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
+	it("holds the change while a member of a source Space has not reported record support", async () => {
+		const store = open();
+		await seed(store);
+		await store.upsertPresence({ groupId: GROUP, deviceId: "laptop", addresses: [], ttlS: 300 });
+
+		expect(await refusal(store.setProjectSpace(fromPersonal("effect-1")))).toBe(
+			"project_space_older_members",
+		);
+	});
+
+	it("replays an effect id only with the same sources", async () => {
+		const store = open();
+		await seed(store);
+		const first = await store.setProjectSpace(fromPersonal("effect-1"));
+
+		expect(await store.setProjectSpace(fromPersonal("effect-1"))).toEqual(first);
+		expect(await refusal(store.setProjectSpace(fromPersonal("effect-1", [])))).toBe(
+			"project_space_effect_conflict",
+		);
+	});
+
+	it("checks the expected revision with sources as without", async () => {
+		const store = open();
+		await seed(store);
+		await store.setProjectSpace(record("space-personal", "effect-1"));
+
+		expect(
+			await refusal(store.setProjectSpace({ ...fromPersonal("effect-2"), expectedRevision: null })),
+		).toBe("project_space_revision_conflict");
+		expect(
+			await store.setProjectSpace({ ...fromPersonal("effect-3"), expectedRevision: 1 }),
+		).toMatchObject({ from_scope_id: "space-personal", source_scope_ids: ["space-personal"] });
 	});
 });

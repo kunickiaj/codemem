@@ -2250,6 +2250,7 @@ CREATE TABLE IF NOT EXISTS coordinator_project_space_changes (
  project_name TEXT NOT NULL CHECK (length(project_name) BETWEEN 1 AND 256 AND instr(project_name, char(0)) = 0),
  from_scope_id TEXT REFERENCES coordinator_scopes(scope_id),
  to_scope_id TEXT REFERENCES coordinator_scopes(scope_id),
+ source_scope_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(source_scope_ids_json) AND json_type(source_scope_ids_json) = 'array'),
  approved_remotes_json TEXT NOT NULL CHECK (json_valid(approved_remotes_json) AND json_type(approved_remotes_json) = 'array'),
  actor_type TEXT NOT NULL CHECK (actor_type = 'admin'),
  actor_id TEXT,

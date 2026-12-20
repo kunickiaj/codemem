@@ -1,6 +1,7 @@
 /**
  * Storage for ADR 0009: one record per Project name that says which Space it is in, and the
- * ordered changes that let a device that was offline learn a Project left its Space.
+ * ordered changes that let a device that was offline learn a Project left its Space. A change
+ * also names the other Spaces the Project's memories sat in when the admin wrote it.
  */
 export const PROJECT_SPACE_MIGRATION = "0066_add_project_space_records.sql";
 
@@ -41,6 +42,7 @@ const definitions = [
  project_name TEXT NOT NULL CHECK (${text("project_name", 256)}),
  from_scope_id TEXT REFERENCES coordinator_scopes(scope_id),
  to_scope_id TEXT REFERENCES coordinator_scopes(scope_id),
+ source_scope_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (${remotes("source_scope_ids_json")}),
  approved_remotes_json TEXT NOT NULL CHECK (${remotes("approved_remotes_json")}),
  actor_type TEXT NOT NULL CHECK (actor_type = 'admin'),
  actor_id TEXT,
