@@ -110,3 +110,33 @@ export function spaceLabel(
 			: undefined;
 	return listed ?? localLabels[scopeId] ?? scopeId;
 }
+
+/** Whether this device can open Choose Space from the Space column: an admin with current records. */
+export function spacesEditable(): boolean {
+	const state = projectRecordsState.value;
+	return state.status === "ready" && state.admin && !state.stale;
+}
+
+/**
+ * The control that opened the record dialog, so focus can return to it when the dialog closes.
+ * A refresh can replace that control, so the Space column's trigger for the same Project stands in.
+ */
+let dialogTrigger: { element: HTMLElement | null; projectName: string } | null = null;
+
+export function rememberDialogTrigger(projectName: string, element: HTMLElement | null): void {
+	dialogTrigger = { element, projectName };
+}
+
+export function returnFocusToDialogTrigger(): void {
+	const trigger = dialogTrigger;
+	dialogTrigger = null;
+	if (!trigger) return;
+	if (trigger.element?.isConnected) {
+		trigger.element.focus();
+		return;
+	}
+	const standIn = [...document.querySelectorAll<HTMLElement>("[data-project-space-trigger]")].find(
+		(element) => element.dataset.projectSpaceTrigger === trigger.projectName,
+	);
+	standIn?.focus();
+}

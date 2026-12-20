@@ -239,7 +239,6 @@ function ClusterHeader(props: ClusterHeaderProps) {
 			<ProjectSpaceCell
 				projectName={clusterProjectName(model)}
 				scopeLabels={props.view.scopeLabels}
-				titleId={titleId}
 			/>
 			<ClusterActions {...props} />
 		</tr>

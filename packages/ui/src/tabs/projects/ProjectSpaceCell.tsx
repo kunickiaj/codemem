@@ -1,19 +1,19 @@
 import { showGlobalNotice } from "../../lib/notice";
-import { UNREACHABLE_MESSAGE } from "./project-record-copy";
+import { MEMBER_SPACE_NOTE, STALE_SPACE_NOTE, UNREACHABLE_MESSAGE } from "./project-record-copy";
 import {
 	projectRecordsState,
 	recordDialog,
 	recordFor,
 	refreshProjectRecords,
+	rememberDialogTrigger,
 	spaceLabel,
+	spacesEditable,
 } from "./project-record-state";
 
 interface ProjectSpaceCellProps {
 	/** The Project name records use, or null for a row without one. */
 	projectName: string | null;
 	scopeLabels: Record<string, string>;
-	/** The id of the row's title, so each Choose Space button names its Project. */
-	titleId?: string;
 }
 
 /**
@@ -23,8 +23,14 @@ interface ProjectSpaceCellProps {
  */
 export async function openChooseSpace(
 	projectName: string,
-	review?: { suggestedScopeId: string | null; unknownRemoteMemories: number },
+	options: {
+		review?: { suggestedScopeId: string | null; unknownRemoteMemories: number };
+		/** The control that opened it, which takes focus back when the dialog closes. */
+		trigger?: HTMLElement;
+	} = {},
 ): Promise<void> {
+	const { review, trigger } = options;
+	rememberDialogTrigger(projectName, trigger ?? null);
 	const state = await refreshProjectRecords();
 	if (state.status !== "ready" || !state.admin || state.stale) {
 		if (state.status !== "none") showGlobalNotice(UNREACHABLE_MESSAGE, "warning");
@@ -43,32 +49,49 @@ export async function openChooseSpace(
 }
 
 /**
- * The Space column: the Space the coordinator's record files this Project in, and the admin's way
- * to change it. Without a coordinator the tab has no Space column, so this renders nothing.
+ * The one note the Space column needs, or null: why its names can't be changed here. Without a
+ * coordinator the tab has no Space column and no note.
  */
-export function ProjectSpaceCell({ projectName, scopeLabels, titleId }: ProjectSpaceCellProps) {
+export function spaceColumnNote(): string | null {
 	const state = projectRecordsState.value;
 	if (state.status !== "ready") return null;
+	if (!state.admin) return MEMBER_SPACE_NOTE;
+	return state.stale ? STALE_SPACE_NOTE : null;
+}
+
+function SpaceName({
+	projectName,
+	scopeLabels,
+}: {
+	projectName: string;
+	scopeLabels: Record<string, string>;
+}) {
+	const space = spaceLabel(recordFor(projectName)?.scope_id, scopeLabels);
+	if (!spacesEditable()) return <span className="project-inventory-space-name">{space}</span>;
+	return (
+		<button
+			aria-haspopup="dialog"
+			aria-label={`${space}, choose Space for ${projectName}`}
+			className="project-space-name-action"
+			data-project-space-trigger={projectName}
+			onClick={(event) => void openChooseSpace(projectName, { trigger: event.currentTarget })}
+			type="button"
+		>
+			{space}
+		</button>
+	);
+}
+
+/**
+ * The Space column: the Space the coordinator's record files this Project in. An admin with
+ * current records changes it from the name. Without a coordinator the tab has no Space column, so
+ * this renders nothing.
+ */
+export function ProjectSpaceCell({ projectName, scopeLabels }: ProjectSpaceCellProps) {
+	if (projectRecordsState.value.status !== "ready") return null;
 	return (
 		<td className="project-inventory-cell project-inventory-space" data-label="Space">
-			{projectName ? (
-				<span className="project-inventory-space-name">
-					{spaceLabel(recordFor(projectName)?.scope_id, scopeLabels)}
-				</span>
-			) : null}
-			{projectName && !state.admin ? (
-				<span className="project-inventory-space-note tertiary small">Coordinator admin only</span>
-			) : null}
-			{projectName && state.admin ? (
-				<button
-					aria-describedby={titleId}
-					className="settings-button project-space-action"
-					onClick={() => void openChooseSpace(projectName)}
-					type="button"
-				>
-					Choose Space
-				</button>
-			) : null}
+			{projectName ? <SpaceName projectName={projectName} scopeLabels={scopeLabels} /> : null}
 		</td>
 	);
 }

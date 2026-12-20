@@ -35,10 +35,15 @@ export const SPLIT_PROJECTS_HEADING = "Split Projects";
 
 export const unknownRemoteRow = (memories: number) => `Unknown remote · ${memoryCount(memories)}`;
 
+/** The summary over a Split Projects item's remotes, with its memories that have none. */
+export function remoteDetailsSummary(unknownRemoteMemories: number): string {
+	if (unknownRemoteMemories === 0) return "Remote details";
+	return `Remote details · ${memoryCount(unknownRemoteMemories)} without a Git remote`;
+}
+
 /** A Split Projects item's Spaces, remotes and suggestion, as the row lists them. */
 export function splitItemLines(item: SplitReviewItem, label: (scopeId: string) => string) {
 	const suggested = item.suggested_scope_id;
-	const moved = item.suggestion_source === "committed_move" ? " (moved)" : "";
 	return {
 		spaces: item.spaces.map((space) => `${label(space.scope_id)} · ${memoryCount(space.memories)}`),
 		remotes: item.remotes.map((entry) =>
@@ -46,7 +51,7 @@ export function splitItemLines(item: SplitReviewItem, label: (scopeId: string) =
 				? unknownRemoteRow(entry.memories)
 				: `${entry.remote} · ${memoryCount(entry.memories)}`,
 		),
-		suggestion: suggested ? `Suggested: ${label(suggested)}${moved}` : null,
+		suggestion: suggested ? `Suggested Space: ${label(suggested)}` : null,
 	};
 }
 
@@ -57,6 +62,12 @@ export const CONFLICT_MESSAGE = (project: string) =>
 	`${project} changed since the preview. Preview again.`;
 
 export const UNREACHABLE_MESSAGE = "Can't reach the coordinator. Try again.";
+
+/** The note beside the Space column when a member can't change Spaces. */
+export const MEMBER_SPACE_NOTE = "Only a coordinator admin can change a Project's Space.";
+
+/** The note beside the Space column when the Spaces shown are a cached copy. */
+export const STALE_SPACE_NOTE = "Can't reach the coordinator. Reload to update Spaces.";
 
 export const spaceGoneMessage = (space: string) =>
 	`${space} no longer exists. Choose another Space.`;

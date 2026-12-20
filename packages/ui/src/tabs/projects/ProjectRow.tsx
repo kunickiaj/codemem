@@ -109,9 +109,8 @@ function ProjectRowStats({
 	child,
 	clusterProjectName,
 	model,
-	titleId,
 	view,
-}: Pick<ProjectRowProps, "child" | "clusterProjectName" | "model" | "view"> & { titleId: string }) {
+}: Pick<ProjectRowProps, "child" | "clusterProjectName" | "model" | "view">) {
 	const { project } = model;
 	return (
 		<>
@@ -131,7 +130,6 @@ function ProjectRowStats({
 			<ProjectSpaceCell
 				projectName={child && project.project === clusterProjectName ? null : project.project}
 				scopeLabels={view.scopeLabels}
-				titleId={titleId}
 			/>
 		</>
 	);
@@ -227,7 +225,6 @@ function ProjectRowHeader(props: ProjectRowHeaderProps) {
 				child={child}
 				clusterProjectName={clusterProjectName}
 				model={model}
-				titleId={titleId}
 				view={view}
 			/>
 			<ProjectRowActions {...props} />

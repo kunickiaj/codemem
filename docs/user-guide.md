@@ -157,7 +157,7 @@ move was still waiting for devices to confirm when you upgraded, the upgraded de
 syncing that Space when it starts, and each Project's record decides what it sends and accepts there. The
 coordinator can no longer commit that move once its 10-minute deadline passes. A device that still runs 0.51
 keeps the Space paused until you upgrade it too. A move the coordinator commits after this device upgrades
-isn't shown as `(moved)` on this device.
+doesn't become this device's suggested Space.
 
 A device that upgraded from 0.51 keeps the store copy that earlier moves wrote next to the store, named after
 it with `.before-project-moves.sqlite` added. Delete it yourself once you're satisfied.
@@ -1093,7 +1093,7 @@ Shares created by earlier versions could include such imported memories, and mem
 
 The invite is single-use, expires, and is limited to the reviewed Projects. It names one Identity, not a Team, and the recipient cannot add Projects during acceptance. Existing and future selected-Project memories arrive after setup; unrelated Projects remain absent.
 
-Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, **Projects → Choose Space**, the Projects of a person or Team in **Sharing**, and moving a Project out of **This device only** in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project in **This device only** on any device.
+Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, choosing a Project's Space in **Projects**, the Projects of a person or Team in **Sharing**, and moving a Project out of **This device only** in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project in **This device only** on any device.
 
 When you remove someone from a Project, their devices receive nothing more from it, and each one removes its copies of that Project's memories when it next syncs with this device. Their other Projects keep syncing.
 
