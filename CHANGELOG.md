@@ -2,28 +2,42 @@
 
 ## [Unreleased]
 
+## [0.52.0-rc.1] - 2026-12-20
+
 ### Added
 
 - **Sharing** lists the Spaces this device belongs to, with the devices in each Space and its shared memories by Project. It also lists Projects kept on this device only. ([#3537](https://github.com/kunickiaj/codemem/pull/3537))
 - `codemem maintenance project relabel` renames older memories that carry a folder, worktree, or branch name to their Git remote's name, the name capture now uses. It renames only memories this device wrote in sessions that stay on this device, previews by default, and keeps names someone appears to have chosen.
-- With a coordinator, each Project has one record that names its Space and the Git remotes approved for it. Every device files the Project's new memories into that Space, sends and accepts them only there, and moves the memories it wrote when the record changes. In **Projects**, the **Space** column shows each Project's Space, and **Choose Space** previews and applies a change on a device that holds the coordinator admin secret. `codemem coordinator project list`, `set`, `delete` and `review` do the same from the CLI. See [Choose a Project's Space](docs/cli-reference.md#choose-a-projects-space). ([#3569](https://github.com/kunickiaj/codemem/pull/3569)–[#3611](https://github.com/kunickiaj/codemem/pull/3611))
+- With a coordinator, each Project has one record that names its Space and the Git remotes approved for it. Every device files the Project's new memories into that Space, sends and accepts them only there, and moves the memories it wrote when the record changes. In **Projects**, the **Space** column shows each Project's Space, and on a device that holds the coordinator admin secret, selecting the Space name opens **Choose Space**, which previews and applies a change. `codemem coordinator project list`, `set`, `delete` and `review` do the same from the CLI. See [Choose a Project's Space](docs/cli-reference.md#choose-a-projects-space). ([#3569](https://github.com/kunickiaj/codemem/pull/3569)–[#3611](https://github.com/kunickiaj/codemem/pull/3611))
 - **Split Projects**, above the Projects table, lists each Project whose memories on this device sit in more than one Space, with a suggested Space. ([#3616](https://github.com/kunickiaj/codemem/pull/3616), [#3618](https://github.com/kunickiaj/codemem/pull/3618))
 
 ### Changed
 
+- Memories marked **Only me** file with their Project's Space like its other memories. Sync still never sends them to another device. ([#3636](https://github.com/kunickiaj/codemem/pull/3636))
+- In **Projects**, optional sharing suggestions collect under one line above the table, and the **Sharing review** card lists only items that need a decision. On a device with the coordinator admin secret, the Space name opens **Choose Space**. Each row has one **Show details** button, and the details no longer repeat the row. ([#3632](https://github.com/kunickiaj/codemem/pull/3632)–[#3634](https://github.com/kunickiaj/codemem/pull/3634))
+- **Save Space** is hidden for a Project that has a coordinator record. ([#3623](https://github.com/kunickiaj/codemem/pull/3623))
+- **Share exact Projects** refuses a Project with no Git remote. ([#3627](https://github.com/kunickiaj/codemem/pull/3627))
+- `codemem coordinator project set --source-space <space>` notifies a Space the admin device can't see. `review` prints it for each Space where this device's own memories sit. ([#3631](https://github.com/kunickiaj/codemem/pull/3631))
 - OpenCode now allows about 1,200 tokens per automatic memory injection, up from 800. Set `CODEMEM_INJECT_TOKEN_BUDGET=800` to keep the previous limit.
 - Codemem now tests its OpenCode 2 integration with the 2.6.4 CLI, client and plugin SDK. OpenCode 1 support continues.
-
 - The device's own Space, shown as **Local only** until now, is named for who receives it. Without a coordinator it is **Paired devices**, because devices paired with `codemem sync pair` receive its shared memories. With a coordinator configured it is **This device only**. Stored data does not change.
 - `codemem sync migration plan`, `move`, `cancel` and `refile` are removed, and devices ignore `"sync_space_migration": "on"`. A Project's record decides its Space. A device that upgrades during a Space move drops the move and resumes syncing that Space. ([#3617](https://github.com/kunickiaj/codemem/pull/3617))
 
 ### Fixed
 
+- A device refuses a memory marked **Only me** that another device sends through any Space other than its author's personal Space. Bootstrap refuses a snapshot that holds one. ([#3637](https://github.com/kunickiaj/codemem/pull/3637))
+- A device moves its memory out of a coordinator Space it's still in only after that Space has been notified, so other members drop their copies. ([#3631](https://github.com/kunickiaj/codemem/pull/3631))
+- The record preview counts copies with no recorded author, and rewriting a Project's current record finishes a split. ([#3631](https://github.com/kunickiaj/codemem/pull/3631))
+- Sharing a Project whose existing memories can't be sent still records the Project, so its new memories go to the shared Space. ([#3627](https://github.com/kunickiaj/codemem/pull/3627))
 - Before a Project changes Space, the preview applies the sending device's own Project filters, under the Project name that sync uses, and names the devices those filters keep out. When another device might still pass on a copy, the preview asks you to review the change instead of reporting no change. ([#3441](https://github.com/kunickiaj/codemem/pull/3441))
 
 ### Documentation
 
 - ADR 0008 Phase 4: Spaces decide who receives ordinary shared memories. A Project belongs to one Space, and its memories follow it. Existing Team device modes don't change. Per-Project extra devices, invitations across groups, and automatic moves from Teams to Spaces are deferred. ([#3441](https://github.com/kunickiaj/codemem/pull/3441))
+
+### Upgrade notes: coordinator
+
+- Apply coordinator migrations 0061–0066 and redeploy the Worker before upgrading devices.
 
 ### Upgrade notes: giving each Project the right devices
 
@@ -31,7 +45,7 @@ These steps use commands that already exist. An agent can follow them for its us
 
 1. **Decide which devices should receive each Project.** Codemem names a Project after its Git remote, so every checkout and worktree of a repository is one Project. A repository called `dotfiles` is the Project `dotfiles`, even if your checkout folder has another name.
 2. **Create a Space for each set of devices you need.** For example, a repository you use on personal and work machines needs a Space that holds all of those devices: `codemem coordinator domain create <group> <space-id> --label <name>`, then `codemem coordinator domain grant <group> <space-id> <device-id> --effect-id <unique-id>` for each device, with a new unique ID for each grant. Check the result with `codemem coordinator domain members <group> <space-id>`.
-3. **Set the Project's Space.** On the device that holds the coordinator admin secret, open **Projects** and choose **Choose Space** for the Project. Pick the new Space and the repository's remotes. Read the preview: it lists the devices, people and Teams that start or stop receiving the Project's memories, and the memories that move. After you confirm, each device moves the memories it wrote on its next sync, and new memories from that repository go to the new Space. The coordinator holds the change while a device in either Space runs an older codemem. **Split Projects** on each device, or `codemem coordinator project review`, lists the Projects still in more than one Space.
+3. **Set the Project's Space.** On the device that holds the coordinator admin secret, open **Projects** and select the Project's Space name. Pick the new Space and the repository's remotes. Read the preview: it lists the devices, people and Teams that start or stop receiving the Project's memories, and the memories that move. After you confirm, each device moves the memories it wrote on its next sync, and new memories from that repository go to the new Space. The coordinator holds the change while a device in either Space runs an older codemem. **Split Projects** on each device, or `codemem coordinator project review`, lists the Projects still in more than one Space.
 4. **Check per-device Project filters.** A pairing's `--include` list can still block the Project, so add the Project name the preview shows on both devices of each pairing. Filters that only allow older names, such as a checkout folder name, block it.
 5. **Before you remove a device from a Space, let it sync after the last change to its Projects' Spaces,** so it moves the memories it wrote. A device that leaves a Space can no longer edit or move the memories it wrote there. Its copies of other devices' memories in that Space are removed.
 6. **Remove the device:** `codemem coordinator domain revoke <group> <space-id> <device-id> --effect-id <unique-id>`. On its next coordinator refresh, the device marks the Space archived and stops syncing it. Its own membership row can still read `active`. Access checks ignore that row once the Space is archived.
