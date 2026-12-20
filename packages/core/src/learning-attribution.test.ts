@@ -10,6 +10,11 @@ import {
 	measureLearningAttribution,
 } from "./learning-attribution.js";
 import { scoreAttemptCorrections } from "./learning-correction-attribution.eval.js";
+import {
+	receiptClaimId,
+	receiptMarker,
+	scoreReceivedCorrections,
+} from "./learning-receipts.eval.js";
 import { conductOfflineReview, verifyOfflineReview } from "./learning-review.eval.js";
 import { followUpBinding } from "./learning-supervised.eval.js";
 import {
@@ -59,7 +64,8 @@ function sample(
 	exposures: RetrievalExposureInput[],
 	overrides: Partial<RecordRetrievalAttemptInput> = {},
 ): LearningAttributionCase {
-	const attemptId = `018f2db4-f9d3-7a22-8d18-${String(++sequence).padStart(12, "0")}`;
+	const attemptId =
+		overrides.attemptId ?? `018f2db4-f9d3-7a22-8d18-${String(++sequence).padStart(12, "0")}`;
 	const chosen = exposures.filter((row) => row.disposition === "selected");
 	recordRetrievalAttempt(db, {
 		attemptId,
@@ -118,6 +124,154 @@ function correctionTrial(
 		review: { through: cutoff, links, corrections },
 	};
 }
+
+const runtimeUrl = new URL("../../opencode-plugin/.opencode/lib/runtime.js", import.meta.url);
+const { __testUtils: runtime } = await import(runtimeUrl.href);
+
+function receivedTrial() {
+	const sourceSessionId = "ses_trial";
+	const claim = "Pin Node 22.";
+	const claimId = receiptClaimId(claim);
+	const source = { ...revision, memoryId: 7, body: `Keep the release notes.\n\n- ${claim}` };
+	const turns = [0, 1].map((index) => {
+		const messageId = `msg_${index}`;
+		const prompt = "Check the release";
+		const queryHash = runtime.hashPromptPackQuery(prompt);
+		const ids = runtime.promptPackIdentity({
+			sessionID: sourceSessionId,
+			requestKey: messageId,
+			surface: "message",
+			promptNumber: index,
+			queryHash,
+		});
+		const { attempt } = sample([selected], {
+			...ids,
+			project: "engine",
+			source: "opencode",
+			sourceSessionId,
+			promptNumber: index,
+			queryHashSha256: queryHash,
+		});
+		if (!attempt) throw new Error("Missing fixture attempt");
+		const context = `[codemem context]\n## Summary\n\n## Observations\n[7] (decision) Node\n${source.body}`;
+		return {
+			messageId,
+			prompt,
+			promptAt,
+			context,
+			attempt: {
+				...attempt,
+				exposures: attempt.exposures.map((row) => ({ ...row, memoryId: 7 })),
+			},
+		};
+	});
+	const links = turns.map(({ attempt, messageId }) => ({
+		attemptId: attempt.attemptId,
+		promptEventId: messageId,
+		claimId,
+		...revision,
+	}));
+	const corrections = links.map((link, index) => ({
+		...link,
+		eventId: `event-${index}`,
+		at: `2026-01-01T00:0${index}:05Z`,
+	}));
+	const receipts = turns.map(({ prompt, context, messageId }, index) => ({
+		receiptId: `receipt-${index}`,
+		at: `2026-01-01T00:0${index}:02Z`,
+		text: prompt + context + receiptMarker(sourceSessionId, messageId),
+	}));
+	const trial = {
+		project: "engine",
+		sourceSessionId,
+		claim,
+		source,
+		turns,
+		cutoff,
+		review: { through: cutoff, links, corrections },
+	};
+	return { trial, receipts };
+}
+
+it("matches independent receipts by message rather than prompt text or arrival order", () => {
+	const { trial, receipts } = receivedTrial();
+	expect(scoreReceivedCorrections(trial, receipts.reverse(), runtime.promptPackIdentity)).toEqual({
+		corrections: 2,
+		repeatedCorrections: 1,
+	});
+});
+
+it.each([
+	"missing",
+	"truncated",
+	"reused",
+	"cross-turn",
+	"wrong request",
+	"wrong attempt",
+	"wrong source",
+	"wrong revision",
+	"claim only in prompt",
+	"wrong correction",
+	"duplicate correction",
+	"partial",
+	"no review",
+])("keeps counts unknown for %s evidence", (problem) => {
+	const { trial, receipts } = receivedTrial();
+	const [first, second] = receipts;
+	const turn = trial.turns[1];
+	if (!first || !second || !turn) throw new Error("Missing fixture turn");
+	const { review } = trial;
+	const [a, b] = review.corrections;
+	if (!a || !b) throw new Error("Missing fixture correction");
+	switch (problem) {
+		case "missing":
+			receipts.pop();
+			break;
+		case "truncated":
+			second.text = second.text.replace(trial.claim, "Pin Node");
+			break;
+		case "reused":
+			second.receiptId = first.receiptId;
+			break;
+		case "cross-turn":
+			second.text = first.text;
+			break;
+		case "wrong request":
+			turn.attempt.requestId = "foreign";
+			break;
+		case "wrong attempt":
+			turn.attempt.queryHashSha256 = "f".repeat(64);
+			break;
+		case "wrong source":
+			trial.source.memoryId++;
+			break;
+		case "wrong revision":
+			trial.source.memoryRev++;
+			break;
+		case "claim only in prompt":
+			turn.prompt += trial.claim;
+			turn.context = turn.context.replace(trial.claim, "Other.");
+			second.text =
+				turn.prompt + turn.context + receiptMarker(trial.sourceSessionId, turn.messageId);
+			break;
+		case "wrong correction":
+			b.promptEventId = a.promptEventId;
+			break;
+		case "duplicate correction":
+			b.eventId = a.eventId;
+			break;
+		case "partial":
+			review.through = promptAt;
+			break;
+		case "no review":
+			break;
+	}
+	const window = { ...trial, review: problem === "no review" ? null : review };
+	expect(scoreReceivedCorrections(window, receipts, runtime.promptPackIdentity)).toEqual({
+		corrections: null,
+		repeatedCorrections: null,
+	});
+});
 
 function frozenReplay() {
 	const identity = "a".repeat(64);
