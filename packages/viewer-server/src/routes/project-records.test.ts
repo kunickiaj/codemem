@@ -8,6 +8,7 @@ import {
 	readCoordinatorSyncConfig,
 } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { confirmTestProjectSpaces } from "../../../core/src/project-space-test-fixtures.js";
 import { authorityId } from "../../../core/src/scope-membership-cache.js";
 import { PROJECT_RECORDS_PATH, projectRecordRoutes } from "./project-records.js";
 
@@ -439,5 +440,61 @@ describe("applying a Project record for memories already in a Space", () => {
 		expect(
 			await coordinator.listProjectSpaceChanges({ groupId: GROUP, scopeIds: ["space-a"] }),
 		).toMatchObject([{ to_scope_id: "space-b", source_scope_ids: ["space-a"] }]);
+	});
+});
+
+describe("the split review list", () => {
+	beforeEach(async () => {
+		const session = Number(
+			store.db
+				.prepare(
+					"INSERT INTO sessions(started_at, cwd, project, user, tool_version) VALUES ('now', '/w', 'garden', 'u', 't')",
+				)
+				.run().lastInsertRowid,
+		);
+		for (const scopeId of ["space-a", "local-default"])
+			store.db
+				.prepare(
+					`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+						rev, active, visibility, project, scope_id, metadata_json)
+					 VALUES (?, 'discovery', 't', 'b', 'now', 'now', 1, 1, 'shared', 'garden', ?, '{}')`,
+				)
+				.run(session, scopeId);
+		await confirmTestProjectSpaces(store.db, { coordinatorUrl: ORIGIN, groupId: GROUP });
+	});
+
+	it("lists each split Project without the admin secret", async () => {
+		const response = await request("/review", undefined, {
+			...ADMIN,
+			syncCoordinatorAdminSecret: "",
+		});
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			items: [
+				{
+					project_name: "garden",
+					record_scope_id: null,
+					spaces: [
+						{ scope_id: "local-default", label: null, memories: 1 },
+						{ scope_id: "space-a", label: null, memories: 1 },
+					],
+					remotes: [{ remote: null, memories: 2 }],
+					suggested_scope_id: null,
+					suggestion_source: null,
+					resolve_remotes: [],
+					can_write_records: false,
+				},
+			],
+		});
+	});
+
+	it("lists nothing without a coordinator", async () => {
+		const response = await request("/review", undefined, {
+			syncCoordinatorUrl: "",
+			syncCoordinatorGroups: [],
+		});
+
+		expect(await response.json()).toEqual({ items: [] });
 	});
 });

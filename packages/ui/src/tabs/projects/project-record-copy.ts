@@ -1,5 +1,5 @@
-/** The approved Projects tab copy for coordinator records (ADR 0009 slice 4). */
-import type { ProjectRecordPreview } from "../../lib/api/project-records";
+/** The approved Projects tab copy for coordinator records (ADR 0009 slices 4 and 5). */
+import type { ProjectRecordPreview, SplitReviewItem } from "../../lib/api/project-records";
 
 export type ChangeKind = "move" | "add" | "stop";
 
@@ -29,6 +29,25 @@ export function confirmLabel(kind: ChangeKind, project: string): string {
 export function appliedMessage(kind: ChangeKind, project: string, space: string): string {
 	if (kind === "stop") return `${project} is no longer shared`;
 	return kind === "move" ? `${project} moved to ${space}` : `${project} added to ${space}`;
+}
+
+export const SPLIT_PROJECTS_HEADING = "Split Projects";
+
+export const unknownRemoteRow = (memories: number) => `Unknown remote · ${memoryCount(memories)}`;
+
+/** A Split Projects item's Spaces, remotes and suggestion, as the row lists them. */
+export function splitItemLines(item: SplitReviewItem, label: (scopeId: string) => string) {
+	const suggested = item.suggested_scope_id;
+	const moved = item.suggestion_source === "committed_move" ? " (moved)" : "";
+	return {
+		spaces: item.spaces.map((space) => `${label(space.scope_id)} · ${memoryCount(space.memories)}`),
+		remotes: item.remotes.map((entry) =>
+			entry.remote === null
+				? unknownRemoteRow(entry.memories)
+				: `${entry.remote} · ${memoryCount(entry.memories)}`,
+		),
+		suggestion: suggested ? `Suggested: ${label(suggested)}${moved}` : null,
+	};
 }
 
 export const unchangedMessage = (project: string, space: string) =>

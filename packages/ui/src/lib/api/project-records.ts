@@ -86,6 +86,25 @@ export function loadProjectRecords(): Promise<ProjectRecordListing> {
 	return request<ProjectRecordListing>("");
 }
 
+/** A Project whose memories on this device are split across Spaces (ADR 0009 Decision 8). */
+export interface SplitReviewItem {
+	project_name: string;
+	record_scope_id: string | null;
+	spaces: Array<{ scope_id: string; label: string | null; memories: number }>;
+	/** A null remote counts memories whose session recorded no Git remote. */
+	remotes: Array<{ remote: string | null; memories: number }>;
+	suggested_scope_id: string | null;
+	suggestion_source: "record" | "committed_move" | "mapping" | null;
+	/** The record's approved remotes, then each known remote above. */
+	resolve_remotes: string[];
+	can_write_records: boolean;
+}
+
+export async function loadSplitReview(): Promise<SplitReviewItem[]> {
+	const { items } = await request<{ items?: unknown }>("/review");
+	return Array.isArray(items) ? (items as SplitReviewItem[]) : [];
+}
+
 export async function loadDetectedRemotes(projectName: string): Promise<DetectedRemote[]> {
 	const query = new URLSearchParams({ project: projectName });
 	return (await request<{ remotes: DetectedRemote[] }>(`/remotes?${query}`)).remotes;

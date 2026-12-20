@@ -1,0 +1,206 @@
+/* ADR 0009 slice 5b: the Split Projects list above the Projects table. */
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const notice = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/notice", () => ({ showGlobalNotice: notice }));
+
+import type { SplitReviewItem } from "../../lib/api/project-records";
+import { ProjectRecordDialogHost } from "./ProjectRecordDialogs";
+import {
+	projectRecordsState,
+	recordDialog,
+	refreshProjectRecords,
+	splitReviewItems,
+} from "./project-record-state";
+import { SplitProjects } from "./SplitProjects";
+
+const PATH = "/api/sync/project-records/v1";
+const LIST = {
+	coordinator: true,
+	admin: true,
+	records: [],
+	scopes: [
+		{ scope_id: "space-personal", label: "Personal" },
+		{ scope_id: "space-team", label: "Garden team" },
+	],
+};
+
+function item(overrides: Partial<SplitReviewItem> = {}): SplitReviewItem {
+	return {
+		project_name: "garden",
+		record_scope_id: null,
+		spaces: [
+			{ scope_id: "space-personal", label: "Personal", memories: 12 },
+			{ scope_id: "space-team", label: "Garden team", memories: 4 },
+			{ scope_id: "local-default", label: null, memories: 2 },
+		],
+		remotes: [
+			{ remote: "example.com/team/garden", memories: 14 },
+			{ remote: "example.com/fork/garden", memories: 2 },
+			{ remote: null, memories: 2 },
+		],
+		suggested_scope_id: "space-team",
+		suggestion_source: "mapping",
+		resolve_remotes: ["example.com/team/garden", "example.com/fork/garden"],
+		can_write_records: true,
+		...overrides,
+	};
+}
+
+type Reply = { status?: number; body: unknown };
+let routes: Record<string, Reply>;
+let mount: HTMLDivElement;
+
+beforeEach(() => {
+	notice.mockReset();
+	routes = {
+		[`GET ${PATH}`]: { body: LIST },
+		[`GET ${PATH}/review`]: { body: { items: [item()] } },
+		[`GET ${PATH}/remotes?project=garden`]: {
+			body: { remotes: [{ remote: "example.com/fork/garden", memories: 2 }] },
+		},
+	};
+	vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+		const reply = routes[`${init?.method ?? "GET"} ${url}`] ?? {
+			status: 503,
+			body: { error: "coordinator_unavailable" },
+		};
+		return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
+	});
+	mount = document.createElement("div");
+	document.body.append(mount);
+});
+
+afterEach(() => {
+	act(() => render(null, mount));
+	mount.remove();
+	recordDialog.value = null;
+	projectRecordsState.value = { status: "loading" };
+	splitReviewItems.value = [];
+	vi.unstubAllGlobals();
+});
+
+const settle = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+async function renderList() {
+	await act(async () => {
+		await refreshProjectRecords();
+	});
+	act(() =>
+		render(
+			<>
+				<ProjectRecordDialogHost scopeLabels={{}} />
+				<SplitProjects scopeLabels={{}} />
+			</>,
+			mount,
+		),
+	);
+}
+
+const section = () => mount.querySelector(".project-split-review");
+const lines = () => [...mount.querySelectorAll(".project-split-item li, .project-split-item p")];
+const button = (name: string) =>
+	[...document.querySelectorAll<HTMLButtonElement>("button")].find(
+		(entry) => entry.textContent === name,
+	);
+
+describe("the Split Projects list", () => {
+	it("lists each split Project with its Spaces, remotes and suggested Space", async () => {
+		await renderList();
+
+		expect(section()?.querySelector("h3")?.textContent).toBe("Split Projects 1");
+		expect(mount.querySelector(".project-split-item strong")?.textContent).toBe("garden");
+		expect(lines().map((line) => line.textContent)).toEqual([
+			"Personal · 12 memories",
+			"Garden team · 4 memories",
+			"This device only · 2 memories",
+			"example.com/team/garden · 14 memories",
+			"example.com/fork/garden · 2 memories",
+			"Unknown remote · 2 memories",
+			"Suggested: Garden team",
+		]);
+		expect(button("Choose Space")).toBeDefined();
+	});
+
+	it("marks a suggestion from a committed Space move, and shows none without one", async () => {
+		routes[`GET ${PATH}/review`] = {
+			body: {
+				items: [
+					item({ suggestion_source: "committed_move" }),
+					item({ project_name: "orchard", suggested_scope_id: null, suggestion_source: null }),
+				],
+			},
+		};
+
+		await renderList();
+
+		const suggestions = [...mount.querySelectorAll(".project-split-suggestion")];
+		expect(suggestions.map((line) => line.textContent)).toEqual(["Suggested: Garden team (moved)"]);
+		expect(section()?.querySelector("h3")?.textContent).toBe("Split Projects 2");
+	});
+
+	it("shows no section without split Projects or without a coordinator", async () => {
+		routes[`GET ${PATH}/review`] = { body: { items: [] } };
+		await renderList();
+		expect(section()).toBeNull();
+
+		routes[`GET ${PATH}`] = { body: { coordinator: false } };
+		routes[`GET ${PATH}/review`] = { body: { items: [item()] } };
+		await renderList();
+		expect(section()).toBeNull();
+	});
+
+	it("shows Coordinator admin only to a device without the admin secret", async () => {
+		routes[`GET ${PATH}`] = { body: { ...LIST, admin: false } };
+
+		await renderList();
+
+		expect(button("Choose Space")).toBeUndefined();
+		expect(mount.querySelector(".project-split-item")?.textContent).toContain(
+			"Coordinator admin only",
+		);
+	});
+
+	it("opens Choose Space on the current record's Space over an older suggestion", async () => {
+		await renderList();
+		// The record changed after the review list loaded: Choose Space reads it again.
+		routes[`GET ${PATH}`] = {
+			body: {
+				...LIST,
+				records: [
+					{ project_name: "garden", scope_id: "space-personal", approved_remotes: [], revision: 4 },
+				],
+			},
+		};
+
+		const target = button("Choose Space");
+		if (!target) throw new Error("no Choose Space");
+		act(() => target.click());
+		await settle();
+
+		expect(document.querySelector<HTMLSelectElement>("#projectRecordSpace")?.value).toBe(
+			"space-personal",
+		);
+	});
+
+	it("opens Choose Space on the suggested Space and lists the unknown remote without Approve", async () => {
+		await renderList();
+
+		const target = button("Choose Space");
+		if (!target) throw new Error("no Choose Space");
+		act(() => target.click());
+		await settle();
+
+		const dialog = document.querySelector('[role="dialog"]');
+		expect(dialog?.querySelector("h2")?.textContent).toBe("Choose Space for garden");
+		expect(dialog?.querySelector<HTMLSelectElement>("#projectRecordSpace")?.value).toBe(
+			"space-team",
+		);
+		const rows = [...(dialog?.querySelectorAll(".project-record-remotes li") ?? [])];
+		const unknown = rows.find((row) => row.textContent?.startsWith("Unknown remote"));
+		expect(unknown?.textContent).toBe("Unknown remote · 2 memories");
+		expect(unknown?.querySelector("button")).toBeNull();
+	});
+});

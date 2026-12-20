@@ -23,6 +23,7 @@ import {
 	spaceGoneMessage,
 	UNREACHABLE_MESSAGE,
 	unchangedMessage,
+	unknownRemoteRow,
 } from "./project-record-copy";
 import {
 	projectRecordsState,
@@ -78,6 +79,7 @@ function RecordDialogFrame(props: {
 function RemoteList(props: {
 	approved: string[];
 	detected: DetectedRemote[];
+	unknownRemoteMemories: number;
 	onChange: (remotes: string[]) => void;
 }) {
 	const unapproved = props.detected.filter((item) => !props.approved.includes(item.remote));
@@ -108,6 +110,11 @@ function RemoteList(props: {
 					</button>
 				</li>
 			))}
+			{props.unknownRemoteMemories > 0 ? (
+				<li>
+					<span>{unknownRemoteRow(props.unknownRemoteMemories)}</span>
+				</li>
+			) : null}
 		</ul>
 	);
 }
@@ -190,7 +197,11 @@ function useRemoteEntry(draft: RecordDraft, setDraft: (draft: RecordDraft) => vo
 	return { value, setValue, error, setError, commit, add };
 }
 
-function ChooseSpaceDialog({ draft: initial, scopeLabels }: Labels & { draft: RecordDraft }) {
+function ChooseSpaceDialog({
+	draft: initial,
+	scopeLabels,
+	unknownRemoteMemories,
+}: Labels & { draft: RecordDraft; unknownRemoteMemories: number }) {
 	const [draft, setDraft] = useState(initial);
 	const [detected, setDetected] = useState<DetectedRemote[]>([]);
 	const remote = useRemoteEntry(draft, setDraft);
@@ -251,6 +262,7 @@ function ChooseSpaceDialog({ draft: initial, scopeLabels }: Labels & { draft: Re
 					approved={draft.approvedRemotes}
 					detected={detected}
 					onChange={(approvedRemotes) => setDraft({ ...draft, approvedRemotes })}
+					unknownRemoteMemories={unknownRemoteMemories}
 				/>
 				<RemoteInput
 					error={remote.error}
@@ -374,6 +386,7 @@ export function ProjectRecordDialogHost({ scopeLabels }: Labels) {
 				draft={dialog.draft}
 				key={`choose:${dialog.draft.projectName}`}
 				scopeLabels={scopeLabels}
+				unknownRemoteMemories={dialog.unknownRemoteMemories ?? 0}
 			/>
 		);
 	return (

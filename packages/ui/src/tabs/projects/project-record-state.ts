@@ -5,9 +5,11 @@
 import { signal } from "@preact/signals";
 import {
 	loadProjectRecords,
+	loadSplitReview,
 	type ProjectRecordList,
 	type ProjectRecordListing,
 	type ProjectRecordPreview,
+	type SplitReviewItem,
 } from "../../lib/api/project-records";
 
 export const LOCAL_SPACE_ID = "local-default";
@@ -32,10 +34,14 @@ export interface RecordDraft {
 }
 
 export type RecordDialog =
-	| { kind: "choose"; draft: RecordDraft }
+	/** `unknownRemoteMemories` counts the Project's memories with no recorded Git remote. */
+	| { kind: "choose"; draft: RecordDraft; unknownRemoteMemories?: number }
 	| { kind: "preview"; draft: RecordDraft; preview: ProjectRecordPreview };
 
 export const recordDialog = signal<RecordDialog | null>(null);
+
+/** The Split Projects list. Empty without a coordinator or while it can't load. */
+export const splitReviewItems = signal<SplitReviewItem[]>([]);
 
 let loading: Promise<ProjectRecordsState> | null = null;
 
@@ -65,11 +71,19 @@ export function inventoryTableClass(base: string): string {
 	return spaceColumnShown() ? `${base} project-inventory-table-with-space` : base;
 }
 
+async function loadReview(state: ProjectRecordsState): Promise<SplitReviewItem[]> {
+	if (state.status !== "ready") return [];
+	return loadSplitReview().catch(() => []);
+}
+
+/** Reads the records and the Split Projects list, which a record change can also change. */
 export function refreshProjectRecords(): Promise<ProjectRecordsState> {
 	loading ??= loadProjectRecords()
 		.then(listingState, (): ProjectRecordsState => ({ status: "failed" }))
-		.then((state) => {
+		.then(async (state) => {
+			const items = await loadReview(state);
 			projectRecordsState.value = state;
+			splitReviewItems.value = items;
 			loading = null;
 			return state;
 		});
