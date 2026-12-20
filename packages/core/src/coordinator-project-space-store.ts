@@ -215,11 +215,13 @@ const OLDER_MEMBER = `SELECT 1 FROM coordinator_scope_memberships m
 				AND f.type = 'text' AND f.value = '${PROJECT_SPACE_RECORDS_FEATURE}'
 		)`;
 
-const UNCHANGED = `(?3 IS NULL AND ${CURRENT_SCOPE} IS NULL)
-	OR EXISTS (
-		SELECT 1 FROM ${RECORDS}
-		WHERE group_id = ?1 AND project_name = ?2 AND scope_id = ?3 AND approved_remotes_json = ?4
-	)`;
+/**
+ * Deleting a record that doesn't exist changes nothing. Writing the record it already has does: the
+ * new revision reaches the devices in its Space and in each source Space. Each files its own
+ * memories that sit outside the record's Space, and drops other authors' copies in the source
+ * Spaces, as after any change.
+ */
+const UNCHANGED = `?3 IS NULL AND ${CURRENT_SCOPE} IS NULL`;
 
 /**
  * The change this effect id recorded, only when it is this request's. Two requests that reuse an

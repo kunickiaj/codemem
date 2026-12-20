@@ -32,6 +32,8 @@ export function confirmTestProjectSpaces(
 		records?: Record<string, string>;
 		/** Each Project's approved remotes, none when left out. */
 		approvedRemotes?: Record<string, string[]>;
+		/** Each record's revision, 1 when left out. */
+		revisions?: Record<string, number>;
 		changes?: TestProjectSpaceChange[];
 		/** Runs while the coordinator's reply is on its way, after the read started. */
 		beforeReply?: () => void;
@@ -54,7 +56,7 @@ export function confirmTestProjectSpaces(
 					project_name,
 					scope_id,
 					approved_remotes: options.approvedRemotes?.[project_name] ?? [],
-					revision: 1,
+					revision: options.revisions?.[project_name] ?? 1,
 				})),
 				changes,
 				complete: true,

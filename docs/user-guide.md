@@ -147,7 +147,14 @@ anything, and on a filesystem without hard links it asks for a configured key in
 
 With a coordinator, each Project's record chooses the Space its memories file into. To move a Project
 that sits in more than one Space, run `codemem coordinator project review` on any device, then set the
-Project's record with `codemem coordinator project set` on the admin device. See
+Project's record with `codemem coordinator project set` on the admin device. Devices move their memories
+only when a change to the record reaches them. A device moves a memory out of another Space it's still in only
+after some change has named that Space, and out of a Space it has left on any change. The admin device names the Spaces where its own database holds the Project's memories.
+For a Space it can't see, the review on the device whose memories sit there prints the `set` command with
+`--source-space` for that Space. Run it on the admin device.
+When the record already names the right Space but memories still sit elsewhere, the review shows a `set`
+command anyway: it writes the same record again, and its preview lists the memories that will move and who
+stops receiving them. See
 [Choose a Project's Space](cli-reference.md#choose-a-projects-space).
 
 `codemem sync migration plan`, `move`, `cancel` and `refile` are gone, and devices ignore

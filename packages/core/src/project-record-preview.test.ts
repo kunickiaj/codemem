@@ -304,6 +304,37 @@ describe("previewing a Project record change", () => {
 		expect(preview.unchanged).toBe(true);
 		expect(preview.devices).toEqual([]);
 	});
+
+	it("previews the same record as moving this device's passing memories from another Space", () => {
+		memories(1, { scope: "space-b", chosen: true });
+		const same = { projectName: "garden", scopeId: "space-a", approvedRemotes: [] };
+
+		const preview = previewProjectRecordChange(db, same, evidence());
+
+		expect(preview.unchanged).toBe(false);
+		// The rewrite notifies B, so its members drop their copies there.
+		expect(preview.source_scope_ids).toEqual(["space-b"]);
+		expect(preview.authors).toEqual([expect.objectContaining({ device_id: ADMIN, memories: 1 })]);
+		expect(
+			preview.devices.filter((d) => d.access === "loses").map((d) => [d.device_id, d.memories]),
+		).toEqual(expect.arrayContaining([["studio", 1]]));
+	});
+
+	it("previews the same record as moving this device's passing memories out of Local only", () => {
+		memories(2, { scope: "local-default", chosen: true });
+		// Fails the check, so it stays in Local only.
+		memories(1, { scope: "local-default" });
+		const same = { projectName: "garden", scopeId: "space-a", approvedRemotes: [] };
+
+		const preview = previewProjectRecordChange(db, same, evidence());
+
+		expect(preview.unchanged).toBe(false);
+		expect(preview.authors).toEqual([expect.objectContaining({ device_id: ADMIN, memories: 2 })]);
+		expect(gains(preview)).toEqual([
+			["laptop", 2],
+			["tablet", 2],
+		]);
+	});
 });
 
 /** Adds Space B memberships for these devices. */
@@ -698,5 +729,48 @@ describe("memories that `memory import` brought in", () => {
 		const preview = previewProjectRecordChange(db, move, evidence());
 
 		expect(preview.authors.map((a) => [a.device_id, a.memories])).toEqual([[ADMIN, 1]]);
+	});
+});
+
+describe("copies whose origin names no device", () => {
+	const access = (preview: ReturnType<typeof previewProjectRecordChange>) =>
+		preview.devices.map((d) => [d.device_id, d.access, d.memories] as const);
+
+	it.each(["local", ""])(
+		"counts a received copy with origin %j as lost where the Project leaves, never as an author's",
+		(origin) => {
+			// A peer sent it before it had a sync identity, so no author can be named.
+			memories(1, { scope: "space-a", author: origin, chosen: true });
+
+			const preview = previewProjectRecordChange(db, move, evidence());
+
+			// Removal drops it from A. Its unknown author may refile it into B, or not.
+			expect(access(preview)).toEqual(
+				expect.arrayContaining([
+					["laptop", "loses", 1],
+					["tablet", "loses", 1],
+					["studio", "gains", null],
+				]),
+			);
+			expect(preview.authors).toEqual([]);
+		},
+	);
+
+	it("counts it as lost by every member when the record is deleted", () => {
+		memories(1, { scope: "space-a", author: "local", chosen: true });
+
+		const preview = previewProjectRecordChange(
+			db,
+			{ projectName: "garden", scopeId: null, approvedRemotes: [] },
+			evidence(),
+		);
+
+		expect(access(preview).filter(([, change]) => change === "loses")).toEqual(
+			expect.arrayContaining([
+				["laptop", "loses", 1],
+				["tablet", "loses", 1],
+			]),
+		);
+		expect(preview.authors).toEqual([]);
 	});
 });

@@ -117,6 +117,8 @@ describe("listing the review items for existing splits", () => {
 				suggested_scope_id: null,
 				suggestion_source: null,
 				resolve_remotes: [APPROVED],
+				resolve_source_spaces: [SPACE_A, SPACE_B],
+				record_matches: false,
 				can_write_records: false,
 			},
 			// orchard sits in one Space, but no record names it there.
@@ -142,6 +144,43 @@ describe("listing the review items for existing splits", () => {
 			],
 			resolve_remotes: [kept, APPROVED],
 		});
+	});
+
+	it("says when the record already matches, so no set changes anything", async () => {
+		memories(2, { scope: SPACE_A, identity: `https://${APPROVED}.git` });
+		memories(1, { scope: SPACE_B });
+		const items = async (approved: string[]) => {
+			await confirmTestProjectSpaces(db, {
+				coordinatorUrl: COORDINATOR,
+				groupId: GROUP,
+				records: { garden: SPACE_A },
+				approvedRemotes: { garden: approved },
+			});
+			return listProjectSplitReviewItems(db).map((item) => item.record_matches);
+		};
+
+		expect(await items([])).toEqual([false]);
+		// Only the memory with no remote is left, which no record can approve.
+		expect(await items([APPROVED])).toEqual([true]);
+		// One in Local only that fails the check changes nothing either.
+		memories(1, { scope: "local-default" });
+		expect(await items([APPROVED])).toEqual([true]);
+		// One in Local only that passes moves only after a change to the record reaches devices.
+		memories(1, { scope: "local-default", identity: `https://${APPROVED}.git` });
+		expect(await items([APPROVED])).toEqual([false]);
+	});
+
+	it("offers a set while a passing memory sits in another Space the record doesn't name", async () => {
+		memories(1, { scope: SPACE_B, identity: `https://${APPROVED}.git` });
+		memories(1, { scope: SPACE_A });
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE_A },
+			approvedRemotes: { garden: [APPROVED] },
+		});
+
+		expect(listProjectSplitReviewItems(db).map((item) => item.record_matches)).toEqual([false]);
 	});
 
 	it("leaves out a Project in one Space its record names, and one only on this device", async () => {
@@ -185,8 +224,9 @@ describe("listing the review items for existing splits", () => {
 			groupId: GROUP,
 			records: { garden: SPACE_A },
 			approvedRemotes: { garden: [APPROVED] },
+			// The first record names B as a source Space, where this device's memories sat.
 			changes: [
-				{ revision: 1, project_name: "garden", left_scope_id: null, entered_scope_id: SPACE_A },
+				{ revision: 1, project_name: "garden", left_scope_id: SPACE_B, entered_scope_id: SPACE_A },
 			],
 		});
 		expect(listProjectSplitReviewItems(db)[0]).toMatchObject({
@@ -258,5 +298,27 @@ describe("committed Space moves", () => {
 				suggestion_source: "committed_move",
 			}),
 		]);
+	});
+});
+
+describe("source Spaces a review item names", () => {
+	it("names only Spaces where this device is still an active member", () => {
+		const SPACE_C = "space-c";
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+			group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, 'Label space-c', 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
+			SPACE_C,
+			GROUP,
+			STAMP,
+			STAMP,
+		);
+		memories(1, { scope: SPACE_A });
+		memories(1, { scope: SPACE_B });
+		memories(1, { scope: SPACE_C });
+		db.prepare("UPDATE replication_scopes SET status = 'inactive' WHERE scope_id = ?").run(SPACE_A);
+
+		// space-a is inactive and space-c has no membership row: memories leave both on any change,
+		// and the coordinator would refuse either one as a source.
+		expect(listProjectSplitReviewItems(db)[0]?.resolve_source_spaces).toEqual([SPACE_B]);
 	});
 });

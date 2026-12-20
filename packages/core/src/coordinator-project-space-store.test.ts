@@ -172,7 +172,7 @@ describe.each(stores)("%s coordinator Project-to-Space records", (_name, open) =
 		);
 	});
 
-	it("refuses unknown Spaces, Spaces in another group, and changes that change nothing", async () => {
+	it("refuses unknown Spaces, Spaces in another group, and deleting a record that doesn't exist", async () => {
 		const store = open();
 		await seed(store);
 		await store.createGroup("group-b");
@@ -187,13 +187,26 @@ describe.each(stores)("%s coordinator Project-to-Space records", (_name, open) =
 		expect(await refusal(store.setProjectSpace(record(null, "effect-3")))).toBe(
 			"project_space_unchanged",
 		);
-		await store.setProjectSpace(record("space-personal", "effect-4"));
-		expect(await refusal(store.setProjectSpace(record("space-personal", "effect-5")))).toBe(
-			"project_space_unchanged",
-		);
+	});
+
+	it("writes a new revision for the record it already has, so its Space's devices read it", async () => {
+		const store = open();
+		await seed(store);
+
+		await store.setProjectSpace(record("space-personal", "effect-1"));
+		await store.setProjectSpace(record("space-personal", "effect-2"));
+
+		const changes = await store.listProjectSpaceChanges({
+			groupId: GROUP,
+			scopeIds: ["space-personal"],
+		});
 		expect(
-			await store.listProjectSpaceChanges({ groupId: GROUP, scopeIds: ["space-personal"] }),
-		).toHaveLength(1);
+			changes.map((change) => [change.revision, change.from_scope_id, change.to_scope_id]),
+		).toEqual([
+			[1, null, "space-personal"],
+			[2, "space-personal", "space-personal"],
+		]);
+		expect((await store.listProjectSpaces(GROUP)).map((item) => item.revision)).toEqual([2]);
 	});
 
 	it("holds a change while a member of an affected Space has not reported record support", async () => {
@@ -217,6 +230,30 @@ describe.each(stores)("%s coordinator Project-to-Space records", (_name, open) =
 			"project_space_older_members",
 		);
 		expect(await store.listProjectSpaces(GROUP)).toMatchObject([{ scope_id: "space-personal" }]);
+	});
+});
+
+describe.each(stores)("%s coordinator Project-to-Space change origins", (_name, open) => {
+	it("writes each change from the record's current Space, so leaving a Space always names it", async () => {
+		const store = open();
+		await seed(store);
+
+		await store.setProjectSpace(record("space-personal", "effect-1"));
+		await store.setProjectSpace(record("space-workshop", "effect-2"));
+		await store.setProjectSpace(record("space-personal", "effect-3"));
+		await store.setProjectSpace(record("space-workshop", "effect-4"));
+
+		const changes = await store.listProjectSpaceChanges({
+			groupId: GROUP,
+			scopeIds: ["space-personal"],
+		});
+		// Devices rely on this: a removal notice always follows the record's last return to a Space.
+		expect(changes.map((change) => [change.revision, change.from_scope_id])).toEqual([
+			[1, null],
+			[2, "space-personal"],
+			[3, "space-workshop"],
+			[4, "space-personal"],
+		]);
 	});
 });
 

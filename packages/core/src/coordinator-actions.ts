@@ -1149,8 +1149,8 @@ export async function coordinatorListProjectSpacesAction(
 }
 
 /**
- * Records a Project's Space. Returns "unchanged" when the record already says exactly this; a
- * replayed effect id with the same request returns its original change as "recorded". With an
+ * Records a Project's Space. Returns "unchanged" when deleting a record that doesn't exist, or
+ * when an older coordinator refuses to write the record it already has; a replayed effect id with the same request returns its original change as "recorded". With an
  * `expectedRevision` (null: no record), returns "conflict" when the record is no longer at it.
  */
 export async function coordinatorSetProjectSpaceAction(

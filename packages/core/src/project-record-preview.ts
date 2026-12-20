@@ -42,6 +42,11 @@ export interface ProjectRecordProposal {
 	/** The Space the Project goes to, or null to delete its record. */
 	scopeId: string | null;
 	approvedRemotes: string[];
+	/**
+	 * Other Spaces to notify that the Project left them, beyond those this device's memories sit in,
+	 * such as one where only another device's memories are. The old and new Spaces are ignored.
+	 */
+	extraSourceScopeIds?: string[];
 }
 
 export interface ProjectRecordEvidence {
@@ -139,7 +144,8 @@ export const FILING_EVIDENCE_MISSING = "filing_evidence_missing";
  * entries in `after` mean the preview cannot tell which: the memory moves or stays.
  */
 interface PredictedMemory {
-	author: string;
+	/** Null for a copy whose origin names no device and that this device did not write. */
+	author: string | null;
 	before: string;
 	after: string[];
 	/** Whether the memory leaves where it is, with `null` when the preview cannot tell. */
@@ -241,9 +247,22 @@ function movesFrom(before: string, outcomes: readonly string[]): boolean | null 
 	return leaving === 0 ? false : null;
 }
 
-function predict(ctx: ModelContext, row: ProjectMemoryRow): PredictedMemory | null {
+/**
+ * A copy with no author the preview can name, such as one a device sent before it had a sync
+ * identity. Removal notices still drop it from the Spaces the Project leaves, and its unknown
+ * author may refile it into the new Space, so members there may or may not keep it.
+ */
+function predictAuthorless(ctx: ModelContext, row: ProjectMemoryRow): PredictedMemory {
+	const before = clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID;
+	const target = ctx.proposal.scopeId;
+	const after = target && target !== before ? [before, target] : [before];
+	const reaches = (scopeId: string) => storedMemoryReach(row, scopeId).reachesMembers;
+	return { author: null, before, after, moves: null, filingUnknown: false, reaches };
+}
+
+function predict(ctx: ModelContext, row: ProjectMemoryRow): PredictedMemory {
 	const author = authorOf(ctx.db, row, ctx.evidence.localDeviceId);
-	if (!author) return null;
+	if (!author) return predictAuthorless(ctx, row);
 	const before = clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID;
 	const { refiled, filingUnknown } = refiledTo(ctx, row, author, before);
 	const moves = movesFrom(before, refiled);
@@ -370,7 +389,7 @@ function accessDelta(ctx: PreviewContext, viewers: readonly string[], own: Reado
 	const before = (id: string, scope: string) => seesBefore(ctx, id, scope);
 	const after = (id: string, scope: string) => seesAfter(ctx, id, scope);
 	for (const memory of ctx.memories) {
-		if (own.has(memory.author)) continue;
+		if (memory.author && own.has(memory.author)) continue;
 		const was = anySees(memory, memory.before, viewers, before);
 		const will = memory.after.map((scope) => anySees(memory, scope, viewers, after));
 		const received = memory.after.map((scope) => anySees(memory, scope, recipients, after));
@@ -390,8 +409,9 @@ interface PreviewContext extends ModelContext {
 	current: CoordinatorProjectSpaceRecord | undefined;
 	canCountOld: boolean;
 	/**
-	 * The Spaces whose memories this device may not all hold: the old Space and any Space its
-	 * memories sit in, when it is not a member there or their memberships could not be read.
+	 * The Spaces whose memories this device may not all hold: the old Space, any Space its memories
+	 * sit in, and each named source Space, when it is not a member there or their memberships could
+	 * not be read.
 	 */
 	uncounted: string[];
 	memories: PredictedMemory[];
@@ -409,7 +429,13 @@ function readContext(
 	const oldMembers = currentMembers(evidence, oldScopeId);
 	const newMembers = currentMembers(evidence, proposal.scopeId);
 	const rows = db.prepare(PROJECT_MEMORIES).all(proposal.projectName) as ProjectMemoryRow[];
-	const members = spaceMembers(evidence, [oldScopeId, proposal.scopeId, ...memorySpaces(rows)]);
+	const extras = proposal.extraSourceScopeIds ?? [];
+	const members = spaceMembers(evidence, [
+		oldScopeId,
+		proposal.scopeId,
+		...memorySpaces(rows),
+		...extras,
+	]);
 	const model: ModelContext = {
 		db,
 		proposal,
@@ -418,7 +444,11 @@ function readContext(
 		devices: new Map(evidence.devices.map((device) => [device.device_id, device])),
 		oldMembers,
 		newMembers,
-		sourceScopeIds: sourceSpaces(evidence, rows, [oldScopeId, proposal.scopeId]),
+		sourceScopeIds: sourceSpaces(
+			evidence,
+			[...memorySpaces(rows), ...extras],
+			[oldScopeId, proposal.scopeId],
+		),
 		members,
 	};
 	const uncounted = uncountedSpaces(model, rows);
@@ -428,7 +458,7 @@ function readContext(
 		current,
 		canCountOld: oldScopeId === null || !uncounted.includes(oldScopeId),
 		uncounted,
-		memories: rows.flatMap((row) => predict(model, row) ?? []),
+		memories: rows.map((row) => predict(model, row)),
 		affected: [...new Set(known)].sort(),
 	};
 }
@@ -437,16 +467,19 @@ function memorySpaces(rows: readonly ProjectMemoryRow[]): string[] {
 	return rows.map((row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID);
 }
 
-/** The active coordinator Spaces the memories sit in, other than the old and new Spaces. */
+/**
+ * The active coordinator Spaces the memories sit in, and those the admin named, other than the old
+ * and new Spaces.
+ */
 function sourceSpaces(
 	evidence: ProjectRecordEvidence,
-	rows: readonly ProjectMemoryRow[],
+	scopeIds: readonly string[],
 	affected: readonly (string | null)[],
 ): string[] {
 	const active = new Set(
 		evidence.scopes.filter((scope) => scope.status === "active").map((scope) => scope.scope_id),
 	);
-	return [...new Set(memorySpaces(rows))]
+	return [...new Set(scopeIds)]
 		.filter((scopeId) => active.has(scopeId) && !affected.includes(scopeId))
 		.sort();
 }
@@ -473,7 +506,7 @@ function spaceMembers(
  */
 function uncountedSpaces(ctx: ModelContext, rows: readonly ProjectMemoryRow[]): string[] {
 	const local = ctx.evidence.localDeviceId;
-	const candidates = new Set([ctx.oldScopeId, ...memorySpaces(rows)]);
+	const candidates = new Set([ctx.oldScopeId, ...memorySpaces(rows), ...ctx.sourceScopeIds]);
 	candidates.delete(ctx.proposal.scopeId);
 	return [...candidates]
 		.filter(
@@ -563,7 +596,8 @@ function accessChanges(ctx: PreviewContext): ProjectRecordPreview["devices"] {
 function authorsOf(ctx: PreviewContext): ProjectRecordPreview["authors"] {
 	const byAuthor = new Map<string, Delta>();
 	for (const memory of ctx.memories) {
-		if (memory.moves === false) continue;
+		// A copy with no known author is in the access counts, but no author refiles it.
+		if (memory.moves === false || !memory.author) continue;
 		const delta = byAuthor.get(memory.author) ?? { count: 0, unknown: false };
 		if (memory.moves) delta.count += 1;
 		else delta.unknown = true;
@@ -638,6 +672,18 @@ function samePlacement(
 	);
 }
 
+/**
+ * Whether this device's refile would move one of its memories, from Local only or another Space.
+ * Devices refile only when a change to the record reaches them, and that change also sends the
+ * removal notices for the Spaces the memories leave, so writing the same record again is how an
+ * admin files them.
+ */
+function filesOwnMemories(ctx: PreviewContext): boolean {
+	return ctx.memories.some(
+		(memory) => memory.author === ctx.evidence.localDeviceId && memory.moves === true,
+	);
+}
+
 /** Computes the preview. Reads only. */
 export function previewProjectRecordChange(
 	db: Database,
@@ -645,7 +691,11 @@ export function previewProjectRecordChange(
 	evidence: ProjectRecordEvidence,
 ): ProjectRecordPreview {
 	const ctx = readContext(db, proposal, evidence);
-	const unchanged = samePlacement(ctx.current, proposal);
+	// A Space the admin named still gets its removal notice, even where this device holds copies.
+	const notifiesMore = (proposal.extraSourceScopeIds ?? []).some((scopeId) =>
+		ctx.sourceScopeIds.includes(scopeId),
+	);
+	const unchanged = samePlacement(ctx.current, proposal) && !filesOwnMemories(ctx) && !notifiesMore;
 	const devices = unchanged ? [] : accessChanges(ctx);
 	const people = peopleWhoseAccessChanges(ctx, devices);
 	const authors = unchanged ? [] : authorsOf(ctx);
