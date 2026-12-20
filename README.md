@@ -572,6 +572,7 @@ Common overrides:
 | `CODEMEM_INJECT_CONTEXT` | `0` to disable automatic context injection |
 | `CODEMEM_INJECT_SURFACE` | `message` (default) to inject near the latest OpenCode user message; `system` for the legacy OpenCode system-prompt surface |
 | `CODEMEM_INJECT_TOKEN_BUDGET` | Positive approximate token cap for OpenCode's complete injected context (default `1200`); unset, zero, negative, and invalid values use the default |
+| `CODEMEM_INJECT_LOG_COUNTS` | Set `1`, `true` or `yes` to log [message recall counts](docs/opencode-retained-recall.md#budget-policy) locally without enabling general OpenCode plugin logging. Off by default. |
 | `CODEMEM_VIEWER_HOST`, `CODEMEM_VIEWER_PORT` | Host/port the plugin-managed viewer should start, probe, and restart |
 | `CODEMEM_VIEWER_AUTO` | `0` to disable auto-starting the viewer |
 | `CODEMEM_MCP_CALLER_CONTEXT` | `required` makes `codemem mcp` take each call's directory from an argument the host plugin adds, for a server shared by several project directories; calls without it fail. Default `process`. Same as `codemem mcp --caller-context`; see [plugin reference](docs/plugin-reference.md#shared-mcp-server-on-opencode-2-opt-in) |
