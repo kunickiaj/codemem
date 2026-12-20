@@ -1,14 +1,5 @@
 # codemem
 
-Coordinators install account management (**Refresh profile**, **Unlink Google account**
-and reconnect) through their normal schema path: a SQLite coordinator installs it at
-startup, and a Cloudflare D1 deployment applies numbered migrations `0045` to `0047`
-([auth schema stages](docs/cloudflare-coordinator-deployment.md#auth-schema-stages-0045-to-0047)).
-An older local authority schema still uses the [explicit auth-schema cutover](docs/contracts/coordinator-auth-protocol.md#operator-cutover):
-`codemem coordinator schema upgrade-auth --db-path coordinator.sqlite`.
-Unlink confirms once in the Viewer and uses the existing authorized device without
-Google sign-in. Link, relink and profile refresh still require Google verification.
-
 [![CI](https://github.com/kunickiaj/codemem/actions/workflows/ci.yml/badge.svg)](https://github.com/kunickiaj/codemem/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/codemem)](https://www.npmjs.com/package/codemem) [![npm downloads per month](https://img.shields.io/npm/dm/codemem?label=npm%20downloads%2Fmonth)](https://www.npmjs.com/package/codemem) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -26,13 +17,6 @@ codemem is persistent coding memory across sessions, machines, and teammates for
 - **Pi coding agent** — session capture, automatic recall, and 15 native memory tools including `memory_session_search`, which the codemem MCP server also exposes; no MCP required for Pi
 - **Built-in viewer** — browse memories, sessions, and observer output in a local web UI
 - **Remote MCP access** — advanced single-user self-hosting can expose an OAuth-protected Streamable HTTP MCP endpoint to configured remote clients; keep the localhost viewer private ([guide](docs/remote-mcp-oauth.md))
-
-Team/add-device recipient invitations support a read-only CLI review:
-`codemem coordinator invitation accept '<invite>' --review --json`. Inspect the access
-details, then accept with `--reviewed-onboarding-digest '<digest>'` using the same
-device profile and device name. Review requires an initialized device and matching keys;
-it does not accept the invitation or change local state. See the
-[recipient invitation guide](docs/user-guide.md#review-and-accept-recipient-invitations).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/docs-feed-dark.png">
@@ -846,7 +830,10 @@ For method-based warning identities inside named, zero-argument `create*Command(
 - [Architecture](docs/architecture.md) — data flow, retrieval, observer pipeline, design tradeoffs
 - [Coordinator-backed discovery](docs/coordinator-discovery.md) — self-hosted cross-network peer discovery
 - [User guide](docs/user-guide.md) — Projects, Sharing, Devices, Health, and Advanced operations
+  - [Review and accept Team and device invitations](docs/user-guide.md#review-and-accept-recipient-invitations)
 - [Coordinator deployment](docs/coordinator-deployment.md) — advanced operator deployment and discovery
+  - [Apply Cloudflare D1 migrations 0045 to 0047](docs/cloudflare-coordinator-deployment.md#auth-schema-stages-0045-to-0047)
+  - [Upgrade the auth schema on older SQLite coordinators](docs/contracts/coordinator-auth-protocol.md#operator-cutover)
 - [Coordinator E2E runbook](docs/coordinator-e2e-runbook.md) — advanced coordinator validation
 - [Plugin reference](docs/plugin-reference.md) — plugin behavior, env vars, stream reliability
 - [Rename migration guide](docs/rename-migration.md) — this repository's former `opencode-mem` name; not an importer for `tickernelz/opencode-mem`
