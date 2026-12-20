@@ -63,6 +63,7 @@ import { buildCoordinatorInvitationCreateCommand } from "./coordinator-invitatio
 import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildCoordinatorLinkAccountCommand } from "./coordinator-link-account.js";
 import { buildCoordinatorDeviceListCommand } from "./coordinator-list-removed.js";
+import { buildCoordinatorProjectCommand } from "./coordinator-project.js";
 import { buildCoordinatorQualifyOwnerCommand } from "./coordinator-qualify-owner.js";
 import { buildCoordinatorRecordTokenFloorCommand } from "./coordinator-record-token-floor.js";
 import { buildCoordinatorReviewDeviceOwnerCommand } from "./coordinator-review-device-owner.js";
@@ -316,6 +317,7 @@ function createCoordinatorResources() {
 		"List, approve, and deny coordinator join requests",
 	);
 	const grant = coordinatorResource("grant", "List and revoke bootstrap grants");
+	const project = buildCoordinatorProjectCommand();
 	const schema = coordinatorResource(
 		"schema",
 		"Diagnose Team setup and upgrade coordinator schemas",
@@ -332,6 +334,7 @@ function createCoordinatorResources() {
 	cmd.addCommand(invitation);
 	cmd.addCommand(request);
 	cmd.addCommand(grant);
+	cmd.addCommand(project);
 	cmd.addCommand(schema);
 	return { cmd, group, device, domain, invitation, request, grant };
 }
