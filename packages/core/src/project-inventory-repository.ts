@@ -75,8 +75,19 @@ function displayAuthority(authority: string): string {
 	}
 }
 
+/** Folder names such as macOS's per-user temp folder look like tokens but are not secrets. */
+function localPathDisplay(value: string) {
+	const original = value.split(/([/\\])/u);
+	const safe = original.map((segment) => (/[\p{Cc}\p{Cf}]/u.test(segment) ? REDACTED : segment));
+	return {
+		text: safe.join(""),
+		suspectPath: safe.some((segment, index) => segment !== original[index]),
+	};
+}
+
 function remoteDisplay(value: string) {
 	if (/^managed-project:[0-9a-f]{64}$/u.test(value)) return { text: value, suspectPath: false };
+	if (/^(?:\/|[a-z]:[\\/])/iu.test(value)) return localPathDisplay(value);
 	const url = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)/iu.exec(value);
 	const scp =
 		url || /^[a-z]:[\\/]/iu.test(value)

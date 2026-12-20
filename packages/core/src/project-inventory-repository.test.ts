@@ -54,6 +54,18 @@ it.each([
 });
 
 it.each([
+	"/private/var/folders/x1/k4mq9zt52wr7d81hbn3cf6t00000gn/T/opencode/test-flakes",
+	"/Users/dev/.local/share/opencode/worktree/0123456789abcdef0123456789abcdef/feature",
+	"C:\\Users\\dev\\AppData\\Local\\Temp\\Q7zTy19xW4vKpR82nL6sBcE3\\api",
+])("shows the local folder path %s in full", (path) => {
+	expect(displayProjectRemote(path)).toBe(path);
+});
+
+it("hides a local folder name that holds control characters", () => {
+	expect(displayProjectRemote("/Users/dev/a\u202Eb/api")).toBe("/Users/dev/[redacted]/api");
+});
+
+it.each([
 	["ssh.github.com", "github.com"],
 	["altssh.gitlab.com", "gitlab.com"],
 	["altssh.bitbucket.org", "bitbucket.org"],
