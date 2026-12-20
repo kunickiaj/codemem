@@ -1031,6 +1031,8 @@ function projectsInventoryTablePresentationTests(): void {
 		const closedRow = row.querySelector(":scope > tr:first-child");
 		expect(closedRow?.textContent).not.toContain(selected.workspace_identity);
 		expect(closedRow?.textContent).not.toContain("Space");
+		expect(document.querySelector(".project-space-table-note")).toBeNull();
+		expect(document.querySelector(".project-split-review")).toBeNull();
 
 		const menuItems = [
 			...openActionMenu(row).querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
@@ -1081,7 +1083,7 @@ function projectsInventoryTablePresentationTests(): void {
 describe("Projects inventory table presentation", projectsInventoryTablePresentationTests);
 
 describe("Projects inventory Space column", () => {
-	it("shows a member without the admin secret the cached Space and Coordinator admin only", async () => {
+	it("shows a member the cached Space as plain text and the note once beside the header", async () => {
 		const cached = project({ display_project: "garden", project: "garden" });
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([cached]));
 		stubProjectRecords({
@@ -1098,9 +1100,47 @@ describe("Projects inventory Space column", () => {
 
 		const table = document.querySelector("table.project-inventory-table");
 		expect(table?.querySelectorAll("thead th")).toHaveLength(8);
-		expect(document.querySelector(".project-inventory-space")?.textContent).toBe(
-			"Garden teamCoordinator admin only",
+		expect(document.querySelector(".project-inventory-space")?.textContent).toBe("Garden team");
+		expect(document.querySelector(".project-inventory-space button")).toBeNull();
+		const note = "Only a coordinator admin can change a Project's Space.";
+		const header = table?.querySelector("thead th:nth-child(7)");
+		expect(header?.textContent).toBe(`Space${note}`);
+		expect(header?.querySelector(".project-space-header-note")?.getAttribute("aria-hidden")).toBe(
+			"true",
 		);
+		// The copy above the table stands in when narrow layouts hide the header row.
+		expect(document.querySelector(".project-space-table-note")?.textContent).toBe(note);
+		expect(document.body.textContent?.split(note)).toHaveLength(3);
+	});
+
+	it("shows an admin's stale Spaces as plain text with the reload note", async () => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
+			inventoryPage([project({ display_project: "garden", project: "garden" })]),
+		);
+		stubProjectRecords({ coordinator: true, admin: true, stale: true, records: [], scopes: [] });
+
+		await loadProjectsData();
+		await projectRecordsSettled();
+
+		expect(document.querySelector("[data-project-space-trigger]")).toBeNull();
+		expect(document.querySelector(".project-space-table-note")?.textContent).toBe(
+			"Can't reach the coordinator. Reload to update Spaces.",
+		);
+	});
+
+	it("gives an admin with current records the Space name as the button and no note", async () => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
+			inventoryPage([project({ display_project: "garden", project: "garden" })]),
+		);
+		stubProjectRecords({ coordinator: true, admin: true, records: [], scopes: [] });
+
+		await loadProjectsData();
+		await projectRecordsSettled();
+
+		const trigger = document.querySelector("[data-project-space-trigger]");
+		expect(trigger?.getAttribute("aria-label")).toBe("This device only, choose Space for garden");
+		expect(document.querySelector(".project-space-table-note")).toBeNull();
+		expect(document.querySelector(".project-space-header-note")).toBeNull();
 	});
 
 	it("reads the records again each time the inventory reloads", async () => {
@@ -1147,7 +1187,10 @@ describe("Projects inventory Space column", () => {
 		const childCells = [...document.querySelectorAll(".project-inventory-child")].map(
 			(row) => row.querySelector(".project-inventory-space")?.textContent,
 		);
-		expect(childCells.sort()).toEqual(["", "This device onlyChoose Space"]);
+		expect(childCells.sort()).toEqual(["", "This device only"]);
+		expect(
+			document.querySelector('.project-inventory-child [data-project-space-trigger="API"]'),
+		).not.toBeNull();
 	});
 });
 

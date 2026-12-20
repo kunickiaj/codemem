@@ -7,6 +7,7 @@ import { OptionalSharingSuggestions } from "../recipient-policy-review";
 import { ProjectClusterRow } from "./ProjectClusterRow";
 import { ProjectRecordDialogHost } from "./ProjectRecordDialogs";
 import { ProjectRow } from "./ProjectRow";
+import { spaceColumnNote } from "./ProjectSpaceCell";
 import { inventoryTableClass, spaceColumnShown } from "./project-record-state";
 import { SplitProjects } from "./SplitProjects";
 
@@ -26,6 +27,23 @@ export function ProjectInventory({ callbacks, error, view }: ProjectInventoryPro
 	return <ProjectInventoryTable callbacks={callbacks} view={view} />;
 }
 
+/**
+ * The Space column's header. Its note is for sight only: the copy above the table, which narrow
+ * layouts show in place of the hidden header row, carries it for screen readers.
+ */
+function SpaceHeader({ note }: { note: string | null }) {
+	return (
+		<th scope="col">
+			Space
+			{note ? (
+				<span aria-hidden="true" className="project-space-header-note">
+					{note}
+				</span>
+			) : null}
+		</th>
+	);
+}
+
 function ProjectInventoryTable({
 	callbacks,
 	view,
@@ -41,11 +59,13 @@ function ProjectInventoryTable({
 				<div className="settings-note">No matching projects</div>
 			</>
 		);
+	const note = spaceColumnNote();
 	return (
 		<>
 			<ProjectRecordDialogHost scopeLabels={view.scopeLabels} />
 			<SplitProjects scopeLabels={view.scopeLabels} />
 			<OptionalSharingSuggestions />
+			{note ? <p className="small project-space-table-note">{note}</p> : null}
 			<table className={inventoryTableClass("project-inventory-table")}>
 				<caption className="sr-only">Projects</caption>
 				<thead>
@@ -58,7 +78,7 @@ function ProjectInventoryTable({
 						<th scope="col">Sessions</th>
 						<th scope="col">Last activity</th>
 						<th scope="col">Shared with</th>
-						{spaceColumnShown() ? <th scope="col">Space</th> : null}
+						{spaceColumnShown() ? <SpaceHeader note={note} /> : null}
 						<th scope="col">
 							<span className="sr-only">Actions</span>
 						</th>

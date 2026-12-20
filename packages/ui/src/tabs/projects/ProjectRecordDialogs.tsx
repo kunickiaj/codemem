@@ -30,6 +30,7 @@ import {
 	type RecordDraft,
 	recordDialog,
 	refreshProjectRecords,
+	returnFocusToDialogTrigger,
 	spaceLabel,
 } from "./project-record-state";
 
@@ -55,6 +56,11 @@ function RecordDialogFrame(props: {
 			ariaLabelledby={`${props.id}-title`}
 			contentClassName="modal"
 			contentId={props.id}
+			onCloseAutoFocus={(event) => {
+				// Choose Space hands over to its preview: focus moves on only when no dialog follows.
+				event.preventDefault();
+				if (recordDialog.value === null) returnFocusToDialogTrigger();
+			}}
 			onOpenChange={(open) => {
 				if (!open && !props.busy) close();
 			}}
