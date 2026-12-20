@@ -25,6 +25,7 @@ import {
 	coordinatorRemoveDeviceAction,
 	coordinatorRenameDeviceAction,
 	coordinatorRevokeScopeMembershipAction,
+	coordinatorSetProjectSpaceAction,
 	coordinatorUpdateScopeAction,
 	coordinatorImportInviteAction as importInviteAction,
 	isPeerTrustBindingCompatible,
@@ -3576,4 +3577,44 @@ it("reports a removal that a remote coordinator cannot record with its error cod
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+describe("coordinatorSetProjectSpaceAction", () => {
+	afterEach(() => vi.unstubAllGlobals());
+	const change = {
+		remoteUrl: "https://coordinator.example.test/",
+		adminSecret: "admin-secret",
+		groupId: "team",
+		projectName: "api",
+		scopeId: "space-api",
+		approvedRemotes: ["example.test/acme/api"],
+		effectId: "project-record:1",
+	};
+
+	it("posts the record and reports an identical one as unchanged", async () => {
+		const fetch = vi
+			.fn()
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 201 }))
+			.mockResolvedValueOnce(Response.json({ error: "project_space_unchanged" }, { status: 409 }));
+		vi.stubGlobal("fetch", fetch);
+		await expect(coordinatorSetProjectSpaceAction(change)).resolves.toBe("recorded");
+		await expect(coordinatorSetProjectSpaceAction(change)).resolves.toBe("unchanged");
+		expect(fetch.mock.calls[0]?.[0]).toBe(
+			"https://coordinator.example.test/v1/admin/groups/team/project-spaces",
+		);
+	});
+
+	it("passes on a refusal it cannot treat as done", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValue(
+					Response.json({ error: "project_space_older_members" }, { status: 409 }),
+				),
+		);
+		await expect(coordinatorSetProjectSpaceAction(change)).rejects.toThrow(
+			"project_space_older_members",
+		);
+	});
 });

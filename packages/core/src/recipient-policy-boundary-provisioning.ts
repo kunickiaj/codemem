@@ -35,7 +35,11 @@ export const RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED =
 
 export type RecipientPolicyBoundaryDependencies = Pick<
 	ShareProvisioningDependencies,
-	"createOrGetBoundary" | "grantMembership" | "supportsReassignScope" | "refreshAuthorization"
+	| "createOrGetBoundary"
+	| "grantMembership"
+	| "supportsReassignScope"
+	| "refreshAuthorization"
+	| "recordProjectSpaces"
 > & {
 	/** The coordinator group this admin device gives Projects to. */
 	groupId: string;
@@ -196,6 +200,7 @@ export function provisionRecipientPolicyBoundary(
 			},
 			{
 				createOrGetBoundary: deps.createOrGetBoundary,
+				recordProjectSpaces: deps.recordProjectSpaces,
 				grantMembers,
 				assertCapable: (deviceIds) => assertReassignCapability(deps, deviceIds),
 				beforeMove,

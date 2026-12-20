@@ -1,7 +1,14 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { claimLocalOrigin } from "./local-origin-claim.js";
+import {
+	PROJECT_RECORDED_ELSEWHERE,
+	type ProjectSpaceRecordClient,
+	type RecordProjectSpacesInput,
+	recordProjectSpacesWith,
+} from "./managed-project-record.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { copySendRefusal, type ProjectSpaceRules } from "./project-space-send.js";
 import { claimRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
 import { getCachedScopeAuthorization } from "./scope-membership-cache.js";
 import {
@@ -125,6 +132,7 @@ function successfulProvisioningDependencies(boundaryId: string): ShareProvisioni
 			updated_at: createdAt,
 		})),
 		supportsReassignScope: vi.fn(async () => "supported"),
+		recordProjectSpaces: vi.fn(async () => undefined),
 		refreshAuthorization: vi.fn(async () => undefined),
 		runInitialSync: vi.fn(async () => ({
 			ok: true,
@@ -262,6 +270,7 @@ function selectedProjectDependencies(
 			updated_at: createdAt,
 		})),
 		supportsReassignScope: vi.fn(async () => "supported"),
+		recordProjectSpaces: vi.fn(async () => undefined),
 		refreshAuthorization: vi.fn(async () => {
 			db.prepare(`INSERT OR REPLACE INTO replication_scopes(
 				scope_id, label, kind, authority_type, coordinator_id, group_id,
@@ -1592,6 +1601,7 @@ describe("historical repository share provisioning", () => {
 						updated_at: createdAt,
 					})),
 					supportsReassignScope: vi.fn(async () => "supported"),
+					recordProjectSpaces: vi.fn(async () => undefined),
 					refreshAuthorization: vi.fn(async () => undefined),
 					runInitialSync: vi.fn(async () => ({
 						ok: true,
@@ -1780,5 +1790,266 @@ describe("exact project share provisioning of this device's memories", () => {
 		expect(
 			db.prepare("SELECT scope_id FROM memory_items WHERE title = 'captured'").pluck().get(),
 		).toBe(scopeId);
+	});
+});
+
+/** A group's coordinator records, with the coordinator's answer to an unchanged write. */
+function coordinatorRecords(initial: Record<string, { scopeId: string; remotes: string[] }> = {}) {
+	const records = new Map(
+		Object.entries(initial).map(([name, record]) => [
+			name,
+			{
+				group_id: "team",
+				project_name: name,
+				scope_id: record.scopeId,
+				approved_remotes: record.remotes,
+				revision: 1,
+				updated_at: createdAt,
+			},
+		]),
+	);
+	const set = vi.fn(async (change: Parameters<ProjectSpaceRecordClient["set"]>[0]) => {
+		const current = records.get(change.projectName);
+		const same =
+			current?.scope_id === change.scopeId &&
+			JSON.stringify(current.approved_remotes) === JSON.stringify(change.approvedRemotes);
+		if (same) return "unchanged" as const;
+		records.set(change.projectName, {
+			group_id: change.groupId,
+			project_name: change.projectName,
+			scope_id: change.scopeId,
+			approved_remotes: change.approvedRemotes,
+			revision: 2,
+			updated_at: createdAt,
+		});
+		return "recorded" as const;
+	});
+	const client: ProjectSpaceRecordClient = { list: async () => [...records.values()], set };
+	return { records, set, client };
+}
+
+const RECORDS_APPROVED = "example.invalid/acme/api";
+
+function storedRecords(records: ReturnType<typeof coordinatorRecords>["records"]) {
+	return Object.fromEntries(
+		[...records.values()].map((record) => [
+			record.project_name,
+			[record.scope_id, record.approved_remotes],
+		]),
+	);
+}
+
+function provisionWithRecords(
+	db: InstanceType<typeof Database>,
+	operationId: string,
+	client: ProjectSpaceRecordClient,
+	overrides: Partial<ShareProvisioningDependencies> = {},
+) {
+	const { deps } = selectedProjectDependencies(db, operationId, {
+		recordProjectSpaces: (input) => recordProjectSpacesWith(client, input),
+		...overrides,
+	});
+	return executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps);
+}
+
+/** The exact share, with the same repository's memories also under a second label. */
+function seedRecordsShare() {
+	const db = new Database(":memory:");
+	seedExactShareStore(db);
+	const operationId = seedAcceptedExactShare(db);
+	// The owner's devices sync both labels.
+	db.prepare(
+		`UPDATE sync_peers SET projects_include_json = '["api","acme-api"]' WHERE projects_include_json = '["api"]'`,
+	).run();
+	db.prepare(
+		"UPDATE memory_items SET project = 'acme-api' WHERE title = 'selected-local-shared'",
+	).run();
+	const boundaryId = planShareProvisioning(db, { operationId, initiatingDeviceId: "owner" })
+		.projects[0]?.boundaryId as string;
+	return { db, operationId, boundaryId };
+}
+
+describe("Project records for a shared Project's boundary", () => {
+	let db: InstanceType<typeof Database>;
+	let operationId: string;
+	let boundaryId: string;
+	const approved = RECORDS_APPROVED;
+	const stored = storedRecords;
+	const provision = (client: ProjectSpaceRecordClient, overrides = {}) =>
+		provisionWithRecords(db, operationId, client, overrides);
+	const boundaryMemories = () =>
+		db.prepare("SELECT COUNT(*) FROM memory_items WHERE scope_id = ?").pluck().get(boundaryId);
+	beforeEach(() => {
+		({ db, operationId, boundaryId } = seedRecordsShare());
+	});
+	afterEach(() => db.close());
+
+	it("records every name its memories carry in the boundary, with the repository's remote", async () => {
+		const coordinator = coordinatorRecords();
+		await provision(coordinator.client);
+		expect(stored(coordinator.records)).toEqual({
+			api: [boundaryId, [approved]],
+			"acme-api": [boundaryId, [approved]],
+		});
+		expect(boundaryMemories()).toBeGreaterThan(0);
+	});
+
+	it("keeps the remotes a record in the same Space already approves", async () => {
+		const coordinator = coordinatorRecords({
+			api: { scopeId: boundaryId, remotes: ["example.invalid/fork/api"] },
+		});
+		await provision(coordinator.client);
+		expect(stored(coordinator.records).api).toEqual([
+			boundaryId,
+			[approved, "example.invalid/fork/api"],
+		]);
+	});
+
+	it("counts a record the coordinator already holds as done", async () => {
+		const coordinator = coordinatorRecords({
+			api: { scopeId: boundaryId, remotes: [approved] },
+			"acme-api": { scopeId: boundaryId, remotes: [approved] },
+		});
+		// The list this device read missed them, so the coordinator answers that nothing changed.
+		await provision({ ...coordinator.client, list: async () => [] });
+		expect(coordinator.set).toHaveBeenCalledTimes(2);
+		await expect(coordinator.set.mock.results[0]?.value).resolves.toBe("unchanged");
+		expect(boundaryMemories()).toBeGreaterThan(0);
+	});
+
+	it("stops before any memory moves when a name is recorded in another Space", async () => {
+		const coordinator = coordinatorRecords({ api: { scopeId: "other-space", remotes: [] } });
+		await expect(provision(coordinator.client)).rejects.toThrow(PROJECT_RECORDED_ELSEWHERE);
+		expect(coordinator.set).not.toHaveBeenCalled();
+		expect(stored(coordinator.records).api).toEqual(["other-space", []]);
+		expect(boundaryMemories()).toBe(0);
+	});
+
+	it("writes nothing twice when it retries after a crash", async () => {
+		const coordinator = coordinatorRecords();
+		await expect(
+			provision(coordinator.client, {
+				recordProjectSpaces: async (input: RecordProjectSpacesInput) => {
+					await recordProjectSpacesWith(coordinator.client, input);
+					throw new Error("crashed_after_recording");
+				},
+			}),
+		).rejects.toThrow("crashed_after_recording");
+		expect(coordinator.set).toHaveBeenCalledTimes(2);
+		db.prepare("UPDATE share_operations SET state = 'needs_attention' WHERE operation_id = ?").run(
+			operationId,
+		);
+		await provision(coordinator.client);
+		expect(coordinator.set).toHaveBeenCalledTimes(2);
+		expect(boundaryMemories()).toBeGreaterThan(0);
+	});
+});
+
+describe("Project records for names a share has not recorded yet", () => {
+	let db: InstanceType<typeof Database>;
+	let operationId: string;
+	let boundaryId: string;
+	const approved = RECORDS_APPROVED;
+	const stored = storedRecords;
+	const provision = (client: ProjectSpaceRecordClient, overrides = {}) =>
+		provisionWithRecords(db, operationId, client, overrides);
+	beforeEach(() => {
+		({ db, operationId, boundaryId } = seedRecordsShare());
+	});
+	afterEach(() => db.close());
+	/** A memory of the Project, captured here under a name nothing has recorded yet. */
+	const captureNewName = () => {
+		const sessionId = db
+			.prepare("SELECT session_id FROM memory_items WHERE title = 'selected-shared'")
+			.pluck()
+			.get();
+		db.prepare(`INSERT INTO memory_items(
+			session_id, kind, title, body_text, confidence, tags_text, active, created_at,
+			updated_at, metadata_json, import_key, rev, visibility, scope_id, project
+		) VALUES (?, 'discovery', 'new-name', 'body', 0.8, '', 1, ?, ?, '{}', 'new:name', 1, 'shared',
+			'source-space', 'api-docs')`).run(sessionId, createdAt, createdAt);
+	};
+	const newNameScope = () =>
+		db.prepare("SELECT scope_id FROM memory_items WHERE title = 'new-name'").pluck().get();
+	/** The coordinator, noting where the new memory was when its name was recorded. */
+	const watchNewName = () => {
+		const coordinator = coordinatorRecords();
+		const scopeWhenRecorded: unknown[] = [];
+		const set = coordinator.client.set;
+		coordinator.client.set = async (change) => {
+			if (change.projectName === "api-docs") scopeWhenRecorded.push(newNameScope());
+			return set(change);
+		};
+		return { coordinator, scopeWhenRecorded };
+	};
+
+	it("records a name captured after a crash that followed the record step", async () => {
+		const { coordinator, scopeWhenRecorded } = watchNewName();
+		await expect(
+			provision(coordinator.client, {
+				beforeStep: vi.fn((stepKey: string) => {
+					if (stepKey.startsWith("memory_reassignment:"))
+						throw new Error("crashed_after_recording");
+				}),
+			}),
+		).rejects.toThrow("crashed_after_recording");
+		captureNewName();
+		db.prepare("UPDATE share_operations SET state = 'needs_attention' WHERE operation_id = ?").run(
+			operationId,
+		);
+		await provision(coordinator.client);
+		expect(stored(coordinator.records)["api-docs"]).toEqual([boundaryId, [approved]]);
+		expect(scopeWhenRecorded).toEqual(["source-space"]);
+		expect(newNameScope()).toBe(boundaryId);
+	});
+
+	it("records a name captured during provisioning before the sweep moves its memory", async () => {
+		const { coordinator, scopeWhenRecorded } = watchNewName();
+		await provision(coordinator.client, {
+			beforeStep: vi.fn((stepKey: string) => {
+				if (stepKey.startsWith("project_assignment:")) captureNewName();
+			}),
+		});
+		expect(stored(coordinator.records)["api-docs"]).toEqual([boundaryId, [approved]]);
+		expect(scopeWhenRecorded).toEqual(["source-space"]);
+		expect(newNameScope()).toBe(boundaryId);
+	});
+
+	it("records a session's name too, so a memory that names another Project can be sent", async () => {
+		db.prepare(
+			"UPDATE memory_items SET project = 'acme-api' WHERE COALESCE(project, 'api') = 'api'",
+		).run();
+		const coordinator = coordinatorRecords();
+		await provision(coordinator.client);
+		expect(stored(coordinator.records)).toEqual({
+			api: [boundaryId, [approved]],
+			"acme-api": [boundaryId, [approved]],
+		});
+		const rules: ProjectSpaceRules = {
+			confirmed: true,
+			confirmedAt: createdAt,
+			localDeviceId: "owner",
+			recordFor: (name) => {
+				const record = coordinator.records.get(name);
+				return record
+					? {
+							projectName: name,
+							scopeId: record.scope_id,
+							approvedRemotes: record.approved_remotes,
+							revision: record.revision,
+						}
+					: null;
+			},
+		};
+		const moved = db
+			.prepare(
+				`SELECT m.id FROM memory_items m JOIN sessions s ON s.id = m.session_id
+				 WHERE m.scope_id = ? AND m.origin_device_id = 'owner' AND m.project != s.project`,
+			)
+			.pluck()
+			.all(boundaryId) as number[];
+		expect(moved.length).toBeGreaterThan(0);
+		for (const memoryId of moved)
+			expect(copySendRefusal(db, rules, { memoryId, scopeId: boundaryId })).toBeNull();
 	});
 });

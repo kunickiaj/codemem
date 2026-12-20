@@ -87,6 +87,7 @@ import {
 	coordinatorListDevicesAction,
 	coordinatorListGroupsAction,
 	coordinatorListJoinRequestsAction,
+	coordinatorListProjectSpacesAction,
 	coordinatorListReviewedRecipientInviteEvidenceAction,
 	coordinatorListScopeMembershipsAction,
 	coordinatorListScopesAction,
@@ -98,6 +99,7 @@ import {
 	coordinatorReviewJoinRequestAction,
 	coordinatorRevokeBootstrapGrantAction,
 	coordinatorRevokeScopeMembershipAction,
+	coordinatorSetProjectSpaceAction,
 	coordinatorUnarchiveGroupAction,
 	coordinatorUpdateScopeAction,
 	countShareableProjectMemories,
@@ -208,6 +210,7 @@ import {
 	recordHighestObservedDirectSignatureVersion,
 	recordNonce,
 	recordPairingTransportEvidence,
+	recordProjectSpacesWith,
 	recordSyncTransferObservation,
 	refreshAuthorizedCoordinatorPeerTrust,
 	refreshConfiguredScopeMembershipCache,
@@ -1918,6 +1921,28 @@ function managedBoundaryCoordinatorDependencies(
 		},
 		supportsReassignScope: (deviceId) => peerSupportsReassignScope(store, deviceId),
 		refreshAuthorization: projectShareAuthorizationRefresh(store, config, groupId, runRefresh),
+		recordProjectSpaces: recordManagedProjectSpaces(config, groupId),
+	};
+}
+
+/** Records a managed boundary's Project names with this group's coordinator (ADR 0009). */
+function recordManagedProjectSpaces(
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	groupId: string,
+): RecipientPolicyBoundaryDependencies["recordProjectSpaces"] {
+	const admin = {
+		remoteUrl: config.syncCoordinatorUrl,
+		adminSecret: config.syncCoordinatorAdminSecret,
+	};
+	return async (input) => {
+		if (input.groupId !== groupId) throw new Error("operation_scope_mismatch");
+		return recordProjectSpacesWith(
+			{
+				list: (group) => coordinatorListProjectSpacesAction({ ...admin, groupId: group }),
+				set: (change) => coordinatorSetProjectSpaceAction({ ...change, ...admin }),
+			},
+			input,
+		);
 	};
 }
 

@@ -56,6 +56,7 @@ import {
 	validateResolutionOptions,
 } from "./coordinator-owner-resolution-review-client.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
+import type { CoordinatorProjectSpaceRecord } from "./coordinator-project-space-store.js";
 import { isRejoinTimestamp } from "./coordinator-rejoin-timestamp.js";
 import type {
 	CoordinatorBootstrapGrant,
@@ -1119,6 +1120,59 @@ export async function coordinatorCreateScopeAction(opts: {
 		});
 	} finally {
 		await store.close();
+	}
+}
+
+interface CoordinatorRemoteAdmin {
+	remoteUrl: string;
+	adminSecret: string;
+}
+
+function projectSpacesUrl(remote: CoordinatorRemoteAdmin, groupId: string): string {
+	const group = String(groupId ?? "").trim();
+	if (!group || !remote.remoteUrl || !remote.adminSecret)
+		throw new Error("group_id, coordinator URL, and admin secret are required.");
+	return `${stripTrailingSlashes(remote.remoteUrl)}/v1/admin/groups/${encodeURIComponent(group)}/project-spaces`;
+}
+
+/** A group's Project-to-Space records, as the coordinator admin sees them (ADR 0009). */
+export async function coordinatorListProjectSpacesAction(
+	opts: CoordinatorRemoteAdmin & { groupId: string },
+): Promise<CoordinatorProjectSpaceRecord[]> {
+	const payload = await remoteRequest(
+		"GET",
+		projectSpacesUrl(opts, opts.groupId),
+		opts.adminSecret,
+	);
+	if (!Array.isArray(payload?.items)) throw new Error("Remote coordinator did not return records.");
+	return payload.items as CoordinatorProjectSpaceRecord[];
+}
+
+/**
+ * Records a Project's Space. Returns "unchanged" when the record already says exactly this; a
+ * replayed effect id with the same request returns its original change as "recorded".
+ */
+export async function coordinatorSetProjectSpaceAction(
+	opts: CoordinatorRemoteAdmin & {
+		groupId: string;
+		projectName: string;
+		scopeId: string;
+		approvedRemotes: string[];
+		effectId: string;
+	},
+): Promise<"recorded" | "unchanged"> {
+	try {
+		await remoteRequest("POST", projectSpacesUrl(opts, opts.groupId), opts.adminSecret, {
+			project_name: opts.projectName,
+			scope_id: opts.scopeId,
+			approved_remotes: opts.approvedRemotes,
+			effect_id: opts.effectId,
+		});
+		return "recorded";
+	} catch (error) {
+		if (error instanceof RemoteCoordinatorRequestError && error.code === "project_space_unchanged")
+			return "unchanged";
+		throw error;
 	}
 }
 
