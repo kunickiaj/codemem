@@ -1133,6 +1133,61 @@ describe("Projects inventory Space column", () => {
 	});
 });
 
+describe("Projects inventory per-device Space picker", () => {
+	const record = { project_name: "api", scope_id: "space-team", approved_remotes: [], revision: 1 };
+	const listing = (records: unknown[]) => ({
+		coordinator: true,
+		admin: true,
+		records,
+		scopes: [{ scope_id: "space-team", label: "API team" }],
+	});
+	const spacePicker = () => document.querySelector('select[id^="project-domain-"]');
+
+	it.each([
+		["hides it for a Project whose coordinator record picks the Space", [record], false],
+		["keeps it for a Project without a record", [], true],
+	])("%s", async (_name, records, shown) => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
+		stubProjectRecords(listing(records));
+
+		await loadProjectsData();
+		await projectRecordsSettled();
+
+		expect(document.querySelector(".project-inventory-row details")).not.toBeNull();
+		expect(spacePicker() !== null).toBe(shown);
+	});
+
+	it.each([
+		[
+			"hides a group's Space assignment when its coordinator record picks the Space",
+			[record],
+			false,
+		],
+		["keeps a group's Space assignment without a record", [], true],
+	])("%s", async (_name, records, shown) => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
+			inventoryPage([
+				project({ cwd: "/workspace/a" }),
+				project({
+					cwd: "/tmp/worktree-a",
+					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
+				}),
+			]),
+		);
+		stubProjectRecords(listing(records));
+
+		await loadProjectsData();
+		await projectRecordsSettled();
+
+		const cluster = document.querySelector(".project-inventory-cluster");
+		if (!cluster) throw new Error("project group missing");
+		expect(cluster.querySelector('[aria-label="Show Space assignment for api"]') !== null).toBe(
+			shown,
+		);
+		expect(cluster.textContent?.includes("Advanced Space assignment")).toBe(shown);
+	});
+});
+
 describe("Projects cached recipient presentation", () => {
 	it("keeps a loaded empty recipient state visible while a refresh is pending", async () => {
 		await loadProjectsData();

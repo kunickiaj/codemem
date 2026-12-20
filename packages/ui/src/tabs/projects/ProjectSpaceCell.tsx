@@ -3,6 +3,7 @@ import { UNREACHABLE_MESSAGE } from "./project-record-copy";
 import {
 	projectRecordsState,
 	recordDialog,
+	recordFor,
 	refreshProjectRecords,
 	spaceLabel,
 } from "./project-record-state";
@@ -13,12 +14,6 @@ interface ProjectSpaceCellProps {
 	scopeLabels: Record<string, string>;
 	/** The id of the row's title, so each Choose Space button names its Project. */
 	titleId?: string;
-}
-
-function recordFor(projectName: string) {
-	const state = projectRecordsState.value;
-	if (state.status !== "ready") return null;
-	return state.list.records.find((record) => record.project_name === projectName) ?? null;
 }
 
 /**

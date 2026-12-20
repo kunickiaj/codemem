@@ -7,7 +7,7 @@ import type {
 	ProjectInventoryProjectViewModel,
 	ProjectsInventoryViewModel,
 } from "../projects-inventory-model";
-import { inventoryColumnCount } from "./project-record-state";
+import { inventoryColumnCount, recordFor } from "./project-record-state";
 import {
 	detailFields,
 	firstScopeSelection,
@@ -348,7 +348,8 @@ function ProjectDetailsActions(props: DetailsContentProps) {
 			) : null}
 			{assignable ? (
 				<>
-					<ProjectSpaceSelect {...props} />
+					{/* A Project with a coordinator record files into the record's Space: Choose Space changes it. */}
+					{recordFor(project.project) ? null : <ProjectSpaceSelect {...props} />}
 					<ProjectSecondaryActions callbacks={callbacks} model={model} view={view} />
 					<SpaceConfirmation
 						callbacks={callbacks}
