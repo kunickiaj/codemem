@@ -3257,11 +3257,14 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     }
   };
 
+  // General logging already includes these records, including at a custom path.
+  const recallCountsOnly = !logPath && injectSurface === "message"
+    && envHasValue(process.env.CODEMEM_INJECT_LOG_COUNTS, TRUTHY_VALUES);
   const recallLifecycle = createRecallLifecycle({
     createIdentity: promptPackIdentity,
     emptyQueryHash: hashPromptPackQuery(""),
     runPromptPackLedger,
-    logLine,
+    logLine: recallCountsOnly ? errorLogLine : logLine,
     getPromptCounter: () => promptCounter,
     defaultSurface: injectSurface,
   });

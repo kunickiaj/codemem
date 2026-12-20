@@ -2894,6 +2894,8 @@ interface RecallMeasurement {
 
 async function makeRuntimeRecallFixture(
 	options: {
+		generalLog?: string;
+		logCounts?: string;
 		surface?: "message" | "system";
 		retainedTokenBudget?: number;
 		createCheckoutShadow?: () => unknown;
@@ -2912,7 +2914,8 @@ async function makeRuntimeRecallFixture(
 		CODEMEM_BACKEND_UPDATE_POLICY: "off",
 		CODEMEM_RUNNER: "codemem",
 		CODEMEM_DB: "/repo/recall-test.sqlite",
-		CODEMEM_PLUGIN_LOG: "/repo/recall-test.log",
+		CODEMEM_PLUGIN_LOG: options.generalLog ?? "/repo/recall-test.log",
+		CODEMEM_INJECT_LOG_COUNTS: options.logCounts ?? "",
 		CODEMEM_PLUGIN_DEBUG: "0",
 		CODEMEM_INJECT_CONTEXT: "1",
 		CODEMEM_INJECT_SURFACE: options.surface ?? "message",
@@ -3450,8 +3453,66 @@ describe("OpenCode 2 retained recall deferred-publication regression", () => {
 });
 
 describe("OpenCode 2 retained recall delivery regressions", () => {
+	it.each(["", "0", "invalid"])(
+		"keeps counts off without an explicit opt-in (%s)",
+		async (logCounts) => {
+			const fixture = await makeRuntimeRecallFixture({ generalLog: "0", logCounts });
+			try {
+				const messages = [userMessage("user-1", "Recall")];
+				await fixture.invokeContext({ sessionID: "session-1", messages });
+				expect(injectedTexts(messages[0])).toHaveLength(1);
+				expect(fixture.measurements()).toEqual([]);
+			} finally {
+				await fixture.dispose();
+			}
+		},
+	);
+
+	it("records retained message counts on replay without enabling general logs", async () => {
+		const fixture = await makeRuntimeRecallFixture({ generalLog: "0", logCounts: "1" });
+		try {
+			for (let i = 0; i < 2; i++) {
+				const messages = [userMessage("user-1", "Recall my private prompt")];
+				await fixture.invokeContext({ sessionID: "session-1", messages });
+				expect(injectedTexts(messages[0])).toHaveLength(1);
+			}
+			await vi.waitFor(() => expect(fixture.measurements()).toHaveLength(2));
+			const [initial, replay] = fixture.measurements();
+			if (!initial || !replay) throw new Error("Expected initial and replay measurements");
+			expect(initial.new_tokens).toBeGreaterThan(0);
+			expect(replay.retained_tokens).toBe(initial.new_tokens);
+			expect(replay.new_tokens).toBe(0);
+			expect(recallIO.appendFile.mock.calls).toHaveLength(2);
+			for (const [path, data] of recallIO.appendFile.mock.calls) {
+				expect(String(path)).toMatch(/\/\.codemem\/plugin\.log$/);
+				expect(String(data)).toMatch(
+					/^\S+ inject\.recall \{"new_tokens":\d+,"retained_tokens":\d+,"duplicates_omitted":\d+,"reason":"[a-z_]+"\}\n$/,
+				);
+			}
+		} finally {
+			await fixture.dispose();
+		}
+	});
+
+	it("keeps a custom general log as the only measurement destination", async () => {
+		const fixture = await makeRuntimeRecallFixture({ logCounts: "yes" });
+		try {
+			await fixture.invokeContext({
+				sessionID: "session-1",
+				messages: [userMessage("u", "Recall")],
+			});
+			await vi.waitFor(() => expect(fixture.measurements()).toHaveLength(1));
+			const calls = recallIO.appendFile.mock.calls.filter(([, data]) =>
+				String(data).includes("inject.recall "),
+			);
+			expect(calls.map(([path]) => path)).toEqual(["/repo/recall-test.log"]);
+		} finally {
+			await fixture.dispose();
+		}
+	});
+
 	it("records failed recall semantics instead of delivered tokens before a rejected V2 handoff", async () => {
-		const fixture = await makeRuntimeRecallFixture();
+		const fixture = await makeRuntimeRecallFixture({ generalLog: "0", logCounts: "true" });
 		try {
 			const messages = [userMessage("user-1", "Recall")];
 			let beforeHandoff: RecallMeasurement[] = [];
@@ -3513,6 +3574,26 @@ describe("OpenCode 2 retained recall delivery regressions", () => {
 });
 
 describe("OpenCode 2 retained recall system measurement regression", () => {
+	it("excludes system transforms from counts-only logging", async () => {
+		const fixture = await makeRuntimeRecallFixture({
+			surface: "system",
+			generalLog: "0",
+			logCounts: "1",
+		});
+		try {
+			const input = {
+				sessionID: "session-1",
+				system: [{ type: "text", text: "Base system" }],
+				messages: [userMessage("user-1", "First recall")],
+			};
+			await fixture.invokeContext(input);
+			expect(input.system).toHaveLength(2);
+			expect(fixture.measurements()).toEqual([]);
+		} finally {
+			await fixture.dispose();
+		}
+	});
+
 	it("excludes historical message-cache blocks absent from the V2 system handoff token count", async () => {
 		const fixture = await makeRuntimeRecallFixture({ surface: "system" });
 		try {
