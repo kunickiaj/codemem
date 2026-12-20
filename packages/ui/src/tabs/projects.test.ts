@@ -1,3 +1,4 @@
+import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openActionMenu } from "../menu-test-utils";
 
@@ -89,6 +90,7 @@ import {
 	loadProjectsData,
 	type ProjectsInventoryViewModel,
 } from "./projects";
+import { projectRecordsState } from "./projects/project-record-state";
 import * as recipientPolicyManagement from "./recipient-policy-management";
 import { openSyncInputDialog } from "./sync/sync-dialogs";
 import { teamSetupRecoveryReason } from "./team-setup-recovery";
@@ -416,6 +418,8 @@ function setupProjectsTest() {
 
 function cleanupProjectsTest(): void {
 	vi.clearAllMocks();
+	vi.unstubAllGlobals();
+	projectRecordsState.value = { status: "loading" };
 	state.lastProjectCoordinatorAdminGroups = [];
 	state.lastCoordinatorAdminStatus = null;
 	state.lastCoordinatorAdminGroups = [];
@@ -932,6 +936,16 @@ describe("Projects inventory provenance", () => {
 	});
 });
 
+/** Answers the Projects tab's record list with `body`, as the Viewer would. */
+function stubProjectRecords(body: unknown): void {
+	vi.stubGlobal("fetch", async () => new Response(JSON.stringify(body), { status: 200 }));
+}
+
+async function projectRecordsSettled(): Promise<void> {
+	await vi.waitFor(() => expect(projectRecordsState.value.status).not.toBe("loading"));
+	await act(async () => {});
+}
+
 function projectsInventoryTablePresentationTests(): void {
 	it("renders active Team and Identity recipients with only recipient management primary", async () => {
 		const selected = project({
@@ -966,7 +980,10 @@ function projectsInventoryTablePresentationTests(): void {
 			}),
 		);
 
+		// Without a coordinator the tab has no Space column (ADR 0009).
+		stubProjectRecords({ coordinator: false });
 		await loadProjectsData();
+		await projectRecordsSettled();
 
 		const row = document.querySelector<HTMLElement>(".project-inventory-row");
 		if (!row) throw new Error("project row missing");
@@ -1044,6 +1061,69 @@ function projectsInventoryTablePresentationTests(): void {
 }
 
 describe("Projects inventory table presentation", projectsInventoryTablePresentationTests);
+
+describe("Projects inventory Space column", () => {
+	it("shows a member without the admin secret the cached Space and Coordinator admin only", async () => {
+		const cached = project({ display_project: "garden", project: "garden" });
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([cached]));
+		stubProjectRecords({
+			coordinator: true,
+			admin: false,
+			records: [
+				{ project_name: "garden", scope_id: "space-team", approved_remotes: [], revision: 2 },
+			],
+			scopes: [{ scope_id: "space-team", label: "Garden team" }],
+		});
+
+		await loadProjectsData();
+		await projectRecordsSettled();
+
+		const table = document.querySelector("table.project-inventory-table");
+		expect(table?.querySelectorAll("thead th")).toHaveLength(8);
+		expect(document.querySelector(".project-inventory-space")?.textContent).toBe(
+			"Garden teamCoordinator admin only",
+		);
+	});
+
+	it("reads the records again each time the inventory reloads", async () => {
+		const listing = { coordinator: true, admin: true, records: [], scopes: [] };
+		const fetch = vi.fn(async () => new Response(JSON.stringify(listing), { status: 200 }));
+		vi.stubGlobal("fetch", fetch);
+
+		await loadProjectsData();
+		await projectRecordsSettled();
+		await loadProjectsData();
+		await projectRecordsSettled();
+
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
+	it("shows Space controls on a group entry whose record name differs from the group's", async () => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
+			inventoryPage([
+				project({ cwd: "/workspace/a" }),
+				project({
+					cwd: "/tmp/worktree-a",
+					project: "API",
+					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
+				}),
+			]),
+		);
+		stubProjectRecords({ coordinator: true, admin: true, records: [], scopes: [] });
+
+		await loadProjectsData();
+		await projectRecordsSettled();
+		document.querySelector<HTMLButtonElement>('button[aria-label="Show entries for api"]')?.click();
+		await vi.waitFor(() =>
+			expect(document.querySelectorAll(".project-inventory-child")).toHaveLength(2),
+		);
+
+		const childCells = [...document.querySelectorAll(".project-inventory-child")].map(
+			(row) => row.querySelector(".project-inventory-space")?.textContent,
+		);
+		expect(childCells.sort()).toEqual(["", "This device onlyChoose Space"]);
+	});
+});
 
 describe("Projects cached recipient presentation", () => {
 	it("keeps a loaded empty recipient state visible while a refresh is pending", async () => {

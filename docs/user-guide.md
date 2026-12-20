@@ -1127,7 +1127,7 @@ Shares created by earlier versions could include such imported memories, and mem
 
 The invite is single-use, expires, and is limited to the reviewed Projects. It names one Identity, not a Team, and the recipient cannot add Projects during acceptance. Existing and future selected-Project memories arrive after setup; unrelated Projects remain absent.
 
-Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, the Projects of a person or Team in **Sharing**, and moving a Project out of **This device only** in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project in **This device only** on any device.
+Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, **Projects → Choose Space**, the Projects of a person or Team in **Sharing**, and moving a Project out of **This device only** in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project in **This device only** on any device.
 
 When you remove someone from a Project, their devices receive nothing more from it, and each one removes its copies of that Project's memories when it next syncs with this device. Their other Projects keep syncing.
 

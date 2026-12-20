@@ -1,0 +1,137 @@
+/** The approved Projects tab copy for coordinator records (ADR 0009 slice 4). */
+import type { ProjectRecordPreview } from "../../lib/api/project-records";
+
+export type ChangeKind = "move" | "add" | "stop";
+
+export const memoryCount = (count: number | null) => {
+	if (count === null) return "not counted";
+	return count === 1 ? "1 memory" : `${count} memories`;
+};
+
+const nameOf = (device: { device_id: string; name: string | null }) =>
+	device.name ?? device.device_id;
+
+export function changeKind(preview: ProjectRecordPreview): ChangeKind {
+	if (preview.proposed.scope_id === null) return "stop";
+	return preview.current ? "move" : "add";
+}
+
+export function previewTitle(kind: ChangeKind, project: string, space: string): string {
+	if (kind === "stop") return `Stop sharing ${project}?`;
+	return kind === "move" ? `Move ${project} to ${space}?` : `Add ${project} to ${space}?`;
+}
+
+export function confirmLabel(kind: ChangeKind, project: string): string {
+	if (kind === "stop") return `Stop sharing ${project}`;
+	return kind === "move" ? `Move ${project}` : `Add ${project}`;
+}
+
+export function appliedMessage(kind: ChangeKind, project: string, space: string): string {
+	if (kind === "stop") return `${project} is no longer shared`;
+	return kind === "move" ? `${project} moved to ${space}` : `${project} added to ${space}`;
+}
+
+export const unchangedMessage = (project: string, space: string) =>
+	`${project} is already in ${space}`;
+
+export const CONFLICT_MESSAGE = (project: string) =>
+	`${project} changed since the preview. Preview again.`;
+
+export const UNREACHABLE_MESSAGE = "Can't reach the coordinator. Try again.";
+
+export const spaceGoneMessage = (space: string) =>
+	`${space} no longer exists. Choose another Space.`;
+
+export function olderClientMessage(preview: ProjectRecordPreview): string {
+	return `Waiting for ${[...new Set(preview.older_clients.map(nameOf))].join(", ")} to update`;
+}
+
+export interface PreviewSection {
+	heading: string;
+	rows: string[];
+}
+
+function deviceRows(preview: ProjectRecordPreview, access: "gains" | "loses"): string[] {
+	return preview.devices
+		.filter((device) => device.access === access)
+		.map((device) => `${nameOf(device)} · ${memoryCount(device.memories)}`);
+}
+
+const accessText = (access: "gains" | "loses") =>
+	access === "gains" ? "gains access" : "loses access";
+
+function teamRows(preview: ProjectRecordPreview): string[] {
+	return preview.teams.map((team) => {
+		const changes = [
+			...team.gains.map((person) => `${person} ${accessText("gains")}`),
+			...team.loses.map((person) => `${person} ${accessText("loses")}`),
+		];
+		return `${team.name} · ${changes.join(", ")}`;
+	});
+}
+
+function authorRow(author: ProjectRecordPreview["authors"][number]): string {
+	const row = `${nameOf(author)} · ${memoryCount(author.memories)}`;
+	return author.status === "online" ? row : `${row} · ${author.status}`;
+}
+
+/** The preview's sections in order. Sections without entries are left out. */
+export function previewSections(preview: ProjectRecordPreview): PreviewSection[] {
+	const uncounted = preview.uncounted_devices.map(nameOf).join(", ");
+	return [
+		{ heading: "Start receiving", rows: deviceRows(preview, "gains") },
+		{ heading: "Stop receiving", rows: deviceRows(preview, "loses") },
+		{
+			heading: "People",
+			rows: preview.people.map((person) => `${person.identity_id} · ${accessText(person.access)}`),
+		},
+		{ heading: "Teams", rows: teamRows(preview) },
+		{ heading: "Memories moving", rows: preview.authors.map(authorRow) },
+		{ heading: "Not counted", rows: uncounted ? [uncounted] : [] },
+	].filter((section) => section.rows.length > 0);
+}
+
+/** Warnings about older clients and counts this device could not make. */
+export function previewWarnings(
+	preview: ProjectRecordPreview,
+	label: (scopeId: string | null) => string,
+): string[] {
+	const older = preview.older_clients.map(
+		(device) => `Waiting for update: ${nameOf(device)} (${label(device.scope_id)})`,
+	);
+	return [
+		...older,
+		...preview.unknown.flatMap((reason) => incompleteWarning(preview, reason, label)),
+	];
+}
+
+/**
+ * The warning for one reason the counts are incomplete, or none for a reason shown elsewhere.
+ * `old_space_not_counted` names the record's current Space. The others name their Space.
+ */
+function incompleteWarning(
+	preview: ProjectRecordPreview,
+	reason: string,
+	label: (scopeId: string | null) => string,
+): string[] {
+	if (reason === "old_space_not_counted")
+		return [`Counts incomplete: this device isn't in ${label(preview.current?.scope_id ?? null)}`];
+	const [kind, scopeId] = splitReason(reason);
+	if (kind === "space_not_counted")
+		return [`Counts incomplete: this device isn't in ${label(scopeId)}`];
+	if (kind === "memberships_unreadable") return [`Counts incomplete: can't read ${label(scopeId)}`];
+	return [];
+}
+
+/** `kind:<scope>` as its kind and Space. A Space id may itself contain colons. */
+function splitReason(reason: string): [string, string] {
+	const at = reason.indexOf(":");
+	return at < 0 ? [reason, ""] : [reason.slice(0, at), reason.slice(at + 1)];
+}
+
+/** Whether a typed remote looks like a Git remote URL. The server checks it again. */
+export function looksLikeGitRemote(value: string): boolean {
+	const remote = value.trim();
+	if (/^(https?|ssh|git):\/\/[^/\s]+\/\S+$/iu.test(remote)) return true;
+	return /^(?:[^/@:\s]+@)?[^/:\s]+:(?!\/)\S+$/u.test(remote);
+}

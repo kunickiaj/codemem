@@ -9,6 +9,7 @@ import type {
 } from "../projects-inventory-model";
 import { ProjectRowDetails } from "./ProjectRowDetails";
 import { ProjectRowMenu } from "./ProjectRowMenu";
+import { ProjectSpaceCell } from "./ProjectSpaceCell";
 import { isAssignable, projectBadges, projectDomId, projectHeading } from "./project-view";
 
 function recipientCoverageLabel(recipient: ProjectInventoryRecipientViewModel): string {
@@ -62,6 +63,8 @@ interface ProjectRowProps {
 	callbacks: ProjectInventoryCallbacks;
 	child?: boolean;
 	clusterKey?: string;
+	/** The record name a group's row shows the Space for, when this row is one of its entries. */
+	clusterProjectName?: string;
 	model: ProjectInventoryProjectViewModel;
 	view: ProjectsInventoryViewModel;
 }
@@ -102,7 +105,13 @@ export function ProjectDetailsToggle({
 	);
 }
 
-function ProjectRowStats({ model, view }: Pick<ProjectRowProps, "model" | "view">) {
+function ProjectRowStats({
+	child,
+	clusterProjectName,
+	model,
+	titleId,
+	view,
+}: Pick<ProjectRowProps, "child" | "clusterProjectName" | "model" | "view"> & { titleId: string }) {
 	const { project } = model;
 	return (
 		<>
@@ -118,6 +127,12 @@ function ProjectRowStats({ model, view }: Pick<ProjectRowProps, "model" | "view"
 			<td className="project-inventory-cell project-inventory-shared" data-label="Shared with">
 				<RecipientSummary available={view.recipientPolicyReady} recipients={model.recipients} />
 			</td>
+			{/* An entry with the group's exact record name shares the Space the group's row shows. */}
+			<ProjectSpaceCell
+				projectName={child && project.project === clusterProjectName ? null : project.project}
+				scopeLabels={view.scopeLabels}
+				titleId={titleId}
+			/>
 		</>
 	);
 }
@@ -171,7 +186,7 @@ function ProjectRowActions({
 }
 
 function ProjectRowHeader(props: ProjectRowHeaderProps) {
-	const { callbacks, child, model, titleId, view } = props;
+	const { callbacks, child, clusterProjectName, model, titleId, view } = props;
 	const { project } = model;
 	const heading = projectHeading(project);
 	return (
@@ -208,13 +223,26 @@ function ProjectRowHeader(props: ProjectRowHeaderProps) {
 					))}
 				</div>
 			</th>
-			<ProjectRowStats model={model} view={view} />
+			<ProjectRowStats
+				child={child}
+				clusterProjectName={clusterProjectName}
+				model={model}
+				titleId={titleId}
+				view={view}
+			/>
 			<ProjectRowActions {...props} />
 		</tr>
 	);
 }
 
-export function ProjectRow({ callbacks, child = false, clusterKey, model, view }: ProjectRowProps) {
+export function ProjectRow({
+	callbacks,
+	child = false,
+	clusterKey,
+	clusterProjectName,
+	model,
+	view,
+}: ProjectRowProps) {
 	const { project } = model;
 	const [open, setOpen] = useState(model.detailsOpen);
 	const selectRef = useRef<HTMLSelectElement>(null);
@@ -250,6 +278,7 @@ export function ProjectRow({ callbacks, child = false, clusterKey, model, view }
 			<ProjectRowHeader
 				callbacks={callbacks}
 				child={child}
+				clusterProjectName={clusterProjectName}
 				detailsOpen={open}
 				model={model}
 				onOpenDetails={openDetails}

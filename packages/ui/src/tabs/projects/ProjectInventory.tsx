@@ -4,7 +4,9 @@ import type {
 	ProjectsInventoryViewModel,
 } from "../projects-inventory-model";
 import { ProjectClusterRow } from "./ProjectClusterRow";
+import { ProjectRecordDialogHost } from "./ProjectRecordDialogs";
 import { ProjectRow } from "./ProjectRow";
+import { inventoryTableClass, spaceColumnShown } from "./project-record-state";
 
 interface ProjectInventoryProps {
 	callbacks: ProjectInventoryCallbacks;
@@ -28,31 +30,35 @@ function ProjectInventoryTable({
 }: Pick<ProjectInventoryProps, "callbacks" | "view">) {
 	if (view.rows.length === 0) return <div className="settings-note">No matching projects</div>;
 	return (
-		<table className="project-inventory-table">
-			<caption className="sr-only">Projects</caption>
-			<thead>
-				<tr className="project-inventory-table-header project-inventory-table-row">
-					<th scope="col">
-						<span className="sr-only">Select</span>
-					</th>
-					<th scope="col">Project</th>
-					<th scope="col">Memories</th>
-					<th scope="col">Sessions</th>
-					<th scope="col">Last activity</th>
-					<th scope="col">Shared with</th>
-					<th scope="col">
-						<span className="sr-only">Actions</span>
-					</th>
-				</tr>
-			</thead>
-			{view.rows.map((row) =>
-				row.kind === "cluster" ? (
-					<ProjectClusterRow callbacks={callbacks} key={row.key} model={row} view={view} />
-				) : (
-					<ProjectRow callbacks={callbacks} key={row.detailKey} model={row} view={view} />
-				),
-			)}
-		</table>
+		<>
+			<ProjectRecordDialogHost scopeLabels={view.scopeLabels} />
+			<table className={inventoryTableClass("project-inventory-table")}>
+				<caption className="sr-only">Projects</caption>
+				<thead>
+					<tr className="project-inventory-table-header project-inventory-table-row">
+						<th scope="col">
+							<span className="sr-only">Select</span>
+						</th>
+						<th scope="col">Project</th>
+						<th scope="col">Memories</th>
+						<th scope="col">Sessions</th>
+						<th scope="col">Last activity</th>
+						<th scope="col">Shared with</th>
+						{spaceColumnShown() ? <th scope="col">Space</th> : null}
+						<th scope="col">
+							<span className="sr-only">Actions</span>
+						</th>
+					</tr>
+				</thead>
+				{view.rows.map((row) =>
+					row.kind === "cluster" ? (
+						<ProjectClusterRow callbacks={callbacks} key={row.key} model={row} view={view} />
+					) : (
+						<ProjectRow callbacks={callbacks} key={row.detailKey} model={row} view={view} />
+					),
+				)}
+			</table>
+		</>
 	);
 }
 
