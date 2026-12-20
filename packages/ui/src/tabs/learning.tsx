@@ -15,6 +15,7 @@ import {
 import { loadProjectScopeInventory } from "../lib/api/sync";
 import { createReadDeadline, isReadTimeout, waitForAbort } from "../lib/read-request";
 import { ShadowConsent, transferableClaim } from "./learning-consent";
+import { LearningPlaceholder, LoadingStatus } from "./learning-loading";
 import { PassageCorrections } from "./learning-passages";
 import { LearningPreferenceControls } from "./learning-preferences";
 import { LearningProjects, learningActivity } from "./learning-projects";
@@ -48,11 +49,8 @@ async function reviewProjects(signal: AbortSignal) {
 	}
 }
 
-function failure(
-	error: unknown,
-	pending: Decide | null,
-	fallback = "Could not load Learning. Refresh to try again.",
-) {
+const LOAD_ERROR = "Could not load project lessons.";
+function failure(error: unknown, pending: Decide | null, fallback = LOAD_ERROR) {
 	const status = error instanceof AccountRequestError ? error.status : 0;
 	if (status === 409) return { message: STALE, pending: null, stale: true };
 	if (status === 401 || status === 403 || status === 404)
@@ -187,39 +185,87 @@ class LearningTab {
 		this.interruptedPassages.set(change.owner, projects);
 	}
 
+	private settings() {
+		if (this.preferences.loading) {
+			const height = this.mount.querySelector<HTMLElement>(".learning-settings")?.offsetHeight;
+			return (
+				<div style={{ height: height || undefined, overflow: "hidden" }}>
+					<LearningPlaceholder rows={4} />
+				</div>
+			);
+		}
+		return (
+			<>
+				{this.preferences.view()}
+				{this.preferences.ownerBinding && <TrainingControls key={this.preferences.ownerBinding} />}
+			</>
+		);
+	}
+
+	private loadingMessage() {
+		if (this.preferences.loading) return "Loading learning settings…";
+		if (this.pending) return "Saving decision…";
+		return this.repository ? "Loading lessons…" : "Loading projects…";
+	}
+
+	private projectControls(loading: boolean) {
+		const { active } = this;
+		const initialProjects = !!active && !this.projects.size;
+		return (
+			<>
+				<div className="learning-setting-row learning-toolbar">
+					<h3>Project lessons</h3>
+					<button
+						type="button"
+						className="settings-button learning-refresh"
+						aria-busy={loading}
+						aria-disabled={loading}
+						onClick={() => {
+							if (!loading) void this.refresh();
+						}}
+					>
+						Refresh Learning
+					</button>
+				</div>
+				{initialProjects ? (
+					<LearningPlaceholder />
+				) : (
+					<LearningProjects
+						projects={this.projects}
+						active={this.activity}
+						selected={this.repository}
+						choose={(identity) => {
+							this.repository = identity;
+							void this.refresh(undefined, "", { reuseActivity: true });
+						}}
+					/>
+				)}
+				{active && this.repository && !initialProjects && <LearningPlaceholder />}
+				<p role="status" className="learning-hint">
+					{!active && this.message}
+				</p>
+				{!active && this.message === LOAD_ERROR && (
+					<button type="button" className="settings-button" onClick={() => void this.loadQueue()}>
+						Retry lessons
+					</button>
+				)}
+			</>
+		);
+	}
+
 	private paint({ focusDetail = true } = {}) {
 		const { page, detail, pending, active } = this;
+		const loading = !!active || this.preferences.loading;
 		this.recordPassageInterruption();
 		render(
-			<section
-				className="card learning-review"
-				aria-labelledby="learning-heading"
-				aria-busy={!!active}
-			>
+			<section className="card learning-review" aria-labelledby="learning-heading">
 				<h2 id="learning-heading" tabIndex={-1}>
 					Learning settings
 				</h2>
 				<p className="learning-hint">These settings apply to all your projects on this device.</p>
-				{this.preferences.view()}
-				{this.preferences.ownerBinding && <TrainingControls key={this.preferences.ownerBinding} />}
-				<div className="learning-setting-row learning-toolbar">
-					<h3>Project lessons</h3>
-					<button type="button" className="settings-button" onClick={() => void this.refresh()}>
-						Refresh Learning
-					</button>
-				</div>
-				<LearningProjects
-					projects={this.projects}
-					active={this.activity}
-					selected={this.repository}
-					choose={(identity) => {
-						this.repository = identity;
-						void this.refresh(undefined, "", { reuseActivity: true });
-					}}
-				/>
-				<p role="status" className="learning-hint">
-					{active ? "Loading lessons…" : this.message}
-				</p>
+				{loading && <LoadingStatus message={this.loadingMessage()} />}
+				<div className="learning-settings">{this.settings()}</div>
+				{this.projectControls(loading)}
 				{this.passageNotices()}
 				{this.passages()}
 				{pending && !active && (
@@ -412,7 +458,7 @@ class LearningTab {
 
 	async refresh(parent?: AbortSignal, notice = "", options = { reuseActivity: false }) {
 		this.passageOwnerCheckFailed = false;
-		const prefs = this.preferences.refresh(parent, { reset: true });
+		const prefs = this.preferences.refresh(parent, { reset: !options.reuseActivity });
 		const [ok] = await Promise.all([this.loadQueue(parent, notice, options), prefs]);
 		return ok;
 	}

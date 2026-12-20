@@ -1,4 +1,5 @@
 import { createRef } from "preact";
+import { pushToast } from "../components/primitives/toast";
 import { AccountRequestError } from "../lib/api/account";
 import {
 	DELIVERY_CHANNELS,
@@ -21,7 +22,8 @@ function successMessage(operation: Operation) {
 		return operation.enabled ? "Automatic corrections allowed." : "Automatic corrections are off.";
 	if (operation.kind === "setComparisonLimit") return "Daily comparison limit saved.";
 	if (operation.kind === "preferences") return "";
-	if (operation.kind === "setPreference") return "Preference saved.";
+	if (operation.kind === "setPreference")
+		return `Delivery preference saved: ${LABELS[operation.channel]}.`;
 	return operation.enabled ? "Adaptive learning is on." : "Adaptive learning is off.";
 }
 
@@ -49,6 +51,10 @@ export class LearningPreferenceControls {
 
 	get ownerBinding() {
 		return this.snapshot?.ownerBinding;
+	}
+
+	get loading() {
+		return !!this.read && !this.snapshot && !this.message && !this.writeOutcome;
 	}
 
 	get noticeOwner() {
@@ -109,7 +115,8 @@ export class LearningPreferenceControls {
 			if (this[slot] !== request) return;
 			request.signal.throwIfAborted();
 			this.snapshot = snapshot;
-			this.message = successMessage(operation);
+			this.message = "";
+			if (slot === "write") pushToast(successMessage(operation));
 		} catch (error) {
 			if (this[slot] !== request || (parent?.aborted && !isReadTimeout(parent.reason))) return;
 			this.snapshot = null;
@@ -117,7 +124,9 @@ export class LearningPreferenceControls {
 				changedOwner = true;
 				this.message = "";
 				this.writeOutcome = staleMessage(operation);
-			} else this.message = "Could not check learning preferences. Refresh Learning to try again.";
+			} else
+				this.message =
+					"Could not check learning preferences. Reload settings before making changes.";
 		} finally {
 			request.dispose();
 			if (this[slot] === request) {
@@ -394,7 +403,20 @@ export class LearningPreferenceControls {
 						})}
 					</div>
 				</section>
+				{!snapshot && this.message && (
+					<button
+						type="button"
+						className="settings-button"
+						onClick={() => {
+							void this.refresh(undefined, { reset: true });
+							this.repaint();
+						}}
+					>
+						Reload settings
+					</button>
+				)}
 				<p
+					className={write ? "sr-only" : "learning-hint"}
 					ref={this.status}
 					id="learning-preference-status"
 					role="status"
@@ -403,9 +425,7 @@ export class LearningPreferenceControls {
 						this.returnToAdaptive = false;
 					}}
 				>
-					{[this.writeOutcome, this.message || (!snapshot && "Checking learning preferences…")]
-						.filter(Boolean)
-						.join(" ")}
+					{[this.writeOutcome, this.message].filter(Boolean).join(" ")}
 				</p>
 			</>
 		);

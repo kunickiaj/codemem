@@ -5206,6 +5206,33 @@
         }
       }
       .learning-review { overflow-wrap: anywhere; }
+      .learning-placeholder-row {
+        display: grid; align-content: center; min-height: 6.75rem;
+        gap: var(--sp-3); padding-block: var(--sp-4);
+      }
+      .learning-placeholder-row + .learning-placeholder-row { border-top: 1px solid var(--border); }
+      .learning-placeholder-row .project-inventory-skeleton-line { margin: 0; max-width: 42rem; }
+      .learning-placeholder-row .title { max-width: 12rem; }
+      .learning-placeholder-row .meta { max-width: 28rem; }
+      .learning-refresh { position: relative; }
+      .learning-refresh[aria-busy="true"] { cursor: progress; }
+      .learning-refresh[aria-busy="true"]::after {
+        content: ""; position: absolute; inset: auto 10% 3px; height: 2px;
+        background: var(--accent); border-radius: var(--radius-pill);
+        opacity: 0;
+        animation: learning-progress 1s ease-in-out 150ms infinite alternate;
+      }
+      @keyframes learning-progress {
+        from { transform: scaleX(.25); opacity: .5; }
+        to { transform: scaleX(1); opacity: 1; }
+      }
+      @keyframes learning-reveal { from { visibility: hidden; } to { visibility: visible; } }
+      .learning-placeholder { animation: learning-reveal 1ms 150ms backwards; }
+      @media (prefers-reduced-motion: reduce) {
+        .learning-placeholder .project-inventory-skeleton-line, .learning-refresh[aria-busy="true"]::after {
+          animation: none; opacity: 1;
+        }
+      }
       .learning-review :is(h3, h4, p) { margin: 0; }
       .learning-review h3 { font-size: var(--font-size-lg); }
       .learning-review h4 { font-size: inherit; font-weight: 600; }
@@ -5227,8 +5254,43 @@
       .learning-picker { display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr); }
       .learning-picker input[type="search"] { width: min(100%, 28rem); }
       .autocomplete-option { overflow-wrap: anywhere; }
-      .learning-review > [role="status"]:not(:empty) { padding-block: var(--sp-3); }
-      .learning-queue { display: grid; gap: var(--sp-4); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .learning-review > [role="status"]:not(:empty), #learning-preference-status.learning-hint:not(:empty) { padding-block: var(--sp-3); }
+      .learning-panel { margin-top: var(--sp-3); }
+      .learning-panel > summary {
+        display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
+        list-style: none; padding: var(--sp-3) var(--sp-4); min-height: 44px;
+        border-radius: var(--radius-md); background: var(--surface-2); color: var(--text-primary);
+        font-weight: 600; cursor: pointer;
+      }
+      .learning-panel > summary::-webkit-details-marker { display: none; }
+      .learning-panel > summary::after {
+        content: ""; width: 8px; height: 8px; margin-inline-end: var(--sp-1);
+        border: solid var(--accent); border-width: 0 2px 2px 0; transform: rotate(45deg);
+      }
+      .learning-panel[open] > summary::after { transform: rotate(225deg); }
+      .learning-panel > summary:hover { background: var(--control-hover-bg); }
+      .learning-panel > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .learning-panel[open] { padding-bottom: var(--sp-3); }
+      .learning-panel > .learning-hint { margin-block: var(--sp-3) var(--sp-4); }
+      .learning-panel .field {
+        min-inline-size: 0; margin: 0; padding: 0; border: 0;
+        gap: var(--sp-4); max-width: 60rem;
+      }
+      .learning-conditions {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+        gap: var(--sp-4); align-items: end;
+      }
+      .learning-conditions label, .learning-panel .field > label {
+        display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); min-width: 0;
+      }
+      .learning-panel .field :is(input:not([type="checkbox"]), select, textarea) {
+        width: 100%; min-width: 0; min-height: 40px;
+      }
+      .learning-panel .field textarea { min-height: 6rem; }
+      .learning-panel .field > button { align-self: flex-start; white-space: normal; }
+      .learning-panel .learning-standing-fields { max-width: 24rem; }
+      .learning-panel > :is(h3, button, p[role="status"]:not(:empty)) { margin: var(--sp-3) var(--sp-2) 0 0; }
+      .learning-queue { display: grid; margin-top: var(--sp-5); gap: var(--sp-4); grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .learning-items { list-style: none; padding: 0; }
       .learning-items li, .learning-claim { border-top: 1px solid var(--border); padding: var(--sp-3) 0; }
       .learning-badge { display: inline-block; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px 6px; font-size: var(--font-size-sm); }

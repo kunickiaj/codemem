@@ -67,6 +67,38 @@ async function openLearning(page: Page, status: number, recovery: Promise<void>)
 	await page.evaluate("Learning.createLearningTab(document.querySelector('main')).refresh()");
 }
 
+test("slow settings and projects share one loading announcement and recover independently", async ({page}) => {
+	const settings = Promise.withResolvers<void>();
+	const projects = Promise.withResolvers<void>();
+	await page.route("https://viewer.test/**", async route => {
+		const path = new URL(route.request().url()).pathname;
+		if (path === "/") return route.fulfill({contentType:"text/html",body:"<main></main>"});
+		if (path === "/api/account/session") return route.fulfill({json:{csrfToken:"test-csrf"}});
+		if (path === "/api/sync/projects") {
+			await projects.promise;
+			return route.fulfill({json:{projects:[],has_more:false}});
+		}
+		if(path !== "/api/account/learning") return route.abort();
+		await settings.promise;
+		return route.fulfill({json:preferences("initial")});
+	});
+	await page.goto("https://viewer.test/");
+	await page.addScriptTag({content:script});
+	await page.evaluate("void Learning.createLearningTab(document.querySelector('main')).refresh()");
+	const refresh = page.getByRole("button", {name:"Refresh Learning"});
+	await expect(page.locator(".learning-placeholder-row")).toHaveCount(5);
+	await expect(page.getByRole("status").filter({hasText:/Loading/})).toHaveCount(1);
+	await expect(page.getByRole("checkbox")).toHaveCount(0);
+	await expect(refresh).toBeDisabled();
+	settings.resolve();
+	await expect(page.getByRole("switch")).toBeEnabled();
+	await expect(page.locator(".learning-placeholder-row")).toHaveCount(1);
+	projects.resolve();
+	await expect(refresh).toBeEnabled();
+	await expect(page.locator(".learning-placeholder-row")).toHaveCount(0);
+	await expect(page.getByText("No projects are available.")).toBeVisible();
+});
+
 test("project search commits only an existing selection and supports keyboard navigation", async ({page}) => {
 	await openLearning(page, 409, Promise.resolve());
 	const repositories = ["/first/demo/.git", "/second/demo/.git", "/other/.git"];
