@@ -1472,16 +1472,6 @@
       .project-inventory-details { background: var(--surface-2); }
       .project-inventory-details-row,
       .project-inventory-details-cell { display: block; min-width: 0; }
-      .project-inventory-details-cell > .project-inventory-details:not([open]) > summary:not(:focus-visible) {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        margin: -1px;
-        padding: 0;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-      }
       .project-inventory-details > summary {
         display: flex;
         align-items: center;
@@ -1492,6 +1482,9 @@
         font-size: var(--font-size-sm);
       }
       .project-inventory-details-body { padding: 0 var(--sp-4) var(--sp-4) 44px; }
+      .project-inventory-details-cell .project-inventory-details-body { padding-top: var(--sp-3); }
+      .project-inventory-details-title { display: block; margin-bottom: var(--sp-2); color: var(--text-secondary); font-size: var(--font-size-sm); }
+      .project-warning-list { margin: 0; padding-left: var(--sp-5); }
       .project-inventory-domain { color: var(--accent); font-family: var(--font-mono); font-size: var(--font-size-sm); }
       .project-inventory-meta { margin-top: var(--sp-2); color: var(--text-secondary); font-size: var(--font-size-sm); }
       .project-detail-grid {
@@ -5567,7 +5560,7 @@
           </div>
         </div>
         <div class="projects-toolbar">
-          <input class="feed-search" id="projectsSearch" placeholder="Search by name, path, or git remote…" />
+          <input class="feed-search" id="projectsSearch" aria-label="Search projects" placeholder="Search by name, path, or Git remote" />
           <select id="projectsStatusFilter" aria-label="Filter projects"></select>
           <span class="small" id="projectsInventoryMeta">Loading project inventory…</span>
         </div>

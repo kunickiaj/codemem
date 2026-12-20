@@ -2,6 +2,7 @@ import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";
 import type { ProjectScopeInventoryProject, SharingDomainScope } from "../../lib/api/sync";
 import { collapseHome } from "../../lib/format";
 import type { ProjectsInventoryViewModel } from "../projects-inventory-model";
+import { LOCAL_SPACE_ID, localSpaceLabel } from "./project-record-state";
 
 export function projectDomId(prefix: string, value: string): string {
 	const encoded = Array.from(value, (character) =>
@@ -77,18 +78,19 @@ export function identitySourceLabel(source: string): string {
 	return source.replaceAll("_", " ");
 }
 
+function scopeName(scope: SharingDomainScope): string {
+	if (scope.scope_id === LOCAL_SPACE_ID) return localSpaceLabel(scope.label);
+	return scope.label || "Untitled Space";
+}
+
 export function scopeOptionLabel(
 	scope: SharingDomainScope,
 	siblings: SharingDomainScope[],
 ): string {
-	const base =
-		scope.kind === "team_default"
-			? `${scope.label || "Untitled Space"} (default)`
-			: scope.label || "Untitled Space";
+	const name = scopeName(scope);
+	const base = scope.kind === "team_default" ? `${name} (default)` : name;
 	const duplicated = siblings.some(
-		(sibling) =>
-			sibling.scope_id !== scope.scope_id &&
-			(sibling.label || "Untitled Space") === (scope.label || "Untitled Space"),
+		(sibling) => sibling.scope_id !== scope.scope_id && scopeName(sibling) === name,
 	);
 	return duplicated ? `${base} · Space ID ${scope.scope_id}` : base;
 }
@@ -98,7 +100,8 @@ export function scopeSummary(
 	view: ProjectsInventoryViewModel,
 ): string {
 	if (!scopeId) return "—";
-	if (view.scopeLabels[scopeId]) return view.scopeLabels[scopeId];
+	const listed = view.scopeLabels[scopeId];
+	if (listed) return scopeId === LOCAL_SPACE_ID ? localSpaceLabel(listed) : listed;
 	for (const group of view.scopeGroups) {
 		const scope = group.scopes.find((candidate) => candidate.scope_id === scopeId);
 		if (!scope) continue;
@@ -136,19 +139,6 @@ export function projectDomainLabel(
 		: scopeSummary(project.resolved_scope_id, view);
 }
 
-export function resolutionLabel(reason: string): string {
-	switch (reason) {
-		case "exact_mapping":
-			return "assigned to a Space";
-		case "pattern_mapping":
-			return "assigned by matching rule";
-		case "explicit_override":
-			return "manually assigned";
-		default:
-			return "stays on this device";
-	}
-}
-
 export function relationshipLabel(
 	summary: NonNullable<ProjectScopeInventoryProject["sharing"]>[number],
 ): string {
@@ -173,7 +163,7 @@ export function relationshipLabel(
 	}
 }
 
-export function warningCount(project: ProjectScopeInventoryProject): number {
+function warningCount(project: ProjectScopeInventoryProject): number {
 	return (project.guardrail_warnings ?? []).filter((warning) => warning.severity === "warning")
 		.length;
 }
@@ -202,7 +192,6 @@ export function detailFields(
 	return [
 		["Workspace identity", display(project.workspace_identity)],
 		["Repository identity", display(project.repository_identity)],
-		["Project", display(project.project)],
 		["Project match source", identitySourceLabel(project.identity_source)],
 		["Recorded workspace path", display(project.cwd)],
 		["Git remote", display(project.git_remote)],
@@ -215,8 +204,6 @@ export function detailFields(
 		["Advanced: current Space ID", project.resolved_scope_id],
 		["Advanced: suggested Space ID", project.suggested_scope_id],
 		["Suggestion reason", project.suggestion_reason],
-		["Recorded sessions", project.session_count],
-		["Active memories", project.memory_count ?? "count unavailable"],
 		[
 			"Latest recorded session",
 			project.latest_session_at ? latestLabel(project.latest_session_at) : "Unknown",

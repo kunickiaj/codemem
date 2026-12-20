@@ -11,7 +11,7 @@ The first time you give a Project you have never shared to a Team or Identity, t
 - the Project's sharing setup is already used by a different Project
 - the device manages more than one coordinator group
 
-Each recipient on a group row shows how many of the group's known Project entries include it, such as **7 of 24 entries**. Different recipients on different entries do not mean that every recipient has access to the whole group. These counts describe the loaded entries. **None added** in the **Shared with** column describes saved sharing settings, not every possible source of access.
+Each recipient on a group row shows how many of the group's known Project entries include it, such as **7 of 24 entries**. Different recipients on different entries do not mean that every recipient has access to the whole group. These counts describe the loaded entries. **None** in the **Shared with** column describes saved sharing settings, not every possible source of access.
 
 Review lists **Devices included after this update** from the access preview. Expand a device to see its Project entries. A device included for one entry is not included for every affected entry. **Sharing settings saved** confirms the settings were saved. It does not confirm delivery, which happens through background sync.
 
