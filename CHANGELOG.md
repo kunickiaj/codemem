@@ -9,6 +9,7 @@
 
 ### Changed
 
+- OpenCode now allows about 1,200 tokens per automatic memory injection, up from 800. Set `CODEMEM_INJECT_TOKEN_BUDGET=800` to keep the previous limit.
 - Codemem now tests its OpenCode 2 integration with the 2.6.4 CLI, client and plugin SDK. OpenCode 1 support continues.
 
 - The device's own Space, shown as **Local only** until now, is named for who receives it. Without a coordinator it is **Paired devices**, because devices paired with `codemem sync pair` receive its shared memories. With a coordinator configured it is **This device only**. Stored data does not change.

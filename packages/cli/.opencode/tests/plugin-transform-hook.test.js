@@ -872,7 +872,7 @@ describe("OpenCode transform-time injection", () => {
 
 		// Assert
 		const packBody = fetchBody(fetchMock, 0);
-		expect(packBody.token_budget).toBe(795);
+		expect(packBody.token_budget).toBe(1195);
 		expect(output.messages[0].parts.at(-1).text).toContain("Viewer-backed context");
 		expect(spawnMock.mock.calls.filter(isPackOrLedgerSpawn)).toEqual([]);
 	});
@@ -939,7 +939,7 @@ describe("OpenCode transform-time injection", () => {
 		process.env.CODEMEM_VIEWER = "1";
 		process.env.CODEMEM_VIEWER_AUTO = "0";
 		process.env.CODEMEM_RAW_EVENTS = "0";
-		process.env.CODEMEM_INJECT_TOKEN_BUDGET = "1200";
+		process.env.CODEMEM_INJECT_TOKEN_BUDGET = "800";
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
 			if (String(url).endsWith("/api/prompt-pack-profile")) return viewerProfileResponse();
 			if (String(url).endsWith("/api/pack")) {
@@ -972,8 +972,8 @@ describe("OpenCode transform-time injection", () => {
 
 		// Assert
 		const cliBudgetIndex = packArgs[0].indexOf("--token-budget");
-		expect(fetchBody(fetchMock, 0).token_budget).toBe(1195);
-		expect(packArgs[0][cliBudgetIndex + 1]).toBe("1195");
+		expect(fetchBody(fetchMock, 0).token_budget).toBe(795);
+		expect(packArgs[0][cliBudgetIndex + 1]).toBe("795");
 		expect(output.messages[0].parts.at(-1).text).toContain("CLI budget fallback");
 	});
 
