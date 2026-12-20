@@ -418,6 +418,14 @@ it("separates partial charges, missing arms and measured zero when replaying a p
 	expect(reproducePilot(input, saved)).toEqual(report);
 	for (const arm of ["baseline", "batch", "adaptive"]) {
 		const result = saved.results[arm];
+		for (const key of ["latencyMs", "inputTokens", "outputTokens"]) {
+			result[key] = result.measurementCoverage[key].observedTotal;
+		}
+		delete result.measurementCoverage;
+	}
+	expect(reproducePilot(input, saved)).toEqual(report);
+	for (const arm of ["baseline", "batch", "adaptive"]) {
+		const result = saved.results[arm];
 		result.chargesUsd = result.observedChargesUsd;
 		result.subscriptionEquivalentUsd = result.observedSubscriptionEquivalentUsd;
 		delete result.observedChargesUsd;
@@ -426,6 +434,65 @@ it("separates partial charges, missing arms and measured zero when replaying a p
 	expect(reproducePilot(input, saved)).toEqual(report);
 	saved.results.adaptive.chargesUsd = 0;
 	expect(() => reproducePilot(input, saved)).toThrow("Pilot report mismatch");
+});
+
+it.each(["latencyMs", "inputTokens", "outputTokens"] as const)(
+	"withholds GO for unknown %s without discarding the other measurements",
+	(key) => {
+		const row = fixture();
+		const input = [row, { ...row, id: "second", adaptive: { ...row.adaptive, [key]: null } }];
+		const report = run(input);
+		expect(report.verdict).toBe("NO GO");
+		expect(report.reasons).toEqual(["incomplete_evidence"]);
+		const result = report.results.adaptive;
+		for (const field of ["latencyMs", "inputTokens", "outputTokens"] as const) {
+			const observedTotal = row.adaptive[field] * (field === key ? 1 : 2);
+			expect(result[field]).toBe(field === key ? null : observedTotal);
+			expect(result.measurementCoverage[field]).toEqual({
+				observedTotal,
+				unknown: Number(field === key),
+			});
+		}
+		const saved = JSON.parse(JSON.stringify(report));
+		expect(reproducePilot(input, saved)).toEqual(report);
+		saved.results.adaptive[key] = 0;
+		expect(() => reproducePilot(input, saved)).toThrow("Pilot report mismatch");
+	},
+);
+
+it("rejects a legacy subtotal report for an input with unknown measurements", () => {
+	const row = fixture();
+	const input = [{ ...row, adaptive: { ...row.adaptive, inputTokens: null } }];
+	const saved = JSON.parse(JSON.stringify(run(input)));
+	for (const arm of ["baseline", "batch", "adaptive"]) {
+		const result = saved.results[arm];
+		result.inputTokens = result.measurementCoverage.inputTokens.observedTotal;
+		delete result.measurementCoverage;
+	}
+	expect(() => reproducePilot(input, saved)).toThrow("Pilot report mismatch");
+});
+
+it("distinguishes a missing arm from a measured zero and an explicitly unknown reading", () => {
+	const row = fixture();
+	const report = run([
+		{
+			...row,
+			baseline: { ...row.baseline, latencyMs: 0, inputTokens: 0, outputTokens: 0 },
+			batch: null,
+			adaptive: { ...row.adaptive, latencyMs: null, inputTokens: null, outputTokens: null },
+		},
+	]);
+	for (const key of ["latencyMs", "inputTokens", "outputTokens"] as const) {
+		expect(report.results.baseline[key]).toBe(0);
+		expect(report.results.batch[key]).toBeNull();
+		expect(report.results.adaptive[key]).toBeNull();
+		expect(report.results.batch.measurementCoverage[key]).toEqual({ observedTotal: 0, unknown: 0 });
+		expect(report.results.adaptive.measurementCoverage[key]).toEqual({
+			observedTotal: 0,
+			unknown: 1,
+		});
+	}
+	expect(report.results.batch.missing).toBe(1);
 });
 
 it("does not report unknown charges as free when all other evidence is complete", () => {

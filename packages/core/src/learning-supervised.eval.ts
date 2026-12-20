@@ -24,11 +24,11 @@ const outcome = z
 		items,
 		// Opaque references to the evidence the supervisor must audit separately.
 		suppressionReviews: z.array(digest),
-		latencyMs: z.number().nonnegative(),
+		latencyMs: z.number().nonnegative().nullable(),
 		repeatedCorrections: count.nullable(),
 		duplicateInterruptions: count,
-		inputTokens: count,
-		outputTokens: count,
+		inputTokens: count.nullable(),
+		outputTokens: count.nullable(),
 		chargesUsd: z.number().nonnegative().nullable(),
 		subscriptionEquivalentUsd: z.number().nonnegative().nullable(),
 	})
@@ -296,9 +296,11 @@ function metrics() {
 		observedRepeatedCorrections: 0,
 		observedCorrectionTasks: 0,
 		duplicateInterruptions: 0,
-		latencyMs: 0,
-		inputTokens: 0,
-		outputTokens: 0,
+		measurementCoverage: {
+			latencyMs: { observedTotal: 0, unknown: 0 },
+			inputTokens: { observedTotal: 0, unknown: 0 },
+			outputTokens: { observedTotal: 0, unknown: 0 },
+		},
 		packTokens: 0,
 		chargesUsd: 0,
 		unknownCharges: 0,
@@ -316,8 +318,13 @@ function recordCorrections(m: Metrics, repeats: number | null) {
 
 function withCoverage(m: Metrics) {
 	const unknownCorrectionTasks = m.tasks - m.observedCorrectionTasks;
+	const total = (reading: { observedTotal: number; unknown: number }) =>
+		m.missing || reading.unknown ? null : reading.observedTotal;
 	return {
 		...m,
+		latencyMs: total(m.measurementCoverage.latencyMs),
+		inputTokens: total(m.measurementCoverage.inputTokens),
+		outputTokens: total(m.measurementCoverage.outputTokens),
 		observedChargesUsd: m.chargesUsd,
 		observedSubscriptionEquivalentUsd: m.subscriptionEquivalentUsd,
 		chargesUsd: m.missing || m.unknownCharges ? null : m.chargesUsd,
@@ -326,6 +333,15 @@ function withCoverage(m: Metrics) {
 		unknownCorrectionTasks,
 		repeatedCorrections: unknownCorrectionTasks ? null : m.observedRepeatedCorrections,
 	};
+}
+
+function recordMeasurements(m: Metrics, result: NonNullable<Task[Arm]>) {
+	for (const key of ["latencyMs", "inputTokens", "outputTokens"] as const) {
+		const reading = m.measurementCoverage[key];
+		const value = result[key];
+		if (value === null) reading.unknown++;
+		else reading.observedTotal += value;
+	}
 }
 
 function measure(m: Metrics, { task, arm, review, audit, passages, references }: Entry) {
@@ -345,8 +361,8 @@ function measure(m: Metrics, { task, arm, review, audit, passages, references }:
 	}
 	m.packTokens += estimateTokens(result.items.join("\n"));
 	recordCorrections(m, result.repeatedCorrections);
-	for (const key of ["latencyMs", "inputTokens", "outputTokens", "duplicateInterruptions"] as const)
-		m[key] += result[key];
+	m.duplicateInterruptions += result.duplicateInterruptions;
+	recordMeasurements(m, result);
 	if (result.chargesUsd === null) m.unknownCharges++;
 	else m.chargesUsd += result.chargesUsd;
 	if (result.subscriptionEquivalentUsd === null) m.unknownEquivalent++;
@@ -404,6 +420,7 @@ function retainsClaims(matched: Map<Arm, Set<string>>) {
 function checkCoverage(m: Metrics, reasons: Set<string>) {
 	if (
 		m.missing ||
+		Object.values(m.measurementCoverage).some((reading) => reading.unknown > 0) ||
 		m.observedCorrectionTasks !== m.tasks ||
 		m.ungraded ||
 		m.unknown ||
@@ -689,7 +706,7 @@ function legacyCosts({
 	observedChargesUsd,
 	observedSubscriptionEquivalentUsd,
 	...rest
-}: ReturnType<typeof withCoverage>) {
+}: Omit<ReturnType<typeof withCoverage>, "measurementCoverage">) {
 	return {
 		...rest,
 		chargesUsd: observedChargesUsd,
@@ -700,7 +717,19 @@ function legacyCosts({
 function matchesSavedReport(report: ReturnType<typeof summarize>, saved: unknown) {
 	const serialized = JSON.parse(JSON.stringify(report));
 	if (isDeepStrictEqual(serialized, saved)) return true;
-	for (const arm of arms) serialized.results[arm] = legacyCosts(report.results[arm]);
+	// Older inputs required numeric readings and summed only present arms.
+	for (const arm of arms) {
+		const { measurementCoverage, ...result } = report.results[arm];
+		if (Object.values(measurementCoverage).some((reading) => reading.unknown > 0)) return false;
+		serialized.results[arm] = {
+			...result,
+			latencyMs: measurementCoverage.latencyMs.observedTotal,
+			inputTokens: measurementCoverage.inputTokens.observedTotal,
+			outputTokens: measurementCoverage.outputTokens.observedTotal,
+		};
+	}
+	if (isDeepStrictEqual(serialized, saved)) return true;
+	for (const arm of arms) serialized.results[arm] = legacyCosts(serialized.results[arm]);
 	return isDeepStrictEqual(serialized, saved);
 }
 

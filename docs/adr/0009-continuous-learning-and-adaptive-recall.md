@@ -398,6 +398,13 @@ that arm. An unknown price makes only its own total `null`. Use
 subtotals. For each price, subtract `missing` and its unknown count
 (`unknownCharges` or `unknownEquivalent`) from `tasks` to get coverage.
 
+For `latencyMs`, `inputTokens` and `outputTokens`, record `null` when a
+measurement is unavailable. Each arm reports the known subtotal and count
+of explicit nulls under `measurementCoverage` as `observedTotal` and
+`unknown`. A missing outcome counts only in `missing`. Either gap makes
+the affected total `null` and prevents a GO verdict. A measured zero counts
+as evidence.
+
 In the synthetic CI routing trial, each recall arm gets a separate ticket
 and the same 500-token limit. The evaluator applies the requested route,
 reads the ticket back and checks its destination against the workflow on
