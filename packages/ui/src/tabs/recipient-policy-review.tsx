@@ -1,5 +1,6 @@
+import { type Signal, signal } from "@preact/signals";
 import { type RefObject, render } from "preact";
-import { useEffect, useId, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Chip } from "../components/primitives/chip";
 import { NativeSelect } from "../components/primitives/native-select";
 import { accessChangeRefusalMessage } from "../lib/access-change";
@@ -19,7 +20,12 @@ const pendingBlockedRepairs = new Set<string>();
 const pendingStateEvents = new EventTarget();
 const staleReviewItems = new Set<string>();
 const MAX_BULK_REVIEW_ITEMS = 100;
-let surfaceMessage = "";
+
+/**
+ * Each list's latest result. They live outside the components so a refresh that re-renders a
+ * list, or removes the row that applied, keeps the message in the same live region.
+ */
+const surfaceStatus = { decisions: signal(""), optional: signal("") };
 
 function setPendingEntry(entries: Set<string>, key: string, pending: boolean): void {
 	if (pending) entries.add(key);
@@ -80,13 +86,6 @@ function optionFor(
 	decision: RecipientPolicyReviewDecisionV1,
 ): RecipientPolicyReviewOptionV1 | undefined {
 	return item.options.find((option) => option.decision === decision);
-}
-
-function optionLabel(group: ReviewGroup): string {
-	const first = group.items[0];
-	if (isDecisionBlocked(group, first.recommendedDecision)) return "Choose a review response";
-	const option = optionFor(first, first.recommendedDecision);
-	return option ? reviewOptionLabel(option) : first.recommendedDecision.replaceAll("_", " ");
 }
 
 function reviewOptionLabel(option: RecipientPolicyReviewOptionV1): string {
@@ -275,21 +274,20 @@ function Preview({ options }: { options: RecipientPolicyReviewOptionV1[] }) {
 
 async function refreshAfterApply(
 	options: RecipientPolicyReviewRenderOptions,
-	onStatus: (message: string) => void,
+	status: Signal<string>,
 ): Promise<void> {
 	try {
 		await options.onRefresh?.();
 	} catch (error) {
 		const refreshMessage = errorMessage(error, "Unable to refresh review items.");
-		surfaceMessage = `${surfaceMessage} Refresh failed: ${refreshMessage}`;
-		onStatus(surfaceMessage);
+		status.value = `${status.value} Refresh failed: ${refreshMessage}`;
 	}
 }
 
 function useDecisionApplication(
 	group: ReviewGroup,
 	decisionRef: RefObject<RecipientPolicyReviewDecisionV1>,
-	onStatus: (message: string) => void,
+	status: Signal<string>,
 	options: RecipientPolicyReviewRenderOptions,
 ) {
 	const pending = usePendingEntry(pendingReviewGroups, group.key);
@@ -298,35 +296,21 @@ function useDecisionApplication(
 		const decision = decisionRef.current;
 		if (pending || isDecisionBlocked(group, decision) || pendingReviewGroups.has(group.key)) return;
 		setPendingEntry(pendingReviewGroups, group.key, true);
-		surfaceMessage = "Applying…";
-		onStatus(surfaceMessage);
+		status.value = "Applying…";
 		try {
 			try {
 				const result = await applyGroupDecision(group, decision);
-				surfaceMessage = appliedGroupMessage(group, result);
+				status.value = appliedGroupMessage(group, result);
 			} catch (error) {
-				surfaceMessage = errorMessage(error, "Unable to apply decision. Try again.");
+				status.value = errorMessage(error, "Unable to apply decision. Try again.");
 			}
-			onStatus(surfaceMessage);
-			await refreshAfterApply(options, onStatus);
+			await refreshAfterApply(options, status);
 		} finally {
 			setPendingEntry(pendingReviewGroups, group.key, false);
 		}
 	}
 
 	return { apply, pending };
-}
-
-function reviewGroupMeta(group: ReviewGroup): string {
-	const first = group.items[0];
-	const recommended = previewValues(selectedOptions(group, first.recommendedDecision));
-	const values = [
-		`Suggested: ${optionLabel(group)}`,
-		countLabel(recommended.memoryCount, "memory", "memories"),
-		countLabel(recommended.devices.length, "device"),
-	];
-	if (group.items.length > 1) values.push(countLabel(group.items.length, "worktree"));
-	return values.join(" · ");
 }
 
 function DecisionSummary({
@@ -365,14 +349,13 @@ function DecisionSummary({
 					</span>
 				) : null}
 			</div>
-			<div className="small recipient-policy-review-meta">
-				{reviewGroupMeta(group)}
-				{stale ? (
+			{stale ? (
+				<div className="small recipient-policy-review-meta">
 					<Chip variant="badge" tone="badge-offline">
 						Changed since loaded
 					</Chip>
-				) : null}
-			</div>
+				</div>
+			) : null}
 		</div>
 	);
 }
@@ -476,17 +459,17 @@ function DecisionRow({
 	group,
 	onDecisionChange,
 	onSelectedChange,
-	onStatus,
 	options,
 	selected: rowSelected,
+	status,
 }: {
 	decision: RecipientPolicyReviewDecisionV1;
 	group: ReviewGroup;
 	onDecisionChange: (decision: RecipientPolicyReviewDecisionV1) => void;
 	onSelectedChange: (selected: boolean) => void;
-	onStatus: (message: string) => void;
 	options: RecipientPolicyReviewRenderOptions;
 	selected: boolean;
+	status: Signal<string>;
 }) {
 	const detailsId = `recipient-policy-details-${useId()}`;
 	const [detailsOpen, setDetailsOpen] = useState(false);
@@ -494,7 +477,7 @@ function DecisionRow({
 	const applyButtonRef = useRef<HTMLButtonElement>(null);
 	decisionRef.current = decision;
 	const selected = selectedOptions(group, decision);
-	const { apply, pending } = useDecisionApplication(group, decisionRef, onStatus, options);
+	const { apply, pending } = useDecisionApplication(group, decisionRef, status, options);
 	const blocked = isDecisionBlocked(group, decision);
 	const requiresInput = selected.some((option) => option.preview.requiresDecisionInput);
 	const stale = group.items.some((item) => staleReviewItems.has(item.reviewItemId));
@@ -542,10 +525,8 @@ function DecisionRow({
 interface BulkControlsProps {
 	actionableCount: number;
 	allSelected: boolean;
-	applyAllBlocked: boolean;
 	applySelectedBlocked: boolean;
 	applying: boolean;
-	onApplyAll: () => void;
 	onApplySelected: () => void;
 	onSelectAll: (selected: boolean) => void;
 	selectedCount: number;
@@ -570,9 +551,6 @@ function BulkControls(props: BulkControlsProps) {
 				/>
 				<span>Select all ready decisions</span>
 			</label>
-			<span className="small recipient-policy-review-selection-count">
-				{props.selectedCount} selected · {props.actionableCount} ready to record
-			</span>
 			<div className="recipient-policy-review-bulk-actions">
 				<button
 					className="settings-button"
@@ -581,14 +559,6 @@ function BulkControls(props: BulkControlsProps) {
 					type="button"
 				>
 					{props.applying ? "Applying…" : `Apply selected (${props.selectedCount})`}
-				</button>
-				<button
-					className="settings-save"
-					disabled={props.applying || props.applyAllBlocked || props.actionableCount === 0}
-					onClick={props.onApplyAll}
-					type="button"
-				>
-					{props.applying ? "Applying…" : `Apply all (${props.actionableCount})`}
 				</button>
 			</div>
 		</div>
@@ -745,7 +715,7 @@ function useDecisionChoices(groups: ReviewGroup[]) {
 function useBulkDecisionApplication(
 	decisionsRef: RefObject<Record<string, RecipientPolicyReviewDecisionV1>>,
 	options: RecipientPolicyReviewRenderOptions,
-	setStatus: (message: string) => void,
+	status: Signal<string>,
 	clearSelected: (groups: ReviewGroup[]) => void,
 ) {
 	const [applying, setApplying] = useState(false);
@@ -761,18 +731,16 @@ function useBulkDecisionApplication(
 		applyingRef.current = true;
 		setApplying(true);
 		for (const group of groups) setPendingEntry(pendingReviewGroups, group.key, true);
-		surfaceMessage = `Applying ${countLabel(groups.length, "decision")}…`;
-		setStatus(surfaceMessage);
+		status.value = `Applying ${countLabel(groups.length, "decision")}…`;
 		try {
 			try {
 				const result = await applyReviewGroups(groups, decisionsRef.current);
-				surfaceMessage = bulkResultMessage(groups, result);
+				status.value = bulkResultMessage(groups, result);
 				if (!result.failed && !result.stale) clearSelected(groups);
 			} catch (error) {
-				surfaceMessage = errorMessage(error, "Unable to apply decisions. Try again.");
+				status.value = errorMessage(error, "Unable to apply decisions. Try again.");
 			}
-			setStatus(surfaceMessage);
-			await refreshAfterApply(options, setStatus);
+			await refreshAfterApply(options, status);
 		} finally {
 			for (const group of groups) setPendingEntry(pendingReviewGroups, group.key, false);
 			applyingRef.current = false;
@@ -783,81 +751,105 @@ function useBulkDecisionApplication(
 	return { apply, applying };
 }
 
-export function SharingDecisions({
-	options,
-	review,
-}: {
+/**
+ * A local Identity suggestion is optional: it changes nothing until someone records an answer.
+ * Those fold into one disclosure in the Projects card. Everything else needs a decision.
+ */
+function isOptionalReviewItem(item: RecipientPolicyReviewItemV1): boolean {
+	return item.conditionCode === "suggest_local_identity";
+}
+
+interface OptionalSharingReview {
+	groups: ReviewGroup[];
 	options: RecipientPolicyReviewRenderOptions;
-	review: RecipientPolicyReviewListV1;
+}
+
+const optionalSharingReview = signal<OptionalSharingReview>({ groups: [], options: {} });
+/** Whether the optional suggestions are expanded. It stays open across refreshes while any remain. */
+const optionalSharingOpen = signal(false);
+
+function DecisionList({
+	groups,
+	options,
+	status,
+}: {
+	groups: ReviewGroup[];
+	options: RecipientPolicyReviewRenderOptions;
+	status: Signal<string>;
 }) {
-	const groups = groupReviewItems(review.reviewItems);
-	const [status, setStatus] = useState(surfaceMessage);
 	const choices = useDecisionChoices(groups);
 	const pendingGroupKeys = usePendingReviewGroupKeys();
 	const bulk = useBulkDecisionApplication(
 		choices.decisionsRef,
 		options,
-		setStatus,
+		status,
 		choices.clearSelected,
 	);
+	return (
+		<>
+			<p className="small recipient-policy-review-note">
+				Apply saves your answer. It doesn't change who receives memories.
+			</p>
+			<BulkControls
+				actionableCount={choices.actionableGroups.length}
+				allSelected={choices.allSelected}
+				applySelectedBlocked={choices.selectedGroups.some((group) =>
+					pendingGroupKeys.has(group.key),
+				)}
+				applying={bulk.applying}
+				onApplySelected={() => void bulk.apply(choices.selectedGroups)}
+				onSelectAll={choices.selectAll}
+				selectedCount={choices.selectedGroups.length}
+			/>
+			<div className="recipient-policy-review-list recipient-policy-review-decisions">
+				{groups.map((group) => (
+					<DecisionRow
+						decision={choices.decisionFor(group)}
+						group={group}
+						key={group.key}
+						onDecisionChange={(decision) => choices.setDecision(group, decision)}
+						onSelectedChange={(selected) => choices.setGroupSelected(group.key, selected)}
+						options={options}
+						selected={choices.selectedKeys.has(group.key)}
+						status={status}
+					/>
+				))}
+			</div>
+		</>
+	);
+}
 
+export function SharingDecisions({
+	blockedItems,
+	groups,
+	options,
+}: {
+	blockedItems: RecipientPolicyBlockedItemV1[];
+	groups: ReviewGroup[];
+	options: RecipientPolicyReviewRenderOptions;
+}) {
+	const status = surfaceStatus.decisions;
 	return (
 		<section className="card recipient-policy-review" aria-labelledby="recipientPolicyReviewTitle">
 			<div className="recipient-policy-review-header">
 				<h2 id="recipientPolicyReviewTitle">
 					Sharing review <span className="recipient-policy-review-count">{groups.length}</span>
 				</h2>
-				<Chip variant="badge" tone="badge-offline">
-					Not recorded
-				</Chip>
 			</div>
 			<div className="section-meta recipient-policy-review-status" role="status" aria-live="polite">
-				{status}
+				{status.value}
 			</div>
 			{groups.length > 0 ? (
-				<>
-					<p className="small recipient-policy-review-note">
-						Apply saves your answer. It doesn't change who receives memories.
-					</p>
-					<BulkControls
-						actionableCount={choices.actionableGroups.length}
-						allSelected={choices.allSelected}
-						applyAllBlocked={choices.actionableGroups.some((group) =>
-							pendingGroupKeys.has(group.key),
-						)}
-						applySelectedBlocked={choices.selectedGroups.some((group) =>
-							pendingGroupKeys.has(group.key),
-						)}
-						applying={bulk.applying}
-						onApplyAll={() => void bulk.apply(choices.actionableGroups)}
-						onApplySelected={() => void bulk.apply(choices.selectedGroups)}
-						onSelectAll={choices.selectAll}
-						selectedCount={choices.selectedGroups.length}
-					/>
-					<div className="recipient-policy-review-list recipient-policy-review-decisions">
-						{groups.map((group) => (
-							<DecisionRow
-								decision={choices.decisionFor(group)}
-								group={group}
-								key={group.key}
-								onDecisionChange={(decision) => choices.setDecision(group, decision)}
-								onSelectedChange={(selected) => choices.setGroupSelected(group.key, selected)}
-								onStatus={setStatus}
-								options={options}
-								selected={choices.selectedKeys.has(group.key)}
-							/>
-						))}
-					</div>
-				</>
+				<DecisionList groups={groups} options={options} status={status} />
 			) : null}
-			{review.blockedItems.length > 0 ? (
+			{blockedItems.length > 0 ? (
 				<section className="recipient-policy-review-section recipient-policy-review-blocked">
 					<h3>
 						Blocked repairs{" "}
-						<span className="recipient-policy-review-count">{review.blockedItems.length}</span>
+						<span className="recipient-policy-review-count">{blockedItems.length}</span>
 					</h3>
 					<div className="recipient-policy-review-list">
-						{review.blockedItems.map((item) => (
+						{blockedItems.map((item) => (
 							<BlockedRow item={item} key={item.blockedItemId} options={options} />
 						))}
 					</div>
@@ -867,21 +859,94 @@ export function SharingDecisions({
 	);
 }
 
+function optionalSummaryLabel(count: number): string {
+	return count === 1
+		? "1 optional sharing suggestion"
+		: `${count.toLocaleString()} optional sharing suggestions`;
+}
+
+/**
+ * Moves focus to the summary when the control that had it leaves the list, as when a saved
+ * suggestion's row disappears on refresh. Focus that moved elsewhere on purpose stays there.
+ */
+function useFocusReturnToSummary(summaryRef: RefObject<HTMLElement>) {
+	const lastFocused = useRef<HTMLElement | null>(null);
+	useLayoutEffect(() => {
+		const previous = lastFocused.current;
+		if (!previous || previous.isConnected) return;
+		lastFocused.current = null;
+		const active = document.activeElement;
+		if (active && active !== document.body) return;
+		summaryRef.current?.focus();
+	});
+	return (event: FocusEvent) => {
+		lastFocused.current = event.target instanceof HTMLElement ? event.target : null;
+	};
+}
+
+/** The optional sharing suggestions, collapsed into one line above the Projects table. */
+export function OptionalSharingSuggestions() {
+	const { groups, options } = optionalSharingReview.value;
+	const status = surfaceStatus.optional;
+	const summaryRef = useRef<HTMLElement>(null);
+	const onFocusIn = useFocusReturnToSummary(summaryRef);
+	useEffect(() => {
+		if (groups.length === 0) optionalSharingOpen.value = false;
+	}, [groups.length]);
+	return (
+		<div className="recipient-policy-optional">
+			<div className="sr-only" role="status" aria-live="polite">
+				{status.value}
+			</div>
+			{groups.length > 0 ? (
+				<details
+					className="recipient-policy-optional-details"
+					onFocusIn={onFocusIn}
+					onToggle={(event) => {
+						optionalSharingOpen.value = event.currentTarget.open;
+					}}
+					open={optionalSharingOpen.value}
+				>
+					<summary ref={summaryRef}>{optionalSummaryLabel(groups.length)}</summary>
+					<div className="recipient-policy-optional-body">
+						{/* A visible copy of the live region above, which screen readers already hear. */}
+						{status.value ? (
+							<p aria-hidden="true" className="section-meta recipient-policy-review-status">
+								{status.value}
+							</p>
+						) : null}
+						<DecisionList groups={groups} options={options} status={status} />
+					</div>
+				</details>
+			) : null}
+		</div>
+	);
+}
+
 export function renderRecipientPolicyReview(
 	mount: HTMLElement,
 	review: RecipientPolicyReviewListV1,
 	options: RecipientPolicyReviewRenderOptions = {},
 ): void {
-	if (review.reviewItems.length === 0 && review.blockedItems.length === 0) {
+	optionalSharingReview.value = {
+		groups: groupReviewItems(review.reviewItems.filter(isOptionalReviewItem)),
+		options,
+	};
+	const groups = groupReviewItems(review.reviewItems.filter((item) => !isOptionalReviewItem(item)));
+	if (groups.length === 0 && review.blockedItems.length === 0) {
 		render(null, mount);
 		mount.hidden = true;
 		return;
 	}
 	mount.hidden = false;
-	render(<SharingDecisions options={options} review={review} />, mount);
+	render(
+		<SharingDecisions blockedItems={review.blockedItems} groups={groups} options={options} />,
+		mount,
+	);
 }
 
 export function renderRecipientPolicyReviewLoadError(mount: HTMLElement, error: unknown): void {
+	optionalSharingReview.value = { groups: [], options: {} };
 	mount.hidden = false;
 	render(
 		<section className="card recipient-policy-review">

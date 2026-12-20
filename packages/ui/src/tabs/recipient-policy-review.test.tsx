@@ -1,3 +1,4 @@
+import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,7 +14,7 @@ import type {
 	RecipientPolicyReviewItemV1,
 	RecipientPolicyReviewListV1,
 } from "../lib/api/sync";
-import { renderRecipientPolicyReview } from "./recipient-policy-review";
+import { OptionalSharingSuggestions, renderRecipientPolicyReview } from "./recipient-policy-review";
 
 function deferred() {
 	let resolve!: () => void;
@@ -43,7 +44,7 @@ function reviewItem(
 		requiresDecisionInput: false,
 	};
 	return {
-		conditionCode: "suggest_local_identity",
+		conditionCode: "suggest_team_candidate",
 		finding: "Older sharing needs a decision.",
 		options: [
 			{
@@ -157,7 +158,10 @@ describe("recipient policy optional review", () => {
 		expect(mount.querySelector(".recipient-policy-review-note")?.textContent).toBe(note);
 		expect(mount.textContent).not.toContain("Optional review");
 		expect(mount.textContent).not.toContain("It does not grant or revoke access");
-		expect(mount.textContent).toContain("ready to record");
+		expect(mount.textContent).not.toContain("ready to record");
+		expect(mount.textContent).not.toContain("Not recorded");
+		expect(mount.textContent).not.toContain("Apply all");
+		expect(mount.textContent).not.toContain("Suggested:");
 		expect(mount.textContent).not.toContain("actionable");
 		expect(mount.textContent).not.toContain("Use the local Identity");
 		expect(api.resolveRecipientPolicyReview).not.toHaveBeenCalled();
@@ -401,7 +405,7 @@ describe("recipient policy review bulk actions", () => {
 		expect(onRefresh).toHaveBeenCalledTimes(1);
 	});
 
-	it("applies all actionable rows and skips choices requiring input", async () => {
+	it("selects all ready rows, applies them, and skips choices requiring input", async () => {
 		const actionable = itemWithChoices("ready", "Ready project");
 		const blocked = itemWithChoices("blocked", "Blocked project", true);
 		blocked.recommendedDecision = "reject_suggestion";
@@ -409,11 +413,16 @@ describe("recipient policy review bulk actions", () => {
 		if (!mount) throw new Error("review mount missing");
 		renderRecipientPolicyReview(mount, review({ reviewItems: [actionable, blocked] }));
 
+		act(() => {
+			mount
+				.querySelector<HTMLInputElement>('input[aria-label="Select all ready review decisions"]')
+				?.click();
+		});
 		await act(async () => {
-			const applyAll = [...mount.querySelectorAll("button")].find(
-				(button) => button.textContent === "Apply all (1)",
+			const applySelected = [...mount.querySelectorAll("button")].find(
+				(button) => button.textContent === "Apply selected (1)",
 			);
-			applyAll?.click();
+			applySelected?.click();
 			await Promise.resolve();
 		});
 
@@ -452,11 +461,14 @@ describe("recipient policy review bulk actions", () => {
 			mount.querySelector<HTMLButtonElement>('[data-review-control="apply"]')?.click();
 			await Promise.resolve();
 		});
-		const applyAll = [...mount.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-			button.textContent?.startsWith("Apply all"),
+		act(() => {
+			mount.querySelector<HTMLInputElement>('input[aria-label^="Select Ready project:"]')?.click();
+		});
+		const applySelected = [...mount.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+			button.textContent?.startsWith("Apply selected"),
 		);
-		expect(applyAll?.disabled).toBe(true);
-		applyAll?.click();
+		expect(applySelected?.disabled).toBe(true);
+		applySelected?.click();
 		expect(api.resolveRecipientPolicyReview).toHaveBeenCalledTimes(1);
 		expect(api.resolveRecipientPolicyReviewBulk).not.toHaveBeenCalled();
 
@@ -464,5 +476,191 @@ describe("recipient policy review bulk actions", () => {
 			pending.resolve();
 			await pending.promise;
 		});
+	});
+});
+
+let reviewMount: HTMLElement;
+let optionalMount: HTMLElement;
+
+function optionalItem(id: string, displayName: string): RecipientPolicyReviewItemV1 {
+	return { ...itemWithChoices(id, displayName), conditionCode: "suggest_local_identity" };
+}
+
+function renderBoth(list: RecipientPolicyReviewListV1, onRefresh?: () => Promise<void>) {
+	act(() => {
+		renderRecipientPolicyReview(reviewMount, list, { onRefresh });
+		render(<OptionalSharingSuggestions />, optionalMount);
+	});
+}
+
+const summary = () => optionalMount.querySelector("summary");
+const details = () => optionalMount.querySelector("details");
+
+function withOptionalMounts() {
+	beforeEach(() => {
+		document.body.innerHTML = '<div id="mount"></div><div id="optional"></div>';
+		reviewMount = document.getElementById("mount") as HTMLElement;
+		optionalMount = document.getElementById("optional") as HTMLElement;
+		vi.mocked(api.resolveRecipientPolicyReview).mockResolvedValue({
+			errorCode: null,
+			idempotent: false,
+			reviewItemId: "review-one",
+			sourceFingerprint: "fingerprint-one",
+			status: "applied",
+		});
+	});
+
+	afterEach(() => {
+		act(() => {
+			renderRecipientPolicyReview(reviewMount, review({ reviewItems: [] }));
+			render(null, optionalMount);
+		});
+		vi.clearAllMocks();
+		document.body.innerHTML = "";
+	});
+}
+
+describe("optional sharing suggestions", () => {
+	withOptionalMounts();
+
+	it("moves local Identity suggestions into one collapsed disclosure and hides an empty card", () => {
+		renderBoth(
+			review({ reviewItems: [optionalItem("one", "Atlas"), optionalItem("two", "Birch")] }),
+		);
+
+		expect(reviewMount.hidden).toBe(true);
+		expect(reviewMount.textContent).toBe("");
+		expect(summary()?.textContent).toBe("2 optional sharing suggestions");
+		expect(details()?.open).toBe(false);
+		expect(optionalMount.querySelectorAll(".recipient-policy-review-note")).toHaveLength(1);
+		expect(optionalMount.textContent).toContain("Apply selected (0)");
+	});
+
+	it("names a single suggestion in the singular", () => {
+		renderBoth(review({ reviewItems: [optionalItem("one", "Atlas")] }));
+
+		expect(summary()?.textContent).toBe("1 optional sharing suggestion");
+	});
+
+	it("keeps team candidates and unassigned devices in the Sharing review card", () => {
+		const team = itemWithChoices("team", "Team project");
+		const device = {
+			...itemWithChoices("device", "Device project"),
+			conditionCode: "unassigned_effective_device" as const,
+		};
+		renderBoth(review({ reviewItems: [team, device, optionalItem("one", "Atlas")] }));
+
+		expect(reviewMount.hidden).toBe(false);
+		expect(reviewMount.querySelector("h2")?.textContent).toBe("Sharing review 2");
+		expect(reviewMount.textContent).toContain("Team project");
+		expect(reviewMount.textContent).toContain("Device project");
+		expect(reviewMount.textContent).not.toContain("Atlas");
+		expect(reviewMount.querySelectorAll(".recipient-policy-review-note")).toHaveLength(1);
+		expect(summary()?.textContent).toBe("1 optional sharing suggestion");
+	});
+
+	it("shows the card for blocked repairs alone and no disclosure without suggestions", () => {
+		renderBoth(review({ blockedItems: [blockedItem()], reviewItems: [] }));
+
+		expect(reviewMount.hidden).toBe(false);
+		expect(reviewMount.textContent).toContain("Blocked repairs");
+		expect(details()).toBeNull();
+		expect(optionalMount.querySelector('[role="status"]')).not.toBeNull();
+	});
+
+	it("stays open across a refresh while suggestions remain", () => {
+		renderBoth(
+			review({ reviewItems: [optionalItem("one", "Atlas"), optionalItem("two", "Birch")] }),
+		);
+		act(() => {
+			const element = details();
+			if (!element) throw new Error("disclosure missing");
+			element.open = true;
+			element.dispatchEvent(new Event("toggle"));
+		});
+
+		renderBoth(review({ reviewItems: [optionalItem("two", "Birch")] }));
+
+		expect(details()?.open).toBe(true);
+		expect(summary()?.textContent).toBe("1 optional sharing suggestion");
+	});
+});
+
+describe("optional sharing suggestion focus", () => {
+	withOptionalMounts();
+
+	it("moves focus to the summary and keeps the result when the saved row leaves", async () => {
+		const remaining = review({ reviewItems: [optionalItem("two", "Birch")] });
+		const onRefresh = vi.fn(async () => {
+			renderBoth(remaining, onRefresh);
+		});
+		renderBoth(
+			review({ reviewItems: [optionalItem("one", "Atlas"), optionalItem("two", "Birch")] }),
+			onRefresh,
+		);
+		const apply = optionalMount.querySelector<HTMLButtonElement>('[data-review-control="apply"]');
+		if (!apply) throw new Error("apply missing");
+		act(() => apply.focus());
+
+		await act(async () => {
+			apply.click();
+			await Promise.resolve();
+		});
+		await act(async () => {
+			await Promise.resolve();
+		});
+
+		expect(onRefresh).toHaveBeenCalledTimes(1);
+		expect(optionalMount.textContent).not.toContain("Atlas");
+		expect(document.activeElement).toBe(summary());
+		expect(optionalMount.querySelector('[role="status"]')?.textContent).toBe("Applied");
+	});
+
+	it("shows a failed apply's message in the open disclosure and announces it once", async () => {
+		vi.mocked(api.resolveRecipientPolicyReview).mockRejectedValueOnce(
+			new Error("Coordinator offline"),
+		);
+		renderBoth(review({ reviewItems: [optionalItem("one", "Atlas")] }));
+		act(() => {
+			const element = details();
+			if (!element) throw new Error("disclosure missing");
+			element.open = true;
+			element.dispatchEvent(new Event("toggle"));
+		});
+		const apply = optionalMount.querySelector<HTMLButtonElement>('[data-review-control="apply"]');
+		if (!apply) throw new Error("apply missing");
+
+		await act(async () => {
+			apply.click();
+			await Promise.resolve();
+		});
+
+		await vi.waitFor(() =>
+			expect(details()?.querySelector(".recipient-policy-review-status")?.textContent).toBe(
+				"Coordinator offline",
+			),
+		);
+		const visible = details()?.querySelector(".recipient-policy-review-status");
+		expect(visible?.closest(".sr-only")).toBeNull();
+		expect(visible?.getAttribute("aria-hidden")).toBe("true");
+		const live = optionalMount.querySelectorAll('[aria-live="polite"]');
+		expect(live).toHaveLength(1);
+		expect(live[0]?.textContent).toBe("Coordinator offline");
+		expect(optionalMount.textContent).toContain("Atlas");
+	});
+
+	it("leaves focus alone when it moved out of the list on purpose", () => {
+		const outside = document.createElement("button");
+		document.body.append(outside);
+		renderBoth(
+			review({ reviewItems: [optionalItem("one", "Atlas"), optionalItem("two", "Birch")] }),
+		);
+		const select = optionalMount.querySelector<HTMLSelectElement>("select");
+		act(() => select?.focus());
+		act(() => outside.focus());
+
+		renderBoth(review({ reviewItems: [optionalItem("two", "Birch")] }));
+
+		expect(document.activeElement).toBe(outside);
 	});
 });

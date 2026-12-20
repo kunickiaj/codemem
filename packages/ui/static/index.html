@@ -1508,7 +1508,7 @@
       .recipient-policy-review-status:empty { display: none; }
       .recipient-policy-review-bulk {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
         gap: var(--sp-3);
         margin: var(--sp-3) 0;
@@ -1526,7 +1526,6 @@
       }
       .recipient-policy-review-select-all input,
       .recipient-policy-review-selection input { width: 18px; height: 18px; }
-      .recipient-policy-review-selection-count { color: var(--text-secondary); }
       .recipient-policy-review-bulk-actions { display: flex; gap: var(--sp-2); }
       .recipient-policy-review-list {
         margin-top: var(--sp-3);
@@ -1569,9 +1568,15 @@
         padding-left: var(--sp-5);
       }
       .recipient-policy-review-section { margin-top: var(--sp-5); }
+      .recipient-policy-optional-details { margin: 0 0 var(--sp-4); }
+      .recipient-policy-optional-details > summary {
+        cursor: pointer;
+        color: var(--text-secondary);
+        font-weight: var(--font-weight-semibold);
+      }
+      .recipient-policy-optional-body { margin-top: var(--sp-2); }
       @media (max-width: 900px) {
         .recipient-policy-review-bulk { grid-template-columns: minmax(0, 1fr); }
-        .recipient-policy-review-bulk-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .recipient-policy-review-item { grid-template-columns: minmax(0, 1fr); row-gap: var(--sp-3); }
         .recipient-policy-review-details { grid-column: 1; }
       }
@@ -5519,8 +5524,8 @@
         <div class="section-header">
           <h2>Projects</h2>
           <div class="section-actions project-selection-actions">
-            <span class="section-meta" id="projectsSelectionStatus" role="status" aria-live="polite">No Projects selected</span>
-            <button class="settings-button project-selection-target" id="projectsShareSelected" type="button" disabled>Add Teams or Identities</button>
+            <span class="section-meta" id="projectsSelectionStatus" role="status" aria-live="polite"></span>
+            <button class="settings-button project-selection-target" id="projectsShareSelected" type="button" hidden disabled>Add Teams or Identities</button>
           </div>
         </div>
         <div class="projects-toolbar">
