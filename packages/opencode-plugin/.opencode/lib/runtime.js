@@ -536,6 +536,12 @@ const resolveAutoUpdateEnvironment = ({
   return { ...env, ONNXRUNTIME_NODE_INSTALL: "skip" };
 };
 
+const resolveRecallLogger = ({ logPath, logLine, errorLogLine, injectSurface }) => {
+  // General logging already includes these records, including at a custom path.
+  if (logPath || injectSurface !== "message") return logLine;
+  return envHasValue(process.env.CODEMEM_INJECT_LOG_COUNTS, TRUTHY_VALUES) ? errorLogLine : logLine;
+};
+
 const createLogLine = (logPath) => async (line) => {
   if (!logPath) {
     return;
@@ -3257,14 +3263,11 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     }
   };
 
-  // General logging already includes these records, including at a custom path.
-  const recallCountsOnly = !logPath && injectSurface === "message"
-    && envHasValue(process.env.CODEMEM_INJECT_LOG_COUNTS, TRUTHY_VALUES);
   const recallLifecycle = createRecallLifecycle({
     createIdentity: promptPackIdentity,
     emptyQueryHash: hashPromptPackQuery(""),
     runPromptPackLedger,
-    logLine: recallCountsOnly ? errorLogLine : logLine,
+    logLine: resolveRecallLogger({ logPath, logLine, errorLogLine, injectSurface }),
     getPromptCounter: () => promptCounter,
     defaultSurface: injectSurface,
   });
