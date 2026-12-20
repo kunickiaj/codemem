@@ -188,17 +188,18 @@ function uniqueProjectIds(projects: ProjectScopeInventoryProject[]): string[] {
 	return [...new Set(projects.map((project) => project.workspace_identity))].sort();
 }
 
+/** Empty until something is selected, so the selection bar shows nothing until then. */
 function selectionStatusText(count: number): string {
-	if (count === 0) return "No Projects selected";
-	return `${count.toLocaleString()} ${count === 1 ? "Project" : "Projects"} selected`;
+	if (count === 0) return "";
+	return `${count.toLocaleString()} ${count === 1 ? "project" : "projects"} selected`;
 }
 
 function updateSelectionControls() {
 	const count = selectedProjectIds.size;
 	const shareSelected = el<HTMLButtonElement>("projectsShareSelected");
 	if (shareSelected) {
-		shareSelected.textContent =
-			count === 0 ? "Add Teams or Identities" : `Add Teams or Identities (${count})`;
+		shareSelected.textContent = "Add Teams or Identities";
+		shareSelected.hidden = count === 0;
 		shareSelected.disabled =
 			count === 0 || !projectShareInventoryReady || !recipientPolicyIntentReady;
 		shareSelected.classList.add("project-selection-target");

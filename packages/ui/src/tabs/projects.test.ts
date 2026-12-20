@@ -190,7 +190,7 @@ function reviewItem(
 		requiresDecisionInput: false,
 	};
 	return {
-		conditionCode: "suggest_local_identity",
+		conditionCode: "suggest_team_candidate",
 		finding: "Older project sharing needs a decision.",
 		options: [
 			{
@@ -514,18 +514,18 @@ function projectsRecipientPolicyReviewSurfaceTests(): void {
 
 		const surface = document.querySelector(".recipient-policy-review");
 		expect(surface?.textContent).toContain("Sharing review 1");
-		expect(surface?.textContent).toContain("Not recorded");
+		expect(surface?.textContent).not.toContain("Not recorded");
 		expect(surface?.textContent).toContain("Blocked repairs 1");
 		expect(surface?.textContent).not.toContain("Preserved legacy continuity");
 		expect(surface?.textContent).not.toContain("preserved legacy findings");
 		const reviewCopy = surface?.querySelector(".recipient-policy-review-decisions")?.textContent;
-		expect(reviewCopy).toContain("Suggested: Keep current setup unchanged");
+		expect(reviewCopy).not.toContain("Suggested:");
 		expect(
 			surface?.querySelector<HTMLDivElement>("[id^='recipient-policy-details-']")?.hidden,
 		).toBe(true);
 		expect(reviewCopy).not.toContain("Action is required");
 		expect(surface?.textContent).toContain("Owner: Project owner");
-		expect(surface?.querySelectorAll("button")).toHaveLength(6);
+		expect(surface?.querySelectorAll("button")).toHaveLength(5);
 		expect(surface?.textContent).toContain("Repair Project identity…");
 		expect(
 			document.querySelectorAll(
@@ -534,6 +534,27 @@ function projectsRecipientPolicyReviewSurfaceTests(): void {
 		).toHaveLength(1);
 		expect(buttonNamed("Apply")).toBeDefined();
 		expect(document.querySelector(".recipient-policy-review-continuity")).toBeNull();
+	});
+
+	it("folds local Identity suggestions into the Projects card above the table", async () => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
+		vi.mocked(api.loadRecipientPolicyReview).mockResolvedValue(
+			recipientReview({ reviewItems: [reviewItem({ conditionCode: "suggest_local_identity" })] }),
+		);
+
+		await loadProjectsData();
+
+		expect(document.getElementById("recipientPolicyReviewMount")?.hidden).toBe(true);
+		expect(document.querySelector(".recipient-policy-review")).toBeNull();
+		const list = document.getElementById("projectsInventoryList");
+		const disclosure = list?.querySelector("details.recipient-policy-optional-details");
+		expect(disclosure?.querySelector("summary")?.textContent).toBe("1 optional sharing suggestion");
+		expect((disclosure as HTMLDetailsElement | null)?.open).toBe(false);
+		const table = list?.querySelector("table");
+		if (!disclosure || !table) throw new Error("disclosure or table missing");
+		expect(
+			disclosure.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
 	});
 
 	it("renders sharing-decision load errors", async () => {
@@ -602,7 +623,6 @@ function projectsRecipientPolicyGroupedResolutionTests(): void {
 		await loadProjectsData();
 
 		expect(document.querySelectorAll(".recipient-policy-review-item")).toHaveLength(1);
-		expect(document.body.textContent).toContain("2 worktrees");
 		expect(
 			document.querySelector<HTMLDivElement>("[id^='recipient-policy-details-']")?.hidden,
 		).toBe(true);
@@ -1779,7 +1799,7 @@ describe("Projects cached recipient presentation", () => {
 		await loadProjectsData();
 		const firstSurface = document.querySelector(".recipient-policy-review");
 		expect(firstSurface?.textContent).toContain("Sharing review 1");
-		expect(firstSurface?.textContent).toContain("Suggested: Keep current setup unchanged");
+		expect(firstSurface?.textContent).toContain("Older project sharing needs a decision.");
 
 		await loadProjectsData();
 
@@ -4131,10 +4151,11 @@ describe("Projects cached recipient presentation", () => {
 			?.click();
 
 		const shareSelected = document.getElementById("projectsShareSelected") as HTMLButtonElement;
-		expect(shareSelected.textContent).toBe("Add Teams or Identities (2)");
+		expect(shareSelected.textContent).toBe("Add Teams or Identities");
+		expect(shareSelected.hidden).toBe(false);
 		expect(shareSelected.disabled).toBe(false);
 		expect(document.getElementById("projectsSelectionStatus")?.textContent).toBe(
-			"2 Projects selected",
+			"2 projects selected",
 		);
 		shareSelected.click();
 
@@ -4172,7 +4193,7 @@ describe("Projects cached recipient presentation", () => {
 		await loadProjectsData();
 
 		expect(document.getElementById("projectsSelectionStatus")?.textContent).toBe(
-			"1 Project selected",
+			"1 project selected",
 		);
 		expect(
 			document.querySelector<HTMLInputElement>(
@@ -4242,9 +4263,8 @@ describe("Projects cached recipient presentation", () => {
 		});
 
 		expect(refresh).toHaveBeenCalled();
-		expect(document.getElementById("projectsSelectionStatus")?.textContent).toBe(
-			"No Projects selected",
-		);
+		expect(document.getElementById("projectsSelectionStatus")?.textContent).toBe("");
+		expect(document.getElementById("projectsShareSelected")?.hidden).toBe(true);
 	});
 
 	it("aggregates clustered recipients and shares all exact canonical identities", async () => {
@@ -4327,7 +4347,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 		clusterSelection?.click();
 		expect(document.getElementById("projectsSelectionStatus")?.textContent).toBe(
-			"2 Projects selected",
+			"2 projects selected",
 		);
 		action?.click();
 		expect(recipientPolicyManagement.openRecipientPolicyManagement).toHaveBeenCalledWith({
