@@ -47,6 +47,7 @@ const validationErrors = [
 	"payload must be an object",
 	"cwd must be string",
 	"project must be string",
+	"project_name_source must be string",
 	"started_at must be string",
 	"events must be a list",
 	"event must be an object",

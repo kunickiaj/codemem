@@ -92,6 +92,8 @@ export interface IngestPayload {
 	cwd?: string;
 	events?: Record<string, unknown>[];
 	project?: string;
+	/** "chosen" when the capture host took `project` from CODEMEM_PROJECT (ADR 0009). */
+	projectNameSource?: "chosen";
 	startedAt?: string;
 	sessionContext?: SessionContext;
 }

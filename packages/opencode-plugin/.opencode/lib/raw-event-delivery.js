@@ -41,6 +41,7 @@ const TERMINAL_VALIDATION_MESSAGES = new Set([
   "payload must be an object",
   "cwd must be string",
   "project must be string",
+  "project_name_source must be string",
   "started_at must be string",
   "events must be a list",
   "event must be an object",
@@ -151,7 +152,7 @@ const SPOOL_CONFLICT_BRANCHES = ["active_comparison", "rejected_comparison", "re
 const SPOOL_CONFLICT_REASONS = ["invalid_json", "invalid_shape", "field_mismatch", "identity_mismatch"];
 const SPOOL_CONFLICT_FIELDS = [
   "started_at", "host_generation", "capture_context", "session_stream_id", "session_id",
-  "stream_id", "opencode_session_id", "cwd", "project", "source", "event_type",
+  "stream_id", "opencode_session_id", "cwd", "project", "project_name_source", "source", "event_type",
   "payload", "payload.timestamp", "payload._adapter", "payload._adapter.ts", "payload._raw_spooled", "payload.args",
 ];
 

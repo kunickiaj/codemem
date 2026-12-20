@@ -124,6 +124,7 @@ const CONFLICT_FIELDS = {
   opencode_session_id: true,
   cwd: true,
   project: true,
+  project_name_source: true,
   source: true,
   event_type: true,
   payload: { timestamp: true, _adapter: { ts: true }, _raw_spooled: true, args: true },
@@ -158,7 +159,9 @@ const changedConflictFields = (existing, incoming, schema = CONFLICT_FIELDS, pre
 const RUNTIME_CONTEXT_FIELDS = ["cwd", "project", "started_at"];
 const hasRuntimeContext = (event) => RUNTIME_CONTEXT_FIELDS.every((key) =>
   Object.hasOwn(event, key) && (event[key] === null || typeof event[key] === "string"));
-const withoutRuntimeContext = ({ cwd: _cwd, project: _project, started_at: _started, ...event }) => event;
+const withoutRuntimeContext = ({
+  cwd: _cwd, project: _project, project_name_source: _source, started_at: _started, ...event
+}) => event;
 const differsOnlyInRuntimeContext = (left, right) =>
   hasRuntimeContext(left) && hasRuntimeContext(right)
   && isDeepStrictEqual(withoutRuntimeContext(left), withoutRuntimeContext(right));

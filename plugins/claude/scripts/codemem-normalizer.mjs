@@ -578,6 +578,13 @@ function resolveHookProject(cwd, payloadProject) {
 	return payloadLabel ?? null;
 }
 /**
+* The envelope field that records a Project name taken from CODEMEM_PROJECT, which
+* `resolveHookProject` prefers over every other source. Empty when the name came from elsewhere.
+*/
+function hookProjectNameSource() {
+	return normalizeProjectLabel(process.env.CODEMEM_PROJECT) ? { project_name_source: "chosen" } : {};
+}
+/**
 * Try to infer project from tool_input paths or transcript_path in a hook payload.
 */
 function resolveHookProjectFromPayloadPaths(hookPayload) {
@@ -824,6 +831,7 @@ function buildRawEventEnvelopeFromHook(hookPayload, options) {
 		ts_wall_ms: isoToWallMs(ts),
 		cwd,
 		project,
+		...hookProjectNameSource(),
 		started_at: hookEventName === "SessionStart" ? ts : null
 	};
 }
@@ -852,4 +860,4 @@ function buildIngestPayloadFromHook(hookPayload, options) {
 		}
 	};
 }
-export { CLAUDE_EVENT_ID_ALGO, MAPPABLE_CLAUDE_HOOK_EVENTS, TRUSTED_HOOK_MAPPER_OPTIONS, buildIngestPayloadFromHook, buildRawEventEnvelopeFromHook, extractFromTranscript, mapClaudeHookPayload, normalizeProjectLabel, resolveHookProject, resolveProject as resolveProjectFromDirectory };
+export { CLAUDE_EVENT_ID_ALGO, MAPPABLE_CLAUDE_HOOK_EVENTS, TRUSTED_HOOK_MAPPER_OPTIONS, buildIngestPayloadFromHook, buildRawEventEnvelopeFromHook, extractFromTranscript, hookProjectNameSource, mapClaudeHookPayload, normalizeProjectLabel, resolveHookProject, resolveProject as resolveProjectFromDirectory };

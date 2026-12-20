@@ -486,6 +486,13 @@ function resolveHookProject(cwd, payloadProject) {
 	return payloadLabel ?? null;
 }
 /**
+* The envelope field that records a Project name taken from CODEMEM_PROJECT, which
+* `resolveHookProject` prefers over every other source. Empty when the name came from elsewhere.
+*/
+function hookProjectNameSource() {
+	return normalizeProjectLabel(process.env.CODEMEM_PROJECT) ? { project_name_source: "chosen" } : {};
+}
+/**
 * Read the transcript JSONL and return the last assistant message text + usage.
 * Returns [null, null] on any read or parse failure.
 *
@@ -705,6 +712,7 @@ function buildRawEventEnvelopeFromCodexHook(hookPayload, options) {
 		ts_wall_ms: isoToWallMs(ts),
 		cwd,
 		project,
+		...hookProjectNameSource(),
 		started_at: hookEventName === "SessionStart" ? ts : null
 	};
 }

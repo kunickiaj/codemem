@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import {
 	extractFromTranscript,
 	type HookMapperOptions,
+	hookProjectNameSource,
 	resolveHookProject,
 	TRUSTED_HOOK_MAPPER_OPTIONS,
 } from "./claude-hooks.js";
@@ -274,6 +275,7 @@ export interface CodexHookRawEventEnvelope {
 	ts_wall_ms: number;
 	cwd: string | null;
 	project: string | null;
+	project_name_source?: "chosen";
 	started_at: string | null;
 }
 
@@ -309,6 +311,7 @@ export function buildRawEventEnvelopeFromCodexHook(
 		ts_wall_ms: isoToWallMs(ts),
 		cwd,
 		project,
+		...hookProjectNameSource(),
 		started_at: hookEventName === "SessionStart" ? ts : null,
 	};
 }

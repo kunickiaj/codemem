@@ -951,6 +951,14 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 	)`);
 		},
 	},
+	{
+		id: 30,
+		name: "raw_event_session_project_name_source",
+		up(db) {
+			// "chosen" when the capture host's Project name came from CODEMEM_PROJECT (ADR 0009).
+			db.exec("ALTER TABLE raw_event_sessions ADD COLUMN project_name_source TEXT");
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

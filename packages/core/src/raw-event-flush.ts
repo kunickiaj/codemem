@@ -645,9 +645,14 @@ function resolveFlushSessionMetadata(
 	opts: FlushRawEventsOptions & { source: string },
 ) {
 	const meta = store.rawEventSessionMeta(opts.opencodeSessionId, opts.source);
+	const project = opts.project ?? (meta.project as string | null) ?? null;
+	// The recorded source describes the stream's name, so it does not carry to another one.
+	const chosen =
+		project !== null && project === meta.project && meta.project_name_source === "chosen";
 	return {
 		cwd: opts.cwd ?? (meta.cwd as string | null) ?? process.cwd(),
-		project: opts.project ?? (meta.project as string | null) ?? null,
+		project,
+		projectNameSource: chosen ? ("chosen" as const) : undefined,
 		startedAt: opts.startedAt ?? (meta.started_at as string | null) ?? null,
 		hostSessionId: String(meta.opencode_session_id ?? opts.opencodeSessionId),
 	};
@@ -671,11 +676,7 @@ export async function flushRawEvents(
 ): Promise<{ flushed: number; updatedState: number }> {
 	const source = (opts.source ?? "").trim().toLowerCase() || "opencode";
 	const opencodeSessionId = opts.opencodeSessionId.trim();
-	const { cwd, project, startedAt, hostSessionId } = resolveFlushSessionMetadata(store, {
-		...opts,
-		source,
-		opencodeSessionId,
-	});
+	const meta = resolveFlushSessionMetadata(store, { ...opts, source, opencodeSessionId });
 
 	const plan = planRawEventFlush(store, { ...opts, source, opencodeSessionId });
 	if (!plan) return { flushed: 0, updatedState: 0 };
@@ -720,7 +721,7 @@ export async function flushRawEvents(
 	if (result) return result;
 
 	const sessionContext = buildFlushSessionContext(events, {
-		opencodeSessionId: hostSessionId,
+		opencodeSessionId: meta.hostSessionId,
 		streamId: opencodeSessionId,
 		source,
 		startEventSeq,
@@ -747,9 +748,10 @@ export async function flushRawEvents(
 
 	// Build ingest payload
 	const payload: IngestPayload = {
-		cwd: cwd ?? undefined,
-		project: project ?? undefined,
-		startedAt: startedAt ?? new Date().toISOString(),
+		cwd: meta.cwd ?? undefined,
+		project: meta.project ?? undefined,
+		projectNameSource: meta.projectNameSource,
+		startedAt: meta.startedAt ?? new Date().toISOString(),
 		events,
 		sessionContext,
 	};
