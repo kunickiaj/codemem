@@ -73,6 +73,8 @@ import {
 	followsProjectRecords,
 	loadProjectSpaceRules,
 	type ProjectSpaceRules,
+	requestProjectSpaceRefresh,
+	settleArrivalRefusal,
 } from "./project-space-send.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -5674,9 +5676,10 @@ const arrivalRulesByBatch = new WeakMap<object, ProjectSpaceRules | null>();
 
 /**
  * With a coordinator, this device refuses a memory arriving in a Space that its own record for the
- * Project doesn't name, or with no record (ADR 0009 Decision 5). The refused op is not recorded,
- * so a later delivery under a matching record still applies, and the cursor moves past it like
- * any other skipped op. Unconfirmed records fail the op instead, which holds the cursor for a retry.
+ * Project doesn't name, or with no record (ADR 0009 Decision 5). The sender confirmed its records
+ * this pass, so the first refusal fails the op, holding the cursor, until this device's records
+ * are confirmed after it. Then the op is skipped unrecorded and the cursor moves past it.
+ * Unconfirmed records fail the op too.
  */
 function projectSpaceArrivalRefused(
 	db: Database,
@@ -5692,8 +5695,14 @@ function projectSpaceArrivalRefused(
 	}
 	const project = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project, kept);
 	const refusal = arrivalRefusal(rules, move?.scopeId ?? cleanText(op.scope_id), project);
-	if (refusal === "unconfirmed") throw new Error("project_space_records_unconfirmed");
-	return refusal === "unrecorded";
+	if (refusal === "unconfirmed") {
+		// A failed refresh left them unconfirmed, so the sender's retry asks for another.
+		requestProjectSpaceRefresh(db);
+		throw new Error("project_space_records_unconfirmed");
+	}
+	if (refusal !== "unrecorded" || !rules) return false;
+	settleArrivalRefusal(db, rules, op.op_id);
+	return true;
 }
 
 /**

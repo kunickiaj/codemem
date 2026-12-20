@@ -692,6 +692,7 @@ async function advanceProject(
 	p: Awaited<ReturnType<typeof projectPropagationFixture>>,
 	operationId: string,
 	recipient: ReturnType<typeof propagationDevice>,
+	options: { recordedBeforeJoin?: boolean } = {},
 ) {
 	const reconciled = await p.post(`/api/sync/project-invites/${operationId}/reconcile`, {});
 	expect(reconciled.status, await reconciled.clone().text()).toBe(200);
@@ -701,7 +702,14 @@ async function advanceProject(
 	}
 	// Devices read their Project records on every coordinator tick.
 	await refreshProjectRecords([recipient, p.a]);
-	const advanced = await p.post(`/api/sync/share-operations/${operationId}/advance`, {});
+	const advance = () => p.post(`/api/sync/share-operations/${operationId}/advance`, {});
+	if (options.recordedBeforeJoin) {
+		// A new member reads the Project's record only once it is in the Space. It holds the
+		// owner's memories until then, and refreshes its records while answering the push.
+		const held = await advance();
+		expect(await held.json()).toEqual({ error: "initial_sync_scope_incomplete" });
+	}
+	const advanced = await advance();
 	expect(advanced.status, await advanced.clone().text()).toBe(200);
 	// The invite creates the Space but no Project record, so nothing travels there until one exists.
 	await recordLifecycleProject(p, operationId, [recipient, p.a]);
@@ -893,7 +901,12 @@ it("completes mounted Project rejoin with an applied operation before ordinary B
 	assertAppliedProjectOperation(p);
 	const survivorInvite = await p.issue("Survivor");
 	await p.accept(survivorInvite.invite.encoded, c);
-	await advanceProject(p, survivorInvite.operation_id, c);
+	await advanceProject(p, survivorInvite.operation_id, c, { recordedBeforeJoin: true });
+	expect(
+		c.store.db
+			.prepare("SELECT 1 FROM memory_items WHERE title = ?")
+			.get("Eligible lifecycle operation"),
+	).toBeDefined();
 	for (const device of [b, c]) {
 		await device.run(() =>
 			refreshConfiguredScopeMembershipCache(device.store.db, device.config, {

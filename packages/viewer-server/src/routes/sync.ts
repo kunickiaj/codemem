@@ -211,6 +211,7 @@ import {
 	recordSyncTransferObservation,
 	refreshAuthorizedCoordinatorPeerTrust,
 	refreshConfiguredScopeMembershipCache,
+	refreshRequestedProjectSpaces,
 	rejectInboundScopeFailures,
 	removePeerFromThisDevice,
 	renameRecipientPolicyTeam,
@@ -4764,7 +4765,21 @@ function staleRowsForCleanupDiagnostics(store: MemoryStore, localDeviceId: strin
 	});
 }
 
-function finishProtocolPush(
+/**
+ * Applies a push. One that held an op until this device's records are confirmed after its refusal
+ * refreshes them before it answers, so the sender's next push is decided by records that new.
+ */
+async function finishProtocolPush(
+	c: Context,
+	store: MemoryStore,
+	input: Parameters<typeof writeProtocolPush>[2],
+) {
+	const response = writeProtocolPush(c, store, input);
+	await refreshRequestedProjectSpaces(store.db, { keysDir: syncKeysDir(), dbPath: store.dbPath });
+	return response;
+}
+
+function writeProtocolPush(
 	c: Context,
 	store: MemoryStore,
 	input: {

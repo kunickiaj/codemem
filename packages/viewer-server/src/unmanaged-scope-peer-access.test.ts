@@ -438,3 +438,22 @@ describe("a push naming a key stored here in a scope that never syncs", () => {
 		},
 	);
 });
+
+describe("a push this device holds until its Project records are confirmed again", () => {
+	it("refreshes the records before it answers, so the sender's retry is decided by them", async () => {
+		const op = memoryOp(SHARED_SCOPE, "newly-recorded-key", 1);
+		// The sender's records already put this Project in the shared Space. This device's do not.
+		op.payload_json = JSON.stringify({ ...JSON.parse(op.payload_json), project: "new-project" });
+
+		// The refusal comes after this device last confirmed its records.
+		vi.setSystemTime(Date.parse(NOW) + 1_000);
+		const response = await request("/v1/ops", { body: { sync_capability: "scoped", ops: [op] } });
+
+		expect(response).toMatchObject({
+			status: 200,
+			body: { applied: 0, errors: [`op ${op.op_id}: project_space_record_recheck`] },
+		});
+		const reads = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+		expect(reads.some((url) => url.startsWith(`${COORDINATOR_URL}/v1/project-spaces?`))).toBe(true);
+	});
+});

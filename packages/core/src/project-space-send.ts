@@ -43,6 +43,8 @@ export type ProjectSpaceRefusal = "unconfirmed" | "unrecorded";
 /** The records and confirmation one decision reads, loaded once for a page or a batch. */
 export interface ProjectSpaceRules {
 	confirmed: boolean;
+	/** When the oldest group's records were last confirmed, or null when any group is not. */
+	confirmedAt: string | null;
 	localDeviceId: string | null;
 	/** The Space the records put this Project in, or null without one or when groups disagree. */
 	recordFor(project: string): CachedProjectSpace | null;
@@ -90,13 +92,15 @@ export function loadProjectSpaceRules(
 	const localDeviceId =
 		(db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get() as string | undefined) ??
 		null;
+	const confirmations = authorities.map((authority) => projectSpaceCacheConfirmedAt(db, authority));
+	// One coordinator serves every group, so one unconfirmed group means it was not reached.
+	const confirmedAt = confirmations.every((at) => at !== null)
+		? ((confirmations as string[]).sort()[0] ?? null)
+		: null;
 	return {
-		// One coordinator serves every group, so one unconfirmed group means it was not reached.
-		confirmed:
-			authorities.length > 0 &&
-			authorities.every((authority) =>
-				confirmedRecently(projectSpaceCacheConfirmedAt(db, authority), config),
-			),
+		// The oldest group decides, and it must be recent enough to stand for the records now.
+		confirmed: confirmedAt !== null && confirmedRecently(confirmedAt, config),
+		confirmedAt,
 		localDeviceId,
 		recordFor(project) {
 			const found = groups.flatMap((records) => records.get(project) ?? []);
@@ -202,6 +206,70 @@ export function arrivalRefusal(
 	if (!rules.confirmed) return "unconfirmed";
 	const name = typeof project === "string" ? project.trim() : "";
 	return name && rules.recordFor(name)?.scopeId === scopeId?.trim() ? null : "unrecorded";
+}
+
+/** The error that holds a refused arrival until records confirmed after the refusal decide it. */
+export const PROJECT_SPACE_RECHECK_ERROR = "project_space_record_recheck";
+
+/**
+ * Per database, when each held arrival was first refused, or that its refusal is settled. A settled
+ * entry stays, so a replay that holds a newer arrival with it skips it again instead of holding it
+ * anew. Lost on restart, which only holds longer.
+ */
+const firstRefusals = new WeakMap<Database, Map<string, string>>();
+const SETTLED = "settled";
+const MAX_HELD_REFUSALS = 10_000;
+/** Databases that held an arrival since their records were last refreshed on request. */
+const refreshRequested = new WeakSet<Database>();
+
+/**
+ * Returns when this device may refuse an arrival for good: its records were confirmed after the
+ * arrival was first refused, so a sender whose records were newer than this device's has been
+ * caught up with. Before that it throws, which holds the op and its cursor, and asks for a refresh.
+ */
+export function settleArrivalRefusal(
+	db: Database,
+	rules: ProjectSpaceRules,
+	arrivalKey: string,
+): void {
+	let held = firstRefusals.get(db);
+	if (!held) {
+		held = new Map();
+		firstRefusals.set(db, held);
+	}
+	const firstRefusedAt = held.get(arrivalKey);
+	if (firstRefusedAt === SETTLED) return;
+	// A read stamped in the refusal's millisecond counts: the sender had to read its newer record
+	// and send the op in between, which takes longer than that.
+	if (firstRefusedAt && rules.confirmedAt && rules.confirmedAt >= firstRefusedAt) {
+		held.set(arrivalKey, SETTLED);
+		return;
+	}
+	if (!firstRefusedAt) {
+		// The oldest held arrival is dropped first, and is held again when it next arrives.
+		if (held.size >= MAX_HELD_REFUSALS) held.delete(held.keys().next().value as string);
+		held.set(arrivalKey, new Date().toISOString());
+	}
+	refreshRequested.add(db);
+	throw new Error(PROJECT_SPACE_RECHECK_ERROR);
+}
+
+/** Asks for a records refresh, as an arrival held on unconfirmed records does. */
+export function requestProjectSpaceRefresh(db: Database): void {
+	refreshRequested.add(db);
+}
+
+/**
+ * Refreshes the records when an arrival was held since the last such refresh, so the sender's
+ * retry is decided by records confirmed after the refusal. A failed refresh is recorded in the
+ * cache state and leaves the arrival held.
+ */
+export async function refreshRequestedProjectSpaces(
+	db: Database,
+	options: { keysDir?: string | null; dbPath?: string } = {},
+): Promise<void> {
+	if (!refreshRequested.delete(db)) return;
+	await refreshProjectSpacesForSync(db, options);
 }
 
 /**
