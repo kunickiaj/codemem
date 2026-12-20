@@ -49,10 +49,23 @@ Set the viewport to `1440x1050`, wait for rendering, then capture these states:
 - Feed in light theme: `docs-feed-light.png`
 - Feed with a memory's **Facts** button active, dark theme: `docs-memory-facts-dark.png`
 - Feed with a memory's **Facts** button active, light theme: `docs-memory-facts.png`
-- Projects, dark theme: `docs-projects-dark.png`
-- Projects, light theme: `docs-projects.png`
 
 CMux screenshots capture the viewport only; do not describe them as full-page captures. Do not capture the terminal or the full desktop.
+
+### Projects and Sharing Spaces
+
+The fixture has no coordinator and belongs to no Space, so the Projects tab hides its **Space** column and **Split Projects**, and Sharing has no Spaces. This helper replaces the Project records, Split Projects, and Spaces responses with fictional data and leaves every other request to the running fixture. Start the fixture as above, then pass its printed URL:
+
+```fish
+pnpm exec tsx --conditions source scripts/docs-project-records-screenshots.ts "http://127.0.0.1:<printed-port>"
+```
+
+It writes four files to `.tmp/docs-screenshots/` at `1440x1050`:
+
+- `docs-projects-dark.png` and `docs-projects.png`: Projects scrolled to the end of the page. The coordinator admin's records put `atlas-notes` in Personal and give `garden-api` no record, so its Space reads **This device only**. **Split Projects** lists `garden-api` with memories in Personal and Workshop team, a remote and an unknown remote, a suggested Space, and **Choose Space**.
+- `docs-sharing-spaces-dark.png` and `docs-sharing-spaces.png`: the Spaces list in Sharing. The Spaces are Personal (This device and Studio) and Workshop team (This device, Workshop, and Notebook), plus a **This device only** card. `atlas-notes` and `garden-api` carry the same memory counts as in the Projects images.
+
+After inspection, copy the files to `docs/images/`.
 
 ### Devices sync status
 
@@ -106,4 +119,4 @@ Open `http://127.0.0.1:18763/#devices`. This mode serves fictional read-only API
 
 ## Publish after review
 
-Inspect each temporary image before copying it to `docs/images/`. Confirm that it contains no private data or local paths, uses the intended theme and fixture content, has the fixed viewport, and carries the expected fixture state. Keep the Projects image framed as an informational review state: it has two Sharing review findings, no recipients, and no sync activity. For Devices, confirm that the fixture contains only Laptop, Studio, Workshop, and Notebook, that the overall state shows attention, and that the capture has no browser error or blocked-request overlay. The local Laptop row appears as **This device**.
+Inspect each temporary image before copying it to `docs/images/`. Confirm that it contains no private data or local paths, uses the intended theme and fixture content, has the fixed viewport, and carries the expected fixture state. Keep the Projects image framed as a coordinator admin's review state: it shows the **Space** column and one **Split Projects** item with **Choose Space**, no recipients, and no sync activity. For Sharing Spaces, confirm that `atlas-notes` and `garden-api` match the Projects image. For Devices, confirm that the fixture contains only Laptop, Studio, Workshop, and Notebook, that the overall state shows attention, and that the capture has no browser error or blocked-request overlay. The local Laptop row appears as **This device**.

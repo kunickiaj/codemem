@@ -228,11 +228,11 @@ The viewer checks status every five seconds while visible and focused. Health's 
   <img alt="Feed showing captured memories" src="images/docs-feed-light.png">
 </picture>
 
-Optionally, use **Projects** to review project-level information. This example uses synthetic fixture data: its two Sharing review findings are informational, show no recipients, and do not show a successful sharing or sync flow.
+Optionally, use **Projects** to review project-level information. This example uses synthetic fixture data with a fictional coordinator: the **Space** column, and one Project under **Split Projects** whose memories sit in two Spaces. It does not show a successful sharing or sync flow.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/docs-projects-dark.png">
-  <img alt="Projects view with fixture data" src="images/docs-projects.png">
+  <img alt="Projects view with fixture data: Split Projects lists garden-api in two Spaces, and the table shows each Project's Space" src="images/docs-projects.png">
 </picture>
 
 All screenshots use invented data. Maintainers can reproduce them with the [screenshot guide](docs-screenshots.md).

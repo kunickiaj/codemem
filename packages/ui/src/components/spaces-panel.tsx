@@ -16,7 +16,6 @@ export type SpacesPanelData = {
 	/** The name of the device-local Space, which depends on whether a coordinator is configured. */
 	localLabel: string;
 	localProjects: readonly SpaceProject[];
-	reviewProjects: readonly ProjectLabel[];
 };
 
 export type SpacesPanelState =
@@ -135,27 +134,6 @@ function LocalProjectsCard({
 	);
 }
 
-function SplitProjectsNotice({ projects }: { projects: readonly ProjectLabel[] }) {
-	if (!projects.length) return null;
-	return (
-		<div className="peer-card peer-card--padded recipient-policy-sharing-attention" role="note">
-			<strong>Projects in more than one Space</strong>
-			<p className="small">
-				Each Space's devices receive that Space's memories of these Projects. To keep a Project in
-				one Space, choose its Space in Projects on each device that wrote memories for it.
-			</p>
-			<LimitedChips
-				items={projects}
-				render={({ id, label }) => (
-					<Chip key={id} variant="tag">
-						{label}
-					</Chip>
-				)}
-			/>
-		</div>
-	);
-}
-
 function SpacesContent({ state, onRetry }: SpacesPanelProps) {
 	if (state.status === "loading") {
 		return (
@@ -176,10 +154,9 @@ function SpacesContent({ state, onRetry }: SpacesPanelProps) {
 			</div>
 		);
 	}
-	const { spaces, localLabel, localProjects, reviewProjects } = state.data;
+	const { spaces, localLabel, localProjects } = state.data;
 	return (
 		<>
-			<SplitProjectsNotice projects={reviewProjects} />
 			{spaces.length === 0 && <p className="small">This device is not in any Space yet.</p>}
 			<div className="recipient-policy-sharing-grid recipient-policy-sharing-responsive-grid">
 				{spaces.map((space) => (

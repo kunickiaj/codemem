@@ -10,7 +10,6 @@ const payload = {
 	spaces: [space],
 	localLabel: "Paired devices",
 	localProjects: [],
-	reviewProjects: [{ id: project.id, label: project.label }],
 };
 
 it("requests the Spaces list without caller filters", async () => {
@@ -28,7 +27,6 @@ it("accepts a device that is in no Space", async () => {
 		spaces: [],
 		localLabel: "This device only",
 		localProjects: [],
-		reviewProjects: [],
 	};
 	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(empty)));
 
@@ -41,7 +39,6 @@ it.each([
 	{ ...payload, spaces: [{ ...space, projects: [{ ...project, memoryCount: null }] }] },
 	{ ...payload, localLabel: undefined },
 	{ ...payload, localProjects: undefined },
-	{ ...payload, reviewProjects: [{ id: project.id }] },
 	null,
 ])("rejects a malformed response: %j", async (body) => {
 	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(body)));

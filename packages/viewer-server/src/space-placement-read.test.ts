@@ -28,7 +28,6 @@ const NO_PLACEMENT = {
 	spaces: [],
 	localLabel: "Paired devices",
 	localProjects: [],
-	reviewProjects: [],
 };
 
 let directory: string;
@@ -169,7 +168,6 @@ it("lists this device's Spaces with devices and Projects, ignoring caller-suppli
 		],
 		localLabel: "Paired devices",
 		localProjects: [],
-		reviewProjects: [],
 	});
 
 	addScope(store.db, HIDDEN, "Hidden Space");

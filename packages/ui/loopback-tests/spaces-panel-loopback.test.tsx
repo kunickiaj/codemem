@@ -159,9 +159,8 @@ describe("Spaces placement over a disposable loopback Viewer", () => {
 			"This device",
 			"Ledger · 1",
 		]);
-		const notice = panel()?.querySelector('[role="note"]');
-		expect(notice?.querySelector("strong")?.textContent).toBe("Projects in more than one Space");
-		expect(notice?.querySelector("span")?.textContent).toBe("Ledger");
+		// Split Projects in the Projects tab lists a Project in more than one Space, so this panel has no notice.
+		expect(panel()?.querySelector('[role="note"]')).toBeNull();
 		expect(panel()?.textContent).not.toMatch(
 			/Hidden|This device only|Paired devices|Could not load Spaces/,
 		);

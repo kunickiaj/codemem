@@ -18,7 +18,6 @@ const NO_SPACES = {
 	spaces: [],
 	localLabel: "Paired devices",
 	localProjects: [],
-	reviewProjects: [],
 };
 
 let db: Database.Database;
@@ -148,11 +147,10 @@ it("shows each Space's name, active devices and shared memories by Project", asy
 		],
 		localLabel: "Paired devices",
 		localProjects: [],
-		reviewProjects: [],
 	});
 });
 
-it("lists Projects split across Spaces and Projects kept on this device", async () => {
+it("lists Projects kept on this device apart from the Spaces", async () => {
 	scope(FIRST, "Personal Projects");
 	scope(SECOND, "My Devices");
 	const expectedPublicKey = await grant([FIRST, SECOND]);
@@ -163,7 +161,6 @@ it("lists Projects split across Spaces and Projects kept on this device", async 
 	memory("local-default", "sketchbook");
 
 	const panel = readSpacePlacementPanel(db, { deviceId: DEVICE, expectedPublicKey });
-	expect(panel.reviewProjects).toEqual([{ id: "chezmoi", label: "chezmoi" }]);
 	expect(panel.localProjects).toEqual([{ id: "sketchbook", label: "sketchbook", memoryCount: 1 }]);
 });
 
