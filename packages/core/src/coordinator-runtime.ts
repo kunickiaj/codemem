@@ -41,7 +41,6 @@ import {
 	storeAppliedRemovalSeq,
 } from "./peer-removal-check-state.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.js";
-import { spaceMigrationActive } from "./space-migration-selection.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES, type SyncFeature } from "./sync-capability.js";
@@ -301,11 +300,9 @@ export async function registerCoordinatorPresence(
 			sync_features: [
 				...coordinatorPresenceSyncFeatures(),
 				// The coordinator holds a record change while a member of an affected Space lacks it.
+				// A device no longer claims project_source_attachment_v2: it does not acknowledge
+				// Space moves, so the coordinator refuses a move that names it.
 				PROJECT_SPACE_RECORDS_FEATURE,
-				// Only a device that will actually acknowledge Space moves claims the capability.
-				...(config.spaceMigrationSelection || spaceMigrationActive(store.db, config)
-					? ["project_source_attachment_v2"]
-					: []),
 			],
 			// 0 until a complete lookup has covered every pairing and binding this device has now.
 			applied_removal_seq: readAppliedRemovalSeq(store.db),

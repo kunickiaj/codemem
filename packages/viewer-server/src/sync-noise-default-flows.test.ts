@@ -15,10 +15,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
 import {
 	installAuthoritativeLegacySourceHistory,
+	legacySourceTransportScopes,
 	pinLegacySourceTransport,
+	readLegacySourceHistoryState,
 } from "../../core/src/legacy-source-history-store.js";
 import { canonicalKeyId } from "../../core/src/retired-device-aliases.js";
-import { runTickOnce } from "../../core/src/sync-daemon.js";
+import { releaseSpaceMovePauses, runTickOnce } from "../../core/src/sync-daemon.js";
 import { getReplicationCursor, pruneReplicationOps } from "../../core/src/sync-replication.js";
 import { createSyncApp } from "./sync-app.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
@@ -116,7 +118,12 @@ type Fixture = Awaited<ReturnType<typeof defaultsFixture>>;
 const pauseGroup = "fixture-group";
 const pauseAuthority = "https://coordinator.invalid";
 
-function installFixtureHistory(f: Fixture, state: "prepared" | "cancelled" | "next prepared") {
+/** Installs the coordinator's history for the fixture move into `stores`, both by default. */
+function installFixtureHistory(
+	f: Fixture,
+	state: "prepared" | "cancelled" | "next prepared",
+	stores: readonly { db: Fixture["client"]["db"] }[] = [f.client, f.remote.store],
+) {
 	const initiatorKeyId = canonicalKeyId(f.remote.localPublicKey);
 	if (!initiatorKeyId) throw new Error("fixture key unavailable");
 	const request = { groupId: pauseGroup, sourceScopeId: SCOPE, nonce: "fixture-history" };
@@ -142,7 +149,7 @@ function installFixtureHistory(f: Fixture, state: "prepared" | "cancelled" | "ne
 			sourceGeneration: 2,
 			key: { ...entry.key, attemptId: "next-attempt", assignmentId: "next-assignment" },
 		});
-	for (const { db } of [f.client, f.remote.store])
+	for (const { db } of stores)
 		installAuthoritativeLegacySourceHistory(
 			db,
 			{
@@ -181,7 +188,7 @@ async function separateSyncOnce(f: Fixture) {
 	);
 }
 
-it("holds picked sources across flag-off CLI and daemon restarts until current history cancels", async () => {
+it("releases an upgraded device's paused Space, which syncs once the 0.51 peer releases its own", async () => {
 	const f = await defaultsFixture();
 	f.seed("client", "queued-client");
 	f.seed("remote", "queued-remote");
@@ -193,22 +200,31 @@ it("holds picked sources across flag-off CLI and daemon restarts until current h
 		pinLegacySourceTransport(db, pauseAuthority, pauseGroup, new Set([SCOPE]));
 	installFixtureHistory(f, "prepared");
 	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", undefined);
+	const exchanged = () => ({
+		remote: f.bodies("remote").some((row) => (row as { title: string }).title === "queued-client"),
+		client: f.bodies("client").some((row) => (row as { title: string }).title === "queued-remote"),
+	});
 	await separateSyncOnce(f);
 	await runTickOnce(f.client.dbPath, f.remote.peerKeysDir);
-	expect(f.bodies("remote")).not.toContainEqual(
-		expect.objectContaining({ title: "queued-client" }),
-	);
-	expect(f.bodies("client")).not.toContainEqual(
-		expect.objectContaining({ title: "queued-remote" }),
-	);
+	// The upgraded client drops the move it can no longer confirm, and nothing holds its Space.
+	expect(legacySourceTransportScopes(f.client.db)?.size ?? 0).toBe(0);
+	expect(readLegacySourceHistoryState(f.client.db, SCOPE).kind).toBe("installed");
+	// The peer still runs 0.51, so its own pause refuses the exchange.
+	expect(readLegacySourceHistoryState(f.remote.store.db, SCOPE).kind).toBe("prepared");
+	expect(exchanged()).toEqual({ remote: false, client: false });
 	expect(getReplicationCursor(f.client.db, f.remote.localDeviceId, SCOPE)).toEqual([null, null]);
-	expect(getReplicationCursor(f.client.db, f.remote.localDeviceId)[1]).toBeNull();
-	installFixtureHistory(f, "cancelled");
+	// Once the coordinator cancels the move, a 0.51 peer still pins the Space and serves it only to
+	// peers that pin it too, the same as it did for a 0.51 device with sync_space_migration off.
+	// An upgraded device reads no move history, so only the 0.51 peer installs the cancel.
+	installFixtureHistory(f, "cancelled", [f.remote.store]);
+	channel.requests.length = 0;
 	await separateSyncOnce(f);
-	expect(f.bodies("remote")).toContainEqual(expect.objectContaining({ title: "queued-client" }));
-	expect(f.bodies("client"), channel.requests.join(", ")).toContainEqual(
-		expect.objectContaining({ title: "queued-remote" }),
-	);
+	expect(channel.requests).toContain("POST /v1/ops 503");
+	expect(exchanged()).toEqual({ remote: false, client: false });
+	// The peer upgrades, which releases its pin, and the Space syncs both ways.
+	releaseSpaceMovePauses(f.remote.store.db);
+	await separateSyncOnce(f);
+	expect(exchanged(), channel.requests.join(", ")).toEqual({ remote: true, client: true });
 }, 30_000);
 
 it("does not apply or acknowledge a Noise snapshot admitted before the next durable pause", async () => {

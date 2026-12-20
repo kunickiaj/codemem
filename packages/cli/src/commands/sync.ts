@@ -28,6 +28,7 @@ import {
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
 	refreshConfiguredScopeMembershipCache,
+	releaseSpaceMovePauses,
 	rememberPeerProjectFilterManagement,
 	removePeerFromThisDevice,
 	resolveDbPath,
@@ -62,7 +63,6 @@ import {
 	formatSyncOnceResult,
 	type SyncLifecycleOptions,
 } from "./sync-helpers.js";
-import { buildSyncMigrationCommand } from "./sync-migration.js";
 import { buildSyncPairCommand } from "./sync-pair.js";
 import { buildSyncRejoinCommand } from "./sync-rejoin.js";
 import { approveRelayKeyCommand, relayKeysCommand } from "./sync-relay-keys.js";
@@ -309,6 +309,7 @@ async function prepareSyncOnce(
 	keysDir: string | undefined,
 	options: { json: boolean },
 ): Promise<void> {
+	releaseSpaceMovePauses(store.db, readCoordinatorSyncConfig().spaceMigrationSelection);
 	await refreshBeforeSyncOnce(store, keysDir, options);
 }
 
@@ -1078,8 +1079,6 @@ connectCmd.action(async (url: string, opts: SyncConnectOptions) => {
 });
 syncCommand.addCommand(connectCmd);
 syncCommand.addCommand(buildSyncRejoinCommand());
-
-syncCommand.addCommand(buildSyncMigrationCommand());
 
 // ---- Deprecation alias: sync coordinator → coordinator ----
 // Build a separate coordinator command tree for the sync alias (Commander

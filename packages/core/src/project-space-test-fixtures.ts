@@ -1,4 +1,15 @@
+import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import type { Database } from "./db.js";
+import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
+import {
+	installAuthoritativeLegacySourceHistory,
+	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
+	pinLegacySourceTransport,
+} from "./legacy-source-history-store.js";
+import {
+	getOrCreateOpaqueProjectAssignment,
+	persistPrivateProjectAssignment,
+} from "./opaque-project-assignment.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { authorityId } from "./scope-membership-cache.js";
 
@@ -50,5 +61,86 @@ export function confirmTestProjectSpaces(
 				request_nonce: nonce,
 			};
 		},
+	);
+}
+
+type TestSpaceMove = {
+	groupId: string;
+	sourceScopeId: string;
+	projectName: string;
+	deviceId: string;
+};
+
+/** Installs a 0.51 Space move as prepared, the state the coordinator's history first reports. */
+function installTestPreparedSpaceMove(db: Database, options: TestSpaceMove) {
+	const request = {
+		groupId: options.groupId,
+		sourceScopeId: options.sourceScopeId,
+		nonce: "fixture-history",
+	};
+	const install = (entries: LegacySourceHistoryEntry[]) =>
+		installAuthoritativeLegacySourceHistory(
+			db,
+			{
+				...request,
+				request_nonce: request.nonce,
+				version: 2,
+				complete: true,
+				sourceGeneration: entries.length,
+				entries,
+			},
+			request,
+		);
+	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
+	install([]);
+	const { key } = getOrCreateOpaqueProjectAssignment(db, {
+		...request,
+		projectName: options.projectName,
+	});
+	const prepared: LegacySourceHistoryEntry = {
+		key,
+		sourceGeneration: 1,
+		state: "prepared",
+		initiatorDeviceId: options.deviceId,
+		initiatorKeyId: EXPECTED_KEY_ID,
+		participantDeviceIds: [options.deviceId],
+		createsDestination: true,
+	};
+	install([prepared]);
+	return { install, key, prepared };
+}
+
+/**
+ * Installs a committed 0.51 Space move of `projectName` out of `sourceScopeId`, with this device
+ * (`deviceId`, holding the canonical test key) as its initiator. Returns the move's destination.
+ */
+export function installTestCommittedSpaceMove(db: Database, options: TestSpaceMove): string {
+	const { install, key, prepared } = installTestPreparedSpaceMove(db, options);
+	const named = persistPrivateProjectAssignment(db, key, {
+		localDeviceId: options.deviceId,
+		initiatorDeviceId: options.deviceId,
+		initiatorKeyId: EXPECTED_KEY_ID,
+		sourceGeneration: 1,
+		projectName: options.projectName,
+	});
+	if (!named) throw new Error("fixture Project name not installed");
+	install([{ ...prepared, state: "committed" }]);
+	return key.destinationScopeId;
+}
+
+/**
+ * Leaves the state a 0.51 device kept while a Space move waited for confirmations: the move
+ * prepared and the Space pinned to the move's transport, so its sync is paused.
+ */
+export function installTestPendingSpaceMove(
+	db: Database,
+	options: TestSpaceMove & { coordinatorId: string },
+): void {
+	installTestPreparedSpaceMove(db, options);
+	pinLegacySourceTransport(
+		db,
+		options.coordinatorId,
+		options.groupId,
+		new Set([options.sourceScopeId]),
 	);
 }

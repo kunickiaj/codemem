@@ -58,7 +58,6 @@ import {
 	crossScopeSnapshotContext,
 	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
-import { arrivalDestination } from "./space-migration-restamp.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import {
@@ -76,7 +75,6 @@ import {
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
 	type LegacySourceInboundWindow,
-	peerHoldsScopeAccess,
 	requireLegacyReceiptScopeAuthorization,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
@@ -1110,91 +1108,9 @@ function replaceSnapshotItems(
 	return embeddableApplied;
 }
 
-/** Applies an item that a move or an already moved Project copy takes. Otherwise returns the move plan. */
+/** Applies an item that a boundary move takes. Otherwise returns the move plan. */
 function applyRedirectedSnapshotItem(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
-	const moved = applyMoveSnapshotItem(target, item);
-	if (typeof moved === "number") return moved;
-	return applyFiledSnapshotItem(target, item) ?? moved;
-}
-
-/**
- * An item in an older Space's snapshot, from a device that hasn't moved, that belongs in a
- * Project this device moved: by its Project name, or by a copy already filed there. The sender
- * must be able to write that Project. A newer item then updates the filed copy rather than adding
- * a second one in the Space. An item without a filed copy takes the ordinary path, and the sweep
- * moves it. Returns null for that path, and the count of rows to embed otherwise.
- */
-function applyFiledSnapshotItem(
-	target: SnapshotTarget,
-	item: SyncMemorySnapshotItem,
-): number | null {
-	const deviceId = target.db
-		.prepare<[], string>("SELECT device_id FROM sync_device LIMIT 1")
-		.pluck()
-		.get();
-	if (!target.scopeId || !deviceId) return null;
-	const destination = arrivalDestination(
-		{ db: target.db, deviceId },
-		target.scopeId,
-		item.entity_id,
-		parseSnapshotPayload(item)?.project,
-	);
-	if (!destination) return null;
-	if (isProjectScopeWithdrawn(target.db, destination)) return 0;
-	const sender = target.verifiedSender;
-	const mayWrite = peerHoldsScopeAccess(
-		target.db,
-		destination,
-		sender?.deviceId ?? target.peerDeviceId,
-		sender?.pinnedFingerprint,
-	);
-	if (!mayWrite) return 0;
-	const filed = copiesInSyncScope(
-		target.d,
-		item.entity_id,
-		eq(schema.memoryItems.scope_id, destination),
-	);
-	if (!filed.length) return null;
-	if (snapshotMoveRetraction(target, item)) return 0;
-	if (!shouldReplaceExistingSnapshotRows(filed, item)) return 0;
-	const replacement = withStoredProject(target.db, item, filed[0]?.id);
-	target.result.deleted += deleteReplacedRows(
-		target.db,
-		filed.map((row) => row.id),
-	);
-	return addSnapshotItem(target, replacement, null, destination);
-}
-
-/**
- * A Space delete that retracts a move: the memory left the Space, and its copy filed in the
- * Project stays live. Replacing that copy would hide it and take the clock the author's
- * new-side write carries.
- */
-function snapshotMoveRetraction(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
-	if (item.op_type !== "delete") return false;
-	const payload = parseSnapshotPayload(item);
-	if (!payload) return false;
-	return snapshotDeletionEvidence(target.db, item, target.scopeId, payload).kind === "retracted";
-}
-
-/** An older sender can omit the Project name. The replaced copy then keeps naming it. */
-function withStoredProject(
-	db: Database,
-	item: SyncMemorySnapshotItem,
-	memoryId: number | undefined,
-): SyncMemorySnapshotItem {
-	const payload = parseSnapshotPayload(item);
-	if (!payload || memoryId === undefined) return item;
-	if (typeof payload.project === "string" && payload.project.trim()) return item;
-	const project = db
-		.prepare<[number], string | null>(
-			`SELECT COALESCE(m.project, s.project) FROM memory_items m
-			LEFT JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`,
-		)
-		.pluck()
-		.get(memoryId);
-	if (!project) return item;
-	return { ...item, payload_json: JSON.stringify({ ...payload, project }) };
+	return applyMoveSnapshotItem(target, item);
 }
 
 function resetHeldSnapshotCopies(

@@ -4,20 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
-import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
-import {
-	installAuthoritativeLegacySourceHistory,
-	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
-} from "./legacy-source-history-store.js";
-import {
-	getOrCreateOpaqueProjectAssignment,
-	persistPrivateProjectAssignment,
-} from "./opaque-project-assignment.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { applyProjectSpaceRefiles } from "./project-space-refile.js";
-import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import {
+	confirmTestProjectSpaces,
+	installTestCommittedSpaceMove,
+} from "./project-space-test-fixtures.js";
 import { listProjectSplitReviewItems } from "./project-split-review.js";
 import {
 	recordTestLocalIdentity,
@@ -248,7 +241,12 @@ describe("suggesting a Space for a review item", () => {
 
 describe("committed Space moves", () => {
 	it("suggests a record for the destination of a committed move", async () => {
-		const destination = await committedMove("garden");
+		const destination = installTestCommittedSpaceMove(db, {
+			groupId: GROUP,
+			sourceScopeId: SPACE_A,
+			projectName: "garden",
+			deviceId: LOCAL,
+		});
 		memories(2, { scope: destination });
 		memories(1, { scope: SPACE_A });
 
@@ -262,43 +260,3 @@ describe("committed Space moves", () => {
 		]);
 	});
 });
-
-/** Installs a committed move of `project` out of Space A, as its initiator. Returns the destination. */
-async function committedMove(project: string): Promise<string> {
-	const request = { groupId: GROUP, sourceScopeId: SPACE_A, nonce: "fixture-history" };
-	const install = (entries: LegacySourceHistoryEntry[]) =>
-		installAuthoritativeLegacySourceHistory(
-			db,
-			{
-				...request,
-				request_nonce: request.nonce,
-				version: 2,
-				complete: true,
-				sourceGeneration: entries.length,
-				entries,
-			},
-			request,
-		);
-	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
-	install([]);
-	const { key } = getOrCreateOpaqueProjectAssignment(db, { ...request, projectName: project });
-	const prepared: LegacySourceHistoryEntry = {
-		key,
-		sourceGeneration: 1,
-		state: "prepared",
-		initiatorDeviceId: LOCAL,
-		initiatorKeyId: EXPECTED_KEY_ID,
-		participantDeviceIds: [LOCAL],
-		createsDestination: true,
-	};
-	install([prepared]);
-	persistPrivateProjectAssignment(db, key, {
-		localDeviceId: LOCAL,
-		initiatorDeviceId: LOCAL,
-		initiatorKeyId: EXPECTED_KEY_ID,
-		sourceGeneration: 1,
-		projectName: project,
-	});
-	install([{ ...prepared, state: "committed" }]);
-	return key.destinationScopeId;
-}

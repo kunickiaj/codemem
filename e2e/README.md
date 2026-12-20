@@ -17,7 +17,6 @@ This directory holds the first local Docker/Compose-based E2E harness for sync s
 - project-moves scenario covering an older Team scope with three Projects and memories without a Project on four devices, one with a store upgraded from 0.49.1: after a restart, sync continues and no Project moves (`pnpm run e2e:project-moves`)
 
 Run `CODEMEM_E2E_PROJECT_MOVE_QUIESCENCE=1 pnpm run e2e:project-moves -- --json` for the named attachment rehearsal. It uses a prebuilt local peer image with the current sources on an internal Docker network. The runner checks that the four original containers exited and their listeners became unreachable. It prepares the named attachment before starting candidate senders, then checks signed ACKs and commit history, the exact destination membership, and the copies each device retained. This rehearsal does not certify a live fleet.
-- space-migration scenario covering the admin device moving one Project of an older Space into its own Project with `codemem sync migration plan` and `move` over an HTTPS coordinator, on four devices, one of which a pairing filter leaves out (`pnpm run e2e:space-migration`)
 - sharing-domain scenario covering Personal/Work/OSS boundaries and hostile/legacy peers
 - viewer-onboarding scenario covering ADR 0007 flows 1, 2 and 5 through the Viewer: sharing a Project with a teammate, adding a second device, and a teammate joining a Team on a new machine, plus a device approved from an older code receiving nothing (`pnpm run e2e:viewer-onboarding`)
 - bootstrap scenario plus dirty-local refusal validation

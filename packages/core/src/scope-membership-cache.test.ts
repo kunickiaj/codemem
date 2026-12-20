@@ -20,7 +20,7 @@ import {
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 	pinLegacySourceTransport,
 	readLegacySourceHistoryState,
-	stageLegacySourceHistoryRefresh,
+	releaseUncommittedLegacySourcePauses,
 } from "./legacy-source-history-store.js";
 import {
 	clearRecipientPolicyDenyOverlay,
@@ -511,27 +511,44 @@ it("recovers a pinned source with settings off only after current authenticated 
 		expect(historyState(fixture)).toEqual({ kind: "installed", generation: 1 });
 	}));
 
-it("keeps refreshing a Space that migration staged after migration is turned off", () =>
-	withSignedScope(async (fixture) => {
-		const { local, keysDir } = fixture;
-		const { groupId, sourceScopeId } = historyTarget;
-		const key = await prepareHistoryFixture(fixture);
-		// What a device that confirmed the move left behind, with no pin and no selection now.
-		stageLegacySourceHistoryRefresh(local, groupId, new Set([sourceScopeId]));
-		const config = readCoordinatorSyncConfig({
-			sync_coordinator_url: fixtureCoordinatorUrl,
-			sync_coordinator_group: groupId,
-			sync_boundary_migration: "off",
-		});
+it.each(["prepared", "committed"] as const)(
+	"reads no history for a released Space while the coordinator's move is %s",
+	(coordinatorState) =>
+		withSignedScope(async (fixture) => {
+			const { local, keysDir, fetch, request } = fixture;
+			const { groupId, sourceScopeId } = historyTarget;
+			await prepareHistoryFixture(fixture);
+			// What 0.51 left behind: the Space pinned and its prepared move installed.
+			pinLegacySourceTransport(local, fixtureCoordinatorUrl, groupId, new Set([sourceScopeId]));
+			const config = readCoordinatorSyncConfig({
+				sync_coordinator_url: fixtureCoordinatorUrl,
+				sync_coordinator_group: groupId,
+			});
+			await refreshConfiguredScopeMembershipCache(local, config, { keysDir });
+			expect(historyState(fixture)).toMatchObject({ kind: "prepared" });
+			releaseUncommittedLegacySourcePauses(local);
+			const historyReads: string[] = [];
+			fetch.mockImplementation(async (input, init) => {
+				const response = await request(input, init);
+				if (!isHistoryRequest(input)) return response;
+				historyReads.push(String(input));
+				const body = await response.json();
+				const entries = body.entries.map((entry: object) => ({
+					...entry,
+					state: coordinatorState,
+				}));
+				return Response.json({ ...body, entries });
+			});
 
-		await refreshConfiguredScopeMembershipCache(local, config, { keysDir, onlyIfStale: true });
+			await refreshConfiguredScopeMembershipCache(local, config, { keysDir });
 
-		expect(historyState(fixture)).toEqual({
-			kind: "prepared",
-			generation: 1,
-			attemptId: key.attemptId,
-		});
-	}));
+			expect(historyReads).toEqual([]);
+			expect(historyState(fixture)).toEqual({ kind: "installed", generation: 1 });
+			expect(
+				local.prepare("SELECT count(*) FROM legacy_source_cutoff_attempts").pluck().get(),
+			).toBe(0);
+		}),
+);
 
 describe("opted-in source history refresh", () => {
 	it("holds the exact selected group and sources before requesting installed history", () =>

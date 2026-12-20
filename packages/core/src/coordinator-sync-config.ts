@@ -7,11 +7,6 @@ export interface SpaceMigrationSelection {
 	readonly groupId: string;
 	readonly coordinatorUrl: string;
 	readonly sourceScopeIds: ReadonlySet<string>;
-	/**
-	 * Set for the Spaces this device belongs to when `sync_space_migration` is on. The device
-	 * then acknowledges each prepared move itself. A test fixture selection leaves it unset.
-	 */
-	readonly spaceMigration?: true;
 }
 
 function clean(value: unknown): string {
@@ -76,8 +71,6 @@ export interface CoordinatorSyncConfig {
 	syncAllowLegacyPlaintext: boolean;
 	syncProjectsInclude: string[];
 	syncProjectsExclude: string[];
-	/** `sync_space_migration: "on"`: take part in moving this device's Spaces into Projects. */
-	syncSpaceMigrationEnabled?: boolean;
 	syncOpsLimit: number;
 	/** Empty when no coordinator is configured, and when the configured URL is refused. */
 	syncCoordinatorUrl: string;
@@ -154,8 +147,6 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncAllowLegacyPlaintext: parseBoolOr(raw.sync_allow_legacy_plaintext, false),
 		syncProjectsInclude: parseStringList(raw.sync_projects_include),
 		syncProjectsExclude: parseStringList(raw.sync_projects_exclude),
-		syncSpaceMigrationEnabled:
-			!spaceMigrationSelection && clean(raw.sync_space_migration).toLowerCase() === "on",
 		syncOpsLimit: Math.max(1, Math.min(1000, parseIntOr(raw.sync_ops_limit, 500))),
 		syncCoordinatorUrl: syncCoordinatorUrlRefusal ? "" : configuredCoordinatorUrl,
 		syncCoordinatorUrlRefusal,

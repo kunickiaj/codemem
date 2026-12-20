@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import * as p from "@clack/prompts";
 import {
 	canonicalViewerDbPath,
-	clearLegacySourceTransportPins,
 	createGrantedRecallHost,
 	createLocalRecallHost,
 	createTurnHost,
@@ -20,9 +19,9 @@ import {
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
-	readSpaceMigrationSelection,
 	readViewerWriterLockOwner,
 	recordConfiguredCoordinatorHistory,
+	releaseSpaceMovePauses,
 	resolveCodememConfigPath,
 	resolveDbPath,
 	resolveKeyPaths,
@@ -1355,13 +1354,12 @@ async function openViewerStore(
 }
 
 /**
- * The Spaces a test fixture limits to its own transport. A Space migration selection names
- * every older Space this device is in, so it never narrows the listener or relay routes.
+ * The Spaces a test fixture limits to its own transport.
  */
 export function fixtureSourceScopeIds(
 	selection?: SpaceMigrationSelection,
 ): ReadonlySet<string> | undefined {
-	return selection && !selection.spaceMigration ? selection.sourceScopeIds : undefined;
+	return selection?.sourceScopeIds;
 }
 
 /**
@@ -1411,17 +1409,13 @@ export function syncListenerOptions(
 async function startupSyncConfig(config: Record<string, unknown>, store: MemoryStore) {
 	const read = readCoordinatorSyncConfig(config);
 	if (!read.syncEnabled) return read;
-	// A Space migration selects every older Space this device belongs to at startup.
-	const selection = read.spaceMigrationSelection ?? readSpaceMigrationSelection(store.db, read);
-	const syncConfig = selection ? { ...read, spaceMigrationSelection: selection } : read;
-	// Only a test fixture pins Spaces. Pins an earlier Space migration release left behind would
-	// keep this device's sync on relay and refuse Space snapshots.
-	if (!read.spaceMigrationSelection) clearLegacySourceTransportPins(store.db);
-	if (selection) {
-		// A restart must hold the selected Spaces before opening any sync transport.
-		holdSelectedSpaces(store.db, selection);
-	}
-	return syncConfig;
+	const selection = read.spaceMigrationSelection;
+	// Only a test fixture pins Spaces. The pins and pauses a 0.51 Space move left behind would
+	// keep this device's sync on relay and its moved Spaces paused, so release them first.
+	releaseSpaceMovePauses(store.db, selection);
+	// A restart must hold the selected Spaces before opening any sync transport.
+	if (selection) holdSelectedSpaces(store.db, selection);
+	return read;
 }
 
 /** Relay options for `serve`. Only a test fixture narrows relay to its Spaces. */
