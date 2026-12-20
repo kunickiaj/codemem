@@ -11,30 +11,26 @@ import { inventoryColumnCount, recordFor } from "./project-record-state";
 import {
 	detailFields,
 	firstScopeSelection,
-	identitySourceLabel,
 	isAssignable,
 	isPeerReceived,
-	latestLabel,
-	projectDomainLabel,
 	projectDomId,
 	relationshipLabel,
-	resolutionLabel,
 	scopeSummary,
-	warningCount,
 } from "./project-view";
 import { SpaceOptions } from "./SpaceOptions";
 
 interface ProjectRowDetailsProps {
 	callbacks: ProjectInventoryCallbacks;
 	confirmationActionRef: RefObject<HTMLButtonElement>;
+	/** The id the row's Show details button controls. */
+	detailsId: string;
 	model: ProjectInventoryProjectViewModel;
-	onOpenChange: (open: boolean) => void;
 	open: boolean;
 	selectRef: RefObject<HTMLSelectElement>;
 	view: ProjectsInventoryViewModel;
 }
 
-type DetailsContentProps = Omit<ProjectRowDetailsProps, "onOpenChange" | "open"> & {
+type DetailsContentProps = Omit<ProjectRowDetailsProps, "detailsId" | "open"> & {
 	currentAssignable: boolean;
 	scopeId: string;
 	setScopeId: (scopeId: string) => void;
@@ -84,57 +80,44 @@ function ProjectWorktrees({ model }: Pick<ProjectRowDetailsProps, "model">) {
 	);
 }
 
+function ProjectWarnings({ model }: Pick<ProjectRowDetailsProps, "model">) {
+	const messages = [
+		...new Set(
+			(model.project.guardrail_warnings ?? [])
+				.filter((warning) => warning.severity === "warning")
+				.map((warning) => warning.message),
+		),
+	];
+	if (messages.length === 0) return null;
+	return (
+		<ul className="settings-note project-attention-note project-warning-list">
+			{messages.map((message) => (
+				<li key={message}>{message}</li>
+			))}
+		</ul>
+	);
+}
+
+/** The details the row's cells don't already show, each once. Fields without a value are left out. */
 function ProjectDetailsOverview({ model, view }: Pick<ProjectRowDetailsProps, "model" | "view">) {
 	const { project } = model;
-	const peerReceived = isPeerReceived(project);
-	const warnings = (project.guardrail_warnings ?? []).filter(
-		(warning) => warning.severity === "warning",
-	);
+	const fields = detailFields(project, view).filter(([, value]) => value != null && value !== "");
 	return (
 		<>
-			<div className="project-inventory-domain">{projectDomainLabel(project, view)}</div>
-			<div className="project-inventory-meta">
-				{peerReceived ? "source-owned project" : resolutionLabel(project.resolution_reason)} ·{" "}
-				Project match source: {identitySourceLabel(project.identity_source)} · Latest recorded
-				session: {project.latest_session_at ? latestLabel(project.latest_session_at) : "Unknown"}
-			</div>
-			<div className="settings-note">
-				Projects can appear from recorded sessions or saved mappings even with no active memories. A
-				project name alone does not identify who created it or why it was recorded.
-			</div>
 			<ProjectSharingSummary model={model} />
 			<ProjectWorktrees model={model} />
-			{peerReceived ? (
-				<div className="settings-note">Read-only here. Change it on the source device.</div>
+			{isPeerReceived(project) ? (
+				<div className="settings-note">Edit on the source device.</div>
 			) : null}
-			{view.accessChangesAllowed ? null : (
-				<div className="settings-note">
-					Only a device that holds the coordinator admin secret can share this Project more widely.
-					Here you can keep it local-only.
-				</div>
-			)}
 			{project.identity_source === "unmapped" ? (
-				<div className="settings-note">
-					Stays on this device until it has a path, git remote, or workspace id.
-				</div>
+				<div className="settings-note">Sharing needs a path, Git remote, or workspace ID.</div>
 			) : null}
-			{project.suggested_scope_id && project.suggested_scope_id !== project.resolved_scope_id ? (
-				<div className="settings-note project-suggestion-note">
-					{project.suggestion_reason
-						? `Suggestion: ${project.suggestion_reason}`
-						: `Suggestion: assign this project to ${scopeSummary(project.suggested_scope_id, view)}.`}
-				</div>
-			) : null}
-			{warnings.length > 0 ? (
-				<div className="settings-note project-attention-note">
-					Sharing warnings: {warnings.map((warning) => warning.message).join(" ")}
-				</div>
-			) : null}
+			<ProjectWarnings model={model} />
 			<dl className="project-detail-grid">
-				{detailFields(project, view).map(([label, value]) => (
+				{fields.map(([label, value]) => (
 					<div className="project-detail-pair" key={label}>
 						<dt>{label}</dt>
-						<dd>{value == null || value === "" ? "—" : String(value)}</dd>
+						<dd>{String(value)}</dd>
 					</div>
 				))}
 			</dl>
@@ -289,20 +272,17 @@ function ForgetConfirmation({
 }: Pick<DetailsContentProps, "callbacks" | "confirmationActionRef" | "model">) {
 	const confirmation = model.pendingForgetConfirmation;
 	if (!confirmation) return null;
-	const localLabel = confirmation.localOwnedMemoryCount === 1 ? "memory" : "memories";
-	const peerLabel = confirmation.peerOwnedMemoryCount === 1 ? "memory" : "memories";
+	const local = confirmation.localOwnedMemoryCount;
+	const peer = confirmation.peerOwnedMemoryCount;
+	const localText = `${local.toLocaleString()} local ${local === 1 ? "memory" : "memories"}`;
+	const peerText =
+		peer === 1
+			? "1 memory from another device is excluded"
+			: `${peer.toLocaleString()} memories from other devices are excluded`;
 	return (
 		<div className="settings-note project-guardrail-confirmation" role="alert">
-			<strong>Confirm project memory cleanup.</strong>
-			<p>
-				{confirmation.localOwnedMemoryCount.toLocaleString()} locally owned {localLabel} will be
-				forgotten. {confirmation.peerOwnedMemoryCount.toLocaleString()} peer-owned {peerLabel} will
-				be left unchanged.
-			</p>
-			<p>
-				Use this only to clean up wrongly attributed local project inventory; it forgets actual
-				local memories on this device.
-			</p>
+			<strong>Forget local memories?</strong>
+			<p>{`This deletes ${localText} from this device. ${peerText}.`}</p>
 			<button
 				className="settings-button danger"
 				onClick={() =>
@@ -311,7 +291,7 @@ function ForgetConfirmation({
 				ref={confirmationActionRef}
 				type="button"
 			>
-				I understand, forget local memories
+				Forget local memories
 			</button>
 			<button
 				className="settings-button"
@@ -368,9 +348,8 @@ function ProjectDetailsActions(props: DetailsContentProps) {
 }
 
 export function ProjectRowDetails(props: ProjectRowDetailsProps) {
-	const { model, onOpenChange, open, view } = props;
+	const { detailsId, model, open, view } = props;
 	const { project } = model;
-	const assignable = isAssignable(project);
 	const [scopeId, setScopeId] = useState(() =>
 		firstScopeSelection(project, model.draftScopeId, view),
 	);
@@ -381,19 +360,9 @@ export function ProjectRowDetails(props: ProjectRowDetailsProps) {
 		group.scopes.some((scope) => scope.scope_id === project.resolved_scope_id),
 	);
 	return (
-		<tr className="project-inventory-details-row">
+		<tr className="project-inventory-details-row" hidden={!open}>
 			<td className="project-inventory-details-cell" colSpan={inventoryColumnCount()}>
-				<details
-					className="project-inventory-details"
-					onToggle={(event) => onOpenChange(event.currentTarget.open)}
-					open={open}
-				>
-					<summary data-project-focus-key={`admin:${assignable}:${project.workspace_identity}`}>
-						<span>Details</span>
-						{warningCount(project) > 0 ? (
-							<span className="badge badge-offline">Warnings · {warningCount(project)}</span>
-						) : null}
-					</summary>
+				<div className="project-inventory-details" id={detailsId}>
 					<div className="project-inventory-details-body">
 						<ProjectDetailsOverview model={model} view={view} />
 						<ProjectDetailsActions
@@ -403,7 +372,7 @@ export function ProjectRowDetails(props: ProjectRowDetailsProps) {
 							setScopeId={setScopeId}
 						/>
 					</div>
-				</details>
+				</div>
 			</td>
 		</tr>
 	);

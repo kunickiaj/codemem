@@ -88,7 +88,7 @@ it.each([true, false])(
 			render(<RecipientSummary available={available} recipients={recipients} />, document.body),
 		);
 		// Assert
-		expect(document.body.textContent).toBe(available ? "None added" : "Unavailable");
+		expect(document.body.textContent).toBe(available ? "None" : "Unavailable");
 		expect(document.body.textContent).not.toContain("Not shared");
 	},
 );

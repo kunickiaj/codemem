@@ -718,34 +718,37 @@ async function findRepairTarget(
 	}
 }
 
+/** The show/hide button in a Project or group row's own header. */
+function rowDetailsToggle(row: Element | null | undefined): HTMLButtonElement | null {
+	return (
+		row?.querySelector<HTMLButtonElement>(
+			":scope > .project-inventory-row-header .project-details-toggle",
+		) ?? null
+	);
+}
+
+function openRowDisclosure(toggle: HTMLButtonElement | null): void {
+	if (toggle && toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+}
+
 function focusProjectAdministration(projectIdentity: string): boolean {
 	const row = [...document.querySelectorAll<HTMLElement>("[data-project-workspace-identity]")].find(
 		(candidate) =>
 			candidate.dataset.projectWorkspaceIdentity === projectIdentity &&
 			candidate.dataset.projectRepairable === "true",
 	);
-	if (!row) return false;
-	const details = row.querySelector<HTMLDetailsElement>(".project-inventory-details");
-	if (!details) return false;
+	const toggle = rowDetailsToggle(row);
+	if (!row || !toggle) return false;
 	const clusterKey = row.dataset.projectClusterKey;
 	const cluster = clusterKey
 		? [...document.querySelectorAll<HTMLElement>(".project-inventory-cluster")].find(
 				(candidate) => candidate.dataset.projectClusterKey === clusterKey,
 			)
 		: null;
-	const clusterDetails = cluster?.querySelector<HTMLDetailsElement>(
-		":scope > .project-inventory-cluster-details-row .project-inventory-details",
-	);
-	if (clusterDetails) {
-		clusterDetails.open = true;
-		const clusterKey = cluster?.dataset.projectClusterKey;
-		if (clusterKey) openProjectClusters.add(clusterKey);
-	}
-	details.open = true;
-	const rowKey = row.dataset.projectRowKey;
-	if (rowKey) openProjectDetails.add(rowKey);
-	details.scrollIntoView?.({ block: "center", behavior: "smooth" });
-	details.querySelector<HTMLElement>("summary")?.focus();
+	openRowDisclosure(rowDetailsToggle(cluster));
+	openRowDisclosure(toggle);
+	row.scrollIntoView?.({ block: "center", behavior: "smooth" });
+	toggle.focus();
 	return true;
 }
 

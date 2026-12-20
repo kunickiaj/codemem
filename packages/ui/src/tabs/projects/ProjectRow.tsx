@@ -33,7 +33,7 @@ export function RecipientSummary({
 }) {
 	if (!available) return <span className="project-recipient-status tertiary">Unavailable</span>;
 	if (recipients.length === 0)
-		return <span className="project-recipient-status tertiary">None added</span>;
+		return <span className="project-recipient-status tertiary">None</span>;
 	const visible = cluster ? recipients : recipients.slice(0, 2);
 	const remaining = recipients.length - visible.length;
 	return (
@@ -70,22 +70,25 @@ interface ProjectRowProps {
 }
 
 type ProjectRowHeaderProps = ProjectRowProps & {
+	detailsId: string;
 	detailsOpen: boolean;
 	onOpenDetails: () => void;
 	onToggleDetails: () => void;
 	titleId: string;
 };
 
-/**
- * Pointer and speech-input control for a row's disclosure. The disclosure's own summary
- * stays the keyboard stop, so this duplicate is named but left out of the tab order.
- */
+/** A row's one control for its disclosure, in the tab order with the rest of the row. */
 export function ProjectDetailsToggle({
+	controls,
+	focusKey,
 	label,
 	onToggle,
 	open,
 }: {
-	/** What the disclosure holds and for which row, such as "details for api". */
+	/** The id of the panel the button shows and hides. */
+	controls: string;
+	focusKey?: string;
+	/** What the panel holds and for which row, such as "details for api". */
 	label: string;
 	onToggle: () => void;
 	open: boolean;
@@ -93,12 +96,13 @@ export function ProjectDetailsToggle({
 	const name = `${open ? "Hide" : "Show"} ${label}`;
 	return (
 		<button
+			aria-controls={controls}
 			aria-expanded={open}
 			aria-label={name}
 			className="project-details-toggle"
 			data-open={String(open)}
+			data-project-focus-key={focusKey}
 			onClick={onToggle}
-			tabIndex={-1}
 			title={name}
 			type="button"
 		/>
@@ -137,6 +141,7 @@ function ProjectRowStats({
 
 function ProjectRowActions({
 	callbacks,
+	detailsId,
 	detailsOpen,
 	model,
 	onOpenDetails,
@@ -175,6 +180,8 @@ function ProjectRowActions({
 				/>
 			) : null}
 			<ProjectDetailsToggle
+				controls={detailsId}
+				focusKey={`admin:${isAssignable(project)}:${project.workspace_identity}`}
 				label={`details for ${project.display_project}`}
 				onToggle={onToggleDetails}
 				open={detailsOpen}
@@ -264,6 +271,7 @@ export function ProjectRow({
 		queueMicrotask(() => selectRef.current?.focus());
 	};
 	const titleId = projectDomId("project-title", model.detailKey);
+	const detailsId = projectDomId("project-details", model.detailKey);
 	return (
 		<tbody
 			aria-labelledby={titleId}
@@ -276,6 +284,7 @@ export function ProjectRow({
 				callbacks={callbacks}
 				child={child}
 				clusterProjectName={clusterProjectName}
+				detailsId={detailsId}
 				detailsOpen={open}
 				model={model}
 				onOpenDetails={openDetails}
@@ -286,8 +295,8 @@ export function ProjectRow({
 			<ProjectRowDetails
 				callbacks={callbacks}
 				confirmationActionRef={confirmationActionRef}
+				detailsId={detailsId}
 				model={model}
-				onOpenChange={setDetailsOpen}
 				open={open}
 				selectRef={selectRef}
 				view={view}

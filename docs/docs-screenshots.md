@@ -62,7 +62,7 @@ pnpm exec tsx --conditions source scripts/docs-project-records-screenshots.ts "h
 
 It writes four files to `.tmp/docs-screenshots/` at `1440x1050`:
 
-- `docs-projects-dark.png` and `docs-projects.png`: Projects scrolled to the end of the page. The coordinator admin's records put `atlas-notes` in Personal and give `garden-api` no record, so its Space reads **This device only**. **Split Projects** lists `garden-api` with memories in Personal and Workshop team, a remote and an unknown remote, a suggested Space, and **Choose Space**.
+- `docs-projects-dark.png` and `docs-projects.png`: Projects scrolled to the end of the page. The coordinator admin's records put `atlas-notes` in Personal and give `garden-api` no record, so its Space reads **This device only**. Each Space name is the admin's Choose Space control. **Split Projects** lists `garden-api` with memories in Personal and Workshop team, a suggested Space, **Choose Space**, and collapsed **Remote details** that count one memory without a Git remote. The fixture's local Identity suggestions sit collapsed under one line above the table.
 - `docs-sharing-spaces-dark.png` and `docs-sharing-spaces.png`: the Spaces list in Sharing. The Spaces are Personal (This device and Studio) and Workshop team (This device, Workshop, and Notebook), plus a **This device only** card. `atlas-notes` and `garden-api` carry the same memory counts as in the Projects images.
 
 After inspection, copy the files to `docs/images/`.

@@ -28,6 +28,15 @@ describe("project-first navigation layout", () => {
 		expect(html).toMatch(/<div id="recipientPolicyReviewMount" hidden><\/div>/);
 	});
 
+	it("names the Projects search box and starts with an empty selection bar", () => {
+		const doc = new DOMParser().parseFromString(html, "text/html");
+		const search = doc.getElementById("projectsSearch");
+		expect(search?.getAttribute("aria-label")).toBe("Search projects");
+		expect(search?.getAttribute("placeholder")).toBe("Search by name, path, or Git remote");
+		expect(doc.getElementById("projectsSelectionStatus")?.textContent).toBe("");
+		expect(doc.getElementById("projectsShareSelected")?.hasAttribute("hidden")).toBe(true);
+	});
+
 	it("orders the visible navigation with Sharing before Advanced", () => {
 		const navigation = html.slice(
 			html.indexOf('<nav class="tab-bar"'),

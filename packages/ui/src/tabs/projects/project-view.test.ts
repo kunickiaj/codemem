@@ -1,8 +1,9 @@
 // @vitest-environment node
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectScopeInventoryProject } from "../../lib/api/sync";
 import type { ProjectsInventoryViewModel } from "../projects-inventory-model";
+import { projectRecordsState, spaceLabel } from "./project-record-state";
 import {
 	firstScopeSelection,
 	projectDomId,
@@ -144,5 +145,41 @@ describe("project heading", () => {
 		);
 
 		expect(heading.title).toBe("shared:default");
+	});
+});
+
+describe("the device-local Space's name", () => {
+	// The server names it for its own coordinator check, so it can say Paired devices while the
+	// record listing reports a coordinator and the Space column shows.
+	const serverNamed = {
+		scopeLabels: { "local-default": "Paired devices" },
+		scopeGroups: [
+			{ label: null, scopes: [{ label: "Paired devices", scope_id: "local-default" }] },
+		],
+	} as unknown as ProjectsInventoryViewModel;
+
+	afterEach(() => {
+		projectRecordsState.value = { status: "loading" };
+	});
+
+	it("matches the Space column in a row's details when the records report a coordinator", () => {
+		projectRecordsState.value = {
+			status: "ready",
+			admin: true,
+			stale: false,
+			list: { records: [], scopes: [] },
+		};
+
+		const column = spaceLabel("local-default", serverNamed.scopeLabels);
+		expect(column).toBe("This device only");
+		expect(scopeSummary("local-default", serverNamed)).toBe(column);
+		expect(scopeSummary("local-default", { ...serverNamed, scopeLabels: {} })).toBe(column);
+	});
+
+	it("keeps the server's name without a coordinator", () => {
+		projectRecordsState.value = { status: "none" };
+
+		expect(scopeSummary("local-default", serverNamed)).toBe("Paired devices");
+		expect(spaceLabel("local-default", serverNamed.scopeLabels)).toBe("Paired devices");
 	});
 });

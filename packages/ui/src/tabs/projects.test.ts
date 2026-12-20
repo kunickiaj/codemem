@@ -325,6 +325,30 @@ async function flushAsyncWork() {
 	}
 }
 
+/** A Project or group row's own show/hide button. */
+function rowToggle(row: Element | null | undefined): HTMLButtonElement | null {
+	return (
+		row?.querySelector<HTMLButtonElement>(
+			":scope > .project-inventory-row-header .project-details-toggle",
+		) ?? null
+	);
+}
+
+/** Whether a row's details panel, or a group's Space assignment, is shown. */
+function panelOpen(panel: Element | null | undefined): boolean | undefined {
+	if (!panel) return undefined;
+	return panel.closest<HTMLElement>("tr")?.hidden === false;
+}
+
+/** A row's details panel, not the panels of a group's entries. */
+function rowPanel(row: Element | null | undefined): HTMLElement | null {
+	return (
+		row?.querySelector<HTMLElement>(
+			":scope > .project-inventory-details-row .project-inventory-details",
+		) ?? null
+	);
+}
+
 function buttonNamed(name: string, root: ParentNode = document): HTMLButtonElement | undefined {
 	return [...root.querySelectorAll<HTMLButtonElement>("button")].find(
 		(button) => button.textContent?.trim() === name,
@@ -921,7 +945,7 @@ describe("Projects inventory provenance", () => {
 		expect(text).not.toContain("fixture-password");
 	});
 
-	it("shows recorded provenance for unfamiliar projects without inferring their origin", async () => {
+	it("shows each detail the row doesn't already show, once, and leaves out empty ones", async () => {
 		const unfamiliar = project({
 			display_project: "probe1",
 			project: "probe1",
@@ -942,14 +966,24 @@ describe("Projects inventory provenance", () => {
 				field.querySelector("dd")?.textContent,
 			]),
 		);
-		expect(fields.get("Project")).toBe("probe1");
 		expect(fields.get("Project match source")).toBe("cwd");
 		expect(fields.get("Recorded workspace path")).toBe("/workspace/probe1");
-		expect(fields.get("Recorded sessions")).toBe("0");
-		expect(fields.get("Active memories")).toBe("0");
 		expect(fields.get("Latest recorded session")).toBe("Unknown");
-		expect(details?.textContent).toContain("saved mappings even with no active memories");
-		expect(details?.textContent).toContain("does not identify who created it");
+		// The row's cells already show the Project, its sessions and its memories.
+		expect(fields.has("Project")).toBe(false);
+		expect(fields.has("Recorded sessions")).toBe(false);
+		expect(fields.has("Active memories")).toBe(false);
+		// A field without a value is left out instead of showing a dash.
+		expect(fields.has("Git remote")).toBe(false);
+		expect([...fields.values()]).not.toContain("—");
+		const labels = [...(details?.querySelectorAll("dt") ?? [])].map((term) => term.textContent);
+		expect(new Set(labels).size).toBe(labels.length);
+		expect(details?.textContent).not.toContain("saved mappings even with no active memories");
+		expect(details?.textContent).not.toContain("does not identify who created it");
+		expect(details?.textContent).not.toContain("Project match source:");
+		expect(details?.textContent).not.toContain("Suggestion:");
+		expect(details?.textContent).not.toContain("coordinator admin secret");
+		expect(details?.querySelector(".project-inventory-domain")).toBeNull();
 		expect(details?.textContent).not.toContain("synthetic");
 	});
 });
@@ -1022,9 +1056,11 @@ function projectsInventoryTablePresentationTests(): void {
 			'button[aria-label="More actions for codemem"]',
 		);
 		if (!menuTrigger) throw new Error("project menu trigger missing");
-		const details = row.querySelector("details");
-		expect(details?.open).toBe(false);
-		expect(details?.querySelector(":scope > summary")?.textContent).toBe("Details");
+		const details = rowPanel(row);
+		const detailsToggle = rowToggle(row);
+		expect(panelOpen(details)).toBe(false);
+		expect(row.querySelector("summary")).toBeNull();
+		expect(detailsToggle?.getAttribute("aria-controls")).toBe(details?.id);
 		expect(details?.querySelector(".project-inventory-details-body")).not.toBeNull();
 		expect(details?.textContent).toContain("/workspace/codemem");
 		expect(details?.textContent).toContain("/private/tmp/codemem-worktree");
@@ -1068,7 +1104,7 @@ function projectsInventoryTablePresentationTests(): void {
 			firstItem?.dispatchEvent(tab);
 			await flushAsyncWork();
 			await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
-			const destination = shiftKey ? updateSharing : details?.querySelector("summary");
+			const destination = shiftKey ? updateSharing : detailsToggle;
 			await vi.waitFor(() => expect(document.activeElement).toBe(destination));
 		}
 
@@ -1214,7 +1250,9 @@ describe("Projects inventory per-device Space picker", () => {
 		await loadProjectsData();
 		await projectRecordsSettled();
 
-		expect(document.querySelector(".project-inventory-row details")).not.toBeNull();
+		expect(
+			document.querySelector(".project-inventory-row .project-inventory-details"),
+		).not.toBeNull();
 		expect(spacePicker() !== null).toBe(shown);
 	});
 
@@ -1252,7 +1290,7 @@ describe("Projects inventory per-device Space picker", () => {
 describe("Projects cached recipient presentation", () => {
 	it("keeps a loaded empty recipient state visible while a refresh is pending", async () => {
 		await loadProjectsData();
-		expect(document.querySelector(".project-recipient-status")?.textContent).toBe("None added");
+		expect(document.querySelector(".project-recipient-status")?.textContent).toBe("None");
 		let releaseIntent: ((value: ReturnType<typeof recipientIntent>) => void) | undefined;
 		vi.mocked(api.loadRecipientPolicyIntent).mockReturnValueOnce(
 			new Promise((resolve) => {
@@ -1262,7 +1300,7 @@ describe("Projects cached recipient presentation", () => {
 
 		const refresh = loadProjectsData();
 
-		expect(document.querySelector(".project-recipient-status")?.textContent).toBe("None added");
+		expect(document.querySelector(".project-recipient-status")?.textContent).toBe("None");
 		releaseIntent?.(recipientIntent());
 		await refresh;
 	});
@@ -1962,7 +2000,8 @@ describe("Projects cached recipient presentation", () => {
 				.querySelector<HTMLElement>(
 					`[data-project-workspace-identity="${repairProject.workspace_identity}"]`,
 				)
-				?.querySelector<HTMLDetailsElement>(".project-inventory-details")?.open,
+				?.querySelector(".project-inventory-details")
+				?.closest("tr")?.hidden === false,
 		).toBe(true);
 	});
 
@@ -2213,7 +2252,8 @@ describe("Projects cached recipient presentation", () => {
 			expect(
 				document
 					.querySelector<HTMLElement>(`[data-project-workspace-identity="${projectIdentity}"]`)
-					?.querySelector<HTMLDetailsElement>(".project-inventory-details")?.open,
+					?.querySelector(".project-inventory-details")
+					?.closest("tr")?.hidden === false,
 			).toBe(true),
 		);
 	});
@@ -2266,7 +2306,8 @@ describe("Projects cached recipient presentation", () => {
 					.querySelector<HTMLElement>(
 						`[data-project-workspace-identity="${repairProject.workspace_identity}"]`,
 					)
-					?.querySelector<HTMLDetailsElement>(".project-inventory-details")?.open,
+					?.querySelector(".project-inventory-details")
+					?.closest("tr")?.hidden === false,
 			).toBe(true),
 		);
 		expect(api.loadProjectScopeInventory).toHaveBeenCalledWith({
@@ -2338,9 +2379,12 @@ describe("Projects cached recipient presentation", () => {
 	}
 
 	function openedRepairDetails(projectIdentity: string): boolean | undefined {
-		return document
-			.querySelector<HTMLElement>(`[data-project-workspace-identity="${projectIdentity}"]`)
-			?.querySelector<HTMLDetailsElement>(".project-inventory-details")?.open;
+		return (
+			document
+				.querySelector<HTMLElement>(`[data-project-workspace-identity="${projectIdentity}"]`)
+				?.querySelector(".project-inventory-details")
+				?.closest("tr")?.hidden === false
+		);
 	}
 
 	function mockRepairReview(projectIdentity: string, blockedItemId: string): void {
@@ -2518,8 +2562,10 @@ describe("Projects cached recipient presentation", () => {
 		await vi.waitFor(() => {
 			const rows = currentRows();
 			expect(
-				rows.find((row) => row.dataset.projectRepairable === "true")?.querySelector("details")
-					?.open,
+				rows
+					.find((row) => row.dataset.projectRepairable === "true")
+					?.querySelector(".project-inventory-details")
+					?.closest("tr")?.hidden === false,
 			).toBe(true);
 			expect(
 				rows
@@ -2530,7 +2576,8 @@ describe("Projects cached recipient presentation", () => {
 		expect(
 			currentRows()
 				.find((row) => row.dataset.projectRepairable === "false")
-				?.querySelector("details")?.open,
+				?.querySelector(".project-inventory-details")
+				?.closest("tr")?.hidden === false,
 		).toBe(false);
 
 		await loadProjectsData();
@@ -2582,10 +2629,10 @@ describe("Projects cached recipient presentation", () => {
 			);
 
 			await loadProjectsData();
-			const clusterDetails = document.querySelector<HTMLDetailsElement>(
+			const clusterDetails = document.querySelector(
 				".project-inventory-cluster > .project-inventory-cluster-details-row .project-inventory-details",
 			);
-			expect(clusterDetails?.open).toBe(false);
+			expect(panelOpen(clusterDetails)).toBe(false);
 
 			// Act.
 			blockedRepairButton()?.click();
@@ -2593,9 +2640,11 @@ describe("Projects cached recipient presentation", () => {
 			// Assert: the cluster panel and exact target open, while its sibling stays closed.
 			await vi.waitFor(() =>
 				expect(
-					document.querySelector<HTMLDetailsElement>(
-						".project-inventory-cluster > .project-inventory-cluster-details-row .project-inventory-details",
-					)?.open,
+					panelOpen(
+						document.querySelector(
+							".project-inventory-cluster > .project-inventory-cluster-details-row .project-inventory-details",
+						),
+					),
 				).toBe(true),
 			);
 			const repairRow = document.querySelector<HTMLElement>(
@@ -2609,18 +2658,17 @@ describe("Projects cached recipient presentation", () => {
 					.querySelector<HTMLElement>(".project-inventory-cluster button[aria-expanded]")
 					?.getAttribute("aria-expanded"),
 			).toBe("true");
-			expect(repairRow?.querySelector<HTMLDetailsElement>(".project-inventory-details")?.open).toBe(
-				true,
-			);
-			expect(document.activeElement).toBe(
-				repairRow?.querySelector(".project-inventory-details > summary"),
-			);
+			expect(
+				repairRow?.querySelector(".project-inventory-details")?.closest("tr")?.hidden === false,
+			).toBe(true);
+			expect(document.activeElement).toBe(rowToggle(repairRow));
 			expect(
 				document
 					.querySelector<HTMLElement>(
 						`[data-project-workspace-identity="${duplicateNameProject.workspace_identity}"]`,
 					)
-					?.querySelector<HTMLDetailsElement>(".project-inventory-details")?.open,
+					?.querySelector(".project-inventory-details")
+					?.closest("tr")?.hidden === false,
 			).toBe(false);
 
 			await loadProjectsData();
@@ -2629,12 +2677,15 @@ describe("Projects cached recipient presentation", () => {
 				`[data-project-workspace-identity="${repairProject.workspace_identity}"]`,
 			);
 			expect(
-				document.querySelector<HTMLDetailsElement>(
-					".project-inventory-cluster > .project-inventory-cluster-details-row .project-inventory-details",
-				)?.open,
+				panelOpen(
+					document.querySelector(
+						".project-inventory-cluster > .project-inventory-cluster-details-row .project-inventory-details",
+					),
+				),
 			).toBe(true);
 			expect(
-				rerenderedRepairRow?.querySelector<HTMLDetailsElement>(".project-inventory-details")?.open,
+				rerenderedRepairRow?.querySelector(".project-inventory-details")?.closest("tr")?.hidden ===
+					false,
 			).toBe(true);
 			expect(rerenderedRepairRow?.contains(document.activeElement)).toBe(true);
 			expect(
@@ -2642,7 +2693,8 @@ describe("Projects cached recipient presentation", () => {
 					.querySelector<HTMLElement>(
 						`[data-project-workspace-identity="${duplicateNameProject.workspace_identity}"]`,
 					)
-					?.querySelector<HTMLDetailsElement>(".project-inventory-details")?.open,
+					?.querySelector(".project-inventory-details")
+					?.closest("tr")?.hidden === false,
 			).toBe(false);
 		},
 	);
@@ -3029,7 +3081,8 @@ describe("Projects cached recipient presentation", () => {
 		await loadProjectsData();
 
 		expect(document.body.textContent).toContain("From other devices");
-		expect(document.body.textContent).toContain("Read-only here. Change it on the source device.");
+		expect(document.body.textContent).toContain("Edit on the source device.");
+		expect(document.body.textContent).not.toContain("Read-only here.");
 		expect(document.querySelector(".project-domain-select")).toBeNull();
 		expect(document.body.textContent).not.toContain("Change project…");
 	});
@@ -3241,7 +3294,7 @@ describe("Projects cached recipient presentation", () => {
 		const cluster = document.querySelector<HTMLElement>(".project-inventory-cluster");
 		if (!cluster) throw new Error("project cluster missing");
 		expect(cluster.textContent).toContain("2 entries");
-		expect(cluster.querySelector("details")?.open).toBe(false);
+		expect(panelOpen(cluster.querySelector(".project-inventory-details"))).toBe(false);
 		const disclosure = cluster.querySelector<HTMLButtonElement>(
 			'button[aria-label="Show entries for api"]',
 		);
@@ -3264,7 +3317,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 		expect(hideWorktrees).not.toBeNull();
 		expect(hideWorktrees?.getAttribute("aria-expanded")).toBe("true");
-		childRows[0]?.querySelector<HTMLElement>("summary")?.focus();
+		rowToggle(childRows[0])?.focus();
 		expect(childRows[0]?.contains(document.activeElement)).toBe(true);
 		hideWorktrees?.click();
 		await vi.waitFor(() =>
@@ -3341,13 +3394,13 @@ describe("Projects cached recipient presentation", () => {
 		);
 		await loadProjectsData();
 		const cluster = document.querySelector<HTMLElement>(".project-inventory-cluster");
-		const assignment = cluster?.querySelector<HTMLDetailsElement>(
-			".project-inventory-cluster-details-row details",
+		const assignment = cluster?.querySelector<HTMLElement>(
+			".project-inventory-cluster-details-row .project-inventory-details",
 		);
 		const select = cluster?.querySelector<HTMLSelectElement>("select");
 		if (!cluster || !assignment || !select) throw new Error("cluster controls missing");
-		assignment.open = true;
-		assignment.dispatchEvent(new Event("toggle"));
+		rowToggle(cluster)?.click();
+		await vi.waitFor(() => expect(panelOpen(assignment)).toBe(true));
 		select.value = "exampleco-work";
 		select.dispatchEvent(new Event("change", { bubbles: true }));
 
@@ -3372,7 +3425,7 @@ describe("Projects cached recipient presentation", () => {
 		expect(cluster.querySelector('[data-label="Sessions"]')?.textContent).toBe("3");
 		expect(assignment.textContent).not.toContain(warnings[0]?.message);
 		expect(entries?.textContent).toContain(warnings[0]?.message);
-		expect(assignment.open).toBe(true);
+		expect(panelOpen(assignment)).toBe(true);
 		expect(select.value).toBe("exampleco-work");
 		const reviewAction = cluster.querySelector<HTMLButtonElement>(".project-review-entries");
 		expect(reviewAction?.hasAttribute("aria-expanded")).toBe(false);
@@ -3389,11 +3442,12 @@ describe("Projects cached recipient presentation", () => {
 		expect(api.saveSharingDomainProjectMapping).not.toHaveBeenCalled();
 
 		// Act: collapse while a child is focused, then reopen.
-		const childDetails = entries?.querySelector<HTMLDetailsElement>("details");
-		if (!childDetails) throw new Error("child details missing");
-		childDetails.open = true;
-		childDetails.dispatchEvent(new Event("toggle"));
-		childDetails.querySelector("summary")?.focus();
+		const childRow = entries?.querySelector(".project-inventory-child");
+		const childToggle = rowToggle(childRow);
+		if (!childToggle) throw new Error("child details toggle missing");
+		childToggle.click();
+		await vi.waitFor(() => expect(panelOpen(rowPanel(childRow))).toBe(true));
+		childToggle.focus();
 		disclosure?.click();
 		await vi.waitFor(() =>
 			expect(document.querySelectorAll(".project-inventory-child")).toHaveLength(0),
@@ -3401,11 +3455,11 @@ describe("Projects cached recipient presentation", () => {
 
 		// Assert: collapse returns focus without changing the advanced panel or draft.
 		expect(document.activeElement).toBe(disclosure);
-		expect(assignment.open).toBe(true);
+		expect(panelOpen(assignment)).toBe(true);
 		expect(select.value).toBe("exampleco-work");
 		disclosure?.click();
 		await vi.waitFor(() =>
-			expect(entries?.querySelector<HTMLDetailsElement>("details")?.open).toBe(true),
+			expect(panelOpen(rowPanel(entries?.querySelector(".project-inventory-child")))).toBe(true),
 		);
 		expect(api.saveSharingDomainProjectMappings).not.toHaveBeenCalled();
 		initProjectsTab(vi.fn());
@@ -3698,7 +3752,7 @@ describe("Projects cached recipient presentation", () => {
 		await loadProjectsData();
 
 		expect(document.body.textContent).toContain(
-			"Stays on this device until it has a path, git remote, or workspace id.",
+			"Sharing needs a path, Git remote, or workspace ID.",
 		);
 		expect(document.querySelector(".project-domain-select")).toBeNull();
 	});
@@ -3862,14 +3916,16 @@ describe("Projects cached recipient presentation", () => {
 		);
 
 		await loadProjectsData();
-		const details = document.querySelector("details");
-		expect(details).not.toBeNull();
-		details?.setAttribute("open", "");
-		details?.dispatchEvent(new Event("toggle"));
+		const row = document.querySelector(".project-inventory-row");
+		expect(rowPanel(row)).not.toBeNull();
+		rowToggle(row)?.click();
+		await vi.waitFor(() => expect(panelOpen(rowPanel(row))).toBe(true));
 
 		await loadProjectsData();
 
-		expect(document.querySelector("details")?.open).toBe(true);
+		const refreshed = document.querySelector(".project-inventory-row");
+		expect(panelOpen(rowPanel(refreshed))).toBe(true);
+		expect(rowToggle(refreshed)?.getAttribute("aria-expanded")).toBe("true");
 	});
 
 	it("keeps draft domain selection after refresh", async () => {
@@ -3934,14 +3990,14 @@ describe("Projects cached recipient presentation", () => {
 			),
 		);
 		const updatedRow = document.querySelector<HTMLElement>("[data-project-workspace-identity]");
-		const details = updatedRow?.querySelector<HTMLDetailsElement>("details");
+		const details = rowPanel(updatedRow);
 		const confirm = [...(updatedRow?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
 			(button) => button.textContent === "I understand, save Space",
 		);
 		expect(api.saveSharingDomainProjectMapping).toHaveBeenCalledWith(
 			expect.objectContaining({ scope_id: "local-default" }),
 		);
-		await vi.waitFor(() => expect(details?.open).toBe(true));
+		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
 		expect(document.activeElement).toBe(confirm);
 
 		expect(document.body.textContent).toContain("Confirmation required before saving this Space.");
@@ -4011,19 +4067,18 @@ describe("Projects cached recipient presentation", () => {
 		expect(refresh).toHaveBeenCalled();
 	});
 
-	it("surfaces suggestions and attention warnings on the collapsed card", async () => {
+	it("lists each warning once and keeps the suggestion as its own field", async () => {
+		const collision = {
+			code: "basename_collision_review",
+			message: "Another project is also named api.",
+			requires_confirmation: true,
+			severity: "warning" as const,
+		};
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage(
 				[
 					project({
-						guardrail_warnings: [
-							{
-								code: "basename_collision_review",
-								message: "Another project is also named api.",
-								requires_confirmation: true,
-								severity: "warning",
-							},
-						],
+						guardrail_warnings: [collision, { ...collision, code: "broad_org_domain_pattern" }],
 						statuses: ["suggested", "needs_attention"],
 						suggested_scope_id: "exampleco-work",
 						suggestion_reason:
@@ -4036,9 +4091,20 @@ describe("Projects cached recipient presentation", () => {
 
 		await loadProjectsData();
 
-		expect(document.body.textContent).toContain("Suggestion: ExampleCo Work is suggested");
-		expect(document.body.textContent).toContain(
-			"Sharing warnings: Another project is also named api.",
+		const details = rowPanel(document.querySelector(".project-inventory-row"));
+		expect(details?.textContent).not.toContain("Suggestion:");
+		expect(details?.textContent).not.toContain("Sharing warnings:");
+		expect(document.body.textContent).not.toContain("Warnings ·");
+		expect(
+			[...(details?.querySelectorAll(".project-warning-list li") ?? [])].map(
+				(li) => li.textContent,
+			),
+		).toEqual(["Another project is also named api."]);
+		const reason = [...(details?.querySelectorAll(".project-detail-pair") ?? [])].find(
+			(pair) => pair.querySelector("dt")?.textContent === "Suggestion reason",
+		);
+		expect(reason?.querySelector("dd")?.textContent).toBe(
+			"ExampleCo Work is suggested because the git remote contains exampleco.",
 		);
 	});
 
@@ -4145,18 +4211,19 @@ describe("Projects cached recipient presentation", () => {
 		expect(forget?.disabled).toBe(false);
 		forget?.click();
 		await vi.waitFor(() => expect(api.forgetProjectInventoryMemories).toHaveBeenCalled());
-		await vi.waitFor(() =>
-			expect(document.body.textContent).toContain("Confirm project memory cleanup"),
-		);
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Forget local memories?"));
 
 		const updatedRow = document.querySelector<HTMLElement>("[data-project-workspace-identity]");
-		const details = updatedRow?.querySelector<HTMLDetailsElement>("details");
-		await vi.waitFor(() => expect(details?.open).toBe(true));
-		expect(document.body.textContent).toContain("Confirm project memory cleanup");
-		expect(document.body.textContent).toContain("5 locally owned memories will be forgotten");
-		expect(document.body.textContent).toContain("2 peer-owned memories will be left unchanged");
+		const details = rowPanel(updatedRow);
+		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
+		const confirmation = details?.querySelector(".project-guardrail-confirmation");
+		expect(confirmation?.querySelector("strong")?.textContent).toBe("Forget local memories?");
+		expect(confirmation?.querySelector("p")?.textContent).toBe(
+			"This deletes 5 local memories from this device. 2 memories from other devices are excluded.",
+		);
+		expect(confirmation?.textContent).not.toContain("Use this only to clean up");
 		const confirm = [...(updatedRow?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
-			(button) => button.textContent === "I understand, forget local memories",
+			(button) => button.textContent === "Forget local memories",
 		);
 		expect(document.activeElement).toBe(confirm);
 		confirm?.click();
@@ -4167,6 +4234,35 @@ describe("Projects cached recipient presentation", () => {
 			confirmed: true,
 			workspace_identity: "https://git.example.invalid/exampleco/api.git",
 		});
+	});
+
+	it("counts one memory in the singular in the forget confirmation", async () => {
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
+			inventoryPage([project({ memory_count: 2 })]),
+		);
+		vi.mocked(api.forgetProjectInventoryMemories).mockRejectedValueOnce(
+			new api.ProjectForgetConfirmationError({
+				confirmation_token: "confirm-token",
+				local_owned_memory_count: 1,
+				peer_owned_memory_count: 1,
+				workspace_identity: "https://git.example.invalid/exampleco/api.git",
+			}),
+		);
+
+		initProjectsTab(vi.fn());
+		await loadProjectsData();
+		const row = document.querySelector<HTMLElement>("[data-project-workspace-identity]");
+		const menu = openActionMenu(row ?? document);
+		await flushAsyncWork();
+		[...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+			.find((button) => button.textContent === "Forget local memories…")
+			?.click();
+
+		await vi.waitFor(() =>
+			expect(document.querySelector(".project-guardrail-confirmation p")?.textContent).toBe(
+				"This deletes 1 local memory from this device. 1 memory from another device is excluded.",
+			),
+		);
 	});
 
 	it("bulk-selects exact canonical Projects and opens sorted recipient sharing", async () => {
@@ -4633,7 +4729,7 @@ describe("Projects distinct canonical sharing coverage", () => {
 			expect(row.projectIds).toEqual(ids);
 			if (!count) {
 				expect(row.recipients).toEqual([]);
-				expect(document.querySelector(".project-recipient-status")?.textContent).toBe("None added");
+				expect(document.querySelector(".project-recipient-status")?.textContent).toBe("None");
 				return;
 			}
 			expect(row.recipients).toMatchObject([
@@ -4696,10 +4792,9 @@ describe("Projects inventory controller subscriptions", () => {
 			notifications.push(viewModel);
 		});
 		const unsubscribe = controller.subscribe(listener);
-		const legacyDetails = document.querySelector<HTMLDetailsElement>(".project-inventory-details");
-		if (!legacyDetails) throw new Error("legacy project details missing");
-		legacyDetails.open = true;
-		legacyDetails.dispatchEvent(new Event("toggle"));
+		const toggle = rowToggle(document.querySelector(".project-inventory-row"));
+		if (!toggle) throw new Error("project details toggle missing");
+		toggle.click();
 		expect(listener).toHaveBeenLastCalledWith(
 			expect.objectContaining({ rows: [expect.objectContaining({ detailsOpen: true })] }),
 		);
@@ -5379,26 +5474,33 @@ function worktreeEntry(latestSessionAt: string | null, suffix: string) {
 	});
 }
 
-describe("Projects table at rest", () => {
-	it("opens and closes details from the pointer toggle without adding a tab stop", async () => {
+describe("Projects row disclosures", () => {
+	it("opens and closes details from the row's one focusable details button", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
 		await loadProjectsData();
-		const toggle = document.querySelector<HTMLButtonElement>(".project-details-toggle");
-		const details = document.querySelector<HTMLDetailsElement>(".project-inventory-details");
+		const row = document.querySelector(".project-inventory-row");
+		const toggle = rowToggle(row);
+		const details = rowPanel(row);
 
-		expect(details?.open).toBe(false);
-		expect(toggle?.tabIndex).toBe(-1);
+		expect(panelOpen(details)).toBe(false);
+		expect(toggle?.hasAttribute("tabindex")).toBe(false);
+		expect(toggle?.tabIndex).toBe(0);
+		expect(row?.querySelectorAll("summary")).toHaveLength(0);
+		expect(row?.querySelectorAll(".project-details-toggle")).toHaveLength(1);
 		expect(toggle?.getAttribute("aria-label")).toBe("Show details for api");
 		expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+		expect(toggle?.getAttribute("aria-controls")).toBe(details?.id);
+		toggle?.focus();
 		toggle?.click();
-		await vi.waitFor(() => expect(details?.open).toBe(true));
+		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
 		expect(toggle?.getAttribute("aria-label")).toBe("Hide details for api");
 		expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+		expect(document.activeElement).toBe(toggle);
 		toggle?.click();
-		await vi.waitFor(() => expect(details?.open).toBe(false));
+		await vi.waitFor(() => expect(panelOpen(details)).toBe(false));
 	});
 
-	it("opens a group's Space assignment from its pointer toggle when the group has no menu", async () => {
+	it("opens a group's Space assignment from its focusable toggle when the group has no menu", async () => {
 		const received = (suffix: string) =>
 			project({
 				read_only: true,
@@ -5412,17 +5514,22 @@ describe("Projects table at rest", () => {
 		const cluster = document.querySelector<HTMLElement>(".project-inventory-cluster");
 		const header = cluster?.querySelector(":scope > .project-inventory-row-header");
 		const toggle = header?.querySelector<HTMLButtonElement>(".project-details-toggle");
-		const details = cluster?.querySelector<HTMLDetailsElement>(
+		const details = cluster?.querySelector<HTMLElement>(
 			":scope > .project-inventory-cluster-details-row .project-inventory-details",
 		);
 
 		expect(header?.querySelector('[aria-haspopup="menu"]')).toBeNull();
 		expect(toggle?.getAttribute("aria-label")).toBe("Show Space assignment for api");
+		expect(toggle?.tabIndex).toBe(0);
+		expect(toggle?.getAttribute("aria-controls")).toBe(details?.id);
+		expect(header?.querySelectorAll(".project-worktrees-toggle")).toHaveLength(1);
 		toggle?.click();
-		await vi.waitFor(() => expect(details?.open).toBe(true));
+		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
 		expect(details?.textContent).toContain("received from other devices");
 	});
+});
 
+describe("Projects table at rest", () => {
 	it("titles a path-only Project by its last folder and keeps the recorded name on its actions", async () => {
 		const path = "/Users/sam/work/points-tracker";
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
