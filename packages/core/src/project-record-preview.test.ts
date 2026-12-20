@@ -1,0 +1,672 @@
+/* ADR 0009 Decision 2: the preview an admin sees before a Project's record changes. */
+import Database from "better-sqlite3";
+import { beforeEach, describe, expect, it } from "vitest";
+import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
+import type {
+	CoordinatorEnrollment,
+	CoordinatorScope,
+	CoordinatorScopeMembership,
+} from "./coordinator-store-contract.js";
+import { toJson } from "./db.js";
+import {
+	FILING_EVIDENCE_MISSING,
+	type ProjectRecordEvidence,
+	previewProjectRecordChange,
+} from "./project-record-preview.js";
+import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+import { initTestSchema } from "./test-utils.js";
+
+const NOW = "2026-12-19T12:00:00.000Z";
+const LATER = "2026-12-19T12:05:00.000Z";
+const EARLIER = "2026-12-19T11:00:00.000Z";
+const ADMIN = "admin";
+
+let db: InstanceType<typeof Database>;
+
+beforeEach(() => {
+	db = new Database(":memory:");
+	initTestSchema(db);
+});
+
+const scope = (scopeId: string): CoordinatorScope => ({
+	scope_id: scopeId,
+	label: scopeId,
+	kind: "team",
+	authority_type: "coordinator",
+	coordinator_id: null,
+	group_id: "team",
+	manifest_issuer_device_id: null,
+	membership_epoch: 1,
+	manifest_hash: null,
+	status: "active",
+	created_at: NOW,
+	updated_at: NOW,
+});
+
+const member = (scopeId: string, deviceId: string): CoordinatorScopeMembership => ({
+	scope_id: scopeId,
+	device_id: deviceId,
+	role: "member",
+	status: "active",
+	membership_epoch: 1,
+	coordinator_id: null,
+	group_id: "team",
+	manifest_issuer_device_id: null,
+	manifest_hash: null,
+	signed_manifest_json: null,
+	updated_at: NOW,
+});
+
+function device(
+	deviceId: string,
+	opts: { identity?: string; online?: boolean; enabled?: boolean; older?: boolean } = {},
+): CoordinatorEnrollment {
+	return {
+		group_id: "team",
+		device_id: deviceId,
+		public_key: deviceId,
+		fingerprint: deviceId,
+		identity_id: opts.identity ?? null,
+		display_name: deviceId,
+		enabled: opts.enabled === false ? 0 : 1,
+		created_at: NOW,
+		presence_expires_at: opts.online === false ? EARLIER : LATER,
+		presence_capabilities: { sync_features: opts.older ? [] : [PROJECT_SPACE_RECORDS_FEATURE] },
+	};
+}
+
+/** Stores memories of `garden`. A memory from another device arrived by sync. */
+function memories(
+	count: number,
+	opts: { scope: string; author?: string; remote?: string; chosen?: boolean },
+): void {
+	const received = opts.author !== undefined;
+	const sessionId = Number(
+		db
+			.prepare(`INSERT INTO sessions(started_at, cwd, project, git_remote, user, tool_version,
+				metadata_json) VALUES (?, '/work/garden', 'garden', ?, ?, ?, ?)`)
+			.run(
+				NOW,
+				opts.remote ?? null,
+				received ? "sync" : "user",
+				received ? "sync_replication" : "test",
+				opts.chosen ? toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" }) : null,
+			).lastInsertRowid,
+	);
+	for (let i = 0; i < count; i++) {
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at,
+			updated_at, rev, active, visibility, scope_id, origin_device_id, project, metadata_json)
+			VALUES (?, 'discovery', 'title', 'body', ?, ?, 1, 1, 'shared', ?, ?, 'garden', '{}')`).run(
+			sessionId,
+			NOW,
+			NOW,
+			opts.scope,
+			opts.author ?? ADMIN,
+		);
+	}
+}
+
+function team(teamId: string, identities: string[]): void {
+	const common = "'local', '1', 'applied', ?, ?";
+	db.prepare(`INSERT INTO policy_teams(team_id, display_name, status, provenance, revision,
+		migration_state, idempotency_key, created_at, updated_at)
+		VALUES (?, ?, 'active', ${common}, ?)`).run(teamId, teamId, `team:${teamId}`, NOW, NOW);
+	for (const identity of identities)
+		db.prepare(`INSERT INTO policy_team_memberships(team_id, identity_id, role, status, provenance,
+			revision, migration_state, idempotency_key, created_at, updated_at)
+			VALUES (?, ?, 'member', 'active', ${common}, ?)`).run(
+			teamId,
+			identity,
+			`m:${teamId}:${identity}`,
+			NOW,
+			NOW,
+		);
+}
+
+/**
+ * garden is in Space A. A holds this admin device, alice's laptop, carol's offline tablet and
+ * dave's disabled phone. B holds the admin, bob's studio and erin's older client.
+ */
+function evidence(overrides: Partial<ProjectRecordEvidence> = {}): ProjectRecordEvidence {
+	return {
+		localDeviceId: ADMIN,
+		records: [
+			{
+				group_id: "team",
+				project_name: "garden",
+				scope_id: "space-a",
+				approved_remotes: [],
+				revision: 3,
+				updated_at: NOW,
+			},
+		],
+		scopes: [scope("space-a"), scope("space-b")],
+		memberships: [
+			...[ADMIN, "laptop", "tablet", "phone"].map((id) => member("space-a", id)),
+			...[ADMIN, "studio", "legacy"].map((id) => member("space-b", id)),
+		],
+		devices: [
+			device(ADMIN, { identity: "adam" }),
+			device("laptop", { identity: "alice" }),
+			device("tablet", { identity: "carol", online: false }),
+			device("phone", { identity: "dave", enabled: false }),
+			device("studio", { identity: "bob" }),
+			device("legacy", { identity: "erin", older: true }),
+		],
+		now: NOW,
+		...overrides,
+	};
+}
+
+function storeGarden(): void {
+	memories(2, { scope: "space-a", chosen: true });
+	memories(1, { scope: "space-a", remote: "https://example.test/fork/garden.git" });
+	memories(2, { scope: "space-a", author: "laptop" });
+	memories(1, { scope: "space-a", author: "tablet" });
+	memories(1, { scope: "space-a", author: "phone" });
+}
+
+const move = { projectName: "garden", scopeId: "space-b", approvedRemotes: [] };
+
+describe("previewing a Project record change", () => {
+	it("counts who gains and loses the Project's memories, by device, person and Team", () => {
+		storeGarden();
+		team("docs", ["alice", "bob"]);
+
+		const preview = previewProjectRecordChange(db, move, evidence());
+
+		expect(preview.current).toEqual({ scope_id: "space-a", approved_remotes: [], revision: 3 });
+		expect(preview.unchanged).toBe(false);
+		// Only the admin's 2 chosen memories reach B. The other authors are not in B, so theirs go
+		// to Local only, and the admin's memory from an unapproved remote stays in A. Each device
+		// keeps what it wrote, so a loss leaves out its own memories.
+		expect(preview.devices.map((d) => [d.device_id, d.access, d.memories])).toEqual([
+			[ADMIN, "loses", 4],
+			["laptop", "loses", 5],
+			["legacy", "gains", 2],
+			["phone", "loses", 6],
+			["studio", "gains", 2],
+			["tablet", "loses", 6],
+		]);
+		expect(preview.people).toEqual([
+			{ identity_id: "adam", access: "loses", devices: [ADMIN] },
+			{ identity_id: "alice", access: "loses", devices: ["laptop"] },
+			{ identity_id: "bob", access: "gains", devices: ["studio"] },
+			{ identity_id: "carol", access: "loses", devices: ["tablet"] },
+			{ identity_id: "dave", access: "loses", devices: ["phone"] },
+			{ identity_id: "erin", access: "gains", devices: ["legacy"] },
+		]);
+		expect(preview.teams).toEqual([
+			{ team_id: "docs", name: "docs", gains: ["bob"], loses: ["alice"] },
+		]);
+		expect(preview.uncounted_devices.map((d) => d.device_id)).toEqual(["legacy", "studio"]);
+		expect(preview.unknown).toEqual([]);
+		expect(preview.needs_review).toBe(false);
+	});
+
+	it("counts offline and retired authors apart from those who refile now", () => {
+		storeGarden();
+
+		const preview = previewProjectRecordChange(db, move, evidence());
+
+		// Authors outside B refile to Local only, which is a move too.
+		expect(preview.authors.map((a) => [a.device_id, a.status, a.memories])).toEqual([
+			[ADMIN, "online", 2],
+			["laptop", "online", 2],
+			["phone", "retired", 1],
+			["tablet", "offline", 1],
+		]);
+		expect(preview.offline_authors).toEqual({ devices: 1, memories: 1 });
+		expect(preview.retired_authors).toEqual({ devices: 1, memories: 1 });
+	});
+
+	it("names the older clients in either Space", () => {
+		const preview = previewProjectRecordChange(
+			db,
+			move,
+			evidence({
+				devices: [...evidence().devices.filter((d) => d.device_id !== "tablet"), device("tablet")],
+			}),
+		);
+
+		expect(preview.older_clients).toEqual([
+			{ device_id: "legacy", name: "legacy", scope_id: "space-b" },
+		]);
+	});
+
+	it("says it cannot count memories of a Space this device is not in", () => {
+		storeGarden();
+		const memberships = evidence().memberships.filter(
+			(m) => !(m.scope_id === "space-a" && m.device_id === ADMIN),
+		);
+
+		const preview = previewProjectRecordChange(db, move, evidence({ memberships }));
+
+		expect(preview.devices.every((d) => d.memories === null)).toBe(true);
+		expect(preview.authors.find((a) => a.device_id === "laptop")?.memories).toBeNull();
+		expect(preview.unknown).toEqual(["old_space_not_counted"]);
+		expect(preview.needs_review).toBe(true);
+	});
+
+	it("flags a member the device listing does not include", () => {
+		const devices = evidence().devices.filter((d) => d.device_id !== "studio");
+
+		const preview = previewProjectRecordChange(db, move, evidence({ devices }));
+
+		expect(preview.unknown).toEqual(["device_not_listed:studio"]);
+		expect(preview.needs_review).toBe(true);
+	});
+
+	it("previews deleting a record as every member losing access and authors keeping their own", () => {
+		storeGarden();
+
+		const preview = previewProjectRecordChange(
+			db,
+			{ projectName: "garden", scopeId: null, approvedRemotes: [] },
+			evidence(),
+		);
+
+		expect(preview.devices.map((d) => [d.device_id, d.access, d.memories])).toEqual([
+			[ADMIN, "loses", 4],
+			["laptop", "loses", 5],
+			["phone", "loses", 6],
+			["tablet", "loses", 6],
+		]);
+		// All 3 of this device's memories come back to it, the unapproved one too.
+		expect(preview.authors.find((a) => a.device_id === ADMIN)?.memories).toBe(3);
+		expect(preview.uncounted_devices).toEqual([]);
+	});
+
+	it("reports a proposal identical to the record as unchanged", () => {
+		const preview = previewProjectRecordChange(
+			db,
+			{ projectName: "garden", scopeId: "space-a", approvedRemotes: [] },
+			evidence(),
+		);
+
+		expect(preview.unchanged).toBe(true);
+		expect(preview.devices).toEqual([]);
+	});
+});
+
+/** Adds Space B memberships for these devices. */
+const alsoInB = (...ids: string[]) => ({
+	memberships: [...evidence().memberships, ...ids.map((id) => member("space-b", id))],
+});
+
+const gains = (preview: ReturnType<typeof previewProjectRecordChange>) =>
+	preview.devices
+		.filter((d) => d.access === "gains")
+		.map((d) => [d.device_id, d.memories] as const);
+
+describe("predicting what each device's refile and removal will do", () => {
+	it("moves an author's memories into the new Space only when the author is a member there", () => {
+		memories(2, { scope: "space-a", author: "laptop", chosen: true });
+		memories(1, { scope: "space-a", author: "tablet", chosen: true });
+
+		const preview = previewProjectRecordChange(db, move, evidence(alsoInB("laptop")));
+
+		// tablet is not in B, so its memory goes to Local only and studio never receives it.
+		expect(gains(preview)).toEqual([
+			["legacy", 2],
+			["studio", 2],
+		]);
+		expect(preview.devices.find((d) => d.device_id === "tablet")).toMatchObject({
+			access: "loses",
+			memories: 2,
+		});
+	});
+
+	it("keeps a retired author's memories out of the new Space and in the retired tally", () => {
+		memories(1, { scope: "space-a", author: "phone", chosen: true });
+
+		const preview = previewProjectRecordChange(db, move, evidence(alsoInB("phone")));
+
+		expect(gains(preview)).toEqual([]);
+		expect(preview.retired_authors).toEqual({ devices: 1, memories: 1 });
+	});
+
+	it("applies the proposed record's filing check to memories other devices wrote", () => {
+		memories(1, { scope: "space-a", author: "laptop", chosen: true });
+		memories(1, {
+			scope: "space-a",
+			author: "laptop",
+			remote: "https://example.test/fork/garden.git",
+		});
+
+		const preview = previewProjectRecordChange(db, move, evidence(alsoInB("laptop")));
+
+		// The memory from the unapproved remote stays in A with its author.
+		expect(gains(preview)).toEqual([
+			["legacy", 1],
+			["studio", 1],
+		]);
+		expect(preview.unknown).toEqual([]);
+	});
+
+	it("counts a received memory without filing evidence as unknown", () => {
+		memories(1, { scope: "space-a", author: "laptop" });
+
+		const preview = previewProjectRecordChange(db, move, evidence(alsoInB("laptop")));
+
+		expect(gains(preview)).toEqual([
+			["legacy", null],
+			["studio", null],
+		]);
+		expect(preview.authors.find((a) => a.device_id === "laptop")?.memories).toBeNull();
+		expect(preview.unknown).toEqual([FILING_EVIDENCE_MISSING]);
+		expect(preview.needs_review).toBe(true);
+	});
+
+	it("counts the memories an approved remote brings into the same Space for its members", () => {
+		const remote = "example.test/team/garden";
+		memories(1, { scope: "local-default", remote: `https://${remote}.git` });
+
+		const preview = previewProjectRecordChange(
+			db,
+			{ projectName: "garden", scopeId: "space-a", approvedRemotes: [remote] },
+			evidence(),
+		);
+
+		// dave's disabled phone is a member but no recipient, so it gains nothing.
+		expect(gains(preview)).toEqual([
+			["laptop", 1],
+			["tablet", 1],
+		]);
+		expect(preview.authors).toEqual([
+			{ device_id: ADMIN, name: ADMIN, memories: 1, status: "online" },
+		]);
+	});
+
+	it("leaves out a member whose only memories there are its own", () => {
+		memories(2, { scope: "space-a", author: "laptop" });
+
+		const preview = previewProjectRecordChange(db, move, evidence());
+
+		expect(preview.devices.map((d) => d.device_id)).not.toContain("laptop");
+		expect(preview.people.map((p) => p.identity_id)).not.toContain("alice");
+	});
+
+	it("names every new member as not counted, even one whose memories this device holds", () => {
+		memories(1, { scope: "space-a", author: "studio", chosen: true });
+		const memberships = [...evidence().memberships, member("space-a", "studio")];
+
+		const preview = previewProjectRecordChange(db, move, evidence({ memberships }));
+
+		expect(preview.uncounted_devices.map((d) => d.device_id)).toEqual(["legacy", "studio"]);
+	});
+});
+
+const makePrivate = () => db.prepare("UPDATE memory_items SET visibility = 'private'").run();
+
+describe("private memories in the preview", () => {
+	it("counts no other device gaining or losing a private memory, which sync never sends it", () => {
+		memories(1, { scope: "space-a", author: "laptop", chosen: true });
+		makePrivate();
+
+		const preview = previewProjectRecordChange(db, move, evidence(alsoInB("laptop")));
+
+		expect(preview.devices).toEqual([]);
+		expect(preview.people).toEqual([]);
+	});
+
+	it("still counts a private memory in its author's movement", () => {
+		memories(1, { scope: "space-a", chosen: true });
+		makePrivate();
+
+		const preview = previewProjectRecordChange(db, move, evidence());
+
+		expect(preview.authors).toEqual([
+			{ device_id: ADMIN, name: ADMIN, memories: 1, status: "online" },
+		]);
+		expect(preview.devices).toEqual([]);
+	});
+
+	it("counts a shared memory beside a private one", () => {
+		memories(1, { scope: "space-a", author: "laptop", chosen: true });
+		makePrivate();
+		memories(1, { scope: "space-a", author: "laptop", chosen: true });
+
+		const preview = previewProjectRecordChange(db, move, evidence(alsoInB("laptop")));
+
+		expect(gains(preview)).toEqual([
+			["legacy", 1],
+			["studio", 1],
+		]);
+	});
+});
+
+/** No record yet: garden's memories already sit in Space A. */
+const firstRecord = (overrides: Partial<ProjectRecordEvidence> = {}) =>
+	evidence({ records: [], ...alsoInB("laptop"), ...overrides });
+
+describe("a first record whose memories already sit in another Space", () => {
+	it("counts the members of that Space as having seen them, and losing them when they move", () => {
+		memories(2, { scope: "space-a", author: "laptop", chosen: true });
+
+		const preview = previewProjectRecordChange(db, move, firstRecord());
+
+		// The admin is in both Spaces and already holds them, so it gains nothing.
+		expect(preview.devices.map((d) => [d.device_id, d.access, d.memories])).toEqual([
+			["legacy", "gains", 2],
+			["phone", "loses", 2],
+			["studio", "gains", 2],
+			["tablet", "loses", 2],
+		]);
+		expect(preview.unknown).toEqual([]);
+	});
+
+	it("marks the counts unknown when that Space's memberships could not be read", () => {
+		memories(2, { scope: "space-a", author: "laptop", chosen: true });
+		const memberships = firstRecord().memberships.filter((m) => m.scope_id !== "space-a");
+
+		const preview = previewProjectRecordChange(
+			db,
+			move,
+			firstRecord({ memberships, unreadableScopeIds: ["space-a"] }),
+		);
+
+		expect(preview.devices.find((d) => d.device_id === "studio")).toMatchObject({
+			access: "gains",
+			memories: null,
+		});
+		expect(preview.devices.every((d) => d.memories === null)).toBe(true);
+		expect(preview.unknown).toEqual(["memberships_unreadable:space-a"]);
+		expect(preview.needs_review).toBe(true);
+	});
+
+	it("says it cannot count that Space's memories when this device is not in it", () => {
+		memories(1, { scope: "space-a", author: "laptop", chosen: true });
+		const memberships = firstRecord().memberships.filter(
+			(m) => !(m.scope_id === "space-a" && m.device_id === ADMIN),
+		);
+
+		const preview = previewProjectRecordChange(db, move, firstRecord({ memberships }));
+
+		expect(preview.unknown).toEqual(["space_not_counted:space-a"]);
+		expect(preview.devices.find((d) => d.device_id === "tablet")).toMatchObject({
+			access: "loses",
+			memories: null,
+		});
+	});
+});
+
+describe("known changes when this device is not in the old Space", () => {
+	/** The admin left A. Alice's laptop is in both Spaces. */
+	const outsideOld = () =>
+		evidence({
+			memberships: [
+				...evidence().memberships.filter(
+					(m) => !(m.scope_id === "space-a" && m.device_id === ADMIN),
+				),
+				member("space-b", "laptop"),
+			],
+		});
+
+	it("keeps a member of both Spaces that gains this device's Local only memories", () => {
+		memories(1, { scope: "local-default", chosen: true });
+
+		const preview = previewProjectRecordChange(db, move, outsideOld());
+
+		// Old Space memories can't reach the laptop anew, since it is in A, so its count is known.
+		expect(preview.devices.find((d) => d.device_id === "laptop")).toEqual({
+			device_id: "laptop",
+			name: "laptop",
+			identity_id: "alice",
+			access: "gains",
+			memories: 1,
+		});
+		expect(preview.people).toContainEqual({
+			identity_id: "alice",
+			access: "gains",
+			devices: ["laptop"],
+		});
+		// A new member outside A may also gain A's memories, which this device can't count.
+		expect(preview.devices.find((d) => d.device_id === "studio")).toMatchObject({
+			access: "gains",
+			memories: null,
+		});
+		expect(preview.unknown).toEqual(["old_space_not_counted"]);
+	});
+});
+
+describe("devices the coordinator does not send to", () => {
+	/** frank's kiosk is a disabled member of B, and gina's revoked desk a member of B. */
+	const withInactive = () =>
+		evidence({
+			memberships: [
+				...evidence().memberships,
+				member("space-b", "kiosk"),
+				member("space-b", "desk"),
+				member("space-b", "laptop"),
+			],
+			devices: [
+				...evidence().devices,
+				device("kiosk", { identity: "frank", enabled: false }),
+				{ ...device("desk", { identity: "gina" }), revoked: true },
+			],
+		});
+
+	it("leaves disabled and revoked members out of gains for devices, people and Teams", () => {
+		memories(2, { scope: "space-a", chosen: true });
+		team("ops", ["frank", "gina", "bob"]);
+
+		const preview = previewProjectRecordChange(db, move, withInactive());
+
+		expect(gains(preview)).toEqual([
+			["legacy", 2],
+			["studio", 2],
+		]);
+		expect(preview.people.filter((p) => p.access === "gains").map((p) => p.identity_id)).toEqual([
+			"bob",
+			"erin",
+		]);
+		expect(preview.teams).toEqual([{ team_id: "ops", name: "ops", gains: ["bob"], loses: [] }]);
+	});
+
+	it("keeps a disabled author's memories in the retired tally", () => {
+		memories(1, { scope: "space-a", author: "kiosk", chosen: true });
+
+		const preview = previewProjectRecordChange(db, move, withInactive());
+
+		expect(preview.retired_authors).toEqual({ devices: 1, memories: 1 });
+	});
+});
+
+describe("authors in the Spaces a first record's memories already sit in", () => {
+	it("moves an author only in that Space to Local only, and its other members drop their copies", () => {
+		// tablet is only in A. A is a source of the change, so tablet reads it and refiles.
+		memories(2, { scope: "space-a", author: "tablet", chosen: true });
+
+		const preview = previewProjectRecordChange(db, move, evidence({ records: [] }));
+
+		expect(preview.source_scope_ids).toEqual(["space-a"]);
+		expect(preview.authors.map((a) => [a.device_id, a.memories, a.status])).toEqual([
+			["tablet", 2, "offline"],
+		]);
+		expect(preview.devices.map((d) => [d.device_id, d.access, d.memories])).toEqual([
+			["admin", "loses", 2],
+			["laptop", "loses", 2],
+			["phone", "loses", 2],
+		]);
+	});
+
+	it("leaves an author in none of the Spaces where it is, while the others drop their copies", () => {
+		// ghost left A after writing, so it reads no change and keeps its memories in A.
+		memories(1, { scope: "space-a", author: "ghost", chosen: true });
+		const base = evidence({ records: [] });
+
+		const preview = previewProjectRecordChange(db, move, {
+			...base,
+			devices: [...base.devices, device("ghost")],
+		});
+
+		expect(preview.authors).toEqual([]);
+		expect(preview.devices.map((d) => [d.device_id, d.access])).toEqual([
+			["admin", "loses"],
+			["laptop", "loses"],
+			["phone", "loses"],
+			["tablet", "loses"],
+		]);
+	});
+
+	it("names an older client in that Space, which holds the change", () => {
+		memories(1, { scope: "space-a", author: "tablet", chosen: true });
+		const base = evidence({ records: [] });
+		const devices = base.devices.map((d) =>
+			d.device_id === "laptop" ? device("laptop", { identity: "alice", older: true }) : d,
+		);
+
+		const preview = previewProjectRecordChange(db, move, { ...base, devices });
+
+		expect(preview.older_clients.map((c) => [c.device_id, c.scope_id])).toEqual([
+			["legacy", "space-b"],
+			["laptop", "space-a"],
+		]);
+	});
+
+	it("still moves an author in the old Space to Local only when the record leaves it", () => {
+		memories(1, { scope: "space-a", author: "tablet", chosen: true });
+
+		const preview = previewProjectRecordChange(db, move, evidence());
+
+		expect(preview.source_scope_ids).toEqual([]);
+		expect(preview.authors.map((a) => [a.device_id, a.memories])).toEqual([["tablet", 1]]);
+	});
+});
+
+describe("an author whose source Space memberships could not be read", () => {
+	it("may refile or stay, and the preview names only the unreadable Space", () => {
+		memories(1, { scope: "space-a", author: "tablet", chosen: true });
+		const memberships = evidence().memberships.filter((m) => m.scope_id !== "space-a");
+
+		const preview = previewProjectRecordChange(
+			db,
+			move,
+			evidence({ records: [], memberships, unreadableScopeIds: ["space-a"] }),
+		);
+
+		expect(preview.authors).toEqual([
+			expect.objectContaining({ device_id: "tablet", memories: null }),
+		]);
+		expect(preview.unknown).toEqual(["memberships_unreadable:space-a"]);
+	});
+});
+
+describe("memories that `memory import` brought in", () => {
+	it("does not count them as this device's to refile", () => {
+		memories(1, { scope: "space-a", chosen: true });
+		const session = db
+			.prepare(`INSERT INTO sessions(started_at, cwd, project, user, tool_version, metadata_json)
+				VALUES (?, '/work/garden', 'garden', 'user', 'test', ?)`)
+			.run(NOW, toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" })).lastInsertRowid;
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at,
+			updated_at, rev, active, visibility, scope_id, origin_device_id, project, metadata_json)
+			VALUES (?, 'discovery', 'title', 'body', ?, ?, 1, 1, 'shared', 'space-a', 'local', 'garden',
+				'{"source":"export"}')`).run(session, NOW, NOW);
+
+		const preview = previewProjectRecordChange(db, move, evidence());
+
+		expect(preview.authors.map((a) => [a.device_id, a.memories])).toEqual([[ADMIN, 1]]);
+	});
+});

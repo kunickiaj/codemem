@@ -1157,7 +1157,8 @@ export async function coordinatorSetProjectSpaceAction(
 	opts: CoordinatorRemoteAdmin & {
 		groupId: string;
 		projectName: string;
-		scopeId: string;
+		/** The Project's Space, or null to delete its record. */
+		scopeId: string | null;
 		approvedRemotes: string[];
 		effectId: string;
 		expectedRevision?: number | null;
