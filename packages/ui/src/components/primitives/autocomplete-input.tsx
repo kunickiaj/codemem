@@ -23,6 +23,8 @@ export type AutocompleteInputProps = InputAttrs & {
 	value: string;
 	onValueChange: (value: string) => void;
 	suggestions: string[];
+	/** The caller filters by metadata and needs an explicit pick, separate from typing. */
+	onPickFiltered?: (suggestion: string) => void;
 	onSubmit?: () => void;
 	maxSuggestions?: number;
 };
@@ -37,6 +39,7 @@ export const AutocompleteInput = forwardRef(function AutocompleteInput(
 		value,
 		onValueChange,
 		suggestions,
+		onPickFiltered,
 		onSubmit,
 		maxSuggestions = 20,
 		onKeyDown,
@@ -55,10 +58,11 @@ export const AutocompleteInput = forwardRef(function AutocompleteInput(
 	const [activeIndex, setActiveIndex] = useState(-1);
 
 	const filtered = useMemo(() => {
+		if (onPickFiltered) return suggestions;
 		const q = value.trim().toLowerCase();
 		const base = q ? suggestions.filter((s) => s.toLowerCase().includes(q)) : suggestions;
 		return base.slice(0, maxSuggestions);
-	}, [value, suggestions, maxSuggestions]);
+	}, [value, suggestions, maxSuggestions, onPickFiltered]);
 
 	useEffect(() => {
 		if (activeIndex >= filtered.length) setActiveIndex(filtered.length - 1);
@@ -66,13 +70,22 @@ export const AutocompleteInput = forwardRef(function AutocompleteInput(
 
 	const shouldOpen = open && filtered.length > 0;
 	const activeOptionId = getActiveOptionId(listboxId, activeIndex, shouldOpen, filtered.length);
+	useEffect(() => {
+		if (activeOptionId)
+			document.getElementById(activeOptionId)?.scrollIntoView?.({ block: "nearest" });
+	}, [activeOptionId]);
 
 	const commit = (selection: string) => {
-		onValueChange(selection);
+		(onPickFiltered ?? onValueChange)(selection);
+		inputRef.current?.focus();
 		setOpen(false);
 		setActiveIndex(-1);
-		inputRef.current?.focus();
 	};
+
+	function keyboardPick(key: string) {
+		if (!shouldOpen || activeIndex < 0) return;
+		if (key === "Enter" || (key === "Tab" && !onPickFiltered)) return filtered[activeIndex];
+	}
 
 	const handleKeyDown: JSX.KeyboardEventHandler<HTMLInputElement> = (event) => {
 		if (event.key === "ArrowDown") {
@@ -93,13 +106,11 @@ export const AutocompleteInput = forwardRef(function AutocompleteInput(
 			setActiveIndex(-1);
 			return;
 		}
-		if ((event.key === "Tab" || event.key === "Enter") && activeIndex >= 0) {
-			const pick = filtered[activeIndex];
-			if (pick) {
-				event.preventDefault();
-				commit(pick);
-				return;
-			}
+		const pick = keyboardPick(event.key);
+		if (pick) {
+			event.preventDefault();
+			commit(pick);
+			return;
 		}
 		if (event.key === "Enter" && onSubmit) {
 			event.preventDefault();
@@ -122,10 +133,20 @@ export const AutocompleteInput = forwardRef(function AutocompleteInput(
 						setOpen(true);
 						setActiveIndex(-1);
 					}}
-					onFocus={onFocus}
+					onFocus={(event) => {
+						if (onPickFiltered) setOpen(true);
+						onFocus?.(event);
+					}}
+					onClick={(event) => {
+						if (onPickFiltered) setOpen(true);
+						inputProps.onClick?.(event);
+					}}
 					onBlur={(event) => {
 						// Let click-on-option fire before closing.
-						window.setTimeout(() => setOpen(false), 120);
+						if (onPickFiltered) {
+							setOpen(false);
+							setActiveIndex(-1);
+						} else window.setTimeout(() => setOpen(false), 120);
 						onBlur?.(event);
 					}}
 					onKeyDown={handleKeyDown}
@@ -136,39 +157,57 @@ export const AutocompleteInput = forwardRef(function AutocompleteInput(
 					aria-activedescendant={activeOptionId}
 				/>
 			</Popover.Anchor>
-			<Popover.Portal>
-				<Popover.Content
-					align="start"
-					className="autocomplete-popover"
-					onOpenAutoFocus={(event) => event.preventDefault()}
-					onCloseAutoFocus={(event) => event.preventDefault()}
-					sideOffset={4}
-					style={{ width: "var(--radix-popover-trigger-width)" }}
-				>
-					<div className="autocomplete-listbox" id={listboxId} role="listbox">
-						{filtered.map((suggestion, index) => {
-							const active = index === activeIndex;
-							return (
-								<div
-									aria-selected={active}
-									className={active ? "autocomplete-option active" : "autocomplete-option"}
-									id={`${listboxId}-option-${index}`}
-									key={suggestion}
-									onMouseDown={(event) => {
-										event.preventDefault();
-										commit(suggestion);
-									}}
-									onMouseEnter={() => setActiveIndex(index)}
-									role="option"
-									tabIndex={-1}
-								>
-									{suggestion}
-								</div>
-							);
-						})}
-					</div>
-				</Popover.Content>
-			</Popover.Portal>
+			<Suggestions {...{ listboxId, filtered, activeIndex, setActiveIndex, commit }} />
 		</Popover.Root>
 	);
 });
+
+function Suggestions({
+	listboxId,
+	filtered,
+	activeIndex,
+	setActiveIndex,
+	commit,
+}: {
+	listboxId: string;
+	filtered: string[];
+	activeIndex: number;
+	setActiveIndex: (index: number) => void;
+	commit: (value: string) => void;
+}) {
+	return (
+		<Popover.Portal>
+			<Popover.Content
+				align="start"
+				className="autocomplete-popover"
+				onOpenAutoFocus={(event) => event.preventDefault()}
+				onCloseAutoFocus={(event) => event.preventDefault()}
+				sideOffset={4}
+				style={{ width: "var(--radix-popover-trigger-width)" }}
+			>
+				<div className="autocomplete-listbox" id={listboxId} role="listbox">
+					{filtered.map((suggestion, index) => {
+						const active = index === activeIndex;
+						return (
+							<div
+								aria-selected={active}
+								className={active ? "autocomplete-option active" : "autocomplete-option"}
+								id={`${listboxId}-option-${index}`}
+								key={suggestion}
+								onMouseDown={(event) => {
+									event.preventDefault();
+									commit(suggestion);
+								}}
+								onMouseEnter={() => setActiveIndex(index)}
+								role="option"
+								tabIndex={-1}
+							>
+								{suggestion}
+							</div>
+						);
+					})}
+				</div>
+			</Popover.Content>
+		</Popover.Portal>
+	);
+}

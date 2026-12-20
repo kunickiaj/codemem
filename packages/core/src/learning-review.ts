@@ -166,6 +166,18 @@ function listReviews(
 	return page && comparisons ? { ...page, comparisons } : page;
 }
 
+function hasLearningActivity(store: PackDeliveryStore, repository: string) {
+	return beginLearningAccess(store, repository).useShadowReads((read) => {
+		if (recentComparisons(store, repository, read)) return true;
+		const review = beginLearningReview(store, repository);
+		for (const revision of candidateRevisions(store, repository, read.ownerStamp)) {
+			const entry = summary(store, repository, review, revision);
+			if (entry && Date.now() < entry.expires) return true;
+		}
+		return false;
+	});
+}
+
 // Textareas collapse CRLF and CR to LF. Count the original code units so
 // both confirmation and undo sign the stored split, including its line endings.
 function storedSplit(body: string, input: string, position?: "trailing") {
@@ -230,29 +242,42 @@ function reviewPassage(store: PackDeliveryStore, repository: string, operation: 
 	}
 }
 
+type ActivityOperation = { kind: "projectActivity"; repositories: string[] };
+
+function accountReview(
+	store: PackDeliveryStore,
+	op: ActivityOperation | LearningPreferenceOperation | TrainingOperation,
+	turnHost?: TurnHost,
+) {
+	switch (op.kind) {
+		case "projectActivity":
+			return {
+				active: [...new Set(op.repositories)].filter((repo) => hasLearningActivity(store, repo)),
+			};
+		case "trainingPreferences":
+		case "trainingHistory":
+		case "undoTraining":
+		case "eraseTraining":
+		case "setTraining":
+		case "listTurn":
+		case "rateTurn":
+			return turnHost?.review(store, op) ?? null;
+		default:
+			return beginLearningDelivery(store).preferences(op);
+	}
+}
+
 /** Local viewer only. No caller-supplied owner, source proof, storage path or file operation. */
 export function reviewLearning(
 	store: PackDeliveryStore,
 	request:
 		| { repositoryIdentity: string; operation: Operation }
-		| { operation: LearningPreferenceOperation | TrainingOperation },
+		| { operation: ActivityOperation | LearningPreferenceOperation | TrainingOperation },
 	turnHost?: TurnHost,
 ) {
 	if (store.db.inTransaction || !store.hasCurrentIdentity()) return null;
 	if (!("repositoryIdentity" in request)) {
-		const op = request.operation;
-		switch (op.kind) {
-			case "trainingPreferences":
-			case "trainingHistory":
-			case "undoTraining":
-			case "eraseTraining":
-			case "setTraining":
-			case "listTurn":
-			case "rateTurn":
-				return turnHost?.review(store, op) ?? null;
-			default:
-				return beginLearningDelivery(store).preferences(op);
-		}
+		return accountReview(store, request.operation, turnHost);
 	}
 	const { repositoryIdentity, operation } = request;
 	if (operation.kind === "previewStanding" || operation.kind === "confirmStanding")

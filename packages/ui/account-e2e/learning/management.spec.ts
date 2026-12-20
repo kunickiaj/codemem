@@ -67,6 +67,43 @@ async function openLearning(page: Page, status: number, recovery: Promise<void>)
 	await page.evaluate("Learning.createLearningTab(document.querySelector('main')).refresh()");
 }
 
+test("project search commits only an existing selection and supports keyboard navigation", async ({page}) => {
+	await openLearning(page, 409, Promise.resolve());
+	const repositories = ["/first/demo/.git", "/second/demo/.git", "/other/.git"];
+	const opened: string[] = [];
+	await page.route("**/api/sync/projects?*", route => route.fulfill({json:{
+		projects: repositories.map(repository_identity => ({repository_identity, display_project:"demo"})),
+		has_more:false,
+	}}));
+	await page.route("**/api/account/learning", route => {
+		const {operation, repositoryIdentity} = route.request().postDataJSON();
+		if (operation.kind === "preferences") return route.fulfill({json:preferences("initial")});
+		if (operation.kind === "projectActivity") return route.fulfill({json:{active:repositories.slice(0,2)}});
+		if (operation.kind === "list") opened.push(repositoryIdentity);
+		return route.fulfill({json:{items:[], next:null}});
+	});
+	await page.getByRole("button", {name:"Refresh Learning"}).click();
+	const search = page.getByRole("combobox",{name:"Search projects"});
+	await search.click();
+	await expect(page.getByRole("option")).toHaveCount(2);
+	await search.fill("unknown");
+	await search.press("Enter");
+	await expect(page.getByText("No matching projects.")).toBeVisible();
+	await search.fill("second");
+	await expect(page.getByRole("option")).toHaveCount(1);
+	await search.press("Escape");
+	await expect(page.getByRole("option")).toHaveCount(0);
+	expect(opened).toEqual([]);
+	await search.press("ArrowDown");
+	await search.press("Enter");
+	await expect(page.getByText(/Lessons for demo/)).toBeVisible();
+	await expect.poll(() => opened).toEqual([repositories[1]]);
+	await page.getByLabel("Show all projects").check();
+	await search.click();
+	await page.getByRole("option", {name:/other/}).click();
+	await expect.poll(() => opened).toEqual([repositories[1], repositories[2]]);
+});
+
 test("feedback actions fit narrow and wide Learning views",async({page})=>{
 	await openLearning(page,409,Promise.resolve());
 	await page.route("**/api/account/learning",route=>route.fulfill({json:{
@@ -79,7 +116,7 @@ test("feedback actions fit narrow and wide Learning views",async({page})=>{
 	const html=readFileSync(resolve(root,"index.html"),"utf8");
 	await page.addStyleTag({content:html.slice(html.indexOf("<style>")+7,html.lastIndexOf("</style>"))});
 	const section=page.locator(".training-history");
-	await section.getByRole("button",{name:"Interactive training and feedback"}).click();
+	await section.getByRole("button",{name:"Manage training and feedback"}).click();
 	for(const width of [320,1100]){
 		await page.setViewportSize({width,height:740});
 		await expect(section.getByText("Incorrect replacement",{exact:false})).toBeVisible();
@@ -108,7 +145,6 @@ for (const [status, action] of [
 			await expect(control).toHaveCount(0);
 			await expect(page.locator("#learning-preference-status")).toBeFocused();
 			if (action !== "wait") {
-				await page.keyboard.press("Tab");
 				await page.keyboard.press("Tab");
 				await expect(refresh).toBeFocused();
 				if (action === "refresh") await page.keyboard.press("Enter");

@@ -176,10 +176,13 @@ export class LearningPreferenceControls {
 					});
 				}}
 			>
-				<div className="learning-channel-options">
-					<label>
-						Daily comparison limit{" "}
+				<div className="learning-setting-row">
+					<h4>
+						<label for="learning-limit">Daily comparison limit</label>
+					</h4>
+					<div className="learning-channel-options">
 						<input
+							id="learning-limit"
 							key={binding}
 							type="number"
 							required
@@ -190,10 +193,10 @@ export class LearningPreferenceControls {
 							disabled={!!this.write}
 							aria-describedby="comparison-usage"
 						/>
-					</label>
-					<button type="submit" disabled={!!this.write}>
-						Save limit
-					</button>
+						<button type="submit" disabled={!!this.write}>
+							Save limit
+						</button>
+					</div>
 				</div>
 				<p id="comparison-usage">
 					{clockPaused ? (
@@ -216,7 +219,7 @@ export class LearningPreferenceControls {
 	) {
 		if (reviewed)
 			return (
-				<label>
+				<label className="learning-toggle">
 					<input
 						type="checkbox"
 						role="switch"
@@ -254,8 +257,8 @@ export class LearningPreferenceControls {
 		const toggle = () =>
 			this.change(snapshot, { kind: "setCorrections", binding, enabled: !enabled });
 		return (
-			<fieldset className="learning-preferences">
-				<legend>Automatic corrections</legend>
+			<section className="learning-preferences" aria-labelledby="correction-heading">
+				<h4 id="correction-heading">Automatic corrections</h4>
 				{this.correctionChoice(permission, toggle)}
 				<p id="correction-help">
 					OpenCode can send your model a newer fact verified in the same repository instead of
@@ -276,7 +279,7 @@ export class LearningPreferenceControls {
 					Turning this off takes effect the next time OpenCode retrieves memories. Prepared
 					requests, earlier messages and summaries may still contain corrections.
 				</p>
-			</fieldset>
+			</section>
 		);
 	}
 
@@ -288,30 +291,32 @@ export class LearningPreferenceControls {
 		const provider = subscription?.provider === "claude" ? "Claude" : "Codex";
 		return (
 			<div className="learning-preferences">
-				<label>
-					<input
-						ref={this.adaptive}
-						type="checkbox"
-						role="switch"
-						checked={preference.enabled}
-						aria-checked={preference.enabled}
-						aria-describedby="adaptive-help"
-						aria-disabled={!!this.write}
-						onClick={(event) => {
-							if (this.write) event.preventDefault();
-						}}
-						onChange={(event) => {
-							event.currentTarget.checked = preference.enabled;
-							this.change(snapshot, {
-								kind: "setAdaptive",
-								enabled: !preference.enabled,
-								binding: preference.binding,
-								...(subscription?.consent && { consent: subscription.consent }),
-							});
-						}}
-					/>
-					Adaptive learning
-				</label>
+				<h4>
+					<label className="learning-toggle">
+						<input
+							ref={this.adaptive}
+							type="checkbox"
+							role="switch"
+							checked={preference.enabled}
+							aria-checked={preference.enabled}
+							aria-describedby="adaptive-help"
+							aria-disabled={!!this.write}
+							onClick={(event) => {
+								if (this.write) event.preventDefault();
+							}}
+							onChange={(event) => {
+								event.currentTarget.checked = preference.enabled;
+								this.change(snapshot, {
+									kind: "setAdaptive",
+									enabled: !preference.enabled,
+									binding: preference.binding,
+									...(subscription?.consent && { consent: subscription.consent }),
+								});
+							}}
+						/>
+						Adaptive learning
+					</label>
+				</h4>
 				<p id="adaptive-help">
 					{preference.discoveryPaused && (
 						<strong>
@@ -329,15 +334,17 @@ export class LearningPreferenceControls {
 							checks each repository separately and only uses observations created after opt-in.{" "}
 						</>
 					) : (
-						<>
-							Find new observations locally across projects and prepare lessons from evidence you
-							confirm.{" "}
-						</>
+						<>Find new observations on this device and turn evidence you confirm into lessons.</>
 					)}
-					Turning this off clears correction permission and keeps your reviews and decisions. If you
-					turn it back on, you’ll need to reconfirm standing instructions. Compaction can keep
-					earlier guidance in a summary. Start a new session if it gets in the way.
 				</p>
+				<details>
+					<summary>What happens if I turn learning off?</summary>
+					<p>
+						Automatic corrections stop. Your reviews and decisions stay saved. If you turn learning
+						back on, confirm your standing instructions again. Start a new session if an earlier
+						summary still includes outdated guidance.
+					</p>
+				</details>
 			</div>
 		);
 	}
@@ -349,11 +356,11 @@ export class LearningPreferenceControls {
 				{this.adaptiveControl()}
 				{snapshot && this.correctionControl(snapshot)}
 				{snapshot && this.budgetControl(snapshot)}
-				<fieldset className="learning-preferences" aria-describedby="learning-preference-help">
-					<legend>Delivery preferences</legend>
+				<section className="learning-preferences" aria-labelledby="delivery-heading">
+					<h4 id="delivery-heading">Delivery preferences</h4>
 					<p id="learning-preference-help">
-						These settings are for the local owner across projects. They start muted and do not
-						enable notifications or agent prompts.
+						Choose how you’d like to hear about new lessons. These choices are off by default.
+						Notifications and agent questions aren’t available yet.
 					</p>
 					<div className="learning-channel-options">
 						{DELIVERY_CHANNELS.map((channel) => {
@@ -362,6 +369,7 @@ export class LearningPreferenceControls {
 							return (
 								<label key={channel}>
 									<input
+										className="cm-checkbox"
 										type="checkbox"
 										aria-disabled={unavailable}
 										checked={enabled}
@@ -385,7 +393,7 @@ export class LearningPreferenceControls {
 							);
 						})}
 					</div>
-				</fieldset>
+				</section>
 				<p
 					ref={this.status}
 					id="learning-preference-status"

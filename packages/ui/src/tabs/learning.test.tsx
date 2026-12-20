@@ -15,6 +15,7 @@ const token = "c".repeat(64);
 const repositoryIdentity = "/first/fixture/.git";
 const destination = "/second/fixture/.git";
 let inventory: string[];
+let activity: string[] | undefined;
 const evidence = { memoryId: 42, memoryRev: 3, origin: "correction", excerpt: "Use the wrapper." };
 const page: LearningPage = {
 	items: [
@@ -73,6 +74,7 @@ const json = (data: unknown, status = 200) => Response.json(data, { status });
 
 beforeEach(() => {
 	inventory = [repositoryIdentity, destination];
+	activity = undefined;
 	root = document.createElement("main");
 	document.body.append(root);
 	tab = createLearningTab(root);
@@ -107,7 +109,14 @@ beforeEach(() => {
 			if (url !== "/api/account/learning") throw new Error("Unexpected request");
 			expect(new Headers(options.headers).get("X-Codemem-Account-Csrf")).toBe("test-csrf");
 			expect(options.cache).toBe("no-store");
-			const body: LearningRequest | LearningPreferenceRequest = JSON.parse(String(options.body));
+			const parsed = JSON.parse(String(options.body));
+			if (parsed.operation.kind === "projectActivity") {
+				const repositories: string[] = parsed.operation.repositories;
+				return Promise.resolve(
+					json({ active: repositories.filter((id) => !activity || activity.includes(id)) }),
+				);
+			}
+			const body: LearningRequest | LearningPreferenceRequest = parsed;
 			return Promise.resolve("repositoryIdentity" in body ? send(body) : preferences(body));
 		}),
 	);
@@ -119,11 +128,23 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-function choose(identity: string) {
-	const picker = root.querySelector("select");
+function searchProjects(query: string) {
+	const picker = root.querySelector<HTMLInputElement>('.learning-picker input[role="combobox"]');
 	if (!picker) throw new Error("Missing project picker");
-	picker.value = identity;
-	picker.dispatchEvent(new Event("change", { bubbles: true }));
+	act(() => {
+		picker.value = query;
+		picker.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	return picker;
+}
+
+function choose(identity: string) {
+	const picker = searchProjects(identity);
+	for (const key of ["ArrowDown", "Enter"]) {
+		act(() => {
+			picker.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+		});
+	}
 }
 
 function checkbox(label: string) {
@@ -313,7 +334,7 @@ it("explains how to resume discovery without adding a second switch", async () =
 	});
 	await shown("Turn adaptive learning off and back on");
 	expect(root.querySelectorAll('[role="switch"]')).toHaveLength(1);
-	expect(root.querySelector("#adaptive-help")?.textContent).toContain("Start a new session");
+	expect(root.querySelector("details")?.textContent).toContain("Start a new session");
 });
 
 it("keeps the adaptive switch focusable and blocks repeat activation during a save", async () => {
@@ -455,7 +476,8 @@ it("offers labeled, native owner preferences while no repository is selected", a
 			ownerBinding: muted.ownerBinding,
 		},
 	});
-	expect(root.textContent).toContain("do not enable notifications or agent prompts");
+	expect(root.textContent).toContain("all your projects on this device");
+	expect(root.textContent).toContain("Notifications and agent questions aren’t available yet");
 });
 
 it("clears the previous owner's preferences after a stale write and reloads without retrying it", async () => {
@@ -573,7 +595,7 @@ async function selectProject() {
 	await act(async () => {
 		await tab.refresh();
 	});
-	await act(async () => choose(repositoryIdentity));
+	choose(repositoryIdentity);
 	await shown("A wrapper lesson");
 }
 
@@ -591,7 +613,7 @@ it("shows feedback on demand and offers deletion but no undo after withdrawal", 
 	};
 	const current = { enabled: true, binding: id, attempts: [entry], next: null };
 	preferences.mockReturnValueOnce(json(current));
-	await act(async () => press("Interactive training and feedback"));
+	await act(async () => press("Manage training and feedback"));
 	await shown("Something was missing");
 	expect(checkbox("Interactive training").checked).toBe(true);
 	preferences.mockReturnValueOnce(json({ enabled: false, binding: amended })).mockReturnValueOnce(
@@ -635,7 +657,7 @@ it.each(["undo", "delete"])("keeps the older feedback page after %s", async (act
 		.mockReturnValueOnce(json(older))
 		.mockReturnValueOnce(json({ saved: true }))
 		.mockReturnValueOnce(json({ ...older, attempts: [] }));
-	await act(async () => press("Interactive training and feedback"));
+	await act(async () => press("Manage training and feedback"));
 	await shown("Older attempts");
 	await act(async () => press("Older attempts"));
 	await shown("Undo rating");
@@ -662,7 +684,7 @@ it("clears stale feedback after an undo conflict and never retries the write", a
 		.mockClear()
 		.mockReturnValueOnce(json({ enabled: true, binding: id, attempts: [entry], next: null }))
 		.mockReturnValueOnce(json({}, 409));
-	await act(async () => press("Interactive training and feedback"));
+	await act(async () => press("Manage training and feedback"));
 	await shown("Incorrect replacement");
 	await act(async () => press("Undo rating"));
 	await shown("Could not verify feedback");
@@ -823,6 +845,7 @@ async function openStanding(response: Response | Promise<Response>) {
 	const input = summary?.parentElement?.querySelector<HTMLInputElement>('input[name="memoryId"]');
 	if (!summary || !input) throw new Error("Missing standing instruction controls");
 	summary.click();
+	input.focus();
 	input.value = "42";
 	send.mockReturnValueOnce(response);
 	await act(async () => save(input));
@@ -1002,7 +1025,7 @@ it("ignores a late standing preview after changing projects", async () => {
 	await vi.waitFor(() =>
 		expect(send.mock.calls.at(-1)?.[0].operation.kind).toBe("previewStanding"),
 	);
-	await act(async () => choose("/second/fixture/.git"));
+	choose("/second/fixture/.git");
 	await shown("A wrapper lesson");
 	await act(async () => finish(json(standing)));
 	expect(summary.isConnected).toBe(false);
@@ -1634,7 +1657,7 @@ it("keeps a passage draft through polling and cancellation but clears it on proj
 	expect(panel.textContent).not.toContain(passage.retain);
 	expect(panel.querySelector("textarea")?.value).toBe(passage.remove);
 	expect(document.activeElement).toBe(panel.querySelector("summary"));
-	await act(async () => choose("/second/fixture/.git"));
+	choose("/second/fixture/.git");
 	await shown("A wrapper lesson");
 	expect(panel.isConnected).toBe(false);
 	expect(field("memoryId").value).toBe("");
@@ -1703,10 +1726,8 @@ it.each(["owner change", "Refresh Learning", "project switch"])(
 			});
 			expect(root.textContent).not.toContain(uncertainPassage);
 		} else {
-			await act(async () => {
-				if (transition === "project switch") choose("/second/fixture/.git");
-				else press("Refresh Learning");
-			});
+			if (transition === "project switch") choose("/second/fixture/.git");
+			else await act(async () => press("Refresh Learning"));
 			await shown("A wrapper lesson");
 			expect(root.textContent).toContain(uncertainPassage);
 		}
@@ -1753,7 +1774,7 @@ it("waits for the original owner after refresh and forgets the notice on leave",
 
 it("clears the interruption only after previewing the same memory in the original project", async () => {
 	const finish = await pendingPassage();
-	await act(async () => choose("/second/fixture/.git"));
+	choose("/second/fixture/.git");
 	await shown("A wrapper lesson");
 	await act(async () => finish());
 	await openPassage();
@@ -1839,6 +1860,91 @@ it("clears invalid, stale and previous-owner previews", async () => {
 	expect(field("memoryId").value).toBe("");
 });
 
+it("keeps activity requests within the body limit even with an oversized identity", async () => {
+	inventory.push(`/example/${"x".repeat(8200)}`);
+	await act(async () => {
+		await tab.refresh();
+	});
+	const bodies = vi
+		.mocked(fetch)
+		.mock.calls.map(([, init]) => String(init?.body))
+		.filter((body) => body.includes("projectActivity"));
+	expect(bodies).toHaveLength(1);
+	expect(bodies[0]?.length).toBeLessThan(8192);
+	choose(repositoryIdentity);
+	await shown("A wrapper lesson");
+});
+
+it("does not rescan activity on each project selection", async () => {
+	await selectProject();
+	const checks = vi
+		.mocked(fetch)
+		.mock.calls.filter(([, init]) => String(init?.body).includes("projectActivity"));
+	expect(checks).toHaveLength(1);
+});
+
+it("filters by learning activity, searches all projects and selects the exact duplicate", async () => {
+	activity = [repositoryIdentity];
+	inventory.push(
+		...Array.from({ length: 40 }, (_, index) => `/tmp/${"run".repeat(60)}-${index}/.git`),
+	);
+	await act(async () => {
+		await tab.refresh();
+	});
+	const options = () =>
+		[...document.querySelectorAll(".autocomplete-option")].map((item) => item.textContent);
+	searchProjects("fixture");
+	expect(options()).toEqual(["fixture · /first/fixture"]);
+	await act(async () => checkbox("Show all projects").click());
+	searchProjects("");
+	expect(options()).toHaveLength(42);
+	expect(new Set(options()).size).toBe(42);
+	expect(options().every((item) => item && item.length < 70)).toBe(true);
+	searchProjects("SECOND");
+	expect(options()).toEqual(["fixture · /second/fixture"]);
+	expect(send).not.toHaveBeenCalled();
+	choose(destination);
+	await shown("A wrapper lesson");
+	expect(send).toHaveBeenCalledWith({
+		repositoryIdentity: destination,
+		operation: { kind: "list" },
+	});
+});
+
+it("keeps projects without activity reachable and omits unique paths", async () => {
+	activity = [];
+	inventory = [repositoryIdentity];
+	await act(async () => {
+		await tab.refresh();
+	});
+	await shown("No projects have lessons or comparisons yet");
+	await act(async () => checkbox("Show all projects").click());
+	searchProjects("first");
+	expect(document.querySelector(".autocomplete-option")?.textContent).toBe("fixture");
+});
+
+it("changes training intensity using the current feedback binding", async () => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	const page = { enabled: true, binding: id, mode: "on_demand", attempts: [], next: null };
+	preferences.mockReturnValueOnce(json(page));
+	await act(async () => press("Manage training and feedback"));
+	await shown("Intensive");
+	const updated = { ...page, mode: "active", binding: amended };
+	preferences.mockReturnValueOnce(json(updated)).mockReturnValueOnce(json(updated));
+	await act(async () =>
+		root.querySelectorAll<HTMLInputElement>('input[name="training-mode"]')[1]?.click(),
+	);
+	expect(preferences).toHaveBeenCalledWith({
+		operation: { kind: "setTraining", enabled: true, binding: id, mode: "active" },
+	});
+	await shown("Feedback history");
+	expect(root.querySelectorAll<HTMLInputElement>('input[name="training-mode"]')[1]?.checked).toBe(
+		true,
+	);
+});
+
 it("uses exact inventory identities and displays loading and empty states", async () => {
 	let resolve!: (response: Response) => void;
 	send.mockReturnValueOnce(
@@ -1849,9 +1955,8 @@ it("uses exact inventory identities and displays loading and empty states", asyn
 	await act(async () => {
 		await tab.refresh();
 	});
-	expect(root.querySelectorAll("option")).toHaveLength(3);
-	await act(async () => choose(repositoryIdentity));
-	expect(root.textContent).toContain("Loading Learning");
+	choose(repositoryIdentity);
+	expect(root.textContent).toContain("Loading lessons");
 	await vi.waitFor(() =>
 		expect(send).toHaveBeenCalledWith({ repositoryIdentity, operation: { kind: "list" } }),
 	);
