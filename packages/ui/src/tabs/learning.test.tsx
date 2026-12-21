@@ -458,6 +458,87 @@ it("announces a stale adaptive change outside delivery preferences", async () =>
 	expect(status?.closest("fieldset")).toBeNull();
 });
 
+it("puts lessons and training before settings and keeps consent and usage visible", async () => {
+	preferences.mockImplementation(() =>
+		json({
+			...muted,
+			adaptive: {
+				enabled: true,
+				binding: id,
+				subscription: { provider: "codex", model: "gpt-6-luna" },
+				corrections: { binding: token, enabled: false, reviewed: false },
+			},
+			budget: { binding: amended, limit: 20, attempts: 4, clockPaused: true },
+		}),
+	);
+	await selectProject();
+	const headings = [...root.querySelectorAll("h3")].map((heading) => heading.textContent);
+	expect(headings.indexOf("Needs review")).toBeLessThan(headings.indexOf("Interactive training"));
+	expect(headings.indexOf("Interactive training")).toBeLessThan(
+		headings.indexOf("Learning settings"),
+	);
+	const panel = checkbox("Notices").closest("details");
+	expect(panel?.open).toBe(false);
+	expect(panel?.contains(root.querySelector("#learning-limit"))).toBe(true);
+	for (const selector of [
+		"#adaptive-help",
+		"#correction-help",
+		"#comparison-usage",
+		"#learning-preference-status",
+	]) {
+		expect(root.querySelector(selector)?.closest("details")).toBeNull();
+	}
+	await shown("Comparisons paused. Check your device date.");
+});
+
+it("keeps the expanded preferences and focused limit draft through a lesson poll", async () => {
+	const budget = { binding: amended, limit: 20, attempts: 4, clockPaused: false };
+	preferences.mockImplementation(() => json({ ...muted, budget }));
+	await selectProject();
+	const limit = root.querySelector<HTMLInputElement>("#learning-limit");
+	const panel = limit?.closest("details");
+	if (!limit || !panel) throw new Error("Missing limit preferences");
+	panel.open = true;
+	limit.focus();
+	limit.value = "31";
+	budget.attempts = 5;
+	await act(async () => {
+		await tab.revalidate();
+	});
+	expect(root.querySelector("#learning-limit")).toBe(limit);
+	expect(document.activeElement).toBe(limit);
+	expect(limit.value).toBe("31");
+	expect(panel.open).toBe(true);
+	expect(root.querySelector("#comparison-usage")?.textContent).toContain("5 used today");
+});
+
+it.each(["same", "budget", "owner"])(
+	"restores only matching drafts after a manual refresh (%s)",
+	async (change) => {
+		const snapshot = {
+			...muted,
+			budget: { binding: id, limit: 20, attempts: 2, clockPaused: false },
+		};
+		preferences.mockImplementation(() => json(snapshot));
+		await act(async () => {
+			await tab.refresh();
+		});
+		const input = () => root.querySelector<HTMLInputElement>("#learning-limit");
+		const limit = input();
+		const panel = limit?.closest("details");
+		if (!limit || !panel) throw new Error("Missing limit preferences");
+		panel.open = true;
+		limit.value = "31";
+		if (change === "budget") snapshot.budget.binding = amended;
+		if (change === "owner") snapshot.ownerBinding = token;
+		await act(async () => {
+			await tab.refresh();
+		});
+		expect(input()?.value).toBe(change === "same" ? "31" : "20");
+		expect(input()?.closest("details")?.open).toBe(change !== "owner");
+	},
+);
+
 it("offers labeled, native owner preferences while no repository is selected", async () => {
 	await act(async () => {
 		await tab.refresh();
@@ -467,6 +548,7 @@ it("offers labeled, native owner preferences while no repository is selected", a
 	for (const label of ["Questions", "Notices", "Digests"])
 		expect(checkbox(label).checked).toBe(false);
 	const notices = checkbox("Notices");
+	notices.closest("details")?.querySelector("summary")?.click();
 	notices.focus();
 	expect(document.activeElement).toBe(notices);
 	preferences.mockReturnValueOnce(json({ ...muted, enabledChannels: ["notice"] }));
@@ -494,6 +576,10 @@ it("never confirms a delivery preference when the response does not reflect the 
 	});
 	await act(async () => checkbox("Notices").click());
 	await shown("Could not check learning preferences");
+	expect(root.querySelector("#learning-preference-status")?.closest("details")).toBeNull();
+	expect(root.querySelector("#learning-preference-status")?.classList.contains("sr-only")).toBe(
+		false,
+	);
 	expect(pushToast).not.toHaveBeenCalled();
 });
 
@@ -2025,11 +2111,15 @@ it("retries failed settings without reloading projects", async () => {
 	});
 	await shown("Could not check learning preferences");
 	const search = searchProjects("fixture");
+	const heading = [...root.querySelectorAll("h3")].find(
+		(item) => item.textContent === "Learning settings",
+	);
+	expect(heading).toBeDefined();
 	await act(async () => retryFromKeyboard("Reload settings"));
 	await vi.waitFor(() => expect(checkbox("Questions").getAttribute("aria-disabled")).toBe("false"));
 	expect(root.querySelector('[role="combobox"]')).toBe(search);
 	expect(search.value).toBe("fixture");
-	expect(document.activeElement).toBe(root.querySelector("#learning-heading"));
+	expect(document.activeElement).toBe(heading);
 	expect(preferences).toHaveBeenCalledTimes(2);
 });
 

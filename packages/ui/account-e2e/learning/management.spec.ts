@@ -249,7 +249,7 @@ for (const width of [375, 1100]) {
 		await button("Manage training and feedback").click();
 		const active = page.getByRole("radio", { name: "Active" });
 		const intensive = page.getByRole("radio", { name: "Intensive" });
-		await active.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		await active.evaluate((el) => el.scrollIntoView({ block: "start" }));
 		const scroll = await page.evaluate(() => scrollY);
 		expect(scroll).toBeGreaterThan(0);
 		const section = page.locator(".training-history");
@@ -290,6 +290,7 @@ for (const width of [375, 1100]) {
 			return { fontFamily, fontSize, fontWeight, lineHeight, padding, height };
 		});
 		const reference = await metrics("Refresh Learning");
+		await page.getByText("Comparison limit and delivery preferences").click();
 		expect(await metrics("Save limit")).toEqual(reference);
 		expect(await metrics("Refresh feedback")).toEqual(reference);
 		await refresh.click();
@@ -328,23 +329,25 @@ for (const [status, action] of [
 		await openLearning(page, status, recovery.promise);
 		const control = page.getByRole("switch", { name: "Adaptive learning" });
 		const refresh = page.getByRole("button", { name: "Refresh Learning" });
-		await page.keyboard.press("Tab");
+		const disclosure = page.locator(".learning-settings > details > summary");
+		await page.getByRole("button", { name: "Manage training and feedback" }).press("Tab");
 		await expect(control).toBeFocused();
 		await expect(control).toBeChecked();
 		await page.keyboard.press("Space");
 		try {
 			await expect(control).toHaveCount(0);
 			await expect(page.locator("#learning-preference-status")).toBeFocused();
-			if (action !== "wait") {
+			if (action === "tab away") {
 				await page.keyboard.press("Tab");
-				await expect(refresh).toBeFocused();
-				if (action === "refresh") await page.keyboard.press("Enter");
+				await expect(disclosure).toBeFocused();
 			}
+			if (action === "refresh") await refresh.press("Enter");
 		} finally {
 			recovery.resolve();
 		}
 		await expect(control).toBeVisible();
 		await expect(control).not.toBeChecked();
-		await expect(action === "wait" ? control : refresh).toBeFocused();
+		const target = { wait: control, "tab away": disclosure, refresh };
+		await expect(target[action]).toBeFocused();
 	});
 }
