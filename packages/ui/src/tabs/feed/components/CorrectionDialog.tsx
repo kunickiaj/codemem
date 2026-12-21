@@ -86,10 +86,15 @@ function useCorrectionSave(props: Props) {
 }
 
 function useDraft(body: string) {
+	// Back remounts the textarea. Its offsets use normalized line endings, unlike the saved draft.
+	const selection = useRef<[number, number, HTMLTextAreaElement["selectionDirection"]] | null>(
+		null,
+	);
 	const [{ start, end }, setRange] = useState({ start: 0, end: 0 });
 	const [replacement, setReplacement] = useState("");
 	const before = body.slice(start, end);
 	const select = (field: HTMLTextAreaElement) => {
+		selection.current = [field.selectionStart, field.selectionEnd, field.selectionDirection];
 		setRange({
 			start: originalOffset(body, field.selectionStart),
 			end: originalOffset(body, field.selectionEnd),
@@ -102,7 +107,15 @@ function useDraft(body: string) {
 	else if (body.length - before.length + replacement.length > 65536)
 		problem = "Shorten the corrected memory to 65,536 characters or fewer.";
 	const valid = Boolean(before && replacement && !problem);
-	return { before, select, setReplacement, problem, valid, draft: { start, end, replacement } };
+	return {
+		before,
+		select,
+		selection,
+		setReplacement,
+		problem,
+		valid,
+		draft: { start, end, replacement },
+	};
 }
 
 function Editor({ body, edit }: { body: string; edit: ReturnType<typeof useDraft> }) {
@@ -166,8 +179,12 @@ export function CorrectionDialog(props: Props) {
 	const content = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
 		if (content.current) content.current.scrollTop = 0;
-		content.current?.querySelector<HTMLElement>("textarea, [tabindex]")?.focus();
-	}, [review]);
+		const target = content.current?.querySelector<HTMLElement>("textarea, [tabindex]");
+		target?.focus();
+		if (target instanceof HTMLTextAreaElement && edit.selection.current) {
+			target.setSelectionRange(...edit.selection.current);
+		}
+	}, [review, edit.selection]);
 	const back = () => {
 		clearError();
 		if (review) setReview(false);

@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useMemo, useState } from "preact/hooks";
 import { AutocompleteInput } from "../components/primitives/autocomplete-input";
 import { requestLearning } from "../lib/api/account";
 
@@ -92,7 +92,7 @@ export function LearningProjects({ projects, active, selected, choose }: Props) 
 	const [query, setQuery] = useState("");
 	const [all, setAll] = useState(false);
 	const search = query.trim().toLowerCase();
-	const names = projectNames(projects);
+	const names = useMemo(() => projectNames(projects), [projects]);
 	const matches = [...projects].filter(([identity, label]) => {
 		if (!all && !active?.has(identity)) return false;
 		return `${label} ${identity}`.toLowerCase().includes(search);
