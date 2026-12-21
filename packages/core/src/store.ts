@@ -47,6 +47,7 @@ import {
 	rawEventTransaction,
 } from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
+import { type MemoryCorrection, memoryCorrection } from "./memory-correction.js";
 import {
 	recordForeignMemoryRevision,
 	recordLocalCreationSnapshot,
@@ -1973,6 +1974,21 @@ export class MemoryStore {
 			},
 			usage,
 		};
+	}
+
+	memoryCorrectionForUser(memoryId: number, edit?: MemoryCorrection) {
+		const { title, ...result } = this.db
+			.transaction(() => {
+				const current = memoryCorrection(this, memoryId, edit);
+				if (edit) {
+					this.assertSharedMutationAllowed(current.visibility);
+					queueVectorBackfill(this.db, { upsertMemoryIds: [memoryId], deleteMemoryIds: [] });
+				}
+				return current;
+			})
+			.immediate();
+		if (edit) this.enqueueVectorWrite(memoryId, title, result.body);
+		return result;
 	}
 
 	// updateMemoryVisibility

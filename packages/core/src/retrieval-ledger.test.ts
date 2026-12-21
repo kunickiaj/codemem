@@ -173,6 +173,10 @@ function removeDeletedAtForLegacyLedgerSchema(db: Database.Database): void {
 		-- The legacy fixture predates the learning triggers that read NEW.deleted_at.
 		DROP TRIGGER IF EXISTS project_learning_erase_unavailable_memory;
 		DROP TRIGGER IF EXISTS local_learning_recheck_edit;
+		DROP TRIGGER IF EXISTS clear_memory_corrections;
+		DROP TRIGGER IF EXISTS erase_memory_corrections;
+		DROP TABLE IF EXISTS local_memory_corrections;
+		DELETE FROM schema_migrations WHERE id = 32;
 		ALTER TABLE memory_items DROP COLUMN deleted_at;
 	`);
 }

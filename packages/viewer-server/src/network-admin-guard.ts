@@ -64,6 +64,7 @@ const CHANGES = [
 	"/api/config",
 	"/api/config/*",
 	"/api/memories/visibility",
+	"/api/memories/correction",
 	"/api/memories/project",
 	"/api/memories/ownership/*",
 	"/api/memories/forget",

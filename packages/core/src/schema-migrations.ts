@@ -975,6 +975,40 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 	)`);
 		},
 	},
+	{
+		id: 32,
+		name: "local_memory_corrections",
+		up(db) {
+			// A correction records its target revision in the same transaction, before the
+			// body changes. Other rewrites (including redaction) must not retain old text.
+			db.exec(`
+				CREATE TABLE local_memory_corrections (
+					memory_id INTEGER NOT NULL REFERENCES memory_items(id) ON DELETE CASCADE,
+					revision INTEGER NOT NULL,
+					before_text TEXT NOT NULL,
+					after_text TEXT NOT NULL,
+					changed_at TEXT NOT NULL,
+					PRIMARY KEY (memory_id, revision)
+				);
+				CREATE TRIGGER clear_memory_corrections AFTER UPDATE ON memory_items
+				WHEN NEW.active IS NOT 1 OR NEW.deleted_at IS NOT NULL
+					OR NEW.import_key IS NOT OLD.import_key OR NEW.actor_id IS NOT OLD.actor_id
+					OR NEW.origin_device_id IS NOT OLD.origin_device_id
+					OR ((NEW.body_text IS NOT OLD.body_text OR NEW.narrative IS NOT OLD.narrative
+						OR NEW.facts IS NOT OLD.facts) AND NOT EXISTS (
+						SELECT 1 FROM local_memory_corrections WHERE memory_id = OLD.id
+							AND revision = NEW.rev AND NEW.rev = OLD.rev + 1 AND after_text = NEW.body_text
+					))
+				BEGIN
+					DELETE FROM local_memory_corrections WHERE memory_id = OLD.id;
+				END;
+				CREATE TRIGGER erase_memory_corrections AFTER DELETE ON memory_items
+				BEGIN
+					DELETE FROM local_memory_corrections WHERE memory_id = OLD.id;
+				END;
+			`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
