@@ -66,6 +66,11 @@ const operation = z.discriminatedUnion("kind", [
 		token: handle,
 		rating: z.enum(["accurate", "inaccurate", "unsure", "undo"]),
 	}),
+	z.strictObject({
+		kind: z.literal("listStanding"),
+		binding: handle,
+		after: z.tuple([handle, passage.memoryId]).optional(),
+	}),
 	z.strictObject({ kind: z.literal("previewStanding"), memoryId: passage.memoryId }),
 	z.strictObject({
 		kind: z.literal("confirmStanding"),

@@ -80,10 +80,17 @@ export type StandingPreview = ReplacementSource & {
 	action: "standing_project" | "withdraw";
 	previewToken: string;
 };
+type StandingCursor = [string, number];
+export type StandingChoice = Pick<
+	StandingPreview,
+	"memoryId" | "excerpt" | "action" | "previewToken"
+>;
+export type StandingPage = { items: StandingChoice[]; next: StandingCursor | null };
 export type LearningRequest = {
 	repositoryIdentity: string;
 	operation:
 		| ComparisonRating
+		| { kind: "listStanding"; binding: string; after?: StandingCursor }
 		| { kind: "previewStanding"; memoryId: number }
 		| ({ kind: "confirmStanding" } & Pick<StandingPreview, "memoryId" | "previewToken" | "action">)
 		| (Pair & { kind: "previewReplacement" })
@@ -584,6 +591,41 @@ function replacementSource(value: unknown, repository: string): value is Replace
 	);
 }
 
+export async function listStanding(
+	repositoryIdentity: string,
+	binding: string,
+	signal: AbortSignal,
+	after?: StandingCursor,
+): Promise<StandingPage> {
+	const operation = { kind: "listStanding" as const, binding, after };
+	const { items, next } = object(await requestLearning({ repositoryIdentity, operation }, signal));
+	if (
+		!Array.isArray(items) ||
+		items.length > 12 ||
+		(next !== null &&
+			(!Array.isArray(next) ||
+				next.length !== 2 ||
+				!handle(next[0]) ||
+				!version(next[1]) ||
+				!next[1]))
+	)
+		throw new AccountRequestError(0, "invalid_response");
+	const choices = items.map((item): StandingChoice => {
+		const { memoryId, excerpt, action, previewToken } = object(item);
+		if (
+			!version(memoryId) ||
+			!memoryId ||
+			!text(excerpt) ||
+			!excerpt.trim() ||
+			!handle(previewToken) ||
+			(action !== "standing_project" && action !== "withdraw")
+		)
+			throw new AccountRequestError(0, "invalid_response");
+		return { memoryId, excerpt, action, previewToken };
+	});
+	return { items: choices, next: next && [next[0], next[1]] };
+}
+
 export async function previewStanding(
 	repositoryIdentity: string,
 	memoryId: number,
@@ -594,6 +636,7 @@ export async function previewStanding(
 	const { body, action, previewToken } = data;
 	if (
 		!replacementSource(data, repositoryIdentity) ||
+		(data.scope.toolVersion !== null && data.scope.tool === null) ||
 		data.memoryId !== memoryId ||
 		data.field !== "body_text" ||
 		!handle(previewToken) ||

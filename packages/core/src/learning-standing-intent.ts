@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { beginLearningAccess, type LearningSourceRevision } from "./learning-access.js";
+import {
+	beginLearningAccess,
+	type LearningScanPosition,
+	type LearningSourceRevision,
+} from "./learning-access.js";
 import { isConfirmationScopeCurrent } from "./learning-confirmation-store.js";
+import { comparisonDisplayBinding } from "./learning-delivery.js";
 import { hasOneOffLimit } from "./learning-meaning.js";
 import type { LearningEventLink } from "./learning-signals.js";
 import { beginPackDelivery, type PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
@@ -81,10 +86,19 @@ function standingDecisions(store: PackDeliveryStore) {
 
 /** Local operator decisions only. This repository never starts extraction. */
 export function learningStandingIntent(store: PackDeliveryStore) {
+	const { preview, standingGeneration } = standingSession(store);
+	return { preview, standingGeneration };
+}
+
+function standingSession(store: PackDeliveryStore) {
 	const { entries, version, commit } = standingDecisions(store);
 
 	function preview(repository: string, revision: LearningSourceRevision) {
 		if (!store.db.open || store.db.inTransaction) return;
+		return readPreview(repository, revision);
+	}
+
+	function readPreview(repository: string, revision: LearningSourceRevision) {
 		const preference = version.get();
 		if (typeof preference !== "number") return;
 		const current = snapshot(store, repository, revision);
@@ -128,10 +142,15 @@ export function learningStandingIntent(store: PackDeliveryStore) {
 			})
 			.deferred();
 	}
-	return { preview, standingGeneration };
+	return { preview, standingGeneration, readPreview };
 }
 
 export type StandingOperation =
+	| {
+			kind: "listStanding";
+			binding: string;
+			after?: readonly [previewToken: string, memoryId: number];
+	  }
 	| { kind: "previewStanding"; memoryId: number }
 	| {
 			kind: "confirmStanding";
@@ -140,11 +159,69 @@ export type StandingOperation =
 			previewToken: string;
 	  };
 
-/** The Viewer supplies only a local ID. Never expose receipt identifiers or the binding digest. */
+function standingChoices(
+	store: PackDeliveryStore,
+	repository: string,
+	operation: Extract<StandingOperation, { kind: "listStanding" }>,
+) {
+	const access = beginLearningAccess(store, repository);
+	const version = standingDecisions(store).version.get();
+	if (typeof version !== "number" || comparisonDisplayBinding(store, version) !== operation.binding)
+		return null;
+	const { readPreview } = standingSession(store);
+	const inspect = (memoryId: number) =>
+		standingById(store, repository, { kind: "previewStanding", memoryId }, readPreview);
+	let cursor: LearningScanPosition | null = null;
+	if (operation.after) {
+		const [token, id] = operation.after;
+		const anchor = inspect(id);
+		if (anchor?.previewToken !== token) return null;
+		const row = access.findRetryRevision(id, anchor.memoryRev, { confirmedReceiptsOnly: true });
+		if (!row) return null;
+		cursor = [row.updatedAt, id];
+	}
+	const items = [];
+	let last = null;
+	let next = null;
+	const scopes = [];
+	// Only eligible passages can produce a continuation or appear in the response.
+	for (;;) {
+		const row = access.nextRevision(cursor, { confirmedReceiptsOnly: true });
+		if (!row) break;
+		cursor = [row.updatedAt, row.id];
+		const result = inspect(row.id);
+		if (!result?.scope) continue;
+		scopes.push(result.scope);
+		if (items.length === 12) {
+			next = last;
+			break;
+		}
+		const { memoryId, excerpt, previewToken, action } = result;
+		last = [previewToken, memoryId] as const;
+		items.push({ memoryId, excerpt, previewToken, action });
+	}
+	if (!scopes.every(isConfirmationScopeCurrent)) return null;
+	return { items, next };
+}
+
 export function reviewStanding(
 	store: PackDeliveryStore,
 	repository: string,
 	operation: StandingOperation,
+) {
+	if (operation.kind === "listStanding")
+		return beginLearningAccess(store, repository).useShadowReads(() =>
+			standingChoices(store, repository, operation),
+		);
+	return standingById(store, repository, operation);
+}
+
+/** Never expose receipt identifiers or the binding digest. */
+function standingById(
+	store: PackDeliveryStore,
+	repository: string,
+	operation: Exclude<StandingOperation, { kind: "listStanding" }>,
+	readPreview = learningStandingIntent(store).preview,
 ) {
 	const { memoryId } = operation;
 	const revision = beginLearningAccess(store, repository).useShadowReads((read) => {
@@ -153,7 +230,7 @@ export function reviewStanding(
 		return { memoryImportKey: row.import_key, memoryRev: row.rev };
 	});
 	if (!revision) return null;
-	const preview = learningStandingIntent(store).preview(repository, revision);
+	const preview = readPreview(repository, revision);
 	if (!preview) return null;
 	const { display, action } = preview;
 	const { span } = display.act;

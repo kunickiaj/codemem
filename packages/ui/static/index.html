@@ -5286,7 +5286,21 @@
       }
       .learning-panel .field textarea { min-height: 6rem; }
       .learning-panel .field > button { align-self: flex-start; white-space: normal; }
-      .learning-panel .learning-standing-fields { max-width: 24rem; }
+      .learning-proposals { margin-top: var(--sp-5); }
+      .learning-proposals .learning-panel, .learning-preferences .learning-panel { margin-top: 0; }
+      .learning-proposals .learning-panel > summary::after { flex-shrink: 0; }
+      .learning-proposals .learning-queue { margin-top: 0; }
+      .learning-proposals figcaption { font-weight: 600; }
+      .learning-proposals figure:last-child { border-color: var(--accent); }
+      .learning-proposals .learning-hint { margin-block: var(--sp-3); }
+      .learning-proposals fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+      .learning-proposals legend { padding: 0; font-weight: 600; }
+      .learning-proposals button { margin: var(--sp-2) var(--sp-2) 0 0; }
+      .learning-instruction blockquote { margin-block: var(--sp-3); padding-inline-start: var(--sp-3); border-inline-start: 2px solid var(--accent); }
+      .learning-instruction mark { color: var(--text-primary); background: var(--accent-subtle); font-weight: 600; }
+      .learning-instruction .learning-scope { margin-block: var(--sp-2); }
+      .learning-instruction dt { min-width: 8rem; }
+      .learning-instruction p:last-child { margin-top: var(--sp-3); }
       .learning-panel > :is(h3, button, p[role="status"]:not(:empty)) { margin: var(--sp-3) var(--sp-2) 0 0; }
       .learning-queue { display: grid; margin-top: var(--sp-5); gap: var(--sp-4); grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .learning-items { list-style: none; padding: 0; }
@@ -5297,8 +5311,6 @@
       .learning-scope div { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
       .learning-scope dt { font-weight: 600; }
       .learning-scope dd { margin: 0; }
-      .learning-edit { margin-block: var(--sp-3); }
-      .learning-edit input { max-width: 100%; }
       .learning-preferences {
         display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2);
         padding-block: var(--sp-4); border: 0; margin: 0; min-inline-size: 0;

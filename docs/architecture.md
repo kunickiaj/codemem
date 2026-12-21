@@ -834,6 +834,11 @@ it trusts programs running as the same operating system user. The request
 specifies the exact `repositoryIdentity` and an `operation`:
 
 - `list` returns up to 20 eligible items. Pass `next` as `after` for another page.
+- `listStanding` takes the current adaptive preference binding and returns up
+  to 12 eligible confirmed passages. Pass `next` as `after` to continue.
+  `previewStanding` rechecks the selected passage and returns its context and
+  conditions. Only `confirmStanding` with the matching action and preview
+  token can save or withdraw a standing instruction.
 - `detail` takes a `displayRevision` and returns the passages, original
   conditions, and current decision state, including any narrower scope.
 - `decide` takes that revision, `expectedVersion`, a random 32-byte
@@ -849,10 +854,23 @@ queue. The response does not distinguish a revoked source from a stale revision.
 
 Open **Learning** and choose a project to see **Needs review** and **Recent
 activity**. The picker uses the repository identity from the project inventory,
-so projects with the same name remain separate. Open **Review evidence** to see
-the passages, opposing evidence, and conditions. After saving a correction or
-scope restriction, open **Review updated lesson** before approving it. Shadow
-previews have no decision controls.
+so projects with the same name remain separate. In **Proposed relationships**,
+compare the original and newer passages and check the model's rationale.
+Rating a suggestion records feedback without editing a memory or changing recall.
+
+Open **Review evidence** to see the passages, opposing evidence, and conditions.
+**Correct lesson** starts with the current correction or a single supporting
+passage. It changes the lesson without editing the source memory in Feed.
+**Narrow scope** keeps existing conditions and lets you add a task, branch or
+environment. **Advanced tool restrictions** lets you limit the lesson to a tool
+or version. After either change, open **Review updated lesson** to check the
+revised wording and conditions before approval. Shadow previews are read-only.
+
+With adaptive learning enabled, open **Standing instructions** and choose
+**Show confirmed evidence**. Select a passage to check its context and scope
+before confirming or withdrawing an instruction. This decision is separate
+from lesson approval. **Advanced evidence and replay tools** keeps manual
+passage confirmation and replay-only corrections separate from ratings.
 
 The tab keeps evidence and approval tokens in memory only. Manual refresh or
 leaving the tab clears the displayed passages and cancels pending reads.

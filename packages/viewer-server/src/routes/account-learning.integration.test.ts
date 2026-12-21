@@ -644,8 +644,11 @@ function ordinaryMemory(title: string, text = "Use the project wrapper.") {
 	return { id, text };
 }
 
-function sourceDraft() {
-	const { id } = ordinaryMemory("Original request", "Private prefix.\r\nUse\r\nthe wrapper.");
+function sourceDraft(suffix = "") {
+	const { id } = ordinaryMemory(
+		`Original request${suffix}`,
+		`Private prefix${suffix}.\r\nUse\r\nthe wrapper.`,
+	);
 	return {
 		kind: "previewSource",
 		memoryId: id,
@@ -738,6 +741,70 @@ async function standingFixture() {
 	};
 	return { post, inspect, toggle, preview, grant, draft };
 }
+
+it("lists only eligible confirmed excerpts under the current adaptive binding without saving", async () => {
+	const { post, inspect, preview, toggle } = await standingFixture();
+	const { adaptive } = await (await post({ kind: "preferences" }, null)).json();
+	const list = { kind: "listStanding", binding: adaptive.binding };
+	const { excerpt, action, previewToken } = preview;
+	expect(await (await post(list)).json()).toEqual({
+		items: [{ memoryId: inspect.memoryId, excerpt, action, previewToken }],
+		next: null,
+	});
+	expect((await post({ ...list, memoryId: inspect.memoryId })).status).toBe(400);
+	expect((await post({ ...list, after: ["bad", 0] })).status).toBe(400);
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_standing_intent").pluck().get(),
+	).toBe(0);
+	await toggle(false);
+	expect((await post(list)).status).toBe(409);
+	await toggle(true);
+	expect((await post(list)).status).toBe(409);
+});
+
+it("paginates eligible passages and rejects a continuation after the selected evidence changes", async () => {
+	const { post, grant } = await standingFixture();
+	const { adaptive } = await (await post({ kind: "preferences" }, null)).json();
+	const list = { kind: "listStanding", binding: adaptive.binding };
+	const ids = [grant.memoryId];
+	for (let i = 1; i < 14; i++) {
+		const draft = sourceDraft(` ${i}`);
+		expect(ids).not.toContain(draft.memoryId);
+		const response = await post(draft);
+		expect(response.status).toBe(200);
+		const { memoryRev, validFrom, requestKey, previewToken } = await response.json();
+		expect(
+			(
+				await post({
+					...draft,
+					kind: "confirmSource",
+					memoryRev,
+					validFrom,
+					requestKey,
+					previewToken,
+				})
+			).status,
+		).toBe(200);
+		ids.push(draft.memoryId);
+	}
+	const hide = store.db.prepare(
+		"UPDATE memory_items SET narrative='Additional context' WHERE id=?",
+	);
+	hide.run(ids[1]);
+	const { items, next } = await (await post(list)).json();
+	expect(items.map((item: { memoryId: number }) => item.memoryId)).toEqual(
+		ids.filter((_, i) => i !== 1).slice(0, 12),
+	);
+	expect(next).toEqual([items[11].previewToken, items[11].memoryId]);
+	const more = { ...list, after: next };
+	expect(await (await post(more)).json()).toEqual({
+		items: [expect.objectContaining({ memoryId: ids[13] })],
+		next: null,
+	});
+	hide.run(next[1]);
+	expect((await post(more)).status).toBe(409);
+	expect((await (await post(list)).json()).next).toBeNull();
+});
 
 it("rejects invalid standing requests before saving a decision", async () => {
 	const { post, inspect, grant } = await standingFixture();

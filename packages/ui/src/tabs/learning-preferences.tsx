@@ -346,7 +346,7 @@ export class LearningPreferenceControls {
 						<>Find new observations on this device and turn evidence you confirm into lessons.</>
 					)}
 				</p>
-				<details>
+				<details className="learning-panel">
 					<summary>What happens if I turn learning off?</summary>
 					<p>
 						Automatic corrections stop. Your reviews and decisions stay saved. If you turn learning
