@@ -304,6 +304,19 @@ function refreshFileRefs(db: Database, id: number, read: string | null, modified
 	}
 }
 
+function refreshConceptRefs(db: Database, id: number, json: string | null) {
+	db.prepare("DELETE FROM memory_concept_refs WHERE memory_id = ?").run(id);
+	const concepts = asStringArray(json);
+	if (!concepts) return;
+	const insert = db.prepare(
+		"INSERT OR IGNORE INTO memory_concept_refs (memory_id, concept) VALUES (?, ?)",
+	);
+	for (const concept of concepts) {
+		const normalized = normalizeConcept(concept);
+		if (normalized) insert.run(id, normalized);
+	}
+}
+
 export function scanSecretsRetroactive(
 	db: Database,
 	opts: ScanSecretsRetroactiveOptions = {},
@@ -344,8 +357,18 @@ export function scanSecretsRetroactive(
 
 	for (const row of rows) {
 		checked++;
+		const history = scanHistory(row.id);
 		if (rowBytes(row) > maxRowBytes) {
 			skippedOversized++;
+			// Correction bodies have their own size limit. Never report an unscanned title.
+			if (!history.changed) continue;
+			if (!dryRun && !eraseHistoryAtRevision(db, row)) {
+				staleWrites++;
+				continue;
+			}
+			recordDetections(history.detections);
+			samples.push({ id: row.id, redactedTitle: null, detections: history.detections });
+			updated++;
 			continue;
 		}
 
@@ -383,7 +406,6 @@ export function scanSecretsRetroactive(
 			metaResult,
 		];
 		const changed = fieldResults.some((result) => result.changed);
-		const history = scanHistory(row.id);
 		if (!changed && !history.changed) continue;
 		const results = [...fieldResults, history];
 		const recordResult = (): void => {
@@ -440,17 +462,7 @@ export function scanSecretsRetroactive(
 			// the junction tables still hold the unredacted form and act as a
 			// side-channel for queries / exports that read them.
 			if (conceptsResult.changed) {
-				db.prepare("DELETE FROM memory_concept_refs WHERE memory_id = ?").run(row.id);
-				const concepts = asStringArray(conceptsResult.json);
-				if (concepts) {
-					const insertStmt = db.prepare(
-						"INSERT OR IGNORE INTO memory_concept_refs (memory_id, concept) VALUES (?, ?)",
-					);
-					for (const concept of concepts) {
-						const normalized = normalizeConcept(concept);
-						if (normalized) insertStmt.run(row.id, normalized);
-					}
-				}
+				refreshConceptRefs(db, row.id, conceptsResult.json);
 			}
 			if (filesReadResult.changed || filesModifiedResult.changed) {
 				refreshFileRefs(db, row.id, filesReadResult.json, filesModifiedResult.json);

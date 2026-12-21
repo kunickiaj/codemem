@@ -51,23 +51,30 @@ it("filters both sides of history on reads and saves under new scanner rules", (
 	expect(saved.history[0]?.before).toContain("safeone");
 });
 
-it("previews and clears history beyond the latest ten without revising the live memory", () => {
-	for (let index = 0; index < 12; index++) {
-		store.memoryCorrectionForUser(id, { ...draft(), replacement: `tool00${index % 10}` });
-	}
-	const scanner = new SecretScanner({ rules: [{ kind: "fixture", pattern: /oldtool/g }] });
-	const sweep = (dryRun: boolean) => scanSecretsRetroactive(store.db, { scanner, dryRun });
-	const prior = draft();
-	const ops = () => store.db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get();
-	const before = ops();
-	expect(sweep(true)).toMatchObject({ updated: 1, detections: [{ kind: "fixture", count: 1 }] });
-	expect(store.memoryCorrectionForUser(id).history).toHaveLength(10);
-	expect(sweep(false)).toMatchObject({ updated: 1, unpropagatedRedactions: [] });
-	expect(store.memoryCorrectionForUser(id).history).toEqual([]);
-	expect(draft()).toEqual(prior);
-	expect(ops()).toBe(before);
-	expect(sweep(false).updated).toBe(0);
-});
+it.each([undefined, 1])(
+	"clears older history without revising the live memory (maxRowBytes: %s)",
+	(maxRowBytes) => {
+		for (let index = 0; index < 12; index++) {
+			store.memoryCorrectionForUser(id, { ...draft(), replacement: `tool00${index % 10}` });
+		}
+		const scanner = new SecretScanner({ rules: [{ kind: "fixture", pattern: /oldtool/g }] });
+		const sweep = (dryRun: boolean) =>
+			scanSecretsRetroactive(store.db, { scanner, dryRun, maxRowBytes });
+		const prior = draft();
+		const ops = () => store.db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get();
+		const before = ops();
+		const preview = sweep(true);
+		expect(preview).toMatchObject({ updated: 1, detections: [{ kind: "fixture", count: 1 }] });
+		if (maxRowBytes === 1)
+			expect(preview).toMatchObject({ skippedOversized: 1, samples: [{ redactedTitle: null }] });
+		expect(store.memoryCorrectionForUser(id).history).toHaveLength(10);
+		expect(sweep(false)).toMatchObject({ updated: 1, unpropagatedRedactions: [] });
+		expect(store.memoryCorrectionForUser(id).history).toEqual([]);
+		expect(draft()).toEqual(prior);
+		expect(ops()).toBe(before);
+		expect(sweep(false).updated).toBe(0);
+	},
+);
 
 it("persists a fresh semantic repair even when the initial embedding is pending", () => {
 	const job = () => getMaintenanceJob(store.db, VECTOR_MODEL_MIGRATION_JOB)?.metadata;
