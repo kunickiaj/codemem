@@ -18,6 +18,7 @@ export interface MenuAction {
 interface ActionMenuProps {
 	actions: MenuAction[];
 	label: string;
+	onOpenChange?: (open: boolean) => void;
 	triggerId?: string;
 	triggerRef?: (element: HTMLButtonElement | null) => void;
 }
@@ -94,8 +95,12 @@ function useEntryItemFocus(openMenu: () => void) {
 	return { content, onTriggerKeyDown, onContentFocus };
 }
 
-function useActionMenu() {
-	const [open, setOpen] = useState(false);
+function useActionMenu(onOpenChange: ActionMenuProps["onOpenChange"]) {
+	const [open, setMenuOpen] = useState(false);
+	const setOpen = (next: boolean) => {
+		setMenuOpen(next);
+		onOpenChange?.(next);
+	};
 	const trigger = useRef<HTMLButtonElement>(null);
 	const tabDestination = useRef<HTMLElement | null>(null);
 	const selectedFocus = useRef<(() => void) | undefined>();
@@ -142,8 +147,15 @@ function useActionMenu() {
 	return { open, setOpen, trigger, onSelect, onKeyDown, onCloseAutoFocus };
 }
 
-export function ActionMenu({ actions, label, triggerId, triggerRef }: ActionMenuProps) {
-	const { open, setOpen, trigger, onSelect, onKeyDown, onCloseAutoFocus } = useActionMenu();
+export function ActionMenu({
+	actions,
+	label,
+	triggerId,
+	triggerRef,
+	onOpenChange,
+}: ActionMenuProps) {
+	const { open, setOpen, trigger, onSelect, onKeyDown, onCloseAutoFocus } =
+		useActionMenu(onOpenChange);
 	const { content, onTriggerKeyDown, onContentFocus } = useEntryItemFocus(() => setOpen(true));
 	return h(
 		DropdownMenu.Root,

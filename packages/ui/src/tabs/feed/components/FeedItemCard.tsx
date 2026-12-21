@@ -407,6 +407,7 @@ type FeedCardRenderInput = {
 	model: ReturnType<typeof buildFeedCardViewModel>;
 	movingProject: boolean;
 	onForget: () => Promise<void>;
+	onCorrectionSaved: () => Promise<void>;
 	onContextReload: () => Promise<void>;
 	onMoveProject: () => Promise<void>;
 	onSaveVisibility: (visibility: "private" | "shared") => Promise<void>;
@@ -613,18 +614,28 @@ function renderFeedCardFooter(input: FeedCardRenderInput) {
 	);
 }
 
+function renderFeedCardMenu(input: FeedCardRenderInput) {
+	if (!input.details.ownedBySelf || input.details.memoryId <= 0) return null;
+	return h(FeedItemMenu, {
+		key: input.details.memoryId,
+		assignProjectDisabled: input.movingProject,
+		correction:
+			input.visibilityKnown && !input.savingVisibility
+				? {
+						memoryId: input.details.memoryId,
+						onSaved: input.onCorrectionSaved,
+					}
+				: undefined,
+		disabled: input.deletingMemory,
+		onAssignProject: () => void input.onMoveProject(),
+		onForget: () => void input.onForget(),
+		title: input.model.displayTitle,
+	});
+}
+
 function renderFeedCardSide(input: FeedCardRenderInput) {
 	const visibility = renderFeedVisibilityControl(input);
-	const menu =
-		input.details.ownedBySelf && input.details.memoryId > 0
-			? h(FeedItemMenu, {
-					assignProjectDisabled: input.movingProject,
-					disabled: input.deletingMemory,
-					onAssignProject: () => void input.onMoveProject(),
-					onForget: () => void input.onForget(),
-					title: input.model.displayTitle,
-				})
-			: null;
+	const menu = renderFeedCardMenu(input);
 	return h(
 		"div",
 		{ className: "feed-card-side" },
@@ -763,6 +774,7 @@ export function FeedItemCard({
 		model,
 		movingProject: actions.movingProject,
 		onForget: actions.forget,
+		onCorrectionSaved: () => refreshAfterMutation({ onReload: onContextReload, onViewRefresh }),
 		onContextReload,
 		onMoveProject: actions.moveProject,
 		onSaveVisibility: actions.saveVisibility,

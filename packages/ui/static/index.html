@@ -4920,6 +4920,36 @@
         transition: background var(--duration-fast) var(--ease-standard);
       }
       .settings-save:hover { background: var(--control-hover-bg); }
+      .correction-card {
+        width: min(640px, 100%);
+        font-size: var(--font-size-md);
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .correction-card .modal-body { padding: var(--sp-1); }
+      .correction-card .modal-body > * { flex-shrink: 0; }
+      .correction-card .modal-footer { flex-wrap: wrap; }
+      .correction-card textarea { line-height: 1.5; }
+      .correction-change {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        margin: 0;
+        gap: var(--sp-2) var(--sp-3);
+        padding: var(--sp-3);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+      }
+      .correction-change dt { color: var(--text-secondary); }
+      .correction-change dt:last-of-type { color: var(--accent); }
+      .correction-change dd, .correction-selection {
+        margin: 0;
+        white-space: pre-wrap;
+        max-height: 20vh;
+        overflow-y: auto;
+      }
+      .correction-selection { border-left: 2px solid var(--accent); padding-left: var(--sp-3); }
+      .correction-history summary { cursor: pointer; color: var(--text-secondary); }
+      .correction-history > div { margin-top: var(--sp-3); }
       .sync-dialog-card {
         width: min(560px, 100%);
       }
