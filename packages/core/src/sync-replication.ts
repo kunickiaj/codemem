@@ -5326,9 +5326,10 @@ function rejectUnretiredScopeFailures(
  * Its clock would be compared against one copy and the others left to diverge,
  * so it applies to none of them until all but one are removed. A cleanup notice
  * still applies, since it only removes copies. Copies the op leaves alone don't
- * count, since it never changes them: protected local copies, and copies a move
- * retired beside a live one. Neither do copies outside the scope an old-side move
- * leaves, when that scope holds exactly one live copy from the op's author.
+ * count, since it never changes them: protected local copies, copies in a Space the
+ * sender may not write, and copies a move retired beside a live one. Neither do
+ * copies outside the scope an old-side move leaves, when that scope holds exactly
+ * one live copy from the op's author.
  */
 function opTargetsAmbiguousCopies(
 	db: Database,
@@ -5341,22 +5342,148 @@ function opTargetsAmbiguousCopies(
 		db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck().get(op.entity_id),
 	);
 	if (copies <= 1) return false;
-	const kept = untouchedCopyIds(db, op, inboundSender(options), localDeviceId);
+	const kept = untouchedCopyIds(db, op, options, localDeviceId);
 	if (oldSideMoveCopyId(db, op, kept) !== null) return false;
 	return copies - kept.length > 1;
 }
 
-/** The copies of a memory `op` from `sender` leaves alone. A local apply has no sender. */
+/** The copies of a memory an inbound op leaves alone. A local apply has no sender. */
 function untouchedCopyIds(
 	db: Database,
 	op: ReplicationOp,
-	sender: string | null,
+	options: ApplyReplicationOpsOptions,
 	localDeviceId: string,
 ): number[] {
-	const kept = sender
+	const sender = inboundSender(options);
+	const protectedIds = sender
 		? protectedLocalCopyIds(db, op.entity_id, { deviceId: sender, localDeviceId })
 		: [];
+	const kept = [...new Set([...protectedIds, ...unwritableCopyIds(db, op, options)])];
 	return [...kept, ...moveRetiredCopyIds(db, op, kept)];
+}
+
+/** The copies an inbound op leaves alone because they sit where its sender left (below). */
+function unwritableCopyIds(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+): number[] {
+	const stale = inboundStaleCopies(db, op, options);
+	return stale?.proven ? stale.ids : [];
+}
+
+/**
+ * Why an inbound op is skipped, when the receiver holds copies of its memory in Spaces the
+ * sender may not write and the memory's key doesn't prove the sender wrote it. Changing or
+ * filing beside those copies isn't safe, but refusing the batch would stop the Space syncing,
+ * so only this op is left out and the refusal is logged.
+ */
+function unprovenStaleCopyRefusal(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+): InboundScopeRejection | null {
+	const stale = inboundStaleCopies(db, op, options);
+	if (!stale || stale.proven || stale.scopes.size === 0) return null;
+	return inboundScopeRejection(
+		op,
+		"sender_not_member",
+		stale.senderId,
+		[...stale.scopes][0] ?? null,
+	);
+}
+
+/** The op's stale copies outside the validated sender's Spaces, or null without one. */
+function inboundStaleCopies(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+): (StaleCopies & { senderId: string }) | null {
+	const validation = options.inboundScopeValidation;
+	if (!validation) return null;
+	const senderId = cleanText(validation.peerDeviceId) ?? cleanText(op.device_id);
+	if (!senderId) return null;
+	// Without an admitted key the sender check refuses the whole batch before the apply.
+	const binding = admittedSenderKey(db, senderId, validation.pinnedFingerprint);
+	if (!binding) return null;
+	return {
+		...copiesOutsideSenderSpaces(db, op, { deviceId: senderId, binding }, validation),
+		senderId,
+	};
+}
+
+interface StaleCopies {
+	ids: number[];
+	scopes: Set<string>;
+	/** Whether the memory's key names the sender as its author. */
+	proven: boolean;
+}
+
+/**
+ * Copies of a memory in Spaces the sender may no longer write, such as one it moved the memory
+ * out of before this device saw the move. They don't refuse the sender's batch, so one stale
+ * copy can't stop a Space from syncing. When the memory's key names the sender as its author,
+ * the op leaves them alone and applies in its own Space. Otherwise the op is skipped
+ * (unprovenStaleCopyRefusal). A copy's stored origin doesn't count as proof, because a peer
+ * serving a snapshot chooses it. A Space the sender retired the memory from is left out,
+ * since the sender may still move that copy. Only an update or delete qualifies: a move must
+ * still be proven in every Space its copies sit in.
+ */
+function copiesOutsideSenderSpaces(
+	db: Database,
+	op: ReplicationOp,
+	sender: { deviceId: string; binding: PinnedKeyBinding },
+	batch: InboundScopeValidationOptions,
+): StaleCopies {
+	const proven = memorySourceNamespace(op.entity_id) === sender.deviceId;
+	if (op.op_type !== "upsert" && op.op_type !== "delete")
+		return { ids: [], scopes: new Set(), proven };
+	const opScope = cleanText(op.scope_id) ?? DEFAULT_SYNC_SCOPE_ID;
+	const rows = (
+		db
+			.prepare("SELECT id, scope_id FROM memory_items WHERE import_key = ?")
+			.all(op.entity_id) as Array<{
+			id: number;
+			scope_id: string | null;
+		}>
+	)
+		.map((row) => ({ id: row.id, scopeId: cleanText(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID }))
+		.filter((row) => row.scopeId !== opScope);
+	const unwritable = senderCannotWriteScope(db, sender, batch);
+	const scopes = new Set(
+		[...new Set(rows.map((row) => row.scopeId))].filter(
+			(scopeId) =>
+				!scopeRetiredBySender(db, op.entity_id, scopeId, sender.deviceId) && unwritable(scopeId),
+		),
+	);
+	return {
+		ids: rows.filter((row) => scopes.has(row.scopeId)).map((row) => row.id),
+		scopes,
+		proven,
+	};
+}
+
+/** Each batch's answers to which Spaces a sender may not write, keyed by its validation options. */
+const unwritableScopeAnswers = new WeakMap<InboundScopeValidationOptions, Map<string, boolean>>();
+
+/**
+ * A predicate for the Spaces `sender` may not write here. One answer per sender and Space holds
+ * for the whole batch, shared by its checks and its apply: each answer runs the full
+ * authorization check, and a batch can hold thousands of ops with copies in the same Space.
+ */
+function senderCannotWriteScope(
+	db: Database,
+	sender: { deviceId: string; binding: PinnedKeyBinding },
+	batch: InboundScopeValidationOptions,
+): (scopeId: string) => boolean {
+	const answers = unwritableScopeAnswers.get(batch) ?? new Map<string, boolean>();
+	unwritableScopeAnswers.set(batch, answers);
+	return (scopeId) => {
+		const key = `${sender.deviceId}\u0000${scopeId}`;
+		if (!answers.has(key))
+			answers.set(key, inboundSenderScopeFailure(db, scopeId, sender) !== null);
+		return answers.get(key) === true;
+	};
 }
 
 type StoredCopy = {
@@ -6034,6 +6161,23 @@ export function applyReplicationOps(
 	scanner?: SecretScanner,
 	options: ApplyReplicationOpsOptions = {},
 ): ApplyResult {
+	const validation = options.inboundScopeValidation;
+	// Authorization answers hold for one apply. A caller can pass the same options again later.
+	if (validation) unwritableScopeAnswers.delete(validation);
+	try {
+		return applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options);
+	} finally {
+		if (validation) unwritableScopeAnswers.delete(validation);
+	}
+}
+
+function applyReplicationOpsOnce(
+	db: Database,
+	ops: ReplicationOp[],
+	localDeviceId: string,
+	scanner: SecretScanner | undefined,
+	options: ApplyReplicationOpsOptions,
+): ApplyResult {
 	const scopeIds = legacySourceTransportScopes(db, options.legacySourceInbound?.scopeIds);
 	if (!scopeIds?.size)
 		return applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
@@ -6218,20 +6362,33 @@ export function requireLegacyReceiptScopeAuthorization(
 		throw new TransferPausedError(source);
 }
 
+/**
+ * The batch's ops in order, each with its legacy receipt plan. An op `unprovenStaleCopyRefusal`
+ * refuses is left out, counted as skipped in `batch` and logged, and the rest still apply.
+ */
 function* legacyInboundWriteOps(
 	db: Database,
 	ops: ReplicationOp[],
 	options: ApplyReplicationOpsOptions,
+	batch: ApplyResult,
 ) {
 	for (const op of ops) {
 		// Earlier ops can change which copies this one would write.
-		yield { op, receiptPlan: requireLegacyInboundStoredScopes(db, op, options) };
+		const receiptPlan = requireLegacyInboundStoredScopes(db, op, options);
+		const refusal = unprovenStaleCopyRefusal(db, op, options);
+		if (!refusal) {
+			yield { op, receiptPlan };
+			continue;
+		}
+		recordInboundScopeRejections(db, [refusal]);
+		batch.skipped++;
 	}
 }
 
 /**
- * The move an op makes, if any, and the local-only copies an op from a peer must leave alone
- * (`kept`). A local apply has no sender, and a move names its own copy.
+ * The move an op makes, if any, and the copies an op from a peer must leave alone (`kept`):
+ * protected local-only copies and copies in a Space the peer may not write. A local apply has
+ * no sender, and a move names its own copy.
  */
 function inboundApplyTarget(
 	db: Database,
@@ -6243,7 +6400,7 @@ function inboundApplyTarget(
 	const move = inboundApplyMovePlan(db, op, options, receiptPlan);
 	const target = {
 		move,
-		kept: move ? [] : untouchedCopyIds(db, op, inboundSender(options), localDeviceId),
+		kept: move ? [] : untouchedCopyIds(db, op, options, localDeviceId),
 	};
 	requireInboundWriteScope(op, target.move, options.requiredInboundWriteScope);
 	return target;
@@ -6306,7 +6463,7 @@ function applyReplicationOpsInternal(
 		activityPeer: options.activityPeerDeviceId,
 	};
 	const applyAll = db.transaction(() => {
-		for (const { op, receiptPlan } of legacyInboundWriteOps(db, ops, options)) {
+		for (const { op, receiptPlan } of legacyInboundWriteOps(db, ops, options, result)) {
 			const result = emptyApplyResult();
 			opVectorWork.clear();
 			// Per-op failures must roll back content, provenance, refs, and op acknowledgement together.
@@ -6826,7 +6983,14 @@ export function scopesWrittenByInboundOp(
 	db: Database,
 	op: ReplicationOp,
 	senderId: string,
-	{ includeAllStoredScopes = false }: { includeAllStoredScopes?: boolean } = {},
+	{
+		includeAllStoredScopes = false,
+		skipStoredScope,
+	}: {
+		includeAllStoredScopes?: boolean;
+		/** A stored copy's Space the apply leaves alone, such as one the sender may not write. */
+		skipStoredScope?: (scopeId: string) => boolean;
+	} = {},
 ): string[] {
 	if (op.op_type === ACCESS_CLEANUP_OP_TYPE) return [];
 	// A move's op scope is its new scope on the new side and its old scope on the old side.
@@ -6845,6 +7009,7 @@ export function scopesWrittenByInboundOp(
 		.all(op.entity_id) as Array<string | null>;
 	for (const scopeId of existing) {
 		const stored = cleanText(scopeId) ?? DEFAULT_SYNC_SCOPE_ID;
+		if (scopes.has(stored) || skipStoredScope?.(stored)) continue;
 		if (includeAllStoredScopes || !scopeRetiredBySender(db, op.entity_id, stored, senderId))
 			scopes.add(stored);
 	}
@@ -6959,7 +7124,16 @@ function requireInboundTransfersAllowed(
 		const senderId = expectedPeer ?? cleanText(op.device_id) ?? "";
 		const key = admittedSenderKey(db, senderId, options.pinnedFingerprint);
 		if (!key) continue;
-		for (const scopeId of scopesWrittenByInboundOp(db, op, senderId)) {
+		// The apply leaves these copies alone or skips the op, so their windows don't matter.
+		const { scopes: left } = copiesOutsideSenderSpaces(
+			db,
+			op,
+			{ deviceId: senderId, binding: key },
+			options,
+		);
+		for (const scopeId of scopesWrittenByInboundOp(db, op, senderId, {
+			skipStoredScope: (scopeId) => left.has(scopeId),
+		})) {
 			const pair = `${senderId}\u0000${scopeId}`;
 			if (checked.has(pair)) continue;
 			checked.add(pair);
@@ -7000,17 +7174,37 @@ function inboundSenderRejections(
 		const senderId = expectedPeer ?? cleanText(op.device_id) ?? "";
 		const key = admittedSenderKey(db, senderId, options.pinnedFingerprint);
 		const failure = key
-			? scopesWrittenByInboundOp(db, op, senderId)
-					.map((scopeId) => ({
-						scopeId,
-						reason: scopeFailure(scopeId, { deviceId: senderId, binding: key }),
-					}))
-					.find((check) => check.reason !== null)
+			? opSenderFailure(db, op, { deviceId: senderId, binding: key }, { options, scopeFailure })
 			: { scopeId: null, reason: "sender_not_member" as const };
 		if (failure?.reason)
 			rejections.push(inboundScopeRejection(op, failure.reason, senderId, failure.scopeId));
 	}
 	return rejections;
+}
+
+/**
+ * The first Space an op would change that its sender may not write, with the reason. The apply
+ * leaves copies in Spaces the sender may no longer write alone, or skips the op
+ * (copiesOutsideSenderSpaces), so those don't refuse the batch.
+ */
+function opSenderFailure(
+	db: Database,
+	op: ReplicationOp,
+	sender: { deviceId: string; binding: PinnedKeyBinding },
+	batch: {
+		options: InboundScopeValidationOptions;
+		scopeFailure: (
+			scopeId: string,
+			sender: { deviceId: string; binding: PinnedKeyBinding },
+		) => InboundScopeRejectionReason | null;
+	},
+): { scopeId: string; reason: InboundScopeRejectionReason | null } | undefined {
+	const left = copiesOutsideSenderSpaces(db, op, sender, batch.options).scopes;
+	return scopesWrittenByInboundOp(db, op, sender.deviceId, {
+		skipStoredScope: (scopeId) => left.has(scopeId),
+	})
+		.map((scopeId) => ({ scopeId, reason: batch.scopeFailure(scopeId, sender) }))
+		.find((check) => check.reason !== null);
 }
 
 /** Apply authenticated inbound operations using the caller's scanner and scope policy. */
