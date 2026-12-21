@@ -7,7 +7,7 @@ import {
 	type UiTeamSyncPrimaryStatus,
 } from "../../view-model";
 import { teamSyncState } from "../data/state";
-import { renderTeamSync, renderTeamSyncPrimaryStatus } from "./render-team-sync";
+import { renderTeamSync } from "./render-team-sync";
 
 vi.mock("../../../../lib/api", () => ({
 	acceptDiscoveredPeer: vi.fn(),
@@ -31,14 +31,7 @@ afterEach(() => {
 	document.body.innerHTML = "";
 });
 
-function renderStatus(primaryStatus: UiTeamSyncPrimaryStatus) {
-	const badge = document.createElement("span");
-	const meta = document.createElement("div");
-	renderTeamSyncPrimaryStatus(badge, meta, primaryStatus);
-	return { badge, meta };
-}
-
-describe("renderTeamSyncPrimaryStatus", () => {
+describe("Advanced sync overview", () => {
 	it.each([
 		[
 			"disabled",
@@ -48,7 +41,7 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Team: Acme. Coordinator presence does not move Project data while sync is off.",
 				nextAction: "Open Settings and turn on sync.",
 			},
-			"sync-online-badge sync-online-offline",
+			"Sync is off",
 		],
 		[
 			"reachable",
@@ -58,7 +51,7 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Team: Acme. The coordinator is reachable, but healthy sync is not confirmed.",
 				nextAction: "Pair and approve a device.",
 			},
-			"sync-online-badge sync-online-offline",
+			"Not verified",
 		],
 		[
 			"healthy",
@@ -68,7 +61,7 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Team: Acme. Sync is healthy.",
 				nextAction: null,
 			},
-			"sync-online-badge",
+			"Not verified",
 		],
 		[
 			"needs attention",
@@ -78,7 +71,7 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Team: Acme. Exact-Project setup has not converged.",
 				nextAction: "Open Project sharing below and retry setup for Roadmap.",
 			},
-			"sync-online-badge sync-online-error",
+			"Sync needs attention",
 		],
 		[
 			"pending setup",
@@ -88,7 +81,7 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Team: Acme. Exact-Project setup is still pending.",
 				nextAction: "Keep both devices online, then sync again.",
 			},
-			"sync-online-badge sync-online-offline",
+			"Not verified",
 		],
 		[
 			"trust blocked",
@@ -98,7 +91,7 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Team: Acme. A device still needs two-way trust.",
 				nextAction: "Finish pairing or approval on both devices.",
 			},
-			"sync-online-badge sync-online-error",
+			"Not verified",
 		],
 		[
 			"not enrolled",
@@ -108,7 +101,7 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Team: Acme. This device is not enrolled with the coordinator.",
 				nextAction: "Accept a Team invitation in Sharing.",
 			},
-			"sync-online-badge sync-online-offline",
+			"Not verified",
 		],
 		[
 			"configured unreachable",
@@ -118,7 +111,7 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Team: Acme. The coordinator is not currently reachable.",
 				nextAction: "Check the coordinator connection.",
 			},
-			"sync-online-badge sync-online-error",
+			"Not verified",
 		],
 		[
 			"unconfigured setup needed",
@@ -128,22 +121,43 @@ describe("renderTeamSyncPrimaryStatus", () => {
 				meta: "Configure or join a Team before expecting Project data to sync.",
 				nextAction: "Set a coordinator URL in Settings → Device Sync.",
 			},
-			"sync-online-badge sync-online-error",
+			"Not verified",
 		],
-	] as const)("renders %s badge and metadata", (_name, status, expectedClass) => {
-		const { badge, meta } = renderStatus(status);
+	] as const)(
+		"renders one status and keeps %s detail in diagnostics",
+		(_name, status: UiTeamSyncPrimaryStatus, headline) => {
+			document.body.innerHTML = `
+			<div id="syncAdvancedStatusMount"></div>
+			<button id="syncTurnOnButton" hidden>Turn on sync</button>
+			<div id="syncSetupPanel"></div>
+			<div id="syncTeamActions"></div>
+			<div id="syncPrimaryStatusDetail"></div>
+		`;
+			state.lastSyncStatus = null;
+			state.lastSyncCoordinator = null;
+			state.lastSyncViewModel = {
+				...deriveSyncViewModel({}),
+				primaryStatus: status,
+			};
+			act(() => renderTeamSync());
 
-		expect(badge.textContent).toBe(status.badgeLabel);
-		expect(badge.className).toBe(expectedClass);
-		expect(meta.textContent).toBe(status.meta);
-		expect(meta.textContent).not.toContain(status.nextAction ?? "__no_action__");
-	});
+			expect(document.querySelectorAll('[role="status"]')).toHaveLength(1);
+			expect(document.querySelector('[role="status"]')?.textContent).toContain(headline);
+			expect(document.getElementById("syncPrimaryStatusDetail")?.textContent).toBe(status.meta);
+			expect(document.getElementById("syncTurnOnButton")?.hidden).toBe(status.state !== "disabled");
+			const actions = document.getElementById("syncTeamActions");
+			if (status.state === "disabled") {
+				expect(actions?.textContent).toBe("");
+			} else if (status.nextAction) {
+				expect(actions?.textContent).toContain(status.nextAction);
+			}
+		},
+	);
 });
 
 describe("renderTeamSync team devices", () => {
 	function configuredCard() {
 		document.body.innerHTML = `
-			<div id="syncTeamMeta"></div>
 			<div id="syncSetupPanel"></div>
 			<div id="syncTeamActions"></div>
 		`;
@@ -182,6 +196,31 @@ describe("renderTeamSync team devices", () => {
 		expect(document.getElementById("syncTeamActions")?.textContent).not.toContain(
 			"Pair with this device",
 		);
+	});
+
+	it("directs a connected Team without peers to pairing before directional checks", () => {
+		configuredCard();
+		document.body.insertAdjacentHTML("beforeend", '<div id="syncPrimaryStatusDetail"></div>');
+		state.lastSyncStatus = {
+			enabled: true,
+			daemon_state: "ok",
+			sync_health: {
+				state: "no_peers",
+				peer_count: 0,
+				attention_count: 0,
+				unverified_count: 0,
+				stale_count: 0,
+			},
+		};
+		state.lastSyncViewModel = deriveSyncViewModel({
+			status: state.lastSyncStatus,
+			coordinator: state.lastSyncCoordinator,
+			peers: [],
+		});
+		act(() => renderTeamSync());
+		expect(document.body.textContent?.match(/Pair a device/g)).toHaveLength(1);
+		expect(document.body.textContent).not.toContain("Review Sending and Receiving");
+		expect(document.getElementById("syncPrimaryStatusDetail")?.textContent).toBe("");
 	});
 
 	it.each(["review-team-device", "name-device"] as const)(

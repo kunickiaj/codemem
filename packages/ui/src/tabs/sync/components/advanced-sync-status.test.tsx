@@ -34,7 +34,8 @@ describe("AdvancedSyncStatus", () => {
 		});
 		// Assert
 		expect(root.textContent).toContain(label);
-		expect(root.textContent).toContain(badge);
+		expect(root.querySelectorAll('[role="status"]')).toHaveLength(1);
+		expect(root.querySelector(".badge")).toBeNull();
 		expect(root.textContent).not.toContain("Coordinator cannot be reached.");
 	});
 

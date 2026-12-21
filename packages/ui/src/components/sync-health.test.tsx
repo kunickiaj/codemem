@@ -621,9 +621,9 @@ describe("overall sync summary", () => {
 	});
 
 	it.each([
-		["disabled", "Sync off", "Turn on sync", false],
-		["no_peers", "No paired devices", "Pair a device", true],
-	] as const)("handles %s without claiming an exchange", (state, label, guidance, counts) => {
+		["disabled", "Sync off", "Turn on sync"],
+		["no_peers", "No paired devices", "Pairing lets devices exchange memories."],
+	] as const)("handles %s without claiming an exchange", (state, label, guidance) => {
 		// Arrange
 		const health: OverallSyncHealth = {
 			state,
@@ -638,8 +638,8 @@ describe("overall sync summary", () => {
 		// Assert
 		expect(mount.querySelector(".sync-health-state")?.textContent).toContain(label);
 		expect(mount.textContent).toContain(guidance);
-		expect(mount.querySelector(".sync-health-kpis") !== null).toBe(counts);
-		if (counts) expect(definitions(mount)["Paired devices"]).toBe("0");
+		expect(mount.querySelector(".sync-health-kpis")).toBeNull();
+		expect(mount.querySelector(".sync-health-coverage")).toBeNull();
 		expect(mount.textContent).not.toMatch(/\bOK\b|Recent checks passed|caught up|up to date/i);
 	});
 

@@ -30,7 +30,6 @@ import {
 	type PeerScopeRejectionsSummary,
 } from "../view-model";
 import { renderIntoSyncMount } from "./render-root";
-import { SyncEmptyState } from "./sync-empty-state";
 import { type SyncActionFeedback, SyncInlineFeedback } from "./sync-inline-feedback";
 
 const scopeGateHint =
@@ -642,20 +641,13 @@ function SyncPeerCard({ peer, onSync }: SyncPeerCardProps) {
 
 function SyncPeersList(props: SyncPeersListProps) {
 	const sectionFeedback = state.syncPeersSectionFeedback;
-	const syncStatus = state.lastSyncStatus as { daemon_state?: string; enabled?: boolean } | null;
-	const syncDisabled = syncStatus?.daemon_state === "disabled" || syncStatus?.enabled === false;
 	if (!props.peers.length) {
 		return (
 			<>
 				<SyncInlineFeedback feedback={sectionFeedback} />
-				<SyncEmptyState
-					detail={
-						syncDisabled
-							? "Turn on sync in Settings → Device Sync first. Then use Invite a teammate or Paste an invite above to connect another device."
-							: "Use Invite a teammate above to share a join code, or Paste an invite to enroll this device on an existing team."
-					}
-					title="No teammates yet"
-				/>
+				<p className="small" role="status">
+					No devices to manage.
+				</p>
 			</>
 		);
 	}

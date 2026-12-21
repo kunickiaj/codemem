@@ -817,17 +817,19 @@ describe("Device pairing entry point", () => {
 		expect(document.querySelector("#devices-heading")?.textContent).toBe("Devices · 1");
 		expect(document.body.textContent).toContain("No other devices");
 		expect(document.body.textContent).not.toContain("1 unknown");
+		expect(document.querySelector(".devices-summary-counts")).toBeNull();
+		expect(document.body.textContent).toContain("Check device health");
+		const buttons = [...document.querySelectorAll("button")];
+		expect(buttons.filter((button) => button.textContent === "Pair a device")).toHaveLength(1);
 		expect(document.querySelectorAll(".devices-table-row")).toHaveLength(0);
 
-		const howPairingWorks = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-			(button) => button.textContent === "How pairing works",
-		);
+		const howPairingWorks = buttons.find((button) => button.textContent === "How pairing works");
 		act(() => howPairingWorks?.click());
 		const panel = document.getElementById("devices-pairing-panel");
 		expect(panel?.textContent).toContain(
 			"Generate a pairing payload on the device you want to connect, then accept it here.",
 		);
-		expect(panel?.textContent).toContain("codemem sync pair --payload-only");
+		expect(panel?.textContent?.match(/codemem sync pair --payload-only/g)).toHaveLength(1);
 		expect(panel?.textContent).toContain("Accept a pairing payload");
 		expect(panel?.querySelector("textarea")).not.toBeNull();
 		expect(panel?.textContent).toContain("Each device must accept the other’s payload");
@@ -933,9 +935,15 @@ describe("Device pairing availability", () => {
 			availability: "unavailable",
 			safeErrorCode: "coordinator_not_configured",
 		};
-		mount(intent({ identityDevices: [] }), reconciliation(), { inventory: localInventory });
+		mount(intent(), reconciliation(), { inventory: localInventory });
 
 		expect(document.querySelector(".devices-summary-bar")).not.toBeNull();
+		expect(document.querySelector(".devices-summary-counts")?.textContent).toContain("1 available");
+		expect(document.body.textContent).not.toContain("Coordinator unreachable");
+
+		mount(intent({ identityDevices: [] }), reconciliation(), { inventory: localInventory });
+		expect(document.querySelector(".devices-summary-counts")).toBeNull();
+		expect(document.body.textContent).toContain("No other devices");
 		expect(document.body.textContent).not.toContain("Coordinator unreachable");
 	});
 
@@ -2235,10 +2243,15 @@ describe("Device setup review", () => {
 	it("routes missing-Identity recovery to Identity administration", () => {
 		const onNavigate = vi.fn();
 		mount(intent({ identities: [] }), reconciliation(), {
-			inventory: inventory([inventoryItem("setup-device", "Home Laptop", "setup_required")]),
+			inventory: inventory([
+				inventoryItem("setup-device", "Home Laptop", "setup_required"),
+				inventoryItem("setup-tablet", "Tablet", "setup_required"),
+			]),
 			onNavigate,
 		});
 
+		expect(document.body.textContent?.match(/No active Identity is available/g)).toHaveLength(1);
+		expect(document.body.textContent?.match(/Open Identity administration/g)).toHaveLength(1);
 		act(() =>
 			(
 				[...document.querySelectorAll<HTMLButtonElement>("button")].find(
