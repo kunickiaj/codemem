@@ -14,6 +14,7 @@ import type {
 	RecipientPolicyReviewResolveRequestV1,
 	RecipientPolicyReviewResolveResultV1,
 } from "../lib/api/sync";
+import { ProjectReviewList } from "./projects/ProjectReviewList";
 
 const pendingReviewGroups = new Set<string>();
 const pendingBlockedRepairs = new Set<string>();
@@ -819,6 +820,22 @@ function DecisionList({
 	);
 }
 
+function BlockedRows({
+	items,
+	options,
+}: {
+	items: RecipientPolicyBlockedItemV1[];
+	options: RecipientPolicyReviewRenderOptions;
+}) {
+	return (
+		<div className="recipient-policy-review-list">
+			{items.map((item) => (
+				<BlockedRow item={item} key={item.blockedItemId} options={options} />
+			))}
+		</div>
+	);
+}
+
 export function SharingDecisions({
 	blockedItems,
 	groups,
@@ -844,15 +861,17 @@ export function SharingDecisions({
 			) : null}
 			{blockedItems.length > 0 ? (
 				<section className="recipient-policy-review-section recipient-policy-review-blocked">
-					<h3>
-						Blocked repairs{" "}
-						<span className="recipient-policy-review-count">{blockedItems.length}</span>
-					</h3>
-					<div className="recipient-policy-review-list">
-						{blockedItems.map((item) => (
-							<BlockedRow item={item} key={item.blockedItemId} options={options} />
-						))}
-					</div>
+					<ProjectReviewList
+						count={blockedItems.length}
+						heading={
+							<>
+								Blocked repairs{" "}
+								<span className="recipient-policy-review-count">{blockedItems.length}</span>
+							</>
+						}
+					>
+						<BlockedRows items={blockedItems} options={options} />
+					</ProjectReviewList>
 				</section>
 			) : null}
 		</section>

@@ -5,6 +5,7 @@
  * sees Choose Space: the Space column's note says why a member can't.
  */
 import type { SplitReviewItem } from "../../lib/api/project-records";
+import { ProjectReviewList } from "./ProjectReviewList";
 import { openChooseSpace } from "./ProjectSpaceCell";
 import {
 	remoteDetailsSummary,
@@ -75,6 +76,16 @@ function SplitItem({ item, scopeLabels }: Labels & { item: SplitReviewItem }) {
 	);
 }
 
+function SplitRows({ items, scopeLabels }: Labels & { items: SplitReviewItem[] }) {
+	return (
+		<ul className="project-split-items">
+			{items.map((item) => (
+				<SplitItem item={item} key={item.project_name} scopeLabels={scopeLabels} />
+			))}
+		</ul>
+	);
+}
+
 export function SplitProjects({ scopeLabels }: Labels) {
 	const review = splitReviewState.value;
 	if (review.status === "unavailable") {
@@ -97,14 +108,17 @@ export function SplitProjects({ scopeLabels }: Labels) {
 	const { items } = review;
 	return (
 		<section aria-labelledby="splitProjectsHeading" className="project-split-review">
-			<h3 id="splitProjectsHeading">
-				{SPLIT_PROJECTS_HEADING} <span className="badge">{items.length}</span>
-			</h3>
-			<ul className="project-split-items">
-				{items.map((item) => (
-					<SplitItem item={item} key={item.project_name} scopeLabels={scopeLabels} />
-				))}
-			</ul>
+			<ProjectReviewList
+				headingId="splitProjectsHeading"
+				count={items.length}
+				heading={
+					<>
+						{SPLIT_PROJECTS_HEADING} <span className="badge">{items.length}</span>
+					</>
+				}
+			>
+				<SplitRows items={items} scopeLabels={scopeLabels} />
+			</ProjectReviewList>
 		</section>
 	);
 }
