@@ -170,6 +170,22 @@ describe("the Split Projects list", () => {
 });
 
 describe("loading Split Projects", () => {
+	it("keeps a long split list behind its count until expanded and preserves it on refresh", async () => {
+		const items = Array.from({ length: 27 }, (_, i) => item({ project_name: `garden-${i}` }));
+		routes[`GET ${PATH}/review`] = { body: { items } };
+		await renderList();
+		expect(section()?.querySelectorAll(".project-split-item")).toHaveLength(0);
+		const toggle = section()?.querySelector<HTMLButtonElement>("button[aria-expanded]");
+		expect(toggle?.textContent).toContain("Split Projects 27");
+		act(() => toggle?.click());
+		expect(section()?.querySelectorAll(".project-split-item")).toHaveLength(27);
+		await act(async () => {
+			await refreshProjectRecords();
+		});
+		expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+		expect(section()?.querySelectorAll(".project-split-item")).toHaveLength(27);
+	});
+
 	it.each([PATH, `${PATH}/review`])(
 		"replaces stale rows after a 503 from %s and retries both reads",
 		async (path) => {

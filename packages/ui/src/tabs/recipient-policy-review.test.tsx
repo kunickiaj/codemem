@@ -568,6 +568,25 @@ describe("optional sharing suggestions", () => {
 		expect(optionalMount.querySelector('[role="status"]')).not.toBeNull();
 	});
 
+	it("defers long blocked lists and keeps them open across refreshes", () => {
+		const blockedItems = Array.from({ length: 120 }, (_, i) => ({
+			...blockedItem(),
+			blockedItemId: `blocked-${i}`,
+		}));
+		const show = () => renderBoth(review({ blockedItems, reviewItems: [] }));
+		show();
+		const rows = () => reviewMount.querySelectorAll(".recipient-policy-blocked-item");
+		expect(rows()).toHaveLength(0);
+		const toggle = reviewMount.querySelector<HTMLButtonElement>("button[aria-expanded]");
+		expect(toggle?.textContent).toContain("Blocked repairs 120");
+		act(() => toggle?.click());
+		expect(rows()).toHaveLength(120);
+		show();
+		expect(rows()).toHaveLength(120);
+		act(() => toggle?.click());
+		expect(rows()).toHaveLength(0);
+	});
+
 	it("stays open across a refresh while suggestions remain", () => {
 		renderBoth(
 			review({ reviewItems: [optionalItem("one", "Atlas"), optionalItem("two", "Birch")] }),
