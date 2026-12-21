@@ -103,6 +103,7 @@ vi.mock("@codemem/server", () => ({
 	createAccountRebindRunner: () => async () => ({ kind: "failed" }),
 	resumeAccountRebind: async () => null,
 	createViewerRelayReachability: () => null,
+	createViewerRegistrations: () => ({ publish: vi.fn(), receive: vi.fn() }),
 	createViewerRawEventInbox: vi.fn(() => ({
 		inbox: { start: mocks.inboxStart },
 		stop: mocks.inboxStop,

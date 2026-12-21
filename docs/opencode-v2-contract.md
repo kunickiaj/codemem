@@ -187,10 +187,12 @@ The service registers no model tools or notification events.
 
 ### Local checkout registration
 
-The loopback Viewer advertises a private Unix socket to clients on the same
-machine. The plugin checks the directory and socket owner and permissions.
-Processes running as the same OS user share this trust. The plugin checks
-session ownership with OpenCode before sending its location over the socket.
+Registration requires support on both sides. On macOS and Linux, a loopback
+Viewer advertises its private Unix socket in `X-Codemem-Registration` on
+`/api/prompt-pack-profile`. Clients that ignore this header use the launch
+checkout. A registering plugin must check the directory and socket owner and
+permissions. Processes running as the same OS user share this trust. The plugin
+must verify session ownership with OpenCode before sending its location.
 The Viewer verifies the nearest Git root, the shared project directory and
 the checkout's private Git metadata. A project filter never grants access.
 
