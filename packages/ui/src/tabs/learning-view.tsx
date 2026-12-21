@@ -107,30 +107,46 @@ function HistoricalCheck({ item }: { item: Comparison }) {
 	);
 }
 
+const proposalLabels = {
+	supersedes: "Proposed replacement",
+	qualifies: "Proposed condition",
+	reinforces: "Supporting passage",
+	contradicts: "Conflicting passage",
+	resolves: "Proposed resolution",
+};
 function ProposedRelationships({ proposals, rate }: { proposals: Comparison[]; rate: Rate }) {
 	return (
-		<section>
+		<section className="learning-proposals">
 			<h3>Proposed relationships</h3>
-			<p className="small">
-				Model suggestions, historical checks and your ratings do not change recall.
-			</p>
+			{!proposals.length && <p className="learning-hint">No suggestions to review.</p>}
 			<ul className="learning-items">
 				{proposals.map((item) => (
 					<li key={item.id}>
-						<details id={`comparison-${item.id}`}>
+						<details className="learning-panel" id={`comparison-${item.id}`}>
 							<summary>
 								{item.newer.title || "Newer observation"} · {RELATIONSHIPS[item.kind]}{" "}
 								{item.earlier.title || "earlier observation"}
 							</summary>
+							<div className="learning-queue">
+								<figure className="learning-passage">
+									<figcaption>Original passage</figcaption>
+									<blockquote>{item.earlier.body}</blockquote>
+								</figure>
+								<figure className="learning-passage">
+									<figcaption>{proposalLabels[item.kind]}</figcaption>
+									<blockquote>{item.newer.body}</blockquote>
+								</figure>
+							</div>
+							<h4>Why the model suggested this</h4>
 							<p>{item.rationale}</p>
+							<HistoricalCheck item={item} />
 							<p className="small">
 								Requested model: {item.requestedModel} ({item.provider})
 							</p>
-							<HistoricalCheck item={item} />
-							<strong>Newer observation</strong>
-							<blockquote>{item.newer.body}</blockquote>
-							<strong>Earlier observation</strong>
-							<blockquote>{item.earlier.body}</blockquote>
+							<p className="learning-hint">
+								A rating records feedback on this suggestion. It does not edit either memory,
+								approve a lesson or change recall.
+							</p>
 							<RatingControls item={item} rate={rate} />
 						</details>
 					</li>
@@ -157,6 +173,9 @@ export function LearningQueue({
 		item.channel === "review" && ["pending", "corrected", "narrowed"].includes(item.status);
 	return (
 		<>
+			{page.comparisons && page.comparisons.binding === comparisonBinding && (
+				<ProposedRelationships proposals={page.comparisons.proposals} rate={rate} />
+			)}
 			<div className="learning-queue">
 				<QueueSection title="Needs review" items={page.items.filter(needsReview)} open={open} />
 				<QueueSection
@@ -165,9 +184,6 @@ export function LearningQueue({
 					open={open}
 				/>
 			</div>
-			{page.comparisons && page.comparisons.binding === comparisonBinding && (
-				<ProposedRelationships proposals={page.comparisons.proposals} rate={rate} />
-			)}
 			{page.next && (
 				<button type="button" className="settings-button" onClick={more}>
 					Next page
@@ -208,70 +224,107 @@ function Passage({ source, role }: { source: Excerpt; role: "supports" | "oppose
 	);
 }
 
-function EditForms({
-	detail,
-	decide,
-}: {
-	detail: LearningDetail;
-	decide: (decision: Decision) => void;
-}) {
-	const [scopeError, setScopeError] = useState("");
-	const [correctionError, setCorrectionError] = useState("");
+type LessonEdit = { detail: LearningDetail; decide: (decision: Decision) => void };
+
+function CorrectLesson({ detail, decide }: LessonEdit) {
+	const [error, setError] = useState("");
+	const supporting = detail.claims.filter((claim) => claim.role === "supports");
+	const initial =
+		detail.state.correction ?? (supporting.length === 1 ? supporting[0].source.excerpt : "");
+	function save(form: HTMLFormElement) {
+		const correction = String(new FormData(form).get("correction") ?? "").trim();
+		if (!correction || correction === initial.trim())
+			return setError("Change the wording before saving.");
+		if (correction.length > 256) return setError("Shorten the lesson to 256 characters or fewer.");
+		if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(correction))
+			return setError("Remove line breaks and control or formatting characters before saving.");
+		decide({ action: "correct", correction });
+	}
 	return (
-		<div className="learning-edit">
-			<details>
-				<summary>Correct lesson</summary>
-				<form
-					className="field"
-					onSubmit={(event) => {
-						event.preventDefault();
-						const correction = String(
-							new FormData(event.currentTarget).get("correction") ?? "",
-						).trim();
-						if (!correction) return setCorrectionError("Enter a correction.");
-						if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(correction))
-							return setCorrectionError("Remove control or formatting characters before saving.");
-						decide({ action: "correct", correction });
-					}}
-				>
-					<label>
-						Correction <input name="correction" required maxLength={256} />
-					</label>
-					{correctionError && <p role="alert">{correctionError}</p>}
-					<button className="settings-button" type="submit">
-						Save correction
-					</button>
-				</form>
-			</details>
-			<details>
-				<summary>Narrow scope</summary>
-				<form
-					className="field"
-					onSubmit={(event) => {
-						event.preventDefault();
-						const data = new FormData(event.currentTarget);
-						const fields = Object.keys(SCOPE_LABELS).map((key) => [
-							key,
-							String(data.get(key) ?? "").trim(),
-						]);
-						const scope = Object.fromEntries(fields.filter(([, value]) => value));
-						const error = checkScopeRestriction(detail, scope);
-						setScopeError(error);
-						if (!error) decide({ action: "narrow", scope });
-					}}
-				>
-					{Object.entries(SCOPE_LABELS).map(([key, label]) => (
-						<label key={key}>
-							{label} <input name={key} maxLength={256} />
-						</label>
-					))}
-					{scopeError && <p role="alert">{scopeError}</p>}
-					<button className="settings-button" type="submit">
-						Save scope restriction
-					</button>
-				</form>
-			</details>
-		</div>
+		<details className="learning-panel">
+			<summary>Correct lesson</summary>
+			<p className="learning-hint">
+				Edit the lesson without changing the source memory in Feed. Review the updated lesson before
+				approving it.
+			</p>
+			<form
+				className="field"
+				onSubmit={(event) => {
+					event.preventDefault();
+					save(event.currentTarget);
+				}}
+			>
+				<label>
+					Corrected wording
+					<textarea name="correction" defaultValue={initial} required maxLength={256} />
+				</label>
+				{error && <p role="alert">{error}</p>}
+				<button type="submit" className="settings-button">
+					Save correction
+				</button>
+			</form>
+		</details>
+	);
+}
+
+function ScopeField({ detail, name }: { detail: LearningDetail; name: keyof Scope }) {
+	const scopes = [detail.state.scope, ...detail.claims.map((claim) => claim.scope)];
+	const values = new Set(scopes.map((scope) => scope?.[name]).filter((value) => value != null));
+	if (values.size > 1) return <p>{SCOPE_LABELS[name]} has conflicting conditions.</p>;
+	const [fixed] = values;
+	return (
+		<label>
+			{SCOPE_LABELS[name]}
+			<input name={name} disabled={fixed != null} defaultValue={fixed ?? ""} maxLength={256} />
+		</label>
+	);
+}
+
+function NarrowLesson({ detail, decide }: LessonEdit) {
+	const [error, setError] = useState("");
+	function save(form: HTMLFormElement) {
+		const scope: Scope = {};
+		const data = new FormData(form);
+		for (const key of Object.keys(SCOPE_LABELS) as (keyof Scope)[]) {
+			const value = String(data.get(key) ?? "").trim();
+			if (value) scope[key] = value;
+		}
+		const problem = checkScopeRestriction(detail, scope);
+		if (problem) return setError(problem);
+		decide({ action: "narrow", scope });
+	}
+	return (
+		<details className="learning-panel">
+			<summary>Narrow scope</summary>
+			<p className="learning-hint">
+				Add a condition to limit when this lesson applies. Existing conditions stay in effect. Leave
+				other fields blank.
+			</p>
+			<form
+				className="field"
+				onSubmit={(event) => {
+					event.preventDefault();
+					save(event.currentTarget);
+				}}
+			>
+				<div className="learning-conditions">
+					<ScopeField detail={detail} name="taskKey" />
+					<ScopeField detail={detail} name="branch" />
+					<ScopeField detail={detail} name="environment" />
+				</div>
+				<details className="learning-panel">
+					<summary>Advanced tool restrictions</summary>
+					<div className="learning-conditions">
+						<ScopeField detail={detail} name="tool" />
+						<ScopeField detail={detail} name="toolVersion" />
+					</div>
+				</details>
+				{error && <p role="alert">{error}</p>}
+				<button type="submit" className="settings-button">
+					Save scope restriction
+				</button>
+			</form>
+		</details>
 	);
 }
 
@@ -334,7 +387,8 @@ export function LearningDetailView({
 						Approval records a local decision. It does not change instruction files or enable
 						adaptive recall.
 					</p>
-					<EditForms detail={detail} decide={decide} />
+					<CorrectLesson detail={detail} decide={decide} />
+					<NarrowLesson detail={detail} decide={decide} />
 					<div className="section-actions learning-actions">
 						{state.approvalNeedsRefresh && (
 							<button type="button" className="settings-button" onClick={preview}>

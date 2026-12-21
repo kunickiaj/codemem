@@ -136,6 +136,89 @@ test("project search commits only an existing selection and supports keyboard na
 	await expect.poll(() => opened).toEqual([repositories[1], repositories[2]]);
 });
 
+test("review a suggestion and preview confirmed evidence without making a decision", async ({page},info)=>{
+	await openLearning(page,409,Promise.resolve());
+	const project="sample-library";
+	const binding=preferences("initial").adaptive.binding;
+	const subscription={provider:"codex",model:"gpt-6-luna"};
+	const proposal={
+		id:"1".repeat(64),token:"2".repeat(64),rating:null,kind:"supersedes",
+		provider:subscription.provider,requestedModel:subscription.model,
+		newer:{title:"Workspace tests",body:"Run pnpm test from the workspace root."},
+		earlier:{title:"Package tests",body:"Run npm test in each package directory."},
+		rationale:"The workspace now runs all package tests from a single command.",
+		checkout:{branch:"main",commit:"123456789abc",matched:true},
+	};
+	const excerpt=proposal.newer.body;
+	const choice={memoryId:42,action:"standing_project",previewToken:"3".repeat(64),excerpt};
+	const preview={...choice,memoryRev:2,field:"body_text",origin:"correction",body:excerpt+"\nCheck the report before merging.",start:0,end:excerpt.length,
+		scope:{version:1,projectKey:project,taskKey:"test",tool:"pnpm",toolVersion:"12",branch:null,environment:"CI",validFrom:"2026-01-01T00:00:00.000Z",validUntil:null}};
+	const initial=preferences("initial");
+	const lesson={displayRevision:"4".repeat(64),channel:"review",version:0,status:"pending"};
+	const responses:Record<string,unknown>={
+		preferences:{...initial,adaptive:{...initial.adaptive,subscription}},
+		projectActivity:{active:[project]},
+		list:{items:[{...lesson,title:"Run workspace tests",hasConflict:false}],next:null,comparisons:{binding,proposals:[proposal]}},
+		detail:{
+			displayRevision:lesson.displayRevision,channel:"review",approvalToken:"5".repeat(64),
+			state:{...lesson,correction:null,scope:null,snoozeUntilMs:null,approvalNeedsRefresh:false},
+			claims:[{role:"supports",source:{memoryId:42,memoryRev:2,origin:"correction",excerpt},scope:preview.scope,evidence:[]}],
+		},
+		listStanding:{items:[choice],next:null},previewStanding:preview,
+	};
+	const requests:string[]=[];
+	await page.route("**/api/sync/projects?*",route=>route.fulfill({json:{
+		projects:[{repository_identity:project,display_project:project}],has_more:false,
+	}}));
+	await page.route("**/api/account/learning",route=>{
+		const {operation}=route.request().postDataJSON();
+		requests.push(operation.kind);
+		return route.fulfill({json:responses[operation.kind]??{}});
+	});
+	await applyStyles(page);
+	await page.getByRole("button",{name:"Refresh Learning"}).click();
+	await page.getByRole("combobox").click();
+	await page.getByRole("option",{name:project}).click();
+	await page.getByText(/Workspace tests.*May replace/).click();
+	const review=page.locator(".learning-proposals");
+	await expect(review.locator("summary")).toHaveCSS("list-style-type","none");
+	await expect(review.locator("summary")).toHaveCSS("display","flex");
+	await expect(review.locator("blockquote")).toHaveText([proposal.earlier.body,excerpt]);
+	await expect(review.getByRole("button",{name:"Accurate",exact:true})).toBeVisible();
+	await expect(page.locator('input[name="memoryId"]:visible')).toHaveCount(0);
+	await page.getByText("Standing instructions",{exact:true}).click();
+	await page.getByRole("button",{name:"Show confirmed evidence"}).click();
+	await page.getByRole("button",{name:/Preview standing instruction/}).click();
+	await expect(page.locator("mark")).toHaveText(excerpt);
+	await expect(page.getByRole("button",{name:"Confirm standing instruction"})).toBeVisible();
+	for(const width of [1100,375]){
+		await page.setViewportSize({width,height:800});
+		expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+		await page.screenshot({path:info.outputPath(`learning-${width}.png`),fullPage:true});
+	}
+	await page.getByText("Standing instructions",{exact:true}).click();
+	await page.getByRole("button",{name:/Review evidence\s*: Run workspace tests/}).click();
+	await page.getByText("Correct lesson",{exact:true}).click();
+	await expect(page.getByLabel("Corrected wording")).toHaveValue(excerpt);
+	await page.getByText("Narrow scope",{exact:true}).click();
+	await expect(page.getByLabel("Task",{exact:true})).toBeDisabled();
+	await expect(page.getByLabel("Branch",{exact:true})).toBeEditable();
+	await expect(page.getByLabel("Tool version")).toBeHidden();
+	for(const width of [375,1100]){
+		await page.setViewportSize({width,height:800});
+		expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+		await page.screenshot({path:info.outputPath(`learning-lesson-${width}.png`),fullPage:true});
+	}
+	expect(requests.filter(kind=>!Object.hasOwn(responses,kind))).toEqual([]);
+});
+
+async function applyStyles(page:Page){
+	const root=resolve(import.meta.dirname,"../../static");
+	for(const name of ["tokens.css","themes.css","controls.css"])await page.addStyleTag({path:resolve(root,name)});
+	const html=readFileSync(resolve(root,"index.html"),"utf8");
+	await page.addStyleTag({content:html.slice(html.indexOf("<style>")+7,html.lastIndexOf("</style>"))});
+}
+
 test("feedback actions fit narrow and wide Learning views",async({page})=>{
 	await openLearning(page,409,Promise.resolve());
 	await page.route("**/api/account/learning",route=>route.fulfill({json:{
@@ -143,10 +226,7 @@ test("feedback actions fit narrow and wide Learning views",async({page})=>{
 		attempts:[{anchor:crypto.randomUUID(),token:"b".repeat(64),active:true,
 			startedAt:"2026-12-19T10:00:00Z",ratings:[{rating:"incorrect_replacement",target:crypto.randomUUID()}]}],
 	}}));
-	const root=resolve(import.meta.dirname,"../../static");
-	for(const name of ["tokens.css","themes.css","controls.css"])await page.addStyleTag({path:resolve(root,name)});
-	const html=readFileSync(resolve(root,"index.html"),"utf8");
-	await page.addStyleTag({content:html.slice(html.indexOf("<style>")+7,html.lastIndexOf("</style>"))});
+	await applyStyles(page);
 	const section=page.locator(".training-history");
 	await section.getByRole("button",{name:"Manage training and feedback"}).click();
 	for(const width of [320,1100]){

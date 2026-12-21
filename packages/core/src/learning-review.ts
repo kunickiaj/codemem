@@ -280,7 +280,11 @@ export function reviewLearning(
 		return accountReview(store, request.operation, turnHost);
 	}
 	const { repositoryIdentity, operation } = request;
-	if (operation.kind === "previewStanding" || operation.kind === "confirmStanding")
+	if (
+		operation.kind === "listStanding" ||
+		operation.kind === "previewStanding" ||
+		operation.kind === "confirmStanding"
+	)
 		return reviewStanding(store, repositoryIdentity, operation);
 	if ("sourceKind" in operation) return reviewSource(store, repositoryIdentity, operation);
 	if ("replacement" in operation) return reviewReplacement(store, repositoryIdentity, operation);

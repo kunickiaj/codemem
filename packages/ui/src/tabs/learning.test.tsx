@@ -735,6 +735,13 @@ it.each(["saved", "disconnected"])("handles a proposed relationship rating: %s",
 	);
 	if (!summary) throw new Error("Missing proposal");
 	summary.click();
+	const proposal = summary.closest("details");
+	expect(
+		Array.from(proposal?.querySelectorAll("blockquote") ?? [], (node) => node.textContent),
+	).toEqual(["Previous setting.", "New setting."]);
+	expect(proposal?.textContent).toMatch(
+		/Original passage.*Proposed condition.*Only on Windows.*does not edit either memory.*Is this relationship accurate/s,
+	);
 	summary.focus();
 	if (result === "disconnected") {
 		send.mockRejectedValueOnce(new Error("Disconnected"));
@@ -853,26 +860,39 @@ const standing = {
 	previewToken: token,
 };
 
-async function openStanding(response: Response | Promise<Response>) {
+async function openStanding(response: Response | Promise<Response>, action = "standing_project") {
 	preferences.mockImplementation(() => json(adaptiveOn));
 	await selectProject();
 	const summary = [...root.querySelectorAll("summary")].find(
 		(node) => node.textContent === "Standing instructions",
 	);
-	const input = summary?.parentElement?.querySelector<HTMLInputElement>('input[name="memoryId"]');
-	if (!summary || !input) throw new Error("Missing standing instruction controls");
+	if (!summary) throw new Error("Missing standing instruction controls");
 	summary.click();
-	input.focus();
-	input.value = "42";
+	summary.parentElement?.querySelector("button")?.focus();
+	expect(summary.parentElement?.querySelector("input")).toBeNull();
+	send.mockReturnValueOnce(
+		json({
+			items: [{ memoryId: 42, excerpt: evidence.excerpt, action, previewToken: token }],
+			next: null,
+		}),
+	);
+	await act(async () => press("Show confirmed evidence"));
+	await shown(evidence.excerpt);
+	expect(send.mock.lastCall?.[0]).toEqual({
+		repositoryIdentity,
+		operation: { kind: "listStanding", binding: id },
+	});
 	send.mockReturnValueOnce(response);
-	await act(async () => save(input));
+	await act(async () =>
+		press(action === "withdraw" ? "Review existing instruction" : "Preview standing instruction"),
+	);
 	return summary;
 }
 
 it.each(["standing_project", "withdraw"])(
 	"shows the confirmed passage in context before submitting only the previewed decision: %s",
 	async (action) => {
-		const summary = await openStanding(json({ ...standing, action }));
+		const summary = await openStanding(json({ ...standing, action }), action);
 		const withdraw = action === "withdraw";
 		const label = withdraw ? "Withdraw standing instruction" : "Confirm standing instruction";
 		await shown(label);
@@ -882,7 +902,8 @@ it.each(["standing_project", "withdraw"])(
 		});
 		const panel = summary.parentElement;
 		expect(document.activeElement).toBe(panel?.querySelector("h3"));
-		expect(panel?.textContent).toContain("Correction · Memory 42, revision 3");
+		expect(panel?.textContent).toContain("Confirmed correction");
+		expect(panel?.textContent).not.toContain("Memory 42");
 		expect(panel?.textContent).toContain(repositoryIdentity);
 		expect(panel?.querySelector("blockquote")?.textContent).toBe(standing.body);
 		expect(panel?.querySelector("mark")?.textContent).toBe(evidence.excerpt);
@@ -893,7 +914,9 @@ it.each(["standing_project", "withdraw"])(
 			"2",
 			"ci",
 		]);
-		expect(panel?.textContent).toContain(`From ${replacementScope.validFrom} · No expiry`);
+		expect(panel?.textContent).toContain(
+			`From ${new Date(replacementScope.validFrom).toLocaleString()} · No expiry`,
+		);
 		expect(panel?.textContent).not.toContain(token);
 		send.mockReturnValueOnce(json({ saved: true, action, memoryId: 42 }));
 		await act(async () => press(label));
@@ -912,6 +935,7 @@ it.each(["standing_project", "withdraw"])(
 it.each([
 	{ scope: { ...replacementScope, projectKey: "other" } },
 	{ scope: { ...replacementScope, branch: undefined } },
+	{ scope: { ...replacementScope, tool: null, toolVersion: "2" } },
 	{ scope: { ...replacementScope, tool: " " } },
 	{ scope: { ...replacementScope, validUntil: "invalid" } },
 	{ memoryId: 43 },
@@ -922,6 +946,8 @@ it.each([
 	{ action: "replace" },
 	{ origin: "assistant" },
 	{ previewToken: "bad" },
+	{ previewToken: amended },
+	{ action: "withdraw" },
 ])("rejects a mismatched or incomplete standing preview (case %#)", async (change) => {
 	await openStanding(json({ ...standing, ...change }));
 	await shown("Could not verify the instruction");
@@ -973,6 +999,29 @@ it.each([
 	expect(root.textContent).toContain("Standing instructions");
 	expect(root.textContent).not.toContain("Confirm standing instruction");
 	expect(root.querySelector("mark")).toBeNull();
+});
+
+it("keeps a standing save through a queue reload and a lesson review", async () => {
+	send.mockReturnValueOnce(json({ ...page, next: amended }));
+	const summary = await openStanding(json(standing));
+	await shown("Confirm standing instruction");
+	let finish!: (response: Response) => void;
+	send.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(async () => press("Confirm standing instruction"));
+	await vi.waitFor(() => expect(send.mock.lastCall?.[0].operation.kind).toBe("confirmStanding"));
+	await act(async () => press("Next page"));
+	await shown("A wrapper lesson");
+	expect(summary.isConnected).toBe(true);
+	await act(async () => press("Review evidence"));
+	await shown("The wrapper fails in CI.");
+	await act(async () => finish(json({ saved: true, memoryId: 42, action: standing.action })));
+	await shown("Standing instruction saved locally.");
+	expect(send.mock.calls.filter(([r]) => r.operation.kind === "confirmStanding")).toHaveLength(1);
+	expect(document.activeElement?.id).toBe("learning-detail");
 });
 
 it("keeps a standing preview open while saving a delivery preference", async () => {
@@ -2037,18 +2086,12 @@ it("shows a full amended preview before approving its exact version and token", 
 	});
 	await selectProject();
 	expect(root.textContent).not.toContain("Approve lesson");
+	send.mockReturnValueOnce(json(corrected));
 	await act(async () => press("Review evidence"));
 	await shown(evidence.excerpt);
 	expect(document.activeElement?.id).toBe("learning-detail");
 	expect(root.textContent).toContain("The wrapper fails in CI.");
 	expect(root.textContent).not.toContain("Choose original lesson");
-	send.mockReturnValueOnce(json(corrected.state)).mockReturnValueOnce(json(corrected));
-	await act(async () => {
-		const field = root.querySelector<HTMLInputElement>('input[name="correction"]');
-		if (!field?.form) throw new Error("Missing correction form");
-		field.value = "Use the wrapper in CI.";
-		field.form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-	});
 	await shown("Review updated lesson");
 	expect(root.textContent).not.toContain("Approve lesson");
 	send.mockReturnValueOnce(json(preview));
@@ -2120,15 +2163,97 @@ it("does not render a late detail response after leaving the tab", async () => {
 	expect(root.textContent).toBe("");
 });
 
-it("keeps invalid correction text editable without sending it", async () => {
+function openAmendment(label: string) {
+	const summary = [...root.querySelectorAll("summary")].find((node) => node.textContent === label);
+	if (!summary) throw new Error(`Missing lesson disclosure: ${label}`);
+	expect(summary.closest("details")?.open).toBe(false);
+	summary.click();
+}
+
+it("corrects the prefilled lesson and reloads the amended evidence before approval", async () => {
 	await selectProject();
 	await act(async () => press("Review evidence"));
 	await shown(evidence.excerpt);
-	const editor = field("correction");
+	openAmendment("Correct lesson");
+	const editor = root.querySelector<HTMLTextAreaElement>('textarea[name="correction"]');
+	if (!editor) throw new Error("Missing lesson editor");
+	expect(editor.value).toBe(evidence.excerpt);
 	editor.value = "Use the\u200d wrapper";
-	await act(async () => save(editor));
-	expect(field("correction").value).toBe(editor.value);
+	await act(async () => press("Save correction"));
 	expect(root.querySelector('[role="alert"]')?.textContent).toContain("control");
+	expect(send.mock.lastCall?.[0].operation.kind).toBe("detail");
+	const correction = "Use the wrapper in CI.";
+	editor.value = correction;
+	await act(async () => {
+		await poll();
+	});
+	expect(editor.value).toBe(correction);
+	const current = makeDetail({ approvalToken: null });
+	current.state = {
+		...current.state,
+		correction,
+		version: 1,
+		status: "corrected",
+		approvalNeedsRefresh: true,
+	};
+	send.mockReturnValueOnce(json(current.state)).mockReturnValueOnce(json(current));
+	await act(async () => press("Save correction"));
+	await shown("Review updated lesson");
+	expect(send.mock.calls.at(-2)?.[0].operation).toMatchObject({
+		kind: "decide",
+		displayRevision: id,
+		expectedVersion: 0,
+		decision: { action: "correct", correction },
+	});
+	expect(send.mock.lastCall?.[0].operation).toEqual({ kind: "detail", displayRevision: id });
+	expect(root.textContent).not.toContain("Approve lesson");
+	expect(root.querySelector<HTMLTextAreaElement>('textarea[name="correction"]')?.value).toBe(
+		correction,
+	);
+});
+
+it("narrows the lesson without requiring known tool details or resending fixed scope", async () => {
+	const current = makeDetail();
+	current.claims[0].scope = { ...replacementScope, environment: null };
+	current.state.scope = { branch: "stable" };
+	await selectProject();
+	send.mockReturnValueOnce(json(current));
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	openAmendment("Narrow scope");
+	expect(field("tool").value).toBe("runner");
+	expect(field("toolVersion").value).toBe("2");
+	expect(field("branch").value).toBe("stable");
+	expect(field("branch").disabled).toBe(true);
+	await act(async () => press("Save scope restriction"));
+	expect(root.querySelector('[role="alert"]')?.textContent).toContain("Add at least one condition");
+	expect(send.mock.lastCall?.[0].operation.kind).toBe("detail");
+	field("environment").value = "ci";
+	current.approvalToken = null;
+	current.state = {
+		...current.state,
+		status: "narrowed",
+		version: 1,
+		approvalNeedsRefresh: true,
+		scope: { branch: "stable", environment: "ci" },
+	};
+	send.mockReturnValueOnce(json(current.state)).mockReturnValueOnce(json(current));
+	await act(async () => press("Save scope restriction"));
+	await shown("Review updated lesson");
+	expect(send.mock.calls.at(-2)?.[0].operation).toMatchObject({
+		kind: "decide",
+		decision: { action: "narrow", scope: { environment: "ci" } },
+	});
+	expect(send.mock.lastCall?.[0].operation).toEqual({ kind: "detail", displayRevision: id });
+});
+
+it("separates advanced tools and keeps lesson changes behind disclosures", async () => {
+	await selectProject();
+	expect(field("memoryId").closest("details")?.parentElement?.closest("details")?.open).toBe(false);
+	expect(root.querySelector(".learning-proposals")).toBeNull();
+	await act(async () => press("Review evidence"));
+	await shown(evidence.excerpt);
+	expect(field("taskKey").closest("details")?.open).toBe(false);
 	expect(send.mock.lastCall?.[0].operation.kind).toBe("detail");
 });
 
@@ -2177,43 +2302,41 @@ it("retries an interrupted decision with its original token and payload", async 
 	]);
 });
 
-it("keeps an editor during a matching poll and does not interrupt an in-flight save", async () => {
+it("keeps decision focus during a matching poll and does not interrupt an in-flight save", async () => {
 	await selectProject();
 	await act(async () => press("Review evidence"));
 	await shown(evidence.excerpt);
-	const editor = field("correction");
-	editor.closest("details")?.setAttribute("open", "");
-	editor.focus();
-	editor.value = "Keep my draft.";
+	const dismiss = [...root.querySelectorAll("button")].find(
+		(button) => button.textContent === "Dismiss",
+	);
+	if (!dismiss) throw new Error("Missing dismiss action");
+	dismiss.focus();
 	await act(async () => {
 		await poll();
 	});
-	expect(field("correction")).toBe(editor);
-	expect(editor.value).toBe("Keep my draft.");
-	expect(document.activeElement).toBe(editor);
+	expect(document.activeElement).toBe(dismiss);
 	let finish!: (response: Response) => void;
 	send.mockReturnValueOnce(
 		new Promise((resolve) => {
 			finish = resolve;
 		}),
 	);
-	await act(async () => save(editor));
+	await act(async () => dismiss.click());
 	const duringSave = send.mock.calls.length;
 	await act(async () => {
 		await poll();
 	});
 	expect(send).toHaveBeenCalledTimes(duringSave);
-	await act(async () => finish(json({ ...makeDetail().state, status: "corrected", version: 1 })));
+	await act(async () => finish(json({ ...makeDetail().state, status: "dismissed", version: 1 })));
 	await shown("Decision saved.");
 });
 
 it.each(["revoked", "revised"] as const)(
-	"clears %s evidence and the draft during revalidation",
+	"clears %s evidence during revalidation",
 	async (change) => {
 		await selectProject();
 		await act(async () => press("Review evidence"));
 		await shown(evidence.excerpt);
-		field("correction").value = "Unsaved draft";
 		const fresh = makeDetail();
 		fresh.state.version = 1;
 		send.mockReturnValueOnce(change === "revoked" ? json({}, 409) : json(fresh));
@@ -2280,7 +2403,7 @@ it("ignores an ordinary refresh cancellation", async () => {
 	expect(root.textContent).toContain(evidence.excerpt);
 });
 
-it("rejects broader, conflicting and no-op scope edits locally, then sends a narrower scope", async () => {
+it("displays only the supplied conditions without inferring or requesting missing values", async () => {
 	const detail = makeDetail();
 	detail.claims[0].scope = {
 		validFrom: "2026-01-01T00:00:00.000Z",
@@ -2292,27 +2415,22 @@ it("rejects broader, conflicting and no-op scope edits locally, then sends a nar
 	send.mockReturnValueOnce(json(detail));
 	await act(async () => press("Review evidence"));
 	await shown(evidence.excerpt);
-	const task = field("taskKey");
-	const branch = field("branch");
-	const version = field("toolVersion");
-	for (const [input, value] of [
-		[task, "test"],
-		[branch, "main"],
-		[branch, "stable"],
-		[version, "3"],
-	] as const) {
-		input.value = value;
-		await act(async () => save(input));
-		expect(input.value).toBe(value);
-		expect(send.mock.calls.filter(([{ operation }]) => operation.kind === "decide")).toEqual([]);
-		input.value = "";
-	}
-	field("environment").value = "ci";
-	await act(async () => save(field("environment")));
-	await shown("Decision saved.");
 	expect(
-		send.mock.calls.find(([{ operation }]) => operation.kind === "decide")?.[0].operation,
-	).toMatchObject({ decision: { action: "narrow", scope: { environment: "ci" } } });
+		Array.from(root.querySelectorAll(".learning-scope dd"), (node) => node.textContent),
+	).toEqual(["stable", "build"]);
+	expect(field("toolVersion").value).toBe("");
+	expect(field("toolVersion").closest("details")?.open).toBe(false);
+	openAmendment("Narrow scope");
+	openAmendment("Advanced tool restrictions");
+	field("toolVersion").value = "3";
+	await act(async () => press("Save scope restriction"));
+	expect(root.querySelector('[role="alert"]')?.textContent).toContain("Specify a tool");
+	field("toolVersion").value = "";
+	field("branch").disabled = false;
+	field("branch").value = "main";
+	await act(async () => press("Save scope restriction"));
+	expect(root.querySelector('[role="alert"]')?.textContent).toContain("conflicts");
+	expect(send.mock.calls.filter(([{ operation }]) => operation.kind === "decide")).toEqual([]);
 });
 
 it("renders the exact passage and source revision without generic context links", async () => {

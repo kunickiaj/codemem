@@ -146,7 +146,12 @@ class LearningTab {
 		const owner = this.preferences.ownerBinding;
 		if (!this.repository || !owner || this.detail) return null;
 		return (
-			<>
+			<details className="learning-panel" key={`advanced:${owner}:${this.repository}`}>
+				<summary>Advanced evidence and replay tools</summary>
+				<p className="learning-hint">
+					Manual evidence confirmation and local replay are separate from proposal ratings. Neither
+					changes live recall.
+				</p>
 				<PassageCorrections
 					key={`change:${owner}:${this.repository}`}
 					repository={this.repository}
@@ -158,13 +163,7 @@ class LearningTab {
 					repository={this.repository}
 					onConfirmationChange={this.onSourceConfirmationChange}
 				/>
-				{this.preferences.standingBinding && (
-					<StandingInstructions
-						key={`standing:${owner}:${this.preferences.standingBinding}:${this.repository}`}
-						repository={this.repository}
-					/>
-				)}
-			</>
+			</details>
 		);
 	}
 
@@ -278,7 +277,6 @@ class LearningTab {
 				<div className="learning-settings">{this.settings()}</div>
 				{this.projectControls(loading)}
 				{this.passageNotices()}
-				{this.passages()}
 				{pending && !active && (
 					<button
 						type="button"
@@ -300,6 +298,14 @@ class LearningTab {
 						more={() => void this.loadPage(page.next ?? undefined)}
 					/>
 				)}
+				{this.repository && this.preferences.ownerBinding && this.preferences.standingBinding && (
+					<StandingInstructions
+						key={`standing:${this.preferences.ownerBinding}:${this.preferences.standingBinding}:${this.repository}`}
+						repository={this.repository}
+						binding={this.preferences.standingBinding}
+					/>
+				)}
+				{this.passages()}
 				{detail && (
 					<>
 						<button
@@ -348,7 +354,10 @@ class LearningTab {
 			owner,
 		]);
 		return (
-			<Replacement key={key} repository={this.repository} replacement={detail.displayRevision} />
+			<details key={key} className="learning-panel">
+				<summary>Advanced: replace guidance in local replay</summary>
+				<Replacement repository={this.repository} replacement={detail.displayRevision} />
+			</details>
 		);
 	}
 
@@ -600,11 +609,11 @@ class LearningTab {
 			this.pending = null;
 			this.message = "Decision saved.";
 			if (operation.decision.action === "correct" || operation.decision.action === "narrow")
-				await this.readDetail(
+				return this.readDetail(
 					{ kind: "detail", displayRevision: operation.displayRevision },
 					signal,
 				);
-			else await this.list(signal);
+			await this.list(signal);
 		});
 	}
 
