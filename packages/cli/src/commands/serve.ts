@@ -38,6 +38,7 @@ import { Command, Option } from "commander";
 import { forwardChildStderr } from "../child-stderr-forward.js";
 import { helpStyle } from "../help-style.js";
 import { ObserverRuntimeController } from "../observer-runtime-controller.js";
+import { privateViewerSocket } from "../recall-socket.js";
 import {
 	addConfigOption,
 	addDbOption,
@@ -1263,6 +1264,38 @@ function foregroundAppOptions(
 	};
 }
 
+function registrationChannel(
+	create: typeof import("@codemem/server").createViewerRegistrations,
+	store: MemoryStore,
+	signal: AbortSignal,
+	recall: ViewerRecall | undefined,
+) {
+	if (!recall?.options.turnHost || !process.geteuid) return;
+	const channel = privateViewerSocket(signal, (path) => registrations.publish(path), 16384);
+	const registrations = create(store, channel.suppression);
+	return {
+		registrations,
+		bound(address: string) {
+			if (!isLoopbackOnlyHost(address)) return;
+			void channel.ready(registrations.receive, signal).catch(() => {
+				// The launch checkout and ordinary recall work without a private socket.
+			});
+		},
+	};
+}
+
+function viewerHosts(
+	server: typeof import("@codemem/server"),
+	store: MemoryStore,
+	host: string,
+	signal: AbortSignal,
+	owner?: RecallOwner,
+) {
+	const recall = createViewerRecall(store, host, signal, owner);
+	const channel = registrationChannel(server.createViewerRegistrations, store, signal, recall);
+	return { recall, channel };
+}
+
 function createBoundApp(
 	createApp: typeof import("@codemem/server").createApp,
 	options: Parameters<typeof createApp>[0],
@@ -1270,6 +1303,7 @@ function createBoundApp(
 		invocation: ResolvedServeInvocation;
 		accountLink: ReturnType<typeof createViewerAccountLink>;
 		recall?: ReturnType<typeof createViewerRecall>;
+		channel?: ReturnType<typeof registrationChannel>;
 	},
 ) {
 	let boundAddress: { host: string; port: number; address: string } | null = null;
@@ -1277,6 +1311,7 @@ function createBoundApp(
 		app: createApp({
 			...options,
 			...listener.recall?.options,
+			registrations: listener.channel?.registrations,
 			viewerAuthority: { getListenerAddress: () => boundAddress },
 			memoryToolCall: callMemoryToolForHost,
 		}),
@@ -1284,6 +1319,7 @@ function createBoundApp(
 			boundAddress = { host: listener.invocation.host, port: info.port, address: info.address };
 			listener.accountLink.setBoundPort(info.port);
 			listener.recall?.bound(info.address);
+			listener.channel?.bound(info.address);
 		},
 	};
 }
@@ -1630,11 +1666,10 @@ export async function startForegroundViewer(
 		syncRuntimeStatus,
 		coordinatorRefresh: coordinatorRefresh.viewer,
 	});
-	const recall = createViewerRecall(store, invocation.host, syncAbort.signal, recallOwner);
 	const { app, setBoundAddress } = createBoundApp(createApp, appOpts, {
 		invocation,
 		accountLink,
-		recall,
+		...viewerHosts(serverModule, store, invocation.host, syncAbort.signal, recallOwner),
 	});
 	const pidPath = pidFilePath(dbPath);
 	let maintenanceWorker: ChildProcess | null = null;

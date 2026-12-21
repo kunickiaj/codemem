@@ -181,8 +181,28 @@ refresh the list before another edit. Never replay a write automatically.
 
 The server checks session ownership before contacting the local Viewer, before
 posting to the Learning API and before returning the result. It checks the
-Viewer's launch directory, database and identity against the plugin location
-and configuration. The service registers no model tools or notification events.
+Viewer's database and identity against the plugin configuration. For a registered
+session it checks the session directory. Older clients use the launch directory.
+The service registers no model tools or notification events.
+
+### Local checkout registration
+
+Registration requires support on both sides. On macOS and Linux, a loopback
+Viewer advertises its private Unix socket in `X-Codemem-Registration` on
+`/api/prompt-pack-profile`. Clients that ignore this header use the launch
+checkout. A registering plugin must check the directory and socket owner and
+permissions. Processes running as the same OS user share this trust. The plugin
+must verify session ownership with OpenCode before sending its location.
+The Viewer verifies the nearest Git root, the shared project directory and
+the checkout's private Git metadata. A project filter never grants access.
+
+The Viewer accepts up to 16 concurrent session registrations. Each expires
+after 60 seconds. A move replaces the previous registration for that session.
+Changes to the owner, watched Git files or permission versions invalidate it.
+The plugin sends the registration ID in `X-Codemem-Checkout-Lease` for the
+matching session. Pack requests cannot register paths. An expired ID leaves
+ordinary recall available and cannot select the launch checkout for feedback.
+Training and corrections still require their own permissions.
 
 ### Experimental Desktop review
 
@@ -375,7 +395,7 @@ after the context transform completes. It keeps that ID out of the model
 context. Cached retries and CLI fallback cannot supply a fresh Viewer attempt.
 The ID alone grants no permission to replace guidance.
 
-The standard plugin does not run checkout discovery. A supervised evaluation
+The standard plugin does not use the evaluation endpoint. A supervised evaluation
 can pass `checkoutViaViewer: true` to the adapter to use an enabled viewer
 at `127.0.0.1` or `::1`. An explicit `createCheckoutShadow` factory takes
 precedence. Neither option changes retrieval or the context sent to the model.

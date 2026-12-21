@@ -815,6 +815,7 @@ export {
 	SUPPORTED_OBSERVATION_KINDS,
 } from "./ingest-xml-parser.js";
 export { parsePositiveMemoryId, parseStrictInteger } from "./integers.js";
+export { createCheckoutSessions } from "./learning-checkout-sessions.js";
 export {
 	createLearningConfirmationMaintenance,
 	createProjectLearningMaintenance,

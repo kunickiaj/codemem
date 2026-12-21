@@ -1,0 +1,190 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempDisposableSync, realpathSync, statSync } from "node:fs";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { buildViewerIdentityTarget, createTurnHost, MemoryStore } from "@codemem/core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { privateViewerSocket } from "../../cli/src/recall-socket.js";
+import { createApp, createViewerRegistrations } from "./index.js";
+
+const host = "127.0.0.1:7337";
+const origin = `http://${host}`;
+const authority = {
+	getListenerAddress: () => ({ host: "127.0.0.1", address: "127.0.0.1", port: 7337 }),
+};
+const header = "X-Codemem-Checkout-Lease";
+const sessionID = "ses_one";
+const turn = { kind: "listTurn", sessionId: sessionID, messageId: "msg_one" };
+
+function exchange(path: string, body: unknown) {
+	return new Promise<string | null>((resolve, reject) => {
+		const client = connect(path);
+		let reply = "";
+		client.on("error", reject);
+		client.on("data", (chunk) => {
+			reply += chunk;
+		});
+		client.once("end", () => resolve(JSON.parse(reply || "null")));
+		client.end(JSON.stringify(body));
+	});
+}
+
+async function fixture(base: string, lifetime: AbortController) {
+	const root = join(base, "main");
+	const other = join(base, "other");
+	for (const repo of [root, other]) execFileSync("git", ["init", "-q", repo]);
+	const directory = join(root, "nested");
+	mkdirSync(directory);
+	const store = new MemoryStore(join(base, "fixture.sqlite"));
+	lifetime.signal.addEventListener("abort", () => store.close(), { once: true });
+	const launch = createTurnHost(store, other, lifetime.signal);
+	const pref = launch.review(store, { kind: "trainingPreferences" });
+	if (!pref || !("binding" in pref)) throw new Error("Missing training preference");
+	launch.review(store, { kind: "setTraining", enabled: true, binding: pref.binding });
+	await launch.refresh();
+	const socket = privateViewerSocket(lifetime.signal, (path) => registrations.publish(path), 16384);
+	const registrations = createViewerRegistrations(store, socket.suppression);
+	await socket.ready(registrations.receive, lifetime.signal);
+	const app = createApp({
+		storeFactory: () => store,
+		viewerAuthority: authority,
+		accountLink: authority,
+		turnHost: launch,
+		registrations,
+	});
+	const request = (url: string, headers: Record<string, string>, body?: unknown) =>
+		app.request(origin + url, {
+			headers: { host, ...headers },
+			...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+		});
+	const profile = await request("/api/prompt-pack-profile", {});
+	const path = profile.headers.get("X-Codemem-Registration");
+	if (!path) throw new Error("Missing private socket");
+	const csrf = (await (await request("/api/account/session", {})).json()).csrfToken;
+	const target = { db_path: store.dbPath, identity_target: buildViewerIdentityTarget() };
+	const register = (extra: object = {}) =>
+		exchange(path, { ...target, sessionID, root, canonical: root, directory, ...extra });
+	return { store, root, other, directory, path, request, register, registrations, csrf, target };
+}
+
+let lifetime: AbortController;
+let temp: ReturnType<typeof mkdtempDisposableSync>;
+let viewer: Awaited<ReturnType<typeof fixture>>;
+beforeEach(async () => {
+	if (!process.geteuid) return;
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	temp = mkdtempDisposableSync(join(tmpdir(), "host-session-"));
+	lifetime = new AbortController();
+	viewer = await fixture(realpathSync(temp.path), lifetime);
+});
+afterEach(() => {
+	lifetime?.abort();
+	temp?.[Symbol.dispose]();
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
+});
+
+const test = it.skipIf(!process.geteuid);
+test("accepts registration only on the private channel with paired targets and a verified root", async () => {
+	const { path, register, root, directory, request } = viewer;
+	expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+	expect(statSync(path).mode & 0o777).toBe(0o600);
+	expect(await register({ identity_target: {} })).toBeNull();
+	expect(await register({ db_path: root })).toBeNull();
+	expect(await register({ root: directory, canonical: directory })).toBeNull();
+	expect(await register({ canonical: directory })).toBeNull();
+	const id = await register();
+	expect(id).toBeTruthy();
+	const profile = await request("/api/prompt-pack-profile", {
+		[header]: String(id),
+		"X-Codemem-Checkout": createHash("sha256").update(directory).digest("hex"),
+	});
+	expect(profile.headers.get("X-Codemem-Checkout")).toBe("matched");
+	chmodSync(path, 0o640);
+	expect(await register()).toBeNull();
+});
+
+function capture(lease: string, cwd: string, session: string) {
+	return viewer.request(
+		"/api/pack",
+		{ [header]: lease, "Content-Type": "application/json", "X-Codemem-Message": turn.messageId },
+		{
+			...viewer.target,
+			cwd,
+			context: "fixture",
+			attempt: {
+				attempt_id: crypto.randomUUID(),
+				request_id: crypto.randomUUID(),
+				source: "opencode",
+				source_session_id: session,
+			},
+			automatic_context: { source: "opencode", host_session_id: session },
+		},
+	);
+}
+function review(lease: string, operation: object = turn) {
+	return viewer.request(
+		"/api/account/learning",
+		{
+			[header]: lease,
+			origin,
+			"Content-Type": "application/json",
+			"X-Codemem-Account-Csrf": viewer.csrf,
+		},
+		{ operation },
+	);
+}
+
+test("keeps capture and review on the owning session and never falls back to the launch host for stale leases", async () => {
+	const { root, other, register, path } = viewer;
+	const first = await register();
+	const second = await register({
+		root: other,
+		directory: other,
+		canonical: other,
+		sessionID: "ses_two",
+	});
+	if (!first || !second) throw new Error("Missing registrations");
+	expect((await capture(first, other, sessionID)).status).toBe(200);
+	expect((await capture(second, other, sessionID)).status).toBe(200);
+	expect((await review(first)).status).toBe(200);
+	expect(await (await review(first)).json()).toEqual({ targets: [] });
+	expect((await capture(first, root, sessionID)).status).toBe(200);
+	expect((await capture(second, other, "ses_two")).status).toBe(200);
+	expect((await (await review(first)).json()).targets).toHaveLength(1);
+	expect((await review(second)).status).toBe(409);
+	const otherTurn = { ...turn, sessionId: "ses_two" };
+	expect((await (await review(second, otherTurn)).json()).targets).toHaveLength(1);
+	await exchange(path, { revoke: second });
+	expect((await review(second, otherTurn)).status).toBe(409);
+	expect((await review(first)).status).toBe(200);
+});
+
+test("drops pending discovery when the private channel closes before the reply", async () => {
+	const { registrations, root, directory, target } = viewer;
+	const request = new AbortController();
+	const body = Buffer.from(
+		JSON.stringify({ ...target, sessionID, root, canonical: root, directory }),
+	);
+	const pending = registrations.receive(body, request.signal);
+	request.abort();
+	expect(await pending).toBeUndefined();
+});
+
+test("retires the previous registration on a move, withdrawal, or expiry", async () => {
+	const { store, registrations, register, other } = viewer;
+	const original = await register();
+	const next = await register({ root: other, canonical: other, directory: other });
+	if (!original || !next) throw new Error("Missing leases");
+	expect(registrations.read(store, original)).toBeUndefined();
+	expect(registrations.read(store, next)).toBeDefined();
+	store.db.exec("UPDATE local_training_preference SET enabled=0,version=version+1");
+	expect(registrations.read(store, next)).toBeUndefined();
+	const disabled = await register();
+	if (!disabled) throw new Error("Missing preference access");
+	expect(registrations.read(store, disabled)?.turnHost.enabled(store)).toBe(false);
+	vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_001);
+	expect(registrations.read(store, disabled)).toBeUndefined();
+});

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+	cpSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -291,6 +292,56 @@ it("registers only the canonical host project and drops inboxes received before 
 	await manager.prepare(chat);
 	expect(manager.read(chat)).toMatchObject({ version: facts.version });
 	expect(manager.read(session("other", chat.directory))).toBeNull();
+});
+
+it("keeps main and linked host sessions separate under the same canonical project", async () => {
+	const { factory, location, chat, warm } = hostCheckout();
+	const root = join(directory, "linked");
+	const cwd = join(root, "src");
+	const git = (...args: string[]) =>
+		execFileSync("git", ["-C", location.root, ...args], {
+			env: { PATH: process.env.PATH, HOME: directory, GIT_CONFIG_NOSYSTEM: "1" },
+		});
+	git(
+		"-c",
+		"user.name=Fixture",
+		"-c",
+		"user.email=test@example.invalid",
+		"commit",
+		"--allow-empty",
+		"-m",
+		"initial",
+	);
+	git("worktree", "add", "-q", "-b", "other", root);
+	mkdirSync(cwd);
+	cpSync(join(location.root, "package.json"), join(root, "package.json"));
+	cpSync(join(location.root, "node_modules"), join(root, "node_modules"), { recursive: true });
+	const linked = { root, directory: cwd, canonical: location.root };
+	expect(factory({ ...linked, canonical: root })).toBeUndefined();
+	expect(factory({ ...linked, canonical: directory })).toBeUndefined();
+	const other = factory(linked);
+	if (!other) throw new Error("Missing linked host registration");
+	const controller = new AbortController();
+	const turn = session("linked", cwd);
+	try {
+		await Promise.all([
+			warm({ directory: chat.directory, signal: controller.signal }),
+			other.warm({ directory: cwd, signal: controller.signal }),
+		]);
+		await Promise.all([manager.prepare(chat), other.manager.prepare(turn)]);
+		expect(manager.read(chat)).toMatchObject({ version: facts.version });
+		expect(other.manager.read(turn)).toEqual(manager.read(chat));
+		expect(other.manager.read(chat)).toBeNull();
+		expect(manager.read(turn)).toBeNull();
+		writeFileSync(
+			join(location.root, ".git", "worktrees", "linked", "gitdir"),
+			join(location.root, ".git"),
+		);
+		expect(other.manager.read(turn)).toBeNull();
+		expect(manager.read(chat)).toMatchObject({ version: facts.version });
+	} finally {
+		controller.abort();
+	}
 });
 
 it("retires a bound host session when its lifetime ends", async () => {

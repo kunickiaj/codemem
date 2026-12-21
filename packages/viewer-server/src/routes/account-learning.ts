@@ -222,7 +222,10 @@ async function readLearningRequest(request: Request): Promise<LearningRequest | 
 /** Mount only behind createAccountGuard. The service checks ownership and evidence after body I/O. */
 export function accountLearningRoutes(
 	authority: ViewerAuthorityOptions,
-	dispatch: (request: LearningRequest) => Awaited<ReturnType<typeof reviewLearning>>,
+	dispatch: (
+		request: LearningRequest,
+		lease?: string,
+	) => Awaited<ReturnType<typeof reviewLearning>>,
 ): Hono {
 	const isLocal = () =>
 		viewerListenerReach(authority, { requireBoundAddress: true }) === "this_machine";
@@ -234,7 +237,8 @@ export function accountLearningRoutes(
 			return c.json({ error: "invalid_learning_request" }, 400);
 		if (!isLocal()) return c.json({ error: "account_local_viewer_required" }, 403);
 		try {
-			const result = dispatch(parsed);
+			const lease = c.req.header("X-Codemem-Checkout-Lease");
+			const result = lease === undefined ? dispatch(parsed) : dispatch(parsed, lease);
 			// Don't distinguish an unknown revision from one that is no longer eligible.
 			if (!result) return c.json({ error: "learning_review_unavailable" }, 409);
 			return c.json(result);

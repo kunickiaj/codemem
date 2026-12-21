@@ -1,5 +1,13 @@
 import { dirname, join, resolve, sep } from "node:path";
-import { absent, directVitestCheckout } from "./learning-checkout-discovery.js";
+import { isDeepStrictEqual } from "node:util";
+import { gitLayout, resolveProjectRoot } from "./git-layout.js";
+import {
+	absent,
+	directVitestCheckout,
+	gitIdentity,
+	gitInputs,
+} from "./learning-checkout-discovery.js";
+import { checkoutStamp } from "./learning-checkout-evidence.js";
 import { createCheckoutProvider, directoryIdentity } from "./learning-checkout-manager.js";
 import { workspaceVitestCheckout } from "./learning-checkout-workspace.js";
 import { beginPackDelivery, type PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
@@ -10,13 +18,39 @@ type Provider = NonNullable<ReturnType<ReturnType<typeof createCheckoutProvider>
 type Session = Parameters<Provider["manager"]["read"]>[0];
 
 function registeredLocation({ directory, root, canonical }: Location) {
-	if (!root || root !== canonical || dirname(root) === root) return;
+	if (!root || !canonical || dirname(root) === root) return;
 	if (directory !== root && !directory.startsWith(root + sep)) return;
 	if (resolve(directory) !== directory || resolve(root) !== root) return;
 	const base = directoryIdentity(root);
 	const cwd = directoryIdentity(directory);
-	if (!base || !cwd) return;
-	return () => directoryIdentity(root) === base && directoryIdentity(directory) === cwd;
+	if (!base || !cwd || resolveProjectRoot(directory) !== root) return;
+	const layout = gitLayout(root);
+	if (!layout || layout.projectRoot !== canonical) return;
+	const project = directoryIdentity(canonical);
+	if (!project) return;
+	const paths = gitInputs(layout);
+	for (let member = directory; member !== root; member = dirname(member)) {
+		if (paths.length >= 32) return;
+		paths.push(join(member, ".git"));
+	}
+	const before = paths.map(checkoutStamp);
+	return {
+		layout,
+		current: () =>
+			directoryIdentity(root) === base &&
+			directoryIdentity(directory) === cwd &&
+			directoryIdentity(canonical) === project &&
+			isDeepStrictEqual(before, paths.map(checkoutStamp)),
+	};
+}
+
+/** Only the private host channel supplies locations. Never discover from a pack request. */
+export async function verifyHostCheckout(location: Location, signal: AbortSignal) {
+	const registration = registeredLocation(location);
+	if (!registration || signal.aborted) return;
+	const repository = await gitIdentity(location.root, signal, registration.layout);
+	if (!repository || signal.aborted || !registration.current()) return;
+	return { repository, current: registration.current };
 }
 
 async function registration(root: string, directory: string, signal: AbortSignal) {
@@ -64,7 +98,7 @@ async function bindCheckout(
  * cannot confer ownership later, so it is never queued for replay. */
 export function createHostCheckoutShadow(store: PackDeliveryStore, observe: Observer) {
 	return ({ root, canonical, directory }: Location) => {
-		const unchanged = registeredLocation({ root, canonical, directory });
+		const unchanged = registeredLocation({ root, canonical, directory })?.current;
 		if (!unchanged) return;
 		// The manager cannot observe owner changes until asynchronous registration finishes.
 		const owner = beginPackDelivery(store);
