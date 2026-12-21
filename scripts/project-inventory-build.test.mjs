@@ -127,19 +127,18 @@ test("the built Viewer runs file-backed Projects inventory off its connection an
 	assert.deepEqual(forbidden, []);
 });
 
-test("the built Sharing Review uses the same two slots as Projects", async (t) => {
+test("the built Sharing Review shares two running and two waiting slots with Projects", async (t) => {
 	const store = openStore(t, databasePath(t));
 	const app = createApp({ storeFactory: () => store });
-	const firstReview = app.request(REVIEW);
-	const projects = app.request(PROJECTS);
+	const running = [app.request(REVIEW), app.request(PROJECTS)];
+	const waiting = [app.request(REVIEW), app.request(REVIEW)];
 	const excess = await app.request(REVIEW);
 
 	assert.equal(excess.status, 503);
 	assert.deepEqual(await excess.json(), REVIEW_UNAVAILABLE);
-	assert.equal((await projects).status, 200);
-	const next = app.request(PROJECTS);
-	assert.equal((await firstReview).status, 200);
-	assert.equal((await next).status, 200);
+	for (const response of await Promise.all([...running, ...waiting])) {
+		assert.equal(response.status, 200);
+	}
 });
 
 test("the built Viewer discards an aborted Sharing Review and serves the next request", async (t) => {
@@ -164,13 +163,15 @@ test("the built reader refuses excess requests and cancels an admitted worker", 
 	const abort = new AbortController();
 	const keep = new AbortController();
 	const first = read(store, request, abort.signal);
-	const second = read(store, request, keep.signal);
+	const others = [1, 2, 3].map(() => read(store, request, keep.signal));
 	const excess = read(store, request, keep.signal);
+	// Slot acquisition is async, so let the first worker start before cancelling it.
+	await new Promise((resolve) => setImmediate(resolve));
 	abort.abort();
 
 	assert.equal(await excess, null);
 	assert.equal(await first, null);
-	assert.ok(await second);
+	for (const result of await Promise.all(others)) assert.ok(result);
 });
 
 test("the built Sharing Review reader stops waiting at the existing deadline", async (t) => {
@@ -178,6 +179,8 @@ test("the built Sharing Review reader stops waiting at the existing deadline", a
 	const { readRecipientPolicyReview } = createProjectReaders();
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const result = readRecipientPolicyReview(store, new AbortController().signal);
+	// The deadline timer is set after the async slot acquisition.
+	await new Promise((resolve) => setImmediate(resolve));
 	t.mock.timers.tick(15_000);
 	assert.equal(await result, null);
 });

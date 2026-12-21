@@ -68,6 +68,12 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      # Release runs this before publishing, so run it on every change too.
+      - name: Verify the built Projects inventory worker
+        env:
+          CODEMEM_EMBEDDING_DISABLED: "1"
+        run: node --import ./packages/core/src/test-process-isolation.ts --test scripts/project-inventory-build.test.mjs
+
       # The shard jobs run the affected parallel suite; this job runs the rest once.
       - name: Affected PR tests
         if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full')
