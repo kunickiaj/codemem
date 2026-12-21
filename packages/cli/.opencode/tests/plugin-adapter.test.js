@@ -226,6 +226,9 @@ describe("opencode adapter event mapping", () => {
         join(worktree, ".git"),
         `gitdir: ${join(mainRepo, ".git", "worktrees", "feature-worktree")}`,
       );
+      // The directory name alone doesn't prove this checkout shares a repository.
+      expect(__testUtils.resolveProjectName(null, worktree)).toBe("feature-worktree");
+      writeFileSync(join(mainRepo, ".git", "worktrees", "feature-worktree", "commondir"), "../..\n");
 
       const projectName = __testUtils.resolveProjectName(null, worktree);
       expect(projectName).toBe("main-repo");
@@ -245,6 +248,7 @@ describe("opencode adapter event mapping", () => {
         join(worktree, ".git"),
         "gitdir: ../main-repo/.git/worktrees/feature-worktree",
       );
+      writeFileSync(join(mainRepo, ".git", "worktrees", "feature-worktree", "commondir"), "../..\n");
 
       const projectName = __testUtils.resolveProjectName(null, worktree);
       expect(projectName).toBe("main-repo");
