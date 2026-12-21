@@ -12,7 +12,7 @@ import {
 	projectRecordsState,
 	recordDialog,
 	refreshProjectRecords,
-	splitReviewItems,
+	splitReviewState,
 } from "./project-record-state";
 import { SplitProjects } from "./SplitProjects";
 
@@ -80,7 +80,7 @@ afterEach(() => {
 	mount.remove();
 	recordDialog.value = null;
 	projectRecordsState.value = { status: "loading" };
-	splitReviewItems.value = [];
+	splitReviewState.value = { status: "hidden" };
 	vi.unstubAllGlobals();
 });
 
@@ -167,6 +167,36 @@ describe("the Split Projects list", () => {
 		expect(suggestions.map((line) => line.textContent)).toEqual(["Suggested Space: Garden team"]);
 		expect(section()?.querySelector("h3")?.textContent).toBe("Split Projects 2");
 	});
+});
+
+describe("loading Split Projects", () => {
+	it.each([PATH, `${PATH}/review`])(
+		"replaces stale rows after a 503 from %s and retries both reads",
+		async (path) => {
+			await renderList();
+			expect(section()?.querySelector("strong")?.textContent).toBe("garden");
+
+			routes[`GET ${path}`] = { status: 503, body: { error: "busy" } };
+			act(() => void refreshProjectRecords());
+			expect(section()?.querySelector("strong")?.textContent).toBe("garden");
+			await settle();
+			expect(mount.textContent).toContain("Split Projects are unavailable");
+			expect(section()?.querySelector(".badge, .project-split-item")).toBeNull();
+			expect(button("Choose Space")).toBeUndefined();
+
+			routes[`GET ${PATH}`] = { body: { ...LIST, admin: false } };
+			routes[`GET ${PATH}/review`] = { body: { items: [item({ project_name: "orchard" })] } };
+			const retry = button("Retry");
+			if (!retry) throw new Error("no Retry");
+			act(() => retry.click());
+			await settle();
+
+			expect(section()?.querySelector("h3")?.textContent).toBe("Split Projects 1");
+			expect(section()?.querySelector("strong")?.textContent).toBe("orchard");
+			expect(button("Retry")).toBeUndefined();
+			expect(button("Choose Space")).toBeUndefined();
+		},
+	);
 
 	it("shows no section without split Projects or without a coordinator", async () => {
 		routes[`GET ${PATH}/review`] = { body: { items: [] } };
@@ -177,6 +207,15 @@ describe("the Split Projects list", () => {
 		routes[`GET ${PATH}/review`] = { body: { items: [item()] } };
 		await renderList();
 		expect(section()).toBeNull();
+	});
+});
+
+describe("Split Project actions", () => {
+	it("keeps cached splits visible without offering Choose Space while offline", async () => {
+		routes[`GET ${PATH}`] = { body: { ...LIST, stale: true } };
+		await renderList();
+		expect(section()?.querySelector("strong")?.textContent).toBe("garden");
+		expect(button("Choose Space")).toBeUndefined();
 	});
 
 	it("shows no action or per-item note to a device without the admin secret", async () => {

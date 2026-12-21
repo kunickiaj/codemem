@@ -84,6 +84,94 @@ function namedProject(overrides: Partial<ProjectScopeInventoryProject>) {
 }
 
 describe("project heading", () => {
+	const generated = "example-repo--topic--fix-12-34-name--12345";
+	const repositoryName = "example-repo--topic--fix-1-2-name--1";
+	function localProject(name: string, overrides: Partial<ProjectScopeInventoryProject> = {}) {
+		return namedProject({
+			identity_source: "cwd",
+			project: name,
+			display_project: name,
+			cwd: `/work/${name}`,
+			...overrides,
+		});
+	}
+
+	it.each([
+		[`/work/${repositoryName}`, `/work/${repositoryName}/.git`],
+		[`C:\\work\\${repositoryName}`, `C:\\work\\${repositoryName}\\.git`],
+	])("uses the folder visible in a local repository under %s", (cwd, repository_identity) => {
+		const project = localProject(repositoryName, {
+			cwd,
+			identity_source: "git_repository",
+			repository_identity,
+		});
+		expect(projectHeading(project)).toEqual({ title: repositoryName, signal: repository_identity });
+	});
+
+	it.each([
+		{ repository_identity: `/work/${generated}-other/.git` },
+		{ repository_identity: `/work/${generated}/nested/.git` },
+		{ repository_identity: `/work/${generated}/other` },
+		{ repository_identity: `/work/${generated}/.git/worktrees/branch` },
+		{ repository_identity: `/elsewhere/${generated}/.git` },
+		{ repository_identity: `/work/${generated}/../other/.git` },
+		{ repository_identity: `https://git.example/work/${generated}/.git` },
+		{ repository_identity: `work/${generated}/.git` },
+		{ repository_identity: null },
+		{ cwd: `/home/${generated}`, repository_identity: `/home/${generated}/.git` },
+		{ git_remote: "git@example.invalid:org/api.git" },
+		{ read_only: true, read_only_reason: "peer_received" },
+	] as const)("requires a visible local repository under the exact folder: %o", (overrides) => {
+		const project = localProject(generated, {
+			identity_source: "git_repository",
+			repository_identity: `/work/${generated}/.git`,
+			...overrides,
+		});
+		expect(projectHeading(project).title).toBe("[redacted]");
+	});
+
+	it.each([generated, "example-repo--topic--version-1.2-more-words--12345"])(
+		"uses the visible local folder name for %s",
+		(name) => {
+			expect(projectHeading(localProject(name))).toEqual({ title: name, signal: `/work/${name}` });
+		},
+	);
+
+	it.each([
+		{ cwd: null },
+		{ cwd: "/work/another" },
+		{ cwd: `work/${generated}` },
+		{ project: null },
+		{ identity_source: "git_remote" },
+		{ read_only: true, read_only_reason: "peer_received" },
+		{ git_remote: `https://git.example/org/${generated}` },
+		{ repository_identity: "git.example:org/api" },
+	] as const)("keeps an uncorroborated or nonlocal name masked: %o", (overrides) => {
+		expect(projectHeading(localProject(generated, overrides)).title).toBe("[redacted]");
+	});
+
+	it("keeps a credential prefix masked across the group boundary", () => {
+		expect(projectHeading(localProject("glpat--topic--fix-name--12345")).title).toBe("[redacted]");
+	});
+
+	it.each([
+		"token",
+		"secret",
+		"access-token",
+		"password",
+		"glpat-example",
+		"oauth2",
+		"Q7zTy19xW4vKpR82nL6sBcE3",
+		"abcdefabcdefabcdefabcdef",
+		"%73ecret",
+		"%2573ecret",
+		"fix\u202Ename",
+	])("keeps a suspicious group masked even in a matching folder: %s", (group) => {
+		expect(projectHeading(localProject(`example-repo--topic--${group}--12345`)).title).toBe(
+			"[redacted]",
+		);
+	});
+
 	it("keeps a recorded project name and shortens the home directory in its path", () => {
 		const heading = projectHeading(namedProject({ cwd: "/Users/sam/work/api" }));
 

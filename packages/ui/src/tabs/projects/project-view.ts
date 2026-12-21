@@ -50,6 +50,51 @@ function pathBasename(value: string): string {
 	return value.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 }
 
+// Double hyphens and the numeric suffix trip the remote token heuristic. Check each
+// group independently, and only reuse a name already shown in the local path.
+function generatedFolderName(name: string): boolean {
+	const groups = name.split("--");
+	const suffix = groups.pop();
+	if (!suffix || !/^[0-9]{1,6}$/.test(suffix) || groups.length !== 3) return false;
+	// A credential prefix can include the first hyphen of a separator.
+	const stem = groups.join("-");
+	if (displayProjectRemote(stem) !== stem) return false;
+	return groups.every(
+		(group) =>
+			/^[a-z]/.test(group) &&
+			group.split(/[-.]/).every((word) => /^(?:[a-z]{1,16}|[0-9]{1,4})$/.test(word)) &&
+			displayProjectRemote(group) === group,
+	);
+}
+
+function visibleLocalFolder(project: ProjectScopeInventoryProject): boolean {
+	const { cwd, repository_identity: repository, display_project: name } = project;
+	if (!cwd || !isAbsolutePath(cwd) || cwd.startsWith("//")) return false;
+	const normalize = (path: string) => (cwd.startsWith("/") ? path : path.replaceAll("\\", "/"));
+	const folder = normalize(cwd).replace(/\/+$/, "");
+	if (!folder.endsWith(`/${name}`)) return false;
+	const signal = normalize(collapseHome(projectSignal(project)));
+	if (!signal.split("/").includes(name)) return false;
+	if (project.identity_source === "cwd") return !repository;
+	if (project.identity_source !== "git_repository" || !repository || !isAbsolutePath(repository))
+		return false;
+	return normalize(repository) === `${folder}/.git` && !folder.split("/").includes("..");
+}
+
+export function projectDisplayName(project: ProjectScopeInventoryProject): string {
+	const name = project.display_project;
+	if (
+		name === project.project &&
+		!project.read_only &&
+		!project.read_only_reason &&
+		!project.git_remote &&
+		generatedFolderName(name) &&
+		visibleLocalFolder(project)
+	)
+		return name;
+	return displayProjectRemote(name);
+}
+
 /**
  * A Project's on-screen name and the secondary line that tells same-named Projects apart.
  * Presentation only: `display_project` also feeds mapping patterns and name guardrails,
@@ -59,7 +104,7 @@ export function projectHeading(project: ProjectScopeInventoryProject): {
 	title: string;
 	signal: string;
 } {
-	const name = displayProjectRemote(project.display_project);
+	const name = projectDisplayName(project);
 	const signal = collapseHome(projectSignal(project));
 	// Memories recorded without a project name carry only a generated workspace ID.
 	// The inventory search matches this title server-side (UNNAMED_PROJECT_LABEL in

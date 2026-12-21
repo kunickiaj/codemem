@@ -11,7 +11,12 @@ import {
 	SPLIT_PROJECTS_HEADING,
 	splitItemLines,
 } from "./project-record-copy";
-import { projectRecordsState, spaceLabel, splitReviewItems } from "./project-record-state";
+import {
+	refreshProjectRecords,
+	spaceLabel,
+	spacesEditable,
+	splitReviewState,
+} from "./project-record-state";
 
 type Labels = { scopeLabels: Record<string, string> };
 
@@ -20,8 +25,7 @@ function unknownRemoteMemories(item: SplitReviewItem): number {
 }
 
 function SplitItemAction({ item }: { item: SplitReviewItem }) {
-	const state = projectRecordsState.value;
-	if (state.status !== "ready" || !state.admin) return null;
+	if (!spacesEditable()) return null;
 	return (
 		<button
 			aria-haspopup="dialog"
@@ -72,8 +76,25 @@ function SplitItem({ item, scopeLabels }: Labels & { item: SplitReviewItem }) {
 }
 
 export function SplitProjects({ scopeLabels }: Labels) {
-	const items = splitReviewItems.value;
-	if (items.length === 0) return null;
+	const review = splitReviewState.value;
+	if (review.status === "unavailable") {
+		return (
+			<section aria-labelledby="splitProjectsHeading" className="project-split-review">
+				<h3 id="splitProjectsHeading" aria-live="polite">
+					Split Projects are unavailable
+				</h3>
+				<button
+					type="button"
+					className="settings-button"
+					onClick={() => void refreshProjectRecords()}
+				>
+					Retry
+				</button>
+			</section>
+		);
+	}
+	if (review.status === "hidden" || review.items.length === 0) return null;
+	const { items } = review;
 	return (
 		<section aria-labelledby="splitProjectsHeading" className="project-split-review">
 			<h3 id="splitProjectsHeading">

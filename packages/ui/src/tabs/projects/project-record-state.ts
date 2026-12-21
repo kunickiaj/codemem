@@ -2,7 +2,7 @@
  * The Projects tab's coordinator records (ADR 0009) and the record dialog open over the tab.
  * Records load once per inventory render and again after a change applies.
  */
-import { signal } from "@preact/signals";
+import { batch, signal } from "@preact/signals";
 import {
 	loadProjectRecords,
 	loadSplitReview,
@@ -40,8 +40,12 @@ export type RecordDialog =
 
 export const recordDialog = signal<RecordDialog | null>(null);
 
-/** The Split Projects list. Empty without a coordinator or while it can't load. */
-export const splitReviewItems = signal<SplitReviewItem[]>([]);
+type SplitReviewState =
+	| { status: "hidden" }
+	| { status: "unavailable" }
+	| { status: "ready"; items: SplitReviewItem[] };
+
+export const splitReviewState = signal<SplitReviewState>({ status: "hidden" });
 
 let loading: Promise<ProjectRecordsState> | null = null;
 
@@ -78,9 +82,14 @@ export function inventoryTableClass(base: string): string {
 	return spaceColumnShown() ? `${base} project-inventory-table-with-space` : base;
 }
 
-async function loadReview(state: ProjectRecordsState): Promise<SplitReviewItem[]> {
-	if (state.status !== "ready") return [];
-	return loadSplitReview().catch(() => []);
+async function loadReview(state: ProjectRecordsState): Promise<SplitReviewState> {
+	if (state.status === "failed") return { status: "unavailable" };
+	if (state.status !== "ready") return { status: "hidden" };
+	try {
+		return { status: "ready", items: await loadSplitReview() };
+	} catch {
+		return { status: "unavailable" };
+	}
 }
 
 /** Reads the records and the Split Projects list, which a record change can also change. */
@@ -88,9 +97,12 @@ export function refreshProjectRecords(): Promise<ProjectRecordsState> {
 	loading ??= loadProjectRecords()
 		.then(listingState, (): ProjectRecordsState => ({ status: "failed" }))
 		.then(async (state) => {
-			const items = await loadReview(state);
-			projectRecordsState.value = state;
-			splitReviewItems.value = items;
+			const review = await loadReview(state);
+			// Publish both results together so polling never pairs old rows with new permissions.
+			batch(() => {
+				projectRecordsState.value = state;
+				splitReviewState.value = review;
+			});
 			loading = null;
 			return state;
 		});

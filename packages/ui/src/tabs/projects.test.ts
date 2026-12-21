@@ -943,6 +943,11 @@ describe("Projects inventory provenance", () => {
 		expect(text).not.toContain(secret);
 		expect(text).not.toContain(segment);
 		expect(text).not.toContain("fixture-password");
+		expect(
+			document
+				.querySelector(".project-inventory-row-header button[aria-label]")
+				?.getAttribute("aria-label"),
+		).not.toContain("fixture-password");
 	});
 
 	it("shows each detail the row doesn't already show, once, and leaves out empty ones", async () => {
@@ -5530,6 +5535,24 @@ describe("Projects row disclosures", () => {
 });
 
 describe("Projects table at rest", () => {
+	it("uses the local generated folder name in the heading and Space label", async () => {
+		const name = "example-repo--topic--fix-1-2-name--1";
+		const entry = project({
+			cwd: `/work/${name}`,
+			display_project: name,
+			project: name,
+			identity_source: "git_repository",
+			git_remote: null,
+			repository_identity: `/work/${name}/.git`,
+		});
+		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([entry]));
+		await loadProjectsData();
+		expect(document.querySelector(".project-inventory-title")?.textContent).toBe(name);
+		expect(
+			document.querySelector(".project-inventory-details-body label.sr-only")?.textContent,
+		).toBe(`Space for ${name}`);
+	});
+
 	it("titles a path-only Project by its last folder and keeps the recorded name on its actions", async () => {
 		const path = "/Users/sam/work/points-tracker";
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
