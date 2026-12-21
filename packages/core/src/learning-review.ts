@@ -109,6 +109,13 @@ function candidateQuery(
 				ON scope.revision_id = dep.claim_revision_id AND scope.version = dep.applicability_version
 			WHERE dep.display_revision = p.display_revision AND (
 				claim.revision_id IS NULL
+				OR NOT EXISTS (
+					SELECT 1 FROM learning_source_refs ref
+					JOIN memory_items m ON m.id = ref.memory_id
+					WHERE ref.revision_id = dep.claim_revision_id AND ref.owner_stamp = @owner
+						AND m.import_key = claim.memory_import_key AND m.rev = claim.memory_rev
+						AND m.active = 1 AND m.deleted_at IS NULL
+				)
 				OR (dep.applicability_version IS NULL AND p.channel <> 'shadow')
 				OR (dep.applicability_version IS NOT NULL AND (
 					scope.version IS NULL OR scope.valid_until <= @at OR scope.project_key <> @repository

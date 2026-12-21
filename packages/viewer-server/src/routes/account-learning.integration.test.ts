@@ -1598,14 +1598,42 @@ it("keeps the exact millisecond expiry boundary and orders full-width SQLite row
 	expect((await post({ kind: "list", after: first })).status).toBe(409);
 });
 
+it("skips unbound sources before loading proposal details during automatic refresh", async () => {
+	const post = await viewer();
+	const operation = { kind: "projectActivity", repositories: [repository] };
+	const hidden = seed(null, "Hidden fixture");
+	for (let i = 0; i < 50; i++) hidden.register(`hidden-${i}`);
+	store.db
+		.prepare("DELETE FROM learning_source_refs WHERE memory_id = ? AND revision_id <> ''")
+		.run(hidden.id);
+	const prepare = vi.spyOn(store.db, "prepare");
+	const dependencyReads = () =>
+		prepare.mock.calls.filter(([sql]) =>
+			sql.includes("SELECT claim_revision_id AS claimRevisionId"),
+		).length;
+	try {
+		expect(await (await post(operation, null)).json()).toEqual({ active: [] });
+		expect(dependencyReads()).toBe(0);
+		seed(null, "Visible fixture");
+		prepare.mockClear();
+		expect(await (await post(operation, null)).json()).toEqual({ active: [repository] });
+		expect(dependencyReads()).toBeGreaterThan(0);
+	} finally {
+		prepare.mockRestore();
+	}
+});
+
 it("continues past a full SQL batch when source checks reject its candidates", async () => {
 	const post = await viewer();
 	const visible = seed(null, "Eligible fixture").displayRevision;
 	const unavailable = seed(null, "Unbound fixture");
 	for (let i = 0; i < 24; i++) unavailable.register(`unbound-${i}`);
+	// Keep the reference present so only the full source check can reject it.
 	store.db
-		.prepare("DELETE FROM learning_source_refs WHERE memory_id = ? AND revision_id <> ''")
-		.run(unavailable.id);
+		.prepare(
+			"UPDATE learning_source_refs SET source_stamp = ? WHERE memory_id = ? AND revision_id <> ''",
+		)
+		.run("0".repeat(64), unavailable.id);
 	const page = await (await post({ kind: "list" })).json();
 	expect(page.items.map((item: { displayRevision: string }) => item.displayRevision)).toEqual([
 		visible,
