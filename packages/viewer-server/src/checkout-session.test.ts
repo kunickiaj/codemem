@@ -1,12 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempDisposableSync, realpathSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { buildViewerIdentityTarget, createTurnHost, MemoryStore } from "@codemem/core";
+import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { privateViewerSocket } from "../../cli/src/recall-socket.js";
+import { viewerFeedback } from "../../opencode-plugin/.opencode/lib/v2-feedback.js";
+import { viewerRegistration } from "../../opencode-plugin/.opencode/lib/viewer-registration.js";
 import { createApp, createViewerRegistrations } from "./index.js";
 
 const host = "127.0.0.1:7337";
@@ -66,7 +71,19 @@ async function fixture(base: string, lifetime: AbortController) {
 	const target = { db_path: store.dbPath, identity_target: buildViewerIdentityTarget() };
 	const register = (extra: object = {}) =>
 		exchange(path, { ...target, sessionID, root, canonical: root, directory, ...extra });
-	return { store, root, other, directory, path, request, register, registrations, csrf, target };
+	return {
+		store,
+		root,
+		other,
+		directory,
+		path,
+		request,
+		register,
+		registrations,
+		csrf,
+		target,
+		launch,
+	};
 }
 
 let lifetime: AbortController;
@@ -87,6 +104,51 @@ afterEach(() => {
 });
 
 const test = it.skipIf(!process.geteuid);
+test("registers the OpenCode client over loopback and reviews only its nested session", async () => {
+	const { store, root, directory, registrations, target, launch } = viewer;
+	const address = { host: "127.0.0.1", address: "127.0.0.1", port: 0 };
+	const listener = { getListenerAddress: () => address };
+	const app = createApp({
+		storeFactory: () => store,
+		viewerAuthority: listener,
+		accountLink: listener,
+		turnHost: launch,
+		registrations,
+	});
+	const server = serve({ fetch: app.fetch, hostname: address.host, port: 0 });
+	try {
+		await once(server, "listening");
+		const bound = server.address();
+		if (!bound || typeof bound === "string") throw new Error("Missing loopback address");
+		address.port = bound.port;
+		const api = `http://${address.host}:${bound.port}/api`;
+		const matches = (profile: typeof target) =>
+			profile.db_path === target.db_path &&
+			isDeepStrictEqual(profile.identity_target, target.identity_target);
+		const client = viewerRegistration({
+			profileUrl: `${api}/prompt-pack-profile`,
+			dbPath: target.db_path,
+			identityTarget: target.identity_target,
+			matches,
+		});
+		const { signal } = lifetime;
+		const sessions = client.start(
+			{ root, canonical: root, directory, current: () => true },
+			signal,
+		);
+		const owned = async () => true;
+		await sessions.prepare(sessionID, owned);
+		const lease = sessions.read(sessionID);
+		expect(lease).toBeTruthy();
+		const feedback = viewerFeedback(`${api}/pack`, matches);
+		const options = { directory, signal, owned, lease };
+		expect(await feedback(turn, options)).toEqual({ targets: [] });
+		expect(await feedback({ ...turn, sessionId: "ses_other" }, options)).toBeUndefined();
+	} finally {
+		server.close();
+	}
+});
+
 test("accepts registration only on the private channel with paired targets and a verified root", async () => {
 	const { path, register, root, directory, request } = viewer;
 	expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);

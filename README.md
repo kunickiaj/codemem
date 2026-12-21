@@ -336,10 +336,11 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > separate from the notification queue.
 > The experimental Desktop plugin adds **Review context** to your messages
 > in local sessions. Interactive training is optional and starts off.
-> Serving multiple Git checkouts requires a client that supports
-> [local checkout registration](docs/opencode-v2-contract.md#local-checkout-registration).
-> Updating the Viewer alone leaves review and corrections limited to the
-> launch checkout. Ordinary recall still works in other checkouts.
+> On macOS and Linux, OpenCode V2 automatically registers each verified
+> session with a compatible local Viewer running under the same OS account.
+> It sends checkout paths over a [private Unix socket](docs/opencode-v2-contract.md#local-checkout-registration)
+> so you can review sessions in different Git checkouts. Older Viewers use
+> the launch checkout. Ordinary recall still works if registration fails.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
 > Active and Intensive modes suggest items inside the review panel. They
