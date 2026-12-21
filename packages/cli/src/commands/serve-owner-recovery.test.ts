@@ -103,6 +103,7 @@ vi.mock("@codemem/server", () => ({
 	createAccountRebindRunner: () => async () => ({ kind: "failed" }),
 	resumeAccountRebind: async () => null,
 	createViewerRelayReachability: () => null,
+	createViewerRegistrations: () => ({ publish: vi.fn(), receive: vi.fn() }),
 	createAccountOwnerRecoveryService: mocks.createRecovery,
 	createViewerRawEventInbox: vi.fn(() => ({ inbox: { start: vi.fn() }, stop: vi.fn() })),
 	convertLegacyPairingAssignmentsOperation: vi.fn(),

@@ -1114,6 +1114,7 @@ describe("serve relay wiring", () => {
 			).rejects.toBe(stop);
 
 			// Assert: production startup shares the resolver, including direct-only startup.
+			if (process.geteuid) expect(createApp.mock.calls[0]?.[0]?.registrations).toBeDefined();
 			expect(createRelay).toHaveBeenCalledOnce();
 			expect(createApp).toHaveBeenCalledOnce();
 			expect(createApp.mock.calls[0]?.[0]?.syncReachability).toBe(
