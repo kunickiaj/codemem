@@ -369,7 +369,7 @@ describe("pack transport schema validation", () => {
 			{},
 			undefined,
 			undefined,
-			{ signal: request.signal },
+			{ signal: request.signal, usageLockWait: "short" },
 		);
 		expect(builder.mock.calls[0]?.[6]?.signal).toBe(request.signal);
 	});
