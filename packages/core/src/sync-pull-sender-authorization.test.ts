@@ -232,13 +232,26 @@ describe("pulled operations need the sender's authorization", () => {
 		expect(memory("legacy-memory")).toEqual([{ title: "Peer legacy", scope_id: SHARED }]);
 	});
 
-	it("refuses an update of a record stored in a scope the peer is not in", async () => {
+	it("skips an update of a record stored in a scope the peer is not in when the key doesn't prove the peer wrote it", async () => {
 		insertHeldRow("held-key", OTHER);
 
 		const result = await pull({ defaultOps: [peerOp("cross-scope", SHARED, "held-key")] });
 
-		expect(result.ok).toBe(false);
+		expect(result.ok).toBe(true);
 		expect(memory("held-key")).toEqual([{ title: "Held", scope_id: OTHER }]);
+	});
+
+	it("leaves the peer's own memory in a scope it is not in alone and files its update in the op's scope", async () => {
+		const key = `memory-source-v1:${Buffer.from(PEER).toString("base64url")}:6e5d4c3b-2a19-4f08-9e7d-6c5b4a392810`;
+		insertHeldRow(key, OTHER);
+
+		const result = await pull({ defaultOps: [peerOp("cross-scope", SHARED, key)] });
+
+		expect(result.ok).toBe(true);
+		expect(memory(key)).toEqual([
+			{ title: "Held", scope_id: OTHER },
+			{ title: "Peer cross-scope", scope_id: SHARED },
+		]);
 	});
 
 	it.each([

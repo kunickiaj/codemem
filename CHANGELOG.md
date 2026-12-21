@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A device refused a peer's whole sync batch for a Space when it held another copy of one of that peer's memories in a Space the peer can't write, so the Space stopped syncing between them. The device now applies the rest of the batch. If the memory's ID shows that peer wrote it, the device saves the update in the peer's Space and leaves the other copy as it is. Otherwise it skips only that update and logs it as refused.
+
 ## [0.52.0-rc.2] - 2026-12-20
 
 ### Added
