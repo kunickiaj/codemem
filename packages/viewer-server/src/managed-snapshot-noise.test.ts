@@ -103,8 +103,10 @@ async function nativeD1Coordinator(): Promise<CoordinatorFixture> {
 	try {
 		const db = (await runtime.getD1Database("DB")) as D1DatabaseLike;
 		if (!db.batch) throw new Error("Expected native D1 batch support");
-		for (const statement of split(readFileSync(new URL("schema.sql", worker), "utf8")))
-			await db.prepare(statement).run();
+		// One batch instead of a round trip per statement. Each test creates a new
+		// database, and on a busy CI runner 251 separate round trips took over 10 s.
+		const schema = split(readFileSync(new URL("schema.sql", worker), "utf8"));
+		await db.batch(schema.map((statement) => db.prepare(statement)));
 		return {
 			sql: {
 				run: async (text, ...values) => {
