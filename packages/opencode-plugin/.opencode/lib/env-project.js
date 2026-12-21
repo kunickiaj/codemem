@@ -19,3 +19,15 @@ export const envProjectFor = (directory, { env = process.env, root = startDirect
   if (typeof directory !== "string" || !directory.trim()) return env.CODEMEM_PROJECT;
   return isInside(directory, root) ? env.CODEMEM_PROJECT : undefined;
 };
+
+/**
+ * Environment for a codemem CLI child working for a session in `directory`.
+ * The CLI reads CODEMEM_PROJECT itself, so it is left out where it doesn't apply.
+ */
+export const childEnvFor = (directory, { env = process.env, root = startDirectory } = {}) => {
+  if (env.CODEMEM_PROJECT === undefined || envProjectFor(directory, { env, root }) !== undefined) {
+    return env;
+  }
+  const { CODEMEM_PROJECT: _project, ...rest } = env;
+  return rest;
+};

@@ -14,7 +14,7 @@ import {
   resolveAutoUpdatePlan,
   resolveUpgradeGuidance,
 } from "./compat.js";
-import { envProjectFor } from "./env-project.js";
+import { childEnvFor, envProjectFor } from "./env-project.js";
 import { V2_ADAPTER_DIAGNOSTICS } from "./host-contract.js";
 import {
   createMemoryToolExecutor,
@@ -3076,7 +3076,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
 
   // Options may set cwd, env, signal, stdinText, and timeoutMs; see runChildCommand.
   const runCommand = async (cmd, options = {}) =>
-    runChildCommand(cmd, options, { cwd, timeoutMs: commandTimeout });
+    runChildCommand(cmd, { env: childEnvFor(sessionDirectory), ...options }, { cwd, timeoutMs: commandTimeout });
 
   const runCli = (args, options = {}) => {
     const command = cliRunner.command(args);

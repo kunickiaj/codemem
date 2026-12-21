@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { envProjectFor } from "../.opencode/lib/env-project.js";
+import { childEnvFor, envProjectFor } from "../.opencode/lib/env-project.js";
 import { addCallerToPooledMcpTools, CALLER_ARGUMENT } from "../.opencode/lib/pooled-mcp-caller.js";
 import { __testUtils, createCodememRuntime } from "../.opencode/lib/runtime.js";
 
@@ -39,6 +39,23 @@ describe("envProjectFor", () => {
 	});
 });
 
+describe("childEnvFor", () => {
+	const parent = { ...env, PATH: "/bin" };
+
+	it("leaves CODEMEM_PROJECT out of a child for a session outside the start folder", () => {
+		expect(childEnvFor("/work/dotfiles", { env: parent, root: ROOT })).toEqual({ PATH: "/bin" });
+	});
+
+	it("passes the environment unchanged for a session inside the start folder", () => {
+		expect(childEnvFor(`${ROOT}/api`, { env: parent, root: ROOT })).toBe(parent);
+	});
+
+	it("passes the environment unchanged when CODEMEM_PROJECT is not set", () => {
+		const unset = { PATH: "/bin" };
+		expect(childEnvFor("/work/dotfiles", { env: unset, root: ROOT })).toBe(unset);
+	});
+});
+
 const folders = [];
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -54,8 +71,21 @@ function checkoutOutsideStartFolder(name) {
 	return folder;
 }
 
+/** A CLI runner that prints the CODEMEM_PROJECT it received. */
+function projectEchoRunner() {
+	const folder = mkdtempSync(join(tmpdir(), "codemem-env-project-runner-"));
+	folders.push(folder);
+	const runner = join(folder, "codemem");
+	writeFileSync(runner, '#!/bin/sh\nprintf "project=%s\\n" "$CODEMEM_PROJECT"\n', { mode: 0o755 });
+	return runner;
+}
+
 /** A runtime whose session folder is the start folder, below its worktree root. */
 async function startRuntimeBelowWorktreeRoot() {
+	return startRuntime({ directory: process.cwd(), worktree: dirname(process.cwd()) });
+}
+
+async function startRuntime({ directory, worktree, runner = "/usr/bin/true" }) {
 	const home = mkdtempSync(join(tmpdir(), "codemem-env-project-home-"));
 	folders.push(home);
 	for (const [key, value] of Object.entries({
@@ -65,7 +95,7 @@ async function startRuntimeBelowWorktreeRoot() {
 		CODEMEM_VIEWER: "0",
 		CODEMEM_VIEWER_AUTO: "0",
 		CODEMEM_BACKEND_UPDATE_POLICY: "off",
-		CODEMEM_RUNNER: "/usr/bin/true",
+		CODEMEM_RUNNER: runner,
 	})) {
 		vi.stubEnv(key, value);
 	}
@@ -78,11 +108,7 @@ async function startRuntimeBelowWorktreeRoot() {
 		}),
 	);
 	const runtime = await createCodememRuntime({
-		location: {
-			project: { name: "worktree-root", root: dirname(process.cwd()) },
-			directory: process.cwd(),
-			worktree: dirname(process.cwd()),
-		},
+		location: { project: { name: "worktree-root", root: worktree }, directory, worktree },
 		host: { log: async () => undefined, notify: null },
 	});
 	return { runtime, posted };
@@ -123,6 +149,31 @@ describe("OpenCode sessions and the folder OpenCode started in", () => {
 			await vi.waitFor(() => expect(posted.length).toBeGreaterThan(0));
 
 			expect(posted[0]).toMatchObject({ project: "greenhouse", project_name_source: "chosen" });
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("outside it, start CLI commands without CODEMEM_PROJECT", async () => {
+		const folder = checkoutOutsideStartFolder("dotfiles");
+		const runner = projectEchoRunner();
+		const { runtime } = await startRuntime({ directory: folder, worktree: folder, runner });
+		try {
+			expect(await runtime.tools["mem-stats"].execute()).toBe("project=");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("inside it, start CLI commands with CODEMEM_PROJECT", async () => {
+		const runner = projectEchoRunner();
+		const { runtime } = await startRuntime({
+			directory: process.cwd(),
+			worktree: process.cwd(),
+			runner,
+		});
+		try {
+			expect(await runtime.tools["mem-stats"].execute()).toBe("project=greenhouse");
 		} finally {
 			await runtime.dispose();
 		}

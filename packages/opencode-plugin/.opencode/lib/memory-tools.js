@@ -11,7 +11,7 @@
 
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { envProjectFor } from "./env-project.js";
+import { childEnvFor, envProjectFor } from "./env-project.js";
 
 export const NATIVE_TOOLS_ENV = "CODEMEM_OPENCODE_NATIVE_TOOLS";
 // Experimental for one release; the setup/docs rollout step flips this default.
@@ -290,6 +290,7 @@ export const createMemoryToolExecutor = ({
   const callCli = async (name, args, caller, signal) => {
     const result = await runCli(buildMemoryToolCliArgs(name, caller, dbPath), {
       cwd: caller.directory,
+      env: childEnvFor(caller.directory),
       stdinText: JSON.stringify(args),
       signal,
       timeoutMs: memoryToolTimeoutMs(name),

@@ -209,6 +209,25 @@ describe("memory tool executor: viewer transport", () => {
 		expect(JSON.parse(init.body).caller).toEqual({ directory: DIRECTORY, env_project: null });
 	});
 
+	it("starts the CLI fallback without CODEMEM_PROJECT outside the folder OpenCode started in", async () => {
+		vi.stubEnv("CODEMEM_PROJECT", "greenhouse");
+		try {
+			const fetchImpl = makeFetch({ profileError: connectionError("ECONNREFUSED") });
+			const { executor, runCli } = makeExecutor({ fetchImpl, readEnvProject: undefined });
+
+			await executor.execute(
+				"memory_recent",
+				{},
+				{ directory: "/elsewhere/dotfiles", callID: "c" },
+			);
+
+			const [, options] = runCli.mock.calls[0];
+			expect(options.env).not.toHaveProperty("CODEMEM_PROJECT");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("leaves out CODEMEM_PROJECT for a call outside the folder OpenCode started in", async () => {
 		vi.stubEnv("CODEMEM_PROJECT", "greenhouse");
 		try {
