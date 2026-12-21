@@ -778,6 +778,10 @@ export interface SemanticExecutionOptions {
 	signal?: AbortSignal;
 }
 
+export interface PackExecutionOptions extends SemanticExecutionOptions {
+	usageLockWait?: "short";
+}
+
 /** Controls how pack text is rendered. Passed separately from retrieval filters. */
 export interface PackRenderOptions {
 	/**

@@ -1086,6 +1086,7 @@ export {
 	buildMemoryPackWithTrace,
 	buildMemoryPackWithTraceAsync,
 	estimateTokens,
+	withShortPackWriteWait,
 } from "./pack.js";
 export { type PackCheckout, packCheckoutSchema } from "./pack-checkout.js";
 export { readPairingInstanceId } from "./pairing-instance.js";
@@ -2027,6 +2028,7 @@ export type {
 	MemoryItemResponse,
 	MemoryResult,
 	OpenCodeSession,
+	PackExecutionOptions,
 	PackItem,
 	PackRenderOptions,
 	PackResponse,

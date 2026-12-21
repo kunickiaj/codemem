@@ -56,6 +56,7 @@ import type {
 	MemoryFilters,
 	MemoryItemResponse,
 	MemoryResult,
+	PackExecutionOptions,
 	PackFusionEvidence,
 	PackItem,
 	PackRenderOptions,
@@ -2982,16 +2983,33 @@ function assembleOnThisThread(
  * Either way the request's hold on its Identity is checked last, after every read the pack
  * depends on, and usage is recorded only for a pack that passed.
  */
+/** Only wrap synchronous, best-effort writes. The timeout belongs to the whole
+ * connection and must be restored before another request can use it. */
+export function withShortPackWriteWait<T>(db: Database, write: () => T): T {
+	const previous = Number(db.pragma("busy_timeout", { simple: true }));
+	if (previous <= 25) return write();
+	db.pragma("busy_timeout = 25");
+	try {
+		return write();
+	} finally {
+		db.pragma(`busy_timeout = ${previous}`);
+	}
+}
+
 async function assembleRetrievedPack(
 	store: StoreHandle,
 	request: PackAssemblyRequest,
-	options: { recordUsage: boolean; signal?: AbortSignal; delivery: PackDeliveryGuard | null },
+	options: PackExecutionOptions & { recordUsage: boolean; delivery: PackDeliveryGuard | null },
 ): Promise<PackArtifacts> {
 	const offThread = await store.assemblePackOffThread?.(request, { signal: options.signal });
 	options.signal?.throwIfAborted();
 	const artifacts = offThread ?? assembleOnThisThread(store, request, { recordUsage: false });
 	options.delivery?.assertCurrent();
-	if (options.recordUsage) recordPackUsage(store, artifacts.response.metrics);
+	if (options.recordUsage) {
+		const write = () => recordPackUsage(store, artifacts.response.metrics);
+		if (options.usageLockWait === "short") withShortPackWriteWait(store.db, write);
+		else write();
+	}
 	captureAssembly(store.db, request, artifacts);
 	return artifacts;
 }
@@ -3076,7 +3094,7 @@ export async function buildMemoryPackAsync(
 	filters?: MemoryFilters,
 	renderOptions?: PackRenderOptions,
 	automaticContext?: AutomaticContext | null,
-	executionOptions?: SemanticExecutionOptions,
+	executionOptions?: PackExecutionOptions,
 ): Promise<PackResponse> {
 	executionOptions?.signal?.throwIfAborted();
 	// Taken before anything is retrieved, and checked last before delivery.
@@ -3107,7 +3125,7 @@ export async function buildMemoryPackAsync(
 			{ context, limit, tokenBudget, filters, renderOptions, automaticContext },
 			semResults,
 		),
-		{ recordUsage: true, signal: executionOptions?.signal, delivery },
+		{ ...executionOptions, recordUsage: true, delivery },
 	);
 	return artifacts.response;
 }
@@ -3120,7 +3138,7 @@ export async function buildMemoryPackWithTraceAsync(
 	filters?: MemoryFilters,
 	renderOptions?: PackRenderOptions,
 	automaticContext?: AutomaticContext | null,
-	executionOptions?: SemanticExecutionOptions,
+	executionOptions?: PackExecutionOptions,
 ): Promise<PackArtifacts> {
 	executionOptions?.signal?.throwIfAborted();
 	// Taken before anything is retrieved, and checked last before delivery.
@@ -3150,7 +3168,7 @@ export async function buildMemoryPackWithTraceAsync(
 			{ context, limit, tokenBudget, filters, renderOptions, automaticContext },
 			semResults,
 		),
-		{ recordUsage: true, signal: executionOptions?.signal, delivery },
+		{ ...executionOptions, recordUsage: true, delivery },
 	);
 }
 

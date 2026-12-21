@@ -701,7 +701,7 @@ async function handleLegacyPackRequest(c: Context, getStore: StoreFactory) {
 		filters,
 		undefined,
 		undefined,
-		{ signal: c.req.raw.signal },
+		{ signal: c.req.raw.signal, usageLockWait: "short" },
 	);
 	return c.json(pack);
 }
