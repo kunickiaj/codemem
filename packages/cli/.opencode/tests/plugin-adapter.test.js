@@ -184,7 +184,7 @@ describe("opencode adapter event mapping", () => {
     }
   });
 
-  test("uses the origin name across a checkout and its worktree unless overridden", () => {
+  test("uses the origin name across a checkout and its worktree, and CODEMEM_PROJECT only in the start folder", () => {
     const tmp = mkdtempSync(join(tmpdir(), "codemem-plugin-remote-"));
     try {
       vi.stubEnv("CODEMEM_PROJECT", "");
@@ -206,7 +206,9 @@ describe("opencode adapter event mapping", () => {
       expect(__testUtils.resolveProjectName(metadata, main)).toBe("remote-project");
       expect(__testUtils.resolveProjectName(metadata, worktree)).toBe("remote-project");
       vi.stubEnv("CODEMEM_PROJECT", "custom-label");
-      expect(__testUtils.resolveProjectName(metadata, worktree)).toBe("custom-label");
+      // The temporary checkout is outside the folder this process started in.
+      expect(__testUtils.resolveProjectName(metadata, worktree)).toBe("remote-project");
+      expect(__testUtils.resolveProjectName(metadata, process.cwd())).toBe("custom-label");
     } finally {
       vi.unstubAllEnvs();
       rmSync(tmp, { recursive: true, force: true });
