@@ -1,0 +1,175 @@
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { openActionMenu } from "../../../menu-test-utils";
+import { FeedItemMenu } from "./FeedItemMenu";
+
+vi.mock("../../../lib/notice", () => ({ showGlobalNotice: vi.fn() }));
+
+const body = "🌿\r\nThe interval is one day. Keep this sentence.";
+const memory = {
+	body,
+	visibility: "shared",
+	revision: 7,
+	history: [{ before: "one hour", after: "one day", changedAt: "2026-12-17T18:00:00Z" }],
+};
+let mount: HTMLDivElement;
+const request = vi.fn();
+const onSaved = vi.fn();
+
+beforeEach(() => {
+	vi.stubGlobal("fetch", request.mockReset());
+	onSaved.mockReset();
+	mount = document.createElement("div");
+	document.body.append(mount);
+	act(() =>
+		render(
+			<FeedItemMenu
+				title="Watering schedule"
+				assignProjectDisabled={false}
+				disabled={false}
+				onAssignProject={vi.fn()}
+				onForget={vi.fn()}
+				correction={{ memoryId: 42, onSaved }}
+			/>,
+			mount,
+		),
+	);
+});
+
+afterEach(() => {
+	act(() => render(null, mount));
+	mount.remove();
+	vi.unstubAllGlobals();
+});
+
+function button(label: string) {
+	const control = Array.from(document.querySelectorAll("button")).find(
+		(item) => item.textContent === label,
+	);
+	if (!control) throw new Error(`Missing ${label}`);
+	return control;
+}
+
+async function open(visibility = "shared") {
+	request.mockResolvedValueOnce(Response.json({ ...memory, visibility }));
+	openActionMenu(mount);
+	await vi.waitFor(() => expect(button("Correct memory…")).toBeDefined());
+	act(() => button("Correct memory…").click());
+	await vi.waitFor(() => expect(document.querySelector("#correctionBody")).toBeTruthy());
+}
+
+function selectText() {
+	const field = document.querySelector<HTMLTextAreaElement>("#correctionBody");
+	const start = field.value.indexOf("one day");
+	act(() => {
+		field.setSelectionRange(start, start + 7);
+		field.dispatchEvent(new Event("select", { bubbles: true }));
+	});
+}
+
+function replace(value: string) {
+	const field = document.querySelector<HTMLTextAreaElement>("#correctionReplacement");
+	act(() => {
+		field.value = value;
+		field.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
+
+it("checks eligibility on menu open and hides correction for an ineligible memory", async () => {
+	expect(request).not.toHaveBeenCalled();
+	request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+	const menu = openActionMenu(mount);
+	await act(async () => {
+		await Promise.resolve();
+	});
+	expect(request).toHaveBeenCalledWith(
+		"/api/memories/correction",
+		expect.objectContaining({
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: '{"memory_id":42}',
+		}),
+	);
+	expect(menu.textContent).not.toContain("Correct memory");
+});
+
+it("reviews plain text and sharing before sending exact UTF-16 offsets and refreshing the card", async () => {
+	await open();
+	expect(document.querySelector("details")?.textContent).toContain("one hour");
+	selectText();
+	replace("<b>two days</b>");
+	act(() => button("Review correction").click());
+	const dialog = document.querySelector('[role="dialog"]');
+	expect(dialog.textContent).toContain("Future recall");
+	expect(dialog.textContent).toContain("sync to everyone");
+	expect(dialog.querySelector("b")).toBeNull();
+	expect(Array.from(dialog.querySelectorAll("dd"), (dd) => dd.textContent)).toEqual([
+		"one day",
+		"<b>two days</b>",
+	]);
+	expect(request).toHaveBeenCalledTimes(1);
+	request.mockResolvedValueOnce(
+		Response.json({ ...memory, revision: 8, body: body.replace("one day", "<b>two days</b>") }),
+	);
+	act(() => button("Save correction").click());
+	await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+	const start = body.indexOf("one day");
+	expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+		memory_id: 42,
+		body,
+		visibility: "shared",
+		revision: 7,
+		start,
+		end: start + 7,
+		replacement: "<b>two days</b>",
+	});
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("blocks invalid replacements and keeps private drafts on conflict without displaying server text", async () => {
+	await open("private");
+	replace("two days");
+	expect(button("Review correction").disabled).toBe(true);
+	selectText();
+	for (const invalid of ["   ", "one day", "a".repeat(4097)]) {
+		replace(invalid);
+		expect(button("Review correction").disabled).toBe(true);
+	}
+	replace("two days");
+	act(() => button("Review correction").click());
+	expect(document.body.textContent).toContain("stay private");
+	request.mockResolvedValueOnce(new Response("server detail", { status: 409 }));
+	act(() => button("Save correction").click());
+	await vi.waitFor(() =>
+		expect(document.querySelector('[role="alert"]')?.textContent).toContain("reopen"),
+	);
+	expect(document.body.textContent).not.toContain("server detail");
+	expect(onSaved).not.toHaveBeenCalled();
+	act(() => button("Back").click());
+	expect(document.querySelector<HTMLTextAreaElement>("#correctionReplacement").value).toBe(
+		"two days",
+	);
+	act(() => button("Cancel").click());
+	expect(request).toHaveBeenCalledTimes(2);
+	await vi.waitFor(() => expect(document.activeElement).toBe(mount.querySelector("button")));
+});
+
+it("prevents a result over the body limit and disables review when selection collapses", async () => {
+	request.mockResolvedValueOnce(Response.json({ ...memory, body: body.padEnd(65536, ".") }));
+	openActionMenu(mount);
+	await vi.waitFor(() => expect(button("Correct memory…")).toBeDefined());
+	act(() => button("Correct memory…").click());
+	await vi.waitFor(() => expect(document.querySelector("#correctionBody")).toBeTruthy());
+	selectText();
+	replace("two days");
+	expect(button("Review correction").disabled).toBe(true);
+	replace("daily");
+	expect(button("Review correction").disabled).toBe(false);
+	const field = document.querySelector<HTMLTextAreaElement>("#correctionBody");
+	act(() => {
+		field.setSelectionRange(0, 0);
+		field.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "ArrowLeft" }));
+	});
+	expect(button("Review correction").disabled).toBe(true);
+});

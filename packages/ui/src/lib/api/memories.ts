@@ -56,6 +56,50 @@ export async function loadMemoriesPage(
 	return loadFeedPage("/api/observations", project, options);
 }
 
+export type MemoryCorrection = {
+	revision: number;
+	visibility: "private" | "shared";
+	body: string;
+	history: Array<{ before: string; after: string; changedAt: string }>;
+};
+
+type CorrectionEdit = Omit<MemoryCorrection, "history"> & {
+	start: number;
+	end: number;
+	replacement: string;
+};
+
+export class CorrectionError extends Error {}
+
+export async function requestMemoryCorrection(
+	memoryId: number,
+	options: { signal: AbortSignal } | { edit: CorrectionEdit },
+): Promise<MemoryCorrection | null> {
+	const response = await fetch("/api/memories/correction", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		signal: "signal" in options ? options.signal : AbortSignal.timeout(30_000),
+		body: JSON.stringify({ memory_id: memoryId, ...("edit" in options ? options.edit : {}) }),
+	});
+	if (response.status === 404) return null;
+	if (response.status === 409)
+		throw new CorrectionError(
+			"The memory changed or sync is paused. Check sync and reopen the memory.",
+		);
+	if (response.status === 400)
+		throw new CorrectionError("Check the selected text and replacement, then try again.");
+	if (!response.ok) throw new Error("Refresh the Feed and try again.");
+	const data: MemoryCorrection = await response.json();
+	if (
+		!Number.isSafeInteger(data?.revision) ||
+		!["private", "shared"].includes(data.visibility) ||
+		typeof data.body !== "string" ||
+		!Array.isArray(data.history)
+	)
+		throw new Error("Refresh the Feed and try again.");
+	return data;
+}
+
 export async function updateMemoryVisibility(
 	memoryId: number,
 	visibility: "private" | "shared",
