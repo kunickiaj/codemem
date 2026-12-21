@@ -5406,7 +5406,10 @@ function inboundStaleCopies(
 	// Without an admitted key the sender check refuses the whole batch before the apply.
 	const binding = admittedSenderKey(db, senderId, validation.pinnedFingerprint);
 	if (!binding) return null;
-	return { ...copiesOutsideSenderSpaces(db, op, { deviceId: senderId, binding }), senderId };
+	return {
+		...copiesOutsideSenderSpaces(db, op, { deviceId: senderId, binding }, validation),
+		senderId,
+	};
 }
 
 interface StaleCopies {
@@ -5430,6 +5433,7 @@ function copiesOutsideSenderSpaces(
 	db: Database,
 	op: ReplicationOp,
 	sender: { deviceId: string; binding: PinnedKeyBinding },
+	batch: InboundScopeValidationOptions,
 ): StaleCopies {
 	const proven = memorySourceNamespace(op.entity_id) === sender.deviceId;
 	if (op.op_type !== "upsert" && op.op_type !== "delete")
@@ -5445,7 +5449,7 @@ function copiesOutsideSenderSpaces(
 	)
 		.map((row) => ({ id: row.id, scopeId: cleanText(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID }))
 		.filter((row) => row.scopeId !== opScope);
-	const unwritable = senderCannotWriteScope(db, sender);
+	const unwritable = senderCannotWriteScope(db, sender, batch);
 	const scopes = new Set(
 		[...new Set(rows.map((row) => row.scopeId))].filter(
 			(scopeId) =>
@@ -5459,16 +5463,26 @@ function copiesOutsideSenderSpaces(
 	};
 }
 
-/** A predicate for the Spaces `sender` may not write here, caching one answer per Space. */
+/** Each batch's answers to which Spaces a sender may not write, keyed by its validation options. */
+const unwritableScopeAnswers = new WeakMap<InboundScopeValidationOptions, Map<string, boolean>>();
+
+/**
+ * A predicate for the Spaces `sender` may not write here. One answer per sender and Space holds
+ * for the whole batch, shared by its checks and its apply: each answer runs the full
+ * authorization check, and a batch can hold thousands of ops with copies in the same Space.
+ */
 function senderCannotWriteScope(
 	db: Database,
 	sender: { deviceId: string; binding: PinnedKeyBinding },
+	batch: InboundScopeValidationOptions,
 ): (scopeId: string) => boolean {
-	const answers = new Map<string, boolean>();
+	const answers = unwritableScopeAnswers.get(batch) ?? new Map<string, boolean>();
+	unwritableScopeAnswers.set(batch, answers);
 	return (scopeId) => {
-		if (!answers.has(scopeId))
-			answers.set(scopeId, inboundSenderScopeFailure(db, scopeId, sender) !== null);
-		return answers.get(scopeId) === true;
+		const key = `${sender.deviceId}\u0000${scopeId}`;
+		if (!answers.has(key))
+			answers.set(key, inboundSenderScopeFailure(db, scopeId, sender) !== null);
+		return answers.get(key) === true;
 	};
 }
 
@@ -6146,6 +6160,23 @@ export function applyReplicationOps(
 	localDeviceId: string,
 	scanner?: SecretScanner,
 	options: ApplyReplicationOpsOptions = {},
+): ApplyResult {
+	const validation = options.inboundScopeValidation;
+	// Authorization answers hold for one apply. A caller can pass the same options again later.
+	if (validation) unwritableScopeAnswers.delete(validation);
+	try {
+		return applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options);
+	} finally {
+		if (validation) unwritableScopeAnswers.delete(validation);
+	}
+}
+
+function applyReplicationOpsOnce(
+	db: Database,
+	ops: ReplicationOp[],
+	localDeviceId: string,
+	scanner: SecretScanner | undefined,
+	options: ApplyReplicationOpsOptions,
 ): ApplyResult {
 	const scopeIds = legacySourceTransportScopes(db, options.legacySourceInbound?.scopeIds);
 	if (!scopeIds?.size)
@@ -7094,10 +7125,12 @@ function requireInboundTransfersAllowed(
 		const key = admittedSenderKey(db, senderId, options.pinnedFingerprint);
 		if (!key) continue;
 		// The apply leaves these copies alone or skips the op, so their windows don't matter.
-		const { scopes: left } = copiesOutsideSenderSpaces(db, op, {
-			deviceId: senderId,
-			binding: key,
-		});
+		const { scopes: left } = copiesOutsideSenderSpaces(
+			db,
+			op,
+			{ deviceId: senderId, binding: key },
+			options,
+		);
 		for (const scopeId of scopesWrittenByInboundOp(db, op, senderId, {
 			skipStoredScope: (scopeId) => left.has(scopeId),
 		})) {
@@ -7141,7 +7174,7 @@ function inboundSenderRejections(
 		const senderId = expectedPeer ?? cleanText(op.device_id) ?? "";
 		const key = admittedSenderKey(db, senderId, options.pinnedFingerprint);
 		const failure = key
-			? opSenderFailure(db, op, { deviceId: senderId, binding: key }, scopeFailure)
+			? opSenderFailure(db, op, { deviceId: senderId, binding: key }, { options, scopeFailure })
 			: { scopeId: null, reason: "sender_not_member" as const };
 		if (failure?.reason)
 			rejections.push(inboundScopeRejection(op, failure.reason, senderId, failure.scopeId));
@@ -7158,16 +7191,19 @@ function opSenderFailure(
 	db: Database,
 	op: ReplicationOp,
 	sender: { deviceId: string; binding: PinnedKeyBinding },
-	scopeFailure: (
-		scopeId: string,
-		sender: { deviceId: string; binding: PinnedKeyBinding },
-	) => InboundScopeRejectionReason | null,
+	batch: {
+		options: InboundScopeValidationOptions;
+		scopeFailure: (
+			scopeId: string,
+			sender: { deviceId: string; binding: PinnedKeyBinding },
+		) => InboundScopeRejectionReason | null;
+	},
 ): { scopeId: string; reason: InboundScopeRejectionReason | null } | undefined {
-	const left = copiesOutsideSenderSpaces(db, op, sender).scopes;
+	const left = copiesOutsideSenderSpaces(db, op, sender, batch.options).scopes;
 	return scopesWrittenByInboundOp(db, op, sender.deviceId, {
 		skipStoredScope: (scopeId) => left.has(scopeId),
 	})
-		.map((scopeId) => ({ scopeId, reason: scopeFailure(scopeId, sender) }))
+		.map((scopeId) => ({ scopeId, reason: batch.scopeFailure(scopeId, sender) }))
 		.find((check) => check.reason !== null);
 }
 

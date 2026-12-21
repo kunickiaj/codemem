@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
 import {
 	recordTestLocalIdentity,
@@ -11,6 +11,21 @@ import {
 import { applyReplicationOps, recordReplicationOp } from "./sync-replication.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+
+/** Every Space whose authorization the sync code checked, in order. */
+const authorizationChecks = vi.hoisted(() => ({ scopes: [] as string[] }));
+vi.mock("./scope-membership-cache.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./scope-membership-cache.js")>();
+	return {
+		...actual,
+		getEffectiveCachedScopeAuthorization: (
+			...args: Parameters<typeof actual.getEffectiveCachedScopeAuthorization>
+		) => {
+			authorizationChecks.scopes.push(args[1].scopeId);
+			return actual.getEffectiveCachedScopeAuthorization(...args);
+		},
+	};
+});
 
 /*
  * codemem-8omrt: a device that still holds a stale copy of a memory in a Space the sender
@@ -250,5 +265,49 @@ describe("a stale copy in a Space the sender isn't in (codemem-8omrt)", () => {
 		// Assert
 		expect(result).toMatchObject({ applied: 0, rejected: 1 });
 		expect(result.rejections[0]).toMatchObject({ reason: "sender_not_member", scope_id: OLD });
+	});
+
+	it("checks the sender's authorization for the stale copies' Space once per batch", async () => {
+		// Arrange
+		const author = await device(AUTHOR);
+		const receiver = await device(RECEIVER);
+		const keys = Array.from({ length: 10 }, (_, index) =>
+			keyBy(AUTHOR, `0f6b1c1e-5d1a-4c3b-9a51-2f0d8e3b7a${String(index).padStart(2, "0")}`),
+		);
+		const batch = keys.map((key) => {
+			insertMemory(receiver, { key, scopeId: OLD, title: "stale in old", rev: 1 });
+			return authorOp(author, { key, scopeId: NEW, title: "current in new" });
+		});
+		authorizationChecks.scopes.length = 0;
+
+		// Act
+		const result = receive(receiver, batch);
+
+		// Assert
+		expect(result).toMatchObject({ applied: 10, rejected: 0 });
+		expect(authorizationChecks.scopes.filter((scopeId) => scopeId === OLD)).toHaveLength(1);
+	});
+
+	it("checks again in a later batch that reuses the same options", async () => {
+		// Arrange
+		const author = await device(AUTHOR);
+		const receiver = await device(RECEIVER);
+		const options = { inboundScopeValidation: { peerDeviceId: AUTHOR, enabled: true } };
+		const [first, second] = [
+			"0f6b1c1e-5d1a-4c3b-9a51-2f0d8e3b7b01",
+			"0f6b1c1e-5d1a-4c3b-9a51-2f0d8e3b7b02",
+		].map((nonce) => {
+			const key = keyBy(AUTHOR, nonce);
+			insertMemory(receiver, { key, scopeId: OLD, title: "stale in old", rev: 1 });
+			return authorOp(author, { key, scopeId: NEW, title: "current in new" });
+		});
+		authorizationChecks.scopes.length = 0;
+
+		// Act
+		applyReplicationOps(receiver, [first as ReplicationOp], RECEIVER, undefined, options);
+		applyReplicationOps(receiver, [second as ReplicationOp], RECEIVER, undefined, options);
+
+		// Assert
+		expect(authorizationChecks.scopes.filter((scopeId) => scopeId === OLD)).toHaveLength(2);
 	});
 });
