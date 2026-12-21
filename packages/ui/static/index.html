@@ -375,7 +375,6 @@
         border-radius: var(--radius-xl);
         padding: var(--sp-5);
         box-shadow: var(--shadow-md);
-        animation: fadeUp var(--duration-fade-up) var(--ease-standard) both;
       }
 
       .card h2 {
@@ -4664,17 +4663,13 @@
         .advanced-sync-status .section-actions { align-items: stretch; flex-direction: column; }
         .advanced-sync-status .settings-save { width: 100%; }
       }
-      .settings-panel { display: flex; flex-direction: column; gap: var(--sp-3); }
+      .settings-panel { display: flex; flex-direction: column; gap: var(--sp-4); }
       .settings-panel[data-state="inactive"] { display: none; }
       .settings-panel[hidden] { display: none; }
       .settings-section-intro {
         display: flex;
         flex-direction: column;
-        gap: 4px;
-        padding: var(--sp-2) var(--sp-3);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-sm);
-        background: color-mix(in srgb, var(--surface-0) 78%, var(--accent-subtle));
+        gap: var(--sp-1);
       }
       .settings-section-intro-title {
         color: var(--text-primary);
@@ -4690,7 +4685,6 @@
         display: flex;
         flex-direction: column;
         gap: var(--sp-2);
-        padding: 0 var(--sp-3);
         font-size: var(--font-size-sm);
         color: var(--text-secondary);
         line-height: 1.5;
@@ -4761,11 +4755,18 @@
       .settings-group {
         display: flex;
         flex-direction: column;
-        gap: var(--sp-2);
-        padding: var(--sp-3);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-md);
-        background: var(--surface-0);
+        gap: var(--sp-3);
+      }
+      .settings-panel .settings-group:not([hidden]) ~ .settings-group {
+        padding-block-start: var(--sp-4);
+        border-block-start: 1px solid var(--border);
+      }
+      .settings-panel .settings-group-title {
+        color: var(--text-primary);
+        font-size: var(--font-size-md);
+        font-weight: var(--font-weight-semibold);
+        letter-spacing: normal;
+        text-transform: none;
       }
       .settings-group[hidden] { display: none; }
       .settings-group-title {
@@ -5119,11 +5120,6 @@
       .mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
 
       /* ── Animations ────────────────────────────────────────── */
-
-      @keyframes fadeUp {
-        from { transform: translateY(8px); opacity: 0; }
-        to { transform: translateY(0); opacity: 1; }
-      }
 
       @keyframes pulse {
         0%, 100% { transform: scale(1); opacity: 0.9; }
@@ -5676,12 +5672,12 @@
       </section>
 
       <div class="summary-row">
-        <div class="card" style="animation-delay: 0.05s">
+        <div class="card">
           <h2>Stats</h2>
           <div class="grid-2" id="statsGrid"></div>
           <div id="automaticRecallStats"></div>
         </div>
-        <div class="card" style="animation-delay: 0.1s">
+        <div class="card">
           <h2>Current session</h2>
           <div class="section-meta" id="sessionMeta">No injections yet</div>
           <div class="grid-2" id="sessionGrid"></div>
@@ -5694,7 +5690,7 @@
     <!-- ── Tab: Projects ───────────────────────────────────── -->
     <div class="tab-panel" id="tab-projects" hidden>
       <div id="recipientPolicyReviewMount" hidden></div>
-      <div class="card" style="animation-delay: 0s">
+      <div class="card">
         <div class="section-header">
           <h2>Projects</h2>
           <div class="section-actions project-selection-actions">
@@ -5784,7 +5780,7 @@
       </div>
 
       <!-- 2. People and devices -->
-      <div class="card" style="animation-delay: 0.04s">
+      <div class="card">
         <div class="section-header">
           <h2>People and devices</h2>
           <a class="sync-subview-link" href="#sharing" id="advancedSharingLink">Invite someone via Sharing &rarr;</a>
@@ -5829,7 +5825,7 @@
       <!-- Sub-view: Advanced diagnostics. Canonically reached through
            #advanced/sync/diagnostics; #sync/diagnostics remains compatible. -->
       <div id="syncDiagnosticsView" hidden>
-      <div class="card" style="animation-delay: 0.06s">
+      <div class="card">
         <div class="section-header">
           <div class="section-header-title">
             <a class="sync-subview-link" href="#advanced/sync">&larr; Back to sync</a>
