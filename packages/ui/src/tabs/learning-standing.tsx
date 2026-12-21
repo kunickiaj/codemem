@@ -83,10 +83,10 @@ export function StandingInstructions({ repository }: { repository: string }) {
 		});
 	}
 	return (
-		<details ref={panel} style={{ overflowWrap: "anywhere" }}>
+		<details ref={panel} className="learning-panel">
 			<summary>Standing instructions</summary>
-			<p>
-				Preview the full body of a memory from Confirm evidence. Saving a standing instruction does
+			<p className="learning-hint">
+				Preview a memory you confirmed under Confirm evidence. Saving a standing instruction does
 				not approve a lesson or change recall.
 			</p>
 			<form
@@ -96,7 +96,7 @@ export function StandingInstructions({ repository }: { repository: string }) {
 					inspect(event.currentTarget);
 				}}
 			>
-				<fieldset className="field" disabled={busy || !!preview} style={{ minWidth: 0 }}>
+				<fieldset className="field learning-standing-fields" disabled={busy || !!preview}>
 					<label>
 						Confirmed memory ID <input name="memoryId" type="number" min="1" required />
 					</label>

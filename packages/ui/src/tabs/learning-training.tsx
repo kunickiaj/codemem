@@ -8,6 +8,7 @@ import {
 	trainingPage,
 } from "../lib/api/training";
 import { createReadDeadline, type ReadDeadline, waitForAbort } from "../lib/read-request";
+import { LearningPlaceholder, LoadingStatus } from "./learning-loading";
 
 type Run = (operation: TrainingRequest["operation"]) => void;
 const latest = { kind: "trainingHistory" } as const;
@@ -148,14 +149,26 @@ export function TrainingControls() {
 		<section className="learning-preferences training-history" aria-label="Interactive training">
 			<div className="learning-setting-row">
 				<h4>Interactive training</h4>
-				<button type="button" disabled={!!active.current} onClick={() => run(latest)}>
-					{page || status ? "Refresh feedback" : "Manage training and feedback"}
+				<button
+					type="button"
+					className="learning-refresh"
+					aria-busy={!!active.current}
+					aria-disabled={!!active.current}
+					onClick={() => run(latest)}
+				>
+					{page || status || active.current ? "Refresh feedback" : "Manage training and feedback"}
 				</button>
 			</div>
-			{!page && !status && (
+			{active.current && (
+				<>
+					<LoadingStatus message={status} />
+					<LearningPlaceholder />
+				</>
+			)}
+			{!active.current && !page && !status && (
 				<p>Rate the memories OpenCode used for a reply and review your past feedback.</p>
 			)}
-			<p role="status">{status}</p>
+			<p role="status">{!active.current && status}</p>
 			{page && <History page={page} run={run} />}
 		</section>
 	);

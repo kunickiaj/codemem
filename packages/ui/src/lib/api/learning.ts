@@ -210,6 +210,17 @@ function checkCorrectionWrite(
 		throw new AccountRequestError(0, "invalid_response");
 }
 
+function checkDeliveryWrite(
+	operation: LearningPreferenceRequest["operation"],
+	owner: string,
+	channels: DeliveryChannel[],
+) {
+	if (operation.kind !== "setPreference") return;
+	if (owner !== operation.ownerBinding) throw new AccountRequestError(409, "request_failed");
+	if (channels.includes(operation.channel) !== operation.enabled)
+		throw new AccountRequestError(0, "invalid_response");
+}
+
 export async function learningPreferences(
 	body: LearningPreferenceRequest,
 	signal: AbortSignal,
@@ -234,8 +245,7 @@ export async function learningPreferences(
 		new Set(enabledChannels).size !== enabledChannels.length
 	)
 		throw new AccountRequestError(0, "invalid_response");
-	if (body.operation.kind === "setPreference" && ownerBinding !== body.operation.ownerBinding)
-		throw new AccountRequestError(409, "request_failed");
+	checkDeliveryWrite(body.operation, ownerBinding, enabledChannels);
 	if (
 		body.operation.kind === "setAdaptive" &&
 		(!adaptive ||

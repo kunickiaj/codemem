@@ -1,5 +1,6 @@
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { pushToast } from "../components/primitives/toast";
 import type {
 	LearningDetail,
 	LearningPage,
@@ -8,6 +9,10 @@ import type {
 } from "../lib/api/learning";
 import { createRefreshSessionOwner } from "../lib/refresh-session";
 import { createLearningTab } from "./learning";
+
+vi.mock("../components/primitives/toast", () => ({ pushToast: vi.fn() }));
+const saved = (message: string) =>
+	vi.waitFor(() => expect(pushToast).toHaveBeenCalledWith(message));
 
 const id = "a".repeat(64);
 const amended = "b".repeat(64);
@@ -73,6 +78,7 @@ const muted = { ownerBinding: "d".repeat(64), enabledChannels: [] };
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
 beforeEach(() => {
+	vi.mocked(pushToast).mockClear();
 	inventory = [repositoryIdentity, destination];
 	activity = undefined;
 	root = document.createElement("main");
@@ -233,7 +239,7 @@ it("shows one global switch before project selection and uses the latest binding
 	expect(control()?.checked).toBe(false);
 	preferences.mockReturnValueOnce(json({ ...muted, adaptive: { enabled: true, binding: token } }));
 	await act(async () => control()?.click());
-	await shown("Adaptive learning is on.");
+	await saved("Adaptive learning is on.");
 	expect(control()?.checked).toBe(true);
 	expect(preferences).toHaveBeenLastCalledWith({
 		operation: { kind: "setAdaptive", binding: id, enabled: true },
@@ -242,7 +248,7 @@ it("shows one global switch before project selection and uses the latest binding
 		json({ ...muted, adaptive: { enabled: false, binding: amended } }),
 	);
 	await act(async () => control()?.click());
-	await shown("Adaptive learning is off.");
+	await saved("Adaptive learning is off.");
 	expect(control()?.checked).toBe(false);
 	expect(preferences).toHaveBeenLastCalledWith({
 		operation: { kind: "setAdaptive", binding: token, enabled: false },
@@ -292,7 +298,7 @@ it("previews corrections before consent and uses the compact switch for withdraw
 	expect(preferences).toHaveBeenCalledExactlyOnceWith({ operation: { kind: "preferences" } });
 	preferences.mockReturnValueOnce(snapshot(token, true, true));
 	await act(async () => press("Allow automatic corrections"));
-	await shown("Automatic corrections allowed.");
+	await saved("Automatic corrections allowed.");
 	expect(preferences).toHaveBeenLastCalledWith({
 		operation: { kind: "setCorrections", enabled: true, binding: id },
 	});
@@ -301,7 +307,7 @@ it("previews corrections before consent and uses the compact switch for withdraw
 	await shown("Turning this off takes effect the next time OpenCode retrieves memories");
 	preferences.mockReturnValueOnce(snapshot(amended, false, true));
 	await act(async () => checkbox("Replace outdated guidance").click());
-	await shown("Automatic corrections are off.");
+	await saved("Automatic corrections are off.");
 	expect(preferences).toHaveBeenLastCalledWith({
 		operation: { kind: "setCorrections", enabled: false, binding: token },
 	});
@@ -358,7 +364,7 @@ it("keeps the adaptive switch focusable and blocks repeat activation during a sa
 	expect(control.checked).toBe(false);
 	expect(preferences).toHaveBeenCalledTimes(2);
 	await act(async () => finish(json({ ...muted, adaptive: { enabled: true, binding: token } })));
-	await shown("Adaptive learning is on.");
+	await saved("Adaptive learning is on.");
 	expect(document.activeElement).toBe(control);
 	expect(control.checked).toBe(true);
 	expect(control.getAttribute("aria-disabled")).not.toBe("true");
@@ -465,7 +471,9 @@ it("offers labeled, native owner preferences while no repository is selected", a
 	expect(document.activeElement).toBe(notices);
 	preferences.mockReturnValueOnce(json({ ...muted, enabledChannels: ["notice"] }));
 	await act(async () => notices.click());
-	await shown("Preference saved.");
+	await saved("Delivery preference saved: Notices.");
+	expect(root.querySelector("#learning-preference-status")?.textContent).toBe("");
+	expect(pushToast).toHaveBeenCalledTimes(1);
 	expect(checkbox("Notices").checked).toBe(true);
 	expect(document.activeElement).toBe(notices);
 	expect(preferences).toHaveBeenLastCalledWith({
@@ -478,6 +486,15 @@ it("offers labeled, native owner preferences while no repository is selected", a
 	});
 	expect(root.textContent).toContain("all your projects on this device");
 	expect(root.textContent).toContain("Notifications and agent questions aren’t available yet");
+});
+
+it("never confirms a delivery preference when the response does not reflect the change", async () => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	await act(async () => checkbox("Notices").click());
+	await shown("Could not check learning preferences");
+	expect(pushToast).not.toHaveBeenCalled();
 });
 
 it("clears the previous owner's preferences after a stale write and reloads without retrying it", async () => {
@@ -988,7 +1005,7 @@ it("removes standing instructions as soon as opt-out starts and keeps focus on t
 	await act(async () => control.click());
 	expect(root.textContent).not.toContain("Standing instructions");
 	await act(async () => finish(json({ ...muted, adaptive: { enabled: false, binding: amended } })));
-	await shown("Adaptive learning is off.");
+	await saved("Adaptive learning is off.");
 	expect(root.textContent).not.toContain("Standing instructions");
 	expect(document.activeElement).toBe(control);
 });
@@ -1945,6 +1962,44 @@ it("changes training intensity using the current feedback binding", async () => 
 	);
 });
 
+function retryFromKeyboard(label: string) {
+	const retry = [...root.querySelectorAll("button")].find((button) => button.textContent === label);
+	if (!retry) throw new Error(`Missing retry: ${label}`);
+	retry.focus();
+	retry.click();
+}
+
+it("retries failed settings without reloading projects", async () => {
+	preferences.mockReturnValueOnce(json({}, 500));
+	await act(async () => {
+		await tab.refresh();
+	});
+	await shown("Could not check learning preferences");
+	const search = searchProjects("fixture");
+	await act(async () => retryFromKeyboard("Reload settings"));
+	await vi.waitFor(() => expect(checkbox("Questions").getAttribute("aria-disabled")).toBe("false"));
+	expect(root.querySelector('[role="combobox"]')).toBe(search);
+	expect(search.value).toBe("fixture");
+	expect(document.activeElement).toBe(root.querySelector("#learning-heading"));
+	expect(preferences).toHaveBeenCalledTimes(2);
+});
+
+it("isolates a lesson retry from settings and keeps the existing controls during selection", async () => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	const notices = checkbox("Notices");
+	send.mockReturnValueOnce(json({}, 500));
+	choose(repositoryIdentity);
+	expect(checkbox("Notices")).toBe(notices);
+	await shown("Could not load project lessons");
+	const reads = preferences.mock.calls.length;
+	await act(async () => retryFromKeyboard("Retry lessons"));
+	await shown("A wrapper lesson");
+	expect(document.activeElement).toBe(root.querySelector(".learning-toolbar h3"));
+	expect(preferences).toHaveBeenCalledTimes(reads);
+});
+
 it("uses exact inventory identities and displays loading and empty states", async () => {
 	let resolve!: (response: Response) => void;
 	send.mockReturnValueOnce(
@@ -1956,7 +2011,8 @@ it("uses exact inventory identities and displays loading and empty states", asyn
 		await tab.refresh();
 	});
 	choose(repositoryIdentity);
-	expect(root.textContent).toContain("Loading lessons");
+	expect(root.querySelector(".learning-placeholder")).not.toBeNull();
+	expect(root.textContent).not.toContain("Loading lessons");
 	await vi.waitFor(() =>
 		expect(send).toHaveBeenCalledWith({ repositoryIdentity, operation: { kind: "list" } }),
 	);

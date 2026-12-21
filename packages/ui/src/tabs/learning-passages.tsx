@@ -39,7 +39,7 @@ function draft(form: HTMLFormElement): PassageDraft {
 
 export function MemoryConditions() {
 	return (
-		<>
+		<div className="learning-conditions">
 			<label>
 				Memory ID <input name="memoryId" type="number" min="1" required />
 			</label>
@@ -52,7 +52,7 @@ export function MemoryConditions() {
 					</label>
 				);
 			})}
-		</>
+		</div>
 	);
 }
 
@@ -61,26 +61,31 @@ function PassageFields() {
 	return (
 		<>
 			<MemoryConditions />
-			<p className="small">
-				A blank branch or environment matches only when that information is absent.
+			<p className="learning-hint">
+				Leave branch or environment blank to match only memories missing that information.
 			</p>
-			<label>
-				<input
-					type="checkbox"
-					name="undo"
-					checked={undo}
-					onChange={(e) => setUndo(e.currentTarget.checked)}
-				/>{" "}
-				Undo a saved correction
-			</label>
-			<label>
-				<input type="checkbox" name="trailing" /> The passage is at the end of the memory
-			</label>
+			<div className="learning-channel-options">
+				<label>
+					<input
+						type="checkbox"
+						name="undo"
+						checked={undo}
+						onChange={(e) => setUndo(e.currentTarget.checked)}
+					/>{" "}
+					Undo a saved correction
+				</label>
+				<label>
+					<input type="checkbox" name="trailing" /> The passage is at the end of the memory
+				</label>
+			</div>
 			{!undo && (
 				<label>
 					Text to omit
-					<textarea name="remove" required maxLength={4096} rows={3} />
-					Copy the exact beginning or end. Leave out the space separating it from the text to keep.
+					<textarea name="remove" required maxLength={4096} rows={3} aria-describedby="omit-help" />
+					<span id="omit-help" className="learning-hint">
+						Copy the exact beginning or end. Leave out the space separating it from the text to
+						keep.
+					</span>
 				</label>
 			)}
 			<button className="settings-button" type="submit">
@@ -208,20 +213,20 @@ function usePassage({ repository, onConfirmationChange, onPreview }: PassageProp
 export function PassageCorrections(props: PassageProps) {
 	const { panel, preview, setPreview, message, busy, run } = usePassage(props);
 	return (
-		<details ref={panel} style={{ overflowWrap: "anywhere" }}>
+		<details ref={panel} className="learning-panel">
 			<summary>Passage corrections</summary>
-			<p>
-				Changes apply only to local replay. The original memory and automatic recall stay unchanged.
+			<p className="learning-hint">
+				Omit a passage when replaying a memory on this device. This leaves the original memory and
+				automatic recall unchanged.
 			</p>
 			<div hidden={!!preview}>
 				<form
-					className="field"
 					onSubmit={(event) => {
 						event.preventDefault();
 						if (!preview) void run(draft(event.currentTarget));
 					}}
 				>
-					<fieldset className="field" disabled={busy || !!preview} style={{ minWidth: 0 }}>
+					<fieldset className="field" disabled={busy || !!preview}>
 						<PassageFields />
 					</fieldset>
 				</form>

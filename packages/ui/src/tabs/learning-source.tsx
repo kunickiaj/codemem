@@ -25,19 +25,31 @@ function Fields() {
 	return (
 		<>
 			<MemoryConditions />
+			<div className="learning-conditions">
+				<label>
+					Evidence type{" "}
+					<select className="native-select" name="sourceKind" required>
+						<option value="">Choose a type</option>
+						<option value="explicit_request">Request</option>
+						<option value="correction">Correction</option>
+					</select>
+				</label>
+				<label>
+					Expires (optional, local time) <input type="datetime-local" name="until" />
+				</label>
+			</div>
 			<label>
-				Evidence type{" "}
-				<select className="native-select" name="sourceKind" required>
-					<option value="">Choose a type</option>
-					<option value="explicit_request">Request</option>
-					<option value="correction">Correction</option>
-				</select>
-			</label>
-			<label>
-				Exact passage <textarea name="excerpt" required maxLength={4096} rows={3} />
-			</label>
-			<label>
-				Expires (optional, local time) <input type="datetime-local" name="until" />
+				Exact passage{" "}
+				<textarea
+					name="excerpt"
+					required
+					maxLength={4096}
+					rows={3}
+					aria-describedby="excerpt-help"
+				/>
+				<span id="excerpt-help" className="learning-hint">
+					Copy text that appears exactly once in the memory.
+				</span>
 			</label>
 			<button className="settings-button" type="submit">
 				Preview evidence
@@ -88,11 +100,11 @@ export function SourceConfirmation({ repository, onConfirmationChange }: SourceP
 		});
 	}
 	return (
-		<details ref={panel} style={{ overflowWrap: "anywhere" }}>
+		<details ref={panel} className="learning-panel">
 			<summary>Confirm evidence</summary>
-			<p>
-				Confirm one passage per memory revision as a new request or correction. Copy text that
-				occurs once in the memory body. This saves local evidence without changing live recall.
+			<p className="learning-hint">
+				Save one passage per memory revision as a request or correction. This keeps the evidence on
+				this device without changing live recall.
 			</p>
 			<form
 				hidden={!!preview}
@@ -101,7 +113,7 @@ export function SourceConfirmation({ repository, onConfirmationChange }: SourceP
 					inspect(event.currentTarget);
 				}}
 			>
-				<fieldset className="field" disabled={busy || !!preview} style={{ minWidth: 0 }}>
+				<fieldset className="field" disabled={busy || !!preview}>
 					<Fields />
 				</fieldset>
 			</form>
