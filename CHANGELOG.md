@@ -2,8 +2,21 @@
 
 ## [Unreleased]
 
+## [0.52.0-rc.3] - 2026-12-21
+
+### Added
+
+- OpenCode registers each session's checkout with the local Viewer, so one Viewer serves OpenCode sessions from different checkouts. Learning reviews, training and delivery stay with the session that started them. With an older Viewer, OpenCode keeps ordinary recall. ([#3657](https://github.com/kunickiaj/codemem/pull/3657), [#3658](https://github.com/kunickiaj/codemem/pull/3658))
+
+### Changed
+
+- **Learning** keeps the review mode options and feedback history on screen while a mode change saves. If the save can't be confirmed, it shows the last saved mode and asks you to refresh. **Save limit**, **Refresh feedback** and **Refresh Learning** use the same button style. ([#3654](https://github.com/kunickiaj/codemem/pull/3654))
+- **Learning** lists standing instructions and refreshes its review queue faster on large stores. ([#3652](https://github.com/kunickiaj/codemem/pull/3652), [#3655](https://github.com/kunickiaj/codemem/pull/3655))
+
 ### Fixed
 
+- **Learning** finds the branch and Project of a linked Git worktree. It used to look for `.git/config` inside the worktree. ([#3653](https://github.com/kunickiaj/codemem/pull/3653))
+- The Viewer's health check no longer waits while another program writes to the database. Under that load, the Viewer can skip recording that a pack was used, and the pack ledger reports that its storage is unavailable. ([#3656](https://github.com/kunickiaj/codemem/pull/3656))
 - A device refused a peer's whole sync batch for a Space when it held another copy of one of that peer's memories in a Space the peer can't write, so the Space stopped syncing between them. The device now applies the rest of the batch. If the memory's ID shows that peer wrote it, the device saves the update in the peer's Space and leaves the other copy as it is. Otherwise it skips only that update and logs it as refused. ([#3649](https://github.com/kunickiaj/codemem/pull/3649))
 - A device that still held a memory's older copy after the memory moved to another Space served that copy in the old Space's first sync. A device that only belonged to the old Space could receive a memory that had moved out of it. The device now leaves the older copy out. ([#3650](https://github.com/kunickiaj/codemem/pull/3650))
 
