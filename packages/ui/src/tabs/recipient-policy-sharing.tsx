@@ -30,53 +30,61 @@ import {
 	openRecipientPolicyManagement,
 	type RecipientPolicyManagementProject,
 } from "./recipient-policy-management";
-import {
-	type PersonMergeTarget,
-	type PersonSettingsActions,
-	RecipientPolicyPersonSettings,
-} from "./recipient-policy-person-settings";
 import type { ReceivedProjectShare } from "./recipient-policy-projects";
 import { type CoordinatorAccess, RecipientPolicyTeamCreate } from "./recipient-policy-team-create";
-import { RecipientPolicyTeamDevices } from "./recipient-policy-team-devices";
-import {
-	RecipientPolicyTeamMemberRemoval,
-	type TeamMemberRemovalActions,
-} from "./recipient-policy-team-member-removal";
-import { RecipientPolicyTeamSettings } from "./recipient-policy-team-settings";
+import { type SharingAccount, sharingAccount } from "./sharing-account";
+import { type IdentityActions, SharingIdentityActions } from "./sharing-identity-actions";
 import { SharingSpaces } from "./sharing-spaces";
+import { SharingTeamActions, type TeamActions } from "./sharing-team-actions";
 import { teamSetupRecoveryReason } from "./team-setup-recovery";
 
-export interface RecipientPolicySharingOptions {
+interface SharingLoadState {
 	loading?: boolean;
 	loadError?: boolean;
-	refreshError?: boolean;
-	deviceInventoryUnavailable?: boolean;
+}
+
+interface ReceivedOptions {
 	received?: ReceivedProjectShare[];
 	/** Stops and resumes a received Project on this device; tests replace it. */
 	receivedActions?: ReceivedProjectActions;
 	/** Reloads after this device stops or resumes a received Project. */
 	onReceivedChanged?: () => Promise<unknown> | unknown;
+}
+
+interface DeviceSetupOptions {
+	deviceInventoryUnavailable?: boolean;
 	deviceInventory?: DeviceIdentityInventoryV1;
-	onOpenTeamSetup?: (candidateRef: string) => void;
 	onReviewDevices?: (deviceId?: string) => void;
-	onTeamRenamed?: () => Promise<unknown> | unknown;
-	onPeopleChanged?: () => Promise<unknown> | unknown;
-	/** True only when this device holds the coordinator admin secret. */
-	accessChangesAllowed?: boolean;
+	coordinatorEnrollmentIssueCount?: number;
+}
+
+interface TeamCreationOptions {
 	/** What this device can do on the coordinator; decides whether Create Team is available. */
 	coordinatorAccess?: CoordinatorAccess;
 	onTeamCreated?: () => Promise<unknown> | unknown;
 	createTeam?: (displayName: string) => Promise<RecipientPolicyTeamCreateResultV1>;
-	personActions?: PersonSettingsActions;
-	renameTeam?: typeof import("../lib/api/sync").renameRecipientPolicyTeam;
-	/** Teams whose coordinator group is a conflict. Their cards show a warning. */
-	teamGroupConflicts?: string[];
-	onTeamMemberRemoved?: () => Promise<unknown> | unknown;
-	teamMemberRemovalActions?: TeamMemberRemovalActions;
-	coordinatorEnrollmentIssueCount?: number;
+}
+
+interface TeamSetupOptions {
+	onOpenTeamSetup?: (candidateRef: string) => void;
 	teamSetupSummary?: LegacyTeamSetupSummaryResponseV1;
 	teamSetupLoading?: boolean;
 	teamSetupUnavailable?: boolean;
+}
+
+export interface RecipientPolicySharingOptions
+	extends SharingLoadState,
+		ReceivedOptions,
+		DeviceSetupOptions,
+		TeamSetupOptions,
+		TeamCreationOptions,
+		TeamActions,
+		IdentityActions {
+	refreshError?: boolean;
+	/** True only when this device holds the coordinator admin secret. */
+	accessChangesAllowed?: boolean;
+	/** Teams whose coordinator group is a conflict. Their cards show a warning. */
+	teamGroupConflicts?: string[];
 }
 
 type PendingTeamSetupStatus = LegacyTeamSetupPendingCandidateSummaryV1["status"];
@@ -302,95 +310,87 @@ function SharingTabPanel({
 	);
 }
 
-function createTeamControl(options: RecipientPolicySharingOptions) {
-	return (
-		<RecipientPolicyTeamCreate
-			access={options.coordinatorAccess ?? "unknown"}
-			createTeam={options.createTeam}
-			onCreated={options.onTeamCreated}
-			refreshFailed={options.refreshError === true}
-		/>
-	);
-}
-
-function receivedView(options: RecipientPolicySharingOptions) {
-	return (
-		<ReceivedView
-			actions={options.receivedActions ?? defaultReceivedProjectActions}
-			disabled={options.refreshError === true}
-			onChanged={options.onReceivedChanged}
-			received={options.received ?? []}
-		/>
-	);
-}
-
-function SharingTabPanelContent({
-	accountView,
-	active,
-	intent,
-	options,
-	projects,
-	tabId,
-}: {
-	accountView: AccountView | null;
-	active: boolean;
+interface SharingProps {
 	intent: RecipientPolicyIntentGraphV1;
 	options: RecipientPolicySharingOptions;
 	projects: RecipientPolicyManagementProject[];
-	tabId: SharingTab;
-}) {
-	if (options.loading) {
-		if (!active) return null;
-		return <LoadingCardList detailRowCount={4} label="Loading Sharing details" />;
-	}
-	if (options.loadError) {
-		if (!active) return null;
-		return (
-			<p
-				aria-live="assertive"
-				className="recipient-policy-sharing-state recipient-policy-sharing-error"
-				role="alert"
-			>
-				Sharing details are unavailable. Refresh and try again.
-			</p>
-		);
-	}
+}
 
-	const devices = sharingDevices(
+function sharingPanels(
+	props: SharingProps,
+	accountView: AccountView | null,
+	active: SharingTab,
+): Partial<Record<SharingTab, ComponentChildren>> {
+	const { options } = props;
+	if (options.loading)
+		return { [active]: <LoadingCardList detailRowCount={4} label="Loading Sharing details" /> };
+	if (options.loadError)
+		return {
+			[active]: (
+				<p
+					aria-live="assertive"
+					className="recipient-policy-sharing-state recipient-policy-sharing-error"
+					role="alert"
+				>
+					Sharing details are unavailable. Refresh and try again.
+				</p>
+			),
+		};
+	return loadedSharingPanels(props, accountView);
+}
+
+function loadedSharingPanels(
+	{ intent, options, projects }: SharingProps,
+	accountView: AccountView | null,
+): Record<SharingTab, ComponentChildren> {
+	const disableMutations = options.refreshError === true;
+	const recipients: RecipientViewProps = {
 		intent,
-		options.refreshError || options.deviceInventoryUnavailable
-			? undefined
-			: options.deviceInventory,
-	);
-	switch (tabId) {
-		case "teams":
-			return (
-				<TeamsView
-					{...teamsViewProps(options, accountView)}
-					devices={devices}
-					intent={intent}
-					projects={projects}
+		projectsById: new Map(projects.map((project) => [project.canonicalProjectIdentity, project])),
+		account: sharingAccount(accountView, options.deviceInventory),
+		devices: sharingDevices(
+			intent,
+			options.refreshError || options.deviceInventoryUnavailable
+				? undefined
+				: options.deviceInventory,
+		),
+		disableMutations,
+		accessChangesAllowed: options.accessChangesAllowed === true,
+	};
+	const {
+		onTeamRenamed,
+		renameTeam,
+		onTeamMemberRemoved,
+		teamMemberRemovalActions,
+		onPeopleChanged,
+		personActions,
+	} = options;
+	return {
+		teams: (
+			<TeamsView
+				{...recipients}
+				conflicts={new Set(options.teamGroupConflicts)}
+				actions={{ onTeamRenamed, renameTeam, onTeamMemberRemoved, teamMemberRemovalActions }}
+			>
+				<RecipientPolicyTeamCreate
+					access={options.coordinatorAccess ?? "unknown"}
+					createTeam={options.createTeam}
+					onCreated={options.onTeamCreated}
+					refreshFailed={disableMutations}
 				/>
-			);
-		case "identities":
-			return (
-				<IdentitiesView
-					accountView={accountView}
-					devices={devices}
-					disableMutations={options.refreshError === true}
-					intent={intent}
-					localIdentityIds={localIdentityIds(accountView, options.deviceInventory)}
-					people={peopleManagement(options)}
-					projects={projects}
-				/>
-			);
-		case "received":
-			return receivedView(options);
-		case "invitations":
-			return <RecipientPolicyInvitations intent={intent} />;
-		default:
-			return null;
-	}
+			</TeamsView>
+		),
+		identities: <IdentitiesView {...recipients} actions={{ onPeopleChanged, personActions }} />,
+		received: (
+			<ReceivedView
+				actions={options.receivedActions ?? defaultReceivedProjectActions}
+				disabled={disableMutations}
+				onChanged={options.onReceivedChanged}
+				received={options.received ?? []}
+			/>
+		),
+		invitations: <RecipientPolicyInvitations intent={intent} />,
+	};
 }
 
 function countLabel(count: number, singular: string, plural = `${singular}s`): string {
@@ -499,101 +499,37 @@ function RecipientActions({
 	);
 }
 
-/** What the Team cards need to offer member removal and to warn about group conflicts. */
-interface TeamMemberRemovalContext {
-	allowed: boolean;
-	localIdentityIds: Set<string>;
-	conflicts: Set<string>;
-	onRemoved?: () => Promise<unknown> | unknown;
-	actions?: TeamMemberRemovalActions;
-}
-
-function teamsViewProps(options: RecipientPolicySharingOptions, accountView: AccountView | null) {
-	return {
-		accountView,
-		createTeamControl: createTeamControl(options),
-		disableMutations: options.refreshError === true,
-		memberRemoval: teamMemberRemoval(options, accountView),
-		onTeamRenamed: options.onTeamRenamed,
-		renameTeam: options.renameTeam,
-	};
-}
-
-function teamMemberRemoval(
-	options: RecipientPolicySharingOptions,
-	accountView: AccountView | null,
-): TeamMemberRemovalContext {
-	return {
-		allowed: options.accessChangesAllowed === true,
-		localIdentityIds: localIdentityIds(accountView, options.deviceInventory),
-		conflicts: new Set(options.teamGroupConflicts ?? []),
-		onRemoved: options.onTeamMemberRemoved,
-		actions: options.teamMemberRemovalActions,
-	};
-}
-
-function teamMemberNames(
-	memberIds: string[],
-	activeIdentitiesById: Map<string, RecipientPolicyIntentGraphV1["identities"][number]>,
-	accountView: AccountView | null,
-): string[] {
-	return memberIds.map((identityId) => {
-		const identity = activeIdentitiesById.get(identityId);
-		return (
-			verifiedGoogleLabel(accountView, identityId) ||
-			identity?.displayName.trim() ||
-			"Unknown member"
-		);
-	});
-}
-
-function TeamsView({
-	accountView,
-	createTeamControl,
-	devices,
-	disableMutations,
-	intent,
-	memberRemoval,
-	onTeamRenamed,
-	projects,
-	renameTeam,
-}: {
-	accountView: AccountView | null;
-	createTeamControl: ComponentChildren;
+interface RecipientViewProps {
+	account: SharingAccount;
 	devices: SharingDevice[];
 	disableMutations: boolean;
 	intent: RecipientPolicyIntentGraphV1;
-	memberRemoval: TeamMemberRemovalContext;
-	onTeamRenamed?: () => Promise<unknown> | unknown;
-	projects: RecipientPolicyManagementProject[];
-	renameTeam?: typeof import("../lib/api/sync").renameRecipientPolicyTeam;
-}) {
-	const activeTeams = intent.teams.filter((team) => team.status === "active");
+	accessChangesAllowed: boolean;
+	projectsById: Map<string, RecipientPolicyManagementProject>;
+}
+
+interface TeamCardsProps extends RecipientViewProps {
+	actions: TeamActions;
+	conflicts: Set<string>;
+}
+
+function TeamsView({ children, ...cards }: TeamCardsProps & { children: ComponentChildren }) {
+	const activeTeams = cards.intent.teams.filter((team) => team.status === "active");
 	if (activeTeams.length === 0) {
 		return (
 			<>
 				<p className="small recipient-policy-sharing-empty" role="status">
 					No Teams yet. Create one to share Projects with a group of people.
 				</p>
-				{createTeamControl}
+				{children}
 			</>
 		);
 	}
 
 	return (
 		<>
-			{createTeamControl}
-			<TeamCards
-				accountView={accountView}
-				activeTeams={activeTeams}
-				devices={devices}
-				disableMutations={disableMutations}
-				intent={intent}
-				memberRemoval={memberRemoval}
-				onTeamRenamed={onTeamRenamed}
-				projects={projects}
-				renameTeam={renameTeam}
-			/>
+			{children}
+			<TeamCards {...cards} activeTeams={activeTeams} />
 		</>
 	);
 }
@@ -601,14 +537,14 @@ function TeamsView({
 function teamCardFacts(
 	teamId: string,
 	context: {
-		accountView: AccountView | null;
+		account: SharingAccount;
 		activeIdentitiesById: Map<string, RecipientPolicyIntentGraphV1["identities"][number]>;
 		devices: SharingDevice[];
 		intent: RecipientPolicyIntentGraphV1;
 		projectsById: Map<string, RecipientPolicyManagementProject>;
 	},
 ) {
-	const { accountView, activeIdentitiesById, devices, intent, projectsById } = context;
+	const { account, activeIdentitiesById, devices, intent, projectsById } = context;
 	const memberIds = [
 		...new Set(
 			intent.teamMemberships
@@ -632,54 +568,45 @@ function teamCardFacts(
 	);
 	return {
 		activeDeviceCount: devices.filter((device) => memberIds.includes(device.identityId)).length,
-		memberIds,
-		memberNames: teamMemberNames(memberIds, activeIdentitiesById, accountView),
+		members: memberIds.map((identityId) => ({
+			identityId,
+			displayName:
+				account.verifiedLabel(identityId) ||
+				activeIdentitiesById.get(identityId)?.displayName.trim() ||
+				"Unknown member",
+		})),
 		projectNames,
 	};
 }
 
 function TeamCards({
-	accountView,
+	account,
 	activeTeams,
 	devices,
 	disableMutations,
 	intent,
-	memberRemoval,
-	onTeamRenamed,
-	projects,
-	renameTeam,
-}: {
-	accountView: AccountView | null;
+	accessChangesAllowed,
+	actions,
+	conflicts,
+	projectsById,
+}: TeamCardsProps & {
 	activeTeams: RecipientPolicyIntentGraphV1["teams"];
-	memberRemoval: TeamMemberRemovalContext;
-	devices: SharingDevice[];
-	disableMutations: boolean;
-	intent: RecipientPolicyIntentGraphV1;
-	onTeamRenamed?: () => Promise<unknown> | unknown;
-	projects: RecipientPolicyManagementProject[];
-	renameTeam?: typeof import("../lib/api/sync").renameRecipientPolicyTeam;
 }) {
 	const activeIdentitiesById = new Map(
 		intent.identities
 			.filter((identity) => identity.status === "active")
 			.map((identity) => [identity.identityId, identity]),
 	);
-	const projectsById = new Map(
-		projects.map((project) => [project.canonicalProjectIdentity, project]),
-	);
 	return (
 		<div className="recipient-policy-sharing-grid recipient-policy-sharing-responsive-grid">
 			{activeTeams.map((team, index) => {
-				const { activeDeviceCount, memberIds, memberNames, projectNames } = teamCardFacts(
-					team.teamId,
-					{
-						accountView,
-						activeIdentitiesById,
-						devices,
-						intent,
-						projectsById,
-					},
-				);
+				const { activeDeviceCount, members, projectNames } = teamCardFacts(team.teamId, {
+					account,
+					activeIdentitiesById,
+					devices,
+					intent,
+					projectsById,
+				});
 				const titleId = `recipient-policy-sharing-team-title-${index}`;
 				return (
 					<article
@@ -703,33 +630,21 @@ function TeamCards({
 									displayName={team.displayName}
 									recipient={{ recipientKind: "team", teamId: team.teamId }}
 								/>
-								<RecipientPolicyTeamSettings
+								<SharingTeamActions
 									disabled={disableMutations}
-									displayName={team.displayName}
-									onRenamed={onTeamRenamed}
-									renameTeam={renameTeam}
-									teamId={team.teamId}
-								/>
-								<TeamMemberRemovalControl
-									disabled={disableMutations}
-									memberIds={memberIds}
-									memberNames={memberNames}
-									memberRemoval={memberRemoval}
+									members={members}
+									account={account}
+									allowRemoval={accessChangesAllowed}
+									actions={actions}
 									team={team}
-								/>
-								<RecipientPolicyTeamDevices
-									disabled={disableMutations}
-									displayName={team.displayName}
-									onChanged={onTeamRenamed}
-									teamId={team.teamId}
 								/>
 							</div>
 						</div>
-						{memberRemoval.conflicts.has(team.teamId) ? <TeamGroupConflictNotice /> : null}
+						{conflicts.has(team.teamId) ? <TeamGroupConflictNotice /> : null}
 						<div className="recipient-policy-sharing-stats">
 							<div>
-								<strong>{memberNames.length}</strong>
-								<MemberNames names={memberNames} />
+								<strong>{members.length}</strong>
+								<MemberNames names={members.map((member) => member.displayName)} />
 							</div>
 							<div>
 								<strong>{activeDeviceCount}</strong>
@@ -748,36 +663,6 @@ function TeamCards({
 				);
 			})}
 		</div>
-	);
-}
-
-/** Offered only on an admin device, for members other than this device's own person. */
-function TeamMemberRemovalControl({
-	disabled,
-	memberIds,
-	memberNames,
-	memberRemoval,
-	team,
-}: {
-	disabled: boolean;
-	memberIds: string[];
-	memberNames: string[];
-	memberRemoval: TeamMemberRemovalContext;
-	team: RecipientPolicyIntentGraphV1["teams"][number];
-}) {
-	const members = memberIds
-		.map((identityId, index) => ({ identityId, displayName: memberNames[index] ?? "" }))
-		.filter((member) => !memberRemoval.localIdentityIds.has(member.identityId));
-	if (!memberRemoval.allowed || members.length === 0) return null;
-	return (
-		<RecipientPolicyTeamMemberRemoval
-			actions={memberRemoval.actions}
-			disabled={disabled}
-			members={members}
-			onRemoved={memberRemoval.onRemoved}
-			teamId={team.teamId}
-			teamName={team.displayName}
-		/>
 	);
 }
 
@@ -849,19 +734,6 @@ function sharingDevices(
 	return result;
 }
 
-function verifiedGoogleLabel(view: AccountView | null, identityId: string): string | null {
-	if (view?.local?.identityId !== identityId) return null;
-	const remote = view.remote;
-	if (
-		remote.kind !== "status" ||
-		remote.state !== "linked" ||
-		!remote.identityMatches ||
-		remote.identityId !== identityId
-	)
-		return null;
-	return remote.account?.displayName || remote.account?.email || null;
-}
-
 function identityTeamNames(
 	identityId: string,
 	intent: RecipientPolicyIntentGraphV1,
@@ -900,121 +772,19 @@ function identityDirectProjectNames(
 	);
 }
 
-/** The person this device belongs to, from the signed-in account or the local device record. */
-function localIdentityIds(
-	accountView: AccountView | null,
-	inventory?: DeviceIdentityInventoryV1,
-): Set<string> {
-	const ids = new Set<string>();
-	if (accountView?.local?.identityId) ids.add(accountView.local.identityId);
-	for (const item of inventory?.items ?? []) {
-		if (item.isLocal && item.identityId) ids.add(item.identityId);
-	}
-	return ids;
-}
-
-function personMergeTargets(
-	identityId: string,
-	activeIdentities: RecipientPolicyIntentGraphV1["identities"],
-	localIds: Set<string>,
-	accountView: AccountView | null,
-): PersonMergeTarget[] {
-	return activeIdentities
-		.filter((candidate) => candidate.identityId !== identityId)
-		.map((candidate) => {
-			const name = verifiedGoogleLabel(accountView, candidate.identityId) || candidate.displayName;
-			return {
-				identityId: candidate.identityId,
-				label: localIds.has(candidate.identityId) ? `${name} (you)` : name,
-			};
-		});
-}
-
-interface PeopleManagement {
-	accessChangesAllowed: boolean;
-	actions?: PersonSettingsActions;
-	onChanged?: () => Promise<unknown> | unknown;
-}
-
-function peopleManagement(options: RecipientPolicySharingOptions): PeopleManagement {
-	return {
-		accessChangesAllowed: options.accessChangesAllowed === true,
-		actions: options.personActions,
-		onChanged: options.onPeopleChanged,
-	};
-}
-
-function IdentityCardActions({
-	disabled,
-	identity,
-	label,
-	others,
-	people,
-}: {
-	disabled: boolean;
-	identity: RecipientPolicyIntentGraphV1["identities"][number];
-	label: string;
-	/** Everyone listed in Sharing, used to offer merge targets. */
-	others: {
-		accountView: AccountView | null;
-		activeIdentities: RecipientPolicyIntentGraphV1["identities"];
-		localIds: Set<string>;
-	};
-	/** Null for the person this device belongs to, who can't be merged away or removed here. */
-	people: PeopleManagement | null;
-}) {
-	return (
-		<div className="recipient-policy-sharing-card-actions">
-			<RecipientActions
-				disabled={disabled}
-				displayName={label}
-				recipient={{ recipientKind: "identity", identityId: identity.identityId }}
-			/>
-			{people ? (
-				<RecipientPolicyPersonSettings
-					accessChangesAllowed={people.accessChangesAllowed}
-					actions={people.actions}
-					disabled={disabled}
-					displayName={identity.displayName}
-					identityId={identity.identityId}
-					mergeTargets={personMergeTargets(
-						identity.identityId,
-						others.activeIdentities,
-						others.localIds,
-						others.accountView,
-					)}
-					onChanged={people.onChanged}
-				/>
-			) : null}
-		</div>
-	);
-}
-
 function IdentitiesView({
-	accountView,
+	account,
 	devices,
 	disableMutations,
 	intent,
-	localIdentityIds: localIds,
-	people,
-	projects,
-}: {
-	accountView: AccountView | null;
-	devices: SharingDevice[];
-	disableMutations: boolean;
-	intent: RecipientPolicyIntentGraphV1;
-	localIdentityIds: Set<string>;
-	people: PeopleManagement;
-	projects: RecipientPolicyManagementProject[];
-}) {
+	accessChangesAllowed,
+	actions,
+	projectsById,
+}: RecipientViewProps & { actions: IdentityActions }) {
 	const activeIdentities = intent.identities.filter((identity) => identity.status === "active");
 	const activeTeamsById = new Map(
 		intent.teams.filter((team) => team.status === "active").map((team) => [team.teamId, team]),
 	);
-	const projectsById = new Map(
-		projects.map((project) => [project.canonicalProjectIdentity, project]),
-	);
-
 	if (activeIdentities.length === 0) {
 		return (
 			<p className="small recipient-policy-sharing-empty" role="status">
@@ -1033,7 +803,7 @@ function IdentitiesView({
 					intent,
 					projectsById,
 				);
-				const verifiedLabel = verifiedGoogleLabel(accountView, identity.identityId);
+				const verifiedLabel = account.verifiedLabel(identity.identityId);
 				const titleId = `recipient-policy-sharing-identity-title-${index}`;
 				return (
 					<article
@@ -1048,13 +818,21 @@ function IdentitiesView({
 									{verifiedLabel ? "Verified Google account" : "Local identity"}
 								</Chip>
 							</div>
-							<IdentityCardActions
-								disabled={disableMutations}
-								identity={identity}
-								label={verifiedLabel || identity.displayName}
-								people={localIds.has(identity.identityId) ? null : people}
-								others={{ accountView, activeIdentities, localIds }}
-							/>
+							<div className="recipient-policy-sharing-card-actions">
+								<RecipientActions
+									disabled={disableMutations}
+									displayName={verifiedLabel || identity.displayName}
+									recipient={{ recipientKind: "identity", identityId: identity.identityId }}
+								/>
+								<SharingIdentityActions
+									disabled={disableMutations}
+									identity={identity}
+									activeIdentities={activeIdentities}
+									account={account}
+									accessChangesAllowed={accessChangesAllowed}
+									actions={actions}
+								/>
+							</div>
 						</div>
 						{verifiedLabel ? (
 							<details className="recipient-policy-management-details">
@@ -1222,7 +1000,7 @@ function ReceivedView({
 	);
 }
 
-function TeamSetupStatus({ options }: { options: RecipientPolicySharingOptions }) {
+function TeamSetupStatus({ options }: { options: TeamSetupOptions }) {
 	return (
 		<>
 			<TeamSetupOverview
@@ -1245,7 +1023,7 @@ function TeamSetupStatus({ options }: { options: RecipientPolicySharingOptions }
 	);
 }
 
-function DeviceSetupStatus({ options }: { options: RecipientPolicySharingOptions }) {
+function DeviceSetupStatus({ options }: { options: DeviceSetupOptions }) {
 	if (options.deviceInventoryUnavailable) {
 		return (
 			<p aria-live="polite" className="small recipient-policy-sharing-empty" role="status">
@@ -1283,7 +1061,7 @@ function DeviceSetupStatus({ options }: { options: RecipientPolicySharingOptions
 	);
 }
 
-function ReconciliationStatus({ options }: { options: RecipientPolicySharingOptions }) {
+function ReconciliationStatus({ options }: { options: DeviceSetupOptions }) {
 	const count = options.coordinatorEnrollmentIssueCount ?? 0;
 	if (count === 0) return null;
 	return (
@@ -1320,8 +1098,7 @@ function useSharingTabs({
 	options,
 }: {
 	intent: RecipientPolicyIntentGraphV1;
-	options: RecipientPolicySharingOptions;
-	projects: RecipientPolicyManagementProject[];
+	options: SharingLoadState & Pick<ReceivedOptions, "received">;
 }) {
 	const [activeTab, setActiveTab] = useState<SharingTab>(() =>
 		intent.teams.some((team) => team.status === "active") ? "teams" : "identities",
@@ -1376,15 +1153,12 @@ function useSharingTabs({
 	return { activeTab, selectTab, tabRefs, tabCounts, handleTabKeyDown };
 }
 
-function RecipientPolicySharing(props: {
-	intent: RecipientPolicyIntentGraphV1;
-	options: RecipientPolicySharingOptions;
-	projects: RecipientPolicyManagementProject[];
-}) {
-	const { intent, options, projects } = props;
+function RecipientPolicySharing(props: SharingProps) {
+	const { options } = props;
 	const [accountView, setAccountView] = useState<AccountView | null>(null);
 	const onAccountViewChange = useCallback((view: AccountView | null) => setAccountView(view), []);
 	const { activeTab, selectTab, tabRefs, tabCounts, handleTabKeyDown } = useSharingTabs(props);
+	const panels = sharingPanels(props, accountView, activeTab);
 	return (
 		<section className="recipient-policy-sharing recipient-policy-sharing-responsive-surface">
 			<header className="recipient-policy-sharing-header">
@@ -1433,16 +1207,10 @@ function RecipientPolicySharing(props: {
 					</button>
 				))}
 			</div>
+			{/* Hide inactive panels without unmounting their drafts. */}
 			{SHARING_TABS.map((tab) => (
 				<SharingTabPanel hidden={activeTab !== tab.id} key={tab.id} tabId={tab.id}>
-					<SharingTabPanelContent
-						accountView={accountView}
-						active={activeTab === tab.id}
-						intent={intent}
-						options={options}
-						projects={projects}
-						tabId={tab.id}
-					/>
+					{panels[tab.id]}
 				</SharingTabPanel>
 			))}
 		</section>
