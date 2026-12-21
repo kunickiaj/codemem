@@ -195,10 +195,10 @@ class LearningTab {
 		}
 		return (
 			<>
+				<p className="learning-hint">These settings apply to all your projects on this device.</p>
 				{this.preferences.view(() =>
-					this.mount.querySelector<HTMLElement>("#learning-heading")?.focus(),
+					this.mount.querySelector<HTMLElement>("#learning-settings-heading")?.focus(),
 				)}
-				{this.preferences.ownerBinding && <TrainingControls key={this.preferences.ownerBinding} />}
 			</>
 		);
 	}
@@ -270,11 +270,9 @@ class LearningTab {
 		render(
 			<section className="card learning-review" aria-labelledby="learning-heading">
 				<h2 id="learning-heading" tabIndex={-1}>
-					Learning settings
+					Learning
 				</h2>
-				<p className="learning-hint">These settings apply to all your projects on this device.</p>
 				{loading && <LoadingStatus message={this.loadingMessage()} />}
-				<div className="learning-settings">{this.settings()}</div>
 				{this.projectControls(loading)}
 				{this.passageNotices()}
 				{pending && !active && (
@@ -298,14 +296,6 @@ class LearningTab {
 						more={() => void this.loadPage(page.next ?? undefined)}
 					/>
 				)}
-				{this.repository && this.preferences.ownerBinding && this.preferences.standingBinding && (
-					<StandingInstructions
-						key={`standing:${this.preferences.ownerBinding}:${this.preferences.standingBinding}:${this.repository}`}
-						repository={this.repository}
-						binding={this.preferences.standingBinding}
-					/>
-				)}
-				{this.passages()}
 				{detail && (
 					<>
 						<button
@@ -330,6 +320,19 @@ class LearningTab {
 						{this.consent(detail)}
 					</>
 				)}
+				{this.repository && this.preferences.ownerBinding && this.preferences.standingBinding && (
+					<StandingInstructions
+						key={`standing:${this.preferences.ownerBinding}:${this.preferences.standingBinding}:${this.repository}`}
+						repository={this.repository}
+						binding={this.preferences.standingBinding}
+					/>
+				)}
+				{this.passages()}
+				{this.preferences.ownerBinding && <TrainingControls key={this.preferences.ownerBinding} />}
+				<h3 id="learning-settings-heading" tabIndex={-1}>
+					Learning settings
+				</h3>
+				<div className="learning-settings">{this.settings()}</div>
 			</section>,
 			this.mount,
 		);

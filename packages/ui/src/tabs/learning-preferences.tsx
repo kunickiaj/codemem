@@ -44,6 +44,8 @@ export class LearningPreferenceControls {
 	private message = "";
 	private writeOutcome = "";
 	private adaptive = createRef<HTMLInputElement>();
+	private secondary = createRef<HTMLDetailsElement>();
+	private draft?: { owner: string; open: boolean; binding?: string; limit?: string };
 	private status = createRef<HTMLParagraphElement>();
 	private returnToAdaptive = false;
 
@@ -71,6 +73,7 @@ export class LearningPreferenceControls {
 	}
 
 	clear() {
+		this.draft = undefined;
 		this.returnToAdaptive = false;
 		this.cancelRead();
 		this.write?.abort();
@@ -91,6 +94,16 @@ export class LearningPreferenceControls {
 		if (this.write || parent?.aborted) return Promise.resolve();
 		this.cancelRead();
 		if (reset) {
+			// A manual refresh unmounts the controls while the owner is unknown.
+			const panel = this.secondary.current;
+			if (panel && this.snapshot) {
+				this.draft = {
+					owner: this.snapshot.ownerBinding,
+					open: panel.open,
+					binding: this.snapshot.budget?.binding,
+					limit: panel.querySelector<HTMLInputElement>("#learning-limit")?.value,
+				};
+			}
 			this.snapshot = null;
 			this.message = "";
 			this.writeOutcome = "";
@@ -143,12 +156,24 @@ export class LearningPreferenceControls {
 		const losingSwitch =
 			!this.snapshot?.adaptive && document.activeElement === this.adaptive.current;
 		this.repaint();
+		this.restoreDraft();
 		if (losingSwitch) {
 			this.returnToAdaptive = true;
 			this.status.current?.focus();
 		} else if (this.returnToAdaptive && document.activeElement === this.status.current) {
 			this.adaptive.current?.focus();
 		}
+	}
+
+	private restoreDraft() {
+		const draft = this.draft;
+		this.draft = undefined;
+		const panel = this.secondary.current;
+		if (!draft || !panel || draft.owner !== this.snapshot?.ownerBinding) return;
+		panel.open = draft.open;
+		const limit = panel.querySelector<HTMLInputElement>("#learning-limit");
+		if (limit && draft.limit !== undefined && draft.binding === this.snapshot.budget?.binding)
+			limit.value = draft.limit;
 	}
 
 	private change(
@@ -169,8 +194,7 @@ export class LearningPreferenceControls {
 	private budgetControl(snapshot: LearningPreferences) {
 		const budget = snapshot.budget;
 		if (!budget) return null;
-		const { binding, attempts, limit, clockPaused } = budget;
-		const remaining = Math.max(0, limit - attempts);
+		const { binding, limit } = budget;
 		return (
 			<form
 				className="learning-preferences"
@@ -207,14 +231,7 @@ export class LearningPreferenceControls {
 						</button>
 					</div>
 				</div>
-				<p id="comparison-usage">
-					{clockPaused ? (
-						<strong>Comparisons paused. Check your device date.</strong>
-					) : (
-						<strong>
-							{attempts} used today · {remaining} remaining.
-						</strong>
-					)}{" "}
+				<p>
 					All projects share this limit. Retries count. Set 0 to pause background comparisons. The
 					count resets at local midnight.
 				</p>
@@ -359,51 +376,69 @@ export class LearningPreferenceControls {
 		);
 	}
 
-	view(focusSettings: () => void) {
+	private deliveryControl() {
 		const { snapshot, write } = this;
+		return (
+			<section className="learning-preferences" aria-labelledby="delivery-heading">
+				<h4 id="delivery-heading">Delivery preferences</h4>
+				<p id="learning-preference-help">
+					Choose how you’d like to hear about new lessons. These choices are off by default.
+					Notifications and agent questions aren’t available yet.
+				</p>
+				<div className="learning-channel-options">
+					{DELIVERY_CHANNELS.map((channel) => {
+						const enabled = snapshot?.enabledChannels.includes(channel) ?? false;
+						const unavailable = !snapshot || !!write;
+						return (
+							<label key={channel}>
+								<input
+									className="cm-checkbox"
+									type="checkbox"
+									aria-disabled={unavailable}
+									checked={enabled}
+									onClick={(event) => {
+										if (unavailable) event.preventDefault();
+									}}
+									onChange={(event) => {
+										const checked = event.currentTarget.checked;
+										event.currentTarget.checked = enabled;
+										if (snapshot && !write)
+											this.change(snapshot, {
+												kind: "setPreference",
+												channel,
+												enabled: checked,
+												ownerBinding: snapshot.ownerBinding,
+											});
+									}}
+								/>
+								{LABELS[channel]}
+							</label>
+						);
+					})}
+				</div>
+			</section>
+		);
+	}
+
+	view(focusSettings: () => void) {
+		const { snapshot } = this;
+		const budget = snapshot?.budget;
 		return (
 			<>
 				{this.adaptiveControl()}
 				{snapshot && this.correctionControl(snapshot)}
-				{snapshot && this.budgetControl(snapshot)}
-				<section className="learning-preferences" aria-labelledby="delivery-heading">
-					<h4 id="delivery-heading">Delivery preferences</h4>
-					<p id="learning-preference-help">
-						Choose how you’d like to hear about new lessons. These choices are off by default.
-						Notifications and agent questions aren’t available yet.
+				{budget && (
+					<p id="comparison-usage" className="learning-hint">
+						{budget.clockPaused ? (
+							<strong>Comparisons paused. Check your device date.</strong>
+						) : (
+							<>
+								Comparisons: {budget.attempts} used today ·{" "}
+								{Math.max(0, budget.limit - budget.attempts)} remaining.
+							</>
+						)}
 					</p>
-					<div className="learning-channel-options">
-						{DELIVERY_CHANNELS.map((channel) => {
-							const enabled = snapshot?.enabledChannels.includes(channel) ?? false;
-							const unavailable = !snapshot || !!write;
-							return (
-								<label key={channel}>
-									<input
-										className="cm-checkbox"
-										type="checkbox"
-										aria-disabled={unavailable}
-										checked={enabled}
-										onClick={(event) => {
-											if (unavailable) event.preventDefault();
-										}}
-										onChange={(event) => {
-											const checked = event.currentTarget.checked;
-											event.currentTarget.checked = enabled;
-											if (snapshot && !write)
-												this.change(snapshot, {
-													kind: "setPreference",
-													channel,
-													enabled: checked,
-													ownerBinding: snapshot.ownerBinding,
-												});
-										}}
-									/>
-									{LABELS[channel]}
-								</label>
-							);
-						})}
-					</div>
-				</section>
+				)}
 				{!snapshot && this.message && (
 					<button
 						type="button"
@@ -418,7 +453,7 @@ export class LearningPreferenceControls {
 					</button>
 				)}
 				<p
-					className={write ? "sr-only" : "learning-hint"}
+					className="learning-hint"
 					ref={this.status}
 					id="learning-preference-status"
 					role="status"
@@ -429,6 +464,13 @@ export class LearningPreferenceControls {
 				>
 					{[this.writeOutcome, this.message].filter(Boolean).join(" ")}
 				</p>
+				<details className="learning-panel" ref={this.secondary}>
+					<summary>
+						{budget ? "Comparison limit and delivery preferences" : "Delivery preferences"}
+					</summary>
+					{snapshot && this.budgetControl(snapshot)}
+					{this.deliveryControl()}
+				</details>
 			</>
 		);
 	}

@@ -193,7 +193,7 @@ export function TrainingControls() {
 	return (
 		<section className="learning-preferences training-history" aria-label="Interactive training">
 			<div className="learning-setting-row">
-				<h4>Interactive training</h4>
+				<h3>Interactive training</h3>
 				<button
 					type="button"
 					className="settings-button learning-refresh"
