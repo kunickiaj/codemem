@@ -1293,6 +1293,29 @@ function testRecipientFocusedRecipientActionsAndDialog() {
 		expect(document.body.textContent).not.toContain("Add projects only adds");
 	});
 
+	it("preserves an unsaved Team name across Sharing navigation and a background update", () => {
+		mount();
+		const trigger = [...visiblePanel().querySelectorAll("button")].find(
+			(button) => button.textContent === "Team settings",
+		);
+		if (!trigger) throw new Error("Team settings trigger missing");
+		act(() => trigger.click());
+		const input = document.querySelector<HTMLInputElement>("#recipient-policy-team-settings-name");
+		if (!input) throw new Error("Team name input missing");
+		act(() => {
+			input.value = "Unsaved name";
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+
+		act(() => requestSharingNavigation("identities"));
+		expect(tab("Identities").getAttribute("aria-selected")).toBe("true");
+		mount(intent(), { teamSetupUnavailable: true });
+		act(() => requestSharingNavigation("teams"));
+
+		expect(document.getElementById("recipient-policy-team-settings-name")).toBe(input);
+		expect(input.value).toBe("Unsaved name");
+	});
+
 	it("opens a narrow focused Team settings dialog with the current name and restores focus", async () => {
 		const renameTeam = vi.fn().mockResolvedValue({
 			version: 1,
