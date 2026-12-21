@@ -1,10 +1,12 @@
 import { lstat, readFile, readlink, realpath } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
+import { gitLayout } from "./git-layout.js";
 import {
 	absent,
 	declaredVersion,
 	gitIdentity,
+	gitInputs,
 	manifest,
 	matchesCheckoutRange,
 	regularFile,
@@ -79,13 +81,12 @@ async function installation({ root, member }: Layout) {
 }
 
 function watchList({ root, member, directory }: Layout, target: string) {
-	const git = join(root, ".git");
+	const git = gitLayout(root);
+	if (!git) return null;
 	const modules = join(member, "node_modules");
 	const paths = new Set([
 		root,
-		git,
-		join(git, "HEAD"),
-		join(git, "config"),
+		...gitInputs(git),
 		join(root, "package.json"),
 		join(root, "pnpm-workspace.yaml"),
 		join(member, "package.json"),
@@ -93,11 +94,7 @@ function watchList({ root, member, directory }: Layout, target: string) {
 		join(modules, "vitest"),
 		join(target, "package.json"),
 	]);
-	const excluded = new Set([
-		join(git, "commondir"),
-		join(git, "config.worktree"),
-		join(modules, ".git"),
-	]);
+	const excluded = new Set([join(modules, ".git")]);
 	for (let cwd = directory; cwd !== root; cwd = dirname(cwd)) {
 		if (paths.size + excluded.size >= 64) return null;
 		paths.add(cwd);
@@ -113,7 +110,7 @@ function watchList({ root, member, directory }: Layout, target: string) {
 		excluded.add(join(cwd, ".git"));
 	}
 	if (paths.size + excluded.size > 64) return null;
-	return { inputs: { directory, paths: [...paths, ...excluded] }, excluded: [...excluded] };
+	return { git, inputs: { directory, paths: [...paths, ...excluded] }, excluded: [...excluded] };
 }
 
 async function versionFor(layout: Layout, target: string, signal: AbortSignal) {
@@ -157,7 +154,7 @@ export async function workspaceVitestCheckout(
 			if (!(await Promise.all(excluded.map(absent))).every(Boolean)) return null;
 			const version = await versionFor(layout, target, attempt);
 			if (!version) return null;
-			const repositoryIdentity = await gitIdentity(root, attempt);
+			const repositoryIdentity = await gitIdentity(root, attempt, watch.git);
 			if (!repositoryIdentity || attempt.aborted) return null;
 			return { repositoryIdentity, version };
 		} catch {

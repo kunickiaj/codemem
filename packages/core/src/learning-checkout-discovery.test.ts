@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+	cpSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -11,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { readLaunchHistory } from "./learning-branch-snapshots.js";
 import { directVitestCheckout, matchesCheckoutRange } from "./learning-checkout-discovery.js";
 import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
 import { resolveGitRepositoryIdentity } from "./project.js";
@@ -63,6 +65,50 @@ function register(config = "", marker?: string) {
 	if (!registration) throw new Error("Missing nested checkout");
 	return registration;
 }
+
+it.each(["", '[remote "origin"]\nurl = https://example.invalid/team/repo.git\n'])(
+	"uses shared configuration and private HEAD in a real linked checkout: %s",
+	async (origin) => {
+		const main = register(origin + '[branch "topic"]\nmerge = refs/heads/topic\n'.repeat(2400));
+		const linked = join(parent, "other");
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-C", root, ...args], {
+				env: { PATH: process.env.PATH, HOME: parent, GIT_CONFIG_NOSYSTEM: "1" },
+			});
+		git(
+			"-c",
+			"user.name=Fixture",
+			"-c",
+			"user.email=test@example.invalid",
+			"commit",
+			"--allow-empty",
+			"-m",
+			"initial",
+		);
+		git("worktree", "add", "-q", "-b", "linked", linked);
+		cpSync(join(root, "package.json"), join(linked, "package.json"));
+		cpSync(join(root, "node_modules"), join(linked, "node_modules"), { recursive: true });
+		const registration = directVitestCheckout(linked, linked);
+		const expected = { repositoryIdentity: resolveGitRepositoryIdentity(cwd)?.identity, version };
+		const signal = new AbortController().signal;
+		expect(await main.discover(signal)).toEqual(expected);
+		expect(await registration?.discover(signal)).toEqual(expected);
+		const history = await readLaunchHistory(linked, expected.repositoryIdentity ?? "", signal);
+		expect(history?.branch).toBe("linked");
+		git("config", "remote.origin.promisor", "true");
+		expect(await readLaunchHistory(linked, expected.repositoryIdentity ?? "", signal)).toBeNull();
+		git("config", "--unset", "remote.origin.promisor");
+		git("config", "extensions.worktreeConfig", "true");
+		const checkout = origin ? linked : root;
+		git("-C", checkout, "config", "--worktree", "core.worktree", "..");
+		expect(await registration?.discover(signal)).toBeNull();
+		rmSync(join(root, ".git", ...(origin ? ["worktrees", "other"] : []), "config.worktree"));
+		expect(await registration?.discover(signal)).toEqual(expected);
+		expect(registration?.inputs.paths).toContain(join(root, ".git", "worktrees", "other", "HEAD"));
+		writeFileSync(join(root, ".git", "worktrees", "other", "gitdir"), join(root, ".git"));
+		expect(await registration?.discover(signal)).toBeNull();
+	},
+);
 
 it("declines a root pnpm workspace even with a direct installation", async () => {
 	const registration = register();

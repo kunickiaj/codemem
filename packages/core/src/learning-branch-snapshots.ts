@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { parseDocument } from "yaml";
+import { gitLayout } from "./git-layout.js";
 import { absent, gitIdentity } from "./learning-checkout-discovery.js";
 import type { BranchHistory } from "./learning-comparison-verification.js";
 import { nodePin, nodePinFiles } from "./learning-node-pin.js";
@@ -81,23 +82,26 @@ type Git = ReturnType<typeof localGit>;
 async function pinned(pin: Pin, git: Git) {
 	const { root, repository, branch, head, signal } = pin;
 	if (!branch || !repository || !oid.test(head) || (await realpath(root)) !== root) return false;
-	const directory = join(root, ".git");
-	if ((await realpath(directory)) !== directory) return false;
-	for (const file of ["commondir", "config.worktree", "objects/info/alternates", "shallow"]) {
-		if (!(await absent(join(directory, file)))) return false;
+	const layout = gitLayout(root);
+	if (!layout || (await gitIdentity(root, signal, layout)) !== repository) return false;
+	for (const file of ["objects/info/alternates", "shallow"]) {
+		if (!(await absent(join(layout.commonDir, file)))) return false;
 	}
-	if ((await gitIdentity(root, signal)) !== repository) return false;
 	// Older Git lacks --no-lazy-fetch. Exclude promisor repositories before
 	// reading objects and deny every transport even if the config changes.
-	const keys = await git("config", "--local", "--no-includes", "--null", "--name-only", "--list");
-	if (
-		keys
-			.split("\0")
-			.some((key) =>
-				/^(?:extensions\.partialclone|remote\..+\.(?:promisor|partialclonefilter))$/i.test(key),
-			)
-	)
-		return false;
+	const keys = await git(
+		"config",
+		"--local",
+		"--no-includes",
+		"--null",
+		"--name-only",
+		"--get-regexp",
+		"^(extensions\\.partialclone|remote\\..+\\.(promisor|partialclonefilter))$",
+	).catch((error) => {
+		if (error.code === 1 && !error.stdout?.length && !error.stderr?.length) return "";
+		throw error;
+	});
+	if (keys) return false;
 	if ((await git("symbolic-ref", "--quiet", "HEAD")) !== `refs/heads/${branch}\n`) return false;
 	return (await git("rev-parse", "--verify", "HEAD")) === `${head}\n`;
 }

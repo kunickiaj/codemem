@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 // packages/core/src/hook-transcript.ts
 var MAX_HOOK_TRANSCRIPT_BYTES = 16777216;
@@ -218,6 +218,55 @@ function extractHookTranscriptWithOutcome(transcriptPath, options) {
 	};
 	return readTranscript(resolved.path, options);
 }
+// packages/core/src/git-layout.ts
+function resolveProjectRoot(cwd) {
+	let current = resolve(cwd);
+	while (true) {
+		if (existsSync(join(current, ".git"))) return current;
+		const parent = dirname(current);
+		if (parent === current) return null;
+		current = parent;
+	}
+}
+function markerText(path) {
+	const file = lstatSync(path);
+	if (!file.isFile() || file.size > 16384) return null;
+	return readFileSync(path, "utf8").trimEnd();
+}
+function privateDirectory(root, marker) {
+	const file = lstatSync(marker);
+	if (file.isDirectory()) return marker;
+	if (file.isSymbolicLink() && statSync(marker).isDirectory()) return realpathSync(marker);
+	const target = markerText(marker)?.match(/^gitdir:\s*([^\r\n]+)$/)?.[1];
+	return target ? resolve(root, target) : null;
+}
+/** Resolve an exact root. A gitfile alone can also mean a submodule or separate git directory. */
+function gitLayout(root) {
+	try {
+		const marker = join(root, ".git");
+		const gitDir = privateDirectory(root, marker);
+		if (!gitDir) return null;
+		const pointer = join(gitDir, "commondir");
+		const linked = !!lstatSync(pointer, { throwIfNoEntry: false });
+		const target = linked ? markerText(pointer) : void 0;
+		if (linked && !target) return null;
+		const commonDir = target ? resolve(gitDir, target) : gitDir;
+		return {
+			root,
+			marker,
+			gitDir,
+			commonDir,
+			linked,
+			projectRoot: linked && basename(commonDir) === ".git" ? dirname(commonDir) : root
+		};
+	} catch {
+		return null;
+	}
+}
+function findGitAnchor(cwd) {
+	const root = resolveProjectRoot(cwd);
+	return root ? gitLayout(root)?.projectRoot ?? root : null;
+}
 // packages/core/src/project.ts
 function normalizePathLike(value) {
 	return value.trim().replaceAll("\\", "/").replace(/\/+$/u, "") || value.trim();
@@ -246,46 +295,6 @@ function projectBasename(value) {
 	if (!normalized) return "";
 	const parts = normalized.split("/");
 	return parts[parts.length - 1] ?? "";
-}
-function findGitAnchor(startCwd) {
-	let current = resolve(startCwd);
-	while (true) {
-		const gitPath = resolve(current, ".git");
-		if (existsSync(gitPath)) {
-			const gitDirectory = gitDirectoryFromMarker(current, gitPath);
-			if (!gitDirectory) return current;
-			const layout = gitDirectoryLayout(gitDirectory);
-			return layout.isLinkedWorktree && basename(layout.commonDirectory) === ".git" ? dirname(layout.commonDirectory) : current;
-		}
-		const parent = dirname(current);
-		if (parent === current) return null;
-		current = parent;
-	}
-}
-function gitDirectoryFromMarker(repositoryRoot, gitPath) {
-	try {
-		const pathInfo = lstatSync(gitPath);
-		if (pathInfo.isDirectory()) return gitPath;
-		if (pathInfo.isSymbolicLink() && statSync(gitPath).isDirectory()) return realpathSync(gitPath);
-		const text = readFileSync(gitPath, "utf8").trim();
-		if (!text.startsWith("gitdir:")) return null;
-		return resolve(repositoryRoot, text.slice(7).trim());
-	} catch {
-		return null;
-	}
-}
-function gitDirectoryLayout(gitDirectory) {
-	try {
-		const marker = readFileSync(resolve(gitDirectory, "commondir"), "utf8").trim();
-		if (marker) return {
-			commonDirectory: resolve(gitDirectory, marker),
-			isLinkedWorktree: true
-		};
-	} catch {}
-	return {
-		commonDirectory: gitDirectory,
-		isLinkedWorktree: false
-	};
 }
 /** Config files larger than this are asked about every time; a repository's is a few hundred bytes. */
 var MAX_REMEMBERED_CONFIG_CHARS = 65536;
@@ -373,32 +382,21 @@ function originRemote(commonDirectory, gitDirectory, repositoryRoot) {
 }
 /** Resolve a location-independent identity for a live Git repository or linked worktree. */
 function resolveGitRepositoryIdentity(cwd) {
-	let current = resolve(cwd);
-	while (true) {
-		const gitPath = resolve(current, ".git");
-		if (existsSync(gitPath)) {
-			const gitDirectory = gitDirectoryFromMarker(current, gitPath);
-			if (!gitDirectory) return null;
-			const layout = gitDirectoryLayout(gitDirectory);
-			const { commonDirectory } = layout;
-			const normalizedCommonDirectory = normalizePathLike(commonDirectory);
-			const root = layout.isLinkedWorktree && basename(normalizedCommonDirectory) === ".git" ? dirname(commonDirectory) : current;
-			const remote = originRemote(commonDirectory, gitDirectory, root);
-			if (remote) return {
-				identity: remote,
-				root,
-				source: "git_remote"
-			};
-			return {
-				identity: normalizedCommonDirectory,
-				root,
-				source: "git_common_dir"
-			};
-		}
-		const parent = dirname(current);
-		if (parent === current) return null;
-		current = parent;
-	}
+	const checkout = resolveProjectRoot(cwd);
+	const layout = checkout && gitLayout(checkout);
+	if (!layout) return null;
+	const { commonDir, gitDir, projectRoot: root } = layout;
+	const remote = originRemote(commonDir, gitDir, root);
+	if (remote) return {
+		identity: remote,
+		root,
+		source: "git_remote"
+	};
+	return {
+		identity: normalizePathLike(commonDir),
+		root,
+		source: "git_common_dir"
+	};
 }
 /** The Project name capture gives a repository: its remote's last path segment without `.git`. */
 function projectNameFromRemote(remote) {

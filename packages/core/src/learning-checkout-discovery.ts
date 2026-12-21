@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { lstat, readFile, realpath } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { gitLayout } from "./git-layout.js";
 import { normalizePathLike, normalizeRemoteIdentity } from "./project.js";
 
 // Tags, partial versions, prereleases and compound ranges provide no evidence.
@@ -54,15 +55,68 @@ export async function absent(path: string) {
 	}
 }
 
-export async function gitIdentity(root: string, signal: AbortSignal) {
-	const git = join(root, ".git");
-	const config = join(git, "config");
-	if (!(await regularFile(config)) || !(await regularFile(join(git, "HEAD")))) return null;
+type Layout = NonNullable<ReturnType<typeof gitLayout>>;
+
+export function gitInputs(layout: Layout) {
+	const { marker, gitDir, commonDir, linked } = layout;
+	const paths = [
+		marker,
+		join(gitDir, "HEAD"),
+		join(commonDir, "config"),
+		join(gitDir, "commondir"),
+		join(gitDir, "config.worktree"),
+	];
+	if (linked)
+		paths.push(
+			gitDir,
+			commonDir,
+			join(gitDir, "gitdir"),
+			join(commonDir, "config.worktree"),
+			join(commonDir, "commondir"),
+		);
+	return paths;
+}
+
+async function verifiedLayout({ marker, gitDir, commonDir, linked }: Layout) {
+	if ((await realpath(marker)) !== marker || !(await absent(join(gitDir, "config.worktree"))))
+		return false;
+	if (!linked) return gitDir === marker && (await absent(join(gitDir, "commondir")));
+	if (dirname(gitDir) !== join(commonDir, "worktrees") || !(await regularFile(marker)))
+		return false;
+	if ((await realpath(commonDir)) !== commonDir || (await realpath(gitDir)) !== gitDir)
+		return false;
+	if (
+		!(await absent(join(commonDir, "commondir"))) ||
+		!(await absent(join(commonDir, "config.worktree")))
+	)
+		return false;
+	const backlink = join(gitDir, "gitdir");
+	if (!(await regularFile(backlink)) || !(await regularFile(join(gitDir, "commondir"))))
+		return false;
+	return resolve(gitDir, (await readFile(backlink, "utf8")).trimEnd()) === marker;
+}
+
+export async function gitIdentity(root: string, signal: AbortSignal, layout = gitLayout(root)) {
+	if (!layout || !isDeepStrictEqual(layout, gitLayout(root)) || !(await verifiedLayout(layout)))
+		return null;
+	const config = join(layout.commonDir, "config");
+	const file = await lstat(config);
+	if (!file.isFile() || file.size > 8 * 1024 * 1024 || (await realpath(config)) !== config)
+		return null;
+	if (!(await regularFile(join(layout.gitDir, "HEAD")))) return null;
 	// Let Git parse quoting and section syntax. Includes introduce dependencies
 	// outside the registered watch list, even when they happen to be inactive.
 	const { stdout } = await promisify(execFile)(
 		"git",
-		["config", "--no-includes", "--file", config, "--null", "--list"],
+		[
+			"config",
+			"--no-includes",
+			"--file",
+			config,
+			"--null",
+			"--get-regexp",
+			"^(include(if)?\\.|core\\.(bare|worktree)$|remote\\.origin\\.url$)",
+		],
 		{
 			env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
 			signal,
@@ -70,11 +124,16 @@ export async function gitIdentity(root: string, signal: AbortSignal) {
 			maxBuffer: MAX_BYTES,
 			encoding: "utf8",
 		},
-	);
-	return configuredIdentity(root, stdout);
+	).catch((error) => {
+		// Git returns 1 for a valid configuration with no matching keys.
+		if (error.code === 1 && !error.stderr && !error.stdout) return { stdout: "" };
+		throw error;
+	});
+	if (!isDeepStrictEqual(layout, gitLayout(root)) || !(await verifiedLayout(layout))) return null;
+	return configuredIdentity(layout, stdout);
 }
 
-function configuredIdentity(root: string, stdout: string) {
+function configuredIdentity(layout: Layout, stdout: string) {
 	const origins: string[] = [];
 	for (const entry of stdout.split("\0")) {
 		const [key = "", value, extra] = entry.split("\n", 3);
@@ -85,9 +144,9 @@ function configuredIdentity(root: string, stdout: string) {
 		if (!value || extra !== undefined) return null;
 		origins.push(value);
 	}
-	if (!origins.length) return normalizePathLike(join(root, ".git"));
+	if (!origins.length) return normalizePathLike(layout.commonDir);
 	if (origins.length !== 1) return null;
-	return normalizeRemoteIdentity(origins[0] ?? "", root);
+	return normalizeRemoteIdentity(origins[0] ?? "", layout.projectRoot);
 }
 
 export function declaredVersion(project: Record<string, unknown>) {
@@ -115,31 +174,16 @@ async function installedVersion(projectFile: string, toolFile: string, signal: A
 	return matchesCheckoutRange(declaredVersion(project), version) ? version : null;
 }
 
-// Registration comes from the host, never a retrieval request. Only a plain
-// Git root with a direct installation is supported. Watch absent overrides too.
+// Registration comes from the host, never a retrieval request. Watch absent overrides too.
 export function directVitestCheckout(root: string, directory: string) {
-	const git = join(root, ".git");
+	const layout = gitLayout(root);
+	if (!layout) return null;
 	const modules = join(root, "node_modules");
 	const tool = join(modules, "vitest");
 	const projectFile = join(root, "package.json");
 	const toolFile = join(tool, "package.json");
-	const excluded = [
-		join(git, "commondir"),
-		join(git, "config.worktree"),
-		join(root, "pnpm-workspace.yaml"),
-		join(modules, ".git"),
-		join(tool, ".git"),
-	];
-	const paths = [
-		root,
-		git,
-		join(git, "config"),
-		join(git, "HEAD"),
-		modules,
-		tool,
-		projectFile,
-		toolFile,
-	];
+	const excluded = [join(root, "pnpm-workspace.yaml"), join(modules, ".git"), join(tool, ".git")];
+	const paths = [root, ...gitInputs(layout), modules, tool, projectFile, toolFile];
 	for (let cwd = directory; cwd !== root; cwd = dirname(cwd)) {
 		if (dirname(cwd) === cwd || paths.length + excluded.length + 5 > 64) return null;
 		paths.push(cwd);
@@ -153,7 +197,7 @@ export function directVitestCheckout(root: string, directory: string) {
 			if (!(await Promise.all(excluded.map(absent))).every(Boolean)) return null;
 			const version = await installedVersion(projectFile, toolFile, signal);
 			if (!version) return null;
-			const repositoryIdentity = await gitIdentity(root, signal);
+			const repositoryIdentity = await gitIdentity(root, signal, layout);
 			if (!repositoryIdentity || signal.aborted) return null;
 			return { repositoryIdentity, version };
 		} catch {

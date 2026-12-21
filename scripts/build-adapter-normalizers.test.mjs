@@ -28,7 +28,7 @@ async function withGeneratedArtifacts(run) {
 
 test("generated normalizers have deterministic checked-in bytes", async () => {
 	await withGeneratedArtifacts(async (directory) => {
-		for (const relativePath of Object.values(targets)) {
+		for (const relativePath of [...Object.values(targets), "packages/opencode-plugin/.opencode/lib/git-layout.mjs"]) {
 			const [generated, checkedIn] = await Promise.all([
 				readFile(resolve(directory, relativePath)),
 				readFile(resolve(repoRoot, relativePath)),

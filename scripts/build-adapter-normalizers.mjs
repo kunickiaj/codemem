@@ -10,6 +10,10 @@ const defaultOutputRoot = repoRoot;
 
 const targets = [
 	{
+		entry: "packages/core/src/git-layout.ts",
+		output: "packages/opencode-plugin/.opencode/lib/git-layout.mjs",
+	},
+	{
 		entry: "packages/core/src/claude-hooks.ts",
 		output: "plugins/claude/scripts/codemem-normalizer.mjs",
 	},

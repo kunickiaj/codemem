@@ -1,6 +1,5 @@
 import { execFileSync, execSync, spawn as nodeSpawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
@@ -15,6 +14,7 @@ import {
   resolveUpgradeGuidance,
 } from "./compat.js";
 import { childEnvFor, envProjectFor } from "./env-project.js";
+import { findGitAnchor } from "./git-layout.mjs";
 import { V2_ADAPTER_DIAGNOSTICS } from "./host-contract.js";
 import {
   createMemoryToolExecutor,
@@ -2082,8 +2082,6 @@ const normalizeProjectLabel = (value) => {
   return cleaned;
 };
 
-const inferredProjectByCwd = new Map();
-
 const inferProjectFromCwd = (cwd) => {
   if (typeof cwd !== "string") {
     return null;
@@ -2092,44 +2090,7 @@ const inferProjectFromCwd = (cwd) => {
   if (!cleaned) {
     return null;
   }
-  if (inferredProjectByCwd.has(cleaned)) {
-    return inferredProjectByCwd.get(cleaned);
-  }
-
-  let current = cleaned;
-  while (true) {
-    const gitPath = `${current}/.git`;
-    if (existsSync(gitPath)) {
-      try {
-        const text = readFileSync(gitPath, "utf8").trim();
-        if (text.startsWith("gitdir:")) {
-          const normalized = resolve(current, text.slice("gitdir:".length).trim()).replaceAll(
-            "\\",
-            "/",
-          );
-          const worktreeMarker = "/.git/worktrees/";
-          const worktreeIndex = normalized.indexOf(worktreeMarker);
-          if (worktreeIndex >= 0) {
-            const inferred = normalizeProjectLabel(normalized.slice(0, worktreeIndex));
-            inferredProjectByCwd.set(cleaned, inferred);
-            return inferred;
-          }
-        }
-      } catch {
-        // .git is a directory in normal repos; fall through to cwd basename.
-      }
-      const inferred = normalizeProjectLabel(current);
-      inferredProjectByCwd.set(cleaned, inferred);
-      return inferred;
-    }
-    const parent = dirname(current);
-    if (parent === current) {
-      const inferred = normalizeProjectLabel(cleaned);
-      inferredProjectByCwd.set(cleaned, inferred);
-      return inferred;
-    }
-    current = parent;
-  }
+  return normalizeProjectLabel(findGitAnchor(cleaned) ?? cleaned);
 };
 
 const originProjectByCwd = new Map();
