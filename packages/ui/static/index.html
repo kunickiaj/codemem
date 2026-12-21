@@ -5192,19 +5192,6 @@
         outline-offset: 2px;
       }
 
-      @media (prefers-reduced-motion: reduce) {
-        .health-loading-icon,
-        .viewer-reconnect-spinner,
-        .feed-detail,
-        .feed-item.new-item {
-          animation: none;
-        }
-        *, *::before, *::after {
-          animation-duration: 0.01ms !important;
-          animation-iteration-count: 1 !important;
-          transition-duration: 0.01ms !important;
-        }
-      }
       .learning-review { overflow-wrap: anywhere; }
       .learning-placeholder-row {
         display: grid; align-content: center; min-height: 6.75rem;
@@ -5229,8 +5216,19 @@
       @keyframes learning-reveal { from { visibility: hidden; } to { visibility: visible; } }
       .learning-placeholder { animation: learning-reveal 1ms 150ms backwards; }
       @media (prefers-reduced-motion: reduce) {
+        .health-loading-icon,
+        .viewer-reconnect-spinner,
+        .feed-detail,
+        .feed-item.new-item {
+          animation: none;
+        }
         .learning-placeholder .project-inventory-skeleton-line, .learning-refresh[aria-busy="true"]::after {
           animation: none; opacity: 1;
+        }
+        *, *::before, *::after {
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
         }
       }
       .learning-review :is(h3, h4, p) { margin: 0; }
