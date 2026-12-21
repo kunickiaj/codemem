@@ -11,7 +11,7 @@ import {
 	formatReductionPercent,
 	formatTokenCount,
 } from "../../../lib/format";
-import type { CachedStatsPayload } from "../../../lib/state";
+import type { CachedStatsPayload, CachedUsagePayload } from "../../../lib/state";
 import { healthData, healthResourceIsStale, state } from "../../../lib/state";
 import { renderIcons, renderStatBlocks, renderText } from "../components";
 import type { StatItem } from "../types";
@@ -37,80 +37,67 @@ function appendRawEventStats(items: StatItem[], pending: number, sessions: numbe
 	}
 }
 
-export function renderStats() {
-	const statsGrid = document.getElementById("statsGrid");
-	const metaLine = document.getElementById("metaLine");
-	if (!statsGrid) return;
+function packStats(usage: CachedUsagePayload | null, project: string): StatItem[] {
+	if (!usage) return [];
+	const isFiltered = !!(project && usage.totals_filtered);
+	const packUsage = selectPackUsage(usage, isFiltered);
+	if (!packUsage) return [];
+	const globalPackUsage = isFiltered ? selectPackUsage(usage, false) : null;
 
-	const stats = healthData(state.healthStats);
-	const usagePayload = healthData(state.healthUsage, state.currentProject);
-	const raw = healthData(state.healthRawEvents);
-	const db = stats?.database;
-	const project = state.currentProject;
-	const totalsFiltered = usagePayload?.totals_filtered ?? null;
-	const isFiltered = !!(project && totalsFiltered);
-	const globalPackUsage = usagePayload ? selectPackUsage(usagePayload, false) : null;
-	const packUsage = usagePayload ? selectPackUsage(usagePayload, isFiltered) : null;
-	const rawSessions = raw?.sessions ?? 0;
-	const rawPending = raw?.pending ?? 0;
+	const globalLineRead = globalPackUsage
+		? `\nGlobal: ${globalPackUsage.total_tokens_read.toLocaleString()} estimated injected`
+		: "";
+	const globalLineSaved = globalPackUsage
+		? `\nGlobal: ${globalPackUsage.total_tokens_saved.toLocaleString()} estimated saved`
+		: "";
 
-	const globalLineRead =
-		isFiltered && globalPackUsage
-			? `\nGlobal: ${globalPackUsage.total_tokens_read.toLocaleString()} estimated injected`
-			: "";
-	const globalLineSaved =
-		isFiltered && globalPackUsage
-			? `\nGlobal: ${globalPackUsage.total_tokens_saved.toLocaleString()} estimated saved`
-			: "";
-
-	const items: StatItem[] = [
+	return [
 		{
 			label: isFiltered ? "Savings (project)" : "Savings",
-			value: packUsage ? formatTokenCount(packUsage.total_tokens_saved) : "n/a",
-			tooltip: packUsage
-				? `Estimated tokens saved by reusing compressed memories: ${packUsage.total_tokens_saved.toLocaleString()}${globalLineSaved}`
-				: "Usage data is unavailable",
+			value: formatTokenCount(packUsage.total_tokens_saved),
+			tooltip: `Estimated tokens saved by reusing compressed memories: ${packUsage.total_tokens_saved.toLocaleString()}${globalLineSaved}`,
 			icon: "trending-up",
 		},
 		{
 			label: isFiltered ? "Injected (project)" : "Injected",
-			value: packUsage ? formatTokenCount(packUsage.total_tokens_read) : "n/a",
-			tooltip: packUsage
-				? `Estimated tokens injected into context (pack size): ${packUsage.total_tokens_read.toLocaleString()}${globalLineRead}`
-				: "Usage data is unavailable",
+			value: formatTokenCount(packUsage.total_tokens_read),
+			tooltip: `Estimated tokens injected into context (pack size): ${packUsage.total_tokens_read.toLocaleString()}${globalLineRead}`,
 			icon: "book-open",
 		},
 		{
 			label: isFiltered ? "Reduction (project)" : "Reduction",
-			value: packUsage
-				? formatReductionPercent(packUsage.total_tokens_saved, packUsage.total_tokens_read)
-				: "n/a",
-			tooltip: packUsage
-				? `Estimated percent reduction from reuse. Factor: ${formatMultiplier(packUsage.total_tokens_saved, packUsage.total_tokens_read)}.${globalLineRead}${globalLineSaved}`
-				: "Usage data is unavailable",
+			value: formatReductionPercent(packUsage.total_tokens_saved, packUsage.total_tokens_read),
+			tooltip: `Estimated percent reduction from reuse. Factor: ${formatMultiplier(packUsage.total_tokens_saved, packUsage.total_tokens_read)}.${globalLineRead}${globalLineSaved}`,
 			icon: "percent",
 		},
-		{
-			label: isFiltered ? "Work investment (project)" : "Work investment",
-			value: "n/a",
-			tooltip: "Work-investment data is unavailable",
-			icon: "pencil",
-		},
-		{ label: "Active memories", value: db?.active_memory_items ?? "n/a", icon: "check-circle" },
-		{
-			label: "Embedding coverage",
-			value: db ? formatPercent(db.vector_coverage) : "n/a",
-			tooltip: "Share of active memories with embeddings",
-			icon: "layers",
-		},
-		{
-			label: "Tag coverage",
-			value: db ? formatPercent(db.tags_coverage) : "n/a",
-			tooltip: "Share of active memories with tags",
-			icon: "tag",
-		},
 	];
-	if (raw) appendRawEventStats(items, rawPending, rawSessions);
+}
+
+export function renderStats() {
+	const statsGrid = document.getElementById("statsGrid");
+	const metaLine = document.getElementById("metaLine");
+	if (!statsGrid) return;
+	const db = healthData(state.healthStats)?.database;
+	const raw = healthData(state.healthRawEvents);
+	const project = state.currentProject;
+	const items = packStats(healthData(state.healthUsage, project), project);
+	if (db)
+		items.push(
+			{ label: "Active memories", value: db.active_memory_items, icon: "check-circle" },
+			{
+				label: "Embedding coverage",
+				value: formatPercent(db.vector_coverage),
+				tooltip: "Share of active memories with embeddings",
+				icon: "layers",
+			},
+			{
+				label: "Tag coverage",
+				value: formatPercent(db.tags_coverage),
+				tooltip: "Share of active memories with tags",
+				icon: "tag",
+			},
+		);
+	if (raw) appendRawEventStats(items, raw.pending ?? 0, raw.sessions ?? 0);
 
 	renderStatBlocks(statsGrid, items);
 

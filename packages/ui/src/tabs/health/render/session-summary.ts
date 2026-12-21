@@ -17,7 +17,13 @@ export function renderSessionSummary() {
 	const sessionPayload = healthData(state.healthSession, state.currentProject);
 	const { latestPack, packCount, packLine } = summarizePacks(usagePayload);
 	const lastPackAt = latestPack?.created_at || "";
-	const lastPackLine = lastPackAt ? `Last pack: ${formatTimestamp(lastPackAt)}` : "";
+	let lastPackLine = lastPackAt ? `Last pack: ${formatTimestamp(lastPackAt)}` : "";
+	if (!latestPack && packCount !== null) {
+		lastPackLine =
+			packCount > 0
+				? "Last pack details unavailable"
+				: "Size and savings appear after the first pack.";
+	}
 	const scopeLabel = state.currentProject ? "Project" : "All projects";
 	const sessionLine = summarizeStoredItems(sessionPayload, state.healthSession.status === "failed");
 	const items = buildSessionItems(latestPack, packCount);
@@ -40,10 +46,11 @@ function summarizePacks(usagePayload: CachedUsagePayload | null): {
 	}
 	const events: UsageEvent[] = usagePayload.events;
 	const packCount = events.find((event) => event.event === "pack")?.count ?? 0;
+	const unit = packCount === 1 ? "pack" : "packs";
 	return {
 		latestPack: usagePayload.recent_packs[0] ?? null,
 		packCount,
-		packLine: packCount ? `${packCount} packs` : "No packs yet",
+		packLine: packCount ? `${packCount} ${unit}` : "No packs yet",
 	};
 }
 
@@ -66,36 +73,37 @@ function buildSessionItems(
 	latestPack: RecentPack | null | undefined,
 	packCount: number | null,
 ): StatItem[] {
-	const latestPackMeta = latestPack?.metadata_json || {};
-	const packTokens = latestPack?.tokens_read ?? 0;
-	const savedTokens = latestPack?.tokens_saved ?? 0;
+	const totals: StatItem[] =
+		packCount === null ? [] : [{ label: "Packs", value: packCount, icon: "archive" }];
+	if (!latestPack) return totals;
+	const latestPackMeta = latestPack.metadata_json || {};
+	const packTokens = latestPack.tokens_read ?? 0;
+	const savedTokens = latestPack.tokens_saved ?? 0;
 	const dedupedCount = latestPackMeta.exact_duplicates_collapsed ?? 0;
 	const reductionPercent = formatReductionPercent(savedTokens, packTokens);
-	let dedupeValue = "n/a";
-	if (latestPack) dedupeValue = latestPackMeta.exact_dedupe_enabled ? "On" : "Off";
 	return [
 		{
 			label: "Last pack savings",
-			value: latestPack ? `${formatTokenCount(savedTokens)} (${reductionPercent})` : "n/a",
-			tooltip: latestPack ? `Estimate: ${savedTokens.toLocaleString()} saved` : undefined,
+			value: `${formatTokenCount(savedTokens)} (${reductionPercent})`,
+			tooltip: `Estimate: ${savedTokens.toLocaleString()} saved`,
 			icon: "trending-up",
 		},
 		{
 			label: "Last pack size",
-			value: latestPack ? formatTokenCount(packTokens) : "n/a",
-			tooltip: latestPack ? `Estimate: ${packTokens.toLocaleString()} injected` : undefined,
+			value: formatTokenCount(packTokens),
+			tooltip: `Estimate: ${packTokens.toLocaleString()} injected`,
 			icon: "package",
 		},
 		{
 			label: "Last pack deduped",
-			value: latestPack ? dedupedCount.toLocaleString() : "n/a",
+			value: dedupedCount.toLocaleString(),
 			icon: "copy-check",
 		},
 		{
 			label: "Exact dedupe",
-			value: dedupeValue,
+			value: latestPackMeta.exact_dedupe_enabled ? "On" : "Off",
 			icon: "shield-check",
 		},
-		{ label: "Packs", value: packCount ?? "n/a", icon: "archive" },
+		...totals,
 	];
 }
