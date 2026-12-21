@@ -1003,6 +1003,57 @@ describe("OpenCode 2 checkout provider", () => {
 	});
 });
 
+it("checks inbox ownership off the prompt path and invalidates on moves, deletion or ownership loss", async () => {
+	const fixture = makeContext([
+		capturePrompt("chat", "a", "/repo/worktree/nested"),
+		{ type: "session.moved", data: { sessionID: "moved" } },
+		{ type: "session.deleted", data: { sessionID: "deleted" } },
+	]);
+	const runtime = makeRuntime();
+	const pending = Promise.withResolvers<void>();
+	const invalidate = vi.fn();
+	const checked = vi.fn();
+	const prepare = vi.fn(async (id: string, owned: () => Promise<boolean>) => {
+		checked(id, await owned());
+		await pending.promise;
+	});
+	const start = vi.fn(() => ({ prepare, invalidate }));
+	const cleanup = await adapter.createOpenCodeV2Adapter({
+		viewerContextRecall: true,
+		createRuntime: async () => ({ ...runtime, registration: { start } }),
+	})(fixture.context);
+	try {
+		await vi.waitFor(() => expect(fixture.drained.value).toBe(true));
+		expect(start).toHaveBeenCalledWith(
+			expect.objectContaining({
+				directory: "/repo/worktree/nested",
+				root: "/repo/worktree",
+				canonical: "/repo",
+			}),
+			expect.any(AbortSignal),
+		);
+		expect(checked).toHaveBeenCalledWith("chat", true);
+		expect(fixture.context.session.get).toHaveBeenCalledWith(
+			{ sessionID: "chat" },
+			expect.anything(),
+		);
+		expect(invalidate).toHaveBeenCalledWith("moved");
+		expect(invalidate).toHaveBeenCalledWith("deleted");
+		await fixture.invokeContext({ sessionID: "chat", messages: [] });
+		expect(runtime.transformMessages).toHaveBeenCalledOnce();
+		fixture.context.session.get.mockResolvedValueOnce({
+			id: "chat",
+			projectID: "foreign",
+			location: fixture.context.location,
+		});
+		await fixture.invokeContext({ sessionID: "chat", messages: [] });
+		expect(invalidate).toHaveBeenCalledWith("chat");
+	} finally {
+		pending.resolve();
+		await cleanup();
+	}
+});
+
 describe("OpenCode 2 checkout shadow", () => {
 	it("retires setup when the host project changes even if the session follows it", async () => {
 		const fixture = makeContext();

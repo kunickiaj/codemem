@@ -5,7 +5,10 @@ async function releasePack(target, release, signal) {
     method: "POST",
     redirect: "error",
     cache: "no-store",
-    headers: { "Content-Type": "application/json", "X-Codemem-Pack": "release" },
+    headers: {
+      "Content-Type": "application/json", "X-Codemem-Pack": "release",
+      ...target.registration?.headers(release.session_id),
+    },
     body: JSON.stringify({ db_path: dbPath, identity_target: identityTarget, release }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]),
   });

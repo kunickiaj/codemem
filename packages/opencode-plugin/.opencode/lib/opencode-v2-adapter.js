@@ -681,6 +681,7 @@ const canCaptureSession = async (context, state, options, { sessionID, location 
     signal: state.abortController.signal,
     timeoutMs: options.eventTaskTimeoutMs,
   });
+  if (ownership !== "owned") state.sessions?.invalidate(sessionID);
   if (ownership === "unavailable" && state.active) {
     await reportDiagnosticWithinTimeout(state.runtime,
       V2_ADAPTER_DIAGNOSTICS.sessionOwnershipUnavailable,
@@ -807,6 +808,19 @@ const startCheckoutShadow = (context, signal, options, provider) => {
   return { event, sample, invalidate, stop };
 };
 
+function registerInbox(context, state, options, event) {
+  const { sessions } = state;
+  const sessionID = event?.data?.sessionID;
+  if (!sessions || !sessionID) return;
+  if (event.type === "session.deleted" || event.type === "session.moved") {
+    return sessions.invalidate(sessionID);
+  }
+  if (event.type !== "session.inbox.enqueued" || event.data.item?.type !== "user") return;
+  const request = { signal: state.abortController.signal, timeoutMs: options.eventTaskTimeoutMs };
+  void sessions.prepare(sessionID, () => ownsInbox(context, sessionID, event.location, request))
+    .catch(() => sessions.invalidate(sessionID));
+}
+
 const consumeEvents = async (context, state, options) => {
   const { runtime } = state;
   const signal = state.abortController.signal;
@@ -814,6 +828,7 @@ const consumeEvents = async (context, state, options) => {
   try {
     for await (const event of context.event.subscribe({ signal })) {
       if (signal.aborted) break;
+      registerInbox(context, state, options, event);
       state.shadow?.event(event).catch(() => {});
       await captureOwnedEvent(context, state, options, event);
     }
@@ -1161,6 +1176,8 @@ const activateAdapter = async (context, runtime, registrations, options) => {
       ? runtime
       : options;
     state.shadow = startCheckoutShadow(context, state.abortController.signal, options, shadowProvider);
+    const location = options.viewerContextRecall && checkoutLocation(context);
+    if (location) state.sessions = runtime.registration?.start(location, state.abortController.signal);
     registrations.push(await registerContextHook(context, state, options));
     const recall = supervisedChannel(runtime, options, state.abortController.signal);
     if (recall) {
@@ -1172,7 +1189,7 @@ const activateAdapter = async (context, runtime, registrations, options) => {
     registrations.push(await registerCaptureHook(context, state, options));
     registrations.push(...(await registerV2Tools(context, runtime, () => state.active)));
     if (options.viewerContextRecall) {
-      const feedback = await registerFeedback(context, state, checkoutLocation(context));
+      const feedback = await registerFeedback(context, state, location);
       if (feedback) registrations.push(feedback);
     }
     state.eventTask = consumeEvents(context, state, options);

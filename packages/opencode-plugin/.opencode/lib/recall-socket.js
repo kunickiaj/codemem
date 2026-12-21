@@ -43,7 +43,7 @@ function readReply(path, body, signal) {
       if (signal.aborted || socket.destroyed) return;
       try {
         const text = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-        if (typeof text === "string" && text.trim()) resolve(`[codemem context]\n${text}`);
+        if (typeof text === "string" && text.trim()) resolve(text);
       } catch {
         // A partial reply leaves the ordinary copy intact.
       }
@@ -59,9 +59,22 @@ async function requestRecall(path, { sessionID, attemptId, ordinaryDigest }, sig
     const body = JSON.stringify([sessionID, attemptId, ordinaryDigest]);
     if (Buffer.byteLength(body) > 2048) return;
     const reply = await readReply(path, body, signal);
-    if (!signal.aborted) return reply;
+    if (!signal.aborted && reply) return `[codemem context]\n${reply}`;
   } catch {
     // Missing or retired sockets are normal. Never log the path or the reply.
+  }
+}
+
+export async function requestRegistration(path, request) {
+  try {
+    if (!privateSocket(path)) return;
+    const body = JSON.stringify(request);
+    if (Buffer.byteLength(body) > 16384) return;
+    // Finish reading even after disposal so a late lease can still be revoked.
+    const reply = await readReply(path, body, AbortSignal.timeout(1000));
+    if (reply && /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(reply)) return reply;
+  } catch {
+    // Registration is optional. Do not log the path or lease.
   }
 }
 
