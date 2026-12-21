@@ -26,7 +26,8 @@ export function SyncHealthState({ label, state }: { label: string; state?: strin
 
 function summaryContext(health?: OverallSyncHealth | null): string {
 	if (!health) return "Refresh to check sync";
-	if (health.state === "disabled" || health.state === "no_peers") {
+	if (health.state === "no_peers") return "Pairing lets devices exchange memories.";
+	if (health.state === "disabled") {
 		return syncHealthSummary(health);
 	}
 	if (health.state === "needs_attention" && health.attention_count === 0)
@@ -51,7 +52,7 @@ export function SyncHealthSummary({
 	unavailable?: boolean;
 }) {
 	const current = unavailable ? null : health;
-	const showCounts = current && current.state !== "disabled";
+	const showCounts = current && current.state !== "disabled" && current.state !== "no_peers";
 	return (
 		<section
 			className="sync-health-summary"
@@ -83,12 +84,14 @@ export function SyncHealthSummary({
 					</dl>
 				) : null}
 			</div>
-			<div className="sync-health-coverage">
-				<span>Activity · Last 24h</span>
-				{current && current.stale_count > 0 ? (
-					<span>{current.stale_count.toLocaleString()} stale devices.</span>
-				) : null}
-			</div>
+			{showCounts ? (
+				<div className="sync-health-coverage">
+					<span>Activity · Last 24h</span>
+					{current && current.stale_count > 0 ? (
+						<span>{current.stale_count.toLocaleString()} stale devices.</span>
+					) : null}
+				</div>
+			) : null}
 		</section>
 	);
 }

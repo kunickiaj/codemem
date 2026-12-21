@@ -35,7 +35,9 @@ export function cleanupDiagnosticLabel(cleanup: SyncCleanupDiagnostics | undefin
 	return "Clear";
 }
 
-function activeSyncStatItems(input: {
+function syncStatItems(input: {
+	syncDisabled: boolean;
+	syncNoPeers: boolean;
 	daemonStateLabel: string;
 	lastPing: string | null;
 	lastSync: string | null;
@@ -43,14 +45,11 @@ function activeSyncStatItems(input: {
 	retentionDeleted: number;
 	retentionEnabled: boolean;
 	retentionLastRunAt: string | null;
-	syncNoPeers: boolean;
 }): SyncStatItem[] {
-	if (input.syncNoPeers) {
+	if (input.syncDisabled || input.syncNoPeers) {
 		return [
-			{ label: "State", value: "No peers" },
-			{ label: "Mode", value: "Ready to pair" },
+			{ label: "State", value: input.syncDisabled ? "Disabled" : "No peers" },
 			{ label: "Pending events", value: input.pending },
-			{ label: "Last sync", value: "Waiting for first peer" },
 		];
 	}
 	let retention = "Disabled";
@@ -85,7 +84,7 @@ export function renderSyncStatus() {
 	if (!status) {
 		renderSyncEmptyState(syncStatusGrid, diagnosticsLoadingState());
 		renderActionList(syncActions, []);
-		if (syncMeta) syncMeta.textContent = "Loading advanced sync diagnostics…";
+		if (syncMeta) syncMeta.textContent = "";
 		return;
 	}
 
@@ -118,23 +117,13 @@ export function renderSyncStatus() {
 	const peerCount = Object.keys(peers).length;
 	const syncNoPeers = !syncDisabled && peerCount === 0;
 	if (syncMeta) {
-		let parts: string[];
+		const parts: string[] = [];
 		if (syncDisabled) {
-			parts = [
-				"Advanced sync is off on this device",
-				"Turn on sync in Settings → Device Sync when you want pairing payloads, peer status, and recent attempt details here",
-			];
+			parts.push("Turn on sync in Settings → Device Sync.");
 		} else if (syncNoPeers) {
-			parts = [
-				"Advanced sync is ready but idle",
-				"Pair another device from Devices, then return here for live peer status and recent attempts",
-			];
+			parts.push("Pair another device from Devices.");
 		} else {
-			parts = [
-				`Advanced state: ${daemonStateLabel}`,
-				`Peers: ${peerCount}`,
-				lastSync ? `Last sync: ${formatAgeShort(secondsSince(lastSync))} ago` : "Last sync: never",
-			];
+			parts.push(`Peers: ${peerCount}`);
 		}
 		if (daemonState === "offline-peers") {
 			parts.push("All peers are currently offline; sync will resume automatically");
@@ -163,23 +152,17 @@ export function renderSyncStatus() {
 		syncMeta.textContent = parts.join(" · ");
 	}
 
-	const items: SyncStatItem[] = syncDisabled
-		? [
-				{ label: "State", value: "Disabled" },
-				{ label: "Mode", value: "Optional" },
-				{ label: "Pending events", value: pending },
-				{ label: "Last sync", value: "Not running" },
-			]
-		: activeSyncStatItems({
-				daemonStateLabel,
-				lastPing,
-				lastSync,
-				pending,
-				retentionDeleted,
-				retentionEnabled,
-				retentionLastRunAt,
-				syncNoPeers,
-			});
+	const items = syncStatItems({
+		syncDisabled,
+		syncNoPeers,
+		daemonStateLabel,
+		lastPing,
+		lastSync,
+		pending,
+		retentionDeleted,
+		retentionEnabled,
+		retentionLastRunAt,
+	});
 
 	if (!syncDisabled && !syncNoPeers && (syncError || pingError)) {
 		items.push({

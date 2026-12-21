@@ -62,10 +62,10 @@ function ActionContent(props: TeamSyncPanelProps) {
 	return (
 		<>
 			{hasAttentionItems ? <SectionHeading label="Needs attention" /> : null}
-			{primaryStatus.nextAction ? (
+			{primaryStatus.nextAction && primaryStatus.state !== "disabled" ? (
 				<div className="sync-action" data-primary-sync-state={primaryStatus.state}>
 					<div className="sync-action-text">
-						{primaryStatus.nextActionTitle ?? primaryStatus.badgeLabel}
+						{primaryStatus.nextActionTitle ?? actionTitle(primaryStatus)}
 						<span className="sync-action-guidance">{primaryStatus.nextAction}</span>
 					</div>
 				</div>
@@ -84,26 +84,16 @@ function ActionContent(props: TeamSyncPanelProps) {
 	);
 }
 
-function TeamActionsContent({ children }: { children?: ComponentChildren }) {
-	if (!children) return null;
-	return (
-		<>
-			<SectionHeading label="Add devices & teammates" />
-			{children}
-		</>
-	);
+function actionTitle(status: UiTeamSyncPrimaryStatus) {
+	if (status.state === "reachable" || status.state === "needs-attention") return null;
+	return status.badgeLabel;
 }
 
 export function TeamSyncPanel(props: TeamSyncPanelProps) {
-	// The Team status > Overview portal is intentionally NOT rendered here:
-	// its data is already surfaced by the header presence chip ("Online"
-	// / "Offline") and the "Needs attention" section above. See
-	// docs/plans/2026-04-23-sync-tab-redesign.md (Q3). Status summary props
-	// stay on the panel so the header chip derivation still works.
 	return (
 		<>
 			<ActionContent {...props} />
-			<TeamActionsContent>{props.children}</TeamActionsContent>
+			{props.children}
 		</>
 	);
 }

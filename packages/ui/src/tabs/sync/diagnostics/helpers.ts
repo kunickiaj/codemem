@@ -65,13 +65,9 @@ export function diagnosticsUnavailableState() {
 }
 
 export function noAttemptsState() {
-	const syncStatus = state.lastSyncStatus as { daemon_state?: string; enabled?: boolean } | null;
-	const syncDisabled = syncStatus?.daemon_state === "disabled" || syncStatus?.enabled === false;
 	return {
-		title: "No recent sync attempts yet.",
-		detail: syncDisabled
-			? "Turn on sync in Settings → Device Sync first. Recent attempts will appear here after this device can actually run sync work."
-			: "Trigger a sync pass or pair another device to generate activity here when you need low-level troubleshooting.",
+		title: "No recent sync attempts.",
+		detail: "",
 	};
 }
 

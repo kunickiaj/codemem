@@ -33,28 +33,6 @@ import {
 
 const TEAM_SYNC_ACTIONS_MOUNT_ID = "syncTeamActionsMount";
 
-export function renderTeamSyncPrimaryStatus(
-	badge: HTMLElement,
-	meta: HTMLElement,
-	primaryStatus: UiTeamSyncPrimaryStatus,
-) {
-	badge.hidden = false;
-	badge.textContent = primaryStatus.badgeLabel;
-	meta.textContent = primaryStatus.meta;
-	if (primaryStatus.state === "healthy") {
-		badge.className = "sync-online-badge";
-	} else if (
-		primaryStatus.state === "disabled" ||
-		primaryStatus.state === "pending-setup" ||
-		primaryStatus.state === "not-enrolled" ||
-		primaryStatus.state === "reachable"
-	) {
-		badge.className = "sync-online-badge sync-online-offline";
-	} else {
-		badge.className = "sync-online-badge sync-online-error";
-	}
-}
-
 function renderPrimaryActionOnly(actions: HTMLElement, primaryStatus: UiTeamSyncPrimaryStatus) {
 	const actionMount = document.createElement("div");
 	actionMount.id = TEAM_SYNC_ACTIONS_MOUNT_ID;
@@ -95,10 +73,9 @@ function renderUnconfiguredSetup(input: {
 }
 
 export function renderTeamSync() {
-	const meta = document.getElementById("syncTeamMeta");
 	const setupPanel = document.getElementById("syncSetupPanel");
 	const actions = document.getElementById("syncTeamActions");
-	if (!meta || !setupPanel || !actions) return;
+	if (!setupPanel || !actions) return;
 
 	renderAdminSetupDisclosure();
 	renderInvitePolicySelect();
@@ -112,7 +89,8 @@ export function renderTeamSync() {
 
 	const coordinator = state.lastSyncCoordinator;
 	const syncView = currentSyncView();
-	renderAdvancedSyncStatus(syncView.primaryStatus);
+	const primaryStatus = advancedStatus(syncView.primaryStatus);
+	renderAdvancedSyncStatus(primaryStatus);
 	const revealManualDeviceIdentityControls = () => {
 		const controls = document.getElementById("manualDeviceIdentityControls");
 		if (controls instanceof HTMLDetailsElement) controls.open = true;
@@ -200,20 +178,12 @@ export function renderTeamSync() {
 	};
 
 	const configured = Boolean(coordinator?.configured);
-	meta.title = configured ? String(coordinator.coordinator_url || "").trim() : "";
-
-	const onlineBadge = document.getElementById("syncOnlineBadge");
-	if (onlineBadge) {
-		renderTeamSyncPrimaryStatus(onlineBadge, meta, syncView.primaryStatus);
-	} else {
-		meta.textContent = syncView.primaryStatus.meta;
-	}
 
 	if (!configured) {
 		renderUnconfiguredSetup({
 			actions,
 			setupPanel,
-			primaryStatus: syncView.primaryStatus,
+			primaryStatus,
 		});
 		return;
 	}
@@ -263,9 +233,17 @@ export function renderTeamSync() {
 				focusAttentionTarget(item);
 			},
 			presenceStatus,
-			primaryStatus: syncView.primaryStatus,
+			primaryStatus,
 		}),
 	);
+}
+
+function advancedStatus(status: UiTeamSyncPrimaryStatus): UiTeamSyncPrimaryStatus {
+	if (status.state !== "reachable" || state.lastSyncStatus?.sync_health?.state !== "no_peers") {
+		return status;
+	}
+	// There are no directional checks to review yet. Diagnostics has its own pairing hint.
+	return { ...status, meta: "", nextAction: "Pair a device in Devices." };
 }
 
 function renderAdvancedSyncStatus(primaryStatus: UiTeamSyncPrimaryStatus) {

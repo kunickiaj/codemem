@@ -691,6 +691,37 @@ function SetupCardRemoval({
 	);
 }
 
+function SetupGuidance({
+	required,
+	recovery,
+	identityCount,
+	onNavigate,
+}: {
+	required: number;
+	recovery: string | null;
+	identityCount: number;
+	onNavigate: DevicesRendererOptions["onNavigate"];
+}) {
+	if (!required) return null;
+	return (
+		<>
+			{recovery ? <p className="small">{recovery}</p> : null}
+			{identityCount === 0 ? (
+				<div>
+					<p>No active Identity is available. Create or restore an Identity before setup.</p>
+					<button
+						className="settings-button"
+						onClick={() => onNavigate?.("advanced_sync")}
+						type="button"
+					>
+						Open Identity administration
+					</button>
+				</div>
+			) : null}
+		</>
+	);
+}
+
 function SetupWorkflow({
 	intent,
 	inventory,
@@ -879,9 +910,17 @@ function SetupWorkflow({
 
 	const setupRequired = items.filter((item) => item.state === "setup_required");
 	if (items.length === 0) return null;
+	const gate = deviceIdentitySetupGate(inventory, identityAccess(options));
+	const setupBlocked = gate.blocked || mutationsBlocked;
 	return (
 		<>
 			{errorMessage ? <p role="alert">{errorMessage}</p> : null}
+			<SetupGuidance
+				required={setupRequired.length}
+				recovery={gate.recovery}
+				identityCount={identities.length}
+				onNavigate={options.onNavigate}
+			/>
 			{setupRequired.length > 1 ? (
 				<div className="device-identity-setup-summary">
 					<strong>{setupRequired.length.toLocaleString()} devices need Identity setup</strong>
@@ -898,8 +937,6 @@ function SetupWorkflow({
 			<ul className="recipient-policy-sharing-grid recipient-policy-sharing-responsive-grid">
 				{items.map((item, index) => {
 					const choice = choices[item.deviceId];
-					const gate = deviceIdentitySetupGate(inventory, identityAccess(options));
-					const setupBlocked = gate.blocked || mutationsBlocked;
 					const titleId = `device-inventory-title-${index}`;
 					return (
 						<li key={item.deviceId}>
@@ -928,12 +965,6 @@ function SetupWorkflow({
 									<>
 										<fieldset>
 											<legend>Assign an existing Identity</legend>
-											{identities.length === 0 ? (
-												<p>
-													No active Identity is available. Create or restore an Identity before
-													setup.
-												</p>
-											) : null}
 											{setupRequired.length > 1 ? (
 												<label>
 													<input
@@ -974,19 +1005,8 @@ function SetupWorkflow({
 													setup.
 												</p>
 											) : null}
-											{gate.recovery ? <p className="small">{gate.recovery}</p> : null}
 										</fieldset>
 										<div className="device-identity-card-actions">
-											{identities.length === 0 ? (
-												<button
-													aria-label={`Open Identity administration for ${item.displayName}`}
-													className="settings-button"
-													onClick={() => options.onNavigate?.("advanced_sync")}
-													type="button"
-												>
-													Open Identity administration
-												</button>
-											) : null}
 											<button
 												aria-label={`Review this device: ${item.displayName}`}
 												className="settings-button"
@@ -1809,14 +1829,12 @@ function DeviceNameSyncState({
 
 function DeviceSyncCell({
 	device,
-	localName,
 	isLocal,
 	statusUnavailable,
 	feedback,
 	busy,
 }: {
 	device: DeviceProjection;
-	localName: string;
 	isLocal: boolean;
 	statusUnavailable: boolean;
 	feedback: DeviceSyncFeedback | null;
@@ -1838,14 +1856,6 @@ function DeviceSyncCell({
 			{refusal ? (
 				<span className="small device-sync-refusal" data-tone="warning">
 					{refusal.description}
-				</span>
-			) : null}
-			{!isLocal && !peer ? (
-				<span className="small">No sync connection recorded on {localName}.</span>
-			) : null}
-			{!isLocal && peer && !peer.paired ? (
-				<span className="small">
-					{device.displayName} has no confirmed pairing on {localName}.
 				</span>
 			) : null}
 			{feedback ? (
@@ -1903,7 +1913,6 @@ function DeviceRowStatusCells({
 			</td>
 			<DeviceSyncCell
 				device={device}
-				localName={localDeviceName(options)}
 				isLocal={directLocalDeviceId(options) === device.deviceId}
 				statusUnavailable={deviceSyncStatusUnavailable(device, options)}
 				feedback={feedback}
@@ -2176,20 +2185,24 @@ function DevicesSummaryBar({
 	unknownFallbackCount: number;
 }) {
 	const counts = deviceSummaryCounts(devices, unknownFallbackCount);
+	const hasDevices = devices.length + unknownFallbackCount > 0;
+	if (!hasDevices && !options.onNavigate) return null;
 	return (
 		<div className="devices-summary-bar">
-			<div className="devices-summary-counts">
-				{(["available", "offline", "unknown"] as const).map((availability) => (
-					<span key={availability}>
-						<PresencePip
-							aria-label={`${counts[availability]} ${availability}`}
-							size={6}
-							state={availabilityPipState(availability)}
-						/>
-						{counts[availability]} {availability}
-					</span>
-				))}
-			</div>
+			{hasDevices ? (
+				<div className="devices-summary-counts">
+					{(["available", "offline", "unknown"] as const).map((availability) => (
+						<span key={availability}>
+							<PresencePip
+								aria-label={`${counts[availability]} ${availability}`}
+								size={6}
+								state={availabilityPipState(availability)}
+							/>
+							{counts[availability]} {availability}
+						</span>
+					))}
+				</div>
+			) : null}
 			{options.onNavigate ? (
 				<button
 					className="settings-button"
@@ -2307,13 +2320,6 @@ function DevicesEmptyState({ onOpenPairing }: { onOpenPairing: PairingEntryHandl
 			<strong>No other devices</strong>
 			<div className="devices-empty-actions">
 				<button
-					className="settings-save"
-					onClick={(event) => onOpenPairing(event.currentTarget)}
-					type="button"
-				>
-					Pair a device
-				</button>
-				<button
 					className="settings-button"
 					onClick={(event) => onOpenPairing(event.currentTarget, { showExplanation: true })}
 					type="button"
@@ -2385,10 +2391,9 @@ function PairingPanel({
 			<div className="devices-pairing-reciprocal">
 				<h4>Complete pairing on the other device</h4>
 				<p className="small">
-					On this device, enable sync and restart the server, then run{" "}
-					<code>codemem sync pair --payload-only</code>. On the other device, open Devices → Pair a
-					device and accept this device’s payload. Each device must accept the other’s payload
-					before they can exchange memories.
+					On this device, enable sync and restart the server, then run the same pairing command. On
+					the other device, open Devices → Pair a device and accept this device’s payload. Each
+					device must accept the other’s payload before they can exchange memories.
 				</p>
 			</div>
 		</aside>

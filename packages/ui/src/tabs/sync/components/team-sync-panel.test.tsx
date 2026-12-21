@@ -51,16 +51,6 @@ describe("TeamSyncPanel primary status", () => {
 	const cases: Array<[string, Parameters<typeof deriveTeamSyncPrimaryStatus>[0], string, string]> =
 		[
 			[
-				"posted presence with sync disabled",
-				{
-					status: { enabled: false, daemon_state: "disabled" },
-					coordinator,
-					peers: [healthyPeer],
-				},
-				"Sync off",
-				"turn on sync",
-			],
-			[
 				"pending_setup",
 				{
 					status: { enabled: true, daemon_state: "ok" },
@@ -132,7 +122,11 @@ describe("TeamSyncPanel primary status", () => {
 	it.each(cases)("renders one concrete next action for %s", (_name, input, badge, action) => {
 		const root = renderPrimaryStatus(deriveTeamSyncPrimaryStatus(input));
 
-		expect(root.textContent).toContain(badge);
+		if (badge === "Not verified" || badge === "Needs attention") {
+			expect(root.textContent).not.toContain(badge);
+		} else {
+			expect(root.textContent).toContain(badge);
+		}
 		expect(root.textContent).toContain(action);
 		expect(root.querySelectorAll("[data-primary-sync-state]")).toHaveLength(1);
 		expect(root.textContent).not.toContain("No urgent team work");
