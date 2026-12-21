@@ -127,6 +127,17 @@ it("reviews plain text and sharing before sending exact UTF-16 offsets and refre
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
+it("restores the selected passage in the editor after Back, including after CRLF", async () => {
+	await open();
+	selectText();
+	replace("two days");
+	act(() => button("Review correction").click());
+	act(() => button("Back").click());
+	const field = document.querySelector<HTMLTextAreaElement>("#correctionBody");
+	expect(document.activeElement).toBe(field);
+	expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe("one day");
+});
+
 it("blocks invalid replacements and keeps private drafts on conflict without displaying server text", async () => {
 	await open("private");
 	replace("two days");
