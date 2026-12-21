@@ -13,18 +13,22 @@ afterEach(async () => {
 	await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
 });
 
-/** Delivers one event the way the runtime wires it, and returns the body the viewer received. */
+/**
+ * Delivers one event the way the runtime wires it, and returns the body the viewer received.
+ * The session runs in the folder this process started in, where CODEMEM_PROJECT applies.
+ */
 async function deliveredEnvelope() {
 	const home = await mkdtemp(join(tmpdir(), "codemem-project-source-"));
 	homes.push(home);
+	const cwd = process.cwd();
 	const post = vi.fn(async () => new Response(JSON.stringify({ accepted: 1 }), { status: 202 }));
 	vi.stubGlobal("fetch", post);
-	const projectNameSource = __testUtils.resolveProjectNameSource();
+	const projectNameSource = __testUtils.resolveProjectNameSource(cwd);
 	const delivery = createRawEventDelivery({
 		backoffMs: 1_000,
 		buildEnvelope: (input) => __testUtils.buildRawEventEnvelope({ ...input, projectNameSource }),
 		classifyViewerFailure: () => "connection",
-		cwd: home,
+		cwd,
 		discardResponseBody: () => {},
 		enabled: true,
 		failureActions: { connection: "check viewer" },
@@ -36,7 +40,7 @@ async function deliveredEnvelope() {
 		isActive: () => true,
 		logLine: async () => {},
 		nextEventId: () => "event-1",
-		projectName: __testUtils.resolveProjectName(null, home),
+		projectName: __testUtils.resolveProjectName(null, cwd),
 		promptPackDbPath: join(home, "mem.sqlite"),
 		rawEventsStatusTimeoutMs: 100,
 		rawEventsStatusUrl: "http://viewer/status",

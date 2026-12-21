@@ -497,7 +497,7 @@ OpenCode config:
 ```
 
 The plugin adds the calling session's directory, the host's `CODEMEM_PROJECT`
-value, the session ID, and a call ID to each memory tool call, and removes that
+value for sessions in the folder OpenCode started in, the session ID, and a call ID to each memory tool call, and removes that
 argument from the schema the model sees. Searches, writes, sharing scopes,
 distill context, and retrieval counts then match what a per-project server
 would produce.
@@ -515,7 +515,8 @@ restores the per-project entry.
   server's tools.
 - `CODEMEM_PROJECT` in the entry's `environment` has no effect on a shared
   server. The plugin sends the value from the OpenCode process's own
-  environment, which is the same for every project.
+  environment, and only for sessions in the folder OpenCode started in or
+  below it.
 - OpenCode shares a process only between entries with the same command,
   `cwd`, `environment`, protocol, and timeouts. Projects that set a different
   `CODEMEM_DB` or `CODEMEM_CONFIG` in `environment` get their own process.
@@ -892,8 +893,9 @@ When ingesting plugin payloads, codemem stores a normalized project label instea
   - `C:\Users\user\projects\example` -> `example`
   - `D:/dev/client-demo` -> `client-demo`
   - `\\server\share\team\project-x` -> `project-x`
-- `CODEMEM_PROJECT` takes precedence and is normalized the same way. Use it only when
-  you want to force the same label for every project the OpenCode process captures.
+- `CODEMEM_PROJECT` takes precedence and is normalized the same way. In OpenCode, it
+  applies to sessions in the folder OpenCode started in and the folders below it.
+  Sessions in other folders use their own `origin` remote or folder name.
 - OpenCode, Claude, Codex, and Pi capture record that a `CODEMEM_PROJECT` name was
   chosen on purpose. With a coordinator configured, memories from that session file into
   the Space the coordinator records for that Project name, even when the checkout's

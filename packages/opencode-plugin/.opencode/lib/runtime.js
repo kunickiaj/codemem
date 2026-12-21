@@ -14,6 +14,7 @@ import {
   resolveAutoUpdatePlan,
   resolveUpgradeGuidance,
 } from "./compat.js";
+import { childEnvFor, envProjectFor } from "./env-project.js";
 import { V2_ADAPTER_DIAGNOSTICS } from "./host-contract.js";
 import {
   createMemoryToolExecutor,
@@ -2159,8 +2160,10 @@ function inferOriginProject(cwd) {
   return originProjectByCwd.get(cwd);
 }
 
-const resolveProjectName = (project, cwd) =>
-  normalizeProjectLabel(process.env.CODEMEM_PROJECT) ||
+// `sessionDirectory` decides whether CODEMEM_PROJECT applies. `cwd` can be the
+// worktree root above it, which is right for Git but not for that check.
+const resolveProjectName = (project, cwd, sessionDirectory = cwd) =>
+  normalizeProjectLabel(envProjectFor(sessionDirectory)) ||
   inferOriginProject(cwd) ||
   normalizeProjectLabel(project?.name) ||
   normalizeProjectLabel(project?.root) ||
@@ -2168,8 +2171,8 @@ const resolveProjectName = (project, cwd) =>
   null;
 
 // A name from CODEMEM_PROJECT was chosen on purpose, so it files into its Project's Space by name.
-const resolveProjectNameSource = () =>
-  normalizeProjectLabel(process.env.CODEMEM_PROJECT) ? "chosen" : null;
+const resolveProjectNameSource = (sessionDirectory) =>
+  normalizeProjectLabel(envProjectFor(sessionDirectory)) ? "chosen" : null;
 
 const selectRawEventId = ({ payload, nextEventId }) => {
   const fromPayload =
@@ -2210,8 +2213,8 @@ const buildRawEventEnvelope = ({
 });
 
 // Resolved once, like the runtime's Project name, so every envelope pairs the name with its source.
-const rawEventEnvelopeBuilder = (hostGeneration) => {
-  const projectNameSource = resolveProjectNameSource();
+const rawEventEnvelopeBuilder = (hostGeneration, sessionDirectory) => {
+  const projectNameSource = resolveProjectNameSource(sessionDirectory);
   return (input) => buildRawEventEnvelope({ ...input, hostGeneration, projectNameSource });
 };
 
@@ -2532,6 +2535,12 @@ const viewerRecallTools = ({ enabled, packUrl, host, port, dbPath, identityTarge
   }, location),
 });
 
+// Git lookups use the worktree root. CODEMEM_PROJECT applies by the session's own folder.
+const runtimeDirectories = ({ directory, worktree }) => {
+  const cwd = worktree || directory || process.cwd();
+  return { cwd, sessionDirectory: directory || cwd };
+};
+
 export const createCodememRuntime = async ({ location, host, hostGeneration = null }) => {
   const { project, directory, worktree } = location;
   const hostLog = typeof host?.log === "function" ? host.log : async () => {};
@@ -2549,7 +2558,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     process.env.CODEMEM_PLUGIN_MAX_EVENT_CHARS || "8000",
     10
   );
-  const cwd = worktree || directory || process.cwd();
+  const { cwd, sessionDirectory } = runtimeDirectories({ directory, worktree });
   const debug = envHasValue(process.env.CODEMEM_PLUGIN_DEBUG, TRUTHY_VALUES);
   const debugExtraction = envHasValue(
     process.env.CODEMEM_DEBUG_EXTRACTION,
@@ -3067,7 +3076,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
 
   // Options may set cwd, env, signal, stdinText, and timeoutMs; see runChildCommand.
   const runCommand = async (cmd, options = {}) =>
-    runChildCommand(cmd, options, { cwd, timeoutMs: commandTimeout });
+    runChildCommand(cmd, { env: childEnvFor(sessionDirectory), ...options }, { cwd, timeoutMs: commandTimeout });
 
   const runCli = (args, options = {}) => {
     const command = cliRunner.command(args);
@@ -3097,7 +3106,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
 
   rawEventDelivery = createRawEventDelivery({
     backoffMs: rawEventsBackoffMs,
-    buildEnvelope: rawEventEnvelopeBuilder(hostGeneration),
+    buildEnvelope: rawEventEnvelopeBuilder(hostGeneration, sessionDirectory),
     classifyViewerFailure: classifyRawEventViewerFailure,
     cwd,
     discardResponseBody,
@@ -3110,7 +3119,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     isActive: () => runtimeActive,
     logLine,
     nextEventId,
-    projectName: resolveProjectName(project, cwd),
+    projectName: resolveProjectName(project, cwd, sessionDirectory),
     promptPackDbPath,
     rawEventsStatusTimeoutMs: RAW_EVENTS_STATUS_TIMEOUT_MS,
     rawEventsStatusUrl,
@@ -3550,14 +3559,14 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     return buildInjectQuery({
       firstPrompt,
       lastPromptText: resolvedLastPromptText,
-      projectName: resolveProjectName(project, cwd),
+      projectName: resolveProjectName(project, cwd, sessionDirectory),
       filesModified: sessionContext.filesModified,
     });
   };
 
   const describeInjectQuery = (query, overrides = {}) => {
     const safeQuery = redactLog((query || "").trim(), 240);
-    const projectName = resolveProjectName(project, cwd) || "";
+    const projectName = resolveProjectName(project, cwd, sessionDirectory) || "";
     const firstPrompt = hasOwn(overrides, "firstPrompt")
       ? overrides.firstPrompt
       : sessionContext.firstPrompt;
@@ -3662,7 +3671,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
         training: context.training,
         payload: buildPackHttpBody({
           ...packOptions,
-          projectName: normalizeProjectLabel(process.env.CODEMEM_PROJECT),
+          projectName: normalizeProjectLabel(envProjectFor(sessionDirectory)),
           cwd,
           dbPath: promptPackDbPath,
           identityTarget: promptPackIdentityTarget,

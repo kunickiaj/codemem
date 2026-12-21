@@ -11,6 +11,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { envProjectFor } from "./env-project.js";
 
 export const CALLER_ARGUMENT = "_codemem_caller";
 const CODEMEM_SERVER = "codemem";
@@ -42,11 +43,11 @@ export const createCallSequence = (nonce = randomUUID().slice(0, 8)) => {
 
 /**
  * @param {{ list(): readonly object[], update(id: string, update: (tool: any) => void): void }} editor
- * @param {{ directory: string, nextSequence: () => string, readEnvProject?: () => unknown }} options
+ * @param {{ directory: string, nextSequence: () => string, readEnvProject?: (directory: string) => unknown }} options
  * @returns {string[]} IDs of the tools that now receive the caller argument.
  */
 export const addCallerToPooledMcpTools = (editor, options) => {
-  const { directory, nextSequence, readEnvProject = () => process.env.CODEMEM_PROJECT } = options;
+  const { directory, nextSequence, readEnvProject = envProjectFor } = options;
   // Hosts whose tool editor cannot list or update tools have no pooling either.
   if (typeof editor.list !== "function" || typeof editor.update !== "function") return [];
   const pooled = editor.list().filter(declaresCaller);
@@ -60,7 +61,7 @@ export const addCallerToPooledMcpTools = (editor, options) => {
         ...input,
         [CALLER_ARGUMENT]: {
           directory,
-          env_project: cleanProject(readEnvProject()),
+          env_project: cleanProject(readEnvProject(directory)),
           session_id: context.sessionID,
           request_id: `${context.id}:${nextSequence()}`,
         },

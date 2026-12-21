@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenCode applies `CODEMEM_PROJECT` only to sessions in the folder it started in and the folders below it. One OpenCode process serves every folder you open, so a value that direnv set for one checkout used to name every other checkout's memories and file them into that Project's Space.
+
 ## [0.52.0-rc.1] - 2026-12-20
 
 ### Added
