@@ -11,8 +11,8 @@ import {
 	coordinatorEnabled,
 	coordinatorListProjectSpacesAction,
 	coordinatorListScopesAction,
+	createSplitReviewReader,
 	listCachedProjectRecords,
-	listProjectSplitReviewItems,
 	type MemoryStore,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordPreview,
@@ -246,9 +246,12 @@ export function projectRecordRoutes(
 			return target ? handler(c, target) : adminRequired(c);
 		};
 	app.get(PROJECT_RECORDS_PATH, (c) => listRecords(c, getStore(), readConfig));
-	app.get(`${PROJECT_RECORDS_PATH}/review`, (c) =>
-		c.json({ items: listProjectSplitReviewItems(getStore().db, readConfig()) }),
-	);
+	const readSplitReview = createSplitReviewReader();
+	app.get(`${PROJECT_RECORDS_PATH}/review`, async (c) => {
+		const items = await readSplitReview(getStore(), readConfig(), c.req.raw.signal);
+		if (!items) return c.json({ error: "project_review_unavailable" }, 503);
+		return c.json({ items });
+	});
 	app.get(
 		`${PROJECT_RECORDS_PATH}/remotes`,
 		withAdmin((c) => {

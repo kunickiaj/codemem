@@ -7,6 +7,7 @@
  */
 import {
 	type CoordinatorSyncConfig,
+	coordinatorEnabled,
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
@@ -16,9 +17,9 @@ import {
 	memoriesARecordChangeWouldFile,
 	ownMemoryCoordinatorSpaces,
 } from "./project-space-refile.js";
-import { loadProjectSpaceRules } from "./project-space-send.js";
+import { configuredAuthorities, readProjectSpaceRules } from "./project-space-send.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
-import { resolveSessionScope } from "./scope-stamping.js";
+import { createReviewScopeResolver } from "./scope-stamping.js";
 
 /** Where the suggested Space came from: the record, a committed Space move, or mapping rows. */
 export type ProjectSplitSuggestionSource = "record" | "committed_move" | "mapping";
@@ -145,10 +146,13 @@ function committedMoveDestinations(db: Database): Map<string, string> {
  * The Space this device's released mapping rows (0.51) put most of the Project's sessions in.
  * Only this device's own sessions count, and only rows that name a coordinator Space.
  */
-function mappedScope(db: Database, rows: readonly ProjectMemoryEvidence[]): string | null {
+function mappedScope(
+	resolve: ReturnType<typeof createReviewScopeResolver>,
+	rows: readonly ProjectMemoryEvidence[],
+): string | null {
 	const sessions = [...new Set(rows.filter((row) => !row.received).map((row) => row.session_id))];
 	const scopes = sessions.flatMap((sessionId) => {
-		const resolution = resolveSessionScope(db, { sessionId, readOnly: true });
+		const resolution = resolve(sessionId);
 		const mapped = resolution.mapping !== null && resolution.scopeId !== LOCAL_DEFAULT_SCOPE_ID;
 		return mapped ? [resolution.scopeId] : [];
 	});
@@ -178,20 +182,37 @@ function suggestion(
 	return { suggested_scope_id: scopeId, suggestion_source: scopeId ? "mapping" : null };
 }
 
+/** Pass only the local lookup keys and capabilities to the worker, never admin credentials. */
+export function splitReviewInput(config: CoordinatorSyncConfig) {
+	if (!coordinatorEnabled(config)) return null;
+	return {
+		authorities: configuredAuthorities(config),
+		syncIntervalS: config.syncIntervalS,
+		canWrite: config.syncCoordinatorAdminSecret.trim() !== "",
+	};
+}
+
 /** Lists the review items. Without a coordinator there are none. Reads only. */
 export function listProjectSplitReviewItems(
 	db: Database,
 	config: CoordinatorSyncConfig = readCoordinatorSyncConfig(),
 ): ProjectSplitReviewItem[] {
-	const rules = loadProjectSpaceRules(db, config);
-	if (!rules) return [];
+	const input = splitReviewInput(config);
+	return input ? readProjectSplitReview(db, input) : [];
+}
+
+export function readProjectSplitReview(
+	db: Database,
+	input: NonNullable<ReturnType<typeof splitReviewInput>>,
+): ProjectSplitReviewItem[] {
+	const rules = readProjectSpaceRules(db, input.authorities, input);
 	const byProject = new Map<string, ProjectSpaceCount[]>();
 	for (const row of db.prepare(SPACE_COUNTS).all() as ProjectSpaceCount[])
 		byProject.set(row.project, [...(byProject.get(row.project) ?? []), row]);
 	const labels = scopeLabels(db);
 	const moves = committedMoveDestinations(db);
-	const canWrite = config.syncCoordinatorAdminSecret.trim() !== "";
 	const items: ProjectSplitReviewItem[] = [];
+	let resolve: ReturnType<typeof createReviewScopeResolver> | undefined;
 	for (const [project, spaces] of byProject) {
 		const record = rules.recordFor(project);
 		const recordScopeId = record?.scopeId ?? null;
@@ -199,7 +220,10 @@ export function listProjectSplitReviewItems(
 		const rows = db.prepare(PROJECT_MEMORIES).all(project) as ProjectMemoryEvidence[];
 		const remotes = remoteCounts(rows);
 		const known = remotes.flatMap(({ remote }) => (remote ? [remote] : []));
-		const suggested = suggestion(recordScopeId, moves.get(project), () => mappedScope(db, rows));
+		const suggested = suggestion(recordScopeId, moves.get(project), () => {
+			resolve ??= createReviewScopeResolver(db);
+			return mappedScope(resolve, rows);
+		});
 		items.push({
 			project_name: project,
 			record_scope_id: recordScopeId,
@@ -221,7 +245,7 @@ export function listProjectSplitReviewItems(
 				record !== null &&
 				known.every((remote) => record.approvedRemotes.includes(remote)) &&
 				memoriesARecordChangeWouldFile(db, rules, project).length === 0,
-			can_write_records: canWrite,
+			can_write_records: input.canWrite,
 		});
 	}
 	return items;

@@ -351,15 +351,16 @@ export function recordedRepositoryIdentitiesByWorkspace(
 }
 
 function collectRecordedRepositoryEvidence(
-	rows: RecordedRepositoryRow[],
+	recorded: RepositoryIdentitySnapshot["recordedByWorkspace"],
 	requested: ReadonlySet<string>,
-): { known: Set<string>; recordedByWorkspace: Map<string, Set<string>> } {
-	const recorded = recordedRepositoryIdentities(rows);
+) {
+	const known = new Set<string>();
+	for (const identities of recorded.values()) {
+		for (const identity of identities) known.add(identity);
+	}
 	return {
-		known: recorded.known,
-		recordedByWorkspace: new Map(
-			[...recorded.byWorkspace].filter(([workspace]) => requested.has(workspace)),
-		),
+		known,
+		recordedByWorkspace: new Map([...recorded].filter(([workspace]) => requested.has(workspace))),
 	};
 }
 
@@ -398,7 +399,10 @@ function addDiscoveredRepositoryEvidence(
 export function recordedRepositoryIdentityEvidenceByWorkspace(
 	db: Database,
 	workspaceIdentities: Iterable<string | null | undefined>,
-	options: { freshWorkspaces?: Iterable<string | null | undefined> } = {},
+	options: {
+		freshWorkspaces?: Iterable<string | null | undefined>;
+		repositoryIdentitySnapshot?: RepositoryIdentitySnapshot;
+	} = {},
 ): {
 	byWorkspace: Map<string, string>;
 	recordedWorkspaces: Set<string>;
@@ -419,7 +423,11 @@ export function recordedRepositoryIdentityEvidenceByWorkspace(
 			.filter((identity): identity is string => identity != null),
 	);
 	const requested = new Set(normalizedWorkspaces);
-	const evidence = collectRecordedRepositoryEvidence(readRecordedRepositoryRows(db), requested);
+	const evidence = collectRecordedRepositoryEvidence(
+		options.repositoryIdentitySnapshot?.recordedByWorkspace ??
+			recordedRepositoryIdentitySetsByWorkspace(db),
+		requested,
+	);
 	addUnambiguousRecordedEvidence(identities, recordedWorkspaces, evidence.recordedByWorkspace);
 	addDiscoveredRepositoryEvidence(
 		identities,

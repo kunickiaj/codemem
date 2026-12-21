@@ -4,13 +4,16 @@ import type {
 	ProjectInventoryReadRequest,
 	readProjectInventory,
 } from "./project-inventory-read.js";
+import type { ProjectSplitReviewItem, readProjectSplitReview } from "./project-split-review.js";
 import type { RecipientPolicyReviewListV1 } from "./recipient-policy-review.js";
 
 export type ProjectReadRequest =
+	| { kind: "splitReview"; input: Parameters<typeof readProjectSplitReview>[1] }
 	| { kind: "inventory"; input: ProjectInventoryReadRequest }
 	| { kind: "recipientPolicyReview"; input: { localActorId: string; localDeviceId: string } };
 
 export type ProjectReadResult =
+	| { kind: "splitReview"; value: ProjectSplitReviewItem[] }
 	| { kind: "inventory"; value: ReturnType<typeof readProjectInventory> }
 	| { kind: "recipientPolicyReview"; value: RecipientPolicyReviewListV1 };
 

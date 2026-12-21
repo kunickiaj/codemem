@@ -49,7 +49,7 @@ export interface ProjectSpaceRules {
 	recordFor(project: string): CachedProjectSpace | null;
 }
 
-function configuredAuthorities(config: CoordinatorSyncConfig): ProjectSpaceAuthority[] {
+export function configuredAuthorities(config: CoordinatorSyncConfig): ProjectSpaceAuthority[] {
 	const coordinatorId = authorityId(config.syncCoordinatorUrl);
 	const groups = new Set(config.syncCoordinatorGroups.map((group) => group.trim()));
 	return [...groups].filter(Boolean).map((groupId) => ({ coordinatorId, groupId }));
@@ -86,7 +86,14 @@ export function loadProjectSpaceRules(
 	config: CoordinatorSyncConfig = readCoordinatorSyncConfig(),
 ): ProjectSpaceRules | null {
 	if (!coordinatorEnabled(config)) return null;
-	const authorities = configuredAuthorities(config);
+	return readProjectSpaceRules(db, configuredAuthorities(config), config);
+}
+
+export function readProjectSpaceRules(
+	db: Database,
+	authorities: ProjectSpaceAuthority[],
+	config: Pick<CoordinatorSyncConfig, "syncIntervalS">,
+): ProjectSpaceRules {
 	const groups = authorities.map((authority) => readCachedProjectSpaces(db, authority));
 	const localDeviceId =
 		(db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get() as string | undefined) ??

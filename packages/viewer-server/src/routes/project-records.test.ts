@@ -443,6 +443,66 @@ describe("applying a Project record for memories already in a Space", () => {
 	});
 });
 
+it("serves overlapping split reviews and releases a cancelled waiter's place", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "split-overlap-"));
+	try {
+		store.close();
+		store = new MemoryStore(join(dir, "review.sqlite"));
+		const app = projectRecordRoutes(
+			() => store,
+			() => ({ ...readCoordinatorSyncConfig({}), ...ADMIN }),
+		);
+		const review = (signal?: AbortSignal) =>
+			app.request(`${PROJECT_RECORDS_PATH}/review`, { signal });
+		const first = review();
+		const controller = new AbortController();
+		const cancelled = review(controller.signal);
+		controller.abort();
+		const second = review();
+		const excess = review();
+		const responses = await Promise.all([first, cancelled, second, excess]);
+		expect(responses.map((r) => r.status)).toEqual([200, 503, 200, 503]);
+	} finally {
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("reads file-backed splits off the Viewer connection and honors cancellation", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "split-review-"));
+	try {
+		store.close();
+		store = new MemoryStore(join(dir, "review.sqlite"));
+		store.db
+			.prepare("INSERT INTO sessions(started_at,cwd,project) VALUES ('now','/w','garden')")
+			.run();
+		store.db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			rev, active, visibility, project, scope_id, metadata_json)
+			VALUES (last_insert_rowid(), 'discovery', 't','b','now','now',1,1,'shared','garden','space-a','{}')`)
+			.run();
+		const prepare = vi.spyOn(store.db, "prepare");
+		const response = await request("/review");
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			items: [{ project_name: "garden", can_write_records: true }],
+		});
+		expect(prepare.mock.calls.some(([sql]) => sql.includes("AS memories"))).toBe(false);
+		prepare.mockRestore();
+		const app = projectRecordRoutes(
+			() => store,
+			() => ({ ...readCoordinatorSyncConfig({}), ...ADMIN }),
+		);
+		const cancelled = await app.request(`${PROJECT_RECORDS_PATH}/review`, {
+			signal: AbortSignal.abort(),
+		});
+		expect(cancelled.status).toBe(503);
+	} finally {
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 describe("the split review list", () => {
 	beforeEach(async () => {
 		const session = Number(
