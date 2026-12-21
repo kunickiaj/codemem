@@ -38,6 +38,8 @@
 
 ## Workflow rules specific to this repo
 
+- Use GitHub-native stacks (`gh stack`) for new first-party PR stacks in this repository. Existing Graphite metadata does not change that default. Keep independent changes separate and base each dependent PR on its immediate parent.
+- Inspect `gh stack view` before submission. Use `gh stack submit --auto --open` for ready changes. Before an authorized `gh stack merge`, verify checks, review on each current head, and unresolved threads for every included PR. Recheck any head that changes.
 - Use `bd` for issue tracking, not markdown TODOs: `bd ready --json`, `bd create ... --json`, `bd close ... --json`.
 - Aim for PRs around 1,000 changed lines or fewer (additions plus deletions, including tests and docs). Check the diff against its immediate stack parent before submission; split substantially larger work along natural, independently validated boundaries. A small overage is preferable to added complexity or awkward partial commits just to meet the guideline.
 - After each stable edit, run `pnpm run fix -- <changed paths>` before manually fixing formatting, imports, or other safe Biome diagnostics. Keep paths scoped to the active task; pre-commit runs the same safe fixes on staged files.
