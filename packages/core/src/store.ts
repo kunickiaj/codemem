@@ -142,6 +142,7 @@ import type {
 	MemoryItem,
 	MemoryItemResponse,
 	MemoryResult,
+	PackExecutionOptions,
 	PackRenderOptions,
 	PackResponse,
 	PackTrace,
@@ -2459,7 +2460,7 @@ export class MemoryStore {
 		filters?: MemoryFilters,
 		renderOptions?: PackRenderOptions,
 		automaticContext?: AutomaticContext | null,
-		executionOptions?: SemanticExecutionOptions,
+		executionOptions?: PackExecutionOptions,
 	): Promise<PackResponse> {
 		return buildMemoryPackAsync(
 			this,
@@ -2480,7 +2481,7 @@ export class MemoryStore {
 		filters?: MemoryFilters,
 		renderOptions?: PackRenderOptions,
 		automaticContext?: AutomaticContext | null,
-		executionOptions?: SemanticExecutionOptions,
+		executionOptions?: PackExecutionOptions,
 	): Promise<PackArtifacts> {
 		return buildMemoryPackWithTraceAsync(
 			this,

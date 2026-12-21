@@ -22,6 +22,7 @@ import {
 	recordPromptPackTerminal,
 	resolveProjectRecallFilter,
 	tryUpdateRetrievalDelivery,
+	withShortPackWriteWait,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import * as z from "zod";
@@ -315,7 +316,7 @@ function packRequestArgs(request: ValidatedPackRequest, signal: AbortSignal) {
 		request.filters,
 		request.renderOptions,
 		request.automaticContext,
-		{ signal },
+		{ signal, usageLockWait: "short" },
 	] as const;
 }
 
@@ -531,7 +532,9 @@ async function handleLedgerRequest(c: Context, getStore: StoreFactory, options: 
 		});
 		if (!target.ok) return c.json(target.body, target.status);
 		const training = optionalTraining(() => trainingRequest(c, options, store, validated.payload));
-		const outcome = dispatchLedger(store, validated.payload, training);
+		const outcome = withShortPackWriteWait(store.db, () =>
+			dispatchLedger(store, validated.payload, training),
+		);
 		if (typeof outcome === "string") return c.json(invalidRequest(outcome), 400);
 		if (outcome.ok) return c.json(outcome);
 		return c.json(outcome, ledgerFailureStatus(outcome.reason));
@@ -793,7 +796,8 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 			const store = getStore();
 			const target = validateViewerTarget(store, parsed, { requireCurrentIdentity: true });
 			if (!target.ok) return c.json(target.body, target.status);
-			if (!request.attempt) return await handleUntracedPackRequest(c, store, request);
+			const attempt = request.attempt;
+			if (!attempt) return await handleUntracedPackRequest(c, store, request);
 			const finish = bindCheckout(snapshot, store, parsed, request.automaticContext);
 			const capture = optionalTraining(() =>
 				trainingRequest(c, options, store, parsed)?.prepare(parsed),
@@ -805,12 +809,14 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 			const ledgerArtifactFingerprint = packFingerprint(store, request, artifacts);
 			let ledgerOutcome: RetrievalLedgerWriteOutcome | undefined;
 			try {
-				ledgerOutcome = recordPromptPackArtifacts(
-					store.db,
-					attemptMetadata(request.attempt),
-					request.context,
-					request.filters,
-					artifacts,
+				ledgerOutcome = withShortPackWriteWait(store.db, () =>
+					recordPromptPackArtifacts(
+						store.db,
+						attemptMetadata(attempt),
+						request.context,
+						request.filters,
+						artifacts,
+					),
 				);
 				finish?.(ledgerOutcome, artifacts)?.catch(() => {
 					// Comparison runs synchronously, but delivery does not wait for observer promises.

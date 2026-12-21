@@ -1,0 +1,89 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempDisposableSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MemoryStore, withShortPackWriteWait } from "@codemem/core";
+import { expect, it, vi } from "vitest";
+import { memoryRoutes } from "./memory.js";
+import { packTransportRoutes } from "./pack.js";
+
+it.each([0, 10, 750])("restores a %i ms timeout after a failed pack write", (timeout) => {
+	const store = new MemoryStore(":memory:");
+	const { db } = store;
+	try {
+		db.pragma(`busy_timeout = ${timeout}`);
+		const read = () => db.pragma("busy_timeout", { simple: true });
+		expect(() =>
+			withShortPackWriteWait(db, () => {
+				expect(read()).toBe(Math.min(timeout, 25));
+				throw new Error("failed write");
+			}),
+		).toThrow("failed write");
+		expect(read()).toBe(timeout);
+	} finally {
+		store.close();
+	}
+});
+
+it("serves traced and ordinary packs during a competing write and resumes recording after release", async () => {
+	using temp = mkdtempDisposableSync(join(tmpdir(), "pack-contention-"));
+	const path = join(temp.path, "test.sqlite");
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	const store = new MemoryStore(path);
+	const writer = new MemoryStore(path);
+	const app = packTransportRoutes(() => store);
+	app.route(
+		"/",
+		memoryRoutes(() => store),
+	);
+	const post = (route: string, body: object) =>
+		app.request(`/api/${route}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+	const attempt = { attempt_id: randomUUID(), source: "opencode" };
+	const request = { context: "fixture contention", all_projects: true };
+	const ledger = {
+		...attempt,
+		action: "record",
+		retrieval_status: "failed",
+		failure_code: "pack_command_failed",
+		failure_stage: "transport",
+	};
+	const count = (table: string) => store.db.prepare(`SELECT count(*) FROM ${table}`).pluck().get();
+	try {
+		store.remember(
+			store.startSession({ cwd: temp.path }),
+			"feature",
+			"fixture contention",
+			"sample",
+		);
+		store.db.pragma("busy_timeout = 750");
+		writer.db.exec("BEGIN IMMEDIATE");
+		const start = performance.now();
+		const legacy = await app.request("/api/pack?context=fixture%20contention");
+		expect(legacy.status).toBe(200);
+		expect((await legacy.json()).item_ids).toHaveLength(1);
+		for (const body of [request, { ...request, attempt }]) {
+			const response = await post("pack", body);
+			expect(response.status).toBe(200);
+			expect((await response.json()).item_ids).toHaveLength(1);
+			expect(store.db.pragma("busy_timeout", { simple: true })).toBe(750);
+		}
+		expect((await post("prompt-pack-ledger", ledger)).status).toBe(503);
+		expect(performance.now() - start).toBeLessThan(650);
+		expect(count("usage_events")).toBe(0);
+		expect(count("retrieval_attempts")).toBe(0);
+		writer.db.exec("ROLLBACK");
+		expect((await post("pack", { ...request, attempt })).status).toBe(200);
+		expect(count("usage_events")).toBe(1);
+		expect(count("retrieval_attempts")).toBe(1);
+		expect(store.db.pragma("busy_timeout", { simple: true })).toBe(750);
+	} finally {
+		if (writer.db.inTransaction) writer.db.exec("ROLLBACK");
+		await writer.closeAsync();
+		await store.closeAsync();
+		vi.unstubAllEnvs();
+	}
+});

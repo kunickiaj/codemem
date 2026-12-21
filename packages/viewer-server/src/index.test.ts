@@ -1296,7 +1296,7 @@ async function assertViewerPackBuilderOptions(): Promise<void> {
 			{ project: "viewer-project", working_set_paths: ["packages/viewer-server/src/index.ts"] },
 			{ compact: true, compactDetailCount: 2 },
 			undefined,
-			{ signal: request.signal },
+			{ signal: request.signal, usageLockWait: "short" },
 		);
 		expect(builder.mock.calls[0]?.[6]?.signal).toBe(request.signal);
 	} finally {
