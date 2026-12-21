@@ -2,9 +2,22 @@
 
 ## [Unreleased]
 
+## [0.52.0-rc.2] - 2026-12-20
+
+### Added
+
+- **Feed** lets you correct a passage in a memory. Select the text, compare the replacement with the original, and confirm. The preview explains who receives a shared edit. This device keeps the text before and after each correction and clears it when you forget or redact the memory. ([#3641](https://github.com/kunickiaj/codemem/pull/3641), [#3642](https://github.com/kunickiaj/codemem/pull/3642))
+
+### Changed
+
+- **Learning** groups the settings that apply to the whole device and shows which delivery options are available. Project search filters as you type, tells apart Projects with the same name, and starts with Projects that have visible lessons. **Show all projects** lists the rest. ([#3639](https://github.com/kunickiaj/codemem/pull/3639))
+- **Learning** shows placeholders while slow requests load, and you can retry settings and lessons separately. A message confirms each saved preference. ([#3640](https://github.com/kunickiaj/codemem/pull/3640))
+- **Learning** reviews show the original passage beside the proposed change and explain what a rating does. You can correct a lesson or narrow where it applies before you approve it. ([#3644](https://github.com/kunickiaj/codemem/pull/3644))
+
 ### Fixed
 
-- OpenCode applies `CODEMEM_PROJECT` only to sessions in the folder it started in and the folders below it. One OpenCode process serves every folder you open, so a value that direnv set for one checkout used to name every other checkout's memories and file them into that Project's Space.
+- The **Projects** screen shows local folder paths in full instead of hiding parts of temp-folder and worktree names as `[redacted]`. ([#3638](https://github.com/kunickiaj/codemem/pull/3638))
+- OpenCode applies `CODEMEM_PROJECT` only to sessions in the folder it started in and the folders below it. One OpenCode process serves every folder you open, so a value that direnv set for one checkout used to name every other checkout's memories and file them into that Project's Space. ([#3645](https://github.com/kunickiaj/codemem/pull/3645))
 
 ## [0.52.0-rc.1] - 2026-12-20
 
