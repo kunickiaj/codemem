@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { getMaintenanceJob } from "./maintenance-jobs.js";
 import { recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
+import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-backfill-queue.js";
 
 vi.mock("./vectors.js", () => ({ storeVectors: vi.fn(async () => {}) }));
 let store: MemoryStore;
@@ -36,6 +38,19 @@ function draft() {
 	const { body, revision, visibility } = store.memoryCorrectionForUser(id);
 	return { body, revision, visibility, start: 4, end: 11, replacement: "newtool" };
 }
+
+it("persists a fresh semantic repair even when the initial embedding is pending", () => {
+	const job = () => getMaintenanceJob(store.db, VECTOR_MODEL_MIGRATION_JOB)?.metadata;
+	const previous = Number(job()?.queue_revision ?? 0);
+	store.memoryCorrectionForUser(id, draft());
+	expect(Number(job()?.queue_revision)).toBeGreaterThan(previous);
+	expect(job()?.pending_upsert_memory_ids).toContain(id);
+});
+
+it("treats invalid structured facts as an unavailable memory", () => {
+	store.db.prepare("UPDATE memory_items SET facts='invalid' WHERE id=?").run(id);
+	expect(() => draft()).toThrow("memory not found");
+});
 
 it("corrects a selected passage and retains independent facts, searchability and local history", () => {
 	const edit = draft();

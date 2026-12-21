@@ -26,7 +26,12 @@ interface Source {
 // Packs prefer structured fields over the body. Include independent facts in
 // the preview before folding those fields into one authoritative corrected body.
 function editableBody(row: Source): string {
-	const facts: unknown = JSON.parse(row.facts ?? "[]");
+	let facts: unknown;
+	try {
+		facts = JSON.parse(row.facts ?? "[]");
+	} catch {
+		throw new Error("memory not found");
+	}
 	if (!Array.isArray(facts) || !facts.every((fact) => typeof fact === "string"))
 		throw new Error("memory not found");
 	let body = row.body_text;
