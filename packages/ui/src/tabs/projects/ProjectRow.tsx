@@ -10,7 +10,13 @@ import type {
 import { ProjectRowDetails } from "./ProjectRowDetails";
 import { ProjectRowMenu } from "./ProjectRowMenu";
 import { ProjectSpaceCell } from "./ProjectSpaceCell";
-import { isAssignable, projectBadges, projectDomId, projectHeading } from "./project-view";
+import {
+	isAssignable,
+	projectBadges,
+	projectDisplayName,
+	projectDomId,
+	projectHeading,
+} from "./project-view";
 
 function recipientCoverageLabel(recipient: ProjectInventoryRecipientViewModel): string {
 	if (recipient.coveredProjectCount == null || recipient.knownProjectCount == null)
@@ -149,11 +155,12 @@ function ProjectRowActions({
 	view,
 }: ProjectRowHeaderProps) {
 	const { project } = model;
+	const label = projectDisplayName(project);
 	return (
 		<td className="project-inventory-cell project-inventory-row-actions">
 			{model.manageable ? (
 				<button
-					aria-label={`Update sharing for ${project.display_project}`}
+					aria-label={`Update sharing for ${label}`}
 					className="settings-button project-recipient-action project-selection-target"
 					data-project-focus-key={`manage:${project.workspace_identity}`}
 					disabled={!view.selection.ready}
@@ -171,7 +178,7 @@ function ProjectRowActions({
 					canRemoveMapping={
 						project.mapping_id != null && project.resolution_reason === "exact_mapping"
 					}
-					label={project.display_project}
+					label={label}
 					onChangeProject={() => void callbacks.reassignProject(project.workspace_identity)}
 					onForget={() => void callbacks.forgetProject(project.workspace_identity)}
 					onKeepLocal={() => void callbacks.keepProjectLocal(project.workspace_identity)}
@@ -182,7 +189,7 @@ function ProjectRowActions({
 			<ProjectDetailsToggle
 				controls={detailsId}
 				focusKey={`admin:${isAssignable(project)}:${project.workspace_identity}`}
-				label={`details for ${project.display_project}`}
+				label={`details for ${label}`}
 				onToggle={onToggleDetails}
 				open={detailsOpen}
 			/>
@@ -194,6 +201,7 @@ function ProjectRowHeader(props: ProjectRowHeaderProps) {
 	const { callbacks, child, clusterProjectName, model, titleId, view } = props;
 	const { project } = model;
 	const heading = projectHeading(project);
+	const label = projectDisplayName(project);
 	return (
 		<tr
 			className={`project-inventory-row-header project-inventory-table-row${child ? " project-inventory-child-row" : ""}`}
@@ -202,14 +210,14 @@ function ProjectRowHeader(props: ProjectRowHeaderProps) {
 				{model.manageable ? (
 					<label className="project-selection-control project-selection-target">
 						<input
-							aria-label={`Select ${project.display_project} for recipient sharing`}
+							aria-label={`Select ${label} for recipient sharing`}
 							checked={model.selected}
 							className="project-selection-checkbox"
 							data-project-focus-key={`select:${project.workspace_identity}`}
 							onChange={() => callbacks.toggleSelection([project.workspace_identity])}
 							type="checkbox"
 						/>
-						<span className="sr-only">Select {project.display_project} for recipient sharing</span>
+						<span className="sr-only">Select {label} for recipient sharing</span>
 					</label>
 				) : null}
 			</td>
