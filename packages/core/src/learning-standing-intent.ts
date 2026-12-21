@@ -185,11 +185,8 @@ function standingChoices(
 	let next = null;
 	const scopes = [];
 	// Only eligible passages can produce a continuation or appear in the response.
-	for (;;) {
-		const row = access.nextRevision(cursor, { confirmedReceiptsOnly: true });
-		if (!row) break;
-		cursor = [row.updatedAt, row.id];
-		const result = inspect(row.id);
+	for (const id of access.standingCandidates(cursor)) {
+		const result = inspect(id);
 		if (!result?.scope) continue;
 		scopes.push(result.scope);
 		if (items.length === 12) {
