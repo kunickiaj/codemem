@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.52.0-rc.4] - 2026-12-21
+
+### Changed
+
+- **Projects** shows long lists of blocked repairs and split Projects as a count that you can expand, so search and the Project list stay near the top. ([#3664](https://github.com/kunickiaj/codemem/pull/3664))
+- **Projects** adds a row's detail controls only when you expand it, and keeps your draft selection when you collapse it. ([#3666](https://github.com/kunickiaj/codemem/pull/3666))
+- **Sharing** keeps unsaved edits when you switch between the account, Team and Identity panels. ([#3665](https://github.com/kunickiaj/codemem/pull/3665))
+- **Learning** puts lessons and training before settings. Comparison limits and delivery preferences open on demand. ([#3670](https://github.com/kunickiaj/codemem/pull/3670))
+- **Devices** and **Advanced** show sync status and the next action without repeating setup instructions. ([#3671](https://github.com/kunickiaj/codemem/pull/3671))
+- **Health** says why pack data is missing, shows measured totals including zero, and hides metrics that have no data. ([#3667](https://github.com/kunickiaj/codemem/pull/3667))
+- **Settings** uses headings and dividers instead of nested cards, and Viewer cards appear without an entrance animation. ([#3668](https://github.com/kunickiaj/codemem/pull/3668))
+
+### Fixed
+
+- Opening **Projects** could block the Viewer while it worked out which Projects are split. That work now runs in the background. ([#3660](https://github.com/kunickiaj/codemem/pull/3660))
+- **Projects** shows generated folder names in full when the same name is already visible in a matching local path. **Split Projects** keeps its rows during a refresh and offers **Retry** if it fails. Cached offline rows no longer offer **Choose Space**. ([#3661](https://github.com/kunickiaj/codemem/pull/3661))
+- **Back** in the **Feed** correction editor restores the passage you selected. Feed cards lift on hover only with a mouse or trackpad and motion turned on. ([#3662](https://github.com/kunickiaj/codemem/pull/3662))
+
 ## [0.52.0-rc.3] - 2026-12-21
 
 ### Added
