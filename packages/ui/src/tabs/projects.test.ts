@@ -334,6 +334,13 @@ function rowToggle(row: Element | null | undefined): HTMLButtonElement | null {
 	);
 }
 
+async function expandProject(row = document.querySelector(".project-inventory-row")) {
+	const toggle = rowToggle(row);
+	if (!toggle) throw new Error("Missing Project details button");
+	if (toggle.getAttribute("aria-expanded") === "false") toggle.click();
+	await flushAsyncWork();
+}
+
 /** Whether a row's details panel, or a group's Space assignment, is shown. */
 function panelOpen(panel: Element | null | undefined): boolean | undefined {
 	if (!panel) return undefined;
@@ -938,6 +945,7 @@ describe("Projects inventory provenance", () => {
 		});
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([selected]));
 		await loadProjectsData();
+		await expandProject();
 		const text = document.querySelector(".project-inventory-details-body")?.textContent;
 		expect(text).toContain("https://git.example/org/[redacted]");
 		expect(text).not.toContain(secret);
@@ -964,6 +972,7 @@ describe("Projects inventory provenance", () => {
 		});
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([unfamiliar]));
 		await loadProjectsData();
+		await expandProject();
 		const details = document.querySelector(".project-inventory-details-body");
 		const fields = new Map(
 			[...(details?.querySelectorAll(".project-detail-pair") ?? [])].map((field) => [
@@ -1001,6 +1010,21 @@ function stubProjectRecords(body: unknown): void {
 async function projectRecordsSettled(): Promise<void> {
 	await vi.waitFor(() => expect(projectRecordsState.value.status).not.toBe("loading"));
 	await act(async () => {});
+}
+
+async function checkWorktreeDetails(row: Element) {
+	const details = rowPanel(row);
+	const toggle = rowToggle(row);
+	expect(panelOpen(details)).toBe(false);
+	expect(row.querySelector("summary")).toBeNull();
+	expect(toggle?.getAttribute("aria-controls")).toBe(details?.id);
+	expect(details?.childElementCount).toBe(0);
+	await expandProject(row);
+	expect(details?.querySelector(".project-inventory-details-body")).not.toBeNull();
+	expect(details?.textContent).toContain("/workspace/codemem");
+	expect(details?.textContent).toContain("/private/tmp/codemem-worktree");
+	toggle?.click();
+	await flushAsyncWork();
 }
 
 function projectsInventoryTablePresentationTests(): void {
@@ -1061,14 +1085,8 @@ function projectsInventoryTablePresentationTests(): void {
 			'button[aria-label="More actions for codemem"]',
 		);
 		if (!menuTrigger) throw new Error("project menu trigger missing");
-		const details = rowPanel(row);
 		const detailsToggle = rowToggle(row);
-		expect(panelOpen(details)).toBe(false);
-		expect(row.querySelector("summary")).toBeNull();
-		expect(detailsToggle?.getAttribute("aria-controls")).toBe(details?.id);
-		expect(details?.querySelector(".project-inventory-details-body")).not.toBeNull();
-		expect(details?.textContent).toContain("/workspace/codemem");
-		expect(details?.textContent).toContain("/private/tmp/codemem-worktree");
+		await checkWorktreeDetails(row);
 		const closedRow = row.querySelector(":scope > tr:first-child");
 		expect(closedRow?.textContent).not.toContain(selected.workspace_identity);
 		expect(closedRow?.textContent).not.toContain("Space");
@@ -2722,6 +2740,7 @@ describe("Projects cached recipient presentation", () => {
 			(row) => row.textContent?.includes("codemem"),
 		);
 		if (!selectedRow) throw new Error("selected project row missing");
+		await expandProject(selectedRow);
 		const share = [...selectedRow.querySelectorAll<HTMLButtonElement>("button")].find(
 			(button) => button.textContent === "Share",
 		);
@@ -3007,6 +3026,9 @@ describe("Projects cached recipient presentation", () => {
 		const siblingRow = rows.find(
 			(row) => row.dataset.projectWorkspaceIdentity === sibling.workspace_identity,
 		);
+		if (!selectedRow || !siblingRow) throw new Error("Missing worktree rows");
+		await expandProject(selectedRow);
+		await expandProject(siblingRow);
 		expect(selectedRow?.querySelector(".project-sharing-summary")?.textContent).toContain("Brian");
 		expect(selectedRow?.querySelector(".project-sharing-summary")?.textContent).toContain("Alex");
 		expect(selectedRow?.textContent).toContain("Up to date");
@@ -3043,6 +3065,7 @@ describe("Projects cached recipient presentation", () => {
 
 		await loadProjectsData();
 
+		await expandProject();
 		const summary = document.querySelector(".project-sharing-summary");
 		expect(summary?.textContent).toContain("Previously shared with Brian");
 		expect(summary?.textContent).toContain("Invitation to Alex cancelled");
@@ -3085,6 +3108,7 @@ describe("Projects cached recipient presentation", () => {
 		initProjectsTab(() => {});
 		await loadProjectsData();
 
+		await expandProject();
 		expect(document.body.textContent).toContain("From other devices");
 		expect(document.body.textContent).toContain("Edit on the source device.");
 		expect(document.body.textContent).not.toContain("Read-only here.");
@@ -3097,7 +3121,7 @@ describe("Projects cached recipient presentation", () => {
 		initProjectsTab(refresh);
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
 		await loadProjectsData();
-		await flushAsyncWork();
+		await expandProject();
 		const select = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
 		if (!select) throw new Error("project Space select missing");
 		select.focus();
@@ -3249,6 +3273,7 @@ describe("Projects cached recipient presentation", () => {
 		await flushAsyncWork();
 
 		expect(api.loadCoordinatorAdminGroupsFiltered).toHaveBeenCalledWith(false);
+		for (const row of document.querySelectorAll(".project-inventory-row")) await expandProject(row);
 		expect(document.body.textContent).toContain("Team: ExampleCo Team");
 		expect(document.body.textContent).not.toContain("Team: Old Team");
 		expect(document.body.textContent).toContain("Team details unavailable");
@@ -3756,6 +3781,7 @@ describe("Projects cached recipient presentation", () => {
 
 		await loadProjectsData();
 
+		await expandProject();
 		expect(document.body.textContent).toContain(
 			"Sharing needs a path, Git remote, or workspace ID.",
 		);
@@ -3768,6 +3794,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 
 		await loadProjectsData();
+		await expandProject();
 
 		const values = Array.from(document.querySelectorAll("option")).map(
 			(option) => (option as HTMLOptionElement).value,
@@ -3783,6 +3810,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 
 		await loadProjectsData();
+		await expandProject();
 
 		const groups = Array.from(document.querySelectorAll("optgroup")).map((group) => ({
 			label: group.label,
@@ -3808,6 +3836,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 
 		await loadProjectsData();
+		await expandProject();
 
 		expect(document.body.textContent).toContain("Paired devices");
 		expect(document.body.textContent).not.toContain("Local device");
@@ -3850,6 +3879,7 @@ describe("Projects cached recipient presentation", () => {
 
 		await loadProjectsData();
 
+		await expandProject();
 		const teamGroupOptions = Array.from(
 			document
 				.querySelector('optgroup[label="Team: ExampleCo Team"]')
@@ -3867,6 +3897,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 
 		await loadProjectsData();
+		await expandProject();
 
 		const select = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
 		const save = Array.from(document.querySelectorAll("button")).find(
@@ -3939,6 +3970,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 
 		await loadProjectsData();
+		await expandProject();
 		const select = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
 		expect(select).not.toBeNull();
 		if (!select) throw new Error("select missing");
@@ -4037,6 +4069,7 @@ describe("Projects cached recipient presentation", () => {
 
 		initProjectsTab(refresh);
 		await loadProjectsData();
+		await expandProject();
 		const select = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
 		if (!select) throw new Error("select missing");
 		select.value = "exampleco-work";
@@ -4095,6 +4128,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 
 		await loadProjectsData();
+		await expandProject();
 
 		const details = rowPanel(document.querySelector(".project-inventory-row"));
 		expect(details?.textContent).not.toContain("Suggestion:");
@@ -4124,6 +4158,7 @@ describe("Projects cached recipient presentation", () => {
 
 		initProjectsTab(refresh);
 		await loadProjectsData();
+		await expandProject();
 		const changeProject = Array.from(document.querySelectorAll("button")).find(
 			(button) => button.textContent === "Change project…",
 		) as HTMLButtonElement | undefined;
@@ -4156,6 +4191,7 @@ describe("Projects cached recipient presentation", () => {
 
 		initProjectsTab(vi.fn());
 		await loadProjectsData();
+		await expandProject();
 		(
 			Array.from(document.querySelectorAll("button")).find(
 				(button) => button.textContent === "Change project…",
@@ -4183,6 +4219,7 @@ describe("Projects cached recipient presentation", () => {
 		);
 
 		await loadProjectsData();
+		await expandProject();
 
 		const changeProject = Array.from(document.querySelectorAll("button")).find(
 			(button) => button.textContent === "Change project…",
@@ -5495,14 +5532,17 @@ describe("Projects row disclosures", () => {
 		expect(toggle?.getAttribute("aria-label")).toBe("Show details for api");
 		expect(toggle?.getAttribute("aria-expanded")).toBe("false");
 		expect(toggle?.getAttribute("aria-controls")).toBe(details?.id);
+		expect(details?.childElementCount).toBe(0);
 		toggle?.focus();
 		toggle?.click();
 		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
+		expect(details?.querySelector(".project-domain-select")).not.toBeNull();
 		expect(toggle?.getAttribute("aria-label")).toBe("Hide details for api");
 		expect(toggle?.getAttribute("aria-expanded")).toBe("true");
 		expect(document.activeElement).toBe(toggle);
 		toggle?.click();
 		await vi.waitFor(() => expect(panelOpen(details)).toBe(false));
+		expect(details?.childElementCount).toBe(0);
 	});
 
 	it("opens a group's Space assignment from its focusable toggle when the group has no menu", async () => {
@@ -5548,6 +5588,7 @@ describe("Projects table at rest", () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([entry]));
 		await loadProjectsData();
 		expect(document.querySelector(".project-inventory-title")?.textContent).toBe(name);
+		await expandProject();
 		expect(
 			document.querySelector(".project-inventory-details-body label.sr-only")?.textContent,
 		).toBe(`Space for ${name}`);
