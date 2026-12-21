@@ -24,9 +24,29 @@ async function callFeedback(context, state, location, kind, input, call) {
     const result = await readV2SessionOwnership(context, sessionId, { signal, timeoutMs: 750 });
     return result === "owned" && !signal.aborted && location.current();
   };
-  if (!await owned()) return;
-  const result = await state.runtime.reviewTurn(operation, { directory: location.directory, signal, owned });
-  if (result && await owned()) return result;
+  const sessions = state.sessions;
+  const current = sessions ? await sessions.prepare(sessionId, owned) : () => !signal.aborted;
+  if (!current?.()) return;
+  if (!sessions && !await owned()) return;
+  const lease = sessions?.read(sessionId);
+  const result = await state.runtime.reviewTurn(operation, {
+    directory: location.directory, signal, lease,
+    owned: async () => {
+      if (!await owned()) {
+        if (current()) sessions?.invalidate(sessionId);
+        return false;
+      }
+      return current() && lease === sessions?.read(sessionId);
+    },
+    stale: () => {
+      if (lease && lease === sessions?.read(sessionId)) sessions.invalidate(sessionId);
+    },
+  });
+  if (!result || !current()) return;
+  const valid = await owned() && current();
+  if (kind === "setTraining") sessions?.clear();
+  if (valid) return result;
+  if (current()) sessions?.invalidate(sessionId);
 }
 
 export async function registerFeedback(context, state, location) {
@@ -41,26 +61,36 @@ export async function registerFeedback(context, state, location) {
   return registerWithinTimeout(context, CodememFeedback, handlers, 250);
 }
 
+async function accountToken(origin, options) {
+  // Pin the Viewer instance before checking its checkout and identity.
+  const session = await fetch(`${origin}/api/account/session`, options);
+  if (!session.ok) return;
+  const { csrfToken } = await session.json();
+  if (typeof csrfToken === "string") return csrfToken;
+}
+
 export function viewerFeedback(packUrl, matches) {
   if (!/^http:\/\/(?:127\.0\.0\.1|\[::1\]):\d{1,5}\/api\/pack$/.test(packUrl)) return;
   const origin = new URL(packUrl).origin;
-  return async (operation, { directory, signal, owned }) => {
+  return async (operation, { directory, signal, owned, lease, stale }) => {
     const options = { signal, redirect: "error", cache: "no-store" };
-    // Pin the Viewer instance before checking its checkout and identity.
-    const session = await fetch(`${origin}/api/account/session`, options);
-    if (!session.ok) return;
-    const { csrfToken } = await session.json();
-    if (typeof csrfToken !== "string" || !csrfToken) return;
+    const csrfToken = await accountToken(origin, options);
+    if (!csrfToken) return;
     const checkout = createHash("sha256").update(directory).digest("hex");
+    const headers = { "X-Codemem-Checkout": checkout };
+    if (lease) headers["X-Codemem-Checkout-Lease"] = lease;
     const profile = await fetch(`${origin}/api/prompt-pack-profile`, {
-      ...options, headers: { "X-Codemem-Checkout": checkout },
+      ...options, headers,
     });
-    if (!profile.ok || profile.headers.get("X-Codemem-Checkout") !== "matched") return;
+    if (!profile.ok || profile.headers.get("X-Codemem-Checkout") !== "matched") {
+      stale?.();
+      return;
+    }
     if (!matches(await profile.json())) return;
     if (!await owned()) return;
     const result = await fetch(`${origin}/api/account/learning`, {
       ...options, method: "POST",
-      headers: { Origin: origin, "Content-Type": "application/json", "X-Codemem-Account-Csrf": csrfToken },
+      headers: { ...headers, Origin: origin, "Content-Type": "application/json", "X-Codemem-Account-Csrf": csrfToken },
       body: JSON.stringify({ operation }),
     });
     if (result.status === 200 && !signal.aborted) return result.json();

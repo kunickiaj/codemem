@@ -39,6 +39,7 @@ import {
 } from "./recall-lifecycle.js";
 import { viewerFeedback } from "./v2-feedback.js";
 import { viewerContextRelease, viewerPackRelease } from "./viewer-pack-release.js";
+import { viewerRegistration } from "./viewer-registration.js";
 
 const TRUTHY_VALUES = ["1", "true", "yes"];
 const DISABLED_VALUES = ["0", "false", "off"];
@@ -1508,8 +1509,8 @@ function appendFreshContext(latestUser, injected, { latestMessageId, sessionID, 
   }
 }
 
-function viewerHeaders(operation, payload, training, host, profile) {
-  const headers = { "Content-Type": "application/json" };
+function viewerHeaders(operation, payload, training, host, profile, leaseHeaders) {
+  const headers = { "Content-Type": "application/json", ...leaseHeaders };
   if (operation === "pack" && payload.automatic_context) headers["X-Codemem-Pack"] = "prepare";
   if (!training || !["127.0.0.1", "::1", "[::1]"].includes(host)) return headers;
   if (profile.headers?.get?.("X-Codemem-Training") !== "turn") return headers;
@@ -2487,9 +2488,30 @@ const resolveViewerDatabase = (cwd, dbPath) => {
   return resolve(cwd, expanded || join(homedir(), ".codemem", "mem.sqlite"));
 };
 
-const viewerRecallTools = ({ enabled, packUrl, host, port, dbPath, identityTarget }) => ({
+function viewerEndpoints(viewerHost, viewerPort, enabled, dbPath, identityTarget) {
+  const viewerUrlHost = viewerHost.includes(":") && !viewerHost.startsWith("[")
+    ? `[${viewerHost}]`
+    : viewerHost;
+  const api = `http://${viewerUrlHost}:${viewerPort}/api`;
+  const promptPackProfileUrl = `${api}/prompt-pack-profile`;
+  return {
+    viewerUrlHost, promptPackProfileUrl,
+    rawEventsUrl: `${api}/raw-events`,
+    rawEventsStatusUrl: `${api}/raw-events/status?limit=0`,
+    packUrl: `${api}/pack`,
+    promptPackLedgerUrl: `${api}/prompt-pack-ledger`,
+    viewerHealthUrl: `${api}/health`,
+    registration: enabled ? viewerRegistration({
+      profileUrl: promptPackProfileUrl, dbPath, identityTarget,
+      matches: (body) => viewerProfileFailureKind(body, dbPath, identityTarget) === null,
+    }) : undefined,
+  };
+}
+
+const viewerRecallTools = ({ enabled, packUrl, host, port, dbPath, identityTarget, registration }) => ({
+  registration,
   reviewTurn: enabled && viewerFeedback(packUrl, (profile) => viewerProfileFailureKind(profile, dbPath, identityTarget) === null),
-  releaseViewerContext: (release, signal) => enabled && viewerContextRelease({ packUrl, dbPath, identityTarget }, release, signal),
+  releaseViewerContext: (release, signal) => enabled && viewerContextRelease({ packUrl, dbPath, identityTarget, registration }, release, signal),
   createViewerRecall: (endpoint, signal) => enabled && viewerPackRelease({ packUrl, dbPath, identityTarget }, endpoint, signal),
   createCheckoutShadow: (location) => enabled && viewerCheckoutShadow({
     host, port, dbPath, identityTarget,
@@ -2634,15 +2656,10 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
   const rawEventsEnabled = envNotDisabled(
     process.env.CODEMEM_RAW_EVENTS || "1"
   );
-  const viewerUrlHost = viewerHost.includes(":") && !viewerHost.startsWith("[")
-    ? `[${viewerHost}]`
-    : viewerHost;
-  const rawEventsUrl = `http://${viewerUrlHost}:${viewerPort}/api/raw-events`;
-  const rawEventsStatusUrl = `http://${viewerUrlHost}:${viewerPort}/api/raw-events/status?limit=0`;
-  const packUrl = `http://${viewerUrlHost}:${viewerPort}/api/pack`;
-  const promptPackProfileUrl = `http://${viewerUrlHost}:${viewerPort}/api/prompt-pack-profile`;
-  const promptPackLedgerUrl = `http://${viewerUrlHost}:${viewerPort}/api/prompt-pack-ledger`;
-  const viewerHealthUrl = `http://${viewerUrlHost}:${viewerPort}/api/health`;
+  const { viewerUrlHost, rawEventsUrl, rawEventsStatusUrl, packUrl, promptPackProfileUrl,
+    promptPackLedgerUrl, viewerHealthUrl, registration } = viewerEndpoints(
+    viewerHost, viewerPort, viewerEnabled, promptPackDbPath, promptPackIdentityTarget,
+  );
   const rawEventsBackoffMs = parseNumber(
     process.env.CODEMEM_RAW_EVENTS_BACKOFF_MS || "10000",
     10000
@@ -3092,7 +3109,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     spoolMaxEntries: rawEventSpoolMaxEntries,
   });
 
-  const postViewerJson = async ({ url, operation, payload, validate, viewerOnly = false, training }) => {
+  const postViewerJson = async ({ url, operation, payload, validate, viewerOnly = false, training, sessionID }) => {
     const timing = { startedAt: performance.now(), stage: "skipped" };
     let signal;
     const finish = createPromptTransportResult({
@@ -3160,7 +3177,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       response = await fetch(url, {
         method: "POST",
         redirect: "manual",
-        headers: viewerHeaders(operation, payload, training, viewerHost, profileResponse),
+        headers: viewerHeaders(operation, payload, training, viewerHost, profileResponse, registration?.headers(sessionID, payload.cwd)),
         body: JSON.stringify(payload),
         signal,
       });
@@ -3204,7 +3221,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     return finish(viewerSuccess(body, response), "success", response.status);
   };
 
-  const runPromptPackLedger = async (payload, { viewerOnly = false, training } = {}) => {
+  const runPromptPackLedger = async (payload, { viewerOnly = false, training, sessionID } = {}) => {
     const viewerPayload = {
       ...payload,
       db_path: promptPackDbPath,
@@ -3213,6 +3230,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     const httpResult = await postViewerJson({
       url: promptPackLedgerUrl,
       operation: "prompt-pack-ledger",
+      sessionID: payload.source_session_id ?? sessionID,
       training,
       viewerOnly,
       payload: viewerPayload,
@@ -3628,7 +3646,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       const packArgs = buildPackArgs({ ...packOptions, internalLedger: true });
       const httpResult = await postViewerJson({
         url: packUrl,
-        operation: "pack",
+        operation: "pack", sessionID: requesterHostSessionID,
         training: context.training,
         payload: buildPackHttpBody({
           ...packOptions,
@@ -3886,7 +3904,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       if (itemCount === 0) {
         if (surface === "message") {
           void runPromptPackLedger({ action: "recall", attempt_id: identity.attemptId,
-            ...evaluationFields("", "", 0, 0, "valid", artifactFingerprint) }).catch(() => {});
+            ...evaluationFields("", "", 0, 0, "valid", artifactFingerprint) }, { sessionID: requesterHostSessionID }).catch(() => {});
         }
         advancePromptPackRetryIdentity(attemptKey);
       }
@@ -4448,7 +4466,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
   return {
     capturePendingPrompts,
     ...viewerRecallTools({
-      enabled: viewerEnabled, packUrl, host: viewerUrlHost,
+      enabled: viewerEnabled, packUrl, host: viewerUrlHost, registration,
       port: viewerPort, dbPath: promptPackDbPath, identityTarget: promptPackIdentityTarget,
     }),
     deactivate: deactivateRuntime,
@@ -4509,7 +4527,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       }
     },
     transformMessages: async (input, output, options = {}) => {
-      const delivery = createTransformDelivery(options.deferDeliveryConfirmation === true, options.suppliedTurn?.digest);
+      const delivery = createTransformDelivery(options.deferDeliveryConfirmation === true, options.suppliedTurn?.digest, input?.sessionID);
       if (injectSurface === "system" && options.enableSystemSurface !== true) {
         return { applied: false, surface: injectSurface, completeDelivery: delivery.complete };
       }

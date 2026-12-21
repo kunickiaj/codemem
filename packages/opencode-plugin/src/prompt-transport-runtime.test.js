@@ -267,6 +267,58 @@ it.each([
 	},
 );
 
+it("routes leases to the exact session across pack, cache reuse, delivery and release", async () => {
+	vi.stubEnv("CODEMEM_VIEWER_HOST", "127.0.0.1");
+	const runtime = await fixture();
+	const controller = new AbortController();
+	const sessions = runtime.registration.start({ current: () => true }, controller.signal);
+	const lease = crypto.randomUUID();
+	vi.spyOn(sessions, "read").mockImplementation((id) => (id === "owned" ? lease : undefined));
+	const posts = [];
+	fetch.mockImplementation(async (_url, init) => {
+		if (init.method === "GET") return response(compatibleProfile());
+		const body = JSON.parse(init.body);
+		posts.push({ body, headers: init.headers });
+		if (body.release) return response({ pack_text: "released" });
+		if (body.action) return response({ ok: true });
+		return response({ pack_text: "ordinary", metrics: { total_items: 1 } });
+	});
+	const turn = async (sessionID) => {
+		const messageId = "same";
+		await transformV2Context(
+			runtime,
+			{
+				sessionID,
+				system: [],
+				messages: [{ id: messageId, role: "user", content: [{ type: "text", text: query }] }],
+			},
+			{ suppliedTurn: { messageId, digest: Promise.resolve("none") } },
+		);
+		await drain();
+	};
+	for (const id of ["owned", "other"]) {
+		posts.length = 0;
+		await turn(id);
+		await turn(id);
+		await runtime.releaseViewerContext(
+			{ session_id: id, attempt_id: "attempt" },
+			controller.signal,
+		);
+		expect(posts.map(({ body }) => body.action ?? body.release?.session_id ?? "pack")).toEqual([
+			"pack",
+			"delivery",
+			"cache_reuse",
+			"delivery",
+			id,
+		]);
+		for (const { body, headers } of posts) {
+			expect(headers["X-Codemem-Checkout-Lease"]).toBe(id === "owned" ? lease : undefined);
+			expect(JSON.stringify(body)).not.toContain(lease);
+		}
+	}
+	controller.abort();
+});
+
 it("keeps ordinary Viewer context without scheduling a check on an older or opted-out Viewer", async () => {
 	const runtime = await fixture();
 	fetch.mockImplementation(async (_url, init) => {

@@ -196,6 +196,14 @@ must verify session ownership with OpenCode before sending its location.
 The Viewer verifies the nearest Git root, the shared project directory and
 the checkout's private Git metadata. A project filter never grants access.
 
+OpenCode V2 checks session ownership before registration and again before
+using the result. It sends the session ID, checkout root, canonical directory,
+session directory, database path and identity target over the socket.
+Prompt delivery does not wait for registration. On the next owned user
+message or review after 50 seconds, the plugin requests a fresh lease. It
+stops sending the old lease at 55 seconds and revokes it when a session
+moves, is deleted or loses ownership, or when the plugin shuts down.
+
 The Viewer accepts up to 16 concurrent session registrations. Each expires
 after 60 seconds. A move replaces the previous registration for that session.
 Changes to the owner, watched Git files or permission versions invalidate it.

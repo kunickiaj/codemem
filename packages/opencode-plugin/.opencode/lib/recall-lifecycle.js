@@ -160,18 +160,19 @@ const createCacheReuseRecorder = ({
 };
 
 const createDeliveryConfirmer = (runPromptPackLedger) =>
-  (attemptId, deliveryStatus = "handed_off", evaluation, digest) => {
+  (attemptId, deliveryStatus = "handed_off", evaluation, digest, sessionID) => {
     const delivery = { action: "delivery", attempt_id: attemptId, delivery_status: deliveryStatus };
-    void runPromptPackLedger({ ...delivery, ...evaluation }, digest ? { training: { digest } } : undefined).then((result) => {
+    const training = digest ? { digest } : undefined;
+    void runPromptPackLedger({ ...delivery, ...evaluation }, { training, sessionID }).then((result) => {
       if (
         evaluation
         && result?.transport === "viewer"
         && result.failureKind === "viewer_contract_unsupported"
       ) {
-        return runPromptPackLedger(delivery, { viewerOnly: true });
+        return runPromptPackLedger(delivery, { viewerOnly: true, sessionID });
       }
       if (evaluation && result?.transport === "cli" && result.exitCode !== 0) {
-        return runPromptPackLedger(delivery);
+        return runPromptPackLedger(delivery, { sessionID });
       }
     }).catch(() => {});
   };
@@ -251,7 +252,7 @@ const createDeferredTransformDelivery = ({
 const createTransformDeliveryFactory = ({ confirmPromptPackDelivery, logLine }) => {
   const acquireSessionFinalization = createSessionFinalizationMutex();
   const recordMeasurement = (measurement) => logLine(`inject.recall ${JSON.stringify(measurement)}`);
-  return (deferred, finalDigest) => {
+  return (deferred, finalDigest, sessionID) => {
     if (!deferred) {
       return {
         complete: undefined,
@@ -262,9 +263,9 @@ const createTransformDeliveryFactory = ({ confirmPromptPackDelivery, logLine }) 
       };
     }
     const confirm = (attemptId, status, evaluation) => {
-      if (!finalDigest) return confirmPromptPackDelivery(attemptId, status, evaluation);
+      if (!finalDigest) return confirmPromptPackDelivery(attemptId, status, evaluation, undefined, sessionID);
       void finalDigest.then((digest) => confirmPromptPackDelivery(
-        attemptId, status, evaluation, !status || status === "handed_off" ? digest : "none",
+        attemptId, status, evaluation, !status || status === "handed_off" ? digest : "none", sessionID,
       ));
     };
     return createDeferredTransformDelivery({
