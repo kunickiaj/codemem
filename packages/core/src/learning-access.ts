@@ -32,6 +32,7 @@ import {
 	type LearningConfirmationIds,
 	type LearningConfirmationInput,
 	normalizeConfirmation,
+	standingCandidateIds,
 } from "./learning-confirmation-store.js";
 import {
 	type CorrectionScope,
@@ -540,6 +541,10 @@ class LearningAccess {
 				at: state.at ?? null,
 			});
 		return state;
+	}
+
+	standingCandidates(after: LearningScanPosition | null) {
+		return this.current(() => standingCandidateIds(this.db, this.owner, after));
 	}
 
 	/** Metadata only. The scan is not a grant to read or send a source. */

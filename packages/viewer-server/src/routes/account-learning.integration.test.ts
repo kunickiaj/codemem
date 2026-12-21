@@ -791,7 +791,17 @@ it("paginates eligible passages and rejects a continuation after the selected ev
 		"UPDATE memory_items SET narrative='Additional context' WHERE id=?",
 	);
 	hide.run(ids[1]);
-	const { items, next } = await (await post(list)).json();
+	const prepare = vi.spyOn(store.db, "prepare");
+	let firstPage: Response;
+	try {
+		firstPage = await post(list);
+		// Re-sorting all receipts for each passage stalls other Viewer requests.
+		const scans = prepare.mock.calls.filter(([sql]) => sql.includes("ORDER BY m.updated_at, m.id"));
+		expect(scans).toHaveLength(1);
+	} finally {
+		prepare.mockRestore();
+	}
+	const { items, next } = await firstPage.json();
 	expect(items.map((item: { memoryId: number }) => item.memoryId)).toEqual(
 		ids.filter((_, i) => i !== 1).slice(0, 12),
 	);

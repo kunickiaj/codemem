@@ -194,6 +194,34 @@ export function findConfirmationSource(
 	return rows.length === 1 ? rows[0] : undefined;
 }
 
+const CURRENT_CONFIRMATIONS = `FROM project_learning_confirmations c CROSS JOIN memory_items m
+	WHERE c.owner_stamp = @owner AND m.id = c.memory_id AND m.rev = c.memory_rev
+		AND m.active = 1 AND m.deleted_at IS NULL AND m.import_key IS NOT NULL
+		AND json_extract(c.scope_json, '$.validFrom') <= @now
+		AND (json_extract(c.scope_json, '$.validUntil') IS NULL OR json_extract(c.scope_json, '$.validUntil') > @now)`;
+
+/** Sort once per page. Only IDs cross into JS, and every preview still checks its source. */
+export function standingCandidateIds(
+	db: Database,
+	owner: string,
+	after: readonly [string, number] | null,
+) {
+	const seek = after ? "AND (m.updated_at, m.id) > (@at, @id)" : "";
+	return db
+		.prepare<Record<string, string | number>, number>(
+			`SELECT m.id ${CURRENT_CONFIRMATIONS}
+				AND COALESCE(m.narrative, '') = '' AND COALESCE(m.facts, '') = ''
+				${seek}
+			ORDER BY m.updated_at, m.id`,
+		)
+		.pluck()
+		.all({
+			owner,
+			now: new Date().toISOString(),
+			...(after ? { at: after[0], id: after[1] } : {}),
+		});
+}
+
 export function findConfirmationCandidate(
 	db: Database,
 	owner: string,
@@ -212,11 +240,7 @@ export function findConfirmationCandidate(
 			{ id: number; updatedAt: string; memoryImportKey: string; memoryRev: number }
 		>(
 			`SELECT m.id, m.updated_at AS updatedAt, m.import_key AS memoryImportKey, m.rev AS memoryRev
-			FROM project_learning_confirmations c CROSS JOIN memory_items m
-			WHERE c.owner_stamp = @owner AND m.id = c.memory_id AND m.rev = c.memory_rev
-				AND m.active = 1 AND m.deleted_at IS NULL AND m.import_key IS NOT NULL
-				AND json_extract(c.scope_json, '$.validFrom') <= @now
-				AND (json_extract(c.scope_json, '$.validUntil') IS NULL OR json_extract(c.scope_json, '$.validUntil') > @now)
+			${CURRENT_CONFIRMATIONS}
 				${seek}
 			ORDER BY m.updated_at, m.id LIMIT 1`,
 		)
