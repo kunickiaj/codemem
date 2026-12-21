@@ -7,6 +7,8 @@ import {
 	hasConflictingRepositoryMappings,
 	hasRecordedRepositoryWorkspace,
 	normalizeRepositoryWorkspaceIdentity,
+	type RepositoryIdentitySnapshot,
+	readRepositoryIdentitySnapshot,
 	recordedRepositoryIdentityEvidenceByWorkspace,
 	repositoryIdentitiesByWorkspace,
 	repositoryIdentityForWorkspace,
@@ -147,8 +149,10 @@ function addDiscoveredRepositoryWorkspaces(
 	repositoryIdentities: Map<string, string>,
 	repositoryIdentity: string,
 	mappedWorkspaces: Array<string | null | undefined>,
+	repositoryIdentitySnapshot?: RepositoryIdentitySnapshot,
 ): void {
 	const discoveredWorkspaces = repositoryIdentitiesByWorkspace(db, {
+		repositoryIdentitySnapshot,
 		knownRepositoryIdentities: [repositoryIdentity, ...mappedWorkspaces],
 	});
 	for (const [workspace, identity] of discoveredWorkspaces) {
@@ -156,16 +160,22 @@ function addDiscoveredRepositoryWorkspaces(
 	}
 }
 
+interface RepositoryReadOptions {
+	readOnly?: boolean;
+	repositoryIdentitySnapshot?: RepositoryIdentitySnapshot;
+}
+
 function scopeRepositoryEvidence(
 	db: Database,
 	row: SessionScopeRow | null,
 	mappedWorkspaces: Array<string | null | undefined>,
 	mappingIdentitySeeds: Array<string | null | undefined>,
-	options: { readOnly?: boolean } = {},
+	options: RepositoryReadOptions = {},
 ) {
 	const legacy = () => ({
 		evidence: recordedRepositoryIdentityEvidenceByWorkspace(db, [row?.cwd, ...mappedWorkspaces], {
 			freshWorkspaces: [row?.cwd],
+			repositoryIdentitySnapshot: options.repositoryIdentitySnapshot,
 		}),
 		indexed: false,
 	});
@@ -205,7 +215,7 @@ function repositoryScopeContext(
 	db: Database,
 	row: SessionScopeRow | null,
 	mappings: ScopeMapping[],
-	options: { readOnly?: boolean } = {},
+	options: RepositoryReadOptions = {},
 ): RepositoryScopeContext {
 	if (mappings.length === 0) return emptyRepositoryScopeContext(row, mappings);
 	const mappedWorkspaces = mappings.map((mapping) => mapping.workspace_identity);
@@ -230,7 +240,13 @@ function repositoryScopeContext(
 		metadataJson: row?.metadata_json,
 	});
 	if (repositoryIdentity && !indexed) {
-		addDiscoveredRepositoryWorkspaces(db, repositoryIdentities, repositoryIdentity, identitySeeds);
+		addDiscoveredRepositoryWorkspaces(
+			db,
+			repositoryIdentities,
+			repositoryIdentity,
+			identitySeeds,
+			options.repositoryIdentitySnapshot,
+		);
 	}
 	const repositoryConflict = hasRepositoryConflict(
 		mappings,
@@ -276,6 +292,37 @@ export function resolveSessionScope(
 	const context = repositoryScopeContext(db, session, loadProjectScopeMappings(db), {
 		readOnly: options.readOnly,
 	});
+	return resolveWithContext(session, context, options);
+}
+
+/** Use only within one split review. Branch and project still participate in every vote. */
+export function createReviewScopeResolver(db: Database) {
+	const mappings = loadProjectScopeMappings(db);
+	const repositoryIdentitySnapshot = mappings.length
+		? readRepositoryIdentitySnapshot(db)
+		: undefined;
+	const contexts = new Map<string, RepositoryScopeContext>();
+	return (sessionId: number) => {
+		const session = loadSessionScopeRow(db, sessionId);
+		const direct = emptyRepositoryScopeContext(session, mappings);
+		const key = JSON.stringify([session?.cwd, direct.repositoryIdentity]);
+		let context = contexts.get(key);
+		if (!context) {
+			context = repositoryScopeContext(db, session, mappings, {
+				readOnly: true,
+				repositoryIdentitySnapshot,
+			});
+			contexts.set(key, context);
+		}
+		return resolveWithContext(session, context, { sessionId });
+	};
+}
+
+function resolveWithContext(
+	session: SessionScopeRow | null,
+	context: RepositoryScopeContext,
+	options: ResolveSessionScopeOptions,
+): SessionScopeResolution {
 	const resolution = resolveProjectScope({
 		allowRepositoryCwdFallback: context.allowRepositoryCwdFallback,
 		explicitScopeId: options.explicitScopeId,

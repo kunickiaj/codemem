@@ -35,6 +35,26 @@ it("starts the Projects worker from source without reading inventory on the View
 	}
 });
 
+it("serves inventory and sharing review for two tabs without mixing their filters", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "codemem-project-tabs-"));
+	const store = new MemoryStore(join(directory, "db.sqlite"));
+	try {
+		store.startSession({ cwd: "/fixture/garden", project: "garden" });
+		const app = syncRoutes(() => store);
+		const tab = (q: string) => [
+			app.request(`/api/sync/projects?q=${q}`),
+			app.request("/api/sync/recipient-policy/v1/review"),
+		];
+		const responses = await Promise.all([...tab("garden"), ...tab("orchard")]);
+		expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+		expect(await responses[0].json()).toMatchObject({ total: 1 });
+		expect(await responses[2].json()).toMatchObject({ total: 0 });
+	} finally {
+		await store.closeAsync();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
 it("returns the exact Sharing Review from its worker after repairing the local actor", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "codemem-sharing-review-"));
 	const store = new MemoryStore(join(directory, "db.sqlite"));

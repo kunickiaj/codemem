@@ -16,6 +16,7 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { createReviewScopeResolver, resolveSessionScope } from "./scope-stamping.js";
 import { initTestSchema } from "./test-utils.js";
 
 const COORDINATOR = "https://coordinator.example.test";
@@ -241,6 +242,50 @@ describe("listing the review items for existing splits", () => {
 });
 
 describe("suggesting a Space for a review item", () => {
+	it("matches individual read-only decisions when sessions share a checkout", () => {
+		const insert =
+			db.prepare(`INSERT INTO sessions(started_at,cwd,git_remote,git_branch,project,metadata_json)
+			VALUES (?, '/work/shared', ?, ?, ?, ?)`);
+		const ids = [null, APPROVED, "example.test/team/orchard"].flatMap((remote) =>
+			[null, APPROVED].flatMap((identity) =>
+				["main", "topic"].map((branch) =>
+					Number(
+						insert.run(
+							STAMP,
+							remote,
+							branch,
+							`garden-${branch}`,
+							toJson({ [REPOSITORY_IDENTITY_METADATA_KEY]: identity }),
+						).lastInsertRowid,
+					),
+				),
+			),
+		);
+		const map = db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,
+			scope_id, priority, source, created_at, updated_at) VALUES (?, ?, ?, 100, 'user', ?, ?)`);
+		map.run(APPROVED, APPROVED, SPACE_A, STAMP, STAMP);
+		map.run("example.test/team/orchard", "example.test/team/orchard", SPACE_B, STAMP, STAMP);
+		const resolve = createReviewScopeResolver(db);
+		for (const sessionId of ids) {
+			expect(resolve(sessionId)).toEqual(resolveSessionScope(db, { sessionId, readOnly: true }));
+		}
+	});
+
+	it("reads repository history once per review while counting each local session", () => {
+		for (let i = 0; i < 32; i++) {
+			memories(1, { scope: SPACE_A, cwd: `/work/${i}`, identity: APPROVED });
+		}
+		db.prepare(`INSERT INTO project_scope_mappings(project_pattern, scope_id, priority, source,
+			created_at, updated_at) VALUES ('/work/*', ?, 100, 'user', ?, ?)`).run(SPACE_B, STAMP, STAMP);
+		const prepare = vi.spyOn(db, "prepare");
+		expect(listProjectSplitReviewItems(db)[0]?.suggested_scope_id).toBe(SPACE_B);
+		const scans = prepare.mock.calls.filter(([sql]) => /SELECT DISTINCT cwd\b/i.test(sql));
+		expect(scans.length).toBeLessThanOrEqual(2);
+		prepare.mockRestore();
+		db.prepare("UPDATE project_scope_mappings SET scope_id = ?").run(SPACE_A);
+		expect(listProjectSplitReviewItems(db)[0]?.suggested_scope_id).toBe(SPACE_A);
+	});
+
 	it("seeds the suggestion from this device's released mapping rows", () => {
 		memories(2, { scope: SPACE_A });
 		memories(1, { scope: SPACE_B });

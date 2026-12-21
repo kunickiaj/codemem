@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { isDatabaseFileUnchanged } from "./database-file-identity.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import {
@@ -13,6 +14,7 @@ import {
 	type ProjectReadWorkerJob,
 	sameInventoryIdentityGeneration,
 } from "./project-inventory-worker-proof.js";
+import { readProjectSplitReview, splitReviewInput } from "./project-split-review.js";
 import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
 import type { MemoryStore } from "./store.js";
@@ -50,7 +52,11 @@ function startWorker(job: ProjectReadWorkerJob): Worker {
 	});
 }
 
-function waitForRead(worker: Worker, signal: AbortSignal): Promise<ProjectReadResult | null> {
+function waitForRead(
+	worker: Worker,
+	signal: AbortSignal,
+	remainingMs: number,
+): Promise<ProjectReadResult | null> {
 	return new Promise((resolve) => {
 		let settled = false;
 		const finish = (result: ProjectReadResult | null) => {
@@ -66,7 +72,7 @@ function waitForRead(worker: Worker, signal: AbortSignal): Promise<ProjectReadRe
 			);
 		};
 		const abort = () => finish(null);
-		const timeout = setTimeout(abort, WORKER_TIMEOUT_MS);
+		const timeout = setTimeout(abort, remainingMs);
 		worker.once("message", finish);
 		worker.once("messageerror", abort);
 		worker.once("error", abort);
@@ -110,33 +116,80 @@ function captureProjectRead(store: MemoryStore, request: ProjectReadRequest) {
 	};
 }
 
-/** Each Viewer admits a small number of reads. A file-backed read never runs inline. */
-export function createProjectReaders() {
+/** Reserve room for a second tab without doubling the number of active workers. */
+function projectReadSlots(limit: number) {
 	let activeWorkers = 0;
-	async function readFromFile(
+	const waiting = new Set<() => void>();
+
+	function release() {
+		const next = waiting.values().next().value;
+		if (next) next();
+		else activeWorkers -= 1;
+	}
+
+	function acquire(signal: AbortSignal) {
+		if (activeWorkers < limit) {
+			activeWorkers += 1;
+			return true;
+		}
+		if (waiting.size >= limit) return false;
+		return new Promise<boolean>((resolve) => {
+			const finish = (granted: boolean) => {
+				waiting.delete(grant);
+				clearTimeout(timeout);
+				signal.removeEventListener("abort", cancel);
+				resolve(granted);
+			};
+			const grant = () => finish(true);
+			const cancel = () => finish(false);
+			const timeout = setTimeout(cancel, WORKER_TIMEOUT_MS);
+			waiting.add(grant);
+			signal.addEventListener("abort", cancel, { once: true });
+		});
+	}
+	return { acquire, release };
+}
+
+function startProjectRead(store: MemoryStore, job: ProjectReadWorkerJob, release: () => void) {
+	if (job.request.kind === "inventory") ensureScopeBackfillScopes(store.db);
+	const worker = startWorker(job);
+	// Termination can wait for a native call to finish. Keep the slot until exit.
+	worker.once("exit", release);
+	return worker;
+}
+
+/** Each Viewer admits a small number of reads. A file-backed read never runs inline. */
+function createFileReader(limit: number) {
+	const slots = projectReadSlots(limit);
+	return async function readFromFile(
 		store: MemoryStore,
 		request: ProjectReadRequest,
 		signal: AbortSignal,
 	) {
-		if (signal.aborted || activeWorkers >= MAX_ACTIVE_WORKERS) return null;
+		if (signal.aborted) return null;
+		let reserved = false;
 		try {
 			const read = captureProjectRead(store, request);
 			if (!read) return null;
-			if (request.kind === "inventory") ensureScopeBackfillScopes(store.db);
-			const worker = startWorker(read.job);
-			activeWorkers += 1;
-			// Termination can wait for a native call to finish. Keep the slot until exit.
-			worker.once("exit", () => {
-				activeWorkers -= 1;
-			});
-			const result = await waitForRead(worker, signal);
-			if (!result || signal.aborted || !read.isCurrent()) return null;
+			const deadline = performance.now() + WORKER_TIMEOUT_MS;
+			const canRead = () => !signal.aborted && performance.now() < deadline && read.isCurrent();
+			reserved = await slots.acquire(signal);
+			if (!reserved || !canRead()) return null;
+			const worker = startProjectRead(store, read.job, slots.release);
+			reserved = false;
+			const result = await waitForRead(worker, signal, deadline - performance.now());
+			if (!result || !canRead()) return null;
 			return { result, isCurrent: read.isCurrent };
 		} catch {
 			return null;
+		} finally {
+			if (reserved) slots.release();
 		}
-	}
+	};
+}
 
+export function createProjectReaders() {
+	const readFromFile = createFileReader(MAX_ACTIVE_WORKERS);
 	async function readInventory(
 		store: MemoryStore,
 		input: ProjectInventoryReadRequest,
@@ -167,6 +220,24 @@ export function createProjectReaders() {
 	}
 
 	return { readInventory, readRecipientPolicyReview };
+}
+
+/** Projects also loads inventory and recipient policy concurrently. Reserve one slot for splits. */
+export function createSplitReviewReader() {
+	const readFromFile = createFileReader(1);
+	return async function readSplitReview(
+		store: MemoryStore,
+		config: CoordinatorSyncConfig,
+		signal: AbortSignal,
+	) {
+		if (signal.aborted) return null;
+		const input = splitReviewInput(config);
+		if (!input) return [];
+		if (store.db.memory) return readProjectSplitReview(store.db, input);
+		const read = await readFromFile(store, { kind: "splitReview", input }, signal);
+		if (read?.result.kind !== "splitReview" || signal.aborted || !read.isCurrent()) return null;
+		return read.result.value;
+	};
 }
 
 export function createProjectInventoryReader() {
