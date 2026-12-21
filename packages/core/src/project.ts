@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import type { Database } from "./db.js";
+import { findGitAnchor, gitLayout, resolveProjectRoot } from "./git-layout.js";
 
 export interface GitRepositoryIdentity {
 	identity: string;
@@ -133,50 +134,6 @@ export function projectMatchesFilter(
 	return normalizedProject === filterValue || normalizedProject.endsWith(`/${filterValue}`);
 }
 
-function findGitAnchor(startCwd: string): string | null {
-	let current = resolve(startCwd);
-	while (true) {
-		const gitPath = resolve(current, ".git");
-		if (existsSync(gitPath)) {
-			const gitDirectory = gitDirectoryFromMarker(current, gitPath);
-			if (!gitDirectory) return current;
-			const layout = gitDirectoryLayout(gitDirectory);
-			return layout.isLinkedWorktree && basename(layout.commonDirectory) === ".git"
-				? dirname(layout.commonDirectory)
-				: current;
-		}
-		const parent = dirname(current);
-		if (parent === current) return null;
-		current = parent;
-	}
-}
-
-function gitDirectoryFromMarker(repositoryRoot: string, gitPath: string): string | null {
-	try {
-		const pathInfo = lstatSync(gitPath);
-		if (pathInfo.isDirectory()) return gitPath;
-		if (pathInfo.isSymbolicLink() && statSync(gitPath).isDirectory()) return realpathSync(gitPath);
-		const text = readFileSync(gitPath, "utf8").trim();
-		if (!text.startsWith("gitdir:")) return null;
-		return resolve(repositoryRoot, text.slice("gitdir:".length).trim());
-	} catch {
-		return null;
-	}
-}
-
-function gitDirectoryLayout(gitDirectory: string): {
-	commonDirectory: string;
-	isLinkedWorktree: boolean;
-} {
-	try {
-		const marker = readFileSync(resolve(gitDirectory, "commondir"), "utf8").trim();
-		if (marker) return { commonDirectory: resolve(gitDirectory, marker), isLinkedWorktree: true };
-	} catch {
-		// Normal repositories use their own .git directory as the common directory.
-	}
-	return { commonDirectory: gitDirectory, isLinkedWorktree: false };
-}
-
 /** Config files larger than this are asked about every time; a repository's is a few hundred bytes. */
 const MAX_REMEMBERED_CONFIG_CHARS = 64 * 1024;
 const MAX_REMEMBERED_CONFIGS = 512;
@@ -267,31 +224,13 @@ function originRemote(
 
 /** Resolve a location-independent identity for a live Git repository or linked worktree. */
 export function resolveGitRepositoryIdentity(cwd: string): GitRepositoryIdentity | null {
-	let current = resolve(cwd);
-	while (true) {
-		const gitPath = resolve(current, ".git");
-		if (existsSync(gitPath)) {
-			const gitDirectory = gitDirectoryFromMarker(current, gitPath);
-			if (!gitDirectory) return null;
-			const layout = gitDirectoryLayout(gitDirectory);
-			const { commonDirectory } = layout;
-			const normalizedCommonDirectory = normalizePathLike(commonDirectory);
-			const root =
-				layout.isLinkedWorktree && basename(normalizedCommonDirectory) === ".git"
-					? dirname(commonDirectory)
-					: current;
-			const remote = originRemote(commonDirectory, gitDirectory, root);
-			if (remote) return { identity: remote, root, source: "git_remote" };
-			return {
-				identity: normalizedCommonDirectory,
-				root,
-				source: "git_common_dir",
-			};
-		}
-		const parent = dirname(current);
-		if (parent === current) return null;
-		current = parent;
-	}
+	const checkout = resolveProjectRoot(cwd);
+	const layout = checkout && gitLayout(checkout);
+	if (!layout) return null;
+	const { commonDir, gitDir, projectRoot: root } = layout;
+	const remote = originRemote(commonDir, gitDir, root);
+	if (remote) return { identity: remote, root, source: "git_remote" };
+	return { identity: normalizePathLike(commonDir), root, source: "git_common_dir" };
 }
 
 /** The Project name capture gives a repository: its remote's last path segment without `.git`. */
@@ -348,12 +287,4 @@ export function resolveProject(cwd: string, override?: string | null): string | 
  * worktree root so repo-root files like AGENTS.md are read from the worktree
  * actually being used, not another checkout.
  */
-export function resolveProjectRoot(cwd: string): string | null {
-	let current = resolve(cwd);
-	while (true) {
-		if (existsSync(resolve(current, ".git"))) return current;
-		const parent = dirname(current);
-		if (parent === current) return null;
-		current = parent;
-	}
-}
+export { resolveProjectRoot };

@@ -71,6 +71,19 @@ function checkoutOutsideStartFolder(name) {
 	return folder;
 }
 
+it("uses the shared Git directory rather than guessing from the worktree path", () => {
+	const primary = checkoutOutsideStartFolder("primary");
+	const linked = join(primary, "..", "feature");
+	const privateDir = join(primary, ".git", "worktrees", "feature");
+	mkdirSync(privateDir, { recursive: true });
+	mkdirSync(join(linked, "src"), { recursive: true });
+	writeFileSync(join(linked, ".git"), "gitdir: ../primary/.git/worktrees/feature\n");
+	writeFileSync(join(privateDir, "commondir"), "../..\n");
+	expect(__testUtils.inferProjectFromCwd(join(linked, "src"))).toBe("primary");
+	writeFileSync(join(privateDir, "commondir"), "../../../../replacement/.git\n");
+	expect(__testUtils.inferProjectFromCwd(join(linked, "src"))).toBe("replacement");
+});
+
 /** A CLI runner that prints the CODEMEM_PROJECT it received. */
 function projectEchoRunner() {
 	const folder = mkdtempSync(join(tmpdir(), "codemem-env-project-runner-"));

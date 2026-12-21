@@ -1,7 +1,9 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { gitLayout } from "./git-layout.js";
 import { beginLearningAccess } from "./learning-access.js";
 import { readLearningBranchHistory } from "./learning-branch-snapshots.js";
+import { gitInputs } from "./learning-checkout-discovery.js";
 import { createCheckoutEvidence } from "./learning-checkout-evidence.js";
 import {
 	type BranchHistory,
@@ -314,9 +316,12 @@ function workflowInputs(root: string) {
 }
 
 function looseMainInputs(root: string) {
-	const git = join(root, ".git");
+	const layout = gitLayout(root);
+	if (!layout) return;
+	const git = layout.commonDir;
 	const directories = [git, join(git, "refs"), join(git, "refs/heads")];
-	const files = [join(git, "HEAD"), join(git, "refs/heads/main"), join(git, "config")];
+	const main = join(git, "refs/heads/main");
+	const files = [join(layout.gitDir, "HEAD"), main, join(git, "config")];
 	if (!directories.every((path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory()))
 		return;
 	if (!files.every((path) => lstatSync(path, { throwIfNoEntry: false })?.isFile())) return;
@@ -331,8 +336,10 @@ function looseMainInputs(root: string) {
 	const packedRefs = join(git, "packed-refs");
 	return {
 		directory: root,
+		main,
+		layout,
 		packedRefs,
-		paths: [...directories, ...files, ...excluded, packedRefs],
+		paths: [...gitInputs(layout), ...directories, ...files, ...excluded, packedRefs],
 	};
 }
 
@@ -394,7 +401,10 @@ async function prepareProjection(store: PackDeliveryStore, request: Request, sel
 	const facts = await evidence.refresh(inputs, async () => {
 		const packed = lstatSync(inputs.packedRefs, { throwIfNoEntry: false });
 		if (packed && !packed.isFile()) return null;
-		if (readFileSync(join(request.root, ".git/refs/heads/main"), "utf8") !== `${request.head}\n`)
+		if (
+			gitLayout(request.root)?.gitDir !== inputs.layout.gitDir ||
+			readFileSync(inputs.main, "utf8") !== `${request.head}\n`
+		)
 			return null;
 		history = await readLearningBranchHistory(request);
 		return history ? { repositoryIdentity: request.repository, version: request.head } : null;
