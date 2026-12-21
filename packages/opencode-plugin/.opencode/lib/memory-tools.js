@@ -11,6 +11,7 @@
 
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { envProjectFor } from "./env-project.js";
 
 export const NATIVE_TOOLS_ENV = "CODEMEM_OPENCODE_NATIVE_TOOLS";
 // Experimental for one release; the setup/docs rollout step flips this default.
@@ -249,7 +250,7 @@ export const createMemoryToolExecutor = ({
   isProfileMatch,
   runCli,
   defaultDirectory,
-  readEnvProject = () => process.env.CODEMEM_PROJECT,
+  readEnvProject = envProjectFor,
   fetchImpl = (...args) => fetch(...args),
   now = Date.now,
 }) => {
@@ -306,11 +307,12 @@ export const createMemoryToolExecutor = ({
   const execute = async (name, rawArgs, { directory, sessionID, callID, signal } = {}) => {
     throwIfAborted(signal);
     const args = isRecord(rawArgs) ? rawArgs : {};
+    const callerDirectory = typeof directory === "string" && isAbsolute(directory) ? directory : defaultDirectory;
     const caller = buildMemoryToolCaller({
-      directory: typeof directory === "string" && isAbsolute(directory) ? directory : defaultDirectory,
+      directory: callerDirectory,
       sessionID,
       callID,
-      envProject: readEnvProject(),
+      envProject: readEnvProject(callerDirectory),
     });
     const viewer = await callViewer(name, args, caller, signal);
     if (viewer.kind === "outcome") return { ...viewer.outcome, transport: "viewer" };

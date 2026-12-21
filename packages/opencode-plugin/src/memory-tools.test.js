@@ -208,6 +208,25 @@ describe("memory tool executor: viewer transport", () => {
 		const [[, init]] = postCalls(fetchImpl);
 		expect(JSON.parse(init.body).caller).toEqual({ directory: DIRECTORY, env_project: null });
 	});
+
+	it("leaves out CODEMEM_PROJECT for a call outside the folder OpenCode started in", async () => {
+		vi.stubEnv("CODEMEM_PROJECT", "greenhouse");
+		try {
+			const fetchImpl = makeFetch({ post: async () => jsonResponse({ ok: true, result: {} }) });
+			const { executor } = makeExecutor({ fetchImpl, readEnvProject: undefined });
+
+			await executor.execute(
+				"memory_recent",
+				{},
+				{ directory: "/elsewhere/dotfiles", callID: "c" },
+			);
+
+			const [[, init]] = postCalls(fetchImpl);
+			expect(JSON.parse(init.body).caller.env_project).toBeNull();
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
 });
 
 describe("memory tool executor: viewer proof", () => {

@@ -14,6 +14,7 @@ import {
   resolveAutoUpdatePlan,
   resolveUpgradeGuidance,
 } from "./compat.js";
+import { envProjectFor } from "./env-project.js";
 import { V2_ADAPTER_DIAGNOSTICS } from "./host-contract.js";
 import {
   createMemoryToolExecutor,
@@ -2160,7 +2161,7 @@ function inferOriginProject(cwd) {
 }
 
 const resolveProjectName = (project, cwd) =>
-  normalizeProjectLabel(process.env.CODEMEM_PROJECT) ||
+  normalizeProjectLabel(envProjectFor(cwd)) ||
   inferOriginProject(cwd) ||
   normalizeProjectLabel(project?.name) ||
   normalizeProjectLabel(project?.root) ||
@@ -2168,8 +2169,8 @@ const resolveProjectName = (project, cwd) =>
   null;
 
 // A name from CODEMEM_PROJECT was chosen on purpose, so it files into its Project's Space by name.
-const resolveProjectNameSource = () =>
-  normalizeProjectLabel(process.env.CODEMEM_PROJECT) ? "chosen" : null;
+const resolveProjectNameSource = (cwd) =>
+  normalizeProjectLabel(envProjectFor(cwd)) ? "chosen" : null;
 
 const selectRawEventId = ({ payload, nextEventId }) => {
   const fromPayload =
@@ -2210,8 +2211,8 @@ const buildRawEventEnvelope = ({
 });
 
 // Resolved once, like the runtime's Project name, so every envelope pairs the name with its source.
-const rawEventEnvelopeBuilder = (hostGeneration) => {
-  const projectNameSource = resolveProjectNameSource();
+const rawEventEnvelopeBuilder = (hostGeneration, cwd) => {
+  const projectNameSource = resolveProjectNameSource(cwd);
   return (input) => buildRawEventEnvelope({ ...input, hostGeneration, projectNameSource });
 };
 
@@ -3097,7 +3098,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
 
   rawEventDelivery = createRawEventDelivery({
     backoffMs: rawEventsBackoffMs,
-    buildEnvelope: rawEventEnvelopeBuilder(hostGeneration),
+    buildEnvelope: rawEventEnvelopeBuilder(hostGeneration, cwd),
     classifyViewerFailure: classifyRawEventViewerFailure,
     cwd,
     discardResponseBody,
@@ -3662,7 +3663,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
         training: context.training,
         payload: buildPackHttpBody({
           ...packOptions,
-          projectName: normalizeProjectLabel(process.env.CODEMEM_PROJECT),
+          projectName: normalizeProjectLabel(envProjectFor(cwd)),
           cwd,
           dbPath: promptPackDbPath,
           identityTarget: promptPackIdentityTarget,

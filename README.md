@@ -51,7 +51,8 @@ between projects and worktrees without restarting. Earlier activity keeps its
 original project and sharing scope, while new activity uses the destination's.
 By default, Codemem names a Git project using the repository name from `origin`,
 so linked worktrees and renamed checkout folders use the same project label.
-Set `CODEMEM_PROJECT` to choose the project name yourself. With a sync coordinator
+Set `CODEMEM_PROJECT` to choose the project name yourself. In OpenCode, it applies
+to sessions in the folder OpenCode started in and the folders below it. With a sync coordinator
 configured, automatically captured memories then go to the Space the coordinator
 records for that project.
 Unavailable ownership checks skip capture and recall.
