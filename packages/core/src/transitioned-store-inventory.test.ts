@@ -195,6 +195,7 @@ const expectedMoved = [
 	"memory_concept_refs",
 	"memory_file_refs",
 	"memory_local_creation_snapshots",
+	"local_memory_corrections",
 	"memory_vectors",
 	"memory_vectors_v1",
 	"artifacts",
@@ -382,6 +383,8 @@ function seedContentCanaries(path: string, canary: string): void {
 				VALUES (?, 'discovery', ?, ?, ?, datetime('now'), datetime('now'), 'entity-1')`)
 				.run(session, canary, canary, canary).lastInsertRowid,
 		);
+		db.prepare(`INSERT INTO local_memory_corrections(memory_id, revision, before_text, after_text, changed_at)
+			VALUES (?, 1, ?, ?, 'now')`).run(memory, canary, canary);
 		db.prepare("INSERT INTO memory_concept_refs(memory_id, concept) VALUES (?, ?)").run(
 			memory,
 			canary,

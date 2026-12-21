@@ -1,4 +1,8 @@
 export const rewindCorrections = `
+	DELETE FROM schema_migrations WHERE id = 32;
+	DROP TRIGGER clear_memory_corrections;
+	DROP TRIGGER erase_memory_corrections;
+	DROP TABLE local_memory_corrections;
 	DELETE FROM schema_migrations WHERE id = 31;
 	DROP TABLE project_space_refiles;
 	DELETE FROM schema_migrations WHERE id = 30;
