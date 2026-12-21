@@ -1264,12 +1264,16 @@ describe("Health resource load outcomes", () => {
 		expect(state.healthRawEvents.status).toBe("available");
 		expect(document.getElementById("healthStatus")?.textContent).toContain("Unavailable");
 		expect(document.getElementById("healthStatus")?.textContent).not.toContain("Healthy");
-		expect(document.getElementById("sessionGrid")?.textContent).toContain("n/a");
+		expect(document.querySelectorAll("#sessionGrid .stat")).toHaveLength(0);
+		expect(document.getElementById("statsGrid")?.textContent).not.toContain("n/a");
+		expect(document.getElementById("statsGrid")?.textContent).toContain("Active memories");
 		expect(document.getElementById("sessionMeta")?.textContent).toContain(
 			"Pack totals unavailable",
 		);
 	});
+});
 
+describe("Health pack metrics", () => {
 	it("renders a measured zero only when usage loaded successfully", () => {
 		state.healthUsage = completeHealthLoad(usagePayload());
 
@@ -1279,9 +1283,24 @@ describe("Health resource load outcomes", () => {
 			(node) => node.querySelector(".label")?.textContent === "Packs",
 		);
 		expect(packs?.querySelector(".value")?.textContent).toBe("0");
+		expect(document.querySelectorAll("#sessionGrid .stat")).toHaveLength(1);
 		expect(document.getElementById("sessionMeta")?.textContent).toContain("No packs yet");
+		expect(document.getElementById("sessionMeta")?.textContent).toContain("first pack");
 	});
 
+	it("keeps pack totals when the latest pack details are unavailable", () => {
+		state.healthUsage = completeHealthLoad(
+			usagePayload({ events: [usageEvent({ event: "pack", count: 3 })], recent_packs: [] }),
+		);
+		renderSessionSummary();
+		expect(document.querySelector("#sessionGrid .value")?.textContent).toBe("3");
+		expect(document.getElementById("sessionMeta")?.textContent).toContain(
+			"Last pack details unavailable",
+		);
+	});
+});
+
+describe("Health refresh outcomes", () => {
 	it("retains prior data explicitly as stale after a failed refresh", async () => {
 		state.healthStats = completeHealthLoad(
 			statsPayload({
