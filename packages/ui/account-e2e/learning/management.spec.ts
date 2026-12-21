@@ -32,6 +32,7 @@ function preferences(phase: "initial" | "recovered") {
 		ownerBinding: (phase === "initial" ? "a" : "b").repeat(64),
 		noticeOwner: "c".repeat(64),
 		enabledChannels: [],
+		budget: { binding: "f".repeat(64), limit: 20, attempts: 2, clockPaused: false },
 		adaptive: {
 			enabled: phase === "initial",
 			binding: (phase === "initial" ? "e" : "d").repeat(64),
@@ -217,6 +218,84 @@ async function applyStyles(page:Page){
 	for(const name of ["tokens.css","themes.css","controls.css"])await page.addStyleTag({path:resolve(root,name)});
 	const html=readFileSync(resolve(root,"index.html"),"utf8");
 	await page.addStyleTag({content:html.slice(html.indexOf("<style>")+7,html.lastIndexOf("</style>"))});
+}
+
+for (const width of [375, 1100]) {
+	test(`Learning actions and delayed review mode saves at ${width}px`, async ({ page }, info) => {
+		await page.setViewportSize({ width, height: 640 });
+		await openLearning(page, 409, Promise.resolve());
+		await applyStyles(page);
+		const save = Promise.withResolvers<void>();
+		const failure = Promise.withResolvers<void>();
+		let history = {
+			enabled: true, binding: "a".repeat(64), mode: "on_demand", next: null,
+			attempts: Array.from({ length: 5 }, () => ({
+				anchor: crypto.randomUUID(), token: "c".repeat(64), active: true,
+				startedAt: "2026-12-19T10:00:00Z", ratings: [],
+			})),
+		};
+		await page.route("**/api/account/learning", async (route) => {
+			const { operation } = route.request().postDataJSON();
+			if (operation.kind === "trainingHistory") return route.fulfill({ json: history });
+			if (operation.mode === "intensive") {
+				await failure.promise;
+				return route.fulfill({ status: 500, json: {} });
+			}
+			await save.promise;
+			history = { ...history, binding: "b".repeat(64), mode: "active" };
+			return route.fulfill({ json: history });
+		});
+		const button = (name: string) => page.getByRole("button", { name, exact: true });
+		await button("Manage training and feedback").click();
+		const active = page.getByRole("radio", { name: "Active" });
+		const intensive = page.getByRole("radio", { name: "Intensive" });
+		await active.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		const scroll = await page.evaluate(() => scrollY);
+		expect(scroll).toBeGreaterThan(0);
+		const section = page.locator(".training-history");
+		const height = await section.evaluate((el) => el.getBoundingClientRect().height);
+		const refresh = button("Refresh feedback");
+		const checkPosition = async () => {
+			expect(await page.evaluate(() => scrollY)).toBe(scroll);
+			await expect(section.locator(".learning-placeholder")).toHaveCount(0);
+		};
+		await active.click();
+		await expect(refresh).toHaveAttribute("aria-busy", "true");
+		await expect(active).toBeChecked();
+		await expect(active).toBeFocused();
+		await checkPosition();
+		expect(await section.evaluate((el) => el.getBoundingClientRect().height)).toBe(height);
+		save.resolve();
+		await expect(refresh).toHaveAttribute("aria-busy", "false");
+		await expect(active).toBeFocused();
+		await expect(active).toBeChecked();
+		await checkPosition();
+		await page.screenshot({ path: info.outputPath(`learning-actions-${width}.png`), fullPage: true });
+		await active.press("ArrowRight");
+		await expect(refresh).toHaveAttribute("aria-busy", "true");
+		await expect(intensive).toBeFocused();
+		await expect(intensive).toBeChecked();
+		await checkPosition();
+		failure.resolve();
+		await expect(refresh).toHaveAttribute("aria-busy", "false");
+		await expect(section.getByRole("status")).toContainText("Refresh");
+		await expect(section.getByRole("status")).toBeInViewport({ ratio: 1 });
+		await page.screenshot({ path: info.outputPath(`learning-failure-${width}.png`) });
+		await expect(active).toBeChecked();
+		await expect(intensive).toBeFocused();
+		await expect(active).toBeDisabled();
+		await checkPosition();
+		const metrics = (name: string) => button(name).evaluate((el) => {
+			const { fontFamily, fontSize, fontWeight, lineHeight, padding, height } = getComputedStyle(el);
+			return { fontFamily, fontSize, fontWeight, lineHeight, padding, height };
+		});
+		const reference = await metrics("Refresh Learning");
+		expect(await metrics("Save limit")).toEqual(reference);
+		expect(await metrics("Refresh feedback")).toEqual(reference);
+		await refresh.click();
+		await expect(active).toBeEnabled();
+		await expect(active).toBeChecked();
+	});
 }
 
 test("feedback actions fit narrow and wide Learning views",async({page})=>{
