@@ -23,6 +23,7 @@ import {
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Context, Hono } from "hono";
+import { z } from "zod";
 import {
 	decodeFeedCursor,
 	type FeedCursorPosition,
@@ -32,6 +33,40 @@ import {
 import { queryInt } from "../helpers.js";
 
 type StoreFactory = () => MemoryStore;
+
+const correctionTarget = z.object({ memory_id: z.number().int().positive() }).strict();
+const correctionRequest = z.union([
+	correctionTarget,
+	correctionTarget
+		.extend({
+			revision: z.number().int().positive(),
+			visibility: z.enum(["private", "shared"]),
+			body: z.string().min(1).max(65536),
+			start: z.number().int().nonnegative(),
+			end: z.number().int().positive(),
+			replacement: z.string().min(1).max(4096),
+		})
+		.strict(),
+]);
+
+async function handleCorrection(c: Context, getStore: StoreFactory) {
+	c.header("Cache-Control", "no-store");
+	const parsed = correctionRequest.safeParse(await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: "Invalid correction." }, 400);
+	const request = parsed.data;
+	try {
+		const edit = "revision" in request ? request : undefined;
+		return c.json(getStore().memoryCorrectionForUser(request.memory_id, edit));
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : "";
+		if (reason === "memory not found") return c.json({ error: "Memory unavailable." }, 404);
+		if (reason === "invalid correction")
+			return c.json({ error: "Check the selected text and replacement." }, 400);
+		if (reason === "stale memory" || reason === "sync_rebootstrap_in_progress")
+			return c.json({ error: "Refresh the memory and check sync before saving." }, 409);
+		return c.json({ error: "Could not load or save the correction." }, 500);
+	}
+}
 
 type OwnershipPredicate = (item: Record<string, unknown>) => boolean;
 
@@ -881,6 +916,15 @@ export function memoryRoutes(getStore: StoreFactory) {
 		}
 	});
 
+	registerMemoryEdits(app, getStore);
+	registerProjectChange(app, getStore);
+	registerForget(app, getStore);
+	return app;
+}
+
+function registerMemoryEdits(app: Hono, getStore: StoreFactory) {
+	app.post("/api/memories/correction", (c) => handleCorrection(c, getStore));
+
 	// POST /api/memories/visibility
 	app.post("/api/memories/visibility", async (c) => {
 		const store = getStore();
@@ -913,7 +957,8 @@ export function memoryRoutes(getStore: StoreFactory) {
 			return c.json({ error: msg }, 400);
 		}
 	});
-
+}
+function registerProjectChange(app: Hono, getStore: StoreFactory) {
 	// POST /api/memories/project
 	app.post("/api/memories/project", async (c) => {
 		const store = getStore();
@@ -946,7 +991,8 @@ export function memoryRoutes(getStore: StoreFactory) {
 			return c.json({ error: msg }, 400);
 		}
 	});
-
+}
+function registerForget(app: Hono, getStore: StoreFactory) {
 	// POST /api/memories/forget
 	app.post("/api/memories/forget", async (c) => {
 		const store = getStore();
@@ -992,8 +1038,6 @@ export function memoryRoutes(getStore: StoreFactory) {
 			return c.json({ error: msg }, 400);
 		}
 	});
-
-	return app;
 }
 
 function forgetNotFound(filters: MemoryFilters): [body: { error: string }, status: 404] {

@@ -2396,6 +2396,36 @@ function seedRecipientMigrationFixture(store: MemoryStore) {
 	return { projectId, recipientId, scopeId };
 }
 
+it("loads a Feed correction and rejects partial, replayed and cross-site writes", async () => {
+	const { app, ensureStore, cleanup } = createTestApp();
+	try {
+		const store = ensureStore();
+		const session = store.startSession({ cwd: "/fixture", project: "fixture" });
+		const memory_id = store.remember(session, "discovery", "Fixture", "old text");
+		const request = (fields: Record<string, unknown>, origin = "http://localhost") =>
+			app.request("/api/memories/correction", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Origin: origin },
+				body: JSON.stringify({ memory_id, ...fields }),
+			});
+		const read = await request({});
+		expect(read.status).toBe(200);
+		expect(read.headers.get("cache-control")).toBe("no-store");
+		const { body, revision, visibility } = (await read.json()) as Record<string, unknown>;
+		const edit = { body, revision, visibility, start: 0, end: 3, replacement: "new" };
+		expect((await request({ replacement: "new" })).status).toBe(400);
+		expect((await request(edit, "https://other.example")).status).toBe(403);
+		const saved = await request(edit);
+		expect(await saved.json()).toMatchObject({
+			body: "new text",
+			history: [{ before: "old text", after: "new text" }],
+		});
+		expect((await request(edit)).status).toBe(409);
+	} finally {
+		cleanup();
+	}
+});
+
 describe("viewer-server", () => {
 	it("serves viewer shell and app bundle with cache-safe headers", async () => {
 		const tmpDir = mkdtempSync(join(tmpdir(), "codemem-viewer-static-cache-"));
