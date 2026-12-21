@@ -118,6 +118,10 @@ export function memoryCorrection(store: MemoryStore, id: number, edit?: MemoryCo
 		body,
 		visibility: row.visibility,
 		revision: row.rev + (edit ? 1 : 0),
-		history,
+		history: history.filter(
+			({ before, after }) =>
+				store.scanner.scan(before).redacted === before &&
+				store.scanner.scan(after).redacted === after,
+		),
 	};
 }

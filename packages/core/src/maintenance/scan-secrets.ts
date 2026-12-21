@@ -15,9 +15,8 @@
  *
  * Concurrency — each row is updated in its own transaction with a
  * `WHERE rev = ?` guard so a concurrent legitimate write that bumped `rev`
- * is not silently clobbered. The local-only sweep does not bump `rev` or
- * record a replication op; peers redact their own copies via the
- * sync-receive scanner.
+ * is not silently clobbered. Removing local correction history alone must
+ * never advance the live revision or generate a replication op.
  */
 
 import type { Database } from "../db.js";
@@ -265,6 +264,46 @@ function finishRedactionUpdate(
 	return true;
 }
 
+function historyScanner(db: Database, scanner: SecretScanner) {
+	const entries = db.prepare<[number], { before_text: string; after_text: string }>(
+		"SELECT before_text, after_text FROM local_memory_corrections WHERE memory_id = ?",
+	);
+	return (id: number) => {
+		let detections: ScanDetection[] = [];
+		let changed = false;
+		for (const entry of entries.iterate(id)) {
+			const before = scanString(entry.before_text, scanner);
+			const after = scanString(entry.after_text, scanner);
+			if (!before.changed && !after.changed) continue;
+			changed = true;
+			detections = mergeDetections(detections, before.detections, after.detections);
+		}
+		return { changed, detections };
+	};
+}
+
+function eraseHistoryAtRevision(db: Database, row: MemoryRow) {
+	return (
+		db
+			.prepare(`DELETE FROM local_memory_corrections WHERE memory_id = ?
+		AND EXISTS (SELECT 1 FROM memory_items WHERE id = ? AND rev IS ?)`)
+			.run(row.id, row.id, row.rev).changes > 0
+	);
+}
+
+function refreshFileRefs(db: Database, id: number, read: string | null, modified: string | null) {
+	db.prepare("DELETE FROM memory_file_refs WHERE memory_id = ?").run(id);
+	const insert = db.prepare(
+		"INSERT OR IGNORE INTO memory_file_refs (memory_id, file_path, relation) VALUES (?, ?, ?)",
+	);
+	for (const path of asStringArray(read) ?? []) {
+		if (path) insert.run(id, path, "read");
+	}
+	for (const path of asStringArray(modified) ?? []) {
+		if (path) insert.run(id, path, "modified");
+	}
+}
+
 export function scanSecretsRetroactive(
 	db: Database,
 	opts: ScanSecretsRetroactiveOptions = {},
@@ -297,6 +336,7 @@ export function scanSecretsRetroactive(
 	const samples: ScanSecretsRetroactiveSample[] = [];
 	const unpropagatedRedactions: UnpropagatedRedaction[] = [];
 	const deviceId = localReplicationDeviceId(db);
+	const scanHistory = historyScanner(db, scanner);
 	let checked = 0;
 	let updated = 0;
 	let skippedOversized = 0;
@@ -322,22 +362,6 @@ export function scanSecretsRetroactive(
 		const filesModifiedResult = scanArrayJson(row.files_modified, scanner);
 		const metaResult = scanMetadataJson(row.metadata_json, scanner);
 
-		const changed =
-			titleResult.changed ||
-			subtitleResult.changed ||
-			bodyResult.changed ||
-			narrativeResult.changed ||
-			actorNameResult.changed ||
-			originSourceResult.changed ||
-			tagsResult.changed ||
-			factsResult.changed ||
-			conceptsResult.changed ||
-			filesReadResult.changed ||
-			filesModifiedResult.changed ||
-			metaResult.changed;
-
-		if (!changed) continue;
-
 		// Aggregate detections + sample only when the operation will actually
 		// land. For dry-run that is "always" — the read-only path always
 		// reports what it would have done. For real runs we defer recording
@@ -358,14 +382,19 @@ export function scanSecretsRetroactive(
 			filesModifiedResult,
 			metaResult,
 		];
+		const changed = fieldResults.some((result) => result.changed);
+		const history = scanHistory(row.id);
+		if (!changed && !history.changed) continue;
+		const results = [...fieldResults, history];
 		const recordResult = (): void => {
-			for (const result of fieldResults) recordDetections(result.detections);
-			const perRow = mergeDetections(...fieldResults.map((result) => result.detections));
+			for (const result of results) recordDetections(result.detections);
+			const perRow = mergeDetections(...results.map((result) => result.detections));
 			samples.push({
 				id: row.id,
 				redactedTitle: titleResult.value,
 				detections: perRow,
 			});
+			if (!changed) return;
 			const unpropagated = unpropagatedRedaction(db, row, deviceId);
 			if (unpropagated) unpropagatedRedactions.push(unpropagated);
 		};
@@ -381,6 +410,7 @@ export function scanSecretsRetroactive(
 		// the same transaction so the row's stored columns and its derived
 		// indexes never disagree.
 		const ok = db.transaction(() => {
+			if (!changed) return eraseHistoryAtRevision(db, row);
 			// A redaction of a copy this device created is a new revision with its op, so
 			// peers that hold it get it. Any other redaction stays here and is reported.
 			const written = writeMemoryRevision(db, {
@@ -403,6 +433,8 @@ export function scanSecretsRetroactive(
 			});
 			const result = { changes: Number(written) };
 			if (!finishRedactionUpdate(db, row.id, result, [titleResult, bodyResult])) return false;
+			// Redacting a title or metadata alone does not fire the body erasure trigger.
+			db.prepare("DELETE FROM local_memory_corrections WHERE memory_id = ?").run(row.id);
 			// Junction tables derive from concepts and files_read/files_modified
 			// and index the raw strings. If we redacted any of those columns,
 			// the junction tables still hold the unredacted form and act as a
@@ -421,16 +453,7 @@ export function scanSecretsRetroactive(
 				}
 			}
 			if (filesReadResult.changed || filesModifiedResult.changed) {
-				db.prepare("DELETE FROM memory_file_refs WHERE memory_id = ?").run(row.id);
-				const insertStmt = db.prepare(
-					"INSERT OR IGNORE INTO memory_file_refs (memory_id, file_path, relation) VALUES (?, ?, ?)",
-				);
-				for (const path of asStringArray(filesReadResult.json) ?? []) {
-					if (path) insertStmt.run(row.id, path, "read");
-				}
-				for (const path of asStringArray(filesModifiedResult.json) ?? []) {
-					if (path) insertStmt.run(row.id, path, "modified");
-				}
+				refreshFileRefs(db, row.id, filesReadResult.json, filesModifiedResult.json);
 			}
 			return true;
 		})();
