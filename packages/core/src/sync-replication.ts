@@ -93,6 +93,7 @@ import { LEGACY_SHARED_REVIEW_SCOPE_ID } from "./scope-resolution.js";
 import { ensureMemoryScopeId } from "./scope-stamping.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
+import { copiesMovedOutOfScope } from "./snapshot-moved-copy-guard.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
 import { SyncEntryTooLargeError, syncEntryBytes } from "./sync-entry-size.js";
@@ -2130,19 +2131,55 @@ function snapshotProjectSpaces(db: Database, scopeId: string): ProjectSpaceRules
 	return rules;
 }
 
+/** Copies in this batch that a Space snapshot leaves out whatever the peer. */
+interface ScopedSnapshotWithheld {
+	/** Keys with more than one copy in one scope (`storedCopyWithheld`). */
+	duplicated: ReadonlySet<string>;
+	/** Ids of copies a newer copy elsewhere records moving out of their Space. */
+	movedOut: ReadonlySet<number>;
+}
+
+function scopedSnapshotWithheld(db: Database, rows: SnapshotRow[]): ScopedSnapshotWithheld {
+	const memories = rows.map(snapshotRowMemory);
+	return {
+		duplicated: duplicatedCopyKeys(db, memories),
+		movedOut: copiesMovedOutOfScope(db, memories),
+	};
+}
+
+/** The row's page item with its receipt pin, or null when the row stays out of the page. */
+function scopedSnapshotCandidate(
+	db: Database,
+	row: SnapshotRow,
+	importKey: string,
+	options: LoadMemorySnapshotPageForPeerOptions,
+	page: ScopedSnapshotFill,
+	withheld: ScopedSnapshotWithheld,
+) {
+	if (withheld.movedOut.has(row.memory.id)) return null;
+	const raw = snapshotItemForPeer(
+		db,
+		row,
+		importKey,
+		options,
+		withheld.duplicated,
+		page.projectSpaces,
+	);
+	if (!raw) return null;
+	return page.receipts ? page.receipts.prepare(raw) : { item: raw, pin: undefined };
+}
+
 function fillScopedSnapshotBatch(
 	db: Database,
 	rows: SnapshotRow[],
 	options: LoadMemorySnapshotPageForPeerOptions,
 	page: ScopedSnapshotFill,
 ): "count" | "more" | undefined {
-	const duplicated = duplicatedCopyKeys(db, rows.map(snapshotRowMemory));
+	const withheld = scopedSnapshotWithheld(db, rows);
 	for (const [index, row] of rows.entries()) {
 		const importKey = String(row.memory.import_key ?? "").trim();
 		if (!importKey) continue;
-		const raw = snapshotItemForPeer(db, row, importKey, options, duplicated, page.projectSpaces);
-		const candidate =
-			raw && (page.receipts ? page.receipts.prepare(raw) : { item: raw, pin: undefined });
+		const candidate = scopedSnapshotCandidate(db, row, importKey, options, page, withheld);
 		if (candidate) {
 			const size = snapshotItemBytes(candidate.item, importKey, options.maxEntryBytes);
 			// This row goes on the next page, so advance neither the cursor nor receipt pins.
