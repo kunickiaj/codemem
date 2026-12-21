@@ -356,22 +356,26 @@ export function ProjectRowDetails(props: ProjectRowDetailsProps) {
 	useEffect(() => {
 		setScopeId(firstScopeSelection(project, model.draftScopeId, view));
 	}, [model.draftScopeId, project, view]);
-	const currentAssignable = view.scopeGroups.some((group) =>
-		group.scopes.some((scope) => scope.scope_id === project.resolved_scope_id),
-	);
+	const currentAssignable =
+		open &&
+		view.scopeGroups.some((group) =>
+			group.scopes.some((scope) => scope.scope_id === project.resolved_scope_id),
+		);
 	return (
 		<tr className="project-inventory-details-row" hidden={!open}>
 			<td className="project-inventory-details-cell" colSpan={inventoryColumnCount()}>
 				<div className="project-inventory-details" id={detailsId}>
-					<div className="project-inventory-details-body">
-						<ProjectDetailsOverview model={model} view={view} />
-						<ProjectDetailsActions
-							{...props}
-							currentAssignable={currentAssignable}
-							scopeId={scopeId}
-							setScopeId={setScopeId}
-						/>
-					</div>
+					{open ? (
+						<div className="project-inventory-details-body">
+							<ProjectDetailsOverview model={model} view={view} />
+							<ProjectDetailsActions
+								{...props}
+								currentAssignable={currentAssignable}
+								scopeId={scopeId}
+								setScopeId={setScopeId}
+							/>
+						</div>
+					) : null}
 				</div>
 			</td>
 		</tr>
