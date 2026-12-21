@@ -5353,7 +5353,8 @@
       .learning-modes legend { font-weight: 600; margin-bottom: var(--sp-2); }
       .training-history { overflow-wrap: anywhere; }
       .training-history ol { list-style: none; padding: 0; }
-      .training-history button { white-space: normal; max-width: 100%; min-height: 44px; }
+      .learning-review .settings-button { white-space: normal; max-width: 100%; }
+      @media (max-width: 42rem) { .learning-review .settings-button { min-height: 44px; } }
       .training-history p:empty { margin: 0; }
       .training-attempt { border-top: 1px solid var(--border); padding-block: var(--sp-3); }
       .training-attempt .learning-channel-options { align-items: center; margin-block: var(--sp-2); }
