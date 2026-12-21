@@ -114,7 +114,7 @@ import {
 	probeCheckoutAdapter,
 	probeRollback,
 } from "../../../opencode-plugin/src/learning-host-harness.js";
-import { createApp } from "../index.js";
+import { createApp, createViewerRegistrations } from "../index.js";
 import type { CheckoutShadowOptions } from "./checkout-shadow.js";
 import type { PackRelease } from "./pack.js";
 
@@ -1930,6 +1930,7 @@ async function listenForRecall(
 	bound: MemoryStore,
 	{
 		workflowShadow,
+		registrations,
 		releaseRecall,
 		snapshot,
 		checkout,
@@ -1938,6 +1939,7 @@ async function listenForRecall(
 	}: {
 		snapshot?: RuntimeSnapshot;
 		workflowShadow?: Awaited<ReturnType<typeof prepareViewerWorkflowShadow>>;
+		registrations?: ReturnType<typeof createViewerRegistrations>;
 		releaseRecall?: PackRelease;
 		checkout?: Omit<CheckoutShadowOptions, "signal">;
 		supervisor?: Awaited<ReturnType<typeof createRecallSupervisor>>;
@@ -1951,6 +1953,7 @@ async function listenForRecall(
 	const lifetime = new AbortController();
 	const app = createApp({
 		supervisedRecall: workflowShadow ?? supervisor?.snapshot,
+		registrations,
 		releaseRecall,
 		refreshRecall: supervisor?.refresh,
 		...client?.viewer,
@@ -3258,13 +3261,21 @@ async function ordinaryViewerWorkflow(project?: string) {
 	return { pin, controller, earlier, commit, git };
 }
 
-async function ordinaryWorkflowRequest(port: number, root: string, earlier: number) {
-	const session = randomUUID();
+async function ordinaryWorkflowRequest(
+	port: number,
+	root: string,
+	earlier: number,
+	registration?: { session: string; lease: string },
+) {
+	const session = registration?.session ?? randomUUID();
 	const attemptId = randomUUID();
 	const url = `http://127.0.0.1:${port}`;
 	const response = await fetch(`${url}/api/pack`, {
 		method: "POST",
-		headers: { origin: url, "content-type": "application/json" },
+		headers: {
+			...(registration ? { "X-Codemem-Checkout-Lease": registration.lease } : { origin: url }),
+			"content-type": "application/json",
+		},
 		body: JSON.stringify({
 			context: "CI job shards true",
 			limit: 1,
@@ -3568,6 +3579,66 @@ it.each(["identity", "provider", "opt-out", "withdraw", "off/on"])(
 	},
 	15000,
 );
+
+it("isolates registered corrections by session and withdraws pending releases", async () => {
+	const { pin, controller, earlier } = await ordinaryViewerWorkflow();
+	const registrations = createViewerRegistrations(store, pin.signal);
+	const listener = await listenForRecall(store, { registrations });
+	try {
+		setCorrectionPermission(true);
+		const session = randomUUID();
+		const target = { db_path: store.dbPath, identity_target: buildViewerIdentityTarget() };
+		const lease = await registrations.receive(
+			Buffer.from(
+				JSON.stringify({
+					...target,
+					sessionID: session,
+					root: pin.root,
+					canonical: pin.root,
+					directory: pin.root,
+				}),
+			),
+		);
+		if (!lease) throw new Error("Missing registration");
+		await vi.waitFor(
+			() => expect(registrations.read(store, lease)?.checkout()).toBeTypeOf("function"),
+			{ timeout: 4000 },
+		);
+		const port = listener.target.port;
+		const request = (id = session) =>
+			ordinaryWorkflowRequest(port, pin.root, earlier, { session: id, lease });
+		const release = async (turn: Awaited<ReturnType<typeof request>>) =>
+			fetch(`http://127.0.0.1:${port}/api/pack`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"X-Codemem-Pack": "release",
+					"X-Codemem-Checkout-Lease": lease,
+				},
+				body: JSON.stringify({
+					...target,
+					release: {
+						session_id: turn.session,
+						attempt_id: turn.attemptId,
+						ordinary_digest: createHash("sha256")
+							.update(`[codemem context]\n${turn.text}`)
+							.digest("hex"),
+					},
+				}),
+			});
+		expect((await release(await request(randomUUID()))).status).toBe(204);
+		const owned = await request();
+		expect(await (await release(owned)).text()).toContain("continue-on-error to false");
+		expect((await release(owned)).status).toBe(204);
+		const pending = await request();
+		setCorrectionPermission(false);
+		expect((await release(pending)).status).not.toBe(200);
+		expect(registrations.read(store, lease)).toBeUndefined();
+	} finally {
+		controller.abort();
+		await listener.close();
+	}
+}, 15000);
 
 it("binds startup release to the exact Viewer attempt and live suppression authority", async () => {
 	const { pin, controller, earlier } = await ordinaryViewerWorkflow();

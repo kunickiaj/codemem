@@ -29,6 +29,7 @@ import { Hono } from "hono";
 import { type AccountLinkOptions, createAccountGuard } from "./account/guard.js";
 import type { createAccountOwnerRecoveryService } from "./account/owner-recovery-service.js";
 import type { AccountStatusOptions } from "./account/status.js";
+import type { ViewerRegistrations } from "./checkout-registration.js";
 import { originGuard, preflightHandler } from "./middleware.js";
 import { registerNetworkAdminGuard } from "./network-admin-guard.js";
 import type { RawEventInbox } from "./raw-event-inbox.js";
@@ -120,6 +121,7 @@ export {
 	advancePendingProjectSharesOperation,
 	reconcileRecipientPolicyProjectsOperation,
 } from "./application/coordinator-maintenance.js";
+export { createViewerRegistrations } from "./checkout-registration.js";
 export type { RawEventInbox, RawEventInboxEntry, RawEventInboxStatus } from "./raw-event-inbox.js";
 export {
 	createViewerRawEventInbox,
@@ -188,6 +190,7 @@ export interface AppOptions extends SyncAppOptions {
 	/** @internal Bind a host-owned turn without changing the ordinary response. */
 	supervisedRecall?: CheckoutSnapshot;
 	turnHost?: import("@codemem/core").TurnHost;
+	registrations?: ViewerRegistrations;
 	/** @internal Release only a fresh, matching attempt from the owning Viewer. */
 	releaseRecall?: PackRelease;
 	/** @internal Prepare local evidence after a Viewer preference change. */
@@ -277,6 +280,7 @@ function registerThinHostRoutes(
 			authority: opts?.viewerAuthority,
 			release: opts?.releaseRecall,
 			turnHost: opts?.turnHost,
+			registrations: opts?.registrations,
 		}),
 	);
 }
@@ -358,8 +362,13 @@ function registerViewerBoundary(
 	if (opts?.viewerAuthority)
 		app.route(
 			"/",
-			accountLearningRoutes(opts.viewerAuthority, (request) => {
+			accountLearningRoutes(opts.viewerAuthority, (request, lease) => {
 				const store = storeFactory();
+				if (lease !== undefined && "sessionId" in request.operation) {
+					const registered = opts.registrations?.read(store, lease);
+					if (!registered) return null;
+					return reviewLearning(store, request, registered.turnHost);
+				}
 				const result = reviewLearning(store, request, opts.turnHost);
 				if (
 					result &&

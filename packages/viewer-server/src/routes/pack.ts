@@ -25,6 +25,7 @@ import {
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import * as z from "zod";
+import type { ViewerRegistrations } from "../checkout-registration.js";
 import { type ViewerAuthorityOptions, viewerListenerReach } from "../viewer-authority.js";
 import type { CheckoutSnapshot } from "./checkout-attempts.js";
 import { currentIdentityTarget, validateViewerTarget } from "./target-validation.js";
@@ -547,7 +548,19 @@ function handleProfileRequest(c: Context, getStore: StoreFactory, options: PackO
 	try {
 		const store = getStore();
 		if (!store.hasCurrentIdentity()) return c.json(viewerIdentityMismatch(), 409);
-		if (optionalTraining(() => options.turnHost?.enabled(store)))
+		const address = options.registrations?.address(store);
+		if (address) c.header("X-Codemem-Registration", address);
+		if (
+			optionalTraining(
+				() =>
+					options.turnHost?.enabled(store) ||
+					(address &&
+						store.db
+							.prepare("SELECT enabled FROM local_training_preference WHERE id=1")
+							.pluck()
+							.get() === 1),
+			)
+		)
 			c.header("X-Codemem-Training", "turn");
 		if (options.turnHost && c.req.header("X-Codemem-Checkout") === options.turnHost.checkoutDigest)
 			c.header("X-Codemem-Checkout", "matched");
@@ -639,6 +652,7 @@ const releaseRequest = z.strictObject({
 	}),
 });
 type PackOptions = {
+	registrations?: ViewerRegistrations;
 	turnHost?: TurnHost;
 	capabilities?: readonly string[];
 	checkout?: CheckoutSnapshot;
@@ -747,12 +761,26 @@ function packRequestError(c: Context, reason: string) {
 	return c.json(invalidRequest(reason), 400);
 }
 
-export function packTransportRoutes(getStore: StoreFactory, options: PackOptions = {}) {
+function checkoutOptions(c: Context, getStore: StoreFactory, options: PackOptions): PackOptions {
+	const lease = c.req.header("X-Codemem-Checkout-Lease");
+	if (lease === undefined) return options;
+	const { authority, capabilities, registrations } = options;
+	const local =
+		authority && viewerListenerReach(authority, { requireBoundAddress: true }) === "this_machine";
+	const registered = local && optionalTraining(() => registrations?.read(getStore(), lease));
+	// An expired or unknown lease cannot fall back to the launch checkout.
+	return { authority, capabilities, registrations, ...(registered || {}) };
+}
+
+export function packTransportRoutes(getStore: StoreFactory, defaults: PackOptions = {}) {
 	const app = new Hono();
 
-	app.get("/api/prompt-pack-profile", (c) => handleProfileRequest(c, getStore, options));
+	app.get("/api/prompt-pack-profile", (c) =>
+		handleProfileRequest(c, getStore, checkoutOptions(c, getStore, defaults)),
+	);
 
 	app.post("/api/pack", async (c) => {
+		const options = checkoutOptions(c, getStore, defaults);
 		// Taking a new snapshot retires the previous attempt before JSON parsing.
 		if (c.req.header("X-Codemem-Pack") === "release")
 			return releasePack(c, getStore, options, await c.req.json().catch(() => INVALID_JSON));
@@ -805,7 +833,9 @@ export function packTransportRoutes(getStore: StoreFactory, options: PackOptions
 		}
 	});
 
-	app.post("/api/prompt-pack-ledger", (c) => handleLedgerRequest(c, getStore, options));
+	app.post("/api/prompt-pack-ledger", (c) =>
+		handleLedgerRequest(c, getStore, checkoutOptions(c, getStore, defaults)),
+	);
 
 	return app;
 }

@@ -92,8 +92,13 @@ function trainingEnabled(store: PackDeliveryStore) {
 	);
 }
 
-/** One local Viewer lifetime. Only the launch checkout selects the repository. */
-export function createTurnHost(store: PackDeliveryStore, root: string, signal: AbortSignal) {
+/** The host owns the location. A nested session keeps its own turn key. */
+export function createTurnHost(
+	store: PackDeliveryStore,
+	root: string,
+	signal: AbortSignal,
+	gitRoot = root,
+) {
 	const { pending, current, remember } = recentTurns();
 	let repository: string | undefined;
 	let generation = 0;
@@ -108,7 +113,7 @@ export function createTurnHost(store: PackDeliveryStore, root: string, signal: A
 		if (signal.aborted || !store.hasCurrentIdentity()) return;
 		if (!trainingEnabled(store)) return;
 		const version = generation;
-		const identity = await gitIdentity(root, signal);
+		const identity = await gitIdentity(gitRoot, signal);
 		if (identity && version === generation && !signal.aborted) repository = identity;
 	}
 	function prepare(owner: PackDeliveryStore, input: Attempt) {

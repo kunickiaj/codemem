@@ -80,7 +80,8 @@ require the `ci:full` label on pull requests. The Viewer checks the
 `ts-test-shards` job in `.github/workflows/ci.yml`. If the old sentence
 also describes a command, the plugin keeps the entire sentence and adds
 the verified current schedule only if it fits without removing other context.
-The Viewer checks its launch checkout on `main`. Git can store other refs
+The Viewer checks the session's registered checkout or, for clients without
+registration, its launch checkout. This correction requires `main`. Git can store other refs
 in `packed-refs`, but `main` must still have its own loose ref. If Git packs
 `main` and removes that ref, the claim is ambiguous, or the check fails,
 OpenCode keeps ordinary recall. Original memories stay intact.
@@ -335,6 +336,10 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > separate from the notification queue.
 > The experimental Desktop plugin adds **Review context** to your messages
 > in local sessions. Interactive training is optional and starts off.
+> On macOS and Linux, one local Viewer can serve sessions in different Git
+> checkouts under the same OS account. OpenCode verifies the session location
+> and the Viewer checks Git before using that checkout for review or corrections.
+> If verification fails, ordinary recall still works.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
 > Active and Intensive modes suggest items inside the review panel. They

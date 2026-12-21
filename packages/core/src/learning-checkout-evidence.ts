@@ -5,7 +5,7 @@ import { beginPackDelivery, type PackDeliveryStore } from "./pack-worker/pack-de
 type Facts = Readonly<{ repositoryIdentity: string; version: string }>;
 type Inputs = { directory: string; paths: readonly string[] };
 
-function stamp(path: string) {
+export function checkoutStamp(path: string) {
 	const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
 	if (!file) return null;
 	// Creating unrelated files must not invalidate an unchanged directory.
@@ -23,7 +23,7 @@ export function createCheckoutEvidence(now: () => number = () => performance.now
 		const paths = [...new Set([directory, ...inputs.paths])];
 		if (paths.length > 64) return null;
 		const started = now();
-		const before = paths.map(stamp);
+		const before = paths.map(checkoutStamp);
 		const facts = await discover();
 		if (!facts?.repositoryIdentity || !facts.version) return null;
 		return { directory, paths, before, started, facts: Object.freeze({ ...facts }) };
@@ -33,7 +33,7 @@ export function createCheckoutEvidence(now: () => number = () => performance.now
 		const entry = current;
 		if (!entry || entry.directory !== directory) return null;
 		try {
-			const same = isDeepStrictEqual(entry.before, entry.paths.map(stamp));
+			const same = isDeepStrictEqual(entry.before, entry.paths.map(checkoutStamp));
 			const elapsed = now() - entry.started;
 			if (same && elapsed >= 0 && elapsed < 60_000) return entry.facts;
 		} catch {

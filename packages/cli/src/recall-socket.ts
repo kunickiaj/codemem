@@ -42,20 +42,29 @@ function answer(bytes: Buffer, release: Release) {
 	return release(session, attempt, digest);
 }
 
-function serveRequest(socket: Socket, release: Release) {
+type Handler = (
+	bytes: Buffer,
+	signal: AbortSignal,
+) => string | undefined | Promise<string | undefined>;
+
+function serveRequest(socket: Socket, limit: number, handle: Handler) {
 	const chunks: Buffer[] = [];
+	const request = new AbortController();
 	const timer = setTimeout(() => socket.destroy(), 1000);
-	socket.once("close", () => clearTimeout(timer));
+	socket.once("close", () => {
+		clearTimeout(timer);
+		request.abort();
+	});
 	socket.on("error", () => socket.destroy());
 	socket.on("data", (chunk: Buffer) => {
-		if (socket.bytesRead > 2048) return socket.destroy();
+		if (socket.bytesRead > limit) return socket.destroy();
 		chunks.push(chunk);
 	});
-	socket.once("end", () => {
+	socket.once("end", async () => {
 		if (socket.destroyed) return;
 		try {
-			const text = answer(Buffer.concat(chunks), release);
-			socket.end(JSON.stringify(text ?? null));
+			const text = await handle(Buffer.concat(chunks), request.signal);
+			if (!socket.destroyed) socket.end(JSON.stringify(text ?? null));
 		} catch {
 			socket.destroy();
 		}
@@ -67,11 +76,24 @@ export function socketRecallOwner(
 	permission: AbortSignal,
 	publish: (path: string) => void | Promise<void>,
 ) {
+	const channel = privateViewerSocket(permission, publish, 2048);
+	return {
+		suppression: channel.suppression,
+		ready: (release: Release, lifetime: AbortSignal) =>
+			channel.ready((bytes) => answer(bytes, release), lifetime),
+	};
+}
+
+export function privateViewerSocket(
+	permission: AbortSignal,
+	publish: (path: string) => void | Promise<void>,
+	limit: number,
+) {
 	const failure = new AbortController();
 	const suppression = AbortSignal.any([permission, failure.signal]);
 	return {
 		suppression,
-		async ready(release: Release, lifetime: AbortSignal) {
+		async ready(handle: Handler, lifetime: AbortSignal) {
 			const signal = AbortSignal.any([suppression, lifetime]);
 			if (signal.aborted || !process.geteuid) return;
 			const directory = privateDirectory();
@@ -82,8 +104,9 @@ export function socketRecallOwner(
 				if (!enabled || signal.aborted) return socket.destroy();
 				clients.add(socket);
 				socket.once("close", () => clients.delete(socket));
-				serveRequest(socket, (...args) => {
-					if (enabled && !signal.aborted && privatePath(directory, path)) return release(...args);
+				serveRequest(socket, limit, (bytes, request) => {
+					if (enabled && !signal.aborted && privatePath(directory, path))
+						return handle(bytes, request);
 				});
 			});
 			server.maxConnections = 8;
