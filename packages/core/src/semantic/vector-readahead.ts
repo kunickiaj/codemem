@@ -31,10 +31,10 @@ export function createVectorReadahead(
 	function read(reader: number, readers: number): void {
 		// Whole literals, because Vite rewrites a templated worker URL to one that does not resolve.
 		const entry = import.meta.url.endsWith(".ts")
-			? "./vector-readahead-entry.ts"
-			: "./vector-readahead-entry.js";
+			? "./semantic-worker-entry.ts"
+			: "./semantic-worker-entry.js";
 		const worker = new Worker(new URL(entry, import.meta.url), {
-			workerData: { path, reader, readers },
+			workerData: { readahead: true, path, reader, readers },
 			env: {},
 			execArgv: [],
 		});

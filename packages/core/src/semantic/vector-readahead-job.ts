@@ -1,9 +1,9 @@
 /** Reads one share of the vector pages and discards them, so that the disk cache holds them. */
 import { workerData } from "node:worker_threads";
-import Database from "better-sqlite3";
+import { openDeviceDatabase } from "../device-database-open.js";
 
 const { path, reader, readers } = workerData as { path: string; reader: number; readers: number };
-const db = new Database(path, { readonly: true, fileMustExist: true });
+const db = openDeviceDatabase(path, { readonly: true, fileMustExist: true });
 try {
 	const chunkIds = db
 		.prepare("SELECT chunk_id FROM memory_vectors_v1_chunks WHERE chunk_id % ? = ?")

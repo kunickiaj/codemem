@@ -13,10 +13,6 @@ export default defineConfig({
 					import.meta.dirname,
 					"src/semantic/semantic-worker-entry.ts",
 				),
-				"vector-readahead-entry": resolve(
-					import.meta.dirname,
-					"src/semantic/vector-readahead-entry.ts",
-				),
 				"pack-worker-entry": resolve(import.meta.dirname, "src/pack-worker/pack-worker-entry.ts"),
 				"project-inventory-worker-entry": resolve(
 					import.meta.dirname,
