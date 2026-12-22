@@ -209,8 +209,24 @@ export function expandQuery(query: string): string {
  * fallback instead.
  */
 const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const QUERY_SEGMENT_RE =
-	/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|[A-Za-z0-9_]+/gu;
+/**
+ * Kana marks that Unicode assigns to no single script: the long-vowel mark ー, its
+ * halfwidth form ｰ and the halfwidth voicing marks ﾞ and ﾟ. unicode61 indexes them as
+ * part of the word, so a query must not split there: "サーバー" would leave only
+ * single characters, which are too short to search for.
+ */
+const KANA_MARKS = "ー\\uFF70\\uFF9E\\uFF9F";
+const KATAKANA_WORD = `\\p{Script=Katakana}[\\p{Script=Katakana}${KANA_MARKS}]+`;
+const CJK_CHARACTER = `[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}${KANA_MARKS}]`;
+/**
+ * A Katakana word is its own segment, so "サーバー障害" searches for both words. A lone
+ * Katakana character stays with its neighbors, as in "霞ヶ関".
+ */
+const QUERY_SEGMENT_RE = new RegExp(
+	`${KATAKANA_WORD}|(?:(?!${KATAKANA_WORD})${CJK_CHARACTER})+|[A-Za-z0-9_]+`,
+	"gu",
+);
+const KATAKANA_WORD_RE = new RegExp(`^${KATAKANA_WORD}$`, "u");
 const LONG_SCRIPT_RUN = 4;
 const MAX_FALLBACK_TERMS = 12;
 /**
@@ -243,8 +259,8 @@ function hasFallbackScriptQuery(query: string): boolean {
  * Split a query into substring-fallback terms.
  *
  * Segments on script boundaries so "修复hook乱码" becomes three terms, and
- * decomposes long Han runs into 2-grams because the whole run would require an
- * exact substring match.
+ * decomposes long runs because the whole run would require an exact substring
+ * match (see fragmentLength).
  */
 /** ASCII parity with expandQuery: FTS operators and stop words must not
  * become substring terms (whole-segment, case-insensitive comparison). */
@@ -266,13 +282,25 @@ function spreadCap<T>(items: T[], cap: number): T[] {
 	return picked;
 }
 
+/**
+ * How long the pieces of a long run are, or null when the run is searched whole.
+ * Two Katakana characters, such as "ター", occur in many unrelated words, so
+ * Katakana uses three where Han and Hangul use two.
+ */
+function fragmentLength(segment: string): number | null {
+	if (segment.length <= LONG_SCRIPT_RUN) return null;
+	if (KATAKANA_WORD_RE.test(segment)) return 3;
+	return /^[\p{Script=Han}\p{Script=Hangul}]+$/u.test(segment) ? 2 : null;
+}
+
 function substringTerms(query: string): string[] {
 	const segments = query.match(QUERY_SEGMENT_RE) ?? [];
 	const terms: string[] = [];
 	for (const segment of segments) {
-		if (/^[\p{Script=Han}\p{Script=Hangul}]+$/u.test(segment) && segment.length > LONG_SCRIPT_RUN) {
-			for (let index = 0; index + 1 < segment.length; index += 1) {
-				terms.push(segment.slice(index, index + 2));
+		const length = fragmentLength(segment);
+		if (length !== null) {
+			for (let index = 0; index + length <= segment.length; index += 1) {
+				terms.push(segment.slice(index, index + length));
 			}
 			continue;
 		}

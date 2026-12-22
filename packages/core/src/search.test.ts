@@ -2502,6 +2502,55 @@ describe("CJK substring fallback term selection", () => {
 		expect(store.search("한국어검색")[0]?.score).toBe(4);
 	});
 
+	it.each([
+		["サーバー", "サーバーエラー"],
+		["エラー", "サーバーエラー"],
+		["データベース", "顧客データベース設計"],
+		["ｻｰﾊﾞｰ", "ｻｰﾊﾞｰｴﾗｰ"],
+		["メモリ", "メモリリーク"],
+		["らーめん", "味噌らーめん屋"],
+		["霞ヶ関", "東京霞ヶ関駅"],
+	])("matches %s inside the longer run %s", (query, title) => {
+		const id = insertScopedMemory(store, { scopeId: "local-default", title, body: "unrelated" });
+
+		expect(store.search(query).map((item) => item.id)).toEqual([id]);
+	});
+
+	it("matches a Katakana word and the Kanji next to it separately", () => {
+		const id = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "本番サーバーの障害対応",
+			body: "unrelated",
+		});
+
+		expect(store.search("サーバー障害").map((item) => item.id)).toEqual([id]);
+	});
+
+	it("matches part of a long Katakana compound and ranks the whole compound first", () => {
+		const partial = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "顧客データベース設計",
+			body: "unrelated",
+		});
+		const whole = insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "重大データベースエラー発生",
+			body: "unrelated",
+		});
+
+		expect(store.search("データベースエラー").map((item) => item.id)).toEqual([whole, partial]);
+	});
+
+	it("does not match a different Katakana word that shares two characters", () => {
+		insertScopedMemory(store, {
+			scopeId: "local-default",
+			title: "新型モニター設定",
+			body: "unrelated",
+		});
+
+		expect(store.search("インターフェース")).toEqual([]);
+	});
+
 	it("keeps tail bigrams when the fallback term cap trims the head", () => {
 		const id = insertScopedMemory(store, {
 			scopeId: "local-default",
