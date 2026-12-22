@@ -632,8 +632,8 @@ function lookupStatus() {
 	return ui.row({ gap: 6 }, [ui.loader(), ui.text("Looking up memories…")]);
 }
 
-/** Show that a slow memory lookup is holding up the prompt, and hide a card once it is sent past. */
-function watchPrompts(inline: Inline) {
+/** Show that a slow memory lookup is holding up the prompt, and hide a card once the next is sent. */
+function watchLookups(inline: Inline) {
 	const { ctx, state, changed, clear } = inline;
 	const { Composer, Server } = ctx.services;
 	type LookupEvent = ServerEvent<{ sessionId: string; active: boolean }>;
@@ -642,6 +642,14 @@ function watchPrompts(inline: Inline) {
 	}).Connect(({ data }: LookupEvent) => {
 		if (!localSession(ctx, data.sessionId)) return;
 		state.lookup = data.active ? data.sessionId : undefined;
+		changed.Fire();
+	});
+	// The event that ends a lookup may not arrive. watchTurns covers every other way a turn ends.
+	Server.OnEvent<{ sessionID: string }>("session.execution.succeeded", {
+		server: "local",
+	}).Connect(({ data }) => {
+		if (state.lookup !== data.sessionID) return;
+		state.lookup = undefined;
 		changed.Fire();
 	});
 	// Otherwise the card stays until the turn starts, and the new message slides over it.
@@ -654,7 +662,7 @@ function inlineReview(ctx: WindowContext, manual: ReturnType<typeof createReview
 	const inline = inlineState(ctx, manual);
 	const { editor, state, active, clear } = inline;
 	watchTurns(inline);
-	watchPrompts(inline);
+	watchLookups(inline);
 	ctx.AddSlot({
 		id: "suggestion",
 		at: "composer.before",

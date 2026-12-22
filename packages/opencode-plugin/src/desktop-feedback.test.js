@@ -49,9 +49,8 @@ function localEvents() {
 			return listener;
 		},
 		fire(event) {
-			for (const [prefix, listener] of subscriptions) {
-				if (event.type.startsWith(prefix)) return listener.fire(event);
-			}
+			const matching = [...subscriptions].filter(([prefix]) => event.type.startsWith(prefix));
+			return Promise.all(matching.map(([, listener]) => listener.fire(event)));
 		},
 	};
 }
@@ -734,3 +733,16 @@ it("removes the card as soon as the next prompt is sent", async () => {
 	w.ctx.services.Composer.Submitted.fire({ sessionId: "s", mode: "default" });
 	expect(w.inline()).toBeNull();
 });
+
+it.each(["off", "intensive"])(
+	"stops showing a lookup when a turn succeeds without an update, with training %s",
+	async (mode) => {
+		const w = windowFixture();
+		if (mode === "off") w.rpc.mockResolvedValueOnce(response({ enabled: false }));
+		else prepareOffer(w, mode);
+		w.events.fire(lookup("s", true));
+		await w.finish();
+		expect(JSON.stringify(w.inline())).not.toContain("Looking up memories");
+		expect(Boolean(button(w.inline(), "Helpful"))).toBe(mode === "intensive");
+	},
+);
