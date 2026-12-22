@@ -396,7 +396,7 @@ function inlineCard(offer: Offer, editor: Editor, act: (action: Choice) => void)
 			!correcting && ui.button({ text: "Not helpful", onPress: () => act("irrelevant") }),
 			correcting
 				? ui.button({ text: "Save correction", onPress: () => act("wrong") })
-				: ui.button({ text: "Correct", onPress: () => act("correct") }),
+				: ui.button({ text: "Add correction", onPress: () => act("correct") }),
 			ui.button({ text: "Skip", variant: "ghost", onPress: () => act("skip") }),
 		]),
 		ui.text("Feedback stays on this device.", { wrap: true }),
@@ -567,7 +567,7 @@ async function act(inline: Inline, current: Offer, action: Choice) {
 		const correcting = { ...current, correcting: true };
 		state.offer = correcting;
 		changed.Fire();
-		// The field exists only after this render. Choosing Correct asks to type in it.
+		// The field exists only after this render. Choosing Add correction asks to type in it.
 		task.defer(() => state.offer === correcting && editor.Focus());
 		return;
 	}

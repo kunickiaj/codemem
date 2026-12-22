@@ -200,7 +200,7 @@ async function draftFixture() {
 	const w = windowFixture();
 	prepareOffer(w);
 	await w.finish();
-	await button(w.inline(), "Correct").props.onPress();
+	await button(w.inline(), "Add correction").props.onPress();
 	w.inlineEditor.SetText("private correction");
 	return w;
 }
@@ -312,7 +312,7 @@ it("resolves a lost save reply through the registered RPC after the Viewer recov
 		.mockResolvedValueOnce({ targets: [{ ...item, target, version: 1, rating: "wrong" }] });
 	await connectFeedback(w, reviewTurn);
 	await w.finish();
-	await button(w.inline(), "Correct").props.onPress();
+	await button(w.inline(), "Add correction").props.onPress();
 	w.inlineEditor.SetText("private correction");
 	const save = button(w.inline(), "Save correction").props.onPress;
 	await save();
@@ -444,13 +444,13 @@ it.each(["active", "intensive"])("offers one %s prompt without changing focus", 
 it.each([
 	["Helpful", "useful"],
 	["Not helpful", "irrelevant"],
-	["Correct", "wrong"],
+	["Add correction", "wrong"],
 ])("saves %s once for the verified user message", async (label, action) => {
 	const w = windowFixture();
 	prepareOffer(w);
 	await w.finish();
 	let press = button(w.inline(), label).props.onPress;
-	if (label === "Correct") {
+	if (label === "Add correction") {
 		expect(w.inlineEditor.Focus).not.toHaveBeenCalled();
 		await press();
 		expect(w.inlineEditor.Focus).toHaveBeenCalledOnce();
@@ -469,7 +469,7 @@ it.each([
 			target: item.target,
 			version: 0,
 			action,
-			correction: label === "Correct" ? "revised fact" : undefined,
+			correction: label === "Add correction" ? "revised fact" : undefined,
 		},
 	]);
 	expect(w.inline()).toBeNull();
@@ -535,7 +535,7 @@ it("drops the correction draft and invalidates old buttons on navigation", async
 	await w.finish();
 	expect(w.inline({ directory: "/other" })).toBeNull();
 	expect(w.inline({ draft: true })).toBeNull();
-	await button(w.inline(), "Correct").props.onPress();
+	await button(w.inline(), "Add correction").props.onPress();
 	w.inlineEditor.SetText("private");
 	const press = button(w.inline(), "Save correction").props.onPress;
 	w.ctx.services.App.RouteChanged.fire();

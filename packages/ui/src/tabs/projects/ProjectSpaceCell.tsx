@@ -1,7 +1,13 @@
 import { showGlobalNotice } from "../../lib/notice";
-import { MEMBER_SPACE_NOTE, STALE_SPACE_NOTE, UNREACHABLE_MESSAGE } from "./project-record-copy";
+import {
+	MEMBER_SPACE_NOTE,
+	NO_SPACE_CHOSEN,
+	STALE_SPACE_NOTE,
+	UNREACHABLE_MESSAGE,
+} from "./project-record-copy";
 import {
 	projectRecordsState,
+	projectSharingPaused,
 	recordDialog,
 	recordFor,
 	refreshProjectRecords,
@@ -66,7 +72,9 @@ function SpaceName({
 	projectName: string;
 	scopeLabels: Record<string, string>;
 }) {
-	const space = spaceLabel(recordFor(projectName)?.scope_id, scopeLabels);
+	const record = recordFor(projectName);
+	const paused = !record && projectSharingPaused(projectName);
+	const space = paused ? NO_SPACE_CHOSEN : spaceLabel(record?.scope_id, scopeLabels);
 	if (!spacesEditable()) return <span className="project-inventory-space-name">{space}</span>;
 	return (
 		<button

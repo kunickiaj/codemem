@@ -341,7 +341,7 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > **On demand** keeps review manual. **Active** offers
 > selected turns and **Intensive** offers each eligible turn above the
 > composer without moving focus. Choose **Helpful**, **Not helpful**,
-> **Correct** or **Skip**. Desktop hides the card while you switch windows
+> **Add correction** or **Skip**. Desktop hides the card while you switch windows
 > and checks access when you return. Starting another turn clears the card
 > and any draft correction. An open review panel also hides its text while you
 > switch windows, then returns to the same item and unsent correction.
@@ -361,7 +361,7 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > Press `h` for Helpful, `n` for Not helpful, `w` for Wrong or `o` for Outdated.
 > On demand keeps review manual. Active offers feedback above the prompt on
 > selected new turns. Intensive offers one item per eligible new turn.
-> Click **Helpful**, **Not helpful**, **Correct** or **Skip**, or keep typing.
+> Click **Helpful**, **Not helpful**, **Add correction** or **Skip**, or keep typing.
 > Feedback stays private, including ratings of shared or synced memories.
 > In the local Viewer, open **Learning → Interactive training and feedback**
 > to change the switch, undo a current rating or delete feedback from a past attempt.
