@@ -1,3 +1,4 @@
+import { coordinatorEnabled, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import {
 	isLegacyUmbrellaScopeKind,
@@ -525,6 +526,23 @@ function actionableProjectDetails(db: Database) {
 	};
 }
 
+/**
+ * Leaves out the finding that a repository's memories sit in several Spaces on a device with a
+ * coordinator. Its records decide each Project's Space and the older mappings no longer do, so
+ * repairing a mapping could never clear it. A repository can also hold memories of several
+ * Projects on purpose. Each Project that is split, or outside the Space its record names, has its
+ * own item from `listProjectSplitReviewItems`. The configuration is read only for such a finding.
+ */
+function reviewableConditionsReader() {
+	let recordsDecide: boolean | undefined;
+	return ({ conditions }: LegacyRecipientPolicyProjectionV1) => {
+		if (!conditions.some(({ code }) => code === "ambiguous_scope_mapping")) return conditions;
+		recordsDecide ??= coordinatorEnabled(readCoordinatorSyncConfig());
+		if (!recordsDecide) return conditions;
+		return conditions.filter(({ code }) => code !== "ambiguous_scope_mapping");
+	};
+}
+
 function deriveRecipientPolicyReviewCandidates(
 	db: Database,
 	context: RecipientPolicyReviewContext,
@@ -535,11 +553,10 @@ function deriveRecipientPolicyReviewCandidates(
 	const blockedItems: RecipientPolicyBlockedItemV1[] = [];
 	const preservedDiagnosticFindings: RecipientPolicyDerivedReviewState["preservedDiagnosticFindings"] =
 		[];
+	const reviewableConditions = reviewableConditionsReader();
 	for (const projection of projections) {
-		const hasDiagnostic = projection.conditions.some(
-			(condition) => condition.kind === "diagnostic",
-		);
-		for (const condition of projection.conditions) {
+		const hasDiagnostic = projection.conditions.some(({ kind }) => kind === "diagnostic");
+		for (const condition of reviewableConditions(projection)) {
 			const presentation = conditionPresentation(condition);
 			if (presentation === "preserved_continuity") {
 				preservedDiagnosticFindings.push({
