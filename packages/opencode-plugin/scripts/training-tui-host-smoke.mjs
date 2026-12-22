@@ -1,6 +1,6 @@
 // Run with Node 24 and Python 3. Only aggregate evidence leaves the scratch fixture.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -46,8 +46,8 @@ const modeLabel = { intensive: "Intensive", on_demand: "On demand", active: "Act
 const pkg = resolve(import.meta.dirname, "..");
 const cli = join(pkg, "../cli");
 const host = join(pkg, "node_modules/@opencode/cli/bin/opencode.exe");
-using scratch = mkdtempDisposableSync(join(tmpdir(), "cm-tui-"));
-const root = realpathSync(scratch.path);
+const scratch = mkdtempSync(join(tmpdir(), "cm-tui-"));
+const root = realpathSync(scratch);
 const cwd = join(root, "quasar");
 const home = join(root, "home");
 const children = new Set();
@@ -432,4 +432,6 @@ try {
 	await Promise.all([...children].map(stopChild));
 	provider.server.close();
 	console.log(JSON.stringify(result));
+	// The host runs in its own terminal session and can log once more as it exits.
+	rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 }

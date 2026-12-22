@@ -320,6 +320,129 @@ it.each(["ready", "moved", "revoked", "late-pending", "late-ready", "late-delete
 	},
 );
 
+it.each(["registered", "failed", "moved", "slow", "off", "unsupported"])(
+	"gives a first turn time to register its checkout when registration is %s",
+	async (outcome) => {
+		vi.stubEnv("CODEMEM_VIEWER_HOST", "127.0.0.1");
+		const runtime = await fixture();
+		const controller = new AbortController();
+		const sessions = runtime.registration.start({ current: () => true }, controller.signal);
+		const sessionID = "owned";
+		const lease = crypto.randomUUID();
+		const read = vi.spyOn(sessions, "read").mockReturnValue(undefined);
+		const settled = Promise.withResolvers();
+		const wait = vi.spyOn(sessions, "settled").mockReturnValue(settled.promise);
+		const profile = new Headers();
+		if (outcome !== "off") profile.set("X-Codemem-Training", "turn");
+		if (outcome !== "unsupported") profile.set("X-Codemem-Registration", "/private/r.sock");
+		const posts = [];
+		fetch.mockImplementation(async (_url, init) => {
+			if (init.method === "GET") return { ...response(compatibleProfile()), headers: profile };
+			posts.push(init.headers);
+			if (JSON.parse(init.body).action) return response({ ok: true });
+			return response({ pack_text: "ordinary", metrics: { total_items: 1 } });
+		});
+		const turn = (messageId) =>
+			transformV2Context(
+				runtime,
+				{
+					sessionID,
+					system: [],
+					messages: [{ id: messageId, role: "user", content: [{ type: "text", text: query }] }],
+				},
+				{ suppliedTurn: { messageId, digest: Promise.resolve("a".repeat(64)) } },
+			);
+		const first = turn("first");
+		if (["off", "unsupported"].includes(outcome)) {
+			await first;
+			expect(wait).not.toHaveBeenCalled();
+		} else {
+			await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+			expect(posts).toHaveLength(0);
+			if (outcome === "registered") read.mockReturnValue(lease);
+			if (outcome === "moved") sessions.invalidate(sessionID);
+			if (outcome !== "slow") settled.resolve();
+			await first;
+		}
+		await drain();
+		const registered = outcome === "registered" ? lease : undefined;
+		expect(posts.map((headers) => headers["X-Codemem-Checkout-Lease"])).toEqual([
+			registered,
+			registered,
+		]);
+		const attributed = !["moved", "off"].includes(outcome);
+		expect(posts[0]["X-Codemem-Message"]).toBe(attributed ? "first" : undefined);
+		controller.abort();
+	},
+);
+
+it("never sends a lease that was revoked after the final check", async () => {
+	vi.stubEnv("CODEMEM_VIEWER_HOST", "127.0.0.1");
+	const runtime = await fixture();
+	const controller = new AbortController();
+	const sessions = runtime.registration.start({ current: () => true }, controller.signal);
+	const lease = crypto.randomUUID();
+	vi.spyOn(sessions, "read").mockReturnValue(lease);
+	let revoked = false;
+	const { capture } = runtime.registration;
+	vi.spyOn(runtime.registration, "capture").mockImplementation(async (...args) => {
+		const route = await capture(...args);
+		return () => {
+			const headers = route();
+			// Any await between this check and fetch lets the move run first.
+			queueMicrotask(() => {
+				revoked = true;
+				sessions.invalidate("owned");
+			});
+			return headers;
+		};
+	});
+	const packs = [];
+	fetch.mockImplementation(async (_url, init) => {
+		if (init.method === "GET")
+			return {
+				...response(compatibleProfile()),
+				headers: new Headers({ "X-Codemem-Training": "turn" }),
+			};
+		if (JSON.parse(init.body).action) return response({ ok: true });
+		packs.push({ lease: init.headers["X-Codemem-Checkout-Lease"], revoked });
+		return response({ pack_text: "ordinary", metrics: { total_items: 1 } });
+	});
+	await transformV2Context(
+		runtime,
+		{
+			sessionID: "owned",
+			system: [],
+			messages: [{ id: "first", role: "user", content: [{ type: "text", text: query }] }],
+		},
+		{ suppliedTurn: { messageId: "first", digest: Promise.resolve("a".repeat(64)) } },
+	);
+	await drain();
+	expect(packs).toEqual([{ lease, revoked: false }]);
+	controller.abort();
+});
+
+it("waits for registration once per session and wakes on completion or removal", async () => {
+	const runtime = await fixture();
+	const controller = new AbortController();
+	const sessions = runtime.registration.start({ current: () => true }, controller.signal);
+	const woken = async (id, wake) => {
+		const done = vi.fn();
+		const waiting = Promise.resolve(sessions.settled(id)).then(done);
+		await Promise.resolve();
+		expect(done).not.toHaveBeenCalled();
+		await wake();
+		await waiting;
+	};
+	await woken("removed", () => sessions.invalidate("removed"));
+	// The fixture has no Viewer socket, so registration finishes without a lease.
+	fetch.mockRejectedValue(new Error("offline"));
+	await woken("failed", () => sessions.prepare("failed", async () => true));
+	expect(sessions.settled("failed")).toBeUndefined();
+	controller.abort();
+	expect(sessions.settled("stopped")).toBeUndefined();
+});
+
 it("routes leases to the exact session across pack, cache reuse, delivery and release", async () => {
 	vi.stubEnv("CODEMEM_VIEWER_HOST", "127.0.0.1");
 	const runtime = await fixture();
