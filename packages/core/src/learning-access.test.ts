@@ -26,6 +26,7 @@ import { beginLearningJudgments, learningProposal } from "./learning-judgment.js
 import * as comparisons from "./learning-observation-comparison.js";
 import { compareNewObservation } from "./learning-observation-comparison.js";
 import { createObserverComparisonMaintenance } from "./learning-observer-comparison.js";
+import { previewPersonalRanking } from "./learning-personal-ranking.eval.js";
 import {
 	createComparisonPilot,
 	isLearningPilotStore,
@@ -527,6 +528,95 @@ function sharedTrainingTurn() {
 			store.db.exec("UPDATE scope_memberships SET status='revoked' WHERE scope_id='team-fixture'"),
 	};
 }
+
+it.each(["wrong", "outdated", "incorrect_replacement", "irrelevant"] as const)(
+	"keeps personal replay neutral when Useful conflicts with %s",
+	(action) => {
+		const api = training();
+		toggleComparisonPilot(true);
+		const next = { ...attempt, messageId: "second", attemptId: "second", requestId: "request-2" };
+		for (const input of [attempt, next]) {
+			const supply = required(api.prepare(input));
+			recordAttempt(input);
+			expect(supply([replacement])).toBe(true);
+			const { target } = required(api.list(input).find((item) => item.claim?.replacement));
+			expect(
+				api.rate(input, { target, version: 0, action: input === attempt ? "useful" : action }),
+			).toBe(true);
+		}
+		const candidates = [1, 2].map((id) => ({ id, rev: 1, score: 1, tokens: 8 }));
+		expect(previewPersonalRanking(store, REPO, candidates, [turn])).toEqual([1, 0]);
+		expect(previewPersonalRanking(store, REPO, candidates, [turn, next])).toEqual([0, 1]);
+		if (action !== "irrelevant")
+			expect(previewPersonalRanking(store, REPO, candidates.reverse(), [next])).toEqual([0, 1]);
+	},
+);
+
+it("replays a private historical rating only on authorized equal-budget ties", () => {
+	const { api, supply, revoke } = sharedTrainingTurn();
+	expect(supply()).toBe(true);
+	const shared = required(api.list(turn).find((item) => item.claim?.selected.id === 3));
+	const candidates = [1, 3].map((id) => ({ id, rev: 1, score: 1, tokens: 8 }));
+	const replay = () => previewPersonalRanking(store, REPO, candidates, [turn]);
+	expect(api.rate(turn, { target: shared.target, version: 0, action: "useful" })).toBe(true);
+	expect(replay()).toEqual([0, 1]);
+	toggleComparisonPilot(true);
+	expect(replay()).toEqual([1, 0]);
+	expect(previewPersonalRanking(store, "another/repository", candidates, [turn])).toEqual([0, 1]);
+	expect(
+		previewPersonalRanking(store, REPO, candidates, [{ ...turn, location: "/other" }]),
+	).toEqual([0, 1]);
+	expect(
+		previewPersonalRanking(
+			store,
+			REPO,
+			candidates.map((row) => ({ ...row, tokens: row.id })),
+			[turn],
+		),
+	).toEqual([0, 1]);
+	expect(
+		previewPersonalRanking(
+			store,
+			REPO,
+			candidates.map((row) => ({ ...row, score: 1 / row.id })),
+			[turn],
+		),
+	).toEqual([0, 1]);
+	expect(api.rate(turn, { target: shared.target, version: 1, action: "undo" })).toBe(true);
+	expect(replay()).toEqual([0, 1]);
+	expect(api.rate(turn, { target: shared.target, version: 2, action: "useful" })).toBe(true);
+	expect(replay()).toEqual([1, 0]);
+	revoke();
+	expect(replay()).toBeNull();
+	expect(previewPersonalRanking(store, REPO, candidates.slice(0, 1), [turn])).toEqual([0]);
+});
+
+it.each(["adaptive", "training", "identity"] as const)(
+	"withdraws personal replay on %s change",
+	(change) => {
+		const { api, supply } = sharedTrainingTurn();
+		expect(supply()).toBe(true);
+		toggleComparisonPilot(true);
+		const local = required(api.list(turn).find((item) => item.claim?.selected.id === 1));
+		expect(api.rate(turn, { target: local.target, version: 0, action: "irrelevant" })).toBe(true);
+		const candidates = [1, 3].map((id) => ({ id, rev: 1, score: 1, tokens: 8 }));
+		const replay = () => previewPersonalRanking(store, REPO, candidates, [turn]);
+		expect(replay()).toEqual([1, 0]);
+		if (change === "identity") {
+			ensureLocalIdentitySwitchSchema(store.db);
+			store.db
+				.prepare(
+					"INSERT INTO local_identity_generation(id,actor_id,generation,updated_at) VALUES(1,?,2,?)",
+				)
+				.run("another", CLOCK);
+			expect(replay).toThrow();
+			return;
+		}
+		if (change === "adaptive") toggleComparisonPilot(false);
+		else api.preferences({ binding: required(api.preferences()).binding, enabled: false });
+		expect(replay()).toEqual([0, 1]);
+	},
+);
 
 it("reviews a historical shared item alongside a local one without granting inference authority", () => {
 	const { api, supply, revoke } = sharedTrainingTurn();
