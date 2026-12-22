@@ -2319,8 +2319,10 @@ function checkSuppliedSchedule(
 		if (!receipt) throw new Error("Missing attempt binding");
 		stageSchedule(receipt, projection, scenario);
 		updateRetrievalDelivery(store.db, attempt.attemptId, "handed_off");
-		const text = scenario === "ordinary" ? baseline.response.pack_text : projection.pack.pack_text;
-		const part = `[codemem context]\n${text.trim()}`;
+		// The release channel trims corrected text. Ordinary packs arrive unchanged.
+		const text =
+			scenario === "ordinary" ? baseline.response.pack_text : projection.pack.pack_text.trim();
+		const part = `[codemem context]\n${text}`;
 		const digest = createHash("sha256")
 			.update(scenario === "truncated" ? part.slice(0, -1) : part)
 			.digest("hex");
@@ -2361,7 +2363,7 @@ function checkSuppliedSchedule(
 		});
 		const finish = clone?.(retryOutcome);
 		const ordinary = createHash("sha256")
-			.update(`[codemem context]\n${baseline.response.pack_text.trim()}`)
+			.update(`[codemem context]\n${baseline.response.pack_text}`)
 			.digest("hex");
 		expect(finish?.(ordinary)).toBe(false);
 		updateRetrievalDelivery(store.db, retry.attemptId, "handed_off");
@@ -2388,7 +2390,10 @@ function stageSchedule(
 	scenario: string,
 ) {
 	if (scenario === "unreleased") return;
-	receipt.released(scenario === "foreign" ? { ...projection, seedId: -1 } : projection);
+	// Packs end with a line break when their last section is empty.
+	const pack = { ...projection.pack, pack_text: `${projection.pack.pack_text}\n` };
+	const seedId = scenario === "foreign" ? -1 : projection.seedId;
+	receipt.released({ ...projection, pack, seedId });
 }
 
 function scheduleSources(repository: string, scenario: string, id: number) {

@@ -232,7 +232,8 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 						.map((item) => item.id),
 				);
 				corrected = {
-					digest: contextDigest(projection.pack.pack_text),
+					// The release channel trims corrected text before sending it.
+					digest: contextDigest(projection.pack.pack_text.trim()),
 					claims: [
 						...access.useShadowReads((read) => replacementClaims(read, projection)),
 						...ordinary.claims.filter((claim) => retained.has(claim.selected.id)),
