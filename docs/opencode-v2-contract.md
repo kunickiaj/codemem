@@ -174,7 +174,14 @@ invalidates the previous owner's controls.
 
 `listTurn` also requires the exact user `messageId`. Each target identifies
 one attempt and includes the current version, rating, excerpt and replacement
-flag. A null excerpt allows a missing-context report. `rateTurn` takes both
+flag. A null excerpt allows a missing-context report. Only a whole-attempt
+target with a verified `no_results` retrieval and zero selections includes
+`empty: true`. A null excerpt alone can also mean the service could not
+attribute the supplied text. An absent `empty` field makes no claim about
+retrieval. The plugin sends `X-Codemem-Turn-Empty: 1` on the Viewer request
+so older plugins with strict response schemas never receive the extra field.
+
+`rateTurn` takes both
 IDs, `target`, `version`, `action` and an optional `correction`. The service
 does not broadcast ratings or return correction text. On `{ unavailable: true }`,
 refresh the list before another edit. Never replay a write automatically.
@@ -218,7 +225,7 @@ The `./gui-experimental` manifest targets contract 1.22 and requests only
 `server-rpc`. The user message menu supplies both IDs. The assistant footer
 cannot identify the original user message. Each window keeps its own selection
 and discards the excerpt and draft on a route change, focus loss or panel close.
-Reopen **Review context** to read the current ratings. The panel distinguishes
+Reopen **Review Codemem context** to read the current ratings. The panel distinguishes
 retries and labels replacements. These excerpts show what the plugin supplied.
 They cannot confirm what the model received or used.
 

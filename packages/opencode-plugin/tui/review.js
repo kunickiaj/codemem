@@ -124,7 +124,8 @@ async function load(api, { messageId, change, toggle, mode }) {
 }
 
 function reviewStatus(targets, suggested) {
-	if (!targets.length) return "No reviewable context for this message.";
+	if (!targets.length)
+		return "Review data unavailable for this message. Try another message or refresh.";
 	return suggested ? "Suggested for review" : "";
 }
 function cycleMode(api, messageId, preference) {

@@ -334,7 +334,7 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > This identifies the turn for review without sending ratings to the model.
 > Native review clients use a [location-scoped RPC](docs/opencode-v2-contract.md#native-feedback-rpc)
 > separate from the notification queue.
-> The experimental Desktop plugin adds **Review context** to your messages
+> The experimental Desktop plugin adds **Review Codemem context** to your messages
 > in local sessions. Interactive training is optional and starts off.
 > If you already enabled it, new turns can include older memories, memories
 > from your other devices and memories shared with you. Your ratings stay

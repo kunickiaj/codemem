@@ -15,10 +15,11 @@ const target = { type: "string", minLength: 36, maxLength: 36 };
 const change = { ...turn, target, version, action: { enum: [...ratings, "skip", "undo"] } };
 const mode = { enum: ["off", "on_demand", "active", "intensive"] };
 const preferences = record({ enabled: flag, binding, version, mode });
-const item = record({
+const itemFields = {
 	target, version, attemptId: { type: "string" }, excerpt: { type: ["string", "null"] },
 	replacement: flag, rating: { enum: [...ratings, null] },
-});
+};
+const item = record({ ...itemFields, empty: { const: true } }, Object.keys(itemFields));
 const method = (input, output) => ({
 	input, output: { oneOf: [output, record({ unavailable: { const: true } })] },
 });

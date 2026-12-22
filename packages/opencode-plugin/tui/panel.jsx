@@ -3,6 +3,19 @@ import { choices, createReview, panelName } from "./review.js";
 
 const plain = (text) => text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ");
 
+function contextLines(item) {
+	if (item.excerpt !== null)
+		return [
+			item.replacement ? "Replacement supplied by Codemem" : "Supplied by Codemem",
+			plain(item.excerpt),
+		];
+	const label =
+		item.empty === true
+			? "Codemem found no memories for this attempt."
+			: "Feedback for the whole attempt";
+	return [label, "Was anything missing?"];
+}
+
 export function content(state) {
 	const { turns, index, targets, itemIndex, preference, status } = state;
 	const item = targets?.[itemIndex];
@@ -13,8 +26,7 @@ export function content(state) {
 		lines.push(
 			`Attempt ${attempts.indexOf(item.attemptId) + 1}/${attempts.length} · Item ${itemIndex + 1}/${targets.length}`,
 		);
-		lines.push(item.replacement ? "Replacement supplied by Codemem" : "Supplied by Codemem");
-		lines.push(item.excerpt === null ? "Was anything missing?" : plain(item.excerpt));
+		lines.push(...contextLines(item));
 		if (item.rating)
 			lines.push(`Rating: ${choices(item).find(([, action]) => action === item.rating)?.[2]}`);
 		lines.push(

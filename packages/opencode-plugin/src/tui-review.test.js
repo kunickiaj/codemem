@@ -42,6 +42,13 @@ function fixture() {
 	return { review, ctx, panel, client, messages, state: () => publish.mock.calls.at(-1)[0] };
 }
 
+it("does not infer empty retrieval from unavailable review data", async () => {
+	const { review, client, state } = fixture();
+	client.listTurn.mockResolvedValueOnce({ targets: [] });
+	await review.start();
+	expect(state().status).toContain("Review data unavailable");
+});
+
 it("uses exact user IDs, distinguishes retries, and undoes the latest version", async () => {
 	const { review, client, ctx } = fixture();
 	await review.start();

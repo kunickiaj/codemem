@@ -41,7 +41,7 @@ The server checks the session location and the local Viewer checkout before
 submitting a rating. Feedback never goes through notification replay or model tools.
 
 The experimental Desktop panel targets OpenCode 2.6.4. In a local session,
-choose **Review context** on your own message. Interactive training starts
+choose **Review Codemem context** on your own message. Interactive training starts
 off. Turning it on enables review of future turns across projects on this
 device. **Skip** moves on without a rating. **Undo** removes the current rating.
 
@@ -50,6 +50,11 @@ context** in the command palette. Use ← and → for turns, `j` and `k` for ite
 and `Esc` to close. Press `c` to add a local correction before you rate an
 item. Press `z` to undo a rating. Press `s` to skip without grading or close
 the panel on the last item.
+
+Both clients report that Codemem found no memories only when retrieval
+confirmed an empty result for that attempt. If review data is unavailable,
+refresh or choose another message. You can still report missing context on
+a whole attempt without rating an individual memory.
 
 Use the Desktop mode button or press `v` in the TUI to cycle through
 On demand, Active and Intensive. Switching between these modes keeps earlier

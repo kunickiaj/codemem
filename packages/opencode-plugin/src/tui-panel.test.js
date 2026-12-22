@@ -43,6 +43,13 @@ it("binds every displayed rating and navigation key and closes on Escape", () =>
 	expect(close).toHaveBeenCalledOnce();
 });
 
+it.each([true, undefined])("requires evidence before reporting empty retrieval: %s", (empty) => {
+	const rendered = content({ targets: [{ excerpt: null, empty }], itemIndex: 0 });
+	expect(rendered.includes("found no memories")).toBe(empty === true);
+	expect(rendered).not.toContain("Supplied by Codemem");
+	expect(rendered).toContain("Was anything missing?");
+});
+
 it("keeps stored text from reordering terminal labels", () => {
 	const rendered = content({
 		turns: [{ text: "abc\u202e" }],

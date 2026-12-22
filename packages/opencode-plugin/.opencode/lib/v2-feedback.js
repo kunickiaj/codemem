@@ -90,7 +90,8 @@ export function viewerFeedback(packUrl, matches) {
     if (!await owned()) return;
     const result = await fetch(`${origin}/api/account/learning`, {
       ...options, method: "POST",
-      headers: { ...headers, Origin: origin, "Content-Type": "application/json", "X-Codemem-Account-Csrf": csrfToken },
+      headers: { ...headers, Origin: origin, "Content-Type": "application/json", "X-Codemem-Account-Csrf": csrfToken,
+        ...(operation.kind === "listTurn" && { "X-Codemem-Turn-Empty": "1" }) },
       body: JSON.stringify({ operation }),
     });
     if (result.status === 200 && !signal.aborted) return result.json();

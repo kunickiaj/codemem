@@ -605,6 +605,28 @@ it("allows only missing-context feedback when the queued prompt has no supplied 
 	expect(supply([ordinary])).toBe(false);
 	expect(supply([])).toBe(true);
 	expect(api.list(turn)).toMatchObject([{ claim: null, excerpt: null, rating: null }]);
+	expect(api.list(turn)[0]).not.toHaveProperty("empty");
+});
+
+it("does not infer an empty retrieval from missing selection evidence", () => {
+	const { api } = capturedTurn();
+	for (const target of api.list(turn)) expect(target).not.toHaveProperty("empty");
+	store.db.exec("DELETE FROM retrieval_exposures");
+	expect(api.list(turn)).toEqual([]);
+});
+
+it("requires a consistent no_results ledger even when no selections were recorded", () => {
+	const api = training();
+	const supply = required(api.prepare(attempt));
+	recordAttempt();
+	store.db.exec(`DELETE FROM retrieval_exposures;
+		UPDATE retrieval_attempts SET selected_count=0,persisted_candidate_count=0,delivery_status='not_attempted'`);
+	expect(supply([])).toBe(true);
+	expect(required(api.list(turn)[0])).not.toHaveProperty("empty");
+	store.db.exec("UPDATE retrieval_attempts SET retrieval_status='no_results'");
+	expect(required(api.list(turn)[0])).not.toHaveProperty("empty");
+	store.db.exec("UPDATE retrieval_attempts SET candidate_count=0");
+	expect(api.list(turn)).toMatchObject([{ claim: null, empty: true }]);
 });
 
 it("keeps the first twenty attempts reviewable when the same message retries again", () => {
