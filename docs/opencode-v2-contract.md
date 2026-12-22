@@ -221,6 +221,14 @@ Reopen **Review context** to read the current ratings. The panel distinguishes
 retries and labels replacements. These excerpts show what the plugin supplied.
 They cannot confirm what the model received or used.
 
+For new turns, an existing training opt-in covers authorized excerpts from
+historical, synced and shared memories. The Viewer checks the session and
+final context, then checks read access and the recorded revision for each
+item at capture, display and rating. If a reader loses membership, an
+unrelated authorized excerpt can still be reviewed. Whole-turn feedback
+requires access to every contributing source. Ratings are private and do
+not grant permission to edit a source or send it to a provider.
+
 The Desktop mode button and TUI `v` shortcut change one device-wide setting.
 On demand opens the usual list. Active prioritizes replacements, then
 recent fallback items with uncertain relevance. The Viewer flags a fallback

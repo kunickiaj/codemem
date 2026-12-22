@@ -45,6 +45,7 @@ import {
 import { learningProcessorKey, SHADOW_LEARNING_PROCESSOR } from "./learning-retry-schema.js";
 import type { LearningEventLink, LearningSignal, LearningSpan } from "./learning-signals.js";
 import { hasRecordedLocalCreation } from "./memory-creation-provenance.js";
+import { deliverableMemoryIds } from "./memory-reads.js";
 import { retainedMemoryTombstoneClock } from "./memory-tombstones.js";
 import {
 	beginPackDelivery,
@@ -1330,6 +1331,65 @@ class LearningAccess {
 	}
 
 	/** Bind an unconfirmed comparison without making ordinary recall treat it as a claim. */
+	// The verified turn supplies the project and session boundary. An item in
+	// that turn may come from a different author or predate creation receipts.
+	private feedbackMemory(id: number) {
+		const reader = {
+			db: this.db,
+			ownershipFilterContext: () => ownershipFilterContext(this.store),
+		};
+		if (!Number.isSafeInteger(id) || !deliverableMemoryIds(reader, [id]).has(id)) return null;
+		const row = this.db
+			.prepare<
+				[number],
+				{
+					id: number;
+					rev: number;
+					import_key: string | null;
+					scope_id: string | null;
+					origin_device_id: string | null;
+					created_at: string;
+					title: string;
+					kind: string;
+					narrative: string | null;
+					facts: string | null;
+					body_text: string;
+				}
+			>(`SELECT id, rev, import_key, title, kind, narrative, facts, body_text,
+			session_id, created_at, actor_id, origin_device_id, scope_id, visibility
+			FROM memory_items WHERE id=?`)
+			.get(id);
+		if (!row) return null;
+		if (row.import_key && row.origin_device_id) {
+			const tombstone = retainedMemoryTombstoneClock(
+				this.db,
+				row.import_key,
+				row.scope_id || LOCAL_DEFAULT_SCOPE_ID,
+				row.origin_device_id,
+			);
+			if (tombstone && tombstone[0] >= row.rev) return null;
+		}
+		const sourceToken = row.import_key
+			? this.token("learning-source", row.import_key)
+			: this.token("training-legacy", id, row.created_at);
+		if (this.isErased([sourceToken])) return null;
+		return { row, sourceToken };
+	}
+
+	private feedbackStamp(id: number) {
+		const source = this.feedbackMemory(id);
+		if (!source) return null;
+		this.registerSourceAnchor({
+			memoryId: id,
+			owner: PREVIEW_ANCHOR_OWNER,
+			sourceToken: source.sourceToken,
+		});
+		const nonce = this.sourceNonce(id);
+		return nonce
+			? `feedback:${this.token("training-source", this.owner, source.row, nonce)}`
+			: null;
+	}
+
 	private comparisonStamp(id: number) {
 		const row = this.shadowMemory(id);
 		if (!row || row.tracked) return null;
@@ -1353,6 +1413,10 @@ class LearningAccess {
 			trainingOwner: string;
 			selectionStamp: (revisionId: string) => string | null;
 			comparisonStamp: (id: number) => string | null;
+			feedbackMemory: (
+				id: number,
+			) => NonNullable<ReturnType<LearningAccess["feedbackMemory"]>>["row"] | null;
+			feedbackStamp: (id: number) => string | null;
 			priorObservations: LearningAccess["priorObservations"];
 			correctedBody: (
 				id: number,
@@ -1373,6 +1437,8 @@ class LearningAccess {
 					ownerStamp: this.owner,
 					trainingOwner: this.trainingOwner,
 					comparisonStamp: (id) => (reading ? this.comparisonStamp(id) : null),
+					feedbackMemory: (id) => (reading ? (this.feedbackMemory(id)?.row ?? null) : null),
+					feedbackStamp: (id) => (reading ? this.feedbackStamp(id) : null),
 					priorObservations: (before) => (reading ? this.priorObservations(before) : []),
 					selectionStamp: (id) =>
 						reading && this.boundRevision(id) ? this.selectionStamp(id) : null,
