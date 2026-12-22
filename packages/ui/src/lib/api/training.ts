@@ -1,8 +1,8 @@
 import { AccountRequestError, requestLearning } from "./account";
 
 export const ratingLabels = {
-	useful: "Useful",
-	irrelevant: "Irrelevant",
+	useful: "Helpful",
+	irrelevant: "Not helpful",
 	wrong: "Wrong",
 	outdated: "Outdated",
 	incorrect_replacement: "Incorrect replacement",

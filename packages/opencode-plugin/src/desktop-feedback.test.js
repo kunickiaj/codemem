@@ -35,6 +35,7 @@ function makeEditor() {
 		SetText: (text) => {
 			editor.value = text;
 		},
+		Focus: vi.fn(),
 	};
 	return editor;
 }
@@ -54,6 +55,14 @@ function localEvents() {
 		},
 	};
 }
+// Desktop shows the entry only when `when` allows it for that message.
+const messageMenu =
+	(ctx) =>
+	(extra = {}) => {
+		const context = { ...turn, role: "user", ...extra };
+		if (!ctx.item.when(context.messageId, context)) return null;
+		return { press: () => ctx.item.run(context.messageId, context) };
+	};
 function windowFixture() {
 	const route = { kind: "session", server: "sidecar", sessionId: "s", directory: "/repo" };
 	const App = { Route: () => route, RouteChanged: signal() };
@@ -84,12 +93,14 @@ function windowFixture() {
 			ctx.panel = panel;
 		},
 		AddSlot: (slot) => {
-			if (slot.at === "composer.before") ctx.inline = slot;
-			else ctx.slot = slot;
+			ctx.inline = slot;
+		},
+		AddMenuItem: (entry) => {
+			ctx.item = entry;
 		},
 	};
 	setup(ctx);
-	const menu = (extra = {}) => ctx.slot.render({}, { ...turn, role: "user", ...extra });
+	const menu = messageMenu(ctx);
 	const render = (extra = {}) =>
 		ctx.panel.render({}, { ...route, width: 260, active: true, ...extra });
 	const press = (text) => button(render(), text).props.onPress();
@@ -111,7 +122,7 @@ function windowFixture() {
 		Layout,
 		editor,
 		rpc: Server.RpcAsync,
-		open: () => menu().props.onPress(),
+		open: () => menu().press(),
 	};
 }
 function button(node, text) {
@@ -126,7 +137,7 @@ it.each([
 	[[{ ...item, excerpt: null, replacement: false, empty: true }], "Codemem found no memories"],
 ])("labels Desktop review evidence for %j", async (targets, label) => {
 	const w = windowFixture();
-	expect(w.menu().props.text).toBe("Review Codemem context");
+	expect(w.ctx.item.title).toBe("Review Codemem context");
 	w.rpc
 		.mockResolvedValueOnce(response({ enabled: true, binding: "current" }))
 		.mockResolvedValueOnce(response({ targets }));
@@ -140,8 +151,8 @@ it.each([
 it("opens only the local user message and isolates windows and attempts", async () => {
 	const a = windowFixture(),
 		b = windowFixture();
-	expect(a.ctx.slot.at).toBe("session.message.menu");
-	expect(a.menu().props.icon).toBe("brain");
+	expect(a.ctx.inline.at).toBe("composer.before");
+	expect(a.ctx.item).toMatchObject({ menu: "session.message", icon: "brain" });
 	for (const extra of [{ role: "assistant" }, { sessionId: "other" }, { messageId: " " }])
 		expect(a.menu(extra)).toBeNull();
 	await a.open();
@@ -159,7 +170,7 @@ it("opens only the local user message and isolates windows and attempts", async 
 	a.press("Skip");
 	expect(a.editor.Text()).toBe("");
 	expect(button(a.render(), "Something was missing")).toBeDefined();
-	expect(button(a.render(), "Useful")).toBeUndefined();
+	expect(button(a.render(), "Helpful")).toBeUndefined();
 	a.press("Skip");
 	expect(a.Layout.ClosePanel).toHaveBeenCalledOnce();
 	expect(a.rpc).toHaveBeenCalledTimes(2);
@@ -428,7 +439,7 @@ it.each(["active", "intensive"])("offers one %s prompt without changing focus", 
 	expect(w.inline()).toBeNull();
 	expect(w.rpc).toHaveBeenCalledTimes(2);
 	await w.open();
-	expect(button(w.render(), "Useful")).toBeDefined();
+	expect(button(w.render(), "Helpful")).toBeDefined();
 });
 
 it.each([
@@ -441,7 +452,9 @@ it.each([
 	await w.finish();
 	let press = button(w.inline(), label).props.onPress;
 	if (label === "Correct") {
+		expect(w.inlineEditor.Focus).not.toHaveBeenCalled();
 		await press();
+		expect(w.inlineEditor.Focus).toHaveBeenCalledOnce();
 		await button(w.inline(), "Save correction").props.onPress();
 		expect(w.rpc).toHaveBeenCalledTimes(2);
 		w.inlineEditor.SetText("  revised fact  ");
@@ -553,7 +566,7 @@ it("uses the new mode binding to focus a suggested claim without submitting feed
 	});
 	expect(w.rpc.mock.calls[3][2]).toEqual({ ...turn, sampleBinding: "new" });
 	expect(JSON.stringify(w.render())).toContain("Suggested for review");
-	expect(button(w.render(), "Useful")).toBeDefined();
+	expect(button(w.render(), "Helpful")).toBeDefined();
 	expect(w.rpc).toHaveBeenCalledTimes(4);
 });
 
