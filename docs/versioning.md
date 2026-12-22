@@ -33,6 +33,7 @@ Version bumps are prepared on `main`. A maintenance version bump is prepared thr
 - `packages/core/src/index.test.ts` (version assertion)
 - `packages/cli/.opencode/plugins/codemem.js` (`PINNED_BACKEND_VERSION`)
 - `packages/opencode-plugin/.opencode/lib/runtime.js` (`PINNED_BACKEND_VERSION`)
+- `packages/opencode-plugin/gui/plugin.toml` (`version`, shown when OpenCode Desktop asks whether to trust the plugin)
 - `.claude-plugin/marketplace.json` (marketplace metadata version and codemem plugin entry version)
 - `plugins/claude/.claude-plugin/plugin.json` (Claude plugin metadata version and exact MCP `--package` pins for `codemem` and `@codemem/embeddings`)
 - `plugins/codex/.codex-plugin/plugin.json` (Codex plugin metadata version; also pins the `npx -y codemem@<version>` fallback used by Codex hook scripts)
