@@ -12,7 +12,8 @@ type Snapshot = { anchor: string; token: string };
 export type TrainingAttempt = Snapshot & {
 	startedAt: string;
 	active: boolean;
-	ratings: { target: string; rating: keyof typeof ratingLabels }[];
+	/** `memory` is the title, or null when the reader can't open it now. Absent for a whole turn. */
+	ratings: { target: string; rating: keyof typeof ratingLabels; memory?: string | null }[];
 };
 export const trainingModes = { on_demand: "On demand", active: "Active", intensive: "Intensive" };
 type TrainingMode = keyof typeof trainingModes | "off";
@@ -29,11 +30,20 @@ export type TrainingRequest = {
 		| { kind: "trainingHistory"; before?: string }
 		| { kind: "setTraining"; enabled: boolean; binding: string; mode?: TrainingMode }
 		| ({ kind: "undoTraining"; target: string; binding: string } & Snapshot)
-		| ({ kind: "eraseTraining"; binding: string } & Snapshot);
+		| ({ kind: "eraseTraining"; binding: string } & Snapshot)
+		| { kind: "eraseAllTraining"; binding: string };
 };
 
 const handle = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const id = (value: unknown) => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
+function validRating(row: TrainingAttempt["ratings"][number]) {
+	return (
+		id(row?.target) &&
+		Object.hasOwn(ratingLabels, row.rating) &&
+		(row.memory == null || typeof row.memory === "string")
+	);
+}
+
 function validAttempt(row: TrainingAttempt) {
 	return (
 		id(row?.anchor) &&
@@ -42,7 +52,7 @@ function validAttempt(row: TrainingAttempt) {
 		typeof row.startedAt === "string" &&
 		Number.isFinite(Date.parse(row.startedAt)) &&
 		Array.isArray(row.ratings) &&
-		row.ratings.every((r) => id(r?.target) && Object.hasOwn(ratingLabels, r.rating))
+		row.ratings.every(validRating)
 	);
 }
 
@@ -74,8 +84,11 @@ export async function trainingPage(
 				throw invalid();
 		} else if (saved?.saved !== true) throw invalid();
 	}
+	const cursor = operation.kind === "eraseAllTraining" ? undefined : before;
 	const read =
-		operation.kind === "trainingHistory" ? operation : { kind: "trainingHistory" as const, before };
+		operation.kind === "trainingHistory"
+			? operation
+			: { kind: "trainingHistory" as const, before: cursor };
 	const page = (await requestLearning({ operation: read }, signal)) as TrainingPage;
 	if (
 		!handle(page?.binding) ||

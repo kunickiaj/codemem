@@ -5,8 +5,8 @@
  * the rows whose date has passed, in short transactions, so a store with a large backlog
  * sheds it over several runs without holding the write lock for long. The candidates an
  * attempt did not select are removed sooner, after NON_SELECTED_EXPOSURE_RETENTION_DAYS; the
- * attempt and its selected candidates stay. Pinned rows and rows without a date are never
- * removed.
+ * attempt and its selected candidates stay. Pinned rows, rows without a date and turns the user
+ * rated are never removed.
  */
 import type { Database } from "better-sqlite3";
 import {
@@ -24,6 +24,7 @@ import {
 } from "./periodic-retention.js";
 import {
 	countStaleNonSelectedExposures,
+	expiredAttemptsClause,
 	purgeExpiredRetrievalAttempts,
 	purgeStaleNonSelectedExposures,
 	RETRIEVAL_LEDGER_CONTRACT_VERSION,
@@ -196,7 +197,7 @@ export function retrievalLedgerStats(
 			exposures && attempts ? countStaleNonSelectedExposures(db, now) : 0,
 		expired_retrieval_attempts: attempts
 			? count(
-					`SELECT count(*) FROM retrieval_attempts WHERE ${expired}`,
+					`SELECT count(*) FROM retrieval_attempts WHERE ${expiredAttemptsClause(db)}`,
 					RETRIEVAL_LEDGER_CONTRACT_VERSION,
 					now,
 				)

@@ -112,15 +112,31 @@ async function captureEmptyTurn(
 	expect(response.status).toBe(200);
 }
 
+async function rateMissing(
+	{ read }: Awaited<ReturnType<typeof trainingClient>>,
+	messageId = "msg_one",
+) {
+	const turn = { sessionId: "ses_one", messageId };
+	const { targets } = await read({ ...turn, kind: "listTurn" });
+	const { target } = targets[0];
+	await read({ ...turn, kind: "rateTurn", target, version: 0, action: "missing" });
+}
+
 async function checkHistoryPages(
 	host: ReturnType<typeof createTurnHost>,
 	root: string,
 	oldest: string,
 	foreign: string,
 ) {
-	const { send, read } = await trainingClient(host);
+	const client = await trainingClient(host);
+	const { send, read } = client;
 	const history = { kind: "trainingHistory" };
-	for (let index = 0; index < 20; index++) await captureEmptyTurn(host, root, `msg_extra_${index}`);
+	expect((await read(history)).attempts).toEqual([]);
+	await rateMissing(client);
+	for (let index = 0; index < 20; index++) {
+		await captureEmptyTurn(host, root, `msg_extra_${index}`);
+		await rateMissing(client, `msg_extra_${index}`);
+	}
 	const first = await read(history);
 	expect(first.attempts).toHaveLength(20);
 	const cursor = first.attempts[19];
@@ -138,6 +154,15 @@ async function checkHistoryPages(
 	});
 	expect((await send(older)).status).toBe(409);
 	expect((await send({ ...history, before: foreign })).status).toBe(409);
+	expect((await send({ kind: "eraseAllTraining", binding: "0".repeat(64) })).status).toBe(409);
+	expect((await read(history)).attempts).toHaveLength(20);
+	await read({ kind: "eraseAllTraining", binding: first.binding });
+	expect((await read(history)).attempts).toEqual([]);
+	// The earlier owner's hidden ratings go too, and new turns can still be rated.
+	expect(store.db.prepare("SELECT count(*) FROM local_training_feedback").pluck().get()).toBe(0);
+	await captureEmptyTurn(host, root, "msg_later");
+	await rateMissing(client, "msg_later");
+	expect((await read(history)).attempts).toHaveLength(1);
 }
 
 it("keeps the global switch but isolates turns and controls after a persisted owner change", async () => {

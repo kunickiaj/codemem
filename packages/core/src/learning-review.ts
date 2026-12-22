@@ -265,6 +265,7 @@ function accountReview(
 		case "trainingHistory":
 		case "undoTraining":
 		case "eraseTraining":
+		case "eraseAllTraining":
 		case "setTraining":
 		case "listTurn":
 		case "rateTurn":

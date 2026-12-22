@@ -1668,6 +1668,27 @@ function purgeRetrievalAttemptsWhere(
 }
 
 /**
+ * Which attempts expire. Takes the contract version and the current time as parameters. A turn
+ * the user rated stays until they delete the rating, which then lets the next pass remove it.
+ * An attempt without an owner can't be reviewed or deleted in the Viewer, so it still expires.
+ */
+export function expiredAttemptsClause(db: Database): string {
+	const expired =
+		"contract_version = ? AND retention_pinned = 0 AND retention_until IS NOT NULL AND retention_until <= ?";
+	const training = db
+		.prepare(
+			"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('local_training_attempts', 'local_training_feedback')",
+		)
+		.pluck()
+		.get();
+	if (training !== 2) return expired;
+	return `${expired} AND attempt_id NOT IN (
+		SELECT owned.attempt_id FROM local_training_attempts owned
+		JOIN local_training_feedback feedback ON feedback.attempt_id = owned.attempt_id
+		WHERE owned.history_owner IS NOT NULL AND feedback.rating IS NOT NULL)`;
+}
+
+/**
  * Deletes unpinned version 1 attempts whose retention date has passed, with their exposures
  * and dependent assessments. With `limit`, it deletes at most that many attempts, earliest
  * expiry first, so a caller can work through a large backlog in short transactions.
@@ -1685,7 +1706,7 @@ export function purgeExpiredRetrievalAttempts(
 	// Contract v1 defines these retention fields; future versions own their expiry semantics.
 	return purgeRetrievalAttemptsWhere(
 		db,
-		"contract_version = ? AND retention_pinned = 0 AND retention_until IS NOT NULL AND retention_until <= ?",
+		expiredAttemptsClause(db),
 		[RETRIEVAL_LEDGER_CONTRACT_VERSION, timestamp],
 		limit,
 	);
