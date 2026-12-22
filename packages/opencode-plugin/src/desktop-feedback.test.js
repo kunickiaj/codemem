@@ -617,6 +617,79 @@ it.each(["route", "blur", "close", "dispose"])("drops late responses after %s", 
 	expect(JSON.stringify(w.render())).not.toContain("supplied fact");
 });
 
+async function hiddenReview() {
+	const w = windowFixture();
+	await w.open();
+	const later = { ...item, target: "two", excerpt: "second fact" };
+	w.rpc
+		.mockResolvedValueOnce(response(currentPreference))
+		.mockResolvedValueOnce(response({ targets: [item, later] }));
+	await w.press("Refresh context");
+	w.press("Skip");
+	w.editor.SetText("unsent correction");
+	const stale = button(w.render(), "Wrong").props.onPress;
+	w.ctx.FocusChanged.fire(false);
+	return { w, later, stale };
+}
+
+it("brings back the same item and unsent correction when the window regains focus", async () => {
+	const { w, later, stale } = await hiddenReview();
+	expect(JSON.stringify(w.render())).not.toContain("second fact");
+	expect(JSON.stringify(w.render())).toContain("Return to this window to continue your review.");
+	expect(w.editor.Text()).toBe("");
+	const pending = Promise.withResolvers();
+	w.rpc
+		.mockReturnValueOnce(pending.promise)
+		.mockResolvedValueOnce(response(currentPreference))
+		.mockResolvedValueOnce(response({ targets: [item, { ...later, excerpt: "fresh fact" }] }));
+	const first = w.ctx.FocusChanged.fire(true);
+	// Leaving again before the first read finishes must not lose the draft either.
+	w.ctx.FocusChanged.fire(false);
+	const second = w.ctx.FocusChanged.fire(true);
+	await second;
+	pending.resolve(response(currentPreference));
+	await first;
+	expect(JSON.stringify(w.render())).toContain("fresh fact");
+	expect(w.editor.Text()).toBe("unsent correction");
+	expect(w.rpc).toHaveBeenLastCalledWith("codemem.feedback", "listTurn", turn, expect.anything());
+	await stale();
+	expect(w.rpc.mock.calls.some(([, method]) => method === "rateTurn")).toBe(false);
+});
+
+it("does not put an unsent correction on another item after access changes", async () => {
+	const { w } = await hiddenReview();
+	w.rpc
+		.mockResolvedValueOnce(response(currentPreference))
+		.mockResolvedValueOnce(response({ targets: [item] }));
+	await w.ctx.FocusChanged.fire(true);
+	expect(JSON.stringify(w.render())).not.toContain("second fact");
+	expect(JSON.stringify(w.render())).toContain("supplied fact");
+	expect(w.editor.Text()).toBe("");
+});
+
+it.each(["route", "close"])("does not reopen a hidden review after %s", async (reason) => {
+	const { w } = await hiddenReview();
+	if (reason === "route") w.ctx.services.App.RouteChanged.fire();
+	if (reason === "close") w.ctx.panel.onClose(turn);
+	const calls = w.rpc.mock.calls.length;
+	await w.ctx.FocusChanged.fire(true);
+	expect(w.rpc).toHaveBeenCalledTimes(calls);
+	expect(w.editor.Text()).toBe("");
+});
+
+it("keeps the draft when the Viewer is briefly unavailable on return", async () => {
+	const { w, later } = await hiddenReview();
+	w.rpc.mockRejectedValueOnce(new Error("unavailable"));
+	await w.ctx.FocusChanged.fire(true);
+	expect(JSON.stringify(w.render())).toContain("Context unavailable");
+	w.rpc
+		.mockResolvedValueOnce(response(currentPreference))
+		.mockResolvedValueOnce(response({ targets: [item, later] }));
+	await w.press("Refresh context");
+	expect(JSON.stringify(w.render())).toContain("second fact");
+	expect(w.editor.Text()).toBe("unsent correction");
+});
+
 it("waits for explicit opt-in and handles missing RPC support", async () => {
 	const w = windowFixture();
 	w.rpc.mockResolvedValueOnce(response({ enabled: false, binding: "off" }));

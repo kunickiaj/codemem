@@ -24,7 +24,10 @@ type Turn = { sessionId: string; directory: string; messageId: string };
 type Mode = "on_demand" | "active" | "intensive";
 const nextMode = { on_demand: "active", active: "intensive", intensive: "on_demand" } as const;
 const modeNames = { on_demand: "On demand", active: "Active", intensive: "Intensive" };
+/** The item and unsent correction to bring back when the window regains focus. */
+type Resume = { target: string; draft: string };
 type Review = {
+	resume?: Resume;
 	turn: Turn;
 	preference?: { enabled: boolean; binding: string; mode?: Mode | "off" };
 	items: Target[];
@@ -91,7 +94,6 @@ async function showTargets(
 	state: State,
 	review: Review,
 	preference: NonNullable<Review["preference"]>,
-	target?: string,
 ) {
 	if (!preference.enabled) {
 		state.replace({
@@ -103,7 +105,8 @@ async function showTargets(
 		});
 		return;
 	}
-	const sample = !target && (preference.mode === "active" || preference.mode === "intensive");
+	const wanted = review.resume?.target;
+	const sample = !wanted && (preference.mode === "active" || preference.mode === "intensive");
 	const list = await state.rpc(
 		review,
 		"listTurn",
@@ -113,10 +116,12 @@ async function showTargets(
 	const items: Target[] = list.targets;
 	const index = Math.max(
 		0,
-		items.findIndex((item) => item.target === (target ?? list.suggested)),
+		items.findIndex((item) => item.target === (wanted ?? list.suggested)),
 	);
+	const resumed = items[index]?.target === wanted ? review.resume : undefined;
 	state.replace({
 		...review,
+		resume: undefined,
 		preference,
 		items,
 		index,
@@ -125,6 +130,7 @@ async function showTargets(
 			? (list.suggested && "Suggested for review") || ""
 			: "Nothing to rate for this message. Codemem added no new memories, or its review data wasn't saved.",
 	});
+	if (resumed) state.editor.SetText(resumed.draft);
 }
 
 function isPreference(value?: Review["preference"]) {
@@ -156,8 +162,9 @@ function preferences(state: State, review: Review, toggle?: Toggle) {
 
 function loader(state: State) {
 	const { valid, replace } = state;
-	return async function load(turn: Turn, change?: Change, toggle?: Toggle) {
-		const review = {
+	return async function load(turn: Turn, change?: Change, toggle?: Toggle, resume?: Resume) {
+		const review: Review = {
+			resume,
 			turn,
 			items: [],
 			index: 0,
@@ -170,7 +177,7 @@ function loader(state: State) {
 			if (!valid(review)) return;
 			const preference = await preferences(state, review, toggle);
 			if (!valid(review) || !isPreference(preference)) return;
-			await showTargets(state, review, preference, change?.item.target);
+			await showTargets(state, review, preference);
 		} catch {
 			// A lost reply does not mean a write failed. Only a new read can resolve it.
 		} finally {
@@ -196,7 +203,8 @@ function createReview(ctx: WindowContext) {
 			changed.Fire();
 			return;
 		}
-		return load(review.turn, { item, action, correction: correction || undefined });
+		const change = { item, action, correction: correction || undefined };
+		return load(review.turn, change, undefined, { target: item.target, draft: "" });
 	}
 
 	function move(review: Review, index: number) {
@@ -214,6 +222,21 @@ function createReview(ctx: WindowContext) {
 		render: panel(state, load, rate, move),
 		load,
 		isOpen: () => !!current(),
+		focus: (focused: boolean) => {
+			const review = current();
+			if (!review) return;
+			if (focused) return load(review.turn, undefined, undefined, review.resume);
+			const item = review.items[review.index];
+			// Memory text is hidden in the background and read again under current access rules.
+			replace({
+				turn: review.turn,
+				items: [],
+				index: 0,
+				busy: true,
+				status: "Return to this window to continue your review.",
+				resume: item ? { target: item.target, draft: editor.Text() } : review.resume,
+			});
+		},
 		clear: (sessionId?: string) => {
 			if (current() && (!sessionId || current()?.turn.sessionId === sessionId)) replace();
 		},
@@ -244,7 +267,8 @@ function panel(
 				key: "refresh",
 				text: "Refresh context",
 				help: busy ? "Loading context…" : undefined,
-				onPress: () => (valid(review) && !busy ? load(turn) : undefined),
+				onPress: () =>
+					valid(review) && !busy ? load(turn, undefined, undefined, review.resume) : undefined,
 			}),
 			!!status && ui.text(status, { wrap: true }),
 			preference &&
@@ -646,8 +670,8 @@ export default plugin.defineWindow((ctx) => {
 		review.clear();
 	});
 	ctx.FocusChanged.Connect((focused) => {
-		if (!focused) review.clear();
-		return inline.focus(focused);
+		const reviewed = review.focus(focused);
+		return Promise.all([reviewed, inline.focus(focused)]);
 	});
 	ctx.Disposing.Connect(() => {
 		inline.clear();
