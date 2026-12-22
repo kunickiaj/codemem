@@ -1772,17 +1772,26 @@ export function purgeStaleNonSelectedExposures(
 		throw new RetrievalLedgerValidationError("now must be an ISO-8601 timestamp");
 	}
 	const limit = batchLimit(options.limit) as number;
+	const stale = `SELECT DISTINCT exposures.attempt_id ${staleNonSelectedExposures(db)}`;
+	const params = [
+		RETRIEVAL_LEDGER_CONTRACT_VERSION,
+		timestamp,
+		nonSelectedExposureCutoff(timestamp),
+	];
+	// The search reads every non-selected row, which takes seconds on a large store. It runs
+	// before the transaction, so other writers don't wait for it.
+	const found = db
+		.prepare(`${stale} LIMIT ?`)
+		.pluck()
+		.all(...params, limit);
+	if (found.length === 0) return { attempts: 0, exposures: 0 };
 	return db
 		.transaction(() => {
+			// An attempt may have been pinned since the search, so check the found ones again.
 			const attemptIds = db
-				.prepare(`SELECT DISTINCT exposures.attempt_id ${staleNonSelectedExposures(db)} LIMIT ?`)
+				.prepare(`${stale} AND exposures.attempt_id IN (SELECT value FROM json_each(?))`)
 				.pluck()
-				.all(
-					RETRIEVAL_LEDGER_CONTRACT_VERSION,
-					timestamp,
-					nonSelectedExposureCutoff(timestamp),
-					limit,
-				) as string[];
+				.all(...params, JSON.stringify(found)) as string[];
 			const remove = db.prepare(
 				"DELETE FROM retrieval_exposures WHERE attempt_id = ? AND disposition <> 'selected'",
 			);

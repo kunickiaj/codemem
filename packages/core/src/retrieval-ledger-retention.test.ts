@@ -8,6 +8,7 @@ import {
 	expiredAttemptsClause,
 	purgeExpiredRetrievalAttempts,
 	purgeRetrievalAttemptsForPrivacy,
+	purgeStaleNonSelectedExposures,
 } from "./retrieval-ledger.js";
 import {
 	type LedgerRetentionLogger,
@@ -437,6 +438,35 @@ describe("non-selected candidate retention", () => {
 			non_selected_retrieval_exposures: 4,
 			stale_non_selected_retrieval_exposures: 0,
 		});
+	});
+});
+
+describe("the search for stale non-selected candidates", () => {
+	const purge = () => purgeStaleNonSelectedExposures(db, NOW, { limit: 10 });
+
+	it("does not need the write lock when there is nothing to remove", () => {
+		insertAttempt(db, "recent", FUTURE);
+		const writer = connect(dbPath);
+		try {
+			db.pragma("busy_timeout = 0");
+			writer.exec("BEGIN IMMEDIATE");
+			expect(purge()).toEqual({ attempts: 0, exposures: 0 });
+		} finally {
+			writer.close();
+		}
+	});
+
+	it("keeps an attempt that was pinned after the search found it", () => {
+		insertAttempt(db, "kept", FUTURE, { startedAt: daysBefore(20) });
+		insertAttempt(db, "trimmed", FUTURE, { startedAt: daysBefore(20) });
+		const transaction = db.transaction.bind(db);
+		vi.spyOn(db, "transaction").mockImplementationOnce((run) => {
+			db.exec("UPDATE retrieval_attempts SET retention_pinned = 1 WHERE attempt_id = 'kept'");
+			return transaction(run);
+		});
+		expect(purge()).toEqual({ attempts: 1, exposures: 2 });
+		expect(exposureRows("kept")).toHaveLength(EXPOSURES_PER_ATTEMPT);
+		expect(exposureRows("trimmed")).toHaveLength(1);
 	});
 });
 
