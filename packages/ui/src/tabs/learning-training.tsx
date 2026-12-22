@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
 	ratingLabels,
 	type TrainingAttempt,
@@ -27,9 +27,18 @@ function ConfirmDeletion({
 	onConfirm: () => void;
 }) {
 	const [confirm, setConfirm] = useState(false);
+	const focusTarget = useRef<HTMLButtonElement>(null);
+	const opened = useRef(false);
+	useLayoutEffect(() => {
+		// Switching views removes the focused button, so focus its counterpart.
+		if (confirm || opened.current) focusTarget.current?.focus();
+		opened.current = confirm;
+	}, [confirm]);
 	if (!confirm)
 		return (
 			<button
+				key="open"
+				ref={focusTarget}
 				className="settings-button"
 				disabled={locked}
 				type="button"
@@ -41,7 +50,12 @@ function ConfirmDeletion({
 	return (
 		<div className="learning-channel-options">
 			<p>{warning}</p>
-			<button className="settings-button" type="button" onClick={() => setConfirm(false)}>
+			<button
+				className="settings-button"
+				ref={focusTarget}
+				type="button"
+				onClick={() => setConfirm(false)}
+			>
 				Cancel
 			</button>
 			<button className="settings-button" disabled={locked} type="button" onClick={onConfirm}>

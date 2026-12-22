@@ -762,6 +762,10 @@ it("names rated memories and deletes all feedback only after confirmation", asyn
 	const calls = preferences.mock.calls.length;
 	await act(async () => press("Delete all feedback"));
 	await shown("Delete every rating and correction note on this device");
+	expect(document.activeElement?.textContent).toBe("Cancel");
+	await act(async () => press("Cancel"));
+	expect(document.activeElement?.textContent).toBe("Delete all feedback");
+	await act(async () => press("Delete all feedback"));
 	expect(preferences).toHaveBeenCalledTimes(calls);
 	preferences
 		.mockReturnValueOnce(json({ saved: true }))

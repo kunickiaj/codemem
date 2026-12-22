@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "./db.js";
 import { purgeExpiredOutcomeEvidence } from "./outcome-evidence.js";
 import {
+	expiredAttemptsClause,
 	purgeExpiredRetrievalAttempts,
 	purgeRetrievalAttemptsForPrivacy,
 } from "./retrieval-ledger.js";
@@ -269,7 +270,7 @@ const daysBefore = (days: number, from = NOW) =>
 
 describe("rated turns", () => {
 	function rate(id: string, owner: string | null, rating: string | null): void {
-		insertAttempt(db, id, PAST);
+		insertAttempt(db, id, PAST, { startedAt: daysBefore(120) });
 		db.prepare("INSERT INTO local_training_attempts VALUES(?,?,?,1,?,NULL)").run(id, id, id, owner);
 		db.prepare(
 			"INSERT INTO local_training_feedback(target,attempt_id,claim_json,rating) VALUES(?,?,NULL,?)",
@@ -285,6 +286,7 @@ describe("rated turns", () => {
 		await runLedgerRetentionPass(db, { now: NOW });
 
 		expect(attemptIds()).toEqual(["rated"]);
+		expect(exposureRows("rated")).toEqual(["1:selected"]);
 		expect(db.prepare("SELECT attempt_id FROM local_training_feedback").pluck().all()).toEqual([
 			"rated",
 		]);
@@ -292,6 +294,21 @@ describe("rated turns", () => {
 		db.exec("DELETE FROM local_training_attempts");
 		await runLedgerRetentionPass(db, { now: NOW });
 		expect(attemptIds()).toEqual([]);
+	});
+
+	it("finds a small batch behind many rated turns without scanning the training tables", () => {
+		for (let index = 0; index < 50; index++) rate(`rated-${index}`, "reader", "missing");
+		insertAttempt(db, "unrated", "2026-10-30T00:00:00.000Z");
+		const plan = db
+			.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM retrieval_attempts
+				WHERE ${expiredAttemptsClause(db)} ORDER BY retention_until LIMIT 1`)
+			.all(1, NOW) as { detail: string }[];
+		expect(plan.map((step) => step.detail).join("\n")).not.toMatch(/SCAN (owned|feedback)/);
+
+		expect(purgeExpiredRetrievalAttempts(db, NOW, { limit: 1 })).toBe(1);
+
+		expect(attemptIds()).toHaveLength(50);
+		expect(attemptIds()).not.toContain("unrated");
 	});
 
 	it("still deletes a rated turn when its source is purged for privacy", () => {

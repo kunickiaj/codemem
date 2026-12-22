@@ -1555,22 +1555,26 @@ function batchLimit(limit: number | undefined): number | null {
 }
 
 /**
- * Narrows a purge to its first `limit` matching attempts by expiry. Every statement of the
- * purge runs inside one IMMEDIATE transaction and retrieval_attempts is deleted last, so each
- * statement selects the same attempts.
+ * Narrows a purge to its first `limit` matching attempts by expiry. It reads their IDs once, so
+ * the later statements of the transaction don't repeat the search.
  */
 function limitPurgeSelection(
+	db: Database,
 	whereClause: string,
 	params: Array<string | number>,
 	limit: number | null,
 ): { whereClause: string; params: Array<string | number> } {
 	if (limit === null) return { whereClause, params };
+	const attemptIds = db
+		.prepare(
+			`SELECT attempt_id FROM retrieval_attempts WHERE ${whereClause}
+			 ORDER BY retention_until LIMIT ?`,
+		)
+		.pluck()
+		.all(...params, limit);
 	return {
-		whereClause: `attempt_id IN (
-			SELECT attempt_id FROM retrieval_attempts WHERE ${whereClause}
-			ORDER BY retention_until LIMIT ?
-		)`,
-		params: [...params, limit],
+		whereClause: "attempt_id IN (SELECT value FROM json_each(?))",
+		params: [JSON.stringify(attemptIds)],
 	};
 }
 
@@ -1580,9 +1584,9 @@ function purgeRetrievalAttemptsWhere(
 	matchParams: Array<string | number>,
 	limit: number | null = null,
 ): number {
-	const { whereClause, params } = limitPurgeSelection(matchClause, matchParams, limit);
 	return db
 		.transaction(() => {
+			const { whereClause, params } = limitPurgeSelection(db, matchClause, matchParams, limit);
 			const attributionTables = new Set(
 				db
 					.prepare(
@@ -1668,24 +1672,30 @@ function purgeRetrievalAttemptsWhere(
 }
 
 /**
- * Which attempts expire. Takes the contract version and the current time as parameters. A turn
- * the user rated stays until they delete the rating, which then lets the next pass remove it.
- * An attempt without an owner can't be reviewed or deleted in the Viewer, so it still expires.
+ * Matches attempts with a rating the user can still review. One without an owner can't be shown
+ * or deleted in the Viewer. Looks up one attempt at a time through indexes.
  */
-export function expiredAttemptsClause(db: Database): string {
-	const expired =
-		"contract_version = ? AND retention_pinned = 0 AND retention_until IS NOT NULL AND retention_until <= ?";
-	const training = db
+function ratedTurn(db: Database, attempts: "attempts" | "retrieval_attempts"): string {
+	const tables = db
 		.prepare(
 			"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('local_training_attempts', 'local_training_feedback')",
 		)
 		.pluck()
 		.get();
-	if (training !== 2) return expired;
-	return `${expired} AND attempt_id NOT IN (
-		SELECT owned.attempt_id FROM local_training_attempts owned
-		JOIN local_training_feedback feedback ON feedback.attempt_id = owned.attempt_id
-		WHERE owned.history_owner IS NOT NULL AND feedback.rating IS NOT NULL)`;
+	if (tables !== 2) return "0";
+	return `(EXISTS (SELECT 1 FROM local_training_attempts owned
+			WHERE owned.attempt_id = ${attempts}.attempt_id AND owned.history_owner IS NOT NULL)
+		AND EXISTS (SELECT 1 FROM local_training_feedback feedback
+			WHERE feedback.attempt_id = ${attempts}.attempt_id AND feedback.rating IS NOT NULL))`;
+}
+
+/**
+ * Which attempts expire. Takes the contract version and the current time as parameters. A turn
+ * the user rated stays until they delete the rating, which then lets the next pass remove it.
+ */
+export function expiredAttemptsClause(db: Database): string {
+	return `contract_version = ? AND retention_pinned = 0 AND retention_until IS NOT NULL
+		AND retention_until <= ? AND NOT ${ratedTurn(db, "retrieval_attempts")}`;
 }
 
 /**
@@ -1723,21 +1733,24 @@ export function nonSelectedExposureCutoff(now: string): string {
  * Which exposures non-selected retention removes: rows an unpinned version 1 attempt did not
  * select, once the attempt started before the cutoff. Like the attempt purge, it leaves pinned
  * and undated attempts whole, and it skips attempts already past their own retention date,
- * which the attempt purge removes whole. The disposition test matches the
+ * which the attempt purge removes whole. It still trims rated turns past that date, because the
+ * attempt purge keeps them. The disposition test matches the
  * partial index over non-selected rows, so the read covers only those rows.
  */
-const STALE_NON_SELECTED_EXPOSURES = `
+const staleNonSelectedExposures = (db: Database) => `
 	FROM retrieval_exposures AS exposures
 	JOIN retrieval_attempts AS attempts ON attempts.attempt_id = exposures.attempt_id
 	WHERE exposures.disposition <> 'selected'
 	  AND attempts.contract_version = ? AND attempts.retention_pinned = 0
-	  AND attempts.retention_until > ? AND attempts.started_at < ?`;
+	  AND attempts.retention_until IS NOT NULL
+	  AND (attempts.retention_until > ? OR ${ratedTurn(db, "attempts")})
+	  AND attempts.started_at < ?`;
 
 /** Non-selected exposures past their shorter retention, which a purge would remove. */
 export function countStaleNonSelectedExposures(db: Database, now: string): number {
 	return Number(
 		db
-			.prepare(`SELECT count(*) ${STALE_NON_SELECTED_EXPOSURES}`)
+			.prepare(`SELECT count(*) ${staleNonSelectedExposures(db)}`)
 			.pluck()
 			.get(RETRIEVAL_LEDGER_CONTRACT_VERSION, now, nonSelectedExposureCutoff(now)) ?? 0,
 	);
@@ -1762,7 +1775,7 @@ export function purgeStaleNonSelectedExposures(
 	return db
 		.transaction(() => {
 			const attemptIds = db
-				.prepare(`SELECT DISTINCT exposures.attempt_id ${STALE_NON_SELECTED_EXPOSURES} LIMIT ?`)
+				.prepare(`SELECT DISTINCT exposures.attempt_id ${staleNonSelectedExposures(db)} LIMIT ?`)
 				.pluck()
 				.all(
 					RETRIEVAL_LEDGER_CONTRACT_VERSION,
