@@ -219,6 +219,15 @@ async function readLearningRequest(request: Request): Promise<LearningRequest | 
 	return parsed.data;
 }
 
+// Older plugins validate RPC results with additionalProperties: false.
+function compatibleResult(
+	result: NonNullable<ReturnType<typeof reviewLearning>>,
+	request: Request,
+) {
+	if (!("targets" in result) || request.headers.get("X-Codemem-Turn-Empty") === "1") return result;
+	return { ...result, targets: result.targets.map(({ empty: _empty, ...target }) => target) };
+}
+
 /** Mount only behind createAccountGuard. The service checks ownership and evidence after body I/O. */
 export function accountLearningRoutes(
 	authority: ViewerAuthorityOptions,
@@ -241,7 +250,7 @@ export function accountLearningRoutes(
 			const result = lease === undefined ? dispatch(parsed) : dispatch(parsed, lease);
 			// Don't distinguish an unknown revision from one that is no longer eligible.
 			if (!result) return c.json({ error: "learning_review_unavailable" }, 409);
-			return c.json(result);
+			return c.json(compatibleResult(result, request));
 		} catch {
 			return c.json({ error: "learning_review_failed" }, 500);
 		}

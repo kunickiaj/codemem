@@ -65,9 +65,13 @@ function selection(db: Db, sessionId: string, attempt: AttemptRow) {
 	const result = db
 		.prepare<
 			[string, string, string],
-			{ retrieval_status: string; delivery_status: string; selected_count: number }
+			{ retrieval_status: string; delivery_status: string; selected_count: number; empty: number }
 		>(
-			`SELECT retrieval_status,delivery_status,selected_count FROM retrieval_attempts
+			`SELECT retrieval_status,delivery_status,selected_count,
+		(retrieval_status='no_results' AND selected_count=0 AND candidate_count=0
+		 AND persisted_candidate_count=0 AND delivery_status='not_attempted'
+		 AND NOT EXISTS (SELECT 1 FROM retrieval_exposures e WHERE e.attempt_id=a.attempt_id)) AS empty
+		FROM retrieval_attempts a
 		WHERE attempt_id=? AND request_id=? AND source_session_id=? AND source='opencode'
 		AND trigger='automatic' AND surface='prompt_pack' AND experiment_id IS NULL
 		AND retrieval_status IN ('succeeded','no_results')`,
@@ -85,7 +89,7 @@ function selection(db: Db, sessionId: string, attempt: AttemptRow) {
 		result.retrieval_status === "succeeded" &&
 		result.delivery_status === "handed_off" &&
 		rows.every((r) => r.handoff_status === "handed_off");
-	return { rows, supplied };
+	return { rows, supplied, empty: result.empty === 1 };
 }
 
 function checkoutExcerpt(read: Read, claim: Claim) {
@@ -318,7 +322,8 @@ function currentTargets(db: Db, read: Read, turn: Turn) {
 			if (!claim && (!current.complete || available.length !== rows.length)) return [];
 			const text = claim && excerpt(read, claim);
 			if (claim && (!text || !suppliedSource(selected, claim.selected))) return [];
-			return [{ ...state, attemptId, claim, excerpt: text }];
+			const diagnostic = !claim && selected.empty ? { empty: true as const } : {};
+			return [{ ...state, attemptId, claim, excerpt: text, ...diagnostic }];
 		});
 	});
 }

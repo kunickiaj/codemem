@@ -10,6 +10,8 @@ function itemContent(item, targets) {
 			item.replacement ? "Replacement supplied by Codemem" : "Supplied by Codemem",
 			plain(item.excerpt),
 		];
+	if (item.empty === true)
+		return ["Codemem found no memories for this attempt.", "Was anything missing?"];
 	const lines = [];
 	if (!targets.some((t) => t.attemptId === item.attemptId && t.excerpt))
 		lines.push("No reviewable items in this attempt.");

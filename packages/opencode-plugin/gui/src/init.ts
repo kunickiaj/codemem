@@ -16,6 +16,7 @@ type Target = {
 	version: number;
 	attemptId: string;
 	excerpt: string | null;
+	empty?: true;
 	replacement: boolean;
 	rating: Action | null;
 };
@@ -122,7 +123,7 @@ async function showTargets(
 		busy: false,
 		status: items.length
 			? (list.suggested && "Suggested for review") || ""
-			: "No reviewable context for this message.",
+			: "Review data unavailable for this message. Try another message or refresh.",
 	});
 }
 
@@ -274,6 +275,13 @@ function panel(
 	};
 }
 
+function contextLabel(item: Target) {
+	if (item.excerpt !== null)
+		return item.replacement ? "Replacement supplied by Codemem" : "Context supplied by Codemem";
+	if (item.empty === true) return "Codemem found no memories for this attempt.";
+	return "Feedback for the whole attempt";
+}
+
 function card(
 	item: Target,
 	review: Review,
@@ -287,9 +295,7 @@ function card(
 	const stack = width < 320 ? ui.col : ui.row;
 	return ui.col({ gap: 10, w: "full" }, [
 		ui.text(`Attempt ${attempt} · Item ${index + 1} of ${items.length}`),
-		ui.text(item.replacement ? "Replacement supplied by Codemem" : "Context supplied by Codemem", {
-			wrap: true,
-		}),
+		ui.text(contextLabel(item), { wrap: true }),
 		ui.text(item.excerpt ?? "Was anything missing from this attempt?", { wrap: true }),
 		item.rating && ui.text(`Your rating: ${labels[item.rating]}`, { wrap: true }),
 		ui.field({
@@ -643,14 +649,14 @@ export default plugin.defineWindow((ctx) => {
 	});
 	ctx.AddPanel({
 		id: "context",
-		title: "Review context",
+		title: "Review Codemem context",
 		transient: true,
 		launcher: false,
-		mobile: { title: "Review context", kind: "drawer", order: 30 },
+		mobile: { title: "Review Codemem context", kind: "drawer", order: 30 },
 		onClose: (props) => review.clear(props.sessionId),
 		render: (_, props) =>
 			review.render(props) ??
-			ui.text("Choose Review context on one of your messages.", { wrap: true }),
+			ui.text("Choose Review Codemem context on one of your messages.", { wrap: true }),
 	});
 	ctx.AddSlot({
 		id: "review",
@@ -660,7 +666,7 @@ export default plugin.defineWindow((ctx) => {
 			const directory = localSession(ctx, sessionId);
 			if (!directory) return null;
 			return ui.button({
-				text: "Review context",
+				text: "Review Codemem context",
 				icon: "brain",
 				variant: "ghost",
 				onPress: () => {

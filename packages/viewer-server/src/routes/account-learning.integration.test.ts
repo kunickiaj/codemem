@@ -42,6 +42,7 @@ afterEach(() => {
 async function viewer(
 	refreshRecall?: (owner: MemoryStore) => Promise<void>,
 	turnHost?: ReturnType<typeof createTurnHost>,
+	extraHeaders: Record<string, string> = {},
 ) {
 	const app = createApp({
 		turnHost,
@@ -52,6 +53,7 @@ async function viewer(
 	});
 	const session = await app.request(`${origin}/api/account/session`, { headers: { host } });
 	const headers = {
+		...extraHeaders,
 		host,
 		origin,
 		"Content-Type": "application/json",
@@ -212,6 +214,11 @@ it("refreshes training without restart and isolates ratings by turn, version and
 	const { targets } = await read(turn);
 	expect(targets).toHaveLength(1);
 	expect(targets[0]).toMatchObject({ version: 0, excerpt: null, rating: null });
+	expect(targets[0]).not.toHaveProperty("empty");
+	const diagnostics = await viewer(undefined, host, { "X-Codemem-Turn-Empty": "1" });
+	expect(await (await diagnostics(turn, null)).json()).toEqual({
+		targets: [{ ...targets[0], empty: true }],
+	});
 	const change = {
 		...turn,
 		kind: "rateTurn",

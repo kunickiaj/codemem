@@ -120,6 +120,23 @@ function button(node, text) {
 		return node.children.map((child) => button(child, text)).find(Boolean);
 }
 
+it.each([
+	[[], "Review data unavailable"],
+	[[{ ...item, excerpt: null, replacement: false }], "Feedback for the whole attempt"],
+	[[{ ...item, excerpt: null, replacement: false, empty: true }], "Codemem found no memories"],
+])("labels Desktop review evidence for %j", async (targets, label) => {
+	const w = windowFixture();
+	expect(w.menu().props.text).toBe("Review Codemem context");
+	w.rpc
+		.mockResolvedValueOnce(response({ enabled: true, binding: "current" }))
+		.mockResolvedValueOnce(response({ targets }));
+	await w.open();
+	const rendered = JSON.stringify(w.render());
+	expect(rendered).toContain(label);
+	expect(rendered).not.toContain("supplied by Codemem");
+	expect(rendered.includes("found no memories")).toBe(targets[0]?.empty === true);
+});
+
 it("opens only the local user message and isolates windows and attempts", async () => {
 	const a = windowFixture(),
 		b = windowFixture();

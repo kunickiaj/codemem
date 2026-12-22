@@ -55,11 +55,12 @@ function turnReview(
 		if (operation.kind === "rateTurn") return api.rate(turn, operation) ? { saved: true } : null;
 		const result = api.review(turn, operation.sampleBinding);
 		const targets = result.targets.map(
-			({ target, version, attemptId, excerpt, claim, rating }) => ({
+			({ target, version, attemptId, excerpt, claim, rating, empty }) => ({
 				target,
 				version,
 				attemptId,
 				excerpt,
+				...(empty && { empty }),
 				replacement: !!claim?.replacement,
 				rating,
 			}),

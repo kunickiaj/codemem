@@ -6,6 +6,30 @@ import { CodememFeedback } from "../rpc.js";
 it("uses portable schemas without patterns rejected by the pinned OpenCode host", () => {
 	expect(JSON.stringify(CodememFeedback)).not.toContain('"pattern":');
 	expect(CodememFeedback.events).toEqual({});
+	const item = CodememFeedback.methods.listTurn.output.oneOf[0].properties.targets.items;
+	expect(item.properties.empty).toEqual({ const: true });
+	expect(item.required).not.toContain("empty");
+	expect(item.additionalProperties).toBe(false);
+});
+
+it("requests empty retrieval diagnostics when listing a turn", async () => {
+	const fetch = vi
+		.fn()
+		.mockResolvedValueOnce(Response.json({ csrfToken: "fixture" }))
+		.mockResolvedValueOnce(Response.json({}, { headers: { "X-Codemem-Checkout": "matched" } }))
+		.mockResolvedValueOnce(Response.json({ targets: [{ empty: true }] }));
+	vi.stubGlobal("fetch", fetch);
+	const review = viewerFeedback(`${origin}/api/pack`, () => true);
+	const result = await review(
+		{ kind: "listTurn", sessionId: "session", messageId: "message" },
+		{
+			directory: "/checkout",
+			signal: new AbortController().signal,
+			owned: async () => true,
+		},
+	);
+	expect(fetch.mock.calls[2][1].headers["X-Codemem-Turn-Empty"]).toBe("1");
+	expect(result).toEqual({ targets: [{ empty: true }] });
 });
 
 const origin = "http://127.0.0.1:7337";
