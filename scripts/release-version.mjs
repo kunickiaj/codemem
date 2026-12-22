@@ -9,6 +9,8 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const SEMVER_FORMAT = "X.Y.Z or X.Y.Z-{alpha,beta,rc}.N";
 const CORE_VERSION_RE = /^(export\s+const\s+VERSION\s*=\s*")([^"]+)(";\s*)$/m;
 const CORE_TEST_VERSION_RE = /^(\s*expect\(VERSION\)\.toBe\(")([^"]+)("\);\s*)$/m;
+// OpenCode Desktop shows this version when it asks whether to trust the plugin.
+const DESKTOP_VERSION_RE = /^(version\s*=\s*")([^"]+)("\s*)$/m;
 const PLUGIN_PIN_RE = /^(const\s+PINNED_BACKEND_VERSION\s*=\s*")([^"]+)(";\s*)$/m;
 // Claude Code and Codex install the plugin from these files on the default branch, so they
 // pin the latest stable release, and a prerelease `set` leaves them alone. Package versions,
@@ -43,6 +45,7 @@ const REQUIRED_REPO_MARKERS = [
 	"packages/core/src/index.test.ts",
 	"packages/cli/.opencode/plugins/codemem.js",
 	"packages/opencode-plugin/.opencode/lib/runtime.js",
+	"packages/opencode-plugin/gui/plugin.toml",
 	"plugins/claude/.claude-plugin/plugin.json",
 	".claude-plugin/marketplace.json",
 	"plugins/codex/.codex-plugin/plugin.json",
@@ -298,6 +301,11 @@ export function readVersions(root) {
 			PLUGIN_PIN_RE,
 			"Could not find PINNED_BACKEND_VERSION in packages/opencode-plugin/.opencode/lib/runtime.js",
 		),
+		opencode_desktop_plugin: extractSingle(
+			readText(resolveManagedPath(repoRoot, "packages/opencode-plugin/gui/plugin.toml")),
+			DESKTOP_VERSION_RE,
+			"Could not find version in packages/opencode-plugin/gui/plugin.toml",
+		),
 		claude_plugin_manifest: String(claudePlugin.version ?? ""),
 		marketplace_metadata: String(metadata.version ?? ""),
 		marketplace_plugin: String(codememPlugin.version ?? ""),
@@ -402,6 +410,11 @@ export function setVersion(root, version, { dryRun = false } = {}) {
 			relativePath: "packages/opencode-plugin/.opencode/lib/runtime.js",
 			regex: PLUGIN_PIN_RE,
 			missing: "Could not replace PINNED_BACKEND_VERSION in packages/opencode-plugin/.opencode/lib/runtime.js",
+		},
+		{
+			relativePath: "packages/opencode-plugin/gui/plugin.toml",
+			regex: DESKTOP_VERSION_RE,
+			missing: "Could not replace version in packages/opencode-plugin/gui/plugin.toml",
 		},
 	];
 

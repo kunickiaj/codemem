@@ -55,6 +55,7 @@ function makeRepo(version = "0.16.0", pin = version) {
 		join(root, "packages/opencode-plugin/.opencode/lib/runtime.js"),
 		`const PINNED_BACKEND_VERSION = "${version}";\n`,
 	);
+	write(join(root, "packages/opencode-plugin/gui/plugin.toml"), `id = "codemem"\nversion = "${version}"\ncontract = "1.22"\n`);
 	write(
 		join(root, "plugins/claude/.claude-plugin/plugin.json"),
 		`{
@@ -254,7 +255,7 @@ describe("MCP release package pins", () => {
 
 			// Assert: both launchers are reported but neither is written.
 			for (const launcher of launchers) assert.ok(changed.includes(launcher.path));
-			assert.equal(changed.length, 15);
+			assert.equal(changed.length, 16);
 			assert.deepEqual(repoContents(root), before);
 		});
 	}
@@ -429,6 +430,7 @@ describe("release-version script", () => {
 			"packages/embeddings/package.json",
 			"packages/mcp-server/package.json",
 			"packages/opencode-plugin/.opencode/lib/runtime.js",
+			"packages/opencode-plugin/gui/plugin.toml",
 			"packages/opencode-plugin/package.json",
 			"packages/pi-extension/package.json",
 			"packages/viewer-server/package.json",
@@ -442,7 +444,7 @@ describe("release-version script", () => {
 	it("supports dry run without writing", () => {
 		const root = makeRepo("1.0.0");
 		const changed = setVersion(root, "1.0.1", { dryRun: true });
-		assert.equal(changed.length, 15);
+		assert.equal(changed.length, 16);
 		assert.deepEqual(new Set(Object.values(readVersions(root))), new Set(["1.0.0"]));
 	});
 
@@ -509,7 +511,7 @@ describe("plugin manifests track the latest stable release", () => {
 		assert.equal(result.code, 0);
 		assert.deepEqual(manifestContents(root), before);
 		assert.deepEqual(versionGroups(readVersions(root)), { packages: ["0.50.0-beta.2"], manifests: ["0.49.1"] });
-		assert.match(result.stdout, /^updated 11 file\(s\):\n/);
+		assert.match(result.stdout, /^updated 12 file\(s\):\n/);
 		assert.ok(
 			result.stdout.includes(
 				"left 4 plugin manifest file(s) unchanged, because plugin installs from the default branch " +
@@ -528,7 +530,7 @@ describe("plugin manifests track the latest stable release", () => {
 
 		assert.equal(result.code, 0);
 		assert.deepEqual(repoContents(root), before);
-		assert.match(result.stdout, /^would update 11 file\(s\):\n/);
+		assert.match(result.stdout, /^would update 12 file\(s\):\n/);
 		const [updates] = result.stdout.split("would leave");
 		for (const path of MANIFEST_FILES) assert.equal(updates.includes(path), false, path);
 		assert.ok(result.stdout.includes(`would leave 4 plugin manifest file(s) unchanged`), result.stdout);
