@@ -1009,6 +1009,44 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			`);
 		},
 	},
+	{
+		id: 33,
+		name: "independent_training_erasure",
+		blocksOlderReleases: true,
+		up(db) {
+			const affected = `SELECT attempt_id FROM local_training_sources WHERE memory_id=OLD.memory_id`;
+			// Any note may quote another source. Keep the empty history anchor and
+			// invalidate every open draft, even with foreign keys off.
+			const erase = `
+				DELETE FROM local_training_feedback WHERE attempt_id IN (${affected})
+					AND claim_json IS NOT NULL AND CASE WHEN json_valid(claim_json) THEN
+						json_extract(claim_json,'$.selected.id') IS OLD.memory_id OR
+						json_extract(claim_json,'$.replacement.id') IS OLD.memory_id
+					ELSE 1 END;
+				UPDATE local_training_feedback SET correction=NULL, version=version+1,
+					rating=CASE WHEN claim_json IS NULL THEN NULL ELSE rating END
+					WHERE attempt_id IN (${affected});
+				DELETE FROM local_training_attempts WHERE attempt_id IN (${affected})
+					AND NOT EXISTS (SELECT 1 FROM local_training_feedback f
+						WHERE f.attempt_id=local_training_attempts.attempt_id AND f.claim_json IS NOT NULL);
+				-- Removing a successor can leave every selected predecessor intact.
+				UPDATE local_training_sources SET stamp='partial:' || stamp
+					WHERE attempt_id IN (${affected}) AND stamp NOT LIKE 'partial:%';`;
+			// After an edit the stale proof cannot authorize a claim, but a later
+			// deletion still needs the link to erase notes added since that edit.
+			db.exec(`
+				DROP TRIGGER local_training_forget_source;
+				DROP TRIGGER local_training_changed_source;
+				CREATE TRIGGER local_training_forget_source AFTER DELETE ON learning_source_refs
+				WHEN OLD.revision_id='' AND OLD.event_token='' BEGIN
+					${erase}
+					DELETE FROM local_training_sources WHERE memory_id=OLD.memory_id;
+				END;
+				CREATE TRIGGER local_training_changed_source AFTER UPDATE OF source_stamp ON learning_source_refs
+				WHEN OLD.revision_id='' AND OLD.event_token='' AND NEW.source_stamp IS NOT OLD.source_stamp
+				BEGIN ${erase} END;`);
+		},
+	},
 ];
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with

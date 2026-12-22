@@ -376,14 +376,15 @@ function suggest(
 	const claims = targets.filter((t) => t.claim);
 	if (!claims.length || targets.some((t) => t.version !== 0)) return;
 	const attempts = db
-		.prepare<[string, number], { claims: number; sample_json: string | null }>(`
-		SELECT a.sample_json,count(f.claim_json) AS claims FROM local_training_attempts a
+		.prepare<[string, number], AttemptRow & { claims: number; sample_json: string | null }>(`
+		SELECT a.attempt_id,a.request_id,a.sample_json,count(f.claim_json) AS claims FROM local_training_attempts a
 		JOIN local_training_feedback f ON a.attempt_id=f.attempt_id
 		WHERE a.turn_key=? AND a.generation=? GROUP BY a.attempt_id`)
 		.all(key, pref.version);
 	if (
-		attempts.some((a) => a.sample_json !== null || !a.claims) ||
-		attempts.reduce((n, a) => n + a.claims, 0) !== claims.length
+		attempts.some(
+			(a) => a.sample_json !== null || !a.claims || !selection(db, turn.sessionId, a)?.supplied,
+		)
 	)
 		return;
 	const sample = sampleTrainingTurn({

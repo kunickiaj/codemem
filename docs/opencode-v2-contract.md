@@ -230,6 +230,12 @@ unrelated authorized excerpt can still be reviewed. Whole-turn feedback
 requires access to every contributing source. Ratings are private and do
 not grant permission to edit a source or send it to a provider.
 
+When a source changes or is deleted, codemem clears ratings that depended
+on it and the whole-turn rating. It also clears every correction note for
+that attempt because a note can quote another memory. You can still review
+and undo independent ratings. After the store upgrades to migration 33,
+older clients must upgrade before reopening it.
+
 The Desktop mode button and TUI `v` shortcut change one device-wide setting.
 On demand opens the usual list. Active prioritizes replacements, then
 recent fallback items with uncertain relevance. The Viewer flags a fallback
