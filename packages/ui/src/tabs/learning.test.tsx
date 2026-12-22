@@ -736,9 +736,44 @@ it("shows feedback on demand and offers deletion but no undo after withdrawal", 
 		.mockReturnValueOnce(json({ saved: true }))
 		.mockReturnValueOnce(json({ ...current, enabled: false, binding: amended, attempts: [] }));
 	await act(async () => press("Confirm deletion"));
-	await shown("No saved attempts");
+	await shown("No saved ratings");
 	expect(preferences).toHaveBeenCalledWith({
 		operation: { kind: "eraseTraining", binding: amended, anchor, token },
+	});
+});
+
+it("names rated memories and deletes all feedback only after confirmation", async () => {
+	await act(async () => {
+		await tab.refresh();
+	});
+	const rated = (fields: object) => ({ target: crypto.randomUUID(), rating: "wrong", ...fields });
+	const entry = {
+		anchor: crypto.randomUUID(),
+		token,
+		startedAt: "2026-12-19T10:00:00Z",
+		active: true,
+		ratings: [rated({ memory: "Printer setup" }), rated({ memory: null })],
+	};
+	const page = { enabled: true, binding: id, attempts: [entry], next: null };
+	preferences.mockReturnValueOnce(json(page));
+	await act(async () => press("Manage training and feedback"));
+	await shown("Printer setup: Wrong");
+	await shown("Memory unavailable: Wrong");
+	const calls = preferences.mock.calls.length;
+	await act(async () => press("Delete all feedback"));
+	await shown("Delete every rating and correction note on this device");
+	expect(document.activeElement?.textContent).toBe("Cancel");
+	await act(async () => press("Cancel"));
+	expect(document.activeElement?.textContent).toBe("Delete all feedback");
+	await act(async () => press("Delete all feedback"));
+	expect(preferences).toHaveBeenCalledTimes(calls);
+	preferences
+		.mockReturnValueOnce(json({ saved: true }))
+		.mockReturnValueOnce(json({ ...page, attempts: [] }));
+	await act(async () => press("Confirm deletion"));
+	await shown("No saved ratings");
+	expect(preferences).toHaveBeenCalledWith({
+		operation: { kind: "eraseAllTraining", binding: id },
 	});
 });
 
@@ -761,8 +796,8 @@ it.each(["undo", "delete"])("keeps the older feedback page after %s", async (act
 		.mockReturnValueOnce(json({ saved: true }))
 		.mockReturnValueOnce(json({ ...older, attempts: [] }));
 	await act(async () => press("Manage training and feedback"));
-	await shown("Older attempts");
-	await act(async () => press("Older attempts"));
+	await shown("Older ratings");
+	await act(async () => press("Older ratings"));
 	await shown("Undo rating");
 	if (action === "delete") await act(async () => press("Delete feedback"));
 	await act(async () => press(action === "delete" ? "Confirm deletion" : "Undo rating"));

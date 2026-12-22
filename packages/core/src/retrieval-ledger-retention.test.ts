@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "./db.js";
 import { purgeExpiredOutcomeEvidence } from "./outcome-evidence.js";
-import { purgeExpiredRetrievalAttempts } from "./retrieval-ledger.js";
+import {
+	expiredAttemptsClause,
+	purgeExpiredRetrievalAttempts,
+	purgeRetrievalAttemptsForPrivacy,
+} from "./retrieval-ledger.js";
 import {
 	type LedgerRetentionLogger,
 	LedgerRetentionRunner,
@@ -263,6 +267,57 @@ function attemptRow(id: string, target: Db = db): unknown {
 
 const daysBefore = (days: number, from = NOW) =>
 	new Date(Date.parse(from) - days * 86_400_000).toISOString();
+
+describe("rated turns", () => {
+	function rate(id: string, owner: string | null, rating: string | null): void {
+		insertAttempt(db, id, PAST, { startedAt: daysBefore(120) });
+		db.prepare("INSERT INTO local_training_attempts VALUES(?,?,?,1,?,NULL)").run(id, id, id, owner);
+		db.prepare(
+			"INSERT INTO local_training_feedback(target,attempt_id,claim_json,rating) VALUES(?,?,NULL,?)",
+		).run(id, id, rating);
+	}
+
+	it("keeps a rated turn past its retention date until its rating is deleted", async () => {
+		rate("rated", "reader", "missing");
+		rate("unrated", "reader", null);
+		rate("ownerless", null, "missing");
+		expect(retrievalLedgerStats(db, NOW).expired_retrieval_attempts).toBe(2);
+
+		await runLedgerRetentionPass(db, { now: NOW });
+
+		expect(attemptIds()).toEqual(["rated"]);
+		expect(exposureRows("rated")).toEqual(["1:selected"]);
+		expect(db.prepare("SELECT attempt_id FROM local_training_feedback").pluck().all()).toEqual([
+			"rated",
+		]);
+
+		db.exec("DELETE FROM local_training_attempts");
+		await runLedgerRetentionPass(db, { now: NOW });
+		expect(attemptIds()).toEqual([]);
+	});
+
+	it("finds a small batch behind many rated turns without scanning the training tables", () => {
+		for (let index = 0; index < 50; index++) rate(`rated-${index}`, "reader", "missing");
+		insertAttempt(db, "unrated", "2026-10-30T00:00:00.000Z");
+		const plan = db
+			.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM retrieval_attempts
+				WHERE ${expiredAttemptsClause(db)} ORDER BY retention_until LIMIT 1`)
+			.all(1, NOW) as { detail: string }[];
+		expect(plan.map((step) => step.detail).join("\n")).not.toMatch(/SCAN (owned|feedback)/);
+
+		expect(purgeExpiredRetrievalAttempts(db, NOW, { limit: 1 })).toBe(1);
+
+		expect(attemptIds()).toHaveLength(50);
+		expect(attemptIds()).not.toContain("unrated");
+	});
+
+	it("still deletes a rated turn when its source is purged for privacy", () => {
+		rate("rated", "reader", "missing");
+		db.exec("UPDATE retrieval_attempts SET source='opencode'");
+		purgeRetrievalAttemptsForPrivacy(db, { source: "opencode", surface: "prompt_pack" });
+		expect(db.prepare("SELECT count(*) FROM local_training_feedback").pluck().get()).toBe(0);
+	});
+});
 
 describe("non-selected candidate retention", () => {
 	it("removes candidates an attempt did not select once it is older than 14 days", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
 	ratingLabels,
 	type TrainingAttempt,
@@ -14,24 +14,79 @@ type Run = (operation: TrainingRequest["operation"]) => void;
 const latest = { kind: "trainingHistory" } as const;
 
 type Actions = { run: Run; locked: boolean };
+
+function ConfirmDeletion({
+	label,
+	warning,
+	locked,
+	onConfirm,
+}: {
+	label: string;
+	warning: string;
+	locked: boolean;
+	onConfirm: () => void;
+}) {
+	const [confirm, setConfirm] = useState(false);
+	const focusTarget = useRef<HTMLButtonElement>(null);
+	const opened = useRef(false);
+	useLayoutEffect(() => {
+		// Switching views removes the focused button, so focus its counterpart.
+		if (confirm || opened.current) focusTarget.current?.focus();
+		opened.current = confirm;
+	}, [confirm]);
+	if (!confirm)
+		return (
+			<button
+				key="open"
+				ref={focusTarget}
+				className="settings-button"
+				disabled={locked}
+				type="button"
+				onClick={() => setConfirm(true)}
+			>
+				{label}
+			</button>
+		);
+	return (
+		<div className="learning-channel-options">
+			<p>{warning}</p>
+			<button
+				className="settings-button"
+				ref={focusTarget}
+				type="button"
+				onClick={() => setConfirm(false)}
+			>
+				Cancel
+			</button>
+			<button className="settings-button" disabled={locked} type="button" onClick={onConfirm}>
+				Confirm deletion
+			</button>
+		</div>
+	);
+}
+
+function RatedMemory({ memory }: { memory?: string | null }) {
+	if (memory === undefined) return null;
+	return <strong>{memory ?? "Memory unavailable"}: </strong>;
+}
+
 function Attempt({
 	entry,
 	binding,
 	run,
 	locked,
 }: Actions & { entry: TrainingAttempt; binding: string }) {
-	const [confirm, setConfirm] = useState(false);
 	const { anchor, token, ratings, active } = entry;
 	const snapshot = { binding, anchor, token };
 	return (
 		<li className="training-attempt">
 			<time dateTime={entry.startedAt}>{new Date(entry.startedAt).toLocaleString()}</time>
 			{!active && <span> · Previous training period</span>}
-			{!ratings.length && <p>No ratings</p>}
-			{ratings.map(({ target, rating }, index) => (
+			{ratings.map(({ target, rating, memory }) => (
 				<div key={target} className="learning-channel-options">
 					<span>
-						{index + 1}. {ratingLabels[rating]}
+						<RatedMemory memory={memory} />
+						{ratingLabels[rating]}
 					</span>
 					{active && (
 						<button
@@ -45,31 +100,12 @@ function Attempt({
 					)}
 				</div>
 			))}
-			{confirm ? (
-				<div className="learning-channel-options">
-					<p>Delete this attempt’s review items, ratings and corrections? You can’t undo this.</p>
-					<button className="settings-button" type="button" onClick={() => setConfirm(false)}>
-						Cancel
-					</button>
-					<button
-						className="settings-button"
-						disabled={locked}
-						type="button"
-						onClick={() => run({ kind: "eraseTraining", ...snapshot })}
-					>
-						Confirm deletion
-					</button>
-				</div>
-			) : (
-				<button
-					className="settings-button"
-					disabled={locked}
-					type="button"
-					onClick={() => setConfirm(true)}
-				>
-					Delete feedback
-				</button>
-			)}
+			<ConfirmDeletion
+				label="Delete feedback"
+				warning="Delete this turn’s ratings and correction notes? You can’t undo this."
+				locked={locked}
+				onConfirm={() => run({ kind: "eraseTraining", ...snapshot })}
+			/>
 		</li>
 	);
 }
@@ -118,7 +154,8 @@ function History({ page, run, locked, error }: Actions & { page: TrainingPage; e
 				</fieldset>
 			)}
 			<h4>Feedback history</h4>
-			{!attempts.length && <p>{page.before ? "No older attempts." : "No saved attempts."}</p>}
+			<p>Ratings are kept until you delete them, or the memory changes or is deleted.</p>
+			{!attempts.length && <p>{page.before ? "No older ratings." : "No saved ratings."}</p>}
 			<ol>
 				{attempts.map((entry) => (
 					<Attempt key={entry.anchor} entry={entry} binding={binding} run={run} locked={locked} />
@@ -131,9 +168,16 @@ function History({ page, run, locked, error }: Actions & { page: TrainingPage; e
 					type="button"
 					onClick={() => run({ kind: "trainingHistory", before: next })}
 				>
-					Older attempts
+					Older ratings
 				</button>
 			)}
+			<ConfirmDeletion
+				key={binding}
+				label="Delete all feedback"
+				warning="Delete every rating and correction note on this device, including any from a previous identity? You can’t undo this."
+				locked={locked}
+				onConfirm={() => run({ kind: "eraseAllTraining", binding })}
+			/>
 		</>
 	);
 }

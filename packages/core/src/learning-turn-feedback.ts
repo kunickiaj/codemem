@@ -450,7 +450,13 @@ export function beginTurnFeedback(store: PackDeliveryStore, repository: string) 
 	return {
 		history(operation: HistoryOperation) {
 			return access.useShadowReads((read) =>
-				trainingHistory(db, read.trainingOwner, preference(db, read.trainingOwner), operation),
+				trainingHistory(
+					db,
+					read.trainingOwner,
+					preference(db, read.trainingOwner),
+					operation,
+					(id) => read.feedbackMemory(id)?.title ?? null,
+				),
 			);
 		},
 		preferences(change?: PreferenceChange) {

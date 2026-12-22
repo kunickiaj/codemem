@@ -140,6 +140,7 @@ const requestSchema = z.union([
 			z.strictObject({ kind: z.literal("trainingHistory"), before: z.uuid().optional() }),
 			z.strictObject({ kind: z.literal("undoTraining"), ...historySnapshot, target: z.uuid() }),
 			z.strictObject({ kind: z.literal("eraseTraining"), ...historySnapshot }),
+			z.strictObject({ kind: z.literal("eraseAllTraining"), binding: handle }),
 			z.strictObject({
 				kind: z.literal("setTraining"),
 				binding: handle,

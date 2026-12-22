@@ -437,6 +437,29 @@ it("counts only retained owner ratings, separating retry claims from missing-con
 	});
 });
 
+it("names a rated memory in history only while the reader can access it", () => {
+	const { api } = capturedTurn();
+	const history = () => {
+		const page = required(api.history({ kind: "trainingHistory" }));
+		if (!("attempts" in page)) throw new Error("missing history");
+		return page.attempts.flatMap((entry) => entry.ratings);
+	};
+	expect(history()).toEqual([]);
+	const retry = { ...attempt, attemptId: "second", requestId: "cache_reuse:2:from:first" };
+	const supply = required(api.prepare(retry));
+	recordAttempt(retry);
+	expect(supply([ordinary])).toBe(true);
+	const { target } = required(api.list(turn).find((t) => t.attemptId === "second" && t.claim));
+	expect(api.rate(turn, { target, version: 0, action: "useful" })).toBe(true);
+	const title = store.db.prepare("SELECT title FROM memory_items WHERE id=1").pluck().get();
+	expect(history()).toEqual([{ target, rating: "useful", memory: title }]);
+	// Dropping the trigger keeps the rating, as when membership ends without a memory change.
+	store.db.exec(
+		"DROP TRIGGER IF EXISTS project_learning_invalidate_changed_memory; UPDATE memory_items SET scope_id='withdrawn', visibility='shared', actor_id='teammate', origin_device_id='teammate-device' WHERE id=1",
+	);
+	expect(history()).toEqual([{ target, rating: "useful", memory: null }]);
+});
+
 it("binds separate attempts to an exact owner, location, session and user message", () => {
 	const { api, claim } = capturedTurn();
 	expect(claim.excerpt).toBe("new decision");

@@ -330,8 +330,18 @@ change turns and `j` or `k` to move between items, including retries.
 ### Viewer feedback history
 
 In the local Viewer, **Learning → Interactive training and feedback** lists
-the current owner’s attempts across projects, 20 at a time. The history shows
-timestamps and ratings. It omits prompts, memory excerpts and correction text.
+the current owner’s rated turns across projects, 20 at a time. Each entry shows
+the time, each rating and the title of the rated memory. A memory the reader
+can’t open now appears as **Memory unavailable**. The history omits prompts,
+memory excerpts and correction text.
+
+Turns without a rating expire with the retrieval ledger after 90 days. Rated
+turns stay until you delete or undo their ratings. The next cleanup then
+removes any that are past 90 days. Deleting a session or a memory still removes
+the feedback that depended on it. **Delete all feedback** removes every rating
+and correction note on the device, including ones saved under an earlier
+identity, which the history can’t show.
+
 An undo clears the rating and its correction. Turning training off closes that
 period permanently. You can still delete an attempt’s feedback after turning
 training off, even if the retrieval ledger retains the attempt.

@@ -299,12 +299,13 @@ for (const width of [375, 1100]) {
 	});
 }
 
-test("feedback actions fit narrow and wide Learning views",async({page})=>{
+test("feedback actions fit narrow and wide Learning views",async({page},info)=>{
 	await openLearning(page,409,Promise.resolve());
 	await page.route("**/api/account/learning",route=>route.fulfill({json:{
 		enabled:true,binding:"a".repeat(64),next:null,
 		attempts:[{anchor:crypto.randomUUID(),token:"b".repeat(64),active:true,
-			startedAt:"2026-12-19T10:00:00Z",ratings:[{rating:"incorrect_replacement",target:crypto.randomUUID()}]}],
+			startedAt:"2026-12-19T10:00:00Z",ratings:[{rating:"incorrect_replacement",target:crypto.randomUUID(),memory:"Use the shared printer profile for every label job"},
+				{rating:"wrong",target:crypto.randomUUID(),memory:null}]}],
 	}}));
 	await applyStyles(page);
 	const section=page.locator(".training-history");
@@ -315,6 +316,11 @@ test("feedback actions fit narrow and wide Learning views",async({page})=>{
 		await section.getByRole("button",{name:"Delete feedback"}).click();
 		await expect(section.getByRole("button",{name:"Confirm deletion"})).toBeVisible();
 		expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.getBoundingClientRect().right<=innerWidth)).toBe(true);
+		await section.getByRole("button",{name:"Cancel"}).click();
+		await section.getByRole("button",{name:"Delete all feedback"}).click();
+		await expect(section.getByRole("button",{name:"Confirm deletion"})).toBeVisible();
+		expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+		await section.screenshot({path:info.outputPath(`training-history-${width}.png`)});
 		await section.getByRole("button",{name:"Cancel"}).click();
 	}
 });
