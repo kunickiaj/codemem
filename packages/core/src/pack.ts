@@ -157,7 +157,7 @@ function resolvePackCompressionMode(explicit?: PackCompressionMode): PackCompres
 }
 
 function relatedSuffix(
-	item: MemoryResult,
+	item: Pick<MemoryResult, "id">,
 	clusterState?: ClusterCompressionState,
 	options: { includeIds?: boolean } = {},
 ): string {
@@ -183,8 +183,19 @@ export function memoryHeader(
 	return `[${item.id}] (${item.kind}) ${label}${item.title}`;
 }
 
-function formatItem(
-	item: MemoryResult,
+type RenderedMemory = Pick<
+	MemoryResult,
+	"id" | "kind" | "title" | "author_unverified" | "narrative" | "facts" | "body_text"
+>;
+
+/** The fact lines a rendered memory shows. */
+export function factLines(facts: string | null): string[] {
+	return (parseFacts(facts) ?? []).map((fact) => `- ${fact}`);
+}
+
+/** Exported so that feedback matches the text the model received. */
+export function formatItem(
+	item: RenderedMemory,
 	clusterState?: ClusterCompressionState,
 	options: { includeRelatedIds?: boolean } = {},
 ): string {
@@ -192,7 +203,7 @@ function formatItem(
 		includeIds: options.includeRelatedIds,
 	})}`;
 	const narrative = item.narrative || null;
-	const facts = parseFacts(item.facts);
+	const facts = factLines(item.facts).join("\n");
 
 	if (narrative || facts) {
 		let result = header;
@@ -200,7 +211,7 @@ function formatItem(
 			result += `\n${narrative}`;
 		}
 		if (facts) {
-			result += `\n\n${facts.map((f) => `- ${f}`).join("\n")}`;
+			result += `\n\n${facts}`;
 		}
 		return result;
 	}

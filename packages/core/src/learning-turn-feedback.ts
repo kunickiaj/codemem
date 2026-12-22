@@ -3,7 +3,9 @@ import { beginLearningAccess } from "./learning-access.js";
 import { recallStatements } from "./learning-comparison-verification.js";
 import { type HistoryOperation, trainingHistory } from "./learning-training-history.js";
 import { sampleTrainingTurn, type TrainingMode } from "./learning-training-sample.js";
+import { factLines } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
+import type { MemoryResult } from "./types.js";
 
 type Db = PackDeliveryStore["db"];
 type Read = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
@@ -15,7 +17,7 @@ type Claim = {
 	uncertainty?: "recent_without_match";
 	replacement?: Source;
 	replacementStamp?: string;
-	field: "title" | "body_text" | "narrative" | "checkout_statement";
+	field: "title" | "body_text" | "narrative" | "facts" | "checkout_statement";
 	statementDigest?: string;
 	start: number;
 	end: number;
@@ -107,14 +109,29 @@ function checkoutExcerpt(read: Read, claim: Claim) {
 		: null;
 }
 
+function claimText(
+	memory: Pick<MemoryResult, "title" | "body_text" | "narrative" | "facts">,
+	field: Claim["field"],
+) {
+	switch (field) {
+		case "facts":
+			return factLines(memory.facts).join("\n");
+		case "title":
+		case "body_text":
+		case "narrative":
+			return memory[field];
+		default:
+			return null;
+	}
+}
+
 function excerpt(read: Read, claim: Claim) {
 	const { field, start, end } = claim;
 	if (field === "checkout_statement") return checkoutExcerpt(read, claim);
 	const source = claim.replacement ?? claim.selected;
 	const memory = claim.replacement ? read.memory(source.id) : read.feedbackMemory(source.id);
-	if (!memory || memory.rev !== source.rev || !["title", "body_text", "narrative"].includes(field))
-		return null;
-	const text = memory[field];
+	if (!memory || memory.rev !== source.rev) return null;
+	const text = claimText(memory, field);
 	if (
 		!text ||
 		!Number.isSafeInteger(start) ||

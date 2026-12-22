@@ -3,7 +3,7 @@ import { beginLearningAccess } from "./learning-access.js";
 import { recallStatements } from "./learning-comparison-verification.js";
 import { beginTurnFeedback, MAX_TURN_CLAIMS } from "./learning-turn-feedback.js";
 import type { prepareLocalWorkflowShadow } from "./learning-workflow-replay.js";
-import { memoryHeader, type PackArtifacts } from "./pack.js";
+import { factLines, formatItem, type PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { cacheReuseRequestId } from "./prompt-pack-ledger.js";
 import type { RetrievalLedgerWriteOutcome } from "./retrieval-ledger.js";
@@ -23,12 +23,6 @@ function digest(text: string) {
 // The plugin hands off the pack unchanged, including the line break after an empty last section.
 function contextDigest(text: string) {
 	return digest(`[codemem context]\n${text}`);
-}
-
-function bodySeparator(memory: NonNullable<ReturnType<Read["feedbackMemory"]>>) {
-	if (memory.narrative) return "\n";
-	// formatItem separates the facts block from the header even without a narrative.
-	return memory.facts ? "\n\n" : " - ";
 }
 
 // Recency can be useful, but a fallback with no match evidence deserves review.
@@ -68,20 +62,14 @@ function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
 		const memory = read.feedbackMemory(id);
 		if (!memory) continue;
 		const selected = { id, rev: memory.rev };
-		const structured = memory.narrative || memory.facts;
-		const body = memory.body_text;
-		if (!body?.trim()) continue;
 		// Linking a device can change the author label after rendering, so accept either form.
-		const expected = [memory, { ...memory, author_unverified: true as const }].map(
-			(item) => `${memoryHeader(item)}${bodySeparator(memory)}${body}`,
+		const expected = [memory, { ...memory, author_unverified: true as const }].map((item) =>
+			formatItem(item),
 		);
 		if (!spans.some(({ start, end }) => expected.includes(pack.pack_text.slice(start, end))))
 			continue;
-		if (!structured) {
-			claims.push({ selected, field: "body_text", start: 0, end: body.length, excerpt: body });
-			continue;
-		}
-		claims.push(...structuredClaims(memory, MAX_TURN_CLAIMS - claims.length));
+		const statements = memoryStatements(memory).slice(0, MAX_TURN_CLAIMS - claims.length);
+		claims.push(...statements.map((statement) => ({ selected, ...statement })));
 	}
 	return claims.map((claim) =>
 		fallback.has(claim.selected.id) ? { ...claim, uncertainty: "recent_without_match" } : claim,
@@ -107,32 +95,30 @@ function captureOrdinary(read: Read, artifacts: PackArtifacts, selected: number[
 	return { digest: contextDigest(pack_text), claims: ordinaryClaims(read, artifacts), stamps };
 }
 
-function structuredClaims(
-	memory: NonNullable<ReturnType<Read["feedbackMemory"]>>,
-	limit: number,
-): Claims {
-	const claims: Claims = [];
-	const selected = { id: memory.id, rev: memory.rev };
-	const body = memory.body_text;
-	let facts: unknown;
-	try {
-		facts = JSON.parse(memory.facts ?? "[]");
-	} catch {
-		return [];
-	}
-	if (!Array.isArray(facts) || !facts.every((f) => typeof f === "string")) return [];
-	const pieces = [memory.narrative, ...facts.map((f) => `- ${f}`)];
-	if ([memory.narrative, pieces.slice(1).join("\n")].filter(Boolean).join("\n\n") !== body)
-		return [];
+type FeedbackMemory = NonNullable<ReturnType<Read["feedbackMemory"]>>;
+type Statement = Pick<Claims[number], "field" | "start" | "end" | "excerpt">;
+
+/** Where each piece sits in a field that holds the pieces in order. */
+function locate(field: Statement["field"], text: string, pieces: string[]): Statement[] {
 	let offset = 0;
-	for (const piece of pieces) {
-		if (claims.length === limit) break;
-		if (!piece) continue;
-		const start = body.indexOf(piece, offset);
-		offset = start + piece.length;
-		claims.push({ selected, field: "body_text", start, end: offset, excerpt: piece });
-	}
-	return claims;
+	return pieces.map((excerpt) => {
+		const start = text.indexOf(excerpt, offset);
+		offset = start + excerpt.length;
+		return { field, start, end: offset, excerpt };
+	});
+}
+
+/** The narrative and each fact that the renderer shows, or the whole body when it has neither. */
+function memoryStatements({ narrative, facts, body_text }: FeedbackMemory): Statement[] {
+	const lines = factLines(facts);
+	const paragraphs = narrative ? [narrative] : [];
+	const pieces = [...paragraphs, ...lines];
+	if (!pieces.length) return body_text?.trim() ? locate("body_text", body_text, [body_text]) : [];
+	const factText = lines.join("\n");
+	if ([...paragraphs, factText].filter(Boolean).join("\n\n") === body_text)
+		return locate("body_text", body_text, pieces);
+	// Bodies written before May 2026 can leave out or reword what the renderer shows.
+	return [...locate("narrative", narrative ?? "", paragraphs), ...locate("facts", factText, lines)];
 }
 
 function replacementClaims(read: Read, projection: Projection): Claims {

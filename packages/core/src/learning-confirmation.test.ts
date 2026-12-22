@@ -2212,6 +2212,62 @@ it("anchors only the memories a turn shows, not ones compressed into them", asyn
 	).toEqual([pack.response.items[0]?.id]);
 });
 
+it.each([
+	["only its narrative", "Printer setup happens over USB.", "Printer setup happens over USB."],
+	["different wording", "Printer setup happens over USB.", "The printer was set up."],
+	["no narrative", null, "The printer was set up."],
+	["no text", "Printer setup happens over USB.", ""],
+])("rates each statement of an older memory whose body has %s", async (_, narrative, body) => {
+	const facts = ["The printer uses port 9100.", "The printer needs driver 4."];
+	const source = memory({ title: "Printer setup", text: "Printer setup" });
+	store.db
+		.prepare("UPDATE memory_items SET narrative=?,facts=?,body_text=? WHERE id=?")
+		.run(narrative, JSON.stringify(facts), body, source.id);
+	store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
+	const turn = { location: "fixture", sessionId: randomUUID(), messageId: randomUUID() };
+	const attempt = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+	const bind = beginSuppliedTurn(store, REPO, attempt);
+	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+	const pack = await buildMemoryPackWithTraceAsync(
+		store,
+		"printer",
+		1,
+		4096,
+		{},
+		{ compressionMode: "off" },
+		{ source: "opencode", hostSessionId: turn.sessionId },
+	);
+	const metadata = {
+		attemptId: attempt.attemptId,
+		requestId: attempt.requestId,
+		source: "opencode",
+		sourceSessionId: turn.sessionId,
+		startedAt: CLOCK,
+		completedAt: CLOCK,
+	};
+	const receipt = bind?.(recordPromptPackArtifacts(store.db, metadata, "printer", {}, pack), pack);
+	updateRetrievalDelivery(store.db, attempt.attemptId, "handed_off");
+	const part = `[codemem context]\n${pack.response.pack_text.trim()}`;
+	receipt?.finish(createHash("sha256").update(part).digest("hex"));
+
+	const api = beginTurnFeedback(store, REPO);
+	const shown = () => api.list(turn).filter((t) => t.claim);
+	const lines = facts.map((fact) => `- ${fact}`);
+	expect(shown().map((t) => t.excerpt)).toEqual(narrative ? [narrative, ...lines] : lines);
+	const last = shown().at(-1);
+	if (!last) throw new Error("No statement to rate");
+	expect(api.rate(turn, { target: last.target, version: last.version, action: "useful" })).toBe(
+		true,
+	);
+	expect(shown().at(-1)?.rating).toBe("useful");
+
+	// A statement that changed since the turn is no longer the one the model received.
+	store.db
+		.prepare("UPDATE memory_items SET facts=?,rev=rev+1 WHERE id=?")
+		.run(JSON.stringify([facts[0], "The printer needs driver 5."]), source.id);
+	expect(shown()).toEqual([]);
+});
+
 it("keeps the missing target and first hundred complete facts for large turns and retries", async () => {
 	const facts = Array.from({ length: 105 }, (_, i) => `Checklist item ${i}`);
 	const source = memory({ title: "Checklist", text: facts.map((f) => `- ${f}`).join("\n") });
