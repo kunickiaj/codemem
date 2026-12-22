@@ -267,6 +267,60 @@ it.each([
 	},
 );
 
+it("names repeated memories to the Viewer without changing what the model receives", async () => {
+	vi.stubEnv("CODEMEM_INJECT_SURFACE", "message");
+	vi.stubEnv("CODEMEM_VIEWER_HOST", "127.0.0.1");
+	const pack = (ids) => {
+		let pack_text = "## Timeline\n";
+		const rendered_items = ids.map((id) => {
+			const start = pack_text.length;
+			pack_text += `[${id}] (decision) Memory ${id}\n`;
+			return { id, fingerprint: String(id).repeat(64), spans: [{ start, end: pack_text.length }] };
+		});
+		pack_text += "\n## Observations\n";
+		return { pack_text, rendered_items, metrics: { total_items: ids.length } };
+	};
+	const session = async (training) => {
+		const runtime = await fixture();
+		const deliveries = [];
+		const packs = [pack([1, 2]), pack([1, 3])];
+		fetch.mockImplementation(async (_url, init) => {
+			if (init.method === "GET")
+				return {
+					...response(compatibleProfile()),
+					headers: new Headers(training ? { "X-Codemem-Training": "turn" } : {}),
+				};
+			const { action } = JSON.parse(init.body);
+			if (action === "delivery") deliveries.push(init.headers["X-Codemem-Omitted"]);
+			return response(action ? { ok: true } : packs.shift());
+		});
+		const prompt = (id, text) => ({ id, role: "user", content: [{ type: "text", text }] });
+		const turn = async (...messages) => {
+			const input = { sessionID: "session-sentinel", system: [], messages };
+			const suppliedTurn = {
+				messageId: messages.at(-1).id,
+				digest: Promise.resolve("a".repeat(64)),
+			};
+			await transformV2Context(runtime, input, { suppliedTurn });
+			await drain();
+			return input.messages.map((message) => JSON.stringify(message));
+		};
+		const first = await turn(prompt("msg_1", query));
+		const second = await turn(prompt("msg_1", query), prompt("msg_2", "And the other one?"));
+		await runners.splice(0)[0].dispose();
+		return { deliveries, first, second };
+	};
+	const on = await session(true);
+	expect(on.deliveries).toEqual([undefined, "1"]);
+	// A provider can reuse its cache only while everything already sent stays the same.
+	expect(on.second[0]).toBe(on.first[0]);
+	expect(on.second[1]).toContain("Memory 3");
+	expect(on.second[1]).not.toContain("Memory 1");
+	const off = await session(false);
+	expect(off.deliveries).toEqual([undefined, undefined]);
+	expect([off.first, off.second]).toEqual([on.first, on.second]);
+});
+
 it.each(["ready", "moved", "revoked", "late-pending", "late-ready", "late-deleted"])(
 	"keeps the original training route if registration becomes %s during retrieval",
 	async (change) => {

@@ -157,6 +157,9 @@ digest of the final marked part after correction, or `none` when absent.
 On both message and system surfaces, the adapter queues delivery updates
 until the correction check finishes, even when training is off. Failed and
 unknown deliveries report `none` when training is on.
+When a later turn leaves out memories that the session already has, delivery
+also sends their IDs in `X-Codemem-Omitted`. The Viewer removes them from its
+own rendering and accepts the result only if the digest matches.
 The adapter keeps each retry's digest separate even if the ledger write finishes
 later. These headers never enter CLI arguments or model requests.
 

@@ -331,6 +331,8 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 >
 > Optional turn feedback starts off. When enabled, OpenCode 2 sends the local
 > Viewer the user message ID and a digest of the context Codemem supplied.
+> It also sends the IDs of any memories left out because the session already has
+> them, so you can still rate the new ones.
 > This identifies the turn for review without sending ratings to the model.
 > Native review clients use a [location-scoped RPC](docs/opencode-v2-contract.md#native-feedback-rpc)
 > separate from the notification queue.

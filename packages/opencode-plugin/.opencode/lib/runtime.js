@@ -1530,6 +1530,7 @@ function viewerHeaders(operation, payload, training, host, profile, registration
   if (!trainingEnabled(profile)) return headers;
   if (training?.messageId && /^[a-zA-Z0-9_-]{1,512}$/.test(training.messageId)) headers["X-Codemem-Message"] = training.messageId;
   if (training?.digest) headers["X-Codemem-Supplied"] = training.digest;
+  if (training?.digest && route?.omitted?.length) headers["X-Codemem-Omitted"] = route.omitted.join(",");
   return headers;
 }
 
@@ -1908,9 +1909,18 @@ const filterRetainedPack = (stdout, packText, retained = new Set()) => {
     text: kept.length ? text : "",
     items: kept.map(({ id, fingerprint }) => ({ id, fingerprint })),
     duplicates: items.length - kept.length,
+    omitted: items.filter((item) => !kept.includes(item)).map(({ id }) => id),
     packMetadata: "valid",
   };
 };
+
+function filterTurnPack({ surface, training }, stdout, packText, retainedItems) {
+  if (surface !== "message") return { text: packText, items: [], duplicates: 0 };
+  const filtered = filterRetainedPack(stdout, packText, retainedItems);
+  // The Viewer needs these to rebuild and verify the shortened text. The model never sees them.
+  if (training?.route) training.route.omitted = filtered.omitted;
+  return filtered;
+}
 
 const retainedMetadataGaps = (messages, sessionCache) => {
   let missingRetainedMetadata = false;
@@ -3952,9 +3962,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       );
     }
     const refilter = (retainedItems) => {
-      const filtered = context.surface === "message"
-        ? filterRetainedPack(result.stdout, packText, retainedItems)
-        : { text: packText, items: [], duplicates: 0 };
+      const filtered = filterTurnPack(context, result.stdout, packText, retainedItems);
       const text = filtered.text ? wrapInjectedContext(filtered.text) : "";
       const evaluation = surface === "message"
         ? evaluationFields(
