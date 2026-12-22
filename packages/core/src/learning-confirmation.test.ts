@@ -24,6 +24,7 @@ import type { LearningConfirmationInput } from "./learning-confirmation-store.js
 import type { PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
 import { matchesLocalRanking, readLocalCandidate } from "./learning-local-candidates.js";
+import { interpretLesson } from "./learning-meaning.js";
 import { OfflineTaskRunner } from "./learning-offline-task.js";
 import { openLearningPilotStore } from "./learning-pilot-store.js";
 import {
@@ -66,6 +67,8 @@ import { clonePromptPackAttempt, recordPromptPackArtifacts } from "./prompt-pack
 import { updateRetrievalDelivery } from "./retrieval-ledger.js";
 import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 import { MemoryStore } from "./store.js";
+
+vi.mock("./learning-meaning.js", { spy: true });
 
 const REPO = "fixture/confirmation";
 const OTHER = "fixture/unrelated";
@@ -5152,6 +5155,43 @@ it.each([
 	expect(pair.inspect()).toMatchObject({ original: { subject }, replacement: { subject } });
 	expect(pair.save("replace", pair.token())).toMatchObject({ saved: true });
 });
+
+it("lets the owner withdraw, but not recreate, a mixed pair saved by an earlier version", async () => {
+	const classify = vi.mocked(interpretLesson);
+	classify.mockReturnValue({ subject: "unknown", guidance: undefined });
+	const pair = await replacementFixture(
+		undefined,
+		undefined,
+		undefined,
+		statement(CONVENTION),
+		PREFERENCE,
+	);
+	expect(pair.save("replace", pair.token())).toMatchObject({ saved: true });
+	classify.mockReset();
+	expect(pair.inspect()).toMatchObject({
+		action: "withdraw",
+		original: { subject: "project_convention" },
+		replacement: { subject: "personal_preference" },
+	});
+	expect(pair.save("withdraw", pair.token())).toMatchObject({ saved: true });
+	expect(pair.inspect()).toBeNull();
+});
+
+it.each(["original", "replacement"] as const)(
+	"never pairs unknown wording with someone else's preference as the %s",
+	async (side) => {
+		const pair = await replacementFixture();
+		expect(pair.inspect()).toMatchObject({ action: "replace" });
+		const described = side === "original" ? EXCERPT : "Use the new wrapper.";
+		const classify = vi.mocked(interpretLesson);
+		classify.mockImplementation(({ excerpt }) => ({
+			subject: excerpt === described ? "other_preference" : "unknown",
+			guidance: undefined,
+		}));
+		expect(pair.inspect()).toBeNull();
+		classify.mockReset();
+	},
+);
 
 it.each(["replace", "withdraw"] as const)("rejects a stale owner's %s preview", async (action) => {
 	ensureLocalIdentitySwitchSchema(store.db);

@@ -1246,7 +1246,7 @@ async function chooseOriginal() {
 }
 
 it.each([
-	["personal_preference", "Your preference"],
+	["personal_preference", "Personal preference"],
 	["project_convention", "Project convention"],
 	["other_preference", "Someone else's preference"],
 	["fact", "Fact"],

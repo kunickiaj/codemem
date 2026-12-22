@@ -374,8 +374,9 @@ function validComparisons(value: unknown) {
 	);
 }
 type Role = "supports" | "opposes";
+// Confirming a passage does not prove who said it, so never call it the reader's.
 export const SUBJECT_LABELS = {
-	personal_preference: "Your preference",
+	personal_preference: "Personal preference",
 	project_convention: "Project convention",
 	other_preference: "Someone else's preference",
 	fact: "Fact",
