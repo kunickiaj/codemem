@@ -40,6 +40,10 @@ const correctionRequest = z.union([
 	correctionTarget
 		.extend({
 			revision: z.number().int().positive(),
+			audienceToken: z
+				.string()
+				.regex(/^[a-f0-9]{64}$/)
+				.optional(),
 			visibility: z.enum(["private", "shared"]),
 			body: z.string().min(1).max(65536),
 			start: z.number().int().nonnegative(),

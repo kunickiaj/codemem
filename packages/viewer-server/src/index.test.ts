@@ -2401,7 +2401,9 @@ it("loads a Feed correction and rejects partial, replayed and cross-site writes"
 	try {
 		const store = ensureStore();
 		const session = store.startSession({ cwd: "/fixture", project: "fixture" });
-		const memory_id = store.remember(session, "discovery", "Fixture", "old text");
+		const memory_id = store.remember(session, "discovery", "Fixture", "old text", 0.8, [], {
+			visibility: "shared",
+		});
 		const request = (fields: Record<string, unknown>, origin = "http://localhost") =>
 			app.request("/api/memories/correction", {
 				method: "POST",
@@ -2411,8 +2413,19 @@ it("loads a Feed correction and rejects partial, replayed and cross-site writes"
 		const read = await request({});
 		expect(read.status).toBe(200);
 		expect(read.headers.get("cache-control")).toBe("no-store");
-		const { body, revision, visibility } = (await read.json()) as Record<string, unknown>;
-		const edit = { body, revision, visibility, start: 0, end: 3, replacement: "new" };
+		const { body, revision, visibility, audience } = (await read.json()) as ReturnType<
+			typeof store.memoryCorrectionForUser
+		>;
+		expect(audience).toEqual({
+			space: null,
+			devices: 0,
+			held: true,
+			token: expect.stringMatching(/^[a-f0-9]{64}$/),
+		});
+		const draft = { body, revision, visibility, start: 0, end: 3, replacement: "new" };
+		expect((await request(draft)).status).toBe(409);
+		expect((await request({ ...draft, audienceToken: "0".repeat(64) })).status).toBe(409);
+		const edit = { ...draft, audienceToken: audience?.token };
 		expect((await request({ replacement: "new" })).status).toBe(400);
 		expect((await request(edit, "https://other.example")).status).toBe(403);
 		const saved = await request(edit);

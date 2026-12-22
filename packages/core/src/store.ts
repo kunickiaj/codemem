@@ -1980,7 +1980,7 @@ export class MemoryStore {
 	memoryCorrectionForUser(memoryId: number, edit?: MemoryCorrection) {
 		const { title, ...result } = this.db
 			.transaction(() => {
-				const current = memoryCorrection(this, memoryId, edit);
+				const current = memoryCorrection(this, memoryId, edit, this.runtimeKeyOptions.keysDir);
 				if (edit) {
 					this.assertSharedMutationAllowed(current.visibility);
 					queueVectorBackfill(this.db, { upsertMemoryIds: [memoryId], deleteMemoryIds: [] });
