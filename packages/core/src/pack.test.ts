@@ -2055,6 +2055,181 @@ describe("buildMemoryPack delta after access changes", () => {
 	});
 });
 
+// Rows are inserted oldest first, so the last entry is the newest baseline.
+function insertPackHistory(entries: { ids: number[]; tokens?: number }[]) {
+	const insert = store.db.prepare(
+		`INSERT INTO usage_events(
+			session_id, event, tokens_read, tokens_written, tokens_saved, created_at, metadata_json
+		) VALUES (NULL, 'pack', NULL, 0, 0, ?, ?)`,
+	);
+	entries.forEach((entry, index) => {
+		insert.run(
+			new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+			JSON.stringify({ pack_item_ids: entry.ids, pack_tokens: entry.tokens }),
+		);
+	});
+}
+
+function rememberFact(title: string): number {
+	return store.remember(sessionId, "feature", title, "page baseline body", 0.7);
+}
+
+// The baseline check only, in either shape, so the plan assertion judges the plan.
+const validationSql =
+	/^SELECT memory_items\.id\s+FROM json_each\(\?\) AS requested|memory_items\.active = 1 AND memory_items\.id IN \(SELECT value FROM json_each/;
+
+function buildRecordingValidations(filters?: { project: string }) {
+	const validations: { sql: string; params: unknown[]; ids: number[] }[] = [];
+	const prepare = store.db.prepare.bind(store.db);
+	const spy = vi.spyOn(store.db, "prepare").mockImplementation((sql: string) => {
+		const statement = prepare(sql);
+		if (!validationSql.test(sql)) return statement;
+		const all = statement.all.bind(statement);
+		statement.all = (...params: unknown[]) => {
+			const idsParam = params.find((param) => /^\[\d/.test(String(param)));
+			validations.push({ sql, params, ids: JSON.parse(String(idsParam)) });
+			return all(...params);
+		};
+		return statement;
+	});
+	const pack = buildMemoryPack(store, "page baseline", 10, null, filters);
+	spy.mockRestore();
+	return { pack, validations };
+}
+
+describe("buildMemoryPack delta baseline page validation", () => {
+	usePackFixture();
+
+	it.each([
+		{ invisibleRows: 0, validations: 1, available: true },
+		{ invisibleRows: 24, validations: 2, available: true },
+		{ invisibleRows: 249, validations: 11, available: true },
+		{ invisibleRows: 250, validations: 11, available: false },
+	])(
+		"runs $validations access checks with $invisibleRows newer invalid baselines",
+		({ invisibleRows, validations, available }) => {
+			const visible = rememberFact("Visible baseline");
+			insertPackHistory([
+				{ ids: [visible], tokens: 5 },
+				...Array.from({ length: invisibleRows }, (_, i) => ({ ids: [900_000 + i], tokens: 9 })),
+			]);
+
+			const result = buildRecordingValidations();
+
+			expect(result.validations).toHaveLength(validations);
+			expect(result.pack.metrics.pack_delta_available).toBe(available);
+		},
+	);
+
+	it("checks only the newest baseline's IDs when it is fully visible", () => {
+		const older = rememberFact("Older baseline");
+		const newest = rememberFact("Newest baseline");
+		insertPackHistory([
+			{ ids: [older], tokens: 1 },
+			{ ids: [newest], tokens: 2 },
+		]);
+
+		const { validations } = buildRecordingValidations();
+
+		expect(validations.map((validation) => validation.ids)).toEqual([[newest]]);
+	});
+
+	it("checks the rest of the first page together after the newest baseline fails", () => {
+		const first = rememberFact("First baseline");
+		const second = rememberFact("Second baseline");
+		insertPackHistory([
+			{ ids: [first], tokens: 1 },
+			{ ids: [second], tokens: 2 },
+			{ ids: [900_000], tokens: 3 },
+		]);
+
+		const { pack, validations } = buildRecordingValidations();
+
+		expect(validations.map((validation) => validation.ids)).toEqual([[900_000], [second, first]]);
+		expect(pack.metrics.pack_token_delta).toBe(pack.metrics.pack_tokens - 2);
+	});
+
+	it.each([
+		{ name: "without filters", filters: undefined },
+		{ name: "with a project filter", filters: { project: "test-project" } },
+	])("looks memories up by primary key on an unanalyzed database $name", ({ filters }) => {
+		const visible = rememberFact("Planned baseline");
+		store.db
+			.prepare(
+				`INSERT INTO usage_events(event, tokens_read, created_at, metadata_json)
+				 VALUES ('pack', 1, '2026-01-01T00:00:00.000Z', ?)`,
+			)
+			.run(JSON.stringify({ pack_item_ids: [visible], project: "test-project" }));
+
+		const [validation] = buildRecordingValidations(filters).validations;
+		const plan = store.db
+			.prepare(`EXPLAIN QUERY PLAN ${validation?.sql}`)
+			.all(...(validation?.params ?? [])) as { detail: string }[];
+
+		expect(plan.map((step) => step.detail)).toContain(
+			"SEARCH memory_items USING INTEGER PRIMARY KEY (rowid=?)",
+		);
+	});
+});
+
+describe("buildMemoryPack delta baseline selection", () => {
+	usePackFixture();
+
+	it("picks the newest fully visible baseline with tokens from a mixed page", () => {
+		const older = rememberFact("Older baseline");
+		const newer = rememberFact("Newer baseline");
+		const forgotten = rememberFact("Forgotten baseline");
+		store.forget(forgotten);
+		insertPackHistory([
+			{ ids: [older], tokens: 1 },
+			{ ids: [newer, newer], tokens: 2 },
+			{ ids: [older] },
+			{ ids: [older, forgotten], tokens: 3 },
+			{ ids: [], tokens: 4 },
+		]);
+
+		const { pack } = buildRecordingValidations();
+
+		expect(pack.metrics.retained_ids).toEqual([newer]);
+		expect(pack.metrics.added_ids).toEqual([older]);
+		expect(pack.metrics.removed_ids).toEqual([]);
+		expect(pack.metrics.pack_token_delta).toBe(pack.metrics.pack_tokens - 2);
+	});
+
+	it("skips a baseline naming a summary outside automatic continuity", () => {
+		const fact = rememberFact("Durable baseline fact");
+		const summary = store.remember(
+			sessionId,
+			"session_summary",
+			"Foreign baseline summary",
+			"page baseline body",
+			0.7,
+		);
+		insertPackHistory([
+			{ ids: [fact], tokens: 1 },
+			{ ids: [fact, summary], tokens: 2 },
+		]);
+
+		const pack = store.buildMemoryPack("page baseline", 10, null, undefined, null);
+
+		expect(pack.metrics.pack_delta_available).toBe(true);
+		expect(pack.metrics.removed_ids).not.toContain(summary);
+		expect(pack.metrics.pack_token_delta).toBe(pack.metrics.pack_tokens - 1);
+	});
+
+	it("rejects a baseline with more IDs than SQLite can bind as parameters", () => {
+		const visible = rememberFact("Oversized baseline");
+		insertPackHistory([
+			{ ids: [visible], tokens: 1 },
+			{ ids: Array.from({ length: 40_000 }, (_, i) => i + 1), tokens: 2 },
+		]);
+
+		const { pack } = buildRecordingValidations();
+
+		expect(pack.metrics.pack_token_delta).toBe(pack.metrics.pack_tokens - 1);
+	});
+});
+
 describe("buildMemoryPack artifact_class trace + relevance ordering", () => {
 	let tmpDir: string;
 	let store: MemoryStore;
