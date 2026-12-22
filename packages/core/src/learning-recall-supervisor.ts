@@ -62,13 +62,13 @@ export async function prepareViewerWorkflowShadow(
 		return (owner: PackDeliveryStore, { context, sessionID, attemptId, cwd }: Request) => {
 			if (owner !== store || cwd !== root || context.hostSessionId !== sessionID || signal.aborted)
 				return;
-			const evaluate = beginWorkflowAttempt(store, context, attemptId, repository);
+			const evaluate = beginWorkflowAttempt(store, context, attemptId, repository, "shadow");
 			let consumed = false;
 			return (result: RetrievalLedgerWriteOutcome, pack: PackArtifacts) => {
 				if (consumed || signal.aborted) return;
 				consumed = true;
 				if (!insertedAttempt(result, attemptId, sessionID)) return;
-				const projection = evaluate(pack, () => project(pack));
+				const projection = evaluate(pack, (retained) => project(pack, retained));
 				const candidate = projection?.candidate;
 				if (candidate?.action === "successor" && !signal.aborted) {
 					void notifyShadow(observe, {
@@ -117,7 +117,7 @@ async function prepareReplay(
 	return {
 		current: () => evidence.read(root) === facts,
 		bind({ context, attemptId }: Request) {
-			const compare = beginCheckoutComparison(store, context, attemptId);
+			const compare = beginCheckoutComparison(store, context, attemptId, "release");
 			return (pack: PackArtifacts, current: () => boolean) => {
 				const result = compare(pack, facts, current);
 				if (result) return { pack: result.candidate };
