@@ -336,6 +336,12 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > separate from the notification queue.
 > The experimental Desktop plugin adds **Review Codemem context** to your messages
 > in local sessions. Interactive training is optional and starts off.
+> **On demand** keeps review manual. **Active** offers
+> selected turns and **Intensive** offers each eligible turn above the
+> composer without moving focus. Choose **Helpful**, **Not helpful**,
+> **Correct** or **Skip**. Desktop hides the card while you switch windows
+> and checks access when you return. Starting another turn clears the card
+> and any draft correction.
 > If you already enabled it, new turns can include older memories, memories
 > from your other devices and memories shared with you. Your ratings stay
 > on this device. Rating a memory does not edit it or change anyone else's ranking.
@@ -346,9 +352,10 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > the launch checkout. Ordinary recall still works if registration fails.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
-> Active and Intensive modes suggest items inside the review panel. They
-> never open it automatically or send chat messages.
-> Active prioritizes replacements and recent memories with no query match.
+> On demand keeps review manual. Active offers feedback above the prompt on
+> selected new turns. Intensive offers one item per eligible new turn.
+> Click **Helpful**, **Not helpful**, **Correct** or **Skip**, or keep typing.
+> Feedback stays private, including ratings of shared or synced memories.
 > In the local Viewer, open **Learning → Interactive training and feedback**
 > to change the switch, undo a current rating or delete feedback from a past attempt.
 

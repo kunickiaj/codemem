@@ -28,6 +28,10 @@ export const CodememFeedback = {
 	id: "codemem.feedback",
 	methods: {
 		trainingPreferences: method(record(session), preferences),
+		suggestTurn: method(record({
+			...session, assistantId: id, sampleBinding: binding,
+			resume: record({ messageId: id, target, version }),
+		}, ["sessionId", "assistantId", "sampleBinding"]), record({ messageId: id, item })),
 		setTraining: method(record({ ...session, binding, enabled: flag, mode }, ["sessionId","binding","enabled"]), preferences),
 		listTurn: method(record({...turn,sampleBinding:binding},Object.keys(turn)), record({ targets: { type: "array", items: item },suggested:target },["targets"])),
 		rateTurn: method(

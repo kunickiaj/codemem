@@ -11,8 +11,13 @@ it("registers both shortcuts to the same session panel", () => {
 		stop = vi.fn();
 	const slot = vi.fn(() => stop);
 	const layer = vi.fn();
-	expect(registerReview({ ui: { slot, panel: { open } }, keymap: { layer } })).toBe(stop);
+	const dispose = registerReview({
+		ui: { slot, panel: { open } },
+		keymap: { layer },
+		data: { on: () => vi.fn() },
+	});
 	expect(slot.mock.calls[0][0].append).toBe("session.panel");
+	expect(slot.mock.calls[1][0].append).toBe("session.composer.top");
 	const [command] = layer.mock.calls[0][0]().commands;
 	expect(command).toMatchObject({
 		id: panelName,
@@ -21,6 +26,8 @@ it("registers both shortcuts to the same session panel", () => {
 	});
 	command.run();
 	expect(open).toHaveBeenCalledWith(panelName);
+	dispose();
+	expect(stop).toHaveBeenCalledTimes(2);
 });
 
 it("binds every displayed rating and navigation key and closes on Escape", () => {
@@ -58,4 +65,15 @@ it("keeps stored text from reordering terminal labels", () => {
 		itemIndex: 0,
 	});
 	expect(rendered).not.toMatch(/\p{Bidi_Control}/u);
+});
+
+it("distinguishes a missing-context question from an unavailable review", () => {
+	const missing = { attemptId: "a", excerpt: null };
+	const empty = content({ targets: [missing], itemIndex: 0 });
+	expect(empty).toContain("No reviewable items in this attempt.");
+	expect(empty).toContain("Was anything missing?");
+	expect(
+		content({ targets: [missing, { attemptId: "a", excerpt: "fact" }], itemIndex: 0 }),
+	).not.toContain("No reviewable items");
+	expect(content({ status: "Context unavailable." })).not.toContain("Was anything missing?");
 });

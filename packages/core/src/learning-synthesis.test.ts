@@ -15,8 +15,9 @@ import {
 } from "./learning-confirmation-maintenance.js";
 import type { LearningConfirmationInput } from "./learning-confirmation-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
-import { interpretGuidance } from "./learning-meaning.js";
+import { interpretGuidance, interpretLesson } from "./learning-meaning.js";
 import { isLearningPilotStore, openLearningPilotStore } from "./learning-pilot-store.js";
+import { readLearningReviewDetail } from "./learning-review-display.js";
 import * as reviews from "./learning-review-repository.js";
 import { beginLearningReview, confirmedLessonKey } from "./learning-review-repository.js";
 import { runLearningShadowBatch } from "./learning-shadow-worker.js";
@@ -29,6 +30,7 @@ import {
 	previewModelReconciliation,
 } from "./learning-synthesis.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 import { MemoryStore } from "./store.js";
 
 const REPO = "fixture/synthesis";
@@ -53,6 +55,8 @@ it.each([
 	[PERSONAL, "personal", "progress_detail", "brief"],
 	[LOCAL, "project", "progress_detail", "brief"],
 	[EXCEPTION, "project", "progress_detail", "detailed"],
+	["I prefer short API timeouts.", "personal", "api_timeout", "short"],
+	["In this repo, use long API timeouts.", "project", "api_timeout", "long"],
 	["For this project, run focused tests first.", "project", "test_order", "targeted"],
 	["Across all my projects, start with all tests.", "personal", "test_order", "full"],
 	[
@@ -89,6 +93,7 @@ beforeEach(() => {
 	vi.setSystemTime(new Date(CLOCK));
 });
 afterEach(() => {
+	vi.unstubAllEnvs();
 	vi.useRealTimers();
 	if (store?.db.open) store.close();
 	store = undefined;
@@ -121,20 +126,29 @@ function fixture(mode: "pilot" | "disk" | "ordinary memory") {
 	return store;
 }
 
-function session(store: MemoryStore) {
+function session(store: MemoryStore, repository = REPO) {
 	return Number(
 		store.db
 			.prepare("INSERT INTO sessions(started_at, metadata_json) VALUES (?,?)")
-			.run(CLOCK, JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: REPO })).lastInsertRowid,
+			.run(CLOCK, JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repository }))
+			.lastInsertRowid,
 	);
 }
 
 function confirm(
 	store: MemoryStore,
 	text: string,
-	options: { branch?: string; sessionId?: number; validUntil?: string; suffix?: string },
+	options: {
+		branch?: string;
+		sessionId?: number;
+		validUntil?: string;
+		suffix?: string;
+		prefix?: string;
+		repository?: string;
+	},
 ) {
-	const sessionId = options.sessionId ?? session(store);
+	const { repository = REPO, prefix = "" } = options;
+	const sessionId = options.sessionId ?? session(store, repository);
 	const ordinal = store.db
 		.prepare("SELECT count(*) FROM project_learning_confirmations")
 		.pluck()
@@ -143,7 +157,7 @@ function confirm(
 		sessionId,
 		"decision",
 		`Fixture ${ordinal}`,
-		`${text} ${options.suffix ?? `Note ${ordinal}.`}`,
+		`${prefix}${text}${options.suffix ?? ""}`,
 		0.8,
 		[],
 		{ actor_id: store.actorId, visibility: "private" },
@@ -152,16 +166,17 @@ function confirm(
 	const item = store.get(id);
 	if (!item?.import_key) throw new Error("Missing source");
 	const input: LearningConfirmationInput = {
-		repositoryIdentity: REPO,
+		repositoryIdentity: repository,
 		memoryId: id,
 		memoryRev: item.rev,
 		field: "body_text",
-		start: 0,
-		end: text.length,
+		start: prefix.length,
+		end: prefix.length + text.length,
 		expectedExcerpt: text,
 		kind: "explicit_request",
 		applicability: {
 			...SCOPE,
+			projectKey: repository,
 			branch: options.branch ?? null,
 			validUntil: options.validUntil ?? null,
 		},
@@ -178,13 +193,14 @@ async function passage(
 	options: Parameters<typeof confirm>[2] = {},
 ) {
 	const item = confirm(store, text, options);
+	const repository = options.repository ?? REPO;
 	const pilot = isLearningPilotStore(store);
 	const batch = await runLearningShadowBatch(store, {
 		enabled: true,
-		repositoryIdentity: REPO,
+		repositoryIdentity: repository,
 		confirmedReceiptsOnly: true,
 		confirmedExtraction: pilot ? () => "record" : undefined,
-		...learningConfirmationAdapter(store, REPO).worker,
+		...learningConfirmationAdapter(store, repository).worker,
 	});
 	expect(batch.coverage.recorded).toBe(1);
 	const displayRevision = store.db
@@ -195,12 +211,14 @@ async function passage(
 		.get();
 	if (typeof displayRevision !== "string") throw new Error("Missing display");
 	if (pilot) {
-		expect(beginLearningReview(store, REPO).getCurrent(displayRevision)?.channel).toBe("shadow");
+		expect(beginLearningReview(store, repository).getCurrent(displayRevision)?.channel).toBe(
+			"shadow",
+		);
 		return { ...item, displayRevision };
 	}
 	// The disk receipt worker creates a review. Register a separate shadow display
 	// from its proven dependency without starting supervised extraction.
-	const review = beginLearningReview(store, REPO);
+	const review = beginLearningReview(store, repository);
 	const dependencies = review.getCurrent(displayRevision)?.dependencies;
 	const claim = dependencies?.[0];
 	if (!dependencies || !claim) throw new Error("Missing confirmed claim");
@@ -327,7 +345,7 @@ it("keeps the confirmed scope and all opposing evidence when reordering a compar
 it("withholds a one-off limit outside the selected passage before comparison", async () => {
 	const store = fixture("pilot");
 	const a = await passage(store, PERSONAL);
-	const b = await passage(store, LOCAL, { suffix: "For this task only." });
+	const b = await passage(store, LOCAL, { suffix: " For this task only." });
 	const ids = [a.displayRevision, b.displayRevision];
 	const provider = vi.fn(async () => '{"choices":null}');
 	expect(await previewModelReconciliation(store, REPO, ids, provider)).toBeNull();
@@ -415,6 +433,163 @@ it("compares only live windows, broadest first", async () => {
 	expect(previewLearningSynthesis(store, REPO, ids)).toBeNull();
 });
 
+it("keeps a preference personal even when its conditions name a project", async () => {
+	const store = fixture("pilot");
+	const other = "fixture/other";
+	const a = await passage(store, "In this repo, I prefer brief progress updates.");
+	const b = await passage(store, LOCAL);
+	const c = await passage(store, "I prefer detailed progress updates.", { repository: other });
+	const d = await passage(store, LOCAL, { repository: other });
+	const first = [a.displayRevision, b.displayRevision];
+	const second = [c.displayRevision, d.displayRevision];
+	expect(previewAutomaticReconciliation(store, REPO, first)).toMatchObject({
+		anchor: { subject: "personal_preference", scope: { projectKey: REPO } },
+		comparisons: [{ subject: "project_convention", relation: "project_support" }],
+	});
+	expect(previewAutomaticReconciliation(store, other, second)).toMatchObject({
+		anchor: { subject: "personal_preference", scope: { projectKey: other } },
+		comparisons: [{ subject: "project_convention", relation: "possible_project_exception" }],
+	});
+	for (const repository of [REPO, other]) {
+		expect(
+			previewAutomaticReconciliation(store, repository, [a.displayRevision, d.displayRevision]),
+		).toBeNull();
+	}
+});
+
+it("does not reuse one speaker's confirmed preference under a different identity", async () => {
+	vi.stubEnv("CODEMEM_ACTOR_ID", "fixture-first");
+	const first = fixture("pilot");
+	const a = await passage(first, "I prefer brief status updates.");
+	const b = await passage(first, LOCAL);
+	const ids = [a.displayRevision, b.displayRevision];
+	expect(previewAutomaticReconciliation(first, REPO, ids)?.comparisons[0]?.relation).toBe(
+		"project_support",
+	);
+	vi.stubEnv("CODEMEM_ACTOR_ID", "fixture-second");
+	try {
+		expect(() => previewAutomaticReconciliation(first, REPO, ids)).toThrow(
+			SemanticIdentityChangedError,
+		);
+	} finally {
+		first.close();
+	}
+	const second = fixture("pilot");
+	const c = await passage(second, "I prefer detailed status updates.");
+	const d = await passage(second, LOCAL);
+	expect(previewAutomaticReconciliation(second, REPO, ids)).toBeNull();
+	expect(
+		previewAutomaticReconciliation(second, REPO, [c.displayRevision, d.displayRevision])
+			?.comparisons[0]?.relation,
+	).toBe("possible_project_exception");
+});
+
+it.each([
+	{ prefix: "Alex wrote the following. ", suffix: "" },
+	{ prefix: "", suffix: " That is what Alex said." },
+	{ prefix: "", suffix: " Only while debugging." },
+])("requires a standalone personal statement: %j", async (surrounding) => {
+	const store = fixture("pilot");
+	const a = await passage(store, "I prefer brief progress updates.", surrounding);
+	const b = await passage(store, LOCAL);
+	expect(readLearningReviewDetail(store, REPO, a.displayRevision)?.claims[0]?.subject).toBe(
+		"unknown",
+	);
+	expect(
+		previewAutomaticReconciliation(store, REPO, [a.displayRevision, b.displayRevision]),
+	).toBeNull();
+});
+
+it("retains a complete project instruction between separate sentences", async () => {
+	const store = fixture("pilot");
+	const a = await passage(store, LOCAL, { prefix: "Context. ", suffix: " More context." });
+	expect(readLearningReviewDetail(store, REPO, a.displayRevision)?.claims[0]?.subject).toBe(
+		"project_convention",
+	);
+});
+
+it.each([".", " ", "\n"])("retains project guidance before %j", (suffix) => {
+	const excerpt = LOCAL.slice(0, -1);
+	expect(
+		interpretLesson(
+			{ excerpt, start: 0, end: excerpt.length },
+			{
+				field: excerpt + suffix,
+				repository: REPO,
+				confirmedScope: SCOPE,
+			},
+		).subject,
+	).toBe("project_convention");
+});
+
+it("compares unfamiliar wording offline without adopting the annotated intent", async () => {
+	const store = fixture("pilot");
+	const a = await passage(store, "Keep updates punchy.");
+	const b = await passage(store, "Avoid long progress reports.");
+	const labels = [a, b].map(({ displayRevision, eventId }, i) => ({
+		displayRevision,
+		eventId,
+		intent: i === 0 ? "personal" : "project",
+		decision: "detail",
+		alternative: "short",
+	}));
+	const result = previewGuidanceReconciliation(store, REPO, labels);
+	expect(result).toMatchObject({
+		anchor: { subject: "unknown", intent: undefined },
+		comparisons: [{ subject: "unknown", intent: undefined, relation: "reinforcement" }],
+	});
+	expect(
+		previewAutomaticReconciliation(store, REPO, [a.displayRevision, b.displayRevision]),
+	).toBeNull();
+});
+
+it.each([
+	["José prefers tabs.", "other_preference", ""],
+	["Alex Smith prefers tabs.", "other_preference", ""],
+	["Alex prefers short API timeouts.", "other_preference", ""],
+	["My teammate Alex prefers tabs.", "other_preference", ""],
+	["Our teammate prefers brief progress updates.", "other_preference", ""],
+	["@alex prefers brief progress updates.", "other_preference", ""],
+	["My teammate Alex prefers short API timeouts.", "other_preference", ""],
+	["Nobody prefers short API timeouts.", "unknown", ""],
+	["My teammate prefers detailed status reports.", "other_preference", ""],
+	["The API timeout is 30 seconds.", "fact", ""],
+	["This repo uses pnpm as its package manager.", "fact", ""],
+	["The user prefers brief progress updates.", "unknown", ""],
+	["I prefer brief progress updates.", "unknown", "Alex said: "],
+	[LOCAL, "unknown", "Their suggestion: "],
+	["In this repo on branch Release, give brief progress updates.", "unknown", ""],
+])(
+	"keeps %s as review evidence without assigning it as guidance",
+	async (text, subject, prefix) => {
+		const store = fixture("pilot");
+		const a = await passage(store, text, { prefix });
+		const b = await passage(store, PERSONAL);
+		const ids = [a.displayRevision, b.displayRevision];
+		const detail = readLearningReviewDetail(store, REPO, a.displayRevision);
+		expect(detail?.claims).toMatchObject([{ subject, source: { excerpt: text } }]);
+		expect(previewLearningSynthesis(store, REPO, ids)).toBeNull();
+		expect(previewAutomaticReconciliation(store, REPO, ids)).toBeNull();
+		const labels = [a, b].map(({ displayRevision, eventId }) => ({
+			displayRevision,
+			eventId,
+			intent: "personal",
+			decision: "detail",
+			alternative: "short",
+		}));
+		const comparison = previewGuidanceReconciliation(store, REPO, labels);
+		if (subject === "unknown") {
+			expect(comparison?.anchor).toMatchObject({ subject: "unknown", intent: undefined });
+			expect(comparison?.comparisons[0]?.intent).toBe("personal");
+			return;
+		}
+		expect(comparison).toBeNull();
+		const provider = vi.fn(async () => "{}");
+		expect(await previewModelReconciliation(store, REPO, ids, provider)).toBeNull();
+		expect(provider).not.toHaveBeenCalled();
+	},
+);
+
 it("binds human judgements to current events without accepting scope edits", async () => {
 	const store = fixture("pilot");
 	const a = await passage(store, PERSONAL);
@@ -424,12 +599,17 @@ it("binds human judgements to current events without accepting scope edits", asy
 		displayRevision,
 		decision: "detail",
 		alternative: "short",
-		intent: "project",
+		intent: displayRevision === a.displayRevision ? "personal" : "project",
 	}));
 	expect(previewGuidanceReconciliation(store, REPO, labels)?.comparisons[0]?.relation).toBe(
-		"reinforcement",
+		"project_support",
 	);
-	for (const change of [{ eventId: a.eventId }, { scope: {} }, { decision: "order" }]) {
+	for (const change of [
+		{ eventId: a.eventId },
+		{ scope: {} },
+		{ decision: "order" },
+		{ intent: "personal" },
+	]) {
 		expect(
 			previewGuidanceReconciliation(store, REPO, [labels[0], { ...labels[1], ...change }]),
 		).toBeNull();

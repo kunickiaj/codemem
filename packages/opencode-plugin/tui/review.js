@@ -1,8 +1,8 @@
 import { CodememFeedback } from "../rpc.js";
 
 export const panelName = "codemem.review";
-const locationOf = (ctx) => ctx.location ?? ctx.data.location.default();
-const users = (ctx, id) =>
+export const locationOf = (ctx) => ctx.location ?? ctx.data.location.default();
+export const users = (ctx, id) =>
 	ctx.data.session.message
 		.list(id)
 		.filter((message) => message.type === "user" && message.id?.trim());
@@ -23,27 +23,20 @@ export function choices(item) {
 	return actions;
 }
 
-export function createReview(ctx, sessionId, publish) {
+export function feedbackScope(ctx, sessionId, active) {
 	const location = { ...locationOf(ctx) };
 	const client = ctx.client.rpc(CodememFeedback);
 	const lifetime = new AbortController();
 	const current = () => {
-		const panel = ctx.ui.panel.current();
 		const here = locationOf(ctx);
 		return (
 			!lifetime.signal.aborted &&
-			panel?.name === panelName &&
-			panel.sessionID === sessionId &&
+			active() &&
 			!!location.directory &&
 			here?.directory === location.directory &&
 			here.workspaceID === location.workspaceID
 		);
 	};
-	let state = {};
-	function show(next) {
-		state = next;
-		publish(next);
-	}
 	async function call(method, input = {}) {
 		if (!current()) throw new Error();
 		const result = await client[method](
@@ -56,10 +49,23 @@ export function createReview(ctx, sessionId, publish) {
 		if (!current() || !result || result.unavailable) throw new Error();
 		return result;
 	}
-	const api = { ctx, sessionId, call, current, show, read: () => state };
+	return { ctx, sessionId, call, current, dispose: () => lifetime.abort() };
+}
+
+export function createReview(ctx, sessionId, publish) {
+	const scope = feedbackScope(ctx, sessionId, () => {
+		const panel = ctx.ui.panel.current();
+		return panel?.name === panelName && panel.sessionID === sessionId;
+	});
+	let state = {};
+	function show(next) {
+		state = next;
+		publish(next);
+	}
+	const api = { ...scope, show, read: () => state };
 	return {
 		start: () => load(api, {}),
-		dispose: () => lifetime.abort(),
+		dispose: scope.dispose,
 		press: (key) => press(api, key),
 	};
 }
@@ -73,7 +79,10 @@ function listInput(messageId, preference, change) {
 	if (change || !["active", "intensive"].includes(preference.mode)) return { messageId };
 	return { messageId, sampleBinding: preference.binding };
 }
-async function load(api, { messageId, change, toggle, mode }) {
+async function load(
+	api,
+	{ messageId = undefined, change = undefined, toggle = undefined, mode = undefined },
+) {
 	const { ctx, sessionId, call, current, show } = api;
 	show({ busy: true, status: "Loading context…" });
 	try {

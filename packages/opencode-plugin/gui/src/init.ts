@@ -51,6 +51,15 @@ function localSession(ctx: WindowContext, sessionId: string) {
 	return route.directory;
 }
 
+async function request(ctx: WindowContext, directory: string, method: string, input: object) {
+	const response = await ctx.services.Server.RpcAsync("codemem.feedback", method, input, {
+		server: "local",
+		directory,
+		timeout: 5,
+	});
+	if (response.ok) return response.json?.output ?? response.json;
+}
+
 function reviewState(ctx: WindowContext) {
 	const changed = ctx.CreateSignal();
 	const editor = ctx.CreateEditor();
@@ -70,13 +79,8 @@ function reviewState(ctx: WindowContext) {
 		const input = method.endsWith("Turn")
 			? { sessionId, messageId, ...fields }
 			: { sessionId, ...fields };
-		const response = await ctx.services.Server.RpcAsync("codemem.feedback", method, input, {
-			server: "local",
-			directory,
-			timeout: 5,
-		});
-		if (!valid(review) || !response.ok) return;
-		return response.json?.output ?? response.json;
+		const output = await request(ctx, directory, method, input);
+		if (valid(review)) return output;
 	}
 
 	return { editor, changed, valid, replace, rpc, current: () => current };
@@ -209,6 +213,7 @@ function createReview(ctx: WindowContext) {
 	return {
 		render: panel(state, load, rate, move),
 		load,
+		isOpen: () => !!current(),
 		clear: (sessionId?: string) => {
 			if (current() && (!sessionId || current()?.turn.sessionId === sessionId)) replace();
 		},
@@ -318,14 +323,330 @@ function card(
 	]);
 }
 
+type Step = { sessionId: string; assistantId: string; directory: string };
+type Offer = {
+	turn: Turn;
+	item: Target;
+	assistantId: string;
+	binding: string;
+	correcting?: boolean;
+	status?: "saving" | "hidden";
+	unconfirmed?: boolean;
+	error?: string;
+};
+type Choice = "useful" | "irrelevant" | "wrong" | "skip" | "correct" | "check";
+
+function inlineCard(offer: Offer, editor: Editor, act: (action: Choice) => void) {
+	const { item, correcting, status } = offer;
+	if (status === "hidden") return null;
+	if (status === "saving") return ui.text("Saving feedback…");
+	if (offer.unconfirmed)
+		return ui.col({ gap: 6 }, [
+			ui.text("Couldn’t confirm feedback. Check before trying again.", { wrap: true }),
+			ui.row({ wrap: true, gap: 6 }, [
+				ui.button({ text: "Check feedback", onPress: () => act("check") }),
+				ui.button({ text: "Skip", variant: "ghost", onPress: () => act("skip") }),
+			]),
+		]);
+	return ui.col({ gap: 6, w: "full" }, [
+		ui.text(
+			item.replacement
+				? "Was this Codemem replacement helpful?"
+				: "Was this Codemem context helpful?",
+			{ wrap: true },
+		),
+		ui.text(item.excerpt ?? "", { wrap: true, maxLines: 3 }),
+		correcting &&
+			ui.field({
+				editor,
+				label: "Correction",
+				placeholder: "What should this say?",
+				multiline: true,
+			}),
+		offer.error && ui.text(offer.error, { wrap: true }),
+		ui.row({ wrap: true, gap: 6 }, [
+			!correcting && ui.button({ text: "Helpful", onPress: () => act("useful") }),
+			!correcting && ui.button({ text: "Not helpful", onPress: () => act("irrelevant") }),
+			correcting
+				? ui.button({ text: "Save correction", onPress: () => act("wrong") })
+				: ui.button({ text: "Correct", onPress: () => act("correct") }),
+			ui.button({ text: "Skip", variant: "ghost", onPress: () => act("skip") }),
+		]),
+		ui.text("Feedback stays on this device.", { wrap: true }),
+	]);
+}
+
+function inlineState(ctx: WindowContext, manual: ReturnType<typeof createReview>) {
+	const changed = ctx.CreateSignal();
+	const editor = ctx.CreateEditor("");
+	editor.SetText("");
+	const state: {
+		focused: boolean;
+		focus: number;
+		step?: Step;
+		deferred?: Step;
+		pending?: Step;
+		offer?: Offer;
+		last?: string;
+	} = {
+		focused: true,
+		focus: 0,
+	};
+	function clear() {
+		state.step = undefined;
+		state.deferred = undefined;
+		state.pending = undefined;
+		state.offer = undefined;
+		editor.SetText("");
+		changed.Fire();
+	}
+	function active({ sessionId, directory }: Pick<Turn, "sessionId" | "directory">) {
+		return state.focused && !manual.isOpen() && localSession(ctx, sessionId) === directory;
+	}
+	return { ctx, editor, changed, state, clear, active };
+}
+
+type Inline = ReturnType<typeof inlineState>;
+
+async function suggest(inline: Inline, candidate: Step) {
+	const { ctx, state, active, changed } = inline;
+	const { sessionId, assistantId, directory } = candidate;
+	if (state.last === assistantId) return;
+	if (!state.focused) {
+		state.deferred = candidate;
+		return;
+	}
+	if (!active(candidate)) return;
+	state.last = assistantId;
+	state.pending = candidate;
+	try {
+		const pref = await request(ctx, directory, "trainingPreferences", { sessionId });
+		if (state.pending !== candidate || !isPreference(pref) || !pref.enabled) return;
+		if (pref.mode !== "active" && pref.mode !== "intensive") return;
+		if (!active(candidate)) {
+			state.last = undefined;
+			state.deferred = candidate;
+			return;
+		}
+		const focus = state.focus;
+		const result = await request(ctx, directory, "suggestTurn", {
+			sessionId,
+			assistantId,
+			sampleBinding: pref.binding,
+		});
+		if (state.pending !== candidate || !result?.messageId || !result.item?.excerpt) return;
+		state.offer = {
+			assistantId,
+			binding: pref.binding,
+			turn: { sessionId, directory, messageId: result.messageId },
+			item: result.item,
+		};
+		if (focus !== state.focus || !active(candidate)) return suspend(inline);
+		changed.Fire();
+	} catch {
+		// An unavailable suggestion must not interrupt the conversation.
+	} finally {
+		if (state.pending === candidate) state.pending = undefined;
+	}
+}
+
+function suspend(inline: Inline) {
+	const { state, changed } = inline;
+	const offer = state.offer;
+	if (!offer || offer.status === "saving") return;
+	state.offer = { ...offer, item: { ...offer.item, excerpt: null }, status: "hidden" };
+	changed.Fire();
+	if (state.focused) return restore(inline, state.offer);
+}
+
+function matchesOffer(previous: Offer, result?: { messageId: string; item: Target }) {
+	const item = result?.item;
+	return (
+		result?.messageId === previous.turn.messageId &&
+		!!item?.excerpt &&
+		item.target === previous.item.target &&
+		item.version === previous.item.version &&
+		item.attemptId === previous.item.attemptId &&
+		!item.rating
+	);
+}
+
+async function restore(inline: Inline, previous: Offer) {
+	const { ctx, state, active, changed, clear } = inline;
+	if (!active(previous.turn)) return clear();
+	const { sessionId, directory, messageId } = previous.turn;
+	const { target, version } = previous.item;
+	const hidden: Offer = { ...previous, status: "hidden" };
+	const current = () => state.offer === hidden && active(previous.turn);
+	function unavailable() {
+		if (state.offer === hidden && hidden.unconfirmed) failed(inline, hidden);
+	}
+	state.offer = hidden;
+	changed.Fire();
+	try {
+		const result = await request(ctx, directory, "suggestTurn", {
+			sessionId,
+			assistantId: previous.assistantId,
+			sampleBinding: previous.binding,
+			resume: { messageId, target, version },
+		});
+		if (!current()) return;
+		if (!result?.item) return unavailable();
+		if (!matchesOffer(previous, result)) return;
+		const pref = await request(ctx, directory, "trainingPreferences", { sessionId });
+		if (!current()) return;
+		if (!isPreference(pref)) return unavailable();
+		if (
+			!pref?.enabled ||
+			pref.binding !== previous.binding ||
+			!["active", "intensive"].includes(pref.mode)
+		)
+			return;
+		state.offer = {
+			...previous,
+			item: result.item,
+			status: undefined,
+			unconfirmed: false,
+			error: undefined,
+		};
+		changed.Fire();
+	} catch {
+		unavailable();
+	} finally {
+		if (state.offer === hidden) clear();
+	}
+}
+
+function failed({ state, changed }: Inline, current: Offer) {
+	state.offer = {
+		...current,
+		item: { ...current.item, excerpt: null },
+		status: undefined,
+		unconfirmed: true,
+	};
+	changed.Fire();
+}
+
+async function act(inline: Inline, current: Offer, action: Choice) {
+	const { ctx, state, active, clear, editor, changed } = inline;
+	if (current !== state.offer || !active(current.turn)) return;
+	if (action === "skip") return clear();
+	if (action === "check") return restore(inline, current);
+	if (current.status) return;
+	if (action === "correct") {
+		state.offer = { ...current, correcting: true };
+		changed.Fire();
+		return;
+	}
+	const correction = action === "wrong" ? editor.Text().trim() : "";
+	if (action === "wrong" && (!correction || correction.length > 2000)) {
+		current.error = "Enter a correction of 1 to 2,000 characters.";
+		changed.Fire();
+		return;
+	}
+	const { directory, sessionId, messageId } = current.turn;
+	const { target, version } = current.item;
+	const saving: Offer = { ...current, item: { ...current.item, excerpt: null }, status: "saving" };
+	state.offer = saving;
+	changed.Fire();
+	const result = await request(ctx, directory, "rateTurn", {
+		sessionId,
+		messageId,
+		target,
+		version,
+		action,
+		correction: correction || undefined,
+	}).catch(() => undefined);
+	if (state.offer !== saving) return;
+	if (result?.saved) return clear();
+	failed(inline, saving);
+}
+
+function watchTurns(inline: Inline) {
+	const { ctx, state, clear } = inline;
+	type TurnEvent = ServerEvent<{ sessionID: string; assistantMessageID?: string }>;
+	function receive({ type, data }: TurnEvent) {
+		const sessionId = data?.sessionID;
+		if (!sessionId) return;
+		const directory = localSession(ctx, sessionId);
+		if (!directory) return;
+		if (
+			type === "session.execution.started" ||
+			type === "session.execution.failed" ||
+			type === "session.execution.interrupted" ||
+			type === "session.deleted"
+		)
+			return clear();
+		if (type === "session.step.ended" && data.assistantMessageID) {
+			state.step = { sessionId, directory, assistantId: data.assistantMessageID };
+		}
+		const candidate = state.step;
+		if (
+			type !== "session.execution.succeeded" ||
+			candidate?.sessionId !== sessionId ||
+			candidate.directory !== directory
+		)
+			return;
+		state.step = undefined;
+		return suggest(inline, candidate);
+	}
+	for (const prefix of ["session.step.ended", "session.execution.", "session.deleted"]) {
+		ctx.services.Server.OnEvent<TurnEvent["data"]>(prefix, { server: "local" }).Connect(receive);
+	}
+}
+
+function inlineReview(ctx: WindowContext, manual: ReturnType<typeof createReview>) {
+	const inline = inlineState(ctx, manual);
+	const { editor, state, active, clear } = inline;
+	watchTurns(inline);
+	ctx.AddSlot({
+		id: "suggestion",
+		at: "composer.before",
+		render: (_, props) => {
+			const current = state.offer;
+			if (
+				!current ||
+				props.draft ||
+				current.turn.sessionId !== props.sessionId ||
+				(props.directory && props.directory !== current.turn.directory) ||
+				!active(current.turn)
+			)
+				return null;
+			return inlineCard(current, editor, (action) => act(inline, current, action));
+		},
+	});
+	return {
+		clear,
+		focus: (value: boolean) => {
+			if (state.focused === value) return;
+			state.focused = value;
+			state.focus++;
+			if (state.offer?.status === "saving") return;
+			if (!value) return suspend(inline);
+			if (state.offer) return restore(inline, state.offer);
+			const candidate = state.deferred;
+			state.deferred = undefined;
+			if (candidate) return suggest(inline, candidate);
+		},
+	};
+}
+
 export default plugin.defineWindow((ctx) => {
 	const review = createReview(ctx);
+	const inline = inlineReview(ctx, review);
 	const { App, Layout } = ctx.services;
-	App.RouteChanged.Connect(() => review.clear());
+	App.RouteChanged.Connect(() => {
+		inline.clear();
+		review.clear();
+	});
 	ctx.FocusChanged.Connect((focused) => {
 		if (!focused) review.clear();
+		return inline.focus(focused);
 	});
-	ctx.Disposing.Connect(() => review.clear());
+	ctx.Disposing.Connect(() => {
+		inline.clear();
+		review.clear();
+	});
 	ctx.AddPanel({
 		id: "context",
 		title: "Review Codemem context",
@@ -346,9 +667,11 @@ export default plugin.defineWindow((ctx) => {
 			if (!directory) return null;
 			return ui.button({
 				text: "Review Codemem context",
+				icon: "brain",
 				variant: "ghost",
 				onPress: () => {
 					if (localSession(ctx, sessionId) !== directory) return;
+					inline.clear();
 					Layout.OpenPanel("context", { sessionId });
 					task.defer(() => Layout.Focus("refresh"));
 					return review.load({ sessionId, messageId, directory });

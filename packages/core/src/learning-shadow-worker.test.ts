@@ -359,6 +359,22 @@ it("withholds one-off, uncertain and conflicting acts even if the model would pr
 	expect(claims()).toEqual([]);
 });
 
+it.each([
+	"My teammate Alex prefers short API timeouts.",
+	"The service timeout is 30 seconds.",
+	"Alex prefers short API timeouts.",
+	"José prefers tabs.",
+	"Alex Smith prefers tabs.",
+	"My teammate Alex prefers tabs.",
+	"Our teammate prefers brief progress updates.",
+])("does not extract a project instruction from a description: %s", async (text) => {
+	add(text);
+	const extract = vi.fn(async () => JSON.stringify({ lesson: { excerpt: text } }));
+	await run(extraction(extract));
+	expect(extract).not.toHaveBeenCalled();
+	expect(claims()).toEqual([]);
+});
+
 it.each([null, { excerpt: "Run the full suite first." }])(
 	"skips abstentions and missing conditions: %j",
 	async (lesson) => {

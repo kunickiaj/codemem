@@ -45,11 +45,25 @@ choose **Review Codemem context** on your own message. Interactive training star
 off. Turning it on enables review of future turns across projects on this
 device. **Skip** moves on without a rating. **Undo** removes the current rating.
 
+On demand keeps review manual. In Active or Intensive mode, Desktop can show
+one item above the composer after a new turn without interrupting typing.
+Choose **Helpful**, **Not helpful**, **Correct** to enter a private correction,
+or **Skip**. When you switch windows, Desktop hides the card. It checks access
+again before restoring a draft or showing the latest background turn.
+Starting another turn or changing sessions clears the card and draft.
+If a save is uncertain, use **Check feedback** before trying again.
+
 In the OpenCode 2.6.4 TUI, run `/codemem-review` or choose **Review Codemem
 context** in the command palette. Use ← and → for turns, `j` and `k` for items,
 and `Esc` to close. Press `c` to add a local correction before you rate an
 item. Press `z` to undo a rating. Press `s` to skip without grading or close
-the panel on the last item.
+the panel on the last item. On demand keeps review manual. Active suggests
+one item above the prompt on selected new turns. Intensive offers one on
+each eligible new turn. Click **Helpful**, **Not
+helpful**, **Correct** (enter a private correction) or **Skip**. You can
+keep typing without responding. If the excerpt won't fit, open
+`/codemem-review` to read it before rating. This includes shared and synced memories
+you can read. Your ratings stay on this device.
 
 Both clients report that Codemem found no memories only when retrieval
 confirmed an empty result for that attempt. If review data is unavailable,
@@ -61,7 +75,7 @@ On demand, Active and Intensive. Switching between these modes keeps earlier
 turns available for review. Active prioritizes
 replacements and recent fallback items without a query match. It also
 samples one in sixteen ordinary turns. Intensive suggests
-an item on each eligible turn you open. Only the first panel to request a
+an item on each eligible turn. Only the first client to request a
 suggestion receives it, even if you skip the item.
 
 ## Troubleshooting and rollback
