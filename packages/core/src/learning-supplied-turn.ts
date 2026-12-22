@@ -20,8 +20,9 @@ function digest(text: string) {
 	return createHash("sha256").update(text).digest("hex");
 }
 
+// The plugin hands off the pack unchanged, including the line break after an empty last section.
 function contextDigest(text: string) {
-	return digest(`[codemem context]\n${text.trim()}`);
+	return digest(`[codemem context]\n${text}`);
 }
 
 function bodySeparator(memory: NonNullable<ReturnType<Read["feedbackMemory"]>>) {

@@ -65,6 +65,7 @@ function trainingViewer(root: string) {
 	};
 	const app = packTransportRoutes(() => store, { authority, turnHost });
 	const digests = new Map<string, string>();
+	const packs = new Map<string, string | undefined>();
 	const post = async (path: string, body: object, headers: Record<string, string>) => {
 		const response = await app.request(path, {
 			method: "POST",
@@ -78,7 +79,7 @@ function trainingViewer(root: string) {
 	};
 	const target = { db_path: store.dbPath, identity_target: buildViewerIdentityTarget() };
 	const message = { "X-Codemem-Message": "msg_training" };
-	async function fresh(extra: Record<string, string> = {}, cwd = root) {
+	async function fresh(extra: Record<string, string> = {}, cwd = root, budget?: number) {
 		const request = payload();
 		const result = await post(
 			"/api/pack",
@@ -86,15 +87,17 @@ function trainingViewer(root: string) {
 				...request,
 				cwd,
 				project: "fixture",
+				token_budget: budget,
 				attempt: { ...request.attempt, request_id: randomUUID() },
 			},
 			{ ...message, ...extra },
 		);
 		const id = request.attempt.attempt_id;
+		packs.set(id, result.pack_text);
 		if (result.pack_text)
 			digests.set(
 				id,
-				createHash("sha256").update(`[codemem context]\n${result.pack_text.trim()}`).digest("hex"),
+				createHash("sha256").update(`[codemem context]\n${result.pack_text}`).digest("hex"),
 			);
 		return id;
 	}
@@ -137,7 +140,7 @@ function trainingViewer(root: string) {
 			.prepare("SELECT attempt_id FROM local_training_feedback WHERE claim_json IS NULL")
 			.pluck()
 			.all();
-	return { lifetime, turnHost, fresh, clone, finish, captured };
+	return { lifetime, turnHost, fresh, clone, finish, captured, packs };
 }
 
 it("confirms only the launch checkout for native feedback without returning its path", async () => {
@@ -195,6 +198,31 @@ it("binds missing context to the fresh and reused user turn only on the local li
 		lifetime.abort();
 		await finish(pending);
 		expect(captured()).toHaveLength(3);
+	} finally {
+		lifetime.abort();
+	}
+});
+
+it("saves rateable memories when the pack ends with an empty section", async () => {
+	using directory = mkdtempDisposableSync(join(tmpdir(), "training-viewer-"));
+	const root = realpathSync(directory.path);
+	execFileSync("git", ["init", "-q", root]);
+	const { lifetime, turnHost, fresh, finish, packs } = trainingViewer(root);
+	try {
+		store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
+		await turnHost.refresh();
+		const session = store.startSession({ cwd: root, project: "fixture" });
+		store.remember(session, "decision", "Recall candidate", "Recall candidate details. ".repeat(8));
+		// The budget fits the memory under Timeline, but not again under Observations.
+		const id = await fresh({}, root, 100);
+		expect(packs.get(id)).toMatch(/## Observations\n$/);
+		await finish(id);
+		expect(
+			store.db
+				.prepare("SELECT attempt_id FROM local_training_feedback WHERE claim_json IS NOT NULL")
+				.pluck()
+				.all(),
+		).toEqual([id]);
 	} finally {
 		lifetime.abort();
 	}
