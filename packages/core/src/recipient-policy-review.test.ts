@@ -8,6 +8,9 @@ import {
 	listLegacyRecipientPolicyProjections,
 } from "./legacy-recipient-policy-projection.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { createProjectReaders } from "./project-inventory-worker.js";
+import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import { listProjectSplitReviewItems } from "./project-split-review.js";
 import { deterministicPolicyTeamId } from "./recipient-policy-identifiers.js";
 import {
 	deriveRecipientPolicyReviewState,
@@ -18,6 +21,7 @@ import {
 	resolveRecipientPolicyReview,
 	resolveRecipientPolicyReviewBulk,
 } from "./recipient-policy-review.js";
+import { MemoryStore } from "./store.js";
 import { initTestSchema } from "./test-utils.js";
 
 const NOW = "2026-07-21T12:00:00.000Z";
@@ -1448,6 +1452,94 @@ describe("recipient policy review persistence", () => {
 		expect(
 			db.prepare("SELECT COUNT(*) FROM recipient_policy_review_resolutions").pluck().get(),
 		).toBe(1);
+	});
+});
+
+describe("recipient policy review when one repository has memories in several Spaces", () => {
+	const coordinatorUrl = "https://coordinator.example.test";
+	let db: InstanceType<typeof Database>;
+	let dir: string;
+
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+		insertLocalFixture(db);
+		dir = mkdtempSync(join(tmpdir(), "codemem-review-record-"));
+		const configPath = join(dir, "config.json");
+		writeFileSync(
+			configPath,
+			JSON.stringify({ sync_coordinator_url: coordinatorUrl, sync_coordinator_group: "group" }),
+		);
+		vi.stubEnv("CODEMEM_CONFIG", configPath);
+		for (const scopeId of ["space-a", "space-b"]) insertLegacyScope(db, scopeId);
+		db.prepare("UPDATE sessions SET project = 'api'").run();
+		db.prepare("UPDATE memory_items SET project = 'api', scope_id = 'space-a'").run();
+		db.prepare(
+			`INSERT INTO memory_items(session_id, kind, title, body_text, active, created_at, updated_at,
+				visibility, project, scope_id)
+			 SELECT id, 'discovery', 'Elsewhere', 'body', 1, ?, ?, 'shared', 'api', 'space-b' FROM sessions`,
+		).run(NOW, NOW);
+	});
+
+	afterEach(() => {
+		db.close();
+		vi.unstubAllEnvs();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const splitProjects = () => listProjectSplitReviewItems(db).map((item) => item.project_name);
+
+	it("leaves a split Project to its own review item", () => {
+		const review = listRecipientPolicyReview(db, context);
+		expect(review.blockedItems).toEqual([]);
+		expect(review.reviewItems).toEqual([]);
+		expect(splitProjects()).toEqual(["api"]);
+	});
+
+	it("asks for nothing when two Projects of the repository are each in their recorded Space", async () => {
+		// A second session of the same checkout, named notes, holds the space-b memory.
+		const notes = db
+			.prepare(
+				`INSERT INTO sessions(started_at, cwd, project, git_remote, metadata_json, user, tool_version)
+				 SELECT started_at, cwd, 'notes', git_remote, metadata_json, user, tool_version FROM sessions`,
+			)
+			.run().lastInsertRowid;
+		db.prepare(
+			"UPDATE memory_items SET project = 'notes', session_id = ? WHERE scope_id = 'space-b'",
+		).run(notes);
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl,
+			groupId: "group",
+			records: { api: "space-a", notes: "space-b" },
+		});
+		expect(listRecipientPolicyReview(db, context).blockedItems).toEqual([]);
+		expect(splitProjects()).toEqual([]);
+	});
+
+	it("still asks for the repair without a coordinator, where mappings decide", () => {
+		writeFileSync(join(dir, "config.json"), "{}");
+		expect(listRecipientPolicyReview(db, context).blockedItems).toHaveLength(1);
+	});
+
+	it("takes the coordinator setting from a caller that read it where this code can't", () => {
+		writeFileSync(join(dir, "config.json"), "{}");
+		const review = listRecipientPolicyReview(db, { ...context, coordinatorEnabled: true });
+		expect(review.blockedItems).toEqual([]);
+	});
+
+	it("passes the Viewer's coordinator setting to the worker that reads a database file", async () => {
+		const path = join(dir, "review.sqlite");
+		await db.backup(path);
+		const store = new MemoryStore(path);
+		try {
+			const read = await createProjectReaders().readRecipientPolicyReview(
+				store,
+				new AbortController().signal,
+			);
+			expect(read?.value.blockedItems).toEqual([]);
+		} finally {
+			store.close();
+		}
 	});
 });
 

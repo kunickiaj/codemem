@@ -10,7 +10,10 @@ import type { RecipientPolicyReviewListV1 } from "./recipient-policy-review.js";
 export type ProjectReadRequest =
 	| { kind: "splitReview"; input: Parameters<typeof readProjectSplitReview>[1] }
 	| { kind: "inventory"; input: ProjectInventoryReadRequest }
-	| { kind: "recipientPolicyReview"; input: { localActorId: string; localDeviceId: string } };
+	| {
+			kind: "recipientPolicyReview";
+			input: { localActorId: string; localDeviceId: string; coordinatorEnabled: boolean };
+	  };
 
 export type ProjectReadResult =
 	| { kind: "splitReview"; value: ProjectSplitReviewItem[] }

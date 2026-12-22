@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- With a coordinator, the Sharing review showed a blocked repair, "Multiple enforcement boundaries apply", for any repository whose memories sit in more than one Space. No mapping change could clear it, because each Project's record decides its Space. The review no longer shows it, and **Projects** still lists each Project that is split or sits outside its recorded Space.
+
 ## [0.52.0-rc.5] - 2026-12-22
 
 The first start updates the database to step 33. After that, rc.4 and earlier cannot open it, so upgrade every codemem install that uses the same database.

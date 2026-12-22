@@ -1,7 +1,11 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import {
+	type CoordinatorSyncConfig,
+	coordinatorEnabled,
+	readCoordinatorSyncConfig,
+} from "./coordinator-sync-config.js";
 import { isDatabaseFileUnchanged } from "./database-file-identity.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import {
@@ -210,7 +214,12 @@ export function createProjectReaders() {
 
 	async function readRecipientPolicyReview(store: MemoryStore, signal: AbortSignal) {
 		if (signal.aborted) return null;
-		const input = { localActorId: store.actorId, localDeviceId: store.deviceId };
+		// The worker can't read this process's environment, where the coordinator may be configured.
+		const input = {
+			localActorId: store.actorId,
+			localDeviceId: store.deviceId,
+			coordinatorEnabled: coordinatorEnabled(readCoordinatorSyncConfig()),
+		};
 		if (store.db.memory) {
 			return { value: listRecipientPolicyReview(store.db, input), isCurrent: () => true };
 		}

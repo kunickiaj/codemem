@@ -1,3 +1,4 @@
+import { coordinatorEnabled, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import {
 	isLegacyUmbrellaScopeKind,
@@ -38,6 +39,11 @@ import { canonicalWorkspaceIdentity } from "./scope-resolution.js";
 export interface RecipientPolicyReviewContext {
 	localActorId: string;
 	localDeviceId: string;
+	/**
+	 * Whether this device has a coordinator, read from the configuration when left out. A worker
+	 * has no access to the caller's environment, so the caller passes it.
+	 */
+	coordinatorEnabled?: boolean;
 	now?: () => string;
 	/**
 	 * Runs first inside the write transaction, before any decision is read or
@@ -525,6 +531,23 @@ function actionableProjectDetails(db: Database) {
 	};
 }
 
+/**
+ * Leaves out the finding that a repository's memories sit in several Spaces on a device with a
+ * coordinator. Its records decide each Project's Space and the older mappings no longer do, so
+ * repairing a mapping could never clear it. A repository can also hold memories of several
+ * Projects on purpose. Each Project that is split, or outside the Space its record names, has its
+ * own item from `listProjectSplitReviewItems`. The configuration is read only for such a finding.
+ */
+function reviewableConditionsReader(context: RecipientPolicyReviewContext) {
+	let recordsDecide = context.coordinatorEnabled;
+	return ({ conditions }: LegacyRecipientPolicyProjectionV1) => {
+		if (!conditions.some(({ code }) => code === "ambiguous_scope_mapping")) return conditions;
+		recordsDecide ??= coordinatorEnabled(readCoordinatorSyncConfig());
+		if (!recordsDecide) return conditions;
+		return conditions.filter(({ code }) => code !== "ambiguous_scope_mapping");
+	};
+}
+
 function deriveRecipientPolicyReviewCandidates(
 	db: Database,
 	context: RecipientPolicyReviewContext,
@@ -535,11 +558,10 @@ function deriveRecipientPolicyReviewCandidates(
 	const blockedItems: RecipientPolicyBlockedItemV1[] = [];
 	const preservedDiagnosticFindings: RecipientPolicyDerivedReviewState["preservedDiagnosticFindings"] =
 		[];
+	const reviewableConditions = reviewableConditionsReader(context);
 	for (const projection of projections) {
-		const hasDiagnostic = projection.conditions.some(
-			(condition) => condition.kind === "diagnostic",
-		);
-		for (const condition of projection.conditions) {
+		const hasDiagnostic = projection.conditions.some(({ kind }) => kind === "diagnostic");
+		for (const condition of reviewableConditions(projection)) {
 			const presentation = conditionPresentation(condition);
 			if (presentation === "preserved_continuity") {
 				preservedDiagnosticFindings.push({
