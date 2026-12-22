@@ -8,6 +8,7 @@ vi.mock("../../../lib/notice", () => ({ showGlobalNotice: vi.fn() }));
 
 const body = "🌿\r\nThe interval is one day. Keep this sentence.";
 const memory = {
+	audience: { space: "Garden", devices: 2, held: false, token: "a".repeat(64) },
 	body,
 	visibility: "shared",
 	revision: 7,
@@ -51,8 +52,13 @@ function button(label: string) {
 	return control;
 }
 
-async function open(visibility = "shared") {
-	request.mockResolvedValueOnce(Response.json({ ...memory, visibility }));
+async function open(
+	visibility = "shared",
+	space: string | null = "Garden",
+	options = { held: false },
+) {
+	const audience = visibility === "shared" ? { ...memory.audience, space, ...options } : null;
+	request.mockResolvedValueOnce(Response.json({ ...memory, visibility, audience }));
 	openActionMenu(mount);
 	await vi.waitFor(() => expect(button("Correct memory…")).toBeDefined());
 	act(() => button("Correct memory…").click());
@@ -96,13 +102,18 @@ it("checks eligibility on menu open and hides correction for an ineligible memor
 
 it("reviews plain text and sharing before sending exact UTF-16 offsets and refreshing the card", async () => {
 	await open();
+	expect(document.querySelector("#correctionMemory")?.textContent).toContain(
+		"Revision 7. Space: Garden",
+	);
 	expect(document.querySelector("details")?.textContent).toContain("one hour");
 	selectText();
 	replace("<b>two days</b>");
 	act(() => button("Review correction").click());
 	const dialog = document.querySelector('[role="dialog"]');
 	expect(dialog.textContent).toContain("Future recall");
-	expect(dialog.textContent).toContain("sync to everyone");
+	expect(dialog.textContent).toContain("Revision 7. Space: Garden");
+	expect(dialog.textContent).toContain("2 devices besides this one");
+	expect(dialog.textContent).not.toContain(memory.audience.token);
 	expect(dialog.querySelector("b")).toBeNull();
 	expect(Array.from(dialog.querySelectorAll("dd"), (dd) => dd.textContent)).toEqual([
 		"one day",
@@ -117,6 +128,7 @@ it("reviews plain text and sharing before sending exact UTF-16 offsets and refre
 	const start = body.indexOf("one day");
 	expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
 		memory_id: 42,
+		audienceToken: memory.audience.token,
 		body,
 		visibility: "shared",
 		revision: 7,
@@ -125,6 +137,29 @@ it("reviews plain text and sharing before sending exact UTF-16 offsets and refre
 		replacement: "<b>two days</b>",
 	});
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("withholds the shared editor without a reviewed audience", async () => {
+	request.mockResolvedValueOnce(Response.json({ ...memory, audience: null }));
+	const menu = openActionMenu(mount);
+	await vi.waitFor(() => expect(menu.textContent).toContain("Corrections unavailable"));
+	expect(menu.textContent).not.toContain("Correct memory");
+});
+
+it.each(["Garden", null])(
+	"marks the potential audience when sync is held for %s",
+	async (space) => {
+		await open("shared", space, { held: true });
+		expect(document.querySelector("#correctionMemory")?.textContent).toContain("Sync is on hold");
+		expect(document.querySelector("#correctionMemory")?.textContent).toContain("2 devices");
+	},
+);
+
+it("distinguishes direct pairing from Space access", async () => {
+	await open("shared", null);
+	expect(document.querySelector("#correctionMemory")?.textContent).toContain(
+		"Direct sync: 2 devices paired",
+	);
 });
 
 it("restores the selected passage in the editor after Back, including after CRLF", async () => {
@@ -156,6 +191,7 @@ it("blocks invalid replacements and keeps private drafts on conflict without dis
 		expect(document.querySelector('[role="alert"]')?.textContent).toContain("reopen"),
 	);
 	expect(document.body.textContent).not.toContain("server detail");
+	expect(JSON.parse(request.mock.calls[1][1].body)).not.toHaveProperty("audienceToken");
 	expect(onSaved).not.toHaveBeenCalled();
 	act(() => button("Back").click());
 	expect(document.querySelector<HTMLTextAreaElement>("#correctionReplacement").value).toBe(

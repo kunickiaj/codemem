@@ -57,19 +57,35 @@ export async function loadMemoriesPage(
 }
 
 export type MemoryCorrection = {
+	audience: { space: string | null; devices: number; held: boolean; token: string } | null;
 	revision: number;
 	visibility: "private" | "shared";
 	body: string;
 	history: Array<{ before: string; after: string; changedAt: string }>;
 };
 
-type CorrectionEdit = Omit<MemoryCorrection, "history"> & {
+type CorrectionEdit = Omit<MemoryCorrection, "history" | "audience"> & {
+	audienceToken?: string;
 	start: number;
 	end: number;
 	replacement: string;
 };
 
 export class CorrectionError extends Error {}
+
+function validAudience({ visibility, audience }: MemoryCorrection) {
+	if (visibility === "private") return audience === null;
+	return (
+		audience &&
+		typeof audience.held === "boolean" &&
+		typeof audience.token === "string" &&
+		/^[a-f0-9]{64}$/.test(audience.token) &&
+		Number.isSafeInteger(audience.devices) &&
+		audience.devices >= 0 &&
+		(audience.space === null ||
+			(typeof audience.space === "string" && audience.space.trim().length > 0))
+	);
+}
 
 export async function requestMemoryCorrection(
 	memoryId: number,
@@ -84,7 +100,7 @@ export async function requestMemoryCorrection(
 	if (response.status === 404) return null;
 	if (response.status === 409)
 		throw new CorrectionError(
-			"The memory changed or sync is paused. Check sync and reopen the memory.",
+			"The memory or its audience changed, or sync is paused. Check sync and reopen the memory.",
 		);
 	if (response.status === 400)
 		throw new CorrectionError("Check the selected text and replacement, then try again.");
@@ -92,7 +108,9 @@ export async function requestMemoryCorrection(
 	const data: MemoryCorrection = await response.json();
 	if (
 		!Number.isSafeInteger(data?.revision) ||
+		data.revision < 1 ||
 		!["private", "shared"].includes(data.visibility) ||
+		!validAudience(data) ||
 		typeof data.body !== "string" ||
 		!Array.isArray(data.history)
 	)

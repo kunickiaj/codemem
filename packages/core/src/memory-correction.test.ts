@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import * as attestation from "./coordinator-free-attestation.js";
+import * as syncConfig from "./coordinator-sync-config.js";
 import { scanSecretsRetroactive } from "./maintenance/scan-secrets.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
-import { recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
+import {
+	recordTestLocalIdentity,
+	refreshTestScopeRows,
+} from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import { MemoryStore } from "./store.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-backfill-queue.js";
 
 vi.mock("./vectors.js", () => ({ storeVectors: vi.fn(async () => {}) }));
@@ -25,6 +31,8 @@ beforeEach(() => {
 	});
 });
 afterEach(() => {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
 	store.close();
 	vi.unstubAllEnvs();
 });
@@ -37,9 +45,186 @@ it("refuses a copy without verified local creation", () => {
 });
 
 function draft() {
-	const { body, revision, visibility } = store.memoryCorrectionForUser(id);
-	return { body, revision, visibility, start: 4, end: 11, replacement: "newtool" };
+	const { body, revision, visibility, audience } = store.memoryCorrectionForUser(id);
+	return {
+		body,
+		revision,
+		visibility,
+		audienceToken: audience?.token,
+		start: 4,
+		end: 11,
+		replacement: "newtool",
+	};
 }
+
+function pairDevice() {
+	const pin = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
+	store.db
+		.prepare(`INSERT INTO sync_peers (peer_device_id,public_key,pinned_fingerprint,
+		explicit_pairing_fingerprint,created_at) VALUES ('peer-a',?,?,?,?)`)
+		.run(CANONICAL_PUBLIC_KEY, pin, pin, new Date().toISOString());
+}
+
+it("shows a new pairing as a potential recipient without attesting the store", () => {
+	pairDevice();
+	vi.spyOn(attestation, "readCoordinatorFreeStatus").mockReturnValue("unattested");
+	const attest = vi.spyOn(attestation, "attestCoordinatorFree");
+	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 1, held: false });
+	expect(attest).not.toHaveBeenCalled();
+});
+
+it("shows potential pairs separately from standalone sync eligibility", () => {
+	pairDevice();
+	const status = vi.spyOn(attestation, "readCoordinatorFreeStatus").mockReturnValue("managed");
+	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 1, held: true });
+	const edit = draft();
+	status.mockReturnValue("standalone");
+	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 1, held: false });
+	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow("stale memory");
+});
+
+it("requires the reviewed direct pairings even when the device count is unchanged", () => {
+	pairDevice();
+	const preview = store.memoryCorrectionForUser(id);
+	expect(preview.audience).toMatchObject({ space: null, devices: 1 });
+	expect(JSON.stringify(preview)).not.toContain("peer-a");
+	const edit = draft();
+	expect(() => store.memoryCorrectionForUser(id, { ...edit, audienceToken: undefined })).toThrow(
+		"stale memory",
+	);
+	store.db.exec("UPDATE sync_peers SET peer_device_id='peer-b'");
+	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow("stale memory");
+	expect(store.memoryCorrectionForUser(id)).toMatchObject({ history: [], revision: edit.revision });
+});
+
+async function sharedSpace() {
+	store.db.exec(`INSERT INTO replication_scopes
+		(scope_id,label,kind,authority_type,coordinator_id,group_id,created_at,updated_at)
+		VALUES ('space-a','Garden','team','coordinator','server','group-a','now','now');
+		INSERT INTO scope_memberships(scope_id,device_id,updated_at)
+		VALUES ('space-a','device-local','now'),('space-a','peer-a','now')`);
+	await refreshTestScopeRows(store.db, {}, { now: new Date() });
+	store.db.prepare("UPDATE memory_items SET scope_id='space-a' WHERE id=?").run(id);
+}
+
+it("uses the session project for peer filters after Assign to project", async () => {
+	await sharedSpace();
+	store.db.exec(`INSERT INTO sync_peers(peer_device_id,projects_include_json,created_at)
+		VALUES('peer-a','["new-project"]','now')`);
+	store.moveMemoryProjectForUser(id, "new-project");
+	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 1 });
+});
+
+it("requires fresh review after session reassignment even with the same audience count", async () => {
+	await sharedSpace();
+	const edit = draft();
+	store.moveMemoryProjectForUser(id, "new-project");
+	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow("stale memory");
+});
+
+it("keeps confirmed membership between daemon ticks but expires the review after three intervals", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	await sharedSpace();
+	vi.setSystemTime(Date.now() + 90_000);
+	const edit = draft();
+	expect(store.memoryCorrectionForUser(id, edit).revision).toBe(edit.revision + 1);
+	const next = draft();
+	vi.setSystemTime(Date.now() + 271_000);
+	expect(() => store.memoryCorrectionForUser(id, next)).toThrow("memory not found");
+});
+
+it("shows held Space sync when project records are unconfirmed", async () => {
+	await sharedSpace();
+	const edit = draft();
+	const configured = syncConfig.readCoordinatorSyncConfig({
+		sync_coordinator_url: "https://example.org",
+		sync_coordinator_group: "group-a",
+	});
+	vi.spyOn(syncConfig, "readCoordinatorSyncConfig").mockReturnValue(configured);
+	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 1, held: true });
+	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow("stale memory");
+});
+
+it.each(["local", "manual", "invite"])(
+	"preserves %s corrections without implying sync and binds the scope",
+	(authority) => {
+		const scopeId = authority === "local" ? "legacy-shared-review" : "non-sending";
+		store.db
+			.prepare(`INSERT OR IGNORE INTO replication_scopes
+		(scope_id,label,authority_type,created_at,updated_at) VALUES (?,'Review',?,'now','now')`)
+			.run(scopeId, authority);
+		store.db
+			.prepare(`INSERT INTO scope_memberships(scope_id,device_id,updated_at)
+		VALUES (?,'device-local','now'),(?,'peer-a','now')`)
+			.run(scopeId, scopeId);
+		store.db.prepare("UPDATE memory_items SET scope_id=? WHERE id=?").run(scopeId, id);
+		expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 0, held: true });
+		expect(store.memoryCorrectionForUser(id, draft()).history).toHaveLength(1);
+		const edit = { ...draft(), replacement: "third" };
+		store.db.prepare("UPDATE memory_items SET scope_id='local-default' WHERE id=?").run(id);
+		expect(() => store.memoryCorrectionForUser(id, edit)).toThrow("stale memory");
+	},
+);
+
+it("does not treat a coordinator row using the default ID as direct sharing", () => {
+	store.db.exec(`INSERT OR REPLACE INTO replication_scopes
+		(scope_id,label,authority_type,created_at,updated_at)
+		VALUES ('local-default','Reserved','coordinator','now','now')`);
+	expect(() => draft()).toThrow("memory not found");
+});
+
+it("binds the reviewed manual membership even if the scope does not send", () => {
+	store.db.exec(`INSERT INTO replication_scopes
+		(scope_id,label,authority_type,created_at,updated_at)
+		VALUES ('scope-manual','Review','manual','now','now');
+		INSERT INTO scope_memberships(scope_id,device_id,updated_at)
+		VALUES ('scope-manual','device-local','now');
+		UPDATE memory_items SET scope_id='scope-manual'`);
+	const edit = draft();
+	store.db.exec("UPDATE scope_memberships SET membership_epoch=membership_epoch+1");
+	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow("stale memory");
+});
+
+it("shows the verified Space without member identifiers and saves under unchanged access", async () => {
+	await sharedSpace();
+	const preview = store.memoryCorrectionForUser(id);
+	expect(preview.audience).toMatchObject({ space: "Garden", devices: 1 });
+	expect(JSON.stringify(preview)).not.toContain("peer-a");
+	expect(store.memoryCorrectionForUser(id, draft()).revision).toBe(preview.revision + 1);
+});
+
+it("requires fresh review after one verified device replaces another", async () => {
+	await sharedSpace();
+	const edit = draft();
+	store.db.exec("UPDATE scope_memberships SET device_id='peer-b' WHERE device_id='peer-a'");
+	await refreshTestScopeRows(store.db, {}, { now: new Date() });
+	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ space: "Garden", devices: 1 });
+	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow("stale memory");
+});
+
+it("withholds the preview when an active member loses its proof", async () => {
+	await sharedSpace();
+	store.db.exec("DELETE FROM scope_membership_authorization_evidence WHERE device_id='peer-a'");
+	expect(() => draft()).toThrow("memory not found");
+});
+
+it.each([
+	["scope", "UPDATE memory_items SET scope_id='local-default'"],
+	["recipient", "UPDATE scope_memberships SET status='revoked' WHERE device_id='peer-a'"],
+	["owner", "UPDATE scope_memberships SET status='revoked' WHERE device_id='device-local'"],
+	["freshness", "UPDATE scope_membership_cache_state SET last_success_at='2000-01-01'"],
+	["failed refresh", "UPDATE scope_membership_cache_state SET last_error='failed'"],
+	["missing confirmation", "DELETE FROM scope_membership_cache_state"],
+])("rejects changed Space %s before writing history or a revision", async (_, sql) => {
+	await sharedSpace();
+	const edit = draft();
+	store.db.exec(sql);
+	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow(/stale memory|memory not found/);
+	expect(store.db.prepare("SELECT rev FROM memory_items WHERE id=?").pluck().get(id)).toBe(
+		edit.revision,
+	);
+	expect(store.db.prepare("SELECT * FROM local_memory_corrections").all()).toEqual([]);
+});
 
 it("filters both sides of history on reads and saves under new scanner rules", () => {
 	store.memoryCorrectionForUser(id, draft());

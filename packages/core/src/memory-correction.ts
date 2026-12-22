@@ -1,10 +1,12 @@
 import { fromJson, toJson } from "./db.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
+import { correctionAudience } from "./memory-correction-audience.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import type { MemoryStore } from "./store.js";
 import { localReplicationDeviceId } from "./sync-replication.js";
 
 export interface MemoryCorrection {
+	audienceToken?: string;
 	revision: number;
 	visibility: "private" | "shared";
 	body: string;
@@ -14,6 +16,7 @@ export interface MemoryCorrection {
 }
 
 interface Source {
+	session_project: string | null;
 	title: string;
 	body_text: string;
 	narrative: string | null;
@@ -88,10 +91,16 @@ function save(store: MemoryStore, id: number, row: Source, body: string, edit: M
 	return after;
 }
 
-export function memoryCorrection(store: MemoryStore, id: number, edit?: MemoryCorrection) {
+export function memoryCorrection(
+	store: MemoryStore,
+	id: number,
+	edit?: MemoryCorrection,
+	keysDir?: string,
+) {
 	const { db } = store;
 	const row = db
-		.prepare(`SELECT * FROM memory_items WHERE id = ? AND active = 1 AND deleted_at IS NULL
+		.prepare(`SELECT m.*, s.project AS session_project FROM memory_items m
+		JOIN sessions s ON s.id=m.session_id WHERE m.id = ? AND active = 1 AND deleted_at IS NULL
 		AND visibility IN ('private','shared') AND rev >= 1 AND body_text IS NOT NULL`)
 		.get(id) as Source | undefined;
 	if (
@@ -108,6 +117,11 @@ export function memoryCorrection(store: MemoryStore, id: number, edit?: MemoryCo
 		store.scanner.scan(original).redacted !== original
 	)
 		throw new Error("memory not found");
+	const audience =
+		row.visibility === "shared"
+			? correctionAudience(store, id, row.session_project, keysDir)
+			: null;
+	if (edit && edit.audienceToken !== audience?.token) throw new Error("stale memory");
 	const body = edit ? save(store, id, row, original, edit) : original;
 	const history = db
 		.prepare(`SELECT before_text AS before,after_text AS after,changed_at AS changedAt
@@ -115,6 +129,7 @@ export function memoryCorrection(store: MemoryStore, id: number, edit?: MemoryCo
 		.all(id) as { before: string; after: string; changedAt: string }[];
 	return {
 		title: row.title,
+		audience,
 		body,
 		visibility: row.visibility,
 		revision: row.rev + (edit ? 1 : 0),

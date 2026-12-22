@@ -82,8 +82,17 @@ afterEach(() => {
 });
 
 function draft(replacement: string) {
-	const { body, revision, visibility } = owner.memoryCorrectionForUser(id);
-	return { body, revision, visibility, start: 4, end: body.indexOf("."), replacement };
+	const { body, revision, visibility, audience } = owner.memoryCorrectionForUser(id);
+	expect(audience).toMatchObject({ devices: 1 });
+	return {
+		body,
+		revision,
+		visibility,
+		audienceToken: audience?.token,
+		start: 4,
+		end: body.indexOf("."),
+		replacement,
+	};
 }
 
 // Advance the cursor clock independently of random operation IDs.

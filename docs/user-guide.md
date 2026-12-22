@@ -231,6 +231,12 @@ limits require separate operator inspection; see the
 
 The Feed shows captured memories in the same order used when packing context: the full title, narrative, then every fact. Cards open by default; use **Collapse memory** or **Expand memory** to hide or reveal content and supplemental provenance, and use search to narrow the list.
 
+For a memory you own and created on this device, choose **Correct memory…** in the card menu. Check the revision and audience, select the passage, enter the replacement, then choose **Review correction**. Correction history stays on this device. A private memory stays private. Its corrected text follows the same rules as the original, including any existing personal Space grants.
+
+For shared memories, the dialog shows potential recipients in the Space or direct pairings for the session’s project. A count does not confirm delivery. **Sync is on hold** means the current project records or device state prevent sending. You can still save locally. Saving grants no new access.
+
+If the revision or audience changes before you save, reopen the memory and review it again. If Space membership is out of date, refresh sync first.
+
 The viewer checks status every five seconds while visible and focused. Health's detailed statistics refresh automatically no more than once every 30 seconds; opening Health, returning focus, or requesting a refresh loads them immediately. While the viewer is visible but unfocused, tab data stops polling and lightweight status checks slow to every 30 seconds. Hiding the tab or opening Settings pauses regular polling.
 
 <picture>

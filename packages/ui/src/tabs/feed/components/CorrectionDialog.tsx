@@ -62,10 +62,10 @@ function useCorrectionSave(props: Props) {
 	const save = async (draft: { start: number; end: number; replacement: string }) => {
 		if (saving) return;
 		setSaving(true);
-		const { body, revision, visibility } = props.memory;
+		const { body, revision, visibility, audience } = props.memory;
 		try {
 			const saved = await requestMemoryCorrection(props.memoryId, {
-				edit: { body, revision, visibility, ...draft },
+				edit: { body, revision, visibility, audienceToken: audience?.token, ...draft },
 			});
 			if (!saved)
 				throw new CorrectionError("You can no longer edit this memory. Refresh the Feed.");
@@ -155,16 +155,39 @@ function Editor({ body, edit }: { body: string; edit: ReturnType<typeof useDraft
 	);
 }
 
-function Review({ memory, edit }: { memory: MemoryCorrection; edit: ReturnType<typeof useDraft> }) {
+function Audience({ audience }: Pick<MemoryCorrection, "audience">) {
+	if (!audience) return <>This memory will stay private.</>;
+	if (audience.devices === 0)
+		return (
+			<>
+				{audience.space && (
+					<>
+						Space: <bdi>{audience.space}</bdi>.{" "}
+					</>
+				)}
+				No current sync recipients.
+			</>
+		);
+	const devices = `${audience.devices} ${audience.devices === 1 ? "device" : "devices"}`;
+	const hold = audience.held ? " Sync is on hold." : "";
+	if (audience.space === null)
+		return (
+			<>
+				Direct sync: {devices} paired for this project.{hold}
+			</>
+		);
+	return (
+		<>
+			Space: <bdi>{audience.space}</bdi>. Potential recipients: {devices} besides this one.{hold}
+		</>
+	);
+}
+
+function Review({ edit }: { edit: ReturnType<typeof useDraft> }) {
 	return (
 		<>
 			<Change before={edit.before} after={edit.draft.replacement} />
 			<div>Future recall will use the corrected text. The rest of the memory stays the same.</div>
-			<strong>
-				{memory.visibility === "shared"
-					? "This correction will sync to everyone who already receives this memory."
-					: "This memory will stay private."}
-			</strong>
 			<div className="small">
 				Correction history stays on this device until you delete the memory.
 			</div>
@@ -230,12 +253,13 @@ export function CorrectionDialog(props: Props) {
 				<div className="modal-body" ref={content}>
 					<div className="small" id="correctionMemory" tabIndex={review ? -1 : undefined}>
 						{props.title}
+						<div>
+							<strong>
+								Revision {props.memory.revision}. <Audience audience={props.memory.audience} />
+							</strong>
+						</div>
 					</div>
-					{review ? (
-						<Review memory={props.memory} edit={edit} />
-					) : (
-						<Editor body={props.memory.body} edit={edit} />
-					)}
+					{review ? <Review edit={edit} /> : <Editor body={props.memory.body} edit={edit} />}
 					{!review && <History history={props.memory.history} />}
 					{error && <div role="alert">{error}</div>}
 				</div>
