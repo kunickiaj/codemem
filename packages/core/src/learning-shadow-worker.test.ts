@@ -964,10 +964,10 @@ it.each(["legacy", "converted"])(
 		writeLegacyRetry(item, { failures: 8 });
 		store.close();
 		store = open();
-		// An ordinary client that knows step 3 must leave the staged slot intact.
+		// Refusing an older client must leave the staged slot intact.
 		const previous = SCHEMA_MIGRATIONS.slice(0, 3);
-		expect(() => assertStoreUsableByThisCodemem(store.db, previous)).not.toThrow();
-		expect(applySchemaMigrations(store.db, previous)).toEqual([]);
+		expect(() => assertStoreUsableByThisCodemem(store.db, previous)).toThrow("schema step 33");
+		expect(() => applySchemaMigrations(store.db, previous)).toThrow("schema step 33");
 		expect(saved()?.cursorKey).toBe('{"after":null}');
 		expect(retry()).toEqual({ id: item.id, rev: item.link.span.memoryRev, failures: 8 });
 		erase(unrelated.id);

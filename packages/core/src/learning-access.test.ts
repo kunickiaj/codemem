@@ -631,6 +631,127 @@ it("reviews a historical shared item alongside a local one without granting infe
 	expect(api.list(turn).map((item) => item.claim?.selected.id)).toEqual([1]);
 });
 
+it.each([
+	["edit", "UPDATE memory_items SET body_text='changed',rev=2 WHERE id=3"],
+	["forget", "UPDATE memory_items SET active=0 WHERE id=3"],
+	["delete", "DELETE FROM memory_items WHERE id=3"],
+] as const)("preserves unrelated ratings but removes dependent text on %s", (_, change) => {
+	const { api, supply } = sharedTrainingTurn();
+	expect(supply()).toBe(true);
+	const items = api.list(turn);
+	const local = required(items.find((item) => item.claim?.selected.id === 1));
+	for (const { target, claim } of items) {
+		expect(
+			api.rate(turn, {
+				target,
+				version: 0,
+				action: claim ? "wrong" : "missing",
+				correction: "mentions both sources",
+			}),
+		).toBe(true);
+	}
+	store.db.exec("PRAGMA foreign_keys=OFF");
+	store.db.exec(change);
+	expect(api.list(turn)).toMatchObject([
+		{ target: local.target, rating: "wrong", version: 2, correction: null },
+	]);
+	expect(
+		store.db
+			.prepare(
+				"SELECT target FROM local_training_feedback WHERE correction IS NOT NULL OR rating IS NOT NULL",
+			)
+			.all(),
+	).toEqual([{ target: local.target }]);
+	expect(api.rate(turn, { target: local.target, version: 2, action: "undo" })).toBe(true);
+});
+
+it("invalidates an open sibling card even when it has no saved note", () => {
+	const { api, supply } = sharedTrainingTurn();
+	expect(supply()).toBe(true);
+	const local = required(api.list(turn).find((item) => item.claim?.selected.id === 1));
+	store.db.exec("DELETE FROM memory_items WHERE id=3");
+	expect(
+		api.rate(turn, {
+			target: local.target,
+			version: local.version,
+			action: "wrong",
+			correction: "old draft",
+		}),
+	).toBe(false);
+});
+
+it.each(["DELETE FROM memory_items WHERE id=3", "UPDATE memory_items SET active=0 WHERE id=3"])(
+	"clears intervening notes after an edit followed by %s",
+	(change) => {
+		const { api, supply } = sharedTrainingTurn();
+		expect(supply()).toBe(true);
+		store.db.exec("UPDATE memory_items SET body_text='changed',rev=2 WHERE id=3");
+		const local = required(api.list(turn)[0]);
+		expect(
+			api.rate(turn, {
+				target: local.target,
+				version: local.version,
+				action: "wrong",
+				correction: "later note",
+			}),
+		).toBe(true);
+		store.db.exec(change);
+		expect(api.list(turn)).toMatchObject([
+			{ target: local.target, correction: null, rating: "wrong" },
+		]);
+	},
+);
+
+it("waits for a retry handoff before consuming the only suggestion", () => {
+	const api = training();
+	const first = required(api.prepare(attempt));
+	recordAttempt();
+	expect(first([ordinary])).toBe(true);
+	const pref = required(
+		api.preferences({
+			binding: required(api.preferences()).binding,
+			enabled: true,
+			mode: "intensive",
+		}),
+	);
+	const retry = { ...attempt, attemptId: "second", requestId: "cache_reuse:2:from:first" };
+	const supply = required(api.prepare(retry));
+	recordAttempt(retry);
+	expect(supply([replacement])).toBe(true);
+	store.db.exec("UPDATE retrieval_attempts SET delivery_status='failed' WHERE attempt_id='second'");
+	expect(api.review(turn, pref.binding).suggested).toBeUndefined();
+	store.db.exec(
+		"UPDATE retrieval_attempts SET delivery_status='handed_off' WHERE attempt_id='second'",
+	);
+	const { targets, suggested } = api.review(turn, pref.binding);
+	expect(targets.find((item) => item.target === suggested)?.attemptId).toBe("second");
+});
+
+it("removes replacement feedback without restoring the whole-turn action", () => {
+	const { api, supply } = sharedTrainingTurn();
+	expect(supply(replacement)).toBe(true);
+	store.db.exec("DELETE FROM memory_items WHERE id=2");
+	expect(api.list(turn).map((item) => item.claim?.selected.id)).toEqual([3]);
+	store.db.exec("DELETE FROM memory_items WHERE id=3");
+	expect(store.db.prepare("SELECT * FROM local_training_attempts").all()).toEqual([]);
+});
+
+it("suggests the available excerpt once after a sibling loses access", () => {
+	const { api, supply, revoke } = sharedTrainingTurn();
+	expect(supply()).toBe(true);
+	revoke();
+	const { binding } = required(
+		api.preferences({
+			binding: required(api.preferences()).binding,
+			enabled: true,
+			mode: "intensive",
+		}),
+	);
+	const local = required(api.list(turn)[0]);
+	expect(api.review(turn, binding).suggested).toBe(local.target);
+	expect(api.review(turn, binding).suggested).toBeUndefined();
+});
+
 it("retains the local review if membership expires before final handoff", () => {
 	const { api, supply, revoke } = sharedTrainingTurn();
 	revoke();

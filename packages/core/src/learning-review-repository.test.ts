@@ -1125,8 +1125,8 @@ it.each([false, true])(
 		if (converted) prepareOfflineScopeServingStore(path, PREPARATION, []);
 		store = open();
 		const previous = SCHEMA_MIGRATIONS.slice(0, 2);
-		expect(() => assertStoreUsableByThisCodemem(store.db, previous)).not.toThrow();
-		expect(applySchemaMigrations(store.db, previous)).toEqual([]);
+		expect(() => assertStoreUsableByThisCodemem(store.db, previous)).toThrow("schema step 33");
+		expect(() => applySchemaMigrations(store.db, previous)).toThrow("schema step 33");
 		expect(
 			store.db
 				.prepare("SELECT blocks_older_releases FROM schema_migrations WHERE id = 3")

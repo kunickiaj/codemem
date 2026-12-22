@@ -280,6 +280,33 @@ it("keeps existing training on demand until a mode is explicitly selected", () =
 	});
 });
 
+it("upgrades training erasure once without changing existing ratings or consent", () => {
+	db.exec(TEST_SCHEMA_BASE_DDL);
+	const previous = SCHEMA_MIGRATIONS.slice(0, 32);
+	const current = SCHEMA_MIGRATIONS.slice(0, 33);
+	applySchemaMigrations(db, previous);
+	// Review, retry and confirmation migrations allowed older clients through step 32.
+	for (const step of [2, 3, 4]) {
+		const older = SCHEMA_MIGRATIONS.slice(0, step);
+		assertStoreUsableByThisCodemem(db, older);
+		expect(applySchemaMigrations(db, older)).toEqual([]);
+	}
+	db.exec(`UPDATE local_training_preference SET enabled=1,mode='intensive',version=3;
+		INSERT INTO local_training_attempts(attempt_id,turn_key,request_id,generation) VALUES('a','turn','request',3);
+		INSERT INTO local_training_feedback(target,attempt_id,rating) VALUES('t','a','missing')`);
+	expect(applySchemaMigrations(db, current)).toEqual([33]);
+	expect(applySchemaMigrations(db, current)).toEqual([]);
+	expect(() => assertStoreUsableByThisCodemem(db, previous)).toThrow(StoreNeedsNewerCodememError);
+	expect(db.prepare("SELECT * FROM local_training_preference").get()).toMatchObject({
+		enabled: 1,
+		mode: "intensive",
+		version: 3,
+	});
+	expect(db.prepare("SELECT rating FROM local_training_feedback").get()).toEqual({
+		rating: "missing",
+	});
+});
+
 describe("local learning standing intent", () => {
 	it.each([0, 1])(
 		"upgrades step 12 once and purges only the deleted confirmation with foreign_keys=%i",

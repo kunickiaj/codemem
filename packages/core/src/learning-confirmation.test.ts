@@ -64,7 +64,6 @@ import { buildMemoryPackWithTraceAsync } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { clonePromptPackAttempt, recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
 import { updateRetrievalDelivery } from "./retrieval-ledger.js";
-import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 import { MemoryStore } from "./store.js";
 
@@ -3745,7 +3744,6 @@ it("stores no passage or raw request key and keeps exact retries on one event an
 	expect(() => confirm({ ...request, requestKey: "different-request" })).toThrow(
 		"learning_confirmation_conflict",
 	);
-	assertStoreUsableByThisCodemem(store.db, SCHEMA_MIGRATIONS.slice(0, 4));
 });
 
 it.each([
