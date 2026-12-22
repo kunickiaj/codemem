@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { beginLearningAccess } from "./learning-access.js";
 import { beginTurnFeedback } from "./learning-turn-feedback.js";
+import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -334,7 +336,7 @@ function revoke(store: MemoryStore, device: string) {
 	expect(result.changes).toBe(1);
 }
 
-function readerTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: string, query: string) {
+function capturedTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: string, query: string) {
 	const turn = {
 		location: "/fixture",
 		sessionId: "ses_reader",
@@ -367,9 +369,14 @@ function readerTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: string
 		.get(memory.id);
 	if (!selected) throw Error("Missing selected memory");
 	const excerpt = memory.body_text;
-	expect(supply([{ selected, field: "body_text", start: 0, end: excerpt.length, excerpt }])).toBe(
-		true,
-	);
+	const finish = () =>
+		supply([{ selected, field: "body_text", start: 0, end: excerpt.length, excerpt }]);
+	return { turn, excerpt, finish };
+}
+
+function readerTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: string, query: string) {
+	const { turn, excerpt, finish } = capturedTurn(api, messageId, query);
+	expect(finish()).toBe(true);
 	const item = api.list(turn).find((entry) => entry.claim);
 	expect(item).toMatchObject({ excerpt, rating: null, correction: null, version: 0 });
 	if (!item) throw Error("Missing review item");
@@ -434,12 +441,40 @@ it("accepts fresh feedback after membership returns without restoring erased fee
 			.pluck()
 			.get(source.source_token),
 	).toBe(1);
+	replica.db
+		.prepare("UPDATE sessions SET metadata_json=?")
+		.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: "fixture/repository" }));
+	const learning = beginLearningAccess(replica, "fixture/repository");
+	expect(learning.useShadowReads((read) => read.feedbackMemory(restored.id))).not.toBeNull();
+	expect(learning.useShadowReads((read) => read.ordinaryBaseline(restored.id))).toBeNull();
 	expect(api.list(old.turn)).toEqual([]);
 	expect(api.rate(old.turn, { target: old.target, version: 1, action: "useful" })).toBe(false);
 	expect(saved.all()).toEqual([]);
 	const fresh = readerTurn(api, "after", "newtool");
 	expect(api.rate(fresh.turn, { target: fresh.target, version: 0, action: "useful" })).toBe(true);
 	expect(saved.all()).toEqual([{ rating: "useful", correction: null }]);
+});
+
+it("rejects a turn captured before its memory was deleted and restored unchanged", () => {
+	expect(deliver(packet().op).applied).toBe(1);
+	const api = beginTurnFeedback(replica, "fixture/repository");
+	const pref = api.preferences();
+	if (!pref) throw Error("Missing reader preference");
+	api.preferences({ binding: pref.binding, enabled: true });
+	const pending = capturedTurn(api, "pending", "oldtool");
+	const { db } = replica;
+	db.pragma("foreign_keys = OFF");
+	db.exec(`CREATE TEMP TABLE saved AS SELECT * FROM memory_items;
+		DELETE FROM memory_items;
+		INSERT INTO memory_items SELECT * FROM saved;`);
+	db.pragma("foreign_keys = ON");
+	expect(replica.search("oldtool")).toHaveLength(1);
+
+	expect(pending.finish()).toBe(false);
+
+	expect(api.list(pending.turn)).toEqual([]);
+	const fresh = readerTurn(api, "fresh", "oldtool");
+	expect(api.rate(fresh.turn, { target: fresh.target, version: 0, action: "useful" })).toBe(true);
 });
 
 it("rechecks the owner's Space membership before committing a preview or retiring a fact", () => {

@@ -1254,8 +1254,10 @@ class LearningAccess {
 
 	/** Rendering only. A retained learning reference still precludes ordinary fallback. */
 	private ordinaryBaseline(id: number) {
-		const row = this.feedbackMemory(id)?.row;
-		if (!row) return null;
+		const source = this.feedbackMemory(id);
+		// Restored access permits new feedback, but learning still rejects an erased source.
+		if (!source || this.isErased([source.sourceToken])) return null;
+		const { row } = source;
 		const session = this.db
 			.prepare(`SELECT 1 FROM memory_items
 			JOIN sessions ON sessions.id = memory_items.session_id

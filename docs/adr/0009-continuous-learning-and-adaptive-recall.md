@@ -82,7 +82,7 @@ marker. Reject replay of erased events. Erasure takes priority over history.
 If someone regains access to a memory, let them rate it when a later turn
 supplies it. Ratings and corrections erased with the old access stay erased, and
 turns from before the erasure can't be reviewed again. Automatic extraction
-still rejects the erased source.
+and lesson comparison still reject the erased source.
 
 ### Personal feedback and shared knowledge
 
