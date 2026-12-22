@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+## [0.52.0-rc.5] - 2026-12-22
+
+The first start updates the database to step 33. After that, rc.4 and earlier cannot open it, so upgrade every codemem install that uses the same database.
+
+### Added
+
+- With training on in **Active** or **Intensive** mode, OpenCode Desktop and the OpenCode 2 terminal can show a feedback card after a turn. The card offers **Helpful**, **Not helpful**, **Correct** and **Skip**. It never takes focus from the prompt and adds no model request. **On demand** stays manual. ([#3678](https://github.com/kunickiaj/codemem/pull/3678), [#3681](https://github.com/kunickiaj/codemem/pull/3681), [#3697](https://github.com/kunickiaj/codemem/pull/3697))
+- OpenCode Desktop and the terminal show "Looking up memories…" when a memory lookup takes longer than one second. ([#3716](https://github.com/kunickiaj/codemem/pull/3716))
+- **Feed** shows who could receive a correction to a shared memory before you save it, and checks again when you save. ([#3686](https://github.com/kunickiaj/codemem/pull/3686))
+
+### Changed
+
+- Training covers every memory you can read, including historical, shared and synced memories and older stored formats. Your setting does not change, and ratings stay on this device. ([#3675](https://github.com/kunickiaj/codemem/pull/3675), [#3682](https://github.com/kunickiaj/codemem/pull/3682), [#3712](https://github.com/kunickiaj/codemem/pull/3712))
+- Rated turns stay in your history until you delete or undo the ratings, and history names each rated memory. Turns without a rating still expire after 90 days. ([#3702](https://github.com/kunickiaj/codemem/pull/3702))
+- **Learning** shows whether a lesson is a personal preference, a project convention, someone else's preference or a fact. A personal preference and a project convention can no longer replace each other. ([#3676](https://github.com/kunickiaj/codemem/pull/3676), [#3698](https://github.com/kunickiaj/codemem/pull/3698))
+- Recalled memories carry a label when codemem cannot confirm that you wrote them. ([#3700](https://github.com/kunickiaj/codemem/pull/3700))
+- Editing or forgetting one memory no longer removes your ratings of other memories from the same turn. ([#3679](https://github.com/kunickiaj/codemem/pull/3679))
+
+### Fixed
+
+- On a 13 GB store, the first memory lookup after an idle period took 17 to 19 seconds. It now takes 3 to 4 seconds. Slow first lookups could also leave out semantic matches. ([#3715](https://github.com/kunickiaj/codemem/pull/3715))
+- Building a pack on a large store does less work when many memories match common words, or when recent packs contain memories you can no longer see. ([#3717](https://github.com/kunickiaj/codemem/pull/3717), [#3718](https://github.com/kunickiaj/codemem/pull/3718))
+- Starting the Viewer on a large store takes less time. Database setup on the same store went from 11.6 seconds to under 2. ([#3708](https://github.com/kunickiaj/codemem/pull/3708))
+- OpenCode waits up to 20 seconds for a slow lookup instead of repeating it through the CLI, so those turns can be rated. ([#3709](https://github.com/kunickiaj/codemem/pull/3709))
+- Clearing out old lookup records no longer blocks other writes for several seconds. ([#3710](https://github.com/kunickiaj/codemem/pull/3710))
+- Many turns with recalled memories could not be rated. This affected turns whose context ended with an empty section, turns that left out repeated memories, and turns soon after a Viewer restart. ([#3703](https://github.com/kunickiaj/codemem/pull/3703), [#3704](https://github.com/kunickiaj/codemem/pull/3704), [#3720](https://github.com/kunickiaj/codemem/pull/3720))
+- You can rate a shared memory again after losing and regaining access to it. ([#3701](https://github.com/kunickiaj/codemem/pull/3701))
+- In OpenCode Desktop, the review menu entry is no longer cut off, **Correct** moves focus to the correction field, an open review survives switching windows, and the plugin prompt shows the installed version. ([#3699](https://github.com/kunickiaj/codemem/pull/3699), [#3711](https://github.com/kunickiaj/codemem/pull/3711), [#3713](https://github.com/kunickiaj/codemem/pull/3713))
+- Review panels say when there is nothing to rate, and explain why turns from before training was turned off cannot be rated. ([#3685](https://github.com/kunickiaj/codemem/pull/3685), [#3706](https://github.com/kunickiaj/codemem/pull/3706), [#3714](https://github.com/kunickiaj/codemem/pull/3714))
+- An embedding model that is already downloaded loads without a network connection. ([#3707](https://github.com/kunickiaj/codemem/pull/3707))
+- Private memories captured before identity setup sync to your other devices. ([#3688](https://github.com/kunickiaj/codemem/pull/3688))
+- Search finds Katakana words that contain a long-vowel mark. ([#3689](https://github.com/kunickiaj/codemem/pull/3689))
+
 ## [0.52.0-rc.4] - 2026-12-21
 
 ### Changed
