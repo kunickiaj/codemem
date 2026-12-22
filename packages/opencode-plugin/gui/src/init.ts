@@ -128,7 +128,7 @@ async function showTargets(
 		busy: false,
 		status: items.length
 			? (list.suggested && "Suggested for review") || ""
-			: "Nothing to rate for this message. Codemem added no new memories, or its review data wasn't saved.",
+			: "Nothing to rate for this message. Codemem added no new memories, its review data wasn't saved, or training was turned off after it.",
 	});
 	if (resumed) state.editor.SetText(resumed.draft);
 }

@@ -46,7 +46,7 @@ it("does not infer empty retrieval from unavailable review data", async () => {
 	const { review, client, state } = fixture();
 	client.listTurn.mockResolvedValueOnce({ targets: [] });
 	await review.start();
-	expect(state().status).toContain("Nothing to rate for this message");
+	expect(state().status).toContain("or training was turned off after it");
 });
 
 it("uses exact user IDs, distinguishes retries, and undoes the latest version", async () => {
