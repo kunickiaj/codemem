@@ -7,7 +7,7 @@ import {
 } from "./learning-access.js";
 import { isConfirmationScopeCurrent } from "./learning-confirmation-store.js";
 import { comparisonDisplayBinding } from "./learning-delivery.js";
-import { hasOneOffLimit } from "./learning-meaning.js";
+import { descriptiveSubject, hasOneOffLimit } from "./learning-meaning.js";
 import type { LearningEventLink } from "./learning-signals.js";
 import { beginPackDelivery, type PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
@@ -35,7 +35,9 @@ function snapshot(
 		if (
 			!rootInteractionId ||
 			link.actor !== "user" ||
-			(kind !== "explicit_request" && kind !== "correction")
+			(kind !== "explicit_request" && kind !== "correction") ||
+			// A fact or someone else's preference is not an instruction to follow.
+			descriptiveSubject(excerpt)
 		)
 			return;
 		const source = access.readObservation(span, { confirmedReceiptsOnly: true });

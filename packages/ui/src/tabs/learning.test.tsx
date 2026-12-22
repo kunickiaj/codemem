@@ -1245,6 +1245,45 @@ async function chooseOriginal() {
 	});
 }
 
+it.each([
+	["personal_preference", "Your preference"],
+	["project_convention", "Project convention"],
+	["other_preference", "Someone else's preference"],
+	["fact", "Fact"],
+	["unknown", "Not identified"],
+	[undefined, "Not identified"],
+] as const)("shows who or what a lesson describes: %s", async (subject, label) => {
+	await selectProject();
+	send.mockReturnValueOnce(
+		json(
+			makeDetail({
+				claims: [
+					{ role: "supports", source: evidence, scope: replacementScope, subject, evidence: [] },
+				],
+			}),
+		),
+	);
+	await act(async () => press("Review evidence"));
+	await shown(`Describes: ${label}`);
+});
+
+it("shows what each side of a replacement describes", async () => {
+	await chooseOriginal();
+	const { original, replacement } = replacementPreview;
+	send.mockReturnValueOnce(
+		json({
+			...replacementPreview,
+			original: { ...original, subject: "project_convention" },
+			replacement: { ...replacement, subject: "unknown" },
+		}),
+	);
+	await act(async () => press("Preview replacement"));
+	await shown("Old advice.");
+	const pair = root.querySelector('[aria-labelledby="replacement-heading"]')?.textContent;
+	expect(pair).toContain("Describes: Project convention");
+	expect(pair).toContain("Describes: Not identified");
+});
+
 it.each(["replace", "withdraw"])("previews both passages before confirming %s", async (action) => {
 	await chooseOriginal();
 	send.mockReturnValueOnce(json({ ...replacementPreview, action }));

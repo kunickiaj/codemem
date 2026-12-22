@@ -378,6 +378,16 @@ it("requires an independent whole-act decision for the exact confirmed passage",
 	expect(proposals()).toEqual([]);
 });
 
+it.each(["Dana prefers short API timeouts.", "The API timeout is 30 seconds."])(
+	"does not offer a description as a standing instruction: %s",
+	(text) => {
+		toggleAdaptive();
+		const item = memory({ text });
+		confirm({ ...input(item), start: 0, end: text.length, expectedExcerpt: text });
+		expect(learningStandingIntent(store).preview(REPO, item)).toBeUndefined();
+	},
+);
+
 it("persists only the standing binding and advances the generation across withdrawal and regrant", () => {
 	const { item, act } = grantedStanding();
 	const restored = reopenStanding();
@@ -4597,6 +4607,7 @@ async function replacementFixture(
 	conditions = { taskKey: SCOPE.taskKey, tool: "runner", toolVersion: "2" },
 	expires?: "original" | "replacement",
 	originalInput = input(),
+	text = "Use the new wrapper.",
 ) {
 	const scope = { ...SCOPE, ...conditions };
 	confirm({
@@ -4607,7 +4618,6 @@ async function replacementFixture(
 			validUntil: expires === "original" ? EXPIRY : null,
 		},
 	});
-	const text = "Use the new wrapper.";
 	confirm({
 		...input(memory({ text })),
 		kind: "correction",
@@ -5116,6 +5126,31 @@ it("requires a directed decision and a fresh withdrawal after approvals change",
 	expect(
 		store.db.prepare("SELECT generation,active FROM project_learning_replacements").get(),
 	).toEqual({ generation: 2, active: 0 });
+});
+
+const CONVENTION = "In this repo, use pnpm as the package manager.";
+const PREFERENCE = "I prefer npm as the package manager.";
+
+function statement(text: string): LearningConfirmationInput {
+	return { ...input(memory({ text })), start: 0, end: text.length, expectedExcerpt: text };
+}
+
+it.each([
+	[CONVENTION, PREFERENCE],
+	[PREFERENCE, CONVENTION],
+])("keeps a preference and a convention from replacing each other: %s", async (before, after) => {
+	const pair = await replacementFixture(undefined, undefined, undefined, statement(before), after);
+	expect(pair.inspect()).toBeNull();
+});
+
+it.each([
+	["project_convention", CONVENTION, "In this repo, use npm as the package manager."],
+	["personal_preference", "I prefer pnpm as the package manager.", PREFERENCE],
+	["unknown", EXCERPT, "Use the new wrapper."],
+])("names the subject when both lessons describe a %s", async (subject, before, after) => {
+	const pair = await replacementFixture(undefined, undefined, undefined, statement(before), after);
+	expect(pair.inspect()).toMatchObject({ original: { subject }, replacement: { subject } });
+	expect(pair.save("replace", pair.token())).toMatchObject({ saved: true });
 });
 
 it.each(["replace", "withdraw"] as const)("rejects a stale owner's %s preview", async (action) => {

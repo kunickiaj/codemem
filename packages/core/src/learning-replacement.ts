@@ -10,6 +10,7 @@ import {
 import type { workflowSuccessor } from "./learning-comparison-verification.js";
 import { isConfirmationScopeCurrent } from "./learning-confirmation-store.js";
 import { correctionDimensions } from "./learning-correction-store.js";
+import { interpretLesson } from "./learning-meaning.js";
 import type { OfflineTaskRunner } from "./learning-offline-task.js";
 import { beginLearningReview, isGeneratedLesson } from "./learning-review-repository.js";
 import {
@@ -45,6 +46,19 @@ function confirmedClaim(access: Access, read: Reads, id: string) {
 	)
 		return null;
 	return { id, memoryId, source, link, applicability, evidence: revision.evidence };
+}
+
+function subjectOf(read: Reads, claim: NonNullable<ReturnType<typeof confirmedClaim>>) {
+	const { link, applicability, memoryId } = claim;
+	const { field, start, end } = link.span;
+	return interpretLesson(
+		{ excerpt: link.excerpt, start, end },
+		{
+			field: read.memory(memoryId)?.[field],
+			repository: applicability.projectKey ?? "",
+			confirmedScope: applicability,
+		},
+	).subject;
 }
 
 // An edge locates the evidence. Neither the edge nor two approved passages
@@ -90,7 +104,9 @@ function inspectPair(
 			.digest("hex");
 	if (previous && (proposed || previous.proof !== sign(previous.generation, previous.active)))
 		return null;
-	return { from, to, edge, evidence, keys, previous, sign, proposed };
+	// Keep subjects out of `from` and `to`. Saved proofs sign those objects.
+	const subjects = { from: subjectOf(read, from), to: subjectOf(read, to) };
+	return { from, to, subjects, edge, evidence, keys, previous, sign, proposed };
 }
 
 type VerifiedPair = NonNullable<ReturnType<typeof inspectPair>>;
@@ -137,8 +153,16 @@ function reviewedClaim(
 	};
 }
 
+// One person's preference and a project convention can both be current. Unknown
+// wording proves no mismatch, so the owner decides from the displayed passages.
+function sameSubject({ subjects: { from, to } }: VerifiedPair) {
+	if (from === "other_preference" || to === "other_preference") return false;
+	return from === "unknown" || to === "unknown" || from === to;
+}
+
 function availablePair(store: PackDeliveryStore, pair: VerifiedPair) {
 	const { from, to } = pair;
+	if (!sameSubject(pair)) return false;
 	if (from.evidence.length !== 1 || to.evidence.length !== 1) return false;
 	for (const field of ["taskKey", "tool", "toolVersion", "branch", "environment"] as const) {
 		const required = to.applicability[field];
@@ -150,7 +174,8 @@ function availablePair(store: PackDeliveryStore, pair: VerifiedPair) {
 		.get(from.id, to.id, from.id, to.id, new Date().toISOString());
 }
 
-function passage(claim: VerifiedPair["from"]) {
+function passage({ subjects, ...pair }: VerifiedPair, side: "from" | "to") {
+	const claim = pair[side];
 	const { field, start, end, memoryRev } = claim.link.span;
 	return {
 		memoryId: claim.memoryId,
@@ -161,6 +186,7 @@ function passage(claim: VerifiedPair["from"]) {
 		excerpt: claim.link.excerpt,
 		origin: claim.link.kind,
 		scope: claim.applicability,
+		subject: subjects[side],
 	};
 }
 
@@ -176,7 +202,12 @@ export function reviewReplacement(
 		if (!preview) return null;
 		const { pair, action, previewToken, active, generation, ids } = preview;
 		if (operation.kind === "previewReplacement") {
-			return { action, previewToken, replacement: passage(pair.from), original: passage(pair.to) };
+			return {
+				action,
+				previewToken,
+				replacement: passage(pair, "from"),
+				original: passage(pair, "to"),
+			};
 		}
 		if (operation.action !== action || operation.previewToken !== previewToken) return null;
 		if (pair.proposed) recordLearningClaimRelationship(store.db, pair.edge);

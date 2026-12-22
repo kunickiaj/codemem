@@ -12,6 +12,8 @@ import {
 	SCOPE_LABELS,
 	type Scope,
 	STATUS_LABELS,
+	SUBJECT_LABELS,
+	type Subject,
 } from "../lib/api/learning";
 import { checkScopeRestriction } from "./learning-scope";
 
@@ -209,6 +211,10 @@ export function ScopeList({ scope }: { scope: Scope }) {
 	);
 }
 
+export function SubjectLine({ subject = "unknown" }: { subject?: Subject }) {
+	return <p>Describes: {SUBJECT_LABELS[subject]}</p>;
+}
+
 function Passage({ source, role }: { source: Excerpt; role: "supports" | "opposes" }) {
 	return (
 		<figure className="learning-passage">
@@ -359,9 +365,10 @@ export function LearningDetailView({
 			{state.snoozeUntilMs !== null && (
 				<p>Snoozed until {new Date(state.snoozeUntilMs).toLocaleString()}</p>
 			)}
-			{detail.claims.map(({ source, role, scope, evidence }, index) => (
+			{detail.claims.map(({ source, role, scope, subject, evidence }, index) => (
 				<section key={index} className="learning-claim">
 					<Passage source={source} role={role} />
+					<SubjectLine subject={subject} />
 					<h4>Applies when</h4>
 					{scope ? (
 						<>
