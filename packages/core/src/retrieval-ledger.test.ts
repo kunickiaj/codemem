@@ -176,7 +176,7 @@ function removeDeletedAtForLegacyLedgerSchema(db: Database.Database): void {
 		DROP TRIGGER IF EXISTS clear_memory_corrections;
 		DROP TRIGGER IF EXISTS erase_memory_corrections;
 		DROP TABLE IF EXISTS local_memory_corrections;
-		DELETE FROM schema_migrations WHERE id = 32;
+		DELETE FROM schema_migrations WHERE id IN (32,33);
 		ALTER TABLE memory_items DROP COLUMN deleted_at;
 	`);
 }

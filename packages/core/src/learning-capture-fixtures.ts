@@ -1,5 +1,5 @@
 export const rewindCorrections = `
-	DELETE FROM schema_migrations WHERE id = 32;
+	DELETE FROM schema_migrations WHERE id IN (32,33);
 	DROP TRIGGER clear_memory_corrections;
 	DROP TRIGGER erase_memory_corrections;
 	DROP TABLE local_memory_corrections;
