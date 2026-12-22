@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect, loadSqliteVec } from "../db.js";
 import { initDatabase } from "../maintenance.js";
+import { upgradeVectorIndex } from "../vector-index-upgrade.js";
 import { createVectorReadahead } from "./vector-readahead.js";
 
 const READERS = Math.min(8, availableParallelism());
@@ -22,6 +23,7 @@ describe("createVectorReadahead", () => {
 			(embedding, memory_id, chunk_index, content_hash, model) VALUES (?, ?, ?, ?, ?)`);
 		for (let id = 1n; id <= 20n; id++)
 			insert.run(new Float32Array(384), id, 0n, `hash-${id}`, "a model name past twelve bytes");
+		upgradeVectorIndex(db, { configuredModel: "a model name past twelve bytes" });
 		db.close();
 	});
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
