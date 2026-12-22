@@ -132,7 +132,7 @@ function button(node, text) {
 }
 
 it.each([
-	[[], "Nothing to rate for this message"],
+	[[], "or training was turned off after it"],
 	[[{ ...item, excerpt: null, replacement: false }], "Feedback for the whole attempt"],
 	[[{ ...item, excerpt: null, replacement: false, empty: true }], "Codemem found no memories"],
 ])("labels Desktop review evidence for %j", async (targets, label) => {

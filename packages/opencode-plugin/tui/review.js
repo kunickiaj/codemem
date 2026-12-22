@@ -134,7 +134,7 @@ async function load(
 
 function reviewStatus(targets, suggested) {
 	if (!targets.length)
-		return "Nothing to rate for this message. Codemem added no new memories, or its review data wasn't saved.";
+		return "Nothing to rate for this message. Codemem added no new memories, its review data wasn't saved, or training was turned off after it.";
 	return suggested ? "Suggested for review" : "";
 }
 function cycleMode(api, messageId, preference) {
