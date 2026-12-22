@@ -87,10 +87,19 @@ function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
 	);
 }
 
-function captureOrdinary(read: Read, artifacts: PackArtifacts): Snapshot {
-	const { pack_text, item_ids } = artifacts.response;
+function selectedIds({ db }: PackDeliveryStore, attemptId: string) {
+	return db
+		.prepare<[string], number>(`SELECT memory_id FROM retrieval_exposures
+		WHERE attempt_id=? AND disposition='selected' AND memory_id IS NOT NULL`)
+		.pluck()
+		.all(attemptId);
+}
+
+// A stamp leaves a lasting anchor, so skip items that were compressed into another one.
+function captureOrdinary(read: Read, artifacts: PackArtifacts, selected: number[]): Snapshot {
+	const { pack_text } = artifacts.response;
 	const stamps = new Map<number, string>();
-	for (const id of item_ids) {
+	for (const id of selected) {
 		const stamp = read.feedbackStamp(id);
 		if (stamp) stamps.set(id, stamp);
 	}
@@ -200,7 +209,9 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 	const access = beginLearningAccess(store, repository);
 	return (result: RetrievalLedgerWriteOutcome, artifacts: PackArtifacts) => {
 		if (!inserted(result, attempt)) return;
-		const ordinary = access.useShadowReads((read) => captureOrdinary(read, artifacts));
+		const ordinary = access.useShadowReads((read) =>
+			captureOrdinary(read, artifacts, selectedIds(store, attempt.attemptId)),
+		);
 		const { stamps } = ordinary;
 		let corrected: Omit<Snapshot, "stamps"> | undefined;
 		const rendered = new Map(

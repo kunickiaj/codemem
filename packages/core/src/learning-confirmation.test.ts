@@ -2179,6 +2179,39 @@ it.each(["kept", "erased", "erased with incomplete context"])(
 	},
 );
 
+it("anchors only the memories a turn shows, not ones compressed into them", async () => {
+	memory({ title: "Printer label calibration settings for the workshop", text: "Check it." });
+	memory({ title: "Printer label calibration settings added for the workshop", text: "Do it." });
+	store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
+	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+	const turn = { location: "fixture", sessionId: randomUUID(), messageId: randomUUID() };
+	const attempt = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+	const bind = beginSuppliedTurn(store, REPO, attempt);
+	const pack = await buildMemoryPackWithTraceAsync(
+		store,
+		"printer",
+		5,
+		4096,
+		{},
+		{ compressionMode: "ids" },
+		{ source: "opencode", hostSessionId: turn.sessionId },
+	);
+	const metadata = {
+		attemptId: attempt.attemptId,
+		requestId: attempt.requestId,
+		source: "opencode",
+		sourceSessionId: turn.sessionId,
+		startedAt: CLOCK,
+		completedAt: CLOCK,
+	};
+	bind?.(recordPromptPackArtifacts(store.db, metadata, "printer", {}, pack), pack);
+
+	expect(pack.response.item_ids).toHaveLength(2);
+	expect(
+		store.db.prepare("SELECT DISTINCT memory_id FROM learning_source_refs").pluck().all(),
+	).toEqual([pack.response.items[0]?.id]);
+});
+
 it("keeps the missing target and first hundred complete facts for large turns and retries", async () => {
 	const facts = Array.from({ length: 105 }, (_, i) => `Checklist item ${i}`);
 	const source = memory({ title: "Checklist", text: facts.map((f) => `- ${f}`).join("\n") });
