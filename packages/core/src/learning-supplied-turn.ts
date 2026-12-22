@@ -20,8 +20,9 @@ function digest(text: string) {
 	return createHash("sha256").update(text).digest("hex");
 }
 
+// The plugin hands off the pack unchanged, including the line break after an empty last section.
 function contextDigest(text: string) {
-	return digest(`[codemem context]\n${text.trim()}`);
+	return digest(`[codemem context]\n${text}`);
 }
 
 function bodySeparator(memory: NonNullable<ReturnType<Read["feedbackMemory"]>>) {
@@ -231,7 +232,8 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 						.map((item) => item.id),
 				);
 				corrected = {
-					digest: contextDigest(projection.pack.pack_text),
+					// The release channel trims corrected text before sending it.
+					digest: contextDigest(projection.pack.pack_text.trim()),
 					claims: [
 						...access.useShadowReads((read) => replacementClaims(read, projection)),
 						...ordinary.claims.filter((claim) => retained.has(claim.selected.id)),
