@@ -53,10 +53,10 @@ again before restoring a draft or showing the latest background turn.
 Starting another turn or changing sessions clears the card and draft.
 If a save is uncertain, use **Check feedback** before trying again.
 
-Recall does not wait for checkout registration. If registration finishes
-during the first turn, the plugin still confirms that turn with the original
-checkout. A session outside the Viewer's launch checkout needs a registered
-retrieval before it can offer feedback.
+When training is on, the first retrieval in a session waits up to 250 ms for
+checkout registration, so the first turn can offer feedback in any checkout.
+If registration takes longer, recall continues without it. That turn can then
+offer feedback only in the Viewer's launch checkout.
 
 In the OpenCode 2.6.4 TUI, run `/codemem-review` or choose **Review Codemem
 context** in the command palette. Use ← and → for turns, `j` and `k` for items,
