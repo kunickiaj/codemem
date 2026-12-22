@@ -1125,38 +1125,6 @@ function parseMetadataObject(value: unknown): Record<string, unknown> {
 	return getSummaryMetadata(value);
 }
 
-function validatePackDeltaBaselineIds(
-	store: StoreHandle,
-	ids: number[],
-	filters: MemoryFilters | null,
-	summarySessionId: number | null | undefined,
-): number[] | null {
-	if (ids.length === 0) return null;
-	const filterResult = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
-	const continuity = summaryContinuityFilter(summarySessionId);
-	const placeholders = ids.map(() => "?").join(", ");
-	const joinClause = filterResult.joinSessions
-		? "JOIN sessions ON sessions.id = memory_items.session_id"
-		: "";
-	const whereParts = [
-		"memory_items.active = 1",
-		`memory_items.id IN (${placeholders})`,
-		...filterResult.clauses,
-		...continuity.clauses,
-	];
-	const rows = store.db
-		.prepare(
-			`SELECT memory_items.id
-			 FROM memory_items
-			 ${joinClause}
-			 WHERE ${whereParts.join(" AND ")}`,
-		)
-		.all(...ids, ...filterResult.params, ...continuity.params) as Array<{ id: number }>;
-	const visibleIds = new Set(rows.map((row) => row.id));
-	if (visibleIds.size !== ids.length) return null;
-	return ids.filter((id) => visibleIds.has(id));
-}
-
 function isSummaryLike(item: Pick<MemoryResult, "kind" | "metadata">): boolean {
 	return isSummaryLikeMemory(item);
 }
@@ -1226,64 +1194,127 @@ function findLatestSummaryLike(
 	return row ? toMemoryResult(row) : null;
 }
 
+type PackDeltaBaselineCandidate = { ids: number[]; tokens: number };
+
+function readPackUsagePage(
+	store: StoreHandle,
+	project: string | null,
+	page: { limit: number; offset: number },
+): PackUsageBaselineRow[] {
+	const metaProjectExpr =
+		"CASE WHEN json_valid(metadata_json) = 1 THEN json_extract(metadata_json, '$.project') ELSE NULL END";
+	const projectClause = project ? `AND (${metaProjectExpr} = ? OR ${metaProjectExpr} = ?)` : "";
+	const projectParams = project ? [project, projectBasename(project) ?? project] : [];
+	return store.db
+		.prepare(
+			`SELECT metadata_json, tokens_read
+			 FROM usage_events
+			 WHERE event = 'pack'
+			   ${projectClause}
+			 ORDER BY created_at DESC
+			 LIMIT ? OFFSET ?`,
+		)
+		.all(...projectParams, page.limit, page.offset) as PackUsageBaselineRow[];
+}
+
+function parsePackDeltaBaselineCandidate(
+	row: PackUsageBaselineRow,
+	project: string | null,
+): PackDeltaBaselineCandidate | null {
+	const metadata = parseMetadataObject(row.metadata_json);
+	if (project != null) {
+		const rowProject = typeof metadata.project === "string" ? metadata.project : null;
+		if (rowProject !== project && rowProject !== projectBasename(project)) return null;
+	}
+	if (!("pack_item_ids" in metadata)) return null;
+
+	const { ids, valid } = coercePackItemIds(metadata.pack_item_ids);
+	if (!valid || ids.length === 0) return null;
+	const tokens = parseNonNegativeInt(metadata.pack_tokens) ?? parseNonNegativeInt(row.tokens_read);
+	return tokens == null ? null : { ids, tokens };
+}
+
+// json_each keeps the ID list in a single bound parameter. CROSS JOIN makes it the
+// outer table, so SQLite looks each memory up by primary key even without ANALYZE.
+function findVisiblePackItemIds(
+	store: StoreHandle,
+	ids: number[],
+	filters: MemoryFilters | null,
+	summarySessionId: number | null | undefined,
+): Set<number> {
+	const filterResult = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
+	const continuity = summaryContinuityFilter(summarySessionId);
+	const joinClause = filterResult.joinSessions
+		? "JOIN sessions ON sessions.id = memory_items.session_id"
+		: "";
+	const whereParts = ["memory_items.active = 1", ...filterResult.clauses, ...continuity.clauses];
+	const rows = store.db
+		.prepare(
+			`SELECT memory_items.id
+			 FROM json_each(?) AS requested
+			 CROSS JOIN memory_items ON memory_items.id = requested.value
+			 ${joinClause}
+			 WHERE ${whereParts.join(" AND ")}`,
+		)
+		.all(JSON.stringify(ids), ...filterResult.params, ...continuity.params) as Array<{
+		id: number;
+	}>;
+	return new Set(rows.map((row) => row.id));
+}
+
+// A baseline counts only when every memory it names is still visible.
+function findVisiblePackBaseline(
+	store: StoreHandle,
+	candidates: PackDeltaBaselineCandidate[],
+	filters: MemoryFilters | null,
+	summarySessionId: number | null | undefined,
+): PackDeltaBaselineCandidate | undefined {
+	if (candidates.length === 0) return undefined;
+	const ids = [...new Set(candidates.flatMap((candidate) => candidate.ids))];
+	const visibleIds = findVisiblePackItemIds(store, ids, filters, summarySessionId);
+	return candidates.find((candidate) => candidate.ids.every((id) => visibleIds.has(id)));
+}
+
+function scanPackDeltaBaseline(
+	store: StoreHandle,
+	filters: MemoryFilters | null,
+	summarySessionId: number | null | undefined,
+): PackDeltaBaselineCandidate | null {
+	const project = filters?.project ?? null;
+	let offset = 0;
+	while (offset < MAX_PACK_BASELINE_SCAN_ROWS) {
+		const limit = Math.min(PACK_BASELINE_BATCH_SIZE, MAX_PACK_BASELINE_SCAN_ROWS - offset);
+		const rows = readPackUsagePage(store, project, { limit, offset });
+		if (rows.length === 0) break;
+		const isFirstPage = offset === 0;
+		offset += rows.length;
+
+		const candidates = rows
+			.map((row) => parsePackDeltaBaselineCandidate(row, project))
+			.filter((candidate) => candidate != null);
+		// The newest baseline usually still holds, so check its IDs alone first.
+		const batches = isFirstPage ? [candidates.slice(0, 1), candidates.slice(1)] : [candidates];
+		for (const batch of batches) {
+			const baseline = findVisiblePackBaseline(store, batch, filters, summarySessionId);
+			if (baseline) return baseline;
+		}
+	}
+	return null;
+}
+
 function getPackDeltaBaseline(
 	store: StoreHandle,
 	filters: MemoryFilters | null,
 	summarySessionId: number | null | undefined,
 ): { previousPackIds: number[] | null; previousPackTokens: number | null } {
-	const project = filters?.project ?? null;
-	const projectBase = project ? projectBasename(project) : null;
-	const metaProjectExpr =
-		"CASE WHEN json_valid(metadata_json) = 1 THEN json_extract(metadata_json, '$.project') ELSE NULL END";
-	let offset = 0;
-	while (offset < MAX_PACK_BASELINE_SCAN_ROWS) {
-		const batchLimit = Math.min(PACK_BASELINE_BATCH_SIZE, MAX_PACK_BASELINE_SCAN_ROWS - offset);
-		const rows = project
-			? (store.db
-					.prepare(
-						`SELECT metadata_json, tokens_read
-						 FROM usage_events
-						 WHERE event = 'pack'
-						   AND (${metaProjectExpr} = ? OR ${metaProjectExpr} = ?)
-						 ORDER BY created_at DESC
-						 LIMIT ? OFFSET ?`,
-					)
-					.all(project, projectBase ?? project, batchLimit, offset) as PackUsageBaselineRow[])
-			: (store.db
-					.prepare(
-						`SELECT metadata_json, tokens_read
-						 FROM usage_events
-						 WHERE event = 'pack'
-						 ORDER BY created_at DESC
-						 LIMIT ? OFFSET ?`,
-					)
-					.all(batchLimit, offset) as PackUsageBaselineRow[]);
-		if (rows.length === 0) break;
-
-		for (const row of rows) {
-			const metadata = parseMetadataObject(row.metadata_json);
-			if (project != null) {
-				const rowProject = typeof metadata.project === "string" ? metadata.project : null;
-				if (rowProject !== project && rowProject !== projectBase) continue;
-			}
-			if (!("pack_item_ids" in metadata)) continue;
-
-			const { ids, valid } = coercePackItemIds(metadata.pack_item_ids);
-			if (!valid) continue;
-			const scopedIds = validatePackDeltaBaselineIds(store, ids, filters, summarySessionId);
-			if (scopedIds == null) continue;
-
-			const previousTokens =
-				parseNonNegativeInt(metadata.pack_tokens) ?? parseNonNegativeInt(row.tokens_read);
-			if (previousTokens == null) continue;
-
-			return { previousPackIds: scopedIds, previousPackTokens: previousTokens };
-		}
-
-		offset += rows.length;
-	}
-
-	return { previousPackIds: null, previousPackTokens: null };
+	// One read transaction, so history pages and access checks see the same snapshot.
+	const baseline = store.db.transaction(() =>
+		scanPackDeltaBaseline(store, filters, summarySessionId),
+	)();
+	return {
+		previousPackIds: baseline?.ids ?? null,
+		previousPackTokens: baseline?.tokens ?? null,
+	};
 }
 
 function resolveUsageSessionId(store: StoreHandle, project: string | null): number | null {
