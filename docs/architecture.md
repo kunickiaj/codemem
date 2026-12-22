@@ -858,6 +858,14 @@ so projects with the same name remain separate. In **Proposed relationships**,
 compare the original and newer passages and check the model's rationale.
 Rating a suggestion records feedback without editing a memory or changing recall.
 
+The offline personal ranking preview compares tied candidates with the same
+rendered token cost. It rechecks the original turn, current access and revision,
+and uses only the current reader's ratings in that repository. Useful moves a
+memory up and Irrelevant moves it down. Conflicting ratings and factual flags
+are neutral. Skipping casts no vote. A stale candidate invalidates the
+comparison. The evaluator must supply a frozen snapshot from before the task
+being evaluated. Live ranking requires separate consent and a passing evaluation.
+
 Open **Review evidence** to see the passages, opposing evidence, and conditions.
 **Correct lesson** starts with the current correction or a single supporting
 passage. It changes the lesson without editing the source memory in Feed.
