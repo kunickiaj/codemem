@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { registerFeedback } from "../.opencode/lib/v2-feedback.js";
 import setup from "../gui/src/init.ts";
 
 vi.mock("@opencode/plugin", () => ({ default: { defineWindow: (fn) => fn } }));
@@ -249,6 +250,67 @@ it.each(["access", "version", "target", "binding", "message", "route"])(
 		expect(w.inlineEditor.Text()).toBe("");
 	},
 );
+
+async function connectFeedback(w, reviewTurn) {
+	const location = { directory: "/repo", project: { id: "p" }, current: () => true };
+	const session = {
+		get: async () => ({ id: "s", projectID: "p", location }),
+		context: async () => [
+			{ type: "user", id: "m" },
+			{ type: "assistant", id: "assistant" },
+			{ type: "idle", outcome: "succeeded" },
+		],
+	};
+	const handlers = await registerFeedback(
+		{ location, session, rpc: { register: (_, methods) => methods } },
+		{ abortController: new AbortController(), runtime: { reviewTurn } },
+		location,
+	);
+	w.rpc.mockImplementation(async (_, method, input) => {
+		const result = await handlers[method](input, { signal: new AbortController().signal });
+		if (method === "rateTurn" && result.saved) throw new Error("reply lost");
+		return response(result);
+	});
+}
+
+it("resolves a lost save reply through the registered RPC after the Viewer recovers", async () => {
+	const w = windowFixture();
+	const target = crypto.randomUUID();
+	const reviewTurn = vi
+		.fn()
+		.mockResolvedValueOnce({ ...currentPreference, version: 1, binding: "a".repeat(64) })
+		.mockResolvedValueOnce({ targets: [{ ...item, target }], suggested: target })
+		.mockResolvedValueOnce({ saved: true })
+		.mockResolvedValueOnce(null)
+		.mockResolvedValueOnce({ targets: [{ ...item, target, version: 1, rating: "wrong" }] });
+	await connectFeedback(w, reviewTurn);
+	await w.finish();
+	await button(w.inline(), "Correct").props.onPress();
+	w.inlineEditor.SetText("private correction");
+	const save = button(w.inline(), "Save correction").props.onPress;
+	await save();
+	await button(w.inline(), "Check feedback").props.onPress();
+	expect(w.inlineEditor.Text()).toBe("private correction");
+	expect(JSON.stringify(w.inline())).not.toMatch(/supplied fact|private correction/);
+	const check = button(w.inline(), "Check feedback").props.onPress;
+	await check();
+	expect(w.inline()).toBeNull();
+	expect((await w.rpc.mock.results.at(-1).value).json.output.item).toMatchObject({
+		version: 1,
+		rating: "wrong",
+		excerpt: null,
+	});
+	expect(w.inlineEditor.Text()).toBe("");
+	await save();
+	await check();
+	expect(reviewTurn.mock.calls.map(([op]) => op.kind)).toEqual([
+		"trainingPreferences",
+		"listTurn",
+		"rateTurn",
+		"listTurn",
+		"listTurn",
+	]);
+});
 
 it("retains the correction after a lost save reply without exposing old context or replaying a write", async () => {
 	const w = await draftFixture();

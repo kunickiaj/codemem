@@ -44,8 +44,12 @@ function suggestion(result, messageId, resume) {
   const target = resume ? resume.target : result.suggested;
   if (!target) return;
   const item = result.targets?.find((entry) => entry.target === target);
-  if (resume && item?.version !== resume.version) return;
-  if (typeof item?.excerpt === "string") return { messageId, item };
+  if (typeof item?.excerpt !== "string") return;
+  // A committed write can outlive its reply. Report a newer revision without
+  // redisplaying its excerpt, so Desktop can retire the original controls.
+  if (resume && item.version > resume.version) return { messageId, item: { ...item, excerpt: null } };
+  if (resume && item.version !== resume.version) return;
+  return { messageId, item };
 }
 
 function ownershipCheck(context, location, sessionId, signal) {
