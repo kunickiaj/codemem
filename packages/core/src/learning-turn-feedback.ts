@@ -315,7 +315,9 @@ function currentTargets(db: Db, read: Read, turn: Turn) {
 		"SELECT memory_id,stamp FROM local_training_sources WHERE attempt_id=?",
 	);
 	const feedback = db.prepare<[string], Stored>(
-		"SELECT target,claim_json,version,rating,correction FROM local_training_feedback WHERE attempt_id=?",
+		// Each memory comes before the question about the whole attempt, so a review starts with one.
+		`SELECT target,claim_json,version,rating,correction FROM local_training_feedback
+		WHERE attempt_id=? ORDER BY claim_json IS NULL,rowid`,
 	);
 	return attempts.flatMap((attempt) => {
 		const selected = selection(db, turn.sessionId, attempt);

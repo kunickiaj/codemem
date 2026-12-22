@@ -343,7 +343,8 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > composer without moving focus. Choose **Helpful**, **Not helpful**,
 > **Correct** or **Skip**. Desktop hides the card while you switch windows
 > and checks access when you return. Starting another turn clears the card
-> and any draft correction.
+> and any draft correction. An open review panel also hides its text while you
+> switch windows, then returns to the same item and unsent correction.
 > If you already enabled it, new turns can include older memories, memories
 > from your other devices and memories shared with you. Your ratings stay
 > on this device. Rating a memory does not edit it or change anyone else's ranking.

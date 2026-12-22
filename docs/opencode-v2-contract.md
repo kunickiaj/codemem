@@ -285,6 +285,11 @@ reads the item without sampling again. Desktop checks the preference binding
 before displaying the fresh excerpt. Opening manual review, changing routes
 or starting another execution clears the inline card and draft.
 
+The review panel lists the supplied memories first and the question about the
+whole attempt last. It removes memory text when the window loses focus. When
+focus returns it reads the turn again and restores the selected item and any
+unsent correction. If you can no longer read that item, the draft is discarded.
+
 Both clients send the current
 preference binding with the turn lookup. The Viewer records the sampling
 reason and probability before returning a suggested target. A second client

@@ -263,7 +263,8 @@ function capturedTurn() {
 	expect(supply([replacement, replacement])).toBe(true);
 	expect(supply([ordinary])).toBe(false);
 	const targets = api.list(turn);
-	expect(targets).toHaveLength(2);
+	// A review starts with a memory, then asks about the whole attempt.
+	expect(targets.map((t) => t.claim !== null)).toEqual([true, false]);
 	return {
 		api,
 		claim: required(targets.find((t) => t.claim)),
