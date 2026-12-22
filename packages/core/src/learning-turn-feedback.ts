@@ -21,6 +21,8 @@ type Claim = {
 	end: number;
 };
 type SuppliedClaim = Claim & { excerpt: string };
+/** Feedback stamps taken when the context was captured. Erasing a source changes its stamp. */
+type CapturedStamps = ReadonlyMap<number, string>;
 type Rating = "useful" | "irrelevant" | "wrong" | "outdated" | "incorrect_replacement" | "missing";
 type Change = {
 	target: string;
@@ -162,12 +164,19 @@ function verifiedClaim(read: Read, stamps: Map<number, string>, claim: SuppliedC
 	return { ...claim, replacementStamp: stamp };
 }
 
+// A restored copy can match an erased memory's id, revision and text.
+function capturedSources(current: Map<number, string> | null, captured?: CapturedStamps) {
+	if (!current || !captured) return current;
+	return new Map([...current].filter(([id, stamp]) => captured.get(id) === stamp));
+}
+
 function stampSources(
 	read: Read,
 	selected: NonNullable<ReturnType<typeof selection>>,
 	claims: SuppliedClaim[],
+	captured?: CapturedStamps,
 ) {
-	const stamps = selectedStamps(read, selected.rows);
+	const stamps = capturedSources(selectedStamps(read, selected.rows), captured);
 	if (!stamps) return null;
 	const retained: SuppliedClaim[] = [];
 	const detached = selected.rows.some((row) => row.id === null);
@@ -196,6 +205,7 @@ function record(
 	key: string,
 	generation: number,
 	claims: SuppliedClaim[],
+	captured?: CapturedStamps,
 ) {
 	const { attemptId, requestId, sessionId } = attempt;
 	if (claims.length > MAX_TURN_CLAIMS || preference(db, read.trainingOwner).version !== generation)
@@ -208,7 +218,7 @@ function record(
 	if (full) return false;
 	const selected = selection(db, sessionId, { attempt_id: attemptId, request_id: requestId });
 	if (!selected) return false;
-	const capture = stampSources(read, selected, claims);
+	const capture = stampSources(read, selected, claims, captured);
 	if (!capture) return false;
 	const { stamps, retained } = capture;
 	const inserted = db
@@ -463,10 +473,10 @@ export function beginTurnFeedback(store: PackDeliveryStore, repository: string) 
 				// A retry can reach the renderer before its ledger row exists. Allow
 				// completion later, but never reuse a completed handle after retention.
 				let completed = false;
-				return (claims: SuppliedClaim[]) => {
+				return (claims: SuppliedClaim[], captured?: CapturedStamps) => {
 					if (completed) return false;
 					completed = access.useShadowReads((current) =>
-						record(db, current, attempt, key, pref.version, claims),
+						record(db, current, attempt, key, pref.version, claims, captured),
 					);
 					return completed;
 				};

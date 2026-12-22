@@ -336,7 +336,7 @@ function revoke(store: MemoryStore, device: string) {
 	expect(result.changes).toBe(1);
 }
 
-function capturedTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: string, query: string) {
+function readerTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: string, query: string) {
 	const turn = {
 		location: "/fixture",
 		sessionId: "ses_reader",
@@ -369,14 +369,9 @@ function capturedTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: stri
 		.get(memory.id);
 	if (!selected) throw Error("Missing selected memory");
 	const excerpt = memory.body_text;
-	const finish = () =>
-		supply([{ selected, field: "body_text", start: 0, end: excerpt.length, excerpt }]);
-	return { turn, excerpt, finish };
-}
-
-function readerTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: string, query: string) {
-	const { turn, excerpt, finish } = capturedTurn(api, messageId, query);
-	expect(finish()).toBe(true);
+	expect(supply([{ selected, field: "body_text", start: 0, end: excerpt.length, excerpt }])).toBe(
+		true,
+	);
 	const item = api.list(turn).find((entry) => entry.claim);
 	expect(item).toMatchObject({ excerpt, rating: null, correction: null, version: 0 });
 	if (!item) throw Error("Missing review item");
@@ -453,28 +448,6 @@ it("accepts fresh feedback after membership returns without restoring erased fee
 	const fresh = readerTurn(api, "after", "newtool");
 	expect(api.rate(fresh.turn, { target: fresh.target, version: 0, action: "useful" })).toBe(true);
 	expect(saved.all()).toEqual([{ rating: "useful", correction: null }]);
-});
-
-it("rejects a turn captured before its memory was deleted and restored unchanged", () => {
-	expect(deliver(packet().op).applied).toBe(1);
-	const api = beginTurnFeedback(replica, "fixture/repository");
-	const pref = api.preferences();
-	if (!pref) throw Error("Missing reader preference");
-	api.preferences({ binding: pref.binding, enabled: true });
-	const pending = capturedTurn(api, "pending", "oldtool");
-	const { db } = replica;
-	db.pragma("foreign_keys = OFF");
-	db.exec(`CREATE TEMP TABLE saved AS SELECT * FROM memory_items;
-		DELETE FROM memory_items;
-		INSERT INTO memory_items SELECT * FROM saved;`);
-	db.pragma("foreign_keys = ON");
-	expect(replica.search("oldtool")).toHaveLength(1);
-
-	expect(pending.finish()).toBe(false);
-
-	expect(api.list(pending.turn)).toEqual([]);
-	const fresh = readerTurn(api, "fresh", "oldtool");
-	expect(api.rate(fresh.turn, { target: fresh.target, version: 0, action: "useful" })).toBe(true);
 });
 
 it("rechecks the owner's Space membership before committing a preview or retiring a fact", () => {

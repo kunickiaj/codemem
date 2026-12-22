@@ -1044,12 +1044,7 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				END;
 				CREATE TRIGGER local_training_changed_source AFTER UPDATE OF source_stamp ON learning_source_refs
 				WHEN OLD.revision_id='' AND OLD.event_token='' AND NEW.source_stamp IS NOT OLD.source_stamp
-				BEGIN ${erase} END;
-				-- The foreign key does this only while enforcement is on. A restored copy can reuse
-				-- the id and revision, and a turn from before the deletion must not reach it.
-				CREATE TRIGGER local_training_detach_exposures AFTER DELETE ON memory_items BEGIN
-					UPDATE retrieval_exposures SET memory_id=NULL WHERE memory_id=OLD.id;
-				END;`);
+				BEGIN ${erase} END;`);
 		},
 	},
 ];

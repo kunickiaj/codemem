@@ -14,7 +14,7 @@ type Claims = Parameters<NonNullable<ReturnType<Feedback["prepare"]>>>[0];
 type Read = Parameters<Parameters<ReturnType<typeof beginLearningAccess>["useShadowReads"]>[0]>[0];
 type Project = NonNullable<Awaited<ReturnType<typeof prepareLocalWorkflowShadow>>>;
 type Projection = NonNullable<ReturnType<Project>>;
-type Snapshot = { digest: string; claims: Claims };
+type Snapshot = { digest: string; claims: Claims; stamps: ReadonlyMap<number, string> };
 
 function digest(text: string) {
 	return createHash("sha256").update(text).digest("hex");
@@ -85,6 +85,16 @@ function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
 	return claims.map((claim) =>
 		fallback.has(claim.selected.id) ? { ...claim, uncertainty: "recent_without_match" } : claim,
 	);
+}
+
+function captureOrdinary(read: Read, artifacts: PackArtifacts): Snapshot {
+	const { pack_text, item_ids } = artifacts.response;
+	const stamps = new Map<number, string>();
+	for (const id of item_ids) {
+		const stamp = read.feedbackStamp(id);
+		if (stamp) stamps.set(id, stamp);
+	}
+	return { digest: contextDigest(pack_text), claims: ordinaryClaims(read, artifacts), stamps };
 }
 
 function structuredClaims(
@@ -173,7 +183,7 @@ function prepareRetry(api: Feedback, generation: number, original: Attempt, ordi
 		return (result: RetrievalLedgerWriteOutcome) => {
 			if (!inserted(result, attempt)) return;
 			return (finalDigest: string | null) =>
-				supply(finalDigest === ordinary.digest ? ordinary.claims : []);
+				supply(finalDigest === ordinary.digest ? ordinary.claims : [], ordinary.stamps);
 		};
 	};
 }
@@ -190,11 +200,9 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 	const access = beginLearningAccess(store, repository);
 	return (result: RetrievalLedgerWriteOutcome, artifacts: PackArtifacts) => {
 		if (!inserted(result, attempt)) return;
-		const ordinary: Snapshot = {
-			digest: contextDigest(artifacts.response.pack_text),
-			claims: access.useShadowReads((read) => ordinaryClaims(read, artifacts)),
-		};
-		let corrected: Snapshot | undefined;
+		const ordinary = access.useShadowReads((read) => captureOrdinary(read, artifacts));
+		const { stamps } = ordinary;
+		let corrected: Omit<Snapshot, "stamps"> | undefined;
 		const rendered = new Map(
 			artifacts.response.rendered_items?.map((item) => [item.id, item.fingerprint]),
 		);
@@ -220,10 +228,10 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 				};
 			},
 			finish(finalDigest: string | null) {
-				if (finalDigest === ordinary.digest) return supply(ordinary.claims);
-				if (corrected && finalDigest === corrected.digest) return supply(corrected.claims);
+				if (finalDigest === ordinary.digest) return supply(ordinary.claims, stamps);
+				if (corrected && finalDigest === corrected.digest) return supply(corrected.claims, stamps);
 				// No complete attributable part. The turn can still be missing context.
-				return supply([]);
+				return supply([], stamps);
 			},
 		};
 	};

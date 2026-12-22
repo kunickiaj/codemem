@@ -2109,6 +2109,76 @@ it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion", "link
 	},
 );
 
+/** With foreign keys off, old exposures stay attached to a restored copy of the memory. */
+function eraseAndRestoreMemories() {
+	store.db.pragma("foreign_keys = OFF");
+	store.db.exec(`CREATE TEMP TABLE saved_memories AS SELECT * FROM memory_items;
+		DELETE FROM memory_items;
+		INSERT INTO memory_items SELECT * FROM saved_memories;`);
+	store.db.pragma("foreign_keys = ON");
+}
+
+it.each(["kept", "erased", "erased with incomplete context"])(
+	"records a captured turn and its retry only while the source is unerased: %s",
+	async (scenario) => {
+		memory({ title: "Printer", text: "Check printer settings." });
+		store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
+		vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
+		const api = beginTurnFeedback(store, REPO);
+		const capture = async () => {
+			const turn = { location: "fixture", sessionId: randomUUID(), messageId: randomUUID() };
+			const attempt = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+			const bind = beginSuppliedTurn(store, REPO, attempt);
+			const pack = await buildMemoryPackWithTraceAsync(
+				store,
+				"printer",
+				1,
+				4096,
+				{},
+				{ compressionMode: "off" },
+				{ source: "opencode", hostSessionId: turn.sessionId },
+			);
+			const metadata = {
+				attemptId: attempt.attemptId,
+				requestId: attempt.requestId,
+				source: "opencode",
+				sourceSessionId: turn.sessionId,
+				startedAt: CLOCK,
+				completedAt: CLOCK,
+			};
+			const saved = recordPromptPackArtifacts(store.db, metadata, "printer", {}, pack);
+			const receipt = bind?.(saved, pack);
+			const retry = { ...turn, attemptId: randomUUID(), requestId: randomUUID() };
+			// Cloning first leaves the copy attached, as when a deletion interrupts a retry.
+			const retried = receipt?.prepareRetry(retry)?.(
+				clonePromptPackAttempt(store.db, attempt.attemptId, {
+					...metadata,
+					attemptId: retry.attemptId,
+					requestId: retry.requestId,
+				}),
+			);
+			if (!receipt || !retried) throw new Error("Missing capture");
+			for (const id of [attempt.attemptId, retry.attemptId])
+				updateRetrievalDelivery(store.db, id, "handed_off");
+			const digest = createHash("sha256")
+				.update(`[codemem context]\n${pack.response.pack_text.trim()}`)
+				.digest("hex");
+			return { turn, digest, finish: [receipt.finish, retried] };
+		};
+		const old = await capture();
+		if (scenario !== "kept") eraseAndRestoreMemories();
+		const digest = scenario === "erased with incomplete context" ? null : old.digest;
+
+		const recorded = old.finish.map((finish) => finish(digest));
+
+		expect(recorded).toEqual(scenario === "kept" ? [true, true] : [false, false]);
+		expect(api.list(old.turn).length > 0).toBe(scenario === "kept");
+		const fresh = await capture();
+		expect(fresh.finish.map((finish) => finish(fresh.digest))).toEqual([true, true]);
+		expect(api.list(fresh.turn).some((item) => item.claim)).toBe(true);
+	},
+);
+
 it("keeps the missing target and first hundred complete facts for large turns and retries", async () => {
 	const facts = Array.from({ length: 105 }, (_, i) => `Checklist item ${i}`);
 	const source = memory({ title: "Checklist", text: facts.map((f) => `- ${f}`).join("\n") });

@@ -13,7 +13,6 @@ export const rewindCorrections = `
 	DROP TABLE project_space_records;
 	DROP TRIGGER local_training_changed_source;
 	DROP TRIGGER local_training_forget_source;
-	DROP TRIGGER local_training_detach_exposures;
 	DROP TRIGGER local_training_forget_attempt;
 	DROP TABLE local_training_feedback;
 	DROP TABLE local_training_sources;
