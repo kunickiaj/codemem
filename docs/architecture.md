@@ -839,6 +839,11 @@ specifies the exact `repositoryIdentity` and an `operation`:
   `previewStanding` rechecks the selected passage and returns its context and
   conditions. Only `confirmStanding` with the matching action and preview
   token can save or withdraw a standing instruction.
+  Review distinguishes a personal preference from a project convention,
+  a fact or someone else's preference. The interpreter recognizes a limited
+  set of explicit phrases. It checks the surrounding field before assigning
+  “I prefer” to the speaker. Ambiguous passages keep an unknown subject
+  and cannot become automatic defaults.
 - `detail` takes a `displayRevision` and returns the passages, original
   conditions, and current decision state, including any narrower scope.
 - `decide` takes that revision, `expectedVersion`, a random 32-byte
