@@ -20,6 +20,7 @@ import {
 import { parsePositiveMemoryId } from "./integers.js";
 import { inferMemoryRole } from "./memory-quality.js";
 import { projectMatchesFilter } from "./project.js";
+import { projectCandidateIds } from "./project-candidates.js";
 import { sanitizeSearchQuery } from "./query-sanitizer.js";
 import { memoryLooksRecapLike, queryPrefersRecap, recapPenaltyMultiplier } from "./recap-policy.js";
 import { findByConcept, findByFile, type RefQueryOptions } from "./ref-queries.js";
@@ -27,6 +28,7 @@ import * as schema from "./schema.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
 import type { PackSemanticExecutor } from "./semantic/semantic-executor-seam.js";
 import { canonicalMemoryKind, summaryContinuityFilter } from "./summary-memory.js";
+import { rankTextMatches } from "./text-ranking.js";
 import type {
 	ExplainError,
 	ExplainItem,
@@ -1368,35 +1370,17 @@ function searchOnce(
 	// that SQL ordering missed, so we fetch more than the final limit.
 	const queryLimit = Math.min(Math.max(effectiveLimit * 4, effectiveLimit + 8), 200);
 
-	const params: unknown[] = [expanded];
-	const whereClauses = ["memory_items.active = 1", "memory_fts MATCH ?"];
-
 	const scopeContext = ownershipFilterContext(store);
 	const filterResult = buildFilterClausesWithContext(filters, scopeContext);
-	whereClauses.push(...filterResult.clauses);
-	params.push(...filterResult.params);
 	const continuityFilter = summaryContinuityFilter(summarySessionId);
-	whereClauses.push(...continuityFilter.clauses);
-	params.push(...continuityFilter.params);
-
-	const joinClause = filterResult.joinSessions
-		? "JOIN sessions ON sessions.id = memory_items.session_id"
-		: "";
-
-	const sql = `
-		SELECT memory_items.*,
-			-bm25(memory_fts, 1.0, 1.0, 0.25) AS score,
-			(1.0 / (1.0 + ((julianday('now') - julianday(memory_items.created_at)) / 7.0))) AS recency
-		FROM memory_fts
-		JOIN memory_items ON memory_items.id = memory_fts.rowid
-		${joinClause}
-		WHERE ${whereClauses.join(" AND ")}
-		ORDER BY (score * 1.5 + recency) DESC, memory_items.created_at DESC, memory_items.id DESC
-		LIMIT ?
-	`;
-	params.push(queryLimit);
-
-	const rows = store.db.prepare(sql).all(...params) as Record<string, unknown>[];
+	const rows = rankTextMatches(store.db, {
+		match: expanded,
+		join: filterResult.joinSessions ? "JOIN sessions ON sessions.id = memory_items.session_id" : "",
+		clauses: [...filterResult.clauses, ...continuityFilter.clauses],
+		params: [...filterResult.params, ...continuityFilter.params],
+		limit: queryLimit,
+		candidates: projectCandidateIds(store.db, filters),
+	});
 	const preserveFilteredKind = typeof filters?.kind === "string" && filters.kind.trim().length > 0;
 	const results = rows.map((row) => rowToMemoryResult(row, preserveFilteredKind)).filter(eligible);
 	const indexedCandidateIds = [
