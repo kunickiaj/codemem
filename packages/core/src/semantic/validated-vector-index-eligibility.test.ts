@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadSqliteVec } from "../db.js";
+import { rankPrevalidatedSnapshot } from "./semantic-ranking.js";
 import { MODEL, type RankingFixture, vector } from "./semantic-ranking.test-helper.js";
 import {
 	auditBatch,
@@ -95,11 +96,19 @@ it("filters invalid rows before scalar distances and grouping when tied duplicat
 	});
 	try {
 		// Act
-		const ranked = rankValidatedIndex(fixture.db, {
+		const input = {
 			...request(fixture),
 			query: { model: MODEL, vectors: [vector(2)] },
 			limit: 2,
-		});
+		};
+		const ranked = fixture.db.transaction(() =>
+			rankPrevalidatedSnapshot(fixture.db, input, {
+				models: [MODEL],
+				acceptedIds: null,
+				indexedRows: true,
+				nearestFirstK: 0,
+			}),
+		)();
 		// Assert: invalid chunks cannot lower the valid memory's minimum or enter the scalar function.
 		expect(ranked).toMatchObject({ strategy: "scalar", fallbackCount: 1 });
 		expect(ranked?.results.map(({ id, distance }) => ({ id, distance }))).toEqual([

@@ -47,8 +47,10 @@ export interface RankingResult {
 	fallbackCount: number;
 }
 interface CandidateScope {
+	/** Memories the reader may see that match the filters. */
 	sql: string;
 	params: unknown[];
+	/** Vectors of any memory that ranking may use. */
 	acceptedSql: string;
 	acceptedParams: string[];
 	rowidSource: "memory_vectors" | "validated_vector_rows";
@@ -147,21 +149,21 @@ function candidateScope(
 
 function nativeProbe(
 	db: Database,
-	options: { model: string; scope: CandidateScope; query: Buffer; k: number },
+	options: { model: string; scope: CandidateScope; query: Buffer; k: number; everyMemory?: true },
 ) {
-	const { scope } = options;
+	const { scope, everyMemory } = options;
 	// Both constraints belong to vec0's MATCH query, not a joined postfilter.
 	const rows = db
-		.prepare(`WITH authorized_ids AS MATERIALIZED (${scope.sql})
+		.prepare(`${everyMemory ? "" : `WITH authorized_ids AS MATERIALIZED (${scope.sql})`}
 		SELECT memory_id AS id, distance FROM ${scope.vectorTable}
 		WHERE embedding MATCH ? AND k = ? AND model = ?
 		AND rowid IN (
 			SELECT rowid FROM ${scope.rowidSource}
-			WHERE model = ? AND memory_id IN (SELECT id FROM authorized_ids)
+			WHERE model = ? ${everyMemory ? "" : "AND memory_id IN (SELECT id FROM authorized_ids)"}
 			${scope.acceptedSql}
 		) ORDER BY distance`)
 		.all(
-			...scope.params,
+			...(everyMemory ? [] : scope.params),
 			options.query,
 			options.k,
 			options.model,
@@ -183,6 +185,55 @@ function nativeProbe(
 		tailDistance: rows.at(-1)?.distance ?? null,
 	};
 	return { neighbors: rows, probe };
+}
+
+const NEAREST_FIRST_K = 1024;
+
+/**
+ * Take the nearest vectors of any memory, then keep the ones the reader may see. Returns null
+ * when that leaves too few to prove the result, and the caller must rank every authorized memory.
+ * Collecting those IDs reads one wide row per memory, which took 10 seconds from a cold disk for
+ * a project with 76,000 memories. No unauthorized ID leaves this function.
+ */
+function rankNearestFirst(
+	db: Database,
+	request: RankingRequest,
+	options: { models: string[]; scope: CandidateScope; query: Buffer; k: number },
+): CertifiedRanking | null {
+	const outputs = options.models.map((model) =>
+		nativeProbe(db, { ...options, model, everyMemory: true }),
+	);
+	const probes = outputs.map((output) => output.probe);
+	const nearest = mergeNeighbors(outputs.flatMap((output) => output.neighbors));
+	const authorized = buildAuthorizedSemanticMemoryIdsQuery(
+		request.filters,
+		{ ...request.context, visibleScopeIds: undefined, scopeVisibilityDb: db },
+		request.summarySessionId,
+		nearest.map(({ id }) => id),
+	);
+	const allowed = db.prepare(authorized.sql).all(...authorized.params) as Pick<Neighbor, "id">[];
+	const allowedIds = new Set(allowed.map(({ id }) => id));
+	return certify(
+		nearest.filter(({ id }) => allowedIds.has(id)),
+		probes,
+		request.limit,
+	);
+}
+
+interface CertifiedRanking {
+	ranked: Neighbor[];
+	probes: Probe[];
+}
+
+/** The first `limit` neighbors, or null unless every vector left out is farther than all of them. */
+function certify(neighbors: Neighbor[], probes: Probe[], limit: number): CertifiedRanking | null {
+	const nth = neighbors[limit - 1]?.distance;
+	const certified =
+		nth !== undefined &&
+		probes.every(
+			(probe) => probe.exhausted || (probe.tailDistance !== null && probe.tailDistance > nth),
+		);
+	return certified ? { ranked: neighbors.slice(0, limit), probes } : null;
 }
 
 function mergeNeighbors(neighbors: Neighbor[]): Neighbor[] {
@@ -236,13 +287,31 @@ function loadPayloads(db: Database, ranked: Neighbor[]): SemanticSearchResult[] 
 export function rankPrevalidatedSnapshot(
 	db: Database,
 	request: RankingRequest,
-	options: { models: string[]; acceptedIds: string | null; indexedRows?: boolean },
+	options: {
+		models: string[];
+		acceptedIds: string | null;
+		indexedRows?: boolean;
+		/** How many vectors to take before checking access. Zero skips that search. */
+		nearestFirstK?: number;
+	},
 ): RankingResult {
 	if (!db.inTransaction) throw new Error("ranking_snapshot_required");
 	validateRankingRequest(request);
 	const query = vectorBytes(request.query.vectors[0] as Float32Array);
 	const scope = candidateScope(db, request, options);
 	const { models } = options;
+	// Without the validated index, one unreadable vector could hide nearer ones from this search.
+	const nearestK = options.indexedRows ? (options.nearestFirstK ?? NEAREST_FIRST_K) : 0;
+	const nearest =
+		nearestK > 0 ? rankNearestFirst(db, request, { models, scope, query, k: nearestK }) : null;
+	if (nearest) {
+		return {
+			results: loadPayloads(db, nearest.ranked),
+			strategy: "native",
+			probes: nearest.probes,
+			fallbackCount: 0,
+		};
+	}
 	const k = Math.min(4096, Math.max(request.limit + 1, 4 * request.limit));
 	const outputs = models.map((model) =>
 		nativeProbe(db, {
@@ -254,15 +323,9 @@ export function rankPrevalidatedSnapshot(
 	);
 	const probes = outputs.map((output) => output.probe);
 	const merged = mergeNeighbors(outputs.flatMap((output) => output.neighbors));
-	const nth = merged[request.limit - 1]?.distance;
-	const certified =
-		nth !== undefined &&
-		probes.every(
-			(probe) => probe.exhausted || (probe.tailDistance !== null && probe.tailDistance > nth),
-		);
-	const ranked = certified
-		? merged.slice(0, request.limit)
-		: scalarRank(db, { scope, models, query, limit: request.limit });
+	const certified = certify(merged, probes, request.limit);
+	const ranked =
+		certified?.ranked ?? scalarRank(db, { scope, models, query, limit: request.limit });
 	const results = loadPayloads(db, ranked);
 	return {
 		results,
