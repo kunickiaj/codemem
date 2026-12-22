@@ -17,7 +17,7 @@ import {
 const actions = new Map([
 	["helpful", { label: "Helpful", rating: "useful" }],
 	["irrelevant", { label: "Not helpful", rating: "irrelevant" }],
-	["correct", { label: "Correct", rating: "wrong", correction: "privateFixtureNote" }],
+	["correct", { label: "Add correction", rating: "wrong", correction: "privateFixtureNote" }],
 	["skip", { label: "Skip", rating: null }],
 	["manual", { mode: "on_demand" }],
 	["ordinary", { mode: "active", label: "Skip" }],
@@ -244,7 +244,7 @@ async function exercise() {
 	counts();
 	result.autoSampled = result.sampled;
 	result.autoExcerpt = visible(marker) && injected.has(marker);
-	result.buttons = ["Helpful", "Not helpful", "Correct", "Skip"].filter((label) =>
+	result.buttons = ["Helpful", "Not helpful", "Add correction", "Skip"].filter((label) =>
 		visible(`[${label}]`),
 	).length;
 	await manualReview({ tty, send, visible, marker });

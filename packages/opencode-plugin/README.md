@@ -47,7 +47,7 @@ device. **Skip** moves on without a rating. **Undo** removes the current rating.
 
 On demand keeps review manual. In Active or Intensive mode, Desktop can show
 one item above the composer after a new turn without interrupting typing.
-Choose **Helpful**, **Not helpful**, **Correct** to enter a private correction,
+Choose **Helpful**, **Not helpful**, **Add correction** to enter a private correction,
 or **Skip**. When you switch windows, Desktop hides the card. It checks access
 again before restoring a draft or showing the latest background turn.
 Starting another turn or changing sessions clears the card and draft.
@@ -65,7 +65,7 @@ item. Press `z` to undo a rating. Press `s` to skip without grading or close
 the panel on the last item. On demand keeps review manual. Active suggests
 one item above the prompt on selected new turns. Intensive offers one on
 each eligible new turn. Click **Helpful**, **Not
-helpful**, **Correct** (enter a private correction) or **Skip**. You can
+helpful**, **Add correction** (enter a private correction) or **Skip**. You can
 keep typing without responding. If the excerpt won't fit, open
 `/codemem-review` to read it before rating. This includes shared and synced memories
 you can read. Your ratings stay on this device.

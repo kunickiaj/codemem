@@ -33,6 +33,17 @@ export function appliedMessage(kind: ChangeKind, project: string, space: string)
 
 export const SPLIT_PROJECTS_HEADING = "Split Projects";
 
+/** Shown in the Space column for a shared Project that no coordinator record names. */
+export const NO_SPACE_CHOSEN = "No Space chosen";
+
+/** Why the listed Projects stopped syncing, or null when every one of them has a Space. */
+export function pausedSharingNote(paused: number, admin: boolean): string | null {
+	if (paused === 0) return null;
+	const projects = paused === 1 ? "1 Project has" : `${paused} Projects have`;
+	const next = admin ? "Choose a Space to resume." : "A coordinator admin can choose one.";
+	return `Sharing is paused. ${projects} no Space chosen, so memories don't sync. ${next}`;
+}
+
 export const unknownRemoteRow = (memories: number) => `Unknown remote · ${memoryCount(memories)}`;
 
 /** The summary over a Split Projects item's remotes, with its memories that have none. */

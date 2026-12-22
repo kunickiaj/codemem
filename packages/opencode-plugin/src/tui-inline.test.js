@@ -183,8 +183,13 @@ it("requires a left press and release on the action without text selection", () 
 
 it("keeps the qualifier visible before a rating", () => {
 	const { layout, dispose } = render();
-	expect(layout(42).text).toContain("unless offline");
-	expect(layout(42).actions).toHaveLength(4);
+	expect(layout(47).text).toContain("unless offline");
+	expect(
+		layout(47)
+			.actions.map((action) => `[${action.props.label}]`)
+			.join(" "),
+	).toHaveLength(47);
+	expect(layout(46).actions.map((action) => action.props.label)).toEqual(["Skip"]);
 	dispose();
 });
 

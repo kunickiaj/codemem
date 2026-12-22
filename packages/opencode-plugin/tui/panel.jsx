@@ -104,10 +104,13 @@ function Action({ label, renderer, run }) {
 	);
 }
 
+// "[Helpful] [Not helpful] [Add correction] [Skip]" on one row.
+const CONTROLS_WIDTH = 47;
+
 function fits(text, width, height) {
 	// Reserve one row for controls and at most two for the complete prompt.
 	// Non-ASCII glyphs can take two cells, including at a wrap boundary.
-	if (!(width >= 42 && height >= 16)) return false;
+	if (!(width >= CONTROLS_WIDTH && height >= 16)) return false;
 	let cells = 0;
 	for (const char of text) {
 		cells += char.codePointAt(0) < 128 ? 1 : 2;
@@ -134,7 +137,7 @@ function offerBody(card, renderer, size) {
 			<box flexDirection="row" gap={1}>
 				<Action renderer={renderer} label="Helpful" run={() => card.choose("useful")} />
 				<Action renderer={renderer} label="Not helpful" run={() => card.choose("irrelevant")} />
-				<Action renderer={renderer} label="Correct" run={() => card.choose("wrong")} />
+				<Action renderer={renderer} label="Add correction" run={() => card.choose("wrong")} />
 				<Action renderer={renderer} label="Skip" run={() => card.choose("skip")} />
 			</box>
 		</box>

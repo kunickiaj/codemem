@@ -131,6 +131,30 @@ describe("the Split Projects list", () => {
 		expect(choose?.getAttribute("aria-haspopup")).toBe("dialog");
 	});
 
+	it("says sharing is paused for Projects with shared memories and no Space", async () => {
+		routes[`GET ${PATH}/review`] = {
+			body: {
+				items: [
+					item(),
+					item({ project_name: "orchard" }),
+					item({ project_name: "meadow", record_scope_id: "space-team" }),
+				],
+			},
+		};
+		await renderList();
+		expect(mount.querySelector(".project-split-paused")?.textContent).toBe(
+			"Sharing is paused. 2 Projects have no Space chosen, so memories don't sync. Choose a Space to resume.",
+		);
+	});
+
+	it("does not say sharing is paused when every split Project has a Space", async () => {
+		routes[`GET ${PATH}/review`] = {
+			body: { items: [item({ record_scope_id: "space-team" })] },
+		};
+		await renderList();
+		expect(mount.querySelector(".project-split-paused")).toBeNull();
+	});
+
 	it("counts one memory without a Git remote in the singular, and none without a count", async () => {
 		routes[`GET ${PATH}/review`] = {
 			body: {

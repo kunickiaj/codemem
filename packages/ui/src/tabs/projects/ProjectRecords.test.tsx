@@ -9,7 +9,12 @@ vi.mock("../../lib/notice", () => ({ showGlobalNotice: notice }));
 import type { ProjectRecordPreview } from "../../lib/api/project-records";
 import { ProjectRecordDialogHost } from "./ProjectRecordDialogs";
 import { ProjectSpaceCell, spaceColumnNote } from "./ProjectSpaceCell";
-import { projectRecordsState, recordDialog, refreshProjectRecords } from "./project-record-state";
+import {
+	projectRecordsState,
+	recordDialog,
+	refreshProjectRecords,
+	splitReviewState,
+} from "./project-record-state";
 
 const PATH = "/api/sync/project-records/v1";
 const LIST = {
@@ -88,6 +93,7 @@ afterEach(() => {
 	mount.remove();
 	recordDialog.value = null;
 	projectRecordsState.value = { status: "loading" };
+	splitReviewState.value = { status: "hidden" };
 	vi.unstubAllGlobals();
 });
 
@@ -242,6 +248,29 @@ describe("the Space column", () => {
 
 		expect(notice).toHaveBeenCalledWith("Can't reach the coordinator. Try again.", "warning");
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
+	});
+
+	it("shows No Space chosen for a Project with shared memories and no record", async () => {
+		routes[`GET ${PATH}`] = { body: { ...LIST, records: [] } };
+		routes[`GET ${PATH}/review`] = {
+			body: {
+				items: [
+					{
+						project_name: "garden",
+						record_scope_id: null,
+						spaces: [{ scope_id: "space-team", label: "Garden team", memories: 4 }],
+						remotes: [],
+					},
+				],
+			},
+		};
+
+		await renderTab();
+
+		expect(spaceTrigger()?.textContent).toBe("No Space chosen");
+		expect(spaceTrigger()?.getAttribute("aria-label")).toBe(
+			"No Space chosen, choose Space for garden",
+		);
 	});
 
 	it("shows This device only for a Project without a record", async () => {

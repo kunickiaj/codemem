@@ -271,7 +271,7 @@ between enabled modes preserves earlier cards. Disabling training invalidates op
 it back on starts in On demand.
 
 Desktop shows the suggestion above the composer without moving focus.
-**Helpful** records useful, **Not helpful** records irrelevant, **Correct**
+**Helpful** records useful, **Not helpful** records irrelevant, **Add correction**
 lets you save a private correction with a wrong rating, and **Skip** dismisses
 the card without a rating. If a save is uncertain, **Check feedback** reads
 the current item before letting you try again. It never repeats the write.
@@ -310,7 +310,7 @@ verify native layout, focus or menu placement.
 On demand keeps review manual. In Active and Intensive modes the OpenCode 2.6.4
 TUI can show one excerpt above the prompt after a successful execution.
 It labels replacements and leaves the prompt focused. Click **Helpful** or
-**Not helpful** to rate the excerpt, **Correct** to enter a private correction
+**Not helpful** to rate the excerpt, **Add correction** to enter a private correction
 and mark it wrong, or **Skip** to dismiss it without a rating. No action sends
 a chat message. Shared and synced memories you can read are eligible.
 If the full excerpt and controls won't fit in three rows, or the terminal

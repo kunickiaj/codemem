@@ -136,6 +136,25 @@ export function spaceLabel(
 	return listed ?? localLabels[scopeId] ?? scopeId;
 }
 
+/**
+ * Whether a Project in Split Projects has shared memories but no record. Devices send nothing for
+ * it until an admin chooses its Space, though its memories still sit in a shared one.
+ */
+export function sharingPaused(item: SplitReviewItem): boolean {
+	return (
+		item.record_scope_id === null && item.spaces.some((space) => space.scope_id !== LOCAL_SPACE_ID)
+	);
+}
+
+/** Whether Split Projects lists this Project with its sharing paused. */
+export function projectSharingPaused(projectName: string): boolean {
+	const review = splitReviewState.value;
+	return (
+		review.status === "ready" &&
+		review.items.some((item) => item.project_name === projectName && sharingPaused(item))
+	);
+}
+
 /** Whether this device can open Choose Space from the Space column: an admin with current records. */
 export function spacesEditable(): boolean {
 	const state = projectRecordsState.value;
