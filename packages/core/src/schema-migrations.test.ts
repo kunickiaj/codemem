@@ -285,8 +285,12 @@ it("upgrades training erasure once without changing existing ratings or consent"
 	const previous = SCHEMA_MIGRATIONS.slice(0, 32);
 	const current = SCHEMA_MIGRATIONS.slice(0, 33);
 	applySchemaMigrations(db, previous);
-	// Confirmation receipts stayed compatible with step 4 until erasure changed.
-	assertStoreUsableByThisCodemem(db, SCHEMA_MIGRATIONS.slice(0, 4));
+	// Review, retry and confirmation migrations allowed older clients through step 32.
+	for (const step of [2, 3, 4]) {
+		const older = SCHEMA_MIGRATIONS.slice(0, step);
+		assertStoreUsableByThisCodemem(db, older);
+		expect(applySchemaMigrations(db, older)).toEqual([]);
+	}
 	db.exec(`UPDATE local_training_preference SET enabled=1,mode='intensive',version=3;
 		INSERT INTO local_training_attempts(attempt_id,turn_key,request_id,generation) VALUES('a','turn','request',3);
 		INSERT INTO local_training_feedback(target,attempt_id,rating) VALUES('t','a','missing')`);
