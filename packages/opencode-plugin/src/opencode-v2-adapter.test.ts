@@ -448,6 +448,7 @@ it("keeps exact-turn feedback out of tools, events and the notification drain", 
 			"listTurn",
 			"rateTurn",
 			"setTraining",
+			"suggestTurn",
 			"trainingPreferences",
 		]);
 		expect(await feedback.listTurn({ ...turn, messageId: " " }, call)).toEqual({

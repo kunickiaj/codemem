@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { viewerFeedback } from "../.opencode/lib/v2-feedback.js";
+import { registerFeedback, viewerFeedback } from "../.opencode/lib/v2-feedback.js";
 import { CodememFeedback } from "../rpc.js";
 
 it("uses portable schemas without patterns rejected by the pinned OpenCode host", () => {
@@ -19,6 +19,106 @@ const operation = {
 	version: 0,
 };
 afterEach(() => vi.unstubAllGlobals());
+
+const user = { type: "user", id: "prompt" };
+const assistant = { type: "assistant", id: "reply" };
+const idle = { type: "idle", outcome: "succeeded" };
+const sampleBinding = "a".repeat(64);
+
+async function suggestionFixture(history) {
+	const location = { directory: "/checkout", project: { id: "project" }, current: () => true };
+	const session = {
+		get: vi.fn(async () => ({ id: "s", projectID: "project", location })),
+		context: vi.fn(async () => history),
+	};
+	const item = { target: "chosen", excerpt: "fact" };
+	const reviewTurn = vi.fn(async () => ({
+		targets: [{ target: "other", excerpt: "unrelated" }, item],
+		suggested: item.target,
+	}));
+	const rpc = { register: (_, handlers) => handlers };
+	const handlers = await registerFeedback(
+		{ session, rpc, location },
+		{
+			abortController: new AbortController(),
+			runtime: { reviewTurn },
+		},
+		location,
+	);
+	const invoke = (resume) =>
+		handlers.suggestTurn(
+			{
+				sessionId: "s",
+				assistantId: assistant.id,
+				sampleBinding,
+				resume,
+			},
+			{ signal: new AbortController().signal },
+		);
+	return { invoke, session, reviewTurn, item };
+}
+
+it("only returns the sampled item for a unique prompt within the host idle boundaries", async () => {
+	const w = await suggestionFixture([
+		{ type: "user", id: "old" },
+		idle,
+		user,
+		{ type: "assistant", id: "tool" },
+		assistant,
+		idle,
+	]);
+	expect(await w.invoke()).toEqual({ messageId: user.id, item: w.item });
+	expect(w.reviewTurn).toHaveBeenCalledWith(
+		{
+			kind: "listTurn",
+			sessionId: "s",
+			messageId: user.id,
+			sampleBinding,
+		},
+		expect.anything(),
+	);
+	w.reviewTurn.mockResolvedValueOnce({ targets: [w.item] });
+	expect(await w.invoke()).toEqual({ unavailable: true });
+});
+
+it("rechecks a previous suggestion without sampling or accepting a different turn or version", async () => {
+	const w = await suggestionFixture([user, assistant, idle]);
+	const resume = { messageId: user.id, target: "chosen", version: 0 };
+	const entry = { ...w.item, version: 0 };
+	w.reviewTurn.mockResolvedValue({ targets: [entry] });
+	expect(await w.invoke(resume)).toEqual({ messageId: user.id, item: entry });
+	expect(w.reviewTurn.mock.calls[0][0].sampleBinding).toBeUndefined();
+	expect(await w.invoke({ ...resume, messageId: "other" })).toEqual({ unavailable: true });
+	expect(await w.invoke({ ...resume, version: 1 })).toEqual({ unavailable: true });
+});
+
+it.each([
+	["missing idle", [user, assistant]],
+	["steered", [user, { type: "user", id: "second" }, assistant, idle]],
+	["another reply", [user, { type: "assistant", id: "other" }, idle]],
+	["previous execution", [user, idle, assistant, idle]],
+	["failed", [user, assistant, { ...idle, outcome: "failed" }]],
+	["compacted", [{ type: "compaction" }, user, assistant, idle]],
+	["missing prompt", [assistant, idle]],
+	["out of order", [assistant, user, idle]],
+])("does not sample when the host link is ambiguous: %s", async (_, history) => {
+	const w = await suggestionFixture(history);
+	expect(await w.invoke()).toEqual({ unavailable: true });
+	expect(w.reviewTurn).not.toHaveBeenCalled();
+});
+
+it("checks ownership before and after reading the host execution", async () => {
+	const w = await suggestionFixture([user, assistant, idle]);
+	w.session.get.mockResolvedValueOnce(null);
+	expect(await w.invoke()).toEqual({ unavailable: true });
+	expect(w.session.context).not.toHaveBeenCalled();
+	w.session.context.mockImplementationOnce(async () => {
+		w.session.get.mockResolvedValueOnce(null);
+		return [user, assistant, idle];
+	});
+	expect(await w.invoke()).toEqual({ unavailable: true });
+	expect(w.reviewTurn).not.toHaveBeenCalled();
+});
 
 it.each(["remote", "redirect", "identity", "checkout", "moved", "stale", "saved"])(
 	"only posts to the paired local checkout: %s",

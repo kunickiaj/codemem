@@ -13,21 +13,67 @@ function operationFor(kind, input) {
   if (kind === "rateTurn") return { kind, sessionId, messageId, target, version, action, correction };
 }
 
-async function callFeedback(context, state, location, kind, input, call) {
-  const { sessionId } = input;
-  if (typeof sessionId !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(sessionId)) return;
-  const operation = operationFor(kind, input);
-  if (!operation) return;
-  const signal = AbortSignal.any([state.abortController.signal, call.signal, AbortSignal.timeout(3000)]);
-  const owned = async () => {
+// SessionMessage.Idle groups every step since the previous idle marker, including
+// steered prompts. A multi-prompt execution has no unambiguous parent.
+async function completedTurn(context, input, signal) {
+  const { sessionId, assistantId, sampleBinding } = input;
+  if (typeof assistantId !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(assistantId)) return;
+  if (typeof sampleBinding !== "string" || sampleBinding.length !== 64) return;
+  const history = await context.session.context({ sessionID: sessionId }, { signal });
+  if (!Array.isArray(history)) return;
+  const end = history.at(-1);
+  if (end?.type !== "idle" || end.outcome !== "succeeded") return;
+  const before = history.slice(0, -1);
+  const turn = before.slice(before.findLastIndex((entry) => entry.type === "idle") + 1);
+  const users = turn.filter((entry) => entry.type === "user");
+  if (users.length !== 1 || turn.some((entry) => entry.type === "compaction")) return;
+  const assistant = turn.findLast((entry) => entry.type === "assistant");
+  if (assistant?.id !== assistantId || turn.indexOf(users[0]) >= turn.indexOf(assistant)) return;
+  const messageId = users[0].id;
+  if (input.resume && input.resume.messageId !== messageId) return;
+  return operationFor("listTurn", { sessionId, messageId, sampleBinding: input.resume ? undefined : sampleBinding });
+}
+
+async function resolveSuggestion(context, input, { signal, current, owned }) {
+  if (!current() || !await owned() || !current()) return;
+  const operation = await completedTurn(context, input, signal);
+  if (operation && current() && await owned() && current()) return operation;
+}
+
+function suggestion(result, messageId, resume) {
+  const target = resume ? resume.target : result.suggested;
+  if (!target) return;
+  const item = result.targets?.find((entry) => entry.target === target);
+  if (resume && item?.version !== resume.version) return;
+  if (typeof item?.excerpt === "string") return { messageId, item };
+}
+
+function ownershipCheck(context, location, sessionId, signal) {
+  return async () => {
     if (signal.aborted || !location.current()) return false;
     const result = await readV2SessionOwnership(context, sessionId, { signal, timeoutMs: 750 });
     return result === "owned" && !signal.aborted && location.current();
   };
+}
+
+async function callFeedback(context, state, location, kind, input, call) {
+  const { sessionId } = input;
+  if (typeof sessionId !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(sessionId)) return;
+  let operation = operationFor(kind, input);
+  if (kind !== "suggestTurn" && !operation) return;
+  const signal = AbortSignal.any([state.abortController.signal, call.signal, AbortSignal.timeout(3000)]);
+  const owned = ownershipCheck(context, location, sessionId, signal);
   const sessions = state.sessions;
   const current = sessions ? await sessions.prepare(sessionId, owned) : () => !signal.aborted;
   if (!current?.()) return;
-  if (!sessions && !await owned()) return;
+  if (kind === "suggestTurn") operation = await resolveSuggestion(context, input, { signal, current, owned });
+  else if (!sessions && !await owned()) return;
+  if (!operation || !current()) return;
+  return reviewOperation(state, operation, { location, sessionId, signal, current, owned, kind, resume: input.resume });
+}
+
+async function reviewOperation(state, operation, { location, sessionId, signal, current, owned, kind, resume }) {
+  const sessions = state.sessions;
   const lease = sessions?.read(sessionId);
   const result = await state.runtime.reviewTurn(operation, {
     directory: location.directory, signal, lease,
@@ -45,6 +91,7 @@ async function callFeedback(context, state, location, kind, input, call) {
   if (!result || !current()) return;
   const valid = await owned() && current();
   if (kind === "setTraining") sessions?.clear();
+  if (valid && kind === "suggestTurn") return suggestion(result, operation.messageId, resume);
   if (valid) return result;
   if (current()) sessions?.invalidate(sessionId);
 }

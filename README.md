@@ -335,7 +335,12 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > Native review clients use a [location-scoped RPC](docs/opencode-v2-contract.md#native-feedback-rpc)
 > separate from the notification queue.
 > The experimental Desktop plugin adds **Review context** to your messages
-> in local sessions. Interactive training is optional and starts off.
+> in local sessions. **On demand** keeps review manual. **Active** offers
+> selected turns and **Intensive** offers each eligible turn above the
+> composer without moving focus. Choose **Helpful**, **Not helpful**,
+> **Correct** or **Skip**. Desktop hides the card while you switch windows
+> and checks access when you return. Starting another turn clears the card
+> and any draft correction.
 > On macOS and Linux, OpenCode V2 automatically registers each verified
 > session with a compatible local Viewer running under the same OS account.
 > It sends checkout paths over a [private Unix socket](docs/opencode-v2-contract.md#local-checkout-registration)
@@ -343,8 +348,7 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > the launch checkout. Ordinary recall still works if registration fails.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
-> Active and Intensive modes suggest items inside the review panel. They
-> never open it automatically or send chat messages.
+> The TUI shows suggestions in the review panel when you open it.
 > Active prioritizes replacements and recent memories with no query match.
 > In the local Viewer, open **Learning → Interactive training and feedback**
 > to change the switch, undo a current rating or delete feedback from a past attempt.
