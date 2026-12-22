@@ -1509,19 +1509,25 @@ function appendFreshContext(latestUser, injected, { latestMessageId, sessionID, 
   }
 }
 
-async function viewerHeaders(operation, payload, training, host, profile, registration, sessionID) {
+function trainingEnabled(profile) {
+  return profile.headers?.get?.("X-Codemem-Training") === "turn";
+}
+
+async function captureRoute(training, profile, registration, sessionID, cwd) {
+  if (!training?.route || !training.messageId) return;
+  const waitForLease = trainingEnabled(profile) && Boolean(profile.headers.get("X-Codemem-Registration"));
+  training.route.capture = await registration?.capture(sessionID, cwd, { waitForLease });
+}
+
+// Stay synchronous through fetch. A move can revoke the lease during any await.
+function viewerHeaders(operation, payload, training, host, profile, registration, sessionID) {
   const route = training?.route;
-  const trainingEnabled = profile.headers?.get?.("X-Codemem-Training") === "turn";
-  if (route && training.messageId) {
-    const waitForLease = trainingEnabled && Boolean(profile.headers.get("X-Codemem-Registration"));
-    route.capture = await registration?.capture(sessionID, payload.cwd, { waitForLease });
-  }
   const leaseHeaders = route?.capture ? route.capture() : registration?.headers(sessionID, payload.cwd);
   const headers = { "Content-Type": "application/json", ...leaseHeaders };
   if (operation === "pack" && payload.automatic_context) headers["X-Codemem-Pack"] = "prepare";
   if (route?.capture && !leaseHeaders) return headers;
   if (!training || !["127.0.0.1", "::1", "[::1]"].includes(host)) return headers;
-  if (!trainingEnabled) return headers;
+  if (!trainingEnabled(profile)) return headers;
   if (training?.messageId && /^[a-zA-Z0-9_-]{1,512}$/.test(training.messageId)) headers["X-Codemem-Message"] = training.messageId;
   if (training?.digest) headers["X-Codemem-Supplied"] = training.digest;
   return headers;
@@ -3181,15 +3187,12 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
           classification: profileFailure.classification,
         }, diagnosticTimeoutReason(signal, profileFailure.reason), profileResponse.status);
       }
-      const request = {
-        method: "POST",
-        redirect: "manual",
-        headers: await viewerHeaders(operation, payload, training, viewerHost, profileResponse, registration, sessionID),
-        body: JSON.stringify(payload),
-      };
+      await captureRoute(training, profileResponse, registration, sessionID, payload.cwd);
       timing.stage = "request";
       signal = AbortSignal.timeout(promptPackHttpTimeout);
-      response = await fetch(url, { ...request, signal });
+      const headers = viewerHeaders(operation, payload, training, viewerHost, profileResponse, registration, sessionID);
+      const body = JSON.stringify(payload);
+      response = await fetch(url, { method: "POST", redirect: "manual", headers, body, signal });
     } catch (error) {
       const classification = classifyViewerHttpFailure({ operation, error });
       promptPackTransportUnavailableUntil =
