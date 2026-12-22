@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { beginLearningAccess } from "./learning-access.js";
 import type { LearningApplicability } from "./learning-claim-store.js";
-import { hasOneOffLimit, interpretGuidance } from "./learning-meaning.js";
+import { hasOneOffLimit, interpretLesson } from "./learning-meaning.js";
 import { isLearningPilotStore } from "./learning-pilot-store.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import { proposeChoices, type SemanticProvider } from "./learning-semantic-provider.js";
@@ -61,7 +61,10 @@ function passage(read: Reads, review: Review, displayRevision: string, repositor
 	const session = memory?.session_id;
 	const field = memory?.[claim.primary.field];
 	if (!root || !session || !field || hasOneOffLimit(field)) return;
+	const lesson = interpretLesson(claim.primary, { field, repository, confirmedScope: scope });
+	if (lesson.subject === "fact" || lesson.subject === "other_preference") return;
 	return {
+		lesson,
 		root,
 		session,
 		eventId: source.eventId,
@@ -110,7 +113,10 @@ function compareMeaning(anchor: Passage, other: Passage, labels?: ReadonlyMap<st
 	)
 		return;
 	if (a.intent === "project" && b.intent === "personal") return;
-	return { same: a.alternative === b.alternative, projectOnly: a.intent !== b.intent };
+	return {
+		same: a.alternative === b.alternative,
+		projectOnly: a.intent === "personal" && b.intent === "project",
+	};
 }
 
 function compare(anchor: Passage, other: Passage, labels?: ReadonlyMap<string, Meaning>) {
@@ -134,6 +140,7 @@ function reconcile(passages: Passage[], labels?: ReadonlyMap<string, Meaning>) {
 		const relation = compare(anchor, other, labels);
 		if (!relation) return null;
 		comparisons.push({
+			subject: other.lesson.subject,
 			intent: labels?.get(other.displayRevision)?.intent,
 			displayRevision: other.displayRevision,
 			primary: other.primary,
@@ -143,6 +150,7 @@ function reconcile(passages: Passage[], labels?: ReadonlyMap<string, Meaning>) {
 	}
 	return {
 		anchor: {
+			subject: anchor.lesson.subject,
 			intent: labels?.get(anchor.displayRevision)?.intent,
 			displayRevision: anchor.displayRevision,
 			primary: anchor.primary,
@@ -186,8 +194,8 @@ export function previewAutomaticReconciliation(
 
 function automaticComparison(passages: Passage[]) {
 	const labels = new Map<string, Judgement>();
-	for (const { primary, scope, eventId, displayRevision } of passages) {
-		const meaning = interpretGuidance(primary.excerpt, scope);
+	for (const { lesson, eventId, displayRevision } of passages) {
+		const meaning = lesson.guidance;
 		if (!meaning || !eventId) return null;
 		labels.set(displayRevision, { ...meaning, eventId, displayRevision });
 	}
@@ -294,7 +302,18 @@ function preview(
 	const snapshot = readSnapshot(store, repository, displays);
 	if (!snapshot) return null;
 	if (labels === "automatic") return automaticComparison(snapshot.passages);
-	return reconcile(snapshot.passages, labels);
+	if (!labels) {
+		if (snapshot.passages.some(({ lesson }) => !lesson.guidance)) return null;
+		return reconcile(snapshot.passages);
+	}
+	// Offline labels may group choices, but cannot supply or change a subject.
+	const choices = new Map<string, Meaning>();
+	for (const { displayRevision, lesson } of snapshot.passages) {
+		const label = labels.get(displayRevision);
+		if (!label || (lesson.guidance && lesson.guidance.intent !== label.intent)) return null;
+		choices.set(displayRevision, { ...label, intent: lesson.guidance?.intent });
+	}
+	return reconcile(snapshot.passages, choices);
 }
 
 function readSnapshot(store: PackDeliveryStore, repository: string, displays: readonly string[]) {
