@@ -1,0 +1,277 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
+import {
+	cacheMember,
+	cacheScope,
+	cacheTime,
+	cacheWireSnapshot,
+	recordTestLocalIdentity,
+} from "./scope-membership-cache-test-fixtures.js";
+import { MemoryStore } from "./store.js";
+import {
+	applyReplicationOps,
+	filterReplicationOpsForSync,
+	loadReplicationOpsSince,
+} from "./sync-replication.js";
+import type { ReplicationOp } from "./types.js";
+
+vi.mock("./project.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./project.js")>()),
+	resolveGitRepositoryIdentity: () => null,
+}));
+vi.mock("./vectors.js", () => ({ storeVectors: vi.fn(async () => {}) }));
+
+const scope = cacheScope();
+const author = "device-author";
+const reader = "device-reader";
+let owner: MemoryStore;
+let replica: MemoryStore;
+let id: number;
+
+async function memberStore(deviceId: string, peer: string) {
+	vi.stubEnv("CODEMEM_DEVICE_ID", deviceId);
+	const store = new MemoryStore(":memory:", {
+		runtimeSigningKey: { deviceId, publicKey: CANONICAL_PUBLIC_KEY },
+	});
+	recordTestLocalIdentity(store.db, deviceId);
+	store.db
+		.prepare(`INSERT INTO sync_peers(peer_device_id,public_key,claimed_local_actor,created_at)
+			VALUES (?,?,0,?)`)
+		.run(peer, CANONICAL_PUBLIC_KEY, cacheTime);
+	const snapshot = cacheWireSnapshot(scope, [
+		cacheMember(scope, author),
+		cacheMember(scope, reader),
+	]);
+	const result = await refreshScopeMembershipCache(store.db, {
+		coordinatorId: "server-a",
+		groupIds: ["group-a"],
+		now: new Date(cacheTime),
+		fetchers: {
+			listScopes: async () => ({ version: 1, items: [scope] }),
+			getScopeSnapshot: async () => snapshot,
+		},
+	});
+	expect(result.status).toBe("refreshed");
+	store.db
+		.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,
+			priority,source,created_at,updated_at) VALUES ('/fixture','/fixture',?,100,'user',?,?)`)
+		.run(scope.scope_id, cacheTime, cacheTime);
+	return store;
+}
+
+beforeEach(async () => {
+	vi.useFakeTimers({ toFake: ["Date"], now: new Date(cacheTime) });
+	vi.stubEnv("CODEMEM_ACTOR_ID", "");
+	replica = await memberStore(reader, author);
+	owner = await memberStore(author, reader);
+	vi.stubEnv("CODEMEM_DEVICE_ID", "");
+	const session = owner.startSession({ cwd: "/fixture", project: "fixture" });
+	id = owner.remember(session, "discovery", "Build", "Use oldtool.", 0.8, [], {
+		visibility: "shared",
+		narrative: "Use oldtool.",
+		facts: ["Keep logs."],
+	});
+});
+
+afterEach(() => {
+	owner?.close();
+	replica?.close();
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
+});
+
+function draft(replacement: string) {
+	const { body, revision, visibility } = owner.memoryCorrectionForUser(id);
+	return { body, revision, visibility, start: 4, end: body.indexOf("."), replacement };
+}
+
+// Advance the cursor clock independently of random operation IDs.
+function correct(replacement: string) {
+	vi.setSystemTime(Date.now() + 1000);
+	return owner.memoryCorrectionForUser(id, draft(replacement));
+}
+
+function retire() {
+	vi.setSystemTime(Date.now() + 1000);
+	expect(owner.forgetForUser(id)).toBe(true);
+}
+
+function outbound(since: string | null = null) {
+	const [ops, cursor] = loadReplicationOpsSince(owner.db, since, 100, author, scope.scope_id);
+	const [allowed] = filterReplicationOpsForSync(owner.db, ops, reader, { localDeviceId: author });
+	return { ops: allowed, cursor };
+}
+
+// Capture each revision while it is current. Later syncs filter out old upserts.
+function packet(since: string | null = null) {
+	const { ops, cursor } = outbound(since);
+	expect(ops).toHaveLength(1);
+	expect(cursor).toBeTruthy();
+	const op = ops[0];
+	if (!op) throw new Error("Missing shared memory operation");
+	return { op, cursor };
+}
+
+function deliver(op: ReplicationOp) {
+	return applyReplicationOps(replica.db, [op], reader, replica.scanner, {
+		inboundScopeValidation: { peerDeviceId: author },
+	});
+}
+
+function expectCurrent(tool: string, obsolete: string[]) {
+	expect(replica.search(tool).map((item) => item.body_text)).toEqual([
+		`Use ${tool}.\n- Keep logs.`,
+	]);
+	for (const term of obsolete) expect(replica.search(term)).toEqual([]);
+}
+
+function feedback(store: MemoryStore, rating: string, note: string) {
+	const claim = { selected: { id, rev: 1 }, field: "body_text", start: 0, end: 12 };
+	store.db
+		.prepare(`INSERT INTO local_training_feedback
+		(target,attempt_id,claim_json,version,rating,correction) VALUES ('claim','turn',?,1,?,?)`)
+		.run(JSON.stringify(claim), rating, note);
+}
+
+it("syncs the owner's correction without sharing edit history or either reader's rating", () => {
+	const original = packet();
+	expect(deliver(original.op).applied).toBe(1);
+	expect(replica.search("oldtool")).toHaveLength(1);
+	feedback(owner, "outdated", "privateauthornote");
+	feedback(replica, "useful", "privatereadernote");
+
+	const saved = correct("newtool");
+	const { op } = packet(original.cursor);
+	const result = deliver(op);
+
+	expect(result).toMatchObject({ applied: 1, errors: [] });
+	expectCurrent("newtool", ["oldtool"]);
+	expect(saved.history).toHaveLength(1);
+	expect(op.payload_json).not.toMatch(/oldtool|privateauthornote|outdated|history|feedback/);
+	expect(replica.db.prepare("SELECT * FROM local_memory_corrections").all()).toEqual([]);
+	expect(replica.db.prepare("SELECT rating,correction FROM local_training_feedback").all()).toEqual(
+		[{ rating: "useful", correction: "privatereadernote" }],
+	);
+	expect(owner.db.prepare("SELECT rating,correction FROM local_training_feedback").all()).toEqual([
+		{ rating: "outdated", correction: "privateauthornote" },
+	]);
+	expect(loadReplicationOpsSince(replica.db, null, 100, reader)[0]).toEqual([]);
+});
+
+it("keeps the newest correction when an unseen older edit and duplicates arrive later", () => {
+	const original = packet();
+	correct("interimtool");
+	const interim = packet();
+	correct("latesttool");
+	const latest = packet();
+
+	const results = [latest, interim, original, latest].map(({ op }) => deliver(op));
+
+	expect(results.map((result) => result.applied)).toEqual([1, 0, 0, 0]);
+	for (const result of results) expect(result.errors).toEqual([]);
+	expectCurrent("latesttool", ["oldtool", "interimtool"]);
+});
+
+it("catches up from the last received cursor after two offline corrections", () => {
+	const original = packet();
+	expect(deliver(original.op).applied).toBe(1);
+	correct("interimtool");
+	correct("latesttool");
+	expect(replica.search("oldtool")).toHaveLength(1);
+
+	const catchup = packet(original.cursor);
+	const result = deliver(catchup.op);
+
+	expect(result.applied).toBe(1);
+	expect(catchup.op.payload_json).not.toMatch(/oldtool|interimtool/);
+	expectCurrent("latesttool", ["oldtool", "interimtool"]);
+	expect(outbound(catchup.cursor).ops).toEqual([]);
+});
+
+it.each(["online", "offline"])(
+	"keeps a retired fact out of search after %s delivery and replay",
+	(mode) => {
+		const original = packet();
+		expect(deliver(original.op).applied).toBe(1);
+		correct("newtool");
+		const edit = packet();
+		if (mode === "online") {
+			expect(deliver(edit.op).applied).toBe(1);
+			expectCurrent("newtool", ["oldtool"]);
+		}
+
+		retire();
+		const deletion = packet(mode === "online" ? edit.cursor : original.cursor);
+		const results = [deletion, edit, original, deletion].map(({ op }) => deliver(op));
+
+		expect(deletion.op).toMatchObject({ op_type: "delete", payload_json: null });
+		expect(results.map((result) => result.applied)).toEqual([1, 0, 0, 0]);
+		for (const result of results) expect(result.errors).toEqual([]);
+		expect(replica.search("oldtool")).toEqual([]);
+		expect(replica.search("newtool")).toEqual([]);
+		expect(replica.db.prepare("SELECT active FROM memory_items").all()).toEqual([{ active: 0 }]);
+	},
+);
+
+it("rejects a stale owner edit and prevents the recipient from changing the shared fact", () => {
+	const stale = draft("staletool");
+	correct("newtool");
+	const latest = packet();
+	expect(deliver(latest.op).applied).toBe(1);
+	const copy = replica.search("newtool")[0];
+	if (!copy) throw new Error("Missing received fact");
+	const edit = draft("othertool");
+
+	expect(() => owner.memoryCorrectionForUser(id, stale)).toThrow("stale memory");
+	expect(() => replica.memoryCorrectionForUser(copy.id, edit)).toThrow("memory not found");
+	const forgotten = replica.forgetForUser(copy.id);
+
+	expect(forgotten).toBe(false);
+	expectCurrent("newtool", ["staletool", "othertool"]);
+	expect(owner.memoryCorrectionForUser(id).history).toHaveLength(1);
+	expect(outbound(latest.cursor).ops).toEqual([]);
+	expect(loadReplicationOpsSince(replica.db, null, 100, reader)[0]).toEqual([]);
+});
+
+function revoke(store: MemoryStore, device: string) {
+	const result = store.db
+		.prepare(`UPDATE scope_memberships SET status='revoked'
+		WHERE scope_id=? AND device_id=?`)
+		.run(scope.scope_id, device);
+	expect(result.changes).toBe(1);
+}
+
+it("rechecks the owner's Space membership before committing a preview or retiring a fact", () => {
+	const edit = draft("newtool");
+	const before = loadReplicationOpsSince(owner.db, null)[0];
+	revoke(owner, author);
+
+	expect(() => owner.memoryCorrectionForUser(id, edit)).toThrow("memory not found");
+	const forgotten = owner.forgetForUser(id);
+
+	expect(forgotten).toBe(false);
+	expect(owner.db.prepare("SELECT active,body_text FROM memory_items").all()).toEqual([
+		{ active: 1, body_text: "Use oldtool." },
+	]);
+	expect(owner.db.prepare("SELECT * FROM local_memory_corrections").all()).toEqual([]);
+	expect(loadReplicationOpsSince(owner.db, null)[0]).toEqual(before);
+});
+
+it("withholds reconnect updates from a revoked reader and rejects a packet already in flight", () => {
+	const original = packet();
+	expect(deliver(original.op).applied).toBe(1);
+	correct("newtool");
+	const pending = packet(original.cursor);
+	revoke(owner, reader);
+	revoke(replica, reader);
+
+	const reconnect = outbound(original.cursor);
+	const result = deliver(pending.op);
+
+	expect(reconnect.ops).toEqual([]);
+	expect(result).toMatchObject({ applied: 0, rejected: 1 });
+	expect(replica.search("newtool")).toEqual([]);
+	expect(replica.search("oldtool")).toEqual([]);
+	expect(owner.search("newtool")).toHaveLength(1);
+});
