@@ -167,7 +167,7 @@ received it or that the model used it.
 ### Native feedback RPC
 
 The `./rpc` export provides `CodememFeedback` (`codemem.feedback`). Pass the
-current OpenCode location with each call. All four methods require `sessionId`.
+current OpenCode location with each call. All five methods require `sessionId`.
 `trainingPreferences` reads the store-wide switch. `setTraining` takes its
 current `binding` and `enabled`. Changing identities keeps the switch but
 invalidates the previous owner's controls.
@@ -215,9 +215,8 @@ Training and corrections still require their own permissions.
 ### Experimental Desktop review
 
 The `./gui-experimental` manifest targets contract 1.22 and requests only
-`server-rpc`. The user message menu supplies both IDs. The assistant footer
-cannot identify the original user message. Each window keeps its own selection
-and discards the excerpt and draft on a route change, focus loss or panel close.
+`server-rpc`. The user message menu supplies both IDs for manual review.
+Each window clears the manual panel on a route change, focus loss or panel close.
 Reopen **Review context** to read the current ratings. The panel distinguishes
 retries and labels replacements. These excerpts show what the plugin supplied.
 They cannot confirm what the model received or used.
@@ -239,6 +238,26 @@ Active samples one in sixteen other turns by the first hex digit of the keyed tu
 Intensive suggests one item per eligible turn. Switching
 between enabled modes preserves earlier cards. Disabling training invalidates open controls and turning
 it back on starts in On demand.
+
+Desktop shows the suggestion above the composer without moving focus.
+**Helpful** records useful, **Not helpful** records irrelevant, **Correct**
+lets you save a private correction with a wrong rating, and **Skip** dismisses
+the card without a rating. If a save is uncertain, **Check feedback** reads
+the current item before letting you try again. It never repeats the write.
+
+After `session.step.ended` and `session.execution.succeeded`, Desktop sends
+the final assistant ID to `suggestTurn`. The server reads `session.context`
+and requires a successful idle marker, the matching final assistant step
+and exactly one user message in that execution. It skips ambiguous or
+compacted turns. The assistant footer alone cannot identify the user message.
+
+Desktop hides the card on focus loss. For a turn that finishes in the
+background, it keeps only the latest identifiers until the window regains
+focus. To restore an existing card and draft, `suggestTurn` accepts `resume`
+with the user message ID, target and version. It rechecks the execution and
+reads the item without sampling again. Desktop checks the preference binding
+before displaying the fresh excerpt. Opening manual review, changing routes
+or starting another execution clears the inline card and draft.
 
 Both clients send the current
 preference binding with the turn lookup. The Viewer records the sampling

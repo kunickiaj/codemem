@@ -336,6 +336,12 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > separate from the notification queue.
 > The experimental Desktop plugin adds **Review context** to your messages
 > in local sessions. Interactive training is optional and starts off.
+> **On demand** keeps review manual. **Active** offers
+> selected turns and **Intensive** offers each eligible turn above the
+> composer without moving focus. Choose **Helpful**, **Not helpful**,
+> **Correct** or **Skip**. Desktop hides the card while you switch windows
+> and checks access when you return. Starting another turn clears the card
+> and any draft correction.
 > If you already enabled it, new turns can include older memories, memories
 > from your other devices and memories shared with you. Your ratings stay
 > on this device. Rating a memory does not edit it or change anyone else's ranking.
