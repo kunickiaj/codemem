@@ -89,10 +89,7 @@ function History({ page, run, locked, error }: Actions & { page: TrainingPage; e
 				/>{" "}
 				Interactive training
 			</label>
-			<p>
-				Review future OpenCode turns across projects on this device. Turning training off keeps past
-				feedback and closes those reviews.
-			</p>
+			<p>Turning training off keeps past feedback and closes those reviews.</p>
 			{enabled && page.mode && (
 				<fieldset className="learning-modes">
 					<legend>Review suggestions</legend>
@@ -115,8 +112,8 @@ function History({ page, run, locked, error }: Actions & { page: TrainingPage; e
 					</div>
 					<p role="status">{error}</p>
 					<p>
-						On demand lets you choose what to review. Active suggests selected memories. Intensive
-						suggests every eligible memory.
+						On demand keeps review manual. Active prompts on selected turns. Intensive offers one
+						memory after each eligible turn. You can keep typing or skip the prompt.
 					</p>
 				</fieldset>
 			)}
@@ -210,8 +207,13 @@ export function TrainingControls() {
 					{!page && <LearningPlaceholder />}
 				</>
 			)}
+			<p>
+				Training now covers older, synced and shared memories you can read when codemem supplies
+				them to OpenCode on new turns across projects. Your ratings stay on this device and never
+				edit a shared memory.
+			</p>
 			{!page && !status && (
-				<p>Rate the memories OpenCode used for a reply and review your past feedback.</p>
+				<p>Your existing setting still applies. Choose On demand for manual review only.</p>
 			)}
 			{page ? (
 				<History page={page} run={run} locked={!!status} error={error} />

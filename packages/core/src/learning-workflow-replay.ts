@@ -18,6 +18,7 @@ import {
 	type LearningShadowPack,
 	type LearningShadowPackSnapshot,
 } from "./learning-shadow-pack.js";
+import type { RetainedBaseline } from "./learning-shadow-replay.js";
 import type { PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
@@ -25,10 +26,11 @@ type Pin = Parameters<typeof readLearningBranchHistory>[0];
 type Request = Pin & { grant: AbortSignal; preferenceVersion: number };
 type Reads = Parameters<typeof workflowSuccessor>[2];
 type Memory = NonNullable<ReturnType<Reads["memory"]>>;
+type RenderRow = Memory | NonNullable<ReturnType<Reads["ordinaryBaseline"]>>;
 type Mapping = LearningShadowPackSnapshot["memories"][number];
 
 function mapping(
-	row: Memory,
+	row: RenderRow,
 	sections: Mapping["sections"],
 	role: "successor" | "retained",
 ): Mapping {
@@ -57,18 +59,19 @@ function mapping(
 	return {
 		type: "ordinary",
 		id: row.id,
-		memoryImportKey: row.import_key,
+		memoryImportKey: row.import_key ?? `ordinary:${row.id}`,
 		memoryRev: row.rev,
 		sections,
 		current,
 	};
 }
 
-function ordinaryRows(baseline: PackArtifacts, read: Reads) {
-	const rows: Memory[] = [];
+function ordinaryRows(baseline: PackArtifacts, read: Reads, retained: RetainedBaseline) {
+	const rows: RenderRow[] = [];
+	const seeds: Memory[] = [];
 	for (const item of baseline.response.items) {
 		if (item.compressed_ids?.length || item.duplicate_ids?.length) return null;
-		const row = read.memory(item.id);
+		const row = retained.has(item.id) ? read.ordinaryBaseline(item.id) : read.memory(item.id);
 		if (
 			!row ||
 			row.tracked ||
@@ -77,9 +80,10 @@ function ordinaryRows(baseline: PackArtifacts, read: Reads) {
 		)
 			return null;
 		if (!baseline.response.rendered_items?.some((rendered) => rendered.id === row.id)) return null;
+		if (!("renderOnly" in row)) seeds.push(row);
 		rows.push(row);
 	}
-	return rows;
+	return { rows, seeds };
 }
 
 function correctedObservation(seed: Memory, next: Memory) {
@@ -122,7 +126,7 @@ type Action = NonNullable<ReturnType<typeof workflowSuccessor>>["action"];
 function render(
 	baseline: PackArtifacts,
 	request: Request,
-	rows: Memory[],
+	rows: RenderRow[],
 	seed: Memory,
 	next: Memory,
 	action: Action,
@@ -251,12 +255,14 @@ function projectWorkflow(
 	request: Request,
 	history: BranchHistory,
 	select: Selector = workflowSuccessor,
+	retained: RetainedBaseline = new Set(),
 ) {
 	if (request.signal.aborted || !store.db.open || store.db.inTransaction) return null;
 	return beginLearningAccess(store, request.repository).useShadowReads((read) => {
-		const rows = ordinaryRows(baseline, read);
-		if (!rows) return null;
-		const choices = rows.flatMap((seed) => {
+		const ordinary = ordinaryRows(baseline, read, retained);
+		if (!ordinary) return null;
+		const { rows, seeds } = ordinary;
+		const choices = seeds.flatMap((seed) => {
 			if (seed.narrative || seed.facts) {
 				if (select !== localWorkflowSuccessor) return [];
 			} else if (seed.title !== seed.body_text) return [];
@@ -379,9 +385,9 @@ export async function prepareLocalWorkflowShadow(store: PackDeliveryStore, pin: 
 				return false;
 			}
 		};
-		const evaluate = (baseline: PackArtifacts) => {
+		const evaluate = (baseline: PackArtifacts, retained?: RetainedBaseline) => {
 			try {
-				return store.hasCurrentIdentity() ? project(baseline) : null;
+				return store.hasCurrentIdentity() ? project(baseline, retained) : null;
 			} catch {
 				return null;
 			}
@@ -411,9 +417,9 @@ async function prepareProjection(store: PackDeliveryStore, request: Request, sel
 	});
 	if (!facts || !currentPreference(store, request)) return null;
 	const current = () => currentPreference(store, request) && evidence.read(request.root) === facts;
-	return (baseline: PackArtifacts) => {
+	return (baseline: PackArtifacts, retained?: RetainedBaseline) => {
 		if (!history || !supportedPack(baseline) || !current()) return null;
-		const result = projectWorkflow(store, baseline, request, history, select);
+		const result = projectWorkflow(store, baseline, request, history, select, retained);
 		return current() ? result : null;
 	};
 }

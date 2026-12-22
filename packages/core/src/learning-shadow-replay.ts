@@ -37,6 +37,8 @@ const MAX_WORKING_SET = 32;
 type Access = ReturnType<typeof beginLearningAccess>;
 type Reads = Parameters<Parameters<Access["useShadowReads"]>[0]>[0];
 type Memory = NonNullable<ReturnType<Reads["memory"]>>;
+export type RetainedBaseline = ReadonlySet<number>;
+type RenderRow = Memory | NonNullable<ReturnType<Reads["ordinaryBaseline"]>>;
 type Revision = NonNullable<ReturnType<Reads["revision"]>>;
 type Locator = Readonly<Pick<Memory, "id" | "import_key" | "rev">>;
 
@@ -377,7 +379,7 @@ type Sections = NonNullable<LearningShadowPackSnapshot["sectionOrder"]>;
 
 function ordinaryCompressionSections(
 	baseline: Readonly<PackArtifacts>,
-	memories: ReadonlyMap<number, Memory>,
+	memories: ReadonlyMap<number, RenderRow>,
 	baselineIds: ReadonlySet<number>,
 ): Sections {
 	const { summary, timeline, observations } = baseline.trace.assembly.sections;
@@ -409,7 +411,7 @@ function ordinaryCompressionSections(
 }
 
 function sectionsFor(
-	memory: Memory,
+	memory: Pick<Memory, "id" | "kind">,
 	metadata: Record<string, unknown>,
 	candidate: boolean,
 	baselineIds: ReadonlySet<number>,
@@ -426,18 +428,24 @@ function sectionsFor(
 }
 
 function memoryMappings(
-	graph: Graph,
+	rows: Iterable<RenderRow>,
 	candidates: ReadonlySet<number>,
 	baselineIds: ReadonlySet<number>,
 	sectionOrder: Sections,
 ) {
 	const memories: LearningShadowPackSnapshot["memories"][number][] = [];
-	for (const memory of graph.memories.values()) {
+	for (const memory of rows) {
 		const { id, import_key, rev, tracked, metadata_json } = memory;
 		if (!tracked && !baselineIds.has(id)) continue;
 		const metadata = getSummaryMetadata(metadata_json);
 		const sections = sectionsFor(memory, metadata, candidates.has(id), baselineIds, sectionOrder);
-		const mapping = { id, memoryImportKey: import_key, memoryRev: rev, sections };
+		// Keyless legacy rows need only a unique renderer slot, never a claim identity.
+		const mapping = {
+			id,
+			memoryImportKey: import_key ?? `ordinary:${id}`,
+			memoryRev: rev,
+			sections,
+		};
 		if (!tracked) {
 			memories.push({
 				...mapping,
@@ -592,18 +600,22 @@ export function replayConfirmedShadowPack(
 	baseline: Readonly<PackArtifacts>,
 	request: LearningShadowReplayRequest,
 	authority: LearningShadowAuthority,
-	options: { unknownTask?: UnknownTaskMode } = {},
+	options: { unknownTask?: UnknownTaskMode; retained?: RetainedBaseline } = {},
 ) {
-	if (options.unknownTask) {
+	const { taskKey, tool, toolVersion } = request.conditions;
+	if (options.unknownTask && (taskKey !== null || !tool || !toolVersion)) return null;
+	const edit = options.unknownTask ?? "confirmed";
+	const pack = replaySnapshot(store, baseline, request, authority, edit, options.retained);
+	if (!pack || !options.retained?.size) return pack;
+	// An equal budget may leave too little room for a longer replacement.
+	for (const item of baseline.response.rendered_items ?? []) {
+		if (!options.retained.has(item.id)) continue;
 		if (
-			request.conditions.taskKey !== null ||
-			!request.conditions.tool ||
-			!request.conditions.toolVersion
+			!pack.rendered_items.some((row) => row.id === item.id && row.fingerprint === item.fingerprint)
 		)
 			return null;
-		return replaySnapshot(store, baseline, request, authority, options.unknownTask);
 	}
-	return replaySnapshot(store, baseline, request, authority, "confirmed");
+	return pack;
 }
 
 function disputedPrefix(graph: Graph, revisionId: string) {
@@ -702,12 +714,34 @@ export function replayMemberIds(baseline: Readonly<PackArtifacts>) {
 	return new Set(ids);
 }
 
+// Only the captured attempt can contribute ordinary siblings. Keep them out of the claim graph.
+function renderingRows(
+	baseline: Readonly<PackArtifacts>,
+	graph: Graph,
+	read: Reads,
+	baselineIds: ReadonlySet<number>,
+	retained: RetainedBaseline,
+	candidates: ReadonlySet<number>,
+) {
+	const rows = new Map<number, RenderRow>(graph.memories);
+	for (const id of retained) {
+		if (!baselineIds.has(id) || rows.has(id) || rows.size >= MAX_MEMORIES) return null;
+		const row = read.ordinaryBaseline(id);
+		if (!row) return null;
+		rows.set(id, row);
+	}
+	const sectionOrder = ordinaryCompressionSections(baseline, rows, baselineIds);
+	const memories = memoryMappings(rows.values(), candidates, baselineIds, sectionOrder);
+	return { sectionOrder, memories };
+}
+
 function replaySnapshot(
 	store: PackDeliveryStore,
 	baseline: Readonly<PackArtifacts>,
 	request: LearningShadowReplayRequest,
 	authority: LearningShadowAuthority,
 	correction?: ReplayEdit,
+	retained: RetainedBaseline = new Set(),
 ): LearningShadowPack | null {
 	if (store.db.inTransaction) return null;
 	const paths = request.workingSetPaths;
@@ -744,8 +778,9 @@ function replaySnapshot(
 			decisions,
 			proofs,
 		);
-		const sectionOrder = ordinaryCompressionSections(baseline, graph.memories, baselineIds);
-		const memories = memoryMappings(graph, candidates, baselineIds, sectionOrder);
+		const rows = renderingRows(baseline, graph, read, baselineIds, retained, candidates);
+		if (!rows) return null;
+		const { sectionOrder, memories } = rows;
 		if (!applyShadowEdit(memories, graph, read, request.conditions, correction)) return null;
 		const result = buildLearningShadowPack(baseline, {
 			alternatives,

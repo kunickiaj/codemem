@@ -1219,6 +1219,13 @@ class LearningAccess {
 		const key = identity.import_key;
 		const source = this.sourceRow({ memoryImportKey: key, memoryRev: identity.rev });
 		if (source?.id !== id || this.isErased([this.token("learning-source", key)])) return null;
+		const details = this.renderingDetails(id, key);
+		if (!details) return null;
+		// Correction stamps serialize these fields in order.
+		return { ...source, ...details.extras, import_key: key, tracked: details.tracked };
+	}
+
+	private renderingDetails(id: number, key: string | null) {
 		const extras = this.db
 			.prepare<
 				[number],
@@ -1242,7 +1249,22 @@ class LearningAccess {
 			UNION ALL SELECT 1 FROM learning_claim_revisions WHERE memory_import_key = ?
 			UNION ALL SELECT 1 FROM learning_claim_evidence WHERE memory_import_key = ? LIMIT 1`)
 				.get(id, `${PROGRESS_PREFIX}*`, key, key) != null;
-		return { ...source, ...extras, import_key: key, tracked };
+		return { extras, tracked };
+	}
+
+	/** Rendering only. A retained learning reference still precludes ordinary fallback. */
+	private ordinaryBaseline(id: number) {
+		const row = this.feedbackMemory(id)?.row;
+		if (!row) return null;
+		const session = this.db
+			.prepare(`SELECT 1 FROM memory_items
+			JOIN sessions ON sessions.id = memory_items.session_id
+			WHERE memory_items.id = ? AND ${REPOSITORY} = ?`)
+			.get(id, this.repositoryIdentity);
+		if (!session) return null;
+		const details = this.renderingDetails(id, row.import_key);
+		if (!details || details.tracked) return null;
+		return { ...row, ...details.extras, tracked: false as const, renderOnly: true as const };
 	}
 
 	private shadowRevision(revisionId: string, rowLimit: number) {
@@ -1427,6 +1449,7 @@ class LearningAccess {
 			reviewIdentity: string;
 			reviewClaim: LearningAccess["reviewClaim"];
 			memory: (id: number) => ReturnType<LearningAccess["shadowMemory"]>;
+			ordinaryBaseline: LearningAccess["ordinaryBaseline"];
 			revision: (id: string, rowLimit: number) => ReturnType<LearningAccess["shadowRevision"]>;
 		}) => T extends PromiseLike<unknown> ? never : T,
 	): T {
@@ -1451,6 +1474,7 @@ class LearningAccess {
 					),
 					reviewClaim: (id, options) => (reading ? this.reviewClaim(id, options) : null),
 					memory: (id) => (reading ? this.shadowMemory(id) : null),
+					ordinaryBaseline: (id) => (reading ? this.ordinaryBaseline(id) : null),
 					revision: (id, rowLimit) => (reading ? this.shadowRevision(id, rowLimit) : null),
 				});
 			} finally {

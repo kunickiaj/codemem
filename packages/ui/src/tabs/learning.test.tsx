@@ -2079,10 +2079,17 @@ it("changes training intensity using the current feedback binding", async () => 
 	await act(async () => {
 		await tab.refresh();
 	});
+	expect(root.textContent).toContain("older, synced and shared memories you can read");
+	expect(root.textContent).toContain("Your existing setting still applies");
+	expect(preferences).not.toHaveBeenCalledWith(
+		expect.objectContaining({ operation: expect.objectContaining({ kind: "setTraining" }) }),
+	);
 	const page = { enabled: true, binding: id, mode: "on_demand", attempts: [], next: null };
 	preferences.mockReturnValueOnce(json(page));
 	await act(async () => press("Manage training and feedback"));
 	await shown("Intensive");
+	expect(root.textContent).toContain("one memory after each eligible turn");
+	expect(root.textContent).toContain("Your ratings stay on this device");
 	const updated = { ...page, mode: "active", binding: amended };
 	preferences.mockReturnValueOnce(json(updated)).mockReturnValueOnce(json(updated));
 	await act(async () =>

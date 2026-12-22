@@ -38,7 +38,7 @@ function comparisonFor(
 	if (!("repositoryIdentity" in facts) || !("version" in facts)) return;
 	const { repositoryIdentity, version } = facts;
 	if (typeof repositoryIdentity !== "string" || typeof version !== "string") return;
-	const compare = beginCheckoutComparison(store, request.context, request.attemptId);
+	const compare = beginCheckoutComparison(store, request.context, request.attemptId, "shadow");
 	return (artifacts: PackArtifacts, current: () => boolean) => {
 		const result = compare(artifacts, { repositoryIdentity, version }, current);
 		if (result) void notify(observer, result);
