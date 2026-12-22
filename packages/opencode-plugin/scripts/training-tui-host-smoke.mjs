@@ -14,6 +14,24 @@ import {
 	stopChild,
 } from "./lib/scripted-host.mjs";
 
+const actions = new Map([
+	["helpful", { label: "Helpful", rating: "useful" }],
+	["irrelevant", { label: "Not helpful", rating: "irrelevant" }],
+	["correct", { label: "Correct", rating: "wrong", correction: "privateFixtureNote" }],
+	["skip", { label: "Skip", rating: null }],
+]);
+const action = process.argv[2];
+if (!action) {
+	// Each control needs an unrated first turn in its own disposable home.
+	for (const name of actions.keys()) {
+		const run = spawnSync(process.execPath, [import.meta.filename, name], { stdio: "inherit" });
+		if (run.status !== 0) process.exit(1);
+	}
+	process.exit(0);
+}
+const choice = actions.get(action);
+if (!choice) throw Error("Expected helpful, irrelevant, correct or skip");
+
 const pkg = resolve(import.meta.dirname, "..");
 const cli = join(pkg, "../cli");
 const host = join(pkg, "node_modules/@opencode/cli/bin/opencode.exe");
@@ -22,7 +40,7 @@ const root = realpathSync(scratch.path);
 const cwd = join(root, "quasar");
 const home = join(root, "home");
 const children = new Set();
-const result = { requests: 0, injected: 0 };
+const result = { action, requests: 0, injected: 0 };
 const markers = ["infrared", "ultraviolet"];
 const injected = new Set();
 const port = await freePort();
@@ -213,11 +231,13 @@ async function exercise() {
 
 // OpenTUI positions runs with absolute cursor addresses. Click inside the
 // rendered label rather than assuming a particular height for the composer.
-function clickHelpful(output, send) {
+function clickAction(output, send) {
 	const runs = output.split(/\x1b\[(\d+);(\d+)H/);
+	// The renderer can start a new run after a space in "Not helpful".
+	const prefix = `[${choice.label.split(" ")[0]}`;
 	for (let i = runs.length - 1; i >= 3; i -= 3) {
 		const line = stripVTControlCharacters(runs[i]);
-		const offset = line.indexOf("[Helpful]");
+		const offset = line.indexOf(prefix);
 		if (offset < 0) continue;
 		const x = Number(runs[i - 1]) + offset + 3;
 		const y = Number(runs[i - 2]);
@@ -229,21 +249,48 @@ function clickHelpful(output, send) {
 
 function ratings() {
 	using db = new DatabaseSync(env.CODEMEM_DB, { readOnly: true });
-	return db.prepare("SELECT rating FROM local_training_feedback WHERE rating IS NOT NULL").all();
+	return db.prepare(`SELECT rating,correction FROM local_training_feedback
+		WHERE rating IS NOT NULL OR correction IS NOT NULL`).all();
 }
 
-async function manualReview({ tty, send, visible, marker }) {
-	const baseline = result.requests;
+function privateNoteOnly() {
+	using db = new DatabaseSync(env.CODEMEM_DB, { readOnly: true });
+	return !db.prepare(`SELECT 1 FROM replication_ops WHERE instr(payload_json,?)
+		UNION ALL SELECT 1 FROM memory_items WHERE instr(body_text,?)`).get(
+		choice.correction, choice.correction,
+	);
+}
+
+async function choose({ tty, send, visible }) {
 	const before = tty.output().length;
 	send("draftXYZ");
 	result.typing = await until(() => visible("draftXYZ", before), 3000);
 	if (!result.typing || ratings().length) throw Error();
-	result.clicked = clickHelpful(tty.output(), send);
-	result.helpful = await until(() => {
+	result.clicked = clickAction(tty.output(), send);
+	if (!result.clicked) throw Error();
+	if (choice.correction) {
+		result.dialog = await until(() => visible("Correct this context privately", before), 3000);
+		if (!result.dialog) throw Error();
+		send(choice.correction);
+		if (!(await until(() => visible(choice.correction, before), 3000))) throw Error();
+		send("\r");
+	}
+	if (!choice.rating) return;
+	result.saved = await until(() => {
 		const rows = ratings();
-		return rows.length === 1 && rows[0].rating === "useful";
+		return rows.length === 1 && rows[0].rating === choice.rating &&
+			rows[0].correction === (choice.correction ?? null);
 	}, 5000);
-	if (!result.helpful) throw Error();
+	if (!result.saved) throw Error();
+	if (choice.correction) {
+		result.private = privateNoteOnly();
+		if (!result.private) throw Error();
+	}
+}
+
+async function manualReview({ tty, send, visible, marker }) {
+	const baseline = result.requests;
+	await choose({ tty, send, visible });
 	// A redraw after the click must include both the original text and new input.
 	const after = tty.output().length;
 	send("123");
@@ -251,6 +298,9 @@ async function manualReview({ tty, send, visible, marker }) {
 	const redraw = tty.output().length;
 	tty.child.kill("SIGUSR1");
 	result.draft = await until(() => visible("draftXYZ123", redraw), 3000);
+	result.dismissed = !visible("Private feedback", redraw);
+	if (!result.draft || !result.dismissed) throw Error();
+	const before = tty.output().length;
 	send("\x15");
 	send("/codemem-review");
 	result.command = await until(() => visible("Review Codemem context", before), 3000);
@@ -262,16 +312,23 @@ async function manualReview({ tty, send, visible, marker }) {
 	result.empty = visible("No reviewable context", start);
 	result.missing = visible("Was anything missing", start);
 	if (result.missing) send("j");
-	result.undoVisible = await until(() => visible("Undo", start), 3000);
+	if (choice.rating && !(await until(() => visible("Undo", start), 3000))) throw Error();
 	const ratedItem = tty.output().length;
 	tty.child.kill("SIGUSR1");
 	result.item = await until(
 		() => visible("Supplied by Codemem", ratedItem) && visible(marker, ratedItem),
 		3000,
 	);
-	if (!result.item || !result.undoVisible) throw Error();
-	send("z");
-	result.undone = await until(() => ratings().length === 0, 5000);
+	result.undoVisible = visible("Undo", ratedItem);
+	if (!result.item || result.undoVisible !== Boolean(choice.rating)) throw Error();
+	if (choice.rating) {
+		send("z");
+		result.undone = await until(() => ratings().length === 0, 5000);
+		if (!result.undone) throw Error();
+	} else {
+		result.skipped = ratings().length === 0;
+		if (!result.skipped) throw Error();
+	}
 	result.extra = result.requests - baseline;
 }
 
@@ -313,6 +370,7 @@ provider.server.on("request", (request) => {
 		raw += chunk;
 	});
 	request.on("end", () => {
+		if (choice.correction && raw.includes(choice.correction)) result.noteInRequest = true;
 		if (!raw.includes("[codemem context]")) return;
 		const present = markers.filter((marker) => raw.includes(marker));
 		if (present.length) result.injected++;
@@ -327,7 +385,7 @@ try {
 	const automatic =
 		result.autoSampled === 1 && result.card && result.autoExcerpt && result.buttons === 4;
 	const manual = result.typing && result.command && result.review && result.item && result.mode;
-	if (!automatic || !manual || !result.draft || !result.undone || result.premature || result.extra || result.rated)
+	if (!automatic || !manual || result.premature || result.extra || result.rated || result.noteInRequest)
 		process.exitCode = 1;
 } catch {
 	process.exitCode = 1;
