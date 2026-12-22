@@ -155,14 +155,14 @@ const createCacheReuseRecorder = ({
     action: "cache_reuse",
     ...attemptMetadata(identity, sessionID, promptNumber),
     original_attempt_id: cached.attemptId,
-  }, training ? { training: { messageId } } : undefined);
+  }, training ? { training } : undefined);
   return { attemptId: identity.attemptId, ready };
 };
 
 const createDeliveryConfirmer = (runPromptPackLedger) =>
-  (attemptId, deliveryStatus = "handed_off", evaluation, digest, sessionID) => {
+  (attemptId, deliveryStatus = "handed_off", evaluation, digest, sessionID, route) => {
     const delivery = { action: "delivery", attempt_id: attemptId, delivery_status: deliveryStatus };
-    const training = digest ? { digest } : undefined;
+    const training = digest ? { digest, route } : undefined;
     void runPromptPackLedger({ ...delivery, ...evaluation }, { training, sessionID }).then((result) => {
       if (
         evaluation
@@ -262,15 +262,17 @@ const createTransformDeliveryFactory = ({ confirmPromptPackDelivery, logLine }) 
         recordMeasurement,
       };
     }
+    const route = {};
     const confirm = (attemptId, status, evaluation) => {
       if (!finalDigest) return confirmPromptPackDelivery(attemptId, status, evaluation, undefined, sessionID);
       void finalDigest.then((digest) => confirmPromptPackDelivery(
-        attemptId, status, evaluation, !status || status === "handed_off" ? digest : "none", sessionID,
+        attemptId, status, evaluation, !status || status === "handed_off" ? digest : "none", sessionID, route,
       ));
     };
-    return createDeferredTransformDelivery({
+    const delivery = createDeferredTransformDelivery({
       confirmPromptPackDelivery: confirm, recordMeasurement, acquireSessionFinalization,
     });
+    return { ...delivery, route };
   };
 };
 
