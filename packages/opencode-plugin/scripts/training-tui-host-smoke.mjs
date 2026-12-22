@@ -19,18 +19,29 @@ const actions = new Map([
 	["irrelevant", { label: "Not helpful", rating: "irrelevant" }],
 	["correct", { label: "Correct", rating: "wrong", correction: "privateFixtureNote" }],
 	["skip", { label: "Skip", rating: null }],
+	["manual", { mode: "on_demand" }],
+	["ordinary", { mode: "active", label: "Skip" }],
+	["priority", { mode: "active", label: "Skip" }],
 ]);
 const action = process.argv[2];
-if (!action) {
-	// Each control needs an unrated first turn in its own disposable home.
-	for (const name of actions.keys()) {
-		const run = spawnSync(process.execPath, [import.meta.filename, name], { stdio: "inherit" });
-		if (run.status !== 0) process.exit(1);
+const controlSample = 75;
+if (!action || action === "cadence") {
+	for (const [name, scenario] of actions) {
+		if (action === "cadence" && !scenario.mode) continue;
+		// Active samples one ordinary bucket in sixteen. Validate that card too,
+		// then get a new turn until we have actually observed a quiet one.
+		for (let trial = 0; trial < 6; trial++) {
+			const run = spawnSync(process.execPath, [import.meta.filename, name], { stdio: "inherit" });
+			if (run.status === 0) break;
+			if (name !== "ordinary" || run.status !== controlSample || trial === 5) process.exit(1);
+		}
 	}
 	process.exit(0);
 }
 const choice = actions.get(action);
-if (!choice) throw Error("Expected helpful, irrelevant, correct or skip");
+if (!choice) throw Error("Unknown TUI scenario");
+const mode = choice.mode ?? "intensive";
+const modeLabel = { intensive: "Intensive", on_demand: "On demand", active: "Active" }[mode];
 
 const pkg = resolve(import.meta.dirname, "..");
 const cli = join(pkg, "../cli");
@@ -99,9 +110,9 @@ function fixture(baseURL) {
 		const store = new MemoryStore(process.env.CODEMEM_DB);
 		const feedback = beginTurnFeedback(store, "local-training");
 		const pref = feedback.preferences();
-		if (pref.enabled || feedback.preferences({binding:pref.binding,enabled:true,mode:"intensive"})?.mode !== "intensive") throw Error();
+		if (pref.enabled || feedback.preferences({binding:pref.binding,enabled:true,mode:"${mode}"})?.mode !== "${mode}") throw Error();
 		const id = store.getOrCreateSessionForOpencodeSession({opencodeSessionId:"fixture",project:"quasar"});
-		store.remember(id,"decision","Quasar validation","Use the ${markers[1]} wrapper for quasar validation.",0.95);
+		if (${!choice.mode}) store.remember(id,"decision","Quasar validation","Use the ${markers[1]} wrapper for quasar validation.",0.95);
 		store.remember(id,"decision","Nebula diagnostics","Use the ${markers[0]} console for nebula diagnostics.",0.95);
 		store.close();
 	`;
@@ -211,14 +222,24 @@ async function exercise() {
 	result.ready = await until(() => /smoke-model|smoke model/i.test(text()), 15000);
 	if (!result.ready) throw Error();
 	result.premature = visible("Private feedback");
-	send("Explain nebula diagnostics");
-	if (!(await until(() => visible("nebula diagnostics"), 3000))) throw Error();
+	// Only an explicit task listing allows automatic recall to fall back to recent items.
+	const query = action === "priority" ? "List my tasks" : "Explain nebula diagnostics";
+	send(query);
+	if (!(await until(() => visible(query), 3000))) throw Error();
 	send("\r");
+	if (!(await until(() => visible("done") && result.injected === 1, 10000))) throw Error();
 	result.firstCard = await until(() => visible("Private feedback"), 5000);
 	const marker = markers[0];
 	counts();
-	if (!result.firstCard || result.local_training_attempts !== 1 || result.injected !== 1)
+	if (result.local_training_attempts !== 1 || !injected.has(marker) || result.handedOff !== 1)
 		throw Error();
+	const expected = expectedSample();
+	result.autoSampled = result.sampled;
+	if (result.firstCard !== Boolean(expected) || result.sampleReason !== expected) throw Error();
+	if (!result.firstCard) {
+		await manualReview({ tty, send, visible, marker });
+		return;
+	}
 	result.card = await until(() => visible("Private feedback") && visible("[Skip]"), 10000);
 	counts();
 	result.autoSampled = result.sampled;
@@ -227,6 +248,13 @@ async function exercise() {
 		visible(`[${label}]`),
 	).length;
 	await manualReview({ tty, send, visible, marker });
+}
+
+function expectedSample() {
+	if (mode === "on_demand") return null;
+	if (mode === "intensive") return "all";
+	if (action === "priority") return "priority";
+	return result.controlBucket ? "control" : null;
 }
 
 // OpenTUI positions runs with absolute cursor addresses. Click inside the
@@ -266,6 +294,7 @@ async function choose({ tty, send, visible }) {
 	send("draftXYZ");
 	result.typing = await until(() => visible("draftXYZ", before), 3000);
 	if (!result.typing || ratings().length) throw Error();
+	if (!result.firstCard) return;
 	result.clicked = clickAction(tty.output(), send);
 	if (!result.clicked) throw Error();
 	if (choice.correction) {
@@ -307,7 +336,7 @@ async function manualReview({ tty, send, visible, marker }) {
 	const start = tty.output().length;
 	if (result.command) send("\r");
 	result.review = await until(() => visible("Review context", start), 4000);
-	result.mode = await until(() => visible("Intensive", start), 3000);
+	result.mode = await until(() => visible(`Change mode · ${modeLabel}`, start), 3000);
 	await until(() => visible("Was anything missing", start) || visible("Supplied by Codemem", start), 3000);
 	result.empty = visible("No reviewable context", start);
 	result.missing = visible("Was anything missing", start);
@@ -326,8 +355,9 @@ async function manualReview({ tty, send, visible, marker }) {
 		result.undone = await until(() => ratings().length === 0, 5000);
 		if (!result.undone) throw Error();
 	} else {
-		result.skipped = ratings().length === 0;
-		if (!result.skipped) throw Error();
+		if (ratings().length) throw Error();
+		if (result.firstCard) result.skipped = true;
+		else result.manualOnly = !visible("Private feedback");
 	}
 	result.extra = result.requests - baseline;
 }
@@ -350,6 +380,12 @@ function counts() {
 	result.sampled = db
 		.prepare("SELECT count(sample_json) AS n FROM local_training_attempts")
 		.get().n;
+	const attempt = db.prepare(`SELECT substr(turn_key,1,1)='0' AS control,
+		json_extract(sample_json,'$.reason') AS reason,
+		json_extract(sample_json,'$.uncertain') AS uncertain FROM local_training_attempts`).get();
+	result.controlBucket = Boolean(attempt?.control);
+	result.sampleReason = attempt?.reason ?? null;
+	result.uncertain = Boolean(attempt?.uncertain);
 	result.rated = db.prepare("SELECT count(rating) AS n FROM local_training_feedback").get().n;
 	result.handedOff = db
 		.prepare("SELECT count(*) AS n FROM retrieval_attempts WHERE delivery_status='handed_off'")
@@ -382,11 +418,14 @@ try {
 	await viewer();
 	await exercise();
 	counts();
-	const automatic =
-		result.autoSampled === 1 && result.card && result.autoExcerpt && result.buttons === 4;
+	const cadence = result.firstCard
+		? result.autoSampled === 1 && result.card && result.autoExcerpt && result.buttons === 4
+		: result.manualOnly && !result.sampled;
 	const manual = result.typing && result.command && result.review && result.item && result.mode;
-	if (!automatic || !manual || result.premature || result.extra || result.rated || result.noteInRequest)
+	if (!cadence || !manual || result.premature || result.extra || result.rated || result.noteInRequest ||
+		result.requests !== 2 || result.uncertain !== (action === "priority"))
 		process.exitCode = 1;
+	else if (action === "ordinary" && result.controlBucket) process.exitCode = controlSample;
 } catch {
 	process.exitCode = 1;
 } finally {
