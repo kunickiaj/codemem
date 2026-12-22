@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { beginTurnFeedback } from "./learning-turn-feedback.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -13,6 +14,7 @@ import {
 	applyReplicationOps,
 	filterReplicationOpsForSync,
 	loadReplicationOpsSince,
+	reconcileStalePeerReceivedRows,
 } from "./sync-replication.js";
 import type { ReplicationOp } from "./types.js";
 
@@ -39,25 +41,29 @@ async function memberStore(deviceId: string, peer: string) {
 		.prepare(`INSERT INTO sync_peers(peer_device_id,public_key,claimed_local_actor,created_at)
 			VALUES (?,?,0,?)`)
 		.run(peer, CANONICAL_PUBLIC_KEY, cacheTime);
-	const snapshot = cacheWireSnapshot(scope, [
-		cacheMember(scope, author),
-		cacheMember(scope, reader),
-	]);
-	const result = await refreshScopeMembershipCache(store.db, {
-		coordinatorId: "server-a",
-		groupIds: ["group-a"],
-		now: new Date(cacheTime),
-		fetchers: {
-			listScopes: async () => ({ version: 1, items: [scope] }),
-			getScopeSnapshot: async () => snapshot,
-		},
-	});
-	expect(result.status).toBe("refreshed");
+	await refreshMembers(store);
 	store.db
 		.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,
 			priority,source,created_at,updated_at) VALUES ('/fixture','/fixture',?,100,'user',?,?)`)
 		.run(scope.scope_id, cacheTime, cacheTime);
 	return store;
+}
+
+async function refreshMembers(store: MemoryStore, current = scope) {
+	const snapshot = cacheWireSnapshot(current, [
+		cacheMember(current, author),
+		cacheMember(current, reader),
+	]);
+	const result = await refreshScopeMembershipCache(store.db, {
+		coordinatorId: "server-a",
+		groupIds: ["group-a"],
+		now: new Date(),
+		fetchers: {
+			listScopes: async () => ({ version: 1, items: [current] }),
+			getScopeSnapshot: async () => snapshot,
+		},
+	});
+	expect(result.status).toBe("refreshed");
 }
 
 beforeEach(async () => {
@@ -327,6 +333,114 @@ function revoke(store: MemoryStore, device: string) {
 		.run(scope.scope_id, device);
 	expect(result.changes).toBe(1);
 }
+
+function readerTurn(api: ReturnType<typeof beginTurnFeedback>, messageId: string, query: string) {
+	const turn = {
+		location: "/fixture",
+		sessionId: "ses_reader",
+		messageId,
+		attemptId: messageId,
+		requestId: `request-${messageId}`,
+	};
+	const supply = api.prepare(turn);
+	if (!supply) throw Error("Missing reader training permission");
+	const [memory] = replica.search(query);
+	if (!memory) throw Error("Expected authorized search result");
+	const { db } = replica;
+	db.prepare(`INSERT INTO retrieval_attempts
+		(attempt_id,request_id,source_session_id,source,trigger,surface,contract_version,recorder_version,
+		started_at,retrieval_status,delivery_status,candidate_count,selected_count,persisted_candidate_count)
+		VALUES(?,?,?,'opencode','automatic','prompt_pack',1,'fixture',?,'succeeded','handed_off',1,1,1)`).run(
+		turn.attemptId,
+		turn.requestId,
+		turn.sessionId,
+		cacheTime,
+	);
+	db.prepare(`INSERT INTO retrieval_exposures
+		(attempt_id,memory_id,memory_rev,memory_import_key,rank,disposition,handoff_status)
+		SELECT ?,id,rev,import_key,1,'selected','handed_off' FROM memory_items WHERE id=?`).run(
+		turn.attemptId,
+		memory.id,
+	);
+	const selected = db
+		.prepare<[number], { id: number; rev: number }>("SELECT id,rev FROM memory_items WHERE id=?")
+		.get(memory.id);
+	if (!selected) throw Error("Missing selected memory");
+	const excerpt = memory.body_text;
+	expect(supply([{ selected, field: "body_text", start: 0, end: excerpt.length, excerpt }])).toBe(
+		true,
+	);
+	const item = api.list(turn).find((entry) => entry.claim);
+	expect(item).toMatchObject({ excerpt, rating: null, correction: null, version: 0 });
+	if (!item) throw Error("Missing review item");
+	return { turn, target: item.target };
+}
+
+it("accepts fresh feedback after membership returns without restoring erased feedback", async () => {
+	const first = packet();
+	expect(deliver(first.op).applied).toBe(1);
+	const api = beginTurnFeedback(replica, "fixture/repository");
+	const pref = api.preferences();
+	if (!pref) throw Error("Missing reader preference");
+	expect(api.preferences({ binding: pref.binding, enabled: true })?.enabled).toBe(true);
+	const old = readerTurn(api, "before", "oldtool");
+	const source = replica.db
+		.prepare<[], { source_token: string; import_key: string }>(
+			`SELECT r.source_token,m.import_key FROM learning_source_refs r
+		JOIN memory_items m ON m.id=r.memory_id WHERE r.revision_id=''`,
+		)
+		.get();
+	if (!source) throw Error("Missing feedback source");
+	expect(
+		api.rate(old.turn, {
+			target: old.target,
+			version: 0,
+			action: "wrong",
+			correction: "private note",
+		}),
+	).toBe(true);
+	expect(api.list(old.turn).find((item) => item.claim)).toMatchObject({
+		rating: "wrong",
+		correction: "private note",
+	});
+	revoke(replica, reader);
+	expect(replica.search("oldtool")).toEqual([]);
+	expect(
+		reconcileStalePeerReceivedRows(replica.db, { localDeviceId: reader, peerDeviceId: author })
+			.deleted,
+	).toBe(1);
+	const saved = replica.db.prepare(
+		"SELECT rating,correction FROM local_training_feedback WHERE rating IS NOT NULL OR correction IS NOT NULL",
+	);
+	expect(saved.all()).toEqual([]);
+	const renewed = cacheScope({ membership_epoch: scope.membership_epoch + 1 });
+	await refreshMembers(owner, renewed);
+	correct("newtool");
+	const update = packet(first.cursor);
+	expect(deliver(update.op).rejected).toBe(1);
+	await refreshMembers(replica, renewed);
+	expect(deliver(update.op).applied).toBe(1);
+	expect(replica.search("newtool")).toHaveLength(1);
+	const restored = replica.db
+		.prepare<[string], { id: number }>(
+			"SELECT id FROM memory_items WHERE import_key=? AND active=1",
+		)
+		.get(source.import_key);
+	if (!restored) throw Error("Missing reimported source");
+	expect(replica.deliverableMemoryIds([restored.id]).has(restored.id)).toBe(true);
+	expect(
+		replica.db
+			.prepare("SELECT 1 FROM learning_erasure_markers WHERE token=?")
+			.pluck()
+			.get(source.source_token),
+	).toBe(1);
+	expect(api.list(old.turn)).toEqual([]);
+	expect(api.rate(old.turn, { target: old.target, version: 1, action: "useful" })).toBe(false);
+	expect(saved.all()).toEqual([]);
+	const fresh = readerTurn(api, "after", "newtool");
+	expect(api.rate(fresh.turn, { target: fresh.target, version: 0, action: "useful" })).toBe(true);
+	expect(saved.all()).toEqual([{ rating: "useful", correction: null }]);
+});
 
 it("rechecks the owner's Space membership before committing a preview or retiring a fact", () => {
 	const edit = draft("newtool");

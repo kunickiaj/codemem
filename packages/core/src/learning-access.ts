@@ -1394,7 +1394,8 @@ class LearningAccess {
 		const sourceToken = row.import_key
 			? this.token("learning-source", row.import_key)
 			: this.token("training-legacy", id, row.created_at);
-		if (this.isErased([sourceToken])) return null;
+		// Access can return after an erasure. Deleting the memory detached its old exposures and
+		// the new source anchor has a new nonce, so only later turns can use this memory.
 		return { row, sourceToken };
 	}
 

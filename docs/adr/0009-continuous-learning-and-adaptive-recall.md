@@ -79,6 +79,11 @@ when its source must be erased, including quotes, spans and reasons in
 decision history. Retain only permitted opaque identifiers and an erasure
 marker. Reject replay of erased events. Erasure takes priority over history.
 
+If someone regains access to a memory, let them rate it when a later turn
+supplies it. Ratings and corrections erased with the old access stay erased, and
+turns from before the erasure can't be reviewed again. Automatic extraction
+still rejects the erased source.
+
 ### Personal feedback and shared knowledge
 
 Make four decisions separately:
