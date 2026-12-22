@@ -54,7 +54,7 @@ it.each([true, undefined])("requires evidence before reporting empty retrieval: 
 	const rendered = content({ targets: [{ excerpt: null, empty }], itemIndex: 0 });
 	expect(rendered.includes("found no memories")).toBe(empty === true);
 	expect(rendered).not.toContain("Supplied by Codemem");
-	expect(rendered).toContain("Was anything missing?");
+	expect(rendered).toContain("If Codemem missed something, press m. Otherwise, press s to skip.");
 });
 
 it("keeps stored text from reordering terminal labels", () => {
@@ -71,9 +71,11 @@ it("distinguishes a missing-context question from an unavailable review", () => 
 	const missing = { attemptId: "a", excerpt: null };
 	const empty = content({ targets: [missing], itemIndex: 0 });
 	expect(empty).toContain("No reviewable items in this attempt.");
-	expect(empty).toContain("Was anything missing?");
+	expect(empty).toContain("If Codemem missed something, press m. Otherwise, press s to skip.");
 	expect(
 		content({ targets: [missing, { attemptId: "a", excerpt: "fact" }], itemIndex: 0 }),
 	).not.toContain("No reviewable items");
-	expect(content({ status: "Context unavailable." })).not.toContain("Was anything missing?");
+	expect(content({ status: "Context unavailable." })).not.toContain(
+		"If Codemem missed something, press m. Otherwise, press s to skip.",
+	);
 });

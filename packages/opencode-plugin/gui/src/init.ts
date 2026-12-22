@@ -123,7 +123,7 @@ async function showTargets(
 		busy: false,
 		status: items.length
 			? (list.suggested && "Suggested for review") || ""
-			: "Review data unavailable for this message. Try another message or refresh.",
+			: "Nothing to rate for this message. Codemem added no new memories, or its review data wasn't saved.",
 	});
 }
 
@@ -296,7 +296,10 @@ function card(
 	return ui.col({ gap: 10, w: "full" }, [
 		ui.text(`Attempt ${attempt} · Item ${index + 1} of ${items.length}`),
 		ui.text(contextLabel(item), { wrap: true }),
-		ui.text(item.excerpt ?? "Was anything missing from this attempt?", { wrap: true }),
+		ui.text(
+			item.excerpt ?? "If Codemem missed something, select Something was missing. Otherwise, skip.",
+			{ wrap: true },
+		),
 		item.rating && ui.text(`Your rating: ${labels[item.rating]}`, { wrap: true }),
 		ui.field({
 			editor,

@@ -11,11 +11,14 @@ function itemContent(item, targets) {
 			plain(item.excerpt),
 		];
 	if (item.empty === true)
-		return ["Codemem found no memories for this attempt.", "Was anything missing?"];
+		return [
+			"Codemem found no memories for this attempt.",
+			"If Codemem missed something, press m. Otherwise, press s to skip.",
+		];
 	const lines = [];
 	if (!targets.some((t) => t.attemptId === item.attemptId && t.excerpt))
 		lines.push("No reviewable items in this attempt.");
-	return [...lines, "Was anything missing?"];
+	return [...lines, "If Codemem missed something, press m. Otherwise, press s to skip."];
 }
 
 export function content(state) {

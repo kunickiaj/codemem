@@ -134,7 +134,7 @@ async function load(
 
 function reviewStatus(targets, suggested) {
 	if (!targets.length)
-		return "Review data unavailable for this message. Try another message or refresh.";
+		return "Nothing to rate for this message. Codemem added no new memories, or its review data wasn't saved.";
 	return suggested ? "Suggested for review" : "";
 }
 function cycleMode(api, messageId, preference) {
