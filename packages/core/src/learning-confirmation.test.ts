@@ -2010,13 +2010,25 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
-it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion"])(
+/** Links the author's device after their memory was rendered with the author label. */
+function linkAuthorAfterRendering(packText: string) {
+	expect(packText).toContain("[author not confirmed as the current user]");
+	store.db
+		.prepare(`INSERT INTO sync_peers(peer_device_id, actor_id, claimed_local_actor, created_at)
+			VALUES ('teammate-device', ?, 1, ?)`)
+		.run(store.actorId, CLOCK);
+}
+
+it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion", "linked"])(
 	"uses only confirmed unmatched recent context for Active review: %s",
 	async (scenario) => {
 		memory({
 			title: scenario === "overlap" ? "Checklist" : "Printer",
 			text: "Check printer settings.",
 		});
+		if (scenario === "linked")
+			store.db.exec(`UPDATE memory_items SET visibility='shared', actor_id='teammate',
+				origin_device_id='teammate-device'`);
 		vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
 		const api = beginTurnFeedback(store, REPO);
 		const before = api.preferences();
@@ -2038,6 +2050,7 @@ it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion"])(
 			{ source: "opencode", hostSessionId: turn.sessionId },
 		);
 		expect(pack.response.metrics.fallback_used).toBe(scenario !== "matched");
+		if (scenario === "linked") linkAuthorAfterRendering(pack.response.pack_text);
 		const candidate = pack.trace.retrieval.candidates.find((c) => c.disposition === "selected");
 		if (!candidate) throw new Error("No selected item");
 		if (scenario === "overlap") expect(candidate.scores.text_overlap).toBeGreaterThan(0);
@@ -2078,7 +2091,7 @@ it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion"])(
 			return;
 		}
 		expect(item).toBeDefined();
-		if (scenario !== "fallback") {
+		if (!["fallback", "linked"].includes(scenario)) {
 			expect(item?.claim?.uncertainty).toBeUndefined();
 			return;
 		}

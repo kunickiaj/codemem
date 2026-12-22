@@ -13,7 +13,7 @@ import { and, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Database, fromJson } from "./db.js";
 import { buildFilterClausesWithContext, type OwnershipFilterContext } from "./filters.js";
-import { canClaimLocalOrigin } from "./local-origin-claim.js";
+import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
 import * as schema from "./schema.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
@@ -224,8 +224,8 @@ interface AuthorSource {
 
 /**
  * Which of `memoryIds` the reader and their linked devices are not known to have written.
- * Imports with no recorded device count as unverified. Only the author columns are read, because some pack rows carry no
- * author of their own.
+ * A memory with no recorded device counts as the reader's unless it was imported or synced.
+ * The author columns are read again here because some pack rows carry no author.
  */
 export function unverifiedAuthorIds(
 	reader: AuthorSource,
@@ -242,9 +242,12 @@ export function unverifiedAuthorIds(
 		sql`SELECT id, actor_id, origin_device_id FROM memory_items
 			WHERE id IN (SELECT value FROM json_each(${JSON.stringify(memoryIds)}))`,
 	);
-	// A memory from before sync has no device recorded, unless it was imported or synced here.
-	const known = (row: (typeof rows)[number]) =>
-		owned(row) || canClaimLocalOrigin(reader.db, row.id);
+	const known = (row: (typeof rows)[number]) => {
+		// Every store without sync writes "local" and "local:local", so neither names an author.
+		const actor_id = row.actor_id === "local:local" ? null : row.actor_id;
+		if (!hasUnattributedOrigin(row.origin_device_id)) return owned({ ...row, actor_id });
+		return owned({ actor_id, origin_device_id: null }) || canClaimLocalOrigin(reader.db, row.id);
+	};
 	return new Set(rows.filter((row) => !known(row)).map((row) => row.id));
 }
 

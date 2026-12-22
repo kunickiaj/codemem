@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import incidentFixture from "../../../scripts/eval/fixtures/automatic-recall-pre-policy.json";
+import { exportMemories, importMemories } from "./export-import.js";
 import { refreshManagedScopeFixture } from "./managed-scope-test-fixtures.js";
 import {
 	buildMemoryPack,
@@ -1982,6 +1983,26 @@ describe("author labels", () => {
 			true,
 		]);
 		expect(pack.pack_text).toContain(`[${teammate}] (decision) ${label} Quasar theirs`);
+	});
+
+	it("marks a memory imported from another store that never set up sync", () => {
+		const source = join(tmpDir, "other.db");
+		const other = new MemoryStore(source, { keysDir: join(tmpDir, "other-keys") });
+		other.remember(insertTestSession(other.db), "decision", "Quasar style", "I prefer tabs.", 0.8);
+		other.close();
+		store.remember(sessionId, "decision", "Quasar editor", "I prefer spaces.", 0.8);
+		importMemories(exportMemories({ dbPath: source, allProjects: true }), {
+			dbPath: join(tmpDir, "test.db"),
+		});
+		const authors = store.db.prepare(
+			"SELECT DISTINCT actor_id, origin_device_id FROM memory_items",
+		);
+		expect(authors.all()).toEqual([{ actor_id: "local:local", origin_device_id: "local" }]);
+
+		const { pack_text } = buildMemoryPack(store, "quasar", 10);
+
+		expect(pack_text).toContain(`(decision) ${label} Quasar style`);
+		expect(pack_text).toContain("(decision) Quasar editor");
 	});
 
 	it("marks a teammate's memory reached only by the recent fallback", () => {

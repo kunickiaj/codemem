@@ -3,7 +3,6 @@ import { beginLearningAccess } from "./learning-access.js";
 import { recallStatements } from "./learning-comparison-verification.js";
 import { beginTurnFeedback, MAX_TURN_CLAIMS } from "./learning-turn-feedback.js";
 import type { prepareLocalWorkflowShadow } from "./learning-workflow-replay.js";
-import { unverifiedAuthorIds } from "./memory-reads.js";
 import { memoryHeader, type PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { cacheReuseRequestId } from "./prompt-pack-ledger.js";
@@ -59,29 +58,24 @@ function recentFallbackIds({ response, trace }: PackArtifacts) {
 
 // Match complete standard renderings within the renderer's own attribution spans.
 // Compact summaries and text quoted by other memories cannot identify a claim.
-function ordinaryClaims(store: PackDeliveryStore, read: Read, artifacts: PackArtifacts): Claims {
+function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
 	const pack = artifacts.response;
-	const rendered = pack.rendered_items ?? [];
-	const unverified = unverifiedAuthorIds(
-		store,
-		rendered.map(({ id }) => id),
-	);
 	const fallback = recentFallbackIds(artifacts);
 	const claims: Claims = [];
-	for (const { id, spans } of rendered) {
+	for (const { id, spans } of pack.rendered_items ?? []) {
 		if (claims.length >= MAX_TURN_CLAIMS) break;
 		const memory = read.feedbackMemory(id);
 		if (!memory) continue;
 		const selected = { id, rev: memory.rev };
-		const header = memoryHeader({
-			...memory,
-			...(unverified.has(id) && { author_unverified: true }),
-		});
 		const structured = memory.narrative || memory.facts;
 		const body = memory.body_text;
 		if (!body?.trim()) continue;
-		const expected = `${header}${bodySeparator(memory)}${body}`;
-		if (!spans.some(({ start, end }) => pack.pack_text.slice(start, end) === expected)) continue;
+		// Linking a device can change the author label after rendering, so accept either form.
+		const expected = [memory, { ...memory, author_unverified: true as const }].map(
+			(item) => `${memoryHeader(item)}${bodySeparator(memory)}${body}`,
+		);
+		if (!spans.some(({ start, end }) => expected.includes(pack.pack_text.slice(start, end))))
+			continue;
 		if (!structured) {
 			claims.push({ selected, field: "body_text", start: 0, end: body.length, excerpt: body });
 			continue;
@@ -198,7 +192,7 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 		if (!inserted(result, attempt)) return;
 		const ordinary: Snapshot = {
 			digest: contextDigest(artifacts.response.pack_text),
-			claims: access.useShadowReads((read) => ordinaryClaims(store, read, artifacts)),
+			claims: access.useShadowReads((read) => ordinaryClaims(read, artifacts)),
 		};
 		let corrected: Snapshot | undefined;
 		const rendered = new Map(
