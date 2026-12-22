@@ -36,6 +36,7 @@ import {
 	readSearchableModelLabels,
 	type VectorCatalog,
 } from "./validated-vector-index.js";
+import { createVectorReadahead } from "./vector-readahead.js";
 
 /** What the executor reads of the store to tell who is asking. */
 type IdentityStore = StoreHandle & {
@@ -212,6 +213,7 @@ function createWorkerOwner(options: SemanticWorkerOptions) {
 export function createSemanticExecutor(options: SemanticWorkerOptions): PackSemanticExecutor {
 	const { store } = options;
 	const { opened, queue } = createWorkerOwner(options);
+	const readahead = createVectorReadahead(opened.path);
 	let generation = 0;
 	const unsubscribe = store.onIdentityChanged?.(() => {
 		generation++;
@@ -221,9 +223,11 @@ export function createSemanticExecutor(options: SemanticWorkerOptions): PackSema
 			const requestIdentity = captureIdentity(store);
 			const requestGeneration = generation;
 			assertDatabaseIdentity(opened);
-			if (isEmbeddingDisabled() || input.query.trim().length < 3 || !currentCatalog(store.db)) {
-				return [];
-			}
+			if (isEmbeddingDisabled() || input.query.trim().length < 3) return [];
+			const catalog = currentCatalog(store.db);
+			if (!catalog) return [];
+			// Runs while the query is being embedded.
+			readahead.start(catalog.models.reduce((total, { count }) => total + count, 0));
 			const proof = captureProof(store, requestIdentity);
 			const request = cloneRequest(input);
 			const state: SearchState = {
@@ -260,7 +264,7 @@ export function createSemanticExecutor(options: SemanticWorkerOptions): PackSema
 			return revalidateOutput(store, outcome.output, state, request, proof);
 		},
 		async close() {
-			await queue.close();
+			await Promise.all([queue.close(), readahead.close()]);
 			unsubscribe?.();
 		},
 	};
