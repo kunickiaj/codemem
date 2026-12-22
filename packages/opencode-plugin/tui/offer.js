@@ -26,7 +26,9 @@ function matches(ctx, sessionId, location) {
 
 function composer(ctx, sessionId, publish) {
 	let pending;
+	let lookingUp = false;
 	function clear() {
+		lookingUp = false;
 		pending?.dispose();
 		pending = undefined;
 		publish(undefined);
@@ -55,7 +57,14 @@ function composer(ctx, sessionId, publish) {
 			// Passive review failures must not interrupt the composer.
 		}
 	}
-	return { clear, display, show: publish };
+	function lookup(active) {
+		if (active) {
+			clear();
+			lookingUp = true;
+			publish({ status: "Looking up memories…" });
+		} else if (lookingUp) clear();
+	}
+	return { clear, display, lookup };
 }
 
 /** Show in the composer that a slow memory lookup is holding up the prompt. */
@@ -63,9 +72,7 @@ function watchLookups(ctx, views) {
 	try {
 		return ctx.client.rpc(CodememNotifications).events.on("lookup", ({ data, location }) => {
 			if (!matches(ctx, data.sessionId, location)) return;
-			const view = views.get(data.sessionId);
-			if (data.active) view?.show({ status: "Looking up memories…" });
-			else view?.clear();
+			views.get(data.sessionId)?.lookup(data.active);
 		});
 	} catch {
 		// Without this event the prompt still runs, showing only OpenCode's own status.
@@ -86,6 +93,7 @@ function subscribe(ctx, since, turns, views) {
 	const finish = ctx.data.on("session.execution.succeeded", (event) => {
 		const id = event.data.sessionID;
 		if (!matches(ctx, id, event.location)) return;
+		views.get(id)?.lookup(false);
 		const message = users(ctx, id).at(-1);
 		if (!message || !(message.time.created >= since)) return;
 		const view = views.get(id);
@@ -103,6 +111,8 @@ function subscribe(ctx, since, turns, views) {
 	// A failed execution can resume a prior offer, never nominate a new turn.
 	function resume(event) {
 		const id = event.data.sessionID;
+		// The event that ends a lookup may not have arrived.
+		views.get(id)?.lookup(false);
 		const turn = turns.get(id);
 		if (!turn?.running || !matches(ctx, id, event.location)) return;
 		turn.running = false;

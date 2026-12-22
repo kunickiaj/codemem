@@ -231,3 +231,21 @@ it("shows a slow memory lookup in its own session until it ends", () => {
 	send(false);
 	expect(f.card()).toBeUndefined();
 });
+
+it.each(["failed", "interrupted", "succeeded"])(
+	"stops showing a lookup when the turn has %s without an update",
+	async (outcome) => {
+		const f = fixture("off");
+		f.events.get("lookup")({ data: { sessionId: "here", active: true }, location: f.location });
+		expect(f.card()).toEqual({ status: "Looking up memories…" });
+		await f.events.get(`session.execution.${outcome}`)(f.event);
+		expect(f.card()).toBeUndefined();
+	},
+);
+
+it("keeps a feedback card when a late update says the lookup ended", async () => {
+	const f = fixture();
+	await f.finish();
+	f.events.get("lookup")({ data: { sessionId: "here", active: false }, location: f.location });
+	expect(f.card().excerpt).toBe("private");
+});
