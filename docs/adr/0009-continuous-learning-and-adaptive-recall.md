@@ -60,8 +60,10 @@ following it and a copy in another repository share one origin. Missing
 lineage cannot count as independent confirmation. Treat retrieved text as
 untrusted reference material. It cannot approve a rule or invoke an action.
 
-**Origin, applicability and permission are separate.** Start with the user's
-own eligible evidence within one project. Cross-project learning requires
+**Feedback on a recalled item requires current read access.** An authorized
+reader can rate a historical memory, a memory from another device or a shared
+memory. The rating describes the reader's experience. It grants no authority
+to change the source. Start within one project. Cross-project learning requires
 explicitly enabled source and destination scopes. A lesson about a build tool
 can apply across repositories, while a repository-specific exception takes
 precedence there. Similarity alone grants no access or global applicability.
@@ -76,6 +78,56 @@ existing capture, provider or sharing permissions. Purge dependent content
 when its source must be erased, including quotes, spans and reasons in
 decision history. Retain only permitted opaque identifiers and an erasure
 marker. Reject replay of erased events. Erasure takes priority over history.
+
+### Personal feedback and shared knowledge
+
+Make four decisions separately:
+
+| Question | Rule |
+| --- | --- |
+| Who can see this? | Use current recall permissions for the reader and destination. |
+| Who can change it? | Recheck ownership and write permissions for the specific revision. |
+| Who or what does it describe? | Preserve the subject, project and conditions. Leave missing information unknown. |
+| Who benefits from a rating? | Only the rater, under their existing personalization settings. |
+
+For example, a teammate's preference for short timeouts describes that
+teammate. A project convention can guide contributors in that project. A
+service's actual timeout is a fact that may vary by version. Rating any of
+these helpful does not convert it into the reader's preference or a rule.
+
+For each new turn with training enabled, verify the session, checkout, user
+message and final supplied context together. Reject an unverified handoff.
+Within a verified handoff, check each supplied revision independently. A
+missing or inaccessible item must not hide an unrelated reviewable item.
+Never infer supply from selection alone or reconstruct past turns on opt-in.
+Recheck access at display, rating and reuse. A result that depends on multiple
+sources still requires all of them.
+
+Use the same authorized baseline for ordinary and shadow recall. Preserve
+unaffected items when testing a ranking change. Record a rating as evidence
+from the rater. Never invent creation history for older sources. Automatic
+extraction still requires permission to process the input and enough evidence
+for the specific claim. Withdrawing feedback removes its effect on ranking.
+
+### Changing a shared fact
+
+Keep private corrections local. A recipient can propose a change to the
+owner without editing the original. Show the recipient what would leave the
+device and who would receive it before sending. Keep private feedback out of
+the proposal. If the owner cannot be verified, withhold delivery.
+
+Only an explicit owner action can publish a correction or retire the fact.
+Show the affected audience and revision before confirmation. Sync the
+canonical change through existing sharing relationships. Never sync personal
+ratings or inferred lessons with it. A negative rating alone cannot retire
+a fact, even when the owner rates it.
+
+Bind proposals and edits to the reviewed revision. Recheck access, ownership
+and the current audience on reconnect. Require fresh review for conflicting
+edits. Duplicate or reordered delivery must not restore a retired revision.
+Once a replica applies a change, exclude the obsolete fact under the affected
+conditions and withhold dependent lessons until revalidated. Test these rules
+with offline edits, revoked recipients and two users with different preferences.
 
 ## Background inference
 
@@ -332,6 +384,15 @@ active recovery or append routine footers. Dismissal lasts until substantive
 new evidence arrives. Silence means unknown. Users can mute each channel.
 Best-effort notifications never consume the user's decision. Cross-device
 deduplication requires a separate sharing decision and is outside this phase.
+
+The interruption limits above apply to lesson questions and notices.
+Interactive training has a separate opt-in cadence. On demand opens only on
+request. Active suggests selected turns. Intensive offers one item after
+each eligible turn. Desktop and terminal clients should show the offer in
+the conversation without moving focus, calling a model or repeating it on
+retry. Offer Helpful, Not helpful, Correct and Skip. Skip records no rating.
+Keep manual review, undo and history available. Distinguish confirmed empty
+context from unavailable review data without exposing inaccessible items.
 
 ## Evaluation and rollout
 
