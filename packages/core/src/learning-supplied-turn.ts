@@ -24,7 +24,7 @@ function contextDigest(text: string) {
 	return digest(`[codemem context]\n${text.trim()}`);
 }
 
-function bodySeparator(memory: NonNullable<ReturnType<Read["memory"]>>) {
+function bodySeparator(memory: NonNullable<ReturnType<Read["feedbackMemory"]>>) {
 	if (memory.narrative) return "\n";
 	// formatItem separates the facts block from the header even without a narrative.
 	return memory.facts ? "\n\n" : " - ";
@@ -64,7 +64,7 @@ function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
 	const claims: Claims = [];
 	for (const { id, spans } of pack.rendered_items ?? []) {
 		if (claims.length >= MAX_TURN_CLAIMS) break;
-		const memory = read.memory(id);
+		const memory = read.feedbackMemory(id);
 		if (!memory) continue;
 		const selected = { id, rev: memory.rev };
 		const header = `[${id}] (${memory.kind}) ${memory.title}`;
@@ -84,7 +84,10 @@ function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
 	);
 }
 
-function structuredClaims(memory: NonNullable<ReturnType<Read["memory"]>>, limit: number): Claims {
+function structuredClaims(
+	memory: NonNullable<ReturnType<Read["feedbackMemory"]>>,
+	limit: number,
+): Claims {
 	const claims: Claims = [];
 	const selected = { id: memory.id, rev: memory.rev };
 	const body = memory.body_text;

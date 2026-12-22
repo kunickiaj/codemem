@@ -14,6 +14,7 @@ type Claim = {
 	selected: Source;
 	uncertainty?: "recent_without_match";
 	replacement?: Source;
+	replacementStamp?: string;
 	field: "title" | "body_text" | "narrative" | "checkout_statement";
 	statementDigest?: string;
 	start: number;
@@ -104,7 +105,7 @@ function excerpt(read: Read, claim: Claim) {
 	const { field, start, end } = claim;
 	if (field === "checkout_statement") return checkoutExcerpt(read, claim);
 	const source = claim.replacement ?? claim.selected;
-	const memory = read.memory(source.id);
+	const memory = claim.replacement ? read.memory(source.id) : read.feedbackMemory(source.id);
 	if (!memory || memory.rev !== source.rev || !["title", "body_text", "narrative"].includes(field))
 		return null;
 	const text = memory[field];
@@ -127,14 +128,34 @@ function excerpt(read: Read, claim: Claim) {
 function selectedStamps(read: Read, rows: NonNullable<ReturnType<typeof selection>>["rows"]) {
 	const stamps = new Map<number, string>();
 	for (const { id, rev, key } of rows) {
+		if (id === null) continue;
 		if (!Number.isSafeInteger(id)) return null;
-		const memory = read.memory(id);
-		if (!memory || memory.rev !== rev || memory.import_key !== key) return null;
-		const stamp = read.comparisonStamp(id);
-		if (!stamp) return null;
+		const memory = read.feedbackMemory(id);
+		if (!memory || memory.rev !== rev || memory.import_key !== key) continue;
+		const stamp = read.feedbackStamp(id);
+		if (!stamp) continue;
 		stamps.set(id, stamp);
 	}
 	return stamps;
+}
+
+function suppliedSource(selected: NonNullable<ReturnType<typeof selection>>, source: Source) {
+	return (
+		selected.supplied && selected.rows.some((row) => row.id === source.id && row.rev === source.rev)
+	);
+}
+
+function verifiedClaim(read: Read, stamps: Map<number, string>, claim: SuppliedClaim) {
+	if (!stamps.has(claim.selected.id)) return;
+	if (!claim.excerpt?.trim() || excerpt(read, claim) !== claim.excerpt) return;
+	const replacement = claim.replacement;
+	if (!replacement) return claim;
+	if (replacement.id === claim.selected.id) return;
+	const stamp = read.comparisonStamp(replacement.id);
+	if (!stamp) return;
+	// A successor may also appear independently elsewhere in the supplied pack.
+	if (!stamps.has(replacement.id)) stamps.set(replacement.id, stamp);
+	return { ...claim, replacementStamp: stamp };
 }
 
 function stampSources(
@@ -144,21 +165,22 @@ function stampSources(
 ) {
 	const stamps = selectedStamps(read, selected.rows);
 	if (!stamps) return null;
+	const retained: SuppliedClaim[] = [];
+	const detached = selected.rows.some((row) => row.id === null);
 	for (const claim of claims) {
-		const { selected: original, replacement } = claim;
-		if (
-			!selected.supplied ||
-			!selected.rows.some((r) => r.id === original.id && r.rev === original.rev)
-		)
+		if (!suppliedSource(selected, claim.selected)) {
+			if (detached) continue;
 			return null;
-		if (!claim.excerpt?.trim() || excerpt(read, claim) !== claim.excerpt) return null;
-		if (!replacement) continue;
-		if (replacement.id === original.id) return null;
-		const stamp = read.comparisonStamp(replacement.id);
-		if (!stamp) return null;
-		stamps.set(replacement.id, stamp);
+		}
+		const verified = verifiedClaim(read, stamps, claim);
+		if (verified) retained.push(verified);
 	}
-	return stamps;
+	const partial =
+		retained.length !== claims.length || selected.rows.some((row) => !stamps.has(row.id));
+	if (partial && !retained.length) return null;
+	// Keep the history anchor, but never offer a whole-turn action on partial evidence.
+	if (partial) for (const [id, stamp] of stamps) stamps.set(id, `partial:${stamp}`);
+	return { stamps, retained };
 }
 
 // Persist only source coordinates. The caller is the trusted final context renderer,
@@ -182,8 +204,9 @@ function record(
 	if (full) return false;
 	const selected = selection(db, sessionId, { attempt_id: attemptId, request_id: requestId });
 	if (!selected) return false;
-	const stamps = stampSources(read, selected, claims);
-	if (!stamps) return false;
+	const capture = stampSources(read, selected, claims);
+	if (!capture) return false;
+	const { stamps, retained } = capture;
 	const inserted = db
 		.prepare(`INSERT INTO local_training_attempts(attempt_id,turn_key,request_id,generation,history_owner) VALUES(?,?,?,?,?)
 		ON CONFLICT(attempt_id) DO NOTHING`)
@@ -191,18 +214,33 @@ function record(
 	if (!inserted.changes) return false;
 	const addSource = db.prepare("INSERT INTO local_training_sources VALUES(?,?,?)");
 	for (const [id, stamp] of stamps) addSource.run(attemptId, id, stamp);
+	recordTargets(db, attemptId, retained);
+	return true;
+}
+
+function recordTargets(db: Db, attemptId: string, retained: SuppliedClaim[]) {
 	const add = db.prepare(
 		"INSERT INTO local_training_feedback(target,attempt_id,claim_json) VALUES(?,?,?)",
 	);
 	add.run(randomUUID(), attemptId, null);
 	const targets = new Set<string>();
-	for (const { selected, replacement, field, start, end, statementDigest, uncertainty } of claims) {
+	for (const {
+		selected,
+		replacement,
+		replacementStamp,
+		field,
+		start,
+		end,
+		statementDigest,
+		uncertainty,
+	} of retained) {
 		const original = { id: selected.id, rev: selected.rev };
 		const successor = replacement && { id: replacement.id, rev: replacement.rev };
 		targets.add(
 			JSON.stringify({
 				selected: original,
 				replacement: successor,
+				replacementStamp: successor ? replacementStamp : undefined,
 				uncertainty:
 					!replacement && uncertainty === "recent_without_match" ? uncertainty : undefined,
 				field,
@@ -213,7 +251,41 @@ function record(
 		);
 	}
 	for (const target of targets) add.run(randomUUID(), attemptId, target);
-	return true;
+}
+
+function currentSources(
+	read: Read,
+	selected: NonNullable<ReturnType<typeof selection>>,
+	stamps: { memory_id: number; stamp: string }[],
+) {
+	const current = selectedStamps(read, selected.rows);
+	if (!current) return null;
+	const valid = new Set<number>();
+	for (const { memory_id: id, stamp: stored } of stamps) {
+		const stamp = stored.replace(/^partial:/, "");
+		// Older attempts and replacement evidence use comparison proofs.
+		const proof = stamp.startsWith("feedback:") ? current.get(id) : read.comparisonStamp(id);
+		if (selected.rows.some((row) => row.id === id) && !current.has(id)) continue;
+		if (proof === stamp) valid.add(id);
+	}
+	const complete =
+		valid.size === stamps.length &&
+		!stamps.some((s) => s.stamp.startsWith("partial:")) &&
+		selected.rows.every((row) => valid.has(row.id));
+	return { valid, complete };
+}
+
+function coversClaim(
+	read: Read,
+	current: NonNullable<ReturnType<typeof currentSources>>,
+	claim: Claim,
+) {
+	if (!current.valid.has(claim.selected.id)) return false;
+	if (!claim.replacement) return true;
+	if (!current.valid.has(claim.replacement.id)) return false;
+	return (
+		!claim.replacementStamp || read.comparisonStamp(claim.replacement.id) === claim.replacementStamp
+	);
 }
 
 function currentTargets(db: Db, read: Read, turn: Turn) {
@@ -235,26 +307,17 @@ function currentTargets(db: Db, read: Read, turn: Turn) {
 		const selected = selection(db, turn.sessionId, attempt);
 		if (!selected) return [];
 		const attemptId = attempt.attempt_id;
-		const stamps = sources.all(attemptId);
-		const current = selectedStamps(read, selected.rows);
-		if (
-			!current ||
-			stamps.some(
-				(s) => (current.get(s.memory_id) ?? read.comparisonStamp(s.memory_id)) !== s.stamp,
-			)
-		)
-			return [];
-		if (selected.rows.some((r) => !stamps.some((s) => s.memory_id === r.id))) return [];
-		return feedback.all(attemptId).flatMap(({ claim_json, ...state }) => {
-			const claim: Claim | null = claim_json ? JSON.parse(claim_json) : null;
+		const current = currentSources(read, selected, sources.all(attemptId));
+		if (!current) return [];
+		const rows = feedback.all(attemptId).map(({ claim_json, ...state }) => ({
+			...state,
+			claim: claim_json ? (JSON.parse(claim_json) as Claim) : null,
+		}));
+		const available = rows.filter(({ claim }) => !claim || coversClaim(read, current, claim));
+		return available.flatMap(({ claim, ...state }) => {
+			if (!claim && (!current.complete || available.length !== rows.length)) return [];
 			const text = claim && excerpt(read, claim);
-			if (
-				claim &&
-				(!selected.supplied ||
-					!text ||
-					!selected.rows.some((r) => r.id === claim.selected.id && r.rev === claim.selected.rev))
-			)
-				return [];
+			if (claim && (!text || !suppliedSource(selected, claim.selected))) return [];
 			return [{ ...state, attemptId, claim, excerpt: text }];
 		});
 	});

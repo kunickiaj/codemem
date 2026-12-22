@@ -336,6 +336,9 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > separate from the notification queue.
 > The experimental Desktop plugin adds **Review context** to your messages
 > in local sessions. Interactive training is optional and starts off.
+> If you already enabled it, new turns can include older memories, memories
+> from your other devices and memories shared with you. Your ratings stay
+> on this device. Rating a memory does not edit it or change anyone else's ranking.
 > On macOS and Linux, OpenCode V2 automatically registers each verified
 > session with a compatible local Viewer running under the same OS account.
 > It sends checkout paths over a [private Unix socket](docs/opencode-v2-contract.md#local-checkout-registration)
