@@ -39,6 +39,11 @@ import { canonicalWorkspaceIdentity } from "./scope-resolution.js";
 export interface RecipientPolicyReviewContext {
 	localActorId: string;
 	localDeviceId: string;
+	/**
+	 * Whether this device has a coordinator, read from the configuration when left out. A worker
+	 * has no access to the caller's environment, so the caller passes it.
+	 */
+	coordinatorEnabled?: boolean;
 	now?: () => string;
 	/**
 	 * Runs first inside the write transaction, before any decision is read or
@@ -533,8 +538,8 @@ function actionableProjectDetails(db: Database) {
  * Projects on purpose. Each Project that is split, or outside the Space its record names, has its
  * own item from `listProjectSplitReviewItems`. The configuration is read only for such a finding.
  */
-function reviewableConditionsReader() {
-	let recordsDecide: boolean | undefined;
+function reviewableConditionsReader(context: RecipientPolicyReviewContext) {
+	let recordsDecide = context.coordinatorEnabled;
 	return ({ conditions }: LegacyRecipientPolicyProjectionV1) => {
 		if (!conditions.some(({ code }) => code === "ambiguous_scope_mapping")) return conditions;
 		recordsDecide ??= coordinatorEnabled(readCoordinatorSyncConfig());
@@ -553,7 +558,7 @@ function deriveRecipientPolicyReviewCandidates(
 	const blockedItems: RecipientPolicyBlockedItemV1[] = [];
 	const preservedDiagnosticFindings: RecipientPolicyDerivedReviewState["preservedDiagnosticFindings"] =
 		[];
-	const reviewableConditions = reviewableConditionsReader();
+	const reviewableConditions = reviewableConditionsReader(context);
 	for (const projection of projections) {
 		const hasDiagnostic = projection.conditions.some(({ kind }) => kind === "diagnostic");
 		for (const condition of reviewableConditions(projection)) {

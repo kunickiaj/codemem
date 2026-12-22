@@ -8,6 +8,7 @@ import {
 	listLegacyRecipientPolicyProjections,
 } from "./legacy-recipient-policy-projection.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { createProjectReaders } from "./project-inventory-worker.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
 import { listProjectSplitReviewItems } from "./project-split-review.js";
 import { deterministicPolicyTeamId } from "./recipient-policy-identifiers.js";
@@ -20,6 +21,7 @@ import {
 	resolveRecipientPolicyReview,
 	resolveRecipientPolicyReviewBulk,
 } from "./recipient-policy-review.js";
+import { MemoryStore } from "./store.js";
 import { initTestSchema } from "./test-utils.js";
 
 const NOW = "2026-07-21T12:00:00.000Z";
@@ -1517,6 +1519,27 @@ describe("recipient policy review when one repository has memories in several Sp
 	it("still asks for the repair without a coordinator, where mappings decide", () => {
 		writeFileSync(join(dir, "config.json"), "{}");
 		expect(listRecipientPolicyReview(db, context).blockedItems).toHaveLength(1);
+	});
+
+	it("takes the coordinator setting from a caller that read it where this code can't", () => {
+		writeFileSync(join(dir, "config.json"), "{}");
+		const review = listRecipientPolicyReview(db, { ...context, coordinatorEnabled: true });
+		expect(review.blockedItems).toEqual([]);
+	});
+
+	it("passes the Viewer's coordinator setting to the worker that reads a database file", async () => {
+		const path = join(dir, "review.sqlite");
+		await db.backup(path);
+		const store = new MemoryStore(path);
+		try {
+			const read = await createProjectReaders().readRecipientPolicyReview(
+				store,
+				new AbortController().signal,
+			);
+			expect(read?.value.blockedItems).toEqual([]);
+		} finally {
+			store.close();
+		}
 	});
 });
 
