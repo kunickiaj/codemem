@@ -690,7 +690,11 @@ and its conditions. It does not attribute the historical memory to the user,
 approve a lesson, or change live recall.
 
 The Viewer can also preview two approved lessons as a replacement pair. The
-preview shows both passages, revisions, and conditions. Confirming a pair
+preview shows both passages, what each one describes, their revisions and their
+conditions. A personal preference and a project convention cannot replace each
+other, and neither can replace or be replaced by someone else's preference. The
+preview shows "Not identified" for wording that Codemem does not recognize, so
+the reviewer decides from the passages. Confirming a pair
 records a local relationship for shadow replay only. Withdrawing the pair keeps
 both passages and requires a fresh preview. Changes to either review, expiry,
 or source access invalidate the preview.
@@ -844,7 +848,8 @@ specifies the exact `repositoryIdentity` and an `operation`:
   to 12 eligible confirmed passages. Pass `next` as `after` to continue.
   `previewStanding` rechecks the selected passage and returns its context and
   conditions. Only `confirmStanding` with the matching action and preview
-  token can save or withdraw a standing instruction.
+  token can save or withdraw a standing instruction. A recognized fact or
+  someone else's preference is not offered.
   Review distinguishes a personal preference from a project convention,
   a fact or someone else's preference. The interpreter recognizes a limited
   set of explicit phrases. It checks the surrounding field before assigning

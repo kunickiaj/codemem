@@ -24,6 +24,7 @@ import type { LearningConfirmationInput } from "./learning-confirmation-store.js
 import type { PassageCorrection } from "./learning-correction-store.js";
 import { beginLearningDelivery } from "./learning-delivery.js";
 import { matchesLocalRanking, readLocalCandidate } from "./learning-local-candidates.js";
+import { interpretLesson } from "./learning-meaning.js";
 import { OfflineTaskRunner } from "./learning-offline-task.js";
 import { openLearningPilotStore } from "./learning-pilot-store.js";
 import {
@@ -66,6 +67,8 @@ import { clonePromptPackAttempt, recordPromptPackArtifacts } from "./prompt-pack
 import { updateRetrievalDelivery } from "./retrieval-ledger.js";
 import { SemanticIdentityChangedError } from "./semantic/semantic-executor-seam.js";
 import { MemoryStore } from "./store.js";
+
+vi.mock("./learning-meaning.js", { spy: true });
 
 const REPO = "fixture/confirmation";
 const OTHER = "fixture/unrelated";
@@ -377,6 +380,16 @@ it("requires an independent whole-act decision for the exact confirmed passage",
 	}
 	expect(proposals()).toEqual([]);
 });
+
+it.each(["Dana prefers short API timeouts.", "The API timeout is 30 seconds."])(
+	"does not offer a description as a standing instruction: %s",
+	(text) => {
+		toggleAdaptive();
+		const item = memory({ text });
+		confirm({ ...input(item), start: 0, end: text.length, expectedExcerpt: text });
+		expect(learningStandingIntent(store).preview(REPO, item)).toBeUndefined();
+	},
+);
 
 it("persists only the standing binding and advances the generation across withdrawal and regrant", () => {
 	const { item, act } = grantedStanding();
@@ -4597,6 +4610,7 @@ async function replacementFixture(
 	conditions = { taskKey: SCOPE.taskKey, tool: "runner", toolVersion: "2" },
 	expires?: "original" | "replacement",
 	originalInput = input(),
+	text = "Use the new wrapper.",
 ) {
 	const scope = { ...SCOPE, ...conditions };
 	confirm({
@@ -4607,7 +4621,6 @@ async function replacementFixture(
 			validUntil: expires === "original" ? EXPIRY : null,
 		},
 	});
-	const text = "Use the new wrapper.";
 	confirm({
 		...input(memory({ text })),
 		kind: "correction",
@@ -5117,6 +5130,69 @@ it("requires a directed decision and a fresh withdrawal after approvals change",
 		store.db.prepare("SELECT generation,active FROM project_learning_replacements").get(),
 	).toEqual({ generation: 2, active: 0 });
 });
+
+const CONVENTION = "In this repo, use pnpm as the package manager.";
+const PREFERENCE = "I prefer npm as the package manager.";
+
+function statement(text: string): LearningConfirmationInput {
+	return { ...input(memory({ text })), start: 0, end: text.length, expectedExcerpt: text };
+}
+
+it.each([
+	[CONVENTION, PREFERENCE],
+	[PREFERENCE, CONVENTION],
+])("keeps a preference and a convention from replacing each other: %s", async (before, after) => {
+	const pair = await replacementFixture(undefined, undefined, undefined, statement(before), after);
+	expect(pair.inspect()).toBeNull();
+});
+
+it.each([
+	["project_convention", CONVENTION, "In this repo, use npm as the package manager."],
+	["personal_preference", "I prefer pnpm as the package manager.", PREFERENCE],
+	["unknown", EXCERPT, "Use the new wrapper."],
+])("names the subject when both lessons describe a %s", async (subject, before, after) => {
+	const pair = await replacementFixture(undefined, undefined, undefined, statement(before), after);
+	expect(pair.inspect()).toMatchObject({ original: { subject }, replacement: { subject } });
+	expect(pair.save("replace", pair.token())).toMatchObject({ saved: true });
+});
+
+it("lets the owner withdraw, but not recreate, a mixed pair saved by an earlier version", async () => {
+	const classify = vi.mocked(interpretLesson);
+	onTestFinished(() => void classify.mockReset());
+	classify.mockReturnValue({ subject: "unknown", guidance: undefined });
+	const pair = await replacementFixture(
+		undefined,
+		undefined,
+		undefined,
+		statement(CONVENTION),
+		PREFERENCE,
+	);
+	expect(pair.save("replace", pair.token())).toMatchObject({ saved: true });
+	classify.mockReset();
+	expect(pair.inspect()).toMatchObject({
+		action: "withdraw",
+		original: { subject: "project_convention" },
+		replacement: { subject: "personal_preference" },
+	});
+	expect(pair.save("withdraw", pair.token())).toMatchObject({ saved: true });
+	expect(pair.inspect()).toBeNull();
+});
+
+it.each(["original", "replacement"] as const)(
+	"never pairs unknown wording with someone else's preference as the %s",
+	async (side) => {
+		const pair = await replacementFixture();
+		expect(pair.inspect()).toMatchObject({ action: "replace" });
+		const described = side === "original" ? EXCERPT : "Use the new wrapper.";
+		const classify = vi.mocked(interpretLesson);
+		onTestFinished(() => void classify.mockReset());
+		classify.mockImplementation(({ excerpt }) => ({
+			subject: excerpt === described ? "other_preference" : "unknown",
+			guidance: undefined,
+		}));
+		expect(pair.inspect()).toBeNull();
+	},
+);
 
 it.each(["replace", "withdraw"] as const)("rejects a stale owner's %s preview", async (action) => {
 	ensureLocalIdentitySwitchSchema(store.db);

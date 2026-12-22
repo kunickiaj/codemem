@@ -7,7 +7,7 @@ import {
 	type ReplacementPreview,
 } from "../lib/api/learning";
 import { useLearningRequest } from "./learning-request";
-import { ScopeList } from "./learning-view";
+import { ScopeList, SubjectLine } from "./learning-view";
 
 type Props = { repository: string; replacement: string };
 
@@ -62,6 +62,7 @@ function Passage({ label, source }: { label: string; source: ReplacementPreview[
 				{source.field} {source.start}–{source.end}
 			</figcaption>
 			<blockquote>{source.excerpt}</blockquote>
+			<SubjectLine subject={source.subject} />
 			<ScopeList scope={scope} />
 			<p>
 				Scope version {scope.version} · From {scope.validFrom} · Expires:{" "}
@@ -166,8 +167,9 @@ export function Replacement(props: Props) {
 			<h3 id="replacement-heading">Replace earlier guidance</h3>
 			<p>
 				Choose another confirmed lesson in {props.repository}. Both lessons must be approved to
-				create a replacement. You can withdraw it even after undoing approval. This affects local
-				replay only. Automatic recall does not change.
+				create a replacement. A preference and a project convention cannot replace each other. You
+				can withdraw a replacement even after undoing approval. This affects local replay only.
+				Automatic recall does not change.
 			</p>
 			{model.preview ? (
 				<Preview {...model} />

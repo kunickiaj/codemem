@@ -68,6 +68,7 @@ type ReplacementSource = Excerpt & {
 	start: number;
 	end: number;
 	scope: Conditions & { projectKey: string; version: number };
+	subject?: Subject;
 };
 export type ReplacementPreview = {
 	action: "replace" | "withdraw";
@@ -373,6 +374,15 @@ function validComparisons(value: unknown) {
 	);
 }
 type Role = "supports" | "opposes";
+// Confirming a passage does not prove who said it, so never call it the reader's.
+export const SUBJECT_LABELS = {
+	personal_preference: "Personal preference",
+	project_convention: "Project convention",
+	other_preference: "Someone else's preference",
+	fact: "Fact",
+	unknown: "Not identified",
+} as const;
+export type Subject = keyof typeof SUBJECT_LABELS;
 export type Excerpt = { excerpt: string; memoryId: number; memoryRev: number; origin: string };
 type Conditions = Scope & {
 	projectKey?: string | null;
@@ -385,6 +395,7 @@ type Claim = {
 	source: Excerpt;
 	evidence: (Excerpt & { role: Role })[];
 	scope: Conditions | null;
+	subject?: Subject;
 };
 export type LearningDetail = Revision & {
 	channel: Channel;
@@ -569,11 +580,15 @@ function validScope(value: unknown) {
 			))
 	);
 }
+function validSubject(value: unknown) {
+	return value === undefined || (typeof value === "string" && Object.hasOwn(SUBJECT_LABELS, value));
+}
 function replacementSource(value: unknown, repository: string): value is ReplacementSource {
 	const source = object(value);
 	const scope = object(source.scope);
 	return (
 		validExcerpt(value) &&
+		validSubject(source.subject) &&
 		(source.field === "title" || source.field === "narrative" || source.field === "body_text") &&
 		version(source.start) &&
 		version(source.end) &&
@@ -706,6 +721,7 @@ function validClaim(value: unknown) {
 		(claim.generatedFromConfirmation === undefined || claim.generatedFromConfirmation === true) &&
 		validExcerpt(claim.source) &&
 		validScope(claim.scope) &&
+		validSubject(claim.subject) &&
 		(scope.projectKey == null || text(scope.projectKey)) &&
 		(claim.scope === null ||
 			(time(scope.validFrom) && (scope.validUntil === null || time(scope.validUntil)))) &&
