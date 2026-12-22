@@ -1513,6 +1513,17 @@ function trainingEnabled(profile) {
   return profile.headers?.get?.("X-Codemem-Training") === "turn";
 }
 
+/**
+ * How long to wait for each kind of Viewer request. A large store can need many seconds to read a
+ * pack from a cold disk. The CLI fallback would repeat that work and cannot save the turn for
+ * feedback, so a Viewer that answered the profile check gets longer to finish the pack.
+ */
+function viewerDeadlines(env) {
+  const configured = env.CODEMEM_INJECT_HTTP_MAX_TIME_S;
+  const usual = parsePositiveInt(configured || "2", 2) * 1000;
+  return (request) => AbortSignal.timeout(request === "pack" && !configured ? 20_000 : usual);
+}
+
 async function captureRoute(training, profile, registration, sessionID, cwd) {
   if (!training?.route || !training.messageId) return;
   const waitForLease = trainingEnabled(profile) && Boolean(profile.headers.get("X-Codemem-Registration"));
@@ -2626,8 +2637,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
   const rawCommandTimeout = String(process.env.CODEMEM_PLUGIN_CMD_TIMEOUT ?? "").trim();
   const commandTimeout =
     rawCommandTimeout === "0" ? 0 : parsePositiveInt(rawCommandTimeout, 20000);
-  const promptPackHttpTimeout =
-    parsePositiveInt(process.env.CODEMEM_INJECT_HTTP_MAX_TIME_S || "2", 2) * 1000;
+  const viewerDeadline = viewerDeadlines(process.env);
   const backendUpdatePolicy = parseBackendUpdatePolicy(
     process.env.CODEMEM_BACKEND_UPDATE_POLICY || "notify"
   );
@@ -3162,7 +3172,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     let response;
     try {
       timing.stage = "profile";
-      signal = AbortSignal.timeout(promptPackHttpTimeout);
+      signal = viewerDeadline("profile");
       const profileResponse = await fetch(promptPackProfileUrl, {
         method: "GET",
         redirect: "manual",
@@ -3199,7 +3209,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       }
       await captureRoute(training, profileResponse, registration, sessionID, payload.cwd);
       timing.stage = "request";
-      signal = AbortSignal.timeout(promptPackHttpTimeout);
+      signal = viewerDeadline(operation);
       const headers = viewerHeaders(operation, payload, training, viewerHost, profileResponse, registration, sessionID);
       const body = JSON.stringify(payload);
       response = await fetch(url, { method: "POST", redirect: "manual", headers, body, signal });

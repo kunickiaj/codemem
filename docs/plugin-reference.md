@@ -138,8 +138,10 @@ Validated request errors are terminal only after a compatible profile handshake;
 before compatibility is established, a structured request error may indicate a
 foreign or older process and uses the CLI fallback. Policy and authorization errors
 remain terminal. A `viewer_contract_unsupported` response is likewise terminal after
-a compatible profile handshake and may fall back before one. The HTTP timeout uses
-`CODEMEM_INJECT_HTTP_MAX_TIME_S` (default: 2 seconds).
+a compatible profile handshake and may fall back before one. The HTTP timeout is
+2 seconds for the profile and ledger requests and 20 seconds for the pack, because
+a large store can be slow to read from a cold disk. `CODEMEM_INJECT_HTTP_MAX_TIME_S`
+sets one timeout for all of them.
 Pack and ledger requests include their resolved default or explicit database,
 identity/config, compression, and embedding targets. The viewer also rejects a cached store
 identity that no longer matches current database/config resolution. A mismatch
@@ -935,7 +937,7 @@ If you run multiple adapters for the same project (for example OpenCode + Claude
 | `CODEMEM_CODEX_HOOK_SPOOL_DIR` | Legacy native Codex hook fallback spool directory (default `~/.codemem/codex-hook-spool`); the normalized wrapper does not read or drain it. |
 | `CODEMEM_CODEX_RAW_EVENT_SPOOL_DIR` | Normalized Codex raw-event envelope spool directory (default `~/.codemem/codex-raw-event-spool`). |
 | `CODEMEM_CODEX_LOCAL_PACK_ONLY` | Internal coordination flag set by the packaged Codex wrapper when it invokes the CLI compatibility fallback; skips duplicate Viewer retrieval. Not intended for manual use. |
-| `CODEMEM_INJECT_HTTP_MAX_TIME_S` | Viewer request timeout for OpenCode and Claude prompt retrieval, the per-request cap for packaged Codex, and the total profile-plus-pack HTTP budget for plugin-free Codex (default and maximum `2` seconds for plugin-free Codex). Claude and Codex ledger completion has a separate fixed 500 ms cap; packaged Codex also enforces a total 4.5-second output budget. |
+| `CODEMEM_INJECT_HTTP_MAX_TIME_S` | Viewer request timeout for OpenCode and Claude prompt retrieval (OpenCode waits up to `20` seconds for the pack when this is unset), the per-request cap for packaged Codex, and the total profile-plus-pack HTTP budget for plugin-free Codex (default and maximum `2` seconds for plugin-free Codex). Claude and Codex ledger completion has a separate fixed 500 ms cap; packaged Codex also enforces a total 4.5-second output budget. |
 | `CODEMEM_INJECT_MAX_CHARS` | Max chars returned as Claude/Codex `additionalContext` (default `16000`). |
 | `CODEMEM_PLUGIN_CMD_TIMEOUT` | Milliseconds before a plugin CLI call is aborted (default `20000`). |
 | `CODEMEM_MIN_VERSION` | Minimum required CLI version for plugin compatibility warnings (default `0.9.20`). |
