@@ -354,6 +354,7 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > registration so you can review that turn in any checkout.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
+> Press `h` for Helpful, `n` for Not helpful, `w` for Wrong or `o` for Outdated.
 > On demand keeps review manual. Active offers feedback above the prompt on
 > selected new turns. Intensive offers one item per eligible new turn.
 > Click **Helpful**, **Not helpful**, **Correct** or **Skip**, or keep typing.
