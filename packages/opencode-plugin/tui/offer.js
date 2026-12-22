@@ -1,3 +1,4 @@
+import { CodememNotifications } from "../rpc.js";
 import { feedbackScope, locationOf, users } from "./review.js";
 
 /** @param {import("@opencode/plugin/tui").Plugin.Context} ctx */
@@ -54,7 +55,22 @@ function composer(ctx, sessionId, publish) {
 			// Passive review failures must not interrupt the composer.
 		}
 	}
-	return { clear, display };
+	return { clear, display, show: publish };
+}
+
+/** Show in the composer that a slow memory lookup is holding up the prompt. */
+function watchLookups(ctx, views) {
+	try {
+		return ctx.client.rpc(CodememNotifications).events.on("lookup", ({ data, location }) => {
+			if (!matches(ctx, data.sessionId, location)) return;
+			const view = views.get(data.sessionId);
+			if (data.active) view?.show({ status: "Looking up memories…" });
+			else view?.clear();
+		});
+	} catch {
+		// Without this event the prompt still runs, showing only OpenCode's own status.
+		return () => {};
+	}
 }
 
 /** Only live completions start sampling. Opening a session never replays history.
@@ -94,7 +110,9 @@ function subscribe(ctx, since, turns, views) {
 	}
 	const failed = ctx.data.on("session.execution.failed", resume);
 	const interrupted = ctx.data.on("session.execution.interrupted", resume);
+	const lookup = watchLookups(ctx, views);
 	return () => {
+		lookup();
 		start();
 		finish();
 		failed();

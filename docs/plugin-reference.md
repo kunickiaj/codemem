@@ -141,7 +141,9 @@ remain terminal. A `viewer_contract_unsupported` response is likewise terminal a
 a compatible profile handshake and may fall back before one. The HTTP timeout is
 2 seconds for the profile and ledger requests and 20 seconds for the pack, because
 a large store can be slow to read from a cold disk. `CODEMEM_INJECT_HTTP_MAX_TIME_S`
-sets one timeout for all of them.
+sets one timeout for all of them. When a pack takes longer than one second, the
+Desktop app and the terminal show "Looking up memories…" next to the prompt until it
+finishes. The model does not see this message.
 Pack and ledger requests include their resolved default or explicit database,
 identity/config, compression, and embedding targets. The viewer also rejects a cached store
 identity that no longer matches current database/config resolution. A mismatch

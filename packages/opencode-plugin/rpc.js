@@ -70,5 +70,7 @@ export const CodememNotifications = {
 	},
 	events: {
 		notice: { schema: noticeSchema },
+		// Sent when a memory lookup has kept a prompt waiting, and again when it ends.
+		lookup: { schema: record({ sessionId: id, active: flag }) },
 	},
 };

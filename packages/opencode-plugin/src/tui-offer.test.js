@@ -19,7 +19,17 @@ function fixture(mode = "intensive") {
 	const toast = vi.fn();
 	const ctx = {
 		location,
-		client: { rpc: () => client },
+		client: {
+			rpc: () => ({
+				...client,
+				events: {
+					on: (name, fn) => {
+						events.set(name, fn);
+						return () => events.delete(name);
+					},
+				},
+			}),
+		},
 		ui: {
 			toast: { show: toast },
 			router: { current: () => route },
@@ -205,4 +215,19 @@ it.each([
 	await f.finish();
 	expect(f.card()).toBeUndefined();
 	expect(f.client.listTurn).toHaveBeenCalledTimes(2);
+});
+
+it("shows a slow memory lookup in its own session until it ends", () => {
+	const f = fixture();
+	const send = (active, directory = "/checkout") =>
+		f.events.get("lookup")({
+			data: { sessionId: "here", active },
+			location: { ...f.location, directory },
+		});
+	send(true, "/other");
+	expect(f.card()).toBeUndefined();
+	send(true);
+	expect(f.card()).toEqual({ status: "Looking up memories…" });
+	send(false);
+	expect(f.card()).toBeUndefined();
 });

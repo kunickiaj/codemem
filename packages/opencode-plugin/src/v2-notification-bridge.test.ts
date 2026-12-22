@@ -55,10 +55,16 @@ describe("OpenCode 2 notification bridge", () => {
 		await bridge.notify?.({ message: "delivered live", variant: "success" });
 		await expect(handlers?.drain()).resolves.toEqual({ notices: [] });
 
+		await expect(bridge.notifyLookup?.({ sessionId: "s", active: true })).rejects.toThrow();
+		expect(emit).toHaveBeenLastCalledWith("lookup", { sessionId: "s", active: true });
+		await expect(handlers?.drain()).resolves.toEqual({ notices: [] });
+		emit.mockClear();
+
 		await bridge.registration?.dispose();
 		expect(dispose).toHaveBeenCalledOnce();
 		await bridge.notify?.({ message: "late", variant: "warning" });
-		expect(emit).toHaveBeenCalledTimes(2);
+		await bridge.notifyLookup?.({ sessionId: "s", active: false });
+		expect(emit).not.toHaveBeenCalled();
 	});
 
 	it("contains synchronous event publication failures", async () => {
@@ -85,6 +91,7 @@ describe("OpenCode 2 notification bridge", () => {
 
 		await expect(registerV2NotificationBridge(context)).resolves.toEqual({
 			notify: null,
+			notifyLookup: null,
 			registration: null,
 		});
 	});
@@ -118,7 +125,7 @@ describe("OpenCode 2 notification bridge", () => {
 		]);
 		expect(outcome).toEqual({
 			kind: "bridge",
-			bridge: { notify: null, registration: null },
+			bridge: { notify: null, notifyLookup: null, registration: null },
 		});
 		resolveRegistration?.({ dispose, events: { emit: async () => undefined } });
 		await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());

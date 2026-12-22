@@ -415,6 +415,8 @@ function inlineState(ctx: WindowContext, manual: ReturnType<typeof createReview>
 		pending?: Step;
 		offer?: Offer;
 		last?: string;
+		/** The session whose prompt is waiting for a slow memory lookup. */
+		lookup?: string;
 	} = {
 		focused: true,
 		focus: 0,
@@ -424,6 +426,7 @@ function inlineState(ctx: WindowContext, manual: ReturnType<typeof createReview>
 		state.deferred = undefined;
 		state.pending = undefined;
 		state.offer = undefined;
+		state.lookup = undefined;
 		editor.SetText("");
 		changed.Fire();
 	}
@@ -625,14 +628,39 @@ function watchTurns(inline: Inline) {
 	}
 }
 
+function lookupStatus() {
+	return ui.row({ gap: 6 }, [ui.loader(), ui.text("Looking up memories…")]);
+}
+
+/** Show that a slow memory lookup is holding up the prompt, and hide a card once it is sent past. */
+function watchPrompts(inline: Inline) {
+	const { ctx, state, changed, clear } = inline;
+	const { Composer, Server } = ctx.services;
+	type LookupEvent = ServerEvent<{ sessionId: string; active: boolean }>;
+	Server.OnEvent<LookupEvent["data"]>("rpc.codemem.notifications.lookup", {
+		server: "local",
+	}).Connect(({ data }: LookupEvent) => {
+		if (!localSession(ctx, data.sessionId)) return;
+		state.lookup = data.active ? data.sessionId : undefined;
+		changed.Fire();
+	});
+	// Otherwise the card stays until the turn starts, and the new message slides over it.
+	Composer.Submitted.Connect(({ sessionId }) => {
+		if (sessionId && state.offer?.turn.sessionId === sessionId) clear();
+	});
+}
+
 function inlineReview(ctx: WindowContext, manual: ReturnType<typeof createReview>) {
 	const inline = inlineState(ctx, manual);
 	const { editor, state, active, clear } = inline;
 	watchTurns(inline);
+	watchPrompts(inline);
 	ctx.AddSlot({
 		id: "suggestion",
 		at: "composer.before",
 		render: (_, props) => {
+			if (state.lookup && state.lookup === props.sessionId && localSession(ctx, state.lookup))
+				return lookupStatus();
 			const current = state.offer;
 			if (
 				!current ||
