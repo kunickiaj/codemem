@@ -1545,11 +1545,11 @@ async function ordinaryWorkflowFixture(observation?: string) {
 		expect(run).toHaveBeenCalledOnce();
 		vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
 		const context = { source: "opencode", hostSessionId: randomUUID() } as const;
-		const assemble = () =>
+		const assemble = (limit = 1) =>
 			buildMemoryPackWithTraceAsync(
 				store,
 				"CI job shards true",
-				1,
+				limit,
 				512,
 				{},
 				{ compressionMode: "off" },
@@ -4650,7 +4650,10 @@ async function replacementFixture(
 	return { inspect, token, save, ...selection };
 }
 
-async function viewerAttempt(mismatch?: "context" | "session") {
+async function viewerAttempt(
+	mismatch?: "context" | "session",
+	purpose: "shadow" | "release" | "default" = "shadow",
+) {
 	const conditions = { taskKey: "configure", tool: "vitest", toolVersion: "2" };
 	const pair = await replacementFixture(conditions.tool, conditions, undefined, {
 		...input(memory({ text: EXCERPT })),
@@ -4673,7 +4676,10 @@ async function viewerAttempt(mismatch?: "context" | "session") {
 	const attemptId = randomUUID();
 	const sessionID = randomUUID();
 	const context = { source: "opencode", hostSessionId: sessionID } as const;
-	const compare = beginCheckoutComparison(store, context, attemptId);
+	const compare =
+		purpose === "default"
+			? beginCheckoutComparison(store, context, attemptId)
+			: beginCheckoutComparison(store, context, attemptId, purpose);
 	vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
 	const pack = await buildMemoryPackWithTraceAsync(
 		store,
@@ -4813,6 +4819,147 @@ async function offlineAttempt(
 		attemptId,
 	};
 }
+
+function historicalSibling(repository: string, text: string) {
+	const session = store.db
+		.prepare("INSERT INTO sessions(started_at, metadata_json) VALUES (?, ?)")
+		.run(CLOCK, JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: repository })).lastInsertRowid;
+	return Number(
+		store.db
+			.prepare(`INSERT INTO memory_items
+		(session_id, kind, title, body_text, created_at, updated_at, import_key,
+		scope_id, actor_id, origin_device_id, rev, visibility)
+		VALUES (?, 'decision', ?, ?, ?, ?, ?, 'local-default', ?, ?, 1, 'private')`)
+			.run(session, text, text, CLOCK, CLOCK, randomUUID(), store.actorId, store.deviceId)
+			.lastInsertRowid,
+	);
+}
+
+function shareSibling(id: number) {
+	store.db
+		.prepare(`INSERT INTO replication_scopes
+		(scope_id,label,kind,authority_type,membership_epoch,status,created_at,updated_at)
+		VALUES ('team-fixture','Fixture','team','manual',1,'active',?,?)`)
+		.run(CLOCK, CLOCK);
+	store.db
+		.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+		VALUES ('team-fixture',?,'member','active',1,?)`)
+		.run(store.deviceId, CLOCK);
+	store.db
+		.prepare(`UPDATE memory_items SET actor_id='peer', origin_device_id='peer',
+		visibility='shared',scope_id='team-fixture' WHERE id=?`)
+		.run(id);
+	return () =>
+		store.db.exec("UPDATE scope_memberships SET status='revoked' WHERE scope_id='team-fixture'");
+}
+
+it.each(["default", "release", "shadow"] as const)(
+	"retains a historical sibling only in explicit shadow comparisons: %s",
+	async (purpose) => {
+		const text = "Fixture setup needs a clean directory.";
+		const id = historicalSibling(REPO, text);
+		const attempt = await viewerAttempt(undefined, purpose);
+		expect(attempt.pack.response.item_ids).toContain(id);
+		expect(attempt.pack.response.pack_text).toContain(text);
+		const result = attempt.evaluate();
+		if (purpose !== "shadow") {
+			expect(result).toBeNull();
+			return;
+		}
+		expect(result?.candidate.item_ids).toContain(id);
+		expect(result?.candidate.pack_text).toContain(text);
+		expect(result?.candidate.pack_text).toContain("Use the new wrapper.");
+	},
+);
+
+it("keeps historical and shared context at the recorded budget without granting inference", async () => {
+	const legacy = historicalSibling(REPO, "Fixture setup needs a clean directory.");
+	const team = historicalSibling(REPO, "Fixture logs go to the build report.");
+	const revoke = shareSibling(team);
+	const attempt = await offlineAttempt();
+	attempt.replace();
+	const shadow = attempt.evaluate();
+	expect(shadow?.pack_tokens).toBeLessThanOrEqual(512);
+	expect(shadow?.pack_text).toContain("Use the new wrapper.");
+	for (const id of [legacy, team]) {
+		const baseline = attempt.pack.response.rendered_items?.find((item) => item.id === id);
+		expect(baseline).toBeDefined();
+		expect(shadow?.rendered_items.find((item) => item.id === id)?.fingerprint).toEqual(
+			baseline?.fingerprint,
+		);
+		expect(beginLearningAccess(store, REPO).useShadowReads((read) => read.memory(id))).toBeNull();
+	}
+	const pending = attempt.preview();
+	if (!pending) throw new Error("Missing mixed preview");
+	revoke();
+	expect(pending.confirmAndEvaluate(pending.token, attempt.attemptId, attempt.request)).toBeNull();
+	expect(attempt.evaluate()).toBeNull();
+});
+
+it("keeps a keyless sibling without creating provenance or bypassing a learning reference", async () => {
+	const id = historicalSibling(REPO, "Fixture setup needs a clean directory.");
+	store.db.prepare("UPDATE memory_items SET import_key=NULL WHERE id=?").run(id);
+	const attempt = await offlineAttempt();
+	attempt.replace();
+	expect(attempt.evaluate()?.item_ids).toContain(id);
+	expect(
+		store.db.prepare("SELECT import_key FROM memory_items WHERE id=?").pluck().get(id),
+	).toBeNull();
+	const stamp = "a".repeat(64);
+	store.db
+		.prepare(`INSERT INTO learning_source_refs
+		(memory_id,revision_id,owner_stamp,source_stamp,source_token,event_token)
+		VALUES (?, '', ?, ?, ?, '')`)
+		.run(id, stamp, stamp, stamp);
+	expect(attempt.evaluate()).toBeNull();
+});
+
+it.each(["revision", "repository"] as const)(
+	"rejects a historical sibling with a changed %s",
+	async (change) => {
+		const id = historicalSibling(REPO, "Fixture setup needs a clean directory.");
+		const attempt = await offlineAttempt();
+		attempt.replace();
+		expect(attempt.evaluate()?.item_ids).toContain(id);
+		if (change === "revision")
+			store.db.prepare("UPDATE memory_items SET rev=rev+1 WHERE id=?").run(id);
+		else
+			store.db
+				.prepare(
+					`UPDATE sessions SET metadata_json=? WHERE id=(SELECT session_id FROM memory_items WHERE id=?)`,
+				)
+				.run(JSON.stringify({ [REPOSITORY_IDENTITY_METADATA_KEY]: OTHER }), id);
+		expect(attempt.evaluate()).toBeNull();
+	},
+);
+
+it("retains a historical sibling only for a recorded Viewer workflow shadow", async () => {
+	const { pin, context, assemble, earlier, preflight } = await ordinaryWorkflowFixture();
+	const id = historicalSibling(pin.repository, "CI job shards true needs a report.");
+	const observe = vi.fn();
+	const snapshot = await prepareViewerWorkflowShadow(store, pin, observe);
+	const attemptId = randomUUID();
+	const sessionID = context.hostSessionId;
+	const record = snapshot?.()?.(store, { context, attemptId, sessionID, cwd: pin.root });
+	if (!record) throw new Error("Missing shadow recorder");
+	const pack = await assemble(2);
+	expect(new Set(pack.response.item_ids)).toEqual(new Set([earlier.id, id]));
+	const project = await prepareLocalWorkflowShadow(store, pin);
+	expect(project?.(pack)).toBeNull();
+	const now = new Date().toISOString();
+	const metadata = {
+		attemptId,
+		source: "opencode",
+		sourceSessionId: sessionID,
+		startedAt: now,
+		completedAt: now,
+	};
+	const outcome = recordPromptPackArtifacts(store.db, metadata, "CI job shards true", {}, pack);
+	preflight.mockClear();
+	record(outcome, pack);
+	expect(observe).toHaveBeenCalledOnce();
+	expect(preflight).not.toHaveBeenCalled();
+});
 
 it("suppresses the verified passage only in the offline shadow pack", async () => {
 	const attempt = await offlineAttempt();

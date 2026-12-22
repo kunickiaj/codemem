@@ -638,8 +638,14 @@ can stand on their own. Stored text and relationship reason codes supply no proo
 Missing facts about a replacement or contradiction can hide both alternatives
 and earlier advice that depends on them. Uncertain reinforcement leaves
 independently applicable guidance visible.
-Ordinary rows must also qualify as local sources. Evaluations exclude shared
-and synced rows from useful recall comparisons. A retained learning source
+When a local comparison verifies the original assembly and its retrieval ledger,
+it can keep an ordinary historical or shared item alongside a verified change
+to another item. Replay checks the current reader's access, repository, import
+key and revision. If access changes or the replacement would truncate that
+item at the original token budget, the comparison is unavailable. Keeping the
+item grants no permission to infer a change from it, send it to a provider,
+or release a replacement. Replay without a verified attempt still requires
+local learning sources for every row. A retained learning source
 reference blocks ordinary fallback even after invalidation removes its claim.
 A scan receipt alone does not block fallback. When a worker records a claim before
 its conditions are known, replay withholds that memory but keeps unrelated guidance.

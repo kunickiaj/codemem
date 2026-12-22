@@ -15,6 +15,7 @@ import { beginLearningReview, isGeneratedLesson } from "./learning-review-reposi
 import {
 	type LearningShadowAuthority,
 	type LearningShadowReplayRequest,
+	type RetainedBaseline,
 	replayConfirmedShadowPack,
 	replayMemberIds,
 	type UnknownTaskMode,
@@ -355,6 +356,7 @@ function currentAttemptRecord(
 	access: Access,
 	attemptId: string,
 	baseline: PackArtifacts,
+	purpose: "shadow" | "release",
 ) {
 	const attempt = getRetrievalAttempt(store.db, attemptId);
 	if (
@@ -385,14 +387,20 @@ function currentAttemptRecord(
 		if (exposures.get(id)?.disposition !== "compressed") return null;
 	}
 	return access.useShadowReads((read) => {
+		const retained = new Set<number>();
 		for (const id of members) {
 			const row = exposures.get(id);
 			if (!row) return null;
-			const memory = read.memory(id);
+			let memory: ReturnType<Reads["memory"] | Reads["ordinaryBaseline"]> = read.memory(id);
+			if (!memory && purpose === "shadow") {
+				memory = read.ordinaryBaseline(id);
+				retained.add(id);
+			}
 			if (!memory || memory.rev !== row.memoryRev || memory.import_key !== row.memoryImportKey)
 				return null;
 		}
 		return {
+			retained,
 			owner: read.ownerStamp,
 			attempt,
 			local: store.db.prepare("SELECT total_changes()").safeIntegers().pluck().get(),
@@ -409,12 +417,15 @@ function prepareAttempt(
 	unknownTask: UnknownTaskMode = "omit",
 	matches = (pack: PackArtifacts, scope: LearningShadowReplayRequest) =>
 		matchesCapturedAttempt(store.db, attemptId, pack, scope),
+	purpose: "shadow" | "release" = "shadow",
 ) {
 	if (store.db.inTransaction) return null;
 	if (!matches(baseline, request)) return null;
 	const scope = structuredClone(request);
 	const access = beginLearningAccess(store, scope.repositoryIdentity);
-	const record = currentAttemptRecord(store, access, attemptId, baseline);
+	const readRecord = (pack: PackArtifacts) =>
+		currentAttemptRecord(store, access, attemptId, pack, purpose);
+	const record = readRecord(baseline);
 	if (!record) return null;
 	const started = Date.parse(record.attempt.startedAt);
 	const currentTime = () => Date.now() >= started && Date.now() < started + 60_000;
@@ -433,17 +444,16 @@ function prepareAttempt(
 				!matches(snapshot, scope) ||
 				!isDeepStrictEqual(scope, current) ||
 				!currentTime() ||
-				!isDeepStrictEqual(currentAttemptRecord(store, access, attemptId, snapshot), record)
+				!isDeepStrictEqual(readRecord(snapshot), record)
 			)
 				return null;
 			const verifier = receiptAuthority(store, scope.repositoryIdentity);
 			const pack = replayConfirmedShadowPack(store, snapshot, scope, verifier.authority, {
+				retained: record.retained,
 				unknownTask: scope.conditions.taskKey === null ? unknownTask : undefined,
 			});
 			if (!verifier.available() || !currentTime()) return null;
-			return isDeepStrictEqual(currentAttemptRecord(store, access, attemptId, snapshot), record)
-				? pack
-				: null;
+			return isDeepStrictEqual(readRecord(snapshot), record) ? pack : null;
 		},
 	};
 }
@@ -459,13 +469,17 @@ export function beginWorkflowAttempt(
 	context: NonNullable<PackAssemblyRequest["automaticContext"]>,
 	attemptId: string,
 	repository: string,
+	purpose: "shadow" | "release" = "release",
 ) {
 	const session = context.hostSessionId;
 	const consume = expectViewerAssembly(store.db, context, attemptId);
-	return <T extends WorkflowProjection>(baseline: PackArtifacts, project: () => T | null) => {
+	return <T extends WorkflowProjection>(
+		baseline: PackArtifacts,
+		project: (retained: RetainedBaseline) => T | null,
+	) => {
 		if (!consume(baseline) || store.db.inTransaction) return;
 		const access = beginLearningAccess(store, repository);
-		const read = () => currentAttemptRecord(store, access, attemptId, baseline);
+		const read = () => currentAttemptRecord(store, access, attemptId, baseline, purpose);
 		const record = read();
 		if (!record || record.attempt.sourceSessionId !== session) return;
 		const { deliveryStatus } = record.attempt;
@@ -476,7 +490,7 @@ export function beginWorkflowAttempt(
 			return elapsed >= 0 && elapsed < 60_000;
 		};
 		if (!fresh()) return;
-		const projection = project();
+		const projection = project(record.retained);
 		if (!projection || !isDeepStrictEqual(read(), record) || !fresh()) return;
 		return projection;
 	};
@@ -498,6 +512,7 @@ export function beginCheckoutComparison(
 	store: PackDeliveryStore,
 	context: NonNullable<PackAssemblyRequest["automaticContext"]>,
 	attemptId: string,
+	purpose: "shadow" | "release" = "release",
 ) {
 	const sessionID = context.hostSessionId;
 	const consume = expectViewerAssembly(store.db, context, attemptId);
@@ -513,7 +528,15 @@ export function beginCheckoutComparison(
 			repositoryIdentity: facts.repositoryIdentity,
 			conditions: { taskKey: null, tool: "vitest", toolVersion: facts.version },
 		};
-		const prepared = prepareAttempt(store, attemptId, baseline, scope, "current", proof.matches);
+		const prepared = prepareAttempt(
+			store,
+			attemptId,
+			baseline,
+			scope,
+			"current",
+			proof.matches,
+			purpose,
+		);
 		if (prepared?.session !== sessionID) return null;
 		const candidate = prepared.evaluate(attemptId, scope);
 		if (!candidate || !current() || !prepared.currentTime()) return null;

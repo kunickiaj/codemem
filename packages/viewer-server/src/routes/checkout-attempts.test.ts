@@ -400,6 +400,7 @@ describe("checkout binding after ledger insertion", () => {
 				store,
 				{ source: "opencode", hostSessionId: sessionID },
 				attemptId,
+				"shadow",
 			);
 			expect(compare).toHaveBeenCalledExactlyOnceWith(
 				expect.any(Object),
