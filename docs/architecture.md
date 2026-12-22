@@ -871,8 +871,8 @@ Rating a suggestion records feedback without editing a memory or changing recall
 
 The offline personal ranking preview compares tied candidates with the same
 rendered token cost. It rechecks the original turn, current access and revision,
-and uses only the current reader's ratings in that repository. Useful moves a
-memory up and Irrelevant moves it down. Conflicting ratings and factual flags
+and uses only the current reader's ratings in that repository. Helpful moves a
+memory up and Not helpful moves it down. Conflicting ratings and factual flags
 are neutral. Skipping casts no vote. A stale candidate invalidates the
 comparison. The evaluator must supply a frozen snapshot from before the task
 being evaluated. Live ranking requires separate consent and a passing evaluation.

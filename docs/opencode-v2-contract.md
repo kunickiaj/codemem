@@ -319,7 +319,7 @@ terminals. The panel starts on the latest user message. Use ← and → to
 change turns and `j` or `k` to move between items, including retries.
 
 - `t` turns interactive training on or off across projects on this device.
-- `u`, `i`, `w` and `o` rate an excerpt useful, irrelevant, wrong or outdated.
+- `h`, `n`, `w` and `o` rate an excerpt helpful, not helpful, wrong or outdated.
   `r` flags an incorrect replacement. `m` reports missing context on an attempt.
 - `c` adds a local correction to the next rating for this item. Moving away
   discards the draft. `s` skips without grading and closes the panel on the

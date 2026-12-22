@@ -52,7 +52,7 @@ export function content(state) {
 export function panelKeys(panel, review) {
 	return [
 		{ bind: "escape", run: () => panel.close() },
-		...["left", "right", "j", "k", "s", "c", "t", "v", "f", "u", "i", "w", "o", "m", "r", "z"].map(
+		...["left", "right", "j", "k", "s", "c", "t", "v", "f", "h", "n", "w", "o", "m", "r", "z"].map(
 			(bind) => ({ bind, run: () => review.press(bind) }),
 		),
 	];

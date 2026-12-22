@@ -2,8 +2,8 @@ import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 
 const labels = {
-	useful: "Useful",
-	irrelevant: "Irrelevant",
+	useful: "Helpful",
+	irrelevant: "Not helpful",
 	wrong: "Wrong",
 	outdated: "Outdated",
 	incorrect_replacement: "Incorrect replacement",
@@ -246,7 +246,7 @@ function panel(
 				help: busy ? "Loading context…" : undefined,
 				onPress: () => (valid(review) && !busy ? load(turn) : undefined),
 			}),
-			status && ui.text(status, { wrap: true }),
+			!!status && ui.text(status, { wrap: true }),
 			preference &&
 				ui.button({
 					text: preference.enabled
@@ -534,8 +534,11 @@ async function act(inline: Inline, current: Offer, action: Choice) {
 	if (action === "check") return restore(inline, current);
 	if (current.status) return;
 	if (action === "correct") {
-		state.offer = { ...current, correcting: true };
+		const correcting = { ...current, correcting: true };
+		state.offer = correcting;
 		changed.Fire();
+		// The field exists only after this render. Choosing Correct asks to type in it.
+		task.defer(() => state.offer === correcting && editor.Focus());
 		return;
 	}
 	const correction = action === "wrong" ? editor.Text().trim() : "";
@@ -658,25 +661,21 @@ export default plugin.defineWindow((ctx) => {
 			review.render(props) ??
 			ui.text("Choose Review Codemem context on one of your messages.", { wrap: true }),
 	});
-	ctx.AddSlot({
+	ctx.AddMenuItem({
 		id: "review",
-		at: "session.message.menu",
-		render: (_, { role, sessionId, messageId }) => {
-			if (role !== "user" || !messageId.trim() || !sessionId.trim()) return null;
-			const directory = localSession(ctx, sessionId);
-			if (!directory) return null;
-			return ui.button({
-				text: "Review Codemem context",
-				icon: "brain",
-				variant: "ghost",
-				onPress: () => {
-					if (localSession(ctx, sessionId) !== directory) return;
-					inline.clear();
-					Layout.OpenPanel("context", { sessionId });
-					task.defer(() => Layout.Focus("refresh"));
-					return review.load({ sessionId, messageId, directory });
-				},
-			});
+		menu: "session.message",
+		title: "Review Codemem context",
+		icon: "brain",
+		when: (messageId, context) =>
+			context?.role === "user" && !!messageId.trim() && !!localSession(ctx, context.sessionId),
+		run: (messageId, context) => {
+			const sessionId = context?.sessionId;
+			const directory = sessionId && localSession(ctx, sessionId);
+			if (!directory) return;
+			inline.clear();
+			Layout.OpenPanel("context", { sessionId });
+			task.defer(() => Layout.Focus("refresh"));
+			return review.load({ sessionId, messageId, directory });
 		},
 	});
 });

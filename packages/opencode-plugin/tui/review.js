@@ -13,8 +13,8 @@ export function choices(item) {
 		item.excerpt === null
 			? [["m", "missing", "Something was missing"]]
 			: [
-					["u", "useful", "Useful"],
-					["i", "irrelevant", "Irrelevant"],
+					["h", "useful", "Helpful"],
+					["n", "irrelevant", "Not helpful"],
 					["w", "wrong", "Wrong"],
 					["o", "outdated", "Outdated"],
 				];

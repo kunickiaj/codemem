@@ -77,7 +77,7 @@ it("uses exact user IDs, distinguishes retries, and undoes the latest version", 
 		action: "undo",
 	});
 	await review.press("s");
-	await review.press("u");
+	await review.press("h");
 	expect(client.rateTurn).toHaveBeenCalledTimes(2);
 	await review.press("m");
 	expect(client.rateTurn.mock.calls[2][0]).toMatchObject({ target: "missing", action: "missing" });
@@ -141,8 +141,8 @@ it("never retries a stale rating or grades a removed message", async () => {
 	await review.start();
 	await review.press("left");
 	client.rateTurn.mockResolvedValueOnce({ unavailable: true });
-	await review.press("u");
-	await review.press("u");
+	await review.press("h");
+	await review.press("h");
 	await review.press("f");
 	expect(client.listTurn.mock.calls.at(-1)[0].messageId).toBe("first");
 	messages.splice(0, 1);
