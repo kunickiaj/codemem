@@ -1526,8 +1526,9 @@ function viewerDeadlines(env) {
 
 async function captureRoute(training, profile, registration, sessionID, cwd) {
   if (!training?.route || !training.messageId) return;
-  const waitForLease = trainingEnabled(profile) && Boolean(profile.headers.get("X-Codemem-Registration"));
-  training.route.capture = await registration?.capture(sessionID, cwd, { waitForLease });
+  const path = profile.headers?.get?.("X-Codemem-Registration");
+  const waitForLease = trainingEnabled(profile) && Boolean(path);
+  training.route.capture = await registration?.capture(sessionID, cwd, { waitForLease, path });
 }
 
 // Stay synchronous through fetch. A move can revoke the lease during any await.
