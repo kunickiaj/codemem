@@ -2767,6 +2767,9 @@ export function personalScopeGrantStatusForPeer(
 	return { scope_id: scopeId, authorized: auth.authorized, state: auth.state };
 }
 
+/** The actor a store's memories carry before it adopts a device identity. */
+const FALLBACK_LOCAL_ACTOR_ID = "local:local";
+
 function personalScopeAuthorizationRequirement(
 	op: Pick<ReplicationOp, "scope_id">,
 	payload: Record<string, unknown> | null,
@@ -2793,15 +2796,20 @@ function personalScopeAuthorizationRequirement(
 		workspaceKind === "personal" ||
 		Boolean(personalWorkspace(field("workspace_id")));
 	const actorScope = (id: string | null) => (id && hasPersonalSignal ? `personal:${id}` : null);
+	const topIdentifiers = [personalWorkspace(top("workspace_id")), actorScope(top("actor_id"))];
+	const metaIdentifiers = [personalWorkspace(meta("workspace_id")), actorScope(meta("actor_id"))];
+	// Identity setup moves a memory's own fields from the fallback actor to its author and leaves
+	// the metadata as captured. Every store starts with that same actor, so once the fields name
+	// an author, the fallback in the metadata names nobody else.
+	const fallbackScopeId = `personal:${FALLBACK_LOCAL_ACTOR_ID}`;
+	const namesAuthor = topIdentifiers.some((id) => id !== null && id !== fallbackScopeId);
+	const currentMetaIdentifiers = namesAuthor
+		? metaIdentifiers.filter((id) => id !== fallbackScopeId)
+		: metaIdentifiers;
 	// A personal memory names its Space in each of these. Any that disagree leave no Space that
 	// may carry it.
 	const personalIdentifiers = hasPersonalSignal
-		? [
-				personalWorkspace(top("workspace_id")),
-				personalWorkspace(meta("workspace_id")),
-				actorScope(top("actor_id")),
-				actorScope(meta("actor_id")),
-			]
+		? [...topIdentifiers, ...currentMetaIdentifiers]
 		: [];
 	const candidates = [opScopeId, payloadScopeId, ...personalIdentifiers].filter(
 		(candidate): candidate is string => Boolean(candidate?.startsWith("personal:")),
@@ -3178,9 +3186,6 @@ function recordOutboundRefusal(
 	if (projectMoveHeld) options.onProjectMoveHeld?.(op, cursor);
 	addSkipped(skipped, op, refusal);
 }
-
-/** The actor a store's memories carry before it adopts a device identity. */
-const FALLBACK_LOCAL_ACTOR_ID = "local:local";
 
 /**
  * Whether a stored copy is held back from every peer until it is repaired or

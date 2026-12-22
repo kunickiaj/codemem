@@ -261,6 +261,41 @@ describe("a private memory whose fields name another person's personal Space", (
 		},
 	);
 
+	const PLACEHOLDER_METADATA = {
+		visibility: "private",
+		actor_id: "alice",
+		workspace_id: ALICE,
+		metadata_json: { actor_id: "local:local", workspace_id: "personal:local:local" },
+	};
+
+	it.each([
+		{ mode: "scoped", validation: scoped },
+		{ mode: "unscoped", validation: unscoped },
+	])(
+		"is applied when metadata only has the author from before identity setup ($mode sync)",
+		({ validation }) => {
+			const op = privateOp(ALICE, PLACEHOLDER_METADATA);
+
+			const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+				inboundScopeValidation: validation,
+			});
+
+			expect(result).toMatchObject({ applied: 1, rejected: 0 });
+			expect(stored(op.entity_id)).toBe(1);
+		},
+	);
+
+	it("is refused through a managed Space when metadata has the placeholder author", async () => {
+		await grantProvenScope(MANAGED, ["dev-remote", "dev-local"]);
+		const op = privateOp(MANAGED, PLACEHOLDER_METADATA);
+
+		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+			inboundScopeValidation: scoped,
+		});
+
+		expectRefused(op, result);
+	});
+
 	it("is applied when blank top-level fields leave metadata naming Alice throughout", () => {
 		const op = privateOp(ALICE, {
 			visibility: "private",
