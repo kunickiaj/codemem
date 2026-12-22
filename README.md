@@ -343,9 +343,10 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > the launch checkout. Ordinary recall still works if registration fails.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
-> Active and Intensive modes suggest items inside the review panel. They
-> never open it automatically or send chat messages.
-> Active prioritizes replacements and recent memories with no query match.
+> On demand keeps review manual. Active offers feedback above the prompt on
+> selected new turns. Intensive offers one item per eligible new turn.
+> Click **Helpful**, **Not helpful**, **Correct** or **Skip**, or keep typing.
+> Feedback stays private, including ratings of shared or synced memories.
 > In the local Viewer, open **Learning → Interactive training and feedback**
 > to change the switch, undo a current rating or delete feedback from a past attempt.
 

@@ -228,11 +228,11 @@ recent fallback items with uncertain relevance. The Viewer flags a fallback
 only when search returned no matches and the selected item had no text, tag,
 file-path or working-set overlap. This signal affects review order only.
 Active samples one in sixteen other turns by the first hex digit of the keyed turn ID.
-Intensive suggests one item for each eligible turn you open. Switching
+Intensive suggests one item per eligible turn. Switching
 between enabled modes preserves earlier cards. Disabling training invalidates open controls and turning
 it back on starts in On demand.
 
-Suggestions appear only inside a review panel. Both clients send the current
+Both clients send the current
 preference binding with the turn lookup. The Viewer records the sampling
 reason and probability before returning a suggested target. A second client
 can still review the same items but receives no duplicate suggestion.
@@ -243,6 +243,25 @@ contract separately from the server and TUI. The mocked window tests do not
 verify native layout, focus or menu placement.
 
 ### Terminal review
+
+On demand keeps review manual. In Active and Intensive modes the OpenCode 2.6.4
+TUI can show one excerpt above the prompt after a successful execution.
+It labels replacements and leaves the prompt focused. Click **Helpful** or
+**Not helpful** to rate the excerpt, **Correct** to enter a private correction
+and mark it wrong, or **Skip** to dismiss it without a rating. No action sends
+a chat message. Shared and synced memories you can read are eligible.
+If the full excerpt and controls won't fit in three rows, or the terminal
+is under 16 rows tall, the TUI shows only `/codemem-review` and **Skip**.
+Open the panel to read and rate the full excerpt.
+
+The TUI remembers the latest new user turn for up to 64 sessions in memory.
+It needs the session and message in the host cache at completion and a matching
+checkout. It waits for the active session before requesting a suggestion.
+After a session switch or background execution it checks an unanswered item
+again by ID and version without storing its text or requesting another draw.
+Switching away while the first lookup is in flight can lose the suggestion
+if the Viewer already recorded it. Use manual review for missed turns,
+including after a restart or when another turn has superseded the offer.
 
 Open `/codemem-review` or **Review Codemem context** in the command palette.
 OpenCode owns the `session.panel` layout and uses full screen in narrow
