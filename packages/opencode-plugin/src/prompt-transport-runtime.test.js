@@ -267,6 +267,59 @@ it.each([
 	},
 );
 
+it.each(["ready", "moved", "revoked", "late-pending", "late-ready", "late-deleted"])(
+	"keeps the original training route if registration becomes %s during retrieval",
+	async (change) => {
+		vi.stubEnv("CODEMEM_VIEWER_HOST", "127.0.0.1");
+		const runtime = await fixture();
+		const controller = new AbortController();
+		const sessions = runtime.registration.start({ current: () => true }, controller.signal);
+		const sessionID = "owned";
+		const messageId = "first";
+		const ownership = Promise.withResolvers();
+		const prepare = () => sessions.prepare(sessionID, () => ownership.promise);
+		let pending = change.startsWith("late-") ? undefined : prepare();
+		const lease = crypto.randomUUID();
+		const read = vi
+			.spyOn(sessions, "read")
+			.mockReturnValue(change === "revoked" ? lease : undefined);
+		const posts = [];
+		fetch.mockImplementation(async (_url, init) => {
+			if (init.method === "GET")
+				return {
+					...response(compatibleProfile()),
+					headers: new Headers({ "X-Codemem-Training": "turn" }),
+				};
+			posts.push(init.headers);
+			if (JSON.parse(init.body).action) return response({ ok: true });
+			pending ??= prepare();
+			if (change === "moved" || change === "late-deleted") sessions.invalidate(sessionID);
+			read.mockReturnValue(["ready", "late-ready"].includes(change) ? lease : undefined);
+			return response({ pack_text: "ordinary", metrics: { total_items: 1 } });
+		});
+		const digest = "a".repeat(64);
+		await transformV2Context(
+			runtime,
+			{
+				sessionID,
+				system: [],
+				messages: [{ id: messageId, role: "user", content: [{ type: "text", text: query }] }],
+			},
+			{ suppliedTurn: { messageId, digest: Promise.resolve(digest) } },
+		);
+		await drain();
+		expect(posts).toHaveLength(2);
+		expect(posts[0]["X-Codemem-Message"]).toBe(messageId);
+		expect(posts[0]["X-Codemem-Checkout-Lease"]).toBe(change === "revoked" ? lease : undefined);
+		expect(posts[1]["X-Codemem-Checkout-Lease"]).toBeUndefined();
+		const retained = ["ready", "late-pending", "late-ready"].includes(change);
+		expect(posts[1]["X-Codemem-Supplied"]).toBe(retained ? digest : undefined);
+		controller.abort();
+		ownership.resolve(false);
+		await pending;
+	},
+);
+
 it("routes leases to the exact session across pack, cache reuse, delivery and release", async () => {
 	vi.stubEnv("CODEMEM_VIEWER_HOST", "127.0.0.1");
 	const runtime = await fixture();

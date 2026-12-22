@@ -350,6 +350,8 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > It sends checkout paths over a [private Unix socket](docs/opencode-v2-contract.md#local-checkout-registration)
 > so you can review sessions in different Git checkouts. Older Viewers use
 > the launch checkout. Ordinary recall still works if registration fails.
+> If registration finishes during the first retrieval, feedback for that turn
+> can use the Viewer's launch checkout only when it matches the request.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
 > On demand keeps review manual. Active offers feedback above the prompt on

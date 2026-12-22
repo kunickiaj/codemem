@@ -206,7 +206,14 @@ the checkout's private Git metadata. A project filter never grants access.
 OpenCode V2 checks session ownership before registration and again before
 using the result. It sends the session ID, checkout root, canonical directory,
 session directory, database path and identity target over the socket.
-Prompt delivery does not wait for registration. On the next owned user
+Prompt delivery does not wait for registration. The plugin confirms delivery
+with the checkout that handled retrieval. If registration finishes in between,
+the first unleased pack can still receive feedback when the Viewer already
+verified its launch checkout. A different checkout needs a registered pack.
+Moving the session or losing the original lease discards the pending feedback
+proof. The plugin never retries a leased request against the launch checkout.
+
+On the next owned user
 message or review after 50 seconds, the plugin requests a fresh lease. It
 stops sending the old lease at 55 seconds and revokes it when a session
 moves, is deleted or loses ownership, or when the plugin shuts down.

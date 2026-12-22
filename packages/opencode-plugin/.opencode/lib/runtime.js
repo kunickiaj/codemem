@@ -1509,9 +1509,15 @@ function appendFreshContext(latestUser, injected, { latestMessageId, sessionID, 
   }
 }
 
-function viewerHeaders(operation, payload, training, host, profile, leaseHeaders) {
+function viewerHeaders(operation, payload, training, host, profile, registration, sessionID) {
+  const route = training?.route;
+  if (route && training.messageId) {
+    route.capture = registration?.capture(sessionID, payload.cwd);
+  }
+  const leaseHeaders = route?.capture ? route.capture() : registration?.headers(sessionID, payload.cwd);
   const headers = { "Content-Type": "application/json", ...leaseHeaders };
   if (operation === "pack" && payload.automatic_context) headers["X-Codemem-Pack"] = "prepare";
+  if (route?.capture && !leaseHeaders) return headers;
   if (!training || !["127.0.0.1", "::1", "[::1]"].includes(host)) return headers;
   if (profile.headers?.get?.("X-Codemem-Training") !== "turn") return headers;
   if (training?.messageId && /^[a-zA-Z0-9_-]{1,512}$/.test(training.messageId)) headers["X-Codemem-Message"] = training.messageId;
@@ -1519,14 +1525,15 @@ function viewerHeaders(operation, payload, training, host, profile, leaseHeaders
   return headers;
 }
 
-function turnRecall(turn, build, reuse, surface) {
+function turnRecall(turn, build, reuse, surface, route) {
+  const training = (messageId) => turn && turn.messageId === messageId ? { messageId, route } : undefined;
   return {
     buildInjectedContext: (query, context) => build(query, {
       ...context,
-      training: turn && turn.messageId === context.requestKey ? { messageId: turn.messageId } : undefined,
+      training: training(context.requestKey),
     }),
     recordCacheReuse: (cached, context) => reuse(cached, {
-      ...context, surface, training: turn && turn.messageId === context.messageId,
+      ...context, surface, training: training(context.messageId),
     }),
   };
 }
@@ -3177,7 +3184,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       response = await fetch(url, {
         method: "POST",
         redirect: "manual",
-        headers: viewerHeaders(operation, payload, training, viewerHost, profileResponse, registration?.headers(sessionID, payload.cwd)),
+        headers: viewerHeaders(operation, payload, training, viewerHost, profileResponse, registration, sessionID),
         body: JSON.stringify(payload),
         signal,
       });
@@ -4561,7 +4568,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
             ? async (message) => hostNotify({ message, variant: "info" })
             : null,
           resolveInjectQuery,
-          ...turnRecall(options.suppliedTurn, buildInjectedContext, recordCachedPromptPack, injectSurface),
+          ...turnRecall(options.suppliedTurn, buildInjectedContext, recordCachedPromptPack, injectSurface, delivery.route),
           messageInjectionCache,
           emptyRecallCache,
           injectTokenBudget,

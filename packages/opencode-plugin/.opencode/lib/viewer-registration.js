@@ -56,13 +56,19 @@ function createSessions(target, location, signal) {
     const ticket = sessions.get(id)?.ticket;
     if (ticket && performance.now() - ticket.started < USE_UNTIL_MS) return ticket.lease;
   };
-  const prepare = async (id, owned) => {
+  function track(id) {
     if (!active() || typeof id !== "string" || !id.trim()) return;
+    // Retrieval and inbox registration can arrive in either order. Reserve the
+    // same entry so a deletion cannot look like a session that never started.
     if (!sessions.has(id) && sessions.size >= MAX_SESSIONS) invalidate(sessions.keys().next().value);
     const entry = sessions.get(id) ?? {};
     sessions.set(id, entry);
-    // Moves and deletion retire the entry even if the host later reuses the same ID.
-    const current = () => active() && sessions.get(id) === entry;
+    return { entry, current: () => active() && sessions.get(id) === entry };
+  }
+  const prepare = async (id, owned) => {
+    const tracked = track(id);
+    if (!tracked) return;
+    const { entry, current } = tracked;
     const verify = async () => {
       if (!current()) return false;
       if (!await owned() && current()) invalidate(id);
@@ -75,7 +81,7 @@ function createSessions(target, location, signal) {
     }
     return current;
   };
-  return { read, invalidate, prepare, clear };
+  return { read, invalidate, prepare, clear, track };
 }
 
 async function refresh({ entry, current, verify, id, target, location, signal }) {
@@ -105,6 +111,18 @@ export function viewerRegistration(target) {
     start(location, signal) {
       sessions = createSessions(target, location, signal);
       return sessions;
+    },
+    capture(sessionID, cwd) {
+      if (!sessions) return;
+      const owner = sessions;
+      const tracked = owner.track(sessionID);
+      const lease = owner.read(sessionID, cwd);
+      return () => {
+        if (sessions !== owner || !tracked?.current()) return;
+        // A registration that finishes during retrieval owns future requests only.
+        if (!lease) return {};
+        if (owner.read(sessionID, cwd) === lease) return { "X-Codemem-Checkout-Lease": lease };
+      };
     },
     headers(sessionID, cwd) {
       const lease = sessions?.read(sessionID, cwd);
