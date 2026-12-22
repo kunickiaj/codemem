@@ -19,7 +19,17 @@ function fixture(mode = "intensive") {
 	const toast = vi.fn();
 	const ctx = {
 		location,
-		client: { rpc: () => client },
+		client: {
+			rpc: () => ({
+				...client,
+				events: {
+					on: (name, fn) => {
+						events.set(name, fn);
+						return () => events.delete(name);
+					},
+				},
+			}),
+		},
 		ui: {
 			toast: { show: toast },
 			router: { current: () => route },
@@ -205,4 +215,37 @@ it.each([
 	await f.finish();
 	expect(f.card()).toBeUndefined();
 	expect(f.client.listTurn).toHaveBeenCalledTimes(2);
+});
+
+it("shows a slow memory lookup in its own session until it ends", () => {
+	const f = fixture();
+	const send = (active, directory = "/checkout") =>
+		f.events.get("lookup")({
+			data: { sessionId: "here", active },
+			location: { ...f.location, directory },
+		});
+	send(true, "/other");
+	expect(f.card()).toBeUndefined();
+	send(true);
+	expect(f.card()).toEqual({ status: "Looking up memories…" });
+	send(false);
+	expect(f.card()).toBeUndefined();
+});
+
+it.each(["failed", "interrupted", "succeeded"])(
+	"stops showing a lookup when the turn has %s without an update",
+	async (outcome) => {
+		const f = fixture("off");
+		f.events.get("lookup")({ data: { sessionId: "here", active: true }, location: f.location });
+		expect(f.card()).toEqual({ status: "Looking up memories…" });
+		await f.events.get(`session.execution.${outcome}`)(f.event);
+		expect(f.card()).toBeUndefined();
+	},
+);
+
+it("keeps a feedback card when a late update says the lookup ended", async () => {
+	const f = fixture();
+	await f.finish();
+	f.events.get("lookup")({ data: { sessionId: "here", active: false }, location: f.location });
+	expect(f.card().excerpt).toBe("private");
 });

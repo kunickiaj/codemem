@@ -5,7 +5,7 @@ import setup from "../gui/src/init.ts";
 vi.mock("@opencode/plugin", () => ({ default: { defineWindow: (fn) => fn } }));
 vi.mock("@opencode/ui", () => ({
 	default: Object.fromEntries(
-		["row", "col", "button", "field", "text"].map((kind) => [
+		["row", "col", "button", "field", "text", "loader"].map((kind) => [
 			kind,
 			(props, children) => ({ kind, props, children }),
 		]),
@@ -49,9 +49,8 @@ function localEvents() {
 			return listener;
 		},
 		fire(event) {
-			for (const [prefix, listener] of subscriptions) {
-				if (event.type.startsWith(prefix)) return listener.fire(event);
-			}
+			const matching = [...subscriptions].filter(([prefix]) => event.type.startsWith(prefix));
+			return Promise.all(matching.map(([, listener]) => listener.fire(event)));
 		},
 	};
 }
@@ -84,7 +83,7 @@ function windowFixture() {
 	const editor = makeEditor();
 	const inlineEditor = makeEditor();
 	const ctx = {
-		services: { App, Layout, Server },
+		services: { App, Layout, Server, Composer: { Submitted: signal() } },
 		CreateEditor: (initial) => (initial === undefined ? editor : inlineEditor),
 		CreateSignal: () => ({ Fire: vi.fn() }),
 		FocusChanged: signal(),
@@ -700,3 +699,50 @@ it("waits for explicit opt-in and handles missing RPC support", async () => {
 	expect(w.rpc.mock.calls[1][2]).toEqual({ sessionId: "s", binding: "off", enabled: true });
 	expect(JSON.stringify(w.render())).toContain("Context unavailable");
 });
+
+const lookup = (sessionId, active) => ({
+	type: "rpc.codemem.notifications.lookup",
+	data: { sessionId, active },
+});
+
+it("shows a slow memory lookup in its own session until it ends", () => {
+	const w = windowFixture();
+	w.events.fire(lookup("other", true));
+	expect(w.inline()).toBeNull();
+	w.events.fire(lookup("s", true));
+	expect(JSON.stringify(w.inline())).toContain("Looking up memories");
+	expect(w.inline({ sessionId: "other" })).toBeNull();
+	w.events.fire(lookup("s", false));
+	expect(w.inline()).toBeNull();
+});
+
+it("stops showing a lookup when the turn ends without an update", () => {
+	const w = windowFixture();
+	w.events.fire(lookup("s", true));
+	w.events.fire({ type: "session.execution.interrupted", data: { sessionID: "s" } });
+	expect(w.inline()).toBeNull();
+});
+
+it("removes the card as soon as the next prompt is sent", async () => {
+	const w = windowFixture();
+	prepareOffer(w);
+	await w.finish();
+	expect(w.inline()).not.toBeNull();
+	w.ctx.services.Composer.Submitted.fire({ sessionId: "other", mode: "default" });
+	expect(w.inline()).not.toBeNull();
+	w.ctx.services.Composer.Submitted.fire({ sessionId: "s", mode: "default" });
+	expect(w.inline()).toBeNull();
+});
+
+it.each(["off", "intensive"])(
+	"stops showing a lookup when a turn succeeds without an update, with training %s",
+	async (mode) => {
+		const w = windowFixture();
+		if (mode === "off") w.rpc.mockResolvedValueOnce(response({ enabled: false }));
+		else prepareOffer(w, mode);
+		w.events.fire(lookup("s", true));
+		await w.finish();
+		expect(JSON.stringify(w.inline())).not.toContain("Looking up memories");
+		expect(Boolean(button(w.inline(), "Helpful"))).toBe(mode === "intensive");
+	},
+);

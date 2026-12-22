@@ -86,8 +86,9 @@ export const createRuntimeLocation = ({ project, directory, worktree }) => ({
   worktree,
 });
 
-export const createRuntimeHost = ({ log, notify = null, resolveCaptureContext = null }) => ({
+export const createRuntimeHost = ({ log, notify = null, notifyLookup = null, resolveCaptureContext = null }) => ({
   log,
   notify,
+  notifyLookup,
   resolveCaptureContext,
 });

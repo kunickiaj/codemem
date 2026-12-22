@@ -16,6 +16,7 @@ import {
 import { childEnvFor, envProjectFor } from "./env-project.js";
 import { findGitAnchor } from "./git-layout.mjs";
 import { V2_ADAPTER_DIAGNOSTICS } from "./host-contract.js";
+import { noticeSlowLookups } from "./lookup-notice.js";
 import {
   createMemoryToolExecutor,
   createNativeMemoryTools,
@@ -3600,7 +3601,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
   };
 
   let fallbackEvaluationSessionId = nextEventId();
-  const buildInjectedContext = async (query, context = {}) => {
+  const buildInjectedContext = noticeSlowLookups(host?.notifyLookup, async (query, context = {}) => {
     const requestPackBudget = reserveContextPrefixBudget(context.tokenBudget ?? injectTokenBudget);
     const queryHash = hashPromptPackQuery(query);
     // Requester eligibility comes only from the transform's own session identity.
@@ -4007,7 +4008,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       queryHash,
       promptNumber: promptCounter,
     };
-  };
+  });
 
   const stopViewer = async () => {
     if (!viewerEnabled || !viewerAutoStop || !viewerStarted) return;

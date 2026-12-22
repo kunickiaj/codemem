@@ -61,7 +61,7 @@ export const createNotificationBacklog = ({
 
 export const registerV2NotificationBridge = async (context, options = {}) => {
   if (typeof context?.rpc?.register !== "function") {
-    return { notify: null, registration: null };
+    return { notify: null, notifyLookup: null, registration: null };
   }
 
   const backlog = createNotificationBacklog(options);
@@ -76,11 +76,16 @@ export const registerV2NotificationBridge = async (context, options = {}) => {
     registrationTimeoutMs
   );
   if (!registration) {
-    return { notify: null, registration: null };
+    return { notify: null, notifyLookup: null, registration: null };
   }
 
   let active = true;
   return {
+    // A missed update is not replayed. It would describe a lookup that has ended.
+    notifyLookup: async ({ sessionId, active: running }) => {
+      if (!active) return;
+      await registration.events.emit("lookup", { sessionId, active: running });
+    },
     notify: async (input) => {
       if (!active) return;
       const notice = backlog.push(input);

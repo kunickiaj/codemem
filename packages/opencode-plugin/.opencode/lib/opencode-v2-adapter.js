@@ -960,7 +960,11 @@ const createAdapterRuntime = async (context, notificationBridge, options) => {
         directory: location.directory,
         worktree: location.project.directory,
       }),
-      host: createRuntimeHost({ log: async () => {}, notify: notificationBridge.notify }),
+      host: createRuntimeHost({
+        log: async () => {},
+        notify: notificationBridge.notify,
+        notifyLookup: notificationBridge.notifyLookup,
+      }),
     });
   } catch (error) {
     await releaseBridge();
