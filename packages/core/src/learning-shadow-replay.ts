@@ -20,6 +20,7 @@ import {
 } from "./learning-shadow-pack.js";
 import { type LearningShadowSource, projectLearningShadowSpans } from "./learning-shadow-spans.js";
 import type { LearningEventLink } from "./learning-signals.js";
+import { unverifiedAuthorIds } from "./memory-reads.js";
 import type { PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { repositoryIdentitySql } from "./project.js";
@@ -432,6 +433,7 @@ function memoryMappings(
 	candidates: ReadonlySet<number>,
 	baselineIds: ReadonlySet<number>,
 	sectionOrder: Sections,
+	unverified: ReadonlySet<number>,
 ) {
 	const memories: LearningShadowPackSnapshot["memories"][number][] = [];
 	for (const memory of rows) {
@@ -450,7 +452,12 @@ function memoryMappings(
 			memories.push({
 				...mapping,
 				type: "ordinary",
-				current: { ...memory, metadata, confidence: memory.confidence ?? 0 },
+				current: {
+					...memory,
+					metadata,
+					confidence: memory.confidence ?? 0,
+					...(unverified.has(id) && { author_unverified: true }),
+				},
 			});
 			continue;
 		}
@@ -716,6 +723,7 @@ export function replayMemberIds(baseline: Readonly<PackArtifacts>) {
 
 // Only the captured attempt can contribute ordinary siblings. Keep them out of the claim graph.
 function renderingRows(
+	store: PackDeliveryStore,
 	baseline: Readonly<PackArtifacts>,
 	graph: Graph,
 	read: Reads,
@@ -731,7 +739,13 @@ function renderingRows(
 		rows.set(id, row);
 	}
 	const sectionOrder = ordinaryCompressionSections(baseline, rows, baselineIds);
-	const memories = memoryMappings(rows.values(), candidates, baselineIds, sectionOrder);
+	const memories = memoryMappings(
+		rows.values(),
+		candidates,
+		baselineIds,
+		sectionOrder,
+		unverifiedAuthorIds(store, [...rows.keys()]),
+	);
 	return { sectionOrder, memories };
 }
 
@@ -778,7 +792,7 @@ function replaySnapshot(
 			decisions,
 			proofs,
 		);
-		const rows = renderingRows(baseline, graph, read, baselineIds, retained, candidates);
+		const rows = renderingRows(store, baseline, graph, read, baselineIds, retained, candidates);
 		if (!rows) return null;
 		const { sectionOrder, memories } = rows;
 		if (!applyShadowEdit(memories, graph, read, request.conditions, correction)) return null;

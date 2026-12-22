@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import incidentFixture from "../../../scripts/eval/fixtures/automatic-recall-pre-policy.json";
+import { exportMemories, importMemories } from "./export-import.js";
 import { refreshManagedScopeFixture } from "./managed-scope-test-fixtures.js";
 import {
 	buildMemoryPack,
@@ -1268,8 +1269,8 @@ describe("buildMemoryPack", () => {
 		const trace = buildMemoryPackTrace(store, "quasar retrieval", 10);
 
 		expect(trace.retrieval.candidate_count).toBe(2);
-		// One ownership snapshot belongs to search reranking and one to trace scoring.
-		expect(buildOwnershipPredicate).toHaveBeenCalledTimes(2);
+		// One ownership snapshot each for search reranking, author labels and trace scoring.
+		expect(buildOwnershipPredicate).toHaveBeenCalledTimes(3);
 	});
 
 	it("includes fallback selections in the trace so a produced result is not no-results", () => {
@@ -1930,6 +1931,94 @@ describe("buildMemoryPack", () => {
 // Artifact-class trace diagnostic + relevance-first default ordering
 // (codemem-ovk2.13: salvaged from the scrapped #1302, no derived-fact boost)
 // ---------------------------------------------------------------------------
+
+describe("author labels", () => {
+	usePackFixture();
+	const label = "[author not confirmed as the current user]";
+
+	function preference(
+		title: string,
+		actorId: string | null,
+		deviceId: string | null,
+		metadata = {},
+	): number {
+		const id = store.remember(sessionId, "decision", `Quasar ${title}`, "I prefer tabs.", 0.8);
+		store.db
+			.prepare(
+				"UPDATE memory_items SET actor_id=?, origin_device_id=?, visibility='shared', metadata_json=? WHERE id=?",
+			)
+			.run(actorId, deviceId, JSON.stringify(metadata), id);
+		return id;
+	}
+
+	it.each([false, true])("marks only memories by unconfirmed authors (compact=%s)", (compact) => {
+		store.db
+			.prepare(
+				"INSERT INTO sync_peers(peer_device_id, actor_id, claimed_local_actor, created_at) VALUES ('linked', ?, 1, ?)",
+			)
+			.run(store.actorId, new Date().toISOString());
+		const own = preference("own", store.actorId, store.deviceId);
+		const linked = preference("linked", "linked-actor", "linked");
+		const beforeSync = preference("early", null, null);
+		const teammate = preference("theirs", "teammate", "teammate-device");
+		// Metadata is not trusted: it names the reader, but the author columns do not.
+		const imported = preference("imported", null, null, {
+			source: "export",
+			actor_id: store.actorId,
+		});
+
+		const pack = buildMemoryPack(store, "quasar", 10, null, undefined, undefined, { compact });
+
+		const marked = new Map(
+			pack.rendered_items?.map(({ id, spans }) => [
+				id,
+				spans.every(({ start, end }) => pack.pack_text.slice(start, end).includes(label)),
+			]),
+		);
+		expect([own, linked, beforeSync, teammate, imported].map((id) => marked.get(id))).toEqual([
+			false,
+			false,
+			false,
+			true,
+			true,
+		]);
+		expect(pack.pack_text).toContain(`[${teammate}] (decision) ${label} Quasar theirs`);
+	});
+
+	it("marks a memory imported from another store that never set up sync", () => {
+		const source = join(tmpDir, "other.db");
+		const other = new MemoryStore(source, { keysDir: join(tmpDir, "other-keys") });
+		other.remember(insertTestSession(other.db), "decision", "Quasar style", "I prefer tabs.", 0.8);
+		other.close();
+		store.remember(sessionId, "decision", "Quasar editor", "I prefer spaces.", 0.8);
+		importMemories(exportMemories({ dbPath: source, allProjects: true }), {
+			dbPath: join(tmpDir, "test.db"),
+		});
+		const authors = store.db.prepare(
+			"SELECT DISTINCT actor_id, origin_device_id FROM memory_items",
+		);
+		expect(authors.all()).toEqual([{ actor_id: "local:local", origin_device_id: "local" }]);
+
+		const expectImportLabelled = () => {
+			const { pack_text } = buildMemoryPack(store, "quasar", 10);
+			expect(pack_text).toContain(`(decision) ${label} Quasar style`);
+			expect(pack_text).toContain("(decision) Quasar editor");
+		};
+		expectImportLabelled();
+
+		// Turning on sync gives both memories the reader's actor.
+		store.adoptEnsuredDeviceIdentity("reader-device");
+		expect(authors.all()).toEqual([{ actor_id: store.actorId, origin_device_id: "local" }]);
+		expectImportLabelled();
+	});
+
+	it("marks a teammate's memory reached only by the recent fallback", () => {
+		const id = preference("theirs", "teammate", "teammate-device");
+		const pack = buildMemoryPack(store, "unrelated xylophone", 10);
+		expect(pack.metrics.fallback_used).toBe(true);
+		expect(pack.pack_text).toContain(`[${id}] (decision) ${label}`);
+	});
+});
 
 describe("buildMemoryPack delta after access changes", () => {
 	usePackFixture();

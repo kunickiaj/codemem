@@ -720,6 +720,8 @@ export interface MemoryResult {
 	narrative: string | null;
 	/** JSON-encoded string array of extracted facts. */
 	facts: string | null;
+	/** Set only when the current author columns do not identify the reader or a linked device. */
+	author_unverified?: true;
 }
 
 // ---------------------------------------------------------------------------

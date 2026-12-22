@@ -2010,13 +2010,25 @@ it("follows two verified changes within the window while retaining the rationale
 	}
 });
 
-it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion"])(
+/** Links the author's device after their memory was rendered with the author label. */
+function linkAuthorAfterRendering(packText: string) {
+	expect(packText).toContain("[author not confirmed as the current user]");
+	store.db
+		.prepare(`INSERT INTO sync_peers(peer_device_id, actor_id, claimed_local_actor, created_at)
+			VALUES ('teammate-device', ?, 1, ?)`)
+		.run(store.actorId, CLOCK);
+}
+
+it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion", "linked"])(
 	"uses only confirmed unmatched recent context for Active review: %s",
 	async (scenario) => {
 		memory({
 			title: scenario === "overlap" ? "Checklist" : "Printer",
 			text: "Check printer settings.",
 		});
+		if (scenario === "linked")
+			store.db.exec(`UPDATE memory_items SET visibility='shared', actor_id='teammate',
+				origin_device_id='teammate-device'`);
 		vi.spyOn(store, "semanticSearchAsync").mockResolvedValue([]);
 		const api = beginTurnFeedback(store, REPO);
 		const before = api.preferences();
@@ -2038,6 +2050,7 @@ it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion"])(
 			{ source: "opencode", hostSessionId: turn.sessionId },
 		);
 		expect(pack.response.metrics.fallback_used).toBe(scenario !== "matched");
+		if (scenario === "linked") linkAuthorAfterRendering(pack.response.pack_text);
 		const candidate = pack.trace.retrieval.candidates.find((c) => c.disposition === "selected");
 		if (!candidate) throw new Error("No selected item");
 		if (scenario === "overlap") expect(candidate.scores.text_overlap).toBeGreaterThan(0);
@@ -2078,7 +2091,7 @@ it.each(["fallback", "matched", "overlap", "truncated", "fuzzy", "fusion"])(
 			return;
 		}
 		expect(item).toBeDefined();
-		if (scenario !== "fallback") {
+		if (!["fallback", "linked"].includes(scenario)) {
 			expect(item?.claim?.uncertainty).toBeUndefined();
 			return;
 		}
@@ -2284,10 +2297,22 @@ function scheduleSources(repository: string, scenario: string, id: number) {
 		text: scenario === "narrative" ? `- ${fact}` : fact,
 	});
 	if (scenario === "narrative")
+		// A teammate's shared memory keeps its author label through replay and feedback.
 		store.db
-			.prepare("UPDATE memory_items SET facts=?,narrative=NULL WHERE id=?")
+			.prepare(`UPDATE memory_items SET facts=?, narrative=NULL, visibility='shared',
+				actor_id='teammate', origin_device_id='teammate-device' WHERE id=?`)
 			.run(JSON.stringify([fact]), retained.id);
 	return [id, retained.id];
+}
+
+function teammateSources(
+	scenario: string,
+	sources: number[],
+	{ response }: Parameters<TrainingProject>[0],
+) {
+	const ids = new Set(scenario === "narrative" ? sources.slice(1) : []);
+	expect(response.pack_text.includes("[author not confirmed")).toBe(ids.size > 0);
+	return ids;
 }
 
 async function checkSupplementRelease(root: string) {
@@ -2436,7 +2461,7 @@ it.each(["changed", "narrative", "plain", "reverted", "compound", "compound reve
 				head,
 				signal,
 			});
-			const result = project?.(baseline);
+			const result = project?.(baseline, teammateSources(scenario, sources, baseline));
 			if (result) checkSuppliedSchedule(repository, baseline, result, sessionId);
 			if (scenario === "changed" || scenario === "narrative") {
 				const current = `Current [${newer.id}]: TypeScript test shards run on ordinary pull requests.`;

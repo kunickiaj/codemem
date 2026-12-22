@@ -20,6 +20,7 @@ import type { Database } from "./db.js";
 import { buildFilterClausesWithContext } from "./filters.js";
 import { captureAssembly } from "./learning-attempt-capture.js";
 import { inferMemoryRole, readArtifactClass } from "./memory-quality.js";
+import { unverifiedAuthorIds } from "./memory-reads.js";
 import { parsePackCheckout } from "./pack-checkout.js";
 import { fusePackCandidates } from "./pack-fusion.js";
 import type { PackDeliveryGuard } from "./pack-worker/pack-delivery-proof.js";
@@ -171,12 +172,23 @@ function relatedSuffix(
 	return ` (+${relatedCount} related: ${ids})`;
 }
 
+/** Without this, a teammate's "I prefer X" reads as the current user's own preference. */
+const UNVERIFIED_AUTHOR_LABEL = "[author not confirmed as the current user]";
+
+/** The start of every rendered memory. Feedback matching rebuilds it to locate the memory. */
+export function memoryHeader(
+	item: Pick<MemoryResult, "id" | "kind" | "title" | "author_unverified">,
+): string {
+	const label = item.author_unverified ? `${UNVERIFIED_AUTHOR_LABEL} ` : "";
+	return `[${item.id}] (${item.kind}) ${label}${item.title}`;
+}
+
 function formatItem(
 	item: MemoryResult,
 	clusterState?: ClusterCompressionState,
 	options: { includeRelatedIds?: boolean } = {},
 ): string {
-	const header = `[${item.id}] (${item.kind}) ${item.title}${relatedSuffix(item, clusterState, {
+	const header = `${memoryHeader(item)}${relatedSuffix(item, clusterState, {
 		includeIds: options.includeRelatedIds,
 	})}`;
 	const narrative = item.narrative || null;
@@ -318,7 +330,7 @@ const COMPACT_FOOTER =
 
 /** Single-line index entry for compact mode. */
 function formatIndexLine(item: MemoryResult, clusterState?: ClusterCompressionState): string {
-	return `[${item.id}] (${item.kind}) ${item.title}${relatedSuffix(item, clusterState, {
+	return `${memoryHeader(item)}${relatedSuffix(item, clusterState, {
 		includeIds: true,
 	})}`;
 }
@@ -2084,6 +2096,17 @@ function dedupeAndCompressPackSections(
 	};
 }
 
+/** Label items just before rendering, so every retrieval path gets the same answer. */
+function labelAuthors(store: StoreHandle, sections: MemoryResult[][]): MemoryResult[][] {
+	const unverified = unverifiedAuthorIds(
+		store,
+		sections.flat().map(({ id }) => id),
+	);
+	return sections.map((items) =>
+		items.map((item) => (unverified.has(item.id) ? { ...item, author_unverified: true } : item)),
+	);
+}
+
 function assemblePackSections(
 	store: StoreHandle,
 	context: string,
@@ -2101,10 +2124,15 @@ function assemblePackSections(
 	const compact = options.compact ?? false;
 	const compactDetailCount = options.compactDetailCount ?? DEFAULT_COMPACT_DETAIL_COUNT;
 	const compressionMode = resolvePackCompressionMode(options.compressionMode);
-	const sections = dedupeAndCompressPackSections(
+	const [summaryItems = [], timelineItems = [], observationItems = []] = labelAuthors(store, [
 		summary.items,
 		observations.timelineItems,
 		observations.observationItems,
+	]);
+	const sections = dedupeAndCompressPackSections(
+		summaryItems,
+		timelineItems,
+		observationItems,
 		modeLabel,
 		compressionMode,
 		compact,

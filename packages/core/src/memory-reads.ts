@@ -8,10 +8,12 @@
  * configuration, environment or key file, so code that runs away from the store, such as a
  * worker thread, sees exactly what the store would show that Identity.
  */
+
 import { and, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Database, fromJson } from "./db.js";
 import { buildFilterClausesWithContext, type OwnershipFilterContext } from "./filters.js";
+import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
 import * as schema from "./schema.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
@@ -211,6 +213,42 @@ export function deliverableMemoryIds(
 		sql`SELECT memory_items.id FROM memory_items WHERE ${whereSql}`,
 	);
 	return new Set(rows.map((row) => row.id));
+}
+
+/** What {@link unverifiedAuthorIds} needs from a reader. */
+interface AuthorSource {
+	readonly db: Database;
+	memoryOwnedBySelf(item: OwnedItem): boolean;
+	buildOwnershipPredicate?(): (item: OwnedItem) => boolean;
+}
+
+/**
+ * Which of `memoryIds` the reader and their linked devices are not known to have written.
+ * A memory with no recorded device counts as the reader's unless it was imported or synced.
+ * The author columns are read again here because some pack rows carry no author.
+ */
+export function unverifiedAuthorIds(
+	reader: AuthorSource,
+	memoryIds: readonly number[],
+): Set<number> {
+	if (memoryIds.length === 0) return new Set();
+	const owned =
+		reader.buildOwnershipPredicate?.() ?? ((item: OwnedItem) => reader.memoryOwnedBySelf(item));
+	const rows = queries(reader.db).all<{
+		id: number;
+		actor_id: string | null;
+		origin_device_id: string | null;
+	}>(
+		sql`SELECT id, actor_id, origin_device_id FROM memory_items
+			WHERE id IN (SELECT value FROM json_each(${JSON.stringify(memoryIds)}))`,
+	);
+	// Without a recorded device the actor proves nothing: every store starts as "local:local",
+	// and turning on sync rewrites that to the reader's actor, including on imported rows.
+	const known = (row: (typeof rows)[number]) =>
+		hasUnattributedOrigin(row.origin_device_id)
+			? canClaimLocalOrigin(reader.db, row.id)
+			: owned(row);
+	return new Set(rows.filter((row) => !known(row)).map((row) => row.id));
 }
 
 export interface RecentMemoriesQuery {

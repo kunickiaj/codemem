@@ -3,7 +3,7 @@ import { beginLearningAccess } from "./learning-access.js";
 import { recallStatements } from "./learning-comparison-verification.js";
 import { beginTurnFeedback, MAX_TURN_CLAIMS } from "./learning-turn-feedback.js";
 import type { prepareLocalWorkflowShadow } from "./learning-workflow-replay.js";
-import type { PackArtifacts } from "./pack.js";
+import { memoryHeader, type PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { cacheReuseRequestId } from "./prompt-pack-ledger.js";
 import type { RetrievalLedgerWriteOutcome } from "./retrieval-ledger.js";
@@ -67,12 +67,15 @@ function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
 		const memory = read.feedbackMemory(id);
 		if (!memory) continue;
 		const selected = { id, rev: memory.rev };
-		const header = `[${id}] (${memory.kind}) ${memory.title}`;
 		const structured = memory.narrative || memory.facts;
 		const body = memory.body_text;
 		if (!body?.trim()) continue;
-		const expected = `${header}${bodySeparator(memory)}${body}`;
-		if (!spans.some(({ start, end }) => pack.pack_text.slice(start, end) === expected)) continue;
+		// Linking a device can change the author label after rendering, so accept either form.
+		const expected = [memory, { ...memory, author_unverified: true as const }].map(
+			(item) => `${memoryHeader(item)}${bodySeparator(memory)}${body}`,
+		);
+		if (!spans.some(({ start, end }) => expected.includes(pack.pack_text.slice(start, end))))
+			continue;
 		if (!structured) {
 			claims.push({ selected, field: "body_text", start: 0, end: body.length, excerpt: body });
 			continue;
