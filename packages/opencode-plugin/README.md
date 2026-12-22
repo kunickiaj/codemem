@@ -49,14 +49,20 @@ In the OpenCode 2.6.4 TUI, run `/codemem-review` or choose **Review Codemem
 context** in the command palette. Use ← and → for turns, `j` and `k` for items,
 and `Esc` to close. Press `c` to add a local correction before you rate an
 item. Press `z` to undo a rating. Press `s` to skip without grading or close
-the panel on the last item.
+the panel on the last item. On demand keeps review manual. Active suggests
+one item above the prompt on selected new turns. Intensive offers one on
+each eligible new turn. Click **Helpful**, **Not
+helpful**, **Correct** (enter a private correction) or **Skip**. You can
+keep typing without responding. If the excerpt won't fit, open
+`/codemem-review` to read it before rating. This includes shared and synced memories
+you can read. Your ratings stay on this device.
 
 Use the Desktop mode button or press `v` in the TUI to cycle through
 On demand, Active and Intensive. Switching between these modes keeps earlier
 turns available for review. Active prioritizes
 replacements and recent fallback items without a query match. It also
 samples one in sixteen ordinary turns. Intensive suggests
-an item on each eligible turn you open. Only the first panel to request a
+an item on each eligible turn. Only the first client to request a
 suggestion receives it, even if you skip the item.
 
 ## Troubleshooting and rollback
