@@ -1495,7 +1495,16 @@ describe("recipient policy review when one repository has memories in several Sp
 	});
 
 	it("asks for nothing when two Projects of the repository are each in their recorded Space", async () => {
-		db.prepare("UPDATE memory_items SET project = 'notes' WHERE scope_id = 'space-b'").run();
+		// A second session of the same checkout, named notes, holds the space-b memory.
+		const notes = db
+			.prepare(
+				`INSERT INTO sessions(started_at, cwd, project, git_remote, metadata_json, user, tool_version)
+				 SELECT started_at, cwd, 'notes', git_remote, metadata_json, user, tool_version FROM sessions`,
+			)
+			.run().lastInsertRowid;
+		db.prepare(
+			"UPDATE memory_items SET project = 'notes', session_id = ? WHERE scope_id = 'space-b'",
+		).run(notes);
 		await confirmTestProjectSpaces(db, {
 			coordinatorUrl,
 			groupId: "group",
