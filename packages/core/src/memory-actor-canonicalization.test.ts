@@ -5,8 +5,10 @@ import {
 	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
 	recordScopeReassignment,
+	storedMemoryReach,
 } from "./sync-replication.js";
 import { insertTestPeer } from "./test-utils.js";
+import type { MemoryItem } from "./types.js";
 
 const SCOPE = "capture-revoked";
 
@@ -129,4 +131,24 @@ it("withholds a memory pending adoption after sharing names this device as its o
 	// Assert
 	expect(row(pending).actor_id).toBe(fixture.store.actorId);
 	expect(await servedToPeer("shared-scope")).toEqual(new Set(["legacy:600"]));
+});
+
+it("still sends a private memory captured before identity setup to its author's own devices", () => {
+	// Arrange: capture before setup writes the placeholder into the metadata too.
+	const id = remember("Private capture", {
+		visibility: "private",
+		actor_id: "local:local",
+		workspace_id: "personal:local:local",
+	});
+
+	// Act
+	enroll();
+
+	// Assert: only the columns moved, and the memory belongs to its author's personal Space.
+	const moved = row(id) as unknown as MemoryItem;
+	const personalSpace = `personal:${fixture.store.actorId}`;
+	expect(moved).toMatchObject({ actor_id: fixture.store.actorId, workspace_id: personalSpace });
+	expect(JSON.parse(String(moved.metadata_json))).toMatchObject({ actor_id: "local:local" });
+	expect(storedMemoryReach(moved, personalSpace).reachesMembers).toBe(true);
+	expect(storedMemoryReach(moved, SCOPE).reachesMembers).toBe(false);
 });
