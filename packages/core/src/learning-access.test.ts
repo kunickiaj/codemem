@@ -92,7 +92,7 @@ afterEach(() => {
 
 function source(
 	key: string,
-	options: { repository?: string; actor?: string; event?: string } = {},
+	options: { repository?: string; actor?: string; event?: string; historical?: boolean } = {},
 ): LearningProvenance {
 	const session = store.db
 		.prepare(
@@ -110,10 +110,11 @@ function source(
 		)
 		.run(session, CLOCK, CLOCK, key, options.actor ?? store.actorId, store.deviceId);
 	ensureMemorySourceIdentitySchema(store.db);
-	store.db
-		.prepare(`INSERT INTO memory_source_bindings (entity_id, source_device_id, evidence, created_at)
+	if (!options.historical)
+		store.db
+			.prepare(`INSERT INTO memory_source_bindings (entity_id, source_device_id, evidence, created_at)
 		VALUES (?, ?, 'local_creation', ?)`)
-		.run(key, store.deviceId, CLOCK);
+			.run(key, store.deviceId, CLOCK);
 	return {
 		span: { memoryImportKey: key, memoryRev: 1, field: "body_text", start: 0, end: 7 },
 		eventId: options.event ?? `event-${key}`,
@@ -495,6 +496,89 @@ it("keeps one current rating, treats skip as silence and clears correction text 
 		"new decision",
 	]);
 	expect(store.db.prepare("SELECT * FROM local_learning_discovery").all()).toEqual([]);
+});
+
+function sharedTrainingTurn() {
+	const api = training();
+	source("legacy", { actor: "peer", historical: true });
+	store.db
+		.prepare(`INSERT INTO replication_scopes
+		(scope_id,label,kind,authority_type,membership_epoch,status,created_at,updated_at)
+		VALUES ('team-fixture','Fixture','team','manual',1,'active',?,?)`)
+		.run(CLOCK, CLOCK);
+	store.db
+		.prepare(`INSERT INTO scope_memberships(scope_id,device_id,role,status,membership_epoch,updated_at)
+		VALUES ('team-fixture',?,'member','active',1,?)`)
+		.run(store.deviceId, CLOCK);
+	store.db.exec(
+		`UPDATE memory_items SET origin_device_id='peer',visibility='shared',scope_id='team-fixture' WHERE id=3`,
+	);
+	expect(store.deliverableMemoryIds([3]).has(3)).toBe(true);
+	const supply = required(api.prepare(attempt));
+	recordAttempt();
+	store.db.exec(`UPDATE retrieval_attempts SET candidate_count=2,selected_count=2,persisted_candidate_count=2;
+		INSERT INTO retrieval_exposures(attempt_id,memory_id,memory_rev,memory_import_key,rank,disposition,handoff_status)
+		VALUES('first',3,1,'legacy',2,'selected','handed_off')`);
+	return {
+		api,
+		supply: (first: typeof ordinary | typeof replacement = ordinary) =>
+			supply([first, { ...ordinary, selected: { id: 3, rev: 1 } }]),
+		revoke: () =>
+			store.db.exec("UPDATE scope_memberships SET status='revoked' WHERE scope_id='team-fixture'"),
+	};
+}
+
+it("reviews a historical shared item alongside a local one without granting inference authority", () => {
+	const { api, supply, revoke } = sharedTrainingTurn();
+	expect(supply()).toBe(true);
+	const items = api.list(turn);
+	expect(items.flatMap((item) => (item.claim ? [item.claim.selected.id] : []))).toEqual([1, 3]);
+	const shared = required(items.find((item) => item.claim?.selected.id === 3));
+	expect(api.rate(turn, { target: shared.target, version: 0, action: "useful" })).toBe(true);
+	expect(beginLearningAccess(store, REPO).useShadowReads((read) => read.memory(3))).toBeNull();
+	revoke();
+	expect(api.rate(turn, { target: shared.target, version: 1, action: "wrong" })).toBe(false);
+	expect(api.list(turn).map((item) => item.claim?.selected.id)).toEqual([1]);
+});
+
+it("retains the local review if membership expires before final handoff", () => {
+	const { api, supply, revoke } = sharedTrainingTurn();
+	revoke();
+	expect(supply()).toBe(true);
+	expect(api.list(turn).map((item) => item.claim?.selected.id)).toEqual([1]);
+});
+
+it("keeps the local excerpt when a peer memory is forgotten before handoff", () => {
+	const { api, supply } = sharedTrainingTurn();
+	store.db.exec("UPDATE memory_items SET active=0 WHERE id=3");
+	expect(supply()).toBe(true);
+	expect(api.list(turn).map((item) => item.claim?.selected.id)).toEqual([1]);
+});
+
+it("drops only a stale replacement and the whole-turn action before handoff", () => {
+	const { api, supply } = sharedTrainingTurn();
+	store.db.exec("UPDATE memory_items SET rev=2 WHERE id=2");
+	expect(supply(replacement)).toBe(true);
+	expect(api.list(turn).map((item) => item.claim?.selected.id)).toEqual([3]);
+});
+
+it("keeps a separate feedback proof when a successor was also supplied independently", () => {
+	const api = training();
+	const supply = required(api.prepare(attempt));
+	recordAttempt();
+	store.db.exec(`UPDATE retrieval_attempts SET candidate_count=2,selected_count=2,persisted_candidate_count=2;
+		INSERT INTO retrieval_exposures(attempt_id,memory_id,memory_rev,memory_import_key,rank,disposition,handoff_status)
+		VALUES('first',2,1,'successor',2,'selected','handed_off')`);
+	expect(
+		supply([
+			replacement,
+			{ ...ordinary, selected: { id: 2, rev: 1 }, excerpt: "new decision", end: 12 },
+		]),
+	).toBe(true);
+	store.db
+		.prepare("UPDATE learning_source_refs SET owner_stamp=? WHERE memory_id=2")
+		.run("a".repeat(64));
+	expect(api.list(turn).map((item) => item.claim?.selected.id)).toEqual([2]);
 });
 
 it("rejects mismatched attempts, selection, revisions and truncated rendered claims", () => {
