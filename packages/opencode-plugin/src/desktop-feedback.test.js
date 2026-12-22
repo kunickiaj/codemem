@@ -132,7 +132,7 @@ function button(node, text) {
 }
 
 it.each([
-	[[], "Review data unavailable"],
+	[[], "Nothing to rate for this message"],
 	[[{ ...item, excerpt: null, replacement: false }], "Feedback for the whole attempt"],
 	[[{ ...item, excerpt: null, replacement: false, empty: true }], "Codemem found no memories"],
 ])("labels Desktop review evidence for %j", async (targets, label) => {

@@ -337,9 +337,9 @@ async function manualReview({ tty, send, visible, marker }) {
 	if (result.command) send("\r");
 	result.review = await until(() => visible("Review context", start), 4000);
 	result.mode = await until(() => visible(`Change mode · ${modeLabel}`, start), 3000);
-	await until(() => visible("Was anything missing", start) || visible("Supplied by Codemem", start), 3000);
+	await until(() => visible("If Codemem missed something", start) || visible("Supplied by Codemem", start), 3000);
 	result.empty = visible("No reviewable context", start);
-	result.missing = visible("Was anything missing", start);
+	result.missing = visible("If Codemem missed something", start);
 	if (result.missing) send("j");
 	if (choice.rating && !(await until(() => visible("Undo", start), 3000))) throw Error();
 	const ratedItem = tty.output().length;
