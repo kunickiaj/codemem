@@ -1999,10 +1999,17 @@ describe("author labels", () => {
 		);
 		expect(authors.all()).toEqual([{ actor_id: "local:local", origin_device_id: "local" }]);
 
-		const { pack_text } = buildMemoryPack(store, "quasar", 10);
+		const expectImportLabelled = () => {
+			const { pack_text } = buildMemoryPack(store, "quasar", 10);
+			expect(pack_text).toContain(`(decision) ${label} Quasar style`);
+			expect(pack_text).toContain("(decision) Quasar editor");
+		};
+		expectImportLabelled();
 
-		expect(pack_text).toContain(`(decision) ${label} Quasar style`);
-		expect(pack_text).toContain("(decision) Quasar editor");
+		// Turning on sync gives both memories the reader's actor.
+		store.adoptEnsuredDeviceIdentity("reader-device");
+		expect(authors.all()).toEqual([{ actor_id: store.actorId, origin_device_id: "local" }]);
+		expectImportLabelled();
 	});
 
 	it("marks a teammate's memory reached only by the recent fallback", () => {

@@ -242,12 +242,12 @@ export function unverifiedAuthorIds(
 		sql`SELECT id, actor_id, origin_device_id FROM memory_items
 			WHERE id IN (SELECT value FROM json_each(${JSON.stringify(memoryIds)}))`,
 	);
-	const known = (row: (typeof rows)[number]) => {
-		// Every store without sync writes "local" and "local:local", so neither names an author.
-		const actor_id = row.actor_id === "local:local" ? null : row.actor_id;
-		if (!hasUnattributedOrigin(row.origin_device_id)) return owned({ ...row, actor_id });
-		return owned({ actor_id, origin_device_id: null }) || canClaimLocalOrigin(reader.db, row.id);
-	};
+	// Without a recorded device the actor proves nothing: every store starts as "local:local",
+	// and turning on sync rewrites that to the reader's actor, including on imported rows.
+	const known = (row: (typeof rows)[number]) =>
+		hasUnattributedOrigin(row.origin_device_id)
+			? canClaimLocalOrigin(reader.db, row.id)
+			: owned(row);
 	return new Set(rows.filter((row) => !known(row)).map((row) => row.id));
 }
 
