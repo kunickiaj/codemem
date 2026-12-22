@@ -1841,7 +1841,8 @@ prompt content to an already-running viewer configured for online model access.
 an intentional rebuild is required.
 
 Downloaded model files are stored in `~/.codemem/models`, about 130 MB for the
-default model. Set `CODEMEM_EMBEDDING_CACHE_DIR` to use another directory. The
+default model. Once a pinned model is fully downloaded, it loads from there
+without a connection. Set `CODEMEM_EMBEDDING_CACHE_DIR` to use another directory. The
 directory must be writable by the user that runs Codemem. In a container, mount
 it as a volume so a rebuilt image does not download the model again. Earlier
 releases stored models inside the installed `@huggingface/transformers` package,

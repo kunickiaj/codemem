@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export interface EmbeddingRuntimeRequest {
 	model: string;
@@ -168,6 +169,49 @@ function rows(output: Tensor, count: number, dimensions: number): Float32Array[]
 	return result;
 }
 
+const PIPELINE_FILES = [
+	"config.json",
+	"tokenizer.json",
+	"tokenizer_config.json",
+	"onnx/model.onnx",
+];
+
+/** The downloaded copy of this revision, or undefined unless every file it needs is there. */
+function cachedModelDir(cacheDir: string, model: string, revision: string): string | undefined {
+	if (isLocalModelPath(model)) return undefined;
+	// Transformers.js caches a pinned revision under <cache>/<model>/<revision>.
+	const dir = resolve(cacheDir, model, revision);
+	return PIPELINE_FILES.every((file) => existsSync(join(dir, file))) ? dir : undefined;
+}
+
+/**
+ * Load the downloaded copy by its path when there is one. By model name, Transformers.js 4.2.0
+ * asks the Hub whether the tokenizer exists on `main`, even for a cached pinned revision, and
+ * the pipeline fails without a connection.
+ */
+async function loadExtractor(
+	pipeline: typeof import("@huggingface/transformers")["pipeline"],
+	cacheDir: string,
+	model: string,
+	revision: string,
+): Promise<Extractor> {
+	const load = async (source: string) =>
+		// Runtime validation guards the structural boundary hidden by upstream's broad pipeline type.
+		(await pipeline("feature-extraction", source, {
+			revision,
+			device: "cpu",
+			dtype: "fp32",
+		})) as unknown as Extractor;
+	const cached = cachedModelDir(cacheDir, model, revision);
+	if (!cached) return load(model);
+	try {
+		return await load(cached);
+	} catch {
+		// The model may need a file that is not on the list. By name, the Hub can supply it.
+		return load(model);
+	}
+}
+
 export async function createEmbeddingRuntime({
 	model,
 	revision: revisionRequest,
@@ -197,12 +241,7 @@ export async function createEmbeddingRuntime({
 			revision = await resolveCanonicalRevision(model, revisionToResolve, env);
 		}
 	}
-	// Runtime validation below guards the structural boundary hidden by upstream's broad pipeline type.
-	const extractor = (await pipeline("feature-extraction", model, {
-		revision,
-		device: "cpu",
-		dtype: "fp32",
-	})) as unknown as Extractor;
+	const extractor = await loadExtractor(pipeline, env.cacheDir, model, revision);
 	const options = { pooling: "mean", normalize: true } as const;
 	const probe = await extractor(["probe"], options);
 	const dimensions = probe.dims?.at(-1);

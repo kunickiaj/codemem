@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageJson from "../package.json";
 
@@ -24,6 +27,11 @@ const tensor = (
 const CANONICAL_REVISION = "0123456789abcdef0123456789abcdef01234567";
 const HEX_NAMED_MUTABLE_REF = "89abcdef0123456789abcdef0123456789abcdef";
 
+// Tests expect the Hub name, which a model already downloaded on this machine would replace.
+beforeEach(() => {
+	vi.stubEnv("CODEMEM_EMBEDDING_CACHE_DIR", join(tmpdir(), "codemem-no-models"));
+});
+
 describe("cached default embedding runtime", () => {
 	it("loads an explicit built-in pin without a network lookup", async () => {
 		const model = "Xenova/bge-small-en-v1.5";
@@ -43,6 +51,51 @@ describe("cached default embedding runtime", () => {
 			expect.objectContaining({ revision }),
 		);
 		expect(runtime.identity.revision).toBe(revision);
+	});
+});
+
+describe("downloaded model files", () => {
+	const model = "Xenova/bge-small-en-v1.5";
+	const revision = "ea104dacec62c0de699686887e3f920caeb4f3e3";
+	const files = ["config.json", "tokenizer.json", "tokenizer_config.json", "onnx/model.onnx"];
+	let cache: string;
+
+	beforeEach(() => {
+		cache = mkdtempSync(join(tmpdir(), "codemem-embeddings-"));
+		vi.stubEnv("CODEMEM_EMBEDDING_CACHE_DIR", cache);
+		pipelineMock.mockReset();
+		pipelineMock.mockResolvedValue(vi.fn().mockResolvedValue(tensor([[1, 2]])));
+	});
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		rmSync(cache, { recursive: true, force: true });
+	});
+
+	function download(names: string[]): string {
+		const dir = join(cache, model, revision);
+		mkdirSync(join(dir, "onnx"), { recursive: true });
+		for (const name of names) writeFileSync(join(dir, name), "{}");
+		return dir;
+	}
+
+	it("loads a complete download by path, which needs no connection", async () => {
+		const dir = download(files);
+		const runtime = await createEmbeddingRuntime({ model, revision });
+		expect(pipelineMock.mock.calls.map((call) => call[1])).toEqual([dir]);
+		expect(runtime.identity).toMatchObject({ model, revision });
+	});
+
+	it.each(files)("downloads by name when %s is missing", async (missing) => {
+		download(files.filter((name) => name !== missing));
+		await createEmbeddingRuntime({ model, revision });
+		expect(pipelineMock.mock.calls.map((call) => call[1])).toEqual([model]);
+	});
+
+	it("loads by name when the downloaded copy does not load", async () => {
+		const dir = download(files);
+		pipelineMock.mockRejectedValueOnce(new Error("missing file"));
+		await createEmbeddingRuntime({ model, revision });
+		expect(pipelineMock.mock.calls.map((call) => call[1])).toEqual([dir, model]);
 	});
 });
 
