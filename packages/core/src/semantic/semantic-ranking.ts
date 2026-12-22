@@ -2,6 +2,7 @@
 import type { Database } from "../db.js";
 import { DEFAULT_EMBEDDING_VECTOR_IDENTITY_LABEL } from "../embeddings.js";
 import type { MaintenanceJobSnapshot } from "../maintenance-jobs.js";
+import { projectCandidateIds } from "../project-candidates.js";
 import {
 	buildAuthorizedSemanticMemoryIdsQuery,
 	pendingVectorFreshness,
@@ -115,13 +116,14 @@ export function resolveCatalogModels(
 function candidateScope(
 	db: Database,
 	request: RankingRequest,
-	options: { acceptedIds: string | null; indexedRows?: boolean },
+	options: { acceptedIds: string | null; indexedRows?: boolean; candidates: number[] | null },
 ): CandidateScope {
 	const context = { ...request.context, visibleScopeIds: undefined, scopeVisibilityDb: db };
 	const authorized = buildAuthorizedSemanticMemoryIdsQuery(
 		request.filters,
 		context,
 		request.summarySessionId,
+		options.candidates ?? undefined,
 	);
 	const freshness = pendingVectorFreshness(db, request.filters, context, request.summarySessionId);
 	const rowidSource = options.indexedRows ? "validated_vector_rows" : "memory_vectors";
@@ -298,10 +300,13 @@ export function rankPrevalidatedSnapshot(
 	if (!db.inTransaction) throw new Error("ranking_snapshot_required");
 	validateRankingRequest(request);
 	const query = vectorBytes(request.query.vectors[0] as Float32Array);
-	const scope = candidateScope(db, request, options);
+	const candidates = projectCandidateIds(db, request.filters);
+	const scope = candidateScope(db, request, { ...options, candidates });
 	const { models } = options;
 	// Without the validated index, one unreadable vector could hide nearer ones from this search.
-	const nearestK = options.indexedRows ? (options.nearestFirstK ?? NEAREST_FIRST_K) : 0;
+	// A listed project is small enough to check every memory in it.
+	const nearestFirst = options.indexedRows && !candidates;
+	const nearestK = nearestFirst ? (options.nearestFirstK ?? NEAREST_FIRST_K) : 0;
 	const nearest =
 		nearestK > 0 ? rankNearestFirst(db, request, { models, scope, query, k: nearestK }) : null;
 	if (nearest) {

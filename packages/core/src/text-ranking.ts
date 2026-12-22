@@ -9,6 +9,8 @@ export interface TextRankingRequest {
 	clauses: string[];
 	params: unknown[];
 	limit: number;
+	/** When known, no other memory can meet the conditions. */
+	candidates?: number[] | null;
 }
 
 type Row = Record<string, unknown>;
@@ -61,10 +63,12 @@ function compareRanked(a: Ranked, b: Ranked): number {
 function rankInBatches(db: Database, request: TextRankingRequest): Row[] {
 	const { match, join, clauses, params, limit } = request;
 	const now = db.prepare("SELECT julianday('now')").pluck().get() as number;
-	const matches = db
+	const candidates = request.candidates && new Set(request.candidates);
+	const found = db
 		.prepare(`SELECT rowid AS id, ${SCORE} AS score FROM memory_fts
 		WHERE memory_fts MATCH ? ORDER BY score DESC`)
 		.all(match) as Match[];
+	const matches = candidates ? found.filter(({ id }) => candidates.has(id)) : found;
 	const permitted = db.prepare(`SELECT memory_items.id AS id, memory_items.created_at AS created_at,
 			${recencyAt("?")} AS recency
 		FROM json_each(?) AS requested CROSS JOIN memory_items ON memory_items.id = requested.value

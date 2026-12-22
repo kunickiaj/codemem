@@ -20,6 +20,7 @@ import {
 import { parsePositiveMemoryId } from "./integers.js";
 import { inferMemoryRole } from "./memory-quality.js";
 import { projectMatchesFilter } from "./project.js";
+import { projectCandidateIds } from "./project-candidates.js";
 import { sanitizeSearchQuery } from "./query-sanitizer.js";
 import { memoryLooksRecapLike, queryPrefersRecap, recapPenaltyMultiplier } from "./recap-policy.js";
 import { findByConcept, findByFile, type RefQueryOptions } from "./ref-queries.js";
@@ -1378,6 +1379,7 @@ function searchOnce(
 		clauses: [...filterResult.clauses, ...continuityFilter.clauses],
 		params: [...filterResult.params, ...continuityFilter.params],
 		limit: queryLimit,
+		candidates: projectCandidateIds(store.db, filters),
 	});
 	const preserveFilteredKind = typeof filters?.kind === "string" && filters.kind.trim().length > 0;
 	const results = rows.map((row) => rowToMemoryResult(row, preserveFilteredKind)).filter(eligible);
