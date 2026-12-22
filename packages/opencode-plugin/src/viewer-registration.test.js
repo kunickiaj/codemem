@@ -152,6 +152,43 @@ it("revokes during the final host check without retiring a replacement for the s
 	expect(sessions.read("one")).toBe(second);
 });
 
+it("registers with a restarted Viewer before the next lookup", async () => {
+	const restarted = await fixture();
+	const { sessions, registration, fetch, path } = await fixture();
+	const check = vi.fn(owned);
+	await sessions.prepare("one", check);
+	const first = sessions.read("one");
+	const capture = (address) =>
+		registration.capture("one", location.root, { waitForLease: true, path: address });
+	expect((await capture(path))()).toEqual({ [header]: first });
+	expect(fetch).toHaveBeenCalledOnce();
+
+	fetch.mockImplementation(async () => restarted.profile());
+	check.mockClear();
+	const headers = (await capture(restarted.path))();
+
+	expect(headers[header]).toEqual(expect.any(String));
+	expect(headers[header]).not.toBe(first);
+	expect(restarted.requests).toEqual([expect.objectContaining({ sessionID: "one" })]);
+	expect(check).toHaveBeenCalled();
+});
+
+it("does not register a session with a restarted Viewer after it changes owner", async () => {
+	const restarted = await fixture();
+	const { sessions, registration, fetch } = await fixture();
+	let local = true;
+	await sessions.prepare("one", async () => local);
+	fetch.mockImplementation(async () => restarted.profile());
+	local = false;
+	const headers = await registration.capture("one", location.root, {
+		waitForLease: true,
+		path: restarted.path,
+	});
+	expect(headers()).toBeUndefined();
+	expect(sessions.read("one")).toBeUndefined();
+	expect(restarted.requests).toEqual([]);
+});
+
 it("rejects nonlocal discovery, unpaired profiles, missing channels and lost ownership", async () => {
 	const { sessions, requests, profile, fetch } = await fixture();
 	expect(

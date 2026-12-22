@@ -43,6 +43,13 @@ async function acquire(target, location, signal, sessionID, verify, current) {
   return { path, lease, started };
 }
 
+/** Forget a lease, and let the next retrieval wait briefly for its replacement. */
+function startOver(entry) {
+  entry.ticket = undefined;
+  entry.waited = false;
+  entry.firstAttempt = Promise.withResolvers();
+}
+
 function createSessions(target, location, signal) {
   const sessions = new Map();
   const invalidate = (id) => {
@@ -87,6 +94,7 @@ function createSessions(target, location, signal) {
     const tracked = track(id);
     if (!tracked) return;
     const { entry, current } = tracked;
+    entry.owned = owned;
     const verify = async () => {
       if (!current()) return false;
       if (!await owned() && current()) invalidate(id);
@@ -99,7 +107,14 @@ function createSessions(target, location, signal) {
     }
     return current;
   };
-  return { read, invalidate, prepare, clear, track, settled };
+  // Each Viewer process has its own registration address, and knows only its own leases.
+  function renew(id, path) {
+    const entry = sessions.get(id);
+    if (!path || !entry?.ticket || entry.ticket.path === path) return;
+    startOver(entry);
+    void prepare(id, entry.owned).catch(() => invalidate(id));
+  }
+  return { read, invalidate, prepare, clear, track, settled, renew };
 }
 
 async function refresh({ entry, current, verify, id, target, location, signal }) {
@@ -131,10 +146,11 @@ export function viewerRegistration(target) {
       sessions = createSessions(target, location, signal);
       return sessions;
     },
-    async capture(sessionID, cwd, { waitForLease }) {
+    async capture(sessionID, cwd, { waitForLease, path }) {
       if (!sessions) return;
       const owner = sessions;
       const tracked = owner.track(sessionID);
+      owner.renew(sessionID, path);
       const registering = waitForLease && owner.settled(sessionID);
       if (registering) await within(registering, FIRST_TURN_WAIT_MS);
       const lease = owner.read(sessionID, cwd);

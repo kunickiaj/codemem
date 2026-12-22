@@ -354,7 +354,8 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > so you can review sessions in different Git checkouts. Older Viewers use
 > the launch checkout. Ordinary recall still works if registration fails.
 > When training is on, the first retrieval in a session waits up to 250 ms for
-> registration so you can review that turn in any checkout.
+> registration so you can review that turn in any checkout. If the Viewer restarts, the next
+> retrieval registers the session again and waits the same way.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
 > Press `h` for Helpful, `n` for Not helpful, `w` for Wrong or `o` for Outdated.

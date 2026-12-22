@@ -224,6 +224,11 @@ message or review after 50 seconds, the plugin requests a fresh lease. It
 stops sending the old lease at 55 seconds and revokes it when a session
 moves, is deleted or loses ownership, or when the plugin shuts down.
 
+A restarted Viewer has a new socket path and does not know earlier registrations.
+When the path in the profile response differs from the one the plugin registered
+with, the plugin drops the old registration, checks session ownership and registers
+again. That retrieval waits up to 250 ms, as the first one in a session does.
+
 The Viewer accepts up to 16 concurrent session registrations. Each expires
 after 60 seconds. A move replaces the previous registration for that session.
 Changes to the owner, watched Git files or permission versions invalidate it.
