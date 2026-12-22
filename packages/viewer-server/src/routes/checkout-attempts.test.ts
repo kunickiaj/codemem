@@ -65,7 +65,7 @@ function trainingViewer(root: string) {
 	};
 	const app = packTransportRoutes(() => store, { authority, turnHost });
 	const digests = new Map<string, string>();
-	const packs = new Map<string, string | undefined>();
+	const results = new Map<string, Partial<core.PackResponse>>();
 	const post = async (path: string, body: object, headers: Record<string, string>) => {
 		const response = await app.request(path, {
 			method: "POST",
@@ -75,7 +75,7 @@ function trainingViewer(root: string) {
 		const text = await response.text();
 		expect(response.status, text).toBe(200);
 		expect(text).not.toContain("msg_training");
-		return JSON.parse(text) as { pack_text?: string };
+		return JSON.parse(text) as Partial<core.PackResponse>;
 	};
 	const target = { db_path: store.dbPath, identity_target: buildViewerIdentityTarget() };
 	const message = { "X-Codemem-Message": "msg_training" };
@@ -93,7 +93,7 @@ function trainingViewer(root: string) {
 			{ ...message, ...extra },
 		);
 		const id = request.attempt.attempt_id;
-		packs.set(id, result.pack_text);
+		results.set(id, result);
 		if (result.pack_text)
 			digests.set(
 				id,
@@ -116,14 +116,14 @@ function trainingViewer(root: string) {
 		);
 		return attempt.attempt_id;
 	}
-	function finish(id: string, extra: Record<string, string> = {}) {
+	function finish(id: string, extra: Record<string, string> = {}, selected = 1) {
 		expect(
 			store.db
 				.prepare(
 					"SELECT project,retrieval_status,selected_count FROM retrieval_attempts WHERE attempt_id=?",
 				)
 				.get(id),
-		).toMatchObject({ retrieval_status: "succeeded", selected_count: 1 });
+		).toMatchObject({ retrieval_status: "succeeded", selected_count: selected });
 		return post(
 			"/api/prompt-pack-ledger",
 			{
@@ -140,7 +140,7 @@ function trainingViewer(root: string) {
 			.prepare("SELECT attempt_id FROM local_training_feedback WHERE claim_json IS NULL")
 			.pluck()
 			.all();
-	return { lifetime, turnHost, fresh, clone, finish, captured, packs };
+	return { lifetime, turnHost, fresh, clone, finish, captured, digests, results };
 }
 
 it("confirms only the launch checkout for native feedback without returning its path", async () => {
@@ -207,7 +207,7 @@ it("saves rateable memories when the pack ends with an empty section", async () 
 	using directory = mkdtempDisposableSync(join(tmpdir(), "training-viewer-"));
 	const root = realpathSync(directory.path);
 	execFileSync("git", ["init", "-q", root]);
-	const { lifetime, turnHost, fresh, finish, packs } = trainingViewer(root);
+	const { lifetime, turnHost, fresh, finish, results } = trainingViewer(root);
 	try {
 		store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
 		await turnHost.refresh();
@@ -215,7 +215,7 @@ it("saves rateable memories when the pack ends with an empty section", async () 
 		store.remember(session, "decision", "Recall candidate", "Recall candidate details. ".repeat(8));
 		// The budget fits the memory under Timeline, but not again under Observations.
 		const id = await fresh({}, root, 100);
-		expect(packs.get(id)).toMatch(/## Observations\n$/);
+		expect(results.get(id)?.pack_text).toMatch(/## Observations\n$/);
 		await finish(id);
 		expect(
 			store.db
@@ -223,6 +223,46 @@ it("saves rateable memories when the pack ends with an empty section", async () 
 				.pluck()
 				.all(),
 		).toEqual([id]);
+	} finally {
+		lifetime.abort();
+	}
+});
+
+it.each([
+	["names the memory it left out", (id: number) => String(id), 1],
+	["names no memory", () => "", 0],
+	["names a memory that wasn't left out", (_: number, other: number) => String(other), 0],
+])("rates only what a repeat turn still showed when the plugin %s", async (_, omit, rateable) => {
+	using directory = mkdtempDisposableSync(join(tmpdir(), "training-viewer-"));
+	const root = realpathSync(directory.path);
+	execFileSync("git", ["init", "-q", root]);
+	const { lifetime, turnHost, fresh, clone, finish, digests, results } = trainingViewer(root);
+	try {
+		store.db.exec("UPDATE local_training_preference SET enabled=1,version=1");
+		await turnHost.refresh();
+		const session = store.startSession({ cwd: root, project: "fixture" });
+		const seen = store.remember(session, "decision", "Recall candidate one", "Oak planting depth");
+		const kept = store.remember(session, "decision", "Recall candidate two", "Ferry timetable");
+		const id = await fresh();
+		const { pack_text = "", rendered_items = [] } = results.get(id) ?? {};
+		const spans = rendered_items.filter((item) => item.id === seen).flatMap((item) => item.spans);
+		expect(spans.length).toBeGreaterThan(0);
+		let text = pack_text;
+		for (const { start, end } of spans.toSorted((a, b) => b.start - a.start))
+			text = text.slice(0, start) + text.slice(end);
+		const digest = createHash("sha256").update(`[codemem context]\n${text}`).digest("hex");
+		digests.set(id, digest);
+		await finish(id, { "X-Codemem-Omitted": omit(seen, kept) }, 2);
+		const replay = await clone(id);
+		digests.set(replay, digest);
+		await finish(replay, {}, 2);
+		const claimed = store.db
+			.prepare(`SELECT attempt_id, json_extract(claim_json,'$.selected.id') AS memory
+			FROM local_training_feedback WHERE claim_json IS NOT NULL ORDER BY attempt_id`)
+			.all();
+		expect(claimed).toEqual(
+			rateable ? [id, replay].toSorted().map((attempt_id) => ({ attempt_id, memory: kept })) : [],
+		);
 	} finally {
 		lifetime.abort();
 	}

@@ -672,6 +672,12 @@ function optionalTraining<T>(read: () => T) {
 	}
 }
 
+/** Memories the plugin left out because the session already has them. */
+function omittedIds(header: string | undefined) {
+	if (!header || !/^[1-9]\d{0,15}(,[1-9]\d{0,15}){0,99}$/.test(header)) return [];
+	return header.split(",").map(Number);
+}
+
 function trainingRequest(c: Context, options: PackOptions, store: MemoryStore, body: unknown) {
 	const host = options.turnHost;
 	if (!host || !options.authority || c.req.raw.signal.aborted) return;
@@ -703,7 +709,8 @@ function trainingRequest(c: Context, options: PackOptions, store: MemoryStore, b
 		delivery(id: string) {
 			const digest = c.req.header("X-Codemem-Supplied");
 			if (digest === "none") host.delivery(store, id, null);
-			else if (digest && /^[a-f0-9]{64}$/.test(digest)) host.delivery(store, id, digest);
+			else if (digest && /^[a-f0-9]{64}$/.test(digest))
+				host.delivery(store, id, digest, omittedIds(c.req.header("X-Codemem-Omitted")));
 		},
 	};
 }

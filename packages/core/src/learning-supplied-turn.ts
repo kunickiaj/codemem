@@ -175,7 +175,33 @@ function inserted(result: RetrievalLedgerWriteOutcome, attempt: Attempt) {
 	);
 }
 
-function prepareRetry(api: Feedback, generation: number, original: Attempt, ordinary: Snapshot) {
+/** Rebuild the pack without the memories the session already had. The digest decides, not the list. */
+function withoutOmitted(
+	{ pack_text, rendered_items }: PackArtifacts["response"],
+	claims: Claims,
+	omitted: readonly number[],
+) {
+	const left = new Set(omitted);
+	const spans = (rendered_items ?? [])
+		.filter(({ id }) => left.has(id))
+		.flatMap((item) => item.spans)
+		.toSorted((a, b) => b.start - a.start);
+	if (!spans.length) return;
+	let text = pack_text;
+	for (const { start, end } of spans) text = text.slice(0, start) + text.slice(end);
+	return {
+		digest: contextDigest(text),
+		claims: claims.filter(({ selected }) => !left.has(selected.id)),
+	};
+}
+
+function prepareRetry(
+	api: Feedback,
+	generation: number,
+	original: Attempt,
+	stamps: Snapshot["stamps"],
+	verified: (digest: string | null) => Claims,
+) {
 	return (input: Attempt) => {
 		if (
 			input.location !== original.location ||
@@ -192,8 +218,7 @@ function prepareRetry(api: Feedback, generation: number, original: Attempt, ordi
 		if (!supply) return;
 		return (result: RetrievalLedgerWriteOutcome) => {
 			if (!inserted(result, attempt)) return;
-			return (finalDigest: string | null) =>
-				supply(finalDigest === ordinary.digest ? ordinary.claims : [], ordinary.stamps);
+			return (finalDigest: string | null) => supply(verified(finalDigest), stamps);
 		};
 	};
 }
@@ -215,11 +240,15 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 		);
 		const { stamps } = ordinary;
 		let corrected: Omit<Snapshot, "stamps"> | undefined;
+		let shortened: Omit<Snapshot, "stamps"> | undefined;
+		// A replay sends the same text again, which may be the shortened one.
+		const replayed = (finalDigest: string | null) =>
+			[ordinary, shortened].find((sent) => sent?.digest === finalDigest)?.claims ?? [];
 		const rendered = new Map(
 			artifacts.response.rendered_items?.map((item) => [item.id, item.fingerprint]),
 		);
 		return {
-			prepareRetry: prepareRetry(api, pref.version, attempt, ordinary),
+			prepareRetry: prepareRetry(api, pref.version, attempt, stamps, replayed),
 			released(projection: Projection) {
 				if (!rendered.has(projection.seedId)) return;
 				const retained = new Set(
@@ -240,9 +269,11 @@ export function beginSuppliedTurn(store: PackDeliveryStore, repository: string, 
 					].slice(0, MAX_TURN_CLAIMS),
 				};
 			},
-			finish(finalDigest: string | null) {
-				if (finalDigest === ordinary.digest) return supply(ordinary.claims, stamps);
+			finish(finalDigest: string | null, omitted: readonly number[] = []) {
 				if (corrected && finalDigest === corrected.digest) return supply(corrected.claims, stamps);
+				shortened = withoutOmitted(artifacts.response, ordinary.claims, omitted);
+				const claims = replayed(finalDigest);
+				if (claims.length) return supply(claims, stamps);
 				// No complete attributable part. The turn can still be missing context.
 				return supply([], stamps);
 			},

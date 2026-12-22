@@ -147,12 +147,12 @@ export function createTurnHost(
 	function released(id: string, projection: Projection) {
 		current(id)?.receipt?.released(projection);
 	}
-	function delivery(owner: PackDeliveryStore, id: string, digest: string | null) {
+	function delivery(owner: PackDeliveryStore, id: string, ...sent: Parameters<Receipt["finish"]>) {
 		if (owner !== store) return;
 		const item = current(id);
 		if (!item) return;
 		if (!item.receipt) pending.delete(id);
-		item.finish(digest);
+		item.finish(...sent);
 	}
 	function enabled(owner: PackDeliveryStore) {
 		return owner === store && !!repository && trainingEnabled(store);
