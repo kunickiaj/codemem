@@ -5158,6 +5158,7 @@ it.each([
 
 it("lets the owner withdraw, but not recreate, a mixed pair saved by an earlier version", async () => {
 	const classify = vi.mocked(interpretLesson);
+	onTestFinished(() => void classify.mockReset());
 	classify.mockReturnValue({ subject: "unknown", guidance: undefined });
 	const pair = await replacementFixture(
 		undefined,
@@ -5184,12 +5185,12 @@ it.each(["original", "replacement"] as const)(
 		expect(pair.inspect()).toMatchObject({ action: "replace" });
 		const described = side === "original" ? EXCERPT : "Use the new wrapper.";
 		const classify = vi.mocked(interpretLesson);
+		onTestFinished(() => void classify.mockReset());
 		classify.mockImplementation(({ excerpt }) => ({
 			subject: excerpt === described ? "other_preference" : "unknown",
 			guidance: undefined,
 		}));
 		expect(pair.inspect()).toBeNull();
-		classify.mockReset();
 	},
 );
 
