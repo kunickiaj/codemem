@@ -2284,10 +2284,22 @@ function scheduleSources(repository: string, scenario: string, id: number) {
 		text: scenario === "narrative" ? `- ${fact}` : fact,
 	});
 	if (scenario === "narrative")
+		// A teammate's shared memory keeps its author label through replay and feedback.
 		store.db
-			.prepare("UPDATE memory_items SET facts=?,narrative=NULL WHERE id=?")
+			.prepare(`UPDATE memory_items SET facts=?, narrative=NULL, visibility='shared',
+				actor_id='teammate', origin_device_id='teammate-device' WHERE id=?`)
 			.run(JSON.stringify([fact]), retained.id);
 	return [id, retained.id];
+}
+
+function teammateSources(
+	scenario: string,
+	sources: number[],
+	{ response }: Parameters<TrainingProject>[0],
+) {
+	const ids = new Set(scenario === "narrative" ? sources.slice(1) : []);
+	expect(response.pack_text.includes("[author not confirmed")).toBe(ids.size > 0);
+	return ids;
 }
 
 async function checkSupplementRelease(root: string) {
@@ -2436,7 +2448,7 @@ it.each(["changed", "narrative", "plain", "reverted", "compound", "compound reve
 				head,
 				signal,
 			});
-			const result = project?.(baseline);
+			const result = project?.(baseline, teammateSources(scenario, sources, baseline));
 			if (result) checkSuppliedSchedule(repository, baseline, result, sessionId);
 			if (scenario === "changed" || scenario === "narrative") {
 				const current = `Current [${newer.id}]: TypeScript test shards run on ordinary pull requests.`;

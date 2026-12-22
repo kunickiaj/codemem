@@ -292,6 +292,8 @@ Automatic non-browsing misses remain empty. Explicit recap uses the existing `qu
 
 For automatic non-task requests, assembly drops semantic-only batches when scoped keyword retrieval finds no eligible support; it uses no distance threshold and knowingly loses useful paraphrases. Supported hybrid batches can still contain semantic-only items, and direct file-reference retrieval remains independent. All automatic requests suppress timeline neighbor expansion; manual semantic and timeline retrieval remain supported.
 
+Recalled context labels a memory `[author not confirmed as the current user]` when its author columns name neither the reader nor one of their linked devices. Without the label, a teammate's "I prefer X" would read as the current user's own preference. Memories written before sync recorded a device get no label, but imports with no recorded device do. The label doesn't change who can read, rank or rate the memory.
+
 ### Limits
 
 - **Item limit** (`limit`, default from `pack_observation_limit` config, typically 50) — caps total memory items considered

@@ -8,10 +8,12 @@
  * configuration, environment or key file, so code that runs away from the store, such as a
  * worker thread, sees exactly what the store would show that Identity.
  */
+
 import { and, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Database, fromJson } from "./db.js";
 import { buildFilterClausesWithContext, type OwnershipFilterContext } from "./filters.js";
+import { canClaimLocalOrigin } from "./local-origin-claim.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
 import * as schema from "./schema.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
@@ -211,6 +213,39 @@ export function deliverableMemoryIds(
 		sql`SELECT memory_items.id FROM memory_items WHERE ${whereSql}`,
 	);
 	return new Set(rows.map((row) => row.id));
+}
+
+/** What {@link unverifiedAuthorIds} needs from a reader. */
+interface AuthorSource {
+	readonly db: Database;
+	memoryOwnedBySelf(item: OwnedItem): boolean;
+	buildOwnershipPredicate?(): (item: OwnedItem) => boolean;
+}
+
+/**
+ * Which of `memoryIds` the reader and their linked devices are not known to have written.
+ * Imports with no recorded device count as unverified. Only the author columns are read, because some pack rows carry no
+ * author of their own.
+ */
+export function unverifiedAuthorIds(
+	reader: AuthorSource,
+	memoryIds: readonly number[],
+): Set<number> {
+	if (memoryIds.length === 0) return new Set();
+	const owned =
+		reader.buildOwnershipPredicate?.() ?? ((item: OwnedItem) => reader.memoryOwnedBySelf(item));
+	const rows = queries(reader.db).all<{
+		id: number;
+		actor_id: string | null;
+		origin_device_id: string | null;
+	}>(
+		sql`SELECT id, actor_id, origin_device_id FROM memory_items
+			WHERE id IN (SELECT value FROM json_each(${JSON.stringify(memoryIds)}))`,
+	);
+	// A memory from before sync has no device recorded, unless it was imported or synced here.
+	const known = (row: (typeof rows)[number]) =>
+		owned(row) || canClaimLocalOrigin(reader.db, row.id);
+	return new Set(rows.filter((row) => !known(row)).map((row) => row.id));
 }
 
 export interface RecentMemoriesQuery {

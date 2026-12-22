@@ -15,6 +15,7 @@ import { createLearningShadowMaintenance } from "./learning-shadow-maintenance.j
 import {
 	type LearningShadowAuthority,
 	type LearningShadowReplayRequest,
+	replayConfirmedShadowPack,
 	replayLearningShadowPack,
 } from "./learning-shadow-replay.js";
 import { runLearningShadowBatch } from "./learning-shadow-worker.js";
@@ -724,6 +725,19 @@ test("ordinary baseline hints are reauthorized in the exact repository before re
 	expect(replayLearningShadowPack(store, base, REQUEST, authority())?.item_ids).not.toContain(
 		ordinary.id,
 	);
+});
+
+test("replays a teammate's memory with the same author label as the original pack", () => {
+	const { id } = memory("Shipping checklist", "I prefer manual shipping.");
+	store.db
+		.prepare(`UPDATE memory_items SET visibility = 'shared', actor_id = 'teammate',
+			origin_device_id = 'teammate-device' WHERE id = ?`)
+		.run(id);
+	const base = baseline();
+	expect(base.response.pack_text).toContain("[author not confirmed as the current user]");
+	const options = { retained: new Set([id]) };
+	const shadow = replayConfirmedShadowPack(store, base, REQUEST, authority(), options);
+	expect(shadow?.pack_text).toBe(base.response.pack_text);
 });
 
 test("replays active Viewer replacements but stops traversing them at expiry", () => {

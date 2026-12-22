@@ -19,6 +19,7 @@ import {
 	type LearningShadowPackSnapshot,
 } from "./learning-shadow-pack.js";
 import type { RetainedBaseline } from "./learning-shadow-replay.js";
+import { unverifiedAuthorIds } from "./memory-reads.js";
 import type { PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
@@ -33,6 +34,7 @@ function mapping(
 	row: RenderRow,
 	sections: Mapping["sections"],
 	role: "successor" | "retained",
+	unverified: ReadonlySet<number> = new Set(),
 ): Mapping {
 	const current =
 		role === "successor"
@@ -55,6 +57,7 @@ function mapping(
 					facts: row.facts,
 					created_at: row.created_at,
 					metadata: {},
+					...(unverified.has(row.id) && { author_unverified: true as const }),
 				};
 	return {
 		type: "ordinary",
@@ -130,6 +133,7 @@ function render(
 	seed: Memory,
 	next: Memory,
 	action: Action,
+	unverified: ReadonlySet<number>,
 ) {
 	const { sections } = baseline.trace.assembly;
 	const mixed = action !== "supplement" && (seed.narrative || seed.facts);
@@ -140,9 +144,9 @@ function render(
 		const positions = (["summary", "timeline", "observations"] as const).filter((section) =>
 			sections[section].includes(row.id),
 		);
-		if (row.id === seed.id && edit) return mapping(edit.row, positions, "retained");
+		if (row.id === seed.id && edit) return mapping(edit.row, positions, "retained", unverified);
 		if (row.id === seed.id && action !== "supplement") return mapping(next, positions, "successor");
-		return mapping(row, positions, "retained");
+		return mapping(row, positions, "retained", unverified);
 	});
 	if (action === "supplement") memories.push(mapping(next, ["observations"], "successor"));
 	const pack = renderMemories(baseline, request, memories);
@@ -287,7 +291,11 @@ function projectWorkflow(
 		const source =
 			select === localWorkflowSuccessor ? successorExcerpt(seed, next, candidate, baseline) : next;
 		if (!source) return null;
-		const pack = render(baseline, request, rows, seed, source, candidate.action);
+		const unverified = unverifiedAuthorIds(
+			store,
+			rows.map((row) => row.id),
+		);
+		const pack = render(baseline, request, rows, seed, source, candidate.action, unverified);
 		if (!pack || request.signal.aborted) return null;
 		return {
 			pack,

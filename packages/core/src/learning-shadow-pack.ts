@@ -15,7 +15,14 @@ import type { MemoryResult, PackRenderOptions, PackTraceSection } from "./types.
 
 type OrdinaryContent = Pick<
 	MemoryResult,
-	"kind" | "title" | "body_text" | "narrative" | "facts" | "confidence" | "created_at"
+	| "kind"
+	| "title"
+	| "body_text"
+	| "narrative"
+	| "facts"
+	| "confidence"
+	| "created_at"
+	| "author_unverified"
 >;
 
 type ShadowMemory = Readonly<{
@@ -132,6 +139,7 @@ function freezeRow(
 		metadata: isSummaryLikeMemory(content) ? { is_summary: true } : {},
 		score: 0,
 		session_id: 0,
+		...(content.author_unverified && { author_unverified: true }),
 	};
 }
 
