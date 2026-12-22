@@ -891,6 +891,26 @@ it.each(["profile", "request"])(
 	},
 );
 
+it.each([
+	["", { profile: 2000, pack: 20_000, ledger: 2000 }],
+	["5", { profile: 5000, pack: 5000, ledger: 5000 }],
+])("waits longer for a pack only by default (configured %j)", async (configured, expected) => {
+	vi.stubEnv("CODEMEM_INJECT_HTTP_MAX_TIME_S", configured);
+	vi.stubEnv("CODEMEM_INJECT_SURFACE", "message");
+	const runtime = await fixture();
+	const waits = {};
+	fetch.mockImplementation(async (_url, init) => {
+		const ledger = init.method === "POST" && JSON.parse(init.body).action;
+		const request = ledger ? "ledger" : "pack";
+		waits[init.method === "GET" ? "profile" : request] = AbortSignal.timeout.mock.lastCall[0];
+		if (init.method === "GET") return response(compatibleProfile());
+		return response(ledger ? { ok: true } : pack);
+	});
+	await transformMessage(runtime);
+	expect(waits).toEqual(expected);
+	expect(commands("pack")).toEqual([]);
+});
+
 it("does not infer an owned timeout from arbitrary exception names, codes, or causes", async () => {
 	// Arrange
 	const runtime = await fixture();
