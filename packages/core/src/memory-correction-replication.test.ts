@@ -159,6 +159,83 @@ it("syncs the owner's correction without sharing edit history or either reader's
 	expect(loadReplicationOpsSince(replica.db, null, 100, reader)[0]).toEqual([]);
 });
 
+// Automatic extraction requires local creation evidence. Seed an existing dependency
+// to exercise the replica's invalidation path without granting inference authority.
+function seedReviewedLesson(memoryId: number, revision: string) {
+	const { db } = replica;
+	db.prepare(`INSERT INTO learning_claim_revisions
+		(revision_id,claim_key,claim_rev,memory_import_key,memory_rev,field,span_start,span_end,origin)
+		SELECT ?,?,1,import_key,rev,'body_text',0,12,'unknown' FROM memory_items WHERE id=?`).run(
+		revision,
+		revision,
+		memoryId,
+	);
+	db.prepare(`INSERT INTO learning_source_refs
+		(memory_id,revision_id,owner_stamp,source_stamp,source_token,event_token)
+		VALUES (?,?,?,?,?,'')`).run(memoryId, revision, revision, revision, revision);
+	db.prepare(`INSERT INTO learning_claim_applicability (revision_id,version,valid_from)
+		VALUES (?,1,?)`).run(revision, new Date().toISOString());
+	db.prepare(`INSERT INTO project_learning_review_proposals
+		(display_revision,owner_stamp,lesson_id,evidence_id,display_stamp,channel,is_current)
+		VALUES (@key,@key,@key,@key,@key,'review',1)`).run({ key: revision });
+	db.prepare(`INSERT INTO project_learning_review_dependencies
+		(display_revision,claim_revision_id,applicability_version,role)
+		VALUES (?,?,1,'supports')`).run(revision, revision);
+	db.prepare(`INSERT INTO project_learning_review_decisions
+		(display_revision,owner_stamp,lesson_id,evidence_id,decision_version,request_token,payload_token,action,decided_at_ms)
+		VALUES (@key,@key,@key,@key,1,@key,@key,'approve',@now)`).run({
+		key: revision,
+		now: Date.now(),
+	});
+}
+
+function readerPack(query: string) {
+	return replica.buildMemoryPack(query, 10, null, undefined, {
+		source: "opencode",
+		hostSessionId: "reader-session",
+	}).pack_text;
+}
+
+it.each(["correction", "retirement"])(
+	"invalidates only the dependent lesson and removes obsolete recall after owner %s",
+	(change) => {
+		const original = packet();
+		expect(deliver(original.op).applied).toBe(1);
+		const [shared] = replica.search("oldtool");
+		if (!shared) throw Error("Expected shared fact");
+		const session = replica.startSession({ cwd: "/local", project: "local" });
+		const local = replica.remember(session, "decision", "Storage", "Keep backups.", 0.8);
+		const dependent = "a".repeat(64);
+		const independent = "b".repeat(64);
+		seedReviewedLesson(shared.id, dependent);
+		seedReviewedLesson(local, independent);
+		const approvals = replica.db
+			.prepare("SELECT lesson_id FROM project_learning_review_decisions ORDER BY lesson_id")
+			.pluck();
+		expect(approvals.all()).toEqual([dependent, independent]);
+		expect(readerPack("oldtool")).toContain("oldtool");
+
+		if (change === "correction") correct("newtool");
+		else retire();
+		const update = packet(original.cursor);
+		expect(deliver(update.op)).toMatchObject({ applied: 1, errors: [] });
+		expect(approvals.all()).toEqual([independent]);
+		expect(deliver(original.op)).toMatchObject({ applied: 0, errors: [] });
+		expect(deliver(update.op)).toMatchObject({ applied: 0, errors: [] });
+		expect(readerPack("oldtool")).not.toContain("oldtool");
+		if (change === "correction") expect(readerPack("newtool")).toContain("newtool");
+		expect(readerPack("backups")).toContain("Keep backups.");
+		expect(approvals.all()).toEqual([independent]);
+		expect(
+			replica.db.prepare("SELECT revision_id FROM learning_claim_revisions").pluck().all(),
+		).toEqual([independent]);
+		expect(
+			replica.db.prepare("SELECT lesson_id FROM project_learning_review_proposals").pluck().all(),
+		).toEqual([independent]);
+		expect(replica.db.pragma("foreign_key_check")).toEqual([]);
+	},
+);
+
 it("keeps the newest correction when an unseen older edit and duplicates arrive later", () => {
 	const original = packet();
 	correct("interimtool");
