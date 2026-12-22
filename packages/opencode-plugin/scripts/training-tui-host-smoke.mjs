@@ -164,11 +164,16 @@ async function viewer() {
 
 // The relay and standalone host share one disposable process group.
 const relay = `
-import fcntl, os, pty, select, struct, subprocess, sys, termios
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 m,s = pty.openpty()
 fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack("HHHH",50,170,0,0))
 p = subprocess.Popen(sys.argv[1:],stdin=s,stdout=s,stderr=s)
 os.close(s)
+def redraw(*_):
+    rows, cols, _, _ = struct.unpack("HHHH", fcntl.ioctl(m, termios.TIOCGWINSZ, bytes(8)))
+    fcntl.ioctl(m, termios.TIOCSWINSZ, struct.pack("HHHH", rows + 1, cols, 0, 0))
+    p.send_signal(signal.SIGWINCH)
+signal.signal(signal.SIGUSR1, redraw)
 while p.poll() is None:
     for fd in select.select([0,m],[],[])[0]:
         data = os.read(fd,65536)
@@ -206,11 +211,46 @@ async function exercise() {
 	await manualReview({ tty, send, visible, marker });
 }
 
+// OpenTUI positions runs with absolute cursor addresses. Click inside the
+// rendered label rather than assuming a particular height for the composer.
+function clickHelpful(output, send) {
+	const runs = output.split(/\x1b\[(\d+);(\d+)H/);
+	for (let i = runs.length - 1; i >= 3; i -= 3) {
+		const line = stripVTControlCharacters(runs[i]);
+		const offset = line.indexOf("[Helpful]");
+		if (offset < 0) continue;
+		const x = Number(runs[i - 1]) + offset + 3;
+		const y = Number(runs[i - 2]);
+		send(`\x1b[<0;${x};${y}M\x1b[<0;${x};${y}m`);
+		return true;
+	}
+	return false;
+}
+
+function ratings() {
+	using db = new DatabaseSync(env.CODEMEM_DB, { readOnly: true });
+	return db.prepare("SELECT rating FROM local_training_feedback WHERE rating IS NOT NULL").all();
+}
+
 async function manualReview({ tty, send, visible, marker }) {
 	const baseline = result.requests;
 	const before = tty.output().length;
 	send("draftXYZ");
 	result.typing = await until(() => visible("draftXYZ", before), 3000);
+	if (!result.typing || ratings().length) throw Error();
+	result.clicked = clickHelpful(tty.output(), send);
+	result.helpful = await until(() => {
+		const rows = ratings();
+		return rows.length === 1 && rows[0].rating === "useful";
+	}, 5000);
+	if (!result.helpful) throw Error();
+	// A redraw after the click must include both the original text and new input.
+	const after = tty.output().length;
+	send("123");
+	if (!(await until(() => visible("123", after), 3000))) throw Error();
+	const redraw = tty.output().length;
+	tty.child.kill("SIGUSR1");
+	result.draft = await until(() => visible("draftXYZ123", redraw), 3000);
 	send("\x15");
 	send("/codemem-review");
 	result.command = await until(() => visible("Review Codemem context", before), 3000);
@@ -222,10 +262,16 @@ async function manualReview({ tty, send, visible, marker }) {
 	result.empty = visible("No reviewable context", start);
 	result.missing = visible("Was anything missing", start);
 	if (result.missing) send("j");
+	result.undoVisible = await until(() => visible("Undo", start), 3000);
+	const ratedItem = tty.output().length;
+	tty.child.kill("SIGUSR1");
 	result.item = await until(
-		() => visible("Supplied by Codemem", start) && visible(marker, start),
+		() => visible("Supplied by Codemem", ratedItem) && visible(marker, ratedItem),
 		3000,
 	);
+	if (!result.item || !result.undoVisible) throw Error();
+	send("z");
+	result.undone = await until(() => ratings().length === 0, 5000);
 	result.extra = result.requests - baseline;
 }
 
@@ -281,7 +327,7 @@ try {
 	const automatic =
 		result.autoSampled === 1 && result.card && result.autoExcerpt && result.buttons === 4;
 	const manual = result.typing && result.command && result.review && result.item && result.mode;
-	if (!automatic || !manual || result.premature || result.extra || result.rated)
+	if (!automatic || !manual || !result.draft || !result.undone || result.premature || result.extra || result.rated)
 		process.exitCode = 1;
 } catch {
 	process.exitCode = 1;
