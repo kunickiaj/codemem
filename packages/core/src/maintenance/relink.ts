@@ -39,16 +39,18 @@ function hasOutOfGroupBridgeRows(
 	return row != null;
 }
 
-function getRawEventRelinkReportFromDb(
-	db: Database,
-	opts: RawEventRelinkReportOptions = {},
-): RawEventRelinkReport {
+function countActiveMemories(db: Database, sessionIds: number[]): Map<number, number> {
+	const count = db
+		.prepare("SELECT COUNT(*) FROM memory_items WHERE session_id = ? AND active = 1")
+		.pluck();
+	return new Map(sessionIds.map((id) => [id, Number(count.get(id))]));
+}
+
+function loadRelinkSessions(db: Database, opts: RawEventRelinkReportOptions) {
 	const projectFilter = opts.allProjects ? null : opts.project?.trim() || null;
 	const projectClauseSql = projectFilter ? "AND s.project = ?" : "";
 	const params = projectFilter ? [projectFilter] : [];
-	const limit = Math.max(1, opts.limit ?? 25);
-
-	const rows = db
+	return db
 		.prepare(
 			`SELECT
 				s.id,
@@ -64,12 +66,7 @@ function getRawEventRelinkReportFromDb(
 					json_extract(s.metadata_json, '$.session_context.streamId'),
 					json_extract(s.metadata_json, '$.session_context.opencodeSessionId')
 				) AS stable_id,
-				CASE WHEN os.session_id IS NULL THEN 0 ELSE 1 END AS has_mapping,
-				(
-					SELECT COUNT(*)
-					FROM memory_items m
-					WHERE m.session_id = s.id AND m.active = 1
-				) AS active_memories
+				CASE WHEN os.session_id IS NULL THEN 0 ELSE 1 END AS has_mapping
 			FROM sessions s
 			LEFT JOIN opencode_sessions os
 				ON os.session_id = s.id
@@ -88,7 +85,9 @@ function getRawEventRelinkReportFromDb(
 					json_extract(s.metadata_json, '$.session_context.opencodeSessionId')
 				  ) IS NOT NULL
 			  ${projectClauseSql}
-			ORDER BY s.started_at DESC, s.id DESC`,
+			-- The unary plus reads the table in order and sorts, because on a large store
+			-- following the started_at index means one disk read per session.
+			ORDER BY +s.started_at DESC, s.id DESC`,
 		)
 		.all(...params) as Array<{
 		id: number;
@@ -98,8 +97,15 @@ function getRawEventRelinkReportFromDb(
 		ended_at: string | null;
 		stable_id: string;
 		has_mapping: number;
-		active_memories: number;
 	}>;
+}
+
+function getRawEventRelinkReportFromDb(
+	db: Database,
+	opts: RawEventRelinkReportOptions & { countAll?: boolean } = {},
+): RawEventRelinkReport {
+	const limit = Math.max(1, opts.limit ?? 25);
+	const rows = loadRelinkSessions(db, opts);
 
 	const groups = new Map<string, typeof rows>();
 	for (const row of rows) {
@@ -111,6 +117,16 @@ function getRawEventRelinkReportFromDb(
 		list.push(row);
 		groups.set(key, list);
 	}
+
+	// Applying the plan runs every time the Viewer starts. Counting memories for sessions with
+	// nothing to merge took 11 seconds on a 13 GB store, so only the report counts them all.
+	const countedRows = opts.countAll
+		? rows
+		: [...groups.values()].filter((group) => group.length > 1).flat();
+	const activeBySession = countActiveMemories(
+		db,
+		countedRows.map((row) => row.id),
+	);
 
 	const reportGroups: RawEventRelinkGroup[] = [];
 	let activeMemories = 0;
@@ -135,10 +151,10 @@ function getRawEventRelinkReportFromDb(
 		const mappedSessions = groupRows.filter((row) => row.has_mapping === 1).length;
 		const unmappedSessions = groupRows.length - mappedSessions;
 		const totalActiveMemories = groupRows.reduce(
-			(sum, row) => sum + Number(row.active_memories ?? 0),
+			(sum, row) => sum + (activeBySession.get(row.id) ?? 0),
 			0,
 		);
-		const canonicalActiveMemories = Number(canonical.active_memories ?? 0);
+		const canonicalActiveMemories = activeBySession.get(canonical.id) ?? 0;
 		const repointable = Math.max(0, totalActiveMemories - canonicalActiveMemories);
 		const canonicalReason =
 			canonical.has_mapping === 1 ? "existing_mapped_session" : "oldest_unmapped_session";
@@ -360,7 +376,7 @@ export function getRawEventRelinkReport(
 	dbPath?: string,
 	opts: RawEventRelinkReportOptions = {},
 ): RawEventRelinkReport {
-	return withDb(dbPath, (db) => getRawEventRelinkReportFromDb(db, opts));
+	return withDb(dbPath, (db) => getRawEventRelinkReportFromDb(db, { ...opts, countAll: true }));
 }
 
 export function getRawEventRelinkPlan(
