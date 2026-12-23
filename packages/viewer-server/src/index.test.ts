@@ -127,6 +127,14 @@ function registerContractProbeRoutes(app: ReturnType<typeof createApp>) {
 	app.get("/api/sync/review.v1", (context) => context.json({}));
 }
 
+/** An earlier Viewer still sends these, and each answers with the reason for its refusal. */
+const earlierViewerRequests = {
+	saveMapping: { method: "PUT", path: "/api/sync/sharing-domains/project-mappings" },
+	saveMappings: { method: "PUT", path: "/api/sync/sharing-domains/project-mappings/bulk" },
+	checkMappings: { method: "POST", path: "/api/sync/sharing-domains/project-mappings/bulk/check" },
+	removeMapping: { method: "DELETE", path: "/api/sync/sharing-domains/project-mappings/1" },
+};
+
 const syncRequestCases = {
 	loadSyncStatus: syncRequestCase("GET", "/api/sync/status", () => {
 		const includeDiagnostics = false;
@@ -360,33 +368,6 @@ const syncRequestCases = {
 		"/api/sync/share-operations/operation/advance",
 		() => syncApi.advanceShareOperation("operation"),
 	),
-	saveSharingDomainProjectMapping: syncRequestCase(
-		"PUT",
-		"/api/sync/sharing-domains/project-mappings",
-		() =>
-			syncApi.saveSharingDomainProjectMapping({ workspace_identity: "project", scope_id: "scope" }),
-	),
-	saveSharingDomainProjectMappings: syncRequestCase(
-		"PUT",
-		"/api/sync/sharing-domains/project-mappings/bulk",
-		() =>
-			syncApi.saveSharingDomainProjectMappings({
-				mappings: [{ workspace_identity: "project", scope_id: "scope" }],
-			}),
-	),
-	checkSharingDomainProjectMappings: syncRequestCase(
-		"POST",
-		"/api/sync/sharing-domains/project-mappings/bulk/check",
-		() =>
-			syncApi.checkSharingDomainProjectMappings({
-				mappings: [{ workspace_identity: "project", scope_id: "scope" }],
-			}),
-	),
-	deleteSharingDomainProjectMapping: syncRequestCase(
-		"DELETE",
-		"/api/sync/sharing-domains/project-mappings/1",
-		() => syncApi.deleteSharingDomainProjectMapping(1),
-	),
 	forgetProjectInventoryMemories: syncRequestCase("POST", "/api/sync/projects/forget", () =>
 		syncApi.forgetProjectInventoryMemories({
 			workspace_identity: "project",
@@ -444,6 +425,8 @@ const syncRequestCases = {
 		syncApi.triggerSync({ peerDeviceId: "peer" }),
 	),
 };
+
+const routedRequests = Object.entries({ ...syncRequestCases, ...earlierViewerRequests });
 
 function mockBrowserDeadlineTimers() {
 	const descriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -2538,11 +2521,11 @@ describe("viewer-server", () => {
 			for (const [, request] of cases)
 				outcomes.push(...(await Promise.allSettled([request.invoke()])));
 			expect(exportedWrappers.sort()).toEqual(Object.keys(syncRequestCases).sort());
-			expect(cases).toHaveLength(58);
+			expect(cases).toHaveLength(54);
 			expect(fetchMock).toHaveBeenCalledTimes(cases.length);
 			expect(outcomes.map((outcome) => outcome.status)).toEqual(cases.map(() => "rejected"));
 			expect(requests).toEqual(cases.map(([, { method, path }]) => ({ method, path })));
-			for (const [name, request] of cases) expect(hasRoute(request), name).toBe(true);
+			for (const [name, request] of routedRequests) expect(hasRoute(request), name).toBe(true);
 			expect(hasRoute({ method: "GET", path: "/api/sync/review.v1" })).toBe(true);
 			expect(hasRoute({ method: "GET", path: "/api/sync/reviewXv1" })).toBe(false);
 			expect(hasRoute({ method: "GET", path: "/api/sync/not-a-route" })).toBe(false);

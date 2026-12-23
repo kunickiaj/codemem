@@ -713,15 +713,6 @@ export interface ProjectForgetPreview {
 	workspace_identity: string;
 }
 
-type ProjectMappingBulkInput = {
-	id?: number | null;
-	priority?: number | null;
-	project_pattern?: string | null;
-	scope_id: string;
-	source?: string | null;
-	workspace_identity?: string | null;
-};
-
 export interface ProjectForgetResult extends ProjectForgetPreview {
 	forgotten_memory_count: number;
 	ok?: boolean;
@@ -762,24 +753,6 @@ export interface SharingDomainSettings {
 	mappings: ProjectScopeMapping[];
 	projects: ProjectScopeCandidate[];
 	local_default_scope_id: string;
-}
-
-export class SharingDomainGuardrailConfirmationError extends Error {
-	requiredGuardrails: string[];
-	requiredGuardrailTokens: string[];
-	guardrailWarnings: ProjectScopeGuardrailWarning[];
-
-	constructor(input: {
-		required_guardrails?: string[];
-		required_guardrail_tokens?: string[];
-		guardrail_warnings?: ProjectScopeGuardrailWarning[];
-	}) {
-		super("Sharing domain guardrail confirmation required");
-		this.name = "SharingDomainGuardrailConfirmationError";
-		this.requiredGuardrails = input.required_guardrails ?? [];
-		this.requiredGuardrailTokens = input.required_guardrail_tokens ?? [];
-		this.guardrailWarnings = input.guardrail_warnings ?? [];
-	}
 }
 
 export class LegacySharedReviewConfirmationError extends Error {
@@ -2196,121 +2169,6 @@ export async function advanceShareOperation(operationId: string): Promise<ShareO
 	if (!resp.ok) throw new Error(payloadError(payload) || text || "request failed");
 	if (!payload?.operation) throw new Error("response missing share operation");
 	return payload.operation;
-}
-
-export async function saveSharingDomainProjectMapping(input: {
-	id?: number | null;
-	workspace_identity?: string | null;
-	project_pattern?: string | null;
-	scope_id: string;
-	priority?: number | null;
-	confirmed_guardrail_tokens?: string[];
-}): Promise<ProjectScopeMapping> {
-	const resp = await fetch("/api/sync/sharing-domains/project-mappings", {
-		method: "PUT",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(input),
-	});
-	const { text, payload } = await readJsonPayload<{
-		error?: string;
-		mapping?: ProjectScopeMapping;
-		required_guardrails?: string[];
-		required_guardrail_tokens?: string[];
-		guardrail_warnings?: ProjectScopeGuardrailWarning[];
-	}>(resp);
-	if (!resp.ok) {
-		if (payload?.error === "guardrail_confirmation_required") {
-			throw new SharingDomainGuardrailConfirmationError(payload);
-		}
-		throw new Error(payloadError(payload) || text || "request failed");
-	}
-	const mapping = payload?.mapping;
-	if (!mapping) throw new Error("response missing mapping");
-	return {
-		...mapping,
-		guardrail_warnings: payload.guardrail_warnings ?? mapping.guardrail_warnings,
-	};
-}
-
-export async function saveSharingDomainProjectMappings(input: {
-	mappings: ProjectMappingBulkInput[];
-}): Promise<ProjectScopeMapping[]> {
-	const resp = await fetch("/api/sync/sharing-domains/project-mappings/bulk", {
-		method: "PUT",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(input),
-	});
-	const { text, payload } = await readJsonPayload<{
-		error?: string;
-		mappings?: ProjectScopeMapping[];
-		required_guardrails?: string[];
-		required_guardrail_tokens?: string[];
-		guardrail_warnings?: ProjectScopeGuardrailWarning[];
-	}>(resp);
-	if (!resp.ok) {
-		if (payload?.error === "guardrail_confirmation_required") {
-			throw new SharingDomainGuardrailConfirmationError(payload);
-		}
-		throw new Error(payloadError(payload) || text || "request failed");
-	}
-	if (!Array.isArray(payload?.mappings)) throw new Error("response missing mappings");
-	return payload.mappings;
-}
-
-/** Whether the bulk save would accept these mappings, from the server's own analysis. */
-export interface ProjectMappingBulkCheck {
-	accepted: boolean;
-	/** Warnings that need a confirmation the bulk save cannot carry. */
-	reviewWarnings: ProjectScopeGuardrailWarning[];
-}
-
-export async function checkSharingDomainProjectMappings(input: {
-	mappings: ProjectMappingBulkInput[];
-}): Promise<ProjectMappingBulkCheck> {
-	const resp = await fetch("/api/sync/sharing-domains/project-mappings/bulk/check", {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(input),
-	});
-	const { text, payload } = await readJsonPayload<{
-		accepted?: boolean;
-		error?: string;
-		guardrail_warnings?: ProjectScopeGuardrailWarning[];
-	}>(resp);
-	if (!resp.ok || typeof payload?.accepted !== "boolean") {
-		throw new Error(payloadError(payload) || text || "request failed");
-	}
-	return {
-		accepted: payload.accepted,
-		reviewWarnings: (payload.guardrail_warnings ?? []).filter(
-			(warning) => warning.requires_confirmation,
-		),
-	};
-}
-
-export async function deleteSharingDomainProjectMapping(
-	id: number,
-	confirmedGuardrailTokens: string[] = [],
-): Promise<boolean> {
-	const resp = await fetch(`/api/sync/sharing-domains/project-mappings/${encodeURIComponent(id)}`, {
-		method: "DELETE",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ confirmed_guardrail_tokens: confirmedGuardrailTokens }),
-	});
-	const { text, payload } = await readJsonPayload<{
-		deleted?: boolean;
-		error?: string;
-		required_guardrails?: string[];
-		required_guardrail_tokens?: string[];
-		guardrail_warnings?: ProjectScopeGuardrailWarning[];
-	}>(resp);
-	if (!resp.ok) {
-		if (payload?.error === "guardrail_confirmation_required") {
-			throw new SharingDomainGuardrailConfirmationError(payload);
-		}
-		throw new Error(payloadError(payload) || text || "request failed");
-	}
-	return Boolean(payload?.deleted);
 }
 
 export interface ProjectOnThisDeviceResult {

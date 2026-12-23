@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- You can no longer change the Space assigned to a Project's folders. This includes giving the Project its first Space, keeping it local-only and removing the assignment. Codemem can't confirm that the same devices would keep receiving the Project's memories, so it refuses before it saves anything. In **Projects**, **Space change unavailable…** explains this. Existing assignments keep working. **Choose Space** is a separate control for the coordinator's record of a Project, and it works as before.
+
 ### Fixed
 
 - With a coordinator, the Sharing review showed a blocked repair, "Multiple enforcement boundaries apply", for any repository whose memories sit in more than one Space. No mapping change could clear it, because each Project's record decides its Space. The review no longer shows it, and **Projects** still lists each Project that is split or sits outside its recorded Space.

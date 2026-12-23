@@ -1,5 +1,5 @@
-/* The Projects actions that used to rename a Project, on the real API client. The server here is
- * an earlier version: it still renames, and answers that it did. */
+/* The Projects actions that used to rename a Project or change its Space, on the real API client.
+ * The server here is an earlier version: it still makes both changes, and answers that it did. */
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openActionMenu } from "../menu-test-utils";
@@ -34,6 +34,7 @@ const GARDEN: ProjectScopeInventoryProject = {
 	suggestion_signal: null,
 	workspace_identity: IDENTITY,
 };
+const WORKTREE = { ...GARDEN, cwd: "/work/garden-2", workspace_identity: `${IDENTITY}:worktree` };
 const REVIEW = {
 	version: 1,
 	reviewItems: [],
@@ -60,13 +61,22 @@ const RENAMED = {
 	moved_memory_count: 4,
 };
 
-/** The Project as the server has it, and whether the first page lists it. */
-let stored = { project: GARDEN, listed: true };
+const MAPPINGS = "/api/sync/sharing-domains/project-mappings";
+const SAVED = {
+	ok: true,
+	accepted: true,
+	deleted: true,
+	mapping: { id: 7 },
+	mappings: [{ id: 7 }],
+};
+
+/** The Projects as the server has them, and whether the first page lists them. */
+let stored = { projects: [GARDEN], listed: true };
 const refresh = vi.fn();
 const request = vi.fn(async (url: string, _init?: RequestInit) => {
 	const { pathname, searchParams } = new URL(url, "http://viewer.invalid");
 	const found = stored.listed || searchParams.get("q") === IDENTITY;
-	const projects = found ? [stored.project] : [];
+	const projects = found ? stored.projects : [];
 	const answers: Record<string, unknown> = {
 		"/api/projects": { projects: ["garden", "orchard"] },
 		"/api/sync/projects": { has_more: false, limit: 250, offset: 0, projects, total: 1 },
@@ -74,13 +84,13 @@ const request = vi.fn(async (url: string, _init?: RequestInit) => {
 		"/api/sync/recipient-policy/v1/review": REVIEW,
 		"/api/sync/sharing-domains/settings": { mappings: [], projects: [], scopes: [] },
 	};
-	const answer = answers[pathname];
+	const answer = pathname.startsWith(MAPPINGS) ? SAVED : answers[pathname];
 	return answer ? Response.json(answer) : Response.json({ error: "missing" }, { status: 404 });
 });
 const sent = () => request.mock.calls.map(([url, init]) => `${init?.method ?? "GET"} ${url}`);
 
 async function showProjects(server: Partial<typeof stored> = {}): Promise<void> {
-	stored = { project: GARDEN, listed: true, ...server };
+	stored = { projects: [GARDEN], listed: true, ...server };
 	initProjectsTab(refresh);
 	await loadProjectsData();
 	await vi.waitFor(() => expect(repairButton()).toBeTruthy());
@@ -95,16 +105,31 @@ const press = (key: string) => (target: HTMLElement) =>
 	target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 const click = (target: HTMLElement) => target.click();
 
-/** Each returns the control to use, and the one that focus should return to. */
-const ENTRIES: Record<string, () => Promise<{ use: HTMLElement; focus: HTMLElement }>> = {
-	menu: async () => {
-		const items = openActionMenu().querySelectorAll<HTMLElement>('[role="menuitem"]');
-		return { use: items[1] as HTMLElement, focus: query(".feed-menu-trigger") as HTMLElement };
+const NAME_CHANGE = {
+	title: "Project change unavailable",
+	reason:
+		"codemem can't confirm that the same devices would keep receiving the memories in garden under another Project name. No memories changed.",
+};
+const SPACE_CHANGE = {
+	title: "Space change unavailable",
+	reason:
+		"codemem can't confirm that the same devices would keep receiving the memories in garden if its Space changed. You can't assign, change or remove its Space here. No memories changed.",
+};
+
+/** Each returns the control named for the change, and the one that focus should return to. */
+const ENTRIES: Record<
+	string,
+	(title: string) => Promise<{ use: HTMLElement; focus: HTMLElement }>
+> = {
+	menu: async (title) => {
+		const items = [...openActionMenu().querySelectorAll<HTMLElement>('[role="menuitem"]')];
+		const use = items.find((item) => item.textContent === `${title}…`) as HTMLElement;
+		return { use, focus: query(".feed-menu-trigger") as HTMLElement };
 	},
-	details: async () => {
+	details: async (title) => {
 		await act(async () => query(".project-details-toggle")?.click());
 		const use = [...document.querySelectorAll<HTMLElement>(".settings-button")].find(
-			(button) => button.textContent === "Project change unavailable…",
+			(button) => button.textContent === `${title}…`,
 		) as HTMLElement;
 		return { use, focus: use };
 	},
@@ -126,21 +151,32 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
+const CLOSE = { open: click, closed: "Close", close: click };
+const ESCAPE = { open: click, closed: "Escape", close: press("Escape") };
+const KEYBOARD = { ...ESCAPE, open: press("Enter") };
+const ROW = { row: "Project", projects: [GARDEN] };
+const GROUP = { row: "group", projects: [GARDEN, WORKTREE] };
 it.each([
-	{ entry: "menu", open: click, closed: "Close", close: click },
-	{ entry: "menu", open: press("Enter"), closed: "Escape", close: press("Escape") },
-	{ entry: "details", open: click, closed: "Close", close: click },
-	{ entry: "details", open: click, closed: "Escape", close: press("Escape") },
-	{ entry: "review", open: click, closed: "Close", close: click },
-	{ entry: "review", open: click, closed: "Escape", close: press("Escape") },
+	{ entry: "menu", ...ROW, ...NAME_CHANGE, ...CLOSE },
+	{ entry: "menu", ...ROW, ...NAME_CHANGE, ...KEYBOARD },
+	{ entry: "details", ...ROW, ...NAME_CHANGE, ...CLOSE },
+	{ entry: "details", ...ROW, ...NAME_CHANGE, ...ESCAPE },
+	{ entry: "review", ...ROW, ...NAME_CHANGE, ...CLOSE },
+	{ entry: "review", ...ROW, ...NAME_CHANGE, ...ESCAPE },
+	{ entry: "menu", ...ROW, ...SPACE_CHANGE, ...CLOSE },
+	{ entry: "menu", ...ROW, ...SPACE_CHANGE, ...KEYBOARD },
+	{ entry: "details", ...ROW, ...SPACE_CHANGE, ...CLOSE },
+	{ entry: "details", ...ROW, ...SPACE_CHANGE, ...ESCAPE },
+	{ entry: "menu", ...GROUP, ...SPACE_CHANGE, ...CLOSE },
+	{ entry: "menu", ...GROUP, ...SPACE_CHANGE, ...KEYBOARD },
 ])(
-	"explains from the $entry without a request, and returns focus on $closed",
-	async ({ entry, open, close }) => {
+	"explains '$title' from the $row's $entry without a request, and returns focus on $closed",
+	async ({ entry, projects, title, reason, open, close }) => {
 		// Arrange
-		await showProjects();
+		await showProjects({ projects });
 		const checkbox = query(".project-inventory-select-cell input") as HTMLInputElement;
 		await act(async () => checkbox.click());
-		const { use, focus } = (await ENTRIES[entry]?.()) ?? {};
+		const { use, focus } = (await ENTRIES[entry]?.(title)) ?? {};
 		if (!use || !focus) throw new Error("Expected a control");
 		focus.focus();
 		// Act
@@ -149,10 +185,8 @@ it.each([
 		await vi.waitFor(() => expect(dialog()).toBeTruthy());
 		const labelled = (name: string) =>
 			document.getElementById(dialog()?.getAttribute(name) ?? "")?.textContent;
-		expect(labelled("aria-labelledby")).toBe("Project change unavailable");
-		expect(labelled("aria-describedby")).toBe(
-			"codemem can't confirm that the same devices would keep receiving the memories in garden under another Project name. No memories changed.",
-		);
+		expect(labelled("aria-labelledby")).toBe(title);
+		expect(labelled("aria-describedby")).toBe(reason);
 		expect(dialog()?.querySelector("input, textarea, select, [role=combobox]")).toBeNull();
 		const controls = [...(dialog()?.querySelectorAll("button") ?? [])];
 		expect(controls.map((control) => control.textContent)).toEqual(["Close"]);
@@ -172,10 +206,27 @@ it.each([
 	},
 );
 
+it("offers no control that saves, narrows or removes a folder's Space", async () => {
+	const mapped = { ...GARDEN, mapping_id: 7, resolution_reason: "exact_mapping" };
+	await showProjects({ projects: [mapped] });
+	await act(async () => query(".project-details-toggle")?.click());
+	const actions = [
+		"Space change unavailable…",
+		"Project change unavailable…",
+		"Forget local memories…",
+	];
+	const texts = (root: ParentNode | null, selector: string) =>
+		[...(root?.querySelectorAll(selector) ?? [])].map((control) => control.textContent);
+	expect(texts(query(".project-inventory-actions"), "button")).toEqual(["Share", ...actions]);
+	expect(query(".project-inventory-details select")).toBeNull();
+	expect(texts(openActionMenu(), '[role="menuitem"]')).toEqual(actions);
+	expect(sent()).toEqual([]);
+});
+
 const PEER_COPY = { ...GARDEN, read_only: true, read_only_reason: "peer_received" as const };
 it.each([
 	{ page: "doesn't list the Project", server: { listed: false } },
-	{ page: "lists only a peer's copy", server: { project: { ...PEER_COPY, session_count: 0 } } },
+	{ page: "lists only a peer's copy", server: { projects: [{ ...PEER_COPY, session_count: 0 }] } },
 ])("explains a repair without a request when the page $page", async ({ server }) => {
 	// An earlier server can write to its store when it lists Projects, so this can't look one up.
 	await showProjects(server);
@@ -193,11 +244,10 @@ it.each([
 });
 
 it("keeps a Project without sessions ineligible from every entry", async () => {
-	await showProjects({ project: { ...GARDEN, memory_count: 0, session_count: 0 } });
-	const { use: item } = (await ENTRIES.menu?.()) ?? {};
-	expect(item?.textContent).toBe("Project change unavailable…");
+	await showProjects({ projects: [{ ...GARDEN, memory_count: 0, session_count: 0 }] });
+	const { use: item } = (await ENTRIES.menu?.(NAME_CHANGE.title)) ?? {};
 	expect(item?.hasAttribute("data-disabled")).toBe(true);
-	const { use: button } = (await ENTRIES.details?.()) ?? {};
+	const { use: button } = (await ENTRIES.details?.(NAME_CHANGE.title)) ?? {};
 	expect(button).toHaveProperty("disabled", true);
 	expect(button?.title).toBe("No sessions are available to reassign for this saved mapping.");
 	await act(async () => repairButton()?.click());

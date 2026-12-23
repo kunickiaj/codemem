@@ -67,9 +67,7 @@ const pendingForgetConfirmations = new Map<
 	string,
 	{ confirmationToken: string; localOwnedMemoryCount: number; peerOwnedMemoryCount: number }
 >();
-let skippedProjectRefreshForActiveSelect = false;
 const projectInventoryByIdentity = new Map<string, ProjectScopeInventoryProject>();
-let coordinatorGroupNamesCurrent = false;
 let projectShareInventoryReady = false;
 let projectsLoadGeneration = 0;
 let latestProjectsLoad: Promise<boolean> | null = null;
@@ -292,33 +290,6 @@ function teamName(groupId: string | null | undefined): string | null {
 	return group?.display_name || "Team details unavailable";
 }
 
-function knownActiveCoordinatorGroupIds(): Set<string> {
-	return new Set(
-		state.lastProjectCoordinatorAdminGroups
-			.filter((item) => !item.archived_at)
-			.map((item) => String(item.group_id || "").trim())
-			.filter(Boolean),
-	);
-}
-
-function isFromKnownInactiveCoordinatorGroup(scope: SharingDomainScope): boolean {
-	if (!coordinatorGroupNamesCurrent || scope.authority_type !== "coordinator" || !scope.group_id) {
-		return false;
-	}
-	return !knownActiveCoordinatorGroupIds().has(String(scope.group_id).trim());
-}
-
-function isProjectSpaceSelectActive(): boolean {
-	const active = document.activeElement;
-	return active instanceof HTMLSelectElement && active.classList.contains("project-domain-select");
-}
-
-function refreshSkippedProjectDataAfterSelectBlur() {
-	if (!skippedProjectRefreshForActiveSelect) return;
-	skippedProjectRefreshForActiveSelect = false;
-	refreshProjects?.();
-}
-
 async function refreshProjectCoordinatorGroupNames(): Promise<void> {
 	let status: typeof state.lastCoordinatorAdminStatus;
 	try {
@@ -330,13 +301,11 @@ async function refreshProjectCoordinatorGroupNames(): Promise<void> {
 	} catch {
 		setProjectAccessChangesAllowed(false);
 		state.lastProjectCoordinatorAdminGroups = [];
-		coordinatorGroupNamesCurrent = false;
 		return;
 	}
 	setProjectAccessChangesAllowed(status?.readiness === "ready" && status.has_admin_secret === true);
 	if (status?.readiness !== "ready" || !status.has_admin_secret) {
 		state.lastProjectCoordinatorAdminGroups = [];
-		coordinatorGroupNamesCurrent = false;
 		return;
 	}
 	try {
@@ -344,10 +313,8 @@ async function refreshProjectCoordinatorGroupNames(): Promise<void> {
 			items?: typeof state.lastProjectCoordinatorAdminGroups;
 		};
 		state.lastProjectCoordinatorAdminGroups = Array.isArray(payload?.items) ? payload.items : [];
-		coordinatorGroupNamesCurrent = true;
 	} catch {
 		state.lastProjectCoordinatorAdminGroups = [];
-		coordinatorGroupNamesCurrent = false;
 	}
 }
 
@@ -362,42 +329,6 @@ function scopeDisplayLabel(scope: SharingDomainScope): string {
 	if (scope.authority_type === "local") return name;
 	if (scope.authority_type === "coordinator") return `${name} · Coordinator Space`;
 	return `${name} · ${scope.authority_type || "Other"} Space`;
-}
-
-function assignableScopes(): SharingDomainScope[] {
-	return scopes.filter(
-		(scope) =>
-			scope.scope_id !== "legacy-shared-review" && !isFromKnownInactiveCoordinatorGroup(scope),
-	);
-}
-
-/** Null for the device's own Spaces, which the pickers list under their own names. */
-function scopeGroupLabel(scope: SharingDomainScope): string | null {
-	const team = teamName(scope.group_id);
-	if (team) return `Team: ${team}`;
-	if (scope.authority_type === "local") return null;
-	if (scope.authority_type === "coordinator") return "Coordinator Spaces";
-	return "Other Spaces";
-}
-
-function scopeGroupKey(scope: SharingDomainScope): string {
-	if (scope.group_id) return `team:${scope.group_id}`;
-	return `${scope.authority_type || "other"}:${scope.kind || "space"}`;
-}
-
-function groupedAssignableScopes(): Array<{
-	key: string;
-	label: string | null;
-	scopes: SharingDomainScope[];
-}> {
-	const groups = new Map<string, { label: string | null; scopes: SharingDomainScope[] }>();
-	for (const scope of assignableScopes()) {
-		const key = scopeGroupKey(scope);
-		const label = scopeGroupLabel(scope);
-		const current = groups.get(key) ?? { label, scopes: [] };
-		groups.set(key, { label: current.label, scopes: [...current.scopes, scope] });
-	}
-	return [...groups.entries()].map(([key, group]) => ({ key, ...group }));
 }
 
 async function forgetProjectMemories(
@@ -614,10 +545,6 @@ async function performRecipientPolicyRepair(
 	repair: RecipientPolicyBlockedItemV1["repair"],
 	trigger: HTMLElement,
 ): Promise<void> {
-	if (isProjectSpaceSelectActive()) {
-		showGlobalNotice("Finish the open Space assignment, then try Repair again.", "warning");
-		return;
-	}
 	if (repair.kind === "reassign_project") {
 		explainReassignmentRepair(repair.projectIdentity, trigger);
 		return;
@@ -625,10 +552,6 @@ async function performRecipientPolicyRepair(
 	const navigation = projectNavigationSnapshot();
 	const target = await projectForRepair(repair.projectIdentity, navigation);
 	if (projectNavigationChanged(navigation)) return;
-	if (isProjectSpaceSelectActive()) {
-		showGlobalNotice("Finish the open Space assignment, then try Repair again.", "warning");
-		return;
-	}
 	if (!target) {
 		showGlobalNotice(
 			"This Project is not visible in the current inventory. Refresh Projects, then try Repair again.",
@@ -739,23 +662,8 @@ function projectsInventoryViewModel(): ProjectsInventoryViewModel {
 			total: latestInventoryResult.total,
 			hasMore: latestInventoryResult.has_more,
 		},
-		accessChangesAllowed: projectAccessChangesAllowed,
-		scopeGroups: offeredScopeGroups(),
 		statusOptions: STATUS_OPTIONS.map(([value, label]) => ({ label, value })),
 	};
-}
-
-/** Without access, a Project can only be kept local-only, which narrows who receives it. */
-function offeredScopeGroups(): ProjectsInventoryViewModel["scopeGroups"] {
-	return groupedAssignableScopes()
-		.map((group) => ({
-			key: group.key,
-			label: group.label,
-			scopes: group.scopes.filter(
-				(scope) => projectAccessChangesAllowed || scope.scope_id === "local-default",
-			),
-		}))
-		.filter((group) => group.scopes.length > 0);
 }
 
 function hideProjectInventorySkeleton() {
@@ -844,10 +752,6 @@ function refreshProjectCoordinatorGroupNamesInBackground(
 	void refreshProjectCoordinatorGroupNames().then(() => {
 		if (!isCurrentProjectsLoad(loadGeneration, options)) return;
 		if (!projectInventoryFiltersAreCurrent(filters)) return;
-		if (isProjectSpaceSelectActive()) {
-			notifyProjectInventoryChanged();
-			return;
-		}
 		renderProjectInventory(result);
 	});
 }
@@ -1013,23 +917,6 @@ async function loadProjectsWithoutInventory(options: ProjectsDataLoadOptions): P
 	const summary = await loadRequiredTeamSetupSummary(options);
 	if (options.signal?.aborted) return false;
 	return !options.requireTeamSetupSummary || summary.ok;
-}
-
-async function loadProjectsWhileSelectActive(options: ProjectsDataLoadOptions): Promise<boolean> {
-	skippedProjectRefreshForActiveSelect = true;
-	if (!waitsForTeamSetupSummary(options)) return true;
-	const entryLoadGeneration = ++teamSetupEntryLoadGeneration;
-	// Completion refresh must remove the setup card without replacing the
-	// focused Space select or moving the user's cursor in Project inventory.
-	const teamSetupSummary = await loadRequiredTeamSetupSummary(options);
-	if (options.signal?.aborted || entryLoadGeneration !== teamSetupEntryLoadGeneration) return false;
-	const reviewMount = el<HTMLDivElement>("recipientPolicyReviewMount");
-	if (!teamSetupSummary.ok) {
-		if (reviewMount) markProjectTeamSetupEntryUnavailable(reviewMount);
-		return !options.requireTeamSetupSummary;
-	}
-	if (reviewMount) renderProjectTeamSetupEntry(reviewMount, teamSetupSummary.summary);
-	return true;
 }
 
 function finishProjectsLoad(input: {
@@ -1245,8 +1132,6 @@ async function loadProjectsDataOperation(options: ProjectsDataLoadOptions): Prom
 	const meta = el<HTMLDivElement>("projectsInventoryMeta");
 	const list = el<HTMLDivElement>("projectsInventoryList");
 	if (!meta || !list) return loadProjectsWithoutInventory(options);
-	if (isProjectSpaceSelectActive()) return loadProjectsWhileSelectActive(options);
-	skippedProjectRefreshForActiveSelect = false;
 	const loadGeneration = ++projectsLoadGeneration;
 	const userFilters = readProjectInventoryFilters();
 	const requestedFilters =
@@ -1345,9 +1230,6 @@ const projectInventoryCallbacks: ProjectInventoryCallbacks = {
 		pendingForgetConfirmations.delete(projectIdentity);
 		notifyProjectInventoryChanged();
 		refreshProjects?.();
-	},
-	onSpaceSelectBlur() {
-		refreshSkippedProjectDataAfterSelectBlur();
 	},
 };
 

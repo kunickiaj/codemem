@@ -1,4 +1,4 @@
-import type { ProjectScopeInventoryProject, SharingDomainScope } from "../lib/api/sync";
+import type { ProjectScopeInventoryProject } from "../lib/api/sync";
 
 export interface ProjectInventoryRecipientViewModel {
 	key: string;
@@ -53,10 +53,6 @@ export interface ProjectsInventoryViewModel {
 		total: number;
 		hasMore: boolean;
 	};
-	/** False on a device that can't change who receives Projects; then only local-only is offered. */
-	accessChangesAllowed: boolean;
-	/** A null label lists the group's Spaces under their own names, without a group heading. */
-	scopeGroups: Array<{ key: string; label: string | null; scopes: SharingDomainScope[] }>;
 	statusOptions: Array<{ label: string; value: string }>;
 }
 
@@ -72,7 +68,6 @@ export interface ProjectInventoryCallbacks {
 	explainSpaceChange(projectName: string, trigger: HTMLElement): void;
 	forgetProject(projectIdentity: string, options?: { confirmed?: boolean }): Promise<void>;
 	cancelProjectForgetConfirmation(projectIdentity: string): void;
-	onSpaceSelectBlur(): void;
 }
 
 export interface ProjectsInventoryController {

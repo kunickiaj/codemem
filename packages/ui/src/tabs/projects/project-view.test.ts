@@ -4,60 +4,19 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectScopeInventoryProject } from "../../lib/api/sync";
 import type { ProjectsInventoryViewModel } from "../projects-inventory-model";
 import { projectRecordsState, spaceLabel } from "./project-record-state";
-import {
-	firstScopeSelection,
-	projectDomId,
-	projectHeading,
-	scopeIsAvailable,
-	scopeSummary,
-} from "./project-view";
-
-const view = {
-	scopeGroups: [
-		{
-			label: "Active Team",
-			scopes: [{ label: "Active Space", scope_id: "active-space" }],
-		},
-	],
-} as unknown as ProjectsInventoryViewModel;
-
-describe("project Space selection", () => {
-	it("rejects draft and suggested Spaces that disappeared from inventory", () => {
-		const project = {
-			resolved_scope_id: "resolved-unavailable",
-			suggested_scope_id: "suggested-unavailable",
-		} as ProjectScopeInventoryProject;
-
-		expect(scopeIsAvailable("draft-unavailable", view)).toBe(false);
-		expect(firstScopeSelection(project, "draft-unavailable", view)).toBe("resolved-unavailable");
-	});
-
-	it("prefers an available draft Space", () => {
-		const project = {
-			resolved_scope_id: "resolved-unavailable",
-			suggested_scope_id: "suggested-unavailable",
-		} as ProjectScopeInventoryProject;
-
-		expect(scopeIsAvailable("active-space", view)).toBe(true);
-		expect(firstScopeSelection(project, "active-space", view)).toBe("active-space");
-	});
-});
+import { projectDomId, projectHeading, scopeSummary } from "./project-view";
 
 describe("project Space summary", () => {
-	const grouped = {
-		scopeLabels: {},
-		scopeGroups: [
-			{ label: null, scopes: [{ label: "Paired devices", scope_id: "local-default" }] },
-			...view.scopeGroups,
-		],
+	const view = {
+		scopeLabels: { "active-space": "Active Space · Team: Active Team" },
 	} as unknown as ProjectsInventoryViewModel;
 
-	it("names a Space from a group without a label by its own name", () => {
-		expect(scopeSummary("local-default", grouped)).toBe("Paired devices");
-	});
-
-	it("adds the group label for a Space in a labelled group", () => {
-		expect(scopeSummary("active-space", grouped)).toBe("Active Space · Active Team");
+	it.each([
+		["a listed Space by its label", "active-space", "Active Space · Team: Active Team"],
+		["a Space the server didn't list", "removed-space", "Unknown Space"],
+		["no Space", null, "—"],
+	])("names %s", (_name, scopeId, expected) => {
+		expect(scopeSummary(scopeId, view)).toBe(expected);
 	});
 });
 
@@ -241,9 +200,6 @@ describe("the device-local Space's name", () => {
 	// record listing reports a coordinator and the Space column shows.
 	const serverNamed = {
 		scopeLabels: { "local-default": "Paired devices" },
-		scopeGroups: [
-			{ label: null, scopes: [{ label: "Paired devices", scope_id: "local-default" }] },
-		],
 	} as unknown as ProjectsInventoryViewModel;
 
 	afterEach(() => {
