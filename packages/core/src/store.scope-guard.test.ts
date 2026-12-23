@@ -114,20 +114,14 @@ function mutate(action: string) {
 	const canWriteScope = (scopeId: string | null) => store.isScopeWritable(scopeId);
 	if (action === "mapping delete")
 		return deleteProjectScopeSettingsMapping(store.db, storedMapping().id, { canWriteScope });
-	if (action === "mapping batch")
-		return upsertProjectScopeSettingsMappings(
-			store.db,
-			[{ workspace_identity: "/fixture/project", scope_id: "local-default" }],
-			{
-				canWriteScope,
-			},
-		);
-	return upsertProjectScopeSettingsMapping(store.db, {
+	const request = {
 		workspace_identity: "/fixture/project",
-		scope_id: "local-default",
+		scope_id: action === "mapping resave" ? storedMapping().scope_id : "local-default",
 		deviceId: store.deviceId,
-		canWriteScope,
-	});
+	};
+	if (action === "mapping batch")
+		return upsertProjectScopeSettingsMappings(store.db, [request], { canWriteScope });
+	return upsertProjectScopeSettingsMapping(store.db, { ...request, canWriteScope });
 }
 
 function storedMapping() {
@@ -144,10 +138,12 @@ const actions = [
 	"mapping",
 	"mapping batch",
 	"mapping delete",
+	"mapping resave",
 ];
 /** Allowed by the scope, but refused because the devices that receive the memory could change. */
 const pausedActions: Record<string, string> = {
 	inventory: "Project change unavailable",
+	mapping: "Space change unavailable",
 	"mapping batch": "Space change unavailable",
 	"mapping delete": "Space change unavailable",
 };
@@ -167,7 +163,7 @@ it.each(deniedCases)(
 		// Act
 		const attempt = () => mutate(action);
 		if (action === "forget") expect(attempt()).toBe(false);
-		else if (["inventory", "mapping delete"].includes(action))
+		else if (["inventory", "mapping delete", "mapping resave"].includes(action))
 			expect(attempt).toThrow("unauthorized_scope");
 		// The same answer as for a missing memory, even for the project it is already in.
 		else if (action === "project") {
@@ -195,7 +191,7 @@ it.each(
 )("resolves $action for pending '$scope' $mode scope", async ({ scope, mode, action }) => {
 	// Arrange
 	if (mode !== "local") await mapScope(store);
-	if (mode === "local" && action === "mapping delete") {
+	if (mode === "local" && ["mapping delete", "mapping resave"].includes(action)) {
 		seedEarlierProjectMapping(store.db, {
 			workspaceIdentity: "/fixture/project",
 			projectPattern: "/fixture/project",
@@ -206,9 +202,9 @@ it.each(
 	store.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(scope, memoryId);
 	// Act
 	expect(store.canMutateMemory(memoryId)).toBe(true);
+	const before = store.db.serialize();
 	const refusal = pausedActions[action];
 	if (refusal) {
-		const before = store.db.serialize();
 		expect(() => mutate(action)).toThrow(refusal);
 		expect(store.db.serialize().equals(before)).toBe(true);
 		return;
@@ -216,6 +212,7 @@ it.each(
 	const result = mutate(action);
 	// Assert
 	expect(result).toBeTruthy();
+	if (action === "mapping resave") expect(store.db.serialize().equals(before)).toBe(true);
 	if (action === "forget")
 		expect(
 			store.db.prepare("SELECT active FROM memory_items WHERE id = ?").pluck().get(memoryId),

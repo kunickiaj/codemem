@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type Database, fromJson, toJson } from "./db.js";
 import { claimLocalOrigin } from "./local-origin-claim.js";
 import { hasLocalInventoryIdentity } from "./local-project-inventory.js";
-import { REPOSITORY_IDENTITY_METADATA_KEY, repositoryIdentityFromMetadata } from "./project.js";
+import { repositoryIdentityFromMetadata } from "./project.js";
 import {
 	ProjectChangeUnavailableError,
 	ProjectMappingChangeUnavailableError,
@@ -328,34 +328,6 @@ function knownRepositoryIdentitiesForMappings(
 	mappings: ProjectScopeSettingsMapping[],
 ): Array<string | null> {
 	return mappings.flatMap((mapping) => [mapping.workspace_identity, mapping.project_pattern]);
-}
-
-function persistMappedRepositoryIdentityEvidence(
-	db: Database,
-	mappings: ProjectScopeSettingsMapping[],
-): void {
-	const identities = repositoryIdentitiesByWorkspace(db, {
-		knownRepositoryIdentities: knownRepositoryIdentitiesForMappings(mappings),
-	});
-	const rows = db
-		.prepare(
-			"SELECT id, cwd, metadata_json FROM sessions WHERE cwd IS NOT NULL AND TRIM(cwd) <> ''",
-		)
-		.all() as Array<{ id: number; cwd: string; metadata_json: string | null }>;
-	const update = db.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?");
-	for (const row of rows) {
-		const cwd = normalizeRepositoryWorkspaceIdentity(row.cwd);
-		const repositoryIdentity = cwd ? identities.get(cwd) : null;
-		if (!repositoryIdentity) continue;
-		const metadata = fromJson(row.metadata_json);
-		if (cleanProjectIdentity(repositoryIdentityFromMetadata(row.metadata_json))) {
-			continue;
-		}
-		update.run(
-			toJson({ ...metadata, [REPOSITORY_IDENTITY_METADATA_KEY]: repositoryIdentity }),
-			row.id,
-		);
-	}
 }
 
 function mergeWorktree(project: ProjectScopeInventoryProject, row: ProjectScopeCandidateRow): void {
@@ -1149,7 +1121,7 @@ type PreviewMemoryScopeRow = Pick<
 	>;
 
 function resolveSourceOwnedMemoryScope(
-	row: PreviewMemoryScopeRow | SourceOwnedMemoryScopeRow,
+	row: PreviewMemoryScopeRow,
 	mappings: ProjectScopeSettingsMapping[],
 	repositoryIdentities: ReadonlyMap<string, string>,
 	conflictsByRepository: Map<string, boolean>,
@@ -1203,61 +1175,10 @@ function sourceOwnedMemoryScopeQuery(deviceId: string) {
 	};
 }
 
-function sourceOwnedMemoryRowsForScopePropagation(
-	db: Database,
-	deviceId: string,
-): SourceOwnedMemoryScopeRow[] {
-	const source = sourceOwnedMemoryScopeQuery(deviceId);
-	return db
-		.prepare(
-			`SELECT
-				mi.id,
-				mi.import_key,
-				mi.rev,
-				mi.scope_id,
-				mi.metadata_json,
-				mi.workspace_id,
-				s.metadata_json AS session_metadata_json,
-				s.cwd,
-				s.git_branch,
-				s.git_remote,
-				s.project
-			 ${source.fromAndWhere}`,
-		)
-		.all(...source.bindings) as SourceOwnedMemoryScopeRow[];
-}
-
-function recordSourceOwnedMemoryScopeMove(
-	db: Database,
-	row: SourceOwnedMemoryScopeRow,
-	input: {
-		deviceId: string;
-		mappingId: number;
-		newScopeId: string;
-		now: string;
-		oldScopeId: string;
-		canWriteScope?: (scopeId: string | null) => boolean;
-	},
-): void {
-	assertScopeWritesAllowed([input.oldScopeId, input.newScopeId], input.canWriteScope);
-	recordOwnMemoryScopeMove(db, row, {
-		...input,
-		reason: {
-			key: "last_project_scope_mapping",
-			value: {
-				mapping_id: input.mappingId,
-				old_scope_id: input.oldScopeId,
-				new_scope_id: input.newScopeId,
-				updated_at: input.now,
-			},
-		},
-	});
-}
-
 /**
- * Refiles a memory this device wrote into another Space, as Save Space does: a delete in the old
- * Space, an upsert in the new one, and an access cleanup for the old Space's copies. `reason` is
- * kept in the memory's metadata under its key.
+ * Refiles a memory this device wrote into another Space: a delete in the old Space, an upsert in
+ * the new one, and an access cleanup for the old Space's copies. `reason` is kept in the memory's
+ * metadata under its key.
  *
  * A memory written before this device had a sync identity is claimed first, so both ops carry
  * this device's ID. Recipients that stored "local" would refuse this device's later cleanup of
@@ -1329,40 +1250,6 @@ function mappingChangeAffectsSourceOwnedMemory(
 	);
 }
 
-function changedMappingIdForScopeMove(
-	changedMappings: ProjectScopeSettingsMapping[],
-	previousResolution: ReturnType<typeof resolveProjectScope>,
-	resolution: ReturnType<typeof resolveProjectScope>,
-	fallbackMappingId: number,
-): number {
-	const selectedId = resolution.mapping?.id ?? previousResolution.mapping?.id;
-	return changedMappings.find((mapping) => mapping.id === selectedId)?.id ?? fallbackMappingId;
-}
-
-function resolveSourceOwnedMemoryMappingTransition(
-	row: SourceOwnedMemoryScopeRow,
-	oldMappings: ProjectScopeSettingsMapping[],
-	mappings: ProjectScopeSettingsMapping[],
-	repositoryIdentities: ReadonlyMap<string, string>,
-	oldConflicts: Map<string, boolean>,
-	conflicts: Map<string, boolean>,
-) {
-	return {
-		previousResolution: resolveSourceOwnedMemoryScope(
-			row,
-			oldMappings,
-			repositoryIdentities,
-			oldConflicts,
-		),
-		resolution: resolveSourceOwnedMemoryScope(row, mappings, repositoryIdentities, conflicts),
-		repositoryIdentity: repositoryIdentityForWorkspace(repositoryIdentities, {
-			cwd: row.cwd,
-			gitRemote: row.git_remote,
-			metadataJson: row.session_metadata_json,
-		}),
-	};
-}
-
 function memoryScopeBeforeMappingChange(
 	db: Database,
 	row: Pick<SourceOwnedMemoryScopeRow, "id">,
@@ -1373,85 +1260,7 @@ function memoryScopeBeforeMappingChange(
 	return scopeId;
 }
 
-function propagateProjectScopeMappingsToSourceOwnedMemories(
-	db: Database,
-	changedMappings: ProjectScopeSettingsMapping[],
-	deviceId: string | null,
-	previousMappings?: ProjectScopeSettingsMapping[],
-	canWriteScope?: (scopeId: string | null) => boolean,
-): number {
-	const firstMapping = changedMappings[0];
-	if (!deviceId || !firstMapping) return 0;
-	const mappingIds = new Set(changedMappings.map((mapping) => mapping.id));
-	const mappings = withRepositoryMappingAliases(db, listProjectScopeSettingsMappings(db));
-	const oldMappings = previousMappings
-		? withRepositoryMappingAliases(db, previousMappings)
-		: mappings;
-	const now = new Date().toISOString();
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(db, {
-		knownRepositoryIdentities: knownRepositoryIdentitiesForMappings([...oldMappings, ...mappings]),
-	});
-	const conflicts = { previous: new Map<string, boolean>(), current: new Map<string, boolean>() };
-	let moved = 0;
-	for (const row of sourceOwnedMemoryRowsForScopePropagation(db, deviceId)) {
-		const { previousResolution, resolution, repositoryIdentity } =
-			resolveSourceOwnedMemoryMappingTransition(
-				row,
-				oldMappings,
-				mappings,
-				repositoryIdentities,
-				conflicts.previous,
-				conflicts.current,
-			);
-		if (
-			!mappingChangeAffectsSourceOwnedMemory(
-				mappingIds,
-				repositoryIdentity,
-				previousResolution,
-				resolution,
-				conflicts.previous,
-				conflicts.current,
-			)
-		)
-			continue;
-		const oldScopeId = memoryScopeBeforeMappingChange(db, row, oldMappings);
-		const newScopeId = resolution.scopeId;
-		if (oldScopeId === newScopeId) continue;
-		recordSourceOwnedMemoryScopeMove(db, row, {
-			canWriteScope,
-			deviceId,
-			mappingId: changedMappingIdForScopeMove(
-				changedMappings,
-				previousResolution,
-				resolution,
-				firstMapping.id,
-			),
-			newScopeId,
-			now,
-			oldScopeId,
-		});
-		moved += 1;
-	}
-	return moved;
-}
-
-function propagateProjectScopeMappingToSourceOwnedMemories(
-	db: Database,
-	mapping: ProjectScopeSettingsMapping,
-	input: Pick<UpsertProjectScopeMappingInput, "deviceId" | "canWriteScope">,
-	previousMappings?: ProjectScopeSettingsMapping[],
-): number {
-	return propagateProjectScopeMappingsToSourceOwnedMemories(
-		db,
-		[mapping],
-		clean(input.deviceId),
-		previousMappings,
-		input.canWriteScope,
-	);
-}
-
 function sourceOwnedMemoryRowsForScopePreview(db: Database, deviceId: string) {
-	// Only this preview streams rows. Mutation propagation must materialize before writing.
 	const source = sourceOwnedMemoryScopeQuery(deviceId);
 	const rows = db.prepare(
 		`SELECT mi.id, mi.session_id, mi.scope_id, mi.workspace_id,
@@ -2996,49 +2805,23 @@ function storedMappingForRequest(
 	return { ...stored, guardrail_warnings: [] };
 }
 
-function upsertProjectScopeSettingsMappingInTransaction(
-	db: Database,
-	input: UpsertProjectScopeMappingInput,
-): ProjectScopeSettingsMapping {
-	ensureScopeBackfillScopes(db);
-	const draft = resolveProjectScopeMappingDraft(db, input);
-	assertAssignableMapping(db, draft);
-	const { existing, workspaceIdentity, projectPattern, scopeId, priority, source } = draft;
-	const now = new Date().toISOString();
-	const previousMappings = listProjectScopeSettingsMappings(db);
-	if (existing) {
-		persistMappedRepositoryIdentityEvidence(db, previousMappings);
-		db.prepare(
-			`UPDATE project_scope_mappings
-			 SET workspace_identity = ?, project_pattern = ?, scope_id = ?, priority = ?, source = ?, updated_at = ?
-			 WHERE id = ?`,
-		).run(workspaceIdentity, projectPattern, scopeId, priority, source, now, existing.id);
-		const saved = getProjectScopeSettingsMappingById(db, existing.id);
-		if (!saved) throw new Error("project_scope_mapping update returned no row");
-		propagateProjectScopeMappingToSourceOwnedMemories(db, saved, input, previousMappings);
-		return saved;
-	}
-
-	const result = db
-		.prepare(
-			`INSERT INTO project_scope_mappings(
-				workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
-			 ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		)
-		.run(workspaceIdentity, projectPattern, scopeId, priority, source, now, now);
-	const saved = getProjectScopeSettingsMappingById(db, Number(result.lastInsertRowid));
-	if (!saved) throw new Error("project_scope_mapping insert returned no row");
-	propagateProjectScopeMappingToSourceOwnedMemories(db, saved, input, previousMappings);
-	return saved;
-}
-
+/**
+ * Answers for a folder mapping that is already stored as requested, and refuses any other one.
+ *
+ * A folder's Space decides which devices receive its memories, and saving another one also moved
+ * the stored memories. No store records who was last approved to receive a memory, so nothing here
+ * can prove that a change keeps the same recipients (ADR 0011). That includes a folder's first
+ * Space, and the device's own Space, which reaches paired devices without a coordinator.
+ *
+ * Reads only. A refusal and an answer both leave mappings, memories, queued ops and policy as they
+ * are. Without `source`, the stored one is kept, so any stored value matches.
+ */
 export function upsertProjectScopeSettingsMapping(
 	db: Database,
 	input: UpsertProjectScopeMappingInput,
 ): ProjectScopeSettingsMapping {
-	return db
-		.transaction(() => upsertProjectScopeSettingsMappingInTransaction(db, input))
-		.immediate();
+	// One read snapshot, so the permission check and the comparison see the same rows.
+	return db.transaction(() => storedMappingForRequest(db, input, input.canWriteScope)).deferred();
 }
 
 /** Answers for several mappings at once. One that isn't stored as requested refuses them all. */

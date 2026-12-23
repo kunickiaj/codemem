@@ -1,9 +1,6 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-	analyzeProjectScopeMappingChangeGuardrails,
-	upsertProjectScopeSettingsMapping,
-} from "./project-scope-settings.js";
+import { analyzeProjectScopeMappingChangeGuardrails } from "./project-scope-settings.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -490,28 +487,5 @@ describe("the check before a Project changes Space", () => {
 		]);
 		expect(analysis.warnings[0]?.message).toContain("laptop and pi will receive them.");
 		expect(analysis.warnings[0]?.message).toContain("5 memories this device wrote move from Work");
-	});
-
-	it("counts the memories that saving the change then moves", async () => {
-		seedSpace("space-home", "Home", { "device-pi": "pi" });
-		await proveMemberships();
-		seedProjectMemories(4);
-		const change = {
-			deviceId: SELF,
-			workspace_identity: REMOTE,
-			project_pattern: "api",
-			scope_id: "space-home",
-		};
-
-		const counted = analyzeProjectScopeMappingChangeGuardrails(db, change).warnings[0]
-			?.access_changes?.[0]?.memory_count;
-		upsertProjectScopeSettingsMapping(db, change);
-
-		const moved = db
-			.prepare("SELECT COUNT(*) FROM memory_items WHERE scope_id = 'space-home'")
-			.pluck()
-			.get();
-		expect(counted).toBe(4);
-		expect(moved).toBe(4);
 	});
 });
