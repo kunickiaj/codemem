@@ -1,10 +1,13 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	seedEarlierMappingMove,
+	seedEarlierProjectMapping,
+} from "./earlier-project-mapping-test-fixtures.js";
 import { backfillNarrativeFromBody } from "./maintenance/backfill-narrative.js";
 import { opCopyId } from "./memory-copy-provenance.js";
 import { recordLocalCreationSnapshot } from "./memory-creation-provenance.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
-import { upsertProjectScopeSettingsMapping } from "./project-scope-settings.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
 import {
@@ -112,21 +115,28 @@ describe("after a Project moves to another scope", () => {
 		]);
 	});
 
-	function moveProject() {
-		const mapping = upsertProjectScopeSettingsMapping(db, {
-			deviceId: SOURCE,
-			workspace_identity: PROJECT_REMOTE,
-			project_pattern: "api",
-			scope_id: "scope-old",
+	/** Remaps the Project as an earlier version's save did, moving the memory with it. */
+	function remap(mappingId: number, oldScopeId: string, newScopeId: string) {
+		db.prepare("UPDATE project_scope_mappings SET scope_id = ? WHERE id = ?").run(
+			newScopeId,
+			mappingId,
+		);
+		const memoryId = db
+			.prepare("SELECT id FROM memory_items WHERE import_key = ?")
+			.pluck()
+			.get(KEY) as number;
+		seedEarlierMappingMove(db, { memoryId, mappingId, deviceId: SOURCE, oldScopeId, newScopeId });
+	}
+
+	function moveProject(): number {
+		const mappingId = seedEarlierProjectMapping(db, {
+			workspaceIdentity: PROJECT_REMOTE,
+			projectPattern: "api",
+			scopeId: "scope-old",
 		});
 		insertProjectMemory("scope-old");
-		upsertProjectScopeSettingsMapping(db, {
-			deviceId: SOURCE,
-			id: mapping.id,
-			workspace_identity: PROJECT_REMOTE,
-			project_pattern: "api",
-			scope_id: "scope-new",
-		});
+		remap(mappingId, "scope-old", "scope-new");
+		return mappingId;
 	}
 
 	it("a device authorized only in the old scope receives none of the memory's content", () => {
@@ -157,18 +167,7 @@ describe("after a Project moves to another scope", () => {
 	});
 
 	it("moving the Project back makes the original scope's ops sendable again", () => {
-		moveProject();
-		const mapping = db
-			.prepare("SELECT id FROM project_scope_mappings WHERE project_pattern = 'api'")
-			.pluck()
-			.get() as number;
-		upsertProjectScopeSettingsMapping(db, {
-			deviceId: SOURCE,
-			id: mapping,
-			workspace_identity: PROJECT_REMOTE,
-			project_pattern: "api",
-			scope_id: "scope-old",
-		});
+		remap(moveProject(), "scope-new", "scope-old");
 
 		expect(bodiesSentTo("peer-old").map((op) => op.scope_id)).toContain("scope-old");
 		expect(bodiesSentTo("peer-new")).toEqual([]);

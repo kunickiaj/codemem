@@ -1,10 +1,10 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import {
 	analyzeProjectScopeMappingChangeGuardrails,
 	analyzeProjectScopeMappingDeletionGuardrails,
 	deleteProjectScopeSettingsMapping,
-	upsertProjectScopeSettingsMapping,
 } from "./project-scope-settings.js";
 import {
 	recordTestLocalIdentity,
@@ -276,19 +276,19 @@ describe("the check before a Project changes Space counts private memories", () 
 	it("refuses to remove a Project's Space on a confirmation given before a private memory became shared", async () => {
 		seedSpace("space-home", "Home", ["device-laptop"]);
 		await refreshTestScopeRows(db);
-		const mapping = upsertProjectScopeSettingsMapping(db, {
-			workspace_identity: REMOTE,
-			project_pattern: "api",
-			scope_id: "space-home",
+		const mappingId = seedEarlierProjectMapping(db, {
+			workspaceIdentity: REMOTE,
+			projectPattern: "api",
+			scopeId: "space-home",
 		});
 		seedMemories([{ visibility: "private" }, { visibility: "private" }]);
 		db.prepare("UPDATE memory_items SET scope_id = 'space-home'").run();
-		const [warning] = analyzeProjectScopeMappingDeletionGuardrails(db, mapping.id, SELF);
+		const [warning] = analyzeProjectScopeMappingDeletionGuardrails(db, mappingId, SELF);
 		const confirmed = [warning?.confirmation_token ?? ""];
 
 		makeFirstMemoryShared();
 		const remove = () =>
-			deleteProjectScopeSettingsMapping(db, mapping.id, {
+			deleteProjectScopeSettingsMapping(db, mappingId, {
 				deviceId: SELF,
 				confirmedGuardrailTokens: confirmed,
 			});

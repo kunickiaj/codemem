@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import {
 	analyzeProjectScopeMappingDeletionGuardrails,
 	deleteProjectScopeSettingsMapping,
@@ -200,11 +201,10 @@ it.each(
 	// Arrange
 	if (mode !== "local") await mapScope(store);
 	if (mode === "local" && action === "mapping delete") {
-		upsertProjectScopeSettingsMapping(store.db, {
-			workspace_identity: "/fixture/project",
-			scope_id: "local-default",
-			deviceId: store.deviceId,
-			canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
+		seedEarlierProjectMapping(store.db, {
+			workspaceIdentity: "/fixture/project",
+			projectPattern: "/fixture/project",
+			scopeId: "local-default",
 		});
 	}
 	if (mode === "manual") useManualScope();
