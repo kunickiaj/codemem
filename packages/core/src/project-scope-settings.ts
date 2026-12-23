@@ -2785,12 +2785,13 @@ function mappingsForRequest(
 function storedMappingForRequest(
 	db: Database,
 	input: UpsertProjectScopeMappingInput,
-	canWriteScope: UpsertProjectScopeMappingInput["canWriteScope"],
+	batchCanWriteScope?: UpsertProjectScopeMappingInput["canWriteScope"],
 ): ProjectScopeSettingsMapping {
 	const mappings = readStoredMappings(db);
 	const draft = resolveProjectScopeMappingDraft(db, input, mappings);
 	assertAssignableMapping(db, draft);
-	assertScopeWritesAllowed([draft.scopeId], canWriteScope);
+	assertScopeWritesAllowed([draft.scopeId], input.canWriteScope);
+	assertScopeWritesAllowed([draft.scopeId], batchCanWriteScope);
 	const [stored, another] = mappingsForRequest(input, draft, mappings);
 	const source = clean(input.source);
 	const unchanged =
@@ -2821,14 +2822,21 @@ export function upsertProjectScopeSettingsMapping(
 	input: UpsertProjectScopeMappingInput,
 ): ProjectScopeSettingsMapping {
 	// One read snapshot, so the permission check and the comparison see the same rows.
-	return db.transaction(() => storedMappingForRequest(db, input, input.canWriteScope)).deferred();
+	return db.transaction(() => storedMappingForRequest(db, input)).deferred();
 }
 
-/** Answers for several mappings at once. One that isn't stored as requested refuses them all. */
+/**
+ * Answers for several mappings at once. One that isn't stored as requested refuses them all, and so
+ * does one that either its own `canWriteScope` or the batch's denies.
+ */
 export function upsertProjectScopeSettingsMappings(
 	db: Database,
 	inputs: UpsertProjectScopeMappingInput[],
-	options: { canWriteScope?: (scopeId: string | null) => boolean } = {},
+	options: {
+		/** Has no effect. Callers from before the refusal still pass it. */
+		deviceId?: string | null;
+		canWriteScope?: (scopeId: string | null) => boolean;
+	} = {},
 ): ProjectScopeSettingsMapping[] {
 	return db
 		.transaction(() =>
@@ -2844,7 +2852,13 @@ export function upsertProjectScopeSettingsMappings(
 export function deleteProjectScopeSettingsMapping(
 	db: Database,
 	id: number,
-	options: { canWriteScope?: (scopeId: string | null) => boolean } = {},
+	options: {
+		/** Has no effect. Callers from before the refusal still pass it. */
+		deviceId?: string | null;
+		/** Has no effect: a confirmation doesn't allow the removal. */
+		confirmedGuardrailTokens?: string[];
+		canWriteScope?: (scopeId: string | null) => boolean;
+	} = {},
 ): boolean {
 	if (!Number.isInteger(id) || id <= 0) throw new Error("id must be a positive integer");
 	const stored = getProjectScopeSettingsMappingById(db, id);

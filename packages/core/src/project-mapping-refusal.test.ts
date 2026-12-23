@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import { ProjectMappingChangeUnavailableError } from "./project-change-unavailable.js";
 import {
+	analyzeProjectScopeMappingDeletionGuardrails,
 	deleteProjectScopeSettingsMapping,
 	projectScopeMappingSavesOnlyNarrow,
 	type UpsertProjectScopeMappingInput,
@@ -204,7 +205,7 @@ describe("a request for a change", () => {
 			throw new Error("Not refused");
 		});
 		expect(new Set(refusals).size).toBe(1);
-		expect(refusals[0]).toContain("Nothing changed.");
+		expect(refusals[0]).toMatch(/No memories changed\."/);
 		expect(refusals[0]).not.toMatch(/alpha|team|clients|source-device/iu);
 	});
 
@@ -252,7 +253,63 @@ describe("removing a mapping", () => {
 	});
 });
 
+describe("a call written before changes were refused", () => {
+	const saveAll = (requests: UpsertProjectScopeMappingInput[]) =>
+		upsertProjectScopeSettingsMappings(db, requests, { deviceId: DEVICE });
+
+	it("returns a mapping that is already stored as requested", () => {
+		const id = store();
+		expect(withoutWrites(() => saveAll([forAlpha()]))).toEqual([{ id, ...STORED }]);
+	});
+
+	it.each(Object.keys(CHANGES))("is refused without a write for %s", (name) => {
+		const request = { scope_id: "team", ...CHANGES[name]?.() };
+		expectRefused(() => saveAll([request]));
+	});
+
+	it("can't remove a mapping with the confirmations that used to allow it", () => {
+		const id = store();
+		const confirmedGuardrailTokens = analyzeProjectScopeMappingDeletionGuardrails(
+			db,
+			id,
+			DEVICE,
+		).flatMap((warning) => warning.confirmation_token ?? []);
+		expect(confirmedGuardrailTokens).not.toHaveLength(0);
+		const remove = (target: number, deviceId: string | null) =>
+			deleteProjectScopeSettingsMapping(db, target, { deviceId, confirmedGuardrailTokens });
+		for (const deviceId of [DEVICE, null]) {
+			expectRefused(() => remove(id, deviceId));
+			expect(withoutWrites(() => remove(id + 1, deviceId))).toBe(false);
+		}
+	});
+});
+
 describe("a Space the device may not write to", () => {
+	it("is denied in a batch by the item's own check or by the batch's", () => {
+		const [id, local] = [
+			store(),
+			store({ workspaceIdentity: "/work/beta", scopeId: "local-default" }),
+		];
+		const allow = () => true;
+		const deny = (scopeId: string | null) => scopeId !== "team";
+		type Check = UpsertProjectScopeMappingInput["canWriteScope"];
+		const saveBoth = (item: Check, batch: Check) => {
+			const team = { id, scope_id: "team", canWriteScope: item };
+			const requests = [{ id: local, scope_id: "local-default" }, team];
+			return upsertProjectScopeSettingsMappings(db, requests, { canWriteScope: batch });
+		};
+		withoutWrites(() => {
+			for (const [item, batch] of [
+				[deny, allow],
+				[deny, undefined],
+				[allow, deny],
+				[undefined, deny],
+			])
+				expect(() => saveBoth(item, batch)).toThrow("unauthorized_scope");
+			expect(saveBoth(allow, allow).map((mapping) => mapping.id)).toEqual([local, id]);
+		});
+	});
+
 	it("is denied whether or not the mapping is stored that way", () => {
 		const id = store();
 		const canWriteScope = (scopeId: string | null) => scopeId === "local-default";
