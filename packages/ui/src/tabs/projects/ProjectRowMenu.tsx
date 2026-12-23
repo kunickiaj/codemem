@@ -53,16 +53,25 @@ export function ProjectRowMenu(props: ProjectRowMenuProps) {
 
 export function ProjectClusterMenu({
 	label,
-	onOpenSpaceAssignment,
+	onExplainSpaceChange,
 }: {
 	label: string;
-	onOpenSpaceAssignment: () => void;
+	onExplainSpaceChange: (trigger: HTMLElement) => void;
 }) {
+	const trigger = useRef<HTMLButtonElement>(null);
 	return (
 		<div className="project-row-menu">
 			<ActionMenu
-				actions={[{ label: "Space assignment for all…", onSelect: onOpenSpaceAssignment }]}
+				actions={[
+					{
+						label: "Space change unavailable…",
+						onSelect: () => trigger.current && onExplainSpaceChange(trigger.current),
+					},
+				]}
 				label={`More actions for ${label}`}
+				triggerRef={(element) => {
+					trigger.current = element;
+				}}
 			/>
 		</div>
 	);
