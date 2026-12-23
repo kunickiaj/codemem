@@ -9,7 +9,6 @@ import * as project from "./project.js";
 import {
 	analyzeProjectScopeMappingChangeGuardrails,
 	analyzeProjectScopeMappingDeletionGuardrails,
-	deleteProjectScopeSettingsMapping,
 	listProjectScopeSettingsMappings,
 } from "./project-scope-settings.js";
 import * as repositoryAliases from "./repository-mapping-aliases.js";
@@ -365,35 +364,6 @@ describe("preview transition cursor and mutation", () => {
 			rmSync(directory, { recursive: true, force: true });
 		}
 	});
-
-	it("retains eager source-row materialization for confirmed mutation propagation", () => {
-		// Arrange.
-		arrangeRepeatedSessions();
-		const warning = deletionWarning();
-		const prepare = db.prepare.bind(db);
-		let materializations = 0;
-		vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
-			const statement = prepare(sql);
-			if (sql.includes("mi.import_key") && sql.includes("session_metadata_json")) {
-				const all = statement.all.bind(statement);
-				vi.spyOn(statement, "all").mockImplementation((...args: unknown[]) => {
-					materializations++;
-					return all(...args);
-				});
-			}
-			return statement;
-		});
-
-		// Act.
-		deleteProjectScopeSettingsMapping(db, mappingId, {
-			deviceId: DEVICE,
-			confirmedGuardrailTokens: [warning.confirmation_token],
-		});
-
-		// Assert: only propagation reads the whole source corpus into an array.
-		expect(materializations).toBe(1);
-		expect(db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBeGreaterThan(0);
-	});
 });
 
 afterEach(() => {
@@ -587,76 +557,6 @@ it("hashes one cursor snapshot and invalidates the next preview after a concurre
 		db = new Database(":memory:");
 		rmSync(directory, { recursive: true, force: true });
 	}
-});
-
-it("accepts an unchanged confirmation and moves only source-owned memories", () => {
-	// Arrange.
-	const sessionId = addSession("/workspace/fixture");
-	addMemory(sessionId, 1);
-	addMemory(sessionId, 2);
-	db.prepare("UPDATE memory_items SET origin_device_id = 'peer-device' WHERE id = 2").run();
-	const warning = deletionWarning();
-
-	// Act.
-	const deleted = deleteProjectScopeSettingsMapping(db, mappingId, {
-		deviceId: DEVICE,
-		confirmedGuardrailTokens: [warning.confirmation_token],
-	});
-
-	// Assert.
-	expect(deleted).toBe(true);
-	expect(db.prepare("SELECT scope_id FROM memory_items ORDER BY id").all()).toEqual([
-		{ scope_id: LOCAL_DEFAULT_SCOPE_ID },
-		{ scope_id: "fixture-space" },
-	]);
-});
-
-it("rejects a stale confirmation without changing mappings or memories", () => {
-	// Arrange.
-	addMemory(addSession("/workspace/fixture", "{}"), 1);
-	const warning = deletionWarning();
-	db.prepare("UPDATE sessions SET metadata_json = '{\"changed\":true}'").run();
-
-	// Act.
-	const remove = () =>
-		deleteProjectScopeSettingsMapping(db, mappingId, {
-			deviceId: DEVICE,
-			confirmedGuardrailTokens: [warning.confirmation_token],
-		});
-
-	// Assert.
-	expect(remove).toThrow("guardrail_confirmation_required");
-	expect(db.prepare("SELECT scope_id FROM project_scope_mappings").pluck().get()).toBe(
-		"fixture-space",
-	);
-	expect(db.prepare("SELECT scope_id FROM memory_items").pluck().get()).toBe("fixture-space");
-	expect(db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBe(0);
-});
-
-it("rolls back a confirmed change when memory propagation fails", () => {
-	// Arrange.
-	addMemory(addSession("/workspace/fixture"), 1);
-	const warning = deletionWarning();
-	db.exec(`CREATE TRIGGER fail_replication BEFORE INSERT ON replication_ops
-	 BEGIN SELECT RAISE(ABORT, 'synthetic propagation failure'); END`);
-
-	// Act.
-	const remove = () =>
-		deleteProjectScopeSettingsMapping(db, mappingId, {
-			deviceId: DEVICE,
-			confirmedGuardrailTokens: [warning.confirmation_token],
-		});
-
-	// Assert: mapping deletion and all earlier propagation writes are atomic.
-	expect(remove).toThrow("synthetic propagation failure");
-	expect(db.prepare("SELECT scope_id FROM project_scope_mappings").pluck().get()).toBe(
-		"fixture-space",
-	);
-	expect(db.prepare("SELECT scope_id, rev FROM memory_items").get()).toEqual({
-		scope_id: "fixture-space",
-		rev: 0,
-	});
-	expect(db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBe(0);
 });
 
 it("previews a new SSH project Space assignment despite large unrelated metadata", () => {

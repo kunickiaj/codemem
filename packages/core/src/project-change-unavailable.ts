@@ -11,6 +11,17 @@ export class ProjectChangeUnavailableError extends Error {
 	}
 }
 
+/** The same refusal for the Space a folder's mapping chooses. */
+export class ProjectMappingChangeUnavailableError extends Error {
+	readonly code = "project_mapping_change_unavailable";
+	constructor() {
+		super(
+			"Space change unavailable: codemem can't confirm that the same devices would keep receiving this folder's memories. Nothing changed.",
+		);
+		this.name = "ProjectMappingChangeUnavailableError";
+	}
+}
+
 /**
  * Whether the session has exactly this Project and no memory in it, forgotten ones included, has a
  * different label. Only a null label counts as missing: some readers use a blank one as the name.
