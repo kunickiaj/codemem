@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
+import { ProjectChangeUnavailableError } from "./project-change-unavailable.js";
 import {
 	analyzeProjectScopeMappingChangeGuardrails,
 	listProjectScopeCandidates,
@@ -735,68 +736,60 @@ describe("project scope settings", () => {
 		);
 	});
 
-	it("reassigns sessions for a stable workspace identity to the corrected project", () => {
+	const INJECTION = "/Users/adam/workspace/codemem/.claude/worktrees/injection";
+
+	/** A session in the worktree with one memory from this device and one from a peer. */
+	function insertSharedWorktreeSession(project: string): void {
 		const sessionId = insertSession(db, {
-			cwd: "/Users/adam/workspace/codemem/.claude/worktrees/injection",
+			cwd: INJECTION,
 			gitBranch: null,
 			gitRemote: null,
-			project: "injection",
+			project,
 		});
-		insertMemory(db, sessionId, { originDeviceId: "source-device", project: "injection" });
+		insertMemory(db, sessionId, { originDeviceId: "source-device", project });
 		insertMemory(db, sessionId, { originDeviceId: "peer-device", project: "injection" });
+	}
 
-		const result = reassignProjectScopeInventoryProject(db, {
-			deviceId: "source-device",
-			project: "codemem",
-			workspaceIdentity: "/Users/adam/workspace/codemem/.claude/worktrees/injection",
-		});
+	it("refuses to change the project of a stable workspace identity", () => {
+		insertSharedWorktreeSession("injection");
+		const before = db.serialize();
 
-		expect(result).toMatchObject({
-			moved_memory_count: 1,
-			moved_session_count: 1,
-			previous_projects: ["injection"],
-			project: "codemem",
-		});
-		const row = db.prepare("SELECT project FROM sessions WHERE id = ?").get(sessionId) as {
-			project: string;
-		};
-		expect(row.project).toBe("codemem");
-		const memory = db
-			.prepare(
-				"SELECT id, project, rev FROM memory_items WHERE session_id = ? AND origin_device_id = 'source-device'",
-			)
-			.get(sessionId) as { id: number; project: string; rev: number };
-		expect(memory).toMatchObject({ project: "codemem", rev: 1 });
-		const peerMemory = db
-			.prepare(
-				"SELECT project, rev FROM memory_items WHERE session_id = ? AND origin_device_id = 'peer-device'",
-			)
-			.get(sessionId) as { project: string; rev: number };
-		expect(peerMemory).toMatchObject({ project: "injection", rev: 0 });
-		const op = db
-			.prepare(
-				"SELECT clock_device_id, clock_rev, device_id, payload_json FROM replication_ops WHERE entity_id = ?",
-			)
-			.get(String(memory.id)) as {
-			clock_device_id: string;
-			clock_rev: number;
-			device_id: string;
-			payload_json: string;
-		};
-		expect(op).toMatchObject({
-			clock_device_id: "source-device",
-			clock_rev: 1,
-			device_id: "source-device",
-		});
-		expect(JSON.parse(op.payload_json)).toMatchObject({ project: "codemem" });
+		expect(() =>
+			reassignProjectScopeInventoryProject(db, {
+				deviceId: "source-device",
+				project: "codemem",
+				workspaceIdentity: INJECTION,
+			}),
+		).toThrow(ProjectChangeUnavailableError);
+
+		expect(db.serialize().equals(before)).toBe(true);
+		expect(listProjectScopeInventory(db, { query: INJECTION }).projects).toEqual([
+			expect.objectContaining({ project: "injection", workspace_identity: INJECTION }),
+		]);
+	});
+
+	it("lists a project that an earlier version corrected, and accepts the name it has", () => {
+		// 0.51 renamed the session and this device's memory, and left the peer's memory as it was.
+		insertSharedWorktreeSession("codemem");
+
 		expect(listProjectScopeInventory(db, { query: "codemem" }).projects).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({
-					project: "codemem",
-					workspace_identity: "/Users/adam/workspace/codemem/.claude/worktrees/injection",
-				}),
+				expect.objectContaining({ project: "codemem", workspace_identity: INJECTION }),
 			]),
 		);
+		expect(
+			reassignProjectScopeInventoryProject(db, {
+				deviceId: "source-device",
+				project: "codemem",
+				workspaceIdentity: INJECTION,
+			}),
+		).toEqual({
+			moved_memory_count: 0,
+			moved_session_count: 0,
+			previous_projects: ["codemem"],
+			project: "codemem",
+			workspace_identity: INJECTION,
+		});
 	});
 
 	it("requires a current device id before reassigning a project", () => {
@@ -817,37 +810,20 @@ describe("project scope settings", () => {
 		).toThrow("device_id must be a non-empty string");
 	});
 
-	it("reassigns local sessions without memory rows", () => {
-		const sessionId = insertSession(db, {
-			cwd: "/Users/adam/workspace/codemem/.claude/worktrees/injection",
-			gitBranch: null,
-			gitRemote: null,
-			project: "injection",
-		});
+	it("refuses to change the project of local sessions without memory rows", () => {
+		insertSession(db, { cwd: INJECTION, gitBranch: null, gitRemote: null, project: "injection" });
+		const before = db.serialize();
 
-		const result = reassignProjectScopeInventoryProject(db, {
-			deviceId: "source-device",
-			project: "codemem",
-			workspaceIdentity: "/Users/adam/workspace/codemem/.claude/worktrees/injection",
-		});
+		// Their name files later captures, so changing it changes who would receive those.
+		expect(() =>
+			reassignProjectScopeInventoryProject(db, {
+				deviceId: "source-device",
+				project: "codemem",
+				workspaceIdentity: INJECTION,
+			}),
+		).toThrow(ProjectChangeUnavailableError);
 
-		expect(result).toMatchObject({
-			moved_memory_count: 0,
-			moved_session_count: 1,
-			previous_projects: ["injection"],
-			project: "codemem",
-		});
-		expect(
-			(
-				db.prepare("SELECT project FROM sessions WHERE id = ?").get(sessionId) as {
-					project: string;
-				}
-			).project,
-		).toBe("codemem");
-		expect(
-			(db.prepare("SELECT COUNT(*) AS count FROM replication_ops").get() as { count: number })
-				.count,
-		).toBe(0);
+		expect(db.serialize().equals(before)).toBe(true);
 	});
 
 	it("does not reassign peer-owned-only project rows", () => {
@@ -2197,7 +2173,7 @@ describe("historical repository scope propagation", () => {
 });
 
 describe("historical repository project reassignment", () => {
-	it("renames inferred cwd-only members", () => {
+	it("checks the names of inferred cwd-only members", () => {
 		const db = new Database(":memory:");
 		try {
 			initTestSchema(db);
@@ -2228,23 +2204,22 @@ describe("historical repository project reassignment", () => {
 				project: "old-name",
 			});
 
-			expect(
+			const request = (project: string) =>
 				reassignProjectScopeInventoryProject(db, {
 					deviceId: "source-device",
-					project: "new-name",
+					project,
 					workspaceIdentity: repositoryIdentity,
-				}),
-			).toMatchObject({
-				moved_memory_count: 2,
-				moved_session_count: 2,
-				previous_projects: ["old-name"],
-			});
-			expect(db.prepare("SELECT DISTINCT project FROM sessions").pluck().all()).toEqual([
-				"new-name",
-			]);
-			expect(db.prepare("SELECT DISTINCT project FROM memory_items").pluck().all()).toEqual([
-				"new-name",
-			]);
+				});
+			expect(request("old-name")).toMatchObject({ previous_projects: ["old-name"] });
+			expect(() => request("new-name")).toThrow(ProjectChangeUnavailableError);
+			// With the identified session renamed, only the cwd-only one still has the old name.
+			db.prepare("UPDATE sessions SET project = 'new-name' WHERE id = ?").run(discoveredSession);
+			db.prepare("UPDATE memory_items SET project = 'new-name' WHERE session_id = ?").run(
+				discoveredSession,
+			);
+			const before = db.serialize();
+			expect(() => request("new-name")).toThrow(ProjectChangeUnavailableError);
+			expect(db.serialize().equals(before)).toBe(true);
 		} finally {
 			db.close();
 		}

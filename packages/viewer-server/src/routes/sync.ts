@@ -4,6 +4,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import type {
 	CoordinatorBootstrapGrantVerification,
@@ -51,6 +52,7 @@ import {
 	analyzeProjectScopeMappingChangesGuardrails,
 	analyzeProjectScopeMappingDeletionGuardrails,
 	applyPeerReplicationOps,
+	assertLocalCaptureAdoptionActors,
 	buildAuthHeaders,
 	buildBaseUrl,
 	buildDirectPeerAuthHeaders,
@@ -107,6 +109,7 @@ import {
 	createCoordinatorReciprocalApproval,
 	createProjectReaders,
 	DEFAULT_TIME_WINDOW_S,
+	DeviceIdentityError,
 	decodeInviteForImport,
 	decodeInvitePayload,
 	defaultSpaceScopeIdForGroup,
@@ -153,6 +156,8 @@ import {
 	listRecipientPolicyIntent,
 	listSharingDomainSettingsScopes,
 	loadMemorySnapshotPageForPeer,
+	loadPrivateKey,
+	loadPrivateKeyKeychain,
 	loadPublicKey,
 	loadReplicationOpsForPeer,
 	loadRuntimeSigningPublicKey,
@@ -222,6 +227,7 @@ import {
 	repositoryIdentitiesByWorkspace,
 	repositoryIdentityForWorkspace,
 	requestJson,
+	resolveKeyPaths,
 	resolveRecipientPolicyReview,
 	resolveRecipientPolicyReviewBulk,
 	resolveVisibleScopeIds,
@@ -242,6 +248,7 @@ import {
 	TRANSFER_PAUSED_ERROR,
 	TRANSFER_PAUSED_STATUS,
 	TransferPausedError,
+	tableExists,
 	teamIdsForBindingRead,
 	teamInvitationGroup,
 	transitionedTransferAllowed,
@@ -7322,13 +7329,115 @@ function deleteProjectMappingAndWakePolicies(
  */
 function reassignProjectInventoryForUser(
 	store: MemoryStore,
-	input: { deviceId: string; project: string; workspaceIdentity: string },
+	input: { project: string; workspaceIdentity: string },
 ) {
-	store.adoptEnsuredDeviceIdentity(input.deviceId);
-	return reassignProjectScopeInventoryProject(store.db, {
-		...input,
-		canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
-	});
+	// First, so that a switched Identity's denial doesn't depend on which Project it names.
+	store.assertLocalIdentityCurrent();
+	const device = inventoryReassignmentDevice(store);
+	try {
+		const result = reassignProjectScopeInventoryProject(store.db, { ...input, ...device });
+		assertOneCurrentIdentity(store);
+		return result;
+	} catch (error) {
+		// Earlier denials keep their answers. A refusal is an answer about names, like a result.
+		if (isProjectChangeUnavailable(error)) assertOneCurrentIdentity(store);
+		throw error;
+	}
+}
+
+function isProjectChangeUnavailable(error: unknown): error is Error {
+	return error instanceof Error && "code" in error && error.code === "project_change_unavailable";
+}
+
+/** Denies an answer when the device it was checked for may not be the one this process runs as. */
+function assertOneCurrentIdentity(store: MemoryStore): void {
+	store.assertLocalIdentityCurrent();
+	if (store.deviceId !== "local") {
+		requireExistingDeviceIdentity(store);
+	} else if (storedDeviceIds(store).length > 1) {
+		throw new DeviceIdentityUnavailableError("device_identity_ambiguous");
+	}
+}
+
+function storedDeviceIds(store: MemoryStore): string[] {
+	return store.db.prepare("SELECT device_id FROM sync_device LIMIT 2").pluck().all() as string[];
+}
+
+/**
+ * The device a reassignment is checked for, and the Spaces it may write. This reads the stored
+ * identity and never creates, repairs or adopts one, but denies what enrolling and adopting it
+ * would deny. A store opened before enrollment still runs as the placeholder device, so its Spaces
+ * are checked for the enrolled device and the key this store holds for it.
+ */
+function inventoryReassignmentDevice(store: MemoryStore) {
+	const [enrolled, another] = storedDeviceIds(store);
+	const deviceId = enrolled ?? store.deviceId;
+	if (enrolled && !another) assertEnrolledKeyMatches(store, enrolled);
+	if (store.deviceId === "local") assertIdentityAdoptable(store, deviceId);
+	if (!enrolled || store.deviceId !== "local") {
+		return { deviceId, canWriteScope: (scopeId: string | null) => store.isScopeWritable(scopeId) };
+	}
+	const keyContext = store.scopeResolutionDeviceContext(deviceId);
+	return {
+		deviceId,
+		canWriteScope: (scopeId: string | null) =>
+			resolveVisibleScopeIds(store.db, deviceId, keyContext).includes(scopeId ?? ""),
+	};
+}
+
+/** The denials ensureDeviceIdentity gives for a stored identity, without its repairs. */
+function assertEnrolledKeyMatches(store: MemoryStore, deviceId: string): void {
+	const keysDir = syncKeysDir();
+	if (loadRuntimeSigningPublicKey(store.db, { deviceId, keysDir })) return;
+	// Without a database path, this returns a usable key whether or not it is the stored device's.
+	if (loadPrivateKey(keysDir, undefined, deviceId)) {
+		throw new DeviceIdentityError(
+			"device_identity_key_mismatch",
+			"the restored private key does not match the peer identity stored in the database",
+		);
+	}
+	const usesKeychain = process.env.CODEMEM_SYNC_KEY_STORE?.toLowerCase() === "keychain";
+	const inKeychain = usesKeychain && loadPrivateKeyKeychain(deviceId) !== null;
+	if (inKeychain || existsSync(resolveKeyPaths(keysDir)[0])) {
+		throw new DeviceIdentityError(
+			"device_identity_private_key_invalid",
+			"the restored private key is unreadable or unsupported; restore the original Ed25519 key material",
+		);
+	}
+	throw new DeviceIdentityError(
+		"device_identity_private_key_missing",
+		"the database contains an existing peer identity but its private key is unavailable; restore the original key material with the database",
+	);
+}
+
+/** The conflicts adoptEnsuredDeviceIdentity denies when a store runs as the placeholder device. */
+function assertIdentityAdoptable(store: MemoryStore, deviceId: string): void {
+	assertLocalCaptureAdoptionActors(store.db, deviceId, store.actorId);
+	// The first capture creates the table.
+	if (!tableExists(store.db, "memory_local_capture_adoption")) return;
+	const adoptedByAnother = store.db
+		.prepare(
+			`SELECT 1 FROM memory_local_capture_adoption AS adoption WHERE NOT EXISTS (
+				SELECT 1 FROM sync_device AS device
+				WHERE device.device_id = adoption.device_id
+				  AND device.public_key = adoption.public_key
+				  AND device.fingerprint = adoption.fingerprint
+			 )`,
+		)
+		.get();
+	if (adoptedByAnother) throw new Error("memory_local_capture_adoption_conflict");
+}
+
+/** Earlier Projects pages display only the error field, so it holds the reason. */
+function inventoryReassignmentFailure(c: Context, error: unknown) {
+	if (error instanceof DeviceIdentityUnavailableError) {
+		return c.json({ error: DEVICE_IDENTITY_UNAVAILABLE[error.code], code: error.code }, 409);
+	}
+	const message = error instanceof Error ? error.message : String(error);
+	if (isProjectChangeUnavailable(error)) {
+		return c.json({ error: message, code: "project_change_unavailable" }, 409);
+	}
+	return c.json({ error: message }, message.includes("not found") ? 404 : 400);
 }
 
 function pendingCaptureActorMutationFailure(store: MemoryStore) {
@@ -9176,16 +9285,10 @@ export function syncRoutes(
 		try {
 			const workspaceIdentity = optionalViewerStrictString(body, "workspace_identity") ?? "";
 			const project = optionalViewerStrictString(body, "project") ?? "";
-			const [deviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
-			const result = reassignProjectInventoryForUser(store, {
-				deviceId,
-				project,
-				workspaceIdentity,
-			});
+			const result = reassignProjectInventoryForUser(store, { project, workspaceIdentity });
 			return c.json({ ok: true, ...result });
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			return c.json({ error: message }, message.includes("not found") ? 404 : 400);
+			return inventoryReassignmentFailure(c, error);
 		}
 	});
 

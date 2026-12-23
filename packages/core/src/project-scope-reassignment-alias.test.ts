@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { expect, it } from "vitest";
+import { ProjectChangeUnavailableError } from "./project-change-unavailable.js";
 import { reassignProjectScopeInventoryProject } from "./project-scope-settings.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -42,7 +43,7 @@ function insertMemory(db: InstanceType<typeof Database>, sessionId: number, proj
 	);
 }
 
-it("reassigns a pre-upgrade cwd session inferred from repository evidence", () => {
+it("checks the name of a pre-upgrade cwd session inferred from repository evidence", () => {
 	const db = new Database(":memory:");
 	initTestSchema(db);
 	try {
@@ -54,18 +55,24 @@ it("reassigns a pre-upgrade cwd session inferred from repository evidence", () =
 			repositoryIdentity: REPOSITORY_B,
 		});
 
-		const result = reassignProjectScopeInventoryProject(db, {
-			deviceId: "source-device",
-			project: "service-renamed",
-			workspaceIdentity: REPOSITORY_B,
-		});
+		const requestIdentifiedName = () =>
+			reassignProjectScopeInventoryProject(db, {
+				deviceId: "source-device",
+				project: "service",
+				workspaceIdentity: REPOSITORY_B,
+			});
 
-		expect(result).toMatchObject({ moved_memory_count: 1, moved_session_count: 2 });
+		// The identified session has the name, so only the inferred one can cause the refusal.
+		expect(requestIdentifiedName).toThrow(ProjectChangeUnavailableError);
 		expect(
 			db
 				.prepare("SELECT project FROM sessions WHERE id IN (?, ?) ORDER BY id")
 				.all(legacySession, identifiedSession),
-		).toEqual([{ project: "service-renamed" }, { project: "service-renamed" }]);
+		).toEqual([{ project: "legacy-service" }, { project: "service" }]);
+		// As an earlier version left both sessions after it renamed them together.
+		db.prepare("UPDATE sessions SET project = 'service'").run();
+		db.prepare("UPDATE memory_items SET project = 'service'").run();
+		expect(requestIdentifiedName()).toMatchObject({ project: "service", moved_session_count: 0 });
 	} finally {
 		db.close();
 	}
@@ -85,17 +92,18 @@ it("does not override an explicit historical remote with cwd inference", () => {
 
 		const result = reassignProjectScopeInventoryProject(db, {
 			deviceId: "source-device",
-			project: "current-renamed",
+			project: "current",
 			workspaceIdentity: REPOSITORY_B,
 		});
 
-		expect(result).toMatchObject({ moved_memory_count: 0, moved_session_count: 1 });
+		// The old remote's session has another name, so including it would refuse the request.
+		expect(result).toMatchObject({ moved_memory_count: 0, moved_session_count: 0 });
 		expect(db.prepare("SELECT project FROM sessions WHERE id = ?").pluck().get(oldSession)).toBe(
 			"old",
 		);
 		expect(
 			db.prepare("SELECT project FROM sessions WHERE id = ?").pluck().get(currentSession),
-		).toBe("current-renamed");
+		).toBe("current");
 	} finally {
 		db.close();
 	}

@@ -172,6 +172,7 @@ it.each(deniedCases)(
 		// Act
 		const attempt = () => mutate(action);
 		if (action === "forget") expect(attempt()).toBe(false);
+		else if (action === "inventory") expect(attempt).toThrow("unauthorized_scope");
 		// The same answer as for a missing memory, even for the project it is already in.
 		else if (action === "project") {
 			expect(attempt).toThrow("memory not found");
@@ -195,7 +196,7 @@ it.each(
 	pendingCases.flatMap((pending) =>
 		actions.filter((action) => action !== "project").map((action) => ({ ...pending, action })),
 	),
-)("allows $action for pending '$scope' $mode scope", async ({ scope, mode, action }) => {
+)("resolves $action for pending '$scope' $mode scope", async ({ scope, mode, action }) => {
 	// Arrange
 	if (mode !== "local") await mapScope(store);
 	if (mode === "local" && action === "mapping delete") {
@@ -210,6 +211,13 @@ it.each(
 	store.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(scope, memoryId);
 	// Act
 	expect(store.canMutateMemory(memoryId)).toBe(true);
+	if (action === "inventory") {
+		// The scope allows the write, but a new Project name is refused without stamping the scope.
+		const before = store.db.serialize();
+		expect(() => mutate(action)).toThrow("Project change unavailable");
+		expect(store.db.serialize().equals(before)).toBe(true);
+		return;
+	}
 	const result = mutate(action);
 	// Assert
 	expect(result).toBeTruthy();
@@ -223,10 +231,6 @@ it.each(
 		expect(
 			store.db.prepare("SELECT visibility FROM memory_items WHERE id = ?").pluck().get(memoryId),
 		).toBe("private");
-	if (action === "inventory")
-		expect(
-			store.db.prepare("SELECT project FROM sessions WHERE id = ?").pluck().get(sessionId),
-		).toBe("renamed");
 });
 
 it.each(pendingCases)(
