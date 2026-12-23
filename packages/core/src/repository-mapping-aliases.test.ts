@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "./db.js";
+import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
 	analyzeProjectScopeMappingChangeGuardrails,
@@ -635,39 +636,22 @@ function expectDeleteLocalOverrideRequiresConfirmation(store: MemoryStore, tmpDi
 			confirmation_token: expect.any(String),
 		}),
 	]);
-	expect(() =>
-		deleteProjectScopeSettingsMapping(store.db, id, { deviceId: store.deviceId }),
-	).toThrow("guardrail_confirmation_required");
-	expect(
-		store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-	).toBe("local-default");
 	store.remember(sessionId, "discovery", "new Local memory", "new Local memory");
-	expect(() =>
-		deleteProjectScopeSettingsMapping(store.db, id, {
-			deviceId: store.deviceId,
-			confirmedGuardrailTokens: [warnings[0]?.confirmation_token ?? ""],
-		}),
-	).toThrow("guardrail_confirmation_required");
 	const refreshedWarnings = analyzeProjectScopeMappingDeletionGuardrails(
 		store.db,
 		id,
 		store.deviceId,
 	);
 	expect(refreshedWarnings[0]?.confirmation_token).not.toBe(warnings[0]?.confirmation_token);
-	expect(
-		deleteProjectScopeSettingsMapping(store.db, id, {
-			deviceId: store.deviceId,
-			confirmedGuardrailTokens: [refreshedWarnings[0]?.confirmation_token ?? ""],
-		}),
-	).toBe(true);
+	expect(() => deleteProjectScopeSettingsMapping(store.db, id)).toThrow("Space change unavailable");
 	expect(
 		store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-	).toBe("delete-fallback-shared");
+	).toBe("local-default");
 }
 
 function expectMappedRepositorySeedsCandidateDiscovery(store: MemoryStore, tmpDir: string): void {
 	const remote = "https://example.test/acme/mapping-seeded-candidate.git";
-	const { mainRepo, worktree } = createLinkedWorktree(tmpDir, "mapping-seeded-candidate", remote);
+	const { mainRepo } = createLinkedWorktree(tmpDir, "mapping-seeded-candidate", remote);
 	insertScope(store, "mapping-seeded-candidate");
 	insertMapping(store, remote, "mapping-seeded-candidate");
 	const sessionId = Number(
@@ -708,38 +692,6 @@ function expectMappedRepositorySeedsCandidateDiscovery(store: MemoryStore, tmpDi
 	expect(
 		store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
 	).toBe("mapping-seeded-candidate");
-	const mappingId = Number(
-		store.db
-			.prepare("SELECT id FROM project_scope_mappings WHERE scope_id = ?")
-			.pluck()
-			.get("mapping-seeded-candidate"),
-	);
-	const deletionWarnings = analyzeProjectScopeMappingDeletionGuardrails(
-		store.db,
-		mappingId,
-		store.deviceId,
-	);
-	expect(
-		deleteProjectScopeSettingsMapping(store.db, mappingId, {
-			deviceId: store.deviceId,
-			confirmedGuardrailTokens: deletionWarnings.map((warning) => warning.confirmation_token ?? ""),
-		}),
-	).toBe(true);
-	expect(
-		store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-	).toBe("local-default");
-	insertScope(store, "mapping-seeded-conflict");
-	insertPatternMapping(store, mainRepo, "mapping-seeded-candidate");
-	insertPatternMapping(store, worktree, "mapping-seeded-conflict");
-	const worktreeSessionId = Number(
-		store.db
-			.prepare(
-				"INSERT INTO sessions(started_at, cwd, project, metadata_json) VALUES (?, ?, ?, '{}')",
-			)
-			.run("2026-09-25T00:00:00.000Z", worktree, "mapping-seeded-candidate").lastInsertRowid,
-	);
-	expect(resolveSessionScopeId(store.db, { sessionId })).toBe("local-default");
-	expect(resolveSessionScopeId(store.db, { sessionId: worktreeSessionId })).toBe("local-default");
 }
 
 function expectDiscoveredSiblingDraftRequiresConflictConfirmation(
@@ -1034,7 +986,7 @@ function expectMovingSoleRepositoryMappingPreservesEvidence(
 	}
 }
 
-function expectDeleteConflictPropagation(store: MemoryStore, tmpDir: string): void {
+function expectDeleteClearingConflictWarns(store: MemoryStore, tmpDir: string): void {
 	const { mainRepo, worktree } = createLinkedWorktree(
 		tmpDir,
 		"delete-conflict",
@@ -1042,38 +994,25 @@ function expectDeleteConflictPropagation(store: MemoryStore, tmpDir: string): vo
 	);
 	insertScope(store, "delete-a");
 	insertScope(store, "delete-b");
-	const memoryIds = [mainRepo, worktree].map((cwd, index) =>
+	for (const cwd of [mainRepo, worktree])
 		store.remember(
 			store.startSession({ cwd, project: "delete-conflict" }),
 			"discovery",
-			`delete ${index}`,
-			`delete ${index}`,
-		),
-	);
+			`delete ${cwd}`,
+			`delete ${cwd}`,
+		);
 	insertMapping(store, mainRepo, "delete-a");
-	const conflicting = upsertProjectScopeSettingsMapping(store.db, {
-		deviceId: store.deviceId,
-		workspace_identity: worktree,
-		project_pattern: worktree,
-		scope_id: "delete-b",
+	const conflictingId = seedEarlierProjectMapping(store.db, {
+		workspaceIdentity: worktree,
+		projectPattern: worktree,
+		scopeId: "delete-b",
 	});
 	const warnings = analyzeProjectScopeMappingDeletionGuardrails(
 		store.db,
-		conflicting.id,
+		conflictingId,
 		store.deviceId,
 	);
 	expect(warnings.some((warning) => warning.code === "scope_reassignment_old_copies")).toBe(true);
-	expect(
-		deleteProjectScopeSettingsMapping(store.db, conflicting.id, {
-			deviceId: store.deviceId,
-			confirmedGuardrailTokens: warnings.map((warning) => warning.confirmation_token ?? ""),
-		}),
-	).toBe(true);
-	for (const memoryId of memoryIds) {
-		expect(
-			store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-		).toBe("delete-a");
-	}
 }
 
 function expectEquivalentRepositoryIdentityConflict(store: MemoryStore): void {
@@ -1759,7 +1698,7 @@ describe("repository mapping aliases", () => {
 		expectBulkSimulationPreservesNormalizedDuplicates(store);
 		expectBulkNormalizedLookupMatchesPersistence(store);
 		expectDeleteLocalOverrideRequiresConfirmation(store, tmpDir);
-		expectDeleteConflictPropagation(store, tmpDir);
+		expectDeleteClearingConflictWarns(store, tmpDir);
 		expectMappedRepositorySeedsCandidateDiscovery(store, tmpDir);
 		expectDiscoveredSiblingDraftRequiresConflictConfirmation(store, tmpDir);
 		expectPatternOnlyRepositorySeedFailsClosed(store, tmpDir);

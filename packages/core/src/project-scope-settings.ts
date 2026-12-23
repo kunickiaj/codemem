@@ -3,7 +3,10 @@ import { type Database, fromJson, toJson } from "./db.js";
 import { claimLocalOrigin } from "./local-origin-claim.js";
 import { hasLocalInventoryIdentity } from "./local-project-inventory.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY, repositoryIdentityFromMetadata } from "./project.js";
-import { ProjectChangeUnavailableError } from "./project-change-unavailable.js";
+import {
+	ProjectChangeUnavailableError,
+	ProjectMappingChangeUnavailableError,
+} from "./project-change-unavailable.js";
 import { cleanProjectIdentity, isMalformedProjectIdentity } from "./project-identity.js";
 import { projectInventoryGroupKeys, projectInventoryNameKey } from "./project-inventory-groups.js";
 import { receivedProjectOriginSql } from "./project-inventory-index.js";
@@ -3021,41 +3024,18 @@ export function upsertProjectScopeSettingsMappings(
 		.immediate();
 }
 
+/**
+ * Refuses to remove a stored mapping, and answers false when there is none. Without its mapping, a
+ * folder takes the Space of a broader one or the device's own, so its recipients can change too.
+ */
 export function deleteProjectScopeSettingsMapping(
 	db: Database,
 	id: number,
-	options: {
-		deviceId?: string | null;
-		confirmedGuardrailTokens?: string[];
-		canWriteScope?: (scopeId: string | null) => boolean;
-	} = {},
+	options: { canWriteScope?: (scopeId: string | null) => boolean } = {},
 ): boolean {
 	if (!Number.isInteger(id) || id <= 0) throw new Error("id must be a positive integer");
-	return db
-		.transaction(() => {
-			const mapping = getProjectScopeSettingsMappingById(db, id);
-			if (!mapping) return false;
-			const warnings = analyzeProjectScopeMappingDeletionGuardrails(
-				db,
-				id,
-				clean(options.deviceId),
-			);
-			const confirmed = new Set(options.confirmedGuardrailTokens ?? []);
-			if (
-				warnings.some(
-					(warning) => !warning.confirmation_token || !confirmed.has(warning.confirmation_token),
-				)
-			) {
-				throw new Error("guardrail_confirmation_required");
-			}
-			const previousMappings = listProjectScopeSettingsMappings(db);
-			persistMappedRepositoryIdentityEvidence(db, previousMappings);
-			const result = db.prepare("DELETE FROM project_scope_mappings WHERE id = ?").run(id);
-			const deleted = Number(result.changes ?? 0) > 0;
-			if (deleted) {
-				propagateProjectScopeMappingToSourceOwnedMemories(db, mapping, options, previousMappings);
-			}
-			return deleted;
-		})
-		.immediate();
+	const stored = getProjectScopeSettingsMappingById(db, id);
+	if (!stored) return false;
+	assertScopeWritesAllowed([stored.scope_id], options.canWriteScope);
+	throw new ProjectMappingChangeUnavailableError();
 }

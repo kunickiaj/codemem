@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import {
-	analyzeProjectScopeMappingDeletionGuardrails,
 	deleteProjectScopeSettingsMapping,
 	reassignProjectScopeInventoryProject,
 	upsertProjectScopeSettingsMapping,
@@ -112,40 +111,30 @@ function mutate(action: string) {
 			project: "renamed",
 			canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
 		});
-	if (action === "mapping delete") {
-		return store.db
-			.transaction(() => {
-				const id = store.db
-					.prepare("SELECT id FROM project_scope_mappings LIMIT 1")
-					.pluck()
-					.get() as number | undefined;
-				if (!id) throw new Error("Test fixture missing project scope mapping");
-				const warnings = analyzeProjectScopeMappingDeletionGuardrails(store.db, id, store.deviceId);
-				return deleteProjectScopeSettingsMapping(store.db, id, {
-					deviceId: store.deviceId,
-					confirmedGuardrailTokens: warnings.flatMap((warning) =>
-						warning.confirmation_token ? [warning.confirmation_token] : [],
-					),
-					canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
-				});
-			})
-			.immediate();
-	}
+	const canWriteScope = (scopeId: string | null) => store.isScopeWritable(scopeId);
+	if (action === "mapping delete")
+		return deleteProjectScopeSettingsMapping(store.db, storedMapping().id, { canWriteScope });
 	if (action === "mapping batch")
 		return upsertProjectScopeSettingsMappings(
 			store.db,
 			[{ workspace_identity: "/fixture/project", scope_id: "local-default" }],
 			{
 				deviceId: store.deviceId,
-				canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
+				canWriteScope,
 			},
 		);
 	return upsertProjectScopeSettingsMapping(store.db, {
 		workspace_identity: "/fixture/project",
 		scope_id: "local-default",
 		deviceId: store.deviceId,
-		canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
+		canWriteScope,
 	});
+}
+
+function storedMapping() {
+	const row = store.db.prepare("SELECT id, scope_id FROM project_scope_mappings LIMIT 1").get();
+	if (!row) throw new Error("Test fixture missing project scope mapping");
+	return row as { id: number; scope_id: string };
 }
 
 const actions = [
@@ -157,6 +146,11 @@ const actions = [
 	"mapping batch",
 	"mapping delete",
 ];
+/** Allowed by the scope, but refused because the devices that receive the memory could change. */
+const pausedActions: Record<string, string> = {
+	inventory: "Project change unavailable",
+	"mapping delete": "Space change unavailable",
+};
 const deniedCases = [null, "", "  "].flatMap((scope) =>
 	["missing proof", "revoked", "wrong key"].flatMap((failure) =>
 		actions.map((action) => ({ scope, failure, action })),
@@ -173,7 +167,8 @@ it.each(deniedCases)(
 		// Act
 		const attempt = () => mutate(action);
 		if (action === "forget") expect(attempt()).toBe(false);
-		else if (action === "inventory") expect(attempt).toThrow("unauthorized_scope");
+		else if (["inventory", "mapping delete"].includes(action))
+			expect(attempt).toThrow("unauthorized_scope");
 		// The same answer as for a missing memory, even for the project it is already in.
 		else if (action === "project") {
 			expect(attempt).toThrow("memory not found");
@@ -211,18 +206,16 @@ it.each(
 	store.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(scope, memoryId);
 	// Act
 	expect(store.canMutateMemory(memoryId)).toBe(true);
-	if (action === "inventory") {
-		// The scope allows the write, but a new Project name is refused without stamping the scope.
+	const refusal = pausedActions[action];
+	if (refusal) {
 		const before = store.db.serialize();
-		expect(() => mutate(action)).toThrow("Project change unavailable");
+		expect(() => mutate(action)).toThrow(refusal);
 		expect(store.db.serialize().equals(before)).toBe(true);
 		return;
 	}
 	const result = mutate(action);
 	// Assert
 	expect(result).toBeTruthy();
-	if (action === "mapping delete")
-		expect(store.db.prepare("SELECT id FROM project_scope_mappings LIMIT 1").get()).toBeUndefined();
 	if (action === "forget")
 		expect(
 			store.db.prepare("SELECT active FROM memory_items WHERE id = ?").pluck().get(memoryId),

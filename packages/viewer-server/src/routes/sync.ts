@@ -50,7 +50,6 @@ import {
 	addSyncScopeToBoundary,
 	analyzeProjectScopeMappingChangeGuardrails,
 	analyzeProjectScopeMappingChangesGuardrails,
-	analyzeProjectScopeMappingDeletionGuardrails,
 	applyPeerReplicationOps,
 	assertLocalCaptureAdoptionActors,
 	buildAuthHeaders,
@@ -7039,44 +7038,6 @@ function serializeProjectScopeInventory(
 	};
 }
 
-async function deleteProjectScopeMappingRoute(c: Context, store: MemoryStore) {
-	const id = Number(c.req.param("id"));
-	let releasePublicationMutation: (() => void) | undefined;
-	try {
-		const body = c.req.header("content-type")?.includes("application/json")
-			? await parseViewerJsonBody(c)
-			: {};
-		if (!body) return c.json({ error: "invalid json" }, 400);
-		const confirmedGuardrailTokens = optionalViewerStringList(body, "confirmed_guardrail_tokens");
-		releasePublicationMutation = await claimRecipientPolicyPublicationMutation(store.db);
-		const deviceId = requireExistingDeviceIdentity(store);
-		const warnings = analyzeProjectScopeMappingDeletionGuardrails(store.db, id, deviceId);
-		const missing = missingGuardrailConfirmations(warnings, confirmedGuardrailTokens);
-		if (missing.length > 0) {
-			return c.json(
-				{
-					error: "guardrail_confirmation_required",
-					required_guardrails: [...new Set(missing.map((warning) => warning.code))],
-					required_guardrail_tokens: missing.map((warning) => warning.confirmation_token),
-					guardrail_warnings: warnings,
-				},
-				409,
-			);
-		}
-		const deleted = deleteProjectMappingAndWakePolicies(
-			store,
-			deviceId,
-			id,
-			confirmedGuardrailTokens,
-		);
-		return c.json({ ok: true, deleted });
-	} catch (error) {
-		return mappingChangeError(c, error);
-	} finally {
-		releasePublicationMutation?.();
-	}
-}
-
 function projectSharingByRepository(
 	store: MemoryStore,
 	operations: Awaited<ReturnType<typeof shareOperationReadModels>>,
@@ -7288,36 +7249,24 @@ function saveProjectMappingsAndWakePolicies(
 		.immediate();
 }
 
-function deleteProjectMappingAndWakePolicies(
-	store: MemoryStore,
-	deviceId: string,
-	mappingId: number,
-	confirmedGuardrailTokens: string[],
-): boolean {
-	return store.db
-		.transaction(() => {
-			requireAdminWhenGated();
-			const before = policyWakeMappings(store);
-			const removed = before.find((mapping) => mapping.id === mappingId);
-			const deleted = deleteProjectScopeSettingsMapping(store.db, mappingId, {
-				deviceId,
-				confirmedGuardrailTokens,
-				canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
-			});
-			if (deleted && removed) {
-				const changedScopeIds = new Set([removed.scope_id]);
-				wakeRecipientPolicyProjects(
-					store,
-					[
-						...mappedProjectsInScopes(before, changedScopeIds),
-						...mappedProjectsInScopes(policyWakeMappings(store), changedScopeIds),
-					],
-					new Date().toISOString(),
-				);
-			}
-			return deleted;
-		})
-		.immediate();
+/** Answers that a mapping is already gone. Removing a stored one is refused. */
+async function deleteProjectMappingRoute(c: Context, store: MemoryStore) {
+	try {
+		const isJson = c.req.header("content-type")?.includes("application/json");
+		if (isJson && !(await parseViewerJsonBody(c))) return c.json({ error: "invalid json" }, 400);
+		requireExistingDeviceIdentity(store);
+		const deleted = store.db
+			.transaction(() => {
+				requireAdminWhenGated();
+				return deleteProjectScopeSettingsMapping(store.db, Number(c.req.param("id")), {
+					canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
+				});
+			})
+			.deferred();
+		return c.json({ ok: true, deleted });
+	} catch (error) {
+		return mappingChangeError(c, error);
+	}
 }
 
 /**
@@ -7987,6 +7936,17 @@ function accessRefusalOr(c: Context, message: string, status: 400 | 404) {
 	return c.json({ error: message }, status);
 }
 
+function isMappingChangeUnavailable(error: unknown): error is Error {
+	return (
+		error instanceof Error && "code" in error && error.code === "project_mapping_change_unavailable"
+	);
+}
+
+/** Earlier Projects pages display only the error field, so it holds the reason. */
+function mappingChangeRefusal(error: Error) {
+	return { error: error.message, code: "project_mapping_change_unavailable" };
+}
+
 /** A mapping change refused for this device's identity, its guardrails, or its authority. */
 function mappingChangeError(c: Context, error: unknown) {
 	if (error instanceof DeviceIdentityUnavailableError) {
@@ -7995,6 +7955,7 @@ function mappingChangeError(c: Context, error: unknown) {
 	if (error instanceof MappingGuardrailsChangedError) {
 		return c.json(mappingGuardrailChallenge(error.warnings, error.missing), 409);
 	}
+	if (isMappingChangeUnavailable(error)) return c.json(mappingChangeRefusal(error), 409);
 	return accessRefusalOr(c, error instanceof Error ? error.message : String(error), 400);
 }
 
@@ -9650,7 +9611,7 @@ export function syncRoutes(
 	});
 
 	app.delete("/api/sync/sharing-domains/project-mappings/:id", (c) =>
-		deleteProjectScopeMappingRoute(c, getStore()),
+		deleteProjectMappingRoute(c, getStore()),
 	);
 
 	app.post("/api/sync/peers/identity", async (c) => {

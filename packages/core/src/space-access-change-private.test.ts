@@ -4,7 +4,6 @@ import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtur
 import {
 	analyzeProjectScopeMappingChangeGuardrails,
 	analyzeProjectScopeMappingDeletionGuardrails,
-	deleteProjectScopeSettingsMapping,
 } from "./project-scope-settings.js";
 import {
 	recordTestLocalIdentity,
@@ -273,7 +272,7 @@ describe("the check before a Project changes Space counts private memories", () 
 		expect(after?.confirmation_token).not.toBe(before?.confirmation_token);
 	});
 
-	it("refuses to remove a Project's Space on a confirmation given before a private memory became shared", async () => {
+	it("asks for a new removal confirmation when a private memory became shared after the check", async () => {
 		seedSpace("space-home", "Home", ["device-laptop"]);
 		await refreshTestScopeRows(db);
 		const mappingId = seedEarlierProjectMapping(db, {
@@ -283,20 +282,13 @@ describe("the check before a Project changes Space counts private memories", () 
 		});
 		seedMemories([{ visibility: "private" }, { visibility: "private" }]);
 		db.prepare("UPDATE memory_items SET scope_id = 'space-home'").run();
-		const [warning] = analyzeProjectScopeMappingDeletionGuardrails(db, mappingId, SELF);
-		const confirmed = [warning?.confirmation_token ?? ""];
+		const [before] = analyzeProjectScopeMappingDeletionGuardrails(db, mappingId, SELF);
 
 		makeFirstMemoryShared();
-		const remove = () =>
-			deleteProjectScopeSettingsMapping(db, mappingId, {
-				deviceId: SELF,
-				confirmedGuardrailTokens: confirmed,
-			});
+		const [after] = analyzeProjectScopeMappingDeletionGuardrails(db, mappingId, SELF);
 
-		expect(warning?.message).toMatch(/No other device receives them\.$/);
-		expect(remove).toThrow("guardrail_confirmation_required");
-		expect(db.prepare("SELECT DISTINCT scope_id FROM memory_items").pluck().all()).toEqual([
-			"space-home",
-		]);
+		expect(before?.message).toMatch(/No other device receives them\.$/);
+		expect(before?.confirmation_token).toBeTruthy();
+		expect(after?.confirmation_token).not.toBe(before?.confirmation_token);
 	});
 });
