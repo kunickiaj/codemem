@@ -1,11 +1,11 @@
-/* Removing a folder mapping over HTTP: what it refuses, what it answers, and that neither writes
- * anything or wakes an access policy. */
+/* The folder mapping requests over HTTP: which change they refuse, what they answer, and that
+ * neither a refusal nor an answer writes anything or wakes an access policy. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDeviceIdentity, MemoryStore, readCoordinatorSyncConfig } from "@codemem/core";
 import { Hono } from "hono";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedEarlierProjectMapping } from "../../../core/src/earlier-project-mapping-test-fixtures.js";
 import { installRecipientAccessChangeGate, syncRoutes } from "./sync.js";
 
@@ -104,14 +104,88 @@ async function send(method: string, path: string, body?: unknown) {
 	expect(store.db.serialize().equals(before)).toBe(true);
 	return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
+const save = (mapping: unknown) => send("PUT", PATH, mapping);
+const saveAll = (mappings: unknown[]) => send("PUT", `${PATH}/bulk`, { mappings });
+const checkAll = (mappings: unknown[]) => send("POST", `${PATH}/bulk/check`, { mappings });
 const remove = (id: number) => send("DELETE", `${PATH}/${id}`);
 
-it("refuses to remove a stored mapping, whatever the request confirms", async () => {
-	expect(await remove(alpha)).toEqual({ status: 409, body: REFUSAL });
-	const confirmed = { confirmed_guardrail_tokens: ["psg_stale"] };
-	expect(await send("DELETE", `${PATH}/${alpha}`, confirmed)).toEqual({
-		status: 409,
-		body: REFUSAL,
+const STORED = {
+	workspace_identity: ALPHA,
+	project_pattern: "Alpha",
+	scope_id: "team",
+	priority: 5,
+	source: "reviewed_team_setup",
+};
+const mapped = () => ({ id: alpha, ...STORED });
+
+describe("a mapping that is already stored as requested", () => {
+	it.each<[string, () => Record<string, unknown>]>([
+		["without a source", () => ({ id: alpha, scope_id: "team" })],
+		["with its source", mapped],
+		["by its folder", () => ({ workspace_identity: ALPHA, scope_id: "team" })],
+		["with an old confirmation", () => ({ ...mapped(), confirmed_guardrail_tokens: ["psg_old"] })],
+	])("is answered from the stored row when it is sent %s", async (_sent, request) => {
+		const saved = { ...mapped(), created_at: expect.any(String), updated_at: expect.any(String) };
+
+		expect(await save(request())).toEqual({
+			status: 200,
+			body: {
+				ok: true,
+				mapping: { ...saved, guardrail_warnings: [] },
+				guardrail_warnings: [],
+			},
+		});
+		expect(await saveAll([request()])).toMatchObject({ status: 200, body: { mappings: [saved] } });
+		expect(await checkAll([request()])).toEqual({
+			status: 200,
+			body: { ok: true, accepted: true, refusal: null, guardrail_warnings: [] },
+		});
+	});
+});
+
+const changes: Record<string, () => Record<string, unknown>> = {
+	"a first Space": () => ({ workspace_identity: BETA, scope_id: "team" }),
+	"a first Space on this device": () => ({ workspace_identity: BETA, scope_id: "local-default" }),
+	"a broad pattern": () => ({ project_pattern: "/home/fixture-user/*", scope_id: "team" }),
+	"another Space": () => ({ ...mapped(), scope_id: "other-team" }),
+	"this device's own Space": () => ({ id: alpha, scope_id: "local-default" }),
+	"another folder": () => ({ ...mapped(), workspace_identity: BETA }),
+	"another priority": () => ({ ...mapped(), priority: 6 }),
+	"another source": () => ({ ...mapped(), source: "user" }),
+	"a mapping that is gone": () => ({ ...mapped(), id: alpha + 1 }),
+};
+
+describe("a request for a change", () => {
+	it.each(Object.keys(changes))("is refused with one answer for %s", async (name) => {
+		const change = changes[name]?.() ?? {};
+		const tokens = { confirmed_guardrail_tokens: ["psg_stale"] };
+
+		expect(await save(change)).toEqual({ status: 409, body: REFUSAL });
+		expect(await save({ ...change, ...tokens })).toEqual({ status: 409, body: REFUSAL });
+		for (const batch of [[change], [mapped(), change], [change, mapped()]]) {
+			expect(await saveAll(batch)).toEqual({ status: 409, body: REFUSAL });
+			expect(await checkAll(batch)).toEqual({
+				status: 200,
+				body: { ok: true, accepted: false, refusal: REFUSAL, guardrail_warnings: [] },
+			});
+		}
+	});
+
+	it("gets the same answer whatever else is stored, readable or not", async () => {
+		const change = { workspace_identity: BETA, project_pattern: "Alpha", scope_id: "team" };
+		const answers = [await save(change), await checkAll([change])];
+		// Another folder with the name, in a Space this device can't read.
+		addSession("/work/other/alpha", null, "hidden-space");
+		expect([await save(change), await checkAll([change])]).toEqual(answers);
+	});
+
+	it("is refused for a removal, whatever it confirms", async () => {
+		expect(await remove(alpha)).toEqual({ status: 409, body: REFUSAL });
+		const confirmed = { confirmed_guardrail_tokens: ["psg_stale"] };
+		expect(await send("DELETE", `${PATH}/${alpha}`, confirmed)).toEqual({
+			status: 409,
+			body: REFUSAL,
+		});
 	});
 });
 
@@ -119,9 +193,41 @@ it("answers that a mapping is already gone", async () => {
 	expect(await remove(alpha + 1)).toEqual({ status: 200, body: { ok: true, deleted: false } });
 });
 
-it("denies removing a mapping whose Space this device can't write to", async () => {
+it.each([
+	[
+		"an unknown Space",
+		{ scope_id: "gone" },
+		{ error: "scope_id gone is not an active Sharing domain" },
+	],
+	["no Space", { scope_id: "" }, { error: "scope_id must be a non-empty string" }],
+	[
+		"a folder without a stable identity",
+		{ workspace_identity: "unmapped:abc123" },
+		{ error: "unmapped_project_local_only", message: expect.any(String) },
+	],
+])("keeps the answer for %s, without warnings", async (_value, change, answer) => {
+	const mapping = {
+		workspace_identity: BETA,
+		project_pattern: "Beta",
+		scope_id: "team",
+		...change,
+	};
+	for (const response of [
+		await save(mapping),
+		await saveAll([mapped(), mapping]),
+		await checkAll([mapped(), mapping]),
+	])
+		expect(response).toEqual({ status: 400, body: answer });
+});
+
+it("denies a Space this device can't write to before it compares the mapping", async () => {
 	store.db.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = 'team'").run();
 	const denied = { status: 400, body: { error: "unauthorized_scope" } };
+	for (const mapping of [mapped(), { ...mapped(), priority: 6 }]) {
+		expect(await save(mapping)).toEqual(denied);
+		expect(await saveAll([mapping])).toEqual(denied);
+		expect(await checkAll([mapping])).toEqual(denied);
+	}
 	expect(await remove(alpha)).toEqual(denied);
 	expect(await remove(alpha + 1)).toMatchObject({ status: 200, body: { deleted: false } });
 });
@@ -129,6 +235,14 @@ it("denies removing a mapping whose Space this device can't write to", async () 
 it("keeps the admin check ahead of both answers on another device", async () => {
 	adminSecret = "";
 	const denied = { status: 403, body: { error: "access_change_needs_admin_device" } };
+	for (const mapping of [mapped(), { ...mapped(), scope_id: "other-team" }]) {
+		expect(await save(mapping)).toEqual(denied);
+		expect(await saveAll([mapping])).toEqual(denied);
+	}
 	expect(await remove(alpha)).toEqual(denied);
 	expect(await remove(alpha + 1)).toEqual(denied);
+	expect(await save({ id: alpha, scope_id: "local-default" })).toEqual({
+		status: 409,
+		body: REFUSAL,
+	});
 });

@@ -1,10 +1,14 @@
-/* What a request to remove a folder's Space does, against docs/adr/0011: it answers that a mapping
- * is already gone, and refuses to remove a stored one before a write. */
+/* What a request to save or remove a folder's Space does, against docs/adr/0011: it answers for a
+ * mapping that is stored as requested, and refuses any change before a write. */
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import { ProjectMappingChangeUnavailableError } from "./project-change-unavailable.js";
-import { deleteProjectScopeSettingsMapping } from "./project-scope-settings.js";
+import {
+	deleteProjectScopeSettingsMapping,
+	type UpsertProjectScopeMappingInput,
+	upsertProjectScopeSettingsMappings,
+} from "./project-scope-settings.js";
 import { initTestSchema } from "./test-utils.js";
 
 const NOW = "2026-12-23T00:00:00.000Z";
@@ -61,8 +65,37 @@ function withoutWrites<T>(request: () => T): T {
 	}
 }
 
+type Request = Partial<UpsertProjectScopeMappingInput>;
+const forAlpha = (request: Request = {}) => ({
+	workspace_identity: ALPHA,
+	project_pattern: "Alpha",
+	scope_id: "team",
+	...request,
+});
 const expectRefused = (request: () => unknown) =>
 	withoutWrites(() => expect(request).toThrow(ProjectMappingChangeUnavailableError));
+
+describe("a batch", () => {
+	const local = (id: number) => ({ id, scope_id: "local-default" });
+
+	it("returns every stored mapping in the order requested", () => {
+		const [alpha, beta] = [store(), store({ workspaceIdentity: "/work/beta" })];
+		const requests = [{ id: beta, scope_id: "team" }, forAlpha()];
+		const saved = withoutWrites(() => upsertProjectScopeSettingsMappings(db, requests));
+		expect(saved.map((mapping) => mapping.id)).toEqual([beta, alpha]);
+	});
+
+	it("is refused as a whole when one mapping would change", () => {
+		const id = store({ scopeId: "local-default" });
+		const other = store({ workspaceIdentity: "/work/beta" });
+		for (const requests of [
+			[local(id), local(other)],
+			[local(other), local(id)],
+			[local(id), { workspace_identity: "/work/new", scope_id: "local-default" }],
+		])
+			expectRefused(() => upsertProjectScopeSettingsMappings(db, requests));
+	});
+});
 
 describe("removing a mapping", () => {
 	it("is refused while the mapping is stored", () => {
