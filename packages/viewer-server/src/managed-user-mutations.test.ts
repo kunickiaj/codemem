@@ -17,6 +17,7 @@ import {
 	showMemoryCommand,
 } from "../../cli/src/commands/memory.js";
 import { CANONICAL_PUBLIC_KEY } from "../../core/src/coordinator-ed25519-key-id-test-fixtures.js";
+import { seedEarlierProjectMove } from "../../core/src/earlier-project-move-test-fixtures.js";
 import {
 	enrollFixtureSigningKey,
 	refreshManagedScopeFixture,
@@ -463,14 +464,26 @@ it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 	},
 );
 
-it("permits remember and historical mutations with active matching V1 proof", async () => {
+async function expectFeedMoveRefused() {
+	const before = snapshot();
+	const response = await post("project", { memory_id: historyId, project: "other-project" });
+	expect(response.status).toBe(409);
+	expect(await response.json()).toEqual({
+		code: "project_change_unavailable",
+		error:
+			"Project change unavailable: codemem can't confirm that the same devices would keep receiving these memories. No memories changed.",
+	});
+	expect(snapshot()).toEqual(before);
+}
+
+it("permits other writes but refuses a Feed move with active matching V1 proof", async () => {
 	// Arrange: each surface receives distinct content to avoid deduplication.
 	const before = snapshot();
 	// Act.
 	const viewer = await post("remember", { ...remember, title: "Viewer permitted" });
 	const tool = await mcp("memory_remember", { ...remember, title: "MCP permitted" });
 	const command = await cli(rememberMemoryCommand, [...rememberArgs, "--title", "CLI permitted"]);
-	const project = await post("project", { memory_id: historyId, project: "other-project" });
+	await expectFeedMoveRefused();
 	const visibility = await post("visibility", { memory_id: historyId, visibility: "private" });
 	const forgotten = await post("forget", { memory_id: historyId });
 	const toolForgotten = await mcp("memory_forget", { memory_id: tool.id });
@@ -489,7 +502,6 @@ it("permits remember and historical mutations with active matching V1 proof", as
 	}
 	expect(tool.id).toBeGreaterThan(historyId);
 	expect(command.id).toBeGreaterThan(historyId);
-	expect(project.status).toBe(200);
 	expect(visibility.status).toBe(200);
 	expect(forgotten.status).toBe(200);
 	expect(toolForgotten).toEqual({ status: "ok" });
@@ -499,12 +511,12 @@ it("permits remember and historical mutations with active matching V1 proof", as
 			.prepare(`SELECT m.active, m.visibility, s.project FROM memory_items m
 					JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`)
 			.get(historyId),
-	).toMatchObject({ active: 0, visibility: "private", project: "other-project" });
+	).toMatchObject({ active: 0, visibility: "private", project: "write-project" });
 	expect(snapshot()).not.toEqual(before);
 });
 
 it.each(["local", "manual", "invite", "local-first", "private"])(
-	"permits unmanaged %s writes without Google or retained proof",
+	"permits other unmanaged %s writes but refuses a Feed move without contacting a provider",
 	async (authority) => {
 		// Arrange: convert the fixture to an unmanaged direct scope and remove managed evidence.
 		if (authority === "local-first" || authority === "private") {
@@ -525,7 +537,7 @@ it.each(["local", "manual", "invite", "local-first", "private"])(
 		// Act.
 		const response = await post("remember", remember);
 		const visibility = await post("visibility", { memory_id: historyId, visibility: "private" });
-		const project = await post("project", { memory_id: historyId, project: "other-project" });
+		await expectFeedMoveRefused();
 		const forgotten = await post("forget", { memory_id: historyId });
 		const tool = await mcp("memory_remember", { ...remember, title: "Unmanaged MCP" });
 		const toolForgotten = await mcp("memory_forget", { memory_id: tool.id });
@@ -534,7 +546,6 @@ it.each(["local", "manual", "invite", "local-first", "private"])(
 		// Assert: no account provider or coordinator is contacted.
 		expect(response.status).toBe(200);
 		expect(visibility.status).toBe(200);
-		expect(project.status).toBe(200);
 		expect(forgotten.status).toBe(200);
 		expect(toolForgotten).toEqual({ status: "ok" });
 		expect(cliForgotten).toEqual({ id: command.id, status: "forgotten" });
@@ -908,10 +919,9 @@ it.each(["projects/reassign-project", "legacy-shared-review/reassign"])(
 it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 	"denies project correction with an empty denormalized change set after %s",
 	async (state) => {
-		// Arrange: the real viewer move relabels the session but leaves memory.project unchanged.
+		// Earlier Feed moves changed the session name but left memory.project unchanged.
 		pinProjectIdentity();
-		const moved = await post("project", { memory_id: historyId, project: "viewer-relabeled" });
-		expect(moved.status).toBe(200);
+		seedEarlierProjectMove(store.db, historyId, "viewer-relabeled");
 		expect(
 			store.db
 				.prepare(`SELECT m.project, s.project AS session_project FROM memory_items m
@@ -946,8 +956,7 @@ it.each(["active V1", "local", "manual"])(
 				.run(authority);
 			await setState("missing scope proof");
 		}
-		const moved = await post("project", { memory_id: historyId, project: "viewer-relabeled" });
-		expect(moved.status).toBe(200);
+		seedEarlierProjectMove(store.db, historyId, "viewer-relabeled");
 		const before = snapshot();
 		// Act.
 		const response = await syncPost("projects/reassign-project", {
@@ -999,8 +1008,7 @@ it.each(["inactive", "foreign", "inactive foreign"] as const)(
 	async (kind) => {
 		// Arrange: the target row stays authorized; the sibling's scope loses only its proof.
 		const sibling = await seedSessionSibling(kind);
-		const moved = await post("project", { memory_id: historyId, project: "viewer-relabeled" });
-		expect(moved.status).toBe(200);
+		seedEarlierProjectMove(store.db, historyId, "viewer-relabeled");
 		store.db
 			.prepare(
 				"DELETE FROM scope_membership_authorization_evidence WHERE scope_id = 'managed-sibling'",
