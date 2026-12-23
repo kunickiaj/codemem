@@ -1529,7 +1529,9 @@ async function captureRoute(training, profile, registration, sessionID, cwd) {
   if (!training?.route || !training.messageId) return;
   const path = profile.headers?.get?.("X-Codemem-Registration");
   const waitForLease = trainingEnabled(profile) && Boolean(path);
-  training.route.capture = await registration?.capture(sessionID, cwd, { waitForLease, path });
+  training.route.capture = await registration?.capture(sessionID, cwd, {
+    waitForLease, path, messageId: training.messageId,
+  });
 }
 
 // Stay synchronous through fetch. A move can revoke the lease during any await.

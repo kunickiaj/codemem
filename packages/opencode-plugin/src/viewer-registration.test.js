@@ -108,6 +108,71 @@ it("coalesces registration and refreshes only on demand before expiration", asyn
 	await expect.poll(() => requests).toContainEqual({ revoke: first });
 });
 
+it.each(["inbox first", "lookup first"])(
+	"keeps the new turn reviewable across repeated lease renewals (%s)",
+	async (order) => {
+		const { sessions, registration, path } = await fixture();
+		const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+		const prepare = () => sessions.prepare("one", owned);
+		const capture = (messageId) =>
+			registration.capture("one", location.root, { waitForLease: true, path, messageId });
+		await prepare();
+		let previous = sessions.read("one");
+		expect(previous).toBeTruthy();
+		for (const time of [51_000, 120_000, 190_000]) {
+			clock.mockReturnValue(time);
+			const renewal = order === "inbox first" ? prepare() : undefined;
+			const lookup = capture(`message-${time}`);
+			await (renewal ?? prepare());
+			const next = sessions.read("one");
+			expect(next).toBeTruthy();
+			expect(next).not.toBe(previous);
+			const headers = await lookup;
+			expect(headers()).toEqual({ [header]: next });
+			previous = next;
+		}
+	},
+);
+
+it.each(["inbox first", "lookup first"])(
+	"allows the next message to wait after a long turn and a failed renewal (%s)",
+	async (order) => {
+		const { sessions, registration, path, fetch } = await fixture();
+		const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+		const prepare = () => sessions.prepare("one", owned);
+		const capture = (messageId) =>
+			registration.capture("one", location.root, { waitForLease: true, path, messageId });
+		await prepare();
+		const initial = sessions.read("one");
+		clock.mockReturnValue(51_000);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const lateStep = capture("first");
+			await vi.advanceTimersByTimeAsync(250);
+			expect((await lateStep)()).toEqual({ [header]: initial });
+			expect(sessions.settled("one", "first")).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+		const next = async (messageId) => {
+			const renewal = order === "inbox first" ? prepare() : undefined;
+			const lookup = capture(messageId);
+			await (renewal ?? prepare());
+			return (await lookup)();
+		};
+		clock.mockReturnValue(200_000);
+		expect(await next("second")).toEqual({ [header]: expect.any(String) });
+		clock.mockReturnValue(270_000);
+		fetch.mockRejectedValueOnce(new Error("offline"));
+		expect(await next("third")).toEqual({});
+		expect(await next("fourth")).toEqual({ [header]: expect.any(String) });
+		clock.mockReturnValue(350_000);
+		const waiting = capture("fifth");
+		sessions.invalidate("one");
+		expect((await waiting)()).toBeUndefined();
+	},
+);
+
 it.each(["abort", "invalidate", "foreign", "location"])(
 	"revokes a late reply without exposing it after %s",
 	async (mode) => {

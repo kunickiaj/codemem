@@ -224,6 +224,94 @@ test("keeps capture and review on the owning session and never falls back to the
 	expect((await review(first)).status).toBe(200);
 });
 
+test("offers Intensive feedback once and keeps manual review after checkout renewal", async () => {
+	const { store, root, directory, path, target, request } = viewer;
+	const session = store.startSession({ cwd: root, project: "fixture" });
+	store.remember(session, "decision", "Recall candidate", "Recall candidate details");
+	const profileUrl = `${origin}/api/prompt-pack-profile`;
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+		expect(url).toBe(profileUrl);
+		return request("/api/prompt-pack-profile", {});
+	});
+	const client = viewerRegistration({
+		profileUrl,
+		dbPath: target.db_path,
+		identityTarget: target.identity_target,
+		matches: (profile: typeof target) => profile.db_path === target.db_path,
+	});
+	const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+	const sessions = client.start(
+		{ root, canonical: root, directory, current: () => true },
+		lifetime.signal,
+	);
+	const prepare = () => sessions.prepare(sessionID, async () => true);
+	await prepare();
+	const original = sessions.read(sessionID);
+	const pref = await (await review(original, { kind: "trainingPreferences" })).json();
+	const intensive = await (
+		await review(original, {
+			kind: "setTraining",
+			enabled: true,
+			mode: "intensive",
+			binding: pref.binding,
+		})
+	).json();
+
+	clock.mockReturnValue(65_000);
+	const renewal = prepare();
+	const route = await client.capture(sessionID, root, { waitForLease: true, path });
+	await renewal;
+	const lease = sessions.read(sessionID);
+	expect(lease).not.toBe(original);
+	const attempt = crypto.randomUUID();
+	const pack = await request(
+		"/api/pack",
+		{
+			...route(),
+			"Content-Type": "application/json",
+			"X-Codemem-Message": turn.messageId,
+		},
+		{
+			...target,
+			cwd: root,
+			project: "fixture",
+			context: "recall candidate",
+			attempt: {
+				attempt_id: attempt,
+				request_id: crypto.randomUUID(),
+				source: "opencode",
+				source_session_id: sessionID,
+			},
+			automatic_context: { source: "opencode", host_session_id: sessionID },
+		},
+	);
+	const { pack_text } = await pack.json();
+	expect(pack_text).toContain("Recall candidate");
+	const digest = createHash("sha256").update(`[codemem context]\n${pack_text}`).digest("hex");
+	const delivery = await request(
+		"/api/prompt-pack-ledger",
+		{
+			...route(),
+			"Content-Type": "application/json",
+			"X-Codemem-Supplied": digest,
+		},
+		{ ...target, attempt_id: attempt, action: "delivery", delivery_status: "handed_off" },
+	);
+	expect(delivery.status).toBe(200);
+	const sample = { ...turn, sampleBinding: intensive.binding };
+	const result = await (await review(lease, sample)).json();
+	expect(result.suggested).toEqual(expect.any(String));
+	expect((await (await review(lease, sample)).json()).suggested).toBeUndefined();
+	const manual = await (await review(lease)).json();
+	expect(manual.targets).toContainEqual(
+		expect.objectContaining({
+			target: result.suggested,
+			excerpt: expect.any(String),
+			attemptId: attempt,
+		}),
+	);
+});
+
 test("drops pending discovery when the private channel closes before the reply", async () => {
 	const { registrations, root, directory, target } = viewer;
 	const request = new AbortController();

@@ -412,6 +412,7 @@ it.each(["registered", "failed", "moved", "slow", "off", "unsupported"])(
 			expect(wait).not.toHaveBeenCalled();
 		} else {
 			await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+			expect(wait).toHaveBeenCalledWith(sessionID, "first");
 			expect(posts).toHaveLength(0);
 			if (outcome === "registered") read.mockReturnValue(lease);
 			if (outcome === "moved") sessions.invalidate(sessionID);
@@ -476,7 +477,7 @@ it("never sends a lease that was revoked after the final check", async () => {
 	controller.abort();
 });
 
-it("waits for registration once per session and wakes on completion or removal", async () => {
+it("waits for registration once per message and wakes on completion or removal", async () => {
 	const runtime = await fixture();
 	const controller = new AbortController();
 	const sessions = runtime.registration.start({ current: () => true }, controller.signal);

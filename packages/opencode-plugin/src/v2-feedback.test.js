@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { registerFeedback, viewerFeedback } from "../.opencode/lib/v2-feedback.js";
+import {
+	feedbackDiagnostics,
+	registerFeedback,
+	viewerFeedback,
+} from "../.opencode/lib/v2-feedback.js";
 import { CodememFeedback } from "../rpc.js";
 
 it("uses portable schemas without patterns rejected by the pinned OpenCode host", () => {
@@ -69,7 +73,7 @@ async function suggestionFixture(history) {
 		},
 		location,
 	);
-	const invoke = (resume) =>
+	const invoke = (resume, signal = new AbortController().signal) =>
 		handlers.suggestTurn(
 			{
 				sessionId: "s",
@@ -77,7 +81,7 @@ async function suggestionFixture(history) {
 				sampleBinding,
 				resume,
 			},
-			{ signal: new AbortController().signal },
+			{ signal },
 		);
 	return { invoke, session, reviewTurn, item };
 }
@@ -127,6 +131,53 @@ it.each([
 	["out of order", [assistant, user, idle]],
 ])("does not sample when the host link is ambiguous: %s", async (_, history) => {
 	const w = await suggestionFixture(history);
+	expect(await w.invoke()).toEqual({ unavailable: true });
+	expect(w.reviewTurn).not.toHaveBeenCalled();
+});
+
+it.each(["AbortError", "TimeoutError"])("stops during the idle wait on %s", async (name) => {
+	const w = await suggestionFixture([user, assistant]);
+	const caller = new AbortController();
+	const before = feedbackDiagnostics();
+	w.session.context.mockImplementationOnce(async () => {
+		setImmediate(() => caller.abort(new DOMException("stopped", name)));
+		return [user, assistant];
+	});
+	expect(await w.invoke(undefined, caller.signal)).toEqual({ unavailable: true });
+	expect(w.session.context).toHaveBeenCalledOnce();
+	expect(w.reviewTurn).not.toHaveBeenCalled();
+	const after = feedbackDiagnostics();
+	expect(after.idlePending).toBe(before.idlePending + 1);
+	expect(after.timeout).toBe(before.timeout + Number(name === "TimeoutError"));
+	expect(after.rpcFailure).toBe(before.rpcFailure);
+});
+
+it("recovers on the last idle check and records aggregate reasons only", async () => {
+	const history = [user, assistant];
+	const w = await suggestionFixture([...history, idle]);
+	const before = feedbackDiagnostics();
+	w.session.context.mockResolvedValueOnce(history).mockResolvedValueOnce(history);
+	expect(await w.invoke()).toEqual({ messageId: user.id, item: w.item });
+	expect(w.reviewTurn).toHaveBeenCalledOnce();
+	w.session.context.mockRejectedValueOnce(new Error("private-message"));
+	expect(await w.invoke()).toEqual({ unavailable: true });
+	const after = feedbackDiagnostics();
+	expect(after.idlePending).toBe(before.idlePending + 1);
+	expect(after.idleRecovered).toBe(before.idleRecovered + 1);
+	expect(after.rpcFailure).toBe(before.rpcFailure + 1);
+	expect(Object.values(after).every(Number.isSafeInteger)).toBe(true);
+	expect(JSON.stringify(after)).not.toContain("private-message");
+});
+
+it.each([
+	["changed prompt", [{ ...user, id: "other" }, assistant, idle]],
+	["changed reply", [user, { ...assistant, id: "other" }, idle]],
+	["interrupted", [user, assistant, { ...idle, outcome: "interrupted" }]],
+	["steering", [user, user, assistant, idle]],
+	["compaction", [user, { type: "compaction" }, assistant, idle]],
+])("never samples after a delayed idle with %s", async (_, history) => {
+	const w = await suggestionFixture(history);
+	w.session.context.mockResolvedValueOnce([user, assistant]);
 	expect(await w.invoke()).toEqual({ unavailable: true });
 	expect(w.reviewTurn).not.toHaveBeenCalled();
 });

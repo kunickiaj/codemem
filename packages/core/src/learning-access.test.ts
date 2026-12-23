@@ -35,7 +35,7 @@ import {
 import { createRecallSupervisor, permittedRecallText } from "./learning-recall-supervisor.js";
 import { beginLearningReview } from "./learning-review-repository.js";
 import * as subscriptions from "./learning-subscription.js";
-import { beginTurnFeedback } from "./learning-turn-feedback.js";
+import { beginTurnFeedback, turnLookupDiagnostics } from "./learning-turn-feedback.js";
 import { createWorkflowRepository } from "./learning-workflow-fixtures.js";
 import * as workflowReplay from "./learning-workflow-replay.js";
 import { prepareWorkflowReplay, replayWorkflowSuccessor } from "./learning-workflow-replay.js";
@@ -271,6 +271,21 @@ function capturedTurn() {
 		missing: required(targets.find((t) => !t.claim)),
 	};
 }
+
+it("counts missing turns and failed source revalidation without exposing either over RPC", () => {
+	const { api } = capturedTurn();
+	const before = turnLookupDiagnostics();
+	const unknown = api.review({ ...turn, messageId: "private-missing-message" });
+	// Editing the memory would erase the only claim before the lookup runs.
+	store.db.exec("UPDATE local_training_sources SET stamp='feedback:stale' WHERE memory_id=1");
+	expect(api.review(turn)).toEqual(unknown);
+	expect(unknown.targets).toEqual([]);
+	const after = turnLookupDiagnostics();
+	expect(after.noAttempts).toBe(before.noAttempts + 1);
+	expect(after.sourceUnavailable).toBe(before.sourceUnavailable + 1);
+	expect(after.claimRejected).toBe(before.claimRejected + 1);
+	expect(Object.values(after).every(Number.isSafeInteger)).toBe(true);
+});
 
 it.each(["attempt", "exposure"] as const)(
 	"excludes claims without a completed %s handoff but keeps missing-context reports",

@@ -1,7 +1,21 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { CodememFeedback } from "../../rpc.js";
 import { registerWithinTimeout } from "./v2-notification-bridge.js";
 import { readV2SessionOwnership } from "./v2-session-location.js";
+
+// Only fixed counters leave this module. Never include RPC input or errors.
+const counts = {
+  idlePending: 0, idleRecovered: 0, idleMissing: 0, unsuccessful: 0,
+  ambiguous: 0, compacted: 0, mismatched: 0, invalidHistory: 0,
+  suggestionUnavailable: 0, manualUnavailable: 0, noSuggestion: 0,
+  rpcFailure: 0, timeout: 0,
+};
+export const feedbackDiagnostics = () => ({ ...counts });
+
+function reject(reason) {
+  counts[reason]++;
+}
 
 // Never carry client-supplied operation names, paths or owner proofs to the Viewer.
 function operationFor(kind, input) {
@@ -15,34 +29,62 @@ function operationFor(kind, input) {
 
 // SessionMessage.Idle groups every step since the previous idle marker, including
 // steered prompts. A multi-prompt execution has no unambiguous parent.
-async function completedTurn(context, input, signal) {
+function completion(history, assistantId) {
+  if (!Array.isArray(history)) return reject("invalidHistory");
+  const end = history.at(-1);
+  const pending = end?.type === "assistant" && end.id === assistantId;
+  if (!pending && end?.type !== "idle") return reject("idleMissing");
+  if (!pending && end.outcome !== "succeeded") return reject("unsuccessful");
+  let start = history.length - 2;
+  while (start >= 0 && history[start].type !== "idle") start--;
+  const turn = history.slice(start + 1);
+  const users = turn.filter((entry) => entry.type === "user");
+  if (turn.some((entry) => entry.type === "compaction")) return reject("compacted");
+  if (users.length !== 1) return reject("ambiguous");
+  const assistant = turn.findLast((entry) => entry.type === "assistant");
+  if (assistant?.id !== assistantId || turn.indexOf(users[0]) >= turn.indexOf(assistant)) return reject("mismatched");
+  return { pending, messageId: users[0].id };
+}
+
+// Success can precede the idle marker. Retry only history, never the sampling RPC.
+async function awaitIdle(read, messageId, { signal, current, owned }) {
+  counts.idlePending++;
+  for (const ms of [50, 150]) {
+    await delay(ms, undefined, { signal });
+    if (!current() || !await owned() || !current()) return;
+    const next = await read();
+    if (!next) return;
+    if (next.messageId !== messageId) return reject("mismatched");
+    if (!next.pending) {
+      counts.idleRecovered++;
+      return true;
+    }
+  }
+  return reject("idleMissing");
+}
+
+async function completedTurn(context, input, checks) {
   const { sessionId, assistantId, sampleBinding } = input;
   if (typeof assistantId !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(assistantId)) return;
   if (typeof sampleBinding !== "string" || sampleBinding.length !== 64) return;
-  const history = await context.session.context({ sessionID: sessionId }, { signal });
-  if (!Array.isArray(history)) return;
-  const end = history.at(-1);
-  if (end?.type !== "idle" || end.outcome !== "succeeded") return;
-  const before = history.slice(0, -1);
-  const turn = before.slice(before.findLastIndex((entry) => entry.type === "idle") + 1);
-  const users = turn.filter((entry) => entry.type === "user");
-  if (users.length !== 1 || turn.some((entry) => entry.type === "compaction")) return;
-  const assistant = turn.findLast((entry) => entry.type === "assistant");
-  if (assistant?.id !== assistantId || turn.indexOf(users[0]) >= turn.indexOf(assistant)) return;
-  const messageId = users[0].id;
-  if (input.resume && input.resume.messageId !== messageId) return;
+  const read = async () => completion(await context.session.context({ sessionID: sessionId }, { signal: checks.signal }), assistantId);
+  const first = await read();
+  if (!first) return;
+  const { messageId } = first;
+  if (input.resume && input.resume.messageId !== messageId) return reject("mismatched");
+  if (first.pending && !await awaitIdle(read, messageId, checks)) return;
   return operationFor("listTurn", { sessionId, messageId, sampleBinding: input.resume ? undefined : sampleBinding });
 }
 
 async function resolveSuggestion(context, input, { signal, current, owned }) {
   if (!current() || !await owned() || !current()) return;
-  const operation = await completedTurn(context, input, signal);
+  const operation = await completedTurn(context, input, { signal, current, owned });
   if (operation && current() && await owned() && current()) return operation;
 }
 
 function suggestion(result, messageId, resume) {
   const target = resume ? resume.target : result.suggested;
-  if (!target) return;
+  if (!target) return reject("noSuggestion");
   const item = result.targets?.find((entry) => entry.target === target);
   if (typeof item?.excerpt !== "string") return;
   // A committed write can outlive its reply. Report a newer revision without
@@ -100,12 +142,20 @@ async function reviewOperation(state, operation, { location, sessionId, signal, 
   if (current()) sessions?.invalidate(sessionId);
 }
 
+function countFailure(error) {
+  // An aborted timer wraps the deadline in AbortError.cause.
+  if (error?.name === "TimeoutError" || error?.cause?.name === "TimeoutError") return reject("timeout");
+  if (error?.name !== "AbortError") reject("rpcFailure");
+}
+
 export async function registerFeedback(context, state, location) {
   if (!location || !context.rpc?.register || !state.runtime.reviewTurn) return;
   const handlers = {};
   for (const kind of Object.keys(CodememFeedback.methods)) {
     handlers[kind] = async (input, call) => {
-      const result = await callFeedback(context, state, location, kind, input, call).catch(() => null);
+      const result = await callFeedback(context, state, location, kind, input, call).catch(countFailure);
+      if (!result && kind === "suggestTurn") counts.suggestionUnavailable++;
+      if (!result && kind === "listTurn") counts.manualUnavailable++;
       return result ?? { unavailable: true };
     };
   }

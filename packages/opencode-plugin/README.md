@@ -53,8 +53,8 @@ again before restoring a draft or showing the latest background turn.
 Starting another turn or changing sessions clears the card and draft.
 If a save is uncertain, use **Check feedback** before trying again.
 
-When training is on, the first retrieval in a session waits up to 250 ms for
-checkout registration, so the first turn can offer feedback in any checkout.
+When training is on, recall waits up to 250 ms for checkout registration
+at the start of a session and when registration needs renewal.
 If registration takes longer, recall continues without it. That turn can then
 offer feedback only in the Viewer's launch checkout.
 

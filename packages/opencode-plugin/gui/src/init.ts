@@ -1,6 +1,19 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 
+const reviewCounts = {
+	missingStep: 0,
+	deferred: 0,
+	inactive: 0,
+	repeated: 0,
+	preferencesUnavailable: 0,
+	suggestionUnavailable: 0,
+	manualUnavailable: 0,
+	manualEmpty: 0,
+	rpcFailed: 0,
+};
+export const desktopReviewDiagnostics = () => ({ ...reviewCounts });
+
 const labels = {
 	useful: "Helpful",
 	irrelevant: "Not helpful",
@@ -112,8 +125,13 @@ async function showTargets(
 		"listTurn",
 		sample ? { sampleBinding: preference.binding } : {},
 	);
-	if (!state.valid(review) || !Array.isArray(list?.targets)) return;
+	if (!state.valid(review)) return;
+	if (!Array.isArray(list?.targets)) {
+		reviewCounts.manualUnavailable++;
+		return;
+	}
 	const items: Target[] = list.targets;
+	if (!items.length) reviewCounts.manualEmpty++;
 	const index = Math.max(
 		0,
 		items.findIndex((item) => item.target === (wanted ?? list.suggested)),
@@ -180,6 +198,7 @@ function loader(state: State) {
 			await showTargets(state, review, preference);
 		} catch {
 			// A lost reply does not mean a write failed. Only a new read can resolve it.
+			reviewCounts.rpcFailed++;
 		} finally {
 			if (valid(review))
 				replace({
@@ -438,20 +457,37 @@ function inlineState(ctx: WindowContext, manual: ReturnType<typeof createReview>
 
 type Inline = ReturnType<typeof inlineState>;
 
+function shouldSuggest({ state, active }: Inline, candidate: Step) {
+	if (state.last === candidate.assistantId) {
+		reviewCounts.repeated++;
+		return false;
+	}
+	if (!state.focused) {
+		reviewCounts.deferred++;
+		state.deferred = candidate;
+		return false;
+	}
+	if (!active(candidate)) {
+		reviewCounts.inactive++;
+		return false;
+	}
+	return true;
+}
+
 async function suggest(inline: Inline, candidate: Step) {
+	if (!shouldSuggest(inline, candidate)) return;
 	const { ctx, state, active, changed } = inline;
 	const { sessionId, assistantId, directory } = candidate;
-	if (state.last === assistantId) return;
-	if (!state.focused) {
-		state.deferred = candidate;
-		return;
-	}
-	if (!active(candidate)) return;
 	state.last = assistantId;
 	state.pending = candidate;
 	try {
 		const pref = await request(ctx, directory, "trainingPreferences", { sessionId });
-		if (state.pending !== candidate || !isPreference(pref) || !pref.enabled) return;
+		if (state.pending !== candidate) return;
+		if (!isPreference(pref)) {
+			reviewCounts.preferencesUnavailable++;
+			return;
+		}
+		if (!pref.enabled) return;
 		if (pref.mode !== "active" && pref.mode !== "intensive") return;
 		if (!active(candidate)) {
 			state.last = undefined;
@@ -464,7 +500,11 @@ async function suggest(inline: Inline, candidate: Step) {
 			assistantId,
 			sampleBinding: pref.binding,
 		});
-		if (state.pending !== candidate || !result?.messageId || !result.item?.excerpt) return;
+		if (state.pending !== candidate) return;
+		if (!result?.messageId || !result.item?.excerpt) {
+			reviewCounts.suggestionUnavailable++;
+			return;
+		}
 		state.offer = {
 			assistantId,
 			binding: pref.binding,
@@ -475,6 +515,7 @@ async function suggest(inline: Inline, candidate: Step) {
 		changed.Fire();
 	} catch {
 		// An unavailable suggestion must not interrupt the conversation.
+		reviewCounts.rpcFailed++;
 	} finally {
 		if (state.pending === candidate) state.pending = undefined;
 	}
@@ -541,6 +582,7 @@ async function restore(inline: Inline, previous: Offer) {
 		};
 		changed.Fire();
 	} catch {
+		reviewCounts.rpcFailed++;
 		unavailable();
 	} finally {
 		if (state.offer === hidden) clear();
@@ -589,7 +631,10 @@ async function act(inline: Inline, current: Offer, action: Choice) {
 		version,
 		action,
 		correction: correction || undefined,
-	}).catch(() => undefined);
+	}).catch(() => {
+		reviewCounts.rpcFailed++;
+		return undefined;
+	});
 	if (state.offer !== saving) return;
 	if (result?.saved) return clear();
 	failed(inline, saving);
@@ -614,12 +659,11 @@ function watchTurns(inline: Inline) {
 			state.step = { sessionId, directory, assistantId: data.assistantMessageID };
 		}
 		const candidate = state.step;
-		if (
-			type !== "session.execution.succeeded" ||
-			candidate?.sessionId !== sessionId ||
-			candidate.directory !== directory
-		)
+		if (type !== "session.execution.succeeded") return;
+		if (candidate?.sessionId !== sessionId || candidate.directory !== directory) {
+			reviewCounts.missingStep++;
 			return;
+		}
 		state.step = undefined;
 		return suggest(inline, candidate);
 	}
