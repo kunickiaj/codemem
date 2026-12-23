@@ -16,7 +16,7 @@ const BETA = "https://git.example.invalid/site/beta.git";
 const REFUSAL = {
 	code: "project_mapping_change_unavailable",
 	error:
-		"Space change unavailable: codemem can't confirm that the same devices would keep receiving this folder's memories. Nothing changed.",
+		"Space change unavailable: codemem can't confirm that the same devices would keep receiving this folder's memories. No memories changed.",
 };
 
 let dir: string;

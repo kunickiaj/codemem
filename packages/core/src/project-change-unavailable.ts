@@ -16,7 +16,7 @@ export class ProjectMappingChangeUnavailableError extends Error {
 	readonly code = "project_mapping_change_unavailable";
 	constructor() {
 		super(
-			"Space change unavailable: codemem can't confirm that the same devices would keep receiving this folder's memories. Nothing changed.",
+			"Space change unavailable: codemem can't confirm that the same devices would keep receiving this folder's memories. No memories changed.",
 		);
 		this.name = "ProjectMappingChangeUnavailableError";
 	}

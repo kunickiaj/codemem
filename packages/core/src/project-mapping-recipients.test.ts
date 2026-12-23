@@ -121,10 +121,9 @@ const ASKS: Record<string, Ask> = {
 				{ id, scope_id: LOCAL },
 				{ ...newFolder, scope_id: LOCAL },
 			],
-			{ deviceId } as object,
+			{ deviceId },
 		),
-	"its removal": ({ db }, id, deviceId) =>
-		deleteProjectScopeSettingsMapping(db, id, { deviceId } as object),
+	"its removal": ({ db }, id, deviceId) => deleteProjectScopeSettingsMapping(db, id, { deviceId }),
 };
 
 /** Asks with and without a device. The checks after it decide whether a request that isn't refused
