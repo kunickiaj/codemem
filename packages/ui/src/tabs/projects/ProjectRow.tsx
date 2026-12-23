@@ -179,7 +179,9 @@ function ProjectRowActions({
 						project.mapping_id != null && project.resolution_reason === "exact_mapping"
 					}
 					label={label}
-					onChangeProject={() => void callbacks.reassignProject(project.workspace_identity)}
+					onExplainProjectChange={(trigger) =>
+						callbacks.explainProjectChange(project.workspace_identity, trigger)
+					}
 					onForget={() => void callbacks.forgetProject(project.workspace_identity)}
 					onKeepLocal={() => void callbacks.keepProjectLocal(project.workspace_identity)}
 					onOpenSpaceAssignment={onOpenDetails}

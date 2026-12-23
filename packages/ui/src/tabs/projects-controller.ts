@@ -12,8 +12,9 @@ import { showGlobalNotice } from "../lib/notice";
 import { state } from "../lib/state";
 import { openProjectShareFlow, renderProjectShareFlow } from "./project-sharing";
 import { renderProjectInventory as renderProjectInventoryView } from "./projects/ProjectInventory";
+import { explainProjectChangeUnavailable } from "./projects/project-change-unavailable";
 import { refreshProjectRecords } from "./projects/project-record-state";
-import { projectClusterKey } from "./projects/project-view";
+import { projectClusterKey, projectHeading } from "./projects/project-view";
 import type {
 	ClusterMappingCheckState,
 	ProjectInventoryCallbacks,
@@ -38,7 +39,6 @@ import {
 	renderRecipientPolicyReview,
 	renderRecipientPolicyReviewLoadError,
 } from "./recipient-policy-review";
-import { openSyncInputDialog } from "./sync/sync-dialogs";
 
 type RefreshFn = () => void;
 
@@ -612,47 +612,9 @@ async function forgetProjectMemories(
 	}
 }
 
-async function reassignInventoryProject(project: ProjectScopeInventoryProject) {
+function explainProjectChange(project: ProjectScopeInventoryProject, trigger: HTMLElement) {
 	if (project.identity_source === "unmapped") return;
-	const currentProject = String(project.project || project.display_project || "").trim();
-	let suggestions: string[] = [];
-	try {
-		suggestions = (await api.loadProjects()).filter((name) => name && name !== currentProject);
-	} catch {
-		// Non-fatal — free-text correction still works.
-	}
-	const nextProject = await openSyncInputDialog({
-		cancelLabel: "Cancel",
-		confirmLabel: "Change project",
-		description: `This will update ${project.session_count} session${project.session_count === 1 ? "" : "s"} and ${project.memory_count ?? 0} memor${project.memory_count === 1 ? "y" : "ies"} by changing the stored project. Space assignment stays unchanged.`,
-		initialValue: currentProject,
-		placeholder: "Project name",
-		suggestions,
-		title: "Change project",
-		validate: (value) => {
-			const trimmed = value.trim();
-			// The current name is allowed: the list shows the name most sessions recorded, so
-			// saving it renames the sessions that recorded another name.
-			if (!trimmed) return "Enter a project name.";
-			return null;
-		},
-	});
-	if (nextProject == null) return;
-	try {
-		const result = await api.reassignProjectInventoryProject({
-			project: nextProject.trim(),
-			workspace_identity: project.workspace_identity,
-		});
-		showGlobalNotice(
-			`Changed project to ${result.project} for ${result.moved_session_count} session${result.moved_session_count === 1 ? "" : "s"}.`,
-		);
-		refreshProjects?.();
-	} catch (error) {
-		showGlobalNotice(
-			error instanceof Error ? error.message : "Unable to change project.",
-			"warning",
-		);
-	}
+	explainProjectChangeUnavailable(projectHeading(project).title, trigger);
 }
 
 /**
@@ -816,11 +778,30 @@ async function openProjectAdministrationFromRepair(target: ProjectRepairTarget):
 	);
 }
 
+/** Looks nothing up: an earlier server can write to its store when it lists Projects. */
+function explainReassignmentRepair(projectIdentity: string, trigger: HTMLElement): void {
+	const loaded = projectInventoryByIdentity.get(projectIdentity);
+	const project = loaded && !isPeerReceivedProject(loaded) ? loaded : null;
+	if (project && (project.identity_source === "unmapped" || project.session_count === 0)) {
+		showGlobalNotice(
+			"This Project cannot be reassigned because it has no local sessions with stable source evidence.",
+			"warning",
+		);
+		return;
+	}
+	explainProjectChangeUnavailable(project && projectHeading(project).title, trigger);
+}
+
 async function performRecipientPolicyRepair(
 	repair: RecipientPolicyBlockedItemV1["repair"],
+	trigger: HTMLElement,
 ): Promise<void> {
 	if (isProjectSpaceSelectActive()) {
 		showGlobalNotice("Finish the open Space assignment, then try Repair again.", "warning");
+		return;
+	}
+	if (repair.kind === "reassign_project") {
+		explainReassignmentRepair(repair.projectIdentity, trigger);
 		return;
 	}
 	const navigation = projectNavigationSnapshot();
@@ -837,29 +818,20 @@ async function performRecipientPolicyRepair(
 		);
 		return;
 	}
-	const { project } = target;
-	if (repair.kind === "reassign_project") {
-		if (project.identity_source === "unmapped" || project.session_count === 0) {
-			showGlobalNotice(
-				"This Project cannot be reassigned yet because it has no local sessions with stable source evidence.",
-				"warning",
-			);
-			return;
-		}
-		await reassignInventoryProject(project);
-		return;
-	}
 	await openProjectAdministrationFromRepair(target);
 }
 
-function repairRecipientPolicyItem(repair: RecipientPolicyBlockedItemV1["repair"]): Promise<void> {
+function repairRecipientPolicyItem(
+	repair: RecipientPolicyBlockedItemV1["repair"],
+	trigger: HTMLElement,
+): Promise<void> {
 	const requestedNavigationGeneration = projectsUserNavigationGeneration;
 	const operation = (
 		recipientPolicyRepairInFlight?.catch(() => undefined) ?? Promise.resolve()
 	).then(async () => {
 		if (projectsUserNavigationGeneration !== requestedNavigationGeneration) return;
 		try {
-			await performRecipientPolicyRepair(repair);
+			await performRecipientPolicyRepair(repair, trigger);
 		} catch (error) {
 			showGlobalNotice(
 				error instanceof Error ? error.message : "Unable to repair this Project.",
@@ -1618,9 +1590,9 @@ const projectInventoryCallbacks: ProjectInventoryCallbacks = {
 		const project = inventoryProject(projectIdentity);
 		if (project) await saveProjectMapping(project, "local-default");
 	},
-	async reassignProject(projectIdentity) {
+	explainProjectChange(projectIdentity, trigger) {
 		const project = inventoryProject(projectIdentity);
-		if (project) await reassignInventoryProject(project);
+		if (project) explainProjectChange(project, trigger);
 	},
 	async forgetProject(projectIdentity, options = {}) {
 		const project = inventoryProject(projectIdentity);

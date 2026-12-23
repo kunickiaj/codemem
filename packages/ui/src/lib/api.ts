@@ -167,7 +167,6 @@ export {
 	RecipientPolicyTeamCreateApiError,
 	RecipientPolicyTeamRenameApiError,
 	reassignLegacySharedReviewGroup,
-	reassignProjectInventoryProject,
 	refreshLegacyTeamSetupCandidate,
 	renameActor,
 	renameKnownDevice,

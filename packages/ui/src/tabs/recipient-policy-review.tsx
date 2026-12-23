@@ -65,7 +65,11 @@ interface ReviewGroup {
 export interface RecipientPolicyReviewRenderOptions {
 	isRepairAvailable?: (repair: RecipientPolicyBlockedItemV1["repair"]) => boolean;
 	onRefresh?: () => Promise<void> | void;
-	onRepair?: (repair: RecipientPolicyBlockedItemV1["repair"]) => Promise<void> | void;
+	/** `trigger` is the control that asked, so an explanation can return focus to it. */
+	onRepair?: (
+		repair: RecipientPolicyBlockedItemV1["repair"],
+		trigger: HTMLElement,
+	) => Promise<void> | void;
 }
 
 function groupReviewItems(items: RecipientPolicyReviewItemV1[]): ReviewGroup[] {
@@ -605,11 +609,11 @@ function BlockedRow({
 		options.onRepair && (options.isRepairAvailable?.(item.repair) ?? true),
 	);
 
-	async function repair(): Promise<void> {
+	async function repair(trigger: HTMLElement): Promise<void> {
 		if (!options.onRepair || pendingBlockedRepairs.has(item.blockedItemId)) return;
 		setPendingEntry(pendingBlockedRepairs, item.blockedItemId, true);
 		try {
-			await options.onRepair(item.repair);
+			await options.onRepair(item.repair, trigger);
 		} finally {
 			setPendingEntry(pendingBlockedRepairs, item.blockedItemId, false);
 		}
@@ -633,7 +637,7 @@ function BlockedRow({
 						aria-describedby={helpId}
 						className="settings-button"
 						disabled={pending}
-						onClick={() => void repair()}
+						onClick={(event) => void repair(event.currentTarget)}
 						type="button"
 					>
 						{item.repair.label}

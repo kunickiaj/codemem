@@ -5,7 +5,6 @@ import { openActionMenu } from "../menu-test-utils";
 vi.mock("../lib/api", () => ({
 	deleteSharingDomainProjectMapping: vi.fn(),
 	forgetProjectInventoryMemories: vi.fn(),
-	loadProjects: vi.fn(),
 	loadCoordinatorAdminGroupsFiltered: vi.fn(),
 	loadCoordinatorAdminStatus: vi.fn(),
 	loadLegacyTeamSetupSummary: vi.fn(),
@@ -13,7 +12,6 @@ vi.mock("../lib/api", () => ({
 	loadRecipientPolicyIntent: vi.fn(),
 	loadRecipientPolicyReview: vi.fn(),
 	loadSharingDomainSettings: vi.fn(),
-	reassignProjectInventoryProject: vi.fn(),
 	saveSharingDomainProjectMapping: vi.fn(),
 	ProjectForgetConfirmationError: class ProjectForgetConfirmationError extends Error {
 		preview: {
@@ -69,7 +67,6 @@ vi.mock("./recipient-policy-management", () => ({
 	mountRecipientPolicyManagement: vi.fn(),
 	openRecipientPolicyManagement: vi.fn(),
 }));
-vi.mock("./sync/sync-dialogs", () => ({ openSyncInputDialog: vi.fn() }));
 
 import * as api from "../lib/api";
 import type {
@@ -92,7 +89,6 @@ import {
 } from "./projects";
 import { projectRecordsState } from "./projects/project-record-state";
 import * as recipientPolicyManagement from "./recipient-policy-management";
-import { openSyncInputDialog } from "./sync/sync-dialogs";
 import { teamSetupRecoveryReason } from "./team-setup-recovery";
 
 function inventoryPage(
@@ -429,14 +425,6 @@ function setupProjectsTest() {
 		status: "applied",
 	});
 	vi.mocked(api.resolveRecipientPolicyReviewBulk).mockResolvedValue({ version: 1, results: [] });
-	vi.mocked(api.loadProjects).mockResolvedValue(["api", "codemem"]);
-	vi.mocked(api.reassignProjectInventoryProject).mockResolvedValue({
-		moved_memory_count: 1,
-		moved_session_count: 1,
-		previous_projects: ["api"],
-		project: "codemem",
-		workspace_identity: "https://git.example.invalid/exampleco/api.git",
-	});
 	vi.mocked(api.forgetProjectInventoryMemories).mockResolvedValue({
 		confirmation_token: "token",
 		confirmed: true,
@@ -3113,7 +3101,7 @@ describe("Projects cached recipient presentation", () => {
 		expect(document.body.textContent).toContain("Edit on the source device.");
 		expect(document.body.textContent).not.toContain("Read-only here.");
 		expect(document.querySelector(".project-domain-select")).toBeNull();
-		expect(document.body.textContent).not.toContain("Change project…");
+		expect(document.body.textContent).not.toContain("Project change unavailable…");
 	});
 
 	it("does not reload inventory while a Space select is active", async () => {
@@ -4147,63 +4135,6 @@ describe("Projects cached recipient presentation", () => {
 		);
 	});
 
-	it("lets project rows reassign their stored project", async () => {
-		const refresh = vi.fn();
-		vi.mocked(openSyncInputDialog).mockResolvedValue("codemem");
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project({ memory_count: 11, project: "injection", session_count: 1 })], {
-				limit: 25,
-			}),
-		);
-
-		initProjectsTab(refresh);
-		await loadProjectsData();
-		await expandProject();
-		const changeProject = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Change project…",
-		) as HTMLButtonElement | undefined;
-		expect(changeProject).not.toBeUndefined();
-
-		changeProject?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(openSyncInputDialog).toHaveBeenCalledWith(
-			expect.objectContaining({
-				description: expect.stringContaining("1 session and 11 memories"),
-				initialValue: "injection",
-				title: "Change project",
-			}),
-		);
-		expect(api.reassignProjectInventoryProject).toHaveBeenCalledWith({
-			project: "codemem",
-			workspace_identity: "https://git.example.invalid/exampleco/api.git",
-		});
-		expect(refresh).toHaveBeenCalled();
-	});
-
-	it("accepts the listed name, so sessions that recorded another name can be renamed to it", async () => {
-		vi.mocked(openSyncInputDialog).mockResolvedValue(null);
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project({ memory_count: 11, project: "injection", session_count: 4 })], {
-				limit: 25,
-			}),
-		);
-
-		initProjectsTab(vi.fn());
-		await loadProjectsData();
-		await expandProject();
-		(
-			Array.from(document.querySelectorAll("button")).find(
-				(button) => button.textContent === "Change project…",
-			) as HTMLButtonElement | undefined
-		)?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		const validate = vi.mocked(openSyncInputDialog).mock.calls.at(-1)?.[0].validate;
-		expect(validate?.("injection")).toBeNull();
-		expect(validate?.("  ")).toBe("Enter a project name.");
-	});
-
 	it("disables project reassignment for saved mappings with no sessions", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage(
@@ -4222,7 +4153,7 @@ describe("Projects cached recipient presentation", () => {
 		await expandProject();
 
 		const changeProject = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Change project…",
+			(button) => button.textContent === "Project change unavailable…",
 		) as HTMLButtonElement | undefined;
 		expect(changeProject?.disabled).toBe(true);
 		expect(changeProject?.title).toContain("No sessions");

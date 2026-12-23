@@ -20,7 +20,7 @@ function projectProps() {
 		canChangeProject: true,
 		canForget: true,
 		canRemoveMapping: true,
-		onChangeProject: vi.fn(),
+		onExplainProjectChange: vi.fn(),
 		onForget: vi.fn(),
 		onKeepLocal: vi.fn(),
 		onOpenSpaceAssignment: vi.fn(),
@@ -36,7 +36,7 @@ afterEach(() => {
 describe("ProjectRowMenu gates", () => {
 	it.each([
 		["Space assignment…", "onOpenSpaceAssignment"],
-		["Change project…", "onChangeProject"],
+		["Project change unavailable…", "onExplainProjectChange"],
 		["Keep local-only", "onKeepLocal"],
 		["Remove mapping", "onRemoveMapping"],
 		["Forget local memories…", "onForget"],
@@ -53,7 +53,7 @@ describe("ProjectRowMenu gates", () => {
 		// Assert
 		expect(props[callback]).toHaveBeenCalledTimes(1);
 		for (const name of [
-			"onChangeProject",
+			"onExplainProjectChange",
 			"onForget",
 			"onKeepLocal",
 			"onOpenSpaceAssignment",
@@ -85,7 +85,7 @@ describe("ProjectRowMenu gates", () => {
 		expect(items.every((item) => item.disabled)).toBe(true);
 		expect(items.at(-1)?.classList.contains("danger")).toBe(true);
 		for (const name of [
-			"onChangeProject",
+			"onExplainProjectChange",
 			"onForget",
 			"onKeepLocal",
 			"onOpenSpaceAssignment",

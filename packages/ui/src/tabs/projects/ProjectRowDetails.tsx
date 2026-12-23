@@ -204,10 +204,12 @@ function ProjectSecondaryActions({
 						? "No sessions are available to reassign for this saved mapping."
 						: undefined
 				}
-				onClick={() => void callbacks.reassignProject(project.workspace_identity)}
+				onClick={(event) =>
+					callbacks.explainProjectChange(project.workspace_identity, event.currentTarget)
+				}
 				type="button"
 			>
-				Change project…
+				Project change unavailable…
 			</button>
 			<button
 				className="settings-button danger"

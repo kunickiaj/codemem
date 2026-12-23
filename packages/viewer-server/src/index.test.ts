@@ -386,15 +386,6 @@ const syncRequestCases = {
 		"/api/sync/sharing-domains/project-mappings/1",
 		() => syncApi.deleteSharingDomainProjectMapping(1),
 	),
-	reassignProjectInventoryProject: syncRequestCase(
-		"POST",
-		"/api/sync/projects/reassign-project",
-		() =>
-			syncApi.reassignProjectInventoryProject({
-				workspace_identity: "project",
-				project: "Renamed",
-			}),
-	),
 	forgetProjectInventoryMemories: syncRequestCase("POST", "/api/sync/projects/forget", () =>
 		syncApi.forgetProjectInventoryMemories({
 			workspace_identity: "project",
@@ -2701,7 +2692,7 @@ describe("viewer-server", () => {
 			for (const [, request] of cases)
 				outcomes.push(...(await Promise.allSettled([request.invoke()])));
 			expect(exportedWrappers.sort()).toEqual(Object.keys(syncRequestCases).sort());
-			expect(cases).toHaveLength(59);
+			expect(cases).toHaveLength(58);
 			expect(fetchMock).toHaveBeenCalledTimes(cases.length);
 			expect(outcomes.map((outcome) => outcome.status)).toEqual(cases.map(() => "rejected"));
 			expect(requests).toEqual(cases.map(([, { method, path }]) => ({ method, path })));
