@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerFeedback } from "../.opencode/lib/v2-feedback.js";
-import setup from "../gui/src/init.ts";
+import setup, { desktopReviewDiagnostics } from "../gui/src/init.ts";
 
 vi.mock("@opencode/plugin", () => ({ default: { defineWindow: (fn) => fn } }));
 vi.mock("@opencode/ui", () => ({
@@ -278,15 +278,17 @@ it.each(["access", "version", "target", "binding", "message", "route"])(
 	},
 );
 
-async function connectFeedback(w, reviewTurn) {
+async function connectFeedback(w, reviewTurn, history) {
 	const location = { directory: "/repo", project: { id: "p" }, current: () => true };
 	const session = {
 		get: async () => ({ id: "s", projectID: "p", location }),
-		context: async () => [
-			{ type: "user", id: "m" },
-			{ type: "assistant", id: "assistant" },
-			{ type: "idle", outcome: "succeeded" },
-		],
+		context:
+			history ??
+			(async () => [
+				{ type: "user", id: "m" },
+				{ type: "assistant", id: "assistant" },
+				{ type: "idle", outcome: "succeeded" },
+			]),
 	};
 	const handlers = await registerFeedback(
 		{ location, session, rpc: { register: (_, methods) => methods } },
@@ -299,6 +301,53 @@ async function connectFeedback(w, reviewTurn) {
 		return response(result);
 	});
 }
+
+it("waits for delayed idle in a long session without consuming two offers or losing manual review", async () => {
+	const w = windowFixture();
+	const idle = { type: "idle", outcome: "succeeded" };
+	const prior = Array.from({ length: 5000 }, () => [
+		{ type: "user" },
+		{ type: "assistant" },
+		idle,
+	]).flat();
+	const history = [...prior, { type: "user", id: "m" }, { type: "assistant", id: "assistant" }];
+	const context = vi
+		.fn()
+		.mockResolvedValueOnce(history)
+		.mockResolvedValue([...history, idle]);
+	const review = vi.fn(async (operation) => {
+		if (operation.kind === "trainingPreferences")
+			return { ...currentPreference, binding: "a".repeat(64) };
+		return { targets: [item], suggested: item.target };
+	});
+	await connectFeedback(w, review, context);
+	await w.finish();
+	expect(JSON.stringify(w.inline())).toContain(item.excerpt);
+	await w.finish();
+	expect(context).toHaveBeenCalledTimes(2);
+	expect(review.mock.calls.filter(([op]) => op.kind === "listTurn")).toHaveLength(1);
+	await w.open();
+	expect(JSON.stringify(w.render())).toContain(item.excerpt);
+});
+
+it("counts missing completion steps, unavailable suggestions and empty manual results separately", async () => {
+	const w = windowFixture();
+	const before = desktopReviewDiagnostics();
+	await w.events.fire({ type: "session.execution.succeeded", data: { sessionID: "s" } });
+	w.rpc
+		.mockResolvedValueOnce(response(currentPreference))
+		.mockResolvedValueOnce(response({ unavailable: true }));
+	await w.finish();
+	w.rpc
+		.mockResolvedValueOnce(response(currentPreference))
+		.mockResolvedValueOnce(response({ targets: [] }));
+	await w.open();
+	const after = desktopReviewDiagnostics();
+	expect(after.missingStep).toBe(before.missingStep + 1);
+	expect(after.suggestionUnavailable).toBe(before.suggestionUnavailable + 1);
+	expect(after.manualEmpty).toBe(before.manualEmpty + 1);
+	expect(Object.values(after).every(Number.isSafeInteger)).toBe(true);
+});
 
 it("resolves a lost save reply through the registered RPC after the Viewer recovers", async () => {
 	const w = windowFixture();
@@ -337,6 +386,15 @@ it("resolves a lost save reply through the registered RPC after the Viewer recov
 		"listTurn",
 		"listTurn",
 	]);
+});
+
+it("counts failed inline save and restore calls separately", async () => {
+	const w = await draftFixture();
+	const before = desktopReviewDiagnostics();
+	w.rpc.mockRejectedValue(new Error("disconnected"));
+	await button(w.inline(), "Save correction").props.onPress();
+	await button(w.inline(), "Check feedback").props.onPress();
+	expect(desktopReviewDiagnostics().rpcFailed).toBe(before.rpcFailed + 2);
 });
 
 it("retains the correction after a lost save reply without exposing old context or replaying a write", async () => {

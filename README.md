@@ -340,7 +340,9 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > in local sessions. Interactive training is optional and starts off.
 > **On demand** keeps review manual. **Active** offers
 > selected turns and **Intensive** offers each eligible turn above the
-> composer without moving focus. Choose **Helpful**, **Not helpful**,
+> composer without moving focus. If Desktop reports completion before the
+> conversation shows it, Codemem briefly rechecks the same reply.
+> Choose **Helpful**, **Not helpful**,
 > **Add correction** or **Skip**. Desktop hides the card while you switch windows
 > and checks access when you return. Starting another turn clears the card
 > and any draft correction. An open review panel also hides its text while you
@@ -353,9 +355,9 @@ Setup, config, uninstall, and troubleshooting: [Pi extension](docs/plugin-refere
 > It sends checkout paths over a [private Unix socket](docs/opencode-v2-contract.md#local-checkout-registration)
 > so you can review sessions in different Git checkouts. Older Viewers use
 > the launch checkout. Ordinary recall still works if registration fails.
-> When training is on, the first retrieval in a session waits up to 250 ms for
-> registration so you can review that turn in any checkout. If the Viewer restarts, the next
-> retrieval registers the session again and waits the same way.
+> When training is on, recall waits up to 250 ms for checkout registration
+> when a session starts, when registration needs renewal or after a Viewer
+> restart. This gives Codemem time to save the turn for review.
 > In the OpenCode 2 TUI, open `/codemem-review` to review a turn using
 > [keyboard shortcuts](docs/opencode-v2-contract.md#terminal-review).
 > Press `h` for Helpful, `n` for Not helpful, `w` for Wrong or `o` for Outdated.

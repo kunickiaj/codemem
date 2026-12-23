@@ -319,6 +319,36 @@ function coversClaim(
 	);
 }
 
+// Aggregate lookup outcomes locally. Never explain a missing source to an RPC caller.
+const lookupCounts = {
+	noAttempts: 0,
+	selectionUnavailable: 0,
+	sourceUnavailable: 0,
+	claimRejected: 0,
+	excerptUnavailable: 0,
+	notSupplied: 0,
+	alreadySampled: 0,
+	noClaims: 0,
+};
+export const turnLookupDiagnostics = () => ({ ...lookupCounts });
+
+function reviewExcerpt(
+	read: Read,
+	selected: NonNullable<ReturnType<typeof selection>>,
+	claim: Claim,
+) {
+	const text = excerpt(read, claim);
+	if (!text) {
+		lookupCounts.excerptUnavailable++;
+		return null;
+	}
+	if (!suppliedSource(selected, claim.selected)) {
+		lookupCounts.notSupplied++;
+		return null;
+	}
+	return text;
+}
+
 function currentTargets(db: Db, read: Read, turn: Turn) {
 	const key = turnKey(read.ownerStamp, turn);
 	const pref = preference(db, read.trainingOwner);
@@ -328,6 +358,7 @@ function currentTargets(db: Db, read: Read, turn: Turn) {
 			"SELECT attempt_id,request_id FROM local_training_attempts WHERE turn_key=? AND generation=? LIMIT ?",
 		)
 		.all(key, pref.version, MAX_ATTEMPTS_PER_TURN);
+	if (!attempts.length) lookupCounts.noAttempts++;
 	const sources = db.prepare<[string], { memory_id: number; stamp: string }>(
 		"SELECT memory_id,stamp FROM local_training_sources WHERE attempt_id=?",
 	);
@@ -338,19 +369,24 @@ function currentTargets(db: Db, read: Read, turn: Turn) {
 	);
 	return attempts.flatMap((attempt) => {
 		const selected = selection(db, turn.sessionId, attempt);
-		if (!selected) return [];
+		if (!selected) {
+			lookupCounts.selectionUnavailable++;
+			return [];
+		}
 		const attemptId = attempt.attempt_id;
 		const current = currentSources(read, selected, sources.all(attemptId));
+		if (!current?.complete) lookupCounts.sourceUnavailable++;
 		if (!current) return [];
 		const rows = feedback.all(attemptId).map(({ claim_json, ...state }) => ({
 			...state,
 			claim: claim_json ? (JSON.parse(claim_json) as Claim) : null,
 		}));
 		const available = rows.filter(({ claim }) => !claim || coversClaim(read, current, claim));
+		lookupCounts.claimRejected += rows.length - available.length;
 		return available.flatMap(({ claim, ...state }) => {
 			if (!claim && (!current.complete || available.length !== rows.length)) return [];
-			const text = claim && excerpt(read, claim);
-			if (claim && (!text || !suppliedSource(selected, claim.selected))) return [];
+			const text = claim && reviewExcerpt(read, selected, claim);
+			if (claim && !text) return [];
 			const diagnostic = !claim && selected.empty ? { empty: true as const } : {};
 			return [{ ...state, attemptId, claim, excerpt: text, ...diagnostic }];
 		});
@@ -408,19 +444,25 @@ function suggest(
 	const key = turnKey(read.ownerStamp, turn);
 	if (!key || pref.binding !== binding || !pref.enabled) return;
 	const claims = targets.filter((t) => t.claim);
-	if (!claims.length || targets.some((t) => t.version !== 0)) return;
+	if (!claims.length) {
+		lookupCounts.noClaims++;
+		return;
+	}
+	if (targets.some((t) => t.version !== 0)) return;
 	const attempts = db
 		.prepare<[string, number], AttemptRow & { claims: number; sample_json: string | null }>(`
 		SELECT a.attempt_id,a.request_id,a.sample_json,count(f.claim_json) AS claims FROM local_training_attempts a
 		JOIN local_training_feedback f ON a.attempt_id=f.attempt_id
 		WHERE a.turn_key=? AND a.generation=? GROUP BY a.attempt_id`)
 		.all(key, pref.version);
-	if (
-		attempts.some(
-			(a) => a.sample_json !== null || !a.claims || !selection(db, turn.sessionId, a)?.supplied,
-		)
-	)
+	if (attempts.some((a) => a.sample_json !== null)) {
+		lookupCounts.alreadySampled++;
 		return;
+	}
+	if (attempts.some((a) => !a.claims || !selection(db, turn.sessionId, a)?.supplied)) {
+		lookupCounts.notSupplied++;
+		return;
+	}
 	const sample = sampleTrainingTurn({
 		mode: pref.mode,
 		turnKey: key,

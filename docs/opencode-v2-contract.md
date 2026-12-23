@@ -210,7 +210,8 @@ OpenCode V2 checks session ownership before registration and again before
 using the result. It sends the session ID, checkout root, canonical directory,
 session directory, database path and identity target over the socket.
 When training is on and the Viewer supports registration, the first retrieval
-in each session waits up to 250 ms for it. The wait ends early if registration
+for a message waits up to 250 ms if registration is missing or due for renewal.
+Later steps of that message do not repeat the wait. It ends early if registration
 fails or the session moves or is deleted. Without training, prompt delivery
 does not wait. The plugin confirms delivery with the checkout that handled
 retrieval. If registration takes longer than the wait, the first unleased pack
@@ -219,8 +220,10 @@ checkout. A different checkout needs a registered pack.
 Moving the session or losing the original lease discards the pending feedback
 proof. The plugin never retries a leased request against the launch checkout.
 
-On the next owned user
-message or review after 50 seconds, the plugin requests a fresh lease. It
+On the next owned user message or review after 50 seconds, the plugin
+requests a fresh lease. A lookup can arrive before the message event.
+If renewal finishes within the wait, the lookup uses the new lease.
+Otherwise, the plugin uses the old lease only while it is still valid. It
 stops sending the old lease at 55 seconds and revokes it when a session
 moves, is deleted or loses ownership, or when the plugin shuts down.
 
@@ -281,6 +284,15 @@ the final assistant ID to `suggestTurn`. The server reads `session.context`
 and requires a successful idle marker, the matching final assistant step
 and exactly one user message in that execution. It skips ambiguous or
 compacted turns. The assistant footer alone cannot identify the user message.
+If history ends at the matching assistant reply, the plugin checks history
+again after 50 ms and, if necessary, another 150 ms within the original RPC
+deadline. Both message IDs must still match. Only the history read repeats.
+
+Only in-process tests that import the source modules can inspect
+`desktopReviewDiagnostics()`, `feedbackDiagnostics()` and `turnLookupDiagnostics()`.
+These cumulative counters distinguish completion, RPC, lookup and
+source validation failures. They count events, not unique turns. They contain
+no identifiers, excerpts or error text and do not travel in review responses.
 
 Desktop hides the card on focus loss. For a turn that finishes in the
 background, it keeps only the latest identifiers until the window regains

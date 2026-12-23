@@ -4,8 +4,8 @@ import { requestRegistration } from "./recall-socket.js";
 const REFRESH_MS = 50000;
 const USE_UNTIL_MS = 55000;
 const MAX_SESSIONS = 128;
-// The first retrieval can beat registration by a few tens of milliseconds.
-const FIRST_TURN_WAIT_MS = 250;
+// Retrieval can beat either initial registration or renewal.
+const REGISTRATION_WAIT_MS = 250;
 
 async function discover(target, signal) {
   const response = await fetch(target.profileUrl, {
@@ -46,8 +46,19 @@ async function acquire(target, location, signal, sessionID, verify, current) {
 /** Forget a lease, and let the next retrieval wait briefly for its replacement. */
 function startOver(entry) {
   entry.ticket = undefined;
-  entry.waited = false;
-  entry.firstAttempt = Promise.withResolvers();
+  entry.waitedFor = undefined;
+  entry.registration?.resolve();
+  entry.registration = undefined;
+}
+
+// A late tool step must neither wait again nor consume the next prompt's wait.
+// The inbox event that starts renewal can arrive after the lookup.
+function registrationWait(entry, messageId) {
+  if (!entry || entry.waitedFor === messageId) return;
+  entry.waitedFor = messageId;
+  if (entry.ticket && performance.now() - entry.ticket.started < REFRESH_MS) return;
+  entry.registration ??= Promise.withResolvers();
+  return entry.registration.promise;
 }
 
 function createSessions(target, location, signal) {
@@ -57,7 +68,7 @@ function createSessions(target, location, signal) {
     sessions.delete(id);
     revoke(entry?.ticket);
     revoke(entry?.provisional);
-    entry?.firstAttempt.resolve();
+    entry?.registration?.resolve();
   };
   const clear = () => {
     for (const id of sessions.keys()) invalidate(id);
@@ -78,18 +89,11 @@ function createSessions(target, location, signal) {
     // Retrieval and inbox registration can arrive in either order. Reserve the
     // same entry so a deletion cannot look like a session that never started.
     if (!sessions.has(id) && sessions.size >= MAX_SESSIONS) invalidate(sessions.keys().next().value);
-    const entry = sessions.get(id) ?? { firstAttempt: Promise.withResolvers() };
+    const entry = sessions.get(id) ?? {};
     sessions.set(id, entry);
     return { entry, current: () => active() && sessions.get(id) === entry };
   }
-  // Only the first caller gets a promise, so a Viewer that never answers delays
-  // one retrieval per session.
-  function settled(id) {
-    const entry = track(id)?.entry;
-    if (!entry || entry.ticket || entry.waited) return;
-    entry.waited = true;
-    return entry.firstAttempt.promise;
-  }
+  const settled = (id, messageId = null) => registrationWait(track(id)?.entry, messageId);
   const prepare = async (id, owned) => {
     const tracked = track(id);
     if (!tracked) return;
@@ -134,7 +138,8 @@ async function refresh({ entry, current, verify, id, target, location, signal })
   } finally {
     entry.provisional = undefined;
     entry.pending = undefined;
-    entry.firstAttempt.resolve();
+    entry.registration?.resolve();
+    entry.registration = undefined;
   }
 }
 
@@ -146,13 +151,13 @@ export function viewerRegistration(target) {
       sessions = createSessions(target, location, signal);
       return sessions;
     },
-    async capture(sessionID, cwd, { waitForLease, path }) {
+    async capture(sessionID, cwd, { waitForLease, path, messageId }) {
       if (!sessions) return;
       const owner = sessions;
       const tracked = owner.track(sessionID);
       owner.renew(sessionID, path);
-      const registering = waitForLease && owner.settled(sessionID);
-      if (registering) await within(registering, FIRST_TURN_WAIT_MS);
+      const registering = waitForLease && owner.settled(sessionID, messageId);
+      if (registering) await within(registering, REGISTRATION_WAIT_MS);
       const lease = owner.read(sessionID, cwd);
       return () => {
         if (sessions !== owner || !tracked?.current()) return;
