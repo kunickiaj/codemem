@@ -328,58 +328,36 @@ describe("ActionMenu close-focus lifecycle", () => {
 });
 
 describe("FeedItemMenu actions", () => {
-	it.each(["Assign to project…", "Forget memory"])(
-		"calls only the %s callback and closes",
-		async (label) => {
-			// Arrange
-			const onAssignProject = vi.fn();
-			const onForget = vi.fn();
-			mountMenu(
-				<FeedItemMenu
-					title="Memory title"
-					disabled={false}
-					assignProjectDisabled={false}
-					onAssignProject={onAssignProject}
-					onForget={onForget}
-				/>,
-			);
-			const menu = openActionMenu(mount);
-			const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
-				(node) => node.textContent === label,
-			);
-			// Act
-			act(() => item?.click());
-			// Assert
-			expect(label === "Forget memory" ? onForget : onAssignProject).toHaveBeenCalledTimes(1);
-			expect(label === "Forget memory" ? onAssignProject : onForget).not.toHaveBeenCalled();
-			await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
-		},
-	);
-
-	it("blocks both busy actions and retains danger styling on the disabled forget item", () => {
+	it("calls the forget callback and closes", async () => {
 		// Arrange
-		const onAssignProject = vi.fn();
 		const onForget = vi.fn();
-		mountMenu(
-			<FeedItemMenu
-				title="Memory title"
-				disabled
-				assignProjectDisabled
-				onAssignProject={onAssignProject}
-				onForget={onForget}
-			/>,
+		mountMenu(<FeedItemMenu title="Memory title" disabled={false} onForget={onForget} />);
+		const menu = openActionMenu(mount);
+		const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+			(node) => node.textContent === "Forget memory",
 		);
+		// Act
+		act(() => item?.click());
+		// Assert
+		expect(onForget).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+	});
+
+	it("blocks the busy forget action, keeps its danger styling, and leaves the project explanation available", () => {
+		// Arrange
+		const onForget = vi.fn();
+		mountMenu(<FeedItemMenu title="Memory title" disabled onForget={onForget} />);
 		const menu = openActionMenu(mount);
 		const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
 		// Act
-		act(() => {
-			for (const item of items) item.click();
-		});
+		act(() => items[1].click());
 		// Assert
-		expect(items.map((item) => item.textContent)).toEqual(["Moving…", "Forgetting…"]);
-		expect(items.every((item) => item.disabled && item.hasAttribute("data-disabled"))).toBe(true);
+		expect(items.map((item) => [item.textContent, item.disabled])).toEqual([
+			["Project change unavailable…", false],
+			["Forgetting…", true],
+		]);
+		expect(items[1].hasAttribute("data-disabled")).toBe(true);
 		expect(items[1].classList.contains("danger")).toBe(true);
-		expect(onAssignProject).not.toHaveBeenCalled();
 		expect(onForget).not.toHaveBeenCalled();
 		expect(menu.isConnected).toBe(true);
 	});

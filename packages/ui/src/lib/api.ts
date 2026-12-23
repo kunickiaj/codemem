@@ -41,7 +41,6 @@ export {
 	loadMemoryContext,
 	loadSummaries,
 	loadSummariesPage,
-	moveMemoryProject,
 	tracePack,
 	updateMemoryVisibility,
 } from "./api/memories";

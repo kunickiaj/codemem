@@ -7,7 +7,7 @@ import * as api from "../../../lib/api";
 import { formatDate, formatRelativeTime } from "../../../lib/format";
 import { showGlobalNotice } from "../../../lib/notice";
 import { state } from "../../../lib/state";
-import { openSyncConfirmDialog, openSyncInputDialog } from "../../sync/sync-dialogs";
+import { openSyncConfirmDialog } from "../../sync/sync-dialogs";
 import { renderFactsContent, renderNarrativeContent } from "../data/body-renderers";
 import {
 	buildFeedCardViewModel,
@@ -231,33 +231,6 @@ type FeedCardActionsInput = {
 	setSelectedVisibility: (visibility: VisibilitySelection) => void;
 };
 
-async function loadProjectSuggestions(currentProject: string): Promise<string[]> {
-	try {
-		const projects = await api.loadProjects();
-		return projects.filter((project) => project && project !== currentProject);
-	} catch {
-		return [];
-	}
-}
-
-function projectDialogDescription(currentProject: string, title: string): string {
-	const truncatedTitle = title.length > 80 ? `${title.slice(0, 79).trimEnd()}…` : title;
-	if (currentProject) {
-		return `Move "${truncatedTitle}" from "${currentProject}" to another project. Pick an existing project or type a new name. Every memory in the same session will be reassigned together.`;
-	}
-	return `Assign a project to "${truncatedTitle}". Pick an existing project or type a new name. Every memory in the same session will be reassigned together.`;
-}
-
-type MoveProjectInput = {
-	currentProject: string;
-	memoryId: number;
-	onReload: () => Promise<void>;
-	onViewRefresh: () => void;
-	setMovingProject: (moving: boolean) => void;
-	suggestions: string[];
-	title: string;
-};
-
 async function refreshAfterMutation(input: {
 	onReload: () => Promise<void>;
 	onViewRefresh: () => void;
@@ -270,42 +243,6 @@ async function refreshAfterMutation(input: {
 			"The change was applied, but the feed could not refresh. Refresh to try again.",
 			"warning",
 		);
-	}
-}
-
-async function moveMemoryProject(input: MoveProjectInput): Promise<void> {
-	const nextProject = await openSyncInputDialog({
-		title: "Assign to project",
-		description: projectDialogDescription(input.currentProject, input.title),
-		initialValue: input.currentProject,
-		placeholder: "Pick one or type a new project name",
-		suggestions: input.suggestions,
-		confirmLabel: "Move",
-		cancelLabel: "Cancel",
-		validate: (value) => {
-			const trimmed = value.trim();
-			if (!trimmed) return "Enter a project name.";
-			if (trimmed === input.currentProject) return "Already assigned to this project.";
-			return null;
-		},
-	});
-	if (nextProject == null) return;
-	const target = nextProject.trim();
-	if (!target || target === input.currentProject) return;
-	input.setMovingProject(true);
-	try {
-		const result = await api.moveMemoryProject(input.memoryId, target);
-		const count = Number(result.moved_memory_count || 1);
-		showGlobalNotice(
-			count > 1
-				? `Moved ${count} memories from this session to "${result.project}".`
-				: `Moved to "${result.project}".`,
-		);
-		await refreshAfterMutation(input);
-	} catch (error) {
-		showGlobalNotice(error instanceof Error ? error.message : "Failed to move memory.", "warning");
-	} finally {
-		input.setMovingProject(false);
 	}
 }
 
@@ -348,22 +285,17 @@ async function forgetMemory(input: ForgetMemoryInput): Promise<void> {
 
 type FeedCardActions = {
 	deletingMemory: boolean;
-	movingProject: boolean;
 	savingVisibility: boolean;
 	forget: () => Promise<void>;
-	moveProject: () => Promise<void>;
 	saveVisibility: (visibility: "private" | "shared") => Promise<void>;
 };
 
 function useFeedCardActions(input: FeedCardActionsInput): FeedCardActions {
 	const [savingVisibility, setSavingVisibility] = useState(false);
 	const [deletingMemory, setDeletingMemory] = useState(false);
-	const [movingProject, setMovingProject] = useState(false);
-	const currentProject = String(input.item.project || "").trim();
 	const title = String(input.model.displayTitle || "this memory").trim();
 	return {
 		deletingMemory,
-		movingProject,
 		savingVisibility,
 		forget: () =>
 			forgetMemory({
@@ -372,16 +304,6 @@ function useFeedCardActions(input: FeedCardActionsInput): FeedCardActions {
 				onRemove: input.onRemove,
 				onViewRefresh: input.onViewRefresh,
 				setDeletingMemory,
-				title,
-			}),
-		moveProject: async () =>
-			moveMemoryProject({
-				currentProject,
-				memoryId: input.memoryId,
-				onReload: input.onReload,
-				onViewRefresh: input.onViewRefresh,
-				setMovingProject,
-				suggestions: await loadProjectSuggestions(currentProject),
 				title,
 			}),
 		saveVisibility: (visibility) =>
@@ -405,11 +327,9 @@ type FeedCardRenderInput = {
 	hasDisclosure: boolean;
 	isNew: boolean;
 	model: ReturnType<typeof buildFeedCardViewModel>;
-	movingProject: boolean;
 	onForget: () => Promise<void>;
 	onCorrectionSaved: () => Promise<void>;
 	onContextReload: () => Promise<void>;
-	onMoveProject: () => Promise<void>;
 	onSaveVisibility: (visibility: "private" | "shared") => Promise<void>;
 	onToggleDetail: () => void;
 	savingVisibility: boolean;
@@ -618,7 +538,6 @@ function renderFeedCardMenu(input: FeedCardRenderInput) {
 	if (!input.details.ownedBySelf || input.details.memoryId <= 0) return null;
 	return h(FeedItemMenu, {
 		key: input.details.memoryId,
-		assignProjectDisabled: input.movingProject,
 		correction:
 			input.visibilityKnown && !input.savingVisibility
 				? {
@@ -627,7 +546,6 @@ function renderFeedCardMenu(input: FeedCardRenderInput) {
 					}
 				: undefined,
 		disabled: input.deletingMemory,
-		onAssignProject: () => void input.onMoveProject(),
 		onForget: () => void input.onForget(),
 		title: input.model.displayTitle,
 	});
@@ -772,11 +690,9 @@ export function FeedItemCard({
 		hasDisclosure,
 		isNew: disclosure.isNew,
 		model,
-		movingProject: actions.movingProject,
 		onForget: actions.forget,
 		onCorrectionSaved: () => refreshAfterMutation({ onReload: onContextReload, onViewRefresh }),
 		onContextReload,
-		onMoveProject: actions.moveProject,
 		onSaveVisibility: actions.saveVisibility,
 		onToggleDetail: toggleDetail,
 		savingVisibility: actions.savingVisibility,
