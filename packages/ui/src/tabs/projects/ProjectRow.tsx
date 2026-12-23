@@ -10,6 +10,7 @@ import type {
 import { ProjectRowDetails } from "./ProjectRowDetails";
 import { ProjectRowMenu } from "./ProjectRowMenu";
 import { ProjectSpaceCell } from "./ProjectSpaceCell";
+import { spaceSetInColumn } from "./project-record-state";
 import {
 	isAssignable,
 	projectBadges,
@@ -77,7 +78,6 @@ interface ProjectRowProps {
 type ProjectRowHeaderProps = ProjectRowProps & {
 	detailsId: string;
 	detailsOpen: boolean;
-	onOpenDetails: () => void;
 	onToggleDetails: () => void;
 	titleId: string;
 };
@@ -149,7 +149,6 @@ function ProjectRowActions({
 	detailsId,
 	detailsOpen,
 	model,
-	onOpenDetails,
 	onToggleDetails,
 	view,
 }: ProjectRowHeaderProps) {
@@ -171,20 +170,18 @@ function ProjectRowActions({
 			) : null}
 			{isAssignable(project) ? (
 				<ProjectRowMenu
-					canAssign
 					canChangeProject={project.session_count > 0}
 					canForget={(project.memory_count ?? 0) > 0}
-					canRemoveMapping={
-						project.mapping_id != null && project.resolution_reason === "exact_mapping"
-					}
 					label={label}
 					onExplainProjectChange={(trigger) =>
 						callbacks.explainProjectChange(project.workspace_identity, trigger)
 					}
+					onExplainSpaceChange={
+						spaceSetInColumn(project.project)
+							? null
+							: (trigger) => callbacks.explainSpaceChange(projectHeading(project).title, trigger)
+					}
 					onForget={() => void callbacks.forgetProject(project.workspace_identity)}
-					onKeepLocal={() => void callbacks.keepProjectLocal(project.workspace_identity)}
-					onOpenSpaceAssignment={onOpenDetails}
-					onRemoveMapping={() => void callbacks.removeProjectScope(project.workspace_identity)}
 				/>
 			) : null}
 			<ProjectDetailsToggle
@@ -257,7 +254,6 @@ export function ProjectRow({
 }: ProjectRowProps) {
 	const { project } = model;
 	const [open, setOpen] = useState(model.detailsOpen);
-	const selectRef = useRef<HTMLSelectElement>(null);
 	const confirmationActionRef = useRef<HTMLButtonElement>(null);
 	const setDetailsOpen = (nextOpen: boolean) => {
 		setOpen(nextOpen);
@@ -266,18 +262,12 @@ export function ProjectRow({
 	useEffect(() => {
 		if (model.detailsOpen) setOpen(true);
 	}, [model.detailsOpen]);
-	const hasPendingConfirmation = Boolean(
-		model.pendingConfirmation || model.pendingForgetConfirmation,
-	);
+	const hasPendingConfirmation = model.pendingForgetConfirmation !== null;
 	useEffect(() => {
 		if (!hasPendingConfirmation) return;
 		setDetailsOpen(true);
 		queueMicrotask(() => confirmationActionRef.current?.focus());
 	}, [hasPendingConfirmation]);
-	const openDetails = () => {
-		setDetailsOpen(true);
-		queueMicrotask(() => selectRef.current?.focus());
-	};
 	const titleId = projectDomId("project-title", model.detailKey);
 	const detailsId = projectDomId("project-details", model.detailKey);
 	return (
@@ -294,7 +284,6 @@ export function ProjectRow({
 				detailsId={detailsId}
 				detailsOpen={open}
 				model={model}
-				onOpenDetails={openDetails}
 				onToggleDetails={() => setDetailsOpen(!open)}
 				titleId={titleId}
 				view={view}
@@ -305,7 +294,6 @@ export function ProjectRow({
 				detailsId={detailsId}
 				model={model}
 				open={open}
-				selectRef={selectRef}
 				view={view}
 			/>
 		</tbody>

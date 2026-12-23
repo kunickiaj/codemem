@@ -1,9 +1,8 @@
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openActionMenu } from "../menu-test-utils";
+import { closeActionMenu, openActionMenu } from "../menu-test-utils";
 
 vi.mock("../lib/api", () => ({
-	deleteSharingDomainProjectMapping: vi.fn(),
 	forgetProjectInventoryMemories: vi.fn(),
 	loadCoordinatorAdminGroupsFiltered: vi.fn(),
 	loadCoordinatorAdminStatus: vi.fn(),
@@ -12,7 +11,6 @@ vi.mock("../lib/api", () => ({
 	loadRecipientPolicyIntent: vi.fn(),
 	loadRecipientPolicyReview: vi.fn(),
 	loadSharingDomainSettings: vi.fn(),
-	saveSharingDomainProjectMapping: vi.fn(),
 	ProjectForgetConfirmationError: class ProjectForgetConfirmationError extends Error {
 		preview: {
 			confirmation_token: string;
@@ -41,19 +39,6 @@ vi.mock("../lib/api", () => ({
 	},
 	resolveRecipientPolicyReview: vi.fn(),
 	resolveRecipientPolicyReviewBulk: vi.fn(),
-	SharingDomainGuardrailConfirmationError: class SharingDomainGuardrailConfirmationError extends Error {
-		requiredGuardrailTokens: string[];
-		guardrailWarnings: Array<{ code?: string; message: string }>;
-
-		constructor(input: {
-			required_guardrail_tokens?: string[];
-			guardrail_warnings?: Array<{ code?: string; message: string }>;
-		}) {
-			super("Sharing domain guardrail confirmation required");
-			this.requiredGuardrailTokens = input.required_guardrail_tokens ?? [];
-			this.guardrailWarnings = input.guardrail_warnings ?? [];
-		}
-	},
 }));
 
 vi.mock("../lib/notice", () => ({ showGlobalNotice: vi.fn() }));
@@ -1076,7 +1061,7 @@ function projectsInventoryTablePresentationTests(): void {
 		const menuItems = [
 			...openActionMenu(row).querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
 		];
-		expect(menuItems).toHaveLength(4);
+		expect(menuItems).toHaveLength(3);
 		await vi.waitFor(() => expect(document.activeElement).toBe(menuItems[0]));
 		menuItems[0]?.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowDown" }));
 		await vi.waitFor(() => expect(document.activeElement).toBe(menuItems[1]));
@@ -1233,54 +1218,55 @@ describe("Projects inventory Space column", () => {
 	});
 });
 
-describe("Projects inventory per-device Space picker", () => {
+describe("Projects Space explanation", () => {
 	const record = { project_name: "api", scope_id: "space-team", approved_remotes: [], revision: 1 };
-	const listing = (records: unknown[]) => ({
+	const listing = (admin: boolean, records: unknown[]) => ({
 		coordinator: true,
-		admin: true,
+		admin,
 		records,
 		scopes: [{ scope_id: "space-team", label: "API team" }],
 	});
-	const spacePicker = () => document.querySelector('select[id^="project-domain-"]');
+	const worktree = {
+		cwd: "/tmp/worktree-a",
+		workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
+	};
 
 	it.each([
-		["hides it for a Project whose coordinator record picks the Space", [record], false],
-		["keeps it for a Project without a record", [], true],
+		["leaves a recorded Project to the Space column", listing(false, [record]), false],
+		["leaves an admin to the Space column", listing(true, []), false],
+		["explains to a member without a record", listing(false, []), true],
+		["explains without a coordinator", { coordinator: false }, true],
 	])("%s", async (_name, records, shown) => {
+		// Arrange
+		stubProjectRecords(records);
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
-		stubProjectRecords(listing(records));
 
+		// Act
 		await loadProjectsData();
 		await projectRecordsSettled();
+		await expandProject();
 
-		expect(
-			document.querySelector(".project-inventory-row .project-inventory-details"),
-		).not.toBeNull();
-		expect(spacePicker() !== null).toBe(shown);
-	});
+		// Assert
+		const label = "Space change unavailable…";
+		const row = document.querySelector(".project-inventory-row") as HTMLElement;
+		expect(buttonNamed(label, row) !== undefined).toBe(shown);
+		const menu = openActionMenu(row);
+		expect(buttonNamed(label, menu) !== undefined).toBe(shown);
+		closeActionMenu(menu);
 
-	it.each([
-		["leaves a group whose coordinator record picks the Space to Choose Space", [record], false],
-		["offers a group without a record the Space explanation", [], true],
-	])("%s", async (_name, records, shown) => {
+		// Act: the same Project as a group of two entries.
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([
-				project({ cwd: "/workspace/a" }),
-				project({
-					cwd: "/tmp/worktree-a",
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
+			inventoryPage([project(), project(worktree)]),
 		);
-		stubProjectRecords(listing(records));
-
 		await loadProjectsData();
 		await projectRecordsSettled();
 
-		const cluster = document.querySelector(".project-inventory-cluster");
-		if (!cluster) throw new Error("project group missing");
-		const header = cluster.querySelector(":scope > .project-inventory-row-header");
-		expect(header?.querySelector('[aria-label="More actions for api"]') != null).toBe(shown);
+		// Assert
+		const header = document.querySelector(
+			".project-inventory-cluster > .project-inventory-row-header",
+		);
+		if (!header) throw new Error("project group missing");
+		expect(header.querySelector('[aria-label="More actions for api"]') !== null).toBe(shown);
 	});
 });
 
@@ -3071,30 +3057,7 @@ describe("Projects cached recipient presentation", () => {
 		expect(document.body.textContent).toContain("From other devices");
 		expect(document.body.textContent).toContain("Edit on the source device.");
 		expect(document.body.textContent).not.toContain("Read-only here.");
-		expect(document.querySelector(".project-domain-select")).toBeNull();
-		expect(document.body.textContent).not.toContain("Project change unavailable…");
-	});
-
-	it("does not reload inventory while a Space select is active", async () => {
-		const refresh = vi.fn();
-		initProjectsTab(refresh);
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
-		await loadProjectsData();
-		await expandProject();
-		const select = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
-		if (!select) throw new Error("project Space select missing");
-		select.focus();
-		vi.clearAllMocks();
-
-		await loadProjectsData();
-
-		expect(api.loadProjectScopeInventory).not.toHaveBeenCalled();
-		expect(api.loadSharingDomainSettings).not.toHaveBeenCalled();
-		expect(api.loadCoordinatorAdminGroupsFiltered).not.toHaveBeenCalled();
-		expect(document.activeElement).toBe(select);
-
-		select.blur();
-		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(document.body.textContent).not.toContain("change unavailable…");
 	});
 
 	it("refreshes active Team names and ignores archived Teams for Space labels", async () => {
@@ -3152,11 +3115,6 @@ describe("Projects cached recipient presentation", () => {
 		expect(document.body.textContent).toContain("Team: ExampleCo Team");
 		expect(document.body.textContent).not.toContain("Team: Old Team");
 		expect(document.body.textContent).toContain("Team details unavailable");
-		const enabledOptionLabels = Array.from(document.querySelectorAll("option:not(:disabled)")).map(
-			(option) => option.textContent,
-		);
-		expect(enabledOptionLabels).toContain("ExampleCo Work");
-		expect(enabledOptionLabels).not.toContain("Old Work");
 	});
 
 	it("renders inventory before coordinator Team name refresh finishes", async () => {
@@ -3421,7 +3379,7 @@ describe("Projects cached recipient presentation", () => {
 		expect(document.querySelector('[aria-label="More actions for api"]')).toBeNull();
 	});
 
-	it("does not render assignment controls for unmapped projects", async () => {
+	it("offers no Space explanation for unmapped projects", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage(
 				[
@@ -3441,26 +3399,10 @@ describe("Projects cached recipient presentation", () => {
 		expect(document.body.textContent).toContain(
 			"Sharing needs a path, Git remote, or workspace ID.",
 		);
-		expect(document.querySelector(".project-domain-select")).toBeNull();
+		expect(document.body.textContent).not.toContain("Space change unavailable…");
 	});
 
-	it("excludes legacy review from assignment options", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project()], { limit: 50 }),
-		);
-
-		await loadProjectsData();
-		await expandProject();
-
-		const values = Array.from(document.querySelectorAll("option")).map(
-			(option) => (option as HTMLOptionElement).value,
-		);
-		expect(values).toContain("local-default");
-		expect(values).toContain("exampleco-work");
-		expect(values).not.toContain("legacy-shared-review");
-	});
-
-	it("groups assignable Spaces by Team", async () => {
+	it("names a Team's default Space with its Team", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage([project({ resolved_scope_id: "exampleco-work" })], { limit: 50 }),
 		);
@@ -3468,22 +3410,7 @@ describe("Projects cached recipient presentation", () => {
 		await loadProjectsData();
 		await expandProject();
 
-		const groups = Array.from(document.querySelectorAll("optgroup")).map((group) => ({
-			label: group.label,
-			options: Array.from(group.querySelectorAll("option")).map((option) => option.textContent),
-		}));
-		expect(groups).toEqual([
-			{ label: "Team: ExampleCo Team", options: ["ExampleCo Work (default)"] },
-		]);
-		const ungrouped = Array.from(document.querySelectorAll("select > option")).map(
-			(option) => option.textContent,
-		);
-		expect(ungrouped).toContain("Paired devices");
 		expect(document.body.textContent).toContain("ExampleCo Work (default) · Team: ExampleCo Team");
-		const keys = getProjectsInventoryController()
-			.getViewModel()
-			.scopeGroups.map((group) => group.key);
-		expect(keys).toEqual(["local:system", "team:exampleco"]);
 	});
 
 	it("names the device's own Space without a group in its summary", async () => {
@@ -3498,111 +3425,8 @@ describe("Projects cached recipient presentation", () => {
 		expect(document.body.textContent).not.toContain("Local device");
 	});
 
-	it("disambiguates duplicate Space names in assignment options", async () => {
-		vi.mocked(api.loadSharingDomainSettings).mockResolvedValue({
-			local_default_scope_id: "local-default",
-			mappings: [],
-			projects: [],
-			scopes: [
-				{
-					authority_type: "local",
-					kind: "system",
-					label: "Paired devices",
-					scope_id: "local-default",
-					status: "active",
-				},
-				{
-					authority_type: "coordinator",
-					group_id: "exampleco",
-					kind: "team",
-					label: "Client Work",
-					scope_id: "client-work-a",
-					status: "active",
-				},
-				{
-					authority_type: "coordinator",
-					group_id: "exampleco",
-					kind: "team",
-					label: "Client Work",
-					scope_id: "client-work-b",
-					status: "active",
-				},
-			],
-		});
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project()], { limit: 50 }),
-		);
-
-		await loadProjectsData();
-
-		await expandProject();
-		const teamGroupOptions = Array.from(
-			document
-				.querySelector('optgroup[label="Team: ExampleCo Team"]')
-				?.querySelectorAll("option") ?? [],
-		).map((option) => option.textContent);
-		expect(teamGroupOptions).toEqual([
-			"Client Work · Space ID client-work-a",
-			"Client Work · Space ID client-work-b",
-		]);
-	});
-
-	it("ignores stale suggested Spaces that are not assignable", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project({ suggested_scope_id: "legacy-shared-review" })], { limit: 50 }),
-		);
-
-		await loadProjectsData();
-		await expandProject();
-
-		const select = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
-		const save = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Save Space",
-		) as HTMLButtonElement | undefined;
-		expect(select?.value).toBe("local-default");
-		await vi.waitFor(() => expect(save?.disabled).toBe(false));
-		save?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(api.saveSharingDomainProjectMapping).toHaveBeenCalledWith(
-			expect.objectContaining({ scope_id: "local-default" }),
-		);
-	});
-
-	it("keeps an existing mapping's pattern when moving the Project to local-only", async () => {
-		// Arrange: the mapping's pattern differs from the name the Project now shows.
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage(
-				[
-					project({
-						mapping_id: 7,
-						resolution_reason: "exact_mapping",
-						resolved_scope_id: "client-work-a",
-						display_project: "renamed-api",
-					}),
-				],
-				{ limit: 50 },
-			),
-		);
-		initProjectsTab(vi.fn());
-		await loadProjectsData();
-		const row = document.querySelector<HTMLElement>("[data-project-workspace-identity]");
-		const menu = openActionMenu(row ?? document);
-		await flushAsyncWork();
-
-		// Act
-		menu.querySelector<HTMLButtonElement>('[role="menuitem"]:nth-child(3)')?.click();
-		await vi.waitFor(() => expect(api.saveSharingDomainProjectMapping).toHaveBeenCalled());
-
-		// Assert: no pattern is sent, so the save can't read as a change to what it matches.
-		const [request] = vi.mocked(api.saveSharingDomainProjectMapping).mock.calls[0] ?? [];
-		expect(request).toMatchObject({ id: 7, scope_id: "local-default" });
-		expect(request).not.toHaveProperty("project_pattern");
-		// The inventory may show a repository identity for a mapping stored under a cwd.
-		expect(request).not.toHaveProperty("workspace_identity");
-	});
-
 	it("keeps expanded project details open after refresh", async () => {
+		initProjectsTab(vi.fn());
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage([project()], { limit: 50 }),
 		);
@@ -3618,147 +3442,6 @@ describe("Projects cached recipient presentation", () => {
 		const refreshed = document.querySelector(".project-inventory-row");
 		expect(panelOpen(rowPanel(refreshed))).toBe(true);
 		expect(rowToggle(refreshed)?.getAttribute("aria-expanded")).toBe("true");
-	});
-
-	it("keeps draft domain selection after refresh", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project()], { limit: 25 }),
-		);
-
-		await loadProjectsData();
-		await expandProject();
-		const select = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
-		expect(select).not.toBeNull();
-		if (!select) throw new Error("select missing");
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-
-		await loadProjectsData();
-
-		expect(
-			(document.querySelector(".project-domain-select") as HTMLSelectElement | null)?.value,
-		).toBe("exampleco-work");
-	});
-
-	it("explains backend guardrail confirmation as a required acknowledgement", async () => {
-		const refresh = vi.fn();
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project()], { limit: 25 }),
-		);
-		vi.mocked(api.saveSharingDomainProjectMapping).mockRejectedValueOnce(
-			new api.SharingDomainGuardrailConfirmationError({
-				guardrail_warnings: [
-					{
-						code: "unknown_project_local_only",
-						message:
-							"No Space matches this project, so future memories go to your paired devices until you assign a Space.",
-						requires_confirmation: true,
-						severity: "warning",
-					},
-					{
-						code: "basename_collision_review",
-						message:
-							"Another workspace is also named api. Review the git remote or path before assigning a non-local Space.",
-						requires_confirmation: true,
-						severity: "warning",
-					},
-				],
-				required_guardrail_tokens: ["token-1", "token-2"],
-			}),
-		);
-
-		initProjectsTab(refresh);
-		await loadProjectsData();
-		const row = document.querySelector<HTMLElement>("[data-project-workspace-identity]");
-		const menu = openActionMenu(row ?? document);
-		await flushAsyncWork();
-		const keepLocal = menu.querySelector<HTMLButtonElement>('[role="menuitem"]:nth-child(3)');
-		expect(keepLocal?.textContent).toBe("Keep local-only");
-		expect(keepLocal?.disabled).toBe(false);
-		keepLocal?.click();
-		await vi.waitFor(() => expect(api.saveSharingDomainProjectMapping).toHaveBeenCalled());
-		await vi.waitFor(() =>
-			expect(document.body.textContent).toContain(
-				"Confirmation required before saving this Space.",
-			),
-		);
-		const updatedRow = document.querySelector<HTMLElement>("[data-project-workspace-identity]");
-		const details = rowPanel(updatedRow);
-		const confirm = [...(updatedRow?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
-			(button) => button.textContent === "I understand, save Space",
-		);
-		expect(api.saveSharingDomainProjectMapping).toHaveBeenCalledWith(
-			expect.objectContaining({ scope_id: "local-default" }),
-		);
-		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
-		expect(document.activeElement).toBe(confirm);
-
-		expect(document.body.textContent).toContain("Confirmation required before saving this Space.");
-		expect(document.body.textContent).toContain(
-			"Codemem can save this change after you acknowledge the checks below.",
-		);
-		expect(document.body.textContent).toContain("Current behavior:");
-		expect(document.body.textContent).toContain("Name collision:");
-		expect(document.body.textContent).toContain("I understand, save Space");
-		expect(document.body.textContent).not.toContain("Confirm and save");
-	});
-
-	it("clears stale guardrail confirmation when the draft domain changes", async () => {
-		const refresh = vi.fn();
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project()], { limit: 25 }),
-		);
-		vi.mocked(api.saveSharingDomainProjectMapping).mockRejectedValueOnce(
-			new api.SharingDomainGuardrailConfirmationError({
-				guardrail_warnings: [
-					{
-						code: "basename_collision_review",
-						message:
-							"Another workspace is also named api. Review the git remote or path before assigning a non-local Space.",
-						requires_confirmation: true,
-						severity: "warning",
-					},
-				],
-				required_guardrail_tokens: ["token-1"],
-			}),
-		);
-
-		initProjectsTab(refresh);
-		await loadProjectsData();
-		await expandProject();
-		const select = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
-		if (!select) throw new Error("select missing");
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-		const save = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Save Space",
-		) as HTMLButtonElement | undefined;
-		save?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		await loadProjectsData();
-		expect(document.body.textContent).toContain("I understand, save Space");
-		const staleConfirm = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "I understand, save Space",
-		) as HTMLButtonElement | undefined;
-		expect(api.saveSharingDomainProjectMapping).toHaveBeenCalledTimes(1);
-
-		const nextSelect = document.querySelector(".project-domain-select") as HTMLSelectElement | null;
-		if (!nextSelect) throw new Error("select missing after refresh");
-		nextSelect.focus();
-		nextSelect.value = "local-default";
-		nextSelect.dispatchEvent(new Event("change", { bubbles: true }));
-		await vi.waitFor(() =>
-			expect(document.body.textContent).not.toContain("I understand, save Space"),
-		);
-		staleConfirm?.click();
-		expect(api.saveSharingDomainProjectMapping).toHaveBeenCalledTimes(1);
-		await loadProjectsData();
-
-		expect(document.body.textContent).not.toContain("I understand, save Space");
-		expect(document.body.textContent).not.toContain(
-			"Confirmation required before saving this Space.",
-		);
-		expect(refresh).toHaveBeenCalled();
 	});
 
 	it("lists each warning once and keeps the suggestion as its own field", async () => {
@@ -4183,19 +3866,6 @@ describe("Projects inventory controller collision keys", () => {
 				],
 			}),
 		);
-		vi.mocked(api.saveSharingDomainProjectMapping).mockRejectedValueOnce(
-			new api.SharingDomainGuardrailConfirmationError({
-				required_guardrail_tokens: ["confirm-scope"],
-				guardrail_warnings: [
-					{
-						code: "scope_change",
-						message: "Confirm this Space.",
-						requires_confirmation: true,
-						severity: "warning",
-					},
-				],
-			}),
-		);
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage([
 				project({ workspace_identity: workspaceIdentity }),
@@ -4228,32 +3898,16 @@ describe("Projects inventory controller collision keys", () => {
 			refreshedRow.projects.find((entry) => entry.project.read_only !== true)?.detailsOpen,
 		).toBe(false);
 
-		await controller.callbacks.saveProjectScope(workspaceIdentity, "exampleco-work");
-		const confirmationRow = controller.getViewModel().rows[0];
-		if (confirmationRow?.kind !== "cluster") {
-			throw new Error("confirmation project cluster missing");
-		}
-		expect(
-			confirmationRow.projects.find((entry) => entry.project.read_only !== true)
-				?.pendingConfirmation,
-		).not.toBeNull();
-		expect(
-			confirmationRow.projects.find((entry) => entry.project.read_only === true)
-				?.pendingConfirmation,
-		).toBeNull();
-		controller.callbacks.setProjectScopeDraft(workspaceIdentity, "exampleco-work");
-		const draftRow = controller.getViewModel().rows[0];
-		if (draftRow?.kind !== "cluster") throw new Error("draft project cluster missing");
-		const localProject = draftRow.projects.find((entry) => entry.project.read_only !== true);
-		const peerProject = draftRow.projects.find((entry) => entry.project.read_only === true);
-		expect(localProject?.draftScopeId).toBe("exampleco-work");
+		const localProject = refreshedRow.projects.find((entry) => entry.project.read_only !== true);
+		const peerProject = refreshedRow.projects.find((entry) => entry.project.read_only === true);
 		expect(localProject?.recipients).toHaveLength(1);
-		expect(peerProject?.draftScopeId).toBeNull();
 		expect(peerProject?.recipients).toEqual(localProject?.recipients);
 		expect(peerProject?.recipients).toMatchObject([
 			{ coveredProjectCount: 1, knownProjectCount: 1 },
 		]);
-		expect(draftRow.recipients).toMatchObject([{ coveredProjectCount: 1, knownProjectCount: 1 }]);
+		expect(refreshedRow.recipients).toMatchObject([
+			{ coveredProjectCount: 1, knownProjectCount: 1 },
+		]);
 	});
 });
 
@@ -4427,25 +4081,20 @@ describe("Projects inventory controller subscriptions", () => {
 		const projectRow = controller.getViewModel().rows[0];
 		if (projectRow?.kind !== "project") throw new Error("project row missing");
 		controller.callbacks.setProjectDetailsOpen(projectRow.key, true);
-		controller.callbacks.setProjectScopeDraft(project().workspace_identity, "exampleco-work");
 
-		expect(listener).toHaveBeenCalledTimes(3);
+		expect(listener).toHaveBeenCalledTimes(2);
 		expect(listener).toHaveBeenLastCalledWith(
 			expect.objectContaining({
 				selection: expect.objectContaining({ count: 1 }),
 			}),
 		);
 		const row = notifications.at(-1)?.rows[0];
-		expect(row).toMatchObject({
-			detailsOpen: true,
-			draftScopeId: "exampleco-work",
-		});
+		expect(row).toMatchObject({ detailsOpen: true });
 
 		unsubscribe();
 		controller.callbacks.toggleSelection([project().workspace_identity]);
 		controller.callbacks.setProjectDetailsOpen(projectRow.key, false);
-		await controller.callbacks.saveProjectScope(project().workspace_identity, "local-default");
-		expect(listener).toHaveBeenCalledTimes(3);
+		expect(listener).toHaveBeenCalledTimes(2);
 	});
 });
 
@@ -4468,19 +4117,6 @@ describe("Projects inventory controller collision subscriptions", () => {
 					workspace_identity: identity,
 				}),
 			]),
-		);
-		vi.mocked(api.saveSharingDomainProjectMapping).mockRejectedValueOnce(
-			new api.SharingDomainGuardrailConfirmationError({
-				required_guardrail_tokens: ["confirm-scope"],
-				guardrail_warnings: [
-					{
-						code: "scope_reassignment_old_copies",
-						message: "Confirm this Space.",
-						requires_confirmation: true,
-						severity: "warning",
-					},
-				],
-			}),
 		);
 		vi.mocked(api.forgetProjectInventoryMemories).mockRejectedValueOnce(
 			new api.ProjectForgetConfirmationError({
@@ -4510,16 +4146,6 @@ describe("Projects inventory controller collision subscriptions", () => {
 			) ?? [];
 		expect(emittedRows().find((row) => row.project.read_only === true)?.detailsOpen).toBe(true);
 		expect(emittedRows().find((row) => row.project.read_only !== true)?.detailsOpen).toBe(false);
-		await controller.callbacks.saveProjectScope(identity, "exampleco-work");
-		expect(
-			emittedRows().find((row) => row.project.read_only !== true)?.pendingConfirmation,
-		).toMatchObject({
-			requiredGuardrailTokens: ["confirm-scope"],
-			scopeId: "exampleco-work",
-		});
-		expect(
-			emittedRows().find((row) => row.project.read_only === true)?.pendingConfirmation,
-		).toBeNull();
 		await controller.callbacks.forgetProject(identity);
 		expect(
 			emittedRows().find((row) => row.project.read_only !== true)?.pendingForgetConfirmation,
@@ -4532,86 +4158,23 @@ describe("Projects inventory controller collision subscriptions", () => {
 			emittedRows().find((row) => row.project.read_only === true)?.pendingForgetConfirmation,
 		).toBeNull();
 
+		// The confirmation opens its row's details.
+		await vi.waitFor(() => expect(projectRows().every((row) => row.detailsOpen)).toBe(true));
 		const rows = projectRows();
 		const local = rows.find((row) => row.project.read_only !== true);
 		const refreshedPeer = rows.find((row) => row.project.read_only === true);
 		expect(local).toMatchObject({
 			detailsOpen: true,
-			pendingConfirmation: expect.any(Object),
 			pendingForgetConfirmation: expect.any(Object),
 		});
 		expect(refreshedPeer).toMatchObject({
 			detailsOpen: true,
-			pendingConfirmation: null,
 			pendingForgetConfirmation: null,
 		});
 		const emissionCount = listener.mock.calls.length;
 		unsubscribe();
-		controller.callbacks.cancelProjectScopeConfirmation(identity);
 		controller.callbacks.cancelProjectForgetConfirmation(identity);
 		expect(listener).toHaveBeenCalledTimes(emissionCount);
-	});
-});
-
-describe("Projects inventory controller async state", () => {
-	it.each([
-		[
-			"device_identity_missing",
-			"This device's sync identity isn't set up yet. Nothing changed. Open Devices once to finish setting it up, then try again.",
-		],
-		[
-			"device_identity_ambiguous",
-			"This database has more than one device identity, so codemem can't tell which device the change is for. Nothing changed. Report this as a codemem issue.",
-		],
-	])("explains a Space change refused with %s", async (code, message) => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
-		vi.mocked(api.saveSharingDomainProjectMapping).mockRejectedValueOnce(new Error(code));
-		initProjectsTab(() => {});
-		await loadProjectsData();
-
-		await getProjectsInventoryController().callbacks.saveProjectScope(
-			project().workspace_identity,
-			"exampleco-work",
-		);
-
-		expect(showGlobalNotice).toHaveBeenCalledWith(message, "warning");
-	});
-
-	it("notifies subscribers when an async save requires confirmation", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
-		vi.mocked(api.saveSharingDomainProjectMapping).mockRejectedValueOnce(
-			new api.SharingDomainGuardrailConfirmationError({
-				required_guardrail_tokens: ["confirm-scope"],
-				guardrail_warnings: [
-					{
-						code: "scope_reassignment_old_copies",
-						message: "Confirm this Space.",
-						requires_confirmation: true,
-						severity: "warning",
-					},
-				],
-			}),
-		);
-		initProjectsTab(() => {});
-		await loadProjectsData();
-		const controller = getProjectsInventoryController();
-		const notifications: ProjectsInventoryViewModel[] = [];
-		const listener = vi.fn((viewModel: ProjectsInventoryViewModel) => {
-			notifications.push(viewModel);
-		});
-		const unsubscribe = controller.subscribe(listener);
-
-		await controller.callbacks.saveProjectScope(project().workspace_identity, "exampleco-work");
-
-		expect(listener).toHaveBeenCalled();
-		expect(notifications.at(-1)?.rows[0]).toMatchObject({
-			pendingConfirmation: {
-				requiredGuardrailTokens: ["confirm-scope"],
-				scopeId: "exampleco-work",
-			},
-		});
-		unsubscribe();
-		controller.callbacks.cancelProjectScopeConfirmation(project().workspace_identity);
 	});
 });
 
@@ -5117,7 +4680,7 @@ describe("Projects row disclosures", () => {
 		toggle?.focus();
 		toggle?.click();
 		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
-		expect(details?.querySelector(".project-domain-select")).not.toBeNull();
+		expect(details?.querySelector(".project-detail-grid")).not.toBeNull();
 		expect(toggle?.getAttribute("aria-label")).toBe("Hide details for api");
 		expect(toggle?.getAttribute("aria-expanded")).toBe("true");
 		expect(document.activeElement).toBe(toggle);
@@ -5128,7 +4691,7 @@ describe("Projects row disclosures", () => {
 });
 
 describe("Projects table at rest", () => {
-	it("uses the local generated folder name in the heading and Space label", async () => {
+	it("uses the local generated folder name in the heading and details button", async () => {
 		const name = "example-repo--topic--fix-1-2-name--1";
 		const entry = project({
 			cwd: `/work/${name}`,
@@ -5141,10 +4704,9 @@ describe("Projects table at rest", () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([entry]));
 		await loadProjectsData();
 		expect(document.querySelector(".project-inventory-title")?.textContent).toBe(name);
-		await expandProject();
 		expect(
-			document.querySelector(".project-inventory-details-body label.sr-only")?.textContent,
-		).toBe(`Space for ${name}`);
+			rowToggle(document.querySelector(".project-inventory-row"))?.getAttribute("aria-label"),
+		).toBe(`Show details for ${name}`);
 	});
 
 	it("titles a path-only Project by its last folder and keeps the recorded name on its actions", async () => {

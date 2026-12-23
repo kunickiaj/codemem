@@ -3,34 +3,31 @@ import { ActionMenu, type MenuAction } from "../../components/primitives/action-
 
 interface ProjectRowMenuProps {
 	label: string;
-	canAssign: boolean;
 	canChangeProject: boolean;
 	canForget: boolean;
-	canRemoveMapping: boolean;
 	onExplainProjectChange: (trigger: HTMLElement) => void;
+	/** Null when the Space column settles the Project's Space. */
+	onExplainSpaceChange: ((trigger: HTMLElement) => void) | null;
 	onForget: () => void;
-	onKeepLocal: () => void;
-	onOpenSpaceAssignment: () => void;
-	onRemoveMapping: () => void;
 }
 
 export function ProjectRowMenu(props: ProjectRowMenuProps) {
 	const trigger = useRef<HTMLButtonElement>(null);
+	const { onExplainSpaceChange } = props;
 	const actions: MenuAction[] = [
-		{
-			disabled: !props.canAssign,
-			label: "Space assignment…",
-			onSelect: props.onOpenSpaceAssignment,
-		},
+		...(onExplainSpaceChange
+			? [
+					{
+						label: "Space change unavailable…",
+						onSelect: () => trigger.current && onExplainSpaceChange(trigger.current),
+					},
+				]
+			: []),
 		{
 			disabled: !props.canChangeProject,
 			label: "Project change unavailable…",
 			onSelect: () => trigger.current && props.onExplainProjectChange(trigger.current),
 		},
-		{ disabled: !props.canAssign, label: "Keep local-only", onSelect: props.onKeepLocal },
-		...(props.canRemoveMapping
-			? [{ label: "Remove mapping", onSelect: props.onRemoveMapping }]
-			: []),
 		{
 			danger: true,
 			disabled: !props.canForget,

@@ -16,15 +16,11 @@ function mountMenu(content: ComponentChild) {
 function projectProps() {
 	return {
 		label: "API",
-		canAssign: true,
 		canChangeProject: true,
 		canForget: true,
-		canRemoveMapping: true,
 		onExplainProjectChange: vi.fn(),
+		onExplainSpaceChange: vi.fn(),
 		onForget: vi.fn(),
-		onKeepLocal: vi.fn(),
-		onOpenSpaceAssignment: vi.fn(),
-		onRemoveMapping: vi.fn(),
 	};
 }
 
@@ -35,10 +31,8 @@ afterEach(() => {
 
 describe("ProjectRowMenu gates", () => {
 	it.each([
-		["Space assignment…", "onOpenSpaceAssignment"],
+		["Space change unavailable…", "onExplainSpaceChange"],
 		["Project change unavailable…", "onExplainProjectChange"],
-		["Keep local-only", "onKeepLocal"],
-		["Remove mapping", "onRemoveMapping"],
 		["Forget local memories…", "onForget"],
 	] as const)("routes %s to its own callback", (label, callback) => {
 		// Arrange
@@ -52,25 +46,18 @@ describe("ProjectRowMenu gates", () => {
 		act(() => item?.click());
 		// Assert
 		expect(props[callback]).toHaveBeenCalledTimes(1);
-		for (const name of [
-			"onExplainProjectChange",
-			"onForget",
-			"onKeepLocal",
-			"onOpenSpaceAssignment",
-			"onRemoveMapping",
-		] as const) {
+		for (const name of ["onExplainProjectChange", "onExplainSpaceChange", "onForget"] as const) {
 			if (name !== callback) expect(props[name]).not.toHaveBeenCalled();
 		}
 	});
 
-	it("omits unavailable mapping removal and blocks all gated actions", () => {
+	it("omits the Space explanation when the Space column settles it, and blocks gated actions", () => {
 		// Arrange
 		const props = {
 			...projectProps(),
-			canAssign: false,
 			canChangeProject: false,
 			canForget: false,
-			canRemoveMapping: false,
+			onExplainSpaceChange: null,
 		};
 		mountMenu(<ProjectRowMenu {...props} />);
 		const menu = openActionMenu(mount);
@@ -80,17 +67,13 @@ describe("ProjectRowMenu gates", () => {
 			for (const item of items) item.click();
 		});
 		// Assert
-		expect(items).toHaveLength(4);
-		expect(menu.textContent).not.toContain("Remove mapping");
+		expect(items.map((item) => item.textContent)).toEqual([
+			"Project change unavailable…",
+			"Forget local memories…",
+		]);
 		expect(items.every((item) => item.disabled)).toBe(true);
 		expect(items.at(-1)?.classList.contains("danger")).toBe(true);
-		for (const name of [
-			"onExplainProjectChange",
-			"onForget",
-			"onKeepLocal",
-			"onOpenSpaceAssignment",
-			"onRemoveMapping",
-		] as const)
+		for (const name of ["onExplainProjectChange", "onForget"] as const)
 			expect(props[name]).not.toHaveBeenCalled();
 	});
 });
