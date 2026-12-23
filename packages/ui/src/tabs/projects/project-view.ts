@@ -1,6 +1,7 @@
 import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";
 import type { ProjectScopeInventoryProject } from "../../lib/api/sync";
 import { collapseHome } from "../../lib/format";
+import { withoutUnavailableAdvice } from "../../lib/unavailable-advice";
 import type { ProjectsInventoryViewModel } from "../projects-inventory-model";
 import { LOCAL_SPACE_ID, localSpaceLabel } from "./project-record-state";
 
@@ -205,7 +206,10 @@ export function detailFields(
 		],
 		["Advanced: current Space ID", project.resolved_scope_id],
 		["Advanced: suggested Space ID", project.suggested_scope_id],
-		["Suggestion reason", project.suggestion_reason],
+		[
+			"Suggestion reason",
+			project.suggestion_reason ? withoutUnavailableAdvice(project.suggestion_reason) : null,
+		],
 		[
 			"Latest recorded session",
 			project.latest_session_at ? latestLabel(project.latest_session_at) : "Unknown",

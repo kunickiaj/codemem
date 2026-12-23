@@ -1,7 +1,7 @@
 /* What a request to save or remove a folder's Space does, against docs/adr/0011: it answers for a
  * mapping that is stored as requested, and refuses any change before a write. */
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import { ProjectMappingChangeUnavailableError } from "./project-change-unavailable.js";
 import {
@@ -237,6 +237,56 @@ describe("a batch", () => {
 		])
 			expectRefused(() => upsertProjectScopeSettingsMappings(db, requests));
 	});
+
+	it.each<[string, Request, string]>([
+		[
+			"a folder without a stable identity",
+			{ workspace_identity: "unmapped:1" },
+			"unmapped projects",
+		],
+		["an unknown Space", forAlpha({ scope_id: "gone" }), "not an active Sharing domain"],
+		["a priority that no mapping has", forAlpha({ priority: 1.5 }), "priority must be an integer"],
+		[
+			"a new folder named like a Project from another device",
+			forAlpha({ workspace_identity: "peer-received:device-a:project:alpha" }),
+			"peer-received projects",
+		],
+		[
+			"a Space its own check denies",
+			forAlpha({ canWriteScope: () => false }),
+			"unauthorized_scope",
+		],
+		[
+			"a Space the batch's check denies",
+			forAlpha({ scope_id: "other-team" }),
+			"unauthorized_scope",
+		],
+	])("reports %s before or after a mapping that would change", (_name, request, error) => {
+		const canWriteScope = (scopeId: string | null) => scopeId !== "other-team";
+		const invalid = { scope_id: "team", ...request };
+		const id = store();
+		for (const change of [
+			{ workspace_identity: "/work/new", scope_id: "team" },
+			{ id, scope_id: "local-default" },
+		])
+			for (const requests of [
+				[change, invalid],
+				[invalid, change],
+			])
+				expect(() =>
+					withoutWrites(() => upsertProjectScopeSettingsMappings(db, requests, { canWriteScope })),
+				).toThrow(error);
+	});
+
+	it("asks both permission checks once for each mapping before it refuses a change", () => {
+		const [item, batch] = [vi.fn(() => true), vi.fn(() => true)];
+		const requests = [forAlpha(), local(store()), { id: store(), scope_id: "team" }].map(
+			(request) => ({ ...request, canWriteScope: item }),
+		);
+		expectRefused(() => upsertProjectScopeSettingsMappings(db, requests, { canWriteScope: batch }));
+		for (const check of [item, batch])
+			expect(check.mock.calls).toEqual([["team"], ["local-default"], ["team"]]);
+	});
 });
 
 describe("removing a mapping", () => {
@@ -329,6 +379,110 @@ describe("a Space the device may not write to", () => {
 			expect(() => remove(id)).toThrow("unauthorized_scope");
 			expect(remove(id + 1)).toBe(false);
 		});
+	});
+});
+
+describe("a folder named like a Project from another device", () => {
+	const RESERVED = "peer-received:device-a:project:alpha";
+	const forReserved = (request: Request = {}) =>
+		forAlpha({ workspace_identity: RESERVED, ...request });
+	const canRead = (scopeId: string | null) => ["team", "local-default"].includes(scopeId ?? "");
+
+	/** A memory recorded on this device for the folder, whose session has no path or remote. */
+	function addMemory(scopeId: string | null, active = 1): void {
+		const session = db
+			.prepare("INSERT INTO sessions(started_at, project, metadata_json) VALUES (?, 'Alpha', '{}')")
+			.run(NOW).lastInsertRowid;
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			visibility, active, metadata_json, project, scope_id, workspace_id)
+			VALUES (?, 'discovery', 'Title', 'Body', ?, ?, 'shared', ?, '{}', 'Alpha', ?, ?)`).run(
+			session,
+			NOW,
+			NOW,
+			active,
+			scopeId,
+			RESERVED,
+		);
+	}
+
+	/** What each way to ask answers, with and without permission checks. */
+	function answers(request: Request): unknown[] {
+		const input = { scope_id: "team", ...request };
+		const checked = { ...input, canWriteScope: canRead };
+		const batch = (options?: { canWriteScope: typeof canRead }) => (item: typeof input) =>
+			upsertProjectScopeSettingsMappings(db, [item], options);
+		const asks = [
+			() => save(input),
+			() => save(checked),
+			() => batch()(input),
+			() => batch()(checked),
+			() => batch({ canWriteScope: canRead })(input),
+			() => batch({ canWriteScope: canRead })(checked),
+		];
+		return asks.map((ask) =>
+			withoutWrites(() => {
+				try {
+					return ask();
+				} catch (error) {
+					return String(error);
+				}
+			}),
+		);
+	}
+
+	const REQUESTS: Record<string, (id: number) => Request> = {
+		"its stored mapping": () => forReserved(),
+		"its stored mapping, by ID": (id) => ({ id }),
+		"another Space": (id) => ({ id, scope_id: "local-default" }),
+		"a Space the device can't write to": () => forReserved({ scope_id: "other-team" }),
+	};
+
+	it.each(Object.keys(REQUESTS))("gets the same answer for %s whatever memories it has", (name) => {
+		const request = REQUESTS[name]?.(store({ workspaceIdentity: RESERVED })) ?? {};
+		const withoutMemories = answers(request);
+		for (const [scopeId, active] of [
+			["other-team", 1],
+			["gone", 1],
+			[" ", 1],
+			["other-team", 0],
+			["team", 1],
+		] as const) {
+			addMemory(scopeId, active);
+			expect(answers(request)).toEqual(withoutMemories);
+		}
+	});
+
+	it("gets the same answer for a first Space whatever memories it has", () => {
+		const withoutMemories = answers(forReserved());
+		expect(new Set(withoutMemories)).toEqual(
+			new Set(["Error: peer-received projects cannot be assigned on this device"]),
+		);
+		for (const scopeId of ["other-team", "gone", "team"]) {
+			addMemory(scopeId);
+			expect(answers(forReserved())).toEqual(withoutMemories);
+		}
+	});
+
+	it("is denied by either permission check before its stored mapping is compared", () => {
+		store({ workspaceIdentity: RESERVED, scopeId: "other-team" });
+		addMemory("other-team");
+		const [single, checked, batch, ...denied] = answers(forReserved({ scope_id: "other-team" }));
+		expect(single).toMatchObject({ workspace_identity: RESERVED, scope_id: "other-team" });
+		expect(batch).toEqual([single]);
+		expect([checked, ...denied]).toEqual(Array(4).fill("Error: unauthorized_scope"));
+	});
+
+	it("is answered from its stored mapping, and refused any other", () => {
+		const id = store({ workspaceIdentity: RESERVED });
+		addMemory("team");
+		const saved = { id, ...STORED, workspace_identity: RESERVED };
+		for (const request of [forReserved(), { id }]) {
+			const [single, checked, ...batches] = answers(request);
+			expect([single, checked]).toEqual([saved, saved]);
+			expect(batches).toEqual(batches.map(() => [saved]));
+		}
+		expectRefused(() => save(forReserved({ priority: 6 })));
+		expectRefused(() => save(forReserved({ scope_id: "local-default" })));
 	});
 });
 

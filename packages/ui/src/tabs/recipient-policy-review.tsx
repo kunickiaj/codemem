@@ -14,6 +14,7 @@ import type {
 	RecipientPolicyReviewResolveRequestV1,
 	RecipientPolicyReviewResolveResultV1,
 } from "../lib/api/sync";
+import { withoutUnavailableAdvice } from "../lib/unavailable-advice";
 import { ProjectReviewList } from "./projects/ProjectReviewList";
 
 const pendingReviewGroups = new Set<string>();
@@ -642,9 +643,7 @@ function BlockedRow({
 					>
 						{item.repair.label}
 					</button>
-				) : (
-					<span className="small">Repair in Projects</span>
-				)}
+				) : null}
 				<button
 					aria-controls={detailsId}
 					aria-expanded={detailsOpen}
@@ -661,7 +660,7 @@ function BlockedRow({
 				id={detailsId}
 			>
 				<div>{item.reason}</div>
-				<div id={helpId}>{item.repairAction}</div>
+				<div id={helpId}>{withoutUnavailableAdvice(item.repairAction)}</div>
 			</div>
 		</article>
 	);

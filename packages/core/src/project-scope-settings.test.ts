@@ -2122,12 +2122,12 @@ describe("device-local Space name", () => {
 		[
 			"without a coordinator",
 			{},
-			"No Space matches this project, so future memories go to your paired devices until you assign a Space.",
+			"No Space matches this project, so future memories go to your paired devices.",
 		],
 		[
 			"with a coordinator",
 			{ sync_coordinator_group: "fixture-group" },
-			"No Space matches this project, so future memories stay on this device until you assign a Space.",
+			"No Space matches this project, so future memories stay on this device.",
 		],
 	])("tells an unmapped Project %s where its memories go", (_state, config, message) => {
 		useConfig(config);
@@ -2142,12 +2142,12 @@ describe("device-local Space name", () => {
 		[
 			"without a coordinator",
 			{},
-			"Repository worktrees resolve to conflicting Spaces. Memories go to your paired devices until the mappings agree.",
+			"Repository worktrees resolve to conflicting Spaces. Memories go to your paired devices.",
 		],
 		[
 			"with a coordinator",
 			{ sync_coordinator_group: "fixture-group" },
-			"Repository worktrees resolve to conflicting Spaces. Memories stay on this device until the mappings agree.",
+			"Repository worktrees resolve to conflicting Spaces. Memories stay on this device.",
 		],
 	])("tells conflicting worktree mappings %s where memories go", (_state, config, message) => {
 		useConfig(config);
@@ -2155,6 +2155,45 @@ describe("device-local Space name", () => {
 
 		expect(warningMessage(repository, "conflicting_repository_mappings")).toBe(message);
 	});
+});
+
+it("reports Projects and mappings without telling a person to change a folder's Space", () => {
+	const db = new Database(":memory:");
+	try {
+		initTestSchema(db);
+		insertScope(db, { scopeId: "exampleco-work", label: "ExampleCo Work" });
+		for (const owner of ["exampleco", "oss"]) {
+			const gitRemote = `https://git.example.invalid/${owner}/api.git`;
+			const session = insertSession(db, {
+				cwd: `/workspace/${owner}/api`,
+				gitRemote,
+				project: "api",
+			});
+			insertMemory(db, session, { workspaceId: `shared:${owner}` });
+		}
+		seedEarlierProjectMapping(db, {
+			workspaceIdentity: null,
+			projectPattern: "/home/fixture-user/*",
+			scopeId: "exampleco-work",
+		});
+		const candidates = listProjectScopeCandidates(db);
+		const reported = [
+			...candidates,
+			...listProjectScopeInventory(db).projects,
+			...listProjectScopeSettingsMappings(db),
+		].flatMap((item) => item.guardrail_warnings.map((warning) => warning.message));
+		expect([...new Set(reported)].toSorted()).toEqual([
+			"Another workspace is also named api.",
+			"Home-directory project pattern /home/fixture-user/* can mix personal and work projects.",
+			"No Space matches this project, so future memories go to your paired devices.",
+			"Wildcard project pattern /home/fixture-user/* can catch multiple projects.",
+		]);
+		expect(candidates.flatMap((candidate) => candidate.suggestion_reason ?? [])).toEqual([
+			"ExampleCo Work is suggested because the git remote contains exampleco. This does not grant peer access.",
+		]);
+	} finally {
+		db.close();
+	}
 });
 
 describe("moving memories written before sync was set up", () => {
