@@ -196,8 +196,9 @@ requirement. Full support for new moves can wait.
 ### Proposed roadmap
 
 The task numbers below refer to children of `codemem-0607q`. The comparison
-of existing readers (`.1`) informs the decision on disputed copies (`.11`).
-Containment checks and the upgrade rehearsal follow (`.12` through `.15`).
+of existing readers and recipients (`.1`) informed the
+[evidence required for disputed copies](0011-memory-moves-and-recovery.md#evidence-for-continued-delivery)
+(`.11`). Containment checks and the upgrade rehearsal follow (`.12` through `.15`).
 
 | Target | Deliverable | Gate or fallback |
 |---|---|---|

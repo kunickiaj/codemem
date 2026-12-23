@@ -36,18 +36,35 @@ can also change session labels without updating the memories. These cases
 show how a conflict arises. They do not tell us how often it happens or
 whether anyone received a copy without permission.
 
-For 0.52, compare both names against the last authorized delivery and
-current permissions for each copy. Record whether the effective recipients
-are unchanged, differ or cannot be determined. Include filters in both
-directions, filing evidence, visibility, membership and forwarding. Equal
-counts or the same Space can hide a change of recipients.
+### Evidence for continued delivery
 
-**Open decision (`codemem-0607q.11`):** What evidence, if any, permits
-continued delivery of a disputed copy to the same authorized recipients?
-The comparison alone grants no permission. Until the owner approves a rule
-and it passes independent review, withhold disputed content. If that stops
-ordinary authorized sharing, delay stable. Do not assume a later release
-will repair it.
+The 0.52 policy decision (`codemem-0607q.11`) allows independent evidence
+of prior permission when codemem's history is incomplete. The verified
+author and the relevant sharing authority must review independently
+verifiable records that predate the dispute. The records must identify the
+source, exact copies, covered revisions and approved recipients. Keep the
+evidence local. A new assertion or grant cannot supply missing history.
+
+Compare the recipients under **each** name with the last valid approval
+before the dispute and current permissions. Verify that the original rights
+have continued without interruption. Check both directions of peer filters,
+filing evidence, visibility, membership, revocations and forwarding. A prior
+send, matching origin, equal counts or a common Space cannot prove permission.
+
+| Result | Required action |
+|---|---|
+| Unchanged | Continue only the covered deliveries if every replica enforces the same restrictions. Check each later edit and new capture separately. |
+| Changed | Refuse the proposed change and withhold disputed content. Honor revocations and cleanup immediately. Show authorized reviewers who would gain or lose access. |
+| Unknown | Withhold the affected content. Show authorized operators what proof is missing and who can review it. Preserve authorized reads and unrelated sharing. |
+
+Recheck permission before sending and on arrival. If evidence conflicts,
+expires or no longer covers the copy, require fresh review. A review cannot
+repair labels, confer publishing rights or override a revocation. Require
+independent security review of the rule and its implementation before use.
+Delay stable unless the candidate proves both containment and continuity
+of authorized sharing. A blanket pause cannot satisfy these requirements.
+
+### Enforcement across replicas
 
 - Refuse unsafe changes before writing. A refusal changes no memory, session,
   default, mapping, record or queue. Report the affected selection and the
@@ -259,6 +276,11 @@ candidate. Run the full matrix before activating moves.
   history before and after upgrade. Include sibling memories, a later capture
   and a peer update with and without a Project change. Check delivery to each
   authorized recipient and absence of delivery to excluded peers.
+- Test an independently verified prior approval against missing, superseded
+  and conflicting records. Change one recipient without changing the count.
+  Reject evidence for a different copy or revision. Check that omitting a
+  disputed copy from a snapshot cannot erase an authorized peer's copy or
+  restore revoked access.
 - Cover mixed authors, matching-origin bootstrap, reimport, missing creation
   records, old `local` creators and a session whose default already changed.
 - Exercise both peer filter directions, local to shared, shared to another
