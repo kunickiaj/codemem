@@ -12,11 +12,13 @@ import { showGlobalNotice } from "../lib/notice";
 import { state } from "../lib/state";
 import { openProjectShareFlow, renderProjectShareFlow } from "./project-sharing";
 import { renderProjectInventory as renderProjectInventoryView } from "./projects/ProjectInventory";
-import { explainProjectChangeUnavailable } from "./projects/project-change-unavailable";
+import {
+	explainProjectChangeUnavailable,
+	explainSpaceChangeUnavailable,
+} from "./projects/project-change-unavailable";
 import { refreshProjectRecords } from "./projects/project-record-state";
 import { projectClusterKey, projectHeading } from "./projects/project-view";
 import type {
-	ClusterMappingCheckState,
 	ProjectInventoryCallbacks,
 	ProjectInventoryClusterViewModel,
 	ProjectInventoryProjectViewModel,
@@ -61,22 +63,8 @@ const lastLimit = 250;
 const maxRepairLookupPages = 100;
 let scopes: SharingDomainScope[] = [];
 const openProjectDetails = new Set<string>();
-const openProjectClusters = new Set<string>();
 const openProjectWorktrees = new Set<string>();
 const draftDomainSelections = new Map<string, string>();
-const draftClusterDomainSelections = new Map<string, string>();
-interface ClusterMappingCheck {
-	generation: number;
-	scopeId: string;
-	state: ClusterMappingCheckState;
-	warnings: ProjectScopeGuardrailWarning[];
-}
-/**
- * The server's answer to whether a group's chosen Space can be saved in one step. The group
- * offers Save only when the answer for the chosen Space is "accepted".
- */
-const clusterMappingChecks = new Map<string, ClusterMappingCheck>();
-let clusterMappingCheckGeneration = 0;
 const pendingConfirmations = new Map<
 	string,
 	{ requiredGuardrailTokens: string[]; scopeId: string; warnings: ProjectScopeGuardrailWarning[] }
@@ -470,81 +458,6 @@ async function saveProjectMapping(
 	}
 }
 
-async function saveProjectClusterMapping(
-	projects: ProjectScopeInventoryProject[],
-	scopeId: string,
-) {
-	const assignable = projects.filter(isLocallyAssignableProject);
-	if (assignable.length === 0) return;
-	try {
-		await api.saveSharingDomainProjectMappings({
-			mappings: assignable.map((project) => ({
-				...mappingTarget(project),
-				scope_id: scopeId,
-			})),
-		});
-		showGlobalNotice(
-			`Updated ${assignable.length} project identit${assignable.length === 1 ? "y" : "ies"}. Device access unchanged.`,
-		);
-		draftClusterDomainSelections.delete(projectClusterKey(assignable[0]));
-		clusterMappingChecks.delete(projectClusterKey(assignable[0]));
-		notifyProjectInventoryChanged();
-		refreshProjects?.();
-	} catch (error) {
-		showGlobalNotice(projectClusterMappingError(error), "warning");
-	}
-}
-
-function clusterAssignableProjects(clusterKey: string): ProjectScopeInventoryProject[] {
-	return latestInventoryResult.projects
-		.filter((project) => projectClusterKey(project) === clusterKey)
-		.filter(isLocallyAssignableProject);
-}
-
-/** Asks the server whether the group's bulk save would accept this Space. */
-function checkClusterMapping(clusterKey: string, scopeId: string): void {
-	const assignable = clusterAssignableProjects(clusterKey);
-	if (!scopeId || assignable.length === 0) {
-		clusterMappingChecks.delete(clusterKey);
-		return;
-	}
-	const generation = ++clusterMappingCheckGeneration;
-	clusterMappingChecks.set(clusterKey, { generation, scopeId, state: "checking", warnings: [] });
-	const settle = (check: Omit<ClusterMappingCheck, "generation" | "scopeId">) => {
-		if (clusterMappingChecks.get(clusterKey)?.generation !== generation) return;
-		clusterMappingChecks.set(clusterKey, { generation, scopeId, ...check });
-		renderCurrentProjectInventory();
-		notifyProjectInventoryChanged();
-	};
-	api
-		.checkSharingDomainProjectMappings({
-			mappings: assignable.map((project) => ({ ...mappingTarget(project), scope_id: scopeId })),
-		})
-		.then(
-			(result) =>
-				settle({
-					state: result.accepted ? "accepted" : "review",
-					warnings: result.reviewWarnings,
-				}),
-			() => settle({ state: "failed", warnings: [] }),
-		);
-}
-
-/** Checks again every group with a chosen Space, because the listed entries changed. */
-function recheckClusterMappings(): void {
-	clusterMappingChecks.clear();
-	for (const [clusterKey, scopeId] of draftClusterDomainSelections)
-		checkClusterMapping(clusterKey, scopeId);
-}
-
-function projectClusterMappingError(error: unknown): string {
-	if (error instanceof api.SharingDomainGuardrailConfirmationError) {
-		return "One or more identities in this group need review before bulk assignment. Expand the group and save those identities directly.";
-	}
-	if (error instanceof Error) return mappingErrorMessage(error, error.message);
-	return "Unable to update project Spaces.";
-}
-
 async function removeProjectMapping(project: ProjectScopeInventoryProject) {
 	if (project.mapping_id == null) return;
 	try {
@@ -680,7 +593,7 @@ async function findRepairTarget(
 	}
 }
 
-/** The show/hide button in a Project or group row's own header. */
+/** The show/hide button in a Project row's own header. */
 function rowDetailsToggle(row: Element | null | undefined): HTMLButtonElement | null {
 	return (
 		row?.querySelector<HTMLButtonElement>(
@@ -701,13 +614,6 @@ function focusProjectAdministration(projectIdentity: string): boolean {
 	);
 	const toggle = rowDetailsToggle(row);
 	if (!row || !toggle) return false;
-	const clusterKey = row.dataset.projectClusterKey;
-	const cluster = clusterKey
-		? [...document.querySelectorAll<HTMLElement>(".project-inventory-cluster")].find(
-				(candidate) => candidate.dataset.projectClusterKey === clusterKey,
-			)
-		: null;
-	openRowDisclosure(rowDetailsToggle(cluster));
 	openRowDisclosure(toggle);
 	row.scrollIntoView?.({ block: "center", behavior: "smooth" });
 	toggle.focus();
@@ -897,12 +803,6 @@ function projectViewModel(project: ProjectScopeInventoryProject): ProjectInvento
 	};
 }
 
-function clusterScopeCheck(key: string): ProjectInventoryClusterViewModel["scopeCheck"] {
-	const check = clusterMappingChecks.get(key);
-	if (!check) return null;
-	return { scopeId: check.scopeId, state: check.state, warnings: [...check.warnings] };
-}
-
 function inventoryRowViewModel(
 	projects: ProjectScopeInventoryProject[],
 ): ProjectInventoryProjectViewModel | ProjectInventoryClusterViewModel {
@@ -917,9 +817,6 @@ function inventoryRowViewModel(
 		projectIds,
 		selectedProjectIds: projectIds.filter((projectId) => selectedProjectIds.has(projectId)),
 		worktreesOpen: openProjectWorktrees.has(key),
-		detailsOpen: openProjectClusters.has(key),
-		draftScopeId: draftClusterDomainSelections.get(key) ?? null,
-		scopeCheck: clusterScopeCheck(key),
 		recipients: recipientChips(uniqueProjectIds(projects)),
 	};
 }
@@ -1040,7 +937,6 @@ function renderProjectInventory(result: {
 	hideProjectInventorySkeleton();
 	projectInventoryByIdentity.clear();
 	for (const project of result.projects) cacheProjectInventoryProject(project);
-	recheckClusterMappings();
 	renderCurrentProjectInventory();
 	meta.textContent = projectInventoryMetaText(result);
 	const prev = el<HTMLButtonElement>("projectsPrevPage");
@@ -1549,11 +1445,6 @@ const projectInventoryCallbacks: ProjectInventoryCallbacks = {
 		else openProjectDetails.delete(key);
 		notifyProjectInventoryChanged();
 	},
-	setClusterDetailsOpen(key, open) {
-		if (open) openProjectClusters.add(key);
-		else openProjectClusters.delete(key);
-		notifyProjectInventoryChanged();
-	},
 	setClusterWorktreesOpen(key, open) {
 		if (open) openProjectWorktrees.add(key);
 		else openProjectWorktrees.delete(key);
@@ -1567,20 +1458,9 @@ const projectInventoryCallbacks: ProjectInventoryCallbacks = {
 		notifyProjectInventoryChanged();
 		refreshProjects?.();
 	},
-	setClusterScopeDraft(clusterKey, scopeId) {
-		if (scopeId) draftClusterDomainSelections.set(clusterKey, scopeId);
-		else draftClusterDomainSelections.delete(clusterKey);
-		checkClusterMapping(clusterKey, scopeId);
-		renderCurrentProjectInventory();
-		notifyProjectInventoryChanged();
-	},
 	async saveProjectScope(projectIdentity, scopeId) {
 		const project = inventoryProject(projectIdentity);
 		if (project) await saveProjectMapping(project, scopeId);
-	},
-	async saveClusterScope(clusterKey, scopeId) {
-		const projects = clusterAssignableProjects(clusterKey);
-		if (projects.length > 0) await saveProjectClusterMapping(projects, scopeId);
 	},
 	async removeProjectScope(projectIdentity) {
 		const project = inventoryProject(projectIdentity);
@@ -1594,6 +1474,7 @@ const projectInventoryCallbacks: ProjectInventoryCallbacks = {
 		const project = inventoryProject(projectIdentity);
 		if (project) explainProjectChange(project, trigger);
 	},
+	explainSpaceChange: explainSpaceChangeUnavailable,
 	async forgetProject(projectIdentity, options = {}) {
 		const project = inventoryProject(projectIdentity);
 		if (project) await forgetProjectMemories(project, options);
@@ -1640,11 +1521,8 @@ export function initProjectsTab(
 	openTeamSetup = options.onOpenTeamSetup;
 	selectedProjectIds.clear();
 	openProjectDetails.clear();
-	openProjectClusters.clear();
 	openProjectWorktrees.clear();
 	draftDomainSelections.clear();
-	draftClusterDomainSelections.clear();
-	clusterMappingChecks.clear();
 	pendingConfirmations.clear();
 	pendingRemovalConfirmations.clear();
 	pendingForgetConfirmations.clear();

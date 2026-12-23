@@ -44,18 +44,8 @@ export interface ProjectInventoryClusterViewModel {
 	projectIds: string[];
 	selectedProjectIds: string[];
 	worktreesOpen: boolean;
-	detailsOpen: boolean;
-	draftScopeId: string | null;
-	/** The server's answer for the chosen Space, or null before one is chosen. */
-	scopeCheck: {
-		scopeId: string;
-		state: ClusterMappingCheckState;
-		warnings: ProjectScopeGuardrailWarning[];
-	} | null;
 	recipients: ProjectInventoryRecipientViewModel[];
 }
-
-export type ClusterMappingCheckState = "accepted" | "checking" | "failed" | "review";
 
 export interface ProjectsInventoryViewModel {
 	rows: Array<ProjectInventoryProjectViewModel | ProjectInventoryClusterViewModel>;
@@ -85,16 +75,15 @@ export interface ProjectInventoryCallbacks {
 	shareProject(projectIdentity: string): void;
 	manageRecipients(projectIds: string[]): void;
 	setProjectDetailsOpen(key: string, open: boolean): void;
-	setClusterDetailsOpen(key: string, open: boolean): void;
 	setClusterWorktreesOpen(key: string, open: boolean): void;
 	setProjectScopeDraft(projectIdentity: string, scopeId: string): void;
-	setClusterScopeDraft(clusterKey: string, scopeId: string): void;
 	saveProjectScope(projectIdentity: string, scopeId: string): Promise<void>;
-	saveClusterScope(clusterKey: string, scopeId: string): Promise<void>;
 	removeProjectScope(projectIdentity: string): Promise<void>;
 	keepProjectLocal(projectIdentity: string): Promise<void>;
 	/** Opens the explanation, which returns focus to `trigger` when it closes. */
 	explainProjectChange(projectIdentity: string, trigger: HTMLElement): void;
+	/** Explains the pause for a row by the name it shows, and returns focus to `trigger`. */
+	explainSpaceChange(projectName: string, trigger: HTMLElement): void;
 	forgetProject(projectIdentity: string, options?: { confirmed?: boolean }): Promise<void>;
 	confirmProjectScope(projectIdentity: string): Promise<void>;
 	cancelProjectScopeConfirmation(projectIdentity: string): void;

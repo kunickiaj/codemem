@@ -41,8 +41,6 @@ vi.mock("../lib/api", () => ({
 	},
 	resolveRecipientPolicyReview: vi.fn(),
 	resolveRecipientPolicyReviewBulk: vi.fn(),
-	saveSharingDomainProjectMappings: vi.fn(),
-	checkSharingDomainProjectMappings: vi.fn(),
 	SharingDomainGuardrailConfirmationError: class SharingDomainGuardrailConfirmationError extends Error {
 		requiredGuardrailTokens: string[];
 		guardrailWarnings: Array<{ code?: string; message: string }>;
@@ -71,7 +69,6 @@ vi.mock("./recipient-policy-management", () => ({
 import * as api from "../lib/api";
 import type {
 	LegacyTeamSetupSummaryResponseV1,
-	ProjectMappingBulkCheck,
 	ProjectScopeInventoryProject,
 	ProjectScopeInventoryResult,
 	RecipientPolicyIntentGraphV1,
@@ -337,7 +334,7 @@ async function expandProject(row = document.querySelector(".project-inventory-ro
 	await flushAsyncWork();
 }
 
-/** Whether a row's details panel, or a group's Space assignment, is shown. */
+/** Whether a row's details panel is shown. */
 function panelOpen(panel: Element | null | undefined): boolean | undefined {
 	if (!panel) return undefined;
 	return panel.closest<HTMLElement>("tr")?.hidden === false;
@@ -360,11 +357,6 @@ function buttonNamed(name: string, root: ParentNode = document): HTMLButtonEleme
 
 function setupProjectsTest() {
 	mountProjectsDom();
-	// The server accepts a group's Space unless a test says otherwise.
-	vi.mocked(api.checkSharingDomainProjectMappings).mockResolvedValue({
-		accepted: true,
-		reviewWarnings: [],
-	});
 	state.lastProjectCoordinatorAdminGroups = [
 		{ archived_at: null, display_name: "ExampleCo Team", group_id: "exampleco" },
 	];
@@ -1268,12 +1260,8 @@ describe("Projects inventory per-device Space picker", () => {
 	});
 
 	it.each([
-		[
-			"hides a group's Space assignment when its coordinator record picks the Space",
-			[record],
-			false,
-		],
-		["keeps a group's Space assignment without a record", [], true],
+		["leaves a group whose coordinator record picks the Space to Choose Space", [record], false],
+		["offers a group without a record the Space explanation", [], true],
 	])("%s", async (_name, records, shown) => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage([
@@ -1291,10 +1279,8 @@ describe("Projects inventory per-device Space picker", () => {
 
 		const cluster = document.querySelector(".project-inventory-cluster");
 		if (!cluster) throw new Error("project group missing");
-		expect(cluster.querySelector('[aria-label="Show Space assignment for api"]') !== null).toBe(
-			shown,
-		);
-		expect(cluster.textContent?.includes("Advanced Space assignment")).toBe(shown);
+		const header = cluster.querySelector(":scope > .project-inventory-row-header");
+		expect(header?.querySelector('[aria-label="More actions for api"]') != null).toBe(shown);
 	});
 });
 
@@ -2640,23 +2626,14 @@ describe("Projects cached recipient presentation", () => {
 			);
 
 			await loadProjectsData();
-			const clusterDetails = document.querySelector(
-				".project-inventory-cluster > .project-inventory-cluster-details-row .project-inventory-details",
-			);
-			expect(panelOpen(clusterDetails)).toBe(false);
+			expect(document.querySelectorAll(".project-inventory-child")).toHaveLength(0);
 
 			// Act.
 			blockedRepairButton()?.click();
 
-			// Assert: the cluster panel and exact target open, while its sibling stays closed.
+			// Assert: the group's entries and exact target open, while its sibling stays closed.
 			await vi.waitFor(() =>
-				expect(
-					panelOpen(
-						document.querySelector(
-							".project-inventory-cluster > .project-inventory-cluster-details-row .project-inventory-details",
-						),
-					),
-				).toBe(true),
+				expect(document.querySelectorAll(".project-inventory-child")).toHaveLength(2),
 			);
 			const repairRow = document.querySelector<HTMLElement>(
 				`[data-project-workspace-identity="${repairProject.workspace_identity}"]`,
@@ -2687,13 +2664,7 @@ describe("Projects cached recipient presentation", () => {
 			const rerenderedRepairRow = document.querySelector<HTMLElement>(
 				`[data-project-workspace-identity="${repairProject.workspace_identity}"]`,
 			);
-			expect(
-				panelOpen(
-					document.querySelector(
-						".project-inventory-cluster > .project-inventory-cluster-details-row .project-inventory-details",
-					),
-				),
-			).toBe(true);
+			expect(document.querySelectorAll(".project-inventory-child")).toHaveLength(2);
 			expect(
 				rerenderedRepairRow?.querySelector(".project-inventory-details")?.closest("tr")?.hidden ===
 					false,
@@ -3126,90 +3097,6 @@ describe("Projects cached recipient presentation", () => {
 		expect(refresh).toHaveBeenCalledTimes(1);
 	});
 
-	it("replays skipped refresh when a focused cluster Space select blurs", async () => {
-		const refresh = vi.fn();
-		initProjectsTab(refresh);
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([
-				project({ cwd: "/workspace/a", memory_count: 2, session_count: 1 }),
-				project({
-					cwd: "/tmp/worktree-a",
-					memory_count: 3,
-					session_count: 2,
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		);
-		await loadProjectsData();
-		await flushAsyncWork();
-		const select = document.querySelector(
-			".project-inventory-cluster .project-inventory-details-body .project-domain-select",
-		) as HTMLSelectElement | null;
-		if (!select) throw new Error("cluster Space select missing");
-		select.focus();
-		vi.clearAllMocks();
-
-		await loadProjectsData();
-		expect(document.body.textContent).not.toContain("Team: ExampleCo Team");
-		await flushAsyncWork();
-		expect(api.loadProjectScopeInventory).not.toHaveBeenCalled();
-
-		select.blur();
-		expect(refresh).toHaveBeenCalledTimes(1);
-	});
-
-	it("preserves a cluster Space draft across inventory re-renders until save succeeds", async () => {
-		const refresh = vi.fn();
-		initProjectsTab(refresh);
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([
-				project({ cwd: "/workspace/a", memory_count: 2, session_count: 1 }),
-				project({
-					cwd: "/tmp/worktree-a",
-					memory_count: 3,
-					session_count: 2,
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		);
-		await loadProjectsData();
-		const select = document.querySelector(
-			".project-inventory-cluster .project-inventory-details-body .project-domain-select",
-		) as HTMLSelectElement | null;
-		if (!select) throw new Error("cluster Space select missing");
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-
-		await loadProjectsData();
-
-		const rerenderedSelect = document.querySelector(
-			".project-inventory-cluster .project-inventory-details-body .project-domain-select",
-		) as HTMLSelectElement | null;
-		if (!rerenderedSelect) throw new Error("cluster Space select missing after refresh");
-		expect(rerenderedSelect.value).toBe("exampleco-work");
-		const save = Array.from(document.querySelectorAll("button")).find((button) =>
-			button.textContent?.startsWith("Save Space for 2 Project entries"),
-		) as HTMLButtonElement | undefined;
-		expect(save).toBeDefined();
-		save?.click();
-		await flushAsyncWork();
-
-		expect(api.saveSharingDomainProjectMappings).toHaveBeenCalledWith({
-			mappings: expect.arrayContaining([
-				expect.objectContaining({
-					scope_id: "exampleco-work",
-					workspace_identity: "https://git.example.invalid/exampleco/api.git",
-				}),
-			]),
-		});
-		expect(refresh).toHaveBeenCalled();
-		await loadProjectsData();
-		const clearedSelect = document.querySelector(
-			".project-inventory-cluster .project-inventory-details-body .project-domain-select",
-		) as HTMLSelectElement | null;
-		expect(clearedSelect?.value).toBe("");
-	});
-
 	it("refreshes active Team names and ignores archived Teams for Space labels", async () => {
 		state.lastProjectCoordinatorAdminGroups = [
 			{ archived_at: "2026-05-01T00:00:00Z", display_name: "Old Team", group_id: "old" },
@@ -3294,7 +3181,7 @@ describe("Projects cached recipient presentation", () => {
 		expect(api.loadCoordinatorAdminGroupsFiltered).toHaveBeenCalledWith(false);
 	});
 
-	it("clusters related project identities and bulk assigns the group", async () => {
+	it("clusters related project identities", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage([
 				project({ cwd: "/workspace/a", memory_count: 2, session_count: 1 }),
@@ -3312,7 +3199,7 @@ describe("Projects cached recipient presentation", () => {
 		const cluster = document.querySelector<HTMLElement>(".project-inventory-cluster");
 		if (!cluster) throw new Error("project cluster missing");
 		expect(cluster.textContent).toContain("2 entries");
-		expect(panelOpen(cluster.querySelector(".project-inventory-details"))).toBe(false);
+		expect(rowToggle(cluster)).toBeNull();
 		const disclosure = cluster.querySelector<HTMLButtonElement>(
 			'button[aria-label="Show entries for api"]',
 		);
@@ -3351,36 +3238,9 @@ describe("Projects cached recipient presentation", () => {
 		expect(document.activeElement).toBe(hideWorktrees);
 		expect(cluster?.querySelector('[data-label="Memories"]')?.textContent).toBe("5");
 		expect(cluster?.querySelector('[data-label="Sessions"]')?.textContent).toBe("3");
-		expect(document.body.textContent).toContain("Save Space for 2 Project entries");
-		const select = document.querySelector(
-			".project-inventory-cluster select",
-		) as HTMLSelectElement | null;
-		if (!select) throw new Error("cluster select missing");
-		expect(select.value).toBe("");
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-		const save = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Save Space for 2 Project entries",
-		) as HTMLButtonElement | undefined;
-		await vi.waitFor(() => expect(save?.disabled).toBe(false));
-		save?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(api.saveSharingDomainProjectMappings).toHaveBeenCalledWith({
-			mappings: expect.arrayContaining([
-				expect.objectContaining({
-					scope_id: "exampleco-work",
-					workspace_identity: "https://git.example.invalid/exampleco/api.git",
-				}),
-				expect.objectContaining({
-					scope_id: "exampleco-work",
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		});
 	});
 
-	it("reviews mixed Project entries ahead of long assignment warnings without losing drafts or writing", async () => {
+	it("lists a mixed group's entries with the matches that need review", async () => {
 		// Arrange: an inventory count includes repository, recorded-path and received entries.
 		initProjectsTab(vi.fn());
 		const warnings = Array.from({ length: 24 }, (_, index) => ({
@@ -3412,52 +3272,27 @@ describe("Projects cached recipient presentation", () => {
 		);
 		await loadProjectsData();
 		const cluster = document.querySelector<HTMLElement>(".project-inventory-cluster");
-		const assignment = cluster?.querySelector<HTMLElement>(
-			".project-inventory-cluster-details-row .project-inventory-details",
-		);
-		const select = cluster?.querySelector<HTMLSelectElement>("select");
-		if (!cluster || !assignment || !select) throw new Error("cluster controls missing");
-		rowToggle(cluster)?.click();
-		await vi.waitFor(() => expect(panelOpen(assignment)).toBe(true));
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
+		const disclosure = cluster?.querySelector<HTMLButtonElement>(".project-worktrees-toggle");
+		if (!cluster || !disclosure) throw new Error("group controls missing");
 
-		// Act: the warning's action discloses entries and moves keyboard focus to them.
-		cluster.querySelector<HTMLButtonElement>(".project-review-entries")?.click();
+		// Act
+		disclosure.click();
 		await vi.waitFor(() =>
 			expect(document.querySelectorAll(".project-inventory-child")).toHaveLength(3),
 		);
 
-		// Assert: children precede the entire advanced panel, including all its warnings.
-		const disclosure = cluster.querySelector<HTMLButtonElement>(".project-worktrees-toggle");
-		const entries = document.getElementById(disclosure?.getAttribute("aria-controls") ?? "");
+		// Assert
+		const entries = document.getElementById(disclosure.getAttribute("aria-controls") ?? "");
 		expect(entries?.tagName).toBe("SECTION");
 		expect(entries?.getAttribute("aria-label")).toBe("Project entries for api");
-		expect(document.activeElement).toBe(entries);
 		expect(
 			cluster.querySelector(".project-inventory-row-header")?.nextElementSibling?.contains(entries),
 		).toBe(true);
-		expect(entries?.compareDocumentPosition(assignment)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 		expect(cluster.textContent).toContain("3 entries");
 		expect(cluster.querySelector('[data-label="Memories"]')?.textContent).toBe("9");
 		expect(cluster.querySelector('[data-label="Sessions"]')?.textContent).toBe("3");
-		expect(assignment.textContent).not.toContain(warnings[0]?.message);
 		expect(entries?.textContent).toContain(warnings[0]?.message);
-		expect(panelOpen(assignment)).toBe(true);
-		expect(select.value).toBe("exampleco-work");
-		const reviewAction = cluster.querySelector<HTMLButtonElement>(".project-review-entries");
-		expect(reviewAction?.hasAttribute("aria-expanded")).toBe(false);
-		expect(reviewAction?.getAttribute("aria-controls")).toBe(entries?.id);
-		cluster.querySelector<HTMLButtonElement>(".project-review-entries")?.click();
-		await vi.waitFor(() => expect(document.activeElement).toBe(entries));
-		expect(disclosure?.getAttribute("aria-expanded")).toBe("true");
-		const save = [...assignment.querySelectorAll("button")].find((button) =>
-			button.textContent?.startsWith("Save Space"),
-		);
-		expect(save?.disabled).toBe(true);
-		save?.click();
-		expect(api.saveSharingDomainProjectMappings).not.toHaveBeenCalled();
-		expect(api.saveSharingDomainProjectMapping).not.toHaveBeenCalled();
+		expect(entries?.textContent).toContain("Project matches needing review · 24");
 
 		// Act: collapse while a child is focused, then reopen.
 		const childRow = entries?.querySelector(".project-inventory-child");
@@ -3466,20 +3301,17 @@ describe("Projects cached recipient presentation", () => {
 		childToggle.click();
 		await vi.waitFor(() => expect(panelOpen(rowPanel(childRow))).toBe(true));
 		childToggle.focus();
-		disclosure?.click();
+		disclosure.click();
 		await vi.waitFor(() =>
 			expect(document.querySelectorAll(".project-inventory-child")).toHaveLength(0),
 		);
 
-		// Assert: collapse returns focus without changing the advanced panel or draft.
+		// Assert: collapse returns focus, and reopening keeps the child's details open.
 		expect(document.activeElement).toBe(disclosure);
-		expect(panelOpen(assignment)).toBe(true);
-		expect(select.value).toBe("exampleco-work");
-		disclosure?.click();
+		disclosure.click();
 		await vi.waitFor(() =>
 			expect(panelOpen(rowPanel(entries?.querySelector(".project-inventory-child")))).toBe(true),
 		);
-		expect(api.saveSharingDomainProjectMappings).not.toHaveBeenCalled();
 		initProjectsTab(vi.fn());
 	});
 
@@ -3517,7 +3349,7 @@ describe("Projects cached recipient presentation", () => {
 		toggles[0]?.click();
 	});
 
-	it("excludes peer-received identities from cluster bulk assignment", async () => {
+	it("counts peer-received identities in their group without reviewing their matches", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage([
 				project({
@@ -3535,7 +3367,7 @@ describe("Projects cached recipient presentation", () => {
 					guardrail_warnings: [
 						{
 							code: "basename_collision_review",
-							message: "Peer-received rows should not block local bulk assignment.",
+							message: "A peer's match is reviewed on its own device.",
 							requires_confirmation: true,
 							severity: "warning",
 						},
@@ -3557,31 +3389,15 @@ describe("Projects cached recipient presentation", () => {
 		expect(cluster?.textContent).toContain("2 entries");
 		expect(cluster?.querySelector('[data-label="Memories"]')?.textContent).toBe("6");
 		expect(cluster?.querySelector('[data-label="Sessions"]')?.textContent).toBe("1");
-		expect(document.body.textContent).toContain("Save Space for 1 Project entry");
-		const select = document.querySelector(
-			".project-inventory-cluster select",
-		) as HTMLSelectElement | null;
-		if (!select) throw new Error("cluster select missing");
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-		const save = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Save Space for 1 Project entry",
-		) as HTMLButtonElement | undefined;
-		await vi.waitFor(() => expect(save?.disabled).toBe(false));
-		save?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(api.saveSharingDomainProjectMappings).toHaveBeenCalledWith({
-			mappings: [
-				expect.objectContaining({
-					scope_id: "exampleco-work",
-					workspace_identity: "/workspace/a",
-				}),
-			],
-		});
+		expect(cluster?.querySelector('[aria-label="More actions for api"]')).not.toBeNull();
+		cluster?.querySelector<HTMLButtonElement>(".project-worktrees-toggle")?.click();
+		await vi.waitFor(() =>
+			expect(document.querySelectorAll(".project-inventory-child")).toHaveLength(2),
+		);
+		expect(cluster?.textContent).not.toContain("Project matches needing review");
 	});
 
-	it("does not show bulk Space controls for unmapped-only clusters", async () => {
+	it("offers no Space explanation for unmapped-only groups", async () => {
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
 			inventoryPage([
 				project({
@@ -3601,156 +3417,8 @@ describe("Projects cached recipient presentation", () => {
 
 		await loadProjectsData();
 
-		expect(document.body.textContent).not.toContain("Save Space for");
-		expect(document.querySelector(".project-inventory-cluster select")).toBeNull();
-	});
-
-	it("blocks cluster bulk assignment when an identity needs guardrail review", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([
-				project(),
-				project({
-					guardrail_warnings: [
-						{
-							code: "basename_collision_review",
-							message: "Another project is also named api.",
-							requires_confirmation: true,
-							severity: "warning",
-						},
-					],
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		);
-
-		await loadProjectsData();
-		const select = document.querySelector<HTMLSelectElement>(".project-inventory-cluster select");
-		if (!select) throw new Error("cluster select missing");
-		expect(select.querySelector('option[value="exampleco-work"]')).not.toBeNull();
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-		const save = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Save Space for 2 Project entries",
-		) as HTMLButtonElement | undefined;
-		save?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(save?.disabled).toBe(true);
-		expect(api.saveSharingDomainProjectMappings).not.toHaveBeenCalled();
-		expect(document.body.textContent).toContain("need individual review");
-		expect(document.body.textContent).toContain("Project match needs review");
-		expect(document.body.textContent).toContain("Review the remote or recorded path");
-		expect(document.body.textContent).not.toContain("Blocked identity:");
-		expect(document.querySelector<HTMLButtonElement>(".project-review-entries")?.textContent).toBe(
-			"Review entries",
-		);
-		expect(document.body.textContent).toContain("Advanced Space assignment");
-	});
-
-	it("does not block cluster bulk assignment for informational guardrail warnings", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([
-				project(),
-				project({
-					guardrail_warnings: [
-						{
-							code: "unknown_project_local_only",
-							message:
-								"No Space matches this project, so future memories go to your paired devices until you assign a Space.",
-							requires_confirmation: false,
-							severity: "warning",
-						},
-					],
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		);
-
-		await loadProjectsData();
-		const select = document.querySelector(
-			".project-inventory-cluster select",
-		) as HTMLSelectElement | null;
-		if (!select) throw new Error("cluster select missing");
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-		const save = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Save Space for 2 Project entries",
-		) as HTMLButtonElement | undefined;
-		await vi.waitFor(() => expect(save?.disabled).toBe(false));
-		expect(document.body.textContent).not.toContain("Blocked identity:");
-		expect(document.querySelector(".project-review-entries")).toBeNull();
-
-		save?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(api.saveSharingDomainProjectMappings).toHaveBeenCalledWith({
-			mappings: expect.arrayContaining([
-				expect.objectContaining({
-					scope_id: "exampleco-work",
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		});
-	});
-
-	it("requires explicit cluster domain choice for mixed suggestions", async () => {
-		// Entries in different Spaces form separate rows, so the mix is in the suggestions.
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([
-				project({ suggested_scope_id: "exampleco-work" }),
-				project({
-					suggested_scope_id: "personal",
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		);
-
-		await loadProjectsData();
-		const select = document.querySelector(
-			".project-inventory-cluster select",
-		) as HTMLSelectElement | null;
-		const save = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Save Space for 2 Project entries",
-		) as HTMLButtonElement | undefined;
-
-		expect(select?.value).toBe("");
-		expect(save?.disabled).toBe(true);
-		expect(document.body.textContent).toContain("mixed suggestions or current Spaces");
-	});
-
-	it("does not fall back to individual client writes when bulk assignment fails", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([
-				project({ cwd: "/workspace/a" }),
-				project({
-					cwd: "/tmp/worktree-a",
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		);
-		vi.mocked(api.saveSharingDomainProjectMappings).mockRejectedValueOnce(
-			new api.SharingDomainGuardrailConfirmationError({
-				guardrail_warnings: [],
-				required_guardrail_tokens: ["token-1"],
-			}),
-		);
-
-		await loadProjectsData();
-		const select = document.querySelector(
-			".project-inventory-cluster select",
-		) as HTMLSelectElement | null;
-		if (!select) throw new Error("cluster select missing");
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-		const save = Array.from(document.querySelectorAll("button")).find(
-			(button) => button.textContent === "Save Space for 2 Project entries",
-		) as HTMLButtonElement | undefined;
-		await vi.waitFor(() => expect(save?.disabled).toBe(false));
-		save?.click();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(api.saveSharingDomainProjectMappings).toHaveBeenCalledTimes(1);
-		expect(api.saveSharingDomainProjectMapping).not.toHaveBeenCalled();
+		expect(rowToggle(document.querySelector(".project-inventory-cluster"))).toBeNull();
+		expect(document.querySelector('[aria-label="More actions for api"]')).toBeNull();
 	});
 
 	it("does not render assignment controls for unmapped projects", async () => {
@@ -4468,24 +4136,6 @@ describe("Projects cached recipient presentation", () => {
 		});
 	});
 }
-
-describe("Projects cluster suggestions", () => {
-	it("does not classify a missing suggestion as a mixed cluster suggestion", async () => {
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([
-				project({ suggested_scope_id: "exampleco-work" }),
-				project({
-					suggested_scope_id: null,
-					workspace_identity: "https://git.example.invalid/exampleco/api.git:worktree",
-				}),
-			]),
-		);
-
-		await loadProjectsData();
-
-		expect(document.body.textContent).not.toContain("mixed suggestions or current Spaces");
-	});
-});
 
 describe("Projects inventory controller", () => {
 	it("exposes a serializable inventory view model for component renderers", async () => {
@@ -5475,34 +5125,6 @@ describe("Projects row disclosures", () => {
 		await vi.waitFor(() => expect(panelOpen(details)).toBe(false));
 		expect(details?.childElementCount).toBe(0);
 	});
-
-	it("opens a group's Space assignment from its focusable toggle when the group has no menu", async () => {
-		const received = (suffix: string) =>
-			project({
-				read_only: true,
-				read_only_reason: "peer_received",
-				workspace_identity: `peer-received:peer-a:project:${suffix}`,
-			});
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([received("one"), received("two")]),
-		);
-		await loadProjectsData();
-		const cluster = document.querySelector<HTMLElement>(".project-inventory-cluster");
-		const header = cluster?.querySelector(":scope > .project-inventory-row-header");
-		const toggle = header?.querySelector<HTMLButtonElement>(".project-details-toggle");
-		const details = cluster?.querySelector<HTMLElement>(
-			":scope > .project-inventory-cluster-details-row .project-inventory-details",
-		);
-
-		expect(header?.querySelector('[aria-haspopup="menu"]')).toBeNull();
-		expect(toggle?.getAttribute("aria-label")).toBe("Show Space assignment for api");
-		expect(toggle?.tabIndex).toBe(0);
-		expect(toggle?.getAttribute("aria-controls")).toBe(details?.id);
-		expect(header?.querySelectorAll(".project-worktrees-toggle")).toHaveLength(1);
-		toggle?.click();
-		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
-		expect(details?.textContent).toContain("received from other devices");
-	});
 });
 
 describe("Projects table at rest", () => {
@@ -5820,85 +5442,5 @@ describe("Projects rows for folder history", () => {
 
 		const [row] = getProjectsInventoryController().getViewModel().rows;
 		expect(row?.kind === "project" ? row.shareEligible : null).toBe(false);
-	});
-});
-
-describe("Saving a Space for a folded Project group", () => {
-	const folder = (workspace: string, groupKey: string) =>
-		project({
-			git_remote: null,
-			group_key: groupKey,
-			identity_source: "cwd",
-			workspace_identity: workspace,
-		});
-
-	it("offers a folded group's Save only after the server accepts the chosen Space", async () => {
-		// Arrange: the server would refuse a Team Space for this group, because the mapping
-		// analysis wants the shared name confirmed and a group save cannot confirm it.
-		let answer: ((value: ProjectMappingBulkCheck) => void) | undefined;
-		vi.mocked(api.checkSharingDomainProjectMappings).mockImplementation(({ mappings }) =>
-			mappings[0]?.scope_id === "exampleco-work"
-				? new Promise((resolve) => {
-						answer = resolve;
-					})
-				: Promise.resolve({ accepted: true, reviewWarnings: [] }),
-		);
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(
-			inventoryPage([project({ group_key: "group-api" }), folder("/old/api-1", "group-api")]),
-		);
-		await loadProjectsData();
-		const select = document.querySelector<HTMLSelectElement>(".project-inventory-cluster select");
-		const save = () =>
-			[...document.querySelectorAll("button")].find(
-				(button) => button.textContent === "Save Space for 2 Project entries",
-			) as HTMLButtonElement | undefined;
-		if (!select) throw new Error("cluster select missing");
-
-		await vi.waitFor(() =>
-			expect([...select.options].map((option) => option.value)).toContain("exampleco-work"),
-		);
-
-		// Act: choose the Team Space; the check is still running.
-		select.value = "exampleco-work";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-
-		// Assert: no Save while checking, then a review path once the server says no.
-		await vi.waitFor(() =>
-			expect(document.body.textContent).toContain(
-				"Checking whether these entries can be saved together",
-			),
-		);
-		expect(save()?.disabled).toBe(true);
-		expect(api.checkSharingDomainProjectMappings).toHaveBeenCalledWith({
-			mappings: [
-				expect.objectContaining({ scope_id: "exampleco-work" }),
-				expect.objectContaining({ scope_id: "exampleco-work", workspace_identity: "/old/api-1" }),
-			],
-		});
-		answer?.({
-			accepted: false,
-			reviewWarnings: [
-				{
-					code: "basename_collision_review",
-					message: "Another workspace is also named api.",
-					requires_confirmation: true,
-					severity: "info",
-					workspace_identity: "/old/api-1",
-				},
-			],
-		});
-		await vi.waitFor(() =>
-			expect(document.body.textContent).toContain("Project match needs review."),
-		);
-		expect(save()?.disabled).toBe(true);
-		expect(document.body.textContent).toContain("Another workspace is also named api.");
-		expect(api.saveSharingDomainProjectMappings).not.toHaveBeenCalled();
-
-		// Act: a Space the server accepts enables Save.
-		select.value = "local-default";
-		select.dispatchEvent(new Event("change", { bubbles: true }));
-
-		// Assert
-		await vi.waitFor(() => expect(save()?.disabled).toBe(false));
 	});
 });

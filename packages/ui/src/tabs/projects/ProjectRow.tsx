@@ -68,7 +68,6 @@ export function RecipientSummary({
 interface ProjectRowProps {
 	callbacks: ProjectInventoryCallbacks;
 	child?: boolean;
-	clusterKey?: string;
 	/** The record name a group's row shows the Space for, when this row is one of its entries. */
 	clusterProjectName?: string;
 	model: ProjectInventoryProjectViewModel;
@@ -252,7 +251,6 @@ function ProjectRowHeader(props: ProjectRowHeaderProps) {
 export function ProjectRow({
 	callbacks,
 	child = false,
-	clusterKey,
 	clusterProjectName,
 	model,
 	view,
@@ -286,7 +284,6 @@ export function ProjectRow({
 		<tbody
 			aria-labelledby={titleId}
 			className={`project-inventory-row${child ? " project-inventory-child" : ""}`}
-			data-project-cluster-key={clusterKey}
 			data-project-repairable={String(isAssignable(project))}
 			data-project-workspace-identity={project.workspace_identity}
 		>
