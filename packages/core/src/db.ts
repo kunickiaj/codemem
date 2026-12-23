@@ -1005,8 +1005,8 @@ function markSchemaCompatApplied(db: DatabaseType): void {
  * Backfill the denormalized memory_items.project column from sessions.project.
  *
  * Runs on EVERY store open (not gated behind the schema-compat marker) because
- * moveMemoryProject edits sessions.project and relies on this backfill plus a
- * reader-fallback to propagate the new project to legacy rows whose project is
+ * a Feed move in an earlier version edited only sessions.project. This backfill
+ * and a reader-fallback propagate that project to legacy rows whose project is
  * still NULL. Idempotent — only touches rows where project IS NULL.
  */
 function backfillMemoryItemProject(db: DatabaseType): void {
@@ -2140,7 +2140,7 @@ function applyAdditiveSchemaCompatibility(
 		// Keep compatibility shim fail-open for interrupted or partial legacy schemas.
 	}
 
-	// Always runs (not gated): moveMemoryProject relies on this backfill +
+	// Always runs (not gated): an earlier version's Feed moves rely on this backfill +
 	// reader-fallback to propagate sessions.project edits to legacy NULL rows.
 	backfillMemoryItemProject(db);
 }

@@ -486,8 +486,8 @@ export function loadDistillVectorFeatures(
 	const projectedFeatures = projectContextFactFeatures(items);
 	if (projectedFeatures.length === 0) return [];
 
-	// Project attribution is canonical on sessions.project; moveMemoryProject()
-	// only updates that column and leaves memory_items.project stale. Resolve the
+	// Project attribution is canonical on sessions.project. A Feed move in an earlier
+	// version updated only that column and left memory_items.project stale. Resolve the
 	// session project so candidate routing never points at a stale target.
 	const sessionIdByMemory = new Map<number, number | null>(
 		items.map((item) => [item.id, item.session_id]),

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { tableExists } from "./db.js";
+import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js";
 import { buildFilterClauses, buildFilterClausesWithContext } from "./filters.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
@@ -2225,87 +2226,6 @@ describe("MemoryStore", () => {
 
 	// -- close ---------------------------------------------------------------
 
-	// -- moveMemoryProject ---------------------------------------------------
-
-	describe("moveMemoryProject", () => {
-		function sessionProject(db: MemoryStore["db"], sessionId: number): string | null {
-			const row = db.prepare("SELECT project FROM sessions WHERE id = ?").get(sessionId) as
-				| { project: string | null }
-				| undefined;
-			return row?.project ?? null;
-		}
-
-		it("updates the parent session's project to the trimmed value", () => {
-			const sessionId = insertTestSession(store.db);
-			const memId = store.remember(sessionId, "discovery", "Title", "Body");
-
-			const result = store.moveMemoryProject(memId, "  new-project  ");
-			expect(result.project).toBe("new-project");
-			expect(result.session_id).toBe(sessionId);
-			expect(sessionProject(store.db, sessionId)).toBe("new-project");
-		});
-
-		it("reports the number of sibling memories that moved with the session", () => {
-			const sessionId = insertTestSession(store.db);
-			const memA = store.remember(sessionId, "discovery", "Title A", "Body");
-			store.remember(sessionId, "discovery", "Title B", "Body");
-			store.remember(sessionId, "discovery", "Title C", "Body");
-
-			const result = store.moveMemoryProject(memA, "other");
-			expect(result.moved_memory_count).toBe(3);
-		});
-
-		it("excludes inactive siblings from the moved_memory_count", () => {
-			const sessionId = insertTestSession(store.db);
-			const memA = store.remember(sessionId, "discovery", "Title A", "Body");
-			const memB = store.remember(sessionId, "discovery", "Title B", "Body");
-			store.forget(memB);
-
-			const result = store.moveMemoryProject(memA, "other");
-			expect(result.moved_memory_count).toBe(1);
-		});
-
-		it("throws when project is empty or whitespace", () => {
-			const sessionId = insertTestSession(store.db);
-			const memId = store.remember(sessionId, "discovery", "Title", "Body");
-
-			expect(() => store.moveMemoryProject(memId, "")).toThrow(/non-empty/);
-			expect(() => store.moveMemoryProject(memId, "   ")).toThrow(/non-empty/);
-		});
-
-		it("throws when the memory is not found", () => {
-			expect(() => store.moveMemoryProject(99999, "anything")).toThrow(/memory not found/);
-		});
-
-		it("throws when the memory is inactive", () => {
-			const sessionId = insertTestSession(store.db);
-			const memId = store.remember(sessionId, "discovery", "Title", "Body");
-			store.forget(memId);
-
-			expect(() => store.moveMemoryProject(memId, "new")).toThrow(/memory not found/);
-		});
-
-		it("recognizes self-ownership from metadata_json on legacy rows with null top-level columns", () => {
-			const sessionId = insertTestSession(store.db);
-			const memId = store.remember(sessionId, "discovery", "Title", "Body");
-			// Simulate a legacy/imported row: clear top-level actor_id /
-			// origin_device_id, but stash the same values inside metadata_json.
-			store.db
-				.prepare(
-					`UPDATE memory_items
-					 SET actor_id = NULL,
-					     origin_device_id = NULL,
-					     metadata_json = ?
-					 WHERE id = ?`,
-				)
-				.run(JSON.stringify({ actor_id: store.actorId, origin_device_id: store.deviceId }), memId);
-
-			// Ownership check should succeed now that metadata_json is parsed.
-			const result = store.moveMemoryProject(memId, "legacy-move");
-			expect(result.project).toBe("legacy-move");
-		});
-	});
-
 	describe("close", () => {
 		it("closes the database connection", () => {
 			const sessionId = insertTestSession(store.db);
@@ -2560,7 +2480,7 @@ describe("MemoryStore constructor auto-bootstrap", () => {
 		}
 	});
 });
-it("retrieves moved memories only under the new session project", () => {
+it("retrieves memories moved by an earlier version only under the new session project", () => {
 	// Arrange: isolate config, identity keys, and embedding work as well as persisted rows.
 	const tmpDir = mkdtempSync(join(tmpdir(), "codemem-store-move-test-"));
 	const originalEnv = { ...process.env };
@@ -2583,8 +2503,7 @@ it("retrieves moved memories only under the new session project", () => {
 	const sid = store.startSession({ project: "old" });
 	const id = store.remember(sid, "bugfix", "relocationneedle", "Original body");
 	const [session, memory] = [row("sessions"), row("memory_items")];
-	const result = store.moveMemoryProjectForUser(id, "new"); // Act: move through the user API.
-	expect(result).toEqual({ session_id: sid, project: "new", moved_memory_count: 1 });
+	seedEarlierProjectMove(store.db, id, "new"); // Act: leave what an earlier Feed move stored.
 	expect(row("sessions")).toEqual({ ...session, project: "new" }); // Assert: only session changes.
 	expect(row("memory_items")).toEqual(memory);
 	for (const project of ["new", "old"]) {
@@ -2593,6 +2512,163 @@ it("retrieves moved memories only under the new session project", () => {
 		expect(store.recentByKinds(["bugfix"], 10, { project }).map((x) => x.id)).toEqual(ids);
 		expect(store.search("relocationneedle", 10, { project }).map((x) => x.id)).toEqual(ids);
 	}
+});
+
+const PROJECT_CHANGES = ["moveMemoryProject", "moveMemoryProjectForUser"] as const;
+const projectChangeRefusal = expect.objectContaining({
+	code: "project_change_unavailable",
+	message: expect.stringMatching(/No memories changed\.$/),
+});
+
+/** Two memories in one session of "test-project". Neither has been given a Space yet. */
+function seedProjectSession(store: MemoryStore) {
+	const sessionId = insertTestSession(store.db);
+	const memoryId = store.remember(sessionId, "discovery", "Title A", "Body");
+	const siblingId = store.remember(sessionId, "discovery", "Title B", "Body");
+	const update = (sql: string, id: number, value: unknown) => store.db.prepare(sql).run(value, id);
+	const setMemory = (id: number, column: string, value: unknown) =>
+		update(`UPDATE memory_items SET ${column} = ? WHERE id = ?`, id, value);
+	const setBoth = (column: string, value: unknown) => {
+		for (const id of [memoryId, siblingId]) setMemory(id, column, value);
+	};
+	const renameSession = (project: string | null) =>
+		update("UPDATE sessions SET project = ? WHERE id = ?", sessionId, project);
+	setBoth("scope_id", null);
+	return { store, sessionId, memoryId, siblingId, setMemory, setBoth, renameSession };
+}
+
+/** The result or the error, once the store is shown to hold the same bytes. */
+function withoutWrites(store: MemoryStore, act: () => unknown): unknown {
+	// Counts rows written by a statement even when its transaction is rolled back.
+	const written = () => store.db.prepare("SELECT total_changes()").pluck().get();
+	const [stored, before] = [store.db.serialize(), written()];
+	let outcome: unknown;
+	try {
+		outcome = act();
+	} catch (error) {
+		outcome = error;
+	}
+	expect(written(), "rows written").toBe(before);
+	expect(store.db.serialize().equals(stored), "the stored bytes").toBe(true);
+	return outcome;
+}
+
+/** Every request is for "other". No state here proves that its recipients would be the same. */
+const UNPROVEN: Record<string, (seeded: ReturnType<typeof seedProjectSession>) => void> = {
+	"private, without peers": ({ setBoth }) => setBoth("visibility", "private"),
+	shared: ({ setBoth }) => setBoth("visibility", "shared"),
+	"without a Project": ({ renameSession, setBoth }) => {
+		renameSession(null);
+		setBoth("project", null);
+	},
+	"mixed with another device's": ({ siblingId, setMemory }) => {
+		setMemory(siblingId, "origin_device_id", "peer-device");
+		setMemory(siblingId, "actor_id", "peer-actor");
+	},
+	"this user's from another device": ({ setBoth }) => setBoth("origin_device_id", "other-laptop"),
+	"moved by an earlier version": ({ store, memoryId }) => {
+		seedEarlierProjectMove(store.db, memoryId, "other");
+	},
+	"beside a sibling's old label": ({ memoryId, renameSession, setMemory }) => {
+		renameSession("other");
+		setMemory(memoryId, "project", "other");
+	},
+	"beside a forgotten old label": ({ store, memoryId, siblingId, renameSession, setMemory }) => {
+		renameSession("other");
+		setMemory(memoryId, "project", "other");
+		store.forget(siblingId);
+	},
+	"relabelled without their session": ({ setBoth }) => setBoth("project", "other"),
+	// Some readers use a blank label as the name.
+	"beside a blank label": ({ siblingId, renameSession, setBoth, setMemory }) => {
+		renameSession("other");
+		setBoth("project", "other");
+		setMemory(siblingId, "project", "");
+	},
+	"in another case": ({ renameSession, setBoth }) => {
+		renameSession("Other");
+		setBoth("project", "Other");
+	},
+};
+
+describe("moveMemoryProject", () => {
+	let fixture: ReturnType<typeof createStoreFixture>;
+	let store: MemoryStore;
+	beforeEach(() => {
+		fixture = createStoreFixture();
+		store = fixture.store;
+	});
+	afterEach(() => fixture.cleanup());
+
+	it.each(
+		PROJECT_CHANGES.flatMap((method) => Object.keys(UNPROVEN).map((state) => ({ method, state }))),
+	)("$method refuses memories $state, and writes nothing", ({ method, state }) => {
+		const seeded = seedProjectSession(store);
+		UNPROVEN[state]?.(seeded);
+		const change = () => store[method](seeded.memoryId, "other");
+		expect(withoutWrites(store, change)).toEqual(projectChangeRefusal);
+	});
+
+	it.each(PROJECT_CHANGES)("%s confirms the project a session is already in", (method) => {
+		const { sessionId, memoryId, siblingId, setMemory } = seedProjectSession(store);
+		const unchanged = { session_id: sessionId, project: "test-project", moved_memory_count: 0 };
+		const confirm = () => store[method](memoryId, "  test-project  ");
+		expect(withoutWrites(store, confirm)).toEqual(unchanged);
+		// Older rows have no label of their own. Readers use the session's.
+		setMemory(siblingId, "project", null);
+		expect(withoutWrites(store, confirm)).toEqual(unchanged);
+	});
+
+	it.each(PROJECT_CHANGES)("the next capture keeps its project after %s refuses", (method) => {
+		const { sessionId, memoryId } = seedProjectSession(store);
+		const change = () => store[method](memoryId, "other");
+		expect(withoutWrites(store, change)).toEqual(projectChangeRefusal);
+
+		const next = store.remember(sessionId, "discovery", "Title C", "Body");
+		const labels = store.db
+			.prepare(`SELECT m.project AS memory, s.project AS session FROM memory_items AS m
+				JOIN sessions AS s ON s.id = m.session_id WHERE m.id = ?`)
+			.get(next);
+		expect(labels).toEqual({ memory: "test-project", session: "test-project" });
+	});
+
+	it.each(PROJECT_CHANGES)(
+		"%s first rejects empty names and memories it can't change",
+		(method) => {
+			const { memoryId, siblingId, setMemory } = seedProjectSession(store);
+			// The answer can't depend on whether the project would change.
+			const expectBoth = (id: number, message: string) => {
+				for (const project of ["other", "test-project"]) {
+					const error = withoutWrites(store, () => store[method](id, project));
+					expect((error as Error).message).toBe(message);
+				}
+			};
+
+			for (const blank of ["", "   "])
+				expect(() => store[method](memoryId, blank)).toThrow(/non-empty/);
+			expectBoth(99999, "memory not found");
+			store.forget(siblingId);
+			expectBoth(siblingId, "memory not found");
+			setMemory(memoryId, "actor_id", "peer-actor");
+			setMemory(memoryId, "origin_device_id", "peer-device");
+			expectBoth(memoryId, "memory not owned by this device");
+		},
+	);
+
+	it("recognizes self-ownership from metadata_json on legacy rows with null top-level columns", () => {
+		const { memoryId, setMemory } = seedProjectSession(store);
+		// Simulate a legacy/imported row: clear top-level actor_id /
+		// origin_device_id, but stash the same values inside metadata_json.
+		setMemory(memoryId, "actor_id", null);
+		setMemory(memoryId, "origin_device_id", null);
+		const owner = { actor_id: store.actorId, origin_device_id: store.deviceId };
+		setMemory(memoryId, "metadata_json", JSON.stringify(owner));
+
+		// Ownership check should succeed now that metadata_json is parsed.
+		expect(store.moveMemoryProject(memoryId, "test-project").project).toBe("test-project");
+		const change = () => store.moveMemoryProject(memoryId, "other");
+		expect(withoutWrites(store, change)).toEqual(projectChangeRefusal);
+	});
 });
 
 describe("scope-mapped remember stamps (isolated)", () => {

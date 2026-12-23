@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import * as attestation from "./coordinator-free-attestation.js";
 import * as syncConfig from "./coordinator-sync-config.js";
+import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js";
 import { scanSecretsRetroactive } from "./maintenance/scan-secrets.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
 import {
@@ -107,19 +108,33 @@ async function sharedSpace() {
 	store.db.prepare("UPDATE memory_items SET scope_id='space-a' WHERE id=?").run(id);
 }
 
-it("uses the session project for peer filters after Assign to project", async () => {
+it("uses the session project for peer filters after an earlier version moved it", async () => {
 	await sharedSpace();
 	store.db.exec(`INSERT INTO sync_peers(peer_device_id,projects_include_json,created_at)
 		VALUES('peer-a','["new-project"]','now')`);
-	store.moveMemoryProjectForUser(id, "new-project");
+	seedEarlierProjectMove(store.db, id, "new-project");
 	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 1 });
 });
 
-it("requires fresh review after session reassignment even with the same audience count", async () => {
+it("requires fresh review after an earlier version's move even with the same audience count", async () => {
 	await sharedSpace();
 	const edit = draft();
-	store.moveMemoryProjectForUser(id, "new-project");
+	seedEarlierProjectMove(store.db, id, "new-project");
 	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow("stale memory");
+});
+
+it("keeps the reviewed audience when a project change is refused", async () => {
+	await sharedSpace();
+	store.db.exec(`INSERT INTO sync_peers(peer_device_id,projects_include_json,created_at)
+		VALUES('peer-a','["fixture"]','now')`);
+	const edit = draft();
+	const { audience } = store.memoryCorrectionForUser(id);
+	expect(() => store.moveMemoryProjectForUser(id, "new-project")).toThrow(
+		expect.objectContaining({ code: "project_change_unavailable" }),
+	);
+	expect(store.memoryCorrectionForUser(id).audience).toEqual(audience);
+	expect(store.memoryCorrectionForUser(id, edit).revision).toBe(edit.revision + 1);
+	expect(store.memoryCorrectionForUser(id).audience).toEqual(audience);
 });
 
 it("keeps confirmed membership between daemon ticks but expires the review after three intervals", async () => {

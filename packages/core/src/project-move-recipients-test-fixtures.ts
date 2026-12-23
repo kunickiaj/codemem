@@ -1,6 +1,7 @@
 /* Synthetic devices for tests of who receives a memory after its Project changes. Each device is a
- * directory with its own store, keys and config, and every capture, move, send, arrival, import and
- * roster refresh runs the shipped functions. Nothing here says who should receive a memory. */
+ * directory with its own store, keys and config, and every capture, send, arrival, import and
+ * roster refresh runs the shipped functions. Moves are the exception: the shipped one refuses them, so
+ * a `move` step seeds what an earlier version stored. Nothing here says who should receive a memory. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -10,6 +11,7 @@ import {
 	coordinatorFreeEligibility,
 	coordinatorFreeOutboundOps,
 } from "./coordinator-free-lane.js";
+import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js";
 import { type ExportPayload, exportMemories, importMemories } from "./export-import.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
@@ -110,7 +112,10 @@ interface Roster {
 export type Step =
 	| { do: "capture"; title: string; project: ProjectName }
 	| { do: "capture"; title: string; beside: string }
+	/** Leaves the store as a Feed move did up to 0.52.0-rc.5. */
 	| { do: "move"; title: string; to: ProjectName }
+	/** Asks for the move with today's methods, which must refuse with this code or message. */
+	| { do: "refused move"; title: string; to: ProjectName; because: string }
 	| { do: "edit"; title: string; body: string }
 	| ({ do: "roster" } & Roster)
 	/** Applies the sender's next ops, as an ordinary pass does. */
@@ -227,8 +232,9 @@ async function runStep(device: Device, step: Exclude<Step, { do: "report" }>): P
 		case "capture":
 			return capture(store, step);
 		case "move":
-			store.moveMemoryProjectForUser(find(store.db, step.title).id, step.to);
-			return;
+			return seedEarlierProjectMove(store.db, find(store.db, step.title).id, step.to);
+		case "refused move":
+			return requireRefusal(store, step);
 		case "edit": {
 			const memoryId = find(store.db, step.title).id;
 			writeMemoryRevision(store.db, { memoryId, changes: { body_text: step.body } });
@@ -258,6 +264,24 @@ function find(db: Db, title: string): { id: number; session_id: number } {
 	const rows = db.prepare("SELECT id, session_id FROM memory_items WHERE title = ?").all(title);
 	if (rows.length !== 1) throw new Error(`${rows.length} memories titled ${title}`);
 	return rows[0] as { id: number; session_id: number };
+}
+
+/** Both public methods must give the reason, without writing a row even in a rolled back change. */
+function requireRefusal(store: MemoryStore, step: Extract<Step, { do: "refused move" }>): void {
+	const { id } = find(store.db, step.title);
+	const written = () => store.db.prepare("SELECT total_changes()").pluck().get();
+	for (const method of ["moveMemoryProject", "moveMemoryProjectForUser"] as const) {
+		const before = written();
+		let answer = "allowed";
+		try {
+			store[method](id, step.to);
+		} catch (error) {
+			const { code, message } = error as Error & { code?: string };
+			answer = code ?? message;
+		}
+		if (answer !== step.because) throw new Error(`${method} answered: ${answer}`);
+		if (written() !== before) throw new Error(`${method} wrote before it refused`);
+	}
 }
 
 function capture(store: MemoryStore, step: Extract<Step, { do: "capture" }>): void {

@@ -1,5 +1,6 @@
 /* A real author and peer E in one Space, driven by generated moves, edits and syncs, with what E
- * ends up storing observed after each. Run from packages/core:
+ * ends up storing observed after each. A move is one an earlier version made: today's methods refuse
+ * it, which project-move-recipients.test.ts checks. Run from packages/core:
  *
  *   pnpm exec tear test src/project-move-recipients.tear.ts --runs 4 --seed 60712
  *

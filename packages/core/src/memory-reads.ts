@@ -215,6 +215,22 @@ export function deliverableMemoryIds(
 	return new Set(rows.map((row) => row.id));
 }
 
+/** The session's memories that {@link getMemory} would return, forgotten ones included. */
+export function readableSessionMemoryIds(
+	reader: FilteredQuerySource,
+	sessionId: number,
+): Set<number> {
+	const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
+	const whereSql = buildWhereSql(
+		["memory_items.session_id = ?", ...filterResult.clauses],
+		[sessionId, ...filterResult.params],
+	);
+	const rows = queries(reader.db).all<{ id: number }>(
+		sql`SELECT memory_items.id FROM memory_items WHERE ${whereSql}`,
+	);
+	return new Set(rows.map((row) => row.id));
+}
+
 /** What {@link unverifiedAuthorIds} needs from a reader. */
 interface AuthorSource {
 	readonly db: Database;

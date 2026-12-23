@@ -63,6 +63,7 @@ import {
 	cleanStr,
 	deliverableMemoryIds,
 	getMemory,
+	readableSessionMemoryIds,
 	recentMemories,
 	recentMemoriesByKinds,
 	resolveOwnershipFilterContext,
@@ -86,6 +87,7 @@ import {
 	type PackWorkerExecutor,
 } from "./pack-worker/pack-worker-executor.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY, resolveGitRepositoryIdentity } from "./project.js";
+import { ProjectChangeUnavailableError, sessionIsInProject } from "./project-change-unavailable.js";
 import { cleanProjectIdentity } from "./project-identity.js";
 import {
 	fileByProjectRecord,
@@ -2197,40 +2199,42 @@ export class MemoryStore {
 
 	// moveMemoryProject
 
-	/** Project attribution changes every memory in the session, including authored history. */
+	/** moveMemoryProject for a user. Both apply the same access checks. */
 	moveMemoryProjectForUser(
 		memoryId: number,
 		project: string,
 	): { session_id: number; project: string; moved_memory_count: number } {
-		return this.db
-			.transaction(() => {
-				const row = this.getForMutation(memoryId);
-				if (!row) throw new Error("memory not found");
-				const memories = this.db
-					.prepare("SELECT id FROM memory_items WHERE session_id = ?")
-					.all(row.session_id) as Array<{ id: number }>;
-				if (memories.some((memory) => !this.canMutateMemory(memory.id))) {
-					throw new Error("memory not found");
-				}
-				// Project labels must not silently re-resolve an authorized pending assignment.
-				for (const memory of memories) ensureMemoryScopeId(this.db, memory.id);
-				return this.moveMemoryProject(memoryId, project);
-			})
-			.immediate();
+		return this.moveMemoryProject(memoryId, project);
 	}
 
 	/**
-	 * Reassign a memory to a different project by mutating its parent
-	 * session's project column. Because project attribution is derived
-	 * from sessions.project via JOIN, every memory that shares the
-	 * session moves with it — the caller is responsible for warning the
-	 * user when the session holds more than one memory.
+	 * Whether this device can both read and change every memory in the session, forgotten ones
+	 * included. Neither implies the other: captured history stays readable after access ends, and
+	 * a whitespace-only scope can be writable but not readable.
+	 */
+	private canAccessWholeSession(sessionId: number): boolean {
+		const readable = readableSessionMemoryIds(this, sessionId);
+		const memories = this.db
+			.prepare("SELECT id FROM memory_items WHERE session_id = ?")
+			.all(sessionId) as Array<{ id: number }>;
+		return memories.every(({ id }) => readable.has(id) && this.canMutateMemory(id));
+	}
+
+	/**
+	 * Confirm that a memory's session is already in the project. Any other
+	 * project is refused with ProjectChangeUnavailableError. Neither writes.
 	 *
-	 * Local-only mutation: the sessions table is not currently part of
-	 * the replication stream, so the move is not propagated to peers.
+	 * The session's project decides which peers receive its memories, where a
+	 * coordinator files them and where the next capture goes. This store can't
+	 * prove who was approved under the current name, so it can't show that
+	 * another name reaches the same devices. Private visibility, a shared Space
+	 * or having no peers describes only the present. See
+	 * docs/adr/0011-memory-moves-and-recovery.md.
 	 *
 	 * Throws if the memory is not found, inactive, or not owned by this
-	 * device. Trims the project argument and rejects empty values.
+	 * device. If any memory in the session is hidden from this device, the
+	 * answer is "not found" whatever the labels are, so they can't be probed.
+	 * Trims the project argument and rejects empty values.
 	 */
 	moveMemoryProject(
 		memoryId: number,
@@ -2241,42 +2245,23 @@ export class MemoryStore {
 			throw new Error("project must be a non-empty string");
 		}
 
-		return this.db
-			.transaction(() => {
-				const row = this.d
-					.select()
-					.from(schema.memoryItems)
-					.where(and(eq(schema.memoryItems.id, memoryId), eq(schema.memoryItems.active, 1)))
-					.get() as MemoryItem | undefined;
-				if (!row) {
-					throw new Error("memory not found");
-				}
-				if (!this.memoryOwnedBySelf(row)) {
-					throw new Error("memory not owned by this device");
-				}
-
-				const sessionId = row.session_id;
-				this.d
-					.update(schema.sessions)
-					.set({ project: cleanedProject })
-					.where(eq(schema.sessions.id, sessionId))
-					.run();
-
-				const countRow = this.d
-					.select({ n: sql<number>`count(*)` })
-					.from(schema.memoryItems)
-					.where(
-						and(eq(schema.memoryItems.session_id, sessionId), eq(schema.memoryItems.active, 1)),
-					)
-					.get() as { n: number } | undefined;
-
-				return {
-					session_id: sessionId,
-					project: cleanedProject,
-					moved_memory_count: Number(countRow?.n ?? 1),
-				};
-			})
-			.immediate();
+		return this.db.transaction(() => {
+			const row = this.d
+				.select()
+				.from(schema.memoryItems)
+				.where(and(eq(schema.memoryItems.id, memoryId), eq(schema.memoryItems.active, 1)))
+				.get() as MemoryItem | undefined;
+			if (!row || !this.canAccessWholeSession(row.session_id)) {
+				throw new Error("memory not found");
+			}
+			if (!this.memoryOwnedBySelf(row)) {
+				throw new Error("memory not owned by this device");
+			}
+			if (!sessionIsInProject(this.db, row.session_id, cleanedProject)) {
+				throw new ProjectChangeUnavailableError();
+			}
+			return { session_id: row.session_id, project: cleanedProject, moved_memory_count: 0 };
+		})();
 	}
 
 	// search
