@@ -989,13 +989,24 @@ function registerProjectChange(app: Hono, getStore: StoreFactory) {
 			const result = store.moveMemoryProjectForUser(memoryId, project);
 			return c.json(result);
 		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			if (msg.includes("not found")) return c.json({ error: msg }, 404);
-			if (msg.includes("not owned")) return c.json({ error: msg }, 403);
-			return c.json({ error: msg }, 400);
+			return c.json(...projectChangeFailure(err));
 		}
 	});
 }
+
+/** A refusal keeps its code apart from the reason. */
+function projectChangeFailure(
+	err: unknown,
+): [body: { error: string; message?: string }, status: 400 | 403 | 404 | 409] {
+	const msg = err instanceof Error ? err.message : String(err);
+	if (err instanceof Error && "code" in err && err.code === "project_change_unavailable") {
+		return [{ error: err.code, message: msg }, 409];
+	}
+	if (msg.includes("not found")) return [{ error: msg }, 404];
+	if (msg.includes("not owned")) return [{ error: msg }, 403];
+	return [{ error: msg }, 400];
+}
+
 function registerForget(app: Hono, getStore: StoreFactory) {
 	// POST /api/memories/forget
 	app.post("/api/memories/forget", async (c) => {

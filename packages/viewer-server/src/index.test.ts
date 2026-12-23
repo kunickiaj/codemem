@@ -2439,6 +2439,120 @@ it("loads a Feed correction and rejects partial, replayed and cross-site writes"
 	}
 });
 
+describe("a project change through POST /api/memories/project", () => {
+	const refused = {
+		status: 409,
+		body: {
+			error: "project_change_unavailable",
+			message:
+				"Project change unavailable: codemem can't confirm that the same devices would keep receiving these memories. No memories changed.",
+		},
+	};
+
+	/** Two memories whose session is in "test-project", and the answer to a change of the first. */
+	function seedProjectChange() {
+		const { app, ensureStore, cleanup } = createTestApp();
+		const store = ensureStore();
+		const sessionId = insertTestSession(store.db);
+		const [memoryId, siblingId] = ["Selected", "Sibling"].map((title) =>
+			insertTestMemory(store, { sessionId, kind: "discovery", title }),
+		) as [number, number];
+		/** Requires that the request wrote no row, even in a change that was rolled back. */
+		const request = async (project: string) => {
+			const written = () => store.db.prepare("SELECT total_changes()").pluck().get();
+			const [stored, before] = [store.db.serialize(), written()];
+			const res = await app.request("/api/memories/project", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Origin: "http://localhost" },
+				body: JSON.stringify({ memory_id: memoryId, project }),
+			});
+			expect(written()).toBe(before);
+			expect(store.db.serialize().equals(stored)).toBe(true);
+			return { status: res.status, body: await res.json() };
+		};
+		return { store, sessionId, memoryId, siblingId, request, cleanup };
+	}
+
+	it("is refused without writes, and the next capture keeps its project", async () => {
+		const { store, sessionId, request, cleanup } = seedProjectChange();
+		try {
+			expect(await request("new-project")).toEqual(refused);
+			const next = store.remember(sessionId, "discovery", "Next capture", "Body");
+			expect(store.recent(10, { project: "test-project" })).toHaveLength(3);
+			expect(
+				store.db.prepare("SELECT project FROM memory_items WHERE id = ?").pluck().get(next),
+			).toBe("test-project");
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("is refused when the session has the name but a sibling's label differs", async () => {
+		const { store, siblingId, request, cleanup } = seedProjectChange();
+		try {
+			store.db
+				.prepare("UPDATE memory_items SET project = 'secret-label' WHERE id = ?")
+				.run(siblingId);
+			expect(await request("test-project")).toEqual(refused);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("reports that nothing moved when the session is already in the project", async () => {
+		const { sessionId, request, cleanup } = seedProjectChange();
+		try {
+			const body = { session_id: sessionId, project: "test-project", moved_memory_count: 0 };
+			expect(await request(" test-project ")).toEqual({ status: 200, body });
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("answers for hidden siblings and other people's memories as before", async () => {
+		const { store, memoryId, siblingId, request, cleanup } = seedProjectChange();
+		try {
+			store.db
+				.prepare("UPDATE memory_items SET actor_id = ?, origin_device_id = ? WHERE id = ?")
+				.run("peer:other", "peer-device-002", memoryId);
+			const notOwned = { error: "memory not owned by this device" };
+			const notFound = { error: "memory not found" };
+			for (const project of ["new-project", "test-project"])
+				expect(await request(project)).toEqual({ status: 403, body: notOwned });
+
+			grantSyncScopeToDevices(store, "unauthorized-team", []);
+			store.db
+				.prepare("UPDATE memory_items SET scope_id = 'unauthorized-team' WHERE id = ?")
+				.run(siblingId);
+			for (const project of ["new-project", "test-project"])
+				expect(await request(project)).toEqual({ status: 404, body: notFound });
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("hides a sibling that this device could change but can't read", async () => {
+		const { store, siblingId, request, cleanup } = seedProjectChange();
+		try {
+			// Writes treat a whitespace-only scope as unset. Reads match it exactly.
+			const relabel = store.db.prepare(
+				"UPDATE memory_items SET scope_id = '  ', project = ? WHERE id = ?",
+			);
+			const answers = [];
+			for (const label of ["test-project", "secret-label"]) {
+				relabel.run(label, siblingId);
+				expect(store.canMutateMemory(siblingId)).toBe(true);
+				expect(store.get(siblingId)).toBeNull();
+				for (const project of ["test-project", "new-project"]) answers.push(await request(project));
+			}
+			const notFound = { status: 404, body: { error: "memory not found" } };
+			expect(answers).toEqual([notFound, notFound, notFound, notFound]);
+		} finally {
+			cleanup();
+		}
+	});
+});
+
 describe("viewer-server", () => {
 	it("serves viewer shell and app bundle with cache-safe headers", async () => {
 		const tmpDir = mkdtempSync(join(tmpdir(), "codemem-viewer-static-cache-"));
@@ -6949,44 +7063,6 @@ describe("viewer-server", () => {
 					"Theirs",
 				]);
 				expect(theirsItems.every((item) => item.owned_by_self === false)).toBe(true);
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("moves an owned memory to a new project via /api/memories/project", async () => {
-			const { app, ensureStore, cleanup } = createTestApp();
-			try {
-				const store = ensureStore();
-				const sessionId = insertTestSession(store.db);
-				const memoryId = insertTestMemory(store, {
-					sessionId,
-					kind: "discovery",
-					title: "Memory on wrong project",
-				});
-
-				const res = await app.request("/api/memories/project", {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-						Origin: "http://localhost",
-					},
-					body: JSON.stringify({ memory_id: memoryId, project: "new-project" }),
-				});
-				expect(res.status).toBe(200);
-				const body = (await res.json()) as {
-					session_id: number;
-					project: string;
-					moved_memory_count: number;
-				};
-				expect(body.project).toBe("new-project");
-				expect(body.session_id).toBe(sessionId);
-				expect(body.moved_memory_count).toBe(1);
-
-				const row = store.db
-					.prepare("SELECT project FROM sessions WHERE id = ?")
-					.get(sessionId) as { project: string };
-				expect(row.project).toBe("new-project");
 			} finally {
 				cleanup();
 			}

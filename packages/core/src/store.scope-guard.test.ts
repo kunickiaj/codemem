@@ -92,6 +92,14 @@ function denyAuthority(failure: string) {
 		});
 }
 
+function useManualScope() {
+	store.db
+		.prepare("UPDATE replication_scopes SET authority_type = 'manual' WHERE scope_id = 'scope-a'")
+		.run();
+	denyAuthority("missing proof");
+	denyAuthority("wrong key");
+}
+
 function mutate(action: string) {
 	if (action === "forget") return store.forgetForUser(memoryId);
 	if (action === "visibility") return store.updateMemoryVisibilityForUser(memoryId, "private");
@@ -164,7 +172,13 @@ it.each(deniedCases)(
 		// Act
 		const attempt = () => mutate(action);
 		if (action === "forget") expect(attempt()).toBe(false);
-		else expect(attempt).toThrow();
+		// The same answer as for a missing memory, even for the project it is already in.
+		else if (action === "project") {
+			expect(attempt).toThrow("memory not found");
+			expect(() => store.moveMemoryProjectForUser(memoryId, "fixture-project")).toThrow(
+				"memory not found",
+			);
+		} else expect(attempt).toThrow();
 		// Assert: no scope stamp, key repair, replication operation, or project change survives.
 		expect(store.db.serialize().equals(before)).toBe(true);
 		const changes = store.db.prepare("SELECT total_changes()").pluck().get();
@@ -174,11 +188,12 @@ it.each(deniedCases)(
 	},
 );
 
+const pendingCases = [null, ""].flatMap((scope) =>
+	["managed", "local", "manual"].map((mode) => ({ scope, mode })),
+);
 it.each(
-	[null, ""].flatMap((scope) =>
-		["managed", "local", "manual"].flatMap((mode) =>
-			actions.map((action) => ({ scope, mode, action })),
-		),
+	pendingCases.flatMap((pending) =>
+		actions.filter((action) => action !== "project").map((action) => ({ ...pending, action })),
 	),
 )("allows $action for pending '$scope' $mode scope", async ({ scope, mode, action }) => {
 	// Arrange
@@ -191,13 +206,7 @@ it.each(
 			canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
 		});
 	}
-	if (mode === "manual") {
-		store.db
-			.prepare("UPDATE replication_scopes SET authority_type = 'manual' WHERE scope_id = 'scope-a'")
-			.run();
-		denyAuthority("missing proof");
-		denyAuthority("wrong key");
-	}
+	if (mode === "manual") useManualScope();
 	store.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(scope, memoryId);
 	// Act
 	expect(store.canMutateMemory(memoryId)).toBe(true);
@@ -214,10 +223,87 @@ it.each(
 		expect(
 			store.db.prepare("SELECT visibility FROM memory_items WHERE id = ?").pluck().get(memoryId),
 		).toBe("private");
-	if (action === "project" || action === "inventory")
+	if (action === "inventory")
 		expect(
 			store.db.prepare("SELECT project FROM sessions WHERE id = ?").pluck().get(sessionId),
 		).toBe("renamed");
+});
+
+it.each(pendingCases)(
+	"refuses another project for a writable pending '$scope' $mode scope without stamping it",
+	async ({ scope, mode }) => {
+		if (mode !== "local") await mapScope(store);
+		if (mode === "manual") useManualScope();
+		store.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(scope, memoryId);
+		expect(store.canMutateMemory(memoryId)).toBe(true);
+		const before = store.db.serialize();
+
+		expect(() => mutate("project")).toThrow(
+			expect.objectContaining({ code: "project_change_unavailable" }),
+		);
+		expect(store.moveMemoryProjectForUser(memoryId, "fixture-project")).toEqual({
+			session_id: sessionId,
+			project: "fixture-project",
+			moved_memory_count: 0,
+		});
+		expect(store.db.serialize().equals(before)).toBe(true);
+	},
+);
+
+const hiddenRows = [
+	{ why: "revoked and foreign", scope: "scope-a", foreign: true, readable: false, writable: false },
+	{ why: "revoked but its own", scope: "scope-a", foreign: false, readable: true, writable: false },
+	// Writes treat a whitespace-only scope as unset. Reads match it exactly.
+	{ why: "whitespace-scoped", scope: "  ", foreign: true, readable: false, writable: true },
+];
+it.each(
+	(["moveMemoryProject", "moveMemoryProjectForUser"] as const).flatMap((method) =>
+		["selected memory", "sibling"].flatMap((target) =>
+			hiddenRows.map((hidden) => ({ ...hidden, method, target })),
+		),
+	),
+)("$method hides a $target that is $why", async ({ method, target, ...expected }) => {
+	// Arrange: the session's other memory is open to this device.
+	if (expected.scope === "scope-a") await mapScope(store);
+	const hidden = store.remember(sessionId, "discovery", "Hidden", "Hidden body");
+	const selected = target === "sibling" ? memoryId : hidden;
+	const set = (id: number, column: string, value: unknown) =>
+		store.db.prepare(`UPDATE memory_items SET ${column} = ? WHERE id = ?`).run(value, id);
+	set(memoryId, "scope_id", "local-default");
+	set(hidden, "scope_id", expected.scope);
+	// Without its capture record, a row no longer counts as this device's own history.
+	if (expected.foreign) set(hidden, "import_key", "historical-uuid");
+	denyAuthority("revoked");
+	const access = (id: number) => ({
+		readable: store.get(id) !== null,
+		writable: store.canMutateMemory(id),
+	});
+	expect(access(memoryId)).toEqual({ readable: true, writable: true });
+	expect(access(hidden)).toEqual({ readable: expected.readable, writable: expected.writable });
+
+	const written = () => store.db.prepare("SELECT total_changes()").pluck().get();
+	const answers = new Set<string>();
+	for (const [label, active] of [
+		["fixture-project", 1],
+		["other", 1],
+		["other", 0],
+	]) {
+		set(hidden, "project", label);
+		set(hidden, "active", active);
+		const [stored, before] = [store.db.serialize(), written()];
+		// Act
+		for (const project of ["fixture-project", "other"]) {
+			try {
+				answers.add(JSON.stringify(store[method](selected, project)));
+			} catch (error) {
+				answers.add((error as Error).message);
+			}
+		}
+		expect(written()).toBe(before);
+		expect(store.db.serialize().equals(stored)).toBe(true);
+	}
+	// Assert: one answer, whatever the hidden label is and whether the memory is forgotten.
+	expect([...answers]).toEqual(["memory not found"]);
 });
 
 it("rejects mapping deletion when the test fixture has no mapping", () => {

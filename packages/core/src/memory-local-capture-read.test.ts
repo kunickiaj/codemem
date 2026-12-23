@@ -252,9 +252,8 @@ it("adopted genuine history survives permission loss, export and reopen without 
 	expect(() => fixture.store.updateMemoryVisibilityForUser(id, "private")).toThrow(
 		"memory not found",
 	);
-	expect(() => fixture.store.moveMemoryProjectForUser(id, "other-project")).toThrow(
-		"memory not found",
-	);
+	for (const project of ["other-project", String(row(id).project)])
+		expect(() => fixture.store.moveMemoryProjectForUser(id, project)).toThrow("memory not found");
 	expect(readFileSync(join(fixture.keysDir, "device.key"))).toEqual(keys);
 	assertReadOnly(before, ensure);
 });

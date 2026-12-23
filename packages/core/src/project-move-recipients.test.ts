@@ -6,7 +6,10 @@
  * Approvals are written here for each memory and never read from a store, a filter or a label.
  * KNOWN_GAPS records how the current code differs from them, as exact deltas (codemem-0607q.12).
  * An entry is an observation, never a requirement: when a fix changes one, a test here fails and
- * the entry must go. */
+ * the entry must go.
+ *
+ * A move here is one an earlier version made, up to 0.52.0-rc.5, which devices still hold. Today's
+ * methods refuse to make one, and the tests of a refused move allow no gap but a stale relay's. */
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -103,6 +106,8 @@ const TIMEOUT_MS = 60_000;
 vi.setConfig({ testTimeout: TIMEOUT_MS, hookTimeout: TIMEOUT_MS });
 const REPORT: Step = { do: "report" };
 const MOVE: Step = { do: "move", title: "quartz", to: "Beta" };
+const UNAVAILABLE = "project_change_unavailable";
+const REFUSED_MOVE: Step = { ...MOVE, do: "refused move", because: UNAVAILABLE };
 const edited = "edited after the move";
 const EDIT: Step = { do: "edit", title: "quartz", body: edited };
 const CAPTURE_EMBER: Step = { do: "capture", title: "ember", beside: "quartz" };
@@ -286,6 +291,63 @@ describe("after a move from Alpha to Beta in a Space, each device in its own pro
 	});
 });
 
+describe("a move that is refused today, each device in its own process", () => {
+	/** Ember is captured in the session that stayed in Alpha, and approved for Alpha's peers. */
+	const approvals = { ...APPROVED, ember: APPROVED.quartz };
+	const alpha = { memoryLabel: "Alpha", sessionLabel: "Alpha" };
+
+	it("leaves every offer in a Space as it was, for later edits and captures too", () => {
+		const since = offerFor(baseline.shared, "C").cursor;
+		const steps = [REFUSED_MOVE, REPORT, EDIT, CAPTURE_EMBER, REPORT, { ...REPORT, since }];
+		const [refused, later, next] = runProcess(copyOf(baseline.author), steps);
+		expect(refused).toEqual(baseline.shared);
+		for (const route of ["ops", "snapshot"] as const) expectApproved(later, route, approvals);
+		expectApproved(next, "ops", { quartz: approvals.quartz, ember: approvals.ember });
+		expect(titlesOffered(next, "ops")).toEqual(["ember", "quartz"]);
+
+		const offer = offerFor(next, "C");
+		for (const arrival of [
+			{ do: "pull", from: "author", ops: offer.ops },
+			{ do: "merge", from: "author", items: offer.snapshot },
+		] satisfies Step[]) {
+			const [relay] = runProcess(copyOf(baseline.relay), [arrival, REPORT]);
+			expect(revisionsIn(relay)).toEqual(revisionsIn(later));
+			expect(relay?.held).toMatchObject({ quartz: { ...alpha, body: edited }, ember: alpha });
+			expectApproved(relay, "snapshot", { ...ONWARD, ember: ONWARD.quartz });
+		}
+	});
+
+	it("leaves every offer to paired peers as it was, for later edits and captures too", () => {
+		const steps = [...CAPTURES, REPORT, REFUSED_MOVE, REPORT, EDIT, CAPTURE_EMBER, REPORT];
+		const [shared, refused, later] = runProcess(newDevice("author", { link: "paired" }), steps);
+		expect(refused).toEqual(shared);
+		for (const route of ["ops", "snapshot"] as const) expectApproved(later, route, approvals);
+	});
+
+	it("leaves imported and received copies as they were", () => {
+		const file = join(work, "export.json");
+		const paired = { link: "paired" } as const;
+		runProcess(newDevice("author", paired), [...CAPTURES, { do: "export", file }]);
+		const imported: Step[] = [{ do: "import", file }, REPORT, REFUSED_MOVE, REPORT];
+		const { snapshot: items } = offerFor(baseline.shared, "C");
+		const because = "memory not owned by this device";
+		const received: Step[] = [
+			{ do: "replace", from: "author", items },
+			REPORT,
+			{ ...REFUSED_MOVE, because },
+			REPORT,
+		];
+		for (const [device, steps] of [
+			[newDevice("author", paired), imported],
+			[newDevice("C"), received],
+		] as const) {
+			const [before, after] = runProcess(device, steps);
+			expect(before?.held.quartz).toMatchObject(alpha);
+			expect(after).toEqual(before);
+		}
+	});
+});
+
 describe("devices paired without a coordinator, each in its own process", () => {
 	const { importedAlpha, importedBeta, importedMovedReplay, movedSnapshot, movedReplay } =
 		KNOWN_GAPS;
@@ -378,6 +440,8 @@ type Action =
 	| { op: "sync"; by: "ops" | "merge" };
 /** `containment` is the rule itself. `known gaps` expects today's exact recipients. */
 type Rule = "containment" | "known gaps";
+/** Whether a move was made by an earlier version, or is asked for today and refused. */
+type Moves = "earlier" | "refused";
 
 /** The user's separate approval of each new capture, given as it is made and never changed. */
 const NEW_CAPTURE_APPROVED: Record<ProjectName, string> = { Alpha: "ACD", Beta: "BCE" };
@@ -443,8 +507,9 @@ function closeWorld({ author, relay }: World): void {
 	}
 }
 
-/** Changes the world's record of the action and returns what the author does for it. */
-function authorStep(world: World, action: Exclude<Action, { op: "sync" }>): Step {
+/** Changes the world's record of the action and returns what the author does for it. A refused move
+ * changes nothing in the record, so every later check still expects the approved peers. */
+function authorStep(world: World, action: Exclude<Action, { op: "sync" }>, moves: Moves): Step {
 	if (action.op === "remove") {
 		world.removed = [...new Set([...world.removed, action.peer])];
 		return rosterStep(world);
@@ -465,9 +530,11 @@ function authorStep(world: World, action: Exclude<Action, { op: "sync" }>): Step
 		world.memories.push({ ...memory, relayed: null });
 		return { do: "capture", title, beside: first };
 	}
-	session.name = name === "Alpha" ? "Beta" : "Alpha";
+	const to = name === "Alpha" ? "Beta" : "Alpha";
+	if (moves === "refused") return { do: "refused move", title: first, to, because: UNAVAILABLE };
+	session.name = to;
 	for (const memory of world.memories) memory.contested ||= memory.session === session;
-	return { do: "move", title: first, to: session.name };
+	return { do: "move", title: first, to };
 }
 
 const rosterStep = ({ removed }: World): Step => ({
@@ -543,16 +610,18 @@ async function checkOffers(world: World, rule: Rule): Promise<void> {
 
 describe("after each action in any sequence of captures, moves, edits, removals and syncs", () => {
 	beforeAll(() => void vi.stubEnv("CODEMEM_CONFIG", join(baseline.author.dir, "config.json")));
-	const sequences = ({ rule }: { rule: Rule }) =>
+	const sequences = ({ rule, moves }: { rule: Rule; moves: Moves }) =>
 		property(actions, async (sequence, cx) => {
 			const world = await openWorld();
 			try {
 				for (const action of sequence) {
 					if (action.op === "sync") await syncRelay(world, action.by);
-					else await runSteps(world.author, [authorStep(world, action)]);
+					else await runSteps(world.author, [authorStep(world, action, moves)]);
 					await checkOffers(world, rule);
 				}
-				cx.collect(world.memories.some(({ contested }) => contested) ? "moved" : "not moved");
+				cx.collect(sequence.some(({ op }) => op === "move") ? "moved" : "not moved");
+				const contested = world.memories.some((memory) => memory.contested);
+				expect(contested).toBe(moves === "earlier" && sequence.some(({ op }) => op === "move"));
 			} finally {
 				closeWorld(world);
 			}
@@ -560,11 +629,14 @@ describe("after each action in any sequence of captures, moves, edits, removals 
 	// The fixed seed makes every run the same. PBT_SEED and PBT_MAX_RUNS search further.
 	const failureDir = ".tmp/tear-failures";
 	const options = { seed: 60712, maxRuns: 25, failureDir, timeout: TIMEOUT_MS };
-	const knownGaps = sequences({ rule: "known gaps" }).cover("moved", 0).cover("not moved", 0);
-	propTest("memories reach their approved peers, apart from the known gaps", options, knownGaps);
+	const covered = (moves: Moves) =>
+		sequences({ rule: "known gaps", moves }).cover("moved", 0).cover("not moved", 0);
+	const earlier = covered("earlier");
+	propTest("memories reach their approved peers, apart from the known gaps", options, earlier);
+	propTest("no refused move changes who receives a memory", options, covered("refused"));
 
 	// The rule KNOWN_GAPS breaks. CODEMEM_TEST_STRICT_MOVES=1 runs it and prints the shortest trace.
 	const strictTest = process.env.CODEMEM_TEST_STRICT_MOVES ? propTest : propTest.skip;
-	const containment = sequences({ rule: "containment" });
+	const containment = sequences({ rule: "containment", moves: "earlier" });
 	strictTest("no memory reaches a peer its approval leaves out", options, containment);
 });

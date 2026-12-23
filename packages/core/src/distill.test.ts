@@ -14,6 +14,7 @@ import {
 	scoreDistillClusters,
 	selectDistillCorpus,
 } from "./distill.js";
+import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js";
 import {
 	_resetEmbeddingClient,
 	_resetEmbeddingRuntimeFactory,
@@ -516,21 +517,20 @@ describe("distill", () => {
 		expect(runtimeLoads).toBe(1);
 	});
 
-	it("derives feature project from the session after a project move", () => {
-		const sessionId = insertSession("old-project");
+	it("derives feature project from the session, which only an earlier version could move", () => {
 		const id = rememberAt({
-			sessionId,
+			sessionId: insertSession("old-project"),
 			kind: "decision",
 			title: "Memory reassigned to a new project",
 			createdAt: "2026-06-01T00:00:01.000Z",
 		});
-		store.moveMemoryProject(id, "new-project");
-		const item = store.get(id);
-		if (!item) throw new Error("expected seeded memory");
+		const featureProjects = () =>
+			loadDistillVectorFeatures(store, store.recent(1)).map((feature) => feature.project);
 
-		const [feature] = loadDistillVectorFeatures(store, [item]);
-
-		expect(feature?.project).toBe("new-project");
+		expect(() => store.moveMemoryProject(id, "new-project")).toThrow("No memories changed.");
+		expect(featureProjects()).toEqual(["old-project"]);
+		seedEarlierProjectMove(store.db, id, "new-project");
+		expect(featureProjects()).toEqual(["new-project"]);
 	});
 
 	it("keeps the denormalized memory project when the session has none", () => {
