@@ -1232,6 +1232,13 @@ async function mergeScopeSnapshotPages(
 	}
 }
 
+const MEMORIES_APPEARED_ERROR = "needs_attention:shared_memories_appeared_during_bootstrap";
+
+/**
+ * Replaces an empty Space's rows with a peer's first snapshot. Another process can commit a memory
+ * there until this write takes the lock, so the Space is checked for rows again inside it. Access
+ * and the transfer window are checked first, so losing either is still what the pull reports.
+ */
 function applyScopeSnapshot(
 	db: Database,
 	access: ScopedSnapshotAccess,
@@ -1239,11 +1246,34 @@ function applyScopeSnapshot(
 	resetInfo: SyncResetRequired,
 	scanner: SecretScanner | undefined,
 ) {
-	const application = scopedSnapshotApplication(db, access);
+	const admission = scopedSnapshotApplication(db, access);
+	const application: BootstrapApplicationOptions = {
+		...admission,
+		refusal: () =>
+			admission.refusal?.() ??
+			(hasLocalRowsInScope(db, access.scopeId) ? MEMORIES_APPEARED_ERROR : null),
+	};
 	return pausedOnRefusal(
 		applyBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
 		access.scopeId,
 	);
+}
+
+/** A first snapshot that was not applied. Only an arrival is named, as the next pass merges it. */
+function firstSnapshotFailure(
+	scope: ScopedPeerPullOptions["scope"],
+	refusal: string | undefined,
+): SyncScopeResult {
+	return {
+		scope_id: scope.scope_id,
+		label: scope.label,
+		ok: false,
+		failureCategory: "other",
+		opsIn: 0,
+		opsOut: 0,
+		error: refusal === MEMORIES_APPEARED_ERROR ? refusal : "bootstrap apply failed",
+		bootstrapped: true,
+	};
 }
 
 /**
@@ -1648,35 +1678,13 @@ async function syncRegularScope(
 			// the snapshot was downloading. applyBootstrapSnapshot wipes all
 			// shared rows for the scope before inserting the snapshot, so
 			// proceeding would clobber those writes. Mirror the same guard the
-			// default-scope auto-bootstrap path already enforces in syncOnce
-			// (see "needs_attention:shared_memories_appeared_during_bootstrap").
-			if (hasLocalRowsInScope(db, scopeId)) {
-				const error = "needs_attention:shared_memories_appeared_during_bootstrap";
-				return {
-					scope_id: scopeId,
-					label: scope.label,
-					ok: false,
-					failureCategory: "other",
-					opsIn: 0,
-					opsOut: 0,
-					error,
-					bootstrapped: true,
-				};
-			}
+			// default-scope auto-bootstrap path already enforces in syncOnce.
+			// applyScopeSnapshot repeats it under the write lock, for a memory
+			// committed after this check.
+			if (hasLocalRowsInScope(db, scopeId))
+				return firstSnapshotFailure(scope, MEMORIES_APPEARED_ERROR);
 			const bootstrapResult = applyScopeSnapshot(db, access, items, resetInfo, scanner);
-			if (!bootstrapResult.ok) {
-				const error = "bootstrap apply failed";
-				return {
-					scope_id: scopeId,
-					label: scope.label,
-					ok: false,
-					failureCategory: "other",
-					opsIn: 0,
-					opsOut: 0,
-					error,
-					bootstrapped: true,
-				};
-			}
+			if (!bootstrapResult.ok) return firstSnapshotFailure(scope, bootstrapResult.error);
 			return {
 				scope_id: scopeId,
 				label: scope.label,
