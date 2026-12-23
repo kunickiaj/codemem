@@ -200,19 +200,23 @@ codemem memory context trace "Investigate the retry regression" --json
 
 ### Maintain project labels
 
-Project-label maintenance previews changes by default. Add `--apply` to write the
-reviewed change.
+Project-label maintenance shows which stored names would change. It doesn't change them.
 
 ```text
 codemem maintenance project rename old-project new-project
-codemem maintenance project rename old-project new-project --apply
 codemem maintenance project normalize
-codemem maintenance project normalize --apply
 codemem maintenance project relabel
-codemem maintenance project relabel --apply
 ```
 
-`relabel` renames memories that stay on this device to their Git remote's name. Pass `--config <path>` when the service uses a config file other than the default, because whether a coordinator is configured decides which memories stay on this device. See [Maintain project labels](user-guide.md#maintain-project-labels).
+With `--apply`, a command that would change any stored name exits with code 1 and changes nothing, because codemem can't confirm that the same devices would keep receiving the memories. A request that changes no name succeeds.
+
+| `relabel --json` | Output | Exit code |
+|---|---|---|
+| Preview | `applied: false`, `changes`, `skipped`, and `refusal` with the `error` and `message` that `--apply` would return, or `null` when no name would change | 0 |
+| `--apply`, names would change | `error: "project_change_unavailable"` and `message` | 1 |
+| `--apply`, no name would change | `applied: true`, empty `changes`, `skipped`, and `refusal: null` | 0 |
+
+`relabel` lists memories that stay on this device and would take their Git remote's name. Pass `--config <path>` when the service uses a config file other than the default, because whether a coordinator is configured decides which memories stay on this device. See [Maintain project labels](user-guide.md#maintain-project-labels).
 
 The coordinator also accepts hidden account-linking and schema-upgrade aliases
 used in messages from older deployed coordinators. New instructions use the

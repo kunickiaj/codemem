@@ -27,6 +27,12 @@ import {
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import {
+	finishProjectPreview,
+	PROJECT_APPLY_HELP,
+	projectChangeRefusal,
+	readProjectStore,
+} from "../project-changes.js";
+import {
 	addDbOption,
 	addJsonOption,
 	type DbOpts,
@@ -487,143 +493,101 @@ export function createCaptureCheckCommand(name = "check"): Command {
 export function createProjectRenameCommand(): Command {
 	const renameProjectCmd = new Command("rename")
 		.configureHelp(helpStyle)
-		.description("Rename a project in stored history")
+		.description("Preview renaming a project in stored history")
 		.argument("<old-name>", "current project name")
 		.argument("<new-name>", "new project name")
-		.option("--apply", "apply changes (default is dry-run)");
+		.option("--apply", PROJECT_APPLY_HELP);
 	addDbOption(renameProjectCmd);
 	return renameProjectCmd.action(runProjectRename);
 }
 
-const runProjectRename = (oldName: string, newName: string, opts: DbOpts & { apply?: boolean }) => {
-	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
-	try {
-		const dryRun = !opts.apply;
-		const escapedOld = escapeSqlLikePattern(oldName);
-		const suffixPattern = `%/${escapedOld}`;
-		const tables = ["sessions", "raw_event_sessions"] as const;
-		const counts: Record<string, number> = {};
-		const run = () => {
-			for (const table of tables) {
-				const rows = store.db
-					.prepare(
-						`SELECT COUNT(*) as cnt FROM ${table} WHERE project = ? OR project LIKE ? ESCAPE '\\'`,
-					)
-					.get(oldName, suffixPattern) as { cnt: number };
-				counts[table] = rows.cnt;
-				if (!dryRun && rows.cnt > 0) {
-					store.db
-						.prepare(`UPDATE ${table} SET project = ? WHERE project = ?`)
-						.run(newName, oldName);
-					store.db
-						.prepare(
-							`UPDATE ${table} SET project = ? WHERE project LIKE ? ESCAPE '\\' AND project != ?`,
-						)
-						.run(newName, suffixPattern, newName);
-				}
-			}
-		};
-		if (dryRun) {
-			run();
-		} else {
-			store.db.transaction(run)();
+const PROJECT_TABLES = ["sessions", "raw_event_sessions"] as const;
+
+type ProjectNameOpts = DbOpts & { apply?: boolean };
+
+/** The stored names that `rename` would change, and how many rows of each table have one. */
+function readProjectNames(
+	db: Database,
+	match: { where: string; params: string[]; rename: (project: string) => string },
+) {
+	const names = new Map<string, string>();
+	const counts = { sessions: 0, raw_event_sessions: 0 };
+	for (const table of PROJECT_TABLES) {
+		const rows = db
+			.prepare(
+				`SELECT project, COUNT(*) AS count FROM ${table} WHERE ${match.where} GROUP BY project`,
+			)
+			.all(...match.params) as Array<{ project: string; count: number }>;
+		for (const { project, count } of rows) {
+			const name = match.rename(project);
+			if (name === project) continue;
+			names.set(project, name);
+			counts[table] += count;
 		}
-		const action = dryRun ? "Will rename" : "Renamed";
+	}
+	return { names, counts };
+}
+
+const runProjectRename = (oldName: string, newName: string, opts: ProjectNameOpts) => {
+	try {
+		const { names, counts } = readProjectStore(opts, (db) =>
+			readProjectNames(db, {
+				where: "project = ? OR project LIKE ? ESCAPE '\\'",
+				params: [oldName, `%/${escapeSqlLikePattern(oldName)}`],
+				rename: () => newName,
+			}),
+		);
+		const refusal = projectChangeRefusal(`rename ${oldName} → ${newName}`, names.size > 0);
+		if (opts.apply && refusal) throw new Error(refusal.message);
 		p.intro("codemem maintenance project rename");
-		p.log.info(`${action} ${oldName} → ${newName}`);
+		p.log.info(`${oldName} → ${newName}`);
 		p.log.info(
 			[`Sessions: ${counts.sessions}`, `Raw event sessions: ${counts.raw_event_sessions}`].join(
 				"\n",
 			),
 		);
-		if (dryRun) {
-			p.outro("Pass --apply to execute");
-		} else {
-			p.outro("done");
-		}
+		finishProjectPreview(refusal);
 	} catch (error) {
 		p.log.error(error instanceof Error ? error.message : String(error));
 		process.exitCode = 1;
-	} finally {
-		store.close();
 	}
 };
 
 export function createProjectNormalizeCommand(): Command {
 	const normalizeProjectsCmd = new Command("normalize")
 		.configureHelp(helpStyle)
-		.description("Normalize project paths to directory names")
-		.option("--apply", "apply changes (default is dry-run)");
+		.description("Preview shortening project paths to directory names")
+		.option("--apply", PROJECT_APPLY_HELP);
 	addDbOption(normalizeProjectsCmd);
 	return normalizeProjectsCmd.action(runProjectNormalize);
 }
 
-const runProjectNormalize = (opts: DbOpts & { apply?: boolean }) => {
-	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
+const runProjectNormalize = (opts: ProjectNameOpts) => {
 	try {
-		const dryRun = !opts.apply;
-		const tables = ["sessions", "raw_event_sessions"] as const;
-		const rewrites: Map<string, string> = new Map();
-		const counts: Record<string, number> = {};
-
-		const run = () => {
-			for (const table of tables) {
-				const projects = store.db
-					.prepare(
-						`SELECT DISTINCT project FROM ${table} WHERE project IS NOT NULL AND project LIKE '%/%'`,
-					)
-					.all() as Array<{ project: string }>;
-				let updated = 0;
-				for (const row of projects) {
-					const basename = row.project.split("/").pop() ?? row.project;
-					if (basename !== row.project) {
-						rewrites.set(row.project, basename);
-						if (!dryRun) {
-							const info = store.db
-								.prepare(`UPDATE ${table} SET project = ? WHERE project = ?`)
-								.run(basename, row.project);
-							updated += info.changes;
-						} else {
-							const cnt = store.db
-								.prepare(`SELECT COUNT(*) as cnt FROM ${table} WHERE project = ?`)
-								.get(row.project) as { cnt: number };
-							updated += cnt.cnt;
-						}
-					}
-				}
-				counts[table] = updated;
-			}
-		};
-		if (dryRun) {
-			run();
-		} else {
-			store.db.transaction(run)();
-		}
-
+		const { names, counts } = readProjectStore(opts, (db) =>
+			readProjectNames(db, {
+				where: "project LIKE '%/%'",
+				params: [],
+				rename: (project) => project.split("/").pop() ?? project,
+			}),
+		);
+		const refusal = projectChangeRefusal(
+			"shorten Project paths to directory names",
+			names.size > 0,
+		);
+		if (opts.apply && refusal) throw new Error(refusal.message);
 		p.intro("codemem maintenance project normalize");
-		p.log.info(`Dry run: ${dryRun}`);
 		p.log.info(
 			[
 				`Sessions to update: ${counts.sessions}`,
 				`Raw event sessions to update: ${counts.raw_event_sessions}`,
 			].join("\n"),
 		);
-		if (rewrites.size > 0) {
-			p.log.info("Rewritten paths:");
-			for (const [from, to] of [...rewrites.entries()].sort()) {
-				p.log.message(`  ${from} → ${to}`);
-			}
-		}
-		if (dryRun) {
-			p.outro("Pass --apply to execute");
-		} else {
-			p.outro("done");
-		}
+		for (const [from, to] of [...names].sort()) p.log.message(`  ${from} → ${to}`);
+		finishProjectPreview(refusal);
 	} catch (error) {
 		p.log.error(error instanceof Error ? error.message : String(error));
 		process.exitCode = 1;
-	} finally {
-		store.close();
 	}
 };
 

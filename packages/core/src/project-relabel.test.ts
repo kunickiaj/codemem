@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyProjectRelabel, planProjectRelabel } from "./project-relabel.js";
+import { connect } from "./db.js";
+import { applyProjectRelabel, planProjectRelabel } from "./index.js";
 import { MemoryStore } from "./store.js";
 
 const remotes = new Map<string, string>([
@@ -80,63 +81,84 @@ function stored(memoryId: number) {
 		.get(memoryId) as { memory_project: string | null; session_project: string | null };
 }
 
-describe("project relabel renames", () => {
-	it("renames a worktree-named Project to its remote's name", () => {
-		const memoryId = capture("/src/codemem-feature-x", "codemem-feature-x");
+/** The plan lists the change, and applying it is refused without writing or taking a write lock. */
+function expectRefused(from: string | null, to: string) {
+	const before = store.db.serialize();
+	expect(planProjectRelabel(store).changes).toEqual([{ from, to, memoryCount: 1 }]);
+	store.db.pragma("busy_timeout = 0");
+	const writer = connect(join(dir, "mem.sqlite"));
+	writer.exec("BEGIN IMMEDIATE");
+	try {
+		expect(() => applyProjectRelabel(store)).toThrow(
+			expect.objectContaining({
+				code: "project_change_unavailable",
+				message: expect.stringMatching(
+					/can't confirm that the same devices.*No memories changed\.$/,
+				),
+			}),
+		);
+	} finally {
+		writer.exec("ROLLBACK");
+		writer.close();
+	}
+	expect(store.db.serialize().equals(before)).toBe(true);
+}
 
-		const plan = applyProjectRelabel(store);
+describe("project relabel lists but refuses to rename", () => {
+	it("a worktree-named Project", () => {
+		capture("/src/codemem-feature-x", "codemem-feature-x");
 
-		expect(plan.changes).toEqual([{ from: "codemem-feature-x", to: "codemem", memoryCount: 1 }]);
-		expect(stored(memoryId)).toEqual({ memory_project: "codemem", session_project: "codemem" });
+		expectRefused("codemem-feature-x", "codemem");
 	});
 
-	it("as a new revision of each renamed memory", () => {
-		const memoryId = capture("/src/codemem-feature-x", "codemem-feature-x");
-		const revision = () =>
-			store.db.prepare("SELECT rev FROM memory_items WHERE id = ?").pluck().get(memoryId) as number;
-		const before = revision();
+	it("memories with no Project", () => {
+		capture("/src/chezmoi", null);
 
-		applyProjectRelabel(store);
-
-		expect(revision()).toBe(before + 1);
+		expectRefused(null, "dotfiles");
 	});
 
-	it("names memories with no Project after the remote", () => {
-		const memoryId = capture("/src/chezmoi", null);
-
-		applyProjectRelabel(store);
-
-		expect(stored(memoryId).memory_project).toBe("dotfiles");
-	});
-
-	it("renames a session that stored a sibling worktree's name", () => {
+	it("a session that stored a sibling worktree's name", () => {
 		capture("/src/codemem-feature-x", "codemem");
-		const memoryId = capture("/src/codemem-feature-y", "codemem-feature-x");
+		capture("/src/codemem-feature-y", "codemem-feature-x");
 
-		expect(applyProjectRelabel(store).skipped).toEqual([]);
-		expect(stored(memoryId).memory_project).toBe("codemem");
+		expectRefused("codemem-feature-x", "codemem");
 	});
 
-	it("renames a worktree-style name that no checkout used", () => {
-		const memoryId = capture("/src/codemem-feature-y", "codemem-unrelated-worktree");
+	it("a worktree-style name that no checkout used", () => {
+		capture("/src/codemem-feature-y", "codemem-unrelated-worktree");
 
-		applyProjectRelabel(store);
-
-		expect(stored(memoryId).memory_project).toBe("codemem");
+		expectRefused("codemem-unrelated-worktree", "codemem");
 	});
 
-	it("previews without writing", () => {
-		capture("/src/chezmoi", "chezmoi");
-		const before = store.db.serialize();
+	it("a selection that also has a name to keep", () => {
+		capture("/src/chezmoi", "OpenAgentsControl");
+		capture("/src/codemem-feature-x", "codemem-feature-x");
 
-		const plan = planProjectRelabel(store);
-
-		expect(plan.changes).toEqual([{ from: "chezmoi", to: "dotfiles", memoryCount: 1 }]);
-		expect(store.db.serialize().equals(before)).toBe(true);
+		expect(planProjectRelabel(store).skipped).toHaveLength(1);
+		expectRefused("codemem-feature-x", "codemem");
 	});
 });
 
 describe("project relabel keeps", () => {
+	it("every name when none would change", () => {
+		capture("/src/codemem-feature-x", "codemem");
+		const before = store.db.serialize();
+
+		expect(applyProjectRelabel(store)).toEqual({ changes: [], skipped: [], sessionIds: [] });
+		expect(store.db.serialize().equals(before)).toBe(true);
+	});
+
+	it("every byte when it skips every session", () => {
+		capture("/src/chezmoi", "OpenAgentsControl");
+		const before = store.db.serialize();
+
+		expect(applyProjectRelabel(store)).toMatchObject({
+			changes: [],
+			skipped: [{ from: "OpenAgentsControl", reason: "named_on_purpose" }],
+		});
+		expect(store.db.serialize().equals(before)).toBe(true);
+	});
+
 	it("a name that did not come from the session's folders", () => {
 		const memoryId = capture("/src/chezmoi", "OpenAgentsControl");
 		const before = stored(memoryId);
@@ -177,7 +199,7 @@ describe("project relabel keeps", () => {
 		store.db.prepare("UPDATE memory_items SET visibility = 'shared' WHERE id = ?").run(shared);
 		store.db.prepare("UPDATE memory_items SET visibility = 'private' WHERE id = ?").run(kept);
 
-		const plan = applyProjectRelabel(store);
+		const plan = planProjectRelabel(store);
 
 		expect(plan.changes).toEqual([{ from: "codemem-feature-x", to: "codemem", memoryCount: 1 }]);
 		expect(stored(shared).memory_project).toBe("chezmoi");

@@ -52,7 +52,7 @@ describe("maintenance project repair behavior", () => {
 		{ action: "rename", apply: true },
 		{ action: "normalize", apply: false },
 		{ action: "normalize", apply: true },
-	])("$action preserves dry-run/apply semantics (apply=$apply)", async ({ action, apply }) => {
+	])("$action keeps every stored name (apply=$apply)", async ({ action, apply }) => {
 		// Arrange: use local SQLite only and compare both affected tables with unrelated rows.
 		const directory = mkdtempSync(join(tmpdir(), "codemem-project-repair-"));
 		const dbPath = join(directory, "test.sqlite");
@@ -90,6 +90,9 @@ describe("maintenance project repair behavior", () => {
 		const outro = vi.mocked(p.outro).mockClear();
 		const info = vi.spyOn(p.log, "info").mockImplementation(() => {});
 		const message = vi.spyOn(p.log, "message").mockImplementation(() => {});
+		const warn = vi.spyOn(p.log, "warn").mockImplementation(() => {});
+		const error = vi.spyOn(p.log, "error").mockImplementation(() => {});
+		const exitCode = process.exitCode;
 		try {
 			// Act: parse the public path so command registration is exercised too.
 			const program = registerRootCommands(new Command("codemem").enablePositionalOptions());
@@ -99,27 +102,34 @@ describe("maintenance project repair behavior", () => {
 			if (apply) args.push("--apply");
 			await program.parseAsync(args, { from: "user" });
 			const after = snapshot();
-			// Assert: wildcard characters in rename inputs are literal, and default runs never write.
-			const expectedProjects = projects.map((project) => {
-				if (!apply || project === null) return project;
-				if (action === "normalize") return project.split("/").at(-1);
-				return project === "old_name%" || project === "/checkout/old_name%" ? "new-name" : project;
-			});
-			expect(after).toEqual({
-				sessions: before.sessions.map((row, index) => ({
-					...row,
-					project: expectedProjects[index],
-				})),
-				raw: before.raw.map((row, index) => ({ ...row, project: expectedProjects[index] })),
-			});
+			// Assert: no run writes. The preview counts two of the five names in each table, because
+			// wildcard characters in rename inputs are literal.
+			expect(after).toEqual(before);
+			const refusal = expect.stringContaining("No memories changed.");
+			if (apply) {
+				expect(error).toHaveBeenCalledWith(refusal);
+				expect(process.exitCode).toBe(1);
+				expect(outro).not.toHaveBeenCalled();
+				return;
+			}
+			expect(info).toHaveBeenCalledWith(
+				action === "rename"
+					? "Sessions: 2\nRaw event sessions: 2"
+					: "Sessions to update: 2\nRaw event sessions to update: 2",
+			);
+			expect(warn).toHaveBeenCalledWith(refusal);
+			expect(error).not.toHaveBeenCalled();
 			expect(intro).toHaveBeenCalledWith(`codemem maintenance project ${action}`);
-			expect(outro).toHaveBeenCalledWith(apply ? "done" : "Pass --apply to execute");
+			expect(outro).toHaveBeenCalledWith("Preview only. --apply refuses this change.");
 		} finally {
 			store.close();
 			intro.mockRestore();
 			outro.mockRestore();
 			info.mockRestore();
 			message.mockRestore();
+			warn.mockRestore();
+			error.mockRestore();
+			process.exitCode = exitCode;
 			rmSync(directory, { recursive: true, force: true });
 		}
 	});

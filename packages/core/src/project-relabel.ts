@@ -1,22 +1,26 @@
 import { coordinatorConfigured } from "./coordinator-free-lane.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
-import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";
 import { projectNameFromRemote, repositoryIdentitySql } from "./project.js";
+import { ProjectChangeUnavailableError } from "./project-change-unavailable.js";
 import { normalizeProjectLabel } from "./project-label.js";
+import { columnExists, tableExists } from "./schema-lookups.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import type { MemoryStore } from "./store.js";
 
 /**
  * Older memories carry a folder, worktree, or branch name as their Project even when the
- * session recorded its Git remote. Capture now names Projects after the remote. This renames
- * stored history the same way.
+ * session recorded its Git remote. Capture now names Projects after the remote. This finds the
+ * stored history that would get another name the same way.
  *
- * It renames only sessions whose memories all stay on this device. Sync sends a memory's
+ * It lists only sessions whose memories all stay on this device. Sync sends a memory's
  * session name, and a device that received a memory keeps its own session for it, so a renamed
  * shared memory could reach a third device under its old name. Shared memories wait for sync
  * to carry the memory's own name.
+ *
+ * Nothing here renames them (ADR 0011). A new name can file a session's later captures into a
+ * Space, and would erase the evidence of names that already disagree.
  */
 
 export type RelabelSkipReason = "named_on_purpose" | "space_move";
@@ -39,6 +43,9 @@ export interface ProjectRelabelPlan {
 	skipped: ProjectRelabelSkip[];
 	sessionIds: number[];
 }
+
+/** A read-only connection is enough. A MemoryStore writes when it opens. */
+type RelabelSource = Pick<MemoryStore, "db" | "deviceId">;
 
 type CandidateRow = {
 	id: number;
@@ -100,27 +107,39 @@ function repositoryFolders(db: Database): Map<string, Set<string>> {
 	return byRepository;
 }
 
+/** A read-only open can't add a column that an older store lacks, so read it as empty instead. */
+function memoryColumn(
+	db: Database,
+	table: string,
+	name: "project" | "scope_id" | "deleted_at",
+): string {
+	return columnExists(db, "memory_items", name) ? `${table}.${name}` : "NULL";
+}
+
 /**
  * Memories this device wrote, in sessions whose every memory stays on this device. Another
  * device's copy changes only when the device that wrote it sends the new name. Without a
  * coordinator, shared memories in the device-local Space can still go to explicitly paired
  * devices, so those sessions stay as they are too.
  */
-function readCandidates(store: MemoryStore): CandidateRow[] {
+function readCandidates(store: RelabelSource): CandidateRow[] {
 	const pairedWithoutCoordinator = !coordinatorConfigured(readCoordinatorSyncConfig());
+	const project = memoryColumn(store.db, "m", "project");
+	const deletedAt = memoryColumn(store.db, "m", "deleted_at");
+	const otherScopeId = memoryColumn(store.db, "other", "scope_id");
 	const rows = store.db
 		.prepare(
-			`SELECT m.id, m.session_id, m.project AS memory_project, s.project AS session_project,
+			`SELECT m.id, m.session_id, ${project} AS memory_project, s.project AS session_project,
 				s.cwd AS cwd, ${repositoryIdentitySql("s.metadata_json")} AS repository_identity
 			FROM memory_items m
 			JOIN sessions s ON s.id = m.session_id
-			WHERE m.active = 1 AND m.deleted_at IS NULL
+			WHERE m.active = 1 AND ${deletedAt} IS NULL
 				AND (COALESCE(TRIM(m.origin_device_id), '') IN ('', 'local') OR m.origin_device_id = ?)
 				AND instr(s.metadata_json, 'codemem_repository_identity') > 0
 				AND NOT EXISTS (
 					SELECT 1 FROM memory_items other
 					WHERE other.session_id = m.session_id
-						AND (COALESCE(other.scope_id, '') <> ? OR (? = 1 AND other.visibility = 'shared'))
+						AND (COALESCE(${otherScopeId}, '') <> ? OR (? = 1 AND other.visibility = 'shared'))
 				)`,
 		)
 		.all(
@@ -137,9 +156,12 @@ function readCandidates(store: MemoryStore): CandidateRow[] {
  * of the Unassigned Project depends on memories having no name, recorded here as null.
  */
 function committedSpaceMoveNames(db: Database): Set<string | null> {
+	const knownScopes = tableExists(db, "replication_scopes")
+		? "SELECT scope_id FROM replication_scopes UNION "
+		: "";
 	const scopeIds = db
 		.prepare(
-			"SELECT scope_id FROM replication_scopes UNION SELECT DISTINCT scope_id FROM memory_items",
+			`${knownScopes}SELECT DISTINCT ${memoryColumn(db, "memory_items", "scope_id")} FROM memory_items`,
 		)
 		.pluck()
 		.all() as Array<string | null>;
@@ -186,7 +208,7 @@ function chosenName(label: string | null, to: string, checkoutFolders: Set<strin
 	return !checkoutFolders.has(label) && !label.startsWith(`${to}-`);
 }
 
-/** Why a session keeps its names, or null when it can be renamed. */
+/** Why a session keeps its names, or null when its remote gives it another. */
 function skipReason(
 	session: Session,
 	movedNames: Set<string | null>,
@@ -208,7 +230,7 @@ function changedMemories(session: Session): CandidateRow[] {
 	return session.memories.filter((row) => memoryLabel(row, session) !== session.to);
 }
 
-function groupSessions(store: MemoryStore): Session[] {
+function groupSessions(store: RelabelSource): Session[] {
 	const movedNames = committedSpaceMoveNames(store.db);
 	const checkoutFolders = repositoryFolders(store.db);
 	return collectSessions(readCandidates(store))
@@ -245,31 +267,17 @@ function summarize(sessions: Session[]): ProjectRelabelPlan {
 	};
 }
 
-/** What renaming would change. Reads only. */
-export function planProjectRelabel(store: MemoryStore): ProjectRelabelPlan {
+/** What naming Projects after their remotes would change. Reads only. */
+export function planProjectRelabel(store: RelabelSource): ProjectRelabelPlan {
 	return summarize(groupSessions(store));
 }
 
-/** Renames the planned sessions and their memories in one transaction. */
+/**
+ * Kept for clients that already call it. Returns a plan that changes no name, such as one where
+ * every session keeps its own, and refuses any other. Never writes.
+ */
 export function applyProjectRelabel(store: MemoryStore): ProjectRelabelPlan {
-	return store.db
-		.transaction(() => {
-			const sessions = groupSessions(store);
-			const renameSession = store.db.prepare("UPDATE sessions SET project = ? WHERE id = ?");
-			const now = new Date().toISOString();
-			for (const session of sessions) {
-				if (session.skip) continue;
-				renameSession.run(session.to, session.id);
-				for (const row of changedMemories(session)) {
-					writeMemoryRevision(store.db, {
-						memoryId: row.id,
-						changes: { project: session.to },
-						expectedValues: { project: row.memory_project },
-						now,
-					});
-				}
-			}
-			return summarize(sessions);
-		})
-		.immediate();
+	const plan = planProjectRelabel(store);
+	if (plan.changes.length > 0) throw new ProjectChangeUnavailableError();
+	return plan;
 }

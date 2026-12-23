@@ -641,32 +641,33 @@ available there.
 
 ## Maintain project labels
 
-Project rename and normalization commands preview their changes by default. Add
-`--apply` only after reviewing the preview:
+These commands show which stored Project names would change:
 
 ```fish
 codemem maintenance project rename 'old-project' 'new-project'
-codemem maintenance project rename 'old-project' 'new-project' --apply
 codemem maintenance project normalize
-codemem maintenance project normalize --apply
 ```
+
+They don't change the names. Other devices receive memories by Project name, and codemem
+has no record of who was approved to receive each memory, so it can't confirm that another
+name would reach the same devices. This also applies to a device with no paired devices or
+coordinator, because it may have had them before. `--apply` refuses the whole request when
+any name would change, and leaves every memory and session as it was. Names that already
+disagree, such as `/work/app` on a session and `app` on its memory, also stay as they are.
 
 Codemem names each Project after its Git remote, so every checkout and worktree of a
 repository files memories under one name. Older memories may still carry a folder,
-worktree, or branch name. `relabel` renames those memories to their remote's name:
+worktree, or branch name. `relabel` lists the memories that would take their remote's name:
 
 ```fish
 codemem maintenance project relabel
-codemem maintenance project relabel --apply
 ```
 
-It renames only memories this device wrote, in sessions whose memories all stay on this
-device. Without a coordinator, shared memories in the **Paired devices** Space can still go to
-devices paired with `codemem sync pair`, so their sessions keep their names too. Shared memories keep their names for now: sync sends a memory's session name,
-and a device that received a memory keeps its own session for it, so a renamed shared
-memory could reach a third device under its old name.
+It leaves out memories that name another device as their writer, and sessions with any memory
+that can leave this device. Without a coordinator, shared memories in the **Paired devices** Space
+can still go to devices paired with `codemem sync pair`, so their sessions are left out too.
 
-The preview lists each rename with its memory count, and the names it keeps. Relabel
+The preview lists each name with its memory count, and the names that relabel would keep. It
 keeps a name that someone appears to have chosen, such as a Project named after a
 different repository, and names that a Space move depends on. It skips memories from
 sessions that did not record a Git remote.
