@@ -272,7 +272,7 @@ describe("recipient policy review pending guards", () => {
 			await Promise.resolve();
 		});
 
-		expect(onRepair).toHaveBeenCalledTimes(1);
+		expect(onRepair).toHaveBeenCalledExactlyOnceWith(blockedItem().repair, button);
 		act(() =>
 			renderRecipientPolicyReview(
 				mount,

@@ -93,7 +93,8 @@ export interface ProjectInventoryCallbacks {
 	saveClusterScope(clusterKey: string, scopeId: string): Promise<void>;
 	removeProjectScope(projectIdentity: string): Promise<void>;
 	keepProjectLocal(projectIdentity: string): Promise<void>;
-	reassignProject(projectIdentity: string): Promise<void>;
+	/** Opens the explanation, which returns focus to `trigger` when it closes. */
+	explainProjectChange(projectIdentity: string, trigger: HTMLElement): void;
 	forgetProject(projectIdentity: string, options?: { confirmed?: boolean }): Promise<void>;
 	confirmProjectScope(projectIdentity: string): Promise<void>;
 	cancelProjectScopeConfirmation(projectIdentity: string): void;

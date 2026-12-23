@@ -1,3 +1,4 @@
+import { useRef } from "preact/hooks";
 import { ActionMenu, type MenuAction } from "../../components/primitives/action-menu";
 
 interface ProjectRowMenuProps {
@@ -6,7 +7,7 @@ interface ProjectRowMenuProps {
 	canChangeProject: boolean;
 	canForget: boolean;
 	canRemoveMapping: boolean;
-	onChangeProject: () => void;
+	onExplainProjectChange: (trigger: HTMLElement) => void;
 	onForget: () => void;
 	onKeepLocal: () => void;
 	onOpenSpaceAssignment: () => void;
@@ -14,6 +15,7 @@ interface ProjectRowMenuProps {
 }
 
 export function ProjectRowMenu(props: ProjectRowMenuProps) {
+	const trigger = useRef<HTMLButtonElement>(null);
 	const actions: MenuAction[] = [
 		{
 			disabled: !props.canAssign,
@@ -22,8 +24,8 @@ export function ProjectRowMenu(props: ProjectRowMenuProps) {
 		},
 		{
 			disabled: !props.canChangeProject,
-			label: "Change project…",
-			onSelect: props.onChangeProject,
+			label: "Project change unavailable…",
+			onSelect: () => trigger.current && props.onExplainProjectChange(trigger.current),
 		},
 		{ disabled: !props.canAssign, label: "Keep local-only", onSelect: props.onKeepLocal },
 		...(props.canRemoveMapping
@@ -38,7 +40,13 @@ export function ProjectRowMenu(props: ProjectRowMenuProps) {
 	];
 	return (
 		<div className="project-row-menu">
-			<ActionMenu actions={actions} label={`More actions for ${props.label}`} />
+			<ActionMenu
+				actions={actions}
+				label={`More actions for ${props.label}`}
+				triggerRef={(element) => {
+					trigger.current = element;
+				}}
+			/>
 		</div>
 	);
 }
