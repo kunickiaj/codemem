@@ -44,6 +44,7 @@ afterEach(async () => {
 
 /** Three devices in one Space, which records both Projects. */
 async function devices() {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	vi.stubEnv("CODEMEM_SYNC_PROJECTS_INCLUDE", undefined);
 	vi.stubEnv("CODEMEM_SYNC_PROJECTS_EXCLUDE", undefined);
 	const f = await passFixture();
