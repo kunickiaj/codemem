@@ -6,7 +6,7 @@
 
 **Would amend:** [Project filing, ADR 0009](0009-one-coordinator-record-files-each-project.md), decisions 1 and 5.
 
-**Related tasks:** `codemem-0607q` (roadmap), `codemem-0607q.11` (release decision)
+**Related tasks:** `codemem-0607q` (roadmap), `codemem-0607q.11` (disputed copies)
 
 ## Why a session cannot own the assignment
 
@@ -162,36 +162,42 @@ to recipients, including changes within one Space.
 
 ## Delivery and release gates
 
-### 0.52 stable: contain unsafe changes or delay
+### 0.52 stable requires sharing continuity
 
-The recommended release preserves authorized reads, revocation and unrelated
-sharing. It leaves unsafe moves visibly unavailable. Disputed copies may
-stop syncing indefinitely. There is no repair action in this release.
-Requiring fully functional moves instead would put the entire cleanup
-protocol on the critical path. The release owner must decide whether that
-restriction is acceptable.
+Delay stable if the upgrade interrupts existing authorized sharing or
+widens access without approval. Pausing every disputed copy indefinitely
+could interrupt sharing for users who moved or renamed Projects without
+ever migrating between Spaces. A warning alone cannot satisfy this
+requirement. Full support for new moves can wait.
 
-1. Compare Feed, search, export, inventory, sync and removal on the same
-   historical cases. Refuse unsafe Feed, CLI rename, normalization, reassignment,
-   mapping and record changes before writing. Keep the existing wire format
-   and checks. Prove [containment](0011-memory-moves-and-recovery.md#containment-before-repair)
-   including older writers and replicas. Delay stable if this fails.
-2. Rehearse an isolated 0.51 upgrade through the candidate. Compare actual
-   recipients for existing and new memories, including unassigned, private,
-   split and paired cases. Show paused Projects, the reason and next action
-   in Projects, service status and upgrade instructions (`codemem-dr66m`).
-   Preview bulk confirmation per Project. Block each unknown change and
-   report partial results. Never silently resume or widen delivery.
-3. Check the candidate itself. The paused status (#3722) and Sharing review
+1. Prevent new disagreements. Check Feed, CLI rename and normalization,
+   inventory, mappings, record changes and incoming updates. Refuse unsafe
+   changes before writing. Keep the existing wire format and access checks.
+   Preserve authorized reads and revocation. Prove
+   [containment](0011-memory-moves-and-recovery.md#containment-before-repair)
+   across supported writers and replicas, including older versions.
+2. Rehearse isolated upgrades from 0.51 with unchanged Projects, prior
+   moves and renames, and updates from peers. Compare actual recipients
+   by identity for existing memories, later edits and new captures against
+   the authorized baseline. Include unassigned, private, split and paired
+   cases. Report changes and unknowns separately. Never bypass a permission
+   check to reproduce an old delivery.
+3. Test previously shared Projects without a coordinator record separately
+   (`codemem-dr66m`). Show the reason for any pause and the next action in
+   Projects, service status and upgrade instructions. Preview bulk confirmation
+   per Project, block unknown changes and report partial results. Verify that
+   authorized recipients receive updates after review. If the upgrade
+   requires an interruption, delay stable pending an explicit decision.
+4. Check the candidate itself. The paused status (#3722) and Sharing review
    correction (#3723, `codemem-qjsjo`) landed after `v0.52.0-rc.5`.
    Neither proves upgrade continuity. Installed feedback has a separate
    release check (`codemem-0tc1.78` and `codemem-0tc1.79`).
 
 ### Proposed roadmap
 
-The task numbers below refer to children of `codemem-0607q`. The release
-decision, containment checks and upgrade rehearsal are `.11` through `.15`.
-The independent inventory of existing readers is `.1`.
+The task numbers below refer to children of `codemem-0607q`. The comparison
+of existing readers (`.1`) informs the decision on disputed copies (`.11`).
+Containment checks and the upgrade rehearsal follow (`.12` through `.15`).
 
 | Target | Deliverable | Gate or fallback |
 |---|---|---|

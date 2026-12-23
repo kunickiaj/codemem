@@ -21,16 +21,40 @@ cannot tell the author which memories the admin reviewed.
 
 ## Containment before repair
 
-For 0.52, refuse changes that cannot prove a safe result. A refusal changes
-no memory, session, default, mapping, record or queue. Report the affected
-selection and the reason. Keep authorized reads available. Preserve the
-original labels, stored Space and evidence for review.
+A copy is disputed when its nonempty memory and session labels disagree
+or unresolved evidence records an earlier conflict. A missing legacy label
+alone does not qualify. A Project split across Spaces or missing a coordinator
+record is a separate issue.
 
-- A copy is disputed when its nonempty memory and session labels disagree
-  or unresolved evidence records an earlier conflict. A missing legacy label
-  alone does not qualify. A Project split across Spaces is a separate issue.
-  Compare both names even within one Space. Keep the restriction on the
-  source-qualified identity and its copies across edits, retries, backfill,
+These disagreements can arise without a Spaces migration. In an isolated
+reproduction, a [Feed move](../../packages/core/src/store.ts) changed the
+session from Alpha to Beta. Both existing memories kept Alpha and the next
+capture used Beta. In a separate [sync test](../../packages/core/src/sync-replication.ts),
+an incoming update changed the memory to Beta while its session kept Alpha.
+[CLI renames and normalization](../../packages/cli/src/commands/db.ts)
+can also change session labels without updating the memories. These cases
+show how a conflict arises. They do not tell us how often it happens or
+whether anyone received a copy without permission.
+
+For 0.52, compare both names against the last authorized delivery and
+current permissions for each copy. Record whether the effective recipients
+are unchanged, differ or cannot be determined. Include filters in both
+directions, filing evidence, visibility, membership and forwarding. Equal
+counts or the same Space can hide a change of recipients.
+
+**Open decision (`codemem-0607q.11`):** What evidence, if any, permits
+continued delivery of a disputed copy to the same authorized recipients?
+The comparison alone grants no permission. Until the owner approves a rule
+and it passes independent review, withhold disputed content. If that stops
+ordinary authorized sharing, delay stable. Do not assume a later release
+will repair it.
+
+- Refuse unsafe changes before writing. A refusal changes no memory, session,
+  default, mapping, record or queue. Report the affected selection and the
+  reason. Keep authorized reads available. Preserve the original labels,
+  stored Space and evidence for review.
+- Bind the restriction to the identity of the memory and its source.
+  Apply it to every copy across edits, retries, backfill,
   reimport, bootstrap, restart and restore. If identity is ambiguous, exclude
   all plausible matches from delivery. Never clear a restriction by name,
   record refresh, deletion, a matching later label or a change in precedence.
@@ -58,11 +82,10 @@ upgrade path cannot meet that condition while preserving unrelated delivery,
 delay stable. An upgraded device cannot repair transfers between independent
 older installations.
 
-There is no manual or automatic release of disputed copies in 0.52. Show
-which deliveries paused, why, and that local reading can continue while
-authorized. A later release needs a reviewed, copy-specific resolution.
-Existing uncontested delivery continues under its own rules. A historical
-conflict alone does not prove an unauthorized disclosure.
+Show which deliveries paused, why, and that local reading can continue while
+authorized. Keep uncontested delivery working under its own rules. Reviewing
+a Project's Space cannot repair a disputed copy or authorize sending that
+copy to a new recipient.
 
 ## Proposed move protocol
 
@@ -229,8 +252,13 @@ would require explicit independent rights and a policy for later withdrawal.
 
 Start with an immutable historical baseline, disposable offline working copies
 and synthetic cases in CI. Keep live operations disabled during rehearsal.
-Run the containment cases before stable and the full matrix before activation.
+Before stable, verify both containment and sharing continuity on the exact
+candidate. Run the full matrix before activating moves.
 
+- Compare Feed, search, export, inventory, sync and removal on the same
+  history before and after upgrade. Include sibling memories, a later capture
+  and a peer update with and without a Project change. Check delivery to each
+  authorized recipient and absence of delivery to excluded peers.
 - Cover mixed authors, matching-origin bootstrap, reimport, missing creation
   records, old `local` creators and a session whose default already changed.
 - Exercise both peer filter directions, local to shared, shared to another
