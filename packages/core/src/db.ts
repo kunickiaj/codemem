@@ -12,6 +12,7 @@ import {
 	closeSync,
 	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
@@ -233,6 +234,17 @@ export function migrateLegacyDbPath(dbPath: string): void {
 }
 
 /**
+ * The store {@link migrateLegacyDbPath} would move to dbPath, or dbPath itself. Moves nothing, and
+ * counts dbPath as missing only when nothing at all is there. A current store that can't be read
+ * must fail to open, because showing an older store instead would hide the problem.
+ */
+function readableStorePath(dbPath: string): string {
+	if (dbPath !== DEFAULT_DB_PATH) return dbPath;
+	if (lstatSync(dbPath, { throwIfNoEntry: false })) return dbPath;
+	return LEGACY_DB_PATHS.find((path) => existsSync(path)) ?? dbPath;
+}
+
+/**
  * Open a better-sqlite3 connection with the standard codemem pragmas.
  *
  * Migrates legacy DB paths if needed, creates parent directories,
@@ -324,6 +336,8 @@ function connectWithValidation(
  */
 export interface ReadOnlyConnectionOptions {
 	warn?: (message: string) => void;
+	/** Read an older install's store where it is when dbPath is the default and nothing is there. */
+	findLegacyStore?: boolean;
 }
 
 export function connectReadOnly(
@@ -331,7 +345,8 @@ export function connectReadOnly(
 	options: ReadOnlyConnectionOptions = {},
 ): DatabaseType {
 	assertNotRealCodememPath(dbPath, "store");
-	const db = openDeviceDatabase(dbPath, { readonly: true, fileMustExist: true });
+	const path = options.findLegacyStore ? readableStorePath(dbPath) : dbPath;
+	const db = openDeviceDatabase(path, { readonly: true, fileMustExist: true });
 	try {
 		db.pragma("foreign_keys = ON");
 		db.pragma("busy_timeout = 5000");
