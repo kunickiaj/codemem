@@ -1,4 +1,5 @@
 import type { RefObject } from "preact";
+import { withoutUnavailableAdvice } from "../../lib/unavailable-advice";
 import type {
 	ProjectInventoryCallbacks,
 	ProjectInventoryProjectViewModel,
@@ -64,7 +65,7 @@ function ProjectWarnings({ model }: Pick<ProjectRowDetailsProps, "model">) {
 		...new Set(
 			(model.project.guardrail_warnings ?? [])
 				.filter((warning) => warning.severity === "warning")
-				.map((warning) => warning.message),
+				.map((warning) => withoutUnavailableAdvice(warning.message)),
 		),
 	];
 	if (messages.length === 0) return null;
@@ -86,7 +87,9 @@ function ProjectDetailsOverview({ model, view }: Pick<ProjectRowDetailsProps, "m
 			<ProjectSharingSummary model={model} />
 			<ProjectWorktrees model={model} />
 			{isPeerReceived(project) ? (
-				<div className="settings-note">Edit on the source device.</div>
+				<div className="settings-note">
+					This Project came from another device, so you can't edit it here.
+				</div>
 			) : null}
 			{project.identity_source === "unmapped" ? (
 				<div className="settings-note">Sharing needs a path, Git remote, or workspace ID.</div>

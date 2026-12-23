@@ -7770,15 +7770,24 @@ function mappingChangeRefusal(error: Error) {
 	return { error: error.message, code: "project_mapping_change_unavailable" };
 }
 
+function isUnmappedProject(error: unknown): boolean {
+	return error instanceof Error && error.message.startsWith("unmapped projects");
+}
+
+/** Why the bulk save would refuse these mappings, or null when the error isn't a refusal. */
+function mappingCheckRefusal(error: unknown) {
+	if (isMappingChangeUnavailable(error)) return mappingChangeRefusal(error);
+	return isUnmappedProject(error) ? UNMAPPED_PROJECT_REFUSAL : null;
+}
+
 /** A mapping request refused for this device's identity or authority, its values, or its change. */
 function mappingChangeError(c: Context, error: unknown) {
 	if (error instanceof DeviceIdentityUnavailableError) {
 		return c.json({ error: error.code, message: DEVICE_IDENTITY_UNAVAILABLE[error.code] }, 409);
 	}
 	if (isMappingChangeUnavailable(error)) return c.json(mappingChangeRefusal(error), 409);
-	const message = error instanceof Error ? error.message : String(error);
-	if (message.startsWith("unmapped projects")) return c.json(UNMAPPED_PROJECT_REFUSAL, 400);
-	return accessRefusalOr(c, message, 400);
+	if (isUnmappedProject(error)) return c.json(UNMAPPED_PROJECT_REFUSAL, 400);
+	return accessRefusalOr(c, error instanceof Error ? error.message : String(error), 400);
 }
 
 function canChangeRecipientAccess(readConfig: typeof readCoordinatorSyncConfig): boolean {
@@ -9375,13 +9384,9 @@ export function syncRoutes(
 			storedProjectMappings(store, parseViewerProjectMappingInputs(body));
 			return c.json({ ok: true, accepted: true, refusal: null, guardrail_warnings: [] });
 		} catch (error) {
-			if (!isMappingChangeUnavailable(error)) return mappingChangeError(c, error);
-			return c.json({
-				ok: true,
-				accepted: false,
-				refusal: mappingChangeRefusal(error),
-				guardrail_warnings: [],
-			});
+			const refusal = mappingCheckRefusal(error);
+			if (!refusal) return mappingChangeError(c, error);
+			return c.json({ ok: true, accepted: false, refusal, guardrail_warnings: [] });
 		}
 	});
 

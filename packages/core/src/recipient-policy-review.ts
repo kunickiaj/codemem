@@ -474,6 +474,9 @@ function actionableReviewCandidate(
 	};
 }
 
+const SPACE_REPAIR_UNAVAILABLE =
+	"You can't repair this here because changing a folder's Space is unavailable.";
+
 function blockedOwner(code: LegacyRecipientPolicyConditionCodeV1): {
 	ownerLabel: string;
 	repairAction: string;
@@ -484,29 +487,28 @@ function blockedOwner(code: LegacyRecipientPolicyConditionCodeV1): {
 		case "noncanonical_project_identity":
 			return {
 				ownerLabel: "Project owner",
-				repairAction: "Assign a stable canonical Project identity.",
+				repairAction: "Sharing needs a path, Git remote, or workspace ID.",
 				repairKind: "open_project_administration",
 				repairLabel: "Open Project administration",
 			};
 		case "inactive_scope_boundary":
 			return {
 				ownerLabel: "Scope owner",
-				repairAction: "Restore or replace the inactive enforcement boundary.",
+				repairAction: "Restore the inactive enforcement boundary.",
 				repairKind: "open_project_administration",
 				repairLabel: "Open Project administration",
 			};
 		case "ambiguous_multi_project_scope":
 			return {
 				ownerLabel: "Local administrator",
-				repairAction:
-					"Assign each Project to its own managed scope and move its memories out of the shared boundary.",
+				repairAction: SPACE_REPAIR_UNAVAILABLE,
 				repairKind: "open_project_administration",
 				repairLabel: "Open Project administration",
 			};
 		case "ambiguous_scope_mapping":
 			return {
 				ownerLabel: "Local administrator",
-				repairAction: "Repair the ambiguous legacy Project-to-scope mapping in Advanced settings.",
+				repairAction: SPACE_REPAIR_UNAVAILABLE,
 				repairKind: "open_project_administration",
 				repairLabel: "Open Project administration",
 			};

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { type Database, fromJson, toJson } from "./db.js";
 import { claimLocalOrigin } from "./local-origin-claim.js";
-import { hasLocalInventoryIdentity } from "./local-project-inventory.js";
 import { repositoryIdentityFromMetadata } from "./project.js";
 import {
 	ProjectChangeUnavailableError,
@@ -384,17 +383,13 @@ function scopeDisplayName(scope: SharingDomainSettingsScope | undefined, scopeId
 type LocalSpaceReach = "device" | "paired";
 
 const UNMAPPED_PROJECT_MESSAGES: Record<LocalSpaceReach, string> = {
-	device:
-		"No Space matches this project, so future memories stay on this device until you assign a Space.",
-	paired:
-		"No Space matches this project, so future memories go to your paired devices until you assign a Space.",
+	device: "No Space matches this project, so future memories stay on this device.",
+	paired: "No Space matches this project, so future memories go to your paired devices.",
 };
 
 const CONFLICTING_WORKTREES_MESSAGES: Record<LocalSpaceReach, string> = {
-	device:
-		"Repository worktrees resolve to conflicting Spaces. Memories stay on this device until the mappings agree.",
-	paired:
-		"Repository worktrees resolve to conflicting Spaces. Memories go to your paired devices until the mappings agree.",
+	device: "Repository worktrees resolve to conflicting Spaces. Memories stay on this device.",
+	paired: "Repository worktrees resolve to conflicting Spaces. Memories go to your paired devices.",
 };
 
 /**
@@ -495,7 +490,7 @@ function suggestProjectScope(
 			scopeId: best.scope.scope_id,
 			reason: `${scopeName} is suggested because the ${signalName} contains ${best.matches.join(
 				", ",
-			)}. Confirm before mapping; this does not grant peer access.`,
+			)}. This does not grant peer access.`,
 			signal: signal.signal,
 		};
 	}
@@ -556,13 +551,12 @@ function projectScopeMappingGuardrailWarnings(
 	const pattern = normalizeWorkspaceIdentity(mapping.project_pattern) ?? mapping.project_pattern;
 	const scope = scopesById.get(mapping.scope_id);
 	if (!isOrgLikeScope(scope)) return [];
-	const scopeName = scopeDisplayName(scope, mapping.scope_id);
 	const warnings: ProjectScopeGuardrailWarning[] = [];
 	if (hasWildcard(pattern)) {
 		warnings.push({
 			code: "broad_org_domain_pattern",
 			severity: "warning",
-			message: `Wildcard project pattern ${pattern} can catch multiple projects. Review before attaching it to ${scopeName}.`,
+			message: `Wildcard project pattern ${pattern} can catch multiple projects.`,
 			requires_confirmation: true,
 			scope_id: mapping.scope_id,
 			mapping_id: mapping.id ?? null,
@@ -573,7 +567,7 @@ function projectScopeMappingGuardrailWarnings(
 		warnings.push({
 			code: "home_directory_org_domain_pattern",
 			severity: "warning",
-			message: `Home-directory project pattern ${pattern} can mix personal and work projects. Review before attaching it to ${scopeName}.`,
+			message: `Home-directory project pattern ${pattern} can mix personal and work projects.`,
 			requires_confirmation: true,
 			scope_id: mapping.scope_id,
 			mapping_id: mapping.id ?? null,
@@ -626,7 +620,7 @@ function projectScopeCandidateGuardrailWarnings(
 		warnings.push({
 			code: "basename_collision_review",
 			severity: "info",
-			message: `Another workspace is also named ${project.display_project}. Review the git remote or path before assigning a non-local Sharing domain.`,
+			message: `Another workspace is also named ${project.display_project}.`,
 			requires_confirmation: true,
 			workspace_identity: project.workspace_identity,
 			related_workspace_identities: related.map((candidate) => candidate.workspace_identity),
@@ -668,8 +662,7 @@ function markConflictingRepositoryScopes(project: ProjectScopeInventoryProject):
 		withGuardrailConfirmationToken({
 			code: "conflicting_repository_mappings",
 			severity: "warning",
-			message:
-				"Linked checkouts map this repository to different Sharing domains. Resolve the conflicting mappings before sharing this Project.",
+			message: "Linked checkouts map this repository to different Sharing domains.",
 			requires_confirmation: true,
 			workspace_identity: project.workspace_identity,
 		}),
@@ -2417,7 +2410,7 @@ function basenameCollisionWarning(
 	return withGuardrailConfirmationToken({
 		code: "basename_collision_review",
 		severity: "info",
-		message: `Another workspace is also named ${project.display_project}. Review the git remote or path before assigning a non-local Sharing domain.`,
+		message: `Another workspace is also named ${project.display_project}.`,
 		requires_confirmation: true,
 		workspace_identity: project.workspace_identity,
 		related_workspace_identities: related.map((candidate) => candidate.workspace_identity),
@@ -2756,12 +2749,6 @@ function assertAssignableMapping(db: Database, draft: ProjectScopeMappingDraft):
 	if (workspaceIdentity?.startsWith("unmapped:")) {
 		throw new Error("unmapped projects cannot be assigned to a Sharing domain");
 	}
-	if (
-		workspaceIdentity?.startsWith(PEER_RECEIVED_WORKSPACE_IDENTITY_PREFIX) &&
-		!hasLocalInventoryIdentity(db, workspaceIdentity)
-	) {
-		throw new Error("peer-received projects cannot be assigned on this device");
-	}
 	if (!projectPattern) throw new Error("project_pattern or workspace_identity is required");
 	assertCanonicalPattern(workspaceIdentity, projectPattern);
 	if (!Number.isInteger(priority)) throw new Error("priority must be an integer");
@@ -2781,7 +2768,12 @@ function mappingsForRequest(
 	);
 }
 
-/** The stored mapping that already says what the request asks for. Anything else is refused. */
+/**
+ * The stored mapping that already says what the request asks for. Anything else is refused.
+ *
+ * Only the request, the mappings and the permission checks decide the answer. Looking for the
+ * folder's memories would tell a caller about ones it may not read.
+ */
 function storedMappingForRequest(
 	db: Database,
 	input: UpsertProjectScopeMappingInput,
@@ -2793,6 +2785,9 @@ function storedMappingForRequest(
 	assertScopeWritesAllowed([draft.scopeId], input.canWriteScope);
 	assertScopeWritesAllowed([draft.scopeId], batchCanWriteScope);
 	const [stored, another] = mappingsForRequest(input, draft, mappings);
+	if (!stored && draft.workspaceIdentity?.startsWith(PEER_RECEIVED_WORKSPACE_IDENTITY_PREFIX)) {
+		throw new Error("peer-received projects cannot be assigned on this device");
+	}
 	const source = clean(input.source);
 	const unchanged =
 		stored !== undefined &&

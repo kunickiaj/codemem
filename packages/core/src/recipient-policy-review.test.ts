@@ -50,6 +50,9 @@ it("does not read project details when there are no actionable review items", ()
 	}
 });
 
+const SPACE_CHANGE_UNAVAILABLE =
+	"You can't repair this here because changing a folder's Space is unavailable.";
+
 function projection(): LegacyRecipientPolicyProjectionV1 {
 	return {
 		version: 1,
@@ -254,6 +257,26 @@ function protectedSnapshot(db: InstanceType<typeof Database>): string {
 		Object.fromEntries(tables.map((table) => [table, db.prepare(`SELECT * FROM ${table}`).all()])),
 	);
 }
+
+it.each([
+	["noncanonical_project_identity", "Sharing needs a path, Git remote, or workspace ID."],
+	["inactive_scope_boundary", "Restore the inactive enforcement boundary."],
+	["ambiguous_multi_project_scope", SPACE_CHANGE_UNAVAILABLE],
+	["ambiguous_scope_mapping", SPACE_CHANGE_UNAVAILABLE],
+] as const)("doesn't tell a person to change a folder's Space for %s", (code, repairAction) => {
+	const db = new Database(":memory:");
+	try {
+		initTestSchema(db);
+		const blocked = projection();
+		blocked.conditions = [{ version: 1, code, kind: "diagnostic", message: "Finding." }];
+		const withoutCoordinator = { ...context, coordinatorEnabled: false };
+		const { blockedItems } = deriveRecipientPolicyReviewState(db, withoutCoordinator, [blocked]);
+		const repair = { kind: "open_project_administration", label: "Open Project administration" };
+		expect(blockedItems).toMatchObject([{ finding: "Finding.", repairAction, repair }]);
+	} finally {
+		db.close();
+	}
+});
 
 describe("recipient policy review fingerprint", () => {
 	it("is deterministic and order-insensitive", () => {
@@ -498,7 +521,7 @@ describe("recipient policy review persistence", () => {
 		});
 		expect(result.blockedItems[0]).toMatchObject({
 			ownerLabel: "Project owner",
-			repairAction: expect.any(String),
+			repairAction: "Sharing needs a path, Git remote, or workspace ID.",
 			repair: {
 				kind: "open_project_administration",
 				label: "Open Project administration",
@@ -566,13 +589,11 @@ describe("recipient policy review persistence", () => {
 				blockedItems: [
 					{
 						ownerLabel: "Local administrator",
-						repairAction:
-							"Assign each Project to its own managed scope and move its memories out of the shared boundary.",
+						repairAction: SPACE_CHANGE_UNAVAILABLE,
 					},
 					{
 						ownerLabel: "Local administrator",
-						repairAction:
-							"Assign each Project to its own managed scope and move its memories out of the shared boundary.",
+						repairAction: SPACE_CHANGE_UNAVAILABLE,
 					},
 				],
 				continuity: null,

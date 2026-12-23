@@ -79,16 +79,21 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function addSession(cwd: string, gitRemote: string | null, scopeId: string): void {
+function addSession(
+	cwd: string | null,
+	gitRemote: string | null,
+	scopeId: string,
+	workspaceId: string | null = null,
+): void {
 	const session = store.db
 		.prepare(`INSERT INTO sessions(started_at, cwd, project, git_remote, metadata_json)
 			VALUES (?, ?, 'Alpha', ?, '{}')`)
 		.run(NOW, cwd, gitRemote).lastInsertRowid;
 	store.db
 		.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
-			visibility, active, metadata_json, project, scope_id, origin_device_id)
-			VALUES (?, 'discovery', 'Title', 'Body', ?, ?, 'shared', 1, '{}', 'Alpha', ?, ?)`)
-		.run(session, NOW, NOW, scopeId, store.deviceId);
+			visibility, active, metadata_json, project, scope_id, origin_device_id, workspace_id)
+			VALUES (?, 'discovery', 'Title', 'Body', ?, ?, 'shared', 1, '{}', 'Alpha', ?, ?, ?)`)
+		.run(session, NOW, NOW, scopeId, store.deviceId, workspaceId);
 }
 
 /** Sends the request and expects every stored byte, and so every policy's last run, to stay. */
@@ -194,30 +199,69 @@ it("answers that a mapping is already gone", async () => {
 });
 
 it.each([
-	[
-		"an unknown Space",
-		{ scope_id: "gone" },
-		{ error: "scope_id gone is not an active Sharing domain" },
-	],
-	["no Space", { scope_id: "" }, { error: "scope_id must be a non-empty string" }],
-	[
-		"a folder without a stable identity",
-		{ workspace_identity: "unmapped:abc123" },
-		{ error: "unmapped_project_local_only", message: expect.any(String) },
-	],
-])("keeps the answer for %s, without warnings", async (_value, change, answer) => {
-	const mapping = {
-		workspace_identity: BETA,
-		project_pattern: "Beta",
-		scope_id: "team",
-		...change,
-	};
+	["an unknown Space", "gone", "scope_id gone is not an active Sharing domain"],
+	["no Space", "", "scope_id must be a non-empty string"],
+])("keeps the answer for %s, without warnings", async (_value, scopeId, error) => {
+	const mapping = { workspace_identity: BETA, project_pattern: "Beta", scope_id: scopeId };
 	for (const response of [
 		await save(mapping),
 		await saveAll([mapped(), mapping]),
 		await checkAll([mapped(), mapping]),
 	])
-		expect(response).toEqual({ status: 400, body: answer });
+		expect(response).toEqual({ status: 400, body: { error } });
+});
+
+it("tells an earlier Viewer why a group with a folder without a stable identity can't be saved", async () => {
+	const unmapped = { workspace_identity: "unmapped:abc123", scope_id: "team" };
+	const refusal = {
+		error: "unmapped_project_local_only",
+		message:
+			"Unmapped projects need a stable path, git remote, or workspace id before assigning a Sharing domain.",
+	};
+	expect(await save(unmapped)).toEqual({ status: 400, body: refusal });
+	for (const batch of [[unmapped], [mapped(), unmapped], [unmapped, mapped()]]) {
+		expect(await saveAll(batch)).toEqual({ status: 400, body: refusal });
+		expect(await checkAll(batch)).toEqual({
+			status: 200,
+			body: { ok: true, accepted: false, refusal, guardrail_warnings: [] },
+		});
+	}
+});
+
+it("answers for a folder named like a Project from another device without using its memories", async () => {
+	const reserved = "peer-received:device-a:project:alpha";
+	const stored = { workspace_identity: reserved, project_pattern: "Alpha", scope_id: "team" };
+	const id = seedEarlierProjectMapping(store.db, {
+		workspaceIdentity: reserved,
+		projectPattern: "Alpha",
+		scopeId: "team",
+	});
+	const answers = async () => {
+		const all = [];
+		for (const mapping of [
+			stored,
+			{ ...stored, scope_id: "local-default" },
+			{ ...stored, workspace_identity: `${reserved}-new` },
+		])
+			all.push(await save(mapping), await saveAll([mapping]), await checkAll([mapping]));
+		return all;
+	};
+	const withoutMemories = await answers();
+	expect(withoutMemories[0]).toMatchObject({ status: 200, body: { mapping: { id, ...stored } } });
+	expect(withoutMemories[2]).toMatchObject({ status: 200, body: { accepted: true } });
+	expect(withoutMemories[3]).toEqual({ status: 409, body: REFUSAL });
+	const received = { error: "peer-received projects cannot be assigned on this device" };
+	expect(withoutMemories.slice(6)).toEqual(Array(3).fill({ status: 400, body: received }));
+
+	store.db
+		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = 'other-team'")
+		.run();
+	// In a Space this device left, in one it never had, and then in one it can read.
+	for (const scopeId of ["other-team", "hidden-space", "team"]) {
+		addSession(null, null, scopeId, reserved);
+		addSession(null, null, scopeId, `${reserved}-new`);
+		expect(await answers()).toEqual(withoutMemories);
+	}
 });
 
 it("denies a Space this device can't write to before it compares the mapping", async () => {

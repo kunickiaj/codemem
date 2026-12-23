@@ -2,6 +2,7 @@ import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";
 import { useEffect, useRef } from "preact/hooks";
 import { Chip } from "../../components/primitives/chip";
 import { RelativeTime } from "../../components/RelativeTime";
+import { withoutUnavailableAdvice } from "../../lib/unavailable-advice";
 import type {
 	ProjectInventoryCallbacks,
 	ProjectInventoryClusterViewModel,
@@ -257,7 +258,7 @@ function ClusterEntries({
 										<strong>
 											Project entry: {displayProjectRemote(project.project.workspace_identity)}
 										</strong>{" "}
-										— {warning.message}
+										— {withoutUnavailableAdvice(warning.message)}
 									</li>
 								))}
 							</ul>

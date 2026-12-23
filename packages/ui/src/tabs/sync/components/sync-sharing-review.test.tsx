@@ -541,7 +541,34 @@ describe("SyncSharingReview", () => {
 		expect(checkbox?.disabled).toBe(true);
 		expect(root.textContent).toContain("Peer-owned only");
 		expect(root.textContent).toContain("cannot reassign them to a Space");
-		expect(root.textContent).toContain("Assign this project to a Space on the source device");
+		expect(root.textContent).not.toContain("Assign this project to a Space");
 		expect(root.textContent).not.toContain("Preview reassignment");
 	});
+});
+
+it("doesn't tell a person to change a folder's Space or a Project's name", () => {
+	const received = {
+		displayProject: "unknown project",
+		identitySource: "unmapped",
+		lastUpdatedAt: null,
+		memoryCount: 2,
+		reassignableMemoryCount: 0,
+		suggestedScopeId: null,
+		// As an earlier server sends it.
+		suggestionReason:
+			"OSS is suggested because the git remote contains oss. Confirm before mapping; this does not grant peer access.",
+		workspaceIdentity: "unmapped:fixture",
+	};
+	const review = { groups: [received], memoryCount: 2, scopeId: "legacy-shared-review" };
+	const root = renderReview(
+		<SyncSharingReview items={[]} legacyReview={review} onReview={() => {}} />,
+	);
+	const notes = [...root.querySelectorAll(".legacy-review-group-main .legacy-review-cleanup-note")];
+	expect(notes.map((note) => note.textContent)).toEqual([
+		"Peer-owned only. These older memories were received from another device, so this device cannot reassign them to a Space.",
+		"Inspect the project identity before assigning old shared data to a Space.",
+	]);
+	expect(root.querySelector(".legacy-review-reason")?.textContent).toBe(
+		"OSS is suggested because the git remote contains oss. This does not grant peer access.",
+	);
 });

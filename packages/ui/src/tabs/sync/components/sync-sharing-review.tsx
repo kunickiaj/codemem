@@ -2,6 +2,7 @@ import { useId, useState } from "preact/hooks";
 import { NativeSelect } from "../../../components/primitives/native-select";
 
 import type { LegacySharedReviewReassignmentPreview } from "../../../lib/api/sync";
+import { withoutUnavailableAdvice } from "../../../lib/unavailable-advice";
 
 export interface SyncSharingReviewItem {
 	actorDisplayName: string;
@@ -602,8 +603,7 @@ function LegacySharedReviewRow({
 										{!canReassignLegacyGroup(group) ? (
 											<div className="legacy-review-cleanup-note">
 												Peer-owned only. These older memories were received from another device, so
-												this device cannot reassign them to a Space. Assign this project to a Space
-												on the source device; after sync, this review should clear here.
+												this device cannot reassign them to a Space.
 											</div>
 										) : group.peerOwnedMemoryCount ? (
 											<div className="legacy-review-cleanup-note">
@@ -617,8 +617,7 @@ function LegacySharedReviewRow({
 										) : null}
 										{needsProjectCleanup(group) ? (
 											<div className="legacy-review-cleanup-note">
-												Inspect or correct the project identity before assigning old shared data to
-												a Space.
+												Inspect the project identity before assigning old shared data to a Space.
 											</div>
 										) : null}
 									</div>
@@ -628,7 +627,9 @@ function LegacySharedReviewRow({
 								</span>
 							</div>
 							{group.suggestionReason ? (
-								<div className="legacy-review-reason">{group.suggestionReason}</div>
+								<div className="legacy-review-reason">
+									{withoutUnavailableAdvice(group.suggestionReason)}
+								</div>
 							) : null}
 							{errors[group.workspaceIdentity] ? (
 								<div className="legacy-review-confirmation" role="alert">

@@ -71,7 +71,7 @@ const SAVED = {
 };
 
 /** The Projects as the server has them, and whether the first page lists them. */
-let stored = { projects: [GARDEN], listed: true };
+let stored = { projects: [GARDEN], listed: true, review: REVIEW };
 const refresh = vi.fn();
 const request = vi.fn(async (url: string, _init?: RequestInit) => {
 	const { pathname, searchParams } = new URL(url, "http://viewer.invalid");
@@ -81,7 +81,7 @@ const request = vi.fn(async (url: string, _init?: RequestInit) => {
 		"/api/projects": { projects: ["garden", "orchard"] },
 		"/api/sync/projects": { has_more: false, limit: 250, offset: 0, projects, total: 1 },
 		"/api/sync/projects/reassign-project": RENAMED,
-		"/api/sync/recipient-policy/v1/review": REVIEW,
+		"/api/sync/recipient-policy/v1/review": stored.review,
 		"/api/sync/sharing-domains/settings": { mappings: [], projects: [], scopes: [] },
 	};
 	const answer = pathname.startsWith(MAPPINGS) ? SAVED : answers[pathname];
@@ -90,7 +90,7 @@ const request = vi.fn(async (url: string, _init?: RequestInit) => {
 const sent = () => request.mock.calls.map(([url, init]) => `${init?.method ?? "GET"} ${url}`);
 
 async function showProjects(server: Partial<typeof stored> = {}): Promise<void> {
-	stored = { projects: [GARDEN], listed: true, ...server };
+	stored = { projects: [GARDEN], listed: true, review: REVIEW, ...server };
 	initProjectsTab(refresh);
 	await loadProjectsData();
 	await vi.waitFor(() => expect(repairButton()).toBeTruthy());
@@ -221,6 +221,101 @@ it("offers no control that saves, narrows or removes a folder's Space", async ()
 	expect(query(".project-inventory-details select")).toBeNull();
 	expect(texts(openActionMenu(), '[role="menuitem"]')).toEqual(actions);
 	expect(sent()).toEqual([]);
+});
+
+it.each([
+	{
+		what: "a name that two workspaces have",
+		message:
+			"Another workspace is also named garden. Review the git remote or path before assigning a non-local Sharing domain.",
+		shown: "Another workspace is also named garden.",
+	},
+	{
+		what: "linked checkouts in different Spaces",
+		message:
+			"Linked checkouts map this repository to different Sharing domains. Resolve the conflicting mappings before sharing this Project.",
+		shown: "Linked checkouts map this repository to different Sharing domains.",
+	},
+	{
+		what: "worktrees in different Spaces",
+		message:
+			"Repository worktrees resolve to conflicting Spaces. Memories go to your paired devices until the mappings agree.",
+		shown:
+			"Repository worktrees resolve to conflicting Spaces. Memories go to your paired devices.",
+	},
+	{
+		what: "worktrees in different Spaces, from 0.51",
+		message:
+			"Repository worktrees resolve to conflicting Sharing domains. Memories stay Local only until the mappings agree.",
+		shown: "Repository worktrees resolve to conflicting Sharing domains. Memories stay Local only.",
+	},
+	{
+		what: "a warning this page doesn't know",
+		message: "This Project has another problem.",
+		shown: "This Project has another problem.",
+	},
+])("shows $what without an earlier server's advice to map folders", async ({ message, shown }) => {
+	const severity = "warning" as const;
+	const warning = { code: "fixture", message, requires_confirmation: true, severity };
+	const flagged = { ...GARDEN, guardrail_warnings: [warning] };
+	await showProjects({ projects: [flagged] });
+	await act(async () => query(".project-details-toggle")?.click());
+	expect(query(".project-warning-list")?.textContent).toBe(shown);
+
+	await showProjects({ projects: [flagged, WORKTREE] });
+	expect(query(".project-entry-review-details li")?.textContent).toBe(
+		`Project entry: ${IDENTITY} — ${shown}`,
+	);
+});
+
+it("shows an earlier server's Space suggestion without its advice to map the folder", async () => {
+	const suggested = {
+		...GARDEN,
+		suggested_scope_id: "garden-team",
+		suggestion_reason:
+			"Garden Team is suggested because the git remote contains garden. Confirm before mapping; this does not grant peer access.",
+	};
+	await showProjects({ projects: [suggested] });
+	await act(async () => query(".project-details-toggle")?.click());
+	const field = [...document.querySelectorAll(".project-detail-pair")].find(
+		(pair) => pair.querySelector("dt")?.textContent === "Suggestion reason",
+	);
+	expect(field?.querySelector("dd")?.textContent).toBe(
+		"Garden Team is suggested because the git remote contains garden. This does not grant peer access.",
+	);
+});
+
+const SPACE_REPAIR_UNAVAILABLE =
+	"You can't repair this here because changing a folder's Space is unavailable.";
+it.each([
+	[
+		"Assign a stable canonical Project identity.",
+		"Sharing needs a path, Git remote, or workspace ID.",
+	],
+	[
+		"Restore or replace the inactive enforcement boundary.",
+		"Restore the inactive enforcement boundary.",
+	],
+	[
+		"Assign each Project to its own managed scope and move its memories out of the shared boundary.",
+		SPACE_REPAIR_UNAVAILABLE,
+	],
+	[
+		"Repair the ambiguous legacy Project-to-scope mapping in Advanced settings.",
+		SPACE_REPAIR_UNAVAILABLE,
+	],
+	["Ask the Space owner.", "Ask the Space owner."],
+])("shows only available repairs when an earlier server says '%s'", async (repairAction, shown) => {
+	const blockedItems = REVIEW.blockedItems.map((item) => ({ ...item, repairAction }));
+	await showProjects({ review: { ...REVIEW, blockedItems } });
+	const button = repairButton();
+	expect(button?.textContent).toBe("Repair identity…");
+	expect(document.getElementById(button?.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+		shown,
+	);
+	expect(query(".recipient-policy-review-details")?.textContent).toBe(
+		`Codemem requires source-state repair.${shown}`,
+	);
 });
 
 const PEER_COPY = { ...GARDEN, read_only: true, read_only_reason: "peer_received" as const };

@@ -1845,12 +1845,12 @@ describe("Projects cached recipient presentation", () => {
 
 		const blocked = document.querySelector(".recipient-policy-blocked-item");
 		expect(blocked?.textContent).toContain("Blocked");
-		expect(blocked?.textContent).toContain("Repair in Projects");
+		expect(blocked?.textContent).not.toContain("Repair in Projects");
 		expect(blocked?.textContent).toContain("Owner: Project owner");
 		expect(blocked?.querySelector("button[aria-describedby]")).toBeNull();
 		const details = blocked?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
 		details?.click();
-		expect(blocked?.textContent).toContain("Assign a stable canonical Project identity.");
+		expect(blocked?.textContent).toContain("Sharing needs a path, Git remote, or workspace ID.");
 	});
 
 	it("clears an active status filter before opening a filtered repair target", async () => {
@@ -2937,7 +2937,9 @@ describe("Projects cached recipient presentation", () => {
 
 		await expandProject();
 		expect(document.body.textContent).toContain("From other devices");
-		expect(document.body.textContent).toContain("Edit on the source device.");
+		expect(document.body.textContent).toContain(
+			"This Project came from another device, so you can't edit it here.",
+		);
 		expect(document.body.textContent).not.toContain("Read-only here.");
 		expect(document.body.textContent).not.toContain("change unavailable…");
 	});
