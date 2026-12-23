@@ -1,23 +1,18 @@
 import type { RefObject } from "preact";
-import { useEffect, useState } from "preact/hooks";
-import { NativeSelect } from "../../components/primitives/native-select";
 import type {
 	ProjectInventoryCallbacks,
 	ProjectInventoryProjectViewModel,
 	ProjectsInventoryViewModel,
 } from "../projects-inventory-model";
-import { inventoryColumnCount, recordFor } from "./project-record-state";
+import { inventoryColumnCount, spaceSetInColumn } from "./project-record-state";
 import {
 	detailFields,
-	firstScopeSelection,
 	isAssignable,
 	isPeerReceived,
 	projectDisplayName,
-	projectDomId,
+	projectHeading,
 	relationshipLabel,
-	scopeSummary,
 } from "./project-view";
-import { SpaceOptions } from "./SpaceOptions";
 
 interface ProjectRowDetailsProps {
 	callbacks: ProjectInventoryCallbacks;
@@ -26,26 +21,10 @@ interface ProjectRowDetailsProps {
 	detailsId: string;
 	model: ProjectInventoryProjectViewModel;
 	open: boolean;
-	selectRef: RefObject<HTMLSelectElement>;
 	view: ProjectsInventoryViewModel;
 }
 
-type DetailsContentProps = Omit<ProjectRowDetailsProps, "detailsId" | "open"> & {
-	currentAssignable: boolean;
-	scopeId: string;
-	setScopeId: (scopeId: string) => void;
-};
-
-function GuardrailHeading({ code }: { code: string }) {
-	const labels: Record<string, string> = {
-		basename_collision_review: "Name collision",
-		broad_org_domain_pattern: "Broad mapping",
-		home_directory_org_domain_pattern: "Broad mapping",
-		scope_reassignment_old_copies: "Space change",
-		unknown_project_local_only: "Current behavior",
-	};
-	return <strong>{labels[code] ?? "Review item"}: </strong>;
-}
+type DetailsContentProps = Omit<ProjectRowDetailsProps, "detailsId" | "open">;
 
 function ProjectSharingSummary({ model }: Pick<ProjectRowDetailsProps, "model">) {
 	const { project } = model;
@@ -125,77 +104,24 @@ function ProjectDetailsOverview({ model, view }: Pick<ProjectRowDetailsProps, "m
 	);
 }
 
-function ProjectSpaceSelect(props: DetailsContentProps) {
-	const { callbacks, currentAssignable, model, scopeId, selectRef, setScopeId, view } = props;
-	const { project } = model;
-	const selectId = projectDomId("project-domain", model.key);
-	const saveDisabled = !scopeId || (scopeId === project.resolved_scope_id && !currentAssignable);
-	const saveLabel =
-		project.suggested_scope_id && scopeId === project.suggested_scope_id
-			? "Confirm suggestion"
-			: "Save Space";
-	return (
-		<>
-			<label className="sr-only" htmlFor={selectId}>
-				Space for {projectDisplayName(project)}
-			</label>
-			<NativeSelect
-				className="project-domain-select"
-				id={selectId}
-				onBlur={callbacks.onSpaceSelectBlur}
-				onChange={(event) => {
-					setScopeId(event.currentTarget.value);
-					callbacks.setProjectScopeDraft(project.workspace_identity, event.currentTarget.value);
-				}}
-				ref={selectRef}
-				value={scopeId}
-			>
-				{!currentAssignable && project.resolved_scope_id ? (
-					<option disabled value={project.resolved_scope_id}>
-						{scopeSummary(project.resolved_scope_id, view)} — not assignable
-					</option>
-				) : null}
-				<SpaceOptions groups={view.scopeGroups} />
-			</NativeSelect>
-			<button
-				className="settings-button"
-				disabled={saveDisabled}
-				onClick={() => void callbacks.saveProjectScope(project.workspace_identity, scopeId)}
-				type="button"
-			>
-				{saveLabel}
-			</button>
-		</>
-	);
-}
-
 function ProjectSecondaryActions({
 	callbacks,
 	model,
-	view,
-}: Pick<DetailsContentProps, "callbacks" | "model" | "view">) {
+}: Pick<DetailsContentProps, "callbacks" | "model">) {
 	const { project } = model;
 	return (
 		<>
-			<button
-				className="settings-button"
-				onClick={() => void callbacks.keepProjectLocal(project.workspace_identity)}
-				type="button"
-			>
-				Keep local-only
-			</button>
-			<button
-				className="settings-button"
-				disabled={
-					!view.accessChangesAllowed ||
-					project.mapping_id == null ||
-					project.resolution_reason !== "exact_mapping"
-				}
-				onClick={() => void callbacks.removeProjectScope(project.workspace_identity)}
-				type="button"
-			>
-				Remove mapping
-			</button>
+			{spaceSetInColumn(project.project) ? null : (
+				<button
+					className="settings-button"
+					onClick={(event) =>
+						callbacks.explainSpaceChange(projectHeading(project).title, event.currentTarget)
+					}
+					type="button"
+				>
+					Space change unavailable…
+				</button>
+			)}
 			<button
 				className="settings-button"
 				disabled={project.session_count === 0}
@@ -220,50 +146,6 @@ function ProjectSecondaryActions({
 				Forget local memories…
 			</button>
 		</>
-	);
-}
-
-function SpaceConfirmation({
-	callbacks,
-	confirmationActionRef,
-	model,
-}: Pick<DetailsContentProps, "callbacks" | "confirmationActionRef" | "model">) {
-	const confirmation = model.pendingConfirmation;
-	if (!confirmation) return null;
-	return (
-		<div
-			className="settings-note project-guardrail-confirmation project-space-guardrail-confirmation"
-			role="alert"
-		>
-			<strong>Confirmation required before saving this Space.</strong>
-			<p>
-				Codemem can save this change after you acknowledge the checks below. Verify the workspace
-				details, then confirm to complete the save.
-			</p>
-			<ul>
-				{confirmation.warnings.map((warning) => (
-					<li key={`${warning.code}:${warning.message}`}>
-						<GuardrailHeading code={warning.code} />
-						<span>{warning.message}</span>
-					</li>
-				))}
-			</ul>
-			<button
-				className="settings-button"
-				onClick={() => void callbacks.confirmProjectScope(model.project.workspace_identity)}
-				ref={confirmationActionRef}
-				type="button"
-			>
-				I understand, save Space
-			</button>
-			<button
-				className="settings-button"
-				onClick={() => callbacks.cancelProjectScopeConfirmation(model.project.workspace_identity)}
-				type="button"
-			>
-				Cancel
-			</button>
-		</div>
 	);
 }
 
@@ -330,14 +212,7 @@ function ProjectDetailsActions(props: DetailsContentProps) {
 			) : null}
 			{assignable ? (
 				<>
-					{/* A Project with a coordinator record files into the record's Space: Choose Space changes it. */}
-					{recordFor(project.project) ? null : <ProjectSpaceSelect {...props} />}
-					<ProjectSecondaryActions callbacks={callbacks} model={model} view={view} />
-					<SpaceConfirmation
-						callbacks={callbacks}
-						confirmationActionRef={props.confirmationActionRef}
-						model={model}
-					/>
+					<ProjectSecondaryActions callbacks={callbacks} model={model} />
 					<ForgetConfirmation
 						callbacks={callbacks}
 						confirmationActionRef={props.confirmationActionRef}
@@ -351,18 +226,6 @@ function ProjectDetailsActions(props: DetailsContentProps) {
 
 export function ProjectRowDetails(props: ProjectRowDetailsProps) {
 	const { detailsId, model, open, view } = props;
-	const { project } = model;
-	const [scopeId, setScopeId] = useState(() =>
-		firstScopeSelection(project, model.draftScopeId, view),
-	);
-	useEffect(() => {
-		setScopeId(firstScopeSelection(project, model.draftScopeId, view));
-	}, [model.draftScopeId, project, view]);
-	const currentAssignable =
-		open &&
-		view.scopeGroups.some((group) =>
-			group.scopes.some((scope) => scope.scope_id === project.resolved_scope_id),
-		);
 	return (
 		<tr className="project-inventory-details-row" hidden={!open}>
 			<td className="project-inventory-details-cell" colSpan={inventoryColumnCount()}>
@@ -370,12 +233,7 @@ export function ProjectRowDetails(props: ProjectRowDetailsProps) {
 					{open ? (
 						<div className="project-inventory-details-body">
 							<ProjectDetailsOverview model={model} view={view} />
-							<ProjectDetailsActions
-								{...props}
-								currentAssignable={currentAssignable}
-								scopeId={scopeId}
-								setScopeId={setScopeId}
-							/>
+							<ProjectDetailsActions {...props} />
 						</div>
 					) : null}
 				</div>

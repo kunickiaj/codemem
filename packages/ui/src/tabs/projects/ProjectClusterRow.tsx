@@ -13,8 +13,8 @@ import { ProjectSpaceCell } from "./ProjectSpaceCell";
 import {
 	inventoryColumnCount,
 	inventoryTableClass,
-	recordFor,
 	spaceColumnShown,
+	spaceSetInColumn,
 } from "./project-record-state";
 import { isAssignable, projectDomId } from "./project-view";
 
@@ -113,8 +113,6 @@ type ClusterHeaderProps = ClusterContentProps & {
 };
 
 function ClusterActions({ callbacks, model, summary, view }: ClusterContentProps) {
-	// Choose Space changes the Space of a Project with a coordinator record.
-	const spaceFromFolders = recordFor(clusterProjectName(model)) === null;
 	return (
 		<td className="project-inventory-cell project-inventory-row-actions">
 			{model.projectIds.length > 0 ? (
@@ -128,7 +126,7 @@ function ClusterActions({ callbacks, model, summary, view }: ClusterContentProps
 					Manage sharing
 				</button>
 			) : null}
-			{spaceFromFolders && summary.assignable.length > 0 ? (
+			{summary.assignable.length > 0 && !spaceSetInColumn(clusterProjectName(model)) ? (
 				<ProjectClusterMenu
 					label={model.label}
 					onExplainSpaceChange={(trigger) => callbacks.explainSpaceChange(model.label, trigger)}

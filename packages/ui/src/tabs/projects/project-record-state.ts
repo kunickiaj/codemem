@@ -162,6 +162,15 @@ export function spacesEditable(): boolean {
 }
 
 /**
+ * Whether the Space column settles a Project's Space: the coordinator has a record of it, or this
+ * device can choose one there. Otherwise the Project's folders decide its Space.
+ */
+export function spaceSetInColumn(projectName: string | null): boolean {
+	if (!projectName) return false;
+	return recordFor(projectName) !== null || spacesEditable();
+}
+
+/**
  * The control that opened the record dialog, so focus can return to it when the dialog closes.
  * A refresh can replace that control, so the Space column's trigger for the same Project stands in.
  */

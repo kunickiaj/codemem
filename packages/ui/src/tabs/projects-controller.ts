@@ -1,7 +1,6 @@
 import * as api from "../lib/api";
 import type {
 	LegacyTeamSetupSummaryResponseV1,
-	ProjectScopeGuardrailWarning,
 	ProjectScopeInventoryProject,
 	RecipientPolicyBlockedItemV1,
 	RecipientPolicyIntentGraphV1,
@@ -64,12 +63,6 @@ const maxRepairLookupPages = 100;
 let scopes: SharingDomainScope[] = [];
 const openProjectDetails = new Set<string>();
 const openProjectWorktrees = new Set<string>();
-const draftDomainSelections = new Map<string, string>();
-const pendingConfirmations = new Map<
-	string,
-	{ requiredGuardrailTokens: string[]; scopeId: string; warnings: ProjectScopeGuardrailWarning[] }
->();
-const pendingRemovalConfirmations = new Map<number, string[]>();
 const pendingForgetConfirmations = new Map<
 	string,
 	{ confirmationToken: string; localOwnedMemoryCount: number; peerOwnedMemoryCount: number }
@@ -407,87 +400,6 @@ function groupedAssignableScopes(): Array<{
 	return [...groups.entries()].map(([key, group]) => ({ key, ...group }));
 }
 
-/**
- * Which mapping a save writes. An existing mapping is named by its ID alone and
- * keeps what it matches, its pattern and workspace identity, because a Space
- * change shouldn't re-point it and a device without the admin secret may only
- * narrow. Its stored identity can differ from the inventory's: a mapping saved
- * under a cwd still matches once the Project has a repository identity. A new
- * mapping matches the Project's identity and name.
- */
-function mappingTarget(project: ProjectScopeInventoryProject) {
-	if (project.mapping_id && project.resolution_reason === "exact_mapping")
-		return { id: project.mapping_id };
-	return {
-		project_pattern: project.display_project,
-		workspace_identity: project.workspace_identity,
-	};
-}
-
-async function saveProjectMapping(
-	project: ProjectScopeInventoryProject,
-	scopeId: string,
-	confirmedGuardrailTokens: string[] = [],
-) {
-	try {
-		await api.saveSharingDomainProjectMapping({
-			...mappingTarget(project),
-			...(confirmedGuardrailTokens.length > 0
-				? { confirmed_guardrail_tokens: confirmedGuardrailTokens }
-				: {}),
-			scope_id: scopeId,
-		});
-		pendingConfirmations.delete(project.workspace_identity);
-		draftDomainSelections.delete(project.workspace_identity);
-		notifyProjectInventoryChanged();
-		showGlobalNotice("Space assignment updated. Device access unchanged.");
-		refreshProjects?.();
-	} catch (error) {
-		if (error instanceof api.SharingDomainGuardrailConfirmationError) {
-			pendingConfirmations.set(project.workspace_identity, {
-				requiredGuardrailTokens: error.requiredGuardrailTokens,
-				scopeId,
-				warnings: error.guardrailWarnings,
-			});
-			renderCurrentProjectInventory();
-			notifyProjectInventoryChanged();
-			refreshProjects?.();
-			return;
-		}
-		showGlobalNotice(mappingErrorMessage(error, "Unable to update project Space."), "warning");
-	}
-}
-
-async function removeProjectMapping(project: ProjectScopeInventoryProject) {
-	if (project.mapping_id == null) return;
-	try {
-		await api.deleteSharingDomainProjectMapping(
-			project.mapping_id,
-			pendingRemovalConfirmations.get(project.mapping_id) ?? [],
-		);
-		pendingRemovalConfirmations.delete(project.mapping_id);
-		pendingConfirmations.delete(project.workspace_identity);
-		draftDomainSelections.delete(project.workspace_identity);
-		notifyProjectInventoryChanged();
-		showGlobalNotice("Project Space assignment removed. The next fallback now applies.");
-		refreshProjects?.();
-	} catch (error) {
-		if (error instanceof api.SharingDomainGuardrailConfirmationError) {
-			pendingRemovalConfirmations.set(project.mapping_id, error.requiredGuardrailTokens);
-			showGlobalNotice(
-				`${error.guardrailWarnings[0]?.message ?? "Review the fallback access change."} Select Remove again to confirm.`,
-				"warning",
-			);
-			return;
-		}
-		pendingRemovalConfirmations.delete(project.mapping_id);
-		showGlobalNotice(
-			mappingErrorMessage(error, "Unable to remove project Space assignment."),
-			"warning",
-		);
-	}
-}
-
 async function forgetProjectMemories(
 	project: ProjectScopeInventoryProject,
 	options: { confirmed?: boolean } = {},
@@ -770,12 +682,8 @@ function projectClusters(
 
 function projectViewModel(project: ProjectScopeInventoryProject): ProjectInventoryProjectViewModel {
 	const manageable = isRecipientPolicyManageableProject(project);
-	const locallyAssignable = isLocallyAssignableProject(project);
 	const detailKey = projectRowKey(project);
-	const pending = locallyAssignable
-		? pendingConfirmations.get(project.workspace_identity)
-		: undefined;
-	const pendingForget = locallyAssignable
+	const pendingForget = isLocallyAssignableProject(project)
 		? pendingForgetConfirmations.get(project.workspace_identity)
 		: undefined;
 	return {
@@ -788,16 +696,6 @@ function projectViewModel(project: ProjectScopeInventoryProject): ProjectInvento
 		shareEligible: isProjectShareEligible(project),
 		shareReady: projectShareInventoryReady,
 		detailsOpen: openProjectDetails.has(detailKey),
-		draftScopeId: locallyAssignable
-			? (draftDomainSelections.get(project.workspace_identity) ?? null)
-			: null,
-		pendingConfirmation: pending
-			? {
-					requiredGuardrailTokens: [...pending.requiredGuardrailTokens],
-					scopeId: pending.scopeId,
-					warnings: [...pending.warnings],
-				}
-			: null,
 		pendingForgetConfirmation: pendingForget ? { ...pendingForget } : null,
 		recipients: recipientChips([project.workspace_identity]),
 	};
@@ -858,23 +756,6 @@ function offeredScopeGroups(): ProjectsInventoryViewModel["scopeGroups"] {
 			),
 		}))
 		.filter((group) => group.scopes.length > 0);
-}
-
-const ACCESS_CHANGE_REFUSED =
-	"Only a device that holds the coordinator admin secret can share this Project more widely. Nothing changed. Make the change on that device, or keep the Project local-only here.";
-
-// Space changes need this device's one existing sync identity; the Viewer never creates one here.
-const MAPPING_ERROR_MESSAGES: Record<string, string> = {
-	access_change_needs_admin_device: ACCESS_CHANGE_REFUSED,
-	device_identity_missing:
-		"This device's sync identity isn't set up yet. Nothing changed. Open Devices once to finish setting it up, then try again.",
-	device_identity_ambiguous:
-		"This database has more than one device identity, so codemem can't tell which device the change is for. Nothing changed. Report this as a codemem issue.",
-};
-
-function mappingErrorMessage(error: unknown, fallback: string): string {
-	if (!(error instanceof Error)) return fallback;
-	return MAPPING_ERROR_MESSAGES[error.message] ?? error.message;
 }
 
 function hideProjectInventorySkeleton() {
@@ -1451,25 +1332,6 @@ const projectInventoryCallbacks: ProjectInventoryCallbacks = {
 		renderCurrentProjectInventory();
 		notifyProjectInventoryChanged();
 	},
-	setProjectScopeDraft(projectIdentity, scopeId) {
-		draftDomainSelections.set(projectIdentity, scopeId);
-		pendingConfirmations.delete(projectIdentity);
-		renderCurrentProjectInventory();
-		notifyProjectInventoryChanged();
-		refreshProjects?.();
-	},
-	async saveProjectScope(projectIdentity, scopeId) {
-		const project = inventoryProject(projectIdentity);
-		if (project) await saveProjectMapping(project, scopeId);
-	},
-	async removeProjectScope(projectIdentity) {
-		const project = inventoryProject(projectIdentity);
-		if (project) await removeProjectMapping(project);
-	},
-	async keepProjectLocal(projectIdentity) {
-		const project = inventoryProject(projectIdentity);
-		if (project) await saveProjectMapping(project, "local-default");
-	},
 	explainProjectChange(projectIdentity, trigger) {
 		const project = inventoryProject(projectIdentity);
 		if (project) explainProjectChange(project, trigger);
@@ -1478,17 +1340,6 @@ const projectInventoryCallbacks: ProjectInventoryCallbacks = {
 	async forgetProject(projectIdentity, options = {}) {
 		const project = inventoryProject(projectIdentity);
 		if (project) await forgetProjectMemories(project, options);
-	},
-	async confirmProjectScope(projectIdentity) {
-		const project = inventoryProject(projectIdentity);
-		const pending = pendingConfirmations.get(projectIdentity);
-		if (!project || !pending) return;
-		await saveProjectMapping(project, pending.scopeId, pending.requiredGuardrailTokens);
-	},
-	cancelProjectScopeConfirmation(projectIdentity) {
-		pendingConfirmations.delete(projectIdentity);
-		notifyProjectInventoryChanged();
-		refreshProjects?.();
 	},
 	cancelProjectForgetConfirmation(projectIdentity) {
 		pendingForgetConfirmations.delete(projectIdentity);
@@ -1522,9 +1373,6 @@ export function initProjectsTab(
 	selectedProjectIds.clear();
 	openProjectDetails.clear();
 	openProjectWorktrees.clear();
-	draftDomainSelections.clear();
-	pendingConfirmations.clear();
-	pendingRemovalConfirmations.clear();
 	pendingForgetConfirmations.clear();
 	projectsLoadGeneration += 1;
 	projectsUserNavigationGeneration += 1;
