@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import * as project from "./project.js";
 import {
 	analyzeProjectScopeMappingChangeGuardrails,
 	analyzeProjectScopeMappingDeletionGuardrails,
 	deleteProjectScopeSettingsMapping,
 	listProjectScopeSettingsMappings,
-	upsertProjectScopeSettingsMapping,
 } from "./project-scope-settings.js";
 import * as repositoryAliases from "./repository-mapping-aliases.js";
+import { ensureScopeBackfillScopes } from "./scope-backfill.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -92,12 +93,13 @@ beforeEach(() => {
 			 membership_epoch, status, created_at, updated_at)
 			 VALUES ('fixture-space', 'Fixture Space', 'team', 'coordinator', 1, 'active', ?, ?)`,
 	).run(NOW, NOW);
-	mappingId = upsertProjectScopeSettingsMapping(db, {
-		workspace_identity: REMOTE,
-		project_pattern: "fixture",
-		scope_id: "fixture-space",
-	}).id;
-	db.prepare("UPDATE project_scope_mappings SET created_at = ?, updated_at = ?").run(NOW, NOW);
+	ensureScopeBackfillScopes(db);
+	mappingId = seedEarlierProjectMapping(db, {
+		workspaceIdentity: REMOTE,
+		projectPattern: "fixture",
+		scopeId: "fixture-space",
+		now: NOW,
+	});
 });
 
 function preview() {

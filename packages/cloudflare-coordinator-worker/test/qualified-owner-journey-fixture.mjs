@@ -49,7 +49,7 @@ export { coordinatorRevokeDeviceAction } from './coordinator-device-revocation-c
 export { ensureDeviceIdentity } from './sync-identity.ts';
 export { coordinatorImportInviteAction, coordinatorCreateScopeAction, coordinatorGrantScopeMembershipAction } from './coordinator-actions.ts';
 export { previewRecipientPolicyEdges, commitRecipientPolicyEdges } from './recipient-policy-edges.ts';
-export { upsertProjectScopeSettingsMappings } from './project-scope-settings.ts';
+export { seedEarlierMappingMove, seedEarlierProjectMapping } from './earlier-project-mapping-test-fixtures.ts';
 export { authorityId, refreshScopeMembershipCache } from './scope-membership-cache.ts';
 export { refreshProjectSpaceCache } from './project-space-cache.ts';
 export { ACCOUNT_CONNECTION_MIGRATION_STATEMENTS } from './coordinator-account-connection-schema.ts';

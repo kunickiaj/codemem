@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
+import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { ProjectChangeUnavailableError } from "./project-change-unavailable.js";
 import {
@@ -940,10 +941,10 @@ describe("project scope settings", () => {
 			project: "api",
 		});
 		insertMemory(db, newerSession);
-		upsertProjectScopeSettingsMapping(db, {
-			workspace_identity: "https://git.example.invalid/exampleco/api.git",
-			project_pattern: "api",
-			scope_id: "exampleco-work",
+		seedEarlierProjectMapping(db, {
+			workspaceIdentity: "https://git.example.invalid/exampleco/api.git",
+			projectPattern: "api",
+			scopeId: "exampleco-work",
 		});
 
 		const inventory = listProjectScopeInventory(db, {
@@ -965,10 +966,10 @@ describe("project scope settings", () => {
 
 	it("includes explicitly mapped projects with no recent sessions", () => {
 		insertScope(db, { scopeId: "exampleco-work", label: "ExampleCo Work" });
-		upsertProjectScopeSettingsMapping(db, {
-			workspace_identity: "workspace:retired-api",
-			project_pattern: "retired-api",
-			scope_id: "exampleco-work",
+		seedEarlierProjectMapping(db, {
+			workspaceIdentity: "workspace:retired-api",
+			projectPattern: "retired-api",
+			scopeId: "exampleco-work",
 		});
 
 		const inventory = listProjectScopeInventory(db, { query: "retired" });
@@ -1380,26 +1381,26 @@ describe("project scope settings", () => {
 		insertScope(db, { scopeId: "personal-devices", label: "Personal Devices" });
 		const [project] = listProjectScopeCandidates(db);
 		if (!project) throw new Error("project missing");
-		const existing = upsertProjectScopeSettingsMapping(db, {
-			workspace_identity: project.workspace_identity,
-			project_pattern: project.display_project,
-			scope_id: "acme-work",
+		const existingId = seedEarlierProjectMapping(db, {
+			workspaceIdentity: project.workspace_identity,
+			projectPattern: project.display_project,
+			scopeId: "acme-work",
 		});
 
 		const analysis = analyzeProjectScopeMappingChangeGuardrails(db, {
-			id: existing.id,
+			id: existingId,
 			scope_id: "personal-devices",
 		});
 
 		expect(analysis).toMatchObject({
-			existing_mapping: expect.objectContaining({ id: existing.id, scope_id: "acme-work" }),
+			existing_mapping: expect.objectContaining({ id: existingId, scope_id: "acme-work" }),
 			requested_scope_id: "personal-devices",
 			requested_workspace_identity: project.workspace_identity,
 		});
 		expect(analysis.warnings).toEqual([
 			expect.objectContaining({
 				code: "scope_reassignment_old_copies",
-				mapping_id: existing.id,
+				mapping_id: existingId,
 				previous_scope_id: "acme-work",
 				requires_confirmation: true,
 			}),
@@ -1734,10 +1735,10 @@ describe("project scope settings", () => {
 
 	it("keeps mapping-only project identities editable when received projects share a name", () => {
 		insertScope(db, { scopeId: "exampleco-work", label: "ExampleCo Work" });
-		upsertProjectScopeSettingsMapping(db, {
-			project_pattern: "codemem",
-			scope_id: "exampleco-work",
-			workspace_identity: "project:codemem",
+		seedEarlierProjectMapping(db, {
+			workspaceIdentity: "project:codemem",
+			projectPattern: "codemem",
+			scopeId: "exampleco-work",
 		});
 
 		const bootstrapSession = insertSession(db, {
@@ -1821,10 +1822,10 @@ describe("project scope settings", () => {
 			project: "codemem",
 			workspaceId: "peer-received:peer-a:project:codemem",
 		});
-		upsertProjectScopeSettingsMapping(db, {
-			project_pattern: "codemem",
-			scope_id: "exampleco-work",
-			workspace_identity: "peer-received:peer-a:project:codemem",
+		seedEarlierProjectMapping(db, {
+			workspaceIdentity: "peer-received:peer-a:project:codemem",
+			projectPattern: "codemem",
+			scopeId: "exampleco-work",
 		});
 
 		const bootstrapSession = insertSession(db, {
@@ -2045,10 +2046,10 @@ describe("projects with no memories", () => {
 		insertRecipient(insertEmptySession("revoked-idle"), "revoked");
 		insertRecipient(insertEmptySession("shared-idle"), "active");
 		insertScope(db, { scopeId: "exampleco-work", label: "ExampleCo Work" });
-		upsertProjectScopeSettingsMapping(db, {
-			workspace_identity: "workspace:retired-api",
-			project_pattern: "retired-api",
-			scope_id: "exampleco-work",
+		seedEarlierProjectMapping(db, {
+			workspaceIdentity: "workspace:retired-api",
+			projectPattern: "retired-api",
+			scopeId: "exampleco-work",
 		});
 	}
 

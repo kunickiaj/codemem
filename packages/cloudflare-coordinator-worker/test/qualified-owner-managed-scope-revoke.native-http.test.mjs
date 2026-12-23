@@ -142,10 +142,14 @@ async function initialProjectPolicy(f, a, { managed = false } = {}) {
 		groupIds: [groupId], remoteUrl: origin, keysDir: f.keysDir, dbPath: f.dbPath,
 	});
 	assert.equal(refreshed.status, "refreshed", JSON.stringify(refreshed));
-	const mappings = f.h.upsertProjectScopeSettingsMappings(a.store.db, [{
-		workspace_identity: workspace, project_pattern: workspace, scope_id: scopeId, source: "user", priority: 100,
-	}], { deviceId: a.deviceId });
-	assert.equal(mappings.length, 1);
+	// An earlier version's saved mapping, which moved A's memory into the Project's Space.
+	const mappingId = f.h.seedEarlierProjectMapping(a.store.db, {
+		workspaceIdentity: workspace, projectPattern: workspace, scopeId, priority: 100,
+	});
+	const memory = a.store.db.prepare("SELECT id, scope_id FROM memory_items").get();
+	f.h.seedEarlierMappingMove(a.store.db, {
+		memoryId: memory.id, mappingId, deviceId: a.deviceId, oldScopeId: memory.scope_id, newScopeId: scopeId,
+	});
 	assert.equal(a.store.db.prepare("SELECT scope_id FROM memory_items").get().scope_id, scopeId);
 }
 
@@ -516,7 +520,7 @@ async function continueManagedBToC({ f, recipient }, third) {
 	await recordProjectSpace(f, bStore);
 	await recordProjectSpace(f, cStore);
 	const sessionB = bStore.startSession({ cwd: workspace, project: "synthetic-journey", gitRemote: projectId });
-	f.h.upsertProjectScopeSettingsMappings(bStore.db, [{ workspace_identity: workspace, project_pattern: workspace, scope_id: scopeId, source: "user", priority: 100 }], { deviceId: b.deviceId });
+	f.h.seedEarlierProjectMapping(bStore.db, { workspaceIdentity: workspace, projectPattern: workspace, scopeId, priority: 100 });
 	const continuedId = bStore.remember(sessionB, "discovery", "B continues after A revocation", "B and C retain current policy access.", 0.8, [],
 		{ visibility: "shared", workspace_id: scopeId, workspace_kind: "shared", origin_source: "manual" });
 	const continued = bStore.db.prepare("SELECT * FROM memory_items WHERE id=?").get(continuedId);

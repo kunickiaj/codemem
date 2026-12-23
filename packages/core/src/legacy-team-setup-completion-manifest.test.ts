@@ -32,7 +32,6 @@ import {
 import { removePairingState } from "./pairing-removal.js";
 import { readPeerRemovalCheckState } from "./peer-removal-check-state.js";
 import { derivePolicyTeamDeviceEligibility } from "./policy-team-device-eligibility.js";
-import { upsertProjectScopeSettingsMapping } from "./project-scope-settings.js";
 import {
 	legacyTeamCandidateId,
 	legacyTeamProjectRef,
@@ -2876,7 +2875,7 @@ describe("legacy Team setup completion manifests with cached scope access after 
 	);
 
 	it("refuses the removed device a scope of another group that a Team Project was remapped to", async () => {
-		// Arrange: after setup an admin moves the Project, and its memories, to
+		// Arrange: after setup an admin of an earlier version moved the Project to
 		// another group's scope. The completed draft still names the old target.
 		const { reconcile } = await completeTeamThenRemoveLaptop(db);
 		await cacheScopeMembers(db, [
@@ -2885,27 +2884,14 @@ describe("legacy Team setup completion manifests with cached scope access after 
 			["scope-other-group", "device-local"],
 		]);
 		expect(servesScope(db, "device-a", "scope-other-group")).toBe(true);
-		const mapping = db
+		// That version's Project mapping route saved every mapping it edited as "user".
+		const remapped = db
 			.prepare(
-				`SELECT id, workspace_identity, project_pattern FROM project_scope_mappings
+				`UPDATE project_scope_mappings SET scope_id = 'scope-other-group', source = 'user'
 				 WHERE source = 'reviewed_team_setup'`,
 			)
-			.get() as { id: number; workspace_identity: string; project_pattern: string };
-		upsertProjectScopeSettingsMapping(db, {
-			id: mapping.id,
-			deviceId: "device-local",
-			workspace_identity: mapping.workspace_identity,
-			project_pattern: mapping.project_pattern,
-			scope_id: "scope-other-group",
-			// The Viewer's Project mapping route saves every mapping it edits as "user".
-			source: "user",
-		});
-		expect(
-			db
-				.prepare("SELECT scope_id FROM project_scope_mappings WHERE id = ?")
-				.pluck()
-				.get(mapping.id),
-		).toBe("scope-other-group");
+			.run();
+		expect(remapped.changes).toBe(1);
 
 		// Act and assert: the Laptop's binding ended, so admission already refuses it the
 		// scope the Project moved to. The Team is kept and the read can be retried.

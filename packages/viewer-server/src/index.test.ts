@@ -27,6 +27,7 @@ import {
 import { serve } from "@hono/node-server";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { seedEarlierProjectMapping } from "../../core/src/earlier-project-mapping-test-fixtures.js";
 import {
 	refreshManagedScopeFixture,
 	seedProvenMixedScopeFixture,
@@ -15419,19 +15420,11 @@ describe("viewer-server", () => {
 
 				const projectIdentity = "https://git.example.invalid/exampleco/api.git";
 				await grantVisibleReaderScope(store, "exampleco-work");
-				await saveMappingWithConfirmation(
-					(input) =>
-						app.request("/api/sync/sharing-domains/project-mappings", {
-							method: "PUT",
-							headers: { "Content-Type": "application/json" },
-							body: JSON.stringify(input),
-						}),
-					{
-						workspace_identity: projectIdentity,
-						project_pattern: "api",
-						scope_id: "exampleco-work",
-					},
-				);
+				seedEarlierProjectMapping(store.db, {
+					workspaceIdentity: projectIdentity,
+					projectPattern: "api",
+					scopeId: "exampleco-work",
+				});
 
 				const inventoryRes = await app.request(
 					"/api/sync/projects?q=exampleco&status=explicitly_mapped&limit=1",
