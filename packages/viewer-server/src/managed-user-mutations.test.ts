@@ -464,15 +464,17 @@ it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 	},
 );
 
+const projectChangeRefusal = {
+	code: "project_change_unavailable",
+	error:
+		"Project change unavailable: codemem can't confirm that the same devices would keep receiving these memories. No memories changed.",
+};
+
 async function expectFeedMoveRefused() {
 	const before = snapshot();
 	const response = await post("project", { memory_id: historyId, project: "other-project" });
 	expect(response.status).toBe(409);
-	expect(await response.json()).toEqual({
-		code: "project_change_unavailable",
-		error:
-			"Project change unavailable: codemem can't confirm that the same devices would keep receiving these memories. No memories changed.",
-	});
+	expect(await response.json()).toEqual(projectChangeRefusal);
 	expect(snapshot()).toEqual(before);
 }
 
@@ -609,26 +611,36 @@ it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 	},
 );
 
-it("corrects the whole project batch with active actual-key V1 proof", async () => {
-	// Arrange.
+/** The session name that a Feed move wrote in 0.51, which left the memories' own names alone. */
+function recordHistoricalFeedMove(project: string) {
+	seedEarlierProjectMove(store.db, historyId, project);
+	expect(
+		store.db
+			.prepare(`SELECT m.project, s.project AS session_project FROM memory_items m
+			JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`)
+			.get(historyId),
+	).toEqual({ project: "write-project", session_project: project });
+}
+
+it("refuses to correct a project batch even with active actual-key V1 proof", async () => {
+	// Arrange: write access to every row doesn't show who would receive them under a new name.
 	seedMixedProjectBatch();
-	const before = store.db.prepare("SELECT id, rev FROM memory_items ORDER BY id").all() as {
-		id: number;
-		rev: number;
-	}[];
+	const before = snapshot();
 	// Act.
 	const response = await syncPost("projects/reassign-project", {
 		workspace_identity: fixtureProjectIdentity,
 		project: "corrected-project",
 	});
+	const sameName = await syncPost("projects/reassign-project", {
+		workspace_identity: fixtureProjectIdentity,
+		project: "write-project",
+	});
 	// Assert.
-	expect(response.status).toBe(200);
-	expect(await response.json()).toMatchObject({ moved_memory_count: 2, moved_session_count: 2 });
-	for (const row of before) {
-		expect(
-			store.db.prepare("SELECT project, rev FROM memory_items WHERE id = ?").get(row.id),
-		).toEqual({ project: "corrected-project", rev: row.rev + 1 });
-	}
+	expect(response.status).toBe(409);
+	expect(await response.json()).toEqual(projectChangeRefusal);
+	expect(sameName.status).toBe(200);
+	expect(await sameName.json()).toMatchObject({ moved_memory_count: 0, moved_session_count: 0 });
+	expect(snapshot()).toEqual(before);
 });
 
 async function legacyPreview() {
@@ -833,7 +845,7 @@ it("resolves mapping batch authority once inside the write transaction with actu
 });
 
 it.each(["manual", "private"])(
-	"keeps project correction and legacy-review reassignment usable for old %s content",
+	"keeps legacy-review reassignment usable for old %s content after a refused project correction",
 	async (control) => {
 		// Arrange: private local content and manual grants need no coordinator proof.
 		ensureScopeBackfillScopes(store.db);
@@ -862,7 +874,8 @@ it.each(["manual", "private"])(
 			confirmation_token: token,
 		});
 		// Assert: scope admission neither requests Google nor changes existing private visibility.
-		expect(corrected.status).toBe(200);
+		expect(corrected.status).toBe(409);
+		expect(await corrected.json()).toEqual(projectChangeRefusal);
 		expect(reassigned.status).toBe(200);
 		expect(
 			store.db.prepare("SELECT scope_id, visibility FROM memory_items WHERE id = ?").get(historyId),
@@ -919,15 +932,8 @@ it.each(["projects/reassign-project", "legacy-shared-review/reassign"])(
 it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 	"denies project correction with an empty denormalized change set after %s",
 	async (state) => {
-		// Earlier Feed moves changed the session name but left memory.project unchanged.
 		pinProjectIdentity();
-		seedEarlierProjectMove(store.db, historyId, "viewer-relabeled");
-		expect(
-			store.db
-				.prepare(`SELECT m.project, s.project AS session_project FROM memory_items m
-			JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`)
-				.get(historyId),
-		).toEqual({ project: "write-project", session_project: "viewer-relabeled" });
+		recordHistoricalFeedMove("viewer-relabeled");
 		await setState(state);
 		const before = snapshot();
 		// Act: target equals memory.project, so the old changed-memory list is empty.
@@ -944,7 +950,7 @@ it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 );
 
 it.each(["active V1", "local", "manual"])(
-	"permits the empty-change project correction with %s authority",
+	"refuses to correct only the session's project with %s authority",
 	async (authority) => {
 		// Arrange: unmanaged scopes need no account provider; managed proof is real V1.
 		pinProjectIdentity();
@@ -956,22 +962,18 @@ it.each(["active V1", "local", "manual"])(
 				.run(authority);
 			await setState("missing scope proof");
 		}
-		seedEarlierProjectMove(store.db, historyId, "viewer-relabeled");
+		recordHistoricalFeedMove("viewer-relabeled");
 		const before = snapshot();
 		// Act.
 		const response = await syncPost("projects/reassign-project", {
 			workspace_identity: fixtureProjectIdentity,
 			project: "write-project",
 		});
-		// Assert: session changes do not revise unchanged memories or emit operations.
-		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({ moved_memory_count: 0, moved_session_count: 1 });
-		const after = snapshot();
-		expect(after.memory_items).toEqual(before.memory_items);
-		expect(after.replication_ops).toEqual(before.replication_ops);
-		expect(after.sessions).toEqual(
-			before.sessions.map((row) => ({ ...(row as object), project: "write-project" })),
-		);
+		// Assert: the session's name files its later captures, and a matching memory name doesn't
+		// show who was approved to receive those.
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual(projectChangeRefusal);
+		expect(snapshot()).toEqual(before);
 		expect(globalThis.fetch).not.toHaveBeenCalled();
 	},
 );
@@ -1008,7 +1010,7 @@ it.each(["inactive", "foreign", "inactive foreign"] as const)(
 	async (kind) => {
 		// Arrange: the target row stays authorized; the sibling's scope loses only its proof.
 		const sibling = await seedSessionSibling(kind);
-		seedEarlierProjectMove(store.db, historyId, "viewer-relabeled");
+		recordHistoricalFeedMove("viewer-relabeled");
 		store.db
 			.prepare(
 				"DELETE FROM scope_membership_authorization_evidence WHERE scope_id = 'managed-sibling'",
