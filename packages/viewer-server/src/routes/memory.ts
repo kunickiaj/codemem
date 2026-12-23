@@ -994,13 +994,13 @@ function registerProjectChange(app: Hono, getStore: StoreFactory) {
 	});
 }
 
-/** A refusal keeps its code apart from the reason. */
+/** Earlier Feed clients display only the error field. */
 function projectChangeFailure(
 	err: unknown,
-): [body: { error: string; message?: string }, status: 400 | 403 | 404 | 409] {
+): [body: { error: string; code?: string }, status: 400 | 403 | 404 | 409] {
 	const msg = err instanceof Error ? err.message : String(err);
 	if (err instanceof Error && "code" in err && err.code === "project_change_unavailable") {
-		return [{ error: err.code, message: msg }, 409];
+		return [{ error: msg, code: err.code }, 409];
 	}
 	if (msg.includes("not found")) return [{ error: msg }, 404];
 	if (msg.includes("not owned")) return [{ error: msg }, 403];

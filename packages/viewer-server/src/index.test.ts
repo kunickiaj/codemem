@@ -2443,8 +2443,8 @@ describe("a project change through POST /api/memories/project", () => {
 	const refused = {
 		status: 409,
 		body: {
-			error: "project_change_unavailable",
-			message:
+			code: "project_change_unavailable",
+			error:
 				"Project change unavailable: codemem can't confirm that the same devices would keep receiving these memories. No memories changed.",
 		},
 	};
