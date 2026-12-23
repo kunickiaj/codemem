@@ -1735,94 +1735,6 @@ describe("Projects cached recipient presentation", () => {
 		resolveFirst({ version: 1, candidates: [] });
 	});
 
-	it("removes completed setup cards without disturbing an active Project domain selection", async () => {
-		const select = document.createElement("select");
-		select.className = "project-domain-select";
-		document.body.appendChild(select);
-		select.focus();
-		const mount = document.getElementById("recipientPolicyReviewMount");
-		if (!mount) throw new Error("review mount missing");
-		const card = document.createElement("section");
-		card.className = "project-team-setup-entry";
-		mount.appendChild(card);
-		vi.mocked(api.loadLegacyTeamSetupSummary).mockResolvedValueOnce({
-			version: 1,
-			candidates: [],
-		});
-
-		await expect(loadProjectsData({ requireTeamSetupSummary: true })).resolves.toBe(true);
-		expect(api.loadLegacyTeamSetupSummary).toHaveBeenCalledOnce();
-		expect(document.querySelector(".project-team-setup-entry")).toBeNull();
-		expect(document.activeElement).toBe(select);
-	});
-
-	it("ignores an older focused-select Team setup summary", async () => {
-		let resolveOlder!: (value: LegacyTeamSetupSummaryResponseV1) => void;
-		let resolveNewer!: (value: LegacyTeamSetupSummaryResponseV1) => void;
-		vi.mocked(api.loadLegacyTeamSetupSummary)
-			.mockImplementationOnce(() => new Promise((resolve) => (resolveOlder = resolve)))
-			.mockImplementationOnce(() => new Promise((resolve) => (resolveNewer = resolve)));
-		const select = document.createElement("select");
-		select.className = "project-domain-select";
-		document.body.appendChild(select);
-		select.focus();
-
-		const olderRefresh = loadProjectsData({ requireTeamSetupSummary: true });
-		await vi.waitFor(() => expect(api.loadLegacyTeamSetupSummary).toHaveBeenCalledOnce());
-		select.remove();
-		const newerRefresh = loadProjectsData({ requireTeamSetupSummary: true });
-		await vi.waitFor(() => expect(api.loadLegacyTeamSetupSummary).toHaveBeenCalledTimes(2));
-
-		resolveNewer({ version: 1, candidates: [] });
-		await expect(newerRefresh).resolves.toBe(true);
-		resolveOlder({
-			version: 1,
-			candidates: [
-				{
-					candidateRef: "opaque-candidate-ref",
-					deviceCount: 1,
-					displayName: "Stale Team",
-					projectCount: 1,
-					status: "needs_setup",
-					unresolvedDeviceCount: 1,
-					unresolvedProjectCount: 0,
-				},
-			],
-		});
-		await expect(olderRefresh).resolves.toBe(false);
-		expect(document.querySelector(".project-team-setup-entry")).toBeNull();
-	});
-
-	it("does not cancel an inventory load when a focused-select summary starts", async () => {
-		let resolveInventory!: (
-			value: Awaited<ReturnType<typeof api.loadProjectScopeInventory>>,
-		) => void;
-		let resolveBackgroundSummary!: (value: LegacyTeamSetupSummaryResponseV1) => void;
-		vi.mocked(api.loadProjectScopeInventory).mockImplementationOnce(
-			() => new Promise((resolve) => (resolveInventory = resolve)),
-		);
-		vi.mocked(api.loadLegacyTeamSetupSummary)
-			.mockImplementationOnce(() => new Promise((resolve) => (resolveBackgroundSummary = resolve)))
-			.mockResolvedValueOnce({ version: 1, candidates: [] });
-
-		const inventoryLoad = loadProjectsData();
-		await vi.waitFor(() =>
-			expect(document.getElementById("projectsInventoryMeta")?.textContent).toBe(
-				"Loading project inventory…",
-			),
-		);
-		const select = document.createElement("select");
-		select.className = "project-domain-select";
-		document.body.appendChild(select);
-		select.focus();
-
-		await expect(loadProjectsData({ requireTeamSetupSummary: true })).resolves.toBe(true);
-		resolveInventory(inventoryPage([project()]));
-		await expect(inventoryLoad).resolves.toBe(true);
-		expect(document.getElementById("projectsInventoryMeta")?.textContent).toContain("1 project");
-		resolveBackgroundSummary({ version: 1, candidates: [] });
-	});
-
 	it("reuses slow Team setup discovery across polling generations", async () => {
 		let resolveTeamSetup!: (value: LegacyTeamSetupSummaryResponseV1) => void;
 		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
@@ -2086,36 +1998,6 @@ describe("Projects cached recipient presentation", () => {
 
 		expect(repairQueries).toEqual(["/workspace/first"]);
 		expect(search.value).toBe("user-query");
-	});
-
-	it("defers repair while a Space assignment control is active", async () => {
-		const repairProject = project({ workspace_identity: "/workspace/repair-target" });
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([repairProject]));
-		vi.mocked(api.loadRecipientPolicyReview).mockResolvedValue(
-			recipientReview({
-				blockedItems: [
-					blockedProjectRepair(repairProject.workspace_identity, {
-						blockedItemId: "blocked-active-space",
-					}),
-				],
-				continuity: null,
-				reviewItems: [],
-			}),
-		);
-
-		await loadProjectsData();
-		const activeSelect = document.createElement("select");
-		activeSelect.className = "project-domain-select";
-		document.body.appendChild(activeSelect);
-		activeSelect.focus();
-		blockedRepairButton()?.click();
-
-		await vi.waitFor(() =>
-			expect(showGlobalNotice).toHaveBeenCalledWith(
-				"Finish the open Space assignment, then try Repair again.",
-				"warning",
-			),
-		);
 	});
 
 	it("preserves newer filter edits when repair navigation is superseded", async () => {
@@ -4622,29 +4504,6 @@ describe("Projects recipient changes need the admin secret", () => {
 				vi.mocked(recipientPolicyManagement.mountRecipientPolicyManagement).mock.calls.at(-1)?.[3],
 			).toMatchObject({ accessChangesAllowed: allowed }),
 		);
-	});
-
-	it.each([
-		[{ readiness: "ready", has_admin_secret: true }, true],
-		[{ readiness: "partial", has_admin_secret: false }, false],
-	])("offers shared Spaces only with access for status %j: %s", async (status, allowed) => {
-		// Arrange
-		vi.mocked(api.loadCoordinatorAdminStatus).mockResolvedValue(status);
-		vi.mocked(api.loadProjectScopeInventory).mockResolvedValue(inventoryPage([project()]));
-		initProjectsTab(() => {});
-
-		// Act
-		await loadProjectsData();
-
-		// Assert
-		await vi.waitFor(() =>
-			expect(getProjectsInventoryController().getViewModel().accessChangesAllowed).toBe(allowed),
-		);
-		const offered = getProjectsInventoryController()
-			.getViewModel()
-			.scopeGroups.flatMap((group) => group.scopes.map((scope) => scope.scope_id));
-		expect(offered.some((scopeId) => scopeId !== "local-default")).toBe(allowed);
-		expect(offered).toContain("local-default");
 	});
 });
 

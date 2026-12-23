@@ -25,9 +25,10 @@ This directory holds the first local Docker/Compose-based E2E harness for sync s
 ## Isolated owner pilot
 
 [`owner-pilot.md`](owner-pilot.md) is an unpublished, opt-in runbook for a
-two-device owner-enrollment handoff using fresh disposable profiles. It uses the
-existing Advanced Sharing-domains mapping UI and remains unverified until an approved
-real Google/HTTPS/private-network run observes the documented data flow.
+two-device owner-enrollment handoff using fresh disposable profiles. It currently stops
+after enrollment, because codemem refuses the Project assignment that delivery needs. The
+data flow remains unverified until an approved real Google/HTTPS/private-network run
+observes it.
 
 ## Disposable sharing dogfood sandbox
 

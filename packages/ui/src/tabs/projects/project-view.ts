@@ -1,5 +1,5 @@
 import { displayProjectRemote } from "@codemem/core/recipient-policy-contract";
-import type { ProjectScopeInventoryProject, SharingDomainScope } from "../../lib/api/sync";
+import type { ProjectScopeInventoryProject } from "../../lib/api/sync";
 import { collapseHome } from "../../lib/format";
 import type { ProjectsInventoryViewModel } from "../projects-inventory-model";
 import { LOCAL_SPACE_ID, localSpaceLabel } from "./project-record-state";
@@ -123,56 +123,13 @@ export function identitySourceLabel(source: string): string {
 	return source.replaceAll("_", " ");
 }
 
-function scopeName(scope: SharingDomainScope): string {
-	if (scope.scope_id === LOCAL_SPACE_ID) return localSpaceLabel(scope.label);
-	return scope.label || "Untitled Space";
-}
-
-export function scopeOptionLabel(
-	scope: SharingDomainScope,
-	siblings: SharingDomainScope[],
-): string {
-	const name = scopeName(scope);
-	const base = scope.kind === "team_default" ? `${name} (default)` : name;
-	const duplicated = siblings.some(
-		(sibling) => sibling.scope_id !== scope.scope_id && scopeName(sibling) === name,
-	);
-	return duplicated ? `${base} · Space ID ${scope.scope_id}` : base;
-}
-
 export function scopeSummary(
 	scopeId: string | null | undefined,
 	view: ProjectsInventoryViewModel,
 ): string {
 	if (!scopeId) return "—";
-	const listed = view.scopeLabels[scopeId];
-	if (listed) return scopeId === LOCAL_SPACE_ID ? localSpaceLabel(listed) : listed;
-	for (const group of view.scopeGroups) {
-		const scope = group.scopes.find((candidate) => candidate.scope_id === scopeId);
-		if (!scope) continue;
-		const name = scopeOptionLabel(scope, group.scopes);
-		return group.label === null ? name : `${name} · ${group.label}`;
-	}
-	return "Unknown Space";
-}
-
-export function scopeIsAvailable(
-	scopeId: string | null | undefined,
-	view: ProjectsInventoryViewModel,
-): boolean {
-	if (!scopeId) return false;
-	return view.scopeGroups.some((group) => group.scopes.some((scope) => scope.scope_id === scopeId));
-}
-
-export function firstScopeSelection(
-	project: ProjectScopeInventoryProject,
-	draftScopeId: string | null,
-	view: ProjectsInventoryViewModel,
-): string {
-	for (const candidate of [draftScopeId, project.suggested_scope_id, project.resolved_scope_id]) {
-		if (scopeIsAvailable(candidate, view)) return candidate ?? "";
-	}
-	return project.resolved_scope_id || "";
+	if (scopeId === LOCAL_SPACE_ID) return localSpaceLabel(view.scopeLabels[scopeId]);
+	return view.scopeLabels[scopeId] || "Unknown Space";
 }
 
 export function projectDomainLabel(

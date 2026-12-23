@@ -1012,7 +1012,7 @@ Local Identity suggestions are optional: no action is needed to preserve your cu
 
 For an unfamiliar Project, select the arrow at the end of its row, **Show details**, to check its **Project match source**, recorded workspace path and latest recorded session. The row itself shows its session and memory counts. Project match source describes how Codemem matches the Project (for example, by remote or workspace path), not a person's Identity or ownership. A Project can come from sessions or a saved mapping even with no active memories. The Projects list leaves those empty Projects out by default and its summary counts them, for example `84 projects · 11 empty not shown`. Choose the **No memories** filter to list every empty Project. An empty Project stays listed so its saved settings can be inspected when it has a saved Space assignment, including an explicit assignment to **Paired devices** or **This device only**, or saved recipients. An empty Project that needs attention also stays listed. An empty entry in a group that still has listed entries stays in that group. Hiding an empty Project deletes nothing. A Project's name alone does not explain who created it or why; missing activity is shown as unknown.
 
-Entries with the same Project name in the same Space form one row when they belong to the same repository, or when only one repository has recorded that name; a folder with no git remote joins that row. The row shows how many entries it holds and their latest activity, and **Worktrees** lists each folder. Entries with the same name in different Spaces, or from different repositories, stay on separate rows, and only those show a **Name collision** review. Sharing stays unavailable for any entry whose name another entry on this device also uses, as before. Entries whose recorded name is not a Project name, such as an exception message, a bare `/` or an internal sync placeholder, are left out of the default list and counted in the summary, for example `· 4 without a usable name not shown`. Choose the **No usable name** filter to list them. An entry without a usable name and without memories is listed by either filter. Before a row offers **Save Space** for all its entries, Codemem checks the chosen Space against the same rules that apply when the Space is saved. When an entry first needs a confirmation that a group save cannot give, such as for a name another entry also uses, the row shows that review instead, and you save each entry from its own row. Grouping and hiding change only the list: no mapping, memory or session changes.
+Entries with the same Project name in the same Space form one row when they belong to the same repository, or when only one repository has recorded that name; a folder with no git remote joins that row. The row shows how many entries it holds and their latest activity, and **Worktrees** lists each folder. Entries with the same name in different Spaces, or from different repositories, stay on separate rows, and only those show a **Name collision** review. Sharing stays unavailable for any entry whose name another entry on this device also uses, as before. Entries whose recorded name is not a Project name, such as an exception message, a bare `/` or an internal sync placeholder, are left out of the default list and counted in the summary, for example `· 4 without a usable name not shown`. Choose the **No usable name** filter to list them. An entry without a usable name and without memories is listed by either filter. Grouping and hiding change only the list: no mapping, memory or session changes.
 
 **Advanced → Coordinator Administration** keeps the last successfully loaded coordinator groups, Spaces, devices, and status visible if a refresh fails. A bounded notice names stale or unavailable sections and provides **Retry**. Mutations that require current coordinator state remain disabled until refresh succeeds; retained rows and counts do not imply deletion, and a section that has never loaded is shown as unavailable rather than empty.
 
@@ -1420,32 +1420,31 @@ same machine:
 
 Safe defaults:
 
-- Unknown projects stay in the device's own Space (**Paired devices** or **This device only**) until you map them.
+- Unknown projects stay in the device's own Space (**Paired devices** or **This device only**).
 - `Only me` keeps a memory local even if the project normally shares.
 - Private same-person sync uses a personal Sharing domain, not a broad work or
   coordinator group grant.
 - A peer's project include/exclude list can remove memories from sync, but it
   cannot add memories from a Sharing domain the peer is not authorized for.
-- Broad mappings or basename collisions should be reviewed before you rely on
-  them. If `codemem` exists under both work and personal paths, map the canonical
-  workspace path/remote instead of trusting the basename.
-- Removing a project mapping to **Paired devices** or **This device only** can expose existing memories through a
-  fallback Sharing domain. Review the access warning and select Remove again to
-  confirm; if mappings change in between, review the new warning first.
-- Assigning a shared mapping to a Project with existing Local memories also
-  requires reviewing and confirming the access change before those memories move.
+- Review broad mappings and basename collisions before you rely on them. **Project match
+  source** in a Project's details shows what codemem matched, such as its remote or path.
+- Codemem refuses to change the Space assigned to a Project's folders, because it can't
+  confirm that the same devices would keep receiving the memories. This includes a first
+  Space, keeping the Project local-only and removing the assignment. Confirming the request
+  doesn't allow it. Existing assignments keep working.
+- **Choose Space** is a separate control for coordinator admins. It changes the
+  coordinator's record of a Project for the whole group, which can change who receives the
+  Project's memories. It doesn't edit the Space assigned to a folder.
 - Sharing a Project stops before granting access if its repository is already
-  assigned to a different Space; resolve that mapping conflict first.
+  assigned to a different Space.
 
-For a mixed personal/work laptop using advanced manual mappings, start conservatively:
+For a mixed personal/work laptop, check the existing assignments and access:
 
-1. Create or select one personal Sharing domain and one work/team Sharing
-   domain in the Sync settings UI.
-2. Map each known project to the smallest correct Sharing domain.
-3. Leave unknown projects in the device's own Space until reviewed.
-4. Pair peers normally, then confirm each peer card shows the expected
-   authorized Sharing domains.
-5. Use project include/exclude filters only to narrow what an already-authorized
+1. In **Projects**, check which Space each personal and work Project is in.
+2. Under **Spaces** in **Sharing**, open each of those Spaces and check which devices
+   receive it.
+3. Confirm each peer card shows the expected authorized Sharing domains.
+4. Use project include/exclude filters only to narrow what an already-authorized
    peer receives.
 
 Do not treat coordinator-group membership as data access. A coordinator group can help discover and administer devices, but a device still needs Project access through a direct recipient or Team policy before it can receive those memories.
@@ -1499,7 +1498,7 @@ An install that shared memories before Spaces existed shows **Choose where older
 
 ### Compatibility, Spaces, grants, and reassignment
 
-Legacy pairing and coordinator invitations remain supported, but do not grant selected-project access by themselves. Manual Space grants and project mappings are Advanced administration.
+Legacy pairing and coordinator invitations remain supported, but do not grant selected-project access by themselves. Manual Space grants are Advanced administration.
 
 When selected history may already have replicated, all participating owner devices must support `reassign_scope` before codemem moves it into a project-specific boundary. If any required device lacks support, setup fails closed before partial migration; update that device, then use **Retry setup**. Technical capability details and IDs are available only in diagnostics.
 

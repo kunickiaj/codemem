@@ -4,6 +4,10 @@ This unpublished, opt-in pilot checks an owner-enrollment handoff between two
 fresh, disposable profiles. It is **not live verified**. The existing app server,
 Worker, and public CLI entrypoints are unchanged.
 
+The pilot currently stops after both devices enroll. Delivery needs A's Project assigned
+to the pilot's Sharing domain, and codemem refuses that assignment. See
+[Scope, project mapping, and delivery](#scope-project-mapping-and-delivery).
+
 Run it only from an unpublished source checkout on Node 24 with the pnpm version pinned in the root `packageManager` field.
 Use two owned devices (A and B), each with a new disposable codemem profile. Do not
 point commands at a normal database, config, or key directory. Use the device's
@@ -155,6 +159,12 @@ explicit operator review. The proof and receipt remain available for that review
 
 ## Scope, project mapping, and delivery
 
+**Stop here.** Codemem refuses to assign a Project's folders to a Sharing domain, because it
+can't confirm that the same devices would keep receiving the Project's memories. The rest of
+this section needs that assignment, so don't create the domain, grant access, or pair the
+devices. Do not get around the refusal with raw SQL, a changed database, or an earlier
+codemem version. Record delivery as not run. The steps below stay for reference.
+
 Do not capture or sync before B finishes. After separate explicit membership/trust
 approval, create a Sharing domain and grant both devices. Give A `owner` only when
 needed to make this scope writable for A's project mapping:
@@ -201,18 +211,13 @@ begin
 end
 ```
 
-In the existing Advanced **Sharing domains** UI, choose that operator-selected
-A Project, then assign it to `owner-pilot-scope`. Use the UI's discovered canonical
-workspace identity from the project inventory; do not enter a fixed path or invent
-an identity. The UI uses `GET /api/sync/projects` and saves the explicit mapping via
-`PUT /api/sync/sharing-domains/project-mappings`.
+The Project must then be assigned to `owner-pilot-scope`, under the canonical workspace
+identity that the project inventory discovered. This is the step codemem refuses. The
+Project's menu and details in **Projects** show **Space change unavailable…**, and
+`PUT /api/sync/sharing-domains/project-mappings` answers `409` with the code
+`project_mapping_change_unavailable` and saves nothing. No confirmation allows it.
 
-Review every mapping warning. If the UI asks for guardrail confirmation, confirm only
-the tokens it shows after the operator has reviewed the warning; do not use raw SQL,
-API calls, or an automatic waiver. Stop if the Project is shown as unmapped/local-only
-or the scope is not writable after the approved membership change.
-
-After mapping, add one fresh memory on A only:
+With the assignment in place, add one fresh memory on A only:
 
 ```fish
 begin
@@ -245,5 +250,6 @@ It checks source wiring only, not live Google or two-device acceptance. Planned 
 criteria are A's account link, B's binding and audit, the same receipt Identity, a
 new B process with that actor ID and unchanged key, no pre-authorization delivery,
 and one signed portable memory after explicit grants without A's working directory,
-Git state, or deduplication data. Live data flow remains unverified until an approved
+Git state, or deduplication data. The delivered memory can't be observed while
+codemem refuses the Project's assignment. Live data flow remains unverified until an approved
 real run observes those facts.
