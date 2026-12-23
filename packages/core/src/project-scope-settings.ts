@@ -2769,7 +2769,8 @@ function mappingsForRequest(
 }
 
 /**
- * The stored mapping that already says what the request asks for. Anything else is refused.
+ * The stored mapping that already says what the request asks for, or null for a change, which the
+ * caller refuses. Throws for a request that isn't valid or allowed.
  *
  * Only the request, the mappings and the permission checks decide the answer. Looking for the
  * folder's memories would tell a caller about ones it may not read.
@@ -2778,7 +2779,7 @@ function storedMappingForRequest(
 	db: Database,
 	input: UpsertProjectScopeMappingInput,
 	batchCanWriteScope?: UpsertProjectScopeMappingInput["canWriteScope"],
-): ProjectScopeSettingsMapping {
+): ProjectScopeSettingsMapping | null {
 	const mappings = readStoredMappings(db);
 	const draft = resolveProjectScopeMappingDraft(db, input, mappings);
 	assertAssignableMapping(db, draft);
@@ -2797,8 +2798,7 @@ function storedMappingForRequest(
 		stored.scope_id === draft.scopeId &&
 		stored.priority === draft.priority &&
 		(source === null || stored.source === source);
-	if (!unchanged) throw new ProjectMappingChangeUnavailableError();
-	return { ...stored, guardrail_warnings: [] };
+	return unchanged ? { ...stored, guardrail_warnings: [] } : null;
 }
 
 /**
@@ -2817,12 +2817,17 @@ export function upsertProjectScopeSettingsMapping(
 	input: UpsertProjectScopeMappingInput,
 ): ProjectScopeSettingsMapping {
 	// One read snapshot, so the permission check and the comparison see the same rows.
-	return db.transaction(() => storedMappingForRequest(db, input)).deferred();
+	const stored = db.transaction(() => storedMappingForRequest(db, input)).deferred();
+	if (!stored) throw new ProjectMappingChangeUnavailableError();
+	return stored;
 }
 
 /**
  * Answers for several mappings at once. One that isn't stored as requested refuses them all, and so
  * does one that either its own `canWriteScope` or the batch's denies.
+ *
+ * Every request is checked before a change is refused, so one that isn't valid or allowed is the
+ * reason given wherever it is in the batch. Earlier Viewers expect that for `unmapped:` folders.
  */
 export function upsertProjectScopeSettingsMappings(
 	db: Database,
@@ -2833,11 +2838,14 @@ export function upsertProjectScopeSettingsMappings(
 		canWriteScope?: (scopeId: string | null) => boolean;
 	} = {},
 ): ProjectScopeSettingsMapping[] {
-	return db
+	const stored = db
 		.transaction(() =>
 			inputs.map((input) => storedMappingForRequest(db, input, options.canWriteScope)),
 		)
-		.deferred();
+		.deferred()
+		.filter((mapping) => mapping !== null);
+	if (stored.length < inputs.length) throw new ProjectMappingChangeUnavailableError();
+	return stored;
 }
 
 /**

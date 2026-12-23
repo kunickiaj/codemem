@@ -219,13 +219,44 @@ it("tells an earlier Viewer why a group with a folder without a stable identity 
 			"Unmapped projects need a stable path, git remote, or workspace id before assigning a Sharing domain.",
 	};
 	expect(await save(unmapped)).toEqual({ status: 400, body: refusal });
-	for (const batch of [[unmapped], [mapped(), unmapped], [unmapped, mapped()]]) {
+	const others = [mapped, ...Object.values(changes)].map((other) => other());
+	for (const batch of [
+		[unmapped],
+		...others.flatMap((other) => [
+			[other, unmapped],
+			[unmapped, other],
+		]),
+	]) {
 		expect(await saveAll(batch)).toEqual({ status: 400, body: refusal });
 		expect(await checkAll(batch)).toEqual({
 			status: 200,
 			body: { ok: true, accepted: false, refusal, guardrail_warnings: [] },
 		});
 	}
+});
+
+it("keeps the answer for a request that isn't allowed ahead of one that would change", async () => {
+	store.db
+		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = 'other-team'")
+		.run();
+	const first = { workspace_identity: BETA, scope_id: "team" };
+	const unmapped = { workspace_identity: "unmapped:abc123", scope_id: "team" };
+	for (const [request, error] of [
+		[{ ...mapped(), scope_id: "other-team" }, "unauthorized_scope"],
+		[{ ...first, scope_id: "gone" }, "scope_id gone is not an active Sharing domain"],
+		[
+			{ ...first, workspace_identity: "peer-received:device-a:project:beta" },
+			"peer-received projects cannot be assigned on this device",
+		],
+	] as const)
+		for (const batch of [
+			[request, first],
+			[first, request],
+			[first, request, unmapped],
+		]) {
+			expect(await saveAll(batch)).toEqual({ status: 400, body: { error } });
+			expect(await checkAll(batch)).toEqual({ status: 400, body: { error } });
+		}
 });
 
 it("answers for a folder named like a Project from another device without using its memories", async () => {

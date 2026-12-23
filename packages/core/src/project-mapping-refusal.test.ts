@@ -1,7 +1,7 @@
 /* What a request to save or remove a folder's Space does, against docs/adr/0011: it answers for a
  * mapping that is stored as requested, and refuses any change before a write. */
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import { ProjectMappingChangeUnavailableError } from "./project-change-unavailable.js";
 import {
@@ -236,6 +236,56 @@ describe("a batch", () => {
 			[local(id), { workspace_identity: "/work/new", scope_id: "local-default" }],
 		])
 			expectRefused(() => upsertProjectScopeSettingsMappings(db, requests));
+	});
+
+	it.each<[string, Request, string]>([
+		[
+			"a folder without a stable identity",
+			{ workspace_identity: "unmapped:1" },
+			"unmapped projects",
+		],
+		["an unknown Space", forAlpha({ scope_id: "gone" }), "not an active Sharing domain"],
+		["a priority that no mapping has", forAlpha({ priority: 1.5 }), "priority must be an integer"],
+		[
+			"a new folder named like a Project from another device",
+			forAlpha({ workspace_identity: "peer-received:device-a:project:alpha" }),
+			"peer-received projects",
+		],
+		[
+			"a Space its own check denies",
+			forAlpha({ canWriteScope: () => false }),
+			"unauthorized_scope",
+		],
+		[
+			"a Space the batch's check denies",
+			forAlpha({ scope_id: "other-team" }),
+			"unauthorized_scope",
+		],
+	])("reports %s before or after a mapping that would change", (_name, request, error) => {
+		const canWriteScope = (scopeId: string | null) => scopeId !== "other-team";
+		const invalid = { scope_id: "team", ...request };
+		const id = store();
+		for (const change of [
+			{ workspace_identity: "/work/new", scope_id: "team" },
+			{ id, scope_id: "local-default" },
+		])
+			for (const requests of [
+				[change, invalid],
+				[invalid, change],
+			])
+				expect(() =>
+					withoutWrites(() => upsertProjectScopeSettingsMappings(db, requests, { canWriteScope })),
+				).toThrow(error);
+	});
+
+	it("asks both permission checks once for each mapping before it refuses a change", () => {
+		const [item, batch] = [vi.fn(() => true), vi.fn(() => true)];
+		const requests = [forAlpha(), local(store()), { id: store(), scope_id: "team" }].map(
+			(request) => ({ ...request, canWriteScope: item }),
+		);
+		expectRefused(() => upsertProjectScopeSettingsMappings(db, requests, { canWriteScope: batch }));
+		for (const check of [item, batch])
+			expect(check.mock.calls).toEqual([["team"], ["local-default"], ["team"]]);
 	});
 });
 
