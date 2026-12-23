@@ -27,9 +27,7 @@ beforeEach(() => {
 		render(
 			<FeedItemMenu
 				title="Watering schedule"
-				assignProjectDisabled={false}
 				disabled={false}
-				onAssignProject={vi.fn()}
 				onForget={vi.fn()}
 				correction={{ memoryId: 42, onSaved }}
 			/>,

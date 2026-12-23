@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ActionMenu, type MenuAction } from "../../../components/primitives/action-menu";
+import { DialogCloseButton } from "../../../components/primitives/dialog-close-button";
+import { RadixDialog, RadixDialogTitle } from "../../../components/primitives/radix-dialog";
 import { type MemoryCorrection, requestMemoryCorrection } from "../../../lib/api/memories";
 import { CorrectionDialog } from "./CorrectionDialog";
 
@@ -34,23 +36,55 @@ function useCorrectionAction(target?: CorrectionTarget) {
 	return { actions, editing, setOpen, close: () => setEditing(null) };
 }
 
+/** Sends no request, because a server from an earlier version would make the change. */
+function ProjectChangeUnavailable(props: { onClose: () => void; restoreFocus: () => void }) {
+	return (
+		<RadixDialog
+			open
+			contentClassName="modal"
+			contentId="projectChangeDialog"
+			overlayClassName="modal-backdrop"
+			overlayId="projectChangeBackdrop"
+			ariaLabelledby="projectChangeTitle"
+			ariaDescribedby="projectChangeReason"
+			onCloseAutoFocus={(event) => {
+				event.preventDefault();
+				props.restoreFocus();
+			}}
+			onOpenChange={(open) => {
+				if (!open) props.onClose();
+			}}
+		>
+			<div className="modal-card">
+				<div className="modal-header">
+					<RadixDialogTitle id="projectChangeTitle">Project change unavailable</RadixDialogTitle>
+					<DialogCloseButton ariaLabel="Close explanation" onClick={props.onClose} />
+				</div>
+				<div className="modal-body" id="projectChangeReason">
+					Changing this memory's project would also change it for the rest of its session, and
+					codemem can't confirm that the same devices would keep receiving those memories. No
+					memories changed.
+				</div>
+			</div>
+		</RadixDialog>
+	);
+}
+
 export function FeedItemMenu({
-	assignProjectDisabled,
 	correction,
 	disabled,
-	onAssignProject,
 	onForget,
 	title,
 }: {
-	assignProjectDisabled: boolean;
 	correction?: CorrectionTarget;
 	disabled: boolean;
-	onAssignProject: () => void;
 	onForget: () => void;
 	title: string;
 }) {
 	const trigger = useRef<HTMLButtonElement>(null);
+	const restoreFocus = () => trigger.current?.focus();
 	const { actions, editing, setOpen, close } = useCorrectionAction(correction);
+	const [explaining, setExplaining] = useState(false);
 	return (
 		<>
 			<ActionMenu
@@ -61,9 +95,8 @@ export function FeedItemMenu({
 				onOpenChange={correction ? setOpen : undefined}
 				actions={[
 					{
-						disabled: assignProjectDisabled,
-						label: assignProjectDisabled ? "Moving…" : "Assign to project…",
-						onSelect: onAssignProject,
+						label: "Project change unavailable…",
+						onSelect: () => setExplaining(true),
 					},
 					{
 						danger: true,
@@ -74,13 +107,19 @@ export function FeedItemMenu({
 					...actions,
 				]}
 			/>
+			{explaining && (
+				<ProjectChangeUnavailable
+					onClose={() => setExplaining(false)}
+					restoreFocus={restoreFocus}
+				/>
+			)}
 			{editing && correction && (
 				<CorrectionDialog
 					{...correction}
 					memory={editing}
 					title={title}
 					onClose={close}
-					restoreFocus={() => trigger.current?.focus()}
+					restoreFocus={restoreFocus}
 				/>
 			)}
 		</>
